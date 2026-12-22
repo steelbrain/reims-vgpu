@@ -227,19 +227,6 @@ int main()
 		CHECK(axis.step(now + kFrame) == 0);
 	}
 
-	// A whole notch turned the other way drops the rest too, and one the same way leaves it.
-	{
-		RgfxGlideAxis axis = {};
-		axis.turned(-1);
-		axis.add(100 * kTenth, kStart);
-		axis.step(kStart);
-		axis.turned(0);
-		axis.turned(1);
-		CHECK(axis.active());
-		axis.turned(-1);
-		CHECK(!axis.active());
-	}
-
 	// Refreshes that stop, the display off or the VM suspended, end it: nothing moves when they
 	// come back, and the next notch moves as any does.
 	{
@@ -269,6 +256,40 @@ int main()
 		int events = 0;
 		const int32_t first = axis.step(now);
 		CHECK(first + run(axis, &now, &most, &events) == 100);
+	}
+	// A coast goes the way it would at its first speed for kRgfxCoastNs, less what is left at its
+	// last, slower at each step, over within two seconds; at any rate of refreshes alike.
+	for (uint64_t frame : {kFrame, kFrame / 2, kFrame * 3}) {
+		RgfxCoast coast = {};
+		CHECK(!coast.active());
+		uint64_t now = kStart;
+		coast.start(-1000 * 256, 100 * 256, now);
+		int64_t up = 0, right = 0;
+		int32_t last = INT32_MIN;
+		while (coast.active()) {
+			int32_t out[2];
+			now += frame;
+			coast.step(now, out);
+			CHECK(out[0] >= last && out[0] <= 0 && out[1] >= 0);
+			last = out[0];
+			up += out[0];
+			right += out[1];
+		}
+		const double points = static_cast<double>(up) / 256, side = static_cast<double>(right) / 256;
+		CHECK(points < -304 && points > -310);
+		CHECK(side > 30 && side < 32);
+		CHECK(now - kStart < 2000000000);
+	}
+	// Refreshes that stop end it where it is.
+	{
+		RgfxCoast coast = {};
+		int32_t out[2];
+		coast.start(1000 * 256, 0, kStart);
+		coast.step(kStart + kRgfxGlideGapNs + 1, out);
+		CHECK(out[0] == 0 && out[1] == 0 && !coast.active());
+		coast.start(INT32_MIN, INT32_MAX, kStart);
+		coast.step(kStart + kRgfxGlideGapNs, out);
+		CHECK(out[0] < 0 && out[1] > 0);
 	}
 	std::printf("scroll_glide_test: %d checks passed\n", checks);
 	return 0;

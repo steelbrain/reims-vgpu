@@ -1,9 +1,9 @@
 /*
- * The glides of a wheel's notches on the guest's mouse (RgfxPointerDevice.hpp), as scroll events
- * that no HID report carries, each dispatched on the event service macOS made for the mouse. A
- * report holds whole lines, and macOS accelerates it; the service's own
- * dispatchScrollWheelEventWithFixed takes parts of a line, in 16.16, and an option that leaves the
- * acceleration off.
+ * The scroll events of the guest's mouse and scroller (RgfxPointerDevice.hpp) that no HID report
+ * carries, each dispatched on the event service macOS made for the device. A report holds whole
+ * counts, a line of the mouse's and 10 points of the scroller's, and no phase; the service's own
+ * dispatchScrollWheelEventWithFixed takes parts of them, in 16.16, and the options that carry a
+ * gesture's phases and leave the acceleration off.
  *
  * It imports nothing of IOHIDEventService's, whose dispatch is protected, for the drivers derived
  * from it: a name a release lacked would keep the whole kext out of that release (docs/lessons.md,
@@ -72,7 +72,7 @@ int32_t RgfxPointerDevice::scrollSpeed()
 	return speed;
 }
 
-bool RgfxPointerDevice::dispatchScroll(int32_t up, int32_t right)
+bool RgfxPointerDevice::dispatchScroll(int32_t up, int32_t right, uint32_t options)
 {
 	IOService *to = eventService();
 	if (!to || !isEventService(to))
@@ -80,7 +80,7 @@ bool RgfxPointerDevice::dispatchScroll(int32_t up, int32_t right)
 	const ScrollDispatch dispatch =
 	    (*reinterpret_cast<const ScrollDispatch *const *>(to))[kRgfxScrollDispatchSlot];
 	const RgfxScrollDispatch scroll = rgfxScrollDispatch(up, right);
-	dispatch(to, mach_absolute_time(), scroll.up, scroll.left, 0, kRgfxScrollUnaccelerated);
+	dispatch(to, mach_absolute_time(), scroll.up, scroll.left, 0, options);
 	return true;
 }
 
@@ -112,11 +112,54 @@ void RgfxPointerDevice::stepGlide()
 	const uint64_t now = nowNs();
 	const int32_t up = glideUp.step(now), right = glideRight.step(now);
 	if (up || right)
-		dispatchScroll(up, right);
+		dispatchScroll(up, right, kRgfxScrollUnaccelerated);
+	if (!coasting.active())
+		return;
+	int32_t fine[2];
+	coasting.step(now, fine);
+	scrollPoints(fine, rgfxScrollOptions(RGFX_SCROLL_PHASE_CHANGED, RGFX_SCROLL_PHASE_NONE));
+	if (!coasting.active())
+		endGesture(RGFX_SCROLL_PHASE_ENDED);
 }
 
 void RgfxPointerDevice::endGlide()
 {
 	glideUp.end();
 	glideRight.end();
+	// Cancelled, and not ended: AppKit coasts on by itself from an end at speed.
+	if (coasting.active()) {
+		coasting.end();
+		endGesture(RGFX_SCROLL_PHASE_CANCELLED);
+	}
+}
+
+void RgfxPointerDevice::endGesture(uint32_t phase)
+{
+	const int32_t none[2] = {0, 0};
+	scrollPoints(none, rgfxScrollOptions(phase, RGFX_SCROLL_PHASE_NONE));
+}
+
+void RgfxPointerDevice::coast(int32_t up, int32_t right)
+{
+	coasting.start(up, right, nowNs());
+	if (!coasting.active())
+		endGesture(RGFX_SCROLL_PHASE_ENDED);
+}
+
+void RgfxPointerDevice::scrollPoints(const int32_t fine[2], uint32_t options)
+{
+	const int32_t up = rgfxScrollerCounts(&rest[0], fine[0], kRgfxScrollerFinePerPoint);
+	const int32_t right = rgfxScrollerCounts(&rest[1], fine[1], kRgfxScrollerFinePerPoint);
+	const bool linesUp = lineCounts[0].passes(up), linesRight = lineCounts[1].passes(right);
+	if ((!linesUp && !linesRight) || !lines || !lines->eventService()) {
+		if (up || right || options)
+			dispatchScroll(up, right, options);
+		return;
+	}
+	const int32_t restUp = linesUp ? 0 : up, restRight = linesRight ? 0 : right;
+	const bool parts = restUp || restRight;
+	lines->dispatchScroll(up - restUp, right - restRight,
+	                      parts ? rgfxScrollPart(options, true) : options);
+	if (parts)
+		dispatchScroll(restUp, restRight, rgfxScrollPart(options, false));
 }

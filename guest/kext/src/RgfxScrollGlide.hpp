@@ -1,4 +1,6 @@
-// RgfxScrollGlide: a wheel's notches as short glides (design.md, "Scrolling").
+// RgfxScrollGlide: a wheel's notches as short glides, and a touchpad's gesture coasting on after
+// the fingers lift, where the host leaves that to the guest (RgfxCoast below); design.md,
+// "Scrolling".
 //
 // A notch goes out over kRgfxGlideNs along an ease that starts and ends at rest, as wheel events of
 // parts of a line: a step at the notch itself and one at each refresh of the display after it.
@@ -257,6 +259,75 @@ private:
 	int64_t done;
 	uint64_t stepped;
 	int32_t sign;
+};
+
+// How fast a coast slows: its speed falls to 1/e of itself over this time, so it goes this long at
+// the speed it began with, in all.
+constexpr uint64_t kRgfxCoastNs = 325000000ull;
+
+// The speed a coast ends at, in 1/256 point a second: 60 points, a point a refresh at 60 Hz.
+constexpr int64_t kRgfxCoastLeast = 60 * 256;
+
+// The part of a coast's way gone after `ns`, of 65536: 1 - e^-x, x the part of kRgfxCoastNs, by its
+// series, for steps up to kRgfxGlideGapNs.
+inline int64_t rgfxCoastPart(uint64_t ns)
+{
+	const int64_t x = static_cast<int64_t>((ns << 16) / kRgfxCoastNs);
+	int64_t term = x, part = 0;
+	for (int64_t n = 2; n < 8; n++) {
+		part += term;
+		term = -(term * x >> 16) / n;
+	}
+	return part;
+}
+
+// A gesture coasting on from the speed it ended at, on both axes: above 0 up and right.
+//
+// The coast goes out as more of the gesture, whose end the guest gets once it is over, and not as
+// the momentum a Mac's own trackpad sends after its gesture's end. Safari on macOS 26.7.2 drops
+// such momentum, and works out its own from the event's raw distance, which for this device is next
+// to nothing: the page stood still (measured; Safari on 11.7.11 took it). AppKit's scroll views
+// coast by themselves after a gesture's end, whatever comes next. More of the gesture moves both
+// alike.
+class RgfxCoast
+{
+public:
+	// Coasts on from `up` and `right`, in 1/256 point a second, at `nowNs`.
+	void start(int32_t up, int32_t right, uint64_t nowNs)
+	{
+		speed[0] = up;
+		speed[1] = right;
+		stepped = nowNs;
+	}
+
+	// The distance since the last step, in 1/256 point, in `out[0]` up and `out[1]` right: over
+	// where the speed has fallen to kRgfxCoastLeast, or where no step came for kRgfxGlideGapNs.
+	void step(uint64_t nowNs, int32_t out[2])
+	{
+		const uint64_t ns = nowNs > stepped ? nowNs - stepped : 0;
+		const bool stopped = ns > kRgfxGlideGapNs;
+		const int64_t part = stopped ? 0 : rgfxCoastPart(ns);
+		stepped = nowNs;
+		bool slow = true;
+		for (int i = 0; i < 2; i++) {
+			// The way of a whole coast at this speed, and the part of it gone.
+			const int64_t way = speed[i] * static_cast<int64_t>(kRgfxCoastNs / 1000000) / 1000;
+			out[i] = static_cast<int32_t>((way * part) / 65536);
+			speed[i] -= (speed[i] * part) / 65536;
+			slow = slow && speed[i] < kRgfxCoastLeast && speed[i] > -kRgfxCoastLeast;
+		}
+		if (slow || stopped)
+			end();
+	}
+
+	// Whether it still goes.
+	bool active() const { return speed[0] || speed[1]; }
+
+	void end() { speed[0] = speed[1] = 0; }
+
+private:
+	int64_t speed[2];
+	uint64_t stepped;
 };
 
 #endif // RGFX_SCROLL_GLIDE_HPP_

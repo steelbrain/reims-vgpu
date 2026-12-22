@@ -1463,7 +1463,7 @@ void ReimsGraphics::startPointerDevice()
 	if (!pointerMotionTaken || __atomic_load_n(&pointerDevice, __ATOMIC_ACQUIRE))
 		return;
 #if defined(__x86_64__)
-	RgfxPointerDevice *made = RgfxPointerDevice::withProvider(this, false);
+	RgfxPointerDevice *made = RgfxPointerDevice::withProvider(this, kRgfxPointerMouse);
 #else
 	RgfxPointerDevice *made = RgfxPointerDevice::withProvider(this);
 #endif
@@ -1476,14 +1476,20 @@ void ReimsGraphics::startPointerDevice()
 #if defined(__x86_64__)
 	// The host's scrolling goes to it from here, sideways included, until the next reset: a
 	// wheel's notches to the mouse, whole or as glides, and a touchpad's distance to the scroller
-	// where it is up, as the mouse's notches where it is not.
-	RgfxPointerDevice *scroller = RgfxPointerDevice::withProvider(this, true);
+	// where it is up, as the mouse's notches where it is not. What of it counts a line goes to the
+	// lines' scroller, or, where that is not up, to the first, and apps that count lines get few.
+	RgfxPointerDevice *scroller = RgfxPointerDevice::withProvider(this, kRgfxPointerPoints);
 	if (!scroller)
 		IOLog("ReimsGraphics: the guest's scroller did not start: the mouse takes its scrolling\n");
+	lineScroller = scroller ? RgfxPointerDevice::withProvider(this, kRgfxPointerLines) : nullptr;
+	if (scroller && !lineScroller)
+		IOLog("ReimsGraphics: the guest's line scroller did not start: apps that count lines get few of a touchpad's\n");
+	if (lineScroller)
+		scroller->setLines(lineScroller);
 	__atomic_store_n(&scrollerDevice, scroller, __ATOMIC_RELEASE);
 	RgfxScrollDevices devices = {};
 	devices.devices = RGFX_SCROLL_DEVICE_WHEEL | RGFX_SCROLL_DEVICE_GLIDE |
-	                  (scroller ? RGFX_SCROLL_DEVICE_PRECISE : 0);
+	                  (scroller ? RGFX_SCROLL_DEVICE_PRECISE | RGFX_SCROLL_DEVICE_PHASES : 0);
 	if (post(RGFX_CMD_SCROLL_DEVICES, &devices, sizeof(devices), nullptr) != kIOReturnSuccess)
 		IOLog("ReimsGraphics: SCROLL_DEVICES was not sent: the tablet keeps the scrolling\n");
 	// The kext reports where its hidden cursor goes when the host asks, where it can look
@@ -1504,8 +1510,15 @@ void ReimsGraphics::stopPointerDevice()
 #if defined(__x86_64__)
 	if (RgfxPointerDevice *scroller =
 	        __atomic_exchange_n(&scrollerDevice, nullptr, __ATOMIC_ACQ_REL)) {
+		scroller->dropEventService();
 		scroller->terminate();
 		scroller->release();
+	}
+	if (lineScroller) {
+		lineScroller->dropEventService();
+		lineScroller->terminate();
+		lineScroller->release();
+		lineScroller = nullptr;
 	}
 #endif
 	RgfxPointerDevice *mouse = __atomic_exchange_n(&pointerDevice, nullptr, __ATOMIC_ACQ_REL);
@@ -1549,34 +1562,46 @@ void ReimsGraphics::pointerScroll(const volatile UInt8 *payload, UInt32 size, bo
 			      mouse ? "" : " (no mouse is up)");
 		return;
 	}
+	RgfxPointerDevice *scroller = __atomic_load_n(&scrollerDevice, __ATOMIC_ACQUIRE);
+	// A key or a button ends what glides, and a coast ends with it and with any scrolling. A
+	// touchpad's scroll leaves a wheel's glide going: its gesture may start with a step the host
+	// takes for a notch.
 	if (scrolled.flags & RGFX_SCROLL_STEP_END)
 		mouse->endGlide();
+	if (scroller)
+		scroller->endGlide();
 	if ((scrolled.notchesUp || scrolled.notchesRight) &&
 	    !((scrolled.flags & RGFX_SCROLL_STEP_GLIDE) && mouse->glide(scrolled)))
 		mouse->scroll(scrolled);
-	RgfxPointerDevice *scroller = __atomic_load_n(&scrollerDevice, __ATOMIC_ACQUIRE);
-	if (scroller && (scrolled.fineUp || scrolled.fineRight))
+	if (scroller &&
+	    (scrolled.fineUp || scrolled.fineRight || scrolled.phase || scrolled.momentum))
 		scroller->scrollFine(scrolled);
 }
 
-// Whether a wheel's notches still glide on the mouse, and their step at a refresh, on the work loop.
+// Whether a wheel's notches still glide on the mouse or a gesture coasts on the scroller, and their
+// step at a refresh, on the work loop.
 bool ReimsGraphics::pointerGlides()
 {
 	RgfxPointerDevice *mouse = __atomic_load_n(&pointerDevice, __ATOMIC_ACQUIRE);
-	return mouse && mouse->glides();
+	RgfxPointerDevice *scroller = __atomic_load_n(&scrollerDevice, __ATOMIC_ACQUIRE);
+	return (mouse && mouse->glides()) || (scroller && scroller->glides());
 }
 
 void ReimsGraphics::pointerGlide()
 {
 	if (RgfxPointerDevice *mouse = __atomic_load_n(&pointerDevice, __ATOMIC_ACQUIRE))
 		mouse->stepGlide();
+	if (RgfxPointerDevice *scroller = __atomic_load_n(&scrollerDevice, __ATOMIC_ACQUIRE))
+		scroller->stepGlide();
 }
 
-// Drops what still glides, on the work loop.
+// Drops what still glides or coasts, on the work loop.
 void ReimsGraphics::endPointerGlide()
 {
 	if (RgfxPointerDevice *mouse = __atomic_load_n(&pointerDevice, __ATOMIC_ACQUIRE))
 		mouse->endGlide();
+	if (RgfxPointerDevice *scroller = __atomic_load_n(&scrollerDevice, __ATOMIC_ACQUIRE))
+		scroller->endGlide();
 }
 #endif
 

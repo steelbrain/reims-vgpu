@@ -421,14 +421,13 @@ once (Ctrl+Alt+Super, Ctrl+Alt+Win on Windows, or ⌃⌥⌘ on a Mac). The point
 until macOS shows its cursor again, which it does when the recording or share stops, even if you
 switch to another window and back meanwhile.
 
-## Touchpad scrolling moves in steps of 10 points on Intel Mac guests
+## Touchpad gestures don't reach Intel Mac guests from an X11 or Windows host
 
-In an x86-64 macOS guest, a touchpad on your host scrolls the way a touchpad does, by as far as
-your fingers move, but in steps of 10 points: movement shorter than that waits until more of it
-adds up. macOS's own driver counts scrolling in whole steps, and nothing a device can tell it makes
-a step smaller. The guest also gets the distance only, not the gesture: macOS doesn't see a swipe
-begin or end. arm64 guests scroll through their own virtual tablet instead, which gets the
-gesture too.
+In an x86-64 macOS guest, a touchpad on your host scrolls by as far as your fingers move. On Linux
+under Wayland, the guest also learns when a swipe begins and ends, so pages stretch past their edge
+and spring back, and they coast on when you lift your fingers. On X11 the VM's window doesn't learn
+when your fingers lift, so scrolling stops with them. Windows coasts by itself, but the guest sees
+that as more scrolling. On both, pages stop at their edge.
 
 ## Text your host composes doesn't reach the guest
 

@@ -4149,7 +4149,7 @@ named.
 | 8 | `SET_DISPLAY_POWER` | display u32, on u32; 0 turns the display's panel off (`DISPLAY_POWER`) | `COMPLETE` |
 | 9 | `DISPLAY_BOUNDS` | display u32, min_x i32, min_y i32, max_x i32, max_y i32, a reserved u32: the display's rectangle in the guest's desktop, in points (`DISPLAY_BOUNDS`) | none |
 | 10 | `CURSOR_COLOR` | display u32, on u32, then the source's curves (red, green, blue: form u32 and seven f32 parameters each), the source's matrix to XYZ and the matrix from XYZ to the blend space (nine f32 each, row by row), and the blend space's curves (`CURSOR_COLOR`) | none |
-| 11 | `SCROLL_DEVICES` | devices u32 (`RGFX_SCROLL_DEVICE_WHEEL` 1, `_PRECISE` 2, `_GLIDE` 4: it glides a wheel's notches, and is sent `SCROLL_STEP` in place of `SCROLL`), a reserved u32: the guest's own devices that scroll, after each start ("Scrolling") | none |
+| 11 | `SCROLL_DEVICES` | devices u32 (`RGFX_SCROLL_DEVICE_WHEEL` 1, `_PRECISE` 2, `_GLIDE` 4: it glides a wheel's notches, and is sent `SCROLL_STEP` in place of `SCROLL`; `_PHASES` 8: its precise device takes a gesture's phases and coasts), a reserved u32: the guest's own devices that scroll, after each start ("Scrolling") | none |
 | 12 | `HIDDEN_PLACES` | reports u32 (1 where the guest reports where its hidden cursor goes), a reserved u32; after each start ("A pointer for games", the hidden cursor's place) | none |
 | 13 | `SET_DISPLAY_RATE` | display u32, refresh_mhz u32: the rate of the mode the guest set, after each `SET_SCANOUT` of a mode (`DISPLAY_RATE`) | `COMPLETE` |
 
@@ -4170,7 +4170,7 @@ stage 2.
 | 0x107 | `POINTER_LOOK` | display u32, a reserved u32: the host's pointer moved the tablet while the guest hides its cursor; only to a guest whose `HIDDEN_PLACES` said it reports, one every 50 ms at most ("A pointer for games", the hidden cursor's place) |
 | 0x108 | `STOP_REQUEST` | none, the header alone: the host asks the guest to shut down; only to a guest that took `STOP_REQUEST` ("The stop request") |
 | 0x109 | `RESUMED` | none, the header alone: the guest's VM was suspended and has come back; only to a guest that took `RESUMED` ("The resume") |
-| 0x10a | `SCROLL_STEP` | notches_up i32, notches_right i32, fine_up i32, fine_right i32 (1/256 point), flags u32 (`RGFX_SCROLL_STEP_GLIDE` 1, `_END` 2), three reserved u32; only to a guest whose `SCROLL_DEVICES` named `_GLIDE` ("Scrolling") |
+| 0x10a | `SCROLL_STEP` | notches_up i32, notches_right i32, fine_up i32, fine_right i32 (1/256 point), flags u32 (`RGFX_SCROLL_STEP_GLIDE` 1, `_END` 2, `_COAST` 4), phase u32, momentum u32 (`RGFX_SCROLL_PHASE_*`), a reserved u32; only to a guest whose `SCROLL_DEVICES` named `_GLIDE`, with `_COAST` and phases only where it named `_PHASES` too ("Scrolling") |
 
 **Display.** The first mode offered, which the guest prefers, is the host
 window's size, its width rounded down to a multiple of 16 pixels and its height
@@ -5708,12 +5708,13 @@ instead:
   127 notches each way, with the buttons its last `POINTER_MOTION` left
   held. The arm64e kext sends none: vmapple's tablet scrolls smoothly and
   sideways.
-- **The guest's precise scroller.** Beside the mouse the x86-64 kext starts
-  "Reims vGPU Scroller" (product 0x5248): the mouse's descriptor and
-  reports, with a physical range of -1 to 1 on its wheel and pan against
-  their logical -127 to 127, which `IOHIDEventService::determineResolution`
-  reads as 127 counts a unit. macOS marks its events continuous and precise,
-  in points, as a touchpad's. Its acceleration is off
+- **The guest's precise scrollers.** Beside the mouse the x86-64 kext starts
+  "Reims vGPU Scroller" (product 0x5248) and a second for the events that
+  count a line ("Two scrollers", below): the mouse's descriptor and reports,
+  with a physical range on the wheel and pan against their logical -127 to
+  127, which `IOHIDEventService::determineResolution` reads as counts a unit.
+  macOS marks their events continuous and precise, in points, as a
+  touchpad's. Their acceleration is off
   (`HIDSupportsScrollAcceleration` false on the device, which IOHIDInterface
   and the event service copy down and the scroll filter reads), and then a
   count scrolls 10 points however fast counts come: 120 counts made 1200
@@ -5721,15 +5722,34 @@ instead:
   both axes, at 127 and at 90 counts a unit, on 26.7.2 and 11.7.11
   (measured, potluck jobs m3-max-75987 and m3-max-75994). Apple's driver
   passes each count whole (`getValue() << 16`) and reads no resolution
-  multiplier, so no descriptor makes a count worth less: precise scrolling
-  moves in steps of 10 points. With the acceleration on, neither a flat
+  multiplier, so no descriptor makes a count worth less: a report scrolls
+  in steps of 10 points. With the acceleration on, neither a flat
   `HIDScrollAccelerationTable` nor one linear `HIDScrollAccelCurves` curve
   scrolled as far a count at every speed: the table up to 6.3 times as far
   fast as slow, the curve 25% further in lumps (job m3-max-76084). With the
-  scroller up, `SCROLL_DEVICES` names it too (`RGFX_SCROLL_DEVICE_PRECISE`),
-  and each `SCROLL`'s distance goes to it as counts, one per 10 points
-  (`kRgfxScrollerFinePerCount`), the rest carried on and started afresh
-  where the scrolling turns back, at most 8 x 127 a `SCROLL`.
+  scroller up, `SCROLL_DEVICES` names it too (`RGFX_SCROLL_DEVICE_PRECISE`,
+  with `RGFX_SCROLL_DEVICE_PHASES`: it takes a gesture's phases and coasts).
+  Until macOS has made its event service, each step's distance goes as
+  counts, one per 10 points (`kRgfxScrollerFinePerCount`), the rest carried
+  on and started afresh where the scrolling turns back, at most 8 x 127 a
+  step; from then on as the scroll events below.
+- **Parts of a line and phases.** A report holds whole counts and no phase,
+  so the x86-64 kext dispatches its scroll events itself, on the event
+  service macOS made for each device, with the service's own
+  `dispatchScrollWheelEventWithFixed`: distances in 16.16, and options for
+  the gesture's phase, the momentum's phase and no acceleration
+  (`RgfxPointerScroll.cpp`). The method is virtual and protected, one of
+  `IOHIDEventService`'s reserved vtable slots, so the kext imports no name a
+  release could lack and keep the whole kext out over: it finds the service
+  below its device by class name (`metaCast`), and calls slot 310. The same
+  place holds in the sources of IOHIDFamily 1633.40.25 (macOS 11.0.1, read
+  from its source alone), 1633.100.36, 1787.40.10, 2008.1.1 and 2238.100.59,
+  and in the kernel collections of 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.8.2
+  and 26.7.2, for `IOHIDEventService` and every class derived from it there
+  (`guest/tools/kc-slot.py`, which `make -C guest kc-check KC=...` runs). The
+  service below each device is an `AppleUserHIDEventService` on 11.7.11,
+  15.8.2 and 26.7.2 (measured). Until macOS has made it, scrolling goes in
+  reports.
 - **A wheel's glide.** A notch that glides (`RGFX_SCROLL_STEP_GLIDE`) goes
   out over `kRgfxGlideNs`, 150 ms, as several wheel events: one with the
   event itself and the others at display 0's refreshes after it, as each
@@ -5745,44 +5765,64 @@ instead:
   apps that count lines: Terminal takes 0.1 to 1 line in an event for one
   line, 1.2 to 2 for two (measured, 26.7.2), so for `less` and `vim` ten
   notches 100 ms apart counted 46 lines in steps of a tenth or two, where
-  they count 18 whole. A notch of a line or less, as slow turning gives, is
-  one event, as before.
+  they count 18 whole. A program that asks Terminal for the
+  mouse's own reports got 17 for those ten notches where whole ones had
+  given 20, and as many as before at 50 and 16 ms apart (48 to 49, 64 to 64;
+  measured, 26.7.2). A notch of a line or less, as slow turning gives, is
+  one event, as before. From the kernel a scroll event takes one distance an
+  axis and its phases: macOS works out the whole-line count and the points
+  from it, so a smooth distance with whole-line counts cannot be sent.
   macOS accelerates each wheel event by how fast they come, so a notch cut
   into events before that scrolls much further: at 125 notches a second an
   event of one notch scrolled 9.5 lines, one of two notches 12. The steps
   therefore go out unaccelerated, and `RgfxNotchPace` gives each notch the
   lines macOS gives it at the wheel's pace and the guest's scrolling speed,
-  which the kext reads from the mouse's event service at each notch
+  which the kext reads from the service at each notch
   (`HIDMouseScrollAcceleration`), so the slider in System Settings counts
   from the next one. Its table is measured on 11.7.11 at the slider's eight
   settings, and between them it goes in a straight line. 26.7.2 gave the same
   distances within 5% in 85 of 86 runs and 5.5% in the other; macOS 12 to 15
   are taken to be alike. A setting below 0, acceleration off, is a line a
   notch, and one past the fastest counts as the fastest.
-- **Parts of a line.** A report holds whole lines, so the x86-64 kext
-  dispatches a glide's events itself, on the event service macOS made for the
-  mouse, with the service's own `dispatchScrollWheelEventWithFixed`:
-  distances in 16.16, up and left above 0, and an option for no acceleration
-  (`RgfxPointerScroll.cpp`). The method is virtual and protected, one of
-  `IOHIDEventService`'s reserved vtable slots, so the kext imports no name a
-  release could lack and keep the whole kext out over: it finds the service
-  below its device by class name (`metaCast`), and calls slot 310. The same
-  place holds in the sources of IOHIDFamily 1633.40.25 (macOS 11.0.1, read
-  from its source alone), 1633.100.36, 1787.40.10, 2008.1.1 and 2238.100.59,
-  and in the kernel collections of 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.8.2
-  and 26.7.2, for `IOHIDEventService` and every class derived from it there
-  (`guest/tools/kc-slot.py`, which `make -C guest kc-check KC=...` runs). The
-  service is an `AppleUserHIDEventService` on 11.7.11, 15.8.2 and 26.7.2
-  (measured).
-  Until macOS has made it, a notch goes whole, in reports.
+- **Two scrollers.** An app scrolls by a scroll event's points, or counts its
+  whole lines, as Terminal does for `less` and `vim`. macOS works the lines
+  out of an event's distance by the resolution of the device it came from,
+  and nothing in the event can say otherwise. On 26.7.2 a device of 40
+  counts a unit or fewer gives a line with every event, however short, so
+  slow fingers page through `less`. One of 127 or more gives none to events
+  of 2 or 5 points, and so did copies of a real trackpad's properties
+  (measured). No one device is right for both. So the points' scroller, of
+  1270 counts a unit, takes each step that counts no line. The lines'
+  scroller, "Reims vGPU Line Scroller" (product 0x5249), of 31, takes the
+  step that passes the next 10 points (`RgfxLineCount`), a step of 10 points
+  or more always. A step goes whole to one of them. Only one whose axes part,
+  one passing a line and the other not, goes as two events, and a gesture
+  begins with the first and ends with the second (`rgfxScrollPart`). macOS
+  takes the two devices' events for one gesture: it began and ended once in
+  AppKit, Safari and Chrome, scrolled as far as through one device, and
+  stretched as far past a page's top (measured, 26.7.2).
+- **A touchpad's gesture.** Its steps go to the scrollers as whole points, the
+  rest carried on within the gesture, with its phase and its momentum's. A
+  gesture's end with `RGFX_SCROLL_STEP_COAST` carries no distance but the
+  speed the fingers lifted at, and the guest coasts on from it, again a step
+  a refresh and ended by the same things: the speed falls to 1/e every 325
+  ms, to 60 points a second. The coast goes out as more of the gesture, whose
+  end follows it, and is cancelled where something ends it early. Momentum
+  events after the gesture's end, as a Mac's trackpad sends them, move
+  Safari on 11.7.11 but not on 26.7.2, which works out its own momentum from
+  the event's raw distance, next to nothing for this device; and AppKit's
+  scroll views coast by themselves from any gesture's end at speed
+  (measured). So a page flung at its edge stays stretched until the coast is
+  over. A host's own momentum goes out as momentum events all the same, but
+  only a Mac host has any, and no x86-64 guest runs on one.
 - **The device.** From a guest's `SCROLL_DEVICES` to its next reset, a
   window's scroll (`PointerLink::scroll`) is owed as a `SCROLL_STEP`, or as a
   `SCROLL` where the guest names no `RGFX_SCROLL_DEVICE_GLIDE`, and posted
   after the owed motion. While the ring is held or full, one joins the last
-  owed field by field, saturating, but whole notches and gliding ones do not
-  join each other. A key's or a button's press (`PointerLink::end_glide`)
-  sends `RGFX_SCROLL_STEP_END` where notches may still glide. A precise
-  device's distance goes where
+  owed field by field, saturating, where both are alike and neither a phase's
+  beginning or end nor a whole notch among gliding ones is lost. A key's or a
+  button's press (`PointerLink::end_glide`) sends `RGFX_SCROLL_STEP_END`
+  where something may still glide or coast. A precise device's distance goes where
   the guest names a precise device (`RGFX_SCROLL_DEVICE_PRECISE`), and
   otherwise as the notches in it, one per 10 points each way
   (`FINE_PER_NOTCH`, a line of SDL's, so a touchpad on Linux and Windows
@@ -5792,21 +5832,37 @@ instead:
   (`PointerMotion::scrolled`), every scroll over the image goes to them, and
   the host's `wheel` and `scroll` callbacks hear none of it: a wheel's whole
   notches, and a precise device's distance (SDL's events in parts of a line,
-  at 10 points a line, on Linux and Windows; AppKit's precise events,
-  momentum included, in points). A notch glides unless a modifier key is
-  held, when it stays whole for the apps that count it: a zoom gets what it
-  always has. Whole lines within 100 ms of one in parts, a touchpad's, stay
-  whole notches too, and so does a captured pointer's wheel, which goes in
-  `POINTER_MOTION`. The
+  and whole lines within 100 ms of one, at 10 points a line, on Linux and
+  Windows; AppKit's precise events, momentum included, in points). A notch
+  glides unless a modifier key is held, when it stays whole for the apps that
+  count it: a zoom gets what it always has. A captured pointer's wheel goes
+  as whole notches too, in `POINTER_MOTION`. The
   pointer's position still goes by the tablet, before the scroll, by another
   path: a scroll that follows a move within a tablet's poll may land where
   the cursor was.
+- **When the fingers lift.** Which hosts tell the window decides what a
+  touchpad's gesture is in the guest:
+
+  | host | what the window is told | source | in the guest |
+  |---|---|---|---|
+  | macOS | the gesture's phases, and the system's own momentum with its phases | AppKit's `NSEvent` (`phase`, `momentumPhase`) | only arm64 guests run there, and get both through their virtual tablet, not through this kext |
+  | Linux, Wayland | that the fingers scroll and that they lift (`wl_pointer.axis_source`, `axis_stop`); no momentum, which is left to the client | the protocol's text (`wayland.xml`, version 5). SDL 3.4.22 drops both events (read, `SDL_waylandevents.c`), so the window listens beside it (`native/linux/fingers.rs`) | the gesture, then the guest's own coast |
+  | Linux, X11 | distance alone, as SDL's event has it | read: SDL 3.4.22 sends on each change of the device's scroll valuators and nothing else (`SDL_x11xinput2.c`) | the distance |
+  | Windows | distance alone, as SDL's event has it | read: `WM_MOUSEWHEEL` and `WM_MOUSEHWHEEL` carry an amount (`SDL_windowsevents.c`). That the system's coasting comes as more of them is taken from its documented behaviour: the lab's Windows host has no touchpad to measure with | the distance |
+
+  The coast begins at the speed of the last 80 ms, and there is none where
+  the fingers had stopped for 50 ms or went slower than 50 points a second.
+  Not done: some X servers' drivers may send an end SDL drops, which could
+  give an X11 host the gesture too.
 - **Compatibility.** A guest that does not send `SCROLL_DEVICES` (the arm64e
   kext, a kext built before it, the option ROM, Ambrosia's module) is sent no
   `SCROLL`, and its scrolling reaches the tablet as before. One that sends it
   without `RGFX_SCROLL_DEVICE_GLIDE` (a kext built before the glide) is sent
-  `SCROLL`. A host built before the glide reads the two flags it knows and
-  sends a newer kext `SCROLL`, whose notches turn the mouse's wheel whole.
+  `SCROLL`: whole notches, and distances with no phase. One that names
+  `_GLIDE` without `RGFX_SCROLL_DEVICE_PHASES` gets its glides, no phase and no
+  coast, whose speed it would take for a distance. A host built before
+  it reads the two flags it knows and sends the newer kext `SCROLL`, whose
+  notches turn the mouse's wheel in reports.
 
 ## The resume
 
