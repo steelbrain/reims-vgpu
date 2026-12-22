@@ -429,6 +429,9 @@ and spring back, and they coast on when you lift your fingers. On X11 the VM's w
 when your fingers lift, so scrolling stops with them. Windows coasts by itself, but the guest sees
 that as more scrolling. On both, pages stop at their edge.
 
+On any host, swiping sideways scrolls sideways, but doesn't go back or forward in Safari or Chrome.
+Use their buttons, or Command-[ and Command-].
+
 ## Text your host composes doesn't reach the guest
 
 The VM's window works like a keyboard plugged into the guest. Each key you press reaches the guest

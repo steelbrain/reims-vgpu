@@ -243,6 +243,32 @@ int main()
 		check(other.up == -65536 && other.left == 65536, "and the other way");
 		check(rgfxScrollDispatch(0, INT32_MIN, 1).left == INT32_MAX, "the extreme turns without overflow");
 	}
+	// The guest is told of a gesture that goes up or down, from its first distance to its end.
+	{
+		constexpr uint32_t kNone = RGFX_SCROLL_PHASE_NONE, kBegan = RGFX_SCROLL_PHASE_BEGAN,
+		                   kChanged = RGFX_SCROLL_PHASE_CHANGED, kEnded = RGFX_SCROLL_PHASE_ENDED,
+		                   kCancelled = RGFX_SCROLL_PHASE_CANCELLED;
+		RgfxToldGesture told = {};
+		check(told.take(kBegan, -256, 100) == kBegan && told.take(kChanged, -900, 0) == kChanged &&
+		          told.take(kChanged, 0, 0) == kChanged && told.take(kEnded, 1 << 20, 1 << 24) == kEnded,
+		      "one down is told, its speed at the end no distance");
+		check(told.take(kEnded, 0, 0) == kNone, "and ends once");
+		check(told.take(kBegan, 0, 0) == kNone && told.take(kChanged, 10, 0) == kBegan &&
+		          told.take(kCancelled, 0, 0) == kCancelled,
+		      "one that starts with no distance begins with its first");
+		// Sideways it has no phase, and neither has a scroll without one or fingers at rest.
+		check(told.take(kBegan, 100, -101) == kNone && told.take(kChanged, 0, -9000) == kNone &&
+		          told.take(kEnded, 0, 0) == kNone,
+		      "one sideways is not");
+		check(told.take(kNone, 900, 0) == kNone && told.take(RGFX_SCROLL_PHASE_MAY_BEGIN, 0, 0) == kNone,
+		      "nor a scroll in no gesture");
+		// One that turns: told from where it has gone further up or down, and cancelled where it has
+		// gone more than twice as far sideways.
+		check(told.take(kBegan, 0, 256) == kNone && told.take(kChanged, 256, 0) == kBegan &&
+		          told.take(kChanged, 0, 256) == kChanged && told.take(kChanged, 0, 1) == kCancelled &&
+		          told.take(kChanged, 200, 0) == kNone && told.take(kChanged, 60, 0) == kBegan,
+		      "a turn begins and cancels it");
+	}
 	// A phase's options, and none for a phase of a newer host's.
 	check(rgfxScrollOptions(RGFX_SCROLL_PHASE_NONE, RGFX_SCROLL_PHASE_NONE) == 0 &&
 	          rgfxScrollOptions(RGFX_SCROLL_PHASE_BEGAN, RGFX_SCROLL_PHASE_NONE) == 0x10 &&

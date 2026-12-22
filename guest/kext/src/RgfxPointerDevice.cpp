@@ -30,6 +30,8 @@ RgfxPointerDevice *RgfxPointerDevice::withProvider(IOService *provider)
 	device->glideRight = {};
 	device->paceUp = {};
 	device->paceRight = {};
+	device->told = {};
+	device->momentumTold = false;
 	device->coasting = {};
 #endif
 	if (!device->init(nullptr)) {

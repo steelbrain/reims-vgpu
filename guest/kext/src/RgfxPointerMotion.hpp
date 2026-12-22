@@ -200,6 +200,45 @@ constexpr uint32_t rgfxScrollOptions(uint32_t phase, uint32_t momentum)
 }
 #endif
 
+// Which of a touchpad's gestures the guest is told of as gestures: those that go up or down. One that
+// goes more sideways than that moves pages as far, and has no phase.
+//
+// An app that knows gestures takes a sideways one for a way through its history. Safari and Chrome
+// have AppKit say how far such a swipe has come (trackSwipeEventWithOptions), and for a device of
+// ours that is one scroll event's distance, a thousandth of the way a point, and the events add up
+// to no more (measured on macOS 26.7.2, potluck job m3-max-110011; design.md, "Scrolling"). So a page
+// would lift by a hair and spring back from every swipe slower than 60 points an event.
+class RgfxToldGesture
+{
+public:
+	// The phase a step that scrolls `up` and `right`, 1/256 points, goes out with, for `phase`, the
+	// host's (RGFX_SCROLL_PHASE_*). A gesture that turns sideways ends as cancelled fingers do, and
+	// one that turns up or down begins there.
+	uint32_t take(uint32_t phase, int32_t up, int32_t right)
+	{
+		if (phase == RGFX_SCROLL_PHASE_BEGAN) {
+			gone[0] = gone[1] = 0;
+			told = false;
+		} else if (phase != RGFX_SCROLL_PHASE_CHANGED) {
+			const bool was = told;
+			told = false;
+			return was && phase >= RGFX_SCROLL_PHASE_ENDED ? phase : RGFX_SCROLL_PHASE_NONE;
+		}
+		gone[0] += up;
+		gone[1] += right;
+		// Twice as far sideways to be told no more, so that a slant does not come and go.
+		const int64_t along = gone[0] < 0 ? -gone[0] : gone[0], across = gone[1] < 0 ? -gone[1] : gone[1];
+		const bool was = told;
+		told = across <= (was ? 2 * along : along) && (along || was);
+		return told ? (was ? RGFX_SCROLL_PHASE_CHANGED : RGFX_SCROLL_PHASE_BEGAN)
+		            : (was ? RGFX_SCROLL_PHASE_CANCELLED : RGFX_SCROLL_PHASE_NONE);
+	}
+
+private:
+	int64_t gone[2];
+	bool told;
+};
+
 // POINTER_MOTION's motion, wheel and buttons (RgfxPointerMotion past its header), and on x86-64 a
 // SCROLL's sideways notches, above 0 right.
 struct RgfxMotion {

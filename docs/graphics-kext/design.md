@@ -5798,11 +5798,31 @@ instead:
   end at once, and then momentum, as a Mac's own trackpad sends it: a first
   step with the end, one at each refresh after it, and its own end. The speed
   falls to 1/e every 325 ms, to 60 points a second. Whatever ends a wheel's
-  glide ends the momentum at once, and so does any other scroll. An app goes a
-  page back by the speed a sideways gesture ends at, so the coast cannot go
-  out as more of the gesture: Safari and Chrome sprang back from every swipe
-  then (measured, 26.7.2). A host's own momentum goes out as momentum events
-  too, but only a Mac host has any, and no x86-64 guest runs on one.
+  glide ends the momentum at once, and so does any other scroll. A host's own
+  momentum goes out as momentum events too, but only a Mac host has any, and no
+  x86-64 guest runs on one.
+  Apps move on by themselves: AppKit's scroll views ran on 207 points from a
+  gesture that ended at 1500 points a second without momentum, cancelled or
+  not, and Safari 217 points past the end of a momentum cut short, as it works
+  out its own from the start of ours. Both stop at once for fingers that touch
+  the trackpad and lift (`MAY_BEGIN` and `CANCELLED`), so those follow a
+  momentum that something ended early, and a gesture's end without the coast,
+  as a press makes it (measured, 26.7.2, potluck job m3-max-110011).
+- **A sideways gesture** moves pages as far and coasts, but with no phase and
+  no momentum's (`RgfxToldGesture`), as an app that knows gestures takes it for
+  a way through its history, which could not work. Safari and Chrome ask AppKit
+  how far such a swipe has come (`trackSwipeEventWithOptions`). For a real
+  trackpad that follows the fingers. For the scroller it is one scroll event's
+  distance, a thousandth of the way a point, and the events add up to no more:
+  through scrollers of 40, 400 and 1270 counts a unit, with an event's own
+  distance as its points, double and a tenth of them, and one with a trackpad's
+  properties, at 5 to 90 points an event and 4 to 33 ms (measured, 26.7.2,
+  potluck job m3-max-110011). AppKit completed a swipe of 0.06 and dropped one
+  of 0.04, so only fingers at 60 points an event went back a page, and any
+  slower swipe lifted it by a hair and let it spring back, however far it went.
+  A gesture counts as sideways while it has
+  gone further sideways than up or down, and one told already until it has gone
+  twice as far.
 - **The device.** From a guest's `SCROLL_DEVICES` to its next reset, a
   window's scroll (`PointerLink::scroll`) is owed as a `SCROLL_STEP`, or as a
   `SCROLL` where the guest names no `RGFX_SCROLL_DEVICE_GLIDE`, and posted

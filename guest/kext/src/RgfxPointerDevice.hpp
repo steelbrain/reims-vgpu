@@ -143,12 +143,19 @@ private:
 	RgfxGlideAxis glideRight;
 	RgfxNotchPace paceUp;
 	RgfxNotchPace paceRight;
-	// One step of a gesture on the scroller, and the coast of one whose fingers lifted: a momentum's
-	// start, its steps and its end.
+	// One step of a gesture on the scroller, and the coast of one whose fingers lifted: where the
+	// guest was told of the gesture, a momentum's start, its steps and its end.
+	RgfxToldGesture told;
+	bool momentumTold;
 	RgfxCoast coasting;
 	void gesture(const RgfxScrolled &scrolled);
 	void stepCoast(uint64_t now, uint32_t momentum);
 	void endMomentum();
+	// Stops what an app has moving of itself, as fingers that touch a trackpad and lift do. AppKit
+	// coasts on from a gesture that ended at speed, cancelled or not, 207 points from 1500 a second,
+	// and Safari on macOS 26 makes its own of a momentum's start and runs 217 points past the end of
+	// one cut short. Both stop at once for this (measured on 26.7.2, potluck job m3-max-110011).
+	void touch();
 	// Hands the scroller this much more, in 1/256 point, as whole points with `options`
 	// (rgfxScrollOptions).
 	void scrollPoints(int32_t fineUp, int32_t fineRight, uint32_t options);

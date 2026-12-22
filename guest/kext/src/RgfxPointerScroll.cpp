@@ -157,10 +157,12 @@ void RgfxPointerDevice::endGlide()
 {
 	glideUp.end();
 	glideRight.end();
-	if (coasting.active()) {
-		coasting.end();
-		endMomentum();
-	}
+	if (!coasting.active())
+		return;
+	coasting.end();
+	endMomentum();
+	if (momentumTold)
+		touch();
 }
 
 void RgfxPointerDevice::gesture(const RgfxScrolled &scrolled)
@@ -168,14 +170,20 @@ void RgfxPointerDevice::gesture(const RgfxScrolled &scrolled)
 	// A gesture's points are its own: it takes no part of one the last left.
 	if (scrolled.phase == RGFX_SCROLL_PHASE_BEGAN)
 		rest[0] = rest[1] = 0;
-	const uint32_t options = rgfxScrollOptions(scrolled.phase, scrolled.momentum);
+	const uint32_t phase = told.take(scrolled.phase, scrolled.fineUp, scrolled.fineRight);
+	const bool ends = phase >= RGFX_SCROLL_PHASE_ENDED;
+	if (ends)
+		scrollPoints(0, 0, rgfxScrollOptions(phase, RGFX_SCROLL_PHASE_NONE));
 	if (!(scrolled.flags & RGFX_SCROLL_STEP_COAST)) {
-		scrollPoints(scrolled.fineUp, scrolled.fineRight, options);
+		if (ends)
+			touch();
+		scrollPoints(scrolled.fineUp, scrolled.fineRight,
+		             ends ? 0 : rgfxScrollOptions(phase, scrolled.momentum));
 		return;
 	}
 	// Its distances are the speed the fingers lifted at.
-	scrollPoints(0, 0, options);
 	const uint64_t now = nowNs();
+	momentumTold = ends;
 	coasting.start(scrolled.fineUp, scrolled.fineRight, now - kRgfxCoastLeadNs);
 	if (coasting.active())
 		stepCoast(now, RGFX_SCROLL_PHASE_BEGAN);
@@ -185,14 +193,22 @@ void RgfxPointerDevice::stepCoast(uint64_t now, uint32_t momentum)
 {
 	int32_t fine[2];
 	coasting.step(now, fine);
-	scrollPoints(fine[0], fine[1], rgfxScrollOptions(RGFX_SCROLL_PHASE_NONE, momentum));
+	scrollPoints(fine[0], fine[1],
+	             momentumTold ? rgfxScrollOptions(RGFX_SCROLL_PHASE_NONE, momentum) : 0);
 	if (!coasting.active())
 		endMomentum();
 }
 
 void RgfxPointerDevice::endMomentum()
 {
-	scrollPoints(0, 0, rgfxScrollOptions(RGFX_SCROLL_PHASE_NONE, RGFX_SCROLL_PHASE_ENDED));
+	if (momentumTold)
+		scrollPoints(0, 0, rgfxScrollOptions(RGFX_SCROLL_PHASE_NONE, RGFX_SCROLL_PHASE_ENDED));
+}
+
+void RgfxPointerDevice::touch()
+{
+	scrollPoints(0, 0, rgfxScrollOptions(RGFX_SCROLL_PHASE_MAY_BEGIN, RGFX_SCROLL_PHASE_NONE));
+	scrollPoints(0, 0, rgfxScrollOptions(RGFX_SCROLL_PHASE_CANCELLED, RGFX_SCROLL_PHASE_NONE));
 }
 
 void RgfxPointerDevice::scrollPoints(int32_t fineUp, int32_t fineRight, uint32_t options)

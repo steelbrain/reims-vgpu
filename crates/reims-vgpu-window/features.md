@@ -784,7 +784,9 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   back. A Mac's own momentum follows it. A Wayland compositor sends none, so
   the guest coasts on from the speed the fingers lifted at, until a key, a
   button, another scroll or a captured pointer ends it; fingers that had
-  stopped leave nothing to coast. On X11 and on Windows SDL's events carry
+  stopped leave nothing to coast. A sideways gesture moves pages and coasts,
+  but the guest gets it as no gesture, so a page doesn't stretch sideways and
+  a browser doesn't go back. On X11 and on Windows SDL's events carry
   the distance alone, Windows' own coasting included, and so does the guest's
   scrolling there (docs/known-issues.md; design.md, "Scrolling", has each
   host's source). On Windows this is read from the code: the lab's Windows
