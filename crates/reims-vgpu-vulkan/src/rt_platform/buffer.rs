@@ -2434,7 +2434,8 @@ fn dma_bufs(
         dma_bufs_refused(sel, 0, &why);
         return Err(too_large);
     };
-    let chunks = match crate::os::dma_bufs_of_host(at, len, granule) {
+    // No import is made again at its address yet: none names a replay's granule.
+    let chunks = match crate::os::dma_bufs_of_host(at, len, granule, None) {
         Ok(chunks) => chunks,
         Err(refusal) => {
             let why = match refusal {

@@ -28,6 +28,12 @@
 //! ([`within_limits`]), cut only where the runtime can bind the next ([`chunks`]); the runtime
 //! binds them in order behind one buffer.
 //!
+//! **Whole granules.** The runtime binds each dma-buf behind one buffer in whole granules of its
+//! own (64 KiB on RADV), so the last of several is padded to one with zeroed memory of the
+//! import's own ([`padded`]). An import that a later process makes again at its GPU address
+//! (`replay`) is bound so even where one dma-buf holds it, so that one is padded too. The pad is
+//! less than a granule an import, and the buffer over it keeps the window's length.
+//!
 //! **Costs** (measured on the same host, 2026-10-12): a udmabuf pins every page it takes,
 //! allocating those never touched (64 MiB of untouched memory in 18 ms), and keeps showing a page
 //! the file later drops. Each import the device holds adds about 0.55 µs to every submission
@@ -359,21 +365,21 @@ fn chunks<F: Clone>(runs: &[Run<F>], granule: u64, limits: Limits) -> Option<Vec
     Some(made)
 }
 
-/// [`chunks`] of `runs`, padded where they are more than one: then they come to the window's
-/// length rounded up to `granule`, as the runtime binds each chunk at a multiple of it, and the
-/// last ends with a run `pad` makes of the bytes past the window, a file of the import's own, so a
-/// GPU write past the window's end reaches nothing else. `None` where they fit no chunks, or
-/// `pad` makes none.
+/// [`chunks`] of `runs`, padded where they are more than one, or `one_too`: then they come to the
+/// window's length rounded up to `granule`, as the runtime binds each chunk at a multiple of it,
+/// and the last ends with a run `pad` makes of the bytes past the window, a file of the import's
+/// own, so a GPU write past the window's end reaches nothing else. `None` where they fit no
+/// chunks, or `pad` makes none.
 fn padded<F: Clone>(
     runs: &mut Vec<Run<F>>,
-    granule: u64,
+    (granule, one_too): (u64, bool),
     limits: Limits,
     pad: impl FnOnce(u64) -> Option<Run<F>>,
 ) -> Option<Vec<Vec<Run<F>>>> {
     let cut = chunks(runs, granule, limits)?;
     let length: u64 = runs.iter().map(|r| r.length).sum();
     let past = length.next_multiple_of(granule) - length;
-    if cut.len() == 1 || past == 0 {
+    if past == 0 || (cut.len() == 1 && !one_too) {
         return Some(cut);
     }
     runs.push(pad(past)?);
@@ -481,9 +487,17 @@ fn fits_pieces(pieces: u64, bytes: u64) -> Result<(), Refusal> {
 
 /// Dma-bufs of the `length` bytes from `first`, whole pages, each resolved through the backing
 /// table, which in order are those bytes ([`add_runs`]), cut into chunks within udmabuf's limits
-/// at multiples of `granule` from `first` (module docs).
-pub(crate) fn of_pages(first: u64, length: u64, granule: u64) -> Result<Vec<DmaBufChunk>, Refusal> {
-    of_pages_counted(first, length, granule).map(|(chunks, _)| chunks)
+/// at multiples of `granule` from `first` (module docs). Where a later process is to import the
+/// pages again at the same GPU address, `replay` is the granule the runtime binds such an import
+/// in, which is then what they are cut at, and each dma-buf is a whole number of it long, one
+/// alone too: their lengths then come to more than `length` where that is not.
+pub(crate) fn of_pages(
+    first: u64,
+    length: u64,
+    granule: u64,
+    replay: Option<u64>,
+) -> Result<Vec<DmaBufChunk>, Refusal> {
+    of_pages_counted(first, length, granule, replay).map(|(chunks, _)| chunks)
 }
 
 /// [`of_pages`], and the runs of file pages the chunks hold, the pad's among them.
@@ -491,19 +505,25 @@ fn of_pages_counted(
     first: u64,
     length: u64,
     granule: u64,
+    replay: Option<u64>,
 ) -> Result<(Vec<DmaBufChunk>, u64), Refusal> {
     let page = vm::page_size();
     let mut runs: Vec<Run<Arc<OwnedFd>>> = Vec::new();
     add_runs(&mut runs, first, length)?;
     let device = device()?;
-    let granule = granule.max(page);
+    let granule = replay.unwrap_or(granule).max(page);
+    let pads_one = replay.is_some() && !length.is_multiple_of(granule);
     let resolved = runs.len();
     within_limits(|limits| {
         // A pad an attempt before this one added goes.
         runs.truncate(resolved);
         // Runs one dma-buf takes are one chunk of them all, as `chunks` cuts them, made of the
         // runs themselves: a texture's pages, at a granule of their length, always are.
-        if !runs.is_empty() && resolved.to_u64() <= limits.pieces && length <= limits.bytes {
+        if !pads_one
+            && !runs.is_empty()
+            && resolved.to_u64() <= limits.pieces
+            && length <= limits.bytes
+        {
             let chunk = DmaBufChunk {
                 file: Arc::new(create(device, &runs)?),
                 length,
@@ -529,7 +549,7 @@ fn of_pages_counted(
                 None
             }
         };
-        let cut = padded(&mut runs, granule, limits, pad).ok_or_else(|| {
+        let cut = padded(&mut runs, (granule, pads_one), limits, pad).ok_or_else(|| {
             no_file
                 .take()
                 .map_or_else(|| refused(&runs), Refusal::NoFile)
@@ -667,6 +687,27 @@ mod tests {
         }
     }
 
+    /// Writes `byte` at `offset` of the dma-buf, through a mapping of it.
+    fn write_through(chunk: &DmaBufChunk, offset: u64, byte: u8) {
+        let length = usize::try_from(chunk.length).unwrap();
+        // SAFETY: a fresh shared mapping of the dma-buf, written once and unmapped.
+        unsafe {
+            let at = libc::mmap(
+                std::ptr::null_mut(),
+                length,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                chunk.file.as_raw_fd(),
+                0,
+            );
+            assert_ne!(at, libc::MAP_FAILED);
+            (at.cast::<u8>())
+                .add(usize::try_from(offset).unwrap())
+                .write_volatile(byte);
+            libc::munmap(at, length);
+        }
+    }
+
     /// The dma-buf's byte at `offset`, read through a mapping of it.
     fn read_through(chunk: &DmaBufChunk, offset: u64) -> u8 {
         let length = usize::try_from(chunk.length).unwrap();
@@ -794,16 +835,21 @@ mod tests {
         let pad = |length| Some(run(99, 0, length));
         let mut one = vec![run(1, 0, 0x1000)];
         assert_eq!(
-            padded(&mut one, 0x4000, limits, pad),
+            padded(&mut one, (0x4000, false), limits, pad),
             Some(vec![vec![run(1, 0, 0x1000)]])
         );
         let mut whole: Vec<_> = (0..4u32).map(|i| run(i, 0, 0x2000)).collect();
-        assert_eq!(padded(&mut whole, 0x4000, limits, pad).unwrap().len(), 2);
+        assert_eq!(
+            padded(&mut whole, (0x4000, false), limits, pad)
+                .unwrap()
+                .len(),
+            2
+        );
         assert_eq!(whole.len(), 4, "no pad");
         // Three single pages at a granule of two: two chunks, the last padded by a page.
         let mut three: Vec<_> = (0..3u32).map(|i| run(i, 0, 0x1000)).collect();
         assert_eq!(
-            padded(&mut three, 0x2000, limits, pad),
+            padded(&mut three, (0x2000, false), limits, pad),
             Some(vec![
                 vec![run(0, 0, 0x1000), run(1, 0, 0x1000)],
                 vec![run(2, 0, 0x1000), run(99, 0, 0x1000)],
@@ -811,9 +857,42 @@ mod tests {
         );
         // Five pages at two a chunk: the pad joins the last page's chunk.
         let mut five: Vec<_> = (0..5u32).map(|i| run(i, 0, 0x1000)).collect();
-        let cut = padded(&mut five, 0x2000, limits, pad).unwrap();
+        let cut = padded(&mut five, (0x2000, false), limits, pad).unwrap();
         assert_eq!(cut.iter().flatten().map(|r| r.length).sum::<u64>(), 0x6000);
         assert_eq!(cut.last().unwrap().last().unwrap().file, 99);
+    }
+
+    /// An import made again at its address is of whole granules in one dma-buf too: a window of
+    /// whole granules takes no pad, one that ends inside a granule takes one run of pad, and one
+    /// of as many runs as a dma-buf may hold is cut in two by its pad, each of whole granules
+    #[test]
+    fn a_replayed_import_is_padded_in_one_chunk_too() {
+        let limits = Limits {
+            pieces: 4,
+            bytes: 0x10000,
+        };
+        let pad = |length| Some(run(99, 0, length));
+        let mut whole = vec![run(1, 0, 0x3000), run(2, 0, 0x1000)];
+        assert_eq!(
+            padded(&mut whole, (0x4000, true), limits, |_| None),
+            Some(vec![vec![run(1, 0, 0x3000), run(2, 0, 0x1000)]]),
+            "no pad is asked for"
+        );
+        let mut short = vec![run(1, 0x7000, 0x5000)];
+        assert_eq!(
+            padded(&mut short, (0x4000, true), limits, pad),
+            Some(vec![vec![run(1, 0x7000, 0x5000), run(99, 0, 0x3000)]])
+        );
+        let mut full: Vec<_> = (0..4u32)
+            .map(|i| run(i, 0, if i < 3 { 0x2000 } else { 0x1000 }))
+            .collect();
+        assert_eq!(
+            padded(&mut full, (0x2000, true), limits, pad),
+            Some(vec![
+                vec![run(0, 0, 0x2000), run(1, 0, 0x2000), run(2, 0, 0x2000)],
+                vec![run(3, 0, 0x1000), run(99, 0, 0x1000)],
+            ])
+        );
     }
 
     /// The dma-bufs of a view show the pages the view shows, in the view's order, and a range
@@ -833,7 +912,7 @@ mod tests {
                     .write_volatile(0x10 + i as u8)
             };
         }
-        let chunks = of_pages(at + page, 2 * page, page).unwrap();
+        let chunks = of_pages(at + page, 2 * page, page, None).unwrap();
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].length, 2 * page);
         assert_eq!(read_through(&chunks[0], 0), 0x11);
@@ -847,7 +926,7 @@ mod tests {
         );
         let private = vm::anonymous(None, page, "a test's private page").unwrap();
         assert!(matches!(
-            of_pages(private, page, page),
+            of_pages(private, page, page, None),
             Err(Refusal::Unresolved)
         ));
     }
@@ -902,7 +981,7 @@ mod tests {
             );
             assert!(host.remap_shared_overwrite(to, from, page).is_ok());
         }
-        let chunks = of_pages(view.addr().to_u64(), count * page, page).unwrap();
+        let chunks = of_pages(view.addr().to_u64(), count * page, page, None).unwrap();
         assert!(chunks.len() >= 2);
         assert_eq!(chunks.iter().map(|c| c.length).sum::<u64>(), count * page);
         let mut at = 0;
@@ -1196,7 +1275,7 @@ mod tests {
         let other = TestRam::new(8);
         let view = TestView::new(&[(&ram, 16, 16), (&ram, 0, 16), (&other, 3, 2)]);
         let length = 34 * page;
-        let (chunks, runs) = of_pages_counted(view.at, length, 16 * page).unwrap();
+        let (chunks, runs) = of_pages_counted(view.at, length, 16 * page, None).unwrap();
         assert_eq!(
             (chunks.len(), runs),
             (1, 3),
@@ -1218,7 +1297,8 @@ mod tests {
             "the pages in the view's order"
         );
         drop(view);
-        let (across, runs) = of_pages_counted(ram.at + 12 * page, 8 * page, 4 * page).unwrap();
+        let (across, runs) =
+            of_pages_counted(ram.at + 12 * page, 8 * page, 4 * page, None).unwrap();
         assert_eq!(
             (across.len(), runs),
             (1, 1),
@@ -1249,12 +1329,62 @@ mod tests {
         let ram = TestRam::new(2 * n);
         let runs: Vec<(&TestRam, u64, u64)> = (0..n).map(|i| (&ram, 2 * i, 1)).collect();
         let view = TestView::new(&runs);
-        let (chunks, made) = of_pages_counted(view.at, n * page, page).unwrap();
+        let (chunks, made) = of_pages_counted(view.at, n * page, page, None).unwrap();
         assert_eq!((chunks.len(), made), (2, n), "two chunks");
         assert_eq!(
             (chunks[0].length, chunks[1].length),
             (limits.pieces * page, page)
         );
         assert_eq!(read_through(&chunks[1], 0), (2 * (n - 1)) as u8);
+        // To be made again at its address, each is of whole granules, the last padded.
+        let granule = 16 * page;
+        let (chunks, made) = of_pages_counted(view.at, n * page, page, Some(granule)).unwrap();
+        assert!(chunks.len() > 1);
+        assert_eq!(made, n + 1, "the pad is one run");
+        assert!(chunks.iter().all(|c| c.length.is_multiple_of(granule)));
+        assert_eq!(
+            chunks.iter().map(|c| c.length).sum::<u64>(),
+            (n * page).next_multiple_of(granule)
+        );
+    }
+
+    /// An import to be made again at its address, of pages that end inside a granule, is one
+    /// dma-buf padded to the granule with zeroed memory no other import and no page of the guest's
+    /// shares: a write into one import's pad shows in neither. One of whole granules is its pages
+    /// alone, and one made at any address takes no pad
+    #[test]
+    fn a_replayed_import_s_pad_is_its_own() {
+        if !udmabuf() {
+            return;
+        }
+        let page = vm::page_size();
+        let granule = 16 * page;
+        let ram = TestRam::new(32);
+        let made = |pages: u64, replay| {
+            let (mut chunks, runs) = of_pages_counted(ram.at, pages * page, page, replay).unwrap();
+            assert_eq!(chunks.len(), 1);
+            (chunks.remove(0), runs)
+        };
+        let (first, runs) = made(3, Some(granule));
+        assert_eq!((first.length, runs), (granule, 2));
+        assert_eq!(read_through(&first, 2 * page), 2, "the window's last page");
+        assert_eq!(
+            read_through(&first, 3 * page),
+            0,
+            "the pad, not the RAM's page 3"
+        );
+        let (second, _) = made(3, Some(granule));
+        write_through(&first, 3 * page, 0x5a);
+        assert_eq!(read_through(&first, 3 * page), 0x5a);
+        assert_eq!(read_through(&second, 3 * page), 0, "a pad of its own");
+        // SAFETY: a page of the test's RAM, mapped while `ram` lives.
+        let next = unsafe { vm::ptr(ram.at + 3 * page).cast::<u8>().read_volatile() };
+        assert_eq!(next, 3, "the page after the window");
+
+        let (whole, runs) = made(16, Some(granule));
+        assert_eq!((whole.length, runs), (granule, 1), "no pad");
+        assert_eq!(read_through(&whole, 15 * page), 15);
+        let (fresh, runs) = made(3, None);
+        assert_eq!((fresh.length, runs), (3 * page, 1), "no pad");
     }
 }
