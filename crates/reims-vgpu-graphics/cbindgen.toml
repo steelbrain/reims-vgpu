@@ -346,6 +346,7 @@ include = [
     "RgfxSizeAndAlign",
     "RgfxStencilDescriptor",
     "RgfxStopRequest",
+    "RgfxResumed",
     "RgfxSurfaceDownload",
     "RgfxSurfaceFacts",
     "RgfxSurfaceHoldLowered",
