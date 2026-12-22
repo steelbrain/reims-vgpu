@@ -375,7 +375,13 @@ fn report_help() -> String {
          own CPU work is what holds the app back; if the GPU's time per frame fills the time \
          between frames, the GPU is; if one of ours is near 100%, reims-vgpu is. To see which \
          app in the guest uses its CPUs, run `top -o cpu -l 2` in the guest's Terminal while \
-         it lags, and send its second sample with the zip.",
+         it lags, and send its second sample with the zip.\n\n\
+         system.txt leaves out the host name, your user ID and the displays' serial numbers, and \
+         the whole report has stand-ins for your home directory, your user name in paths, and the \
+         VM's MAC, Mac identity, USB and disk serials and environment values named TOKEN, \
+         PASSWORD or SECRET. It still names the VM, and its logs hold whatever else was written \
+         to them, a MAC or a device the VM no longer has among it, so look through the zip before \
+         posting it.",
         logs::VULKANINFO_LIMIT.as_secs(),
         logs::PACING_SPAN.as_secs()
     )

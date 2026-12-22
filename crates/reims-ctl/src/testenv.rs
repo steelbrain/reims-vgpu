@@ -12,12 +12,13 @@ use std::sync::{Mutex, MutexGuard};
 
 static LOCK: Mutex<()> = Mutex::new(());
 
-const VARS: [&str; 5] = [
+const VARS: [&str; 6] = [
     "REIMS_CTL_CONFIG_DIR",
     "REIMS_CTL_DATA_DIR",
     "REIMS_CTL_QEMU",
     "REIMS_CTL_UTIL",
     "XDG_CACHE_HOME",
+    "XDG_DOWNLOAD_DIR",
 ];
 
 /// A temporary directory holding reims-ctl's config, data and cache directories, `config`,

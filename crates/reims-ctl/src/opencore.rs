@@ -72,20 +72,35 @@ impl Config {
         Config::parse(&bytes)
     }
 
-    fn parse(bytes: &[u8]) -> Result<Config> {
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Config> {
         match plist::Value::from_reader(std::io::Cursor::new(bytes)).context("read config.plist")? {
             plist::Value::Dictionary(d) => Ok(Config(d)),
             _ => bail!("config.plist holds no dictionary"),
         }
     }
 
-    pub fn identity(&self) -> Result<Identity> {
-        let generic = self
-            .0
+    fn generic(&self) -> Option<&plist::Dictionary> {
+        self.0
             .get("PlatformInfo")
             .and_then(plist::Value::as_dictionary)
             .and_then(|p| p.get("Generic"))
             .and_then(plist::Value::as_dictionary)
+    }
+
+    /// The text at `key` of PlatformInfo > Generic, whatever else the identity lacks.
+    pub fn generic_text(&self, key: &str) -> Option<&str> {
+        self.generic()?.get(key)?.as_string()
+    }
+
+    /// PlatformInfo > Generic's ROM in hex, of any length.
+    pub fn rom_hex(&self) -> Option<String> {
+        let rom = self.generic()?.get("ROM")?.as_data()?;
+        Some(rom.iter().map(|b| format!("{b:02X}")).collect())
+    }
+
+    pub fn identity(&self) -> Result<Identity> {
+        let generic = self
+            .generic()
             .context("config.plist has no PlatformInfo > Generic")?;
         let text = |key: &str| {
             generic
