@@ -173,7 +173,7 @@ fn a_null_device_is_an_invalid_argument_where_a_status_answers() {
 #[test]
 fn a_null_device_is_an_invalid_argument_to_the_snapshot_check() {
     // SAFETY: a NULL device, which it takes.
-    let answer = unsafe { rvg_graphics_device_snapshot_check(std::ptr::null()) };
+    let answer = unsafe { rvg_graphics_device_snapshot_check(std::ptr::null(), std::ptr::null_mut(), 0) };
     assert_eq!(answer, RVG_ERR_INVALID_ARGUMENT);
 }
 
@@ -181,9 +181,12 @@ fn a_null_device_is_an_invalid_argument_to_the_snapshot_check() {
 /// preamble says for every function that answers a status
 #[test]
 fn a_null_device_is_an_invalid_argument_to_the_quiesce() {
-    // SAFETY: a NULL device, which it takes.
-    let answer = unsafe { rvg_graphics_device_quiesce(std::ptr::null_mut()) };
-    assert_eq!(answer, RVG_ERR_INVALID_ARGUMENT);
+    let mut why = [7; 4];
+    // SAFETY: a NULL device, which it takes, and 4 writable bytes.
+    let answer = unsafe {
+        rvg_graphics_device_quiesce(std::ptr::null_mut(), why.as_mut_ptr(), why.len())
+    };
+    assert_eq!((answer, why), (RVG_ERR_INVALID_ARGUMENT, [0, 7, 7, 7]));
 }
 
 /// A NULL device is RVG_ERR_INVALID_ARGUMENT from `rvg_graphics_device_unquiesce`, as the header's
@@ -202,8 +205,15 @@ fn a_null_device_is_an_invalid_argument_to_the_snapshot_save() {
     let mut data = std::ptr::null_mut();
     let mut len = 7;
     // SAFETY: a NULL device, which it takes, and live out-parameters.
-    let answer =
-        unsafe { rvg_graphics_device_snapshot_save(std::ptr::null_mut(), &mut data, &mut len) };
+    let answer = unsafe {
+        rvg_graphics_device_snapshot_save(
+            std::ptr::null_mut(),
+            &mut data,
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
     assert_eq!(
         (answer, data.is_null(), len),
         (RVG_ERR_INVALID_ARGUMENT, true, 7)
@@ -217,9 +227,32 @@ fn a_null_device_is_an_invalid_argument_to_the_snapshot_load() {
     let bytes = [0u8; 8];
     // SAFETY: a NULL device, which it takes, and 8 readable bytes.
     let answer = unsafe {
-        rvg_graphics_device_snapshot_load(std::ptr::null_mut(), bytes.as_ptr(), bytes.len())
+        rvg_graphics_device_snapshot_load(
+            std::ptr::null_mut(),
+            bytes.as_ptr(),
+            bytes.len(),
+            std::ptr::null_mut(),
+            0,
+        )
     };
     assert_eq!(answer, RVG_ERR_INVALID_ARGUMENT);
+}
+
+/// A refusal's reason is written with its NUL in the room the host gives, cut between
+/// characters where it is longer, and nothing is written into no room
+#[test]
+fn a_refusal_s_reason_is_cut_to_the_host_s_room() {
+    let written = |text: &str, room: usize| {
+        let mut why = [0x7fu8; 8];
+        write_why(text, why.as_mut_ptr().cast(), room);
+        why
+    };
+    assert_eq!(&written("abc", 8), b"abc\0\x7f\x7f\x7f\x7f");
+    assert_eq!(&written("abcdefgh", 8), b"abcdefg\0");
+    assert_eq!(&written("ab\u{e9}d", 4), b"ab\0\x7f\x7f\x7f\x7f\x7f");
+    assert_eq!(&written("abc", 1), b"\0\x7f\x7f\x7f\x7f\x7f\x7f\x7f");
+    assert_eq!(&written("abc", 0), &[0x7f; 8]);
+    write_why("abc", std::ptr::null_mut(), 8);
 }
 
 #[test]

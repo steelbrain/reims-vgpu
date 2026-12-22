@@ -377,23 +377,33 @@ static void check_snapshot(void) {
     }
     /* A NULL device is an invalid argument to each snapshot call; a device whose guest holds
      * nothing passes the check, which stops nothing. */
-    CHECK_STATUS(rvg_graphics_device_snapshot_check(NULL), RVG_ERR_INVALID_ARGUMENT);
-    CHECK_STATUS(rvg_graphics_device_quiesce(NULL), RVG_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(rvg_graphics_device_snapshot_check(NULL, NULL, 0), RVG_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(rvg_graphics_device_quiesce(NULL, NULL, 0), RVG_ERR_INVALID_ARGUMENT);
     CHECK_STATUS(rvg_graphics_device_unquiesce(NULL), RVG_ERR_INVALID_ARGUMENT);
-    CHECK_STATUS(rvg_graphics_device_snapshot_check(d), RVG_OK);
-    CHECK_STATUS(rvg_graphics_device_quiesce(d), RVG_OK);
+    /* On a GPU whose driver gives no memory again at its GPU address (NVIDIA's, KosmicKrisp), the
+     * check and the save refuse, and say so. */
+    char why[1024];
+    memset(why, 'x', sizeof why);
+    bool replays = rvg_graphics_device_snapshot_check(d, why, sizeof why) == RVG_OK;
+    CHECK((why[0] == '\0') == replays);
+    CHECK(replays || strstr(why, "cannot give a resumed VM its GPU memory again") != NULL);
+    CHECK_STATUS(rvg_graphics_device_quiesce(d, NULL, 0), RVG_OK);
     CHECK_STATUS(rvg_graphics_device_unquiesce(d), RVG_OK);
     CHECK(rvg_graphics_device_mmio_read(d, 0x000) == 0x58464752); /* MAGIC, "RGFX" */
     uint8_t *data = NULL;
     size_t len = 0;
-    CHECK_STATUS(rvg_graphics_device_snapshot_save(d, NULL, &len), RVG_ERR_INVALID_ARGUMENT);
-    CHECK_STATUS(rvg_graphics_device_snapshot_save(d, &data, NULL), RVG_ERR_INVALID_ARGUMENT);
-    CHECK_STATUS(rvg_graphics_device_snapshot_save(NULL, &data, &len), RVG_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(rvg_graphics_device_snapshot_save(d, NULL, &len, NULL, 0), RVG_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(rvg_graphics_device_snapshot_save(d, &data, NULL, NULL, 0), RVG_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(rvg_graphics_device_snapshot_save(NULL, &data, &len, NULL, 0),
+                 RVG_ERR_INVALID_ARGUMENT);
     CHECK(data == NULL && len == 0);
-    CHECK_STATUS(rvg_graphics_device_quiesce(d), RVG_OK);
-    CHECK_STATUS(rvg_graphics_device_snapshot_save(d, &data, &len), RVG_OK);
+    CHECK_STATUS(rvg_graphics_device_quiesce(d, why, sizeof why), RVG_OK);
+    CHECK(why[0] == '\0');
+    CHECK_STATUS(rvg_graphics_device_snapshot_save(d, &data, &len, why, sizeof why),
+                 replays ? RVG_OK : RVG_ERR_HOST_RESOURCES);
     CHECK_STATUS(rvg_graphics_device_unquiesce(d), RVG_OK);
-    CHECK(data != NULL && len > 0);
+    CHECK((data != NULL && len > 0) == replays);
+    CHECK((why[0] == '\0') == replays);
     CHECK(rvg_graphics_device_mmio_read(d, 0x000) == 0x58464752);
     rvg_graphics_device_release(d);
     CHECK(wait_for(&snapshot_destroyed, 1));
@@ -402,12 +412,16 @@ static void check_snapshot(void) {
     CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);
     CHECK(d != NULL);
     if (d && data && len > 0) {
-        CHECK_STATUS(rvg_graphics_device_snapshot_load(d, NULL, len), RVG_ERR_INVALID_ARGUMENT);
-        CHECK_STATUS(rvg_graphics_device_snapshot_load(NULL, data, len), RVG_ERR_INVALID_ARGUMENT);
-        CHECK_STATUS(rvg_graphics_device_snapshot_load(d, data, 0), RVG_ERR_INVALID_ARGUMENT);
-        CHECK_STATUS(rvg_graphics_device_snapshot_load(d, data, len - 1),
+        CHECK_STATUS(rvg_graphics_device_snapshot_load(d, NULL, len, NULL, 0), RVG_ERR_INVALID_ARGUMENT);
+        CHECK_STATUS(rvg_graphics_device_snapshot_load(NULL, data, len, NULL, 0),
                      RVG_ERR_INVALID_ARGUMENT);
-        CHECK_STATUS(rvg_graphics_device_snapshot_load(d, data, len), RVG_OK);
+        CHECK_STATUS(rvg_graphics_device_snapshot_load(d, data, 0, NULL, 0),
+                     RVG_ERR_INVALID_ARGUMENT);
+        CHECK_STATUS(rvg_graphics_device_snapshot_load(d, data, len - 1, why, sizeof why),
+                     RVG_ERR_INVALID_ARGUMENT);
+        CHECK(why[0] != '\0');
+        CHECK_STATUS(rvg_graphics_device_snapshot_load(d, data, len, why, sizeof why), RVG_OK);
+        CHECK(why[0] == '\0');
         CHECK(rvg_graphics_device_mmio_read(d, 0x000) == 0x58464752);
         CHECK(rvg_graphics_device_mmio_read(d, 0x010) == 0);
     }

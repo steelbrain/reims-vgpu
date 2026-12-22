@@ -653,8 +653,10 @@ is its transport:
   device's migration notifier asks the library for these refusals at the
   migration's setup (`rvg_graphics_device_snapshot_check`), before it
   quiesces the device and before QEMU writes any of the guest's RAM, so the
-  migration fails there with the library's `snapshot refused` error line and
-  the guest runs on; the save asks every refusal again. On Linux KVM,
+  migration fails there and the guest runs on; the save asks every refusal
+  again. Each refusal's reason is the migration's error (`error-desc` of
+  `query-migrate`), at every ask; the library's `snapshot refused` log line
+  comes once a process for each kind. On Linux KVM,
   reims-ctl's VMs never reach these refusals: their `-cpu` has an invariant
   TSC (`+invtsc`) and no fixed `tsc-frequency`, so KVM refuses the migration
   first.

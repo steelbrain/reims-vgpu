@@ -58,6 +58,10 @@ every call to the host are the device's, and a window's are the window's.
 - **One reference.** The host owns exactly one reference to a device; there is no retain.
 - **NULL.** A release of NULL does nothing. Elsewhere a NULL handle is `RVG_ERR_INVALID_ARGUMENT`
   where the function returns an `RvgStatus`, and ends the process where it does not.
+- **A refusal's reason.** `rvg_graphics_device_quiesce` and the three `rvg_graphics_device_snapshot_*`
+  calls that answer a status take a `why` of `why_length` bytes, which a refusal fills with its
+  reason in words, for the host to show its user (UTF-8, cut to the room, with its NUL), and any
+  other answer with the empty string. NULL takes none.
 - **Configs are borrowed** for the call, and everything they point to: the library copies what it
   keeps. There are no descriptor objects and no setters.
 
