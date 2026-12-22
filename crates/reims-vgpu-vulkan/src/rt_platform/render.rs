@@ -4990,6 +4990,34 @@ mod tests {
         finish(&commands);
         assert_eq!(all(&other), held);
 
+        // Within one buffer, over commands the copy also reads: each is written as it stood
+        // before the copy, as Metal writes them (measured: an M3 Max under macOS 27), whether the
+        // commands move up by one or down by two.
+        let (cyan, magenta) = ([0, 255, 255, 255], [255, 0, 255, 255]);
+        let scene = IcbScene::new(
+            &device,
+            &[
+                [0.0, 1.0, 0.0, 1.0],
+                [0.0, 0.0, 1.0, 1.0],
+                [1.0, 1.0, 0.0, 1.0],
+                [1.0, 1.0, 1.0, 1.0],
+                [0.0, 1.0, 1.0, 1.0],
+                [1.0, 0.0, 1.0, 1.0],
+            ],
+        );
+        for (range, to, moved) in [
+            ((0, 5), 1, [green, green, blue, yellow, white, cyan]),
+            ((2, 4), 0, [yellow, white, cyan, magenta, cyan, magenta]),
+        ] {
+            let one = make(1, 6);
+            scene.encode((&device, &made()), &kernel, &one, 6);
+            assert_eq!(all(&one), [green, blue, yellow, white, cyan, magenta]);
+            let commands = made();
+            assert_eq!(blit(&commands, vec![copied(&one, range, &one, to)]), [true]);
+            finish(&commands);
+            assert_eq!(all(&one), moved, "{range:?} to {to}");
+        }
+
         // Every command of a larger buffer, its last drawn on top.
         let mut colours = vec![[0.0, 1.0, 0.0, 1.0]; 300];
         colours[299] = [0.0, 0.0, 1.0, 1.0];
