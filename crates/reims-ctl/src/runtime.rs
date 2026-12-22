@@ -1382,22 +1382,25 @@ pub fn now_stamp(fmt: &str) -> String {
 /// the disk. An error where that can't be told ([`other_using`]).
 fn running_on_disk(vm: &Vm) -> Result<Option<String>> {
     let whether = format!("another VM runs on {}'s disk", vm.name());
-    on_its_disk(vm, &whether, |other| pid(other).is_some())
-}
-
-/// The first other VM on `vm`'s disk for which `uses` holds ([`other_using`]).
-fn on_its_disk(vm: &Vm, whether: &str, uses: impl Fn(&Vm) -> bool) -> Result<Option<String>> {
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let disk = real(&vm.disk());
-    other_using(Some(vm.name()), whether, |other| {
-        real(&other.disk()) == disk && uses(other)
+    other_using(Some(vm.name()), &whether, |other| {
+        on_disk_of(vm, other) && pid(other).is_some()
     })
 }
 
-/// Refuses a start of `vm` where another VM runs on its disk, or is suspended with the disk in
-/// use, which its guest goes on from, or with its OpenCore image or its firmware's variables,
-/// which QEMU opens for writing too.
-fn refuse_shared_disk(vm: &Vm) -> Result<()> {
+/// Whether `other`'s disk is `vm`'s.
+fn on_disk_of(vm: &Vm, other: &Vm) -> bool {
+    real(&other.disk()) == real(&vm.disk())
+}
+
+/// `p` with its links resolved, or as it is where it can't be.
+fn real(p: &Path) -> std::path::PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Refuses a start of `vm` where another VM runs on its disk, or is suspended on its disk, its
+/// OpenCore image or its firmware's variables, each of which QEMU opens for writing: a suspended
+/// VM comes back only on its files as they were ([`crate::suspend`]).
+fn refuse_shared_files(vm: &Vm) -> Result<()> {
     let (name, disk) = (vm.name(), crate::paths::tilde(&vm.disk()));
     if let Some(other) = running_on_disk(vm)? {
         bail!(
@@ -1406,10 +1409,10 @@ fn refuse_shared_disk(vm: &Vm) -> Result<()> {
         );
     }
     let whether = format!("another VM is suspended on {name}'s disk");
-    if let Some(other) = on_its_disk(vm, &whether, crate::suspend::saved)? {
+    if let Some(other) = other_suspended(vm, &whether, |other| on_disk_of(vm, other))? {
         bail!(
-            "{other} is suspended on {name}'s disk, {disk}, and would destroy it as it comes back: \
-             {}",
+            "{other} is suspended on {name}'s disk, {disk}, and can't be brought back once it \
+             changes: {}",
             crate::suspend::ways_on(&other)
         );
     }
@@ -1417,8 +1420,8 @@ fn refuse_shared_disk(vm: &Vm) -> Result<()> {
     refuse_suspended_file(vm, "firmware's variables", |q| &q.firmware_vars)
 }
 
-/// Refuses a new `vm`'s OpenCore image, which a VM's settings name by hand, where another VM runs
-/// on it: one [`crate::opencore::renew`] makes replaces the file it boots from.
+/// Refuses what would write or replace `vm`'s OpenCore image where another VM, whose settings
+/// name the same file, runs on it.
 pub fn refuse_running_image(vm: &Vm) -> Result<()> {
     if let Some(other) = running_on_image(vm)? {
         bail!(
@@ -1429,17 +1432,17 @@ pub fn refuse_running_image(vm: &Vm) -> Result<()> {
     Ok(())
 }
 
-/// Refuses what would write `vm`'s OpenCore image where another VM is suspended on it.
+/// Refuses what would write or replace `vm`'s OpenCore image where another VM is suspended on it.
 pub fn refuse_suspended_image(vm: &Vm) -> Result<()> {
     refuse_suspended_file(vm, "OpenCore image", |q| &q.opencore)
 }
 
-/// Refuses what would write `vm`'s `file`, which is its `what`, where another VM is suspended on
-/// it, which comes back only on the file as it was.
+/// Refuses what would write or replace `vm`'s `file`, which a refusal calls its `what`, where
+/// another VM is suspended on it, which comes back only on the file as it was.
 fn refuse_suspended_file(vm: &Vm, what: &str, file: fn(&Q35) -> &std::path::PathBuf) -> Result<()> {
     let name = vm.name();
     let whether = format!("another VM is suspended on {name}'s {what}");
-    if let Some(other) = on_its_file(vm, &whether, file, crate::suspend::saved)? {
+    if let Some(other) = other_suspended(vm, &whether, |other| on_file_of(vm, other, file))? {
         bail!(
             "{other} is suspended on {name}'s {what}, and can't be brought back once it changes: \
              {}",
@@ -1453,24 +1456,15 @@ fn refuse_suspended_file(vm: &Vm, what: &str, file: fn(&Q35) -> &std::path::Path
 /// ([`other_using`]).
 fn running_on_image(vm: &Vm) -> Result<Option<String>> {
     let whether = format!("another VM runs on {}'s OpenCore image", vm.name());
-    on_its_file(vm, &whether, |q| &q.opencore, |other| pid(other).is_some())
+    other_using(Some(vm.name()), &whether, |other| {
+        on_file_of(vm, other, |q| &q.opencore) && pid(other).is_some()
+    })
 }
 
-/// The first other VM on `vm`'s `file` for which `uses` holds ([`other_using`]).
-fn on_its_file(
-    vm: &Vm,
-    whether: &str,
-    file: fn(&Q35) -> &std::path::PathBuf,
-    uses: impl Fn(&Vm) -> bool,
-) -> Result<Option<String>> {
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+/// Whether `other`'s `file` is `vm`'s. An arm64 VM has none.
+fn on_file_of(vm: &Vm, other: &Vm, file: fn(&Q35) -> &std::path::PathBuf) -> bool {
     let at = |v: &Vm| v.config.q35.as_ref().map(|q| real(&v.path(file(q))));
-    let Some(ours) = at(vm) else {
-        return Ok(None);
-    };
-    other_using(Some(vm.name()), whether, |other| {
-        at(other).as_ref() == Some(&ours) && uses(other)
-    })
+    at(vm).is_some_and(|ours| at(other) == Some(ours))
 }
 
 /// The first VM in the list of VMs, but the one named `except`, for which `uses` holds, by the
@@ -1483,28 +1477,53 @@ pub fn other_using(
     whether: &str,
     uses: impl Fn(&Vm) -> bool,
 ) -> Result<Option<String>> {
+    let runs = |dir: &Path| {
+        pid_at(&crate::vm::pidfile_in(dir)).map(|p| format!("runs (pid {p}), and its settings"))
+    };
+    first_other(except, whether, runs, uses)
+}
+
+/// The first VM in the list of VMs other than `vm` that is suspended ([`crate::suspend::saved`])
+/// and for which `on` holds, as [`other_using`] finds one: an error saying it can't tell `whether`
+/// where the list can't be read, or where no VM it reads is one and a VM whose settings don't
+/// read is suspended.
+pub fn other_suspended(vm: &Vm, whether: &str, on: impl Fn(&Vm) -> bool) -> Result<Option<String>> {
+    let suspended = |dir: &Path| {
+        crate::suspend::saved_in(dir).then(|| "is suspended, and its settings".to_string())
+    };
+    first_other(Some(vm.name()), whether, suspended, |other| {
+        crate::suspend::saved(other) && on(other)
+    })
+}
+
+/// [`other_using`], where `unread` says of the directory of a VM whose settings don't read why
+/// that VM may be the one: the start of the refusal's words of it, which end that they can't be
+/// read.
+fn first_other(
+    except: Option<&str>,
+    whether: &str,
+    unread: impl Fn(&Path) -> Option<String>,
+    uses: impl Fn(&Vm) -> bool,
+) -> Result<Option<String>> {
     let reg = match crate::vm::Registry::load() {
         Ok(reg) => reg,
         Err(e) => bail!("can't tell whether {whether}: the list of VMs can't be read ({e:#})"),
     };
-    let mut unread = None;
+    let mut may_be = None;
     for e in reg.vms.iter().filter(|e| Some(e.name.as_str()) != except) {
         match Vm::load(&e.dir) {
             Ok(other) if uses(&other) => return Ok(Some(e.name.clone())),
             Ok(_) => {}
             Err(err) => {
-                if unread.is_none()
-                    && let Some(p) = pid_at(&crate::vm::pidfile_in(&e.dir))
+                if may_be.is_none()
+                    && let Some(why) = unread(&e.dir)
                 {
-                    unread = Some(format!(
-                        "{} runs (pid {p}), and its settings can't be read ({err:#})",
-                        e.name
-                    ));
+                    may_be = Some(format!("{} {why} can't be read ({err:#})", e.name));
                 }
             }
         }
     }
-    match unread {
+    match may_be {
         Some(why) => bail!("can't tell whether {whether}: {why}"),
         None => Ok(None),
     }
@@ -1567,13 +1586,13 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
     // A reims-ctl updated since it started would make the image again with its own build's
     // kexts, which don't match the installed QEMU: it leaves the VM as it is, and the start
     // after this refuses (start). So does a restore cut off part way, which changes nothing more
-    // until it is finished, and so does a suspended VM, which comes back as it was, and another
-    // VM on the files it would start on.
+    // until it is finished, and so does a suspended VM, which comes back as it was, and one that
+    // shares its files with another that runs or is suspended on them.
     if running(vm)
         || crate::update::binary_replaced().is_some()
         || crate::snapshot::cut_off(vm).is_some()
         || crate::suspend::saved(vm)
-        || refuse_shared_disk(vm).is_err()
+        || refuse_shared_files(vm).is_err()
     {
         return w;
     }
@@ -2240,7 +2259,7 @@ fn bring_back(
              which loses what was unsaved in its open apps"
         );
     }
-    refuse_shared_disk(vm)?;
+    refuse_shared_files(vm)?;
     preflight(vm, host)?;
     let ctx = Ctx {
         headless: saved.headless(),
@@ -2372,11 +2391,11 @@ fn run_qemu(
 /// What a start does with `vm` before it runs QEMU ([`start_after`]), and a script of
 /// `reims-ctl command` too ([`prepare_start`]): it refuses where this reims-ctl was updated since
 /// it started, where the VM runs, where a restore of it was cut off part way, where another VM
-/// runs on its disk, and where [`preflight`] refuses; it gives back the space its disk's image no
-/// longer uses ([`crate::compact::at_start`]); it finds its GPU's driver where the host has it
-/// now ([`refind_gpu`]), and adds `extras` for this start alone; and it trims an arm64 VM's
-/// auxiliary storage and finishes a first boot left, telling `go` how it went
-/// ([`crate::first_boot::finish`]).
+/// runs or is suspended on its files ([`refuse_shared_files`]), and where [`preflight`] refuses;
+/// it gives back the space its disk's image no longer uses ([`crate::compact::at_start`]); it
+/// finds its GPU's driver where the host has it now ([`refind_gpu`]), and adds `extras` for this
+/// start alone; and it trims an arm64 VM's auxiliary storage and finishes a first boot left,
+/// telling `go` how it went ([`crate::first_boot::finish`]).
 fn ready_to_run(
     vm: &Vm,
     host: Host,
@@ -2395,7 +2414,7 @@ fn ready_to_run(
         bail!("{} already runs (pid {p})", vm.name());
     }
     crate::snapshot::refuse_waiting(vm)?;
-    refuse_shared_disk(vm)?;
+    refuse_shared_files(vm)?;
     preflight(vm, host)?;
     // What a suspend cut off, or one it came back from, left.
     crate::suspend::tidy(vm);
@@ -4963,19 +4982,19 @@ mod tests {
     fn a_vm_does_not_start_on_what_another_is_suspended_on() {
         let env = crate::testenv::Env::new("guards-suspended");
         let mut vms = two_on_one_disk(&env);
-        assert!(refuse_shared_disk(&vms[1]).is_ok());
+        assert!(refuse_shared_files(&vms[1]).is_ok());
         std::fs::create_dir(vms[0].dir.join("suspended")).unwrap();
-        let e = format!("{:#}", refuse_shared_disk(&vms[1]).unwrap_err());
+        let e = format!("{:#}", refuse_shared_files(&vms[1]).unwrap_err());
         assert!(e.starts_with("a is suspended on b's disk"), "{e}");
         vms[1].config.disk = "its-own.img".into();
-        let e = format!("{:#}", refuse_shared_disk(&vms[1]).unwrap_err());
+        let e = format!("{:#}", refuse_shared_files(&vms[1]).unwrap_err());
         assert!(e.starts_with("a is suspended on b's OpenCore image"), "{e}");
         assert!(e.contains("reims-ctl start a --discard-suspended"), "{e}");
         let vars = vms[0].dir.join("OVMF_VARS.fd");
         let q = vms[1].config.q35.as_mut().unwrap();
         q.opencore = "its-own.qcow2".into();
         q.firmware_vars = vars;
-        let e = format!("{:#}", refuse_shared_disk(&vms[1]).unwrap_err());
+        let e = format!("{:#}", refuse_shared_files(&vms[1]).unwrap_err());
         assert!(
             e.starts_with("a is suspended on b's firmware's variables"),
             "{e}"
@@ -4984,7 +5003,7 @@ mod tests {
         let warned = prepare(&mut vms[1], &mut |s| said.push(s.to_string()));
         assert!(said.is_empty() && warned.is_empty(), "{said:?} {warned:?}");
         assert!(crate::suspend::discard(&vms[0]).unwrap());
-        assert!(refuse_shared_disk(&vms[1]).is_ok());
+        assert!(refuse_shared_files(&vms[1]).is_ok());
     }
 
     /// The guards against two VMs on one disk or one OpenCore image refuse where the list of
@@ -5039,6 +5058,31 @@ mod tests {
             );
             assert!(e.starts_with(&said), "{e}");
         }
+    }
+
+    /// A suspended VM whose settings don't read holds back a start of another, and what would
+    /// write another's OpenCore image, as which files it is suspended on can't be known; the
+    /// guards against a running VM pass it over.
+    #[test]
+    fn a_suspended_vm_whose_settings_don_t_read_holds_back_what_would_change_its_files() {
+        let env = crate::testenv::Env::new("guards-unread-suspended");
+        let vms = two_on_one_disk(&env);
+        std::fs::write(vms[0].dir.join(crate::vm::CONFIG_FILE), b"name = \n").unwrap();
+        assert!(refuse_shared_files(&vms[1]).is_ok());
+        std::fs::create_dir(vms[0].dir.join("suspended")).unwrap();
+        for (r, what) in [
+            (refuse_shared_files(&vms[1]), "disk"),
+            (refuse_suspended_image(&vms[1]), "OpenCore image"),
+        ] {
+            let e = format!("{:#}", r.unwrap_err());
+            let said = format!(
+                "can't tell whether another VM is suspended on b's {what}: a is suspended, and its \
+                 settings can't be read ("
+            );
+            assert!(e.starts_with(&said), "{e}");
+        }
+        assert_eq!(running_on_disk(&vms[1]).unwrap(), None);
+        assert_eq!(running_on_image(&vms[1]).unwrap(), None);
     }
 
     /// A stopped VM's state says why it stopped, as the last run in its QEMU log tells: the

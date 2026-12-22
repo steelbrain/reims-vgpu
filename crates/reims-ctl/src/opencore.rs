@@ -303,12 +303,11 @@ pub enum ProcessorTypeChange {
 /// Gives a stopped x86-64 VM's OpenCore image PlatformInfo > Generic > ProcessorType `value`
 /// where it has another (processor.rs), so the guest's About This Mac names the processor as
 /// `value` does from its next boot; refused while the VM runs, or another VM runs or is suspended
-/// on the same image.
-/// The value goes into a copy of the image beside it, `<image>.part`, which is read back and then
-/// renamed over the image, so a write stopped at any point leaves the image as it was, byte for
-/// byte, or the whole new one at the VM's path, and either boots. Only config.plist's own
-/// clusters change, its length kept ([`with_processor_type`]): the image's other files, its
-/// volume's tables and the qcow2's are the same.
+/// on the same image. The value goes into a copy of the image beside it, `<image>.part`, which is
+/// read back and then renamed over the image, so a write stopped at any point leaves the image as
+/// it was, byte for byte, or the whole new one at the VM's path, and either boots. Only
+/// config.plist's own clusters change, its length kept ([`with_processor_type`]): the image's other
+/// files, its volume's tables and the qcow2's are the same.
 pub fn match_processor_type(vm: &Vm, value: u16) -> Result<ProcessorTypeChange> {
     let Some(q) = vm.config.q35.as_ref() else {
         return Ok(ProcessorTypeChange::Kept);
@@ -669,8 +668,8 @@ pub fn made_for_other_graphics(vm: &Vm) -> bool {
 
 /// Replaces a stopped VM's OpenCore image with one the installed reims-util makes, presenting
 /// the same Mac, with its boot picker shown where `show_picker` says, or as the old image shows
-/// it when `None`; refused while the VM runs, or another VM runs on the same image, or
-/// is suspended on it where it is in the VM's directory. The new image is
+/// it when `None`; refused while the VM runs, while another VM runs on the same image, and,
+/// where the image is in the VM's directory, while another VM is suspended on it. The new image is
 /// made beside the old one, which stays as it was if that fails: reims-util writes it through a
 /// file of its own that it syncs and renames, and it is read back and then renamed over the old
 /// one, so a renewal stopped at any point leaves the old image or the whole new one at the VM's
@@ -729,8 +728,8 @@ fn renewal(
         .clone()
         .context("only x86-64 VMs boot OpenCore")?;
     let old = vm.path(&q.opencore);
-    // Only an image in the VM's directory is replaced: another stays, as a VM suspended on it
-    // needs.
+    // Only an image in the VM's directory is replaced: one elsewhere stays as it is, and a VM
+    // suspended on it still comes back.
     if let (Some(e), Ok(dir)) = (entry(&old), std::fs::canonicalize(&vm.dir))
         && e.starts_with(dir)
     {

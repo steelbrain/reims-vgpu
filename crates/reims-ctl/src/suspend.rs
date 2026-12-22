@@ -25,7 +25,8 @@
 //! fails keeps the state whole. For the same reason the record holds the size and the time of
 //! last change of each of the VM's files, and a start refuses a state whose files changed; and
 //! while a VM is suspended, what would change them, or its settings, is refused
-//! ([`refuse_saved`]).
+//! ([`refuse_saved`]), and so is what another VM that shares one of them would do to it: a start,
+//! a new OpenCore image, a snapshot ([`crate::runtime::other_suspended`]).
 //!
 //! **While the state is written nothing ends the VM by accident**, as the unsaved work of its open
 //! apps would go with it. The suspend holds a lock in the VM's directory ([`under_way`]), by which
@@ -183,7 +184,12 @@ impl Stamp {
 
 /// Whether `vm` is suspended: its next start brings it back.
 pub fn saved(vm: &Vm) -> bool {
-    vm.dir.join(DIR).is_dir()
+    saved_in(&vm.dir)
+}
+
+/// [`saved`], of the VM whose directory `dir` is, whether its settings read or not.
+pub fn saved_in(dir: &Path) -> bool {
+    dir.join(DIR).is_dir()
 }
 
 /// Since when `vm` is suspended, where it is.
@@ -208,8 +214,8 @@ pub fn refuse_saved(vm: &Vm, what: &str) -> Result<()> {
     );
 }
 
-/// What to do first where `other`, a suspended VM, holds up what would change its files. Its
-/// state given up is the way on where its start is refused too.
+/// The ways on where `other`, a suspended VM, holds up what would change one of its files, for the
+/// end of a refusal. Giving up its state is the one left where its own start is refused too.
 pub fn ways_on(other: &str) -> String {
     format!(
         "start and stop {other} first, or give up its suspended state and what was unsaved in its \
@@ -481,7 +487,8 @@ fn supported(vm: &Vm, host: Host) -> Result<()> {
     Ok(())
 }
 
-/// Refuses a command whose disks do not outlive its QEMU.
+/// Refuses a command whose disks do not outlive its QEMU: an installer's drive, by the id
+/// [`crate::qemu`] gives it whatever the installer is, or a disk whose writes are lost.
 fn refuse_command(name: &str, args: &[String]) -> Result<()> {
     if args.iter().any(|a| a.starts_with("id=installer,")) {
         bail!(

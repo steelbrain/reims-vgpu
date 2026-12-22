@@ -950,6 +950,19 @@ fn a_take_restore_or_delete_waits_for_a_vm_suspended_on_the_disk() {
     }
     assert!(std::fs::read(vm.disk()).unwrap() == disk);
     assert_eq!(names(&vm), ["one"]);
+    // Where its settings don't read, its files can't be told.
+    let settings = other.dir.join(crate::vm::CONFIG_FILE);
+    let good = std::fs::read(&settings).unwrap();
+    std::fs::write(&settings, b"name = \n").unwrap();
+    let e = format!("{:#}", delete(&vm, "one", &mut |_| {}).unwrap_err());
+    assert!(
+        e.starts_with(
+            "can't tell whether another VM is suspended on t's files: o is suspended, and its \
+             settings can't be read ("
+        ),
+        "{e}"
+    );
+    std::fs::write(&settings, good).unwrap();
     // Its state given up, they go on.
     assert!(crate::suspend::discard(&other).unwrap());
     delete(&vm, "one", &mut |_| {}).unwrap();

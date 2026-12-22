@@ -382,8 +382,8 @@ fn check_cancel(cancel: &AtomicBool) -> Result<()> {
 
 /// Refuses a VM that runs, or one whose own files another VM uses in place that runs, or is
 /// suspended and would not come back once they change: `what` is what to do once it is shut down.
-/// Refuses too where that can't be told: the list of VMs can't
-/// be read, or a VM whose settings don't read runs ([`runtime::other_using`]).
+/// Refuses too where that can't be told: the list of VMs can't be read, or a VM whose settings
+/// don't read runs or is suspended ([`runtime::other_using`], [`runtime::other_suspended`]).
 fn stopped(vm: &Vm, what: &str) -> Result<()> {
     let name = vm.name();
     if let Some(p) = runtime::pid(vm) {
@@ -406,9 +406,7 @@ fn stopped(vm: &Vm, what: &str) -> Result<()> {
         bail!("{other} is running on {name}'s files: shut it down first, then {what}");
     }
     let whether = format!("another VM is suspended on {name}'s files");
-    if let Some(other) = runtime::other_using(Some(name), &whether, |other| {
-        crate::suspend::saved(other) && on_ours(other)
-    })? {
+    if let Some(other) = runtime::other_suspended(vm, &whether, on_ours)? {
         bail!(
             "{other} is suspended on {name}'s files, and can't be brought back once they change: \
              {}; then {what}",

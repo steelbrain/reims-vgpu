@@ -871,7 +871,7 @@ fn a_vm_is_suspended_and_brought_back_again_and_again() {
 }
 
 /// A VM started with its installer still has it once it is ejected, until its next start: the
-/// refusal names the installer and what to do, whether the settings still have it or not
+/// refusal names the installer and what to do, whether the settings still have it or not.
 #[test]
 fn a_suspend_with_the_installer_attached_says_how_to_take_it_out() {
     let env = Env::new("suspend-installer");
