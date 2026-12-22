@@ -577,7 +577,7 @@ Probe: `oracle_caps DEVICE`. Where the x86 GPUs' answers differ from the M3's or
 | `supportsPlacementSparse` | raises (not implemented) | raises | 1 | 0 |
 | sparse tile sizes | 0x0x0 | n/r | 64x64 and up | 0x0x0, as the AMD answers: the runtime has no sparse textures, and the device info carries no tile (`crates/reims-vgpu-vulkan/src/rt_platform/answers.rs`) |
 | families | Mac2, Common1-3, Metal3; no Apple | the same | Apple1-9, Metal4 too | as AMD |
-| `supportsFeatureSet:(10002)` | 1 | 0 | 0 | 0 |
+| `supportsFeatureSet:(10002)` | 1 | 0 | 0 | 0 as measured; since then 1 for an x86-64 guest where `readWriteTextureSupport` is tier 2 (read from code) |
 | `featureProfile` (SPI) | 10002 | 10002 | 10 | 10002, the x86 Macs' (Q11); 10001 where the guest's Metal lacks the MTLArchitecture class (macOS 11 and 12) |
 | `heapTextureSizeAndAlign` alignment | 65536 | 4096 | 128 | |
 

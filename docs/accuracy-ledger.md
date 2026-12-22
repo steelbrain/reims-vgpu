@@ -320,8 +320,8 @@ second lowering, where Metal makes none. The padded 10-bit planes, `R10Unorm_X6`
 `RG10Unorm_X12` (578), are read, sampled and written through a handle or an argument buffer since
 metal2vulkan 9a44008f05, by a function lowered again while one that shaders may reach lives; the
 handle's upper half names the format, which the guest's bundle writes (`RgfxManagedLayout.hpp`).
-Work encoded before the first such plane was made reads its raw fields, where Metal's reads the
-codes (read from code). Since metal2vulkan 37c2dccc50, a view of an `RGB10A8_2P_XR10` texture in
+Work encoded while none lived, which then reaches one so, reads values Vulkan leaves undefined,
+where Metal's reads the codes (read from code). Since metal2vulkan 37c2dccc50, a view of an `RGB10A8_2P_XR10` texture in
 that format, over a texture that holds its alpha plane, is made too: it takes that plane of its
 own levels and slices. Since metal2vulkan 37fb6b7e91, so is a view in that format of a texture over a surface's two planes: it takes both planes of the surface, and rt's copies of them where it copies them. Since metal2vulkan ea3ae5c095, a texture of it over plane 0 of a two-plane
 IOSurface that is not a view of a shape's image of the surface's device cache is rt's texture over
