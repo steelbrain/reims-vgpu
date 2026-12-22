@@ -91,11 +91,31 @@ pub(crate) fn explain(
     build: &str,
     cancel: &AtomicBool,
 ) -> anyhow::Error {
+    explain_with(
+        &Client::apple(),
+        &Arc::new(TssClient::new()),
+        &crate::releases::entries(),
+        err,
+        version,
+        build,
+        cancel,
+    )
+}
+
+/// [`explain`], asking `tss` which of `older` can still be installed.
+fn explain_with(
+    client: &Client,
+    tss: &Arc<TssClient>,
+    older: &[Entry],
+    err: anyhow::Error,
+    version: &str,
+    build: &str,
+    cancel: &AtomicBool,
+) -> anyhow::Error {
     if !is_not_signed(&err) {
         return err;
     }
-    let (client, tss) = (Client::apple(), Arc::new(TssClient::new()));
-    match still_signed(&client, &tss, build, &crate::releases::entries(), cancel) {
+    match still_signed(client, tss, build, older, cancel) {
         Ok(others) => refused(
             &format!("{version} ({build})"),
             "the VM was not made",
@@ -368,6 +388,33 @@ mod tests {
             &AtomicBool::new(false),
         );
         assert!(r.unwrap().is_none());
+    }
+
+    /// A restore from an IPSW on disk that TSS refuses says what a download's refusal says.
+    #[test]
+    fn a_restore_apple_refuses_names_what_can_still_be_installed() {
+        let (cdn, (_server, tss)) = (cdn(), tss(|_, body| (200, sign(body))));
+        let refusal = anyhow::Error::from(TssError::NotSigned {
+            product: "VirtualMac2,1".into(),
+            build: "30A100 (31.0)".into(),
+            status: 94,
+            message: "This device isn't eligible for the requested build.".into(),
+        })
+        .context("the boot manifest");
+        let e = explain_with(
+            &Client::local(),
+            &tss,
+            &[entry(&cdn, "30.2", "29C10")],
+            refusal,
+            "31.0",
+            "30A100",
+            &AtomicBool::new(false),
+        );
+        assert_eq!(
+            format!("{e:#}"),
+            "Apple no longer lets macOS 31.0 (30A100) be installed, so the VM was not made. What \
+             can still be installed: the current macOS (latest) and 30.2 (29C10)"
+        );
     }
 
     /// A restore's other errors are its own.
