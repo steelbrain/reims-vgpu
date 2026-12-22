@@ -248,6 +248,8 @@ mod tests {
         dec: GraphicsDecoder<FakePlatform>,
         /// Each `CB_COMPLETE`'s command buffer and status.
         done: Arc<Mutex<Vec<(u64, u32)>>>,
+        /// The GPU start and end each gave.
+        ran: Arc<Mutex<Vec<(u64, u64)>>>,
     }
 
     fn header(kind: u32, size: usize, seqno: u64) -> RgfxMsgHeader {
@@ -268,9 +270,11 @@ mod tests {
         let mut dec = GraphicsDecoder::<FakePlatform>::new(Arc::clone(&p), region);
         dec.set_unified_memory(unified);
         let done = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&done);
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let (sink, times) = (Arc::clone(&done), Arc::clone(&ran));
         dec.set_completion_sink(Arc::new(move |record| {
             sink.lock().push((record.cb_obj_id, record.status));
+            times.lock().push((record.gpu_start_ns, record.gpu_end_ns));
         }));
         let queue = RgfxQueueCreate {
             header: header(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
@@ -297,6 +301,7 @@ mod tests {
             device,
             dec,
             done,
+            ran,
         }
     }
 
@@ -405,5 +410,47 @@ mod tests {
         assert!(r.done.lock().is_empty(), "the buffer has still to complete");
         r.p.world().complete_all(CompleteOn::Caller);
         assert_eq!(*r.done.lock(), [(100, RGFX_CB_PAGE_FAULT)]);
+    }
+
+    /// The guest's record holds its own command buffer's GPU times, with nothing of the copy's,
+    /// and comes once, at that buffer's completion.
+    #[test]
+    fn the_guest_s_gpu_times_hold_nothing_of_the_copy() {
+        let mut r = rig(false);
+        r.send(100, LENGTH);
+        let out = r.p.world().committed();
+        assert_eq!(out.len(), 2);
+        assert!(r.p.world().set_gpu_times(out[0], 10, 20));
+        assert!(r.p.world().set_gpu_times(out[1], 25, 40));
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert_eq!(*r.done.lock(), [(100, RGFX_CB_OK)]);
+        assert_eq!(*r.ran.lock(), [(25, 40)]);
+    }
+
+    /// Where the platform refuses the copy its command buffer, its encoder, its declaration or its
+    /// commit, nothing is lost: the guest's command buffer is committed alone, as with no copy, and
+    /// completes with no error.
+    #[test]
+    fn a_copy_the_platform_refuses_leaves_the_command_buffer_as_it_was() {
+        use reims_vgpu_vulkan::core::testkit::Step;
+        let raise = || Step::raise("NSInternalInconsistencyException", "scripted");
+        let refuse: [(&str, u64, Step); 6] = [
+            ("commandBuffer", 1, Step::Nil),
+            ("commandBuffer", 1, raise()),
+            ("computeCommandEncoder", 0, Step::Nil),
+            ("computeCommandEncoder", 0, raise()),
+            ("useResources:count:usage:", 0, raise()),
+            ("commit", 0, raise()),
+        ];
+        for (sel, skip, step) in refuse {
+            let mut r = rig(false);
+            r.p.script().after(sel, skip, step);
+            r.send(100, LENGTH);
+            assert_eq!(r.p.world().committed().len(), 1, "{sel}");
+            r.p.world().complete_all(CompleteOn::Caller);
+            assert_eq!(*r.done.lock(), [(100, RGFX_CB_OK)], "{sel}");
+            assert_eq!(r.dec.buffers_in_flight(), 0, "{sel}");
+            assert!(r.send(101, LENGTH).contains(&"computeCommandEncoder"));
+        }
     }
 }
