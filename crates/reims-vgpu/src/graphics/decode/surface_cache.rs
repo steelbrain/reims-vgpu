@@ -234,7 +234,7 @@
 //!   buffer, each signalling its own value: a first use after a load of a snapshot, or a
 //!   recovery of the device, fills every cache at once. No make of a command buffer under the
 //!   lock waits for a place in its queue ([`NO_MOST`], `cmdbuf::OnQueue::place`), as what gives
-//!   one back may need the lock.
+//!   one back may wait for the lock.
 //! - **Releases' pace.** A release's copy into the pages waits for its turn ([`ReleasePace`]):
 //!   until the last release's copy has landed, and as long again as that copy held the GPU has
 //!   passed, so a burst of releases leaves the GPU to other work between its copies and takes at
@@ -3282,9 +3282,10 @@ impl CarriedPages {
 /// The `maxCommandBufferCount` of the caches' own queues ([`Transfer`]): one no make reaches, as
 /// 2^32 command buffers take more memory than a host has, at over a KiB each. A queue's
 /// `commandBuffer` waits while it holds its count, made and not completed. The caches make theirs
-/// under their lock, and commit them once it is let go of ([`Commits`]); a command buffer in
-/// flight may need the lock too, in a handler, before those behind it complete. So a make that
-/// waited there might wait for good, with the lock held.
+/// under their lock, and commit them once it is let go of ([`Commits`]). One committed may need
+/// the lock too before it completes: a fill waits on the GPU for a buffer that used the cache,
+/// which may wait for an event a later buffer of the guest's signals, whose begin takes the lock.
+/// So a make that waited there might wait for good.
 const NO_MOST: u32 = u32::MAX;
 
 /// The host's transfer queue, on which every copy runs, and the event its fills signal. Each
