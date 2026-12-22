@@ -230,6 +230,13 @@ std::string rgfxVendorNameOf(const char *name);
 /// (WindowServer's compositor and Intel's video pixel processor) is in RgfxDeviceName.hpp.
 std::string rgfxMetalNameOf(const char *hostName);
 
+/// The `name` the device answers code of Metal Performance Shaders (rgfxCalledByMps,
+/// RgfxMpsCaller.hpp, which says why), on either guest: `hostName` without the words "AMD",
+/// "Intel" and "NVIDIA", taken out as rgfxMetalNameOf takes out the last two, so no letters of
+/// theirs stay in it in any case: "GeForce RTX 3090", "Radeon 780M Graphics (RADV PHOENIX)",
+/// "Iris(R) Xe Graphics (RPL-P)". "reims-graphics" where that leaves nothing but spaces.
+std::string rgfxMpsNameOf(const char *hostName);
+
 /// The MTLDeviceSPI `vendorName` an x86-64 guest's Metal device answers where the host names its
 /// GPU `hostName`: the vendor of the name it answers (rgfxVendorNameOf of rgfxMetalNameOf), "AMD"
 /// on every host, so no answer of the device's names Intel or NVIDIA.

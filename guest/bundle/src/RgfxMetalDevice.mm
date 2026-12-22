@@ -43,6 +43,7 @@
 #include "RgfxHeapSizes.hpp"
 #include "RgfxKnownPipelines.hpp"
 #include "RgfxLibraryStream.hpp"
+#include "RgfxMpsCaller.hpp"
 #include "RgfxRegion.hpp"
 #include "RgfxReplyReader.hpp"
 #include "RgfxRingWriter.hpp"
@@ -1793,18 +1794,31 @@ static NSString *rgfxHostNameOf(const RgfxCaps &caps)
 	return @"reims-graphics";
 }
 
+// The device's name for the code at `caller`, its return address (`name`, below).
+NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller)
+{
+	if (rgfxCalledByMps(caller))
+		return [NSString stringWithUTF8String:rgfxMpsNameOf(caps.name()).c_str()];
+#if defined(__x86_64__)
+	return [NSString stringWithUTF8String:rgfxMetalNameOf(caps.name()).c_str()];
+#else
+	return rgfxHostNameOf(caps);
+#endif
+}
+
 // On an x86-64 guest the x86-64 name, the kext's `model` there (rgfxMetalNameOf): "AMD - " and the
 // host's name without "Intel" and "NVIDIA", on every type of GPU: "AMD - GeForce RTX 3090",
 // "AMD - Iris(R) Xe Graphics (RPL-P)", and no prefix on a name that begins with the word AMD:
 // "AMD Radeon 780M Graphics (RADV PHOENIX)". On an arm64 guest the host's name.
+//
+// An odd behaviour, on either guest: code of Metal Performance Shaders gets another name, the
+// host's without "AMD", "Intel" and "NVIDIA" ("Radeon 780M Graphics (RADV PHOENIX)"), as MPS takes
+// the width of the GPU's SIMD groups from those words, and ours are 32 wide on every host. Under
+// "AMD" its matrix products came out as half their sums (RgfxMpsCaller.hpp). Held by checkMpsName
+// (tests/inherited_tests.mm).
 - (NSString *)name
 {
-#if defined(__x86_64__)
-	const std::string name = rgfxMetalNameOf(_caps.name());
-	return [NSString stringWithUTF8String:name.c_str()];
-#else
-	return rgfxHostNameOf(_caps);
-#endif
+	return rgfxDeviceNameFor(_caps, __builtin_return_address(0));
 }
 
 // The MTLDeviceSPI family name, from the host's name (rgfxFamilyNameOf), on either guest:

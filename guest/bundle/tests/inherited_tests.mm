@@ -19,11 +19,12 @@
 // device's nil, as the x86 Macs answer (measured: macOS 26.7.1, the AMD Radeon Pro 5300M and the
 // Intel UHD 630), and the arm64 device's set of its own; the refusals Metal answers at a URL before it reads it
 // (checkUrlRefusals); the device's `name` from the host's GPU name, on either guest
-// (checkName); and that each call Metal's device ends the process at for its argument
+// (checkName), and the other name MPS's code gets (checkMpsName); and that each call Metal's device ends the process at for its argument
 // ends it, in a process of its own (`inherited_tests --dies CASE BUNDLE`), with SIGABRT and
 // Metal's words on stderr.
 #import <Foundation/Foundation.h>
 
+#include "RgfxCaps.hpp"
 #include "reims_graphics_wire.h"
 
 #include <dlfcn.h>
@@ -306,6 +307,81 @@ void checkName(Class device, const char *bundle)
 	}
 }
 
+// The device's name for MPS's code (src/RgfxMpsCaller.hpp says why it is another): for an address in
+// an image of the system's own MPS, a nested framework's and MPSGraph's among them, the host's
+// name without "AMD", "Intel" and "NVIDIA"; for one in Metal, Core ML, Vision, Foundation or this
+// program, what `name` answers them. Each is asked twice, as the second answer is the kept one, MPS
+// first for half of the names and last for the others.
+void checkMpsName(const char *bundle)
+{
+	using Load = bool (*)(void *caps, const RgfxDeviceInfo &info);
+	using NameFor = NSString *(*)(const void *caps, const void *caller);
+	void *image = dlopen(bundle, RTLD_NOW | RTLD_NOLOAD);
+	const auto load = image ? reinterpret_cast<Load>(dlsym(image, "_ZN8RgfxCaps4loadERK14RgfxDeviceInfo")) : nullptr;
+	const auto nameFor = image ? reinterpret_cast<NameFor>(dlsym(image, "_Z17rgfxDeviceNameForRK8RgfxCapsPKv")) : nullptr;
+	if (load == nullptr || nameFor == nullptr) {
+		fail(@"the bundle exports no RgfxCaps::load or no rgfxDeviceNameFor");
+		return;
+	}
+	const struct {
+		const char *framework, *cls;
+		bool mps;
+	} callers[] = {
+	    {"MetalPerformanceShaders", "MPSKernel", true},          // MPSCore's
+	    {"MetalPerformanceShaders", "MPSNDArrayMatrixMultiplication", true},
+	    {"MetalPerformanceShaders", "MPSMatrixMultiplication", true},
+	    {"MetalPerformanceShadersGraph", "MPSGraph", true},
+	    {"Metal", "MTLTextureDescriptor", false},
+	    {"CoreML", "MLModel", false},
+	    {"Vision", "VNRequest", false},
+	    {"Foundation", "NSFileManager", false},
+	};
+	const struct {
+		const char *host, *mps, *x86;
+	} names[] = {
+	    {"AMD Radeon 780M Graphics (RADV PHOENIX)", "Radeon 780M Graphics (RADV PHOENIX)", "AMD Radeon 780M Graphics (RADV PHOENIX)"},
+	    {"NVIDIA GeForce RTX 3090", "GeForce RTX 3090", "AMD - GeForce RTX 3090"},
+	    {"Intel(R) Iris(R) Xe Graphics (RPL-P)", "Iris(R) Xe Graphics (RPL-P)", "AMD - Iris(R) Xe Graphics (RPL-P)"},
+	    {"", "reims-graphics", "AMD - reims-graphics"},
+	};
+	alignas(RgfxCaps) static uint8_t caps[sizeof(RgfxCaps)]; // loaded by the bundle's own code
+	bool forward = true;
+	for (const auto &n : names) {
+		static RgfxDeviceInfo info;
+		memset(&info, 0, sizeof(info));
+		info.version = RGFX_DEVICE_INFO_VERSION;
+		info.name_len = static_cast<uint32_t>(strlen(n.host));
+		memcpy(info.name, n.host, info.name_len);
+		if (!load(caps, info)) {
+			fail([NSString stringWithFormat:@"RgfxCaps::load refused a device info of \"%s\"", n.host]);
+			continue;
+		}
+#if defined(__x86_64__)
+		const char *others = n.x86;
+#else
+		const char *others = n.host[0] ? n.host : "reims-graphics";
+#endif
+		const size_t count = sizeof(callers) / sizeof(callers[0]);
+		for (size_t k = 0; k < 2 * count; k++) {
+			const auto &c = callers[forward ? k % count : count - 1 - k % count];
+			dlopen([NSString stringWithFormat:@"/System/Library/Frameworks/%s.framework/%s", c.framework, c.framework].UTF8String, RTLD_NOW);
+			// An address in the class's own code, not NSObject's: past its first method's start.
+			unsigned methods = 0;
+			Method *own = class_copyMethodList(objc_getClass(c.cls), &methods);
+			const uintptr_t code = methods > 0 ? reinterpret_cast<uintptr_t>(method_getImplementation(own[0])) : 0;
+			free(own);
+			const char *want = c.mps ? n.mps : others;
+			NSString *got = code != 0 ? nameFor(caps, reinterpret_cast<const void *>(code + 4)) : nil;
+			if (got == nil || strcmp(got.UTF8String, want) != 0)
+				fail([NSString stringWithFormat:@"the name of the host's \"%s\" for %s's code answers %@ (want \"%s\")",
+				                                n.host, c.cls, got, want]);
+		}
+		if (strcmp(nameFor(caps, reinterpret_cast<const void *>(&checkMpsName)).UTF8String, others) != 0)
+			fail(@"this program's code gets MPS's name");
+		forward = !forward;
+	}
+}
+
 // The device's refusals at a URL that Metal answers before it reads the URL: newArchiveWithURL:error:
 // a device without Metal 4's, and newBinaryLibraryWithOptions:url:error: of no option, "At least one
 // option must be set.", each at every URL, nil among them (measured: macOS 26.7.1, the AMD Radeon
@@ -445,6 +521,7 @@ int main(int argc, char **argv)
 		checkResidencySetAnswer(device);
 		checkUrlRefusals(device);
 		checkName(device, argv[1]);
+		checkMpsName(argv[1]);
 		for (const Death &d : kDeaths)
 			checkDies(d, argv[1]);
 		NSDictionary<NSString *, NSValue *> *ours = ownMethods(device);

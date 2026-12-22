@@ -9256,7 +9256,9 @@ Our device answers `vendorName` "AMD" on an x86-64 guest, on every host, the
 vendor of the name it answers there, which holds neither "Intel" nor "NVIDIA"
 (`rgfxMetalVendorNameOf` and `rgfxMetalNameOf` in
 `guest/bundle/src/RgfxCaps.hpp`, and the reason in
-`guest/kext/src/RgfxDeviceName.hpp`). On an arm64 guest it answers the host
+`guest/kext/src/RgfxDeviceName.hpp`; the code of Metal Performance Shaders
+alone is answered a `name` of no vendor on either guest,
+`guest/bundle/src/RgfxMpsCaller.hpp`). On an arm64 guest it answers the host
 GPU's vendor, and "AMD" for any other (`rgfxVendorNameOf`). It answers no
 Apple family short of Apple7 (`crates/reims-vgpu/src/graphics/device_info.rs`).
 So its x86-64 guests get NVIDIA's settings on every host, as the 5300M does,

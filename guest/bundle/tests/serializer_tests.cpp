@@ -41,6 +41,7 @@
 #include "RgfxIcbSlotTable.hpp"
 #include "RgfxLibraryKey.hpp"
 #include "RgfxMemoryShadow.hpp"
+#include "RgfxMpsCaller.hpp"
 #include "RgfxObjectModel.hpp"
 #include <chrono>
 #include <thread>
@@ -1141,6 +1142,53 @@ void test_metal_names()
 	info.version = RGFX_DEVICE_INFO_VERSION + 1;
 	RgfxCaps refused;
 	CHECK(!refused.load(info) && !refused.hostIntegrated());
+}
+
+// The name MPS's code gets, and the images that are MPS's: the framework, its nested ones wherever
+// they nest, and MPSGraph's; not an app's copy, nor a framework whose name begins the same.
+void test_mps_names()
+{
+	const struct { const char *host, *mps; } names[] = {
+	    {"AMD Radeon 780M Graphics (RADV PHOENIX)", "Radeon 780M Graphics (RADV PHOENIX)"},
+	    {"AMD Radeon RX 7900 XTX (RADV NAVI31)", "Radeon RX 7900 XTX (RADV NAVI31)"},
+	    {"Radeon RX 580 Series", "Radeon RX 580 Series"},
+	    {"NVIDIA GeForce RTX 3090", "GeForce RTX 3090"},
+	    {"Intel(R) Iris(R) Xe Graphics (RPL-P)", "Iris(R) Xe Graphics (RPL-P)"},
+	    {"Intel(R) UHD Graphics 630", "UHD Graphics 630"},
+	    {"Radeon (AMD) Graphics", "Radeon () Graphics"},
+	    {"AMDGPU X", "GPU X"},
+	    {"aNVIDIAmd(R) X", "X"},
+	    {"llvmpipe (LLVM 20.1.8, 256 bits)", "llvmpipe (LLVM 20.1.8, 256 bits)"},
+	    {"Apple M3 Max", "Apple M3 Max"},
+	    {"AMD", "reims-graphics"},
+	    {"Intel(R) ", "reims-graphics"},
+	    {"  ", "reims-graphics"},
+	    {"", "reims-graphics"},
+	};
+	for (const auto &c : names)
+		CHECK(rgfxMpsNameOf(c.host) == c.mps);
+	const std::string full(RGFX_DEVICE_NAME_LEN, 'G');
+	CHECK(rgfxMpsNameOf(full.c_str()) == full);
+	for (const auto &c : kMetalNameCases) {
+		std::string lower = rgfxMpsNameOf(c.host);
+		for (char &l : lower)
+			l = (l >= 'A' && l <= 'Z') ? static_cast<char>(l - 'A' + 'a') : l;
+		for (const char *word : {"amd", "intel", "nvidia"})
+			CHECK(lower.find(word) == std::string::npos);
+	}
+	const std::string system = "/System/Library/Frameworks/", mps = system + "MetalPerformanceShaders.framework/";
+	CHECK(rgfxIsMpsImage((mps + "Versions/A/MetalPerformanceShaders").c_str()));
+	CHECK(rgfxIsMpsImage((mps + "Versions/A/Frameworks/MPSCore.framework/Versions/A/MPSCore").c_str()));
+	CHECK(rgfxIsMpsImage((mps + "Frameworks/MPSNDArray.framework/MPSNDArray").c_str()));
+	CHECK(rgfxIsMpsImage((system + "MetalPerformanceShadersGraph.framework/Versions/A/MetalPerformanceShadersGraph").c_str()));
+	CHECK(!rgfxIsMpsImage((system + "MetalPerformanceShadersX.framework/X").c_str()));
+	CHECK(!rgfxIsMpsImage((system + "Metal.framework/Versions/A/Metal").c_str()));
+	CHECK(!rgfxIsMpsImage((system + "CoreML.framework/Versions/A/CoreML").c_str()));
+	CHECK(!rgfxIsMpsImage(("/Applications/A.app/Contents" + mps + "MetalPerformanceShaders").c_str()));
+	CHECK(!rgfxIsMpsImage(""));
+	CHECK(!rgfxIsMpsImage(nullptr));
+	CHECK(!rgfxCalledByMps(nullptr));
+	CHECK(!rgfxCalledByMps(reinterpret_cast<const void *>(&test_metal_names)));
 }
 
 // No answer of an x86-64 guest's device, its name or its vendor, holds "intel" or "nvidia" in any
@@ -6180,6 +6228,7 @@ int main(int argc, char **argv)
 	test_family_names();
 	test_vendor_names();
 	test_metal_names();
+	test_mps_names();
 	test_metal_answers_hold_no_vendor_word();
 	test_concurrent_compilation_task_count();
 	test_host_resource_options();

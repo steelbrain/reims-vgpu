@@ -96,15 +96,17 @@ inline bool rgfxBeginsWithPrefixWord(const uint8_t *s, size_t n)
 	return !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'));
 }
 
-// One pass over the `n` bytes at `s`, in place: each vendor word taken out, with the mark
-// directly after it, if any, and then one space, if one follows. The bytes left.
-inline size_t rgfxDropVendorWordsOnce(uint8_t *s, size_t n)
+// One pass over the `n` bytes at `s`, in place: each of `words` (lower case) taken out, in any
+// ASCII case, with the mark directly after it, if any, and then one space, if one follows. The
+// bytes left.
+template <size_t Words>
+inline size_t rgfxDropWordsOnce(uint8_t *s, size_t n, const char *const (&words)[Words])
 {
 	size_t out = 0;
 	for (size_t i = 0; i < n;) {
 		size_t word = 0;
-		for (const char *vendor : kRgfxVendorWords) {
-			if ((word = rgfxMatchAnyCase(s + i, n - i, vendor)))
+		for (const char *one : words) {
+			if ((word = rgfxMatchAnyCase(s + i, n - i, one)))
 				break;
 		}
 		if (!word) {
@@ -122,6 +124,12 @@ inline size_t rgfxDropVendorWordsOnce(uint8_t *s, size_t n)
 			i++;
 	}
 	return out;
+}
+
+// rgfxDropWordsOnce of the vendor words.
+inline size_t rgfxDropVendorWordsOnce(uint8_t *s, size_t n)
+{
+	return rgfxDropWordsOnce(s, n, kRgfxVendorWords);
 }
 
 // The x86-64 name of a host GPU whose name is the `length` bytes at `name`, cut at a NUL among

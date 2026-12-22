@@ -336,6 +336,23 @@ std::string rgfxMetalNameOf(const char *hostName)
 	return std::string(out, n);
 }
 
+std::string rgfxMpsNameOf(const char *hostName)
+{
+	uint8_t name[RGFX_DEVICE_NAME_LEN];
+	size_t n = 0;
+	while (n < sizeof(name) && hostName[n] != '\0') {
+		name[n] = static_cast<uint8_t>(hostName[n]);
+		n++;
+	}
+	for (size_t before = n + 1; n != before;) {
+		before = n;
+		n = rgfxDropWordsOnce(name, n, {"amd", "intel", "nvidia"});
+	}
+	if (std::all_of(name, name + n, [](uint8_t c) { return c == ' '; }))
+		return kRgfxNoHostName;
+	return std::string(reinterpret_cast<const char *>(name), n);
+}
+
 std::string rgfxMetalVendorNameOf(const char *hostName)
 {
 	return rgfxVendorNameOf(rgfxMetalNameOf(hostName).c_str());
