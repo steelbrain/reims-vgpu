@@ -198,7 +198,7 @@ jobs:
       # starts PipeWire daemons of its own, from the pipewire package below.
       FORK_TESTS: >-
         unit/test-cutils unit/test-dsound-ring unit/test-audio-rate unit/test-start-reserve
-        unit/test-whpx-mmio unit/test-reims-pointer qtest/intel-hda-test
+        unit/test-audio-trim unit/test-whpx-mmio unit/test-reims-pointer qtest/intel-hda-test
         qtest/virtio-pci-caps-test qtest/usb-hcd-xhci-test
         qtest/audio-pipewire-test qtest/reims-wlan-pci-test qtest/reims-bt-uart-test
     steps:
