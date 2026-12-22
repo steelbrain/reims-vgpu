@@ -329,10 +329,10 @@
 //! **Its storage textures' levels.** A function that writes or reads a `write` or `read_write`
 //! texture at a level other than the constant 0, or asks it its level count, reads what it needs
 //! of the texture's levels from words rt pushes at each dispatch or draw: the texture's level
-//! count, and for a write or read the first element of the texture's run of level elements, 16
-//! single-level storage views of its levels that set 1's storage-texture array holds past its
-//! textures. A texture of more than one level takes its run at its first such bind and holds it
-//! until it is released and its work retired; a dispatch or draw that finds every one of the
+//! count, and for a write or read the first element of the texture's run of level elements, the
+//! single-level storage views of its levels, at most 15, that set 1's storage-texture array holds
+//! past its textures. A texture of more than one level takes its run at its first such bind and
+//! holds it until it is released and its work retired; a dispatch or draw that finds every one of the
 //! 4,096 runs held is rt's refusal (`Limit::LevelElements`), which records nothing. rt counts the
 //! dispatches and draws whose push carried those words (`Metrics::level_field_commands`; a refused
 //! one counts none), and the counts line carries them as an amount, [`LEVEL_FIELD_COMMANDS_CODE`],
@@ -371,12 +371,15 @@
 //! their features (the capabilities line's `feedback_loop`). On a device without the loop, a colour
 //! read (`[[color(n)]]`) or a texture argument read only at the fragment's own pixel, of a colour
 //! the pass renders as its own input attachment, reads in place through that input attachment,
-//! with nothing copied (`Metrics::attachment_in_place_reads`, a count, no bytes), such a read
-//! after an earlier draw of the pass that Metal orders before it waiting on a by-region barrier
+//! with nothing copied (`Metrics::attachment_in_place_reads`, a count, no bytes). Such a read
+//! after an earlier draw of the pass that Metal orders before it waits on a by-region barrier
 //! inside the pass's subpass, which Metal does not record (`Metrics::in_pass_barriers`, which
-//! count in rt's barriers too); every other such read there, and on every device one of a surface
-//! plane or of a texture in place over a buffer whose linear image took no feedback usage, reads
-//! the image's shadow instead, which rt copies from the image first, copies Metal does not make
+//! count in rt's barriers too), but where the device has
+//! `VK_EXT_rasterization_order_attachment_access`: its pipelines order the read after those draws,
+//! and only the pass's first read of a colour it cleared waits on a barrier. Every other such read
+//! without the loop, and on every device one of a surface plane or of a texture in place over a
+//! buffer whose linear image took no feedback usage, reads the image's shadow instead, which rt
+//! copies from the image first, copies Metal does not make
 //! (`Metrics::attachment_read_copies`, and their bytes, `attachment_read_copy_bytes`, which count
 //! in `bytes_copied` too). The counts line carries the loop's reads, the in-place reads, their
 //! in-pass barriers and the copies as amounts, [`ATTACHMENT_LOOP_READS_CODE`],
@@ -1283,8 +1286,9 @@ pub const ATTACHMENT_IN_PLACE_READS_CODE: &str = "rt-attachment-in-place-reads";
 /// The code of the by-region barriers recorded inside a pass's rendering before a draw that reads a
 /// colour attachment at its fragments' own pixels, after earlier draws of the pass that Metal
 /// orders before it (`Metrics::in_pass_barriers`): in place through the input attachment on a
-/// device without the attachment feedback loop, or through the loop in a pass of one layer and one
-/// sample; an amount on the counts line ([`fold_metrics`]).
+/// device without the attachment feedback loop, where its pipelines don't order such a read or the
+/// pass cleared the colour, or through the loop in a pass of one layer and one sample; an amount
+/// on the counts line ([`fold_metrics`]).
 pub const IN_PASS_BARRIERS_CODE: &str = "rt-in-pass-barriers";
 
 /// The code of the declarations (`useResource:usage:`) of a read of a texture made without the
@@ -3356,8 +3360,9 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     }
 
     /// rt's answer: the device's image's own memory requirements, rounded to its buffer-image
-    /// granularity, which the guest lays its heaps out by, not Metal's. Where rt refuses (a
-    /// texture it makes none of, or `Gap::HeapTexture`, an image that takes an allocation of its
+    /// granularity, at an alignment of at least the device's `nonCoherentAtomSize`, so that no two
+    /// resources of a heap share a line of memory, which the guest lays its heaps out by, not
+    /// Metal's. Where rt refuses (a texture it makes none of, or `Gap::HeapTexture`, an image that takes an allocation of its
     /// own), the refusal is counted under its kind and raised ([`refused_raise`]), which the
     /// decoder answers the guest as refused, and the guest then lays the texture out by a bound
     /// of its own: never 0 bytes at 0, which places the texture at its neighbours' offset. A
