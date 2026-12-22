@@ -1417,9 +1417,8 @@ impl<A: Answer> PresentAnswers<A> {
         self.answer_shown(None);
     }
 
+    /// The presents shown so far answered, at a refresh of `period`, or at none.
     fn answer_shown(&self, period: Option<Duration>) {
-        #[cfg(not(target_os = "linux"))]
-        let _ = period;
         let at = (self.now)();
         let timed = log::log_enabled!(target: TIMING, log::Level::Debug);
         let summed = super::summary::on();
@@ -1427,12 +1426,14 @@ impl<A: Answer> PresentAnswers<A> {
         let mut summary = Vec::new();
         let answers: Vec<A> = {
             let mut state = self.state.lock();
-            state.refreshes += 1;
-            #[cfg(target_os = "linux")]
-            {
-                state.refresh_period = period.or(state.refresh_period);
+            if period.is_some() {
+                state.refreshes += 1;
+                state.last_refresh = Some(at);
+                #[cfg(target_os = "linux")]
+                {
+                    state.refresh_period = period;
+                }
             }
-            state.last_refresh = Some(at);
             let now = state.refreshes;
             // The latest present a draw that holds may read: those after it wait for the draw.
             let held_after = state.reading.iter().copied().min();

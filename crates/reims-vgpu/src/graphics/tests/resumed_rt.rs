@@ -4,14 +4,13 @@
 //! the guest's RAM stays, which a host saves itself.
 
 use reims_vgpu_vulkan::RtPlatform;
-use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
-use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
+use reims_vgpu_vulkan::core::platform::blit::BlitCmd;
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize, NsRange};
 
 use super::records::managed_buffer;
 use super::*;
-use crate::pool::PoolConfig;
+use crate::pool::{BLOCK_LEN, HEADROOM, PoolConfig};
 use decode::surface_pages::costs;
 
 /// How long the first device's threads have to let go of it.
@@ -210,8 +209,10 @@ impl Vm {
 /// suspended.
 #[test]
 fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
-    let page = reims_vgpu_vulkan::core::memory::PAGE_SIZE as u64;
-    let ram = costs::guest_ram(8 * page, true);
+    let page = reims_vgpu_vulkan::core::memory::PAGE_SIZE;
+    // As much RAM as the pool's headroom at least, which bounds the pool's range
+    // ([`PoolConfig::sized`]); the test uses its first pages alone.
+    let ram = costs::guest_ram(2 * HEADROOM, false);
     // SAFETY: the guest's second and third page, mapped while the test runs; nothing else writes
     // them while the test holds the slice, no command of the GPU's in flight.
     let cpu =
@@ -227,8 +228,6 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
         return;
     }
     drop(gpu);
-    let piece = vm.pieces.recv_timeout(Duration::from_secs(60));
-    vm.device.pool_added(piece.unwrap()).unwrap();
     let offered = [RGFX_REG_FEATURES_LO, RGFX_REG_FEATURES_HI];
     let offered = offered.map(|register| vm.device.mmio_read(register.into()));
     let wanted = u64::from(RGFX_FEATURE_SURFACE_PAGES | RGFX_FEATURE_SURFACE_CACHE)
@@ -241,6 +240,12 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
     let taken = wanted & (u64::from(offered[1]) << 32 | u64::from(offered[0]));
     (vm.device).mmio_write(RGFX_REG_DRIVER_FEATURES_LO.into(), taken as u32);
     (vm.device).mmio_write(RGFX_REG_DRIVER_FEATURES_HI.into(), (taken >> 32) as u32);
+    // The take of `POOL` asks for the headroom's pieces, which the save then holds.
+    assert_ne!(taken & RGFX_FEATURE_POOL, 0, "the pool is offered");
+    for _ in 0..HEADROOM / BLOCK_LEN {
+        let piece = vm.pieces.recv_timeout(Duration::from_secs(10)).unwrap();
+        vm.device.pool_added(piece).unwrap();
+    }
     (vm.device).mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
 
     vm.send(resource_id_chunk(1, 0));
@@ -273,10 +278,8 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
         vm.send(managed_buffer(UNWRITTEN, SHARED, block + 0x4000));
     }
     vm.settled();
-    assert_eq!(
-        vm.device.decoder_object_count(),
-        if at_copy { 4 } else { 5 }
-    );
+    let objects = if at_copy { 4 } else { 5 };
+    assert_eq!(vm.device.decoder_object_count(), objects);
 
     vm.fill(PRIVATE, 0..LENGTH, 0x55);
     vm.fill(MANAGED, 0x800..LENGTH, 0x33);

@@ -1643,6 +1643,9 @@ pub struct GraphicsDecoder<P: Platform> {
     /// The context (the process) of the message being carried out, whose objects alone it may
     /// name ([`Self::named`]); `None` names any (the decoder's own tests).
     context: Option<u32>,
+    /// Whether the message makes an object again as a snapshot loads
+    /// ([`Self::making_again`]).
+    making_again: bool,
     /// The message's views of the tables it named objects in, one a context.
     views: RefCell<Vec<View<P>>>,
     /// The commit order's mark at the command buffer's begin ([`Sequencer::mark`]).
@@ -2024,6 +2027,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             shared,
             sinks,
             context,
+            making_again: false,
             views: RefCell::new(Vec::new()),
             mark: Cell::new(None),
             ranges: Cell::new(None),
@@ -2060,6 +2064,19 @@ impl<P: Platform> GraphicsDecoder<P> {
             handed_off: RefCell::new(Vec::new()),
             events_walked: Cell::new(0),
         }
+    }
+
+    /// The handle, for the messages that made a guest's objects, carried out again as a snapshot
+    /// loads: the blocks one names were its process's as it first came, and the process may have
+    /// given them back since, with the object still in them.
+    pub(crate) fn making_again(mut self) -> Self {
+        self.making_again = true;
+        self
+    }
+
+    /// The process whose blocks alone the message may name; `None` for any's.
+    fn holder(&self) -> Option<u32> {
+        self.context.filter(|_| !self.making_again)
     }
 
     /// A handle on this decoder's state for chunks of its message's command buffer walked on
@@ -4107,12 +4124,12 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// Whether `len` bytes at region offset `offset` lie in one block the current context holds
-    /// (`BLOCK_GRANT`, [`Region::held_by`]). With no context set (the decoder's own tests), in the
-    /// processes' part of the region, where the kext places their blocks: past the control rings,
-    /// the device-info blob and the scanout ([`RGFX_CONTEXT_ALLOCATIONS_OFFSET`]), before the
-    /// cursor's span at the end.
+    /// (`BLOCK_GRANT`, [`Region::held_by`]). With no context set (the decoder's own tests), or as
+    /// an object is made again ([`Self::making_again`]), in the processes' part of the region,
+    /// where the kext places their blocks: past the control rings, the device-info blob and the
+    /// scanout ([`RGFX_CONTEXT_ALLOCATIONS_OFFSET`]), before the cursor's span at the end.
     fn in_own_block(&self, offset: u64, len: u64) -> bool {
-        match self.context {
+        match self.holder() {
             Some(context) => self.region.held_by(context, offset, len),
             None => {
                 let end = self.region.size().saturating_sub(RGFX_CURSOR_SPAN);
@@ -4129,17 +4146,18 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// the platform makes as one, outside every block: another process's block is never named
     /// for it, whatever address its guest picked), or a block of the host's pick, which has no
     /// number (the testkit platform's, which keeps every pin). With no current context (the
-    /// decoder's own tests), a block any context holds.
+    /// decoder's own tests), or as an object is made again ([`Self::making_again`]), a block any
+    /// context holds.
     pub(super) fn pin_block(&self, pin: Option<u64>, length: u64) -> Option<u64> {
         let (ledger, pin) = (self.shared.private.get()?, pin?);
-        ledger.block_of(self.context, pin, length).map(BlockId::get)
+        ledger.block_of(self.holder(), pin, length).map(BlockId::get)
     }
 
     /// The `count` records of `stride` bytes from region offset `offset`, where they lie in one
     /// block the current context holds ([`Self::in_own_block`]), each with its first `taken`
     /// words swapped for 0 as it is copied ([`Region::take_records`]).
     fn take_own(&self, offset: u64, stride: u64, count: u64, taken: usize) -> Option<Vec<u8>> {
-        match self.context {
+        match self.holder() {
             Some(context) => self
                 .region
                 .take_records_held(context, offset, stride, count, taken),

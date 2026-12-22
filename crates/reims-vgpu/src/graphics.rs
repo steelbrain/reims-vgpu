@@ -5014,7 +5014,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// Carries out `message` of `rec`, which made one of the guest's objects or changed it, posting
     /// no answer to the guest. Err: why it was not.
     fn replay_message(&self, rec: &snapshot::LogRecord, message: &[u8]) -> Result<(), String> {
-        let mut decoder = self.decoders.sender(Some(rec.context), Sinks::default());
+        let decoder = self.decoders.sender(Some(rec.context), Sinks::default());
+        let mut decoder = decoder.making_again();
         match decode::record::type_of(message) {
             RGFX_CMD_RENDER_PIPELINE_CREATE
             | RGFX_CMD_MESH_RENDER_PIPELINE_CREATE
