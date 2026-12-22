@@ -4602,7 +4602,8 @@ lacks the patch.
   Linux host was at hand, and 15.6.1 under TCG.
 - **What failed there, and why.** Neither failure is Ambrosia's.
   - 14.6.1 under TCG at two displays drew nothing in two of its four boots,
-    nor in a fifth on the M3 (m3-max-109544): WindowServer logged `Timeout: expect: 2 current: 0` and went on without a
+    nor in a fifth on the M3 (m3-max-109544): WindowServer logged
+    `Timeout: expect: 2 current: 0` and went on without a
     display. It waits 30 s for its displays, and macOS registers the kexts of
     the auxiliary collection, ReimsGraphics among them, only once its
     `kernelmanagerd` asks, after checks of its own that took about 49 s in the
@@ -4610,6 +4611,9 @@ lacks the patch.
     take under a second of it. One display has the same limit. 0.1.3 with the
     keys copied passed the three boots alternated with those (m3-max-109431),
     but one of its earlier boots had failed in the same way (m3-max-36607).
+    ReimsGraphics now ends such a WindowServer once, and the guest shows its
+    login window (graphics-kext/design.md, "Multiple displays"). With it, one
+    of six such boots missed its displays and got them back (m3-max-109754).
   - The first boots of 14.6.1 and 26.6.2 under HVF at one display failed the
     script's frame checks: 14.6.1 dropped its first 465 frames within 1.5 s,
     and 26.6.2 stood still once for 9.8 s. Each was translating hundreds of
