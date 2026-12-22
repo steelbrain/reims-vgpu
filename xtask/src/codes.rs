@@ -55,6 +55,9 @@ const CRATES: [&str; 6] = [
 /// The file of the count API, whose own functions pass codes on to each other.
 const API_HOME: &str = "crates/reims-vgpu-vulkan/src/answer.rs";
 
+/// The fields of a `...Codes` struct that hold no code: `MadeCodes`' says how its kind is made.
+const NO_CODES: [&str; 1] = ["addressed"];
+
 /// The functions of [`API_HOME`] whose calls of the API are the API's own.
 const API_OWN: [&str; 8] = [
     "count_kind",
@@ -1323,7 +1326,8 @@ impl<'t> Register<'t> {
                     let Some(k) = (a..b).find(|&k| code[k] == b':') else {
                         continue;
                     };
-                    if code.get(k + 1) == Some(&b':') {
+                    let field = s.text(a, k);
+                    if code.get(k + 1) == Some(&b':') || NO_CODES.contains(&field.trim()) {
                         continue;
                     }
                     self.argument(si, k + 1, b, f, &name);
@@ -2715,6 +2719,7 @@ mod tests {
 const MADE: MadeCodes = MadeCodes {
     made: "f-made",
     live_most: "f-made-live-most",
+    addressed: false,
 };
 
 /// Counted with no lock.
