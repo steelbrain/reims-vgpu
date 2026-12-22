@@ -1663,7 +1663,7 @@ newAccelerationStructureWithSize:resourceIndex: unsupported  ray tracing
 replaceBackingWithRanges:readOnly: metal raises an unrecognized selector, as Metal's base heap does: it sends itself doesNotRecognizeSelector: (unmeasured: _MTLHeap, macOS 27.0.1)
 unfilteredResourceOptions implemented
 [RgfxIOSurfaceTexture]
-canGenerateMipmapLevels absent %spi-neither
+@x86_64 canGenerateMipmapLevels absent %spi-neither
 compressionMetadata absent %spi-neither (asked, tools/oracle/oracle_spi_members.m ask)
 generateMipmapLevel:slice: absent %spi-neither
 gpuAddress implemented
@@ -1913,7 +1913,8 @@ setEnableBarrier: absent %spi-neither (asked, tools/oracle/oracle_spi_members.m 
 supportsRollback metal NO, as Metal's base shared event answers (unmeasured: _MTLSharedEvent, macOS 27.0.1; %spi-answers)
 [RgfxTexture]
 allocationID implemented
-canGenerateMipmapLevels absent %spi-neither
+@arm64 canGenerateMipmapLevels metal NO even for mipmapped RGBA8 render targets, as on the M4 Pro (measured, macOS 27.2.1), including after an explicit generateMipmapsForTexture:
+@x86_64 canGenerateMipmapLevels absent %spi-neither
 colorSpaceConversionMatrix metal 0, as Metal's base resource answers (unmeasured: _MTLResource, macOS 27.0.1) and both x86 Macs' textures answer (%spi-answers): the device converts no colour space
 compressionFeedback metal 0, as Metal's IOAccel texture answers (unmeasured: MTLIOAccelTexture, macOS 27.0.1) and both x86 Macs' textures answer (%spi-answers): the device compresses no texture
 compressionFootprint metal 0, as Metal's base resource answers (unmeasured: _MTLResource, macOS 27.0.1) and both x86 Macs' textures answer (%spi-answers): the device compresses no texture

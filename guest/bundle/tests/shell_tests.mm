@@ -20950,6 +20950,19 @@ void test_texture_framebuffer_only()
 	}
 }
 
+// The Apple GPU's texture answers NO even with a full mip chain. The x86 Macs' textures
+// lack the selector. A view and a texture over an IOSurface give the same answer.
+void checkMipGenerationQuery(id<MTLTexture> texture)
+{
+	SEL query = NSSelectorFromString(@"canGenerateMipmapLevels");
+#if defined(__arm64__)
+	CHECK([texture respondsToSelector:query]);
+	CHECK(!((BOOL (*)(id, SEL))objc_msgSend)(texture, query));
+#else
+	CHECK(![texture respondsToSelector:query]);
+#endif
+}
+
 // A texture answers isDrawable from the private isDrawable of the descriptor it was made from, which
 // a CAMetalLayer sets on its drawables' descriptors: YES for a drawable's texture, NO for every
 // texture an app makes, over an IOSurface and over none; and a view answers its texture's. Metal's
@@ -21017,6 +21030,8 @@ void test_texture_is_drawable()
 		RgfxIOSurfaceTexture *plainSurface = overSurface();
 		CHECK(plain != nil && !drawable(plain));
 		CHECK(plainSurface != nil && !drawable(plainSurface));
+		checkMipGenerationQuery(plain);
+		checkMipGenerationQuery(plainSurface);
 		viewsAnswer(plain, false);
 		viewsAnswer(plainSurface, false);
 		drainRing(fx.ring);
@@ -21224,6 +21239,7 @@ void test_texture_views()
 	                                               device:nil
 	                                           serializer:&fx.ser];
 	CHECK(tex != nil && tex.mipmapLevelCount == 7);
+	checkMipGenerationQuery(tex);
 	drainRing(fx.ring);
 
 	// In a format alone: the whole texture in its type.
@@ -21232,6 +21248,7 @@ void test_texture_views()
 	CHECK(srgb.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB);
 	CHECK(srgb.textureType == MTLTextureType2DArray && srgb.width == 64 && srgb.height == 32);
 	CHECK(srgb.mipmapLevelCount == 7 && srgb.arrayLength == 4 && srgb.usage == 0x17);
+	checkMipGenerationQuery(srgb);
 	CHECK(srgb.parentRelativeLevel == 0 && srgb.parentRelativeSlice == 0);
 	CHECK(srgb.storageMode == MTLStorageModePrivate);
 	CHECK(srgb.gpuResourceID._impl != 0 && srgb.gpuResourceID._impl != tex.gpuResourceID._impl);
@@ -21247,6 +21264,7 @@ void test_texture_views()
 	                                                  slices:NSMakeRange(2, 1)];
 	CHECK(face != nil && face.textureType == MTLTextureType2D);
 	CHECK(face.width == 32 && face.height == 16 && face.mipmapLevelCount == 2);
+	checkMipGenerationQuery(face);
 	CHECK(face.arrayLength == 1 && face.parentRelativeLevel == 1 && face.parentRelativeSlice == 2);
 	m = expectMessage<RgfxTextureView>(fx.ring, RGFX_CMD_TEXTURE_VIEW);
 	CHECK(m.flags == RGFX_TEXTURE_VIEW_SUBRANGE && m.texture_type == MTLTextureType2D);
