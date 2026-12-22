@@ -5289,7 +5289,9 @@ What the user gets is the login window, on every display, in place of a black
 screen: the restarted WindowServer finds every service registered (14.6.1 at
 two displays, m3-max-109636, its WindowServer ended by hand). macOS logs the
 session out with it, so a guest that logs in by itself asks for the password
-once in such a boot. That WindowServer also takes the services as they are, not
+once in such a boot. Someone who used that boot through screen sharing alone
+in its first half minute loses the apps they had open: the kext has no public
+way to tell a session in use from one nobody sees. That WindowServer also takes the services as they are, not
 in the window's order, and in that boot display 1 was the main display.
 
 **The option ROM** drives display 0 alone, unchanged: it takes no feature, so
