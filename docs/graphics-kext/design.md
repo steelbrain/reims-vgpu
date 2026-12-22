@@ -5285,14 +5285,22 @@ registrations finds the services and is never ended, and at most one is ended
 a boot, with one line in the kernel's log. The signal is `proc_signal`, of the
 kernel's public interface.
 
-What the user gets is the login window, on every display, in place of a black
-screen: the restarted WindowServer finds every service registered (14.6.1 at
-two displays, m3-max-109636, its WindowServer ended by hand). macOS logs the
-session out with it, so a guest that logs in by itself asks for the password
-once in such a boot. Someone who used that boot through screen sharing alone
-in its first half minute loses the apps they had open: the kext has no public
-way to tell a session in use from one nobody sees. That WindowServer also takes the services as they are, not
-in the window's order, and in that boot display 1 was the main display.
+What the user gets is the login window in place of a black screen. In a 14.6.1
+boot under TCG at two displays (m3-max-109754) the kext started 72 seconds
+after QEMU and ended WindowServer about 31 seconds after its displays had
+registered; both displays drew from 156 seconds on, and pointer and keyboard
+worked once the password was typed. Under HVF, 14.6.1 at two displays and
+27.0.1 at one had their displays from the start, and nothing was ended
+(m3-max-109753).
+
+A guest that logs in by itself asks for the password in such a boot: that
+login had begun under the first WindowServer, the second one exited by itself
+as loginwindow went on with it, and loginwindow then logged the session out
+and started afresh. Someone who used that boot through screen sharing alone in
+its first half minute loses the apps they had open: the kext has no public way
+to tell a session in use from one nobody sees. The new WindowServer takes the
+services as they are, not in the window's order, so at two displays display 1
+was the main one in both such boots seen (m3-max-109636 and m3-max-109754).
 
 **The option ROM** drives display 0 alone, unchanged: it takes no feature, so
 it sees one display, and its GOP framebuffer lies in display 0's room. Its
