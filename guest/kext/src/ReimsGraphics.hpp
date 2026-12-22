@@ -906,6 +906,9 @@ private:
 	// The host asked the guest to shut down (RGFX_EVT_STOP_REQUEST): publishes, once a boot, the
 	// service RgfxGate's launchd job matches (RgfxStopRequest.hpp).
 	void stopRequested();
+	// The VM was suspended and has come back (RGFX_EVT_RESUMED): the guest's wall clock is set
+	// from the machine's (RgfxResumed.hpp).
+	void resumed();
 	static void movePointer(thread_call_param_t self, thread_call_param_t);
 	// Each driven display's rectangle in WindowServer's global space that the host may be told,
 	// by display id (`placed`): on x86-64 each framebuffer's bounding rectangle, where WindowServer

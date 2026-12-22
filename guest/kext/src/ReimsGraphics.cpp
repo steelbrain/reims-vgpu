@@ -16,6 +16,7 @@
 #include "RgfxPipeColor.hpp"
 #include "RgfxPointerDevice.hpp"
 #include "RgfxRegionMapping.hpp"
+#include "RgfxResumed.hpp"
 #include "RgfxRingPosts.hpp"
 #include "RgfxStopRequest.hpp"
 #include "RgfxSurfaceHold.hpp"
@@ -1350,6 +1351,10 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		// The host asks the guest to shut down (RgfxStopRequest.hpp).
 		stopRequested();
 		return;
+	case RGFX_EVT_RESUMED:
+		// The VM was suspended and has come back: the guest's wall clock is set (RgfxResumed.hpp).
+		resumed();
+		return;
 	default:
 		// The creates' and queries' answers, a POOL_TAKE's POOL_BLOCK, a PRIVATE_TAKE's
 		// PRIVATE_BLOCK, and a VT_MESSAGE's VT_STATUS (RgfxVtService.hpp): each for the
@@ -1358,6 +1363,23 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 			answerLifecycle(type, seqno, payload, size);
 		return;
 	}
+}
+
+// The host resumed the VM: has RgfxGate set the wall clock from the machine's clock, once for each
+// event (RgfxResumed.hpp). On the work loop's thread, as every event is taken.
+void ReimsGraphics::resumed()
+{
+	OSDictionary *match = IOService::serviceMatching("RgfxGate");
+	IOService *gate = match ? IOService::copyMatchingService(match) : nullptr;
+	OSSafeReleaseNULL(match);
+	const IOReturn set = gate ? gate->callPlatformFunction(kRgfxResumedFunction, false, nullptr,
+	                                                       nullptr, nullptr, nullptr)
+	                          : kIOReturnNoDevice;
+	OSSafeReleaseNULL(gate);
+	IOLog("ReimsGraphics: the VM was suspended and has come back: %s (0x%x)\n",
+	      set == kIOReturnSuccess ? "the clock is set from the machine's"
+	                              : "the clock is not set, and is behind until the time service sets it",
+	      set);
 }
 
 // The host asked the guest to shut down: the first request of a boot, where the kext took

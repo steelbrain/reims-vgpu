@@ -176,6 +176,7 @@ TESTS = $(BUILD)/tests/spans_test $(BUILD)/tests/blocks_test $(BUILD)/tests/surf
 	$(BUILD)/tests/lifecycle_answers_test $(BUILD)/tests/lifecycle_answers_arm64_test \
 	$(BUILD)/tests/wire_sizes_test $(BUILD)/tests/start_order_test $(BUILD)/tests/surface_hold_test \
 	$(BUILD)/tests/surface_hold_arm64_test $(BUILD)/tests/gpu_time_test $(BUILD)/tests/stop_request_test \
+	$(BUILD)/tests/resumed_test \
 	$(BUILD)/tests/pass_wanted_test $(BUILD)/tests/ring_posts_test
 
 $(BUILD)/tests/%: tests/%.cpp $(HEADERS) ../../crates/reims-vgpu-graphics/include/reims_graphics_wire.h Makefile
@@ -236,6 +237,12 @@ $(BUILD)/tests/video_codecs_arm64_test: tests/video_codecs_test.cpp $(HEADERS) .
 # The stop request's service (RgfxStopRequest.hpp), checked against the class and its make in
 # src/, which the test reads from RGFX_KEXT_SRC as it runs.
 $(BUILD)/tests/stop_request_test: tests/stop_request_test.cpp $(HEADERS) src/ReimsGraphics.cpp ../../crates/reims-vgpu-graphics/include/reims_graphics_wire.h Makefile
+	@mkdir -p $(@D)
+	xcrun clang++ -std=c++17 -Wall -Wextra -Werror '-DRGFX_KEXT_SRC="$(CURDIR)/src"' -Isrc -I../../crates/reims-vgpu-graphics/include $< -o $@
+
+# The resume's event (RgfxResumed.hpp), checked against its handler in src/ and the function
+# RgfxGate answers, which the test reads from RGFX_KEXT_SRC as it runs.
+$(BUILD)/tests/resumed_test: tests/resumed_test.cpp $(HEADERS) src/ReimsGraphics.cpp ../rgfxgate/src/RgfxGate.cpp ../../crates/reims-vgpu-graphics/include/reims_graphics_wire.h Makefile
 	@mkdir -p $(@D)
 	xcrun clang++ -std=c++17 -Wall -Wextra -Werror '-DRGFX_KEXT_SRC="$(CURDIR)/src"' -Isrc -I../../crates/reims-vgpu-graphics/include $< -o $@
 

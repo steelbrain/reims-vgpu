@@ -2369,7 +2369,7 @@ sit in BAR0 from 0x800.
 | 0x040 | `DOORBELL_PAGE_BIND` | WO | under `DOORBELL_PAGES`, binds doorbell page `value & 0xff` of BAR4 to context `value >> 8`, or unbinds it for context 0 ("BAR4: the doorbell pages", below); a reset unbinds every page; reads 0 |
 | 0x054 | `GUEST_BUNDLE` | WO | what the accelerator found of its Metal bundle as WindowServer opened the display, once a boot ("The guest's bundle, told to the host", below); reads 0, and a host that does not know it ignores the write |
 | 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below): bit 0, `SHARED_TEXTURE_NAMES` ("Shared textures across processes"), used with no take; bit 2, `SURFACE_HOLD` ("The surface hold"), taken in `DRIVER_FEATURES_EXT`; bit 3, `DISPLAY_RATE` ("Display"), taken in `DRIVER_FEATURES_EXT`; bit 5, `STOP_REQUEST` ("The stop request"), taken in `DRIVER_FEATURES_EXT`; bit 6, `QUEUE_COUNT` ("Command buffers in flight"), taken in `DRIVER_FEATURES_EXT`; bit 7, `TEXTURE_CREATOR` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 1 is never offered nor reused (the hold with its word in the block's header, which hosts and kexts built before the word moved offer and take); a write is ignored |
-| 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken (bit 2, `SURFACE_HOLD`; bit 3, `DISPLAY_RATE`; bit 5, `STOP_REQUEST`; bit 6, `QUEUE_COUNT`; bit 7, `TEXTURE_CREATOR`); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
+| 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken (bit 2, `SURFACE_HOLD`; bit 3, `DISPLAY_RATE`; bit 5, `STOP_REQUEST`; bit 6, `QUEUE_COUNT`; bit 7, `TEXTURE_CREATOR`; bit 8, `RESUMED`); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
 
 **The wire's version.** `VERSION` reads `RGFX_VERSION`
 (`crates/reims-vgpu-graphics/src/wire.rs`), the version of the wire the host
@@ -2575,7 +2575,11 @@ only where no negotiation can carry it.
   kexts take it and pass it to the bundle as their feature bit 1 << 25
   `TextureCreator`. A kext built before it, or one on a host before it, takes
   nothing, and its bundle sends today's bytes: no record, and
-  `TEXTURE_DID_MODIFY_DATA` for a mipmapped texture alone.
+  `TEXTURE_DID_MODIFY_DATA` for a mipmapped texture alone. Bit 72,
+  `FEATURES_EXT`'s bit 8, is `RESUMED`, taken: the host tells the guest with a
+  `RESUMED` event that its VM was suspended and has come back ("The resume",
+  below). Every host offers it; the x86-64 kext takes it, and the arm64e kext
+  does not.
 - **The surface hold.** A host whose GPU shares the CPU's memory may make an
   image in place over guest pages it imports by their pointer (metal2vulkan's
   runtime does, over a host-memory import on a device of one memory) by
@@ -4147,6 +4151,7 @@ stage 2.
 | 0x106 | `SCROLL` | notches_up i32, notches_right i32, fine_up i32, fine_right i32 (1/256 point); only to a guest whose `SCROLL_DEVICES` named its wheel ("Scrolling") |
 | 0x107 | `POINTER_LOOK` | display u32, a reserved u32: the host's pointer moved the tablet while the guest hides its cursor; only to a guest whose `HIDDEN_PLACES` said it reports, one every 50 ms at most ("A pointer for games", the hidden cursor's place) |
 | 0x108 | `STOP_REQUEST` | none, the header alone: the host asks the guest to shut down; only to a guest that took `STOP_REQUEST` ("The stop request") |
+| 0x109 | `RESUMED` | none, the header alone: the guest's VM was suspended and has come back; only to a guest that took `RESUMED` ("The resume") |
 
 **Display.** The first mode offered, which the guest prefers, is the host
 window's size, its width rounded down to a multiple of 16 pixels and its height
@@ -5652,6 +5657,28 @@ instead:
 - **Compatibility.** A guest that does not send `SCROLL_DEVICES` (the arm64e
   kext, a kext built before it, the option ROM, Ambrosia's module) is sent no
   `SCROLL`, and its scrolling reaches the tablet as before.
+
+## The resume
+
+A VM suspended to disk comes back in another QEMU, where the guest goes on at
+the instruction it stopped at. Its time counter goes on from the value it was
+saved with, so its wall clock is behind by the time in between, and macOS does
+not put it right within minutes ([../lessons.md](../lessons.md)). A Mac meets
+the same at each wake from sleep, where its kernel sets the wall clock from
+the clock its firmware keeps. The resume does the same:
+- **The wire.** `FEATURES_EXT` bit 8, `RESUMED`, taken in
+  `DRIVER_FEATURES_EXT`. Where the guest took it, the device posts `RESUMED`
+  (0x109, `RgfxResumed`, its header alone) onto the control completion ring
+  once as a saved VM is loaded, before the guest runs, and raises its vector
+  as the VM first runs. A guest that did not take it is told nothing.
+- **The kext.** The x86-64 kext takes the bit. At each `RESUMED` it asks
+  RgfxGate (`callPlatformFunction`, `rgfx-resumed`), which calls the kernel's
+  `clock_wakeup_calendar`: it reads the machine's clock, moves the wall clock
+  forward to it and never back, counts the time in between as time asleep, and
+  tells every process that asked about a change of the clock. It is no KPI, so
+  RgfxGate looks it up by name through Graft at the call; the x86-64 kernels of
+  macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.8.2 and 26.7.2 define it. Where it
+  is not found, the clock stays behind until the guest's time service sets it.
 
 ## The stop request
 

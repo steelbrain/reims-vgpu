@@ -110,10 +110,17 @@ int main()
 	                             RGFX_FEATURE_EXT_STOP_REQUEST | RGFX_FEATURE_EXT_QUEUE_COUNT) &
 	       RGFX_FEATURE_EXT_TEXTURE_CREATOR) == 0,
 	      "an older host's offer: no creator taken");
+	// The resume (bit 8), taken where offered by the x86-64 kext alone (RgfxResumed.hpp). A host
+	// from before it offers no bit 8, and suspends no VM.
+	check(RGFX_FEATURE_EXT_RESUMED == (1u << 8), "the resume is bit 8");
+	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_RESUMED) ==
+	          (RGFX_GUEST_ARM64 ? 0u : RGFX_FEATURE_EXT_RESUMED),
+	      "the resume taken where offered, by the x86-64 kext alone");
 	check(rgfxDriverFeaturesExt(~0u) ==
 	          (RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
 	           (RGFX_GUEST_ARM64 ? 0u : RGFX_FEATURE_EXT_STOP_REQUEST) |
-	           RGFX_FEATURE_EXT_QUEUE_COUNT | RGFX_FEATURE_EXT_TEXTURE_CREATOR),
+	           RGFX_FEATURE_EXT_QUEUE_COUNT | RGFX_FEATURE_EXT_TEXTURE_CREATOR |
+	           (RGFX_GUEST_ARM64 ? 0u : RGFX_FEATURE_EXT_RESUMED)),
 	      "no unknown bit taken");
 	// Displays connected or not (bit 4): the x86-64 kext takes it only where BAR 5 maps the
 	// scanouts' whole span, where the displays after display 0 then scan out; the arm64e kext

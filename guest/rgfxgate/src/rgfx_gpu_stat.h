@@ -1,12 +1,13 @@
-// RgfxGate's look-up of ml_gpu_stat_update, the kernel function that charges a
-// thread GPU time (RgfxGate.cpp), which no KPI exports: it is looked up by name
-// through Graft's graft_kernel_symbol, whose miss sets the client's published
-// state (GraftClient.<id> on the registry root, "<state>: <reason>") to
-// "refused", naming the symbol. The charge is optional and the client's hooks
-// are installed before it, so a miss must leave the client as it was: the
-// look-up runs only where the state Graft published before it can be read and
-// put back, and a miss puts it back. No kernel or Graft dependency, so the
-// native tests run the exact code the kext runs (tests/gpu_stat_test.cpp).
+// RgfxGate's look-up of a kernel function no KPI exports, ml_gpu_stat_update,
+// which charges a thread GPU time, and clock_wakeup_calendar, which sets the
+// wall clock after a suspend (RgfxGate.cpp): each is looked up by name through
+// Graft's graft_kernel_symbol, whose miss sets the client's published state
+// (GraftClient.<id> on the registry root, "<state>: <reason>") to "refused",
+// naming the symbol. Neither is needed for the client's hooks, which are
+// installed before it, so a miss must leave the client as it was: the look-up
+// runs only where the state Graft published before it can be read and put back,
+// and a miss puts it back. No kernel or Graft dependency, so the native tests
+// run the exact code the kext runs (tests/gpu_stat_test.cpp).
 #pragma once
 #include <stddef.h>
 #include <stdint.h>

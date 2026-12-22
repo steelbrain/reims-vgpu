@@ -28,6 +28,11 @@ namespace {
 // nanoseconds. ReimsGraphics names it the same (kRgfxGpuStatFunction, RgfxGpuTime.hpp).
 constexpr const char *kGpuStatFunction = "rgfx-gpu-stat-update";
 
+// The platform function ReimsGraphics calls on this service where the VM was suspended to disk and
+// has come back, with no parameters: it sets the wall clock. ReimsGraphics names it the same
+// (kRgfxResumedFunction, RgfxResumed.hpp).
+constexpr const char *kResumedFunction = "rgfx-resumed";
+
 using t_ml_gpu_stat_update = void (*)(uint64_t);
 
 // ml_gpu_stat_update, once looked up (lookUpGpuStat); null where it was not, or not found. Kept
@@ -36,37 +41,65 @@ using t_ml_gpu_stat_update = void (*)(uint64_t);
 // release store, and read with an acquire load.
 t_ml_gpu_stat_update gGpuStatUpdate = nullptr;
 
+#if defined(__x86_64__)
+// Looks `symbol`, a function no KPI exports, up by name through Graft (graft_kernel_symbol),
+// leaving the client's published state (GraftClient.<id> on the registry root, "<state>:
+// <reason>") as it was: a miss would set it to "refused", naming the symbol, though the client's
+// hooks are in place, so the look-up runs only where that state can be put back, and a miss puts it
+// back (rgfx_gpu_stat.h). The address, or 0, logged as `what`'s.
+uint64_t lookUpKeepingState(const char *what, const char *symbol)
+{
+    char published[sizeof(rgfx_client_state::reason) + sizeof(rgfx_client_state::state)] = {};
+    rgfxgate::publishedClientState(published, sizeof(published));
+    const uint64_t address = rgfx_look_up_keeping_state(
+        published[0] ? published : nullptr, symbol,
+        [](const char *name, uint64_t *found) {
+            return graft_kernel_symbol(rgfxgate::kClientID, name, found);
+        },
+        [](const char *state, const char *reason) {
+            graft_client_state(rgfxgate::kClientID, state, reason);
+        });
+    if (address == 0)
+        graft_client_log(rgfxgate::kClientID, "%s: %s %s", what, symbol,
+                         published[0] ? "not found, the client's state kept"
+                                      : "not looked up, no client state to keep");
+    return address;
+}
+#endif
+
+// Sets the wall clock forward to the machine's clock with clock_wakeup_calendar, the kernel's own
+// step at a wake from sleep: it reads the clock the firmware keeps, which ran on while the VM was
+// suspended, moves the wall clock forward to it and never back, counts the time in between as time
+// asleep, and tells every process that asked about a change of the clock. Looked up at the call,
+// so a guest that is never suspended looks nothing up; x86-64 kernels from macOS 11 to 26 define
+// it. False where it is not found, and nothing is changed.
+bool wakeCalendar()
+{
+#if defined(__x86_64__)
+    const uint64_t address = lookUpKeepingState("resume", "_clock_wakeup_calendar");
+    if (address == 0)
+        return false;
+    reinterpret_cast<void (*)(void)>(address)();
+    return true;
+#else
+    return false;
+#endif
+}
+
 // Looks ml_gpu_stat_update up from Darwin 25 (macOS 26) on. ml_gpu_stat_update is no KPI a
-// third-party kext links, so it is looked up by name through Graft (graft_kernel_symbol), once, at
-// the client's initialization, and only on x86-64 there (its kernel was checked to define it; an
-// arm64e call through a looked-up address would also need the address signed). A miss would set
-// the client's published state to "refused", naming the symbol, though its hooks are in place, so
-// the look-up runs only where the state Graft published before it (GraftClient.<id> on the
-// registry root, "<state>: <reason>") can be put back, and a miss puts it back
-// (rgfx_gpu_stat.h): a kernel without the function charges no thread, and nothing else changes.
+// third-party kext links, so it is looked up by name (lookUpKeepingState), once, at the client's
+// initialization, and only on x86-64 there (its kernel was checked to define it; an arm64e call
+// through a looked-up address would also need the address signed). A kernel without the function
+// charges no thread, and nothing else changes.
 void lookUpGpuStat()
 {
 #if defined(__x86_64__)
     constexpr int kGpuStatFirstDarwin = 25;
     if (version_major < kGpuStatFirstDarwin)
         return;
-    char published[sizeof(rgfx_client_state::reason) + sizeof(rgfx_client_state::state)] = {};
-    rgfxgate::publishedClientState(published, sizeof(published));
-    const uint64_t address = rgfx_look_up_keeping_state(
-        published[0] ? published : nullptr, "_ml_gpu_stat_update",
-        [](const char *symbol, uint64_t *found) {
-            return graft_kernel_symbol(rgfxgate::kClientID, symbol, found);
-        },
-        [](const char *state, const char *reason) {
-            graft_client_state(rgfxgate::kClientID, state, reason);
-        });
-    if (address == 0) {
-        graft_client_log(rgfxgate::kClientID,
-                         "GPU time: ml_gpu_stat_update %s; no thread is charged",
-                         published[0] ? "not found, the client's state kept"
-                                      : "not looked up, no client state to keep");
+    const uint64_t address = lookUpKeepingState("GPU time", "_ml_gpu_stat_update");
+    if (address == 0)
         return;
-    }
     __atomic_store_n(&gGpuStatUpdate, reinterpret_cast<t_ml_gpu_stat_update>(address),
                      __ATOMIC_RELEASE);
 #endif
@@ -89,8 +122,9 @@ public:
     }
 
     // kGpuStatFunction: charges param1 nanoseconds of GPU time to the calling thread, where the
-    // client found ml_gpu_stat_update; kIOReturnUnsupported where it did not. Every other name
-    // goes to IOService's.
+    // client found ml_gpu_stat_update; kIOReturnUnsupported where it did not. kResumedFunction:
+    // sets the wall clock (wakeCalendar); kIOReturnUnsupported where the kernel's function is not
+    // found. Every other name goes to IOService's.
     IOReturn callPlatformFunction(const OSSymbol *functionName, bool waitForFunction, void *param1,
                                   void *param2, void *param3, void *param4) override
     {
@@ -101,6 +135,8 @@ public:
             update(reinterpret_cast<uint64_t>(param1));
             return kIOReturnSuccess;
         }
+        if (functionName && functionName->isEqualTo(kResumedFunction))
+            return wakeCalendar() ? kIOReturnSuccess : kIOReturnUnsupported;
         return IOService::callPlatformFunction(functionName, waitForFunction, param1, param2,
                                                param3, param4);
     }

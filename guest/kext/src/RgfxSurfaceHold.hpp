@@ -27,6 +27,7 @@
 #define RGFX_SURFACE_HOLD_HPP_
 
 #include "RgfxAskGate.hpp"
+#include "RgfxResumed.hpp"
 #include "RgfxStopRequest.hpp"
 #include "RgfxUserClientABI.hpp"
 #include "reims_graphics_wire.h"
@@ -52,9 +53,10 @@ constexpr uint32_t kRgfxHoldWaitMs = 1;
 // alone, STOP_REQUEST (bit 5, kRgfxStopRequestTaken), by which the host asks the guest to shut
 // down (RgfxStopRequest.hpp); QUEUE_COUNT (bit 6), both kexts, with which each queue's
 // QUEUE_CREATE carries the count of command buffers the bundle holds it to (rgfxQueueTail,
-// RgfxFeatures.hpp); and TEXTURE_CREATOR (bit 7), both kexts, with which the bundle names each
+// RgfxFeatures.hpp); TEXTURE_CREATOR (bit 7), both kexts, with which the bundle names each
 // texture over a buffer's creator and tells the host every tiled texture's changes
-// (rgfxCreatorKextWord). Bit 1, the hold with its word in the block's header, which hosts
+// (rgfxCreatorKextWord); and RESUMED (bit 8, kRgfxResumedTaken), the x86-64 kext alone, by which
+// the host says the VM came back from a suspend (RgfxResumed.hpp). Bit 1, the hold with its word in the block's header, which hosts
 // built before the word moved offer, is never taken, so such a host gives this kext no hold. A
 // host that offers no DISPLAY_RATE lists its screen's rate alone, and is told none; one that
 // offers no QUEUE_COUNT is sent no count, and makes each queue as it did before the bit; one that
@@ -63,7 +65,7 @@ inline uint32_t rgfxDriverFeaturesExt(uint32_t offered, uint64_t scanoutsBar = 0
 {
 	uint32_t carried = RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
 	                   kRgfxStopRequestTaken | RGFX_FEATURE_EXT_QUEUE_COUNT |
-	                   RGFX_FEATURE_EXT_TEXTURE_CREATOR;
+	                   RGFX_FEATURE_EXT_TEXTURE_CREATOR | kRgfxResumedTaken;
 	if (!RGFX_GUEST_ARM64 && scanoutsBar >= RGFX_SCANOUTS_SPAN)
 		carried |= RGFX_FEATURE_EXT_DISPLAY_CONNECT;
 	return offered & carried;
