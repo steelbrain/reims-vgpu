@@ -2332,7 +2332,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let textures = (decoder.texture_contents())
                 .map_err(|why| Refused::save(Error::HostResources, why))?;
 
-            let mut surface_pages = std::mem::take(&mut imports.pages);
+            let mut surface_pages = std::mem::take(&mut imports.pages.blocks);
             surface_pages.append(&mut imports.surfaces.blocks);
 
             let snap = snapshot::VgpuSnapshot {
@@ -2468,7 +2468,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         // coming is not.
         let library = quiesced && decoder.library_under_way();
         let objects = census.objects();
-        let (lost, surfaces) = (imports.lost_pages, imports.lost_surfaces);
+        let (lost, surfaces) = (imports.pages.lost, imports.lost_surfaces);
         if objects == 0 && lost == 0 && surfaces == 0 && !library {
             return Ok(());
         }

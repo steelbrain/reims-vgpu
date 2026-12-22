@@ -520,18 +520,8 @@ impl VgpuSnapshot {
             let named = |pages: &SurfacePagesRecord| {
                 pages.pages.block_offset == block && pages.is_pages_block() == private
             };
-            // A load leaves the block its last one's.
-            let Some(pages) = self.surface_pages.iter().rfind(|&pages| named(pages)) else {
+            if !self.surface_pages.iter().any(named) {
                 return Err(format!("pages of the block at {block:#x}"));
-            };
-            // One made over an earlier view of the block answers another address over this one.
-            let at = record.numbers[0];
-            let lies = |pages: &SurfacePagesRecord| {
-                let view = pages.view.as_ref();
-                view.is_some_and(|view| holds(view.gpu_address, pages.pages.length, at, 1))
-            };
-            if record.import.is_none() && !lies(pages) && self.surface_pages.iter().any(lies) {
-                return Err(format!("view of the block at {block:#x} at {at:#x}"));
             }
         }
         if let Some((offset, length)) = record::pool_named(message) {
@@ -1263,33 +1253,8 @@ mod tests {
             view: None,
         };
         pages.pages.block_offset = 0x5000;
-        held.surface_pages = vec![pages.clone()];
+        held.surface_pages = vec![pages];
         assert_eq!(whole(&held), Ok(()));
-        // Over the block's one view, then over one the block has no more.
-        let import = |gpu_address| ImportCapture {
-            imported: true,
-            alloc_len: 0x1_0000,
-            offset: 0,
-            len: 0x1000,
-            gpu_address,
-            opaque_buffer_address: 8,
-            opaque_memory_address: 9,
-        };
-        let view = |gpu_address| {
-            Some(SavedView {
-                import: import(gpu_address),
-                gpu_address,
-                told: true,
-            })
-        };
-        held.live_records[0].numbers = [0x10_0800, 0];
-        pages.pages.length = 0x1000;
-        pages.view = view(0x10_0000);
-        held.surface_pages = vec![pages.clone()];
-        assert_eq!(whole(&held), Ok(()));
-        pages.view = view(0x20_0000);
-        held.surface_pages.push(pages);
-        assert!(whole(&held).unwrap_err().contains("no view of the block"));
 
         let mut held = snap(vec![made(1, &[])]);
         held.texture_contents = vec![(Holds::Texture(1), None)];

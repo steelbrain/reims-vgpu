@@ -1192,6 +1192,10 @@ pub(crate) struct Private<P: Platform> {
     block_size: u64,
     /// The context the block was made for, the one that may name it.
     context: u32,
+    /// The place of its `SURFACE_PAGES` among the guest's creates, where the decoder keeps records
+    /// (`super::record`): an object over the block made before it lies over pages the block had
+    /// before.
+    since: u64,
     /// The view, made at the block's first `BUFFER_OVER_PAGES`, with a buffer over the whole of
     /// it that holds the runtime's import of its pages for the buffers over its parts; none for a
     /// block of pages its process maps read-only where its buffers lie over copies of the pages
@@ -1952,6 +1956,7 @@ impl<P: Platform> SurfaceViews<P> {
                         length: pages.length,
                         block_size: pages.block_size,
                         context: pages.context,
+                        since: 0,
                         view: None,
                         ram,
                         access,
@@ -4086,7 +4091,7 @@ pub(crate) mod age;
 pub(crate) mod cache;
 #[cfg(test)]
 pub(in crate::graphics) mod costs;
-mod saved;
+pub(super) mod saved;
 pub(crate) mod whys;
 
 #[cfg(test)]

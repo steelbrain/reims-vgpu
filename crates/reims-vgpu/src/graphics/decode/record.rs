@@ -598,6 +598,16 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
     }
 
+    /// The `SURFACE_PAGES` of the pages block at region offset `block` was carried out: the
+    /// block's place among the creates, where records are kept, which tells an object over the
+    /// pages it had before ([`Export::finish`]).
+    pub(super) fn record_pages(&self, block: u64) {
+        if self.records() {
+            let number = self.shared.records.number();
+            self.shared.surface_views.lock().pages_since(block, number);
+        }
+    }
+
     /// The live textures with contents of their own, or that hold nothing, in the order of their
     /// ids, then the shared storages: the object, and what its contents take ([`Contents`]; `None`
     /// for one that holds nothing). For a save of a device whose GPU work is done. Err: why one's
@@ -884,6 +894,14 @@ impl<P: Platform> Export<P> {
                     push(Replay::Library { at, key: *key }, numbers, None);
                 }
                 Make::Message { create, changed } => {
+                    // Made over the pages its block had before these: the create would make it
+                    // over these.
+                    if let Some((block, true)) = pages_named(create)
+                        && (imports.pages.since.get(&block))
+                            .is_none_or(|&since| since > record.number)
+                    {
+                        return Err("an app still uses memory it let go of".to_owned());
+                    }
                     let import = imports.own.get(&record.number).copied();
                     push(Replay::Message(create.to_vec()), numbers, import);
                     if let Some(changed) = &*changed.lock() {

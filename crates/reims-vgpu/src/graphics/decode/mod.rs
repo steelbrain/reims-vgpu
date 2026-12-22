@@ -3076,6 +3076,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let status = match made {
             Ok(None) => return None,
             Ok(Some(Ok(()))) if private => {
+                self.record_pages(pages.block_offset);
                 self.uncache_surface(device, pages.block_offset);
                 RGFX_STATUS_OK
             }

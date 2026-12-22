@@ -1392,6 +1392,34 @@ fn a_save_is_refused_where_an_import_s_id_names_two_objects() {
     vm.resumed();
 }
 
+/// A save is refused while a buffer lies over the pages its block had before the guest named the
+/// block again, over other pages or the same: a load gives the block its last pages alone, and
+/// would make the buffer over those, at another address. Without the buffer it goes on
+#[test]
+fn a_save_is_refused_while_a_buffer_lies_over_the_pages_its_block_had_before() {
+    let [pages, ..] = REGION_BLOCKS;
+    for page in [3, 1] {
+        let mut vm = Machine::booted();
+        vm.pages_block(1, pages, &[(1, 1)], 0);
+        let (before, since) = (obj(1, 10), obj(1, 11));
+        let create = buffer_over_block(&vm, before, pages, 0);
+        vm.send(create);
+        vm.pages_block(1, pages, &[(page, 1)], 0);
+        let create = buffer_over_block(&vm, since, pages, 0);
+        vm.send(create);
+        vm.settled(1);
+        let why = vm.refused();
+        assert!(
+            why.contains("an app still uses memory it let go of")
+                || why.contains("1 GPU object(s) (1 "),
+            "{why}"
+        );
+        vm.send(object_destroy(before));
+        vm.settled(1);
+        vm.resumed();
+    }
+}
+
 /// A save is refused, naming the kind, while the guest holds one object that would not come back
 /// as it is: a texture whose contents the platform does not give, and a buffer in no block of its
 /// process's, whose address no load gives back. Without them it goes on

@@ -7,6 +7,8 @@
 //! the import once, for the first of them, and caches its view for the next, which it takes as a
 //! block over the same runs takes any cached view.
 
+use std::collections::HashMap;
+
 use reims_vgpu_graphics::wire::{
     RGFX_CMD_SURFACE_PAGES, RGFX_SURFACE_PAGES_ASK_CACHE, RGFX_SURFACE_PAGES_COPY_ON_WRITE,
     RGFX_SURFACE_PAGES_PRIVATE, RGFX_SURFACE_PAGES_READ_ONLY, RGFX_SURFACE_PAGES_UNCHANGING,
@@ -82,10 +84,28 @@ impl<P: Platform> Private<P> {
     }
 }
 
+/// The pages blocks a save carries.
+#[derive(Default)]
+pub(crate) struct SavedPages {
+    /// Them, those that share an import beside one another.
+    pub(crate) blocks: Vec<SurfacePagesRecord>,
+    /// How many have a view the platform does not give back at its address.
+    pub(crate) lost: usize,
+    /// The place of each block's `SURFACE_PAGES` among the guest's creates, by the block's offset.
+    pub(crate) since: HashMap<u64, u64>,
+}
+
 impl<P: Platform> SurfaceViews<P> {
-    /// The pages blocks as a snapshot carries them, those that share an import beside one another,
-    /// and how many have a view the platform does not give back at its address.
-    pub(crate) fn saved_pages(&self) -> (Vec<SurfacePagesRecord>, usize) {
+    /// The `SURFACE_PAGES` of the pages block at `block` was carried out, in place `number` among
+    /// the guest's creates.
+    pub(crate) fn pages_since(&mut self, block: u64, number: u64) {
+        if let Some(p) = self.private.get_mut(&block) {
+            p.since = number;
+        }
+    }
+
+    /// The pages blocks as a snapshot carries them.
+    pub(crate) fn saved_pages(&self) -> SavedPages {
         let mut saved: Vec<SurfacePagesRecord> = (self.private.iter())
             .filter_map(|(&block, p)| p.saved(block))
             .collect();
@@ -93,8 +113,13 @@ impl<P: Platform> SurfaceViews<P> {
             let at = s.view.as_ref().map(|view| view.import.gpu_address);
             (at, s.pages.block_offset)
         });
-        let lost = self.private.len() - saved.len();
-        (saved, lost)
+        SavedPages {
+            lost: self.private.len() - saved.len(),
+            blocks: saved,
+            since: (self.private.iter())
+                .map(|(&block, p)| (block, p.since))
+                .collect(),
+        }
     }
 
     /// The IOSurface blocks whose pages the guest named: by a view of them, or by their runs with

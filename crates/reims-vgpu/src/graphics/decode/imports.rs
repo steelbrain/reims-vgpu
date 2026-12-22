@@ -20,16 +20,15 @@ use reims_vgpu_vulkan::core::platform::made_again::ImportCapture;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Heap as _};
 
 use super::surface_cache::saved::SavedSurfaces;
+use super::surface_pages::saved::SavedPages;
 use super::surface_pages::{SurfaceViews, layout_planes};
 use super::{GraphicsDecoder, ObjHandle};
 use crate::graphics::snapshot::SurfacePagesRecord;
 
 /// What a load takes again at its GPU address besides the blocks of the pool and the Private ones.
 pub(crate) struct Imports {
-    /// The pages blocks, those that share an import beside one another.
-    pub(crate) pages: Vec<SurfacePagesRecord>,
-    /// How many pages blocks have a view that does not come back at its address.
-    pub(crate) lost_pages: usize,
+    /// The pages blocks.
+    pub(crate) pages: SavedPages,
     /// The IOSurface blocks, each with its device cache.
     pub(crate) surfaces: SavedSurfaces,
     /// How many IOSurface blocks have pages and no device cache a load gives them again.
@@ -59,7 +58,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// The imports of the guest's no-copy objects as a snapshot carries them, with `blocks`, the
     /// GPU ranges of the pool's pieces and the Private blocks.
     pub(crate) fn imports(&self, mut blocks: Vec<(u64, u64)>) -> Imports {
-        let ((pages, lost_pages), named, asks) = {
+        let (pages, named, asks) = {
             let views = self.shared.surface_views.lock();
             let named: Vec<u64> = views.surface_blocks().collect();
             (views.saved_pages(), named, views.saved_asks())
@@ -69,7 +68,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let lost_surfaces = (named.iter())
             .filter(|&block| !surfaces.since.contains_key(block))
             .count();
-        let views: Vec<(u64, u64)> = (pages.iter())
+        let views: Vec<(u64, u64)> = (pages.blocks.iter())
             .filter_map(|block| block.view.as_ref())
             .map(|view| (view.import.gpu_address, view.import.len))
             .collect();
@@ -99,7 +98,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         blocks.extend(own.values().map(|import| (import.gpu_address, import.len)));
         Imports {
             pages,
-            lost_pages,
             surfaces,
             lost_surfaces,
             own,
