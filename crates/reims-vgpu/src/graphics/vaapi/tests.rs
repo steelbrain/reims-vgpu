@@ -818,6 +818,7 @@ fn the_rt_platforms_va_api_arm_answers_the_drivers_decoders_and_encoders() {
 fn a_session_made_again_from_a_save_decodes_the_rest_of_its_stream() {
     use reims_vgpu_video::codec::h264::nal::access_units;
     use reims_vgpu_video_conformance::md5::Md5;
+    use reims_vgpu_vulkan::RtPlatform;
     use reims_vgpu_vulkan::core::platform::event::EventRef;
     use reims_vgpu_vulkan::core::platform::event::SharedEvent as _;
 
@@ -851,7 +852,7 @@ fn a_session_made_again_from_a_save_decodes_the_rest_of_its_stream() {
             session
         };
         // The MD5 of the picture of access unit `n`, decoded on `session`.
-        let picture = |session: &dyn GraphicsVideoSession<_>, n: usize| {
+        let picture = |session: &dyn GraphicsVideoSession<RtPlatform>, n: usize| {
             let unit = units[n];
             // SAFETY: the buffer's 1 MiB, which the session's last decode, signalled, let go of.
             unsafe {

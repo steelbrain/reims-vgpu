@@ -661,9 +661,9 @@ fn a_session_goes_on_from_what_another_saved() {
         assert!(s.restore(&saved));
         assert_eq!(s.saved().as_ref(), Some(&saved), "before its next decode");
         assert_eq!(hand(&s, unit), 1);
-        let handed = log.lock().iter().cloned();
-        let handed: Vec<_> = handed
+        let handed: Vec<_> = (log.lock().iter())
             .filter(|seen| !matches!(seen, Seen::Landed { .. }))
+            .cloned()
             .collect();
         (handed, s.saved())
     };
