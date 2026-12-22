@@ -3827,11 +3827,15 @@ mod tests {
     /// On the Vulkan platform on a GPU that shares the CPU's memory, the guest's rule for two
     /// copies (`rgfxManagedAsksTwoCopies`) is the GPU's: of each pixel format, size and usage here,
     /// a texture it asks for two copies of is one the GPU could not use in place over the copy's
-    /// rows of 256 bytes, and every other lies in place there. The texture shows what the guest's
-    /// `replaceRegion:` brought, its GPU's write reaches the CPU copy at a synchronize with the
-    /// bytes between the rows kept, and none of it copies a texture over a buffer (rt's
-    /// over-copies). How many are of each kind is printed: none asks where the GPU answers 256. On
-    /// a GPU of its own memory nothing is checked: its guests are not offered the feature.
+    /// rows of 256 bytes, and every other lies in place there, but for one the driver misreads at
+    /// that pitch: RADV, of a dma-buf's plane whose pitch times its rows is no whole number of 64
+    /// texels, nor of 256 bytes, which rt copies on every GPU of RADV's
+    /// (`DriverBug::LinearPlanePitch`; of these formats only those of 8 and 16 bytes a texel). The
+    /// texture shows what the guest's `replaceRegion:` brought, its GPU's write reaches the CPU
+    /// copy at a synchronize with the bytes between the rows kept, and none but those copies a
+    /// texture over a buffer (rt's over-copies). How many are of each kind is printed: none asks
+    /// where the GPU answers 256. On a GPU of its own memory nothing is checked: its guests are not
+    /// offered the feature.
     #[test]
     fn on_vulkan_a_managed_texture_is_two_copies_only_where_its_rows_are_not_the_gpu_s() {
         use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
@@ -3879,7 +3883,8 @@ mod tests {
         let send = |dec: &mut GraphicsDecoder<Rt>, bytes: &[u8], case: &str| {
             assert_eq!(dec.decode(&device, bytes).unwrap(), Ok(()), "{case}");
         };
-        let (mut in_place, mut two_copies, mut wrong) = (0, 0, Vec::new());
+        let (mut in_place, mut two_copies) = (0, 0);
+        let (mut wrong, mut misread) = (Vec::new(), Vec::new());
         let mut next = 20;
         for ((format, texel), usage, (w, h)) in FORMATS.into_iter().flat_map(|f| {
             (USAGES.into_iter()).flat_map(move |u| SIZES.into_iter().map(move |s| (f, u, s)))
@@ -3949,7 +3954,11 @@ mod tests {
             let descriptor = platform.texture_descriptor(&over);
             let over_bytes = dec.require_buffer(cpu).unwrap();
             let lies = over_bytes.texture_lies_in_place(&descriptor, 0, row) == Some(true);
-            if lies == asks {
+            // What the driver misreads at the GPU's own pitch, which the platform copies.
+            let slice = u64::from(texel * (256 / texel).max(64));
+            if !lies && !asks && !length.is_multiple_of(slice) {
+                misread.push(case.clone());
+            } else if lies == asks {
                 wrong.push(case.clone());
             }
             *(if asks { &mut two_copies } else { &mut in_place }) += 1;
@@ -4034,15 +4043,31 @@ mod tests {
                 send(&mut dec, destroy.as_bytes(), &case);
             }
         }
-        eprintln!("managed two copies: {in_place} textures in place, {two_copies} of two copies");
+        let copies = reims_vgpu_vulkan::rt_platform::device::over_copy_counts_now().unwrap();
+        let copied: Vec<_> = copies.into_iter().filter(|&(_, n)| n > 0).collect();
+        eprintln!(
+            "managed two copies: {in_place} textures over their CPU copies, {two_copies} of two \
+             copies; of the first, {} the driver misreads: {misread:?}; rt's copies: {copied:?}",
+            misread.len()
+        );
         assert!(
             wrong.is_empty(),
             "the guest's rule is not the GPU's: {wrong:#?}"
         );
-        let copies = reims_vgpu_vulkan::rt_platform::device::over_copy_counts_now().unwrap();
-        let copied: Vec<_> = copies.into_iter().filter(|&(_, n)| n > 0).collect();
-        assert!(
-            copied.is_empty(),
+        // Each cause's own codes: every copy is of a plane the driver misreads.
+        let causes: Vec<_> = (copied.iter().map(|&(code, _)| code))
+            .filter(|code| !code.contains("copies-imported") && !code.contains("bytes-imported"))
+            .filter(|&code| code != "rt-over-copies" && code != "rt-over-copy-bytes")
+            .collect();
+        let expected: &[&str] = match misread.is_empty() {
+            true => &[],
+            false => &[
+                "rt-over-copies-plane-layout",
+                "rt-over-copy-bytes-plane-layout",
+            ],
+        };
+        assert_eq!(
+            causes, expected,
             "a texture over a buffer copied: {copied:?}"
         );
     }
