@@ -265,7 +265,11 @@ codes raw, does not keep. A write with blending off is made. Since metal2vulkan 
 with a `BGR10_XR_sRGB` attachment is made with its fetch and its blend, as for `BGR10_XR` below:
 the fetch decodes the attachment's signed sRGB codes, and the function blends in linear light, a
 blend whose colour term needs the blend colour or a second source refused (`Translation-Format`);
-no pass renders one, as rt makes no texture of the format (below) (read from code). Of
+since metal2vulkan f3f9a26e03 that
+blend first clamps its source and the attachment's colour to `[-0.7529, 1.2510]`, as Metal does,
+and rounds at each draw's store, where Metal keeps `half` through the pass. A pass that resolves
+into a texture of it is refused (`RenderPassKind::Resolve`) and skipped whole (above), where Metal
+resolves it (read from code). Of
 `BGR10_XR`, `BGRA10_XR` and `RGB10A8_2P_XR10`, whose attachments hold the UNORM codes of their
 bits, the fetch and the blend are made, each with a precision note (metal2vulkan 37c2dccc50, read
 from code). A fetch decodes the codes and rounds the value to `half` at each draw, where Metal
@@ -281,19 +285,26 @@ write the format's two padding bits as zeros, the value Apple's documentation of
 where Metal's store on an M3 Max under macOS 27.0.1 writes ones (metal2vulkan's measurement): no
 read of the format sees the bits, but the texture's bytes (`getBytes:`, a blit into a buffer) hold
 0 there where Metal's hold 3 (`metal2vulkan-degrade-extended-range-documented-padding`; read from
-code). rt makes textures of three of the six formats, each the UNORM codes of its bits, which a
-function maps to Metal's values: `BGR10_XR` as `A2B10G10R10_UNORM` with red and blue exchanged in
+code). rt makes textures of four of the six formats, each the UNORM codes of its bits, which a
+function maps to Metal's values: `BGR10_XR` and, since metal2vulkan 7fcd1dd00c, `BGR10_XR_sRGB` as
+`A2B10G10R10_UNORM` with red and blue exchanged in
 its views, the same bits as Metal's (since metal2vulkan 01eca0e4ce, where it was
 `A2R10G10B10_UNORM`), `BGRA10_XR` as `R16G16B16A16_UNORM`, and `RGB10A8_2P_XR10` as
 `A2R10G10B10_UNORM` of its colour words, with its alpha plane in an `R8_UNORM` image of its own
-(metal2vulkan's `metal::format`, `second_plane`). It makes no texture of the three `_sRGB` twins:
-`BGRA10_XR_sRGB` and `RGB10A8_2P_XR10_sRGB`, which it holds raw
-(`metal::format::ExtendedRange::of`), a form its texture make leaves unmade, and
-`BGR10_XR_sRGB`, which its format table holds in `BGR10_XR`'s image and its texture make refuses
-by name until its reads are Metal's (metal2vulkan be3f8409ac): nil, counted as
-`rt-refused-texture-format-553`, `-555` and `-551` (rt's `TextureFormat` gap of cause
-`Conversion`; read from code at metal2vulkan 439a1830c1, `texture.rs`'s `form`), so no pass
-renders one, whatever pipeline state the guest made for it. Since metal2vulkan 37c2dccc50, a view of an `RGB10A8_2P_XR10` texture in
+(metal2vulkan's `metal::format`, `second_plane`). It makes no texture of the other two `_sRGB`
+twins, `BGRA10_XR_sRGB` and `RGB10A8_2P_XR10_sRGB`, which it holds raw
+(`metal::format::ExtendedRange::of`), a form its texture make leaves unmade: nil, counted as
+`rt-refused-texture-format-553` and `-551` (rt's `TextureFormat` gap of cause `Conversion`; read
+from code, `texture.rs`'s `form`), so no pass renders one, whatever pipeline state the guest made
+for it. A function that reads a `BGR10_XR_sRGB` texture is lowered again for it at the first draw
+or dispatch that binds one, or that may reach one through a handle while one lives, and takes the
+sRGB transfer after the device's sample. Three things differ from Metal (metal2vulkan's
+measurements and its runtime's known gaps; read from code). A linear sample decodes the device's
+filter of the codes, where Metal filters the decoded values: between texels of unlike codes the two
+lie up to 0.45 apart; a read, a gather and a nearest sample mix no texels. Work encoded while no
+such texture lived, which then reaches one through a handle (a heap's under `useHeap:`, or a
+resource ID written before the commit), reads its raw UNORM fields. That first draw waits for its
+second lowering, where Metal makes none. Since metal2vulkan 37c2dccc50, a view of an `RGB10A8_2P_XR10` texture in
 that format, over a texture that holds its alpha plane, is made too: it takes that plane of its
 own levels and slices. Since metal2vulkan 37fb6b7e91, so is a view in that format of a texture over a surface's two planes: it takes both planes of the surface, and rt's copies of them where it copies them. Since metal2vulkan ea3ae5c095, a texture of it over plane 0 of a two-plane
 IOSurface that is not a view of a shape's image of the surface's device cache is rt's texture over
