@@ -3780,7 +3780,7 @@ mod tests {
     /// next, and from its start again once it was rotated: a start's new log.
     #[test]
     fn a_start_that_failed_shows_qemus_error_not_the_librarys_counts() {
-        let env = Env::new("said-last");
+        let env = crate::testenv::Env::new("said-last");
         let log = env.root.join("qemu.log");
         let error = "2026-12-22T14:04:34.511442Z qemu-system-x86_64: -device \
                      reims-graphics-pci,romfile=/a.rom: failed to find romfile \"/a.rom\"";
