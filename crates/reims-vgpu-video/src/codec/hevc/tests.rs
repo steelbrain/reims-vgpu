@@ -1013,7 +1013,10 @@ fn each(decoder: &mut Decoder<Recorder>, samples: &[Vec<u8>]) -> Vec<String> {
         let before = decoder.accelerator().decoded.len();
         let out = decoder.decode(sample, 0);
         let out = out.map(|out| out.iter().map(|o| o.poc).collect::<Vec<_>>());
-        came.push(format!("{out:?} {:?}", &decoder.accelerator().decoded[before..]));
+        came.push(format!(
+            "{out:?} {:?}",
+            &decoder.accelerator().decoded[before..]
+        ));
     }
     came
 }
@@ -1080,7 +1083,11 @@ fn a_kept_stream_makes_the_decoders_state_again_at_every_picture() -> Result<(),
             }
         }
         pictures.push(handed);
-        assert_eq!(each(&mut again, &samples[at + 1..]), whole[at + 1..], "{at}");
+        assert_eq!(
+            each(&mut again, &samples[at + 1..]),
+            whole[at + 1..],
+            "{at}"
+        );
     }
     // From the random access picture before a CRA picture's on, and from an IDR picture on.
     assert_eq!(pictures, [1, 2, 3, 4, 5, 6, 4, 5, 6, 1, 2, 3]);

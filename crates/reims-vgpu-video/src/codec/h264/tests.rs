@@ -522,7 +522,11 @@ fn a_kept_stream_makes_the_decoders_state_again_at_every_picture() -> Result<(),
             let (KeptUnit::Sets(au) | KeptUnit::Picture(au)) = unit;
             again.decode(au, 0)?;
         }
-        assert_eq!(each(&mut again, &samples[at + 1..])?, whole[at + 1..], "{at}");
+        assert_eq!(
+            each(&mut again, &samples[at + 1..])?,
+            whole[at + 1..],
+            "{at}"
+        );
     }
     // From the last IDR picture on, whose sets came in the first one's access unit.
     assert_eq!(pictures, [1, 2, 3, 4, 5, 6, 1, 2, 3, 4]);

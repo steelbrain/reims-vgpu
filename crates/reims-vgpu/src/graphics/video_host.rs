@@ -1654,7 +1654,11 @@ impl<P: Platform> State<P> {
             }
         };
         let alone = kept.starts_alone(au);
-        let sets = if alone { kept.sets_in_force() } else { kept.sets() };
+        let sets = if alone {
+            kept.sets_in_force()
+        } else {
+            kept.sets()
+        };
         if !sets.is_empty() {
             note(decoder.parameter_sets(&sets));
         }
@@ -1828,8 +1832,8 @@ impl<P: Platform> GraphicsVideoSession<P> for HostVideoSession<P> {
     }
 
     fn restore(&self, saved: &[u8]) -> bool {
-        let read = kept_codec(self.codec)
-            .and_then(|codec| KeptStream::read(codec, KEPT_MOST, saved));
+        let read =
+            kept_codec(self.codec).and_then(|codec| KeptStream::read(codec, KEPT_MOST, saved));
         let mut state = self.state.lock();
         if !state.decoder.passes() || read.is_none() {
             return false;
