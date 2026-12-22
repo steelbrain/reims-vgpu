@@ -463,12 +463,13 @@ sudo DevToolsSecurity -enable
 macOS didn't ask for a program signed with the `com.apple.security.get-task-allow` entitlement, which
 Xcode adds to debug builds.
 
-## A Metal capture can miss part of a frame
+## A Metal capture can miss indirect draws
 
 When you open a `.gputrace` captured in a guest, draws from an indirect command buffer can be
-missing, if its commands were encoded before the capture started. What your program shows on the
-screen isn't affected. To get those draws in the capture, encode the indirect commands again in the
-frames you capture.
+missing, if its commands were encoded before the capture started. The capture copies those commands
+and asks the guest's GPU driver what each copy holds, which the driver can't tell it yet. What your
+program shows on the screen isn't affected. To get those draws in the capture, encode the indirect
+commands again in the frames you capture.
 
 ## Bluetooth's service restarts every 32 seconds on Intel Mac guests
 
