@@ -45,7 +45,7 @@ use reims_vgpu_vulkan::rt_platform::swapchain::RtSwapchain;
 use reims_vgpu_vulkan::rt_platform::window_times;
 use reims_vgpu_vulkan::swapchain::{Acquired, Refused};
 use reims_vgpu_window::{
-    Drawn, DrawnCursor, DrawnOverlay, FrameSink, PixelRect, Presenter, VulkanTarget, WindowSystem,
+    Drawn, DrawnCursor, DrawnOverlay, FrameSink, ImagePlace, Presenter, VulkanTarget, WindowSystem,
 };
 
 use super::sink::ScanoutDraw;
@@ -218,7 +218,7 @@ impl Presenter for RtPresenter {
         &mut self,
         drawable: (u64, u64),
         scale: f64,
-        region: PixelRect,
+        place: ImagePlace,
         cursor: Option<&DrawnCursor>,
         overlay: Option<&DrawnOverlay>,
     ) -> Drawn {
@@ -231,7 +231,7 @@ impl Presenter for RtPresenter {
                 let frame = super::sink::PlaneFrame {
                     drawable,
                     scale,
-                    region,
+                    region: place.region,
                     cursor: cursor.is_some(),
                     overlay: overlay.is_some(),
                     own_pass: self.presented_size != Some(drawable),
@@ -254,7 +254,7 @@ impl Presenter for RtPresenter {
             let swapchain = &self.swapchain;
             let committed = self.draw.scoped(|| {
                 let (command_buffer, presents) =
-                    self.draw.encode(texture, region, cursor, overlay)?;
+                    self.draw.encode(texture, place, cursor, overlay)?;
                 let latest = presents.latest().0;
                 // A draw dropped here answers its presents at the next refresh.
                 if !swapchain.encode_ready(frame, &command_buffer) {

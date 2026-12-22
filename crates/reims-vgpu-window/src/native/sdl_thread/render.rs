@@ -511,7 +511,7 @@ fn draw(
     presenting.draw(
         layout.drawable,
         layout.screen_scale,
-        layout.pixels,
+        layout.place(),
         cursor,
         overlay,
     )
@@ -521,7 +521,7 @@ fn draw(
 mod tests {
     use super::*;
     use crate::geometry::{self, Insets};
-    use crate::handle::PixelRect;
+    use crate::handle::ImagePlace;
     use crate::present::{Drawn, Presenter};
 
     /// The process's device is made and let go on a thread of the render thread's own stack, as
@@ -690,7 +690,7 @@ mod tests {
             &mut self,
             _drawable: (u64, u64),
             scale: f64,
-            _region: PixelRect,
+            _place: ImagePlace,
             _cursor: Option<&DrawnCursor>,
             _overlay: Option<&DrawnOverlay>,
         ) -> Drawn {
@@ -713,6 +713,7 @@ mod tests {
                 Insets::default(),
                 Some((2560, 1600)),
                 None,
+                false,
                 |d| crate::sdl::units::pixels_per_point(d, display_scale),
             );
             let surface = Surface::new();

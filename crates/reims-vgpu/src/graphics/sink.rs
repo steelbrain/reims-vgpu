@@ -10,12 +10,12 @@
 //! pixels, its width rounded down to a multiple of 16 and its height to even, so the image is the
 //! whole drawable, or, for a drawable of other pixels, all of it but up to 15 columns and a row,
 //! which stay black: the layout draws that mode a guest pixel to a pixel, at the drawable's top
-//! left (`geometry::offered_mode`); for a window that fills its screen a point's pixels short of
-//! it, the screen's size, drawn the same way and cut at the drawable's edge
-//! (`geometry::offered_mode_filling`); or a smaller mode of its ratio, or on a screen above 1x a
-//! larger one, a HiDPI mode's backing (`reims-vgpu-graphics`' `display::offered_modes`), which
-//! the layout scales to fill the drawable, the window keeping its size. One rule draws what the
-//! display shows, the scanout or a presented surface: a draw of the display's present shaders
+//! left (`geometry::offered_mode`); in a window that fills its screen and is a point's pixels at
+//! most short of it, the screen's size, drawn the same way and cut at the drawable's edge where
+//! the layout says so ([`ImagePlace::cut`], `geometry::offered_mode_filling`); or a smaller mode
+//! of its ratio, or on a screen above 1x a larger one, a HiDPI mode's backing
+//! (`reims-vgpu-graphics`' `display::offered_modes`), which the layout scales to fill the
+//! drawable, the window keeping its size. One rule draws what the display shows, the scanout or a presented surface: a draw of the display's present shaders
 //! (core's [`DisplayPipelineCache`]), which sample it over the whole image's place (the layout's
 //! region), filtering linearly, so it fills the region whatever its size: its own, a smaller
 //! mode, the larger one, and the guest's last mode while the window is resized and the guest not
@@ -198,7 +198,7 @@ use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult, refusals};
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::os::OsVm;
-use reims_vgpu_window::{DrawnCursor, DrawnOverlay, PixelRect};
+use reims_vgpu_window::{DrawnCursor, DrawnOverlay, ImagePlace, PixelRect};
 
 use reims_vgpu_vulkan::core::display::pipeline::{DisplayPipelineCache, PipelineKey};
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
@@ -243,24 +243,17 @@ const LOAD_ACTION_CLEAR: u64 = 2;
 /// `MTLStoreActionStore`.
 const STORE_ACTION_STORE: u64 = 1;
 
-/// `region` of `texture` as a pass's viewport: its top left kept to the texture, its size its own
-/// where it reaches past the texture's right or bottom edge, which then cuts what is drawn there
-/// instead of squeezing it (the module doc, "Sizes").
-fn cut_place<P: Platform>(region: PixelRect, texture: &P::Texture) -> PixelRect {
-    PixelRect {
-        x: region.x.min(texture.width()),
-        y: region.y.min(texture.height()),
-        ..region
-    }
-}
-
 /// The load action of a render pass that draws over `at` of `texture`, clipped to it: none where
 /// `at` covers every pixel of it, which the draw then writes (no fragment function of the
 /// display's discards, and none blends), else a clear to black first (the module doc, "Clears").
 fn pass_load<P: Platform>(texture: &P::Texture, at: PixelRect) -> u64 {
-    let from_the_corner = (at.x, at.y) == (0, 0);
-    let covers = at.width >= texture.width() && at.height >= texture.height();
-    if from_the_corner && covers && at.width > 0 && at.height > 0 {
+    let whole = PixelRect {
+        x: 0,
+        y: 0,
+        width: texture.width(),
+        height: texture.height(),
+    };
+    if at == whole && at.width > 0 && at.height > 0 {
         LOAD_ACTION_DONT_CARE
     } else {
         LOAD_ACTION_CLEAR
@@ -932,7 +925,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     }
 
     /// A command buffer of the sink's queue with what the display shows drawn into `texture` at
-    /// `region` by render passes alone (the module doc), not committed, and the presents it shows,
+    /// `place` by render passes alone (the module doc), not committed, and the presents it shows,
     /// which the caller hands it before its commit ([`DrawnPresents::after`]); `None`, with nothing
     /// encoded, where the guest has no scanout or the queue gives no command buffer. The presents
     /// the draw shows are those made so far, whatever it draws: where it shows the scanout in place
@@ -952,14 +945,15 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     pub(crate) fn encode(
         &self,
         texture: &P::Texture,
-        region: PixelRect,
+        place: impl Into<ImagePlace>,
         cursor: Option<&DrawnCursor>,
         overlay: Option<&DrawnOverlay>,
     ) -> Option<(P::CommandBuffer, DrawnPresents<P>)> {
+        let place = place.into();
         self.scoped(|| {
             let mut presents = self.presented.drawn();
             let mut recorded = Encoded::RECORDED;
-            let shown = self.encode_shown(texture, region, &mut recorded);
+            let shown = self.encode_shown(texture, place, &mut recorded);
             if !recorded.recorded() {
                 return frame_refused();
             }
@@ -977,7 +971,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             if hold.is_some() && shown_pixels_on() {
                 // Before the cursor's pass and the overlay's (the module doc, "The shown frame's
                 // middle row").
-                self.encode_shown_row(&command_buffer, texture, region, presents.latest());
+                self.encode_shown_row(&command_buffer, texture, place.region, presents.latest());
             }
             if let Some(hold) = hold {
                 // The surface's block stays until the draw has read it.
@@ -986,7 +980,13 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             if let Some(cursor) = cursor
                 && !self.shown.asleep()
             {
-                self.encode_cursor(&command_buffer, texture, region, cursor, &mut recorded);
+                self.encode_cursor(
+                    &command_buffer,
+                    texture,
+                    place.image(),
+                    cursor,
+                    &mut recorded,
+                );
             }
             if let Some(overlay) = overlay {
                 self.encode_overlay(&command_buffer, texture, overlay, &mut recorded);
@@ -1242,7 +1242,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     }
 
     /// A command buffer of the sink's queue with what the display shows drawn into `texture` at
-    /// `region`, as [`Self::encode`] draws it, not committed, and the hold of the block of the
+    /// `place`, as [`Self::encode`] draws it, not committed, and the hold of the block of the
     /// presented surface it reads, where it draws one: the caller keeps it until the buffer has
     /// finished; all of `texture` cleared to black while the display's panel is off (the module
     /// doc, "The panel"), and on a display after display 0 the guest shows nothing on ("A display
@@ -1256,9 +1256,12 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     pub(crate) fn encode_shown(
         &self,
         texture: &P::Texture,
-        region: PixelRect,
+        place: impl Into<ImagePlace>,
         recorded: &mut Encoded,
     ) -> Option<(P::CommandBuffer, Option<Arc<DisplayHold>>)> {
+        let place = place.into();
+        // The whole frame's rectangle, what the drawable's edges cut off it included.
+        let image = place.image();
         self.forget_if_recovered();
         if self.shown.asleep() {
             // The display's panel is off: black, whatever the guest shows.
@@ -1274,7 +1277,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             // A pass samples the surface over its place, whatever its size and format, through
             // the display's view of it (the module doc, "Sizes" and "The display's view").
             let frame = (surface.width(), surface.height());
-            self.note_route("a presented surface, sampled", frame, region);
+            self.note_route("a presented surface, sampled", frame, image);
             let Some(read) = view.of(&surface) else {
                 reims_vgpu_vulkan::answer::count_kind(VIEW_REFUSED_CODE);
                 log::warn!(
@@ -1287,9 +1290,9 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             };
             let drawn = match &color {
                 Some((changes, color)) => {
-                    self.encode_colored(*changes, color, read, texture, region, recorded)
+                    self.encode_colored(*changes, color, read, texture, place, recorded)
                 }
-                None => self.encode_converted(read, texture, region, recorded),
+                None => self.encode_converted(read, texture, place, recorded),
             };
             if let Some(drawn) = drawn {
                 return Some((drawn, Some(hold)));
@@ -1304,24 +1307,24 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         }
         let scanout = (*self.shown.scanout.lock())?;
         let frame = (u64::from(scanout.width), u64::from(scanout.height));
-        let unscaled = frame == (region.width, region.height);
+        let unscaled = frame == (image.width, image.height);
         let command_buffer = match &color {
             // Its place's size, through its colour: the colour's twin reads its pages in place,
             // a drawable pixel for each (the module doc, "The display's colour").
             Some((changes, color)) if unscaled => {
-                self.note_route("the scanout, drawn through its colour", frame, region);
-                self.encode_scanout_colored(*changes, color, texture, region, recorded)
+                self.note_route("the scanout, drawn through its colour", frame, image);
+                self.encode_scanout_colored(*changes, color, texture, place.region, recorded)
             }
             // Otherwise a pass samples it over its place, whatever its size, through a texture
             // over its pixels (the module doc, "Sizes").
             _ => {
-                self.note_route("the scanout, sampled", frame, region);
+                self.note_route("the scanout, sampled", frame, image);
                 let read = self.scanout_texture(&scanout)?;
                 match &color {
                     Some((changes, color)) => {
-                        self.encode_colored(*changes, color, &read, texture, region, recorded)
+                        self.encode_colored(*changes, color, &read, texture, place, recorded)
                     }
-                    None => self.encode_converted(&read, texture, region, recorded),
+                    None => self.encode_converted(&read, texture, place, recorded),
                 }
             }
         }?;
@@ -1379,15 +1382,15 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             color,
             Read::Scanout(&read),
             texture,
-            at,
+            at.into(),
             recorded,
         )?;
         Some(command_buffer)
     }
 
     /// A command buffer of the sink's queue with `surface`, a presented surface or a texture over
-    /// the scanout's pixels, drawn into `texture` over `region` through `color` (the module doc),
-    /// after a clear of the drawable to black where `region` does not cover it; not committed.
+    /// the scanout's pixels, drawn into `texture` at `place` through `color` (the module doc),
+    /// after a clear of the drawable to black where its region does not cover it; not committed.
     /// `None`, with nothing committed, where the platform refuses the colour's pipeline or
     /// buffers. Folds the platform's answers into `recorded` ([`fold`]).
     fn encode_colored(
@@ -1396,18 +1399,30 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         color: &DisplayColor,
         surface: &P::Texture,
         texture: &P::Texture,
-        region: PixelRect,
+        place: ImagePlace,
         recorded: &mut Encoded,
     ) -> Option<P::CommandBuffer> {
         let command_buffer = self.surface_command_buffer()?;
-        let at = cut_place::<P>(region, texture);
+        let region = place.region;
+        let (texture_width, texture_height) = (texture.width(), texture.height());
+        let x = region.x.min(texture_width);
+        let y = region.y.min(texture_height);
+        let at = PixelRect {
+            x,
+            y,
+            width: region.width.min(texture_width - x),
+            height: region.height.min(texture_height - y),
+        };
         self.encode_color_pass(
             &command_buffer,
             changes,
             color,
             Read::Surface(surface),
             texture,
-            at,
+            ImagePlace {
+                region: at,
+                ..place
+            },
             recorded,
         )?;
         Some(command_buffer)
@@ -1515,10 +1530,9 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         Some(buffer)
     }
 
-    /// Encodes into `command_buffer` a render pass that clears `texture` to black where `at` does
-    /// not cover it ([`pass_load`]) and draws `read` over `at` through `color`, the colour of
-    /// `changes` changes: through the colour's
-    /// table where it has one for them (the module doc), drawn first where it is not yet, else by
+    /// Encodes into `command_buffer` a render pass that clears `texture` to black where `place`'s
+    /// region does not cover it ([`pass_load`]) and draws `read` at `place` through `color`, the
+    /// colour of `changes` changes: through the colour's table where it has one for them (the module doc), drawn first where it is not yet, else by
     /// the colour's pass; `None`, with no pass encoded, where the platform refuses the colour's
     /// pipeline or buffers. Folds the platform's answers to the pass into `recorded` ([`fold`]);
     /// the table's draw answers for itself ([`Self::color_table`]).
@@ -1533,10 +1547,10 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         color: &DisplayColor,
         read: Read<'_, P>,
         texture: &P::Texture,
-        at: PixelRect,
+        place: ImagePlace,
         recorded: &mut Encoded,
     ) -> Option<()> {
-        let table = self.color_table(command_buffer, changes, color, read, texture, at);
+        let table = self.color_table(command_buffer, changes, color, read, texture, place.image());
         self.encode_color_draw(
             command_buffer,
             changes,
@@ -1544,7 +1558,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             read,
             table.as_ref(),
             texture,
-            at,
+            place,
             recorded,
         )
     }
@@ -1624,7 +1638,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                     Read::Scanout(&*ramp),
                     None,
                     &texture,
-                    whole,
+                    whole.into(),
                     &mut recorded,
                 )
             }
@@ -1637,7 +1651,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                     Read::Surface(&ramp),
                     None,
                     &texture,
-                    whole,
+                    whole.into(),
                     &mut recorded,
                 )
             }
@@ -1750,9 +1764,10 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         })
     }
 
-    /// Encodes into `command_buffer` a render pass that clears `texture` to black where `at` does
-    /// not cover it ([`pass_load`]) and draws `read` over `at`, through `table`, the colour's table, where it is given, else through
-    /// `color`, the colour of `changes` changes, by the colour's pass; `None`, with no pass
+    /// Encodes into `command_buffer` a render pass that clears `texture` to black where `place`'s
+    /// region does not cover it ([`pass_load`]) and draws `read` over `place`'s whole frame, which
+    /// the drawable's edges cut where the layout says so ([`ImagePlace::cut`]), through `table`,
+    /// the colour's table, where it is given, else through `color`, the colour of `changes` changes, by the colour's pass; `None`, with no pass
     /// encoded, where the platform refuses the colour's pipeline or buffers, or the pass, which
     /// with each command's answer it folds into `recorded` ([`fold`]).
     #[expect(
@@ -1767,9 +1782,10 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         read: Read<'_, P>,
         table: Option<&P::Texture>,
         texture: &P::Texture,
-        at: PixelRect,
+        place: ImagePlace,
         recorded: &mut Encoded,
     ) -> Option<()> {
+        let at = place.image();
         let converter = self.converter()?;
         let source = match (read, table) {
             (Read::Surface(_), None) => ColorSource::Surface,
@@ -1796,7 +1812,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             0,
             &ColorAttachmentSet {
                 texture: Some(Some(texture)),
-                load_action: Some(pass_load::<P>(texture, at)),
+                load_action: Some(pass_load::<P>(texture, place.region)),
                 store_action: Some(STORE_ACTION_STORE),
                 clear_color: Some(ClearColor {
                     red: 0.0,
@@ -1917,9 +1933,9 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     }
 
     /// A command buffer of the sink's queue with `surface`, a presented surface or a texture over
-    /// the scanout's pixels, drawn into `texture` over `region` by the display's present shaders,
-    /// which convert its format to the drawable's and scale it to the region (the module doc,
-    /// "Sizes"), after a clear of the drawable to black where `region` does not cover it
+    /// the scanout's pixels, drawn into `texture` at `place` by the display's present shaders,
+    /// which convert its format to the drawable's and scale it to its place (the module doc,
+    /// "Sizes"), after a clear of the drawable to black where `place`'s region does not cover it
     /// ([`pass_load`]); not committed. `None`, with nothing committed, where the converter or a
     /// pipeline for the drawable's format is refused, or the pass, which with each command's
     /// answer it folds into `recorded` ([`fold`]).
@@ -1927,23 +1943,40 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         &self,
         surface: &P::Texture,
         texture: &P::Texture,
-        region: PixelRect,
+        place: ImagePlace,
         recorded: &mut Encoded,
     ) -> Option<P::CommandBuffer> {
+        let region = place.region;
         let converter = self.converter()?;
         let pipeline = converter.pipelines.pipeline_for(PipelineKey {
             format: texture.pixel_format(),
             gamma: false,
         })?;
         let command_buffer = self.surface_command_buffer()?;
-        let at = cut_place::<P>(region, texture);
+        let (texture_width, texture_height) = (texture.width(), texture.height());
+        let x = region.x.min(texture_width);
+        let y = region.y.min(texture_height);
+        let width = region.width.min(texture_width - x);
+        let height = region.height.min(texture_height - y);
+        let place = ImagePlace {
+            region: PixelRect {
+                x,
+                y,
+                width,
+                height,
+            },
+            ..place
+        };
+        // The whole frame's viewport: what is cut off is past the drawable (the module doc,
+        // "Sizes").
+        let at = place.image();
         let pass = self.platform.render_pass_descriptor();
         no_catch(pass.set_color_attachment(
             OnFault::Die,
             0,
             &ColorAttachmentSet {
                 texture: Some(Some(texture)),
-                load_action: Some(pass_load::<P>(texture, at)),
+                load_action: Some(pass_load::<P>(texture, place.region)),
                 store_action: Some(STORE_ACTION_STORE),
                 clear_color: Some(ClearColor {
                     red: 0.0,
@@ -1968,7 +2001,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             znear: 0.0,
             zfar: 1.0,
         };
-        if at.width > 0 && at.height > 0 {
+        if width > 0 && height > 0 {
             for cmd in [
                 RenderCmd::SetRenderPipelineState {
                     pipeline_state: Some(&pipeline),
@@ -2254,15 +2287,15 @@ mod tests {
         weak
     }
 
-    /// `draw`'s [`ScanoutDraw::encode_shown`] of `texture` at `region`, the platform having
+    /// `draw`'s [`ScanoutDraw::encode_shown`] of `texture` at `place`, the platform having
     /// refused no pass or command of it.
     fn drawn_shown<P: ApiPlatform>(
         draw: &ScanoutDraw<P>,
         texture: &P::Texture,
-        region: PixelRect,
+        place: impl Into<ImagePlace>,
     ) -> Option<(P::CommandBuffer, Option<Arc<DisplayHold>>)> {
         let mut recorded = Encoded::RECORDED;
-        let shown = draw.encode_shown(texture, region, &mut recorded);
+        let shown = draw.encode_shown(texture, place, &mut recorded);
         assert!(recorded.recorded(), "a pass or a command refused");
         shown
     }
@@ -4302,12 +4335,14 @@ mod tests {
         assert_eq!(viewports(&platform, mark), [viewport_over(WHOLE)]);
     }
 
-    /// A frame whose place reaches past the drawable's edges, the screen's size in a window that
-    /// fills it but for a fraction of a point, is drawn over the whole of that place, which the
-    /// drawable's edges cut, never squeezed into it, and with no clear; so it is through a colour,
-    /// the scanout and a presented surface alike
+    /// A frame the layout cuts at the drawable's edges, the screen's size in a window that fills it
+    /// but for a fraction of a point, is drawn over its whole rectangle, which those edges cut,
+    /// never squeezed into the drawable, and with no clear; so it is through a colour, the scanout
+    /// and a presented surface alike. A place that is past the drawable's edges with no cut told is
+    /// kept inside them, the frame scaled whole into what is left, as a drawable resized since its
+    /// layout has it
     #[test]
-    fn a_place_past_the_drawable_s_edge_is_cut_there_and_not_squeezed() {
+    fn a_frame_is_cut_only_where_the_layout_says_so() {
         let (platform, draw, presented, _) = rig();
         draw.without_tables();
         let log = platform.call_log();
@@ -4319,10 +4354,20 @@ mod tests {
             ..TextureDesc::default()
         });
         let short = (draw.device.new_texture(OnFault::Die, &short).unwrap()).unwrap();
+        let inside = PixelRect {
+            width: WHOLE.width - 1,
+            height: WHOLE.height - 1,
+            ..WHOLE
+        };
         assert_eq!(
-            pass_load::<FakePlatform>(&short, WHOLE),
+            pass_load::<FakePlatform>(&short, inside),
             LOAD_ACTION_DONT_CARE
         );
+        let cut = ImagePlace {
+            region: inside,
+            cut: (1, 1),
+        };
+        assert_eq!(cut.image(), WHOLE);
         let invert: Table = Arc::from(vec![[1.0, 1.0, 1.0, 0.0], [0.0, 0.0, 0.0, 0.0]]);
         for surface in [false, true] {
             *presented.texture.lock() = surface.then(|| ShownTexture {
@@ -4337,18 +4382,23 @@ mod tests {
                 }),
             });
             for color in [None, Some(Arc::clone(&invert))] {
-                // The scanout's colour is drawn a pixel to a pixel by the pixel's place, so its
-                // own viewport may stop at the drawable's edge.
+                // The scanout's colour reads the pixel at each drawable pixel's place, so its
+                // viewport stops at the drawable's edges and nothing is scaled.
                 let by_place = color.is_some() && !surface;
                 set_color(&presented, 1, [None, None, None, color]);
-                let mark = log.mark();
-                let _ = draw.encode(&short, WHOLE, None, None).expect("a draw");
-                let place = PixelRect {
-                    width: WHOLE.width - u64::from(by_place),
-                    height: WHOLE.height - u64::from(by_place),
-                    ..WHOLE
-                };
-                assert_eq!(viewports(&platform, mark), [viewport_over(place)]);
+                for (place, over) in [
+                    (cut, if by_place { inside } else { WHOLE }),
+                    (inside.into(), inside),
+                    (WHOLE.into(), inside),
+                ] {
+                    let mark = log.mark();
+                    let _ = draw.encode(&short, place, None, None).expect("a draw");
+                    assert_eq!(
+                        viewports(&platform, mark),
+                        [viewport_over(over)],
+                        "{place:?}, a surface {surface}, by its place {by_place}"
+                    );
+                }
             }
         }
     }
@@ -5220,7 +5270,20 @@ mod tests {
                 }),
             });
             let target = new_texture(80, 0x1 | 0x4, drawable);
-            let (command_buffer, hold) = drawn_shown(&draw, &target, rect).expect(source);
+            // What of the frame is past the drawable, as the layout tells it.
+            let cut = (
+                (WIDTH as u64).saturating_sub(drawable.0 as u64),
+                (HEIGHT as u64).saturating_sub(drawable.1 as u64),
+            );
+            let place = ImagePlace {
+                region: PixelRect {
+                    width: rect.width - cut.0,
+                    height: rect.height - cut.1,
+                    ..rect
+                },
+                cut,
+            };
+            let (command_buffer, hold) = drawn_shown(&draw, &target, place).expect(source);
             command_buffer.commit(OnFault::Die).unwrap();
             command_buffer.wait_until_completed(OnFault::Die).unwrap();
             assert_eq!(

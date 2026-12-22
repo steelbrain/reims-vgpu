@@ -159,12 +159,17 @@ Unset or unparsable values give the defaults below.
   present or colour shaders, whatever the frame's size. With the colour at
   identity, a frame the size of the image's place puts each of its pixels
   into one drawable pixel, its bytes unchanged (an 8-bit sRGB surface's
-  undecoded); a frame of another size is scaled to its place. Nothing is
-  copied into the drawable: only render passes write it.
+  undecoded); a frame of another size is scaled to its place, whole. The one
+  exception is a frame a point's pixels at most larger than a window that
+  fills its screen: it is drawn unscaled and the window's edge cuts it (the
+  screen's own size on a fractionally scaled screen, below).
+  Nothing is copied into the drawable: only render passes write it.
   The window makes no other copy of the frame: the pass writes the image of a
   swapchain over the window's layer, which is the drawable, as on Linux.
   `test: reims-vgpu::graphics::sink::at_its_own_size_a_frame_is_drawn_by_a_pass_and_the_drawable_takes_no_copy`,
   `test: reims-vgpu::graphics::sink::on_vulkan_a_frame_at_its_own_size_is_drawn_byte_for_byte`,
+  `test: geometry::only_a_point_s_pixels_past_a_window_that_fills_its_screen_are_cut`,
+  `test: reims-vgpu::graphics::sink::a_frame_is_cut_only_where_the_layout_says_so`,
   `manual`
 - Each guest frame is drawn as it arrives, up to the screen's refresh rate
   (120 Hz on ProMotion). `manual`
@@ -221,11 +226,15 @@ Unset or unparsable values give the defaults below.
   2560 × 1440 screen at 150%, sway gives 1706 of the 1706.67 points across,
   2559 pixels, which the step alone would make a 2544 × 1440 mode beside 15
   black columns. The guest's last column is past the window's edge and is not
-  seen; the pointer at that edge is at the guest's last pixel. A window that
+  seen; the pointer at that edge is at the guest's last pixel. Only a mode
+  larger than the window by a point's pixels at most is cut, 2 at 150%, and
+  only while the window fills its screen: a larger one, or any in a titled
+  window, is scaled whole, as while the window is resized. A window that
   keeps a shape is offered whole steps inside its own pixels, as elsewhere.
   `test: geometry::a_window_that_fills_a_fractional_screen_is_offered_the_screen_s_size`,
   `test: reims-vgpu::graphics::tests::displays::a_window_a_column_short_of_the_screen_it_fills_offers_the_screen_s_size`,
-  `test: reims-vgpu::graphics::sink::a_place_past_the_drawable_s_edge_is_cut_there_and_not_squeezed`
+  `test: geometry::only_a_point_s_pixels_past_a_window_that_fills_its_screen_are_cut`,
+  `test: reims-vgpu::graphics::sink::a_frame_is_cut_only_where_the_layout_says_so`
 - After that mode, which it prefers, that guest is offered the smaller modes
   of its ratio at a Mac's steps: 7/8, 47/60, 3/4, 2/3, 1/2 and 3/8 of its
   width (7/8, 3/4, 1/2 and 3/8 as a MacBook Pro 16-inch (2019) lists below

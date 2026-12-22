@@ -87,6 +87,40 @@ pub struct PixelRect {
     pub height: u64,
 }
 
+/// Where a frame is drawn in a drawable, as the window's layout decides it
+/// (`crate::geometry::Layout::place`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImagePlace {
+    /// The drawable's pixels the frame takes.
+    pub region: PixelRect,
+    /// The frame's columns and rows past the region's right and bottom edges, which are the
+    /// drawable's there and cut them off: none, and the whole frame is scaled into the region,
+    /// but in a window that fills its screen and is a little short of it
+    /// (`crate::geometry::Layout::filling`).
+    pub cut: (u64, u64),
+}
+
+impl ImagePlace {
+    /// The whole frame's rectangle, what is cut off it included.
+    pub fn image(self) -> PixelRect {
+        PixelRect {
+            width: self.region.width.saturating_add(self.cut.0),
+            height: self.region.height.saturating_add(self.cut.1),
+            ..self.region
+        }
+    }
+}
+
+impl From<PixelRect> for ImagePlace {
+    /// A frame scaled whole into `region`.
+    fn from(region: PixelRect) -> ImagePlace {
+        ImagePlace {
+            region,
+            cut: (0, 0),
+        }
+    }
+}
+
 /// How long after a pointer event of the window's the guest's cursor moves are taken as following
 /// it: a move of the guest's later than that, with none of the window's between, is the guest's
 /// own (the module doc). Well past the guest's answer to a move under load, and short enough that

@@ -100,7 +100,7 @@ pub use config::{
     MomentumPhase, PointerBeyond, PointerFn, PointerMotion, ScrollEvent, ScrollFn, ScrollPhase,
     WheelFn, WindowCallbacks, WindowConfig,
 };
-pub use handle::{DrawnCursor, DrawnOverlay, FrameSink, Glyph, PixelRect, Window};
+pub use handle::{DrawnCursor, DrawnOverlay, FrameSink, Glyph, ImagePlace, PixelRect, Window};
 pub use present::{Drawn, Look, Presenter, VulkanTarget, WindowSystem};
 pub use screens::HostScreen;
 

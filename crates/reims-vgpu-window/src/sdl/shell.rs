@@ -177,17 +177,25 @@ fn is_asked(size: (i32, i32), asked: (i32, i32)) -> bool {
 
 /// The layout of a window of `bounds` points at `density` pixels a point, inside `insets`, for
 /// the guest's `mode` ([`geometry::layout`]), on a screen of the scale `screen_scale` answers for
-/// that density ([`os::screen_scale`]), which the guest is told.
+/// that density ([`os::screen_scale`]), which the guest is told. A window that `fills` its screen,
+/// with no insets and no shape, cuts a mode a point's pixels larger than it instead of scaling it
+/// ([`Layout::filling`]).
 pub(crate) fn window_layout(
     bounds: (f64, f64),
     density: f64,
     insets: geometry::Insets,
     mode: Option<(u16, u16)>,
     shape: Option<Shape>,
+    fills: bool,
     screen_scale: impl FnOnce(f64) -> f64,
 ) -> Layout {
-    geometry::layout_shaped(bounds, density, insets, mode, shape)
-        .on_screen_of(screen_scale(density))
+    let layout = geometry::layout_shaped(bounds, density, insets, mode, shape)
+        .on_screen_of(screen_scale(density));
+    if fills && shape.is_none() && insets == geometry::Insets::default() {
+        layout.filling(mode)
+    } else {
+        layout
+    }
 }
 
 /// Opens `window`'s SDL window (the module doc), unless the window has ended.
@@ -456,6 +464,7 @@ impl Shell {
                 self.follows_guest &= !entered;
                 if os::full_screen_changed(self, entered) {
                     self.fills = entered;
+                    self.relayout();
                     self.tell_screen();
                 }
                 false
@@ -645,9 +654,15 @@ impl Shell {
         };
         let insets = os::insets(self);
         let (mode, shape) = (self.window.mode(), self.window.shape());
-        let layout = window_layout(bounds, density, insets, mode, shape, |density| {
-            os::screen_scale(self, density)
-        });
+        let layout = window_layout(
+            bounds,
+            density,
+            insets,
+            mode,
+            shape,
+            self.fills,
+            |density| os::screen_scale(self, density),
+        );
         if layout != self.layout || density.to_bits() != self.density.to_bits() {
             log::debug!(
                 target: "reims_vgpu_window",

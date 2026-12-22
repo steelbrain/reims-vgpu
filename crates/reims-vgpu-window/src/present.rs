@@ -33,7 +33,7 @@ use std::time::Duration;
 use ash::vk;
 pub use reims_vgpu_vulkan::swapchain::WindowSystem;
 
-use crate::handle::{DrawnCursor, DrawnOverlay, PixelRect};
+use crate::handle::{DrawnCursor, DrawnOverlay, ImagePlace};
 use crate::told;
 
 /// How long the render thread waits before it draws again where no image came in time: about a
@@ -69,7 +69,7 @@ pub enum Drawn {
 /// What a window's render thread presents through: the sink's, over the window's swapchain.
 pub trait Presenter: Send {
     /// Draws the display's current frame into the next image of `drawable` pixels (width,
-    /// height), `scale` of them a point of the window's screen, over `region` of it, clearing the
+    /// height), `scale` of them a point of the window's screen, at `place` in it, clearing the
     /// rest, with `cursor` over it where the window draws the guest's cursor, and `overlay` over
     /// all of it where the window shows one (black under it where the display has nothing to
     /// draw), and presents it. Blocks only for the next image, up to a few frames.
@@ -77,7 +77,7 @@ pub trait Presenter: Send {
         &mut self,
         drawable: (u64, u64),
         scale: f64,
-        region: PixelRect,
+        place: ImagePlace,
         cursor: Option<&DrawnCursor>,
         overlay: Option<&DrawnOverlay>,
     ) -> Drawn;
@@ -257,13 +257,13 @@ impl Presenting {
     }
 
     /// Has the presenter draw the current frame into an image of `drawable` pixels, `scale` of
-    /// them a point, over `region`, with `cursor` and `overlay` over it: whether to draw again
+    /// them a point, at `place`, with `cursor` and `overlay` over it: whether to draw again
     /// after [`RETRY`] (no image came in time). Nothing without a presenter.
     pub(crate) fn draw(
         &mut self,
         drawable: (u64, u64),
         scale: f64,
-        region: PixelRect,
+        place: ImagePlace,
         cursor: Option<&DrawnCursor>,
         overlay: Option<&DrawnOverlay>,
     ) -> bool {
@@ -273,7 +273,7 @@ impl Presenting {
         let Some(presenter) = self.presenter.as_mut() else {
             return false;
         };
-        let drawn = presenter.draw(drawable, scale, region, cursor, overlay);
+        let drawn = presenter.draw(drawable, scale, place, cursor, overlay);
         if drawn == Drawn::Presented && self.told.is_none() {
             self.told = Some(Told::Shown);
             told::shown(self.display);
@@ -320,6 +320,7 @@ mod tests {
     use std::collections::VecDeque;
 
     use super::*;
+    use crate::handle::PixelRect;
 
     /// A presenter that answers what it is told, in order, then `Presented`.
     struct Scripted(VecDeque<Drawn>);
@@ -329,7 +330,7 @@ mod tests {
             &mut self,
             _drawable: (u64, u64),
             _scale: f64,
-            _region: PixelRect,
+            _place: ImagePlace,
             _cursor: Option<&DrawnCursor>,
             _overlay: Option<&DrawnOverlay>,
         ) -> Drawn {
@@ -349,7 +350,7 @@ mod tests {
             &mut self,
             _drawable: (u64, u64),
             _scale: f64,
-            _region: PixelRect,
+            _place: ImagePlace,
             _cursor: Option<&DrawnCursor>,
             _overlay: Option<&DrawnOverlay>,
         ) -> Drawn {
@@ -370,12 +371,15 @@ mod tests {
         Some(Box::new(Scripted(drawn.iter().copied().collect())))
     }
 
-    /// A region.
-    const REGION: PixelRect = PixelRect {
-        x: 0,
-        y: 0,
-        width: 4,
-        height: 4,
+    /// A place.
+    const REGION: ImagePlace = ImagePlace {
+        region: PixelRect {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 4,
+        },
+        cut: (0, 0),
     };
 
     /// A presenter that ends is made again, up to [`RENEWALS`] times in a row, and a frame
@@ -457,7 +461,7 @@ mod tests {
             &mut self,
             _drawable: (u64, u64),
             _scale: f64,
-            _region: PixelRect,
+            _place: ImagePlace,
             _cursor: Option<&DrawnCursor>,
             _overlay: Option<&DrawnOverlay>,
         ) -> Drawn {

@@ -34,7 +34,7 @@
 //! is the mode the guest is offered: the shape is exact there too.
 
 use crate::config::{BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE};
-use crate::handle::PixelRect;
+use crate::handle::{ImagePlace, PixelRect};
 
 /// A rectangle in points, y down.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -71,10 +71,11 @@ pub struct Layout {
     /// The image, in the view's points.
     pub image: Rect,
     /// The image, in the drawable's pixels: inside the drawable, and inside the insets unless
-    /// they leave no room; but a guest mode of its screen's pixels, up to a point past the
-    /// drawable's ([`offered_mode_filling`]), reaches past the drawable's right and bottom edges,
-    /// which cut it. [`Layout::image`] is what they leave of it.
+    /// they leave no room.
     pub pixels: PixelRect,
+    /// The image's columns and rows the drawable's right and bottom edges cut off, past
+    /// [`Layout::pixels`]: none but in a window that fills its screen ([`Layout::filling`]).
+    pub cut: (u64, u64),
     /// The drawable's pixels a point: the view's backing scale, 1 where it is not a positive
     /// number.
     pub scale: f64,
@@ -95,6 +96,73 @@ impl Layout {
             screen_scale: valid_scale_or(scale, self.screen_scale),
             ..self
         }
+    }
+
+    /// This layout, of a window with no insets and no shape, for a window that fills its screen:
+    /// where the guest's mode `guest` is larger than the drawable by a point's pixels at most
+    /// either way ([`cut_of`]), as the mode offered such a window is ([`offered_mode_filling`]),
+    /// it is drawn a guest pixel to a pixel at the drawable's top left, and the drawable's edges
+    /// cut off the rest ([`Layout::cut`]). Scaled into the drawable it would be soft all over. Any
+    /// other mode is laid out as in every window: one larger by more than that is scaled whole.
+    pub fn filling(self, guest: Option<(u16, u16)>) -> Layout {
+        let Some((width, height)) = guest.filter(|&(w, h)| w > 0 && h > 0) else {
+            return self;
+        };
+        let mode = (u64::from(width), u64::from(height));
+        let beside = (
+            self.drawable.0.saturating_sub(mode.0),
+            self.drawable.1.saturating_sub(mode.1),
+        );
+        match cut_of(mode, self.drawable, self.screen_scale) {
+            Some(cut)
+                if cut != (0, 0) && beside.0 < MODE_WIDTH_STEP && beside.1 < MODE_HEIGHT_STEP =>
+            {
+                let pixels = PixelRect {
+                    x: 0,
+                    y: 0,
+                    width: mode.0 - cut.0,
+                    height: mode.1 - cut.1,
+                };
+                Layout {
+                    image: in_points(pixels, self.scale),
+                    pixels,
+                    cut,
+                    ..self
+                }
+            }
+            _ => self,
+        }
+    }
+
+    /// Where the image is drawn in the drawable, with what its edges cut off.
+    pub fn place(&self) -> ImagePlace {
+        ImagePlace {
+            region: self.pixels,
+            cut: self.cut,
+        }
+    }
+}
+
+/// How many columns and rows `size` has past `drawable`, where they are a point's pixels at most
+/// either way at `scale` pixels a point; `None` where they are more. The one bound of the mode
+/// offered a window that fills its screen ([`offered_mode_filling`]) and of the image that window
+/// cuts ([`Layout::filling`]).
+fn cut_of(size: (u64, u64), drawable: (u64, u64), scale: f64) -> Option<(u64, u64)> {
+    let point = to_pixels(1.0, valid_scale(scale));
+    let past = (
+        size.0.saturating_sub(drawable.0),
+        size.1.saturating_sub(drawable.1),
+    );
+    (past.0 <= point && past.1 <= point).then_some(past)
+}
+
+/// `pixels` of a drawable of `scale` pixels a point, in points.
+fn in_points(pixels: PixelRect, scale: f64) -> Rect {
+    Rect {
+        x: as_f64(pixels.x) / scale,
+        y: as_f64(pixels.y) / scale,
+        width: as_f64(pixels.width) / scale,
+        height: as_f64(pixels.height) / scale,
     }
 }
 
@@ -189,20 +257,14 @@ pub fn layout_shaped(
     let pixels = match (place, guest) {
         (Some(place), Some(mode)) if shape.is_some_and(|s| s.holds_ratio_of(mode)) => place,
         (Some(place), None) => place,
-        (_, Some(mode)) => fit(area, mode, to_pixels(1.0, scale)),
+        (_, Some(mode)) => fit(area, mode),
         (None, None) => area,
     };
-    let shown_width = pixels.width.min(drawable.0.saturating_sub(pixels.x));
-    let shown_height = pixels.height.min(drawable.1.saturating_sub(pixels.y));
     Layout {
         drawable,
-        image: Rect {
-            x: as_f64(pixels.x) / scale,
-            y: as_f64(pixels.y) / scale,
-            width: as_f64(shown_width) / scale,
-            height: as_f64(shown_height) / scale,
-        },
+        image: in_points(pixels, scale),
         pixels,
+        cut: (0, 0),
         scale,
         screen_scale: scale,
     }
@@ -247,11 +309,10 @@ pub fn offered_mode(drawable: (u64, u64)) -> (u64, u64) {
 /// less than its screen. On a 2560 × 1440 screen at 1.5, sway gives 1706 × 960 of the screen's
 /// 1706.67 × 960 points, which are 2559 × 1440 pixels: rounded down to the step they would show a
 /// 2544 × 1440 mode beside 15 black columns, on a screen of 2560. The layout draws the screen's
-/// size a guest pixel to a pixel, and the drawable's edge cuts off its last column ([`fit`]).
+/// size a guest pixel to a pixel, and the drawable's edge cuts off its last column
+/// ([`Layout::filling`]).
 pub fn offered_mode_filling(drawable: (u64, u64), screen: (u64, u64), scale: f64) -> (u64, u64) {
-    let point = to_pixels(1.0, valid_scale(scale));
-    let short = |screen: u64, drawable: u64| screen.saturating_sub(drawable) <= point;
-    if short(screen.0, drawable.0) && short(screen.1, drawable.1) {
+    if cut_of(screen, drawable, scale).is_some() {
         offered_mode((drawable.0.max(screen.0), drawable.1.max(screen.1)))
     } else {
         offered_mode(drawable)
@@ -483,20 +544,18 @@ pub fn offered_mode_shaped(drawable: (u64, u64), shape: Shape) -> (u64, u64) {
 /// mode of the area's pixels, or fewer by less than a step each way ([`MODE_WIDTH_STEP`],
 /// [`MODE_HEIGHT_STEP`]), is drawn a guest pixel to a pixel, at the area's top left: that is the
 /// mode a window offers for its pixels ([`offered_mode`]), which shows whole and unscaled,
-/// beside up to 15 columns and a row of black. So is one of up to `point` pixels, a point's, more
-/// than the area either way, whose last columns or rows are then past the area: the mode a window
-/// that fills its screen offers where its whole points are less than the screen's
-/// ([`offered_mode_filling`]), which scaled into the area would be soft all over. Otherwise a guest mode whose height is less than
+/// beside up to 15 columns and a row of black. Otherwise a guest mode whose height is less than
 /// [`MODE_HEIGHT_STEP`] rows from its width's at the area's ratio fills the area, stretched by
 /// less than that step: a smaller mode a display offers is its first mode's ratio with the height
 /// rounded down to the step (`reims-vgpu-graphics`' `display::offered_modes`), and a fit would
 /// leave a bar of a row or more beside it.
-fn fit(area: PixelRect, guest: (u16, u16), point: u64) -> PixelRect {
+fn fit(area: PixelRect, guest: (u16, u16)) -> PixelRect {
     let (gw, gh) = (u64::from(guest.0), u64::from(guest.1));
-    let unscaled = |guest: u64, area: u64, step: u64| {
-        area.saturating_sub(guest) < step && guest.saturating_sub(area) <= point
-    };
-    if unscaled(gw, area.width, MODE_WIDTH_STEP) && unscaled(gh, area.height, MODE_HEIGHT_STEP) {
+    if gw <= area.width
+        && gh <= area.height
+        && area.width - gw < MODE_WIDTH_STEP
+        && area.height - gh < MODE_HEIGHT_STEP
+    {
         return PixelRect {
             x: area.x,
             y: area.y,
@@ -885,6 +944,12 @@ mod tests {
     /// screen's size, and one that exceeds it, is offered its own
     #[test]
     fn a_window_that_fills_a_fractional_screen_is_offered_the_screen_s_size() {
+        let whole = |(width, height)| PixelRect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
         for (points, scale, drawable, screen) in [
             ((1706.0, 960.0), 1.5, (2559, 1440), (2560, 1440)),
             ((960.0, 1706.0), 1.5, (1440, 2559), (1440, 2560)),
@@ -895,15 +960,11 @@ mod tests {
             let offered = offered_mode_filling(drawable, screen, scale);
             assert_eq!(offered, screen, "{points:?} at {scale}");
             let mode = (offered.0 as u16, offered.1 as u16);
-            let l = layout(points, scale, NO_INSETS, Some(mode));
+            let l = layout(points, scale, NO_INSETS, Some(mode)).filling(Some(mode));
             assert_eq!(l.drawable, drawable);
-            let whole = PixelRect {
-                x: 0,
-                y: 0,
-                width: screen.0,
-                height: screen.1,
-            };
-            assert_eq!(l.pixels, whole, "{points:?} at {scale}");
+            assert_eq!(l.pixels, whole(drawable), "{points:?} at {scale}");
+            assert_eq!(l.cut, (screen.0 - drawable.0, screen.1 - drawable.1));
+            assert_eq!(l.place().image(), whole(screen), "{points:?} at {scale}");
             let near = |points: f64, pixels: u64| (points * scale - pixels as f64).abs() < 1e-6;
             assert!(near(l.image.width, drawable.0) && near(l.image.height, drawable.1));
             let far = (l.image.width - 0.1, l.image.height - 0.1);
@@ -930,9 +991,51 @@ mod tests {
             offered_mode_filling((1365, 768), (1366, 768), 1.25),
             (1360, 768)
         );
-        // A mode more than a point past the drawable is scaled to fill it.
-        let l = layout((1706.0, 960.0), 1.5, NO_INSETS, Some((2562, 1440)));
-        assert_eq!((l.pixels.width, l.pixels.height), l.drawable);
+    }
+
+    /// A window that fills its screen cuts the image where the guest's mode is larger than the
+    /// drawable by a point's pixels at most each way, 2 at a scale of 1.5, and lays out any other
+    /// mode as every window does: one a pixel past that bound, and one 2% larger, are scaled
+    /// whole into the window, as a mode of any size is in a window that does not fill its screen
+    #[test]
+    fn only_a_point_s_pixels_past_a_window_that_fills_its_screen_are_cut() {
+        let lay = |mode| layout((1706.0, 960.0), 1.5, NO_INSETS, Some(mode));
+        for (mode, cut) in [
+            ((2560, 1440), (1, 0)),
+            ((2561, 1440), (2, 0)),
+            ((2561, 1442), (2, 2)),
+            ((2544, 1441), (0, 1)),
+        ] {
+            let l = lay(mode).filling(Some(mode));
+            assert_eq!((l.drawable, l.cut), ((2559, 1440), cut), "{mode:?}");
+            let image = l.place().image();
+            assert_eq!(
+                (image.x, image.y, image.width, image.height),
+                (0, 0, u64::from(mode.0), u64::from(mode.1))
+            );
+            assert!(l.pixels.width <= 2559 && l.pixels.height <= 1440);
+            // Titled, the same mode is scaled whole.
+            assert_eq!(lay(mode).cut, (0, 0), "{mode:?}");
+            assert!(lay(mode).pixels.width <= 2559 && lay(mode).pixels.height <= 1440);
+        }
+        // A pixel past the bound either way, 2% larger, the larger mode the display offers, and
+        // modes that are not larger.
+        for mode in [
+            (2562, 1440),
+            (2560, 1443),
+            (2610, 1468),
+            (3408, 1916),
+            (2544, 1440),
+            (2240, 1260),
+            (1024, 768),
+        ] {
+            assert_eq!(lay(mode).filling(Some(mode)), lay(mode), "{mode:?}");
+        }
+        for mode in [(2562, 1440), (2610, 1468), (3408, 1916)] {
+            let l = lay(mode).filling(Some(mode));
+            assert_eq!((l.pixels.width, l.pixels.height), l.drawable, "{mode:?}");
+        }
+        assert_eq!(lay((2560, 1440)).filling(None), lay((2560, 1440)));
     }
 
     /// A smaller mode of the window's ratio, rounded to the steps as the reims-graphics display
