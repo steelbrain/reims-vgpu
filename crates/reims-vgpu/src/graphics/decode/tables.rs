@@ -241,6 +241,13 @@ impl<P: Platform> Entry<P> {
         self.live.as_ref().map(super::unkept::Live::kind)
     }
 
+    /// Whether it is a texture whose texels lie in a block's device cache: in one of the cache's
+    /// images, in its buffer or in its wide home.
+    pub(crate) fn texels_in_cache(&self) -> bool {
+        matches!(self.handle, ObjHandle::Texture(_))
+            && (self.over_cache || self.shape.is_some() || self.laid_use.is_some())
+    }
+
     /// An entry of `handle` alone.
     pub(crate) fn of(handle: ObjHandle<P>) -> Self {
         Entry {

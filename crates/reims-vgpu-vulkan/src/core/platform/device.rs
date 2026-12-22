@@ -693,19 +693,4 @@ pub trait GpuDevice<P: Platform>: Handle {
     fn write_standalone_buffer(&self, _buffer: &P::Buffer, _data: &[u8]) -> bool {
         false
     }
-
-    /// Reads all mip levels and array/cube slices of a standalone GPU texture into packed bytes.
-    /// Returns `Ok(None)` for non-transferable formats (MSAA, Memoryless, depth/stencil) or on
-    /// platforms without readback; returns `Err(...)` if a GPU transfer fails.
-    fn read_standalone_texture(
-        &self,
-        _texture: &P::Texture,
-    ) -> Result<Option<Vec<u8>>, &'static str> {
-        Ok(None)
-    }
-
-    /// Uploads packed mip/slice bytes back into a standalone GPU texture.
-    fn write_standalone_texture(&self, _texture: &P::Texture, _data: &[u8]) -> bool {
-        false
-    }
 }

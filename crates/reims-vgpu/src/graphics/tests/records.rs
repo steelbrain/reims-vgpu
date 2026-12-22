@@ -140,11 +140,14 @@ struct Machine {
     imports: Arc<Imports>,
     guest: Guest,
     /// The guest's RAM, [`RAM_PAGES`] pages from [`SURFACE_RAM`], mapped while the device lives.
-    _ram: GuestRam,
+    ram: GuestRam,
 }
 
 /// How many pages of RAM a [`Machine`]'s guest has.
 const RAM_PAGES: u64 = 16;
+
+/// The first page of a run of pages that are not resident ([`Machine::named`]): past the RAM.
+const ZEROS: u64 = RAM_PAGES;
 
 impl Machine {
     /// A device on a platform of its own, made to load a snapshot where `loads`.
@@ -156,6 +159,9 @@ impl Machine {
         let imports = Arc::new(Imports::default());
         crate::platform::fake_view_imports(&platform, imports.of());
         platform.world().give_import_captures(true);
+        platform
+            .world()
+            .set_auto_complete(Some(CompleteOn::Thread));
         let page = platform.vm().page_size();
         let ram = GuestRam::with_range(SURFACE_RAM, RAM_PAGES * page).unwrap();
         platform.fake_vm().adopt(&ram);
@@ -183,7 +189,7 @@ impl Machine {
             blocks,
             imports,
             guest,
-            _ram: ram,
+            ram,
         }
     }
 
@@ -196,7 +202,15 @@ impl Machine {
     fn booted_taking(ext: u32) -> Machine {
         let machine = Machine::made(false);
         let device = &machine.device;
-        let taken = RGFX_FEATURE_PRIVATE_BLOCKS | RGFX_FEATURE_IMPORT_ADDRESSES | pages_16k_here();
+        let surfaces = RGFX_FEATURE_SURFACE_PAGES
+            | RGFX_FEATURE_SURFACE_CACHE
+            | RGFX_FEATURE_SURFACE_DEFERRED;
+        let taken = u64::from(surfaces)
+            | RGFX_FEATURE_SURFACE_DEFERRED_CARRY
+            | RGFX_FEATURE_PRIVATE_BLOCKS
+            | RGFX_FEATURE_IMPORT_ADDRESSES
+            | pages_16k_here();
+        device.mmio_write(RGFX_REG_DRIVER_FEATURES_LO.into(), taken as u32);
         device.mmio_write(RGFX_REG_DRIVER_FEATURES_HI.into(), (taken >> 32) as u32);
         device.mmio_write(RGFX_REG_DRIVER_FEATURES_EXT.into(), ext);
         device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
@@ -258,9 +272,43 @@ impl Machine {
     /// the GPU address its answer gives it.
     fn pages_block(&mut self, context: u32, block: u64, runs: &[(u64, u64)], flags: u32) -> u64 {
         self.send(block_grant(context, block, SURFACE_BLOCK_SIZE));
+        let message = self.named(context, block, runs, RGFX_SURFACE_PAGES_PRIVATE | flags);
+        let answer = self.asked(message, RGFX_EVT_COMPLETE);
+        let answer = RgfxPagesAnswer::read_from_bytes(&answer).unwrap();
+        assert_eq!(answer.status, RGFX_STATUS_OK);
+        answer.gpu_address
+    }
+
+    /// The IOSurface block at region offset `block` of context 1's, which holds it, named over
+    /// `runs` of the guest's RAM, as `flags` say.
+    fn surface(&mut self, block: u64, runs: &[(u64, u64)], flags: u32) {
+        let message = self.named(1, block, runs, flags);
+        assert_eq!(self.answered(message), RGFX_STATUS_OK);
+        self.device.control.decoder().flush_surfaces();
+        assert!(self.cached(block), "the block has a device cache");
+    }
+
+    /// Whether the block at `block` has a device cache.
+    fn cached(&self, block: u64) -> bool {
+        self.device.control.decoder().caches().has(block)
+    }
+
+    /// A `SURFACE_PAGES` of context `context`'s block at region offset `block` over `runs`, with
+    /// `flags`, its runs, each a page and how many follow it, or [`ZEROS`] and how many are not
+    /// resident, written into the block's second half here.
+    fn named(&self, context: u32, block: u64, runs: &[(u64, u64)], flags: u32) -> Vec<u8> {
         let mut message = surface_pages(&self.device, self.page(), runs);
         let mut pages = RgfxSurfacePages::read_from_bytes(&message).unwrap();
         // The runs [`surface_pages`] wrote, read as the message is taken, before the next's.
+        for (n, _) in runs.iter().enumerate().filter(|(_, run)| run.0 == ZEROS) {
+            let at = pages.runs_offset as usize + n * size_of::<RgfxPageRun>();
+            // SAFETY: the run lies in the block, in the region, mapped while the device lives;
+            // its address is its first field.
+            unsafe {
+                let address = self.device.region_base().add(at).cast::<u64>();
+                address.write_unaligned(RGFX_PAGE_RUN_ZEROS);
+            }
+        }
         (pages.context, pages.block_offset) = (context, block);
         let runs_offset = block + SURFACE_BLOCK_SIZE / 2;
         // SAFETY: both blocks lie in the region, mapped while the device lives, and apart where
@@ -275,14 +323,11 @@ impl Machine {
         pages.runs_offset = runs_offset;
         message = pages.as_bytes().to_vec();
         let cache = RgfxSurfacePagesCache {
-            flags: RGFX_SURFACE_PAGES_PRIVATE | flags,
+            flags,
             reserved_04: 0,
         };
         message.extend_from_slice(cache.as_bytes());
-        let answer = self.asked(message, RGFX_EVT_COMPLETE);
-        let answer = RgfxPagesAnswer::read_from_bytes(&answer).unwrap();
-        assert_eq!(answer.status, RGFX_STATUS_OK);
-        answer.gpu_address
+        message
     }
 
     /// Context `context`'s queue `n`, its rings the `at`th pair of the region's.
@@ -312,7 +357,12 @@ impl Machine {
     fn resumed(&self) -> Machine {
         let bytes = saved(&self.device).unwrap();
         let mut next = Machine::made(true);
-        // The region is RAM of the VM's, which its host moves.
+        // The guest's RAM and the region are the VM's memory, which its host moves.
+        for range in self.ram.ranges() {
+            let mut bytes = vec![0; usize::try_from(range.physical().physical_length).unwrap()];
+            let at = range.physical_address;
+            assert!(self.ram.read(at, &mut bytes) && next.ram.write(at, &bytes));
+        }
         for (at, length) in [
             (0, RGFX_ALLOCATIONS_OFFSET as usize),
             (RGFX_CONTEXT_ALLOCATIONS_OFFSET as usize, 0x10_0000),
@@ -898,6 +948,106 @@ fn two_blocks_over_the_same_pages_share_their_import_across_a_load() {
     }
     let released = vm.answered(block_release(2, read_only, SURFACE_BLOCK_SIZE));
     assert_eq!(released, RGFX_STATUS_OK);
+}
+
+/// An IOSurface the display shows comes back with its device cache and the objects over it, its
+/// bytes its pages', and is shown again by the load, answering no present of the guest's; a view
+/// of its texture comes back though the texture and its buffer are gone. It can then be presented
+/// and let go of as before
+#[test]
+fn an_iosurface_comes_back_with_its_device_cache_and_is_shown_again() {
+    let mut vm = Machine::booted();
+    let page = vm.page();
+    vm.send(resource_id_chunk(1, 7));
+    let resource = |n| n + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let [buffer, texture, view] = [10, 11, 12].map(|n| obj(1, n));
+    let bytes: Vec<u8> = (0..2 * page).map(|at| (at % 253) as u8).collect();
+    assert!(vm.ram.write(SURFACE_RAM + page, &bytes));
+    vm.send(block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    vm.surface(SURFACE_BLOCK, &[(1, 2)], RGFX_SURFACE_PAGES_CACHED);
+    vm.send(buffer_over_surface_pages(buffer, 2 * page));
+    let over = |id, n| {
+        texture_from_iosurface(id, resource(n), buffer, 0x77, 32, RGFX_SURFACE_NO_WRITERS)
+    };
+    vm.send(over(texture, 1));
+    vm.send(texture_view(view, resource(2), texture));
+    vm.settled(1);
+    assert_eq!(vm.answered(present_surface(0x77)), RGFX_STATUS_OK);
+
+    for _ in 0..2 {
+        vm = vm.resumed();
+        assert!(vm.cached(SURFACE_BLOCK));
+        assert!(eventually(|| shown_width(&vm.device) == Some(32)));
+        assert!(vm.guest.quiet_for(100));
+        assert_eq!(vm.device.device.answers_owed(), 0);
+    }
+    vm.send(object_destroy(texture));
+    vm.send(object_destroy(buffer));
+    vm.settled(1);
+    let mut vm = vm.resumed();
+    assert_eq!(shown_width(&vm.device), None);
+    assert_eq!(vm.device.decoder_object_count(), 1);
+    vm.send(object_destroy(view));
+    vm.send(buffer_over_surface_pages(buffer, 2 * page));
+    vm.send(over(texture, 1));
+    vm.settled(1);
+    assert_eq!(vm.answered(present_surface(0x77)), RGFX_STATUS_OK);
+    assert_eq!(vm.answered(present_surface(0)), RGFX_STATUS_OK);
+    vm.send(object_destroy(texture));
+    vm.send(object_destroy(buffer));
+    let released = vm.answered(block_release(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    assert_eq!(released, RGFX_STATUS_OK);
+    vm.resumed();
+}
+
+/// A deferred IOSurface block that carries some of its pages comes back with them, still owing
+/// its first fill, and takes its own once they are named; it then comes back as any block does
+#[test]
+fn a_deferred_iosurface_comes_back_with_the_pages_it_carries() {
+    let mut vm = Machine::booted();
+    vm.send(block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    let deferred = RGFX_SURFACE_PAGES_CACHED | RGFX_SURFACE_PAGES_DEFERRED;
+    vm.surface(SURFACE_BLOCK, &[(3, 1), (ZEROS, 1)], deferred);
+    let unattached = |vm: &Machine| {
+        let decoder = vm.device.control.decoder();
+        decoder.caches().unattached(SURFACE_BLOCK)
+    };
+    vm = vm.resumed();
+    assert_eq!(unattached(&vm), Some(2 * vm.page()));
+    let attach = RGFX_SURFACE_PAGES_CACHED | RGFX_SURFACE_PAGES_ATTACH;
+    vm.surface(SURFACE_BLOCK, &[(3, 1), (5, 1)], attach);
+    let vm = vm.resumed();
+    assert!(vm.cached(SURFACE_BLOCK));
+    assert_eq!(unattached(&vm), None);
+}
+
+/// A save is refused while the guest holds a texture over an IOSurface whose block it released
+/// and named again for another: a load would make the texture over the other
+#[test]
+fn a_save_is_refused_while_a_texture_lies_over_a_block_s_last_iosurface() {
+    let mut vm = Machine::booted();
+    let page = vm.page();
+    vm.send(resource_id_chunk(1, 7));
+    let [buffer, texture] = [10, 11].map(|n| obj(1, n));
+    vm.send(block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    vm.surface(SURFACE_BLOCK, &[(1, 2)], RGFX_SURFACE_PAGES_CACHED);
+    vm.send(buffer_over_surface_pages(buffer, 2 * page));
+    let resource = 1 + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let over = texture_from_iosurface(texture, resource, buffer, 9, 32, RGFX_SURFACE_NO_WRITERS);
+    vm.send(over);
+    vm.settled(1);
+    let released = vm.answered(block_release(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    assert_eq!(released, RGFX_STATUS_OK);
+    let why = vm.refused();
+    assert!(why.contains("2 GPU object(s)"), "{why}");
+    vm.send(block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    vm.surface(SURFACE_BLOCK, &[(4, 2)], RGFX_SURFACE_PAGES_CACHED);
+    let why = vm.refused();
+    assert!(why.contains("2 GPU object(s)"), "{why}");
+    vm.send(object_destroy(texture));
+    vm.send(object_destroy(buffer));
+    vm.settled(1);
+    vm.resumed();
 }
 
 /// A save is refused while the platform gives an import of the guest's own pages back at no

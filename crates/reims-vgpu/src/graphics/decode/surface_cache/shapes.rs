@@ -1669,15 +1669,7 @@ impl<T> ShapeTable<T> {
         shape.map(|s| s.dirty = true).is_some()
     }
 
-    /// Marks a shape whose pixels were directly uploaded during snapshot restore as valid & dirty.
-    pub(crate) fn mark_restored(&mut self, id: u64) {
-        if let Some(s) = self.shapes.iter_mut().find(|s| s.id() == id) {
-            s.owed = false;
-            s.dirty = true;
-            s.cleared = false;
-        }
-    }
-
+    /// Each shape owes a fill from the buffer, whose bytes a load gave it.
     pub(crate) fn mark_owed_all(&mut self) {
         for s in &mut self.shapes {
             s.owed = true;

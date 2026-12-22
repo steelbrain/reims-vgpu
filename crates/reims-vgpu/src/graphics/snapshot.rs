@@ -10,11 +10,14 @@
 //! The guest's objects are the records that make them again, in the order a load carries them out
 //! ([`LogRecord`], which the `decode::record` module keeps with each object), but for those whose
 //! create imports host pages ([`LogRecord::import`]), which a load makes ahead of the others, after
-//! the pages blocks ([`SurfacePagesRecord`]) and before anything else takes GPU memory. A save is
-//! refused while the guest holds an object no record makes again, or registered IOSurface pages
-//! ([`super::GraphicsDevice::snapshot_save`]).
+//! the pages blocks ([`SurfacePagesRecord`]) and before anything else takes GPU memory. The
+//! IOSurfaces' blocks get their device caches again ahead of the objects over them, their bytes
+//! those of the surfaces' pages (`decode::surface_cache::saved`). A save is refused while the
+//! guest holds an object no record makes again ([`super::GraphicsDevice::snapshot_save`]).
 
-use reims_vgpu_graphics::wire::{RgfxPageRun, RgfxSurfacePages, RgfxSurfacePagesLayout};
+use reims_vgpu_graphics::wire::{
+    RGFX_SURFACE_PAGES_PRIVATE, RgfxPageRun, RgfxSurfacePages, RgfxSurfacePagesLayout,
+};
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::made_again::{ImportCapture, Number};
 use reims_vgpu_vulkan::core::platform::resource::Texture as _;
@@ -33,7 +36,7 @@ use super::decode::shares::{SavedHolder, SavedShare};
 use super::decode::{LibraryKey, LiveValues, record};
 
 pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"RVGSNAP1";
-pub(crate) const SNAPSHOT_VERSION: u32 = 5;
+pub(crate) const SNAPSHOT_VERSION: u32 = 6;
 
 /// The snapshot's last bytes, behind its blocks'.
 pub(crate) const SNAPSHOT_END: [u8; 8] = *b"RVGSNEND";
@@ -117,7 +120,8 @@ pub(crate) struct SavedView {
     pub(crate) told: bool,
 }
 
-/// A pages block: its `SURFACE_PAGES`, and its view where it was made.
+/// A pages block: its `SURFACE_PAGES`, and its view where it was made; or an IOSurface's block: the
+/// `SURFACE_PAGES` that gives it its device cache again, or the ask it was answered `CACHE`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SurfacePagesRecord {
     pub(crate) pages: RgfxSurfacePages,
@@ -125,6 +129,13 @@ pub(crate) struct SurfacePagesRecord {
     pub(crate) flags: u32,
     pub(crate) layout: Option<RgfxSurfacePagesLayout>,
     pub(crate) view: Option<SavedView>,
+}
+
+impl SurfacePagesRecord {
+    /// Whether it is a pages block, not an IOSurface's.
+    pub(crate) fn is_pages_block(&self) -> bool {
+        self.flags & RGFX_SURFACE_PAGES_PRIVATE != 0
+    }
 }
 
 /// A [`super::GraphicsDevice`]'s snapshot, as `RVGSNAP1` carries it.
@@ -148,7 +159,6 @@ pub(crate) struct VgpuSnapshot {
     pub(crate) texture_contents: Vec<(u64, Option<ContentsInfo>)>,
     /// The `uniqueIdentifier` the next pipeline state takes: those below are the guest's.
     pub(crate) next_identifier: u64,
-    pub(crate) standalone_textures: Vec<u64>,
     pub(crate) presented_surfaces: Vec<u32>,
     pub(crate) live_values: LiveValues,
 }
@@ -450,11 +460,6 @@ impl VgpuSnapshot {
         }
         e.u64(self.next_identifier);
 
-        e.u32(self.standalone_textures.len() as u32);
-        for &id in &self.standalone_textures {
-            e.u64(id);
-        }
-
         e.u32(self.presented_surfaces.len() as u32);
         for &id in &self.presented_surfaces {
             e.u32(id);
@@ -472,11 +477,6 @@ impl VgpuSnapshot {
         }
         e.u32(self.live_values.buffers.len() as u32);
         for (id, bytes) in &self.live_values.buffers {
-            e.u64(*id);
-            e.bytes(bytes);
-        }
-        e.u32(self.live_values.textures.len() as u32);
-        for (id, bytes) in &self.live_values.textures {
             e.u64(*id);
             e.bytes(bytes);
         }
@@ -646,14 +646,12 @@ impl VgpuSnapshot {
         })?;
         let next_identifier = d.u64()?;
 
-        let standalone_textures = d.read_vec(8, Dec::u64)?;
         let presented_surfaces = d.read_vec(4, Dec::u32)?;
 
         let live_values = LiveValues {
             events: d.read_vec(16, |d| Some((d.u64()?, d.u64()?)))?,
             shared_events: d.read_vec(16, |d| Some((d.u64()?, d.u64()?)))?,
             buffers: d.read_vec(16, |d| Some((d.u64()?, d.bytes()?)))?,
-            textures: d.read_vec(16, |d| Some((d.u64()?, d.bytes()?)))?,
             surface_caches: d.read_vec(16, |d| Some((d.u64()?, d.bytes()?)))?,
         };
         if d.remaining() != 0 {
@@ -672,7 +670,6 @@ impl VgpuSnapshot {
             live_records,
             texture_contents,
             next_identifier,
-            standalone_textures,
             presented_surfaces,
             live_values,
         })
@@ -773,7 +770,6 @@ mod tests {
             live_records: Vec::new(),
             texture_contents: Vec::new(),
             next_identifier: 0,
-            standalone_textures: Vec::new(),
             presented_surfaces: Vec::new(),
             live_values: LiveValues::default(),
         }

@@ -26,6 +26,11 @@
 //! ([`GraphicsDecoder::texture_contents`]), and the load gives them back once every object is made
 //! and every block has its bytes. A texture whose contents are another object's, a view's or one
 //! over a buffer, is saved only with that object live and made again itself ([`Again::With`]).
+//!
+//! **An object over an IOSurface** lies over its block's device cache, which a load gives the
+//! block again from the `SURFACE_PAGES` that named it (`super::surface_cache::saved`): the
+//! surface's bytes are the pages', or the save's own of a block with none, so the object is made
+//! again whether or not another is live. The guest reads no GPU address of a buffer over one.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -34,7 +39,8 @@ use std::sync::{Arc, OnceLock};
 
 use reims_vgpu_graphics::wire::{
     RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_CREATE, RGFX_CMD_BUFFER_MANAGED_AT_OFFSET,
-    RGFX_CMD_BUFFER_OVER_HOST_MEMORY, RGFX_CMD_BUFFER_OVER_PAGES, RGFX_CMD_COMPUTE_PIPELINE_CREATE,
+    RGFX_CMD_BUFFER_OVER_HOST_MEMORY, RGFX_CMD_BUFFER_OVER_PAGES,
+    RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, RGFX_CMD_COMPUTE_PIPELINE_CREATE,
     RGFX_CMD_DEPTH_STENCIL_CREATE, RGFX_CMD_EVENT_CREATE, RGFX_CMD_FENCE_CREATE,
     RGFX_CMD_HEAP_CREATE, RGFX_CMD_HEAP_OVER_HOST_MEMORY, RGFX_CMD_HEAP_OVER_PAGES,
     RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, RGFX_CMD_MANAGED_BUFFER_CREATE,
@@ -42,7 +48,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_QUEUE_CREATE, RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE,
     RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_TEXTURE_CREATE,
     RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_VIEW,
-    RgfxMsgHeader, RgfxObjectDestroy,
+    RgfxMsgHeader, RgfxObjectDestroy, RgfxPageRun, RgfxSurfacePages,
 };
 use reims_vgpu_vulkan::core::platform::made_again::Number;
 use reims_vgpu_vulkan::core::platform::resource::{
@@ -160,6 +166,17 @@ impl<P: Platform> Record<P> {
             .find_map(|parent| parent.imports_pages())
     }
 
+    /// The number of the record of the buffer over an IOSurface's block the object lies over, or
+    /// is.
+    fn over_surface(&self) -> Option<u64> {
+        if let Make::Message { create, .. } = &self.make
+            && type_of(create) == RGFX_CMD_BUFFER_OVER_SURFACE_PAGES
+        {
+            return Some(self.number);
+        }
+        self.parents.iter().find_map(|parent| parent.over_surface())
+    }
+
     /// The kind of an object whose make it lacks, its own library's among them.
     fn lacks(&self) -> Option<&'static str> {
         let unmade = match &self.make {
@@ -209,6 +226,7 @@ pub(super) fn is_create(kind: u32) -> bool {
             | RGFX_CMD_BUFFER_CREATE
             | RGFX_CMD_BUFFER_OVER_HOST_MEMORY
             | RGFX_CMD_BUFFER_OVER_PAGES
+            | RGFX_CMD_BUFFER_OVER_SURFACE_PAGES
             | RGFX_CMD_BUFFER_MANAGED_AT_OFFSET
             | RGFX_CMD_BUFFER_AT_OFFSET
             | RGFX_CMD_MANAGED_BUFFER_CREATE
@@ -229,9 +247,10 @@ pub(super) fn is_create(kind: u32) -> bool {
 /// The numbers the guest read of `entry`'s object that the platform picked, which an object made
 /// again has to answer: a buffer's or heap's GPU address, a texture's `gpuResourceID`, a sampler
 /// state's `gpuResourceID` and resource index, and a pipeline state's `uniqueIdentifier`. 0 where
-/// there is none.
+/// there is none, and for a buffer over an IOSurface, whose address the guest is not told.
 pub(super) fn numbers<P: Platform>(entry: &Entry<P>) -> [u64; 2] {
     match &entry.handle {
+        ObjHandle::Buffer(_) if entry.over_view => [0, 0],
         ObjHandle::Buffer(buffer) => [buffer.gpu_address(), 0],
         ObjHandle::Heap(heap) => [heap.gpu_address(), 0],
         ObjHandle::Texture(texture) => [texture.gpu_resource_id(), 0],
@@ -267,14 +286,26 @@ enum Again {
     No,
 }
 
+/// Whether `entry`'s object, over a block's device cache, lies over the cache a load gives the
+/// block again, of `imports`' surfaces: the one the block had as the buffer over it was made.
+fn over_saved_cache<P: Platform>(entry: &Entry<P>, imports: &Imports) -> bool {
+    let since = entry
+        .span
+        .and_then(|(block, _)| imports.surfaces.since.get(&block));
+    let made = entry.record.as_ref().and_then(|r| r.over_surface());
+    since.zip(made).is_some_and(|(&since, made)| since < made)
+}
+
 /// Whether a load makes `entry`'s object again as the guest holds it: its record and those under
 /// it make it, its contents lie in a captured block's bytes, in the VM's own memory, in the save's
-/// own values or in the contents its texture gives, and a buffer or heap lies in the memory a load
-/// takes again at its addresses, `imports`'.
+/// own values, in a device cache a load gives its block again or in the contents its texture
+/// gives, and a buffer or heap whose address the guest was told lies in the memory a load takes
+/// again at its addresses, `imports`'.
 fn again<P: Platform>(entry: &Entry<P>, imports: &Imports) -> Again {
     if entry.managed.is_some() {
         return Again::No;
     }
+    let in_cache = entry.texels_in_cache();
     let kept = match &entry.handle {
         // Made again from the entry itself.
         ObjHandle::Refused(_) => return Again::Yes,
@@ -290,6 +321,9 @@ fn again<P: Platform>(entry: &Entry<P>, imports: &Imports) -> Again {
         | ObjHandle::RateMap(_)
         | ObjHandle::FunctionHandle(_)
         | ObjHandle::DynamicLibrary(_) => true,
+        ObjHandle::Buffer(_) if entry.over_view => {
+            entry.over_cache && over_saved_cache(entry, imports)
+        }
         ObjHandle::Buffer(buffer) => {
             let kinds = matches!(
                 entry.made_as(),
@@ -297,10 +331,7 @@ fn again<P: Platform>(entry: &Entry<P>, imports: &Imports) -> Again {
                     Kind::Private | Kind::Buffer | Kind::Region | Kind::Import | Kind::Pages
                 )
             );
-            kinds
-                && !entry.over_view
-                && !entry.over_cache
-                && imports.hold(buffer.gpu_address(), buffer.length())
+            kinds && imports.hold(buffer.gpu_address(), buffer.length())
         }
         ObjHandle::Heap(heap) => {
             let kinds = matches!(
@@ -309,12 +340,11 @@ fn again<P: Platform>(entry: &Entry<P>, imports: &Imports) -> Again {
             );
             kinds && imports.hold(heap.gpu_address(), 1)
         }
+        ObjHandle::Texture(_) if in_cache => over_saved_cache(entry, imports),
         ObjHandle::Texture(texture) => {
-            // One over an IOSurface's pages or a device cache of them is made again by no load yet.
-            entry.shape.is_none()
-                && !entry.over_cache
-                && entry.laid_use.is_none()
-                && entry.place.is_none()
+            // One over an IOSurface's pages themselves is made again by no load: every surface has
+            // a device cache where a VM can be suspended.
+            entry.place.is_none()
                 && !entry.record.as_ref().is_some_and(|r| r.names_a_share())
                 && texture.contents().is_ok()
         }
@@ -324,7 +354,7 @@ fn again<P: Platform>(entry: &Entry<P>, imports: &Imports) -> Again {
         return Again::No;
     }
     match &entry.handle {
-        ObjHandle::Texture(_) => Again::With,
+        ObjHandle::Texture(_) if !in_cache => Again::With,
         _ => Again::Yes,
     }
 }
@@ -454,6 +484,15 @@ impl<P: Platform> GraphicsDecoder<P> {
         census
     }
 
+    /// The cached IOSurface block `pages` names was answered `OK`, its runs `runs`: what a load
+    /// gives the block its device cache again by, where records are kept.
+    pub(super) fn record_surface(&self, pages: &RgfxSurfacePages, runs: &[RgfxPageRun]) {
+        if self.records() {
+            let number = self.shared.records.number();
+            self.surface_caches.note_named(number, pages, runs);
+        }
+    }
+
     /// The live textures with contents of their own, or that hold nothing, in the order of their
     /// ids: the object, and what its contents take ([`Contents`]; `None` for one that holds
     /// nothing). For a save of a device whose GPU work is done. Err: why one's can't be taken.
@@ -465,6 +504,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let ObjHandle::Texture(texture) = &entry.handle else {
                     return;
                 };
+                if entry.texels_in_cache() {
+                    return;
+                }
                 let info = match texture.contents() {
                     Ok(Contents::Own(info)) => Some(info),
                     Ok(Contents::Nothing) => None,

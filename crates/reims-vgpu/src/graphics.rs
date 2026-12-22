@@ -774,6 +774,10 @@ pub const LET_GO_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 /// while the VM is stopped.
 pub(crate) const GPU_IDLE_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long a save waits, once the GPU's work has ended, for what the device still owes the guest
+/// ([`GraphicsDevice::answers_given`]): the work of the threads that give it, and no more.
+const ANSWERS_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// How long the device's reset waits for the decoder's locks its settle takes and for the queue
 /// walks begun before it, which commit their work as they end, from its start; and for the
 /// guest's work committed to the GPU before it with none of that work completing
@@ -1494,7 +1498,6 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 icb_worker: Worker::new("reims-vgpu.icb-create"),
                 icbs: Arc::default(),
                 pages_buffers: Arc::default(),
-                releases_owed: Arc::default(),
                 reset_gate,
                 walks: Arc::default(),
                 platform: Arc::clone(&platform),
@@ -2153,6 +2156,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         decoder.flush_workers();
         // Before the flush too, which waits for the work that may write a cache with no bound.
         Self::gpu_idle(control, Refused::save)?;
+        self.answers_given(control)?;
         let refused = decoder.flush_all_surface_caches(&control.device);
         if refused > 0 {
             return Err(Refused::save(
@@ -2164,6 +2168,38 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             ));
         }
         Self::gpu_idle(control, Refused::save)
+    }
+
+    /// Waits until the device owes the guest nothing it waits for: the completion of a command
+    /// buffer taken, or a command's answer, a present's or a block release's among them, which
+    /// their displays, whose refreshes have stopped, give here. A snapshot records none, so after
+    /// a load none would come. Refused where one is still owed after [`ANSWERS_WITHIN`], a block
+    /// release's that waits for the guest's next present, or a present's whose writer the guest
+    /// has not submitted.
+    fn answers_given(&self, control: &GraphicsControl<P>) -> Result<(), Refused> {
+        let step = std::time::Duration::from_millis(1);
+        let mut left = ANSWERS_WITHIN;
+        loop {
+            for presented in &control.presented {
+                presented.answer_stopped();
+            }
+            let answers = self.device.answers_owed();
+            let buffers = control.decoder().buffers_in_flight();
+            if answers == 0 && buffers == 0 {
+                return Ok(());
+            }
+            if left.is_zero() {
+                return Err(Refused::save(
+                    Error::HostResources,
+                    format!(
+                        "the VM's graphics driver still waits for {answers} answer(s) and \
+                         {buffers} command buffer(s) of this computer's; try again"
+                    ),
+                ));
+            }
+            std::thread::sleep(step);
+            left = left.saturating_sub(step);
+        }
     }
 
     /// Waits for the GPU's work under way: refused, by `refused` ([`Refused::save`] or
@@ -2194,8 +2230,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// drains pending compiles and workers, flushes dirty device-cached IOSurfaces back to Guest
     /// RAM, and waits for GPU idle. Fails (HostResources), with an error line, where the
     /// device's work under way, ring 0's take and its lanes' jobs, has not ended after 5 s, the
-    /// pool's takes are still busy after 5 s, the platform refused a surface's flush, or the
-    /// GPU's work has not ended after 5 s, leaving the device's quiesce as it found it.
+    /// pool's takes are still busy after 5 s, the platform refused a surface's flush, the GPU's
+    /// work has not ended after 5 s, or the guest still waits for an answer or a completion a
+    /// second after that ([`Self::answers_given`]), leaving the device's quiesce as it found it.
     pub fn quiesce(&self) -> Result<(), Refused> {
         entry::run(|_| {
             let was_quiesced = self.device.is_quiesced();
@@ -2222,8 +2259,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// the object where the GPU's driver gives blocks again at their addresses.
     ///
     /// Refused, with one error line naming how many of each kind, first of all while the guest
-    /// holds a GPU object this build can't make again as the guest holds it, registered IOSurface
-    /// pages, or a block whose `BLOCK_RELEASE` is not yet answered (`refuse_held`).
+    /// holds a GPU object or an IOSurface this build can't make again as the guest holds it
+    /// (`refuse_held`).
     ///
     /// It holds which displays are plugged in, and BAR 5's bytes where a display after display 0
     /// may have used them.
@@ -2284,7 +2321,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let private_blocks = control.private_blocks.export_snapshot()?;
             let id_chunks = decoder.export_id_chunks();
 
-            let imports = decoder.imports(self.block_ranges(&control));
+            let mut imports = decoder.imports(self.block_ranges(&control));
             let live_values = decoder
                 .export_live_values(&control.device, &imports.ranges)
                 .map_err(|why| Refused::save(Error::HostResources, why.to_owned()))?;
@@ -2293,25 +2330,27 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let textures = (decoder.texture_contents())
                 .map_err(|why| Refused::save(Error::HostResources, why))?;
 
+            let mut surface_pages = std::mem::take(&mut imports.pages);
+            surface_pages.append(&mut imports.surfaces.blocks);
+
             let snap = snapshot::VgpuSnapshot {
                 device_snapshot,
                 replay_identity,
                 shared_pool,
                 private_blocks,
                 id_chunks,
-                surface_pages: imports.pages,
+                surface_pages,
                 libraries: objects.libraries,
                 shares: objects.shares,
                 live_records: objects.records,
                 texture_contents: (textures.iter()).map(|&(id, _, info)| (id, info)).collect(),
                 next_identifier: control.device.next_unique_identifier(),
-                standalone_textures: Vec::new(),
-                presented_surfaces: vec![0; control.presented.len()],
+                presented_surfaces: (control.presented.iter())
+                    .map(|presented| presented.surface_shown(&decoder))
+                    .collect(),
                 live_values,
             };
             let export_time = control.pool.now().saturating_duration_since(started);
-            let n_tex = snap.live_values.textures.len();
-            let tex_bytes: usize = snap.live_values.textures.iter().map(|(_, b)| b.len()).sum();
             let n_caches = snap.live_values.surface_caches.len();
             let cache_bytes: usize = snap
                 .live_values
@@ -2343,13 +2382,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             to.raw(&snapshot::SNAPSHOT_END)?;
             log::info!(
                 target: "reims_vgpu::graphics",
-                "snapshot_save done in {:.2}s (export={:.2}s): total={} B, header={header} B, records={n_records}, libraries={n_libraries}, scanouts={scanout_bytes} B, pool={pool_bytes} B, private={private_bytes} B, textures={} ({texture_bytes} B), cached textures={} ({:.1} MiB), unattached_caches={} ({:.1} MiB)",
+                "snapshot_save done in {:.2}s (export={:.2}s): total={} B, header={header} B, records={n_records}, libraries={n_libraries}, scanouts={scanout_bytes} B, pool={pool_bytes} B, private={private_bytes} B, textures={} ({texture_bytes} B), unattached_caches={} ({:.1} MiB)",
                 control.pool.now().saturating_duration_since(started).as_secs_f64(),
                 export_time.as_secs_f64(),
                 to.written,
                 snap.texture_contents.len(),
-                n_tex,
-                tex_bytes as f64 / (1024.0 * 1024.0),
                 n_caches,
                 cache_bytes as f64 / (1024.0 * 1024.0),
             );
@@ -2360,10 +2397,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// Whether a save asked now ([`Self::snapshot_save`]) would pass the refusals the device's
     /// state answers without stopping it, for a host to refuse a save before it stops anything
     /// (QEMU's migration notifier, at a migration's setup): refused, with the save's error line,
-    /// while the guest holds a GPU object a load can't make again, registered IOSurface pages or a
-    /// block whose `BLOCK_RELEASE` is not yet answered; and where a live pool piece or a Private
-    /// block has no capture of its block. An early answer, not the authority: the guest may make
-    /// an object after it, and the save asks every refusal again.
+    /// while the guest holds a GPU object or an IOSurface a load can't make again; and where a live
+    /// pool piece or a Private block has no capture of its block. An early answer, not the
+    /// authority: the guest may make an object after it, and the save asks every refusal again.
     /// Waits only for the locks of the state it reads: the guest's contexts' tables, the surface
     /// views', the pool's and the Private blocks'.
     pub fn snapshot_check(&self) -> Result<(), Refused> {
@@ -2404,23 +2440,19 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// A load makes the guest's objects again from the records kept with them
     /// (`decode::record`): refused, with one error line naming how many of each kind, while the
     /// guest holds a GPU object no record makes again as the guest holds it or a pages block whose
-    /// view does not come back at its address (`decode::imports`), sends a library, or holds
-    /// registered IOSurface pages, ahead of the blocks' refusals. Refused too, in the same
-    /// line, while a `BLOCK_RELEASE` is not yet answered (`releases_owed`): the guest holds its
-    /// block until the answer, which a snapshot does not record, so after a load no answer would
-    /// come.
+    /// view does not come back at its address (`decode::imports`), sends a library, or holds an
+    /// IOSurface's block with no device cache a load gives it again
+    /// (`decode::surface_cache::saved`), ahead of the blocks' refusals.
     fn refuse_held(&self, control: &GraphicsControl<P>, quiesced: bool) -> Result<(), Refused> {
         let decoder = control.decoder();
         let imports = decoder.imports(self.block_ranges(control));
         let census = decoder.unmade_again(&imports);
-        let pages = decoder.surfaces_registered();
         // One a lane is making is made once the device is quiesced; one whose bytes are still
         // coming is not.
         let library = quiesced && decoder.library_under_way();
         let objects = census.objects();
-        let owed = control.releases_owed.load(Ordering::Acquire);
-        let lost = imports.lost_pages;
-        if objects == 0 && lost == 0 && !pages && !library && owed == 0 {
+        let (lost, surfaces) = (imports.lost_pages, imports.lost_surfaces);
+        if objects == 0 && lost == 0 && surfaces == 0 && !library {
             return Ok(());
         }
         let kinds = if objects > 0 {
@@ -2433,25 +2465,20 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         } else {
             String::new()
         };
-        let pages = if pages {
-            " and registered IOSurface pages"
+        let surfaces = if surfaces > 0 {
+            format!(" and {surfaces} IOSurface(s)")
         } else {
-            ""
+            String::new()
         };
         let library = if library {
             " and a library still being sent"
         } else {
             ""
         };
-        let owed = if owed > 0 {
-            format!(" and {owed} block release(s) not yet answered")
-        } else {
-            String::new()
-        };
         Err(Refused::save(
             Error::HostResources,
             format!(
-                "the guest holds {objects} GPU object(s){kinds}{lost}{pages}{library}{owed}, which \
+                "the guest holds {objects} GPU object(s){kinds}{lost}{surfaces}{library}, which \
                  this build can't make again in a resumed VM"
             ),
         ))
@@ -2603,10 +2630,6 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             if dev_snap.scanouts_used {
                 self.open_plugged_windows("the VM's load");
             }
-            control
-                .decoder()
-                .set_managed_at_copy(dev_snap.driver_features & RGFX_FEATURE_MANAGED_AT_COPY != 0);
-
             control.decoder().import_id_chunks(&snap.id_chunks);
             control.replay_objects(&snap)?;
 
@@ -2652,31 +2675,19 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                         control.presents.restore_finished(q.obj_id, watermark);
                     }
                 }
+                // Each display shows what it showed, as if the guest presented it again.
                 for (display, &iosurface_id) in snap.presented_surfaces.iter().enumerate() {
-                    if iosurface_id == 0 {
-                        continue;
+                    if iosurface_id != 0 {
+                        let generation = decoder.surface_generation(iosurface_id);
+                        let none = PresentAnswer::of_none();
+                        control.present_surface(display, iosurface_id, generation, none);
                     }
-                    let presented = control
-                        .presented
-                        .get(display)
-                        .ok_or(Error::InvalidArgument)?;
-                    let found = decoder.surface_present(iosurface_id).ok_or_else(|| {
-                        Refused::load(
-                            Error::HostResources,
-                            format!(
-                                "the surface {iosurface_id} display {display} showed is not \
-                                 there after the replay"
-                            ),
-                        )
-                    })?;
-                    let shown = presented.hold(found.texture, found.view, found.span, found.queued);
-                    let _ = presented.swap(iosurface_id, Some(shown));
                 }
             }
 
             log::info!(
                 target: "reims_vgpu::graphics",
-                "snapshot_load summary: dev_queues={} surface_pages={} records={} presented={:?} events={} shared_events={} bufs={} texs={} caches={}",
+                "snapshot_load summary: dev_queues={} surface_pages={} records={} presented={:?} events={} shared_events={} bufs={} caches={}",
                 dev_snap.queues.len(),
                 n_surface_pages,
                 n_records,
@@ -2684,7 +2695,6 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 snap.live_values.events.len(),
                 snap.live_values.shared_events.len(),
                 snap.live_values.buffers.len(),
-                snap.live_values.textures.len(),
                 snap.live_values.surface_caches.len(),
             );
             Self::gpu_idle(&control, Refused::load)?;
@@ -2868,11 +2878,6 @@ struct GraphicsControl<P: ApiPlatform> {
     /// the surface worker and is not yet made ([`Self::start_over_pages`]): by their context
     /// ([`pages_context`]), and by their pages block's offset.
     pages_buffers: Arc<Unsettled>,
-    /// How many `BLOCK_RELEASE`s are carried out and not yet answered, each counted from its
-    /// carrying out to its answer's post, or to its answer's drop unanswered ([`OwedRelease`]):
-    /// the guest's block is not given back until the answer, and a snapshot records no answer
-    /// owed, so a save is refused while any is ([`GraphicsDevice::snapshot_save`]).
-    releases_owed: Arc<AtomicUsize>,
     /// What the device's reset waits for ([`Self::reset`]): held shared by each message carried
     /// out off ring 0's threads, a queue's command buffer, create or destroy, from before it
     /// asks whether its poster is stale to its end, by each compile's and library make's store,
@@ -3012,24 +3017,6 @@ impl Creating {
             seen_from: job.seen_from,
             ticket,
         }
-    }
-}
-
-/// A `BLOCK_RELEASE` owed its answer ([`GraphicsControl`]'s `releases_owed`): counted while this
-/// lives, which its answer holds until it is given, or until it is dropped unanswered.
-struct OwedRelease(Arc<AtomicUsize>);
-
-impl OwedRelease {
-    /// One more release owed, of `owed`'s count.
-    fn new(owed: &Arc<AtomicUsize>) -> OwedRelease {
-        owed.fetch_add(1, Ordering::AcqRel);
-        OwedRelease(Arc::clone(owed))
-    }
-}
-
-impl Drop for OwedRelease {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -3871,6 +3858,17 @@ impl<P: Platform> Presented<P> {
         }
     }
 
+    /// The surface the display shows, for a save: 0 where it shows the scanout, or a surface over
+    /// which `decoder` holds no texture any more, whose copy no load shows.
+    fn surface_shown(&self, decoder: &GraphicsDecoder<P>) -> u32 {
+        let id = self.surface_id.load(Ordering::Acquire);
+        if self.shows_surface() && !decoder.surface_textures(id).is_empty() {
+            id
+        } else {
+            0
+        }
+    }
+
     /// Whether the display shows a presented surface's texture in place of the scanout.
     fn shows_surface(&self) -> bool {
         self.texture.lock().is_some()
@@ -3891,6 +3889,13 @@ impl<P: Platform> Presented<P> {
     fn refreshed(&self, period: std::time::Duration) {
         self.answers.refreshed(period);
         self.let_go_of_retired("a refresh");
+    }
+
+    /// The presents shown are answered and the textures shown before them let go of, as at a
+    /// refresh ([`Self::refreshed`]), for a save, whose display's refreshes have stopped.
+    fn answer_stopped(&self) {
+        self.answers.answered_stopped();
+        self.let_go_of_retired("a save");
     }
 
     /// The sink draws a surface of pixel format `surface` into a drawable of `drawable`: logged
@@ -4418,11 +4423,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             })
             .collect();
         // Once no display shows or draws a surface over the block, with what was in flight then.
-        // Owed from here to its answer, for a snapshot's save ([`GraphicsControl`]'s
-        // `releases_owed`).
         let m = Arc::clone(&marks);
         let in_flight = decoder.in_flight_read(release.context);
-        let owed = OwedRelease::new(&self.releases_owed);
         let answer: DrainAnswer = Box::new(move || {
             let split = m.split();
             let answered = trail::Kind::ReleaseAnswered {
@@ -4432,9 +4434,6 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             };
             trail::record(answered, block);
             answering(split, || answer.answer(RGFX_STATUS_OK));
-            // Owed until the answer is given: dropped first, a snapshot's save in the gap would
-            // not be refused while the guest has no answer yet.
-            drop(owed);
         });
         let answer = (self.presented.iter()).fold(answer, |answer, presented| {
             presented.after_shown(release.offset, release.size, answer)
@@ -4865,6 +4864,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     fn replay_imports(&self, snap: &snapshot::VgpuSnapshot) -> Result<(), Refused> {
         let decoder = self.decoder();
         for (at, block) in snap.surface_pages.iter().enumerate() {
+            if !block.is_pages_block() {
+                continue;
+            }
             let next = snap.surface_pages.get(at + 1).and_then(|next| next.view);
             let shared =
                 (next.zip(block.view)).is_some_and(|(next, view)| next.import == view.import);
@@ -4880,8 +4882,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
 
     /// Makes the guest's objects of `snap` again but for those [`Self::replay_imports`] made, for
     /// [`GraphicsDevice::snapshot_load`], on the calling thread: its libraries and named shared
-    /// events first, which the records name, then each record in its order
-    /// ([`Self::replay_record`]).
+    /// events first, which the records name, and its IOSurfaces' device caches, which they lie
+    /// over, then each record in its order ([`Self::replay_record`]).
     fn replay_objects(&self, snap: &snapshot::VgpuSnapshot) -> Result<(), Refused> {
         let refused = |what: String| Self::not_made_again(&what);
         let mut libraries = Vec::with_capacity(snap.libraries.len());
@@ -4899,6 +4901,12 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             refusing(|| event.set_signaled_value(share.value))
                 .map_err(|raise| refused(format!("a shared event's value: {raise}")))?;
             events.push(event);
+        }
+        for block in snap.surface_pages.iter().filter(|b| !b.is_pages_block()) {
+            (self.decoder().surface_again(&self.device, block)).map_err(|why| {
+                let at = block.pages.block_offset;
+                refused(format!("IOSurface block {at:#x}: {why}"))
+            })?;
         }
         for record in snap.live_records.iter().filter(|r| r.import.is_none()) {
             self.replay_record(record, &libraries, &events)?;

@@ -18636,9 +18636,9 @@ fn a_snapshot_save_is_refused_while_the_guest_holds_an_object() {
 }
 
 /// A snapshot's save is refused, with one error line, while a `BLOCK_RELEASE` the device took is
-/// not yet answered, the guest holding no object and no registered pages: the guest holds the
-/// block until the answer, which a snapshot does not record, so after a load no answer would
-/// come. The release of an uncached surface's block the display shows is owed until the guest's
+/// not yet answered, the guest holding no object and no IOSurface: the guest holds the block
+/// until the answer, which a snapshot does not record, so after a load no answer would come. The
+/// release of an uncached surface's block the display shows is owed until the guest's
 /// next present shows something else: a save before it is refused, its line naming the release,
 /// and once the release is answered none is owed, its count falling just after the answer on the
 /// thread that gave it
@@ -18682,9 +18682,8 @@ fn a_snapshot_save_is_refused_while_a_block_release_is_owed_its_answer() {
     assert_eq!(kind(owed).err(), Some(Error::HostResources));
     assert!(!device.device.is_quiesced());
     // The thread that answered the release lets go of its count just after the answer.
-    let releases_owed = &device.control.releases_owed;
     assert!(
-        eventually(|| releases_owed.load(Ordering::Acquire) == 0),
+        eventually(|| device.device.answers_owed() == 0),
         "the release is still owed after its answer"
     );
     let lines = lines.lock().clone();
@@ -18693,7 +18692,7 @@ fn a_snapshot_save_is_refused_while_a_block_release_is_owed_its_answer() {
         .collect();
     assert_eq!(refused.len(), 1, "{lines:?}");
     assert!(
-        refused[0].contains("0 GPU object(s) and 1 block release(s) not yet answered"),
+        refused[0].contains("still waits for 1 answer(s) and 0 command buffer(s)"),
         "{lines:?}"
     );
 }

@@ -8,14 +8,19 @@
 //! the device takes anything else of the GPU ([`GraphicsDecoder::pages_block_again`],
 //! `GraphicsControl::replay_imports`). An object that lies in none of them, nor in a block of the
 //! pool's or a Private one, is not made again as the guest holds it (`super::record`).
+//!
+//! An IOSurface's pages take no such import: the guest is told no GPU address in them, and its
+//! block's device cache is given again beside the objects (`super::surface_cache::saved`).
 
 use std::collections::BTreeMap;
 
+use reims_vgpu_graphics::wire::RGFX_SURFACE_PAGES_ASK_CACHE;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::made_again::ImportCapture;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Heap as _};
 
-use super::surface_pages::SurfaceViews;
+use super::surface_cache::saved::SavedSurfaces;
+use super::surface_pages::{SurfaceViews, layout_planes};
 use super::{GraphicsDecoder, ObjHandle};
 use crate::graphics::snapshot::SurfacePagesRecord;
 
@@ -25,6 +30,10 @@ pub(crate) struct Imports {
     pub(crate) pages: Vec<SurfacePagesRecord>,
     /// How many pages blocks have a view that does not come back at its address.
     pub(crate) lost_pages: usize,
+    /// The IOSurface blocks, each with its device cache.
+    pub(crate) surfaces: SavedSurfaces,
+    /// How many IOSurface blocks have pages and no device cache a load gives them again.
+    pub(crate) lost_surfaces: usize,
     /// The imports the guest's creates made of their own, by their records' numbers.
     pub(super) own: BTreeMap<u64, ImportCapture>,
     /// The GPU ranges, each its first address and length, of all of it and of the blocks: where an
@@ -50,7 +59,16 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// The imports of the guest's no-copy objects as a snapshot carries them, with `blocks`, the
     /// GPU ranges of the pool's pieces and the Private blocks.
     pub(crate) fn imports(&self, mut blocks: Vec<(u64, u64)>) -> Imports {
-        let (pages, lost_pages) = self.shared.surface_views.lock().saved_pages();
+        let ((pages, lost_pages), named, asks) = {
+            let views = self.shared.surface_views.lock();
+            let named: Vec<u64> = views.surface_blocks().collect();
+            (views.saved_pages(), named, views.saved_asks())
+        };
+        let mut surfaces = self.surface_caches.saved();
+        surfaces.blocks.extend(asks);
+        let lost_surfaces = (named.iter())
+            .filter(|&block| !surfaces.since.contains_key(block))
+            .count();
         let views: Vec<(u64, u64)> = (pages.iter())
             .filter_map(|block| block.view.as_ref())
             .map(|view| (view.import.gpu_address, view.import.len))
@@ -76,6 +94,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         Imports {
             pages,
             lost_pages,
+            surfaces,
+            lost_surfaces,
             own,
             ranges: blocks,
         }
@@ -96,5 +116,27 @@ impl<P: Platform> GraphicsDecoder<P> {
         };
         let (views, block) = (&self.shared.surface_views, saved.pages.block_offset);
         SurfaceViews::view_again(views, &self.platform, device, block, view, shared)
+    }
+
+    /// Gives the IOSurface block `saved` its device cache again on `device`, posting nothing to
+    /// the guest. Err: why it has none.
+    pub(crate) fn surface_again(
+        &self,
+        device: &P::Device,
+        saved: &SurfacePagesRecord,
+    ) -> Result<(), String> {
+        let block = saved.pages.block_offset;
+        if saved.flags == RGFX_SURFACE_PAGES_ASK_CACHE {
+            let planes = (saved.layout.as_ref())
+                .and_then(|layout| layout_planes(layout, u64::MAX))
+                .ok_or("its layout lies in no surface")?;
+            self.shared.surface_views.lock().laid_out(block, planes);
+            return Ok(());
+        }
+        self.replay_surface_pages(device, &saved.pages, &saved.runs, saved.flags, saved.layout)?;
+        if !self.surface_caches.has(block) {
+            return Err("it has no device cache".to_owned());
+        }
+        Ok(())
     }
 }

@@ -641,17 +641,18 @@ is its transport:
   makes the guest's GPU objects again: the create message of each, kept with
   the object, and each library's bytes once. The library refuses the save
   while the guest holds an object a load of this build can't make again as the
-  guest holds it (a texture, an indirect command buffer, a function table, a
-  video session, a buffer or heap outside the pool's and the Private blocks)
-  or registered IOSurface pages, which every macOS desktop does, so a suspend
-  to a file is still refused there; and on a GPU whose driver gives no block
-  of memory again at the GPU address the guest holds (NVIDIA's, Mesa's
-  KosmicKrisp and lavapipe). A save loads on the same GPU, driver version and
-  build of the library alone. It refuses the save, too, while a block release
-  the guest asked for is not yet answered, since a snapshot records no answer
-  owed. A save carries which displays are plugged in and BAR 5's scanout
-  rooms, which QEMU migrates itself no more than the pool's memory, and loads
-  into a VM with as many displays
+  guest holds it (an indirect command buffer, a function table, a video
+  session, a texture of two copies or one shared between apps by name, a
+  buffer or heap at an address the host can't give again); and on a GPU whose
+  driver gives no block of memory again at the GPU address the guest holds
+  (NVIDIA's, Mesa's KosmicKrisp and lavapipe). A save loads on the same GPU,
+  driver version and build of the library alone. It refuses the save, too,
+  where the guest still waits for an answer or a command buffer's completion a
+  second after the device's work ended, since a snapshot records none. An
+  IOSurface's bytes are its pages', which the save brings up to date first. A
+  save carries which displays are plugged in and BAR 5's scanout rooms, which
+  QEMU migrates itself no more than the pool's memory, and loads into a VM
+  with as many displays
   ([graphics-kext/design.md](graphics-kext/design.md), "Snapshots"). QEMU
   makes the device of a VM started with `-incoming` one that loads a snapshot
   (`loads_snapshot`), whose windows open at the load. The device's migration

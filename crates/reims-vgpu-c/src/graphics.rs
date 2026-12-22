@@ -1518,11 +1518,10 @@ fn write_why(text: &str, why: *mut c_char, length: usize) {
 /// the guest's state answers, without stopping the device: for a host to refuse a save before it
 /// stops anything, as QEMU's migration notifier does at a migration's setup. An early answer, not
 /// the authority: the guest may make an object after it, and the save asks every refusal again.
-/// RVG_OK, or RVG_ERR_HOST_RESOURCES, with the save's error line, while the guest holds any GPU
-/// object or registered IOSurface pages, or a block whose release is not yet answered; where a
-/// display after display 0 is plugged in, or was plugged in while the guest held BAR 5; where the
-/// GPU or its driver gives no block of memory again at its GPU address; and where a pool piece or
-/// Private block has no capture of its block. A refusal's reason is written to `why`, as
+/// RVG_OK, or RVG_ERR_HOST_RESOURCES, with the save's error line, while the guest holds a GPU
+/// object or an IOSurface a load could not make again as the guest holds it; where the GPU or its
+/// driver gives no block of memory again at its GPU address; and where a pool piece or Private
+/// block has no capture of its block. A refusal's reason is written to `why`, as
 /// [`rvg_graphics_device_quiesce`] says. On any thread. Waits only for the locks of the state it
 /// reads. Calls back: never.
 ///
@@ -1558,7 +1557,8 @@ pub unsafe extern "C" fn rvg_graphics_device_snapshot_check(
 /// RVG_ERR_HOST_RESOURCES, the device left running if it was, where the device's work under way
 /// has not ended after 5 s (a callback of the device's may wait for a lock the host holds around
 /// this call, as QEMU's `route_doorbell` waits for the BQL), the pool's takes or the GPU's work
-/// are still busy after 5 s, or a surface cache could not be written back.
+/// are still busy after 5 s, the guest still waits for an answer or a completion of the device's 1 s
+/// after that, or a surface cache could not be written back.
 ///
 /// `why`, where it is not NULL, takes the reason of a refusal in words, for the host to show its
 /// user: UTF-8 with a NUL, as much of it as fits `why_length` bytes and RVG_WHY_LENGTH. It is for
@@ -1635,12 +1635,12 @@ pub type RvgSnapshotReadFn =
 /// `raise_interrupt`s, then waits for the Private blocks' takes (5 s at most), and leaves the
 /// device stopped or running as it found it. What `write` took of a save that is refused is no
 /// snapshot. Refusals: RVG_ERR_INVALID_ARGUMENT for a NULL `write`; RVG_ERR_HOST_RESOURCES while
-/// the guest holds a GPU object a load could not make again as the guest holds it (a texture is
-/// one), registered IOSurface pages, a library it has not sent whole, or a block whose release is
-/// not yet answered, none of which a snapshot carries; where the GPU or its driver gives no block
-/// of memory again at its GPU address, or a pool piece or Private block has no capture of its
-/// block, which a load could not take again there; where the device's work under way has not ended,
-/// or the pool's or the Private blocks' takes are still busy, after 5 s; where a read of the GPU's
+/// the guest holds a GPU object or an IOSurface a load could not make again as the guest holds it,
+/// or a library it has not sent whole; where the GPU or its driver gives no block of memory again
+/// at its GPU address, or a pool piece or Private block has no capture of its block, which a load
+/// could not take again there; where the device's work under way has not ended, or the pool's or the
+/// Private blocks' takes are still busy, after 5 s, or the guest still waits for an answer or a
+/// completion of the device's 1 s after that, which no snapshot carries; where a read of the GPU's
 /// memory or values is refused; and where `write` returns false; RVG_ERR_GPU where a read of the
 /// GPU's memory ends in an error. [`rvg_graphics_device_snapshot_check`] gives the refusals of the
 /// guest's state without stopping the device. A refusal's reason is written to `why`, as

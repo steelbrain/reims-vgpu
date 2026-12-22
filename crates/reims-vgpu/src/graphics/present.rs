@@ -1408,6 +1408,16 @@ impl<A: Answer> PresentAnswers<A> {
     /// the device's grid's (`reims_vgpu_graphics`'s `Host::refreshed`): a refresh's length, on
     /// Linux (`refresh_period`).
     pub(crate) fn refreshed(&self, period: Duration) {
+        self.answer_shown(Some(period));
+    }
+
+    /// The presents shown so far answered as at a refresh ([`Self::refreshed`]), with none of the
+    /// display's: for a save of a device whose refreshes have stopped.
+    pub(crate) fn answered_stopped(&self) {
+        self.answer_shown(None);
+    }
+
+    fn answer_shown(&self, period: Option<Duration>) {
         #[cfg(not(target_os = "linux"))]
         let _ = period;
         let at = (self.now)();
@@ -1420,7 +1430,7 @@ impl<A: Answer> PresentAnswers<A> {
             state.refreshes += 1;
             #[cfg(target_os = "linux")]
             {
-                state.refresh_period = Some(period);
+                state.refresh_period = period.or(state.refresh_period);
             }
             state.last_refresh = Some(at);
             let now = state.refreshes;

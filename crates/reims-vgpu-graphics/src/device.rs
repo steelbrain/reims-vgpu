@@ -1365,6 +1365,9 @@ pub(crate) struct Shared {
     /// Whether `control_handed` holds an answer or a thread is posting them: every post onto the
     /// control completion ring then goes behind them.
     control_handing: AtomicBool,
+    /// The answers ring 0's commands owe the guest, each from its make until it is posted or
+    /// dropped ([`OwedAnswer`]).
+    answers_owed: Arc<AtomicU32>,
     /// Where the host's pointer and the guest's cursor are, for `POINTER_OVER` ([`Pointer`]).
     pointer: Mutex<Pointer>,
     /// Held by the thread that posts the owed `POINTER_MOTION`s ([`Shared::post_motion`]), so
@@ -2253,6 +2256,25 @@ impl Display {
 /// until the answer is given or dropped.
 struct OwedPresent(Arc<AtomicU32>);
 
+/// An answer a ring-0 command owes, counted in the device's `answers_owed` from its make until it
+/// is posted or dropped: a snapshot records none, so a save waits for them all
+/// ([`Device::answers_owed`]).
+struct OwedAnswer(Arc<AtomicU32>);
+
+impl OwedAnswer {
+    /// One more answer owed, of `owed`'s count.
+    fn of(owed: &Arc<AtomicU32>) -> OwedAnswer {
+        owed.fetch_add(1, Ordering::AcqRel);
+        OwedAnswer(Arc::clone(owed))
+    }
+}
+
+impl Drop for OwedAnswer {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 impl Drop for OwedPresent {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
@@ -2473,6 +2495,7 @@ impl Device {
             vt_full: AtomicBool::new(false),
             control_handed: Mutex::new(Handed::default()),
             control_handing: AtomicBool::new(false),
+            answers_owed: Arc::default(),
             pointer: Mutex::new(Pointer::default()),
             motion_posting: Mutex::new(()),
             control_done: AtomicU64::new(0),
@@ -2960,6 +2983,13 @@ impl Device {
         self.shared.quiesced.load(Ordering::Acquire)
     }
 
+    /// How many answers the host still holds of ring 0's commands: each a [`CompleteAnswer`], a
+    /// [`PoolAnswer`] or a [`PrivateAnswer`] neither posted nor dropped. A snapshot records none,
+    /// so a guest saved with one owed would wait for it without end.
+    pub fn answers_owed(&self) -> u32 {
+        self.shared.answers_owed.load(Ordering::Acquire)
+    }
+
     /// Exports the quiescent device's BAR0/ring/display/queue/region state.
     pub fn export_snapshot(&self) -> crate::snapshot::DeviceSnapshot {
         let _call = HostCall::enter();
@@ -3053,6 +3083,8 @@ pub struct CompleteAnswer {
     asked: Asked,
     /// A `PRESENT_SURFACE`'s: counted in its display's presents owed while it lives.
     _owed: Option<OwedPresent>,
+    /// Counted among the answers owed while it lives.
+    _counted: OwedAnswer,
 }
 
 /// A `PRESENT_SURFACE`'s answer.
@@ -3071,6 +3103,8 @@ pub struct PoolAnswer {
     epoch: u64,
     /// Its make's time, which a slow answer tells the host.
     asked: Asked,
+    /// Counted among the answers owed while it lives.
+    _counted: OwedAnswer,
 }
 
 impl std::fmt::Debug for PoolAnswer {
@@ -3117,6 +3151,8 @@ pub struct PrivateAnswer {
     epoch: u64,
     /// Its make's time, which a slow answer tells the host.
     asked: Asked,
+    /// Counted among the answers owed while it lives.
+    _counted: OwedAnswer,
 }
 
 impl std::fmt::Debug for PrivateAnswer {
@@ -3216,6 +3252,21 @@ impl<'a> QueueClaim<'a> {
 }
 
 impl CompleteAnswer {
+    /// The answer of what no command of the guest's asked for, which posts nothing: a present the
+    /// host makes for itself.
+    pub fn of_none() -> CompleteAnswer {
+        CompleteAnswer {
+            shared: Weak::new(),
+            seqno: 0,
+            epoch: 0,
+            pages: false,
+            later: false,
+            asked: Asked::now(RGFX_CMD_PRESENT_SURFACE),
+            _owed: None,
+            _counted: OwedAnswer::of(&Arc::default()),
+        }
+    }
+
     /// Posts the `COMPLETE` with `status` onto the control completion ring, waiting for nothing,
     /// on whichever thread gives it: the platform's that run a command buffer's handlers, where a
     /// drain's or a display hold's answer is given as the buffer completes, hold up every queue's
@@ -6161,6 +6212,7 @@ impl Shared {
             later: false,
             asked: Asked::now(kind),
             _owed: None,
+            _counted: OwedAnswer::of(&self.answers_owed),
         }
     }
 
@@ -6186,6 +6238,7 @@ impl Shared {
             seqno,
             epoch,
             asked: Asked::now(RGFX_CMD_POOL_TAKE),
+            _counted: OwedAnswer::of(&self.answers_owed),
         }
     }
 
@@ -6196,6 +6249,7 @@ impl Shared {
             seqno,
             epoch,
             asked: Asked::now(RGFX_CMD_PRIVATE_TAKE),
+            _counted: OwedAnswer::of(&self.answers_owed),
         }
     }
 

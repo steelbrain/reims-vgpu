@@ -666,6 +666,7 @@ use crate::device_writes::{self, Watcher};
 use crate::platform::InPlaceRefused;
 
 mod exported;
+pub(crate) mod saved;
 pub(crate) mod shapes;
 #[cfg(any(windows, test))]
 mod spares;
@@ -891,6 +892,9 @@ pub(crate) struct SurfaceCache<P: Platform> {
     unshaped: Arc<()>,
     /// What its shapes' images in place over the pages take ([`InPlace`]).
     in_place: InPlace<P>,
+    /// The `SURFACE_PAGES` a load gives its block it again by ([`saved`]); `None` where the device
+    /// keeps none.
+    named: Option<Box<saved::NamedBy>>,
 }
 
 /// What a cache's shapes' images in place over its pages take ([`shapes`]' "In place"): what
@@ -4627,6 +4631,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 lacks: false,
                 unshaped: Arc::default(),
                 in_place: InPlace::default(),
+                named: None,
             },
         );
         let pages = Pages {
@@ -4902,6 +4907,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 lacks: false,
                 unshaped: Arc::default(),
                 in_place: InPlace::default(),
+                named: None,
             },
         );
         if carries {
@@ -5087,18 +5093,6 @@ impl<P: Platform> SurfaceCaches<P> {
         (self.by_block.get(&block))
             .filter(|c| c.deferred.is_some() && c.pages.is_none())
             .map(|c| c.length)
-    }
-
-    /// Marks a deferred cache (and optional shape) as populated after snapshot texture restore.
-    pub(crate) fn mark_restored_texture(&mut self, block: u64, shape_id: Option<u64>) {
-        if let Some(cache) = self.by_block.get_mut(&block) {
-            cache.written = true;
-            cache.first_fill = None;
-            cache.zeros = false;
-            if let Some(id) = shape_id {
-                cache.shapes.mark_restored(id);
-            }
-        }
     }
 
     /// The cache of the block `m` names where the block has no view: a deferred block's while its
@@ -12641,7 +12635,8 @@ impl<P: Platform> Caches<P> {
 
     /// Exports the GPU buffer bytes of the deferred IOSurface device caches whose guest pages are
     /// not named (`pages.is_none()`), each dirty per-shape texture written into its cache's
-    /// buffer first, for a snapshot.
+    /// buffer first, for a snapshot. One that still owes its first fill holds none: a load's owes
+    /// it from the same pages.
     pub(crate) fn export_unattached(
         &self,
         device: &P::Device,
@@ -12772,7 +12767,9 @@ impl<P: Platform> Caches<P> {
             state
                 .by_block
                 .iter()
-                .filter(|(_, c)| c.pages.is_none() && c.device.memory_made())
+                .filter(|(_, c)| {
+                    c.pages.is_none() && c.device.memory_made() && c.first_fill.is_none()
+                })
                 .map(|(&block, c)| (block, c.device.clone_ref()))
                 .collect()
         };
@@ -12840,6 +12837,8 @@ impl<P: Platform> Caches<P> {
                 let _ = cache.copy_through(MemoryFor::Fill);
                 cache.written = true;
                 cache.first_fill = None;
+                // A deferred block's, whose CPU never wrote it.
+                cache.generation = Some(0);
                 cache.zeros = false;
                 cache.lacks = false;
                 cache.changed = Changed::All;

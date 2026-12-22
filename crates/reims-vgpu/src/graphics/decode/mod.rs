@@ -648,7 +648,6 @@ pub(crate) struct LiveValues {
     pub(crate) events: Vec<(u64, u64)>,
     pub(crate) shared_events: Vec<(u64, u64)>,
     pub(crate) buffers: Vec<(u64, Vec<u8>)>,
-    pub(crate) textures: Vec<(u64, Vec<u8>)>,
     pub(crate) surface_caches: Vec<(u64, Vec<u8>)>,
 }
 
@@ -2651,6 +2650,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         // holds the block (`shapes`' "The hold").
         if flags & RGFX_SURFACE_PAGES_CACHED != 0 && status == RGFX_STATUS_OK {
             self.surface_caches.note_hold_word(pages);
+            self.record_surface(pages, runs);
         }
         // The pages the block had go back to the guest at the answer: after every staged copy's
         // read of them ([`surface_cache::Caches::wait_reads`]).
@@ -3823,6 +3823,17 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
     }
 
+    /// The CPU's generation of IOSurface `iosurface_id`, as the kext last wrote it in its cached
+    /// block's header: what a present of it now shows ([`Self::fill_presented`]).
+    pub(crate) fn surface_generation(&self, iosurface_id: u32) -> Option<u64> {
+        let obj_id = self.surface_textures(iosurface_id).last().copied()?;
+        let (block, _) = self
+            .context_state(context_of(obj_id))?
+            .with_live(obj_id, |e| e.span)
+            .flatten()?;
+        surface_cache::cpu_generation(&self.shared.region, block)
+    }
+
     /// Has each fill of a device cache tell `hook` as it finishes: the host's presents that wait
     /// for one ([`Self::fill_presented`]).
     pub(crate) fn on_fill_done(&self, hook: FillHook) {
@@ -4145,6 +4156,19 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.shared.video_worker.flush();
     }
 
+    /// How many command buffers of the guest's live queues have not completed, each until its
+    /// `CB_COMPLETE` is posted ([`tables::QueueCounts::in_flight`]).
+    pub(crate) fn buffers_in_flight(&self) -> usize {
+        let mut buffers = 0;
+        for context in self.contexts_in_order() {
+            context.for_each_live(|_, entry| {
+                let queue = entry.queue.as_ref();
+                buffers += queue.map_or(0, |q| q.in_flight.load(Ordering::Acquire));
+            });
+        }
+        buffers
+    }
+
     /// Downloads every live device-cached IOSurface into the guest's memory, each ended before the
     /// next. How many the platform refused: their pages may lack what the GPU wrote last.
     pub(crate) fn flush_all_surface_caches(&self, device: &P::Device) -> usize {
@@ -4224,7 +4248,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let status = self.carry_out_surface_pages(device, pages, runs, flags, layout, &settle);
         drop(settle);
         match status {
-            Some(RGFX_STATUS_OK | RGFX_STATUS_CACHE) => Ok(()),
+            Some(RGFX_STATUS_OK) => Ok(()),
             other => {
                 log::error!(
                     target: "reims_vgpu::graphics",
@@ -4234,12 +4258,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                 Err("surface_pages replay failed")
             }
         }
-    }
-
-    /// Whether the guest has registered any IOSurface's pages, which no snapshot carries yet
-    /// ([`surface_pages::SurfaceViews::surfaces_registered`]).
-    pub(crate) fn surfaces_registered(&self) -> bool {
-        self.shared.surface_views.lock().surfaces_registered()
     }
 
     /// What the guest holds here: the objects every context's table holds by kind ([`Census`]), and
@@ -4255,8 +4273,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         (census, self.shared.surface_views.lock().any_registered())
     }
 
-    /// Exports live GPU values (Events, SharedEvents, standalone Buffers, and Textures over a block's
-    /// device cache) while quiesced.
+    /// Exports live GPU values while quiesced: events, shared events, standalone buffers, and the
+    /// bytes of the device caches of the blocks whose pages the kext has not named
+    /// ([`surface_cache::Caches::export_unattached`]).
     pub(crate) fn export_live_values(
         &self,
         device: &P::Device,
@@ -4305,26 +4324,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                                     log::error!(
                                         target: "reims_vgpu::graphics",
                                         "snapshot_save: buffer {id:#x} readback failed: {e}"
-                                    );
-                                    first_err = Some(e);
-                                }
-                            }
-                        }
-                    }
-                    ObjHandle::Texture(tex) => {
-                        let is_deferred_cache = (entry.over_cache || entry.shape.is_some())
-                            && !entry.over_view
-                            && entry
-                                .span
-                                .is_some_and(|(at, _)| self.surface_caches.lock().has(at));
-                        if is_deferred_cache {
-                            match device.read_standalone_texture(tex) {
-                                Ok(Some(bytes)) => values.textures.push((id, bytes)),
-                                Ok(None) => {}
-                                Err(e) => {
-                                    log::error!(
-                                        target: "reims_vgpu::graphics",
-                                        "snapshot_save: texture {id:#x} readback failed: {e}"
                                     );
                                     first_err = Some(e);
                                 }
@@ -4405,38 +4404,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         self.surface_caches
             .import_unattached(device, &values.surface_caches)?;
-        for (id, bytes) in &values.textures {
-            let ctx = self
-                .context_state(context_of(*id))
-                .ok_or("missing context for texture")?;
-            let ok = ctx
-                .with_live(*id, |entry| match &entry.handle {
-                    ObjHandle::Texture(tex) => {
-                        if !device.write_standalone_texture(tex, bytes) {
-                            return false;
-                        }
-                        if let Some((block, _)) = entry.span
-                            && (entry.over_cache || entry.shape.is_some())
-                        {
-                            let shape_id = entry.shape.as_ref().map(|s| s.reference.id());
-                            self.surface_caches
-                                .lock()
-                                .mark_restored_texture(block, shape_id);
-                        }
-                        true
-                    }
-                    _ => false,
-                })
-                .unwrap_or(false);
-            if !ok {
-                log::error!(
-                    target: "reims_vgpu::graphics",
-                    "snapshot_load: failed to restore texture {id:#x} ({} bytes)",
-                    bytes.len()
-                );
-                return Err("texture upload failed");
-            }
-        }
         Ok(())
     }
 

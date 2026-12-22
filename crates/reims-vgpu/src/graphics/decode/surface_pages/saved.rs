@@ -8,9 +8,9 @@
 //! block over the same runs takes any cached view.
 
 use reims_vgpu_graphics::wire::{
-    RGFX_CMD_SURFACE_PAGES, RGFX_SURFACE_PAGES_COPY_ON_WRITE, RGFX_SURFACE_PAGES_PRIVATE,
-    RGFX_SURFACE_PAGES_READ_ONLY, RGFX_SURFACE_PAGES_UNCHANGING, RGFX_SURFACE_PAGES_WHY_SHIFT,
-    RgfxMsgHeader, RgfxPageRun, RgfxSurfacePages,
+    RGFX_CMD_SURFACE_PAGES, RGFX_SURFACE_PAGES_ASK_CACHE, RGFX_SURFACE_PAGES_COPY_ON_WRITE,
+    RGFX_SURFACE_PAGES_PRIVATE, RGFX_SURFACE_PAGES_READ_ONLY, RGFX_SURFACE_PAGES_UNCHANGING,
+    RGFX_SURFACE_PAGES_WHY_SHIFT, RgfxMsgHeader, RgfxPageRun, RgfxSurfacePages,
 };
 use reims_vgpu_vulkan::core::platform::made_again::{self, Number};
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
@@ -19,6 +19,7 @@ use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};
 use reims_vgpu_vulkan::core::raise::refusals;
 
 use super::{Cached, Private, SurfaceViews, ViewsLock};
+use crate::graphics::decode::surface_cache::saved::layout_of;
 use crate::graphics::snapshot::{SavedView, SurfacePagesRecord};
 
 /// The flags of a `SURFACE_PAGES` that makes a pages block of `access`, its guest's `why`
@@ -96,10 +97,32 @@ impl<P: Platform> SurfaceViews<P> {
         (saved, lost)
     }
 
-    /// Whether the guest has registered any IOSurface's pages: a view of them, or their runs with
+    /// The IOSurface blocks whose pages the guest named: by a view of them, or by their runs with
     /// no view.
-    pub(crate) fn surfaces_registered(&self) -> bool {
-        !self.by_block.is_empty() || !self.by_runs.is_empty()
+    pub(crate) fn surface_blocks(&self) -> impl Iterator<Item = u64> + '_ {
+        self.by_block.keys().chain(self.by_runs.keys()).copied()
+    }
+
+    /// The blocks answered that they need a device cache, whose cached `SURFACE_PAGES` is still to
+    /// come, as a snapshot carries them: an ask of each one's layout, which that message takes
+    /// ([`Self::take_layout`]).
+    pub(crate) fn saved_asks(&self) -> Vec<SurfacePagesRecord> {
+        let mut asks: Vec<SurfacePagesRecord> = (self.laid_out.iter())
+            .filter_map(|(&block, planes)| {
+                Some(SurfacePagesRecord {
+                    pages: RgfxSurfacePages {
+                        block_offset: block,
+                        ..RgfxSurfacePages::default()
+                    },
+                    runs: Vec::new(),
+                    flags: RGFX_SURFACE_PAGES_ASK_CACHE,
+                    layout: Some(layout_of(planes)?),
+                    view: None,
+                })
+            })
+            .collect();
+        asks.sort_unstable_by_key(|ask| ask.pages.block_offset);
+        asks
     }
 
     /// Makes the view `saved` of the pages block at `block`, whose `SURFACE_PAGES` a load carried
