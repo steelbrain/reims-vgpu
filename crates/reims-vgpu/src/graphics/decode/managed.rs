@@ -4051,32 +4051,27 @@ mod tests {
                 send(&mut dec, destroy.as_bytes(), &case);
             }
         }
-        let copies = reims_vgpu_vulkan::rt_platform::device::over_copy_counts_now().unwrap();
-        let copied: Vec<_> = copies.into_iter().filter(|&(_, n)| n > 0).collect();
+        let kinds = reims_vgpu_vulkan::rt_platform::device::over_copy_kinds_now().unwrap();
         eprintln!(
             "managed two copies: {in_place} textures over their CPU copies, {two_copies} of two \
-             copies; of the first, {} the driver misreads: {misread:?}; rt's copies: {copied:?}",
+             copies; of the first, the driver misreads {}",
             misread.len()
         );
+        for kind in &kinds {
+            eprintln!("managed two copies: {kind}");
+        }
         assert!(
             wrong.is_empty(),
             "the guest's rule is not the GPU's: {wrong:#?}"
         );
-        // Each cause's own codes: every copy is of a plane the driver misreads.
-        let causes: Vec<_> = (copied.iter().map(|&(code, _)| code))
-            .filter(|code| !code.contains("copies-imported") && !code.contains("bytes-imported"))
-            .filter(|&code| code != "rt-over-copies" && code != "rt-over-copy-bytes")
-            .collect();
-        let expected: &[&str] = match misread.is_empty() {
-            true => &[],
-            false => &[
-                "rt-over-copies-plane-layout",
-                "rt-over-copy-bytes-plane-layout",
-            ],
-        };
+        // rt names its driver-bug row as the cause of each texture it copied, those alone.
         assert_eq!(
-            causes, expected,
-            "a texture over a buffer copied: {copied:?}"
+            kinds.len(),
+            misread.len(),
+            "copied {kinds:#?}, not {misread:#?}"
         );
+        for kind in &kinds {
+            assert!(kind.contains("cause PlaneLayout(Misread),"), "{kind}");
+        }
     }
 }

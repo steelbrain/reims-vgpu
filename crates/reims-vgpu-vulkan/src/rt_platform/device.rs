@@ -1978,15 +1978,19 @@ fn note_over_copy_kinds(kinds: Vec<rt::OverCopyKind>) {
     }
     let new = first_seen(&mut OVER_COPY_KINDS_LOGGED.lock(), kinds);
     for kind in new {
-        let line = over_copy_kind_line(
-            kind.cause,
-            kind.pixel_format,
-            [kind.width, kind.height],
-            kind.usage,
-            kind.bytes_per_row,
-        );
-        log::info!(target: TARGET, "{line}");
+        log::info!(target: TARGET, "{}", line_of_kind(&kind));
     }
+}
+
+/// `kind`'s line ([`over_copy_kind_line`]).
+fn line_of_kind(kind: &rt::OverCopyKind) -> String {
+    over_copy_kind_line(
+        kind.cause,
+        kind.pixel_format,
+        [kind.width, kind.height],
+        kind.usage,
+        kind.bytes_per_row,
+    )
 }
 
 /// Of `kinds`, in their order, those not in `logged` and not before them in `kinds`, each then
@@ -2416,6 +2420,16 @@ pub(super) fn over_copy_counts(m: &rt::Metrics) -> [(&'static str, u64); OVER_CO
 /// is made.
 pub fn over_copy_counts_now() -> Option<Vec<(&'static str, u64)>> {
     metrics().map(|m| over_copy_counts(&m).to_vec())
+}
+
+/// The line of each kind of over-copy of the process's device so far, as the log has it
+/// ([`over_copy_kind_line`]), in the order rt first copied them, for a test that holds what was
+/// copied and why; `None` before a device is made.
+#[cfg(any(test, feature = "testkit"))]
+pub fn over_copy_kinds_now() -> Option<Vec<String>> {
+    let latest = COUNTERS.lock();
+    let (counters, ..) = latest.as_ref()?;
+    Some((counters.over_copy_kinds(0).iter().map(line_of_kind)).collect())
 }
 
 /// rt's metrics of the process's device now (`super::diag`); `None` before it is made.
