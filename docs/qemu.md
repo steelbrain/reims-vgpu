@@ -639,12 +639,13 @@ is its transport:
   migration's setup to its end or failure; a quiesce whose device work under
   way has not ended after 5 s fails the migration there. A save carries what
   makes the guest's GPU objects again: the create message of each, kept with
-  the object, and each library's bytes once. The library refuses the save
-  while the guest holds an object a load of this build can't make again as the
-  guest holds it (an indirect command buffer, a function table, a video
-  session, a texture of two copies or one shared between apps by name, a
-  buffer or heap at an address the host can't give again); and on a GPU whose
-  driver gives no block of memory again at the GPU address the guest holds
+  the object, each library's bytes once, each texture's contents, and the
+  bytes of the blocks that hold the rest. The library refuses the save while
+  the guest holds an object a load of this build can't make again as the guest
+  holds it (a video session, an object in memory its app gave back since, a
+  buffer or heap at an address the host can't give again, each named with its
+  count); and on a GPU whose driver gives no block of memory again at the GPU
+  address the guest holds
   (NVIDIA's, Mesa's KosmicKrisp and lavapipe). A save loads on the same GPU,
   driver version and build of the library alone. It refuses the save, too,
   where the guest still waits for an answer or a command buffer's completion a
@@ -662,9 +663,19 @@ is its transport:
   the guest runs on; the save asks every refusal again. Each refusal's reason
   is the migration's error (`error-desc` of `query-migrate`), at every ask;
   the library's `snapshot refused` log line comes once a process for each
-  kind. On Linux KVM, reims-ctl's VMs never reach these refusals: their `-cpu`
-  has an invariant TSC (`+invtsc`) and no fixed `tsc-frequency`, so KVM
-  refuses the migration first.
+  kind. A finished save is read as a load would carry it out before it says
+  yes, so a save that a load would refuse fails while the guest can run on.
+- **The CPUs' time counters across a save.** reims-ctl's VMs have an invariant
+  TSC (`+invtsc`) and no fixed `tsc-frequency`. Upstream's KVM code lets no
+  such VM be saved; this QEMU does where it knows the frequency, which the save
+  carries, and reims-ctl gives the QEMU that loads it that `tsc-frequency`,
+  which a host that can't run at it refuses. The load puts one offset from the host's
+  counter on every vCPU (`KVM_VCPU_TSC_OFFSET`, Linux 5.16; without it a VM
+  with an invariant TSC is not saved). Before, each vCPU's counter was written
+  apart, and 20 loads in a row left a guest's CPUs 12 ms apart; since, the
+  farthest of 40 loads is 30 ns (measured with a small Linux guest,
+  [lessons.md](lessons.md)). A pause and continue with no load changes no
+  counter.
 - **The machine:** macOS places every 64-bit prefetchable BAR below 4 GiB,
   where a 1 GiB BAR needs the window to start at or below 0x4000_0000. So a
   q35 machine with the device keeps at most 1 GiB of the guest's RAM below

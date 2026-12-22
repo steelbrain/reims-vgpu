@@ -1009,6 +1009,32 @@ the device, so the window table's `destroy` runs first (`reims-vgpu-c/src/graphi
 declaration order is never relied on. The same holds for locals whose drop reaches the host or the
 guest (7.4): each is a named `drop` or a binding that outlives the call, never a temporary's end.
 
+### 15.5 A VM's suspend
+
+`reims-ctl suspend` has QEMU migrate the VM to a file and ends it, and the next start loads the file
+into another QEMU (`crates/reims-ctl/src/suspend.rs`). The guest goes on at the instruction it stopped
+at, so all it holds of the GPU has to be there again: its objects by their ids, and every GPU address
+it was given. The library keeps what that takes only where the platform's blocks can be taken again at
+their addresses in another process.
+
+- **Kept while the guest runs:** each object's entry holds the create message that made it and its
+  parents' records (`graphics/decode/record.rs`), and drops them with the object. An import whose
+  addresses the guest holds is made in whole granules, so that a later process can place it again
+  (`reims-vgpu-vulkan/src/rt_platform/buffer.rs`, "An address taken again").
+- **The save** (`graphics/snapshot.rs`, `VgpuSnapshot`): the device quiesced and the GPU's work ended;
+  the rings, the display and the objects' records; the capture of every block and import, which is
+  what the driver needs to give an address again; then the blocks' bytes and the textures' contents.
+  The finished save is then read as a load would carry it out, and refused where that would fail.
+- **The load** goes into a device that has made nothing on the GPU yet (`loads_snapshot`). It takes
+  every block and import at its address first, then makes the objects in the order they were first
+  made, checks what each answers against what the guest read of the first one, and gives the bytes
+  back. A load that fails returns what it took, and the guest does not run.
+- **The same GPU, driver and build alone:** the replay identity (`pool/replay_identity.rs`) goes in the
+  save's header, and a load compares it before it takes anything. reims-ctl keeps the QEMU a VM was
+  suspended on with its state, so an update of the library does not end the way back.
+- **Refused in words:** every reason is a sentence for the user (`refused.rs`, `Refused`), which QEMU
+  passes on as its migration's error, and the VM runs on.
+
 15.2 and 15.4 are retired with the paravirtualized device's two-tier lifetimes and device state.
 
 ---
