@@ -120,18 +120,21 @@ pub(crate) struct Codes {
     pub(crate) destroyed_in_flight: &'static str,
 }
 
-/// The codes of the kind named `$kind`.
+/// The codes of the kind named `$kind`, in whose makes' imports a guest holds GPU addresses where
+/// `$addressed`.
 macro_rules! codes {
-    ($kind:literal) => {
+    ($kind:literal, $addressed:literal) => {
         Codes {
             unpinned: concat!("rt-gpu-address-unpinned-", $kind),
             made: MadeCodes {
                 made: concat!("rt-made-", $kind),
                 live_most: concat!("rt-made-", $kind, "-live-most"),
+                addressed: false,
             },
             imports: MadeCodes {
                 made: concat!("rt-imports-", $kind),
                 live_most: concat!("rt-imports-", $kind, "-live-most"),
+                addressed: $addressed,
             },
             refused: concat!("rt-refused-making-", $kind),
             destroyed_in_flight: concat!("destroys-at-rt-address-in-flight-", $kind),
@@ -143,18 +146,18 @@ impl Kind {
     /// Its codes.
     pub(crate) const fn codes(self) -> Codes {
         match self {
-            Kind::Pool => codes!("pool"),
-            Kind::Private => codes!("private"),
-            Kind::Managed => codes!("managed"),
-            Kind::ManagedUnified => codes!("managed-unified"),
-            Kind::Import => codes!("import"),
-            Kind::Pages => codes!("pages"),
-            Kind::Heap => codes!("heap"),
-            Kind::Region => codes!("region"),
-            Kind::Buffer => codes!("buffer"),
-            Kind::PagesView => codes!("pages-view"),
-            Kind::CacheView => codes!("cache-view"),
-            Kind::Scanout => codes!("scanout"),
+            Kind::Pool => codes!("pool", false),
+            Kind::Private => codes!("private", false),
+            Kind::Managed => codes!("managed", false),
+            Kind::ManagedUnified => codes!("managed-unified", false),
+            Kind::Import => codes!("import", true),
+            Kind::Pages => codes!("pages", true),
+            Kind::Heap => codes!("heap", false),
+            Kind::Region => codes!("region", true),
+            Kind::Buffer => codes!("buffer", false),
+            Kind::PagesView => codes!("pages-view", true),
+            Kind::CacheView => codes!("cache-view", false),
+            Kind::Scanout => codes!("scanout", false),
         }
     }
 

@@ -260,6 +260,7 @@ use crate::answer::Counter;
 use crate::core::num::{ToU64 as _, ToUsize as _};
 use crate::core::platform::blit::ResourceRef;
 use crate::core::platform::device::NoCopyDeallocator;
+use crate::core::platform::made_again::ImportCapture;
 use crate::core::platform::os::Clock as _;
 use crate::core::platform::os::clock::MonoTime;
 use crate::core::platform::values::PagesAccess;
@@ -611,7 +612,8 @@ impl std::fmt::Display for Uncopied {
 }
 
 /// A copy of the `len` bytes of whole pages at `pages`, made on `device` (the module's docs), of
-/// `kind`: its block, the pages' first byte at its start, the GPU's writes to it dropped at each
+/// `kind`, at the GPU address `again` says where given (`super::buffer`'s docs, "An address taken
+/// again"): its block, the pages' first byte at its start, the GPU's writes to it dropped at each
 /// completion where the kind drops them ("Writes dropped", "Unchanging pages"), counted with its
 /// KiB where it does. `release` runs as the copy goes ("Released"), after it stopped syncing. The
 /// copy is held here until the caller's [`Fresh`] of the block goes, by which time an object the
@@ -624,10 +626,16 @@ impl std::fmt::Display for Uncopied {
 pub(super) unsafe fn import(
     device: &rt::Device,
     (pages, len): (NonNull<u8>, u64),
-    kind: Kind,
+    (kind, again): (Kind, Option<ImportCapture>),
     release: NoCopyDeallocator,
 ) -> Result<rt::Block, Uncopied> {
-    let block = (device.take_block(rt::MemoryClass::Shared, len)).map_err(Uncopied::Rt)?;
+    let block = match again {
+        None => device.take_block(rt::MemoryClass::Shared, len),
+        Some(again) => {
+            device.take_block_replayed(super::again::of(&again), &device.replay_identity())
+        }
+    };
+    let block = block.map_err(Uncopied::Rt)?;
     let copy = block.contents.ok_or(Uncopied::Unmapped)?;
     let (id, taken, cap) = (block.id, block.clone(), block.len.to_usize());
     // SAFETY: the caller's; the block's `cap` bytes from `copy` are rt's mapping of it, 64 KiB

@@ -2442,7 +2442,7 @@ mod tests {
             copied::import(
                 device.rt(),
                 (home, len),
-                copied::Kind::Merges,
+                (copied::Kind::Merges, None),
                 Box::new(move || drop(pages)),
             )
         }

@@ -221,6 +221,7 @@ impl BlockSource for RtBlocks {
             gpu_address: cap.gpu_address,
             opaque_buffer_address: cap.opaque_buffer_address,
             opaque_memory_address: cap.opaque_memory_address,
+            imported: false,
         };
         let block = (rt.take_block_replayed(capture, &rt.replay_identity())).map_err(|error| {
             reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused(

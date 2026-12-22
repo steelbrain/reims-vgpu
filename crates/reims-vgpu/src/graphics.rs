@@ -7383,6 +7383,7 @@ impl paravirt::Link for GuestLink {
 const VT_LENDS: reims_vgpu_vulkan::answer::MadeCodes = reims_vgpu_vulkan::answer::MadeCodes {
     made: "vt-lends",
     live_most: "vt-lends-live-most",
+    addressed: false,
 };
 
 /// The lends the host's `rels` gave back, sent ([`VT_LENDS`]). No degradation.

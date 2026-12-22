@@ -154,6 +154,17 @@
 //! platform holds their mappings as they are (`crate::os`'s `MappingsHeld`), so no fold of the
 //! views maps them through dma-bufs under it (`vm`'s docs, "Folding back").
 //!
+//! **An address taken again** (Linux). A guest that is suspended and comes back in a later process
+//! holds the GPU addresses it held, its imports' among them. Vulkan gives a buffer its address
+//! again, and the memory of an import none, so rt binds an import whose bytes are multiples of a
+//! granule (rt's `dma_buf_replay_granule`) behind a buffer of its own, which a later device makes
+//! again at its address (rt's `import_dma_bufs_replayed`). An import made for a guest's own
+//! object, in which it holds addresses (`crate::answer::MadeCodes`' `addressed`), is therefore
+//! made as such dma-bufs first, on a device that has such a granule: the pages cut and padded as
+//! above. Where it cannot be, the pages go as any others do, counted ([`IMPORTS_NOT_AGAIN`]). An
+//! import made again (`made_again`'s number of the make) is at its address or refused: by no other
+//! way. A copy's block is rt's own, taken again at its address (rt's `take_block_replayed`).
+//!
 //! **A copy at the refusal point.** Pages that rt imports neither by their pointer nor as
 //! dma-bufs of their files (on Linux past one dma-buf's limits where no several are imported, with
 //! no file behind them, near the views' budget, or refused by the driver; elsewhere wherever rt
@@ -272,6 +283,7 @@ use crate::core::num::{ToU64 as _, ToUsize as _};
 use crate::core::platform::Handle as _;
 use crate::core::platform::device::NoCopyDeallocator;
 use crate::core::platform::host_range::HostRange;
+use crate::core::platform::made_again::{self, ImportCapture};
 use crate::core::platform::os::Clock as _;
 use crate::core::platform::resource::ExportedMemory;
 use crate::core::platform::resource::{Buffer, GpuResource, MemoryFor};
@@ -312,6 +324,7 @@ pub const IMPORTS_LIVE_MOST_CODE: &str = "rt-imports-live-most";
 pub const IMPORTS_UNNAMED: crate::answer::MadeCodes = crate::answer::MadeCodes {
     made: "rt-imports-unnamed",
     live_most: "rt-imports-unnamed-live-most",
+    addressed: false,
 };
 
 /// The codes of a deferred buffer (the module's docs, "Deferred memory"), counted as it is made and
@@ -319,6 +332,7 @@ pub const IMPORTS_UNNAMED: crate::answer::MadeCodes = crate::answer::MadeCodes {
 pub const DEFERRED: crate::answer::MadeCodes = crate::answer::MadeCodes {
     made: "rt-deferred-buffers",
     live_most: "rt-deferred-buffers-live-most",
+    addressed: false,
 };
 
 /// The codes of a deferred buffer whose memory was made, counted as it is made and as the buffer
@@ -326,7 +340,13 @@ pub const DEFERRED: crate::answer::MadeCodes = crate::answer::MadeCodes {
 pub const DEFERRED_MADE: crate::answer::MadeCodes = crate::answer::MadeCodes {
     made: "rt-deferred-buffers-made",
     live_most: "rt-deferred-buffers-made-live-most",
+    addressed: false,
 };
+
+/// The code of an import for a guest that holds addresses in it, on a device that takes such an
+/// import again at its address, that is not one of those (the module's docs, "An address taken
+/// again"), nor a copy, counted per import: a VM that holds one is not suspended.
+pub const IMPORTS_NOT_AGAIN: &str = "rt-imports-not-again";
 
 /// The code whose count is the nanoseconds a deferred buffer's memory took to make, on the thread
 /// of its first use, summed.
@@ -375,6 +395,7 @@ pub const DEFERRED_GONE_UNMADE_CODE: &str = "rt-deferred-buffers-released-unmade
 pub const DEFERRED_UNMADE: crate::answer::MadeCodes = crate::answer::MadeCodes {
     made: "rt-deferred-buffers-unmade",
     live_most: "rt-deferred-buffers-unmade-live-most",
+    addressed: false,
 };
 
 /// The code whose count is the longest block take of a deferred buffer's memory, in nanoseconds
@@ -918,12 +939,27 @@ pub struct KnownBlocks {
 /// the GPU's through the import reach the same pages, and each side sees the other's. An import's
 /// entry goes as rt frees it, from its release, which holds this map alone: no handle of rt's.
 #[derive(Default, Clone)]
-struct HostMappings(Arc<Mutex<BTreeMap<rt::BlockId, u64>>>);
+struct HostMappings(Arc<Mutex<BTreeMap<rt::BlockId, Mapped>>>);
+
+/// What the device keeps of an import by its block ([`HostMappings`]).
+#[derive(Clone, Copy)]
+struct Mapped {
+    /// The host address of its first byte.
+    first: u64,
+    /// What takes it at its GPU address again in a later process, for a dma-buf import made for
+    /// that (the module's docs, "An address taken again"); `None` for any other.
+    again: Option<ImportCapture>,
+}
 
 impl HostMappings {
     /// The host address of the first byte of the dma-buf import `id`, where it is one.
     fn of(&self, id: rt::BlockId) -> Option<u64> {
-        self.0.lock().get(&id).copied()
+        self.0.lock().get(&id).map(|mapped| mapped.first)
+    }
+
+    /// What takes the dma-buf import `id` at its GPU address again, where it was made for that.
+    fn again(&self, id: rt::BlockId) -> Option<ImportCapture> {
+        self.0.lock().get(&id)?.again
     }
 }
 
@@ -999,6 +1035,12 @@ impl KnownBlocks {
             Some(at) => Some(at.as_ptr().addr().to_u64()),
             None => self.mapped.of(block.id),
         }
+    }
+
+    /// What takes the dma-buf import `id` at its GPU address again in a later process, where it
+    /// was made for that (the module's docs, "An address taken again").
+    pub(super) fn import_again(&self, id: rt::BlockId) -> Option<ImportCapture> {
+        self.mapped.again(id)
     }
 
     /// The host address of the first byte of the pages the copy's import `id` holds a copy of,
@@ -1902,6 +1944,8 @@ pub(super) fn import_pages(
     };
     let codes = crate::answer::making().unwrap_or(IMPORTS_UNNAMED);
     let len = end - start;
+    // Where the import lies, for one a guest held in an earlier process.
+    let again = made_again::take_import();
     // The import's block, once it is made ([`made_import`]): its record in the diagnostics goes
     // at its release.
     let noted: Arc<OnceLock<rt::BlockId>> = Arc::new(OnceLock::new());
@@ -1923,13 +1967,35 @@ pub(super) fn import_pages(
             (at, len),
             &then,
             &why,
-            Kind::of(access),
+            (Kind::of(access), again),
             |uncopied| {
                 refused_uncopied(sel, uncopied);
             },
         )?;
         crate::answer::count_kind(IMPORTS_READ_ONLY);
         return Some(made_import(sel, codes, made, first - start, &noted));
+    }
+    if let Some(again) = again {
+        let made = taken_again(device, sel, codes, (at, len), &then, again)?;
+        return Some(made_import(sel, codes, made, first - start, &noted));
+    }
+    #[cfg(target_os = "linux")]
+    if codes.addressed
+        && let Some(granule) = device.rt().dma_buf_replay_granule()
+    {
+        let release = released_into(codes, &then);
+        match dma_bufs_bound(device, sel, (at, len), release, granule, None) {
+            Ok(made) => {
+                dma_buf_made(sel, codes.made, len, &TO_TAKE_AGAIN);
+                not_again(device, sel, codes, made.0.id);
+                return Some(made_import(sel, codes, made, first - start, &noted));
+            }
+            Err(DmaBufNo::Rt(error @ rt::Error::Quiesced)) => {
+                return import_refused(sel, codes.made, len, &error);
+            }
+            // As any other's, below.
+            Err(_) => {}
+        }
     }
     // Held from before the pages' mappings are asked about, so no fold maps them through dma-bufs
     // before rt takes their pointer, nor while rt holds it.
@@ -1938,11 +2004,84 @@ pub(super) fn import_pages(
     {
         if crate::os::through_dma_bufs(at, len) {
             let made = unpinnable(device, sel, codes, (at, len), &then, held)?;
+            not_again(device, sel, codes, made.0.id);
             return Some(made_import(sel, codes, made, first - start, &noted));
         }
     }
     let made = by_pointer(device, sel, codes, (at, len), &then, held)?;
+    #[cfg(target_os = "linux")]
+    not_again(device, sel, codes, made.0.id);
     Some(made_import(sel, codes, made, first - start, &noted))
+}
+
+/// Counts the import `block` for `sel`, for a make of `codes`, where a guest holds addresses in it
+/// and the device takes imports again at theirs, but not this one ([`IMPORTS_NOT_AGAIN`]): one made
+/// neither as dma-bufs bound for it nor as a copy. The process's first logged.
+#[cfg(target_os = "linux")]
+fn not_again(
+    device: &RtObj<RtDevice>,
+    sel: &'static str,
+    codes: crate::answer::MadeCodes,
+    block: rt::BlockId,
+) {
+    if !codes.addressed
+        || device.rt().dma_buf_replay_granule().is_none()
+        || device.known_blocks().import_again(block).is_some()
+        || super::copied::of(block).is_some()
+    {
+        return;
+    }
+    crate::answer::count_kind(IMPORTS_NOT_AGAIN);
+    if !NOT_AGAIN_SAID.swap(true, Ordering::Relaxed) {
+        log::info!(
+            target: TARGET,
+            "{sel}: the pages of a no-copy buffer or heap were imported so that no later process \
+             takes the import at its GPU address again, and the VM is not suspended while it \
+             lives; each such import is counted from here ({IMPORTS_NOT_AGAIN})"
+        );
+    }
+}
+
+/// [`import_pages`]'s import of the `len` bytes of whole pages at `at`, for `sel`, for a make of
+/// `codes`, at the GPU address `again` says, which a guest holds from an earlier process (the
+/// module's docs, "An address taken again"): the import of dma-bufs of them, or the copy, it was
+/// there, by no other way. `None` where it does not lie there, counted as refused.
+fn taken_again(
+    device: &RtObj<RtDevice>,
+    sel: &'static str,
+    codes: crate::answer::MadeCodes,
+    (at, len): (NonNull<u8>, u64),
+    then: &Then,
+    again: ImportCapture,
+) -> Option<(rt::Block, u64)> {
+    if !again.imported {
+        let why = "they were a copy as the VM was suspended";
+        let how = (Kind::Merges, Some(again));
+        return copied(device, sel, codes, (at, len), then, &why, how, |uncopied| {
+            refused_uncopied(sel, uncopied);
+        });
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(granule) = device.rt().dma_buf_replay_granule() {
+        let release = released_into(codes, then);
+        let made = dma_bufs_bound(device, sel, (at, len), release, granule, Some(again));
+        return match made {
+            Ok(made) => {
+                dma_buf_made(sel, codes.made, len, &TO_TAKE_AGAIN);
+                Some(made)
+            }
+            Err(DmaBufNo::Rt(error)) => import_refused(sel, codes.made, len, &error),
+            Err(no) => {
+                count_refused(codes.made, len);
+                super::unbuilt::refused_as(sel, super::unbuilt::RtRefusal::Limit, &no.why());
+                None
+            }
+        };
+    }
+    count_refused(codes.made, len);
+    let why = "no import is taken again at its GPU address here";
+    super::unbuilt::refused_as(sel, super::unbuilt::RtRefusal::Limit, &why);
+    None
 }
 
 /// [`import_pages`]'s import made, `made` its block and the offset of the pages' first byte in it,
@@ -2111,6 +2250,16 @@ fn unpinnable(
 const UNPINNABLE: &str = "the pages lie in a view mapped through dma-bufs, whose pointer no \
                           kernel pin takes";
 
+/// Why pages go to rt as dma-bufs before their pointer ([`dma_buf_made`]): a later process can
+/// take such an import again at its GPU address.
+#[cfg(target_os = "linux")]
+const TO_TAKE_AGAIN: &str = "a suspended VM's import is made again at its GPU address so";
+
+/// Whether the process logged its first import that no later process takes again
+/// ([`IMPORTS_NOT_AGAIN`]).
+#[cfg(target_os = "linux")]
+static NOT_AGAIN_SAID: AtomicBool = AtomicBool::new(false);
+
 /// Why the pages of a view mapped through dma-bufs were refused with no pointer asked of rt: they
 /// could not all be mapped from their files, the views' budget near (`crate::os`'s
 /// `map_for_pointer`), or the kernel refusing a map.
@@ -2278,7 +2427,7 @@ fn by_dma_buf(
         (at, len),
         then,
         &why,
-        Kind::Merges,
+        (Kind::Merges, None),
         |_| {
             rt_refused_create(sel, error);
         },
@@ -2371,7 +2520,8 @@ fn dma_buf(
         Ok((block, _)) => {
             let _ = id.set(block.id);
             let first = at.as_ptr().addr().to_u64().wrapping_sub(skip);
-            mapped.0.lock().insert(block.id, first);
+            let again = None;
+            mapped.0.lock().insert(block.id, Mapped { first, again });
             Ok((block, skip))
         }
         Err(refusal) => Err(DmaBufNo::Rt(refusal)),
@@ -2434,7 +2584,6 @@ fn dma_bufs(
         dma_bufs_refused(sel, 0, &why);
         return Err(too_large);
     };
-    // No import is made again at its address yet: none names a replay's granule.
     let chunks = match crate::os::dma_bufs_of_host(at, len, granule, None) {
         Ok(chunks) => chunks,
         Err(refusal) => {
@@ -2460,7 +2609,8 @@ fn dma_bufs(
         Ok((block, _)) => {
             let _ = id.set(block.id);
             let first = at.as_ptr().addr().to_u64();
-            mapped.0.lock().insert(block.id, first);
+            let again = None;
+            mapped.0.lock().insert(block.id, Mapped { first, again });
             crate::answer::count_kind(IMPORTS_DMA_BUFS);
             if !DMA_BUFS_SAID.swap(true, Ordering::Relaxed) {
                 log::info!(
@@ -2480,6 +2630,52 @@ fn dma_bufs(
             Err(too_large)
         }
     }
+}
+
+/// rt's import of dma-bufs of the files behind the `len` bytes of whole pages at `at`, for `sel`,
+/// that a later process can take again at its GPU address (the module's docs, "An address taken
+/// again"), at the one `again` says where given: cut and padded at rt's `granule`, one or several,
+/// each bound behind one buffer; the block, whose host address and capture the device keeps for it
+/// ([`HostMappings`]) until rt frees it, and 0. Else why none was imported, or none that rt gives
+/// a capture of, `release` dropped unrun.
+#[cfg(target_os = "linux")]
+fn dma_bufs_bound(
+    device: &RtObj<RtDevice>,
+    sel: &'static str,
+    (at, len): (NonNull<u8>, u64),
+    release: Released,
+    granule: u64,
+    again: Option<ImportCapture>,
+) -> Result<(rt::Block, u64), DmaBufNo> {
+    #[cfg(test)]
+    if HOST_MAKES_NO_DMA_BUF.get() {
+        return Err(DmaBufNo::Refused);
+    }
+    let chunks = crate::os::dma_bufs_of_host(at, len, granule, Some(granule));
+    let chunks = chunks.map_err(|_| DmaBufNo::Refused)?;
+    let several = chunks.len() > 1;
+    let (rt, mapped) = (device.rt(), device.known_blocks().mapped.clone());
+    let id = Arc::new(OnceLock::new());
+    let release = release(mapped.clone(), Arc::clone(&id));
+    let imported = match (again, <[_; 1]>::try_from(chunks)) {
+        (None, Ok([chunk])) => rt.import_dma_buf(chunk, len, Some(release)),
+        (None, Err(chunks)) => rt.import_dma_bufs(chunks, len, Some(release)),
+        (Some(again), chunks) => {
+            let chunks = chunks.map_or_else(|chunks| chunks, Vec::from);
+            let (capture, identity) = (super::again::of(&again), rt.replay_identity());
+            rt.import_dma_bufs_replayed(chunks, capture, &identity, Some(release))
+        }
+    };
+    let (block, _) = imported.map_err(DmaBufNo::Rt)?;
+    let _ = id.set(block.id);
+    let first = at.as_ptr().addr().to_u64();
+    let again = super::again::capture_of(&block);
+    mapped.0.lock().insert(block.id, Mapped { first, again });
+    if several {
+        crate::answer::count_kind(IMPORTS_DMA_BUFS);
+        log::debug!(target: TARGET, "{sel}: {len} bytes imported as several dma-bufs");
+    }
+    Ok((block, 0))
 }
 
 /// Counts an import for `sel` whose pages one dma-buf does not hold, of which no several dma-bufs
@@ -2592,14 +2788,15 @@ fn refused(
         (at, len),
         then,
         &no.why(),
-        Kind::Merges,
+        (Kind::Merges, None),
         |_| refuse(),
     )
 }
 
 /// [`import_pages`]'s import of `pages`, the `len` bytes of whole pages at their address, for
 /// `sel`, for a make of `codes`, that rt took neither by their pointer nor as a dma-buf, `why` in
-/// words, or whose GPU writes are dropped (`kind`, "Read-only memory"): as a copy (the module's
+/// words, or whose GPU writes are dropped (`kind`, "Read-only memory"), at the GPU address `again`
+/// says where given ("An address taken again"): as a copy (the module's
 /// docs, "A copy at the refusal point"), whose pages the device keeps for the block
 /// ([`KnownBlocks`]) until the copy goes, its release running `then`; counted
 /// ([`IMPORTS_COPIED`]), the process's first with a line. The block, and the offset of the pages'
@@ -2616,7 +2813,7 @@ fn copied(
     (at, len): (NonNull<u8>, u64),
     then: &Then,
     why: &dyn std::fmt::Display,
-    kind: Kind,
+    (kind, again): (Kind, Option<ImportCapture>),
     refuse: impl FnOnce(&super::copied::Uncopied),
 ) -> Option<(rt::Block, u64)> {
     let homes = device.known_blocks().homes.clone();
@@ -2631,10 +2828,11 @@ fn copied(
     // runs, which runs only from `then`, from the copy's release, as the copy goes, once nothing
     // syncs it; the pages they lie in are mapped readable, as `by_pointer`'s are, and writable
     // unless `kind` drops the GPU's writes, where nothing writes them.
-    match unsafe { super::copied::import(device.rt(), (at, len), kind, release) } {
+    match unsafe { super::copied::import(device.rt(), (at, len), (kind, again), release) } {
         Ok(block) => {
             let _ = id.set(block.id);
-            (homes.0.lock()).insert(block.id, at.as_ptr().addr().to_u64());
+            let first = at.as_ptr().addr().to_u64();
+            (homes.0.lock()).insert(block.id, Mapped { first, again: None });
             super::diag::copy_made(block.id);
             crate::answer::count_kind(IMPORTS_COPIED);
             if !COPIED_SAID.swap(true, Ordering::Relaxed) {
@@ -3336,6 +3534,15 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         self.rt.get().map_or(0, rt::Buffer::gpu_address)
     }
 
+    /// Its import's, or its copy's block's, where it lies in one that a later process can take
+    /// again (the module's docs, "An address taken again").
+    fn import_capture(&self) -> Option<ImportCapture> {
+        if let Some(copied) = &self.copied {
+            return copied.block().and_then(super::again::capture_of);
+        }
+        (self.device.known_blocks()).import_again(self.rt.get()?.block())
+    }
+
     /// The copy of host pages it lies over (`super::copied`), where it lies over one.
     fn escaped_copy(&self) -> Option<crate::core::platform::command::EscapedCopy> {
         let copied = self.copied.as_ref()?;
@@ -3927,6 +4134,7 @@ mod tests {
         const MADE: crate::answer::MadeCodes = crate::answer::MadeCodes {
             made: "rt-imports-test",
             live_most: "rt-imports-test-live-most",
+            addressed: false,
         };
         let (imports, unnamed) = (counted(IMPORTS_CODE), counted(IMPORTS_UNNAMED.made));
         // SAFETY: as above.
@@ -5621,6 +5829,140 @@ mod tests {
             }
         }
         assert_eq!(counted(unbuilt), before + 2, "503 twice, 542 never");
+    }
+
+    /// On Linux, on the GPU the test holds, where rt takes an import again at its GPU address: the
+    /// no-copy buffer of a make a guest holds addresses in, over a page and over a view of pages in
+    /// more runs than one dma-buf takes, and one over a copy, each says what takes its memory
+    /// again. The GPU's next device, as a later process's, makes each at the address it had, its
+    /// `contents` the pages, whose bytes a blit there reads; and one made there anew lies in none
+    /// of them. A buffer of no such make says nothing. Where rt takes none again, no buffer says
+    /// anything, and one asked for at an address is refused.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn imports_are_taken_again_at_their_addresses_on_the_next_device_on_vulkan() {
+        use crate::core::platform::made_again::Number;
+        use crate::core::platform::os::vm::HostVm as _;
+
+        const GUEST_S: crate::answer::MadeCodes = crate::answer::MadeCodes {
+            made: "test-imports-a-guest-s",
+            live_most: "test-imports-a-guest-s-live-most",
+            addressed: true,
+        };
+        let on = OnFault::Return;
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        // So that the pages with no file behind them go to a copy.
+        POINTER_REFUSED.set(true);
+        let page = device.facts().page_size;
+        let first = crate::os::allocate_aliasable(page).expect("pages of a file");
+        if crate::os::dma_buf_of_host(
+            NonNull::new(first.as_ptr::<u8>()).expect("a mapped page"),
+            page,
+            &[(0, page)],
+        )
+        .is_err()
+        {
+            eprintln!("the host makes no dma-buf: unchecked");
+            return;
+        }
+        // A view of every other page of a file: 2,000 runs, past udmabuf's stock limit.
+        let ram = crate::os::allocate_aliasable(4000 * page).expect("pages of a file");
+        let runs: Vec<_> = (0..2000)
+            .map(|i| (ram.wrapping_add(2 * i * page), page))
+            .collect();
+        let vm = crate::os::OsVm::new();
+        let view = vm
+            .allocate_anywhere(2000 * page)
+            .expect("a range for a view");
+        assert!(vm.remap_runs_shared_overwrite(view, &runs).is_ok());
+        let no_file = std::alloc::Layout::from_size_align(0x4000, 0x4000).expect("a layout");
+        // SAFETY: the layout's size is not 0.
+        let memory = unsafe { std::alloc::alloc_zeroed(no_file) };
+        assert!(!memory.is_null());
+        let copied = HostPtr::from_ptr(memory);
+        let ranges = [(first, page), (view, 2000 * page), (copied, 0x4000)];
+        for (n, &(at, len)) in (0x11..).zip(&ranges) {
+            // SAFETY: the test's own pages, mapped writable, which no GPU work uses yet.
+            unsafe { at.as_ptr::<u8>().write_bytes(n, len.to_usize()) };
+        }
+        let make = |device: &RtObj<RtDevice>, (at, len), again: Option<ImportCapture>| {
+            // SAFETY: the pages are the test's own, never freed.
+            let bytes = unsafe { HostRange::new(at, len) };
+            let make = || device.new_buffer_over_host_memory(on, bytes, 0, None);
+            let made = crate::answer::making_as(GUEST_S, || {
+                made_again::with(again.map(Number::Import), make)
+            });
+            made.expect("never a raise")
+        };
+        let made = ranges.map(|range| make(&device, range, None).expect("a buffer"));
+        let captures: Vec<_> = made.iter().map(Buffer::import_capture).collect();
+        eprintln!("{}: {captures:x?}", device.facts().name);
+        if device.rt().dma_buf_replay_granule().is_none() {
+            assert_eq!(captures[..2], [None, None]);
+            let at = ImportCapture {
+                imported: true,
+                alloc_len: 0x1_0000,
+                offset: 0,
+                len: page,
+                gpu_address: made[0].gpu_address(),
+                opaque_buffer_address: 1,
+                opaque_memory_address: 0,
+            };
+            assert!(make(&device, ranges[0], Some(at)).is_none());
+            return;
+        }
+        // SAFETY: as above.
+        let bytes = unsafe { HostRange::new(first, page) };
+        let plain = device.new_buffer_over_host_memory(on, bytes, 0, None);
+        let plain = plain.expect("never a raise").expect("a buffer");
+        assert_eq!(plain.import_capture(), None);
+        let captures: Vec<_> = (captures.into_iter())
+            .map(|capture| capture.expect("a capture"))
+            .collect();
+        assert_eq!(
+            captures.iter().map(|c| c.imported).collect::<Vec<_>>(),
+            [true, true, false]
+        );
+        let addresses = made.iter().map(Buffer::gpu_address).collect::<Vec<_>>();
+        for ((capture, &at), &(_, len)) in captures.iter().zip(&addresses).zip(&ranges) {
+            assert!(capture.holds(at, len), "{capture:x?}: {len} bytes at {at:#x}");
+        }
+        drop((plain, made, device));
+        assert_eq!(
+            platform.let_go_of_device(std::time::Duration::from_secs(10)),
+            Ok(())
+        );
+
+        let device = platform
+            .system_default_device()
+            .expect("the GPU's next device");
+        let again: Vec<_> = (ranges.into_iter().zip(&captures))
+            .map(|(range, &capture)| make(&device, range, Some(capture)).expect("made again"))
+            .collect();
+        let new = make(&device, ranges[0], None).expect("a buffer");
+        let queue = device.new_command_queue().expect("a queue");
+        for ((buffer, &at), (n, (pages, len))) in
+            again.iter().zip(&addresses).zip((0x11..).zip(ranges))
+        {
+            assert_eq!((buffer.gpu_address(), buffer.length()), (at, len));
+            assert_eq!(buffer.contents(), pages);
+            let to = device.new_buffer_of_length(on, 64, 0);
+            let to = to.expect("never a raise").expect("a Shared buffer");
+            let copy = BlitCmd::CopyBufferToBuffer {
+                source_buffer: Some(buffer),
+                source_offset: len - 64,
+                destination_buffer: Some(&to),
+                destination_offset: 0,
+                size: 64,
+            };
+            blit_and_wait(&queue, vec![copy]);
+            // SAFETY: the Shared buffer's 64 bytes, mapped while it lives.
+            let read = unsafe { std::slice::from_raw_parts(to.contents().as_ptr::<u8>(), 64) };
+            assert_eq!(read, [n; 64], "at {at:#x}");
+            let lies = new.gpu_address();
+            assert!(lies + page <= at || at + len <= lies, "{lies:#x} in {at:#x}");
+        }
     }
 
     /// On Linux, on the GPU the test holds, where the GPU takes no pointer to a no-copy buffer's

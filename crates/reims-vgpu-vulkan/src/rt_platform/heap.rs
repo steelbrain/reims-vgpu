@@ -87,6 +87,7 @@ use crate::core::num::ToUsize as _;
 use crate::core::platform::Handle as _;
 use crate::core::platform::device::NoCopyDeallocator;
 use crate::core::platform::host_range::HostRange;
+use crate::core::platform::made_again::ImportCapture;
 use crate::core::platform::resource::Heap;
 use crate::core::platform::values::{HeapDesc, NilCause, PagesAccess};
 use crate::core::raise::RaiseResult;
@@ -497,6 +498,15 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
     /// Its first byte's: Vulkan's device address in its block.
     fn gpu_address(&self) -> u64 {
         self.block_address + self.offset
+    }
+
+    /// Its import's, or its copy's block's, as a buffer's (`super::buffer`'s docs, "An address
+    /// taken again").
+    fn import_capture(&self) -> Option<ImportCapture> {
+        match &self.copied {
+            Some(copied) => copied.block().and_then(super::again::capture_of),
+            None => (self.device.known_blocks()).import_again(self.block.id),
+        }
     }
 
     /// rt's buffer of the heap's range at `offset`, its bytes as they are, tracked as the heap and

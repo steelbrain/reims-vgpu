@@ -317,6 +317,10 @@ pub struct MadeCodes {
     pub made: &'static str,
     /// The code whose count is the most of them live at once.
     pub live_most: &'static str,
+    /// Whether a guest holds GPU addresses in what is made: the platform then makes its import of
+    /// the host's memory for it one a later process can take again at its address, where the
+    /// device has such.
+    pub addressed: bool,
 }
 
 /// How many of each kind of thing ([`MadeCodes`]) are live, and the most at once, by its `made`
@@ -757,10 +761,12 @@ mod tests {
         const OUTER: MadeCodes = MadeCodes {
             made: "test-made-outer",
             live_most: "test-made-outer-live-most",
+            addressed: false,
         };
         const INNER: MadeCodes = MadeCodes {
             made: "test-made-inner",
             live_most: "test-made-inner-live-most",
+            addressed: false,
         };
         assert_eq!(making(), None);
         let seen = making_as(OUTER, || (making(), making_as(INNER, making)));
