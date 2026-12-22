@@ -105,6 +105,7 @@ use reims_vgpu_vulkan::core::platform::values::{BufferDesc, NilCause, OptionSet}
 use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
 
+use super::super::copy_counts;
 use super::surface_pages::TEARDOWN;
 use super::tables::{Entry, GuestBytes};
 use super::worker::Worker;
@@ -955,6 +956,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let keep = cpu.clone_ref();
         let (ram, from, bytes_per_row) = (copy.ram, copy.at + offset, l.bytes_per_row);
         let bytes_per_image = if three_d { l.bytes_per_image } else { 0 };
+        copy_counts::managed_upload(|| layout.texel_bytes(size));
         self.after_submitted("TEXTURE_REPLACE_REGION", m.obj_id, drain, move || {
             let first = match ram {
                 Some(first) => first.wrapping_add(from),
@@ -1119,8 +1121,21 @@ impl<P: Platform> GraphicsDecoder<P> {
                 },
             )?
             .go_on();
+            copy_counts::managed_read_back(|| layout.texel_bytes(l.size));
         }
         Ok(true)
+    }
+
+    /// Counts the read-back a blit of `size` texels of the texture `obj_id` to a buffer is, where
+    /// the texture is a `Managed` one of two copies: the guest's `getBytes:` of one on a GPU that
+    /// shares the CPU's memory is such a blit, and so may an app's own be.
+    pub(super) fn count_managed_blit(&self, obj_id: u64, size: [u64; 3]) {
+        copy_counts::managed_read_back(|| {
+            (self.managed_copy(obj_id))
+                .filter(|copy| copy.cpu.is_some())
+                .and_then(|copy| copy.layout.as_ref())
+                .map_or(0, |layout| layout.texel_bytes(size))
+        });
     }
 }
 

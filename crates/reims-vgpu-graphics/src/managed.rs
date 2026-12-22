@@ -178,6 +178,15 @@ impl LinearLayout {
             + size[0].div_ceil(bw) * self.bytes_per_block;
         Some((offset, span))
     }
+
+    /// The bytes of the blocks a copy of `size` texels moves, the bytes past each row left out:
+    /// for a count, at most `u64::MAX` whatever a guest's `size` holds.
+    pub fn texel_bytes(&self, size: [u64; 3]) -> u64 {
+        let [bw, bh] = self.block;
+        [size[0].div_ceil(bw), size[1].div_ceil(bh), size[2]]
+            .into_iter()
+            .fold(self.bytes_per_block, u64::saturating_mul)
+    }
 }
 
 #[cfg(test)]

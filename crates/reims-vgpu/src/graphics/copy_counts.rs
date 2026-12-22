@@ -13,15 +13,21 @@
 //! - **The IOSurface device caches'**: the caches made, their fills and the bytes those moved,
 //!   and their downloads and the bytes those moved, as the caches count them
 //!   (`decode::surface_cache::CacheCounts`), summed over the decoders that live ([`watch`]).
+//! - **The `Managed` textures of two copies'**: the regions uploaded from their CPU copies to
+//!   their GPU copies (`TEXTURE_REPLACE_REGION`), and the read-backs of their GPU copies (each
+//!   level and slice a synchronize copies to the CPU copy, and each blit of one to a buffer, which
+//!   a guest's `getBytes:` on a GPU that shares the CPU's memory is and an app's own may be), with
+//!   the bytes of the texels moved ([`managed_upload`], [`managed_read_back`]).
 //! - **A line** is `copies so far: rt <code> <n>, ...; IOSurface device caches: M made, F fills of
-//!   B bytes, D downloads of E bytes` ([`line()`]), `rt none` where rt counted none.
+//!   B bytes, D downloads of E bytes; Managed textures of two copies: U uploads of V bytes, R
+//!   read-backs of W bytes` ([`line()`]), `rt none` where rt counted none.
 //! - **Asked for by name**: [`start`] starts the line's thread only where `REIMS_VGPU_LOG` names
 //!   the target itself at debug as the first decoder is made
 //!   (`reims_vgpu_vulkan::core::logging::names`), as `decode::work` does. Off, nothing runs and
 //!   nothing is counted for it: the figures are the counts' own, read each [`PERIOD`] (the caches'
-//!   under their lock).
+//!   under their lock), and the `Managed` textures' are counted only while it is on.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
@@ -55,17 +61,79 @@ impl CacheFigures {
     }
 }
 
+/// The figures of the `Managed` textures of two copies a line carries.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ManagedFigures {
+    pub(crate) uploads: u64,
+    pub(crate) uploaded_bytes: u64,
+    pub(crate) read_backs: u64,
+    pub(crate) read_bytes: u64,
+}
+
+/// Copies of the `Managed` textures of two copies, one way.
+struct Moved {
+    copies: AtomicU64,
+    bytes: AtomicU64,
+}
+
+impl Moved {
+    const fn new() -> Moved {
+        Moved {
+            copies: AtomicU64::new(0),
+            bytes: AtomicU64::new(0),
+        }
+    }
+
+    /// Counts a copy of `bytes`, none for 0.
+    fn count(&self, bytes: u64) {
+        if bytes > 0 {
+            self.copies.fetch_add(1, Ordering::Relaxed);
+            self.bytes.fetch_add(bytes, Ordering::Relaxed);
+        }
+    }
+
+    fn so_far(&self) -> (u64, u64) {
+        (
+            self.copies.load(Ordering::Relaxed),
+            self.bytes.load(Ordering::Relaxed),
+        )
+    }
+}
+
+/// The uploads to the GPU copies ([`managed_upload`]), of the process's devices.
+static UPLOADS: Moved = Moved::new();
+/// The read-backs of the GPU copies ([`managed_read_back`]), of the process's devices.
+static READ_BACKS: Moved = Moved::new();
+
+/// Counts an upload of `bytes` texel bytes to a two-copy `Managed` texture's GPU copy, where the
+/// line is on; `bytes` is not asked where it is not.
+pub(crate) fn managed_upload(bytes: impl FnOnce() -> u64) {
+    if ON.load(Ordering::Relaxed) {
+        UPLOADS.count(bytes());
+    }
+}
+
+/// Counts a read-back of `bytes` texel bytes of a two-copy `Managed` texture's GPU copy, as
+/// [`managed_upload`] an upload; none where `bytes` answers 0.
+pub(crate) fn managed_read_back(bytes: impl FnOnce() -> u64) {
+    if ON.load(Ordering::Relaxed) {
+        READ_BACKS.count(bytes());
+    }
+}
+
 /// A decoder's device caches, read for the line.
 pub(crate) trait Source: Send + Sync {
     /// Its caches' figures so far.
     fn caches(&self) -> CacheFigures;
 }
 
-/// The figures of a line: rt's over-copies by code, those of 0 left out, and the caches'.
+/// The figures of a line: rt's over-copies by code, those of 0 left out, the caches', and the
+/// two-copy `Managed` textures'.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Figures {
     pub(crate) rt: Vec<(&'static str, u64)>,
     pub(crate) caches: CacheFigures,
+    pub(crate) managed: ManagedFigures,
 }
 
 /// The line of `figures` (the module docs).
@@ -77,11 +145,20 @@ pub(crate) fn line(figures: &Figures) -> String {
             .collect::<Vec<_>>()
             .join(", "),
     };
-    let c = figures.caches;
+    let (c, m) = (figures.caches, figures.managed);
     format!(
         "copies so far: rt {rt}; IOSurface device caches: {} made, {} fills of {} bytes, {} \
-         downloads of {} bytes",
-        c.made, c.fills, c.filled_bytes, c.downloads, c.downloaded_bytes
+         downloads of {} bytes; Managed textures of two copies: {} uploads of {} bytes, {} \
+         read-backs of {} bytes",
+        c.made,
+        c.fills,
+        c.filled_bytes,
+        c.downloads,
+        c.downloaded_bytes,
+        m.uploads,
+        m.uploaded_bytes,
+        m.read_backs,
+        m.read_bytes
     )
 }
 
@@ -117,8 +194,8 @@ pub(crate) fn watch(source: Weak<dyn Source>) {
     }
 }
 
-/// The figures now: rt's over-copies of the process's device, and the caches of the decoders that
-/// live.
+/// The figures now: rt's over-copies of the process's device, the caches of the decoders that
+/// live, and the two-copy `Managed` textures' copies.
 fn figures() -> Figures {
     let rt = (reims_vgpu_vulkan::rt_platform::device::over_copy_counts_now().unwrap_or_default())
         .into_iter()
@@ -133,7 +210,19 @@ fn figures() -> Figures {
     for source in &sources {
         caches.add(source.caches());
     }
-    Figures { rt, caches }
+    let (uploads, uploaded_bytes) = UPLOADS.so_far();
+    let (read_backs, read_bytes) = READ_BACKS.so_far();
+    let managed = ManagedFigures {
+        uploads,
+        uploaded_bytes,
+        read_backs,
+        read_bytes,
+    };
+    Figures {
+        rt,
+        caches,
+        managed,
+    }
 }
 
 /// Turns the line on and starts its thread (the module docs), once, where the filter names the
@@ -173,8 +262,9 @@ pub(crate) fn start<P: Platform>(platform: &Arc<P>) {
 mod tests {
     use super::*;
 
-    /// A line names rt's over-copies by their codes, in their order, and the caches' figures;
-    /// the next is written only where a figure changed, and none before any figure is counted
+    /// A line names rt's over-copies by their codes, in their order, the caches' figures and the
+    /// two-copy `Managed` textures'; the next is written only where a figure changed, and none
+    /// before any figure is counted
     #[test]
     fn a_line_names_the_copies_so_far_and_comes_only_where_one_changed() {
         let mut lines = Lines::default();
@@ -190,18 +280,27 @@ mod tests {
             downloads: 2,
             downloaded_bytes: 8192,
         };
+        let managed = ManagedFigures::default();
         assert_eq!(
             lines
                 .take(Figures {
                     rt: Vec::new(),
-                    caches
+                    caches,
+                    managed
                 })
                 .as_deref(),
             Some(
                 "copies so far: rt none; IOSurface device caches: 3 made, 10 fills of 40960 \
-                 bytes, 2 downloads of 8192 bytes"
+                 bytes, 2 downloads of 8192 bytes; Managed textures of two copies: 0 uploads of \
+                 0 bytes, 0 read-backs of 0 bytes"
             )
         );
+        let managed = ManagedFigures {
+            uploads: 7,
+            uploaded_bytes: 700,
+            read_backs: 1,
+            read_bytes: 64,
+        };
         let now = Figures {
             rt: vec![
                 ("rt-over-copies", 5),
@@ -209,16 +308,29 @@ mod tests {
                 ("rt-over-copies-host-memory", 5),
             ],
             caches,
+            managed,
         };
         assert_eq!(
             lines.take(now.clone()).as_deref(),
             Some(
                 "copies so far: rt rt-over-copies 5, rt-over-copy-bytes 20480, \
                  rt-over-copies-host-memory 5; IOSurface device caches: 3 made, 10 fills of \
-                 40960 bytes, 2 downloads of 8192 bytes"
+                 40960 bytes, 2 downloads of 8192 bytes; Managed textures of two copies: 7 \
+                 uploads of 700 bytes, 1 read-backs of 64 bytes"
             )
         );
         assert_eq!(lines.take(now), None, "nothing changed: no line");
+    }
+
+    /// Copies of a two-copy `Managed` texture add up with their bytes, and one of no such texture,
+    /// of 0 bytes, is none
+    #[test]
+    fn a_managed_texture_s_copies_add_up() {
+        let moved = Moved::new();
+        for bytes in [16, 0, 48] {
+            moved.count(bytes);
+        }
+        assert_eq!(moved.so_far(), (2, 64));
     }
 
     /// Where the log does not name the target, the line stays off and watches no decoder
@@ -240,5 +352,7 @@ mod tests {
         let source: Arc<dyn Source> = Arc::new(Fixed);
         watch(Arc::downgrade(&source));
         assert!(SOURCES.lock().is_empty(), "no decoder watched");
+        managed_upload(|| panic!("no bytes asked"));
+        managed_read_back(|| panic!("no bytes asked"));
     }
 }

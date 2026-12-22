@@ -146,6 +146,14 @@ pub(crate) fn decode_op<P: Platform>(
                 m.destination_buffer_obj_id,
                 ReadOnlyWriter::CopyTexture,
             );
+            objs.count_managed_blit(
+                m.source_texture_obj_id,
+                [
+                    m.source_size_width,
+                    m.source_size_height,
+                    m.source_size_depth,
+                ],
+            );
             enc.encode(
                 on,
                 BlitCmd::CopyTextureToBuffer {
@@ -177,6 +185,14 @@ pub(crate) fn decode_op<P: Platform>(
             objs.count_read_only_pages_write(
                 m.destination_buffer_obj_id,
                 ReadOnlyWriter::CopyTextureOptions,
+            );
+            objs.count_managed_blit(
+                m.source_texture_obj_id,
+                [
+                    m.source_size_width,
+                    m.source_size_height,
+                    m.source_size_depth,
+                ],
             );
             enc.encode(
                 on,
