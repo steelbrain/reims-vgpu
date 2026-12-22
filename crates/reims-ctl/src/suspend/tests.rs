@@ -285,8 +285,8 @@ fn a_state_with_no_room_on_the_graphics_card_is_kept_for_the_next_start() {
     let fake = Fake::new("sus-room-load", move |command, _| match command {
         "query-migrate" if std::mem::take(&mut full) => Some(Ok(json!({
             "status": "failed",
-            "error-desc": "error while loading state: reims-graphics-pci: this computer has too \
-                           little graphics memory free to bring the VM back: close what uses the \
+            "error-desc": "error while loading state: reims-graphics-pci: There isn't enough \
+                           free graphics memory to bring the VM back. Close what uses the \
                            graphics card, such as games, browsers and other VMs, and start the \
                            VM again",
         }))),
@@ -298,11 +298,10 @@ fn a_state_with_no_room_on_the_graphics_card_is_kept_for_the_next_start() {
     assert!(files_of(&vm.dir) == was, "kept byte for byte");
     assert_eq!(
         kept(&vm, &why),
-        "t could not be brought back: this computer has too little graphics memory free to bring \
-         t back: close what uses the graphics card, such as games, browsers and other VMs, and \
-         start t again. Its suspended state is kept as it was, and the next start tries it again. \
-         Or reims-ctl start t --discard-suspended gives that state up and boots it fresh, which \
-         loses what was unsaved in its open apps"
+        "There isn't enough free graphics memory to bring t back. Close what uses the graphics \
+         card, such as games, browsers and other VMs, and start t again: its suspended state is \
+         kept. To give that state up and boot fresh, losing unsaved work: reims-ctl start t \
+         --discard-suspended"
     );
     let s = open(&vm).unwrap();
     s.load_on(&mut fake.connect(), &vm).unwrap();
@@ -551,6 +550,106 @@ fn the_qemu_a_vm_ran_on_is_kept() {
     );
     let again = keep_qemu(&dir, &program, now.clone()).unwrap();
     assert_eq!(again, (program, now));
+}
+
+/// A VM that was brought back is suspended and brought back again, and again: what it runs on is
+/// kept through all of them, for a QEMU of reims-ctl's and for one the user named, of which only
+/// the device's option ROM is. A state that names a file that is gone is refused, by the suspend
+/// that would leave it and by the start that would run on it
+#[test]
+#[cfg(unix)]
+fn a_vm_is_suspended_and_brought_back_again_and_again() {
+    for named in [false, true] {
+        let env = Env::new("suspend-again");
+        let vm = vm(&env);
+        let dir = std::fs::canonicalize(&vm.dir).unwrap();
+        let root = std::fs::canonicalize(&env.root).unwrap();
+        let build = root.join("build");
+        std::fs::create_dir_all(build.join("bin")).unwrap();
+        let mut exe = match named {
+            false => build.join("bin/qemu"),
+            true => root.join("my-qemu"),
+        };
+        std::fs::write(&exe, "qemu").unwrap();
+        let rom = root.join("ReimsGraphics-1.rom");
+        std::fs::write(&rom, "rom").unwrap();
+        let mut args = vec![
+            "-drive".to_string(),
+            format!("file={}/disk.img,if=none", dir.display()),
+            "-device".to_string(),
+            format!("reims-graphics-pci,romfile={},displays=4", rom.display()),
+        ];
+        for round in 0..3 {
+            let (program, now) = keep_qemu(&vm.dir, &exe, args).unwrap();
+            let fake = Fake::new("sus-again", |command, args| match command {
+                "migrate" => {
+                    std::fs::write(file_of(args), "the guest's memory").unwrap();
+                    None
+                }
+                "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
+                _ => None,
+            });
+            let record = Record {
+                program,
+                args: now,
+                ..record(&vm)
+            };
+            save(
+                &mut fake.connect(),
+                &vm,
+                record.clone(),
+                &mut |_| {},
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            if round == 0 {
+                // An update of reims-ctl takes both away.
+                std::fs::remove_file(&rom).unwrap();
+                std::fs::remove_dir_all(&build).unwrap();
+            }
+            let s = open(&vm).unwrap();
+            assert!(files_named(&s.args()).iter().all(|f| f.is_file()));
+            assert_eq!(files_named(&s.args()).len(), 2);
+            let fake = Fake::new("sus-again-load", |command, _| match command {
+                "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
+                _ => None,
+            });
+            s.load_on(&mut fake.connect(), &vm).unwrap();
+            std::fs::remove_dir_all(vm.dir.join(USED)).unwrap();
+            (exe, args) = (s.program(), s.args());
+        }
+
+        let kept = dir.join(QEMU).join("ReimsGraphics-1.rom");
+        assert!(runs_on(&dir.join(QEMU), &exe, &args));
+        let lost = Record {
+            program: exe,
+            args: cleaned(args),
+            ..record(&vm)
+        };
+        assert!(lost.names_what_is_there().is_ok());
+        std::fs::remove_file(&kept).unwrap();
+        let fake = Fake::new("sus-again-lost", |command, args| match command {
+            "migrate" => {
+                std::fs::write(file_of(args), "the guest's memory").unwrap();
+                None
+            }
+            "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
+            _ => None,
+        });
+        let e = save(
+            &mut fake.connect(),
+            &vm,
+            lost,
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+        assert!(
+            format!("{e:#}").contains("t was not suspended, and runs on: a file it ran on, "),
+            "{e:#}"
+        );
+        assert!(!saved(&vm));
+    }
 }
 
 /// A suspend asks for the guest's RAM and 2 GiB beside it, naming both figures where the disk

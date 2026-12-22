@@ -36,8 +36,8 @@ impl Refused {
     pub(crate) fn no_memory() -> Refused {
         Refused::load(
             Error::HostResources,
-            "this computer has too little graphics memory free to bring the VM back: close what \
-             uses the graphics card, such as games, browsers and other VMs, and start the VM again"
+            "There isn't enough free graphics memory to bring the VM back. Close what uses the \
+             graphics card, such as games, browsers and other VMs, and start the VM again"
                 .to_owned(),
         )
     }

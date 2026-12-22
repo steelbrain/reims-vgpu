@@ -1463,7 +1463,7 @@ fn a_load_with_no_room_says_what_to_do_and_can_be_tried_again() {
         faults.at("MTLDevice", "newHeapWithDescriptor:", 0, Fault::OutOfMemory);
     });
     for why in [blocks, heap] {
-        assert!(why.contains("too little graphics memory free"), "{why}");
+        assert!(why.contains("isn't enough free graphics memory"), "{why}");
         assert!(why.ends_with("and start the VM again"), "{why}");
     }
     loaded(&Machine::made(true, true).device, &bytes).unwrap();

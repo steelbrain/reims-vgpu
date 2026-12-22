@@ -109,6 +109,25 @@ struct Record {
     files: Vec<Stamp>,
 }
 
+impl Record {
+    /// Refuses a record whose command names a file that is not there: its QEMU could not start.
+    fn names_what_is_there(&self) -> Result<()> {
+        if !self.program.is_file() {
+            bail!(
+                "the QEMU it ran on, {}, is no longer there",
+                crate::paths::tilde(&self.program)
+            );
+        }
+        if let Some(gone) = files_named(&self.args).iter().find(|f| !f.exists()) {
+            bail!(
+                "a file it ran on, {}, is no longer there",
+                crate::paths::tilde(gone)
+            );
+        }
+        Ok(())
+    }
+}
+
 /// One of the VM's files, as it was when the VM was suspended.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Stamp {
@@ -224,6 +243,7 @@ pub fn suspend(
     for left in [PART, USED] {
         let _ = std::fs::remove_dir_all(vm.dir.join(left));
     }
+    let runs_on_kept = runs_on(&std::fs::canonicalize(&vm.dir)?.join(QEMU), &exe, &args);
     let (program, args) = keep_qemu(&vm.dir, &exe, args)?;
     let record = Record {
         version: RECORD_VERSION,
@@ -240,7 +260,7 @@ pub fn suspend(
     if let Err(e) = taken.and_then(|()| save(&mut q, vm, record, progress, cancel)) {
         crate::usb::put_back(vm, &mut q);
         // The one it runs on, where it was brought back before, stays.
-        if !std::fs::canonicalize(vm.dir.join(QEMU)).is_ok_and(|kept| exe.starts_with(kept)) {
+        if !runs_on_kept {
             let _ = std::fs::remove_dir_all(vm.dir.join(QEMU));
         }
         return Err(e);
@@ -455,6 +475,7 @@ fn save_stopped(
         }
         std::thread::sleep(LOOK);
     }
+    record.names_what_is_there()?;
     // QEMU has written the disks' last blocks and let go of them: nothing changes them now.
     record.files = (vm.files().iter())
         .map(|f| Stamp::of(f))
@@ -489,15 +510,37 @@ fn file_uri(path: &Path) -> Result<String> {
 
 // ------------------------------------------------------------------ the command it comes back with
 
+/// Whether the QEMU at `exe`, whose command has `args`, runs on what `kept` holds: its program,
+/// or, where that is one the user named, its device's option ROM alone.
+fn runs_on(kept: &Path, exe: &Path, args: &[String]) -> bool {
+    exe.starts_with(kept) || files_named(args).iter().any(|f| f.starts_with(kept))
+}
+
+/// The files that `args` have QEMU open: its disks, its firmware and its devices' option ROMs.
+fn files_named(args: &[String]) -> Vec<PathBuf> {
+    let file = |a: &String, key: &str| {
+        let (_, value) = option_value(a, key)?;
+        value
+            .starts_with('/')
+            .then(|| PathBuf::from(value.replace(",,", ",")))
+    };
+    (args.iter())
+        .flat_map(|a| ["file", "filename", "romfile"].map(|key| file(a, key)))
+        .flatten()
+        .collect()
+}
+
 /// Keeps the QEMU at `exe`, whose command has `args`, in [`QEMU`] of the VM's directory `dir`,
 /// and gives the program and the arguments that run it from there, as `args` run it now
 /// ([`cleaned`]). `exe` is in the `bin` of its build's directory, all of which is kept; one
-/// that is not, a QEMU the user named, is run where it is.
+/// that is not, a QEMU the user named, is run where it is. What a VM that was brought back runs
+/// on is kept already, and stays as it is through every suspend until the VM has ended
+/// ([`tidy`]).
 fn keep_qemu(dir: &Path, exe: &Path, args: Vec<String>) -> Result<(PathBuf, Vec<String>)> {
     // As /proc names `exe`, which may be there already.
     let kept = std::fs::canonicalize(dir)?.join(QEMU);
     let mut args = cleaned(args);
-    if exe.starts_with(&kept) {
+    if runs_on(&kept, exe, &args) {
         return Ok((exe.to_path_buf(), args));
     }
     let _ = std::fs::remove_dir_all(&kept);
@@ -616,10 +659,13 @@ fn is_same_dir(a: &Path, dir: &Path) -> bool {
     a == dir || std::fs::canonicalize(a).is_ok_and(|a| a == dir)
 }
 
-/// The value of option `key` in `arg`, a QEMU device's, still escaped, and where it lies.
+/// The value of option `key` in `arg`, a QEMU option's, still escaped, and where it lies.
 fn option_value(arg: &str, key: &str) -> Option<(std::ops::Range<usize>, String)> {
-    let key = format!(",{key}=");
-    let at = arg.find(&key)? + key.len();
+    let key = format!("{key}=");
+    let at = match arg.starts_with(&key) {
+        true => key.len(),
+        false => arg.find(&format!(",{key}"))? + 1 + key.len(),
+    };
     let end = at + path_end(&arg[at..]);
     Some((at..end, arg[at..end].to_string()))
 }
@@ -698,12 +744,7 @@ pub fn open(vm: &Vm) -> Result<Saved> {
                 );
             }
         }
-        if !record.program.is_file() {
-            bail!(
-                "the QEMU it ran on, {}, is no longer there",
-                crate::paths::tilde(&record.program)
-            );
-        }
+        record.names_what_is_there()?;
         Ok(Saved { record, dir })
     };
     checked().map_err(|e| anyhow!("{}", kept(vm, &e)))
@@ -713,8 +754,16 @@ pub fn open(vm: &Vm) -> Result<Saved> {
 /// to do.
 pub fn kept(vm: &Vm, why: &anyhow::Error) -> String {
     let name = vm.name();
+    let why = format!("{why:#}");
+    // The device's words where it needs something of the user first are whole sentences.
+    if why.ends_with(&format!("start {name} again")) {
+        return format!(
+            "{why}: its suspended state is kept. To give that state up and boot fresh, losing \
+             unsaved work: reims-ctl start {name} --discard-suspended"
+        );
+    }
     format!(
-        "{name} could not be brought back: {why:#}. Its suspended state is kept as it was, and \
+        "{name} could not be brought back: {why}. Its suspended state is kept as it was, and \
          the next start tries it again. Or reims-ctl start {name} --discard-suspended gives that \
          state up and boots it fresh, which loses what was unsaved in its open apps"
     )
