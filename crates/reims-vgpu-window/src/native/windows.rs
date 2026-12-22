@@ -44,16 +44,16 @@
 //!   E0 5B and E0 5C otherwise) as `SDL_SCANCODE_LGUI` and `SDL_SCANCODE_RGUI`, the guest's left
 //!   and right ⌘ (read from SDL 3.4.22's code, `WIN_KeyboardHookProc` and
 //!   `scancodes_windows.h`).
-//! - **Full screen to the shell.** A borderless window is SDL's desktop full screen: a popup
-//!   window over its monitor's whole rect (read from SDL 3.4.22's code,
-//!   `WIN_SetWindowFullscreen`). SDL never tells the shell a window is full screen (read from its
-//!   code: it makes the taskbar list only for a window's progress), and a taskbar set to hide
-//!   itself then comes up over the window when the pointer meets the screen's bottom edge
-//!   (reported on a Windows 11 host). So the window marks it full screen
+//! - **Full screen to the shell.** A borderless window, and one the full-screen chord took there,
+//!   is SDL's desktop full screen: a popup window over its monitor's whole rect (read from SDL
+//!   3.4.22's code, `WIN_SetWindowFullscreen`). SDL never tells the shell a window is full screen
+//!   (read from its code: it makes the taskbar list only for a window's progress), and a taskbar
+//!   set to hide itself then comes up over the window when the pointer meets the screen's bottom
+//!   edge (reported on a Windows 11 host). So the window marks it full screen
 //!   ([`FullScreenMark`], `ITaskbarList2::MarkFullscreenWindow`) from the moment SDL has made it
-//!   so until it hides at the display's end: Microsoft's documentation of the call says the
-//!   taskbar then goes to the bottom of the z-order while the window is active, and that taking
-//!   the mark away leaves the window to the shell's own detection.
+//!   so until it leaves full screen or hides at the display's end: Microsoft's documentation of
+//!   the call says the taskbar then goes to the bottom of the z-order while the window is active,
+//!   and that taking the mark away leaves the window to the shell's own detection.
 //! - **Modal loops.** Moving or sizing the window, or opening its system menu, runs a modal loop
 //!   of Windows' inside the window's message (`WM_ENTERSIZEMOVE`, `WM_ENTERMENULOOP`), which holds
 //!   the UI thread until the loop ends. SDL lifts the keys it holds as the loop starts

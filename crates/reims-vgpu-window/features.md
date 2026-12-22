@@ -882,13 +882,35 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::linux::connectors::a_screen_takes_the_rates_of_the_one_connector_listing_its_mode`,
   `test: native::linux::connectors::two_connectors_listing_the_mode_or_none_give_no_rates`,
   `manual` (a borderless boot on Wayland on a screen of two rates)
-- On a Windows host a borderless window is SDL's full screen, and it tells
-  the shell so (`ITaskbarList2::MarkFullscreenWindow`) from when it shows
-  until it hides at the display's end: a taskbar set to hide itself stays
-  down while the window is active, with the pointer at the screen's bottom
-  edge too. Where Windows refuses the mark, that is logged and the window
-  opens as before. `manual` (a Windows host with the taskbar set to hide
-  itself)
+- Ctrl+Alt+Enter (either Ctrl, Alt and Enter, with no Shift or Super) takes
+  the window into full screen and out of it, on Wayland, X11 and a Windows
+  host. Full screen is what a borderless window has: the window covers its
+  screen with no title bar, keeps the keyboard grab, and the guest is offered
+  the screen's size and the rates it lists. Out of it, the window is a titled
+  one again, at the size and, on X11 and Windows, the place it had, and the
+  guest is offered that size at the screen's rate; a window that opened
+  borderless leaves for the size a titled one opens at. The chord goes by
+  what the window system has the window in, so it also takes out a window
+  the desktop's own menu or shortcut made full screen, and that one's guest
+  is offered the screen's rates too. The Enter never reaches the guest; Ctrl
+  and Alt do, and come up as they are let go, or as the window loses the
+  keyboard. Two windows on one screen: the second to go full screen
+  minimizes the first. macOS's window has the green button and ⌃⌘F instead.
+  `test: grab::ctrl_alt_enter_alone_is_the_full_screen_chord`,
+  `test: native::sdl_thread::input::the_full_screen_chord_leaves_nothing_of_its_enter_in_the_guest`,
+  `test: native::sdl_thread::input::any_other_enter_is_the_guest_s`,
+  `test: native::sdl_thread::ui::the_full_screen_chord_takes_the_window_in_and_out_again`,
+  `test: handle::a_window_is_on_the_screen_its_os_last_told`,
+  `manual` (KDE and GNOME on Wayland, X11 and a Windows host, titled,
+  borderless and with a shape: the chord in and out twice, the guest's
+  resolution following and no key left down in the guest)
+- On a Windows host a borderless or full-screen window is SDL's full screen,
+  and it tells the shell so (`ITaskbarList2::MarkFullscreenWindow`) from when
+  it is full screen until it leaves it or hides at the display's end: a
+  taskbar set to hide itself stays down while the window is active, with the
+  pointer at the screen's bottom edge too. Where Windows refuses the mark,
+  that is logged and the window opens as before. `manual` (a Windows host
+  with the taskbar set to hide itself)
 - The host's screens are SDL's: the primary first, then top to bottom and
   left to right, each at its scale (fractional ones included) and the
   refresh rate it is set to (its current mode's, as above); a change of

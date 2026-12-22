@@ -1176,6 +1176,136 @@ mod tests {
         assert!(!stderr.contains("has not opened yet"), "{stderr}");
     }
 
+    /// Runs `job` on the UI thread and answers what it answered, within 5 s.
+    fn on_ui<R: Send + 'static>(job: impl FnOnce() -> R + Send + 'static) -> R {
+        let (done, at_done) = std::sync::mpsc::channel();
+        post(move || {
+            let _ = done.send(job());
+        });
+        at_done.recv_timeout(Duration::from_secs(5)).unwrap()
+    }
+
+    /// Waits for `so`, up to 5 s; `what` names it where it does not come.
+    fn until(what: &str, so: impl Fn() -> bool) {
+        for _ in 0..5000 {
+            if so() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("not within 5 s: {what}");
+    }
+
+    /// The full-screen chord takes a titled window into SDL's full screen, where it fills its
+    /// screen and its display is told so, as a borderless window's is, and the chord again takes
+    /// it back to a titled window of the size it had; the guest gets the chord's Ctrl and Alt, down
+    /// and up, and none of its Enters. In a child, on SDL's offscreen driver, as SDL's video is
+    /// the process's
+    #[test]
+    fn the_full_screen_chord_takes_the_window_in_and_out_again() {
+        use crate::handle::{Window, title};
+        use crate::sdl::shell;
+
+        const TEST: &str = "native::sdl_thread::ui::tests::\
+                            the_full_screen_chord_takes_the_window_in_and_out_again";
+        const CHILD: &str = "RVG_UI_FULL_SCREEN_CHILD";
+        const CTRL: SDL_Scancode = SDL_SCANCODE_LCTRL;
+        const ALT: SDL_Scancode = SDL_SCANCODE_LALT;
+        const ENTER: SDL_Scancode = SDL_SCANCODE_RETURN;
+        if std::env::var(CHILD).as_deref() == Ok(TEST) {
+            serve_offscreen();
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let keys = Arc::clone(&sent);
+            let config = crate::WindowConfig {
+                callbacks: crate::WindowCallbacks {
+                    key: Some(Arc::new(move |usage, down| keys.lock().push((usage, down)))),
+                    ..crate::WindowCallbacks::default()
+                },
+                ..crate::WindowConfig::default()
+            };
+            let window = Window::new(config, 0, title(0));
+            let opening = Arc::clone(&window);
+            let sdl_id = on_ui(move || {
+                // Made with no Vulkan surface: nothing is drawn.
+                let none = SDL_WindowFlags(0);
+                let opened = super::super::sdl::open_for(&opening, false, none).unwrap();
+                // SAFETY: the window SDL just made, on this thread.
+                let sdl_id = unsafe { SDL_GetWindowID(opened.sdl) };
+                shell::keep(&opening, false, opened);
+                // SAFETY: an all-zero event is a valid one to fill; SDL copies it into its queue.
+                unsafe {
+                    let mut event: SDL_Event = std::mem::zeroed();
+                    event.window.r#type = SDL_EVENT_WINDOW_FOCUS_GAINED;
+                    event.window.windowID = sdl_id;
+                    SDL_PushEvent(&mut event);
+                }
+                sdl_id
+            });
+            let press = |keys: &'static [(SDL_Scancode, bool)]| {
+                on_ui(move || {
+                    for &(scancode, down) in keys {
+                        // SAFETY: as above.
+                        unsafe {
+                            let mut event: SDL_Event = std::mem::zeroed();
+                            event.key.r#type = if down {
+                                SDL_EVENT_KEY_DOWN
+                            } else {
+                                SDL_EVENT_KEY_UP
+                            };
+                            event.key.windowID = sdl_id;
+                            event.key.scancode = scancode;
+                            event.key.down = down;
+                            SDL_PushEvent(&mut event);
+                        }
+                    }
+                });
+            };
+            // Whether SDL has the window full screen, and its size.
+            let id = window.id();
+            let look = move || {
+                on_ui(move || {
+                    shell::with_shell(id, |shell| {
+                        let (mut w, mut h) = (0, 0);
+                        // SAFETY: the window is SDL's, on this thread.
+                        let flags = unsafe {
+                            SDL_GetWindowSize(shell.sdl, &raw mut w, &raw mut h);
+                            SDL_GetWindowFlags(shell.sdl)
+                        };
+                        ((flags & SDL_WINDOW_FULLSCREEN).0 != 0, (w, h))
+                    })
+                    .unwrap()
+                })
+            };
+            let (full, titled) = look();
+            assert!(!full && window.filled_screen().is_none());
+
+            press(&[(CTRL, true), (ALT, true), (ENTER, true), (ENTER, false)]);
+            until("the window fills its screen", || {
+                window.filled_screen().is_some()
+            });
+            let screen = window.filled_screen().unwrap();
+            let points = |pixels| i32::try_from(pixels).unwrap();
+            let pixels = (points(screen.pixels.0), points(screen.pixels.1));
+            assert_eq!(look(), (true, pixels));
+            assert_ne!(titled, pixels);
+
+            press(&[(ENTER, true), (ENTER, false), (ALT, false), (CTRL, false)]);
+            until("the window fills no screen", || {
+                window.filled_screen().is_none()
+            });
+            assert!(window.screen().is_some(), "it is on one still");
+            assert_eq!(look(), (false, titled));
+            until("the modifiers' ups", || sent.lock().len() >= 4);
+            assert_eq!(
+                *sent.lock(),
+                [(0xE0, true), (0xE2, true), (0xE2, false), (0xE0, false)]
+            );
+            // SAFETY: the C library's exit, which never returns.
+            unsafe { exit(0) }
+        }
+        offscreen_child(TEST, CHILD);
+    }
+
     /// With no window open, the host's quit (its quiesce's close of the exit gate, QEMU's at a
     /// quit) is not held by the UI thread's wait for work, which is no step of the gate: the close
     /// answers at once, and work posted after it never runs. SDL sends no quit of its own here

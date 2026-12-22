@@ -25,6 +25,10 @@
 //! gains the keyboard ([`Grab::release`]), and ends a game's pointer lock. The title names it
 //! while the grab or a lock holds ([`Grab::title_suffix`]).
 //!
+//! The full-screen chord, Ctrl+Alt+Enter ([`full_screen_chord`]), takes the window into full
+//! screen and out of it on Linux and Windows, where the grab hands the guest the shell's own keys
+//! for that. macOS has the green button and ⌃⌘F.
+//!
 //! Each SDL window logs at info each gain and loss of the keyboard, with whether SDL then holds
 //! its keyboard grab, and each ask for the grab and each letting go, with what that left and,
 //! where the release chord let it go, the chord's keys as they went down ([`keyboard_line`]).
@@ -64,6 +68,21 @@ pub fn chord_name(host: HostOs) -> &'static str {
         HostOs::Linux => "Ctrl+Alt+Super",
         HostOs::Windows => "Ctrl+Alt+Win",
     }
+}
+
+/// Whether the key `usage`, going down while the guest was told the modifiers `held` are down, is
+/// the full-screen chord's: Enter, the keypad's too, with Ctrl and Alt of either side and neither
+/// Shift nor Super, whose chords stay the guest's.
+pub fn full_screen_chord(usage: u16, held: Modifiers) -> bool {
+    const ENTER: u16 = 0x28;
+    const KEYPAD_ENTER: u16 = 0x58;
+    let ctrl_alt = Modifiers {
+        control: true,
+        option: true,
+        command: false,
+        shift: false,
+    };
+    matches!(usage, ENTER | KEYPAD_ENTER) && held == ctrl_alt
 }
 
 /// What the title says on `host` while the keyboard grab holds (`keyboard`), a game's pointer
@@ -277,6 +296,37 @@ mod tests {
             assert!(grab.focus_gained());
             assert!(grab.holds_keyboard(host));
             assert!(!grab.focus_gained());
+        }
+    }
+
+    /// Enter, the keypad's too, with Ctrl and Alt alone is the full-screen chord; with either
+    /// missing, or Shift or Super down too, and any other key, it is not
+    #[test]
+    fn ctrl_alt_enter_alone_is_the_full_screen_chord() {
+        let ctrl_alt = Modifiers {
+            command: false,
+            ..CHORD
+        };
+        assert!(full_screen_chord(0x28, ctrl_alt));
+        assert!(full_screen_chord(0x58, ctrl_alt));
+        assert!(!full_screen_chord(0x29, ctrl_alt), "Escape");
+        for held in [
+            Modifiers::default(),
+            Modifiers {
+                control: false,
+                ..ctrl_alt
+            },
+            Modifiers {
+                option: false,
+                ..ctrl_alt
+            },
+            Modifiers {
+                shift: true,
+                ..ctrl_alt
+            },
+            CHORD,
+        ] {
+            assert!(!full_screen_chord(0x28, held), "{held:?}");
         }
     }
 

@@ -13,6 +13,13 @@
 //! screen SDL has it on, titled or borderless (a borderless one at its opening too), and its
 //! display offers that screen's rate (`tell_screen`).
 //!
+//! **Full screen** on Linux and Windows is what borderless is there: SDL's full screen, entered
+//! and left at the full-screen chord ([`grab::full_screen_chord`]) or as the window system does
+//! it on its own. The window follows SDL's word of it (`SDL_EVENT_WINDOW_ENTER_FULLSCREEN` and
+//! `SDL_EVENT_WINDOW_LEAVE_FULLSCREEN`, [`os::full_screen_changed`]): full screen, it fills its
+//! screen, whose rates its display offers, and out of it, it is a titled window on that screen, at
+//! the size it had before.
+//!
 //! **Following the guest's mode.** Until the person resizes it (an edge, tiling, maximizing or
 //! zooming, full screen), a windowed window follows the guest's mode: each mode change resizes its
 //! content as it would open. A resize the library did not ask for, more than a point off the size
@@ -82,6 +89,9 @@ pub(crate) struct Shell {
     sdl_id: u32,
     /// Whether it follows the guest's mode (the module doc).
     pub(crate) follows_guest: bool,
+    /// Whether it fills its screen: opened borderless, or on Linux and Windows full screen, as SDL
+    /// last said ([`os::full_screen_changed`]).
+    fills: bool,
     /// The size in points the library last asked for: a resize to another is the person's.
     pub(crate) asked: (i32, i32),
     /// The layout, once laid out.
@@ -187,9 +197,14 @@ pub(crate) fn open(window: &Arc<Window>) {
     }
     let borderless = crate::env::settings().borderless;
     let taken = each_open(os::frame_of);
-    let Some(opened) = os::open(window, borderless, &taken) else {
-        return;
-    };
+    if let Some(opened) = os::open(window, borderless, &taken) {
+        keep(window, borderless, opened);
+    }
+}
+
+/// Keeps `window`, whose SDL window its OS opened as `opened`, `borderless` or titled, among the
+/// windows open, lays it out and asks for the keyboard's grab.
+pub(crate) fn keep(window: &Arc<Window>, borderless: bool, opened: Opened) {
     // SAFETY: SDL's window, just made on this thread.
     let sdl_id = unsafe { SDL_GetWindowID(opened.sdl).0 };
     OPEN.with(|open| {
@@ -198,6 +213,7 @@ pub(crate) fn open(window: &Arc<Window>) {
             sdl: opened.sdl,
             sdl_id,
             follows_guest: !borderless && !window.keeps_its_size(),
+            fills: borderless,
             asked: opened.asked,
             layout: Layout::default(),
             density: 1.0,
@@ -429,8 +445,19 @@ impl Shell {
                 }
                 false
             }
-            k if k == SDL_EVENT_WINDOW_MAXIMIZED.0 || k == SDL_EVENT_WINDOW_ENTER_FULLSCREEN.0 => {
+            k if k == SDL_EVENT_WINDOW_MAXIMIZED.0 => {
                 self.follows_guest = false;
+                false
+            }
+            k if k == SDL_EVENT_WINDOW_ENTER_FULLSCREEN.0
+                || k == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN.0 =>
+            {
+                let entered = k == SDL_EVENT_WINDOW_ENTER_FULLSCREEN.0;
+                self.follows_guest &= !entered;
+                if os::full_screen_changed(self, entered) {
+                    self.fills = entered;
+                    self.tell_screen();
+                }
                 false
             }
             k if shows(k).is_some() => {
@@ -590,11 +617,12 @@ impl Shell {
     }
 
     /// Tells the window the host screen it is on now, as its OS places it, where SDL says it moved
-    /// to another screen (`SDL_EVENT_WINDOW_DISPLAY_CHANGED`) and where the screens change, and
-    /// a borderless window at its opening too; at no other time. A borderless window is told the
-    /// screen it fills ([`Window::fills`], [`os::filled_screen`]), whose rates its display
-    /// offers; a titled one the screen it is on ([`Window::is_on`], [`os::screen_of`]), whose
-    /// rate alone its display offers. Until SDL first says the window moved, a titled window's
+    /// to another screen (`SDL_EVENT_WINDOW_DISPLAY_CHANGED`), where the screens change and where
+    /// it goes full screen or leaves it, and a borderless window at its opening too; at no other
+    /// time. A window that fills its screen, borderless or full screen, is told that screen
+    /// ([`Window::fills`], [`os::filled_screen`]), whose rates its display offers; a titled one
+    /// the screen it is on ([`Window::is_on`], [`os::screen_of`]), whose rate alone its display
+    /// offers. Until SDL first says the window moved, a titled window's
     /// display offers the rate of the screen it opens on ([`crate::screens::screen_for_port`]).
     /// On Wayland, SDL's answer is the output the compositor last said the window's surface
     /// entered (SDL 3.4.22's `Wayland_GetDisplayForWindow`, read from its code).
@@ -602,7 +630,7 @@ impl Shell {
         if self.closed {
             return;
         }
-        if crate::env::settings().borderless {
+        if self.fills {
             self.window.fills(os::filled_screen(self));
         } else {
             self.window.is_on(os::screen_of(self));

@@ -34,7 +34,11 @@
 //!   shortcuts reach the guest too. Pressing Ctrl, Alt and SDL's GUI key together lifts every key
 //!   held, gives the compositor its shortcuts back until the window next gains the keyboard, and
 //!   ends a game's lock: the chord the title names, as the host's OS names its keys
-//!   (`super::super::HOST_OS`): Ctrl+Alt+Super on Linux, Ctrl+Alt+Win on Windows.
+//!   (`super::super::HOST_OS`): Ctrl+Alt+Super on Linux, Ctrl+Alt+Win on Windows. Ctrl+Alt+Enter
+//!   is the window's too ([`crate::grab::full_screen_chord`]): it takes the window into full
+//!   screen or out of it ([`Reaction::full_screen`]), and its Enter never reaches the guest, down,
+//!   repeat or up, while its Ctrl and Alt, sent as they went down, come up as the person lets
+//!   go.
 //! - **No stuck keys**: losing the keyboard, the release chord and closing send an up for every
 //!   key held; losing the keyboard and closing lift the buttons held too, and so does the start of
 //!   a modal loop of Windows' over the window ([`Input::modal_loop_started`]: moving or sizing
@@ -106,6 +110,8 @@ pub(crate) struct At {
 pub(crate) struct Reaction {
     /// The keyboard grab or the window's focus changed: the grab and the title follow it.
     pub(crate) held_changed: bool,
+    /// The full-screen chord: the window goes into full screen, or out of it.
+    pub(crate) full_screen: bool,
 }
 
 /// What the input sends the host, in the order it is sent.
@@ -569,6 +575,13 @@ impl Input {
             }
             return Reaction::default();
         }
+        // The guest is not told this Enter is down, so its repeats and its up send nothing.
+        if !repeat && grab::full_screen_chord(usage, self.keys.held_modifiers()) {
+            return Reaction {
+                full_screen: true,
+                ..Reaction::default()
+            };
+        }
         if let Some(event) = self.keys.key_down(usage, repeat) {
             self.out.push(ToHost::Key(event));
         }
@@ -600,6 +613,7 @@ impl Input {
         let regrab = self.grab.focus_gained();
         Reaction {
             held_changed: regrab || self.holds_keyboard(),
+            ..Reaction::default()
         }
     }
 
@@ -614,6 +628,7 @@ impl Input {
         self.let_go_away();
         Reaction {
             held_changed: self.holds_keyboard(),
+            ..Reaction::default()
         }
     }
 
@@ -666,6 +681,7 @@ impl Input {
         self.let_go_away();
         Reaction {
             held_changed: self.grab.release(),
+            ..Reaction::default()
         }
     }
 
@@ -973,6 +989,81 @@ mod tests {
         input.key(0xE0, true, false);
         assert!(!input.key(0xE2, true, false).held_changed);
         assert_eq!(input.take_chord(), Vec::<u16>::new());
+    }
+
+    /// Ctrl+Alt+Enter, from either hand and either Enter, asks for full screen once at each press,
+    /// whatever the host repeats, and the grab stays; the guest gets Ctrl and Alt, down and up,
+    /// and no Enter. The window losing the keyboard as it changes lifts them, and their own ups
+    /// then send nothing
+    #[test]
+    fn the_full_screen_chord_leaves_nothing_of_its_enter_in_the_guest() {
+        for (ctrl, alt, enter) in [(0xE0, 0xE2, 0x28), (0xE4, 0xE6, 0x58)] {
+            let mut input = focused();
+            input.key(ctrl, true, false);
+            input.key(alt, true, false);
+            input.take();
+            let toggles = |input: &mut Input| {
+                let first = input.key(enter, true, false);
+                let repeat = input.key(enter, true, true);
+                let up = input.key(enter, false, false);
+                assert!(!first.held_changed && input.holds_keyboard());
+                assert_eq!((repeat, up), (Reaction::default(), Reaction::default()));
+                first.full_screen
+            };
+            assert!(toggles(&mut input) && toggles(&mut input));
+            assert_eq!(input.take(), vec![], "no Enter");
+            input.key(alt, false, false);
+            input.key(ctrl, false, false);
+            let ups = [alt, ctrl].map(|usage| ToHost::Key(KeyEvent::up(usage)));
+            assert_eq!(input.take(), ups);
+
+            input.key(ctrl, true, false);
+            input.key(alt, true, false);
+            assert!(input.key(enter, true, false).full_screen);
+            input.take();
+            input.focus_lost();
+            assert_eq!(input.take(), ups);
+            input.focus_gained();
+            for usage in [enter, alt, ctrl] {
+                input.key(usage, false, false);
+            }
+            assert_eq!(input.take(), vec![]);
+        }
+    }
+
+    /// Enter without Ctrl and Alt, or with Shift or Super too, is the guest's, as is one held
+    /// since before them; a window without the keyboard, or with a question open, asks for no
+    /// full screen
+    #[test]
+    fn any_other_enter_is_the_guest_s() {
+        let enter = ToHost::Key(KeyEvent::down(0x28));
+        for held in [
+            &[][..],
+            &[0xE0],
+            &[0xE2],
+            &[0xE0, 0xE3],
+            &[0xE0, 0xE2, 0xE1],
+        ] {
+            let mut input = focused();
+            for &usage in held {
+                input.key(usage, true, false);
+            }
+            input.take();
+            assert!(!input.key(0x28, true, false).full_screen, "{held:X?}");
+            assert_eq!(input.take(), vec![enter], "{held:X?}");
+        }
+        let mut input = focused();
+        for usage in [0x28, 0xE0, 0xE2] {
+            input.key(usage, true, false);
+        }
+        assert!(!input.key(0x28, true, true).full_screen);
+        input.question_opened();
+        assert!(!input.key(0x28, true, false).full_screen);
+        let mut unfocused = Input::new();
+        for usage in [0xE0, 0xE2] {
+            unfocused.key(usage, true, false);
+        }
+        assert!(!unfocused.key(0x28, true, false).full_screen);
     }
 
     /// Nothing holds the pointer: it is sent over the image alone, and outside it only in a drag,

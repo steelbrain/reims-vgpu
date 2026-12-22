@@ -206,6 +206,10 @@ and a click on another window or the taskbar takes you out. **Ctrl+Alt+Super** t
 (**Ctrl+Alt+Win** on Windows) gives the host its shortcuts back until you next switch to the
 window; the title names those keys while the window holds the keyboard.
 
+On Linux and Windows, **Ctrl+Alt+Enter** takes the window into full screen, without a title bar,
+and out of it again, and the guest's resolution follows. It works on a window that opened
+borderless too. On a Mac, use the window's green button or ⌃⌘F.
+
 On a Mac, every ⌘ shortcut goes to the guest while its window is in front, ⌘Q among them, so quit
 the VM from the menu or by closing its window. Some keys never reach the guest, because the system
 keeps them before any app sees them: Ctrl+Alt+Del and Win+L on Windows, and on a Mac ⌘Space, ⌘Tab,

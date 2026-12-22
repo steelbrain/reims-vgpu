@@ -8093,7 +8093,8 @@ impl Screen for WindowScreen {
         }
     }
 
-    /// For a borderless window, the rates the screen it fills lists at its size
+    /// For a window that fills its screen, borderless or full screen (`Window::filled_screen`),
+    /// the rates the screen lists at its size
     /// (`HostScreen::rates_hz`), which the display offers below the screen's own; none for a
     /// titled window, whose display offers the rate of the screen it is on alone.
     fn rates(&self) -> Vec<u32> {

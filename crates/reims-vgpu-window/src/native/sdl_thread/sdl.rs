@@ -23,8 +23,17 @@
 //!
 //! **Borderless**: through the compositor's own full screen on its screen, over its panels. On
 //! Windows the shell is also told the window is full screen, so a taskbar set to hide itself stays
-//! down over it (`super::super::windows`, "Full screen to the shell"), until the window hides at
-//! the display's end ([`close()`]).
+//! down over it (`super::super::windows`, "Full screen to the shell"), until the window leaves
+//! full screen or hides at the display's end ([`close()`]).
+//!
+//! **Full screen and back**: the full-screen chord, Ctrl+Alt+Enter (`crate::grab`), asks SDL for
+//! the same full screen, or to leave it, by what SDL says the window system has the window in then
+//! (`toggle_full_screen`): the chord takes a window out that the window system took in, and a
+//! borderless one too. Wayland's compositor and X11's window manager answer in their own time, and
+//! may refuse, so what follows a change waits for SDL's word of it ([`full_screen_changed`]). SDL
+//! gives a window that leaves full screen the size and place it had before, a borderless one the
+//! size a titled one opens at, so it is made with that size and its shape's steps too. The
+//! keyboard's grab stays as it was.
 //!
 //! **The surface.** The window is made for Vulkan: its render thread makes the window's Vulkan
 //! surface of SDL's window (`super::render`), so SDL's window goes only once that thread has let
@@ -257,21 +266,28 @@ fn windowed_size(display: SDL_DisplayID, mode: (u16, u16), shape: Option<Shape>)
 /// Makes and shows `window`'s SDL window (the module doc), and hands its render thread SDL's
 /// window.
 pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> Option<Opened> {
+    open_for(window, borderless, SDL_WINDOW_VULKAN)
+}
+
+/// [`open`], the window made for what `surface` says its surface is: Vulkan's, or in a test that
+/// draws nothing none.
+pub(super) fn open_for(
+    window: &Arc<Window>,
+    borderless: bool,
+    surface: SDL_WindowFlags,
+) -> Option<Opened> {
     // SAFETY: SDL's video runs on this thread.
     let display = screens::screen_for_port(window.port()).map_or_else(
         || unsafe { SDL_GetPrimaryDisplay() },
         |s| SDL_DisplayID(s.id),
     );
     let mode = window.mode().or(window.offered()).unwrap_or(DEFAULT_MODE);
-    let shape = window.shape().filter(|_| !borderless);
+    let shape = window.shape();
     let size = windowed_size(display, mode, shape);
     let units = units_of(display);
     let min = shape.map_or_else(|| units.min_content(), |shape| units.fewest(shape));
     let title = c_string(window.title());
-    let flags = SDL_WINDOW_VULKAN
-        | SDL_WINDOW_HIGH_PIXEL_DENSITY
-        | SDL_WINDOW_RESIZABLE
-        | SDL_WINDOW_HIDDEN;
+    let flags = surface | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;
     // SAFETY: SDL's video runs on this thread.
     let sdl = unsafe { create_window(&title, window.title(), display, size, flags) };
     if sdl.is_null() {
@@ -846,6 +862,49 @@ pub(crate) fn cursor_changed(shell: &mut Shell) {
     apply_hold(shell);
 }
 
+/// The full-screen chord: asks SDL to take `shell`'s window out of full screen where SDL says the
+/// window system has it there, else into it (the module doc).
+fn toggle_full_screen(shell: &Shell) {
+    // SAFETY: the window is SDL's, on this thread.
+    let flags = unsafe { SDL_GetWindowFlags(shell.sdl) };
+    let to = (flags & SDL_WINDOW_FULLSCREEN).0 == 0;
+    log::debug!(
+        target: "reims_vgpu_window",
+        "window {:?}: the full-screen chord, {}",
+        shell.window.title(),
+        if to { "into full screen" } else { "out of full screen" }
+    );
+    // SAFETY: as above.
+    if !unsafe { SDL_SetWindowFullscreen(shell.sdl, to) } {
+        shell::refused(
+            if to {
+                "the window does not go full screen"
+            } else {
+                "the window does not leave full screen"
+            },
+            shell.window.title(),
+        );
+    }
+}
+
+/// SDL said the window went full screen (`entered`) or left it, at the chord
+/// ([`toggle_full_screen`]), at a borderless window's opening or as the window system did it on its
+/// own: on Windows the shell's mark follows. Answers that the window fills its screen from now on
+/// where it `entered`, as a borderless one does.
+pub(crate) fn full_screen_changed(shell: &mut Shell, entered: bool) -> bool {
+    #[cfg(target_os = "windows")]
+    if !entered {
+        drop(shell.os.full_screen.take());
+    } else if shell.os.full_screen.is_none() {
+        // SAFETY: the window is SDL's, on this thread, which made it.
+        shell.os.full_screen =
+            unsafe { super::super::windows::FullScreenMark::of(shell.sdl, shell.window.title()) };
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (shell, entered);
+    true
+}
+
 /// An input event of type `kind` for the window: the pointer, a button, the wheel or a key, to
 /// the window's input, or to the question open in the window ([`ask`]). Whether the keyboard's grab
 /// or the title follows (the release chord).
@@ -898,8 +957,13 @@ pub(crate) fn input_event(shell: &mut Shell, kind: u32, event: &SDL_Event) -> bo
         k if k == SDL_EVENT_KEY_DOWN.0 || k == SDL_EVENT_KEY_UP.0 => {
             // SAFETY: a key event.
             let key = unsafe { event.key };
-            keymap::usb_usage(key.scancode.0)
-                .is_some_and(|usage| shell.input.0.key(usage, key.down, key.repeat).held_changed)
+            let reaction = keymap::usb_usage(key.scancode.0)
+                .map(|usage| shell.input.0.key(usage, key.down, key.repeat))
+                .unwrap_or_default();
+            if reaction.full_screen {
+                toggle_full_screen(shell);
+            }
+            reaction.held_changed
         }
         _ => false,
     }

@@ -380,6 +380,12 @@ pub(crate) fn filled_screen(shell: &Shell) -> Option<crate::screens::HostScreen>
     screen_of(shell)
 }
 
+/// The window went into macOS's full screen or left it: answers that its display goes on offering
+/// what it offered, as AppKit's window's does.
+pub(crate) fn full_screen_changed(_shell: &mut Shell, _entered: bool) -> bool {
+    false
+}
+
 /// The screens changed: a borderless window fills its screen again, or the main screen while its
 /// own is gone.
 pub(crate) fn screens_changed(shell: &mut Shell) {

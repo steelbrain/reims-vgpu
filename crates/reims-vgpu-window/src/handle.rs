@@ -251,8 +251,8 @@ pub struct Window {
     guest: Mutex<GuestState>,
     /// The first mode the display offers the guest, once it offers one.
     offered: Mutex<Option<(u16, u16)>>,
-    /// The host screen a borderless window fills, as the OS's side last found it
-    /// ([`Window::filled_screen`]); `None` for a titled window.
+    /// The host screen the window fills, borderless or, on Linux and Windows, full screen, as the
+    /// OS's side last found it ([`Window::filled_screen`]); `None` for a titled window.
     filled: Mutex<Option<HostScreen>>,
     /// The host screen the window is on, titled or borderless, as the OS's side last found it
     /// ([`Window::screen`]); `None` before it has found one.
@@ -561,11 +561,12 @@ impl Window {
         self.shape
     }
 
-    /// The host screen the window fills where it is borderless, as the OS's side last found it:
-    /// at its opening, and each time the screens change or it moves to another screen. The
-    /// other rates it lists are those the display offers its guest below its own; `None` for a
-    /// titled window, whose display offers the rate of its screen ([`Window::screen`]) alone,
-    /// and before a borderless one opens.
+    /// The host screen the window fills where it is borderless or, on Linux and Windows, full
+    /// screen, as the OS's side last found it: at its opening, as it goes full screen, and each
+    /// time the screens change or it moves to another screen. The other rates it lists are those
+    /// the display offers its guest below its own; `None` for a titled window, whose display
+    /// offers the rate of its screen ([`Window::screen`]) alone, and before a borderless one
+    /// opens.
     pub fn filled_screen(&self) -> Option<HostScreen> {
         self.filled.lock().clone()
     }
@@ -579,21 +580,28 @@ impl Window {
         self.on.lock().clone()
     }
 
-    /// The OS's side found the borderless window filling `screen` (or no screen it knows), as it
-    /// tells at the window's opening and when the window fills another screen; a test of the
-    /// display stands in for it. The window is on that screen ([`Window::is_on`]).
+    /// The OS's side found the window, borderless or full screen, filling `screen` (or no screen
+    /// it knows), as it tells at a borderless window's opening, as a window goes full screen and
+    /// when the window fills another screen; a test of the display stands in for it. The window
+    /// is on that screen ([`Window::screen`]).
     pub fn fills(&self, screen: Option<HostScreen>) {
-        *self.filled.lock() = screen.clone();
-        self.is_on(screen);
+        self.found(screen.clone(), screen);
     }
 
-    /// The OS's side found the window on `screen` (or on no screen it knows), titled or
-    /// borderless, as it tells where the window system says the window is on another screen and
-    /// where the screens change, and for a borderless window at its opening too; at no other
-    /// time, and from no place of the window's it works out. A test of the display stands in for
-    /// it. The display offers its guest that screen's rate from then on, and the guest's
-    /// cursor's changes are drawn at most once a refresh of it (`crate::pace`).
+    /// The OS's side found the titled window on `screen` (or on no screen it knows), which it does
+    /// not fill, as it tells where the window system says the window is on another screen, where
+    /// the screens change and as the window leaves full screen; at no other time, and from no
+    /// place of the window's it works out. A test of the display stands in for it. The display
+    /// offers its guest that screen's rate alone from then on.
     pub fn is_on(&self, screen: Option<HostScreen>) {
+        self.found(screen, None);
+    }
+
+    /// The OS's side found the window on the screen `screen` and filling `filled`: the display
+    /// looks again at what it offers its guest ([`Window::watch_screen`]), and the guest's
+    /// cursor's changes are drawn at most once a refresh of the screen (`crate::pace`).
+    fn found(&self, screen: Option<HostScreen>, filled: Option<HostScreen>) {
+        *self.filled.lock() = filled;
         let mut on = self.on.lock();
         if let Some(s) = &screen {
             self.surface.set_refresh(pace::refresh_of(s.refresh_hz));
@@ -741,7 +749,8 @@ mod tests {
 
     /// The screen a window is on is the one the OS's side last told, titled or borderless: a
     /// titled window's ([`Window::is_on`]) is no screen it fills, a borderless one's
-    /// ([`Window::fills`]) is both, and no screen found leaves it on none
+    /// ([`Window::fills`]) is both, one that left full screen fills none, and no screen found
+    /// leaves it on none
     #[test]
     fn a_window_is_on_the_screen_its_os_last_told() {
         let screen = |id, refresh_hz| HostScreen {
@@ -763,6 +772,9 @@ mod tests {
         window.fills(Some(screen(1, 120.0)));
         assert_eq!(window.screen(), Some(screen(1, 120.0)));
         assert_eq!(window.filled_screen(), Some(screen(1, 120.0)));
+        window.is_on(Some(screen(1, 120.0)));
+        assert_eq!(window.screen(), Some(screen(1, 120.0)));
+        assert_eq!(window.filled_screen(), None, "titled again, it fills none");
         window.fills(None);
         assert_eq!((window.screen(), window.filled_screen()), (None, None));
     }
