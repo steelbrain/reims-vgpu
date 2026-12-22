@@ -19098,7 +19098,11 @@ fn a_snapshot_load_is_refused_where_another_version_saved_it() {
     };
     // The header's length, its name, then its version.
     let version = 8 + snapshot::SNAPSHOT_MAGIC.len();
-    for other in [0, snapshot::SNAPSHOT_VERSION - 1, snapshot::SNAPSHOT_VERSION + 1] {
+    for other in [
+        0,
+        snapshot::SNAPSHOT_VERSION - 1,
+        snapshot::SNAPSHOT_VERSION + 1,
+    ] {
         assert_eq!(
             refused(version, &other.to_le_bytes()),
             "the VM was suspended by another version of reims-vgpu"

@@ -649,7 +649,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         census
     }
 
-    /// The live buffer `obj_id`.
+    /// The live buffer `obj_id`, for a test to look at.
+    #[cfg(test)]
     pub(crate) fn buffer_made_again(&self, obj_id: u64) -> Option<P::Buffer> {
         let context = self.context_state(context_of(obj_id))?;
         context.with_live(obj_id, |entry| match &entry.handle {
@@ -835,14 +836,19 @@ impl<P: Platform> Export<P> {
             named.insert(obj_id, record.number);
             let mut push = |replay, numbers, import| {
                 let message = matches!(replay, Replay::Message(_));
+                let (names, pins) = if message {
+                    (record.names(), record.pins.to_vec())
+                } else {
+                    Default::default()
+                };
                 records.push(LogRecord {
                     context: context_of(obj_id),
                     obj_id,
                     replay,
                     numbers,
                     import,
-                    names: message.then(|| record.names()).unwrap_or_default(),
-                    pins: message.then(|| record.pins.to_vec()).unwrap_or_default(),
+                    names,
+                    pins,
                 });
             };
             let (share, numbers) = live.unwrap_or((None, [0, 0]));
