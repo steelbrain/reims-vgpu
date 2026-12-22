@@ -1395,6 +1395,8 @@ fn a_save_is_refused_while_an_app_s_own_memory_would_not_come_back() {
         why.contains("and 1 block(s) of an app's own memory"),
         "{why}"
     );
+    let says = "an app uses graphics memory that a suspend can't save: quit some of your apps";
+    assert!(why.starts_with(says), "{why}");
     vm.send(object_destroy(obj(1, 10)));
     vm.settled(1);
     let why = vm.refused();

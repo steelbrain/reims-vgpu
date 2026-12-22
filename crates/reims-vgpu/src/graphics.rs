@@ -2472,6 +2472,17 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         if objects == 0 && lost == 0 && surfaces == 0 && !library {
             return Ok(());
         }
+        // What the VM's user can do about it comes first, and what the guest holds after it.
+        let held = objects > 0 || lost > 0 || surfaces > 0;
+        let user = if !held {
+            "an app is still loading its graphics: suspend the VM again in a moment"
+        } else if census.all_video() && lost == 0 && surfaces == 0 {
+            "an app has a video open, which a suspend can't save: close the video or quit the app, \
+             and suspend the VM again, or shut it down instead"
+        } else {
+            "an app uses graphics memory that a suspend can't save: quit some of your apps and \
+             suspend the VM again, or shut it down instead"
+        };
         let kinds = if objects > 0 {
             format!(" ({census})")
         } else {
@@ -2495,8 +2506,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         Err(Refused::save(
             Error::HostResources,
             format!(
-                "the guest holds {objects} GPU object(s){kinds}{lost}{surfaces}{library}, which \
-                 this build can't make again in a resumed VM"
+                "{user}. The guest holds {objects} GPU object(s){kinds}{lost}{surfaces}{library}, \
+                 which this build can't make again in a resumed VM"
             ),
         ))
     }

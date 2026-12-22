@@ -11,6 +11,9 @@ use super::escape::HandedTo;
 use super::tables::Entry;
 use super::unkept::Kind;
 
+/// The kind of a video session.
+const VIDEO_SESSION: &str = "video session";
+
 /// How many objects of each kind the guest holds. Its `Display` is the kinds and their counts, in
 /// the kinds' order: `2 event, 1 texture`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -67,6 +70,11 @@ impl Census {
         self.objects
     }
 
+    /// Whether every object it counted is a video session, which ends with the app's video.
+    pub(crate) fn all_video(&self) -> bool {
+        self.objects > 0 && self.kinds.get(VIDEO_SESSION) == Some(&self.objects)
+    }
+
     fn count(&mut self, kind: &'static str) {
         *self.kinds.entry(kind).or_default() += 1;
     }
@@ -113,11 +121,33 @@ pub(super) fn kind<P: Platform>(entry: &Entry<P>) -> &'static str {
         ObjHandle::RenderPipeline(_) => "render pipeline",
         ObjHandle::ComputePipeline(_) => "compute pipeline",
         ObjHandle::Icb(_) => "indirect command buffer",
-        ObjHandle::VideoSession(_) => "video session",
+        ObjHandle::VideoSession(_) => VIDEO_SESSION,
         ObjHandle::RateMap(_) => "rate map",
         ObjHandle::FunctionHandle(_) => "function handle",
         ObjHandle::FunctionTable(_) => "function table",
         ObjHandle::DynamicLibrary(_) => "dynamic library",
         ObjHandle::Refused(_) => "refused object",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Video sessions alone are told apart from what else a save refuses, on which quitting the
+    /// video alone would not help
+    #[test]
+    fn only_video_sessions_are_all_video() {
+        let of = |kinds: &[&'static str]| {
+            let mut census = Census::default();
+            for kind in kinds {
+                census.objects += 1;
+                census.count(kind);
+            }
+            census
+        };
+        assert!(!of(&[]).all_video());
+        assert!(of(&[VIDEO_SESSION, VIDEO_SESSION]).all_video());
+        assert!(!of(&[VIDEO_SESSION, "event"]).all_video());
     }
 }
