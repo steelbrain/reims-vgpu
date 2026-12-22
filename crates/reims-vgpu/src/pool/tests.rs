@@ -1215,10 +1215,9 @@ fn a_take_of_no_bytes_or_past_the_longest_is_an_invalid_argument() {
     assert_eq!(ledger.counts(), (0, 0));
 }
 
-#[test]
-fn a_contexts_takes_are_answered_in_its_order_and_share_a_piece_first_fit() {
-    let host = Arc::new(Host::default());
-    let (_pool, _blocks, ledger) = live_pool(&host, LONG);
+/// Context 1's takes of one, two and one [`TAKE_ALIGN`], all in flight at once: a receiver of each
+/// one's number, offset and length, in the order they are answered.
+fn three_takes(ledger: &PoolLedger) -> std::sync::mpsc::Receiver<(usize, Option<(u64, u64)>)> {
     let (tx, rx) = std::sync::mpsc::channel();
     for (n, length) in [TAKE_ALIGN, 2 * TAKE_ALIGN, TAKE_ALIGN]
         .into_iter()
@@ -1230,9 +1229,26 @@ fn a_contexts_takes_are_answered_in_its_order_and_share_a_piece_first_fit() {
         });
         ledger.take(1, length, answer).unwrap();
     }
-    let got: Vec<_> = (0..3)
+    rx
+}
+
+/// The next three answers of [`three_takes`], or the test fails after 10 s.
+fn three_answers(
+    rx: &std::sync::mpsc::Receiver<(usize, Option<(u64, u64)>)>,
+) -> Vec<(usize, Option<(u64, u64)>)> {
+    (0..3)
         .map(|_| rx.recv_timeout(Duration::from_secs(10)).unwrap())
-        .collect();
+        .collect()
+}
+
+/// A context's takes in flight at once are answered in its order, and each is carved at its first
+/// fit. The zeroer is shut: a take whose first fit holds bytes of its claimed chunk is carved
+/// after a later one (`a_contexts_take_waiting_for_the_zeroers_claim_is_answered_in_its_order`)
+#[test]
+fn a_contexts_takes_are_answered_in_its_order_and_share_a_piece_first_fit() {
+    let host = Arc::new(Host::default());
+    let (_pool, _blocks, ledger) = live_pool_unzeroed(&host, LONG);
+    let got = three_answers(&three_takes(&ledger));
     assert_eq!(
         got,
         [
@@ -1245,6 +1261,38 @@ fn a_contexts_takes_are_answered_in_its_order_and_share_a_piece_first_fit() {
     assert_eq!(
         answer(&take(&ledger, 2, TAKE_ALIGN)),
         Some((4 * TAKE_ALIGN, TAKE_ALIGN))
+    );
+}
+
+/// A context's take whose first fit holds bytes of the zeroer's claimed chunk waits for the chunk,
+/// and a shorter take of the context after it, which fits below the chunk, is carved there
+/// meanwhile, so the waiting take's block lies past it; the two are still answered in the
+/// context's order
+#[test]
+fn a_contexts_take_waiting_for_the_zeroers_claim_is_answered_in_its_order() {
+    let host = Arc::new(Host::default());
+    let (pool, _blocks, ledger) = live_pool_unzeroed(&host, LONG);
+    // The zeroer's claim, set here with its zeroer shut, so it stands until the test ends it: the
+    // second half of the second take's first fit.
+    pool.shared.state.lock().claim = Some((BASE, 2 * TAKE_ALIGN..3 * TAKE_ALIGN));
+    let rx = three_takes(&ledger);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while pool.shared.state.lock().claim_waits == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the second take did not wait for the chunk"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    pool.shared.state.lock().claim = None;
+    pool.shared.wake();
+    assert_eq!(
+        three_answers(&rx),
+        [
+            (0, Some((0, TAKE_ALIGN))),
+            (1, Some((2 * TAKE_ALIGN, 2 * TAKE_ALIGN))),
+            (2, Some((TAKE_ALIGN, TAKE_ALIGN))),
+        ]
     );
 }
 
