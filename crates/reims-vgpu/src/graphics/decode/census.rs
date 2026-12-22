@@ -36,7 +36,10 @@ impl Census {
             if escape.handed(HandedTo::Icb) {
                 self.count("no-copy buffer an indirect command buffer names");
             }
-            match (escape.handed(HandedTo::Kernel), escape.handed(HandedTo::Draw)) {
+            match (
+                escape.handed(HandedTo::Kernel),
+                escape.handed(HandedTo::Draw),
+            ) {
                 (true, true) => self.count("no-copy buffer a kernel and a draw were bound"),
                 (true, false) => self.count("no-copy buffer a kernel alone was bound"),
                 (false, true) => self.count("no-copy buffer a draw alone was bound"),
