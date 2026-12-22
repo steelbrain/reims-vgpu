@@ -2665,13 +2665,17 @@ fn usb_line(
 }
 
 fn doctor(host: Host) -> Result<i32> {
-    doctor_on(host, &runtime::host_kernel, &mut |l| println!("{l}"))
+    doctor_on(host, &runtime::host_kernel, &gpu::list, &mut |l| {
+        println!("{l}")
+    })
 }
 
-/// [`doctor`], with the running kernel's version read by `kernel` and each line given to `out`.
+/// [`doctor`], with the running kernel's version read by `kernel`, a Linux host's GPUs listed by
+/// `gpus` and each line given to `out`.
 fn doctor_on(
     host: Host,
     kernel: &dyn Fn() -> Option<(u32, u32)>,
+    gpus: &dyn Fn() -> Vec<gpu::GpuInfo>,
     out: &mut dyn FnMut(String),
 ) -> Result<i32> {
     let mut bad = 0;
@@ -2804,8 +2808,8 @@ fn doctor_on(
         Err(e) => line(false, "checkout", format!("{e:#}")),
     }
     // The kernel a VM on reims-vgpu's GPU needs, under any accelerator; then KVM and the
-    // library's needs, for the x86-64 VMs Linux runs; KVM alone for the arm64 VMs arm64 Linux
-    // runs.
+    // library's needs, for the x86-64 VMs Linux runs; KVM and the GPU for the arm64 VMs arm64
+    // Linux runs.
     let vms = registered_vms();
     if host.os == crate::host::Os::Linux
         && let Some(v) = kernel()
@@ -2821,6 +2825,8 @@ fn doctor_on(
         crate::host::Os::Linux if profile.accel(host) == "kvm" && profile != Profile::Q35X86_64 => {
             let (ok, detail) = kvm_check(host, &vms);
             line(ok, "/dev/kvm", detail);
+            let (ok, detail) = vulkan_line(&gpus());
+            line(ok, "vulkan", detail);
             let (ok, detail) = usb_check(profile);
             line(ok, "usb", detail);
         }
@@ -2868,19 +2874,8 @@ fn doctor_on(
                     println!("     {}", offer_min_ttl_off(min_ttl));
                 }
             }
-            let gpus = gpu::list();
-            line(
-                !gpus.is_empty(),
-                "vulkan",
-                if gpus.is_empty() {
-                    "no GPU found".into()
-                } else {
-                    gpus.iter()
-                        .map(|g| g.label())
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                },
-            );
+            let (ok, detail) = vulkan_line(&gpus());
+            line(ok, "vulkan", detail);
             let (ok, detail) = usb_check(profile);
             line(ok, "usb", detail);
             let (ok, detail) = desktop_check(
@@ -2935,6 +2930,15 @@ fn doctor_on(
         }
     }
     Ok(if bad == 0 { 0 } else { 1 })
+}
+
+/// doctor's vulkan line on Linux: `gpus`, and a failure where there are none.
+fn vulkan_line(gpus: &[gpu::GpuInfo]) -> (bool, String) {
+    if gpus.is_empty() {
+        return (false, "no GPU found".into());
+    }
+    let labels: Vec<String> = gpus.iter().map(|g| g.label()).collect();
+    (true, labels.join("; "))
 }
 
 /// Whether this user can open /dev/kvm, and what doctor says of it.
@@ -3225,7 +3229,7 @@ mod tests {
     }
 
     /// doctor's kernel line fails on Linux 7.1, naming the 7.2 a VM on reims-vgpu's GPU needs,
-    /// and is ok on 7.3: on arm64 Linux, where doctor probes no GPU.
+    /// and is ok on 7.3.
     #[test]
     fn doctor_fails_linux_7_1_on_its_kernel_line() {
         let _env = Env::new("doctor-kernel");
@@ -3235,7 +3239,7 @@ mod tests {
         };
         let kernel_line = |v: (u32, u32)| {
             let mut lines = Vec::new();
-            doctor_on(host, &move || Some(v), &mut |l| lines.push(l)).unwrap();
+            doctor_on(host, &move || Some(v), &Vec::new, &mut |l| lines.push(l)).unwrap();
             lines.into_iter().find(|l| l.contains(" kernel: "))
         };
         let old = kernel_line((7, 1)).unwrap_or_default();
@@ -3357,7 +3361,7 @@ mod tests {
             let mut lines = Vec::new();
             crate::host::tests::with_cpu_brand(Some(ivy), || {
                 crate::host::tests::with_avx2(Some(avx2), || {
-                    doctor_on(host, &|| Some((7, 3)), &mut |l| lines.push(l)).unwrap()
+                    doctor_on(host, &|| Some((7, 3)), &Vec::new, &mut |l| lines.push(l)).unwrap()
                 })
             });
             lines
@@ -4306,6 +4310,36 @@ mod tests {
         );
         let (ok, detail) = check(false, &[windowed, screenless_vm("x", "", &[])]);
         assert!(!ok && detail.contains("w, x open a window"), "{detail}");
+    }
+
+    /// On arm64 Linux, as on x86-64, doctor lists the host's GPUs, and fails where it finds none.
+    #[test]
+    fn doctor_lists_an_arm64_linux_hosts_gpus() {
+        let _env = Env::new("doctor-vulkan");
+        let host = Host {
+            os: crate::host::Os::Linux,
+            arch: crate::host::Arch::Aarch64,
+        };
+        let vulkan = |gpus: &dyn Fn() -> Vec<gpu::GpuInfo>| {
+            let mut lines = Vec::new();
+            doctor_on(host, &|| Some((7, 3)), gpus, &mut |l| lines.push(l)).unwrap();
+            lines.retain(|l| l.contains(" vulkan: "));
+            lines
+        };
+        let apple = || -> Vec<gpu::GpuInfo> {
+            vec![
+                serde_json::from_value(serde_json::json!({
+                    "name": "Apple M1", "vendor_id": 0x10005, "device_id": 0,
+                    "kind": "integrated", "driver_file": "/icd/asahi_icd.aarch64.json",
+                }))
+                .unwrap(),
+            ]
+        };
+        assert_eq!(
+            vulkan(&apple),
+            ["ok   vulkan: Apple M1 (integrated, asahi_icd.aarch64.json)"]
+        );
+        assert_eq!(vulkan(&Vec::new), ["FAIL vulkan: no GPU found"]);
     }
 
     /// doctor fails on /dev/kvm only where a VM this host runs needs KVM: on x86-64 Linux an

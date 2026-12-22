@@ -376,6 +376,10 @@ pub fn invocation(vm: &Vm, ctx: &Ctx) -> Result<Invocation> {
             env.push(("DRI_PRIME".into(), pci));
         }
     }
+    if library && let Some((k, v)) = crate::gpu::driver_option(ctx.host, crate::gpu::in_environment)
+    {
+        env.push((k.into(), v.into()));
+    }
     for (k, v) in &c.extra_env {
         // A name the shell's export takes, so the printed script runs as start does.
         crate::vm::check_env_name(k)?;
@@ -3230,6 +3234,41 @@ pub(crate) mod tests {
         assert!(has(&inv.args, &["-serial", "file:/vms/t/logs/serial.log"]));
         assert!(has(&inv.args, &["-msg", "timestamp=on"]));
         assert!(!inv.unset.contains(&"REIMS_VGPU_LOG".to_string()));
+    }
+
+    /// On arm64 Linux QEMU's environment turns on the option Honeykrisp, Mesa's driver for Apple's
+    /// GPUs, needs for the library's GPU check, unless the VM's own variables or the user's
+    /// environment give it a value, which stands. No other host's QEMU is given it, nor one whose
+    /// VM is on VMware SVGA.
+    #[test]
+    fn arm64_linux_turns_honeykrisps_option_on() {
+        const OPTION: &str = "hk_enable_vertex_pipeline_stores_atomics";
+        let given = |vm: &Vm, os: Os, arch: Arch| -> Vec<String> {
+            let inv = invocation(vm, &ctx(Host { os, arch })).unwrap();
+            (inv.env.into_iter())
+                .filter_map(|(k, v)| (k == OPTION).then_some(v))
+                .collect()
+        };
+        let mut vm = q35_vm();
+        assert_eq!(given(&vm, Os::Linux, Arch::Aarch64), ["true"]);
+        for (os, arch) in [
+            (Os::Linux, Arch::X86_64),
+            (Os::Windows, Arch::X86_64),
+            (Os::Mac, Arch::Aarch64),
+        ] {
+            assert!(given(&vm, os, arch).is_empty(), "{os:?} {arch:?}");
+        }
+        let arm64_linux = Host {
+            os: Os::Linux,
+            arch: Arch::Aarch64,
+        };
+        let inherited = |name: &str| name == OPTION;
+        assert_eq!(crate::gpu::driver_option(arm64_linux, inherited), None);
+        vm.config.extra_env.insert(OPTION.into(), "false".into());
+        assert_eq!(given(&vm, Os::Linux, Arch::Aarch64), ["false"]);
+        vm.config.extra_env.clear();
+        vm.config.graphics = Some(Graphics::VmwareSvga);
+        assert!(given(&vm, Os::Linux, Arch::Aarch64).is_empty());
     }
 
     /// A GPU whose IDs another GPU of the host has is named by its PCI address, `DRI_PRIME`'s

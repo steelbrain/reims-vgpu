@@ -25,7 +25,9 @@
 //! device IDs), `DRI_PRIME` or `VK_LOADER_DEVICE_SELECT`. The library's rule that a candidate
 //! lists the device extensions a display's window takes holds here: the window takes
 //! `VK_KHR_swapchain` alone, which rt's floor takes, so it passes over no device that meets the
-//! floor.
+//! floor. A listed device below the floor is logged at info with every item rt says it lacks;
+//! where that is a feature Honeykrisp, Mesa's driver for Apple's GPUs, has behind an option of
+//! its own, the line says how to set it (`below_floor_line`).
 //!
 //! **Its window system.** The instance enables the OS's surface extensions and present fences'
 //! where the loader lists them, and the device the extension of present fences where it lists
@@ -2613,6 +2615,33 @@ impl From<rt::Error> for Unopened {
     }
 }
 
+/// The option, off by default, with which Honeykrisp, Mesa's Vulkan driver for Apple's GPUs,
+/// reports `vertexPipelineStoresAndAtomics`, a feature of rt's floor. Mesa reads its drivers'
+/// options from the environment too, by their names (read from Mesa 26.2.7's code,
+/// `hk_drirc_gen.py`, `hk_get_device_features` and `driParseOptionInfo`). On an M1 Pro
+/// `vulkaninfo` gives the feature false, and true with this set (measured by a contributor on
+/// Mesa 26.2.7, 2026-11-24). reims-ctl gives it to every QEMU on arm64 Linux; the line is for one
+/// started otherwise.
+const HONEYKRISP_VERTEX_STORES: &str = "hk_enable_vertex_pipeline_stores_atomics=true";
+
+/// Why the listed device `name`, which `driver` drives, is not a candidate ([`open`]): rt's
+/// refusal, and where Honeykrisp lacks `vertexPipelineStoresAndAtomics`, the option that turns it
+/// on ([`HONEYKRISP_VERTEX_STORES`]). The driver words the line alone: rt's floor has decided.
+fn below_floor_line(name: &str, driver: vk::DriverId, below: &rt::floor::BelowFloor) -> String {
+    let vertex_stores = |item: &rt::floor::Missing| {
+        matches!(item, rt::floor::Missing::Feature { member, .. }
+            if member == "vertexPipelineStoresAndAtomics")
+    };
+    // ash 0.38 names Honeykrisp's ID (26) MESA_AGXV; later Vulkan headers, MESA_HONEYKRISP.
+    if driver == vk::DriverId::MESA_AGXV && below.missing.iter().any(vertex_stores) {
+        return format!(
+            "{name}: {below}. Its driver, Honeykrisp, has vertexPipelineStoresAndAtomics once \
+             {HONEYKRISP_VERTEX_STORES} is in QEMU's environment"
+        );
+    }
+    format!("{name}: {below}")
+}
+
 /// Makes the process's rt device (the module's docs), on a host of pages of `page_size` bytes,
 /// holding at most `host_memory_limit` bytes of the host's memory for the guest at once (rt's
 /// `DeviceOptions::host_memory_limit`: its pool's Shared allocations and Private memory spilled out
@@ -2633,7 +2662,14 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
             .unwrap_or_default();
         match physical.check() {
             Ok(floor) => candidates.push((physical, floor)),
-            Err(why) => below.push(format!("{name}: {why}")),
+            Err(why) => {
+                let mut driver = vk::PhysicalDeviceDriverProperties::default();
+                let mut asked = vk::PhysicalDeviceProperties2::default().push_next(&mut driver);
+                // SAFETY: as above; rt's instance is at Vulkan 1.3, where `properties2` is core,
+                // and a device below Vulkan 1.2 leaves the driver's structure as it is.
+                unsafe { raw.get_physical_device_properties2(physical.raw(), &mut asked) };
+                below.push(below_floor_line(&name, driver.driver_id, &why));
+            }
         }
     }
     for line in &below {
@@ -4562,6 +4598,39 @@ mod tests {
         let ceiling = crate::os::compile_helper::Limits::of_host().memory;
         assert_ne!(ceiling, 0);
         assert_eq!(options.stage_memory_ceiling, ceiling);
+    }
+
+    /// Honeykrisp below the floor for `vertexPipelineStoresAndAtomics` is named with rt's whole
+    /// refusal, then the driver's option that turns the feature on; lacking something else, and
+    /// any other driver lacking the feature, by rt's refusal alone.
+    #[test]
+    fn honeykrisp_below_the_floor_is_named_with_the_option_that_lifts_it() {
+        let extension = || rt::floor::Missing::Extension(ash::ext::robustness2::NAME);
+        let vertex_stores = rt::floor::Missing::Feature {
+            structure: "VkPhysicalDeviceFeatures",
+            member: "vertexPipelineStoresAndAtomics".to_owned(),
+        };
+        let lacking = rt::floor::BelowFloor {
+            missing: vec![extension(), vertex_stores],
+        };
+        assert_eq!(
+            below_floor_line("Apple M1", vk::DriverId::MESA_AGXV, &lacking),
+            "Apple M1: the device is below the runtime's floor: it lacks VK_EXT_robustness2; \
+             VkPhysicalDeviceFeatures.vertexPipelineStoresAndAtomics. Its driver, Honeykrisp, \
+             has vertexPipelineStoresAndAtomics once \
+             hk_enable_vertex_pipeline_stores_atomics=true is in QEMU's environment"
+        );
+        let other = rt::floor::BelowFloor {
+            missing: vec![extension()],
+        };
+        assert_eq!(
+            below_floor_line("Apple M1", vk::DriverId::MESA_AGXV, &other),
+            format!("Apple M1: {other}")
+        );
+        assert_eq!(
+            below_floor_line("gpu", vk::DriverId::MESA_LLVMPIPE, &lacking),
+            format!("gpu: {lacking}")
+        );
     }
 
     /// The line of the alignments the guest is answered groups the formats by their linear

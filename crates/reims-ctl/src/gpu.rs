@@ -55,6 +55,16 @@
 //! wherever the loader runs. A VM an older reims-ctl gave a GPU so, under a manifest whose probe
 //! now goes past it, is named by that GPU's IDs once ([`crate::migrate`], migration 6).
 //!
+//! **Honeykrisp's option.** Mesa's Vulkan driver for Apple's GPUs reports
+//! `vertexPipelineStoresAndAtomics`, which the library's GPU check asks for, only with an option
+//! of its own on, off by default. Mesa reads its drivers' options from the environment too, by
+//! their names, as a Vulkan instance is made. So on arm64 Linux, where that driver runs, QEMU and
+//! the probe are given it, whatever the host's driver ([`driver_option`]): a driver without the
+//! option reads no variable of its name. **Read** in Mesa 26.2.7's source (`hk_drirc_gen.py`,
+//! `hk_physical_device.c`, `xmlconfig.c`'s `driParseOptionInfo`). **Measured** by a contributor
+//! on an M1 Pro (Mesa 26.2.7, 2026-11-24): `vulkaninfo` gives the feature false, and true with
+//! the option set.
+//!
 //! **A VM's driver at its start.** The manifest a VM's settings name is a remembered answer, not
 //! the host's: a driver update can move it. On Windows a GPU driver's manifest is in the
 //! DriverStore, in a directory whose name carries a hash, which an update replaces, removing the
@@ -73,6 +83,7 @@
 //! and 6 match a manifest by its whole path, once, at an update; they do not see a path that
 //! moved.
 
+use crate::host::{Arch, Host, Os};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -115,6 +126,25 @@ pub struct GpuInfo {
     /// that only its address names it (the module doc, "Two GPUs of the same IDs").
     #[serde(default)]
     pub twin: bool,
+}
+
+/// The option, and its value, with which Honeykrisp reports `vertexPipelineStoresAndAtomics`.
+const HONEYKRISP_VERTEX_STORES: (&str, &str) = ("hk_enable_vertex_pipeline_stores_atomics", "true");
+
+/// The variable, and its value, that a process opening the GPUs of `host` is given for a driver of
+/// theirs (the module doc, "Honeykrisp's option"): QEMU and the probe, on arm64 Linux. None where
+/// `named` says the environment it inherits has the variable, whose value then stands.
+pub fn driver_option(
+    host: Host,
+    named: impl Fn(&str) -> bool,
+) -> Option<(&'static str, &'static str)> {
+    let arm64_linux = host.os == Os::Linux && host.arch == Arch::Aarch64;
+    (arm64_linux && !named(HONEYKRISP_VERTEX_STORES.0)).then_some(HONEYKRISP_VERTEX_STORES)
+}
+
+/// Whether this process's environment, which QEMU and the probe inherit, has the variable `name`.
+pub fn in_environment(name: &str) -> bool {
+    std::env::var_os(name).is_some()
 }
 
 impl GpuInfo {
@@ -318,6 +348,7 @@ fn probe(exe: &std::path::Path, file: &std::path::Path) -> Vec<GpuInfo> {
         .env("VK_ICD_FILENAMES", file)
         .env("VK_LOADER_LAYERS_DISABLE", "~all~")
         .env_remove("VK_LOADER_DEVICE_ID_FILTER")
+        .envs(driver_option(Host::current(), in_environment))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
