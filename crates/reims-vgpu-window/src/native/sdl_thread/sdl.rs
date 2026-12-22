@@ -1546,6 +1546,7 @@ pub(crate) fn destroy(shell: Shell) {
 mod tests {
     use super::input::ToHost;
     use super::*;
+    use crate::keys::KeyEvent;
 
     /// A screen turned a quarter either way is turned, a panel that lies and one that stands alike;
     /// one the right way up, turned half round or of no known orientation is not
@@ -1571,7 +1572,6 @@ mod tests {
             SDL_ORIENTATION_UNKNOWN
         ));
     }
-    use crate::keys::KeyEvent;
 
     /// The guest pixel of a Windows pointer SDL reports at `point`, over `image` showing `mode`.
     fn windows_pointer_at(point: (f32, f32), image: Rect, mode: (u16, u16)) -> (u16, u16) {
