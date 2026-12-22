@@ -4038,7 +4038,7 @@ carries", above) say what each one changes and why.
 `reims-ctl start` runs an arm64 VM on that machine as `check-boot.sh` boots
 one ("arm64 guests: the boot check of our configuration", below), with:
 - the image of Ambrosia's release that `crates/reims-ctl/src/ambrosia.rs`
-  pins, 0.1.3, by its zip's and its image's SHA-256. The installer's
+  pins, 0.1.4, by its zip's and its image's SHA-256. The installer's
   `reims-ctl __record-install` downloads it into the data directory, and a
   start downloads it where it is missing;
 - the device, `reims-graphics-pci`;
