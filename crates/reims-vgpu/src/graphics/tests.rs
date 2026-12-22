@@ -10987,9 +10987,9 @@ fn a_shown_cached_block_s_release_lets_go_of_what_the_display_held_before_its_an
     assert_eq!(count_of(RELEASE_SHOWN_CACHED_OWN), counted + 1);
 }
 
-/// A shown cached block's release whose copy completes while the device is quiesced is answered
-/// then, with no refresh: the device's quiesce, which stops its refreshes, holds back nothing of
-/// the answer
+/// A shown cached block's release whose copy completes while the device is being quiesced is
+/// answered then, with no refresh: the device's quiesce, which stops its refreshes, waits for the
+/// answer and holds back nothing of it
 #[test]
 fn a_shown_cached_block_s_release_quiesced_before_its_copy_ends_is_answered() {
     let (device, platform, _ram, mut guest, page) = unrefreshed_surface_device();
@@ -11003,13 +11003,14 @@ fn a_shown_cached_block_s_release_quiesced_before_its_copy_ends_is_answered() {
         quiet(&guest),
         "the release was answered before its copy ended"
     );
-    device.quiesce().expect("the device quiesced");
-    assert!(platform.world().complete(
-        copy[0],
-        CommandBufferStatus::COMPLETED,
-        None,
-        CompleteOn::Caller
-    ));
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            let done = CommandBufferStatus::COMPLETED;
+            assert!((platform.world()).complete(copy[0], done, None, CompleteOn::Caller));
+        });
+        device.quiesce().expect("the device quiesced");
+    });
     assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
     assert!(
         device.control.presented[0].shown().is_some(),

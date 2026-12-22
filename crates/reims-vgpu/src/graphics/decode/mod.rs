@@ -4310,23 +4310,22 @@ impl<P: Platform> GraphicsDecoder<P> {
                             values.shared_events.push((id, val));
                         }
                     }
-                    ObjHandle::Buffer(buf) => {
+                    ObjHandle::Buffer(buf)
                         if entry.span.is_none()
                             && entry.ram.is_none()
                             && !entry.over_cache
                             && !entry.over_view
-                            && !in_known(buf.gpu_address())
-                        {
-                            match device.read_standalone_buffer(buf) {
-                                Ok(Some(bytes)) => values.buffers.push((id, bytes)),
-                                Ok(None) => {}
-                                Err(e) => {
-                                    log::error!(
-                                        target: "reims_vgpu::graphics",
-                                        "snapshot_save: buffer {id:#x} readback failed: {e}"
-                                    );
-                                    first_err = Some(e);
-                                }
+                            && !in_known(buf.gpu_address()) =>
+                    {
+                        match device.read_standalone_buffer(buf) {
+                            Ok(Some(bytes)) => values.buffers.push((id, bytes)),
+                            Ok(None) => {}
+                            Err(e) => {
+                                log::error!(
+                                    target: "reims_vgpu::graphics",
+                                    "snapshot_save: buffer {id:#x} readback failed: {e}"
+                                );
+                                first_err = Some(e);
                             }
                         }
                     }
