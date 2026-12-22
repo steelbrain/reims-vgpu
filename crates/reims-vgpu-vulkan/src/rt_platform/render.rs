@@ -1154,7 +1154,7 @@ impl std::fmt::Display for Viewports<'_> {
 }
 
 /// `MTLPrimitiveType` of `raw`.
-fn primitive(raw: u64) -> Result<PrimitiveType, Stop> {
+pub(super) fn primitive(raw: u64) -> Result<PrimitiveType, Stop> {
     named(raw, "a primitive type Metal has none of")
 }
 
@@ -1182,7 +1182,7 @@ fn store(raw: u64) -> Result<rt::StoreAction, Stop> {
 }
 
 /// The index buffer of an indexed draw: `buffer` at `offset`, of `MTLIndexType` `index_type`.
-fn indices(
+pub(super) fn indices(
     buffer: &RtObj<RtBuffer>,
     offset: u64,
     index_type: u64,
@@ -1543,7 +1543,9 @@ mod tests {
     use crate::core::platform::compute::{ComputeCmd, ComputeEncoder as _};
     use crate::core::platform::descriptor::RenderPassDescriptor as _;
     use crate::core::platform::device::GpuDevice as _;
-    use crate::core::platform::icb::IndirectCommandBuffer as _;
+    use crate::core::platform::icb::{
+        IcbRenderCmd, IndirectCommandBuffer as _, IndirectRenderCommand as _,
+    };
     use crate::core::platform::resource::{Buffer as _, Library as _, Texture as _};
     use crate::core::platform::types::{ClearColor, CommandBufferStatus, MtlSize, NsRange};
     use crate::core::platform::values::IcbDesc;
@@ -4594,21 +4596,19 @@ mod tests {
         ]
     }
 
-    /// Indirect command buffers are rt's (`super::super::icb`): a buffer of indexed draws alone,
-    /// of plain draws alone, or of both, that inherit the pipeline state is made with Metal's
-    /// answers, a kernel encodes its commands
-    /// through its `gpuResourceID`, and an execution of a range the CPU gives or a buffer holds
-    /// draws those commands with the encoder's pipeline state, the last drawn on top; an empty
-    /// range draws nothing. A blit's reset of a command leaves it drawing nothing until a kernel
-    /// encodes it again, and an optimize and a synchronize record nothing. A range past the
-    /// commands, a range buffer's offset off a multiple of 4 or without 8 bytes after it, and an
-    /// execution with no pipeline state set or in a compute encoder are Metal's refusals; a state
-    /// made without `supportIndirectCommandBuffers` and a buffer of draws and dispatches together,
-    /// of commands that set their own pipeline state, of 32 vertex buffers or of no commands are
-    /// rt's gaps;
-    /// the CPU's encodes and reset and a buffer of a resource index are unbuilt; each is
-    /// counted and draws or makes nothing. Where rt runs no commands on
-    /// the device the make answers nil, rt's gap, which the test prints and stops at.
+    /// Indirect command buffers are rt's (`super::super::icb`): a buffer of indexed draws alone, of
+    /// plain draws alone, or of both, that inherit the pipeline state is made with Metal's answers,
+    /// a kernel encodes its commands through its `gpuResourceID`, and an execution of a range the
+    /// CPU gives or a buffer holds draws those commands with the encoder's pipeline state, the last
+    /// drawn on top; an empty range draws nothing. A blit's reset of a command leaves it drawing
+    /// nothing until a kernel encodes it again, and an optimize and a synchronize record nothing. A
+    /// range past the commands, a range buffer's offset off a multiple of 4 or without 8 bytes
+    /// after it, and an execution with no pipeline state set or in a compute encoder are Metal's
+    /// refusals; a state made without `supportIndirectCommandBuffers` and a buffer of draws and
+    /// dispatches together, of commands that set their own pipeline state, of 32 vertex buffers or
+    /// of no commands are rt's gaps; a buffer of a resource index is unbuilt; each is counted and
+    /// draws or makes nothing. Where rt runs no commands on the device the make answers nil, rt's
+    /// gap, which the test prints and stops at.
     #[test]
     fn indirect_command_buffers_on_vulkan() {
         let platform = RtPlatform::new();
@@ -4793,13 +4793,6 @@ mod tests {
         assert_eq!(drawn(executed(state, &icb, (1, 1))), every(green));
         // The kernel encodes command 1 again.
         scene.encode((&device, &made()), &kernel, &icb, 2);
-        assert_eq!(drawn(executed(state, &icb, (0, 2))), every(blue));
-
-        // The CPU's encodes and reset: unbuilt.
-        assert!(matches!(icb.render_command(0), Ok(None)));
-        assert!(matches!(icb.compute_command(0), Ok(None)));
-        assert_eq!(icb.reset_with_range(0, 2), Ok(()));
-        assert_eq!(counted(unbuilt), before.2 + 4);
         assert_eq!(drawn(executed(state, &icb, (0, 2))), every(blue));
 
         // An execution in a compute encoder: Metal's refusal.
@@ -5136,5 +5129,543 @@ mod tests {
         // Each: slots, drawn, nothing drawn, gaps, and gaps of DrawInput and of Tokens.
         println!("{tokens} tokens: {seen:?}");
         assert_eq!(seen, wanted, "{tokens} tokens");
+    }
+
+    /// Encodes `cmds`, in order, into command `index` of `icb` from the CPU.
+    fn encoded_by_cpu<const N: usize>(
+        icb: &RtObj<RtIcb>,
+        index: u64,
+        cmds: [IcbRenderCmd<'_, RtPlatform>; N],
+    ) {
+        let command = icb.render_command(index).expect("never a raise");
+        let command = command.expect("a command of the buffer's");
+        for cmd in cmds {
+            assert_eq!(command.encode(cmd), Ok(()));
+        }
+    }
+
+    /// The CPU's encodes of an indirect command buffer's commands (`indirectRenderCommandAtIndex:`)
+    /// draw what they set for the command buffers committed after them: a plain draw from its
+    /// vertex start, an indexed draw of either index type from its index buffer's offset at its
+    /// base vertex, each with the buffers bound at their offsets. An encode of one field leaves
+    /// what a kernel encoded of the rest. A command's `reset` and the buffer's `resetWithRange:`
+    /// leave the commands they name drawing nothing, their buffers unbound, and no other; a
+    /// command reset draws again once it is encoded again. Refused, each counted: a draw of
+    /// another primitive type than triangles (rt's gap), one of no index buffer, of indices at an
+    /// odd byte or of a value past 32 bits, after which the command draws nothing; a pipeline
+    /// state and a buffer past the descriptor's bind count, after which it draws as before; a
+    /// command or a range past the buffer's. Unbuilt, each counted: a barrier, without which the
+    /// command draws, and an attribute stride other than the static one, whose slot is bound to
+    /// nothing. Where rt makes no indirect command buffer on the device, the test prints so and
+    /// stops.
+    #[test]
+    fn the_cpu_encodes_indirect_draws_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let made = || {
+            let made = queue.command_buffer(on).expect("never a raise");
+            made.expect("a command buffer")
+        };
+        if !makes_commands(&device) {
+            return;
+        }
+        let desc = IcbDesc {
+            command_types: 1 | DRAW_INDEXED,
+            ..icb_desc(1)
+        };
+        let icb = device.new_indirect_command_buffer(&desc, 4, 0);
+        let icb = &icb.expect("never a raise").expect("a buffer of the draws");
+        let target = device.new_texture(
+            on,
+            &platform.texture_descriptor(&TextureDesc {
+                width: 4,
+                height: 4,
+                usage: 5,
+                ..TextureDesc::default()
+            }),
+        );
+        let target = target.expect("never a raise").expect("a render target");
+        let state = &icb_state(&device, "icb_vertex", true);
+        // The colour that commands `at` to `at + count` leave on the whole target, in a pass that
+        // clears it to opaque red, which commands that draw nothing leave.
+        let drawn = |at: u64, count: u64| {
+            let cmds = executed(state, icb, (at, count));
+            assert_eq!(
+                run(&made(), &pass(&target, 2), cmds),
+                CommandBufferStatus::COMPLETED
+            );
+            let mut texels = [0u8; 64];
+            target.read_pixels(&mut texels, 16);
+            let first = [texels[0], texels[1], texels[2], texels[3]];
+            assert!(texels.chunks(4).all(|texel| texel == first), "{texels:?}");
+            first
+        };
+        let (red, green, blue) = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]);
+        let codes = [
+            RtRefusal::Refused.code(),
+            RtRefusal::Gap.code(),
+            Unbuilt::Icb.code(),
+        ];
+        let start = codes.map(counted);
+        // How many of Metal's refusals, rt's gaps and the unbuilt were counted since `start`.
+        let since = || -> [u64; 3] { std::array::from_fn(|i| counted(codes[i]) - start[i]) };
+
+        // Vertices 0 to 2 at (0, 0), which draw no pixel, then 3 to 5 a triangle over the target.
+        let floats = |values: &[f32]| -> Vec<u8> {
+            values.iter().flat_map(|v| v.to_le_bytes()).collect()
+        };
+        let mut corners = vec![0.0f32; 12];
+        for (x, y) in [(-1.0, -1.0), (3.0, -1.0), (-1.0, 3.0)] {
+            corners.extend([x, y, 0.0, 1.0]);
+        }
+        let positions = &shared(&device, &floats(&corners));
+        let colours = [0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0];
+        let colours = &shared(&device, &floats(&colours));
+        // Indices 0, 0, 0, then 0, 1, 2: 16-bit ones, and 32-bit ones.
+        let listed = [0u16, 0, 0, 0, 1, 2];
+        let shorts: Vec<u8> = listed.iter().flat_map(|i| i.to_le_bytes()).collect();
+        let shorts = &shared(&device, &shorts);
+        let longs = &shared(&device, &words(&listed.map(u32::from)));
+
+        let vertices = |offset: u64| IcbRenderCmd::SetVertexBuffer {
+            buffer: Some(positions),
+            offset,
+            index: 0,
+        };
+        // Green at byte 0, blue at byte 16.
+        let colour = |offset: u64| IcbRenderCmd::SetFragmentBuffer {
+            buffer: Some(colours),
+            offset,
+            index: 0,
+        };
+        let plain = |primitive_type: u64, vertex_start: u64| IcbRenderCmd::DrawPrimitives {
+            primitive_type,
+            vertex_start,
+            vertex_count: 3,
+            instance_count: 1,
+            base_instance: 0,
+        };
+        let indexed = |(index_type, index_buffer), index_buffer_offset: u64, base_vertex: i64| {
+            IcbRenderCmd::DrawIndexedPrimitives {
+                primitive_type: TRIANGLE,
+                index_count: 3,
+                index_type,
+                index_buffer,
+                index_buffer_offset,
+                instance_count: 1,
+                base_vertex,
+                base_instance: 0,
+            }
+        };
+        let (short, long) = ((0, Some(shorts)), (1, Some(longs)));
+
+        // Commands no one encoded draw nothing. A plain draw from vertex 3 and one from vertex 0
+        // of the positions 3 vertices on; then the draw from vertex 0 of all of them: no pixel.
+        assert_eq!(drawn(0, 4), red);
+        encoded_by_cpu(icb, 0, [vertices(0), colour(0), plain(TRIANGLE, 3)]);
+        assert_eq!(drawn(0, 1), green);
+        encoded_by_cpu(icb, 0, [vertices(48), plain(TRIANGLE, 0)]);
+        assert_eq!(drawn(0, 1), green);
+        encoded_by_cpu(icb, 0, [vertices(0)]);
+        assert_eq!(drawn(0, 1), red);
+        encoded_by_cpu(icb, 0, [plain(TRIANGLE, 3)]);
+        // Indexed draws of the indices 0, 1, 2 at base vertex 3; at base vertex 0, and of the
+        // indices 0, 0, 0: no pixel. A command's plain draw is replaced by its indexed one, and
+        // back.
+        encoded_by_cpu(icb, 1, [vertices(0), colour(16), indexed(short, 6, 3)]);
+        assert_eq!(drawn(1, 1), blue);
+        encoded_by_cpu(icb, 1, [indexed(short, 6, 0)]);
+        assert_eq!(drawn(1, 1), red);
+        encoded_by_cpu(icb, 1, [indexed(short, 0, 3)]);
+        assert_eq!(drawn(1, 1), red);
+        encoded_by_cpu(icb, 1, [plain(TRIANGLE, 3)]);
+        assert_eq!(drawn(1, 1), blue);
+        encoded_by_cpu(icb, 1, [indexed(long, 12, 3)]);
+        assert_eq!(drawn(1, 1), blue);
+        // Both, in their order.
+        assert_eq!(drawn(0, 2), blue);
+        assert_eq!(drawn(0, 4), blue);
+
+        // A kernel encodes commands 2 and 3 with green and blue; the CPU binds command 3 the
+        // green alone, which draws the kernel's draw with it.
+        let scene = IcbScene::new(
+            &device,
+            &[
+                [1.0, 1.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0, 1.0],
+                [0.0, 1.0, 0.0, 1.0],
+                [0.0, 0.0, 1.0, 1.0],
+            ],
+        );
+        let kernel = function(&device, ICB, "icb_encode");
+        let kernel = device.new_compute_pipeline_state_for_function(Some(&kernel));
+        let kernel = kernel.expect("a compute state").expect("a compute state");
+        scene.encode((&device, &made()), &kernel, icb, 4);
+        assert_eq!((drawn(2, 1), drawn(3, 1)), (green, blue));
+        encoded_by_cpu(icb, 3, [colour(0)]);
+        assert_eq!(drawn(3, 1), green);
+
+        // The CPU encodes all four again: green, blue, green, blue.
+        let encode_all = || {
+            for (index, at) in [(0, 0), (1, 16), (2, 0), (3, 16)] {
+                encoded_by_cpu(icb, index, [vertices(0), colour(at), plain(TRIANGLE, 3)]);
+            }
+        };
+        let each = || [0, 1, 2, 3].map(|index| drawn(index, 1));
+        encode_all();
+        assert_eq!(each(), [green, blue, green, blue]);
+        // Command 1 reset; its draw alone, its buffers unbound, draws no pixel; encoded whole, it
+        // draws again.
+        encoded_by_cpu(icb, 1, [IcbRenderCmd::Reset]);
+        assert_eq!(each(), [green, red, green, blue]);
+        encoded_by_cpu(icb, 1, [plain(TRIANGLE, 3)]);
+        assert_eq!(drawn(1, 1), red);
+        encoded_by_cpu(icb, 1, [vertices(0), colour(16)]);
+        assert_eq!(drawn(1, 1), blue);
+        // Commands 1 and 2 reset as a range, then command 2 encoded again; an empty range resets
+        // nothing.
+        assert_eq!(icb.reset_with_range(1, 2), Ok(()));
+        assert_eq!(each(), [green, red, red, blue]);
+        encoded_by_cpu(icb, 2, [vertices(0), colour(16), indexed(short, 6, 3)]);
+        assert_eq!(each(), [green, red, blue, blue]);
+        assert_eq!(icb.reset_with_range(0, 0), Ok(()));
+        assert_eq!(drawn(0, 1), green);
+        // Reset and encoded again with no execution between, and the other way round.
+        encoded_by_cpu(icb, 0, [IcbRenderCmd::Reset, vertices(0), colour(16)]);
+        encoded_by_cpu(icb, 0, [plain(TRIANGLE, 3)]);
+        encoded_by_cpu(icb, 3, [vertices(0), IcbRenderCmd::Reset]);
+        assert_eq!(each(), [blue, red, blue, red]);
+        assert_eq!(since(), [0, 0, 0], "nothing refused");
+
+        // Refused draws, each over a draw of the command's that drew: the command then draws
+        // nothing. A triangle strip and points: rt's gap. The rest are Metal's.
+        for primitive_type in [4, 0] {
+            encode_all();
+            encoded_by_cpu(icb, 0, [plain(primitive_type, 3)]);
+            assert_eq!(drawn(0, 1), red, "primitive type {primitive_type}");
+        }
+        assert_eq!(since(), [0, 2, 0]);
+        let refused = [
+            ("primitive type 9", plain(9, 3)),
+            ("vertex 2^32", plain(TRIANGLE, 1 << 32)),
+            ("no index buffer", indexed((0, None), 0, 3)),
+            ("indices at an odd byte", indexed(short, 7, 3)),
+            ("base vertex 2^31", indexed(short, 6, 1 << 31)),
+        ];
+        let mut metal = refused.len().to_u64();
+        for (what, draw) in refused {
+            encode_all();
+            encoded_by_cpu(icb, 0, [draw]);
+            assert_eq!(drawn(0, 1), red, "{what}");
+        }
+        assert_eq!(since(), [metal, 2, 0]);
+        // A pipeline state, and buffers past the one vertex and the one fragment slot: Metal's,
+        // and the command draws as before.
+        encode_all();
+        let refused = [
+            IcbRenderCmd::SetRenderPipelineState {
+                pipeline_state: Some(state),
+            },
+            IcbRenderCmd::SetVertexBuffer {
+                buffer: Some(positions),
+                offset: 0,
+                index: 1,
+            },
+            IcbRenderCmd::SetFragmentBuffer {
+                buffer: Some(colours),
+                offset: 0,
+                index: 1,
+            },
+        ];
+        metal += refused.len().to_u64();
+        encoded_by_cpu(icb, 0, refused);
+        assert_eq!(drawn(0, 1), green);
+        assert_eq!(since(), [metal, 2, 0]);
+        // Commands and a range past the buffer's four, whose commands stay as they were; and a
+        // compute command, which no buffer of draws has.
+        for index in [4, 1 << 32, u64::MAX] {
+            assert!(matches!(icb.render_command(index), Ok(None)), "{index}");
+        }
+        for (location, length) in [(3, 2), (0, u64::MAX)] {
+            assert_eq!(icb.reset_with_range(location, length), Ok(()));
+        }
+        assert!(matches!(icb.compute_command(0), Ok(None)));
+        metal += 6;
+        assert_eq!(each(), [green, blue, green, blue]);
+        assert_eq!(since(), [metal, 2, 0]);
+
+        // The static attribute stride binds as no stride does. Another stride and a barrier are
+        // unbuilt: the slot is bound to nothing, and the command draws without the barrier.
+        let strided = |stride: u64| IcbRenderCmd::SetVertexBufferAttributeStride {
+            buffer: Some(positions),
+            offset: 0,
+            stride,
+            index: 0,
+        };
+        encoded_by_cpu(icb, 1, [strided(u64::MAX), IcbRenderCmd::ClearBarrier]);
+        assert_eq!(drawn(1, 1), blue);
+        assert_eq!(since(), [metal, 2, 0]);
+        encoded_by_cpu(icb, 1, [IcbRenderCmd::SetBarrier]);
+        assert_eq!(drawn(1, 1), blue);
+        encoded_by_cpu(icb, 2, [strided(16)]);
+        assert_eq!(drawn(2, 1), red);
+        assert_eq!(since(), [metal, 2, 2]);
+    }
+
+    /// The CPU's encodes of patch and indexed patch draws draw what the same draws in an encoder
+    /// draw: the patches from their start, or through a patch index buffer from its offset, and
+    /// an indexed one its control points through their index buffer from its offset. A draw of no
+    /// tessellation factor buffer, of factors at an odd byte, of patch indices off a multiple of
+    /// 4, or of no control-point index buffer is Metal's refusal, counted, and leaves the command
+    /// drawing nothing. A reset command draws nothing, and draws again once encoded again. Where
+    /// rt makes no buffer of either draw on the device (one whose executions run no tessellation
+    /// stages among them), the test prints so and leaves that draw out.
+    #[test]
+    fn the_cpu_encodes_indirect_patch_draws_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let made = || {
+            let made = queue.command_buffer(on).expect("never a raise");
+            made.expect("a command buffer")
+        };
+        let target = device.new_texture(
+            on,
+            &platform.texture_descriptor(&TextureDesc {
+                width: 4,
+                height: 4,
+                usage: 5,
+                ..TextureDesc::default()
+            }),
+        );
+        let target = target.expect("never a raise").expect("a render target");
+        // Each pass clears the target to opaque black.
+        let opaque = ClearColor {
+            alpha: 1.0,
+            ..ClearColor::default()
+        };
+        let drawn = |cmds| {
+            let status = run(&made(), &pass_cleared(&target, 2, opaque), cmds);
+            assert_eq!(status, CommandBufferStatus::COMPLETED);
+            let mut texels = [0u8; 64];
+            target.read_pixels(&mut texels, 16);
+            texels
+        };
+        let black: [u8; 64] = std::array::from_fn(|i| if i % 4 == 3 { 255 } else { 0 });
+
+        // Vertices 0 to 2 at (0, 0), which draw no pixel, then 3 to 5 a triangle over the target:
+        // patches 0 and 1. Factors of 1 (`half`, edges and inside) after a word no draw reads.
+        let mut point_bytes = vec![0u8; 24];
+        for (x, y) in [(-1.0f32, -1.0f32), (3.0, -1.0), (-1.0, 3.0)] {
+            point_bytes.extend_from_slice(&x.to_le_bytes());
+            point_bytes.extend_from_slice(&y.to_le_bytes());
+        }
+        let points = &shared(&device, &point_bytes);
+        let factors = &shared(&device, &words(&[0, 0x3c00_3c00, 0x3c00_3c00]));
+        // Patch indices: a word no draw reads, then patches 0 and 1.
+        let patch_indices = &shared(&device, &words(&[0xeeee_eeee, 0, 1]));
+        // 16-bit control-point indices: one no draw reads, then patch 0 vertices 3, 4, 5 and
+        // patch 1 vertices 0, 0, 0.
+        let listed = [0u16, 3, 4, 5, 0, 0, 0];
+        let listed: Vec<u8> = listed.iter().flat_map(|i| i.to_le_bytes()).collect();
+        let points_indices = &shared(&device, &listed);
+
+        let facing = function(&device, BUMP, "render_tess_facing");
+        let metal = RtRefusal::Refused.code();
+        for indexed in [false, true] {
+            let desc = IcbDesc {
+                command_types: if indexed { 8 } else { 4 },
+                max_fragment_buffer_bind_count: 0,
+                ..icb_desc(1)
+            };
+            let icb = device.new_indirect_command_buffer(&desc, 2, 0);
+            let icb = icb.expect("never a raise");
+            let Some(icb) = &icb else {
+                let draws = if indexed { "indexed patch" } else { "patch" };
+                println!("rt makes no indirect command buffer of {draws} draws here: nil");
+                continue;
+            };
+            let vertex = if indexed {
+                "render_tess_bump_cp"
+            } else {
+                "render_tess_bump"
+            };
+            let vertex = function(&device, BUMP, vertex);
+            let mut desc = FullRenderPipelineDesc::new(&vertex, Some(&facing));
+            desc.colors = vec![(
+                0,
+                ColorAttachmentDesc {
+                    pixel_format: 70,
+                    ..ColorAttachmentDesc::default()
+                },
+            )];
+            desc.support_indirect_command_buffers = true;
+            if indexed {
+                // Each control point's `float2` from vertex buffer 0, stepping per patch control
+                // point, through 16-bit control-point indices.
+                desc.vertex_descriptor = Some(VertexDesc {
+                    layouts: vec![BufferLayoutDesc {
+                        buffer_index: 0,
+                        stride: 8,
+                        step_function: 4,
+                        step_rate: 1,
+                    }],
+                    attributes: vec![AttributeDesc {
+                        attribute_index: 0,
+                        format: 29,
+                        offset: 0,
+                        buffer_index: 0,
+                    }],
+                });
+                desc.tessellation = TessellationDesc {
+                    control_point_index_type: 1,
+                    ..TessellationDesc::default()
+                };
+            }
+            let state = device.new_render_pipeline_state_full(&desc);
+            let state = &state.expect("a render state").expect("a render state");
+
+            // The draw of one patch from `start`, through the patch indices from byte `through`
+            // where given, in an encoder and in a command.
+            let in_encoder = |start: u64, through: Option<u64>| {
+                let patch_index_buffer = through.map(|_| patch_indices);
+                let patch_index_buffer_offset = through.unwrap_or(0);
+                let draw = if indexed {
+                    RenderCmd::DrawIndexedPatches {
+                        number_of_patch_control_points: 3,
+                        patch_start: start,
+                        patch_count: 1,
+                        patch_index_buffer,
+                        patch_index_buffer_offset,
+                        control_point_index_buffer: points_indices,
+                        control_point_index_buffer_offset: 2,
+                        instance_count: 1,
+                        base_instance: 0,
+                    }
+                } else {
+                    RenderCmd::DrawPatches {
+                        number_of_patch_control_points: 3,
+                        patch_start: start,
+                        patch_count: 1,
+                        patch_index_buffer,
+                        patch_index_buffer_offset,
+                        instance_count: 1,
+                        base_instance: 0,
+                    }
+                };
+                let mut cmds = patched(state, points, factors, draw);
+                cmds[2] = RenderCmd::SetTessellationFactorBuffer {
+                    buffer: Some(factors),
+                    offset: 4,
+                    instance_stride: 0,
+                };
+                drawn(cmds)
+            };
+            let command = |start: u64, through: Option<u64>, factors: Option<(_, u64)>, points| {
+                let patch_index_buffer = through.map(|_| patch_indices);
+                let patch_index_buffer_offset = through.unwrap_or(0);
+                let (buffer, offset) = factors.unzip();
+                let offset = offset.unwrap_or(0);
+                if indexed {
+                    IcbRenderCmd::DrawIndexedPatches {
+                        number_of_patch_control_points: 3,
+                        patch_start: start,
+                        patch_count: 1,
+                        patch_index_buffer,
+                        patch_index_buffer_offset,
+                        control_point_index_buffer: points,
+                        control_point_index_buffer_offset: 2,
+                        instance_count: 1,
+                        base_instance: 0,
+                        buffer,
+                        offset,
+                        instance_stride: 0,
+                    }
+                } else {
+                    IcbRenderCmd::DrawPatches {
+                        number_of_patch_control_points: 3,
+                        patch_start: start,
+                        patch_count: 1,
+                        patch_index_buffer,
+                        patch_index_buffer_offset,
+                        instance_count: 1,
+                        base_instance: 0,
+                        buffer,
+                        offset,
+                        instance_stride: 0,
+                    }
+                }
+            };
+            let bound = || IcbRenderCmd::SetVertexBuffer {
+                buffer: Some(points),
+                offset: 0,
+                index: 0,
+            };
+            let (given, control_points) = (Some((factors, 4)), Some(points_indices));
+            let before = refusals();
+            encoded_by_cpu(icb, 1, [bound()]);
+            let commanded = || drawn(executed(state, icb, (0, 2)));
+            assert_eq!(commanded(), black, "no draw encoded");
+            // The patch that draws the triangle is patch 1, or patch 0 through the control-point
+            // indices; the other draws no pixel.
+            let mut covered = 0;
+            for (start, through) in [
+                (0, None),
+                (1, None),
+                (0, Some(4)),
+                (0, Some(8)),
+                (1, Some(4)),
+            ] {
+                let named = format!("indexed {indexed}, patch {start} through {through:?}");
+                encoded_by_cpu(icb, 1, [command(start, through, given, control_points)]);
+                let wanted = in_encoder(start, through);
+                assert_eq!(commanded(), wanted, "{named}");
+                covered += u64::from(wanted != black);
+            }
+            assert!((1..5).contains(&covered), "{covered} of 5 drew a pixel");
+            assert_eq!(refusals(), before, "nothing refused");
+
+            // The patch of the triangle, whose command each refused draw replaces.
+            let place = u64::from(!indexed);
+            let triangle = in_encoder(place, None);
+            assert_ne!(triangle, black);
+            let whole = || command(place, None, given, control_points);
+            let mut refused = vec![
+                ("no factors", command(place, None, None, control_points)),
+                (
+                    "factors at an odd byte",
+                    command(place, None, Some((factors, 5)), control_points),
+                ),
+                (
+                    "patch indices at byte 2",
+                    command(place, Some(2), given, control_points),
+                ),
+            ];
+            if indexed {
+                refused.push((
+                    "no control-point indices",
+                    command(place, None, given, None),
+                ));
+            }
+            let (before, n) = (counted(metal), refused.len().to_u64());
+            for (what, draw) in refused {
+                encoded_by_cpu(icb, 1, [whole()]);
+                assert_eq!(commanded(), triangle, "before {what}");
+                encoded_by_cpu(icb, 1, [draw]);
+                assert_eq!(commanded(), black, "{what}");
+            }
+            assert_eq!(counted(metal), before + n);
+
+            // Reset, then encoded again.
+            encoded_by_cpu(icb, 1, [whole()]);
+            assert_eq!(commanded(), triangle);
+            encoded_by_cpu(icb, 1, [IcbRenderCmd::Reset]);
+            assert_eq!(commanded(), black, "reset");
+            encoded_by_cpu(icb, 1, [bound(), whole()]);
+            assert_eq!(commanded(), triangle, "encoded again");
+        }
     }
 }

@@ -107,7 +107,7 @@ pub use descriptor::{PassFields, RateMapFields, TextureFields};
 pub use device::RtDevice;
 pub use function_table::{RtFunctionHandle, RtFunctionTable};
 pub use heap::RtHeap;
-pub use icb::RtIcb;
+pub use icb::{RtIcb, RtIndirectRenderCommand};
 pub use library::{RtFunction, RtLibrary};
 pub use pipeline::RtComputePipeline;
 pub use queue::RtQueue;
@@ -470,7 +470,7 @@ impl Platform for RtPlatform {
     type RenderPipeline = RtObj<RtRenderPipeline>;
     type RateMap = Unmade<kinds::RateMap>;
     type Icb = RtObj<RtIcb>;
-    type IndirectRenderCommand<'a> = Unmade<kinds::IndirectRenderCommand>;
+    type IndirectRenderCommand<'a> = RtIndirectRenderCommand;
     type IndirectComputeCommand<'a> = Unmade<kinds::IndirectComputeCommand>;
     type TextureDescriptor = RtObj<TextureFields>;
     type RenderPassDescriptor = RtObj<PassFields>;

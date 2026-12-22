@@ -9,14 +9,8 @@ use std::marker::PhantomData;
 use crate::core::host::HostPtr;
 use crate::core::platform::icb::DispatchThreadgroupsArgs;
 use crate::core::platform::icb::DispatchThreadsArgs;
-use crate::core::platform::icb::DrawArgs;
-use crate::core::platform::icb::DrawIndexedArgs;
-use crate::core::platform::icb::DrawIndexedPatchesArgs;
-use crate::core::platform::icb::DrawPatchesArgs;
 use crate::core::platform::icb::IcbComputeCmd;
-use crate::core::platform::icb::IcbRenderCmd;
 use crate::core::platform::icb::ImageBlockArgs;
-use crate::core::platform::icb::TessellationFactorArgs;
 use crate::core::platform::types::MtlCoordinate2D;
 use crate::core::platform::types::MtlRegion;
 use crate::core::platform::types::MtlSize;
@@ -65,51 +59,10 @@ pub mod kinds {
     pub enum DynamicLibrary {}
     /// `id<MTLRasterizationRateMap>`.
     pub enum RateMap {}
-    /// `id<MTLIndirectRenderCommand>`.
-    pub enum IndirectRenderCommand {}
     /// `id<MTLIndirectComputeCommand>`.
     pub enum IndirectComputeCommand {}
     /// `MTLRasterizationRateLayerDescriptor *`.
     pub enum RateMapLayerDescriptor {}
-}
-
-impl<P: Platform> icb::IndirectRenderCommand<P> for Unmade<kinds::IndirectRenderCommand> {
-    fn encode(&self, _cmd: IcbRenderCmd<'_, P>) -> RaiseResult<()> {
-        self.unreachable()
-    }
-    fn command_type(&self) -> u64 {
-        self.unreachable()
-    }
-    fn fragment_buffer_address(&self, _index: u64) -> RaiseResult<u64> {
-        self.unreachable()
-    }
-    fn pipeline_state_unique_identifier(&self) -> u64 {
-        self.unreachable()
-    }
-    fn vertex_attribute_stride(&self, _index: u64) -> RaiseResult<u64> {
-        self.unreachable()
-    }
-    fn vertex_buffer_address(&self, _index: u64) -> RaiseResult<u64> {
-        self.unreachable()
-    }
-    fn has_barrier(&self) -> bool {
-        self.unreachable()
-    }
-    fn draw_args(&self) -> Option<DrawArgs> {
-        self.unreachable()
-    }
-    fn draw_indexed_args(&self) -> Option<DrawIndexedArgs> {
-        self.unreachable()
-    }
-    fn draw_patches_args(&self) -> Option<DrawPatchesArgs> {
-        self.unreachable()
-    }
-    fn draw_indexed_patches_args(&self) -> Option<DrawIndexedPatchesArgs> {
-        self.unreachable()
-    }
-    fn tessellation_factor_args(&self) -> Option<TessellationFactorArgs> {
-        self.unreachable()
-    }
 }
 
 impl<P: Platform> icb::IndirectComputeCommand<P> for Unmade<kinds::IndirectComputeCommand> {

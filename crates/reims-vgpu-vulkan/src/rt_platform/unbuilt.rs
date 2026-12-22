@@ -123,11 +123,11 @@ pub enum Unbuilt {
     /// Rasterization rate maps, their descriptors and layers: rt has none. A layer's creation
     /// answers nil, and a descriptor keeps no layer.
     RateMap,
-    /// What of indirect command buffers is not built here (`super::icb`): commands the CPU encodes
-    /// (`indirectRenderCommandAtIndex:`, `indirectComputeCommandAtIndex:`), which answer nil; a
-    /// CPU reset (`resetWithRange:`), which resets nothing; a buffer of a resource index, which
-    /// answers nil; and the reservation of their resource indices (type 5), which reserves
-    /// nothing.
+    /// What of indirect command buffers is not built here (`super::icb`): a barrier the CPU sets on
+    /// a command (`setBarrier`), without which the command draws; a vertex buffer the CPU binds a
+    /// command with an attribute stride other than the static one, whose slot is bound to nothing;
+    /// the private getters of a command, which answer 0 or nil; a buffer of a resource index, which
+    /// answers nil; and the reservation of their resource indices (type 5), which reserves nothing.
     Icb,
     /// Dynamic libraries (`newDynamicLibrary:error:`): rt has none. A creation answers nil.
     DynamicLibrary,
@@ -195,7 +195,7 @@ impl Unbuilt {
             Unbuilt::Blit => "a colour fill, a pattern fill or a copy with blit options",
             Unbuilt::RenderPass => "a render pass's memory lengths, tiles or samples",
             Unbuilt::RateMap => "a rasterization rate map",
-            Unbuilt::Icb => "an indirect command buffer's CPU encode, reset or index",
+            Unbuilt::Icb => "an indirect command's barrier, stride or getter, or a buffer's index",
             Unbuilt::DynamicLibrary => "a dynamic library",
             Unbuilt::ResourceType => "a reservation of resource indices of another type",
         }

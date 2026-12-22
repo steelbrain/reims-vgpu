@@ -1,7 +1,8 @@
 //! The rt platform's indirect command buffers ([`RtIcb`]): rt's, of draw commands of one kind or
 //! several (plain, indexed, patch and indexed patch draws) that draw with the executing encoder's
 //! pipeline state and bind their own buffers, or draw with the encoder's (`inheritBuffers`), which
-//! a kernel or a vertex function encodes on the GPU through the buffer's `gpuResourceID`.
+//! a kernel or a vertex function encodes on the GPU through the buffer's `gpuResourceID`, or the
+//! CPU through its commands ([`RtIndirectRenderCommand`]).
 //!
 //! - **Its make** (`newIndirectCommandBufferWithDescriptor:maxCommandCount:options:`, [`make`]) is
 //!   rt's, of the descriptor's command types, `inheritPipelineState`, `inheritBuffers` and vertex,
@@ -9,17 +10,18 @@
 //!   which rt refuses as past its own bound. The descriptor's other properties have no field of
 //!   rt's: the commands draw with the executing encoder's render states, whatever the `inherit*`
 //!   properties say, as rt documents an M4's commands do. The options are not read: rt keeps the
-//!   records in Private memory, which no CPU encode reaches. Each of rt's refusals answers nil,
-//!   counted under its kind (`rt-refused-gap` for `Gap::IndirectCommandBuffers`, its kind named in
-//!   the boot diagnostics, `IndirectCommandBuffers-<kind>`, and in the first line of each kind):
-//!   `Extension` where rt runs no commands on the device at all, `CommandTypes` for no type or a
-//!   type past the four draws' (mesh draws, dispatches), its lines naming the descriptor's types
-//!   in hex (`command types 0x80`; `super::diag::TypedCause`), `TessellationStages` for patch
-//!   draws alone on a device whose executions do not run the tessellation stages (a buffer of
-//!   other draws too is refused at an execution of patches there), `CommandPipelines` for commands
-//!   that set their own pipeline state, `BindCount` past 31 vertex or fragment buffers, and
-//!   `Capacity` for no commands or more than the device runs in one execution. A descriptor of a
-//!   resource index (`setResourceIndex:`) is unbuilt ([`Unbuilt::Icb`]): nil, counted.
+//!   records in Private memory, which a commit writes the CPU's encodes into. Each of rt's refusals
+//!   answers nil, counted under its kind (`rt-refused-gap` for `Gap::IndirectCommandBuffers`, its
+//!   kind named in the boot diagnostics, `IndirectCommandBuffers-<kind>`, and in the first line of
+//!   each kind): `Extension` where rt runs no commands on the device at all, `CommandTypes` for no
+//!   type or a type past the four draws' (mesh draws, dispatches), its lines naming the
+//!   descriptor's types in hex (`command types 0x80`; `super::diag::TypedCause`),
+//!   `TessellationStages` for patch draws alone on a device whose executions do not run the
+//!   tessellation stages (a buffer of other draws too is refused at an execution of patches there),
+//!   `CommandPipelines` for commands that set their own pipeline state, `BindCount` past 31 vertex
+//!   or fragment buffers, and `Capacity` for no commands or more than the device runs in one
+//!   execution. A descriptor of a resource index (`setResourceIndex:`) is unbuilt
+//!   ([`Unbuilt::Icb`]): nil, counted.
 //! - **Its memory.** Its records lie in a block the host took for them where a VM can be suspended
 //!   ([`length`]), so that a later process takes them again at their address, and in rt's own
 //!   elsewhere. A command's words name buffers by their addresses, and a slot no encode bound by
@@ -29,14 +31,24 @@
 //!   shader's encodes reach the records through it. `size` is rt's, the command count asked;
 //!   `resourceIndex` is 0 (rt gives the buffer no index); `uniqueIdentifier` is one of the pipeline
 //!   states' process-wide count from 1 (`super::pipeline`).
-//! - **Its commands** are the GPU's to encode. A render encoder's executions are rt's, of a range
-//!   the CPU gives and of one a buffer holds (`super::render`); a blit's reset, optimize and copy
-//!   between buffers are rt's ([`copy`]; a copy only between buffers of the same vertex and
-//!   fragment bind counts, Metal's refusal of others), and so is a synchronize of the buffer, which
-//!   records nothing (`super::blit`); a
-//!   `useResource:` of it is rt's, the command buffer keeping its records until it retires
-//!   (`super::compute`'s `declared`). Every buffer of rt's holds draws alone, so a compute
-//!   encoder's execution of one is Metal's refusal, counted (`rt-refused-metal`).
+//! - **Its commands** are the GPU's and the CPU's to encode, each a field at a time: what one
+//!   leaves unset stays as the other set it. The CPU's encodes (`indirectRenderCommandAtIndex:`,
+//!   its commands' setters, draws and `reset`) and its reset of a range (`resetWithRange:`) are
+//!   rt's, which the next commit writes into the records ahead of every command buffer committed
+//!   after the call. A draw draws triangles alone: one of another primitive type is rt's gap
+//!   (`IndirectCommandBuffers-Primitives`), and a draw that is refused leaves its command drawing
+//!   nothing, not what it drew before. The rest of what is refused leaves the command as it was: a
+//!   buffer index past the descriptor's bind count, a value past 32 bits, and a pipeline state,
+//!   which every buffer of rt's takes from the executing encoder, are Metal's refusals.
+//!   `indirectComputeCommandAtIndex:` answers nil, Metal's refusal: every buffer of rt's holds
+//!   draws alone.
+//! - **Its executions and blits.** A render encoder's executions are rt's, of a range the CPU gives
+//!   and of one a buffer holds (`super::render`); a blit's reset, optimize and copy between buffers
+//!   are rt's ([`copy`]; a copy only between buffers of the same vertex and fragment bind counts,
+//!   Metal's refusal of others), and so is a synchronize of the buffer, which records nothing
+//!   (`super::blit`); a `useResource:` of it is rt's, the command buffer keeping its records until
+//!   it retires (`super::compute`'s `declared`). Every buffer of rt's holds draws alone, so a
+//!   compute encoder's execution of one is Metal's refusal, counted (`rt-refused-metal`).
 //! - **The commands' slots.** An execution of a pipeline state carries each buffer slot its
 //!   vertex and fragment functions read below the buffer's bind counts as a slot word of rt's
 //!   push range, which the two functions share, 256 bytes on every device: a command of more
@@ -55,26 +67,33 @@
 //!   `supportIndirectCommandBuffers` is refused there too
 //!   (`IndirectCommandBuffers-UnflaggedState`), and so is one that reads what else a command
 //!   cannot carry (`IndirectCommandBuffers-DrawInput`).
-//! - **Unbuilt** ([`Unbuilt::Icb`]), each counted: commands the CPU encodes
-//!   (`indirectRenderCommandAtIndex:`, `indirectComputeCommandAtIndex:`), which answer nil, so
-//!   each of the guest's records of a CPU encode is refused; and a CPU `resetWithRange:`, which
-//!   resets nothing.
+//! - **Unbuilt** ([`Unbuilt::Icb`]), each counted: a command's barrier (`setBarrier`), which rt's
+//!   commands have none of, so the command draws without it; a vertex buffer's attribute stride
+//!   other than Metal's static one (`setVertexBuffer:offset:attributeStride:atIndex:`), which rt's
+//!   commands carry none of, so the slot is bound to nothing; and the getters Metal's private
+//!   interface gives a command, which answer 0 or nil, rt reading no command back.
 
 use std::ops::Range;
 
+use metal2vulkan::metal::PrimitiveType;
 use metal2vulkan_runtime as rt;
 
 use crate::core::platform::Platform;
-use crate::core::platform::icb::IndirectCommandBuffer;
+use crate::core::platform::icb::{
+    DrawArgs, DrawIndexedArgs, DrawIndexedPatchesArgs, DrawPatchesArgs, IcbRenderCmd,
+    IndirectCommandBuffer, IndirectRenderCommand, TessellationFactorArgs,
+};
 use crate::core::platform::made_again::take_place;
 use crate::core::platform::types::NsRange;
 use crate::core::platform::values::IcbDesc;
 use crate::core::raise::RaiseResult;
 
-use super::blit::Stop;
+use super::blit::{NIL, Stop, report};
+use super::compute::small;
 use super::pipeline::next_identifier;
+use super::render::{indices, primitive};
 use super::unbuilt::{Unbuilt, refuse, refuse_create, rt_refused_create};
-use super::{RtDevice, RtObj, RtPlatform};
+use super::{RtBuffer, RtDevice, RtObj, RtPlatform};
 
 /// The creator's selector.
 const MAKE: &str = "newIndirectCommandBufferWithDescriptor:maxCommandCount:options:";
@@ -267,27 +286,38 @@ impl IndirectCommandBuffer<RtPlatform> for RtObj<RtIcb> {
         crate::recorder::plain_resource_id(self, || self.rt.gpu_resource_id())
     }
 
-    /// Unbuilt: nil ([`Unbuilt::Icb`]).
+    /// Nil, Metal's refusal, counted: every buffer of rt's holds draws alone.
     fn compute_command(
         &self,
         _command_index: u64,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::IndirectComputeCommand<'_>>> {
-        refuse(Unbuilt::Icb, "indirectComputeCommandAtIndex:");
+        let stopped = Stop::Metal("a compute command of a buffer of draws");
+        report("indirectComputeCommandAtIndex:", stopped);
         Ok(None)
     }
 
-    /// Unbuilt: nil ([`Unbuilt::Icb`]).
+    /// rt's command; nil, counted, for an index past the buffer's commands.
     fn render_command(
         &self,
-        _command_index: u64,
+        command_index: u64,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::IndirectRenderCommand<'_>>> {
-        refuse(Unbuilt::Icb, "indirectRenderCommandAtIndex:");
-        Ok(None)
+        let taken = commands(NsRange::new(command_index, 1))
+            .and_then(|at| Ok(self.rt.indirect_render_command(at.start)?));
+        Ok(match taken {
+            Ok(command) => Some(RtIndirectRenderCommand(command)),
+            Err(stopped) => {
+                report("indirectRenderCommandAtIndex:", stopped);
+                None
+            }
+        })
     }
 
-    /// Unbuilt: resets nothing ([`Unbuilt::Icb`]).
-    fn reset_with_range(&self, _location: u64, _length: u64) -> RaiseResult<()> {
-        refuse(Unbuilt::Icb, "resetWithRange:");
+    /// rt's; a range past the buffer's commands resets nothing, counted.
+    fn reset_with_range(&self, location: u64, length: u64) -> RaiseResult<()> {
+        let range = commands(NsRange::new(location, length));
+        if let Err(stopped) = range.and_then(|range| Ok(self.rt.reset(range)?)) {
+            report("resetWithRange:", stopped);
+        }
         Ok(())
     }
 
@@ -304,6 +334,258 @@ impl IndirectCommandBuffer<RtPlatform> for RtObj<RtIcb> {
     /// One of the pipeline states' process-wide count from 1.
     fn unique_identifier(&self) -> u64 {
         self.unique_identifier
+    }
+}
+
+/// `id<MTLIndirectRenderCommand>` on metal2vulkan-runtime: rt's command, which the CPU encodes
+/// (the module's docs).
+pub struct RtIndirectRenderCommand(rt::IndirectRenderCommand);
+
+/// `MTLAttributeStrideStatic`: a vertex buffer's stride is its layout's in the vertex descriptor.
+const STRIDE_STATIC: u64 = u64::MAX;
+
+/// Whether `cmd` is a draw.
+fn draws(cmd: &IcbRenderCmd<'_, RtPlatform>) -> bool {
+    matches!(
+        cmd,
+        IcbRenderCmd::DrawPrimitives { .. }
+            | IcbRenderCmd::DrawIndexedPrimitives { .. }
+            | IcbRenderCmd::DrawPatches { .. }
+            | IcbRenderCmd::DrawIndexedPatches { .. }
+    )
+}
+
+/// Encodes `cmd` into `command`: the field it sets, or its draw in place of the command's earlier
+/// one. What stops it is the caller's to count.
+fn encode(
+    command: &rt::IndirectRenderCommand,
+    cmd: IcbRenderCmd<'_, RtPlatform>,
+) -> Result<(), Stop> {
+    match cmd {
+        // No command of rt's holds a barrier.
+        IcbRenderCmd::ClearBarrier => {}
+        IcbRenderCmd::SetBarrier => return Err(Stop::Unbuilt(Unbuilt::Icb)),
+        IcbRenderCmd::Reset => command.reset(),
+        IcbRenderCmd::SetRenderPipelineState { .. } => {
+            return Err(Stop::Metal(
+                "a pipeline state of a command that inherits the encoder's",
+            ));
+        }
+        IcbRenderCmd::SetVertexBuffer {
+            buffer,
+            offset,
+            index,
+        } => command.set_vertex_buffer(buffer.map(|b| b.rt()), offset, small(index)?)?,
+        IcbRenderCmd::SetVertexBufferAttributeStride {
+            buffer,
+            offset,
+            stride,
+            index,
+        } => {
+            let buffer = buffer.map(|b| b.rt());
+            if stride == STRIDE_STATIC || buffer.is_none() {
+                command.set_vertex_buffer(buffer, offset, small(index)?)?;
+            } else {
+                command.set_vertex_buffer(None, 0, small(index)?)?;
+                return Err(Stop::Unbuilt(Unbuilt::Icb));
+            }
+        }
+        IcbRenderCmd::SetFragmentBuffer {
+            buffer,
+            offset,
+            index,
+        } => command.set_fragment_buffer(buffer.map(|b| b.rt()), offset, small(index)?)?,
+        IcbRenderCmd::DrawPrimitives {
+            primitive_type,
+            vertex_start,
+            vertex_count,
+            instance_count,
+            base_instance,
+        } => command.draw_primitives(
+            primitive(primitive_type)?,
+            small(vertex_start)?,
+            small(vertex_count)?,
+            small(instance_count)?,
+            small(base_instance)?,
+        )?,
+        IcbRenderCmd::DrawIndexedPrimitives {
+            primitive_type,
+            index_count,
+            index_type,
+            index_buffer,
+            index_buffer_offset,
+            instance_count,
+            base_vertex,
+            base_instance,
+        } => command.draw_indexed_primitives(
+            primitive(primitive_type)?,
+            small(index_count)?,
+            indices(index_buffer.ok_or(NIL)?, index_buffer_offset, index_type)?,
+            small(instance_count)?,
+            i32::try_from(base_vertex).map_err(|_| Stop::Metal("a base vertex past 32 bits"))?,
+            small(base_instance)?,
+        )?,
+        IcbRenderCmd::DrawPatches {
+            number_of_patch_control_points,
+            patch_start,
+            patch_count,
+            patch_index_buffer,
+            patch_index_buffer_offset,
+            instance_count,
+            base_instance,
+            buffer,
+            offset,
+            instance_stride,
+        } => command.draw_patches(
+            patches(
+                number_of_patch_control_points,
+                (patch_start, patch_count),
+                (instance_count, base_instance),
+            )?,
+            patch_index_buffer.map(|b| (b.rt(), patch_index_buffer_offset)),
+            factors(buffer, offset, instance_stride)?,
+        )?,
+        IcbRenderCmd::DrawIndexedPatches {
+            number_of_patch_control_points,
+            patch_start,
+            patch_count,
+            patch_index_buffer,
+            patch_index_buffer_offset,
+            control_point_index_buffer,
+            control_point_index_buffer_offset,
+            instance_count,
+            base_instance,
+            buffer,
+            offset,
+            instance_stride,
+        } => command.draw_indexed_patches(
+            patches(
+                number_of_patch_control_points,
+                (patch_start, patch_count),
+                (instance_count, base_instance),
+            )?,
+            rt::PatchIndexBuffers {
+                patches: patch_index_buffer.map(|b| (b.rt(), patch_index_buffer_offset)),
+                control_points: (
+                    control_point_index_buffer.ok_or(NIL)?.rt(),
+                    control_point_index_buffer_offset,
+                ),
+            },
+            factors(buffer, offset, instance_stride)?,
+        )?,
+    }
+    Ok(())
+}
+
+/// The counts of a command's patch draw as rt's: `points` control points a patch, the patches'
+/// start and count, and the instances' count and base.
+fn patches(
+    points: u64,
+    (start, count): (u64, u64),
+    (instances, base): (u64, u64),
+) -> Result<rt::CommandPatches, Stop> {
+    Ok(rt::CommandPatches {
+        number_of_patch_control_points: small(points)?,
+        patch_start: small(start)?,
+        patch_count: small(count)?,
+        instance_count: small(instances)?,
+        base_instance: small(base)?,
+    })
+}
+
+/// The tessellation factors of a command's patch draw as rt's; a nil buffer is Metal's refusal.
+fn factors(
+    buffer: Option<&RtObj<RtBuffer>>,
+    offset: u64,
+    instance_stride: u64,
+) -> Result<rt::CommandFactors<'_>, Stop> {
+    Ok(rt::CommandFactors {
+        buffer: buffer.ok_or(NIL)?.rt(),
+        offset,
+        instance_stride,
+    })
+}
+
+impl IndirectRenderCommand<RtPlatform> for RtIndirectRenderCommand {
+    /// rt's encode of the field `cmd` sets; what is refused of it is counted, and the module's
+    /// docs say what the command holds then.
+    fn encode(&self, cmd: IcbRenderCmd<'_, RtPlatform>) -> RaiseResult<()> {
+        let (sel, draws) = (cmd.selector(), draws(&cmd));
+        let Err(stopped) = encode(&self.0, cmd) else {
+            return Ok(());
+        };
+        report(sel, stopped);
+        // A refused draw leaves none of the command's earlier ones: a draw of no vertices, which
+        // rt has no refusal of.
+        if draws && let Err(error) = self.0.draw_primitives(PrimitiveType::Triangle, 0, 0, 0, 0) {
+            report(sel, Stop::Rt(error));
+        }
+        Ok(())
+    }
+
+    /// Unbuilt: 0 ([`Unbuilt::Icb`]).
+    fn command_type(&self) -> u64 {
+        refuse(Unbuilt::Icb, "getCommandType");
+        0
+    }
+
+    /// Unbuilt: 0 ([`Unbuilt::Icb`]).
+    fn fragment_buffer_address(&self, _index: u64) -> RaiseResult<u64> {
+        refuse(Unbuilt::Icb, "getFragmentBufferAddressAtIndex:");
+        Ok(0)
+    }
+
+    /// Unbuilt: 0 ([`Unbuilt::Icb`]).
+    fn pipeline_state_unique_identifier(&self) -> u64 {
+        refuse(Unbuilt::Icb, "getPipelineStateUniqueIdentifier");
+        0
+    }
+
+    /// Unbuilt: 0 ([`Unbuilt::Icb`]).
+    fn vertex_attribute_stride(&self, _index: u64) -> RaiseResult<u64> {
+        refuse(Unbuilt::Icb, "getVertexAttributeStrideAtIndex:");
+        Ok(0)
+    }
+
+    /// Unbuilt: 0 ([`Unbuilt::Icb`]).
+    fn vertex_buffer_address(&self, _index: u64) -> RaiseResult<u64> {
+        refuse(Unbuilt::Icb, "getVertexBufferAddressAtIndex:");
+        Ok(0)
+    }
+
+    /// NO: no command of rt's holds a barrier.
+    fn has_barrier(&self) -> bool {
+        false
+    }
+
+    /// Unbuilt: nil ([`Unbuilt::Icb`]).
+    fn draw_args(&self) -> Option<DrawArgs> {
+        refuse(Unbuilt::Icb, "drawArguments");
+        None
+    }
+
+    /// Unbuilt: nil ([`Unbuilt::Icb`]).
+    fn draw_indexed_args(&self) -> Option<DrawIndexedArgs> {
+        refuse(Unbuilt::Icb, "drawIndexedArguments");
+        None
+    }
+
+    /// Unbuilt: nil ([`Unbuilt::Icb`]).
+    fn draw_patches_args(&self) -> Option<DrawPatchesArgs> {
+        refuse(Unbuilt::Icb, "drawPatchesArguments");
+        None
+    }
+
+    /// Unbuilt: nil ([`Unbuilt::Icb`]).
+    fn draw_indexed_patches_args(&self) -> Option<DrawIndexedPatchesArgs> {
+        refuse(Unbuilt::Icb, "drawIndexedPatchesArguments");
+        None
+    }
+
+    /// Unbuilt: nil ([`Unbuilt::Icb`]).
+    fn tessellation_factor_args(&self) -> Option<TessellationFactorArgs> {
+        refuse(Unbuilt::Icb, "getTessellationFactorArguments");
+        None
     }
 }
 

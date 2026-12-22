@@ -568,9 +568,7 @@ mod tests {
             .unwrap();
         icb.set_size(9);
         assert_eq!(icb.size(), 9);
-        // The CPU's encodes, which the Vulkan platform answers nil: made as the script answers.
-        p.script()
-            .always("indirectRenderCommandAtIndex:", Step::value(()));
+        // A compute command, which the Vulkan platform answers nil: made as the script answers.
         p.script()
             .always("indirectComputeCommandAtIndex:", Step::value(()));
         let cmd = icb.render_command(0).unwrap().unwrap();
@@ -813,12 +811,12 @@ mod tests {
         );
     }
 
-    /// The CPU's encodes of an indirect command buffer's commands answer nil, their calls still
-    /// sent, and its reset of a range resets nothing, as the Vulkan platform answers them
-    /// (`rt-unbuilt-icb`). Where the script answers a value for one, the command is answered, the
-    /// same for its index, and the reset carried out
+    /// The CPU's take of an indirect command buffer's render command answers the same command for
+    /// its index, and nil past the buffer's commands; its take of a compute command answers nil,
+    /// as the Vulkan platform answers one of its buffers of draws, unless the script answers a
+    /// value for it. A reset of a range resets the commands inside it alone
     #[test]
-    fn an_icbs_cpu_encodes_are_nil_unless_scripted() {
+    fn an_icbs_render_commands_are_answered_and_its_compute_commands_nil_unless_scripted() {
         use crate::core::platform::icb::{
             IcbRenderCmd, IndirectCommandBuffer, IndirectRenderCommand,
         };
@@ -831,26 +829,27 @@ mod tests {
             .new_indirect_command_buffer(&super::icb::made_desc(1, 1), 4, 0)
             .unwrap()
             .unwrap();
-        assert!(icb.render_command(0).unwrap().is_none());
+        assert!(icb.render_command(4).unwrap().is_none(), "past the size");
         assert!(icb.compute_command(1).unwrap().is_none());
         assert_eq!(
             (p.call_log().count(RENDER), p.call_log().count(COMPUTE)),
             (1, 1),
             "both sent"
         );
-        p.script().push_n(RENDER, 2, Step::value(()));
-        let cmd = icb.render_command(0).unwrap().unwrap();
-        cmd.encode(IcbRenderCmd::SetBarrier).unwrap();
+        let [first, second] = [0, 1].map(|i| icb.render_command(i).unwrap().unwrap());
+        for command in [&first, &second] {
+            command.encode(IcbRenderCmd::SetBarrier).unwrap();
+        }
         icb.reset_with_range(0, 1).unwrap();
-        assert_eq!(p.call_log().count(RESET), 1, "the reset sent");
-        assert!(cmd.has_barrier(), "nothing reset");
-        p.script().push(RESET, Step::value(()));
-        icb.reset_with_range(0, 1).unwrap();
-        assert!(!cmd.has_barrier(), "reset as scripted");
+        assert_eq!(p.call_log().count(RESET), 1, "one call");
+        assert!(!first.has_barrier(), "reset");
+        assert!(second.has_barrier(), "outside the range");
         let again = icb.render_command(0).unwrap().unwrap();
-        assert_eq!(again.id(), cmd.id(), "the same command");
+        assert_eq!(again.id(), first.id(), "the same command");
+        p.script().push(RENDER, Step::Nil);
+        assert!(icb.render_command(0).unwrap().is_none(), "as scripted");
         p.script().push(COMPUTE, Step::value(()));
-        assert!(icb.compute_command(1).unwrap().is_some());
+        assert!(icb.compute_command(1).unwrap().is_some(), "as scripted");
     }
 
     /// The Vulkan platform makes no encoder of a command buffer, and records no signal or wait
