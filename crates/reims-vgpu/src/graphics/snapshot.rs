@@ -611,8 +611,8 @@ mod tests {
 
         assert_eq!(encoded.len(), 145);
         for offset in [
-            12usize, 20, 28, 36, 52, 69, 73, 85, 89, 93, 97, 101, 105, 117, 121, 125, 129, 133, 137,
-            141,
+            12usize, 20, 28, 36, 52, 69, 73, 85, 89, 93, 97, 101, 105, 117, 121, 125, 129, 133,
+            137, 141,
         ] {
             let mut bad = encoded.clone();
             bad[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());

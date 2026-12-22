@@ -1123,7 +1123,7 @@ impl Library<FakePlatform> for Fk<kind::Library> {
         for (to, from) in hash.iter_mut().zip(&bytes) {
             *to = *from;
         }
-        hash[24..].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
+        hash[24..].copy_from_slice(&bytes.len().to_le_bytes());
         Some(hash)
     }
 

@@ -42,8 +42,8 @@ use std::time::Duration;
 use reims_vgpu_graphics::wire::{
     RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_EVT_EVENT_SIGNALLED,
     RGFX_EVT_SHARED_EVENT_VALUE, RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_NOT_FOUND,
-    RGFX_STATUS_OK, RgfxEventSignalled, RgfxMsgHeader, RgfxSharedEventCreate, RgfxSharedEventImport,
-    RgfxSharedEventName, RgfxSharedEventUnname, RgfxSharedEventValue,
+    RGFX_STATUS_OK, RgfxEventSignalled, RgfxMsgHeader, RgfxSharedEventCreate,
+    RgfxSharedEventImport, RgfxSharedEventName, RgfxSharedEventUnname, RgfxSharedEventValue,
 };
 use reims_vgpu_vulkan::core::platform::event::SharedEvent as _;
 use reims_vgpu_vulkan::core::platform::{Handle, Platform};
