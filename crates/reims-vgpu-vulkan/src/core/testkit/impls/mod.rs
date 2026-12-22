@@ -776,7 +776,6 @@ mod tests {
             (with(|d| d.command_types = 0xf), 4),
             (with(|d| d.command_types = 3), 4),
             (with(|d| d.command_types = 0x20), 4),
-            (with(|d| d.inherit_pipeline_state = false), 4),
             (with(|d| d.inherit_buffers = true), 4),
             (with(|d| d.max_vertex_buffer_bind_count = 32), 4),
             (with(|d| d.max_fragment_buffer_bind_count = 32), 4),
@@ -789,6 +788,9 @@ mod tests {
         assert_eq!(p.call_log().count(SEL), refused.len(), "every make sent");
         let made = d.new_indirect_command_buffer(&form, 4, 0).unwrap().unwrap();
         assert_eq!(made.size(), 4);
+        let own_states = with(|d| d.inherit_pipeline_state = false);
+        let made = d.new_indirect_command_buffer(&own_states, 4, 0).unwrap();
+        assert!(made.is_some(), "commands of their own states");
         for command_types in [1, 4, 8] {
             let desc = IcbDesc {
                 command_types,

@@ -1,15 +1,16 @@
 //! The rt platform's indirect command buffers ([`RtIcb`]): rt's, of draw commands of one kind or
 //! several (plain, indexed, patch and indexed patch draws) that draw with the executing encoder's
-//! pipeline state and bind their own buffers, or draw with the encoder's (`inheritBuffers`), which
-//! a kernel or a vertex function encodes on the GPU through the buffer's `gpuResourceID`, or the
-//! CPU through its commands ([`RtIndirectRenderCommand`]).
+//! pipeline state (`inheritPipelineState`) or each with the one the CPU set on it, and bind their
+//! own buffers or draw with the encoder's (`inheritBuffers`), which a kernel or a vertex function
+//! encodes on the GPU through the buffer's `gpuResourceID`, or the CPU through its commands
+//! ([`RtIndirectRenderCommand`]).
 //!
 //! - **Its make** (`newIndirectCommandBufferWithDescriptor:maxCommandCount:options:`, [`make`]) is
 //!   rt's, of the descriptor's command types, `inheritPipelineState`, `inheritBuffers` and vertex,
 //!   fragment and kernel buffer bind counts, each count past 32 bits handed to rt as `u32::MAX`,
 //!   which rt refuses as past its own bound. The descriptor's other properties have no field of
-//!   rt's: the commands draw with the executing encoder's render states, whatever the `inherit*`
-//!   properties say, as rt documents an M4's commands do. The options are not read: rt keeps the
+//!   rt's: the commands draw with the executing encoder's other render states, whatever the
+//!   `inherit*` properties say, as rt documents an M4's commands do. The options are not read: rt keeps the
 //!   records in Private memory, which a commit writes the CPU's encodes into. Each of rt's refusals
 //!   answers nil, counted under its kind (`rt-refused-gap` for `Gap::IndirectCommandBuffers`, its
 //!   kind named in the boot diagnostics, `IndirectCommandBuffers-<kind>`, and in the first line of
@@ -18,14 +19,16 @@
 //!   descriptor's types in hex (`command types 0x80`; `super::diag::TypedCause`),
 //!   `TessellationStages` for patch draws alone on a device whose executions do not run the
 //!   tessellation stages (a buffer of other draws too is refused at an execution of patches there),
-//!   `CommandPipelines` for commands that set their own pipeline state, `BindCount` past 31 vertex
-//!   or fragment buffers, and `Capacity` for no commands or more than the device runs in one
-//!   execution. A descriptor of a resource index (`setResourceIndex:`) is unbuilt
+//!   `BindCount` past 31 vertex or fragment buffers, and `Capacity` for no commands or more than the
+//!   device runs in one execution. A descriptor of a resource index (`setResourceIndex:`) is unbuilt
 //!   ([`Unbuilt::Icb`]): nil, counted.
 //! - **Its memory.** Its records lie in a block the host took for them where a VM can be suspended
 //!   ([`length`]), so that a later process takes them again at their address, and in rt's own
 //!   elsewhere. A command's words name buffers by their addresses, and a slot no encode bound by
-//!   the address of the device's zeros, which the host has rt take again too.
+//!   the address of the device's zeros, which the host has rt take again too. No record holds a
+//!   command's own pipeline state, which rt keeps on the CPU, so a buffer of commands that set
+//!   theirs lies in rt's own memory everywhere, which no later process takes again: a VM isn't
+//!   suspended while its guest holds one.
 //! - **Its answers.** `gpuResourceID` is rt's, the device address of the records' header: the
 //!   guest's argument encoder writes it into an argument buffer's `command_buffer` member, and a
 //!   shader's encodes reach the records through it. `size` is rt's, the command count asked;
@@ -38,17 +41,28 @@
 //!   after the call. A draw draws triangles alone: one of another primitive type is rt's gap
 //!   (`IndirectCommandBuffers-Primitives`), and a draw that is refused leaves its command drawing
 //!   nothing, not what it drew before. The rest of what is refused leaves the command as it was: a
-//!   buffer index past the descriptor's bind count, a value past 32 bits, and a pipeline state,
-//!   which every buffer of rt's takes from the executing encoder, are Metal's refusals.
+//!   buffer index past the descriptor's bind count, a value past 32 bits, a nil pipeline state and
+//!   one set on a command that inherits the encoder's are Metal's refusals; a pipeline state made
+//!   without `supportIndirectCommandBuffers` is rt's gap (`IndirectCommandBuffers-UnflaggedState`),
+//!   and so is another state than the command has while a command buffer that executes or copies
+//!   it isn't committed yet (`IndirectCommandBuffers-StateAfterExecution`), where Metal draws with
+//!   the state the command has as the GPU reaches it.
 //!   `indirectComputeCommandAtIndex:` answers nil, Metal's refusal: every buffer of rt's holds
 //!   draws alone.
 //! - **Its executions and blits.** A render encoder's executions are rt's, of a range the CPU gives
 //!   and of one a buffer holds (`super::render`); a blit's reset, optimize and copy between buffers
-//!   are rt's ([`copy`]; a copy only between buffers of the same vertex and fragment bind counts,
-//!   Metal's refusal of others), and so is a synchronize of the buffer, which records nothing
+//!   are rt's ([`copy`]; a copy only between buffers of the same vertex and fragment bind counts
+//!   whose commands both inherit the pipeline state or both set theirs, Metal's refusal of
+//!   others), and so is a synchronize of the buffer, which records nothing
 //!   (`super::blit`); a `useResource:` of it is rt's, the command buffer keeping its records until
 //!   it retires (`super::compute`'s `declared`). Every buffer of rt's holds draws alone, so a
 //!   compute encoder's execution of one is Metal's refusal, counted (`rt-refused-metal`).
+//! - **Its commands' own pipeline states.** An execution of a buffer made without
+//!   `inheritPipelineState` needs no state of the encoder's and leaves it the one it has. rt runs
+//!   it as one execution for each run of neighbouring commands of one state, where Metal runs one.
+//!   A function that copies render commands (`copy_command`) runs in no draw or dispatch while such
+//!   a buffer lives on the device, as rt can't know which command's state it copies: rt's gap
+//!   (`IndirectCommandBuffers-CommandCopies`), nothing encoded.
 //! - **The commands' slots.** An execution of a pipeline state carries each buffer slot its
 //!   vertex and fragment functions read below the buffer's bind counts as a slot word of rt's
 //!   push range, which the two functions share, 256 bytes on every device: a command of more
@@ -104,6 +118,8 @@ pub struct RtIcb {
     unique_identifier: u64,
     /// What a refused execution's first line names of it ([`ExecutionDetail`]).
     detail: ExecutionDetail,
+    /// Whether its commands draw with the executing encoder's pipeline state.
+    inherits_state: bool,
 }
 
 impl RtIcb {
@@ -116,6 +132,12 @@ impl RtIcb {
     /// refusals of one.
     pub(super) fn detail(&self) -> &ExecutionDetail {
         &self.detail
+    }
+
+    /// Whether its commands draw with the executing encoder's pipeline state
+    /// (`inheritPipelineState`), else each with its own.
+    pub(super) fn inherits_state(&self) -> bool {
+        self.inherits_state
     }
 }
 
@@ -232,9 +254,11 @@ fn described(desc: &IcbDesc) -> rt::IndirectCommandBufferDescriptor {
 }
 
 /// The bytes the records of `max_count` commands of `desc` take in a block of the host's (rt's
-/// `indirect_command_buffer_size_and_align`); `None` where rt makes no such buffer.
+/// `indirect_command_buffer_size_and_align`); `None` where rt makes no such buffer, and for one
+/// whose commands set their own pipeline states, which the records don't hold: its block's bytes
+/// wouldn't make it again.
 pub(super) fn length(device: &RtDevice, desc: &IcbDesc, max_count: u64) -> Option<u64> {
-    if desc.resource_index.is_some() {
+    if desc.resource_index.is_some() || !desc.inherit_pipeline_state {
         return None;
     }
     let taken =
@@ -272,6 +296,7 @@ pub(super) fn make(device: &RtDevice, desc: &IcbDesc, max_count: u64) -> Option<
             rt: made,
             unique_identifier: next_identifier(),
             detail,
+            inherits_state: d.inherit_pipeline_state,
         })),
         Err(error) => {
             rt_refused_create(MAKE, &error);
@@ -382,10 +407,8 @@ fn encode(
         IcbRenderCmd::ClearBarrier => {}
         IcbRenderCmd::SetBarrier => return Err(Stop::Unbuilt(Unbuilt::Icb)),
         IcbRenderCmd::Reset => command.reset(),
-        IcbRenderCmd::SetRenderPipelineState { .. } => {
-            return Err(Stop::Metal(
-                "a pipeline state of a command that inherits the encoder's",
-            ));
+        IcbRenderCmd::SetRenderPipelineState { pipeline_state } => {
+            command.set_render_pipeline_state(pipeline_state.ok_or(NIL)?.rt())?;
         }
         IcbRenderCmd::SetVertexBuffer {
             buffer,

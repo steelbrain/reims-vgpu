@@ -1051,9 +1051,11 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         )
     }
 
-    /// Where the Vulkan platform makes the buffer, 64 bytes a command.
+    /// Where the Vulkan platform makes the buffer in a block, 64 bytes a command: none for one
+    /// whose commands set their own pipeline states.
     fn indirect_command_buffer_length(&self, desc: &IcbDesc, max_count: u64) -> Option<u64> {
-        (!super::icb::the_platform_refuses(desc, max_count)).then(|| max_count.saturating_mul(64))
+        let refused = super::icb::the_platform_refuses(desc, max_count);
+        (!refused && desc.inherit_pipeline_state).then(|| max_count.saturating_mul(64))
     }
 
     /// The value's resource index is forced when its flag is set.

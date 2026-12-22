@@ -416,6 +416,14 @@
 //! [`INDIRECT_EXECUTION_COMMANDS_CODE`], so a host's line says how many executions its draws took
 //! and how many commands they reached; no count of the library's own is kept.
 //!
+//! **Its tests of texture buffers for a declared heap alone.** Where the device holds some
+//! format's texture buffer as words, a function that reaches one through an argument buffer has a
+//! twin that tests each one it reads, and a draw or dispatch runs the twin where such a texture
+//! buffer lives, or where its encoder declared a heap (`useHeap:`), in which one may be made after
+//! it is encoded. The test costs GPU time. rt counts those that ran the twin for the heap alone
+//! (`Metrics::heap_word_runs`), and the counts line carries them, [`HEAP_WORD_RUNS_CODE`], so a
+//! host's line says whether a guest pays it for nothing.
+//!
 //! **Its Direct3D 11 planes' hand-overs.** On Windows, each submission whose command buffers keep
 //! a plane of a Direct3D 11 surface (`super::d3d11_surface`), or whose uploads copy into or out of
 //! one, acquires those planes from `VK_QUEUE_FAMILY_EXTERNAL` in a command buffer of rt's own
@@ -1359,6 +1367,11 @@ pub const INDIRECT_EXECUTIONS_CODE: &str = "rt-indirect-executions";
 /// counts line ([`fold_metrics`]).
 pub const INDIRECT_EXECUTION_COMMANDS_CODE: &str = "rt-indirect-execution-commands";
 
+/// The code of the draws and dispatches that tested the texture buffers their functions reach
+/// through argument buffers for one held as words only because their encoder had declared a heap
+/// (`Metrics::heap_word_runs`), an amount on the counts line ([`fold_metrics`]).
+pub const HEAP_WORD_RUNS_CODE: &str = "rt-heap-word-runs";
+
 /// The code of the most bytes of preprocess regions that executions of indirect command buffers
 /// held at a look (`Gauges::preprocess_used_bytes`, [`note_gauges`]).
 pub const PREPROCESS_USED_MOST_CODE: &str = "rt-preprocess-used-bytes-most";
@@ -1543,7 +1556,7 @@ const UNKEPT_KIND_METRICS: usize = 16;
 /// during frees and their time, the tiled textures' fills and their bytes, the over-copies of the
 /// copy-ins and those draws took for rows, and the rows' contents, their time, those no dispatch
 /// runs and the dispatches that reached rows.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 139;
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 140;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
@@ -1580,7 +1593,7 @@ static OVER_COPY_KINDS_LOGGED: crate::core::sync::Mutex<Vec<rt::OverCopyKind>> =
 /// feedback loop, its draws' reads of them in place on a device without it and its in-pass barriers
 /// before those, and its copies into the attachments' shadows on a device without it, its draws of
 /// stencil output by bits, its executions of indirect command buffers and the commands they named,
-/// its states' finishes and their waits, its over-copies of a kind rt kept
+/// its draws and dispatches that tested texture buffers for a declared heap alone, its states' finishes and their waits, its over-copies of a kind rt kept
 /// none of, its flushes and invalidates of Shared memory, its restoring makes and their waits,
 /// its allocations' retries and those that made the allocation, its idle frees by their idle
 /// age, its Private allocations made again after them, its idle frees by their cause, its submit
@@ -2072,7 +2085,8 @@ fn over_copy_kind_line(
 /// ([`ATTACHMENT_READ_COPY_BYTES_CODE`]), the draws of stencil output by bits
 /// ([`STENCIL_BIT_DRAWS_CODE`]), the executions of indirect command buffers
 /// ([`INDIRECT_EXECUTIONS_CODE`]) and the commands their ranges named
-/// ([`INDIRECT_EXECUTION_COMMANDS_CODE`]), the main pipelines the states' finishes made
+/// ([`INDIRECT_EXECUTION_COMMANDS_CODE`]), the draws and dispatches that tested texture buffers for
+/// a declared heap alone ([`HEAP_WORD_RUNS_CODE`]), the main pipelines the states' finishes made
 /// ([`FINISHED_PIPELINES_CODE`]) and their nanoseconds ([`FINISHED_PIPELINE_NS_CODE`]), the
 /// first-use waits for an unfinished main pipeline ([`UNFINISHED_WAITS_CODE`]) and their
 /// nanoseconds ([`UNFINISHED_WAIT_NS_CODE`]), the over-copies of a kind rt kept none of
@@ -2211,6 +2225,7 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
             INDIRECT_EXECUTION_COMMANDS_CODE,
             m.indirect_execution_commands,
         ),
+        (HEAP_WORD_RUNS_CODE, m.heap_word_runs),
         (FINISHED_PIPELINES_CODE, m.finished_pipelines),
         (FINISHED_PIPELINE_NS_CODE, m.finished_pipeline_nanos),
         (UNFINISHED_WAITS_CODE, m.first_use_unfinished_waits),
@@ -4771,6 +4786,7 @@ mod tests {
             STENCIL_BIT_DRAWS_CODE,
             INDIRECT_EXECUTIONS_CODE,
             INDIRECT_EXECUTION_COMMANDS_CODE,
+            HEAP_WORD_RUNS_CODE,
             FINISHED_PIPELINES_CODE,
             FINISHED_PIPELINE_NS_CODE,
             UNFINISHED_WAITS_CODE,
@@ -4895,6 +4911,7 @@ mod tests {
         m.stencil_bit_draws = 8;
         m.indirect_executions = 4;
         m.indirect_execution_commands = 96;
+        m.heap_word_runs = 7;
         m.finished_pipelines = 2;
         m.finished_pipeline_nanos = 12_000_000;
         m.first_use_unfinished_waits = 1;
@@ -5006,6 +5023,7 @@ mod tests {
         m.stencil_bit_draws = 8 + 16;
         m.indirect_executions = 4 + 6;
         m.indirect_execution_commands = 96 + 150;
+        m.heap_word_runs = 7 + 11;
         m.finished_pipelines = 5;
         m.finished_pipeline_nanos = 12_000_000 + 6_750_000;
         m.first_use_unfinished_waits = 3;
@@ -5072,7 +5090,7 @@ mod tests {
                 98_304, 9, 4, 4_250_000, 6, 28_500_000, 5, 2, 3, 1, 2, 3, 9_000, 2, 3, 1, 7, 5, 11,
                 2, 10, 4, 14_745_600, 5, 41_472_000, 3, 24_883_200, 3, 6, 13, 9, 4, 12, 5, 8, 6,
                 19, 21, 17, 5, 10, 3, 3_145_728, 2_359_296, 786_432, 1_572_864, 786_432, 786_432,
-                24, 10, 246, 5, 18_750_000, 3, 1_300_000, 6, 1, 1, 2, 1, 1, 25, 102_400, 10,
+                24, 10, 246, 18, 5, 18_750_000, 3, 1_300_000, 6, 1, 1, 2, 1, 1, 25, 102_400, 10,
                 20_480, 1, 5, 1_500_000, 10_000_000, 7, 2, 7_000_000, 7, 3, 5, 3_300, 30, 5, 1, 6,
                 3_150, 3_310, 20, 2, 1, 12, 65, 9, 9, 10, 3, 3, 1, 1, 1, 5, 1, 8, 6, 8192, 4096, 3,
                 64_000_000, 3, 3, 1_300_000, 3, 1, 43_000_000, 220_000, 57_500_000, 3, 51_800_000

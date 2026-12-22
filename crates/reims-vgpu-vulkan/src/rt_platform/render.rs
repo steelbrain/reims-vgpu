@@ -43,16 +43,18 @@
 //!   keep the stride with the binding: a layout of `MTLBufferLayoutStrideDynamic` at the slot
 //!   draws at it, and a layout of a stride of its own at its own, as Metal draws. A plain bind of
 //!   the slot binds a stride of 0 for such a layout, as an M3 Max reads it (metal2vulkan's case
-//!   `vertex-stride-plain-binds`). A fixed-function draw at a stride Vulkan's vertex input does
-//!   not fetch at (past the device's `maxVertexInputBindingStride`, not a multiple of an
-//!   attribute's component size, or other than 0 below where an attribute ends) is rt's gap
-//!   (`DrawKind::VertexStride`), where Metal draws it.
+//!   `vertex-stride-plain-binds`). At a stride Vulkan's vertex input does not fetch at (past the
+//!   device's `maxVertexInputBindingStride`, not a multiple of an attribute's component size, or
+//!   other than 0 below where an attribute ends), rt draws through a twin of the state that fetches
+//!   its attributes in the vertex function, made at the first such draw.
 //! - **Executions of an indirect command buffer** (`executeCommandsInBuffer:withRange:`, and
 //!   `executeCommandsInBuffer:indirectBuffer:indirectBufferOffset:` of a range the GPU reads from
 //!   the buffer as the execution runs) are rt's (`super::icb`): each command draws with the
-//!   encoder's pipeline state and render states and the buffers the command's encoding bound, and
-//!   the command buffer keeps the buffer's records, and a range buffer, until it retires. Without
-//!   a pipeline state set it is Metal's refusal, as a draw is; rt refuses a range past the
+//!   encoder's pipeline state, or its own where the buffer was made without
+//!   `inheritPipelineState`, with the encoder's render states and the buffers the command's
+//!   encoding bound, and the command buffer keeps the buffer's records, and a range buffer, until
+//!   it retires. Without a pipeline state set, an execution of commands that inherit it is Metal's
+//!   refusal, as a draw is; rt refuses a range past the
 //!   buffer's commands and a range buffer's offset that is not a multiple of 4 or without 8
 //!   bytes after it (`Refusal::CommandRange`), counted (`rt-refused-metal`), and a state made
 //!   without `supportIndirectCommandBuffers` or one whose commands carry more buffer slots than
@@ -675,7 +677,9 @@ impl RtRenderEncoder {
                 indirect_range_buffer,
                 indirect_buffer_offset,
             } => {
-                set(*pipeline)?;
+                if indirect_commandbuffer.inherits_state() {
+                    set(*pipeline)?;
+                }
                 let (commands, ranges) = (indirect_commandbuffer.rt(), indirect_range_buffer.rt());
                 e.execute_commands_in_buffer_with_range(commands, ranges, indirect_buffer_offset)?;
             }
@@ -683,7 +687,9 @@ impl RtRenderEncoder {
                 indirect_command_buffer,
                 execution_range,
             } => {
-                set(*pipeline)?;
+                if indirect_command_buffer.inherits_state() {
+                    set(*pipeline)?;
+                }
                 let range = super::icb::commands(execution_range)?;
                 e.execute_commands_in_buffer(indirect_command_buffer.rt(), range)?;
             }
@@ -4477,6 +4483,16 @@ mod tests {
     /// The state of `vertex` and `icb_fragment` on `device` into one `RGBA8Unorm` colour
     /// attachment, made for indirect command buffers where `flagged`.
     fn icb_state(device: &RtObj<RtDevice>, vertex: &str, flagged: bool) -> RtObj<RtRenderPipeline> {
+        icb_state_writing(device, vertex, flagged, 0xf)
+    }
+
+    /// [`icb_state`], its attachment's colour write mask `write_mask`.
+    fn icb_state_writing(
+        device: &RtObj<RtDevice>,
+        vertex: &str,
+        flagged: bool,
+        write_mask: u64,
+    ) -> RtObj<RtRenderPipeline> {
         let vertex = function(device, ICB, vertex);
         let fragment = function(device, ICB, "icb_fragment");
         let mut desc = FullRenderPipelineDesc::new(&vertex, Some(&fragment));
@@ -4484,6 +4500,7 @@ mod tests {
             0,
             ColorAttachmentDesc {
                 pixel_format: 70,
+                write_mask,
                 ..ColorAttachmentDesc::default()
             },
         )];
@@ -4605,8 +4622,7 @@ mod tests {
     /// range past the commands, a range buffer's offset off a multiple of 4 or without 8 bytes
     /// after it, and an execution with no pipeline state set or in a compute encoder are Metal's
     /// refusals; a state made without `supportIndirectCommandBuffers` and a buffer of draws and
-    /// dispatches together, of commands that set their own pipeline state, of 32 vertex buffers or
-    /// of no commands are rt's gaps; a buffer of a resource index is unbuilt; each is counted and
+    /// dispatches together, of 32 vertex buffers or of no commands are rt's gaps; a buffer of a resource index is unbuilt; each is counted and
     /// draws or makes nothing. Where rt runs no commands on the device the make answers nil, rt's
     /// gap, which the test prints and stops at.
     #[test]
@@ -4643,8 +4659,8 @@ mod tests {
         let other = make(&icb_desc(1), 1).expect("a second buffer");
         assert!(other.unique_identifier() > icb.unique_identifier());
 
-        // Plain draws alone are made, and so are plain and indexed draws together. Plain draws
-        // and dispatches together, commands that set their own pipeline state, 32 vertex buffers
+        // Plain draws alone are made, and so are plain and indexed draws together, and commands
+        // that set their own pipeline state. Plain draws and dispatches together, 32 vertex buffers
         // and no commands: rt's gaps. A resource index: unbuilt.
         let plain = IcbDesc {
             command_types: 1,
@@ -4669,12 +4685,13 @@ mod tests {
             resource_index: Some(0),
             ..icb_desc(1)
         };
-        for (desc, count) in [(&drawing, 2), (&own_states, 2), (&icb_desc(32), 2)] {
+        assert_eq!(make(&own_states, 2).expect("their own states").size(), 2);
+        for (desc, count) in [(&drawing, 2), (&icb_desc(32), 2)] {
             assert!(make(desc, count).is_none());
         }
         assert!(make(&icb_desc(1), 0).is_none());
         assert!(make(&indexed, 2).is_none());
-        assert_eq!(counted(gap), before.1 + 4);
+        assert_eq!(counted(gap), before.1 + 3);
         assert_eq!(counted(unbuilt), before.2 + 1);
 
         let target = device.new_texture(
@@ -4739,7 +4756,7 @@ mod tests {
         // rt's gap: a state made without `supportIndirectCommandBuffers`.
         let unflagged = &icb_state(&device, "icb_vertex", false);
         assert_eq!(drawn(executed(unflagged, &icb, (0, 2))), every(red));
-        assert_eq!(counted(gap), before.1 + 5);
+        assert_eq!(counted(gap), before.1 + 4);
 
         // A blit's reset of command 1, an optimize and a synchronize: command 0 draws alone.
         let blit = |cmds: Vec<BlitCmd<'_, RtPlatform>>| {
@@ -4815,7 +4832,7 @@ mod tests {
         assert_eq!(commands.wait_until_completed(on), Ok(()));
         assert_eq!(commands.status(), done);
         assert_eq!(counted(metal), before.0 + 7);
-        assert_eq!(counted(gap), before.1 + 5);
+        assert_eq!(counted(gap), before.1 + 4);
     }
 
     /// A blit's copy of commands from one indirect command buffer to another is rt's
@@ -5411,6 +5428,201 @@ mod tests {
         encoded_by_cpu(icb, 2, [strided(16)]);
         assert_eq!(drawn(2, 1), red);
         assert_eq!(since(), [metal, 2, 2]);
+    }
+
+    /// The commands of an indirect command buffer made without `inheritPipelineState` draw each
+    /// with the pipeline state the CPU set on it, in an encoder that has none set or another,
+    /// which later draws keep: a command given another state draws with it in the next command
+    /// buffer, a reset one draws nothing until it is encoded again, and a blit's copy carries the
+    /// state to a buffer of the same kind. Refused, each counted, the command left as it was: a nil
+    /// state (Metal's) and one made without `supportIndirectCommandBuffers` (rt's gap); and a copy
+    /// into a buffer whose commands inherit theirs, which copies nothing (Metal's). Its records
+    /// lie in no block of the host's, as a load would make it again without the states. Where rt
+    /// makes no indirect command buffer on the device, the test prints so and stops.
+    #[test]
+    fn indirect_commands_draw_with_their_own_states_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let made = || {
+            let made = queue.command_buffer(on).expect("never a raise");
+            made.expect("a command buffer")
+        };
+        if !makes_commands(&device) {
+            return;
+        }
+        let inheriting = IcbDesc {
+            command_types: 1,
+            ..icb_desc(1)
+        };
+        let own = IcbDesc {
+            inherit_pipeline_state: false,
+            ..inheriting
+        };
+        assert_eq!(device.indirect_command_buffer_length(&own, 3), None);
+        assert!(
+            device
+                .indirect_command_buffer_length(&inheriting, 3)
+                .is_some()
+        );
+        let make = |desc: &IcbDesc| {
+            let made = device.new_indirect_command_buffer(desc, 3, 0);
+            made.expect("never a raise").expect("a buffer of the draws")
+        };
+        let (icb, copied, inherits) = (&make(&own), &make(&own), &make(&inheriting));
+        let target = device.new_texture(
+            on,
+            &platform.texture_descriptor(&TextureDesc {
+                width: 4,
+                height: 4,
+                usage: 5,
+                ..TextureDesc::default()
+            }),
+        );
+        let target = target.expect("never a raise").expect("a render target");
+        // The colour `cmds` leave on the whole target, in a pass that clears it to opaque red.
+        let drawn = |cmds: Vec<RenderCmd<'_, RtPlatform>>| {
+            assert_eq!(
+                run(&made(), &pass(&target, 2), cmds),
+                CommandBufferStatus::COMPLETED
+            );
+            let mut texels = [0u8; 64];
+            target.read_pixels(&mut texels, 16);
+            let first = [texels[0], texels[1], texels[2], texels[3]];
+            assert!(texels.chunks(4).all(|texel| texel == first), "{texels:?}");
+            first
+        };
+        // An execution alone, in an encoder with no state set.
+        fn alone(icb: &RtObj<RtIcb>, at: u64, count: u64) -> Vec<RenderCmd<'_, RtPlatform>> {
+            vec![RenderCmd::ExecuteCommandsInBuffer {
+                indirect_command_buffer: icb,
+                execution_range: NsRange::new(at, count),
+            }]
+        }
+        let (red, green, blue) = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]);
+        let (magenta, cyan) = ([255, 0, 255, 255], [0, 255, 255, 255]);
+        let codes = [RtRefusal::Refused.code(), RtRefusal::Gap.code()];
+        let start = codes.map(counted);
+        // How many of Metal's refusals and rt's gaps were counted since `start`.
+        let since = || -> [u64; 2] { std::array::from_fn(|i| counted(codes[i]) - start[i]) };
+
+        // Every channel written, and blue alone (`MTLColorWriteMaskBlue`).
+        let every = &icb_state(&device, "icb_vertex", true);
+        let blues = &icb_state_writing(&device, "icb_vertex", true, 2);
+        let unflagged = &icb_state(&device, "icb_vertex", false);
+        let floats =
+            |values: &[f32]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
+        let corners = [
+            -1.0, -1.0, 0.0, 1.0, 3.0, -1.0, 0.0, 1.0, -1.0, 3.0, 0.0, 1.0,
+        ];
+        let positions = &shared(&device, &floats(&corners));
+        let colours = [0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0];
+        let colours = &shared(&device, &floats(&colours));
+        let of = |state| IcbRenderCmd::SetRenderPipelineState {
+            pipeline_state: Some(state),
+        };
+        // A triangle over the target, green at byte 0 and blue at byte 16.
+        let encode = |index: u64, state, offset: u64| {
+            let cmds = [
+                of(state),
+                IcbRenderCmd::SetVertexBuffer {
+                    buffer: Some(positions),
+                    offset: 0,
+                    index: 0,
+                },
+                IcbRenderCmd::SetFragmentBuffer {
+                    buffer: Some(colours),
+                    offset,
+                    index: 0,
+                },
+                IcbRenderCmd::DrawPrimitives {
+                    primitive_type: TRIANGLE,
+                    vertex_start: 0,
+                    vertex_count: 3,
+                    instance_count: 1,
+                    base_instance: 0,
+                },
+            ];
+            encoded_by_cpu(icb, index, cmds);
+        };
+
+        // Green over every channel, then blue over the blue one, each alone and both in order.
+        encode(0, every, 0);
+        encode(1, blues, 16);
+        assert_eq!(drawn(alone(icb, 0, 1)), green);
+        assert_eq!(drawn(alone(icb, 1, 1)), magenta);
+        assert_eq!(drawn(alone(icb, 0, 3)), cyan);
+        // The encoder's own state is not the commands', and draws after them as before: the
+        // inheriting buffer's blue over the blue channel.
+        let command = [
+            IcbRenderCmd::SetVertexBuffer {
+                buffer: Some(positions),
+                offset: 0,
+                index: 0,
+            },
+            IcbRenderCmd::SetFragmentBuffer {
+                buffer: Some(colours),
+                offset: 16,
+                index: 0,
+            },
+            IcbRenderCmd::DrawPrimitives {
+                primitive_type: TRIANGLE,
+                vertex_start: 0,
+                vertex_count: 3,
+                instance_count: 1,
+                base_instance: 0,
+            },
+        ];
+        encoded_by_cpu(inherits, 0, command);
+        assert_eq!(drawn(executed(blues, icb, (0, 1))), green);
+        let mut both = executed(blues, icb, (0, 1));
+        both.extend(alone(inherits, 0, 1));
+        assert_eq!(drawn(both), cyan);
+        // Another state for command 1; then command 0 reset, and encoded again.
+        encoded_by_cpu(icb, 1, [of(every)]);
+        assert_eq!(drawn(alone(icb, 1, 1)), blue);
+        encoded_by_cpu(icb, 0, [IcbRenderCmd::Reset]);
+        assert_eq!(drawn(alone(icb, 0, 1)), red);
+        encode(0, blues, 16);
+        assert_eq!(drawn(alone(icb, 0, 1)), magenta);
+        assert_eq!(since(), [0, 0], "nothing refused");
+
+        // A nil state, and one that executes no commands: command 0 draws as before.
+        let nil = IcbRenderCmd::SetRenderPipelineState {
+            pipeline_state: None,
+        };
+        encoded_by_cpu(icb, 0, [nil]);
+        assert_eq!(since(), [1, 0]);
+        encoded_by_cpu(icb, 0, [of(unflagged)]);
+        assert_eq!(since(), [1, 1]);
+        assert_eq!(drawn(alone(icb, 0, 1)), magenta);
+
+        // A copy of commands 0 and 1 over 1 and 2 of the other buffer; one into the inheriting
+        // buffer, whose command draws as before.
+        let copy = |destination| {
+            let commands = made();
+            let encoder = commands.blit_encoder(on).expect("never a raise");
+            let encoder = encoder.expect("a blit encoder");
+            let cmd = BlitCmd::CopyIndirectCommandBuffer {
+                source: icb,
+                source_range: NsRange::new(0, 2),
+                destination,
+                destination_index: 1,
+            };
+            let recorded = encoder.encode(on, cmd).expect("never a raise").recorded();
+            let end = encoder.encode(on, BlitCmd::EndEncoding);
+            assert_eq!(end, Ok(Encoded::RECORDED));
+            assert_eq!(commands.commit(on), Ok(()));
+            assert_eq!(commands.wait_until_completed(on), Ok(()));
+            recorded
+        };
+        assert!(copy(copied));
+        let each = [0, 1, 2].map(|at| drawn(alone(copied, at, 1)));
+        assert_eq!(each, [red, magenta, blue]);
+        assert!(!copy(inherits));
+        assert_eq!(since(), [2, 1]);
+        assert_eq!(drawn(executed(every, inherits, (0, 3))), blue);
     }
 
     /// The CPU's encodes of patch and indexed patch draws draw what the same draws in an encoder

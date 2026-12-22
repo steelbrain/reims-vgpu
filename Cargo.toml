@@ -38,11 +38,11 @@ reims-vgpu-wireless = { path = "crates/reims-vgpu-wireless" }
 reims-vgpu-video = { path = "crates/reims-vgpu-video" }
 # metal2vulkan's Metal types, for the Metal enums and descriptor values the runtime's calls take,
 # from metal2vulkan's public repository at the commit both name.
-metal2vulkan = { git = "https://github.com/steelbrain/metal2vulkan", rev = "e3cf295bd946209666734f3825a6bb2e7b582968" }
+metal2vulkan = { git = "https://github.com/steelbrain/metal2vulkan", rev = "89fcf9de58612bc534f8f3678a1e83894cce4614" }
 # The Vulkan platform's runtime (architecture D1), metal2vulkan-runtime: a Metal-shaped API on
 # Vulkan, one path for every device, under reims-vgpu-vulkan's `rt_platform` and `seam` and
 # reims-vgpu's `pool::rt_blocks`.
-metal2vulkan-runtime = { git = "https://github.com/steelbrain/metal2vulkan", rev = "e3cf295bd946209666734f3825a6bb2e7b582968" }
+metal2vulkan-runtime = { git = "https://github.com/steelbrain/metal2vulkan", rev = "89fcf9de58612bc534f8f3678a1e83894cce4614" }
 # The hashes of the Vulkan platform's metallib sources (reims-vgpu-vulkan/build.rs).
 sha2 = "0.10.9"
 # A display window's swapchain on Linux (reims-vgpu-vulkan/src/swapchain.rs), at the runtime's

@@ -32,14 +32,12 @@ const MOST_BINDS: u64 = 31;
 /// Whether the Vulkan platform refuses an indirect command buffer of `desc` and `max_count`
 /// commands, its make answering nil (`rt_platform/icb.rs`): one of a resource index, of command
 /// types other than one draw kind alone (plain, indexed, patch or indexed patch draws), of
-/// commands that set their own pipeline state or draw with the encoder's buffers, of more than 31
-/// vertex or fragment buffers, or of no commands. The fake answers as a device whose executions
-/// run the tessellation stages, which makes the patch kinds; the device's bound on the count is
-/// not modelled.
+/// commands that draw with the encoder's buffers, of more than 31 vertex or fragment buffers, or
+/// of no commands. The fake answers as a device whose executions run the tessellation stages,
+/// which makes the patch kinds; the device's bound on the count is not modelled.
 pub fn the_platform_refuses(desc: &IcbDesc, max_count: u64) -> bool {
     desc.resource_index.is_some()
         || !DRAW_KINDS.contains(&desc.command_types)
-        || !desc.inherit_pipeline_state
         || desc.inherit_buffers
         || desc.max_vertex_buffer_bind_count > MOST_BINDS
         || desc.max_fragment_buffer_bind_count > MOST_BINDS

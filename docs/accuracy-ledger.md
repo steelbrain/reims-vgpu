@@ -78,7 +78,7 @@ many times. The pieces, by code:
 | `rt-unbuilt-blit` | a texture fill with a colour, a buffer fill with a 4-byte pattern of more than one byte value, copies between textures with blit options, and copies between a buffer and a texture with blit options other than one plane of depth and stencil: nothing encoded |
 | `rt-unbuilt-render-pass` | imageblock and threadgroup memory lengths, tile sizes and sample positions of a render pass: the pass renders without them. rt's pass renders its samples at Vulkan's standard locations, which are Metal's default positions of 1, 2 and 4 samples (measured on the M3 Max, macOS 27, `guest/bundle/tools/samplepos_probe.m`), so a set of positions equal to Metal's defaults of their count renders as Metal's does and counts nothing; a set that differs from them, and a set of any other count, whose defaults are not measured, is counted, the process's first line of the code, where such a set writes it, naming the set's count and each position (`rt_platform/descriptor.rs`) |
 | `rt-unbuilt-rate-map` | rasterization rate maps: a layer's creation answers nil. The device answers no layer count on rt and offers no `RATE_MAPS` (`rt_platform::answers`, `device_info::makes_rate_maps`), so a guest's map is nil in the guest and reaches no create |
-| `rt-unbuilt-icb` | what of indirect command buffers is not built (`rt_platform/icb.rs`): a barrier the CPU sets on a command (`setBarrier`), without which the command draws; a vertex buffer the CPU binds a command with an attribute stride other than the static one, its slot bound to nothing; a command's private getters, 0 or nil; a descriptor of a resource index, nil; and the reservation of their resource indices (type 5), nothing reserved. The buffers themselves, their commands the GPU or the CPU encodes, executions, resets and blit copies are rt's |
+| `rt-unbuilt-icb` | what of indirect command buffers is not built (`rt_platform/icb.rs`): a barrier the CPU sets on a command (`setBarrier`), without which the command draws; a vertex buffer the CPU binds a command with an attribute stride other than the static one, its slot bound to nothing; a command's private getters, 0 or nil; a descriptor of a resource index, nil; and the reservation of their resource indices (type 5), nothing reserved. The buffers themselves, their commands the GPU or the CPU encodes, the pipeline states the CPU sets on commands that inherit none, executions, resets and blit copies are rt's. Of a command that sets its own state, two are rt's gaps (`rt-refused-gap`): another state for it while a command buffer that executes or copies it isn't committed yet, where Metal draws with the state it has as the GPU reaches it (`IndirectCommandBuffers-StateAfterExecution`), and a draw or dispatch of a function that copies render commands while a buffer of such commands lives (`IndirectCommandBuffers-CommandCopies`). No record holds the state, so a VM isn't suspended while its guest holds such a buffer |
 | `rt-unbuilt-dynamic-library` | dynamic libraries (`newDynamicLibrary:error:`): nil |
 | `rt-unbuilt-resource-type` | a reservation of resource indices of a type other than 0, 1 and 5: nothing reserved |
 
@@ -151,6 +151,11 @@ fetched at the stride its buffer's bind gives; a bind without a stride binds rt'
 as an M3 Max read it (measured: metal2vulkan's probe `dynamic_stride_plain_binds`), where Metal
 documents no answer. An indexed step is fetched
 at any step rate as an M3 Max reads it (measured: metal2vulkan's case `stage-in-region-clamps`).
+A draw through a viewport of a negative width, or one larger or further off than Vulkan takes, runs a
+twin of its state whose vertex function maps the position into a viewport Vulkan takes, so a
+vertex can land in the last bit off Metal's place (rt's `VIEWPORT_NOTE`); under a mesh state, or a
+vertex function that writes `[[viewport_array_index]]` while the viewports need different maps, it
+is a gap (`Draw-Viewport`).
 A render pipeline of a maximum vertex amplification count above one
 is a gap too: nil and an `NSError`. The device answers `maxVertexAmplificationCount` 1
 (`rt_platform::answers::VERTEX_AMPLIFICATION_COUNT`; Metal answers 2 on the M3 Max), so
@@ -339,10 +344,10 @@ shapes over both planes at the encoder's end, a blit only those over its colour 
 usage, Metal's unknown usage among it (rt's `TextureOverBuffer` gap); a view that shaders read or a pass renders in another pixel format, or of a texture that holds no
 alpha plane (rt's `TextureView` gap of `SecondPlane`); and a texture or
 view that shaders read through a swizzle other than each channel from itself (rt's `TwoPlaneUse`
-gap of `Swizzle`). Among rt's gaps (`rt-refused-gap`), nothing encoded: on a device with the
-attachment feedback loop, a draw whose fragment function reads the alpha of such a texture over
-a surface's two planes as its colour attachment (`[[color(n)]]`, rt's `Draw` gap of
-`FetchedAttachment`), as its alpha plane is never in the feedback layout that read takes. On a
+gap of `Swizzle`). A draw whose fragment function reads the alpha of such a texture over a
+surface's two planes as its colour attachment (`[[color(n)]]`) draws, on a device with the
+attachment feedback loop, since metal2vulkan 89fcf9de58, for up to 256 such textures at once; past
+them it is rt's `Draw` gap of `FetchedAttachment` (`rt-refused-gap`), nothing encoded. On a
 device without the loop, since metal2vulkan cd956baac4, the function's state is made, reading the
 alpha plane through a second input attachment where the pass takes both planes as inputs below
 index 4, and a draw of it in a pass that takes none is rt's `Draw` gap of `FetchedAttachment`
