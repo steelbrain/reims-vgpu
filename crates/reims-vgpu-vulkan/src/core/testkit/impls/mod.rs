@@ -225,13 +225,19 @@ impl<K: Kind> Fk<K> {
     }
 }
 
-/// A fresh common state: non-volatile, fresh identifiers, and an index in `space` when given.
+/// A fresh common state: non-volatile, fresh identifiers, and an index in `space` when given. A
+/// texture given its index answers it as its `gpuResourceID`, so one made again at it answers the
+/// same.
 pub fn common(w: &Arc<World>, index: Option<(Space, Option<u64>)>) -> ResourceCommon {
     ResourceCommon {
         purgeable: super::objects::PURGEABLE_NON_VOLATILE,
         index: index.map(|(s, forced)| w.alloc_index(s, forced)),
         unique_id: made_again::take_unique_identifier().unwrap_or_else(|| w.next_unique()),
-        gpu_resource_id: w.next_unique(),
+        gpu_resource_id: {
+            let fresh = w.next_unique();
+            let given = index.and_then(|(s, given)| given.filter(|_| s == Space::TEXTURE));
+            given.unwrap_or(fresh)
+        },
         label: None,
     }
 }
