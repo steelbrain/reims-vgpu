@@ -2363,7 +2363,7 @@ fn dma_buf(
     let release = release(mapped.clone(), Arc::clone(&id));
     match device
         .rt()
-        .import_dma_buf(lent.fd, lent.size, Some(release))
+        .import_dma_buf((lent.fd, lent.size), lent.size, Some(release))
     {
         Ok((block, _)) => {
             let _ = id.set(block.id);
@@ -2446,11 +2446,11 @@ fn dma_bufs(
     let mapped = device.known_blocks().mapped.clone();
     let id = Arc::new(OnceLock::new());
     let release = release(mapped.clone(), Arc::clone(&id));
-    // Pages one dma-buf holds by now (udmabuf's limits raised since) are that one dma-buf, of their
-    // own length, which rt binds as a plain buffer.
+    // Pages one dma-buf holds by now (udmabuf's limits raised since) are that one dma-buf. The
+    // block is as long as the pages, whatever the last dma-buf is padded to.
     let imported = match <[_; 1]>::try_from(chunks) {
-        Ok([(fd, size)]) => device.rt().import_dma_buf(fd, size, Some(release)),
-        Err(chunks) => device.rt().import_dma_bufs(chunks, Some(release)),
+        Ok([chunk]) => device.rt().import_dma_buf(chunk, len, Some(release)),
+        Err(chunks) => device.rt().import_dma_bufs(chunks, len, Some(release)),
     };
     match imported {
         Ok((block, _)) => {
@@ -5694,8 +5694,9 @@ mod tests {
         let lent = crate::os::dma_buf_of_host(first, page, &[(0, page)]).is_ok();
         // Whether rt binds dma-bufs behind one buffer here, and imports one of a page.
         let one = crate::os::dma_buf_of_host(first, page, &[(0, page)]);
-        let imports =
-            |one: crate::os::LentDmaBuf| device.rt().import_dma_buf(one.fd, one.size, None);
+        let imports = |one: crate::os::LentDmaBuf| {
+            (device.rt()).import_dma_buf((one.fd, one.size), one.size, None)
+        };
         let takes =
             device.rt().dma_buf_granule().is_some() && one.is_ok_and(|one| imports(one).is_ok());
 
