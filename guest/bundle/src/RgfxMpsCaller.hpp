@@ -22,21 +22,24 @@
  * reads the name once a device, at the first kernel of any kind, and chooses the products' kernels
  * and the convolutions' by that one answer (both measured: macOS 27.0.1).
  *
- * Not on macOS 11, whose MPS keeps the name as it is: under a name of no vendor its MPS gives 0 for
- * the constant that places an image convolution's second group of textures (macOS 27's gives 64), so
- * two textures share a location, which the bundle refuses (RgfxInvalidLocationError), and MPS ends
- * the process. Twelve of the thirteen Vision requests tried died of it. Under the name as it is all
- * thirteen passed, and products were as right as under the other, in half and in float (measured:
- * macOS 11.7.11 on a Radeon 780M host).
+ * Not before macOS 13. MPS on macOS 11 and 12 keeps the name as it is: under a name of no vendor it
+ * gives 0 for the constant that places an image convolution's second group of textures (macOS 27's
+ * gives 64), so two textures share a location, which the bundle refuses (RgfxInvalidLocationError),
+ * and MPS ends the process. Twelve of the thirteen Vision requests that ran on macOS 11.7.11 died of
+ * it, and fifteen of the sixteen on 12.7.6. Under the name as it is they all passed, and products
+ * were as right as under the other, in half and in float. From macOS 13.7.8 on no answer was worse
+ * under the name of no vendor, and those the name with AMD got wrong were right: one Core ML model
+ * on 13.7.8, and that model and twelve MPSGraph runs on 14.8.9 (measured: macOS 11.7.11 on a Radeon
+ * 780M host, the others on an RTX 5080 host).
  * kRgfxMpsNameFirstDarwin is the oldest release the name of no vendor was measured right on.
  */
 
 #ifndef RGFX_MPS_CALLER_HPP_
 #define RGFX_MPS_CALLER_HPP_
 
-/// Whether MPS on Darwin release `darwinMajor` (24 is macOS 15) gets the name of no vendor: not
+/// Whether MPS on Darwin release `darwinMajor` (22 is macOS 13) gets the name of no vendor: not
 /// before the oldest release it was measured right on, nor where the release could not be read (0).
-constexpr int kRgfxMpsNameFirstDarwin = 24;
+constexpr int kRgfxMpsNameFirstDarwin = 22;
 constexpr bool rgfxMpsNameOnRelease(int darwinMajor) { return darwinMajor >= kRgfxMpsNameFirstDarwin; }
 
 /// Whether the image at `path` is one of MPS's: inside the system's MetalPerformanceShaders
