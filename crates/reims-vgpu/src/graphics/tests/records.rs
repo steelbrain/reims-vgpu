@@ -1446,8 +1446,9 @@ fn an_app_s_own_memory_nothing_holds_the_address_of_comes_back_elsewhere() {
     }
     let now = address(&vm, second).unwrap();
     assert_eq!(vm.address_of(second), (RGFX_STATUS_OK, now));
+    // The buffer, and the texture over it.
     let why = vm.refused();
-    assert!(why.contains("1 GPU object(s) (1 "), "{why}");
+    assert!(why.contains("2 GPU object(s) (1 buffer"), "{why}");
     assert!(!why.contains("block(s)"), "{why}");
     vm.send(object_destroy(texture));
     vm.send(object_destroy(second));

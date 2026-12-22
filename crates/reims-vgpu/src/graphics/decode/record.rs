@@ -760,9 +760,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// Whether the live object `obj_id` answers `saved`, what a load holds it to
     /// ([`numbers_kept`]).
     pub(crate) fn answers_numbers(&self, obj_id: u64, saved: [u64; 2]) -> bool {
-        let answers = |[first, second]: [u64; 2]| {
-            (saved[0] == 0 || saved[0] == first) && saved[1] == second
-        };
+        let answers =
+            |[first, second]: [u64; 2]| (saved[0] == 0 || saved[0] == first) && saved[1] == second;
         self.context_state(context_of(obj_id))
             .and_then(|context| context.with_live(obj_id, |entry| answers(numbers(entry))))
             .unwrap_or(false)
