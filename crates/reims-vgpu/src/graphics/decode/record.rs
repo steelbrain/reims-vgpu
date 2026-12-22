@@ -580,6 +580,15 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
     }
 
+    /// Every object the guest holds, by kind.
+    pub(crate) fn census(&self) -> Census {
+        let mut census = Census::default();
+        for context in self.contexts_in_order() {
+            context.for_each_live(|_, entry| census.add(entry));
+        }
+        census
+    }
+
     /// The live texture `obj_id`.
     pub(crate) fn texture_made_again(&self, obj_id: u64) -> Option<P::Texture> {
         let context = self.context_state(context_of(obj_id))?;

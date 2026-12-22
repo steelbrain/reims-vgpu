@@ -2389,13 +2389,14 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             to.raw(&snapshot::SNAPSHOT_END)?;
             log::info!(
                 target: "reims_vgpu::graphics",
-                "snapshot_save done in {:.2}s (export={:.2}s): total={} B, header={header} B, records={n_records}, libraries={n_libraries}, scanouts={scanout_bytes} B, pool={pool_bytes} B, private={private_bytes} B, textures={} ({texture_bytes} B), unattached_caches={} ({:.1} MiB)",
+                "snapshot_save done in {:.2}s (export={:.2}s): total={} B, header={header} B, records={n_records}, libraries={n_libraries}, scanouts={scanout_bytes} B, pool={pool_bytes} B, private={private_bytes} B, textures={} ({texture_bytes} B), unattached_caches={} ({:.1} MiB), objects: {}",
                 control.pool.now().saturating_duration_since(started).as_secs_f64(),
                 export_time.as_secs_f64(),
                 to.written,
                 snap.texture_contents.len(),
                 n_caches,
                 cache_bytes as f64 / (1024.0 * 1024.0),
+                decoder.census(),
             );
             Ok(())
         })
