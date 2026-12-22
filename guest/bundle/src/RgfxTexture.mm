@@ -63,7 +63,7 @@ struct RgfxBlockShape {
 
 RgfxBlockShape rgfxBlockShapeOf(MTLPixelFormat f)
 {
-	switch (f) {
+	switch (static_cast<uint64_t>(f)) {
 	case MTLPixelFormatA8Unorm:
 	case MTLPixelFormatR8Unorm:
 	case MTLPixelFormatR8Unorm_sRGB:
@@ -87,6 +87,7 @@ RgfxBlockShape rgfxBlockShapeOf(MTLPixelFormat f)
 	case MTLPixelFormatABGR4Unorm:
 	case MTLPixelFormatBGR5A1Unorm:
 	case MTLPixelFormatDepth16Unorm:
+	case kRgfxR10UnormX6:
 		return {2, 1, 1};
 	case MTLPixelFormatGBGR422:
 	case MTLPixelFormatBGRG422:
@@ -116,6 +117,7 @@ RgfxBlockShape rgfxBlockShapeOf(MTLPixelFormat f)
 	case MTLPixelFormatDepth32Float:
 	case MTLPixelFormatDepth24Unorm_Stencil8:
 	case MTLPixelFormatX24_Stencil8:
+	case kRgfxRG10UnormX12:
 		return {4, 1, 1};
 	case MTLPixelFormatRG32Uint:
 	case MTLPixelFormatRG32Sint:
@@ -1840,6 +1842,14 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 	RgfxEscapes(self, RGFX_BUFFER_ESCAPED_RESOURCE_ID);
 	MTLResourceID rid;
 	rid._impl = _resourceId;
+	// A compute kernel needs the format to decode the unsigned image behind the
+	// argument. metal2vulkan's TextureWord for the unswizzled plane: the format,
+	// bit 12 for no alpha, alpha one at every border, red (and green) one at white.
+	const uint64_t format = _desc.pixel_format;
+	if (_resourceId != 0 && (format == kRgfxR10UnormX6 || format == kRgfxRG10UnormX12)) {
+		const uint64_t border = (7 << 9) | (1 << 2) | (format == kRgfxRG10UnormX12 ? 1 << 5 : 0);
+		rid._impl |= (format << 48) | (((1 << 12) | border) << 32);
+	}
 	return rid;
 }
 
@@ -2975,8 +2985,8 @@ RGFX_RESOURCE_SPI
 // Metal's IOAccel texture answers gpuResourceID with gpuHandle
 // (MTLIOAccelTexture, macOS 27.0.1), and both x86 Macs' fresh texture answers one value as its
 // handle, its resource index and its identifier (measured: macOS 26.7.1, oracle_spi_members
-// answers): the handle and the index are gpuResourceID's value, the id the host numbered the
-// texture by.
+// answers). The handle carries the full gpuResourceID. The index stays the id the host
+// numbered the texture by, even for a plane with a format word.
 - (uint64_t)gpuHandle
 {
 	return [self gpuResourceID]._impl;
@@ -2984,7 +2994,8 @@ RGFX_RESOURCE_SPI
 
 - (uint64_t)resourceIndex
 {
-	return [self gpuResourceID]._impl;
+	RgfxEscapes(self, RGFX_BUFFER_ESCAPED_RESOURCE_ID);
+	return _resourceId;
 }
 
 // Six faces for a cube texture and a cube array's, one for any other, as Metal's IOAccel texture

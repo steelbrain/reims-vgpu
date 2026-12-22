@@ -34,6 +34,10 @@ struct RgfxFormatBlock {
 	bool linear;
 };
 
+// The two linear photo planes. The high ten bits of each 16-bit lane carry its value.
+inline constexpr uint32_t kRgfxR10UnormX6 = 576;
+inline constexpr uint32_t kRgfxRG10UnormX12 = 578;
+
 /// The block of `MTLPixelFormat` `format`, where a CPU copy holds the format.
 inline bool rgfxPixelFormatBlock(uint32_t format, RgfxFormatBlock *out)
 {
@@ -52,6 +56,7 @@ inline bool rgfxPixelFormatBlock(uint32_t format, RgfxFormatBlock *out)
 	case 20: case 22: case 23: case 24: case 25: // R16
 	case 30: case 31: case 32: case 33: case 34: // RG8
 	case 40: case 41: case 42: case 43:          // B5G6R5, A1BGR5, ABGR4, BGR5A1
+	case kRgfxR10UnormX6:
 		return texel(2);
 	case 53: case 54: case 55:                   // R32
 	case 60: case 62: case 63: case 64: case 65: // RG16
@@ -59,6 +64,7 @@ inline bool rgfxPixelFormatBlock(uint32_t format, RgfxFormatBlock *out)
 	case 80: case 81:                            // BGRA8
 	case 90: case 91: case 92: case 93: case 94: // RGB10A2, RG11B10, RGB9E5, BGR10A2
 	case 554: case 555:                          // BGR10_XR
+	case kRgfxRG10UnormX12:
 		return texel(4);
 	case 103: case 104: case 105:                     // RG32
 	case 110: case 112: case 113: case 114: case 115: // RGBA16
