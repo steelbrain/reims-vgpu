@@ -3838,7 +3838,11 @@ impl<P: Platform> super::GraphicsDecoder<P> {
             return Some(answer(RGFX_STATUS_INVALID_ARGUMENT, 0));
         };
         let entry = self.entry(m.obj_id);
-        if let Some(escape) = entry.and_then(|e| e.escape.as_ref()) {
+        // A region buffer's the guest does not keep: its bundle asks the address of its copy
+        // reserve alone, to learn that the host made it.
+        if let Some(escape) = entry.and_then(|e| e.escape.as_ref())
+            && escape.over() != super::escape::NoCopy::HostMemory
+        {
             escape.hand(super::escape::HandedTo::Guest);
         }
         Some(

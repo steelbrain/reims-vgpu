@@ -5643,10 +5643,14 @@ impl<P: Platform> GraphicsDecoder<P> {
                     length: m.length,
                 };
                 // A no-copy buffer, whose identity the guest notes as it escapes.
+                let escape = escape::Escape::made(escape::NoCopy::HostMemory);
+                if pin.is_some() {
+                    escape.hand(escape::HandedTo::Guest);
+                }
                 let entry = Entry::of(ObjHandle::Buffer(buffer))
                     .over(Some((m.region_offset, m.length)))
                     .with_bytes(Some(bytes))
-                    .escapes(escape::Escape::made(escape::NoCopy::HostMemory))
+                    .escapes(escape)
                     .counted(live);
                 self.store(m.obj_id, entry);
                 Ok(Ok(()))

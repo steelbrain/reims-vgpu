@@ -1383,10 +1383,9 @@ fn an_iosurface_a_texture_lies_over_is_kept_across_a_load() {
 #[test]
 fn a_save_is_refused_while_an_app_s_own_memory_would_not_come_back() {
     let mut vm = Machine::booted();
-    let [pages, region, _] = REGION_BLOCKS;
+    let [pages, ..] = REGION_BLOCKS;
     vm.pages_block(1, pages, &[(1, 1)], 0);
-    vm.send(block_grant(1, region, 0x1_0000));
-    vm.send(buffer_over_host_memory(obj(1, 10), region, 0x1000));
+    vm.send(buffer_over_block(&vm, obj(1, 10), pages, 0));
     let (status, _) = vm.address_of(obj(1, 10));
     assert_eq!(status, RGFX_STATUS_OK);
     vm.platform.world().give_import_captures(false);
@@ -1432,6 +1431,8 @@ fn an_app_s_own_memory_nothing_holds_the_address_of_comes_back_elsewhere() {
     vm.send(create.as_bytes().to_vec());
     vm.send(texture_from_buffer(texture, 1, second));
     vm.send(buffer_over_host_memory(own, region, 0x1000));
+    // As the bundle asks its copy reserve's, to learn that the host made it.
+    assert_eq!(vm.address_of(own).0, RGFX_STATUS_OK);
     vm.settled(1);
     let address = |vm: &Machine, id| vm.device.decoder_gpu_address(id);
     let at = address(&vm, first).unwrap();
@@ -1458,7 +1459,7 @@ fn an_app_s_own_memory_nothing_holds_the_address_of_comes_back_elsewhere() {
 
 /// Where the platform gives no import back at its address, a save is refused while anything holds
 /// the address of a buffer over the guest's own memory: the guest noted that it escaped, asked for
-/// it, or was told its block's
+/// it, placed the buffer there, or was told its block's
 #[test]
 fn a_save_is_refused_while_anything_holds_an_address_that_would_not_come_back() {
     let [pages, ..] = REGION_BLOCKS;
@@ -1485,6 +1486,16 @@ fn a_save_is_refused_while_anything_holds_an_address_that_would_not_come_back() 
         vm.settled(1);
         vm.resumed();
     }
+    // One over the region that the guest placed.
+    let mut vm = Machine::booted_elsewhere();
+    vm.send(block_grant(1, pages, 0x1_0000));
+    let bytes = buffer_over_host_memory(buffer, pages, 0x1000);
+    let mut create = RgfxBufferOverHostMemory::read_from_bytes(&bytes).unwrap();
+    create.gpu_address = RGFX_CONTEXT_VA_BASE;
+    vm.send(create.as_bytes().to_vec());
+    vm.settled(1);
+    let why = vm.refused();
+    assert!(why.contains("1 GPU object(s) (1 "), "{why}");
     // A guest that takes the address in the block's answer holds it as long as the block.
     let mut vm = Machine::made(false, true, false).up(0, 0);
     assert_ne!(vm.pages_block(1, pages, &[(7, 2)], 0), 0);

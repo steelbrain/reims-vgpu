@@ -127,7 +127,8 @@ pub(crate) enum HandedTo {
     Draw = 2,
     /// A command of an indirect command buffer, whose memory holds the address.
     Icb = 4,
-    /// The guest itself: it placed the buffer at the address, or asked for it.
+    /// The guest itself: it placed the buffer at the address, or asked for a pages buffer's, which it
+    /// keeps.
     Guest = 8,
 }
 

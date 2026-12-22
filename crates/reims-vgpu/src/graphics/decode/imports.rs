@@ -13,7 +13,9 @@
 //! whatever address its new import has, where nothing holds the old one
 //! ([`super::escape::Escape::unheld`]): the guest did not place it there, did not ask for the
 //! address and noted no escape of it, and no kernel, draw or indirect command buffer was given it,
-//! whose shader could have stored it. A save is refused while one is held. **Measured** 2026-12-22
+//! whose shader could have stored it. The guest's bundle asks the address of one buffer over the
+//! region in each process too, its copy reserve, to learn that the host made it, and keeps none of
+//! it, so that ask holds nothing. A save is refused while one is held. **Measured** 2026-12-22
 //! on an Iris Xe (Mesa ANV 26.2.6), an x86-64 macOS 26.7.2 guest with a WebGL page, Photos, Maps,
 //! Chess and QuickTime Player open: 84 to 203 such buffers live, none escaped, none given to a
 //! kernel, a draw or an indirect command buffer, and one texture over each of those over an app's

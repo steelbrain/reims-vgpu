@@ -6902,7 +6902,8 @@ device took the feature.
   `RgfxPagesAnswer` once the buffer is made. The same ask answers a
   `BUFFER_OVER_HOST_MEMORY` buffer of the sender's, `REFUSED` where the host
   refused its create: the bundle asks it of its copy reserve alone
-  ("Managed storage"). A host offers the bit only where
+  ("Managed storage"), and keeps only that the host made it, so a resumed
+  VM's reserve may lie at another address. A host offers the bit only where
   its platform imports the views as blocks it knows (`ViewImports`), so the
   Vulkan platform's guests see `IMPORT_ADDRESSES` alone, as before.
 
