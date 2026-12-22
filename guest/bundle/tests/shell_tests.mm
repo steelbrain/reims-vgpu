@@ -7795,6 +7795,20 @@ void test_stitch_over_specialised_functions()
 	if (scaled == nil || bias == nil || add1 == nil)
 		return;
 	CHECK([scaled.name isEqualToString:@"scaled_k2"] && [add1.name isEqualToString:@"add1_named"]);
+	// The shadow of the one with a specialized name alone is asked for with no constant values set:
+	// macOS 11's setter ends the process on nil.
+	Method setValues = class_getInstanceMethod([MTLFunctionDescriptor class], @selector(setConstantValues:));
+	__block bool setNil = false;
+	const IMP genuine = method_getImplementation(setValues);
+	const IMP watching = imp_implementationWithBlock(^(id self, MTLFunctionConstantValues *values) {
+		setNil |= values == nil;
+		((void (*)(id, SEL, MTLFunctionConstantValues *))genuine)(self, @selector(setConstantValues:), values);
+	});
+	method_setImplementation(setValues, watching);
+	CHECK([(RgfxFunction *)add1 rgfxShadowOrMake] != nil);
+	method_setImplementation(setValues, genuine);
+	imp_removeBlock(watching);
+	CHECK(setValues != nullptr && !setNil);
 	for (id<MTLFunction> fn in @[ scaled, bias, add1 ]) {
 		id<MTLFunction> shadow = [(RgfxFunction *)fn rgfxShadowOrMake];
 		CHECK(shadow != nil && ![(id)shadow isKindOfClass:[RgfxFunction class]]);

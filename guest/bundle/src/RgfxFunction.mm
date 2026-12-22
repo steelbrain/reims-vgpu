@@ -460,7 +460,10 @@ bool isRendererPluginData(NSData *data)
 		return nil; // specialised by values this function does not hold: no shadow, not a wrong one
 	MTLFunctionDescriptor *d = [MTLFunctionDescriptor functionDescriptor];
 	d.name = entry;
-	d.constantValues = _shadowValues;
+	// Only values there are: macOS 11's setter ends the process on nil ("constantValues must not be
+	// nil."), and a function with a specialized name alone has none.
+	if (_shadowValues != nil)
+		d.constantValues = _shadowValues;
 	if (_haveSpecializedName)
 		d.specializedName = [NSString stringWithUTF8String:_specializedName.c_str()];
 	NSError *error = nil;
