@@ -18812,9 +18812,10 @@ fn a_snapshot_check_is_refused_while_the_guest_holds_an_object_and_stops_nothing
     );
 }
 
-/// A quiesce, a snapshot's save and its load are refused, each with one error line, while the
-/// GPU's work does not end, as a command buffer's that waits for an event the stopped guest would
-/// signal does not. The quiesce and the save leave the device running
+/// A quiesce, a snapshot's save and its load are refused while the GPU's work does not end, as a
+/// command buffer's that waits for an event the stopped guest would signal does not. The save's
+/// refusal is the quiesce's, whose error line the process writes once, and the load's has a line
+/// of its own. The quiesce and the save leave the device running
 #[test]
 fn a_snapshot_is_refused_while_the_gpu_s_work_does_not_end() {
     use reims_vgpu_vulkan::core::logging;
@@ -18845,7 +18846,7 @@ fn a_snapshot_is_refused_while_the_gpu_s_work_does_not_end() {
             .filter(|line| line.starts_with(what) && line.contains("the GPU's work"))
             .count()
     };
-    assert_eq!(refused("snapshot refused"), 2, "{lines:?}");
+    assert_eq!(refused("snapshot refused"), 1, "{lines:?}");
     assert_eq!(refused("snapshot load refused"), 1, "{lines:?}");
 }
 

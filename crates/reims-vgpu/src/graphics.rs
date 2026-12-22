@@ -2113,13 +2113,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     }
 
     /// Waits for the GPU's work under way: refused, with an error line that starts with `what`,
-    /// where it has not ended within [`GPU_IDLE_WITHIN`].
+    /// one a process for each, where it has not ended within [`GPU_IDLE_WITHIN`].
     fn gpu_idle(control: &GraphicsControl<P>, what: &str) -> Result<(), Error> {
         if control.device.wait_idle(GPU_IDLE_WITHIN) {
             return Ok(());
         }
         log::error!(
-            target: "reims_vgpu::graphics",
+            target: "reims_vgpu::graphics", kind:% = what;
             "{what}: the GPU's work under way had not ended after {} s, or its device is lost",
             GPU_IDLE_WITHIN.as_secs()
         );
