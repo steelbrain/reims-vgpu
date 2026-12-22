@@ -461,20 +461,21 @@ impl QueueRoom {
         })
     }
 
-    /// A place, waited for while the queue holds its most, as `commandBuffer` waits.
-    ///
-    /// # Panics
-    ///
-    /// Where none is given back in time ([`PLACE_WAIT_MOST`]).
+    /// A place, waited for while the queue holds its most, as `commandBuffer` waits. Where none is
+    /// given back in time ([`PLACE_WAIT_MOST`]) the test's process ends, with a line that says so:
+    /// a panic would unwind through the locks the caller holds, and what it drops may take one of
+    /// them again.
     pub(crate) fn place(self: &Arc<QueueRoom>) -> QueuePlace {
         let mut held = self.held.lock();
         while *held >= self.most {
-            let waited = self.freed.wait_for(&mut held, PLACE_WAIT_MOST);
-            assert!(
-                !waited.timed_out() || *held < self.most,
-                "commandBuffer waited {PLACE_WAIT_MOST:?} while its queue holds {held} made and \
-                 not completed, its most"
-            );
+            let timed_out = self.freed.wait_for(&mut held, PLACE_WAIT_MOST).timed_out();
+            if timed_out && *held >= self.most {
+                eprintln!(
+                    "commandBuffer waited {PLACE_WAIT_MOST:?} while its queue holds {held} made \
+                     and not completed, its most"
+                );
+                std::process::abort();
+            }
         }
         *held += 1;
         QueuePlace(Arc::clone(self))
