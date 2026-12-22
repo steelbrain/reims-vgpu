@@ -2101,8 +2101,8 @@ virtio-snd gives the guest one latency figure,
 in the device and not yet taken by the mixing engine, 0 for at least 99% of
 the periods. `virtio_snd_pcm_info` has no latency field. So a player that
 lines its video up with the device's latency shows each frame about 72 ms
-before its sound on a Windows host, and about 30 to 50 ms before it on a
-Linux host. Telling it the true figure needs a
+before its sound on a Windows host, and about 33 ms before it, 57 ms at
+most, on a Linux host with PipeWire. Telling it the true figure needs a
 guest component of ours that reports it ([known-issues.md](known-issues.md),
 "Sound comes after video on Windows").
 
@@ -2669,7 +2669,7 @@ stream alone and one with an input stream alone (vendor/qemu's
 `input-streams` property):
 
 ```sh
--audiodev pipewire,id=snd0
+-audiodev pipewire,id=snd0,out.fixed-settings=off,out.voices=2,in.fixed-settings=off
 -device virtio-sound-pci,id=audio,audiodev=snd0,addr=0x7,streams=1
 -device virtio-sound-pci,id=audioin,audiodev=snd0,addr=0x8,streams=1,input-streams=1
 ```
@@ -2830,11 +2830,14 @@ with no sound gets it once a server runs there. QEMU's `pipewire` and `pa`
 exit at the audiodev's realize where their server does not answer, `pa`
 first where `pulse/pid` is missing ("could not stat pidfile", job
 `m3-max-98557`, a headless Linux host running no sound server); `alsa`
-opens its device as each voice opens, the HDA codec's at QEMU's start, and
-a voice whose open fails is lost alone, QEMU running on; virtio-snd then
-gives the guest's output buffers back only when the guest stops the stream
-(read from vendor/qemu's `audio/*.c` and `hw/audio/virtio-snd.c`; what the
-guest's audio does meanwhile is not measured). That is why `alsa` needs a
+opens its device as each voice opens, the HDA codec's at QEMU's start.
+Where that fails, QEMU runs on and the voice plays to nothing, or records
+silence, at its own rate; the device is tried again each time the guest
+opens the voice, which macOS does for every sound, and QEMU's log says once
+that the guest's sound goes nowhere and once that it plays again
+(`audio_get_silent` in vendor/qemu's `audio/audio-mixeng-be.c`). Until
+vendor/qemu `ae0f55ad` there was no voice then, nothing took the guest's
+samples, and a VM stopped in OpenCore, at its chime. `alsa` still needs a
 node the user may open: a user with no `audio` group, in an ssh or service
 session that the seat's ACL leaves out, gets `none` and its line where the
 host runs no sound server. A backend the VM names (`reims-ctl set NAME
@@ -2885,6 +2888,83 @@ sound device):
 - A plain MP4 file plays, without sound.
 - With `usb-audio` the guest lists "QEMU" as its default output, and the
   same YouTube video plays.
+
+### x86-64 macOS guests: what QEMU does to the guest's samples
+
+macOS posts its sound as 32-bit float stereo at 48 kHz. reims-ctl's
+audiodev (`audiodev` in `crates/reims-ctl/src/qemu.rs`) opens each voice of
+the host in the guest's own format and rate (`fixed-settings=off`), and gives
+the chime's codec and macOS's device a voice each (`out.voices=2`). With
+QEMU's defaults both shared the voice the codec opens first, 16-bit at
+44.1 kHz, and every sample of macOS's was converted. Read from code
+(vendor/qemu's `audio/`):
+- On PipeWire and PulseAudio a guest's float samples at 48 kHz reach the
+  server as they came: no conversion, no volume step, nothing cut. A host at
+  another rate converts them itself, once.
+- On DirectSound the voice's trim ("Windows hosts: sound", above) always
+  runs, so its samples go through QEMU's own converter: a filter of 64 input
+  frames (`audio/mixeng.c`), which delays them 0.65 ms.
+- DirectSound, ALSA and SDL have no volume of their own in QEMU, so the
+  guest's is applied by the mixing engine.
+- A voice of integer samples cuts what is over full scale, as the last step
+  alone. DirectSound falls back to 16-bit samples, and ALSA to 32- and then
+  16-bit ones, where the device refuses float.
+- Each device's volume stays on its own voice. WirePlumber stores one volume
+  for all of an application's streams and gives it to the next one it opens,
+  so QEMU's PipeWire streams ask it not to (`state.restore-props`): with the
+  chime's on a stream of its own, macOS's sound otherwise played at the
+  59/74 OpenCore gives the codec, 1.98 dB down (**measured**, job
+  `m3-max-109154`).
+
+**Measured** with a 26.7.2 guest on a Radeon RX 550 and PipeWire, a null sink
+at 48 kHz recorded as float (2026-12-22): before is job `m3-max-108720`, and
+after is `m3-max-109154` (vendor/qemu `2c9d932e`).
+
+| | before | after |
+|---|---|---|
+| 3 kHz tone at full scale, what isn't the tone | -44.7 dB | -124.6 dB |
+| 10 kHz | -22.2 dB | -129.8 dB |
+| 18 kHz | -8.7 dB | -128.4 dB |
+| 997 Hz at 3 dB over full scale | +7.0 dB | -133.4 dB |
+| breaks, 90 s at rest | 0 | 0 |
+| breaks, 180 s with the guest's CPU and GPU busy | 1 | 0 |
+| sounds broken 1 to 2 s after they start | 2 of 2 | 0 of 10 |
+| a post's first frame waits in QEMU at rest, median / p99 | 19.8 / 41.4 ms | 33.0 / 54.6 ms |
+| the same, busy | 21.3 / 42.9 ms | 32.8 / 54.0 ms |
+
+Until vendor/qemu `d3ac5b1d` a sample over full scale could change its sign:
+the converter and the volume step multiplied it past 64 bits. A game's sounds
+go over full scale when several play at once.
+
+The guest's posts fall on its own 41.67 ms timer, so about one in 21 comes
+125 ms after the last. A sound's first post comes near the timer's latest:
+**measured** over a sound of 285 s, the later ones came at most 5.3 ms late
+against it in the first minute, and 11.2 ms at any time, the guest busy.
+PipeWire's voice plays 12 ms of silence and one of its cycles first
+(`audio/start-reserve.h`), which covers them, and PulseAudio's and ALSA's do
+the same. In the run after, the host's ring never held less than 12.0 ms as
+QEMU wrote.
+
+**Measured** with the same guest and card, the voices opened again and again
+(job `m3-max-109283`, vendor/qemu `98f768ea`), on PipeWire, on PulseAudio's
+server and on ALSA's PipeWire plugin, as float: every tone within 0.01 dB of
+its level, what isn't the tone at most -123.6 dB, and no break in four sounds
+of 9 s, six of 2 s, one with the guest's output at 96 kHz, and one while the
+guest recorded. On a 16-bit ALSA device what isn't the tone is at most
+-84.1 dB. macOS refused to set the device to 44.1 kHz.
+
+**Measured**, a recording (job `m3-max-109358`, vendor/qemu `1633f35a`, no
+guest: a test takes it from virtio-snd in macOS's format, float at 48 kHz in
+four buffers of 4096 frames), from a PipeWire source at 48 kHz: on PipeWire,
+PulseAudio's server and ALSA's PipeWire plugin the samples reach the driver
+at their level, 0.00 dB off, with what isn't the tone at most -150 dB. With
+`in.fixed-settings` left on, QEMU records 16-bit samples at 44.1 kHz: -98 dB
+at best, 1.1 dB down at 18 kHz and 13.7 dB at 20 kHz, and what is over full
+scale is cut.
+
+Not measured: a guest's sound on a Windows host through these changes. The
+unit tests (`test-audio-rate`) run a DirectSound voice's arithmetic over a
+guest's mix at up to 12 dB over full scale.
 
 ### x86-64 macOS guests: the CPU model
 
