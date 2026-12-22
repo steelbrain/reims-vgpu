@@ -1060,56 +1060,95 @@ fn a_plug_opens_the_display_s_window_and_an_unplug_closes_it() {
     assert!(device.window_of(0).is_some());
 }
 
-/// A snapshot's save is refused, with one error line naming the reason and the device left
-/// running, where a display after display 0 is plugged in: a snapshot carries no display's
-/// connected state, nor BAR 5's scanout rooms
+/// A save holds which displays are plugged in and the pictures in BAR 5, and its load into a
+/// device made with display 1 unplugged plugs it in: BAR 5 is the guest's again and holds the
+/// saved bytes, the display scans out where it did, and its window is open. The load of a save
+/// whose guest never took display changes opens no window
 #[test]
-fn a_snapshot_save_is_refused_while_a_later_display_is_plugged_in() {
-    use reims_vgpu_vulkan::core::logging;
+fn a_load_plugs_a_display_in_with_its_picture_and_its_window() {
+    let saver = plugged_of(2, 0b01);
+    let hi = (RGFX_FEATURE_MULTI_DISPLAY >> 32) as u32;
+    saver.mmio_write(RGFX_REG_DRIVER_FEATURES_HI.into(), hi);
+    saver.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_EXT.into(),
+        RGFX_FEATURE_EXT_DISPLAY_CONNECT,
+    );
+    saver.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let unplugged = saved(&saver).unwrap();
+    assert_eq!(saver.set_display_connected(1, true), Ok(()));
+    let mut guest = Guest::new(&saver);
+    // Past the event of the plug: its DISPLAY_CHANGED.
+    guest.event().unwrap();
+    let scanout = RgfxSetScanout {
+        header: RgfxMsgHeader {
+            r#type: RGFX_CMD_SET_SCANOUT,
+            size: 0,
+            seqno: 0,
+        },
+        display: 1,
+        width: 64,
+        height: 32,
+        stride: 256,
+        offset: RGFX_SCANOUTS_OFFSET,
+    };
+    assert_eq!(
+        answered(&saver, &mut guest, scanout.as_bytes().to_vec()),
+        RGFX_STATUS_OK
+    );
+    let picture: Vec<u8> = (0..32 * 256).map(|i| (i % 251) as u8).collect();
+    let (scanouts, length) = saver.scanouts().unwrap();
+    // SAFETY: the picture and the last byte lie in the scanouts, mapped while the device lives and
+    // written by nothing else.
+    unsafe {
+        std::ptr::copy_nonoverlapping(picture.as_ptr(), scanouts, picture.len());
+        scanouts.add(length as usize - 1).write(77);
+    }
+    let bytes = saved(&saver).unwrap();
+    assert!(!saver.device.is_quiesced(), "left running");
 
-    let lines = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&lines);
-    assert!(logging::set_hook(
-        log::LevelFilter::Error,
-        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-    ));
-    let device = plugged_of(2, 0b11);
-    let answer = kind(saved(&device));
-    logging::clear_hook();
-    assert_eq!(answer.err(), Some(Error::HostResources));
-    assert!(!device.device.is_quiesced(), "left running");
-    let lines = lines.lock().clone();
-    let refused = (lines.iter())
-        .filter(|line| line.contains("snapshot refused: display 1 is plugged in"))
-        .count();
-    assert_eq!(refused, 1, "{lines:?}");
-}
+    let load = |bytes: &[u8]| {
+        let loader = plugged_of(2, 0b01);
+        // The host's part: BAR 2, of which this guest used the control rings.
+        // SAFETY: both regions are mapped while their devices live and are longer than the rings,
+        // and neither device touches them: one is idle, the other not loaded.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                saver.region_base(),
+                loader.region_base(),
+                RGFX_ALLOCATIONS_OFFSET as usize,
+            );
+        }
+        assert_eq!(loaded(&loader, bytes), Ok(()));
+        loader
+    };
+    let loader = load(&bytes);
+    assert!(loader.scanouts_open());
+    assert_eq!(loader.device.connected(1), Some(true));
+    assert!(loader.window_of(1).is_some());
+    let shown = loader.device.export_snapshot().displays[1].scanout.unwrap();
+    assert_eq!((shown.width, shown.height), (64, 32));
+    assert_eq!(shown.offset, RGFX_SCANOUTS_OFFSET);
+    let (scanouts, length) = loader.scanouts().unwrap();
+    // SAFETY: as above.
+    let (first, last) = unsafe {
+        (
+            std::slice::from_raw_parts(scanouts, picture.len()),
+            scanouts.add(length as usize - 1).read(),
+        )
+    };
+    assert!(first == picture);
+    assert_eq!(last, 77);
 
-/// A snapshot's check gives the save's refusal where a display after display 0 is plugged in,
-/// with its error line, and passes once it is unplugged, without stopping the device
-#[test]
-fn a_snapshot_check_is_refused_while_a_later_display_is_plugged_in() {
-    use reims_vgpu_vulkan::core::logging;
+    let raised = Arc::new(AtomicU32::new(0));
+    let one_display = headless(&raised);
+    let (refused, lines) = with_error_lines(|| kind(loaded(&one_display, &bytes)));
+    assert_eq!(refused, Err(Error::InvalidArgument));
+    assert!(!one_display.device.is_quiesced());
+    assert_eq!(lines.len(), 1, "{lines:?}");
 
-    let lines = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&lines);
-    assert!(logging::set_hook(
-        log::LevelFilter::Error,
-        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-    ));
-    let device = plugged_of(2, 0b11);
-    let plugged = kind(device.snapshot_check());
-    let plugged_quiesced = device.device.is_quiesced();
-    assert_eq!(device.set_display_connected(1, false), Ok(()));
-    let unplugged = kind(device.snapshot_check());
-    logging::clear_hook();
-    assert_eq!(plugged, Err(Error::HostResources));
-    assert!(!plugged_quiesced);
-    assert_eq!(unplugged, Ok(()));
-    assert!(!device.device.is_quiesced());
-    let lines = lines.lock().clone();
-    let refused = (lines.iter())
-        .filter(|line| line.contains("snapshot refused: display 1 is plugged in"))
-        .count();
-    assert_eq!(refused, 1, "{lines:?}");
+    drop(loader);
+    let loader = plugged_of(2, 0b01);
+    assert_eq!(loaded(&loader, &unplugged), Ok(()));
+    assert_eq!(loader.device.connected(1), Some(false));
+    assert!(loader.window_of(1).is_none());
 }

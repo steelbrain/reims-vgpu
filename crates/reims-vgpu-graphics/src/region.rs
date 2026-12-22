@@ -195,10 +195,10 @@ impl Region {
         (self.tail > 0).then(|| (unsafe { self.base.add(self.len) }, self.tail as u64))
     }
 
-    /// Opens the tail to the guest's spans (the module doc), committing its pages first where they
-    /// are only reserved: whether it is open now. False for a region without a tail, or where the
-    /// host refuses the commit, which the next open asks again.
-    pub fn open_tail(&self) -> bool {
+    /// Commits the tail's pages where they are only reserved, so the host may read and write them,
+    /// with the tail open or not: whether they are committed now. False for a region without a
+    /// tail, or where the host refuses, which the next call asks again.
+    pub fn commit_tail(&self) -> bool {
         let Some((tail, length)) = self.tail() else {
             return false;
         };
@@ -216,8 +216,17 @@ impl Region {
                 return false;
             }
         }
-        self.tail_open.store(true, Ordering::Release);
         true
+    }
+
+    /// Opens the tail to the guest's spans (the module doc), its pages committed first
+    /// ([`Self::commit_tail`]): whether it is open now.
+    pub fn open_tail(&self) -> bool {
+        let committed = self.commit_tail();
+        if committed {
+            self.tail_open.store(true, Ordering::Release);
+        }
+        committed
     }
 
     /// Closes the tail to the guest's spans, as a reset does; its pages stay as they are.

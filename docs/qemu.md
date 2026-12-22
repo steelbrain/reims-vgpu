@@ -644,12 +644,11 @@ is its transport:
   address the guest holds (NVIDIA's, Mesa's KosmicKrisp and lavapipe). A
   save loads on the same GPU, driver version and build of the library alone.
   It refuses the save, too, while a block release the guest asked
-  for is not yet answered, since a snapshot records no answer owed. It
-  refuses the save the same way on a device with a connected state while a
-  display after display 0 is plugged in, or once one was plugged in while
-  the guest held BAR 5, since a snapshot carries neither which displays are
-  plugged in nor BAR 5's scanout rooms
-  ([graphics-kext/design.md](graphics-kext/design.md), "Snapshots"). The
+  for is not yet answered, since a snapshot records no answer owed. A save
+  carries which displays are plugged in and BAR 5's scanout rooms, which QEMU
+  migrates itself no more than the pool's memory, and loads into a VM with as
+  many displays ([graphics-kext/design.md](graphics-kext/design.md),
+  "Snapshots"). The
   device's migration notifier asks the library for these refusals at the
   migration's setup (`rvg_graphics_device_snapshot_check`), before it
   quiesces the device and before QEMU writes any of the guest's RAM, so the

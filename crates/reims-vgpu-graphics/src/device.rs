@@ -1176,35 +1176,6 @@ pub enum ConnectRefusal {
     NotTaken,
 }
 
-/// Why a snapshot of the device ([`Device::export_snapshot`]) cannot carry it whole
-/// ([`Device::snapshot_refusal`]): it carries neither which displays are plugged in nor a byte
-/// of the scanouts' tail (BAR 5).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SnapshotRefusal {
-    /// A display after display 0 is plugged in: a load would find it as the host's `connected`
-    /// at the device's make says, whatever the guest was told.
-    Plugged(u32),
-    /// A display after display 0 was plugged in while the guest held the scanouts' tail
-    /// ([`RGFX_FEATURE_EXT_DISPLAY_CONNECT`]): its room may hold the guest's writes, which stay
-    /// until the device drops.
-    TailWritten,
-}
-
-impl std::fmt::Display for SnapshotRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            SnapshotRefusal::Plugged(id) => write!(
-                f,
-                "display {id} is plugged in, and a snapshot carries no display's connected state"
-            ),
-            SnapshotRefusal::TailWritten => f.write_str(
-                "a display after display 0 was plugged in while the guest held BAR 5, whose \
-                 scanout rooms a snapshot does not carry",
-            ),
-        }
-    }
-}
-
 /// How long [`Device::quiesce`] waits for the device's work under way before it refuses
 /// ([`QuiesceRefused`]).
 const QUIESCE_WITHIN: Duration = Duration::from_secs(5);
@@ -1321,8 +1292,9 @@ pub(crate) struct Shared {
     /// A display after display 0 was plugged in while the guest held the scanouts' tail: a plug
     /// after the take ([`Device::set_connected`]), or a take with one plugged in
     /// ([`Self::take_driver_features_ext`]). The kext writes a room only of a display it was told
-    /// is plugged in, so a tail never so used holds no byte of the guest's. Never cleared: the
-    /// tail's pages stay until the device drops ([`Device::snapshot_refusal`]).
+    /// is plugged in, so a tail never so used holds no byte of the guest's, and a snapshot says so
+    /// ([`DeviceSnapshot::scanouts_used`](crate::snapshot::DeviceSnapshot)). Never cleared: the
+    /// tail's pages stay until the device drops.
     tail_used: AtomicBool,
     /// BAR 2, which what shows the displays may hold too.
     pub(crate) region: Arc<Region>,
@@ -2670,22 +2642,34 @@ impl Device {
         Some(display.connected.load(Ordering::Acquire))
     }
 
-    /// Why a snapshot ([`Self::export_snapshot`]) would not carry the device whole, on a device
-    /// whose displays have a connected state: a display after display 0 plugged in now
-    /// ([`SnapshotRefusal::Plugged`], the first), or one plugged in at any time the guest held the
-    /// scanouts' tail ([`SnapshotRefusal::TailWritten`]). A snapshot carries neither the displays'
-    /// connected state nor BAR 5's bytes. `None` on a device without a connected state, and on
-    /// one whose displays after display 0 were never plugged in while the guest held the tail.
-    pub fn snapshot_refusal(&self) -> Option<SnapshotRefusal> {
-        let shared = &self.shared;
-        if !shared.connect {
-            return None;
-        }
-        let plugged = (1..shared.display_count())
-            .find(|&id| shared.is_connected(id))
-            .map(SnapshotRefusal::Plugged);
-        plugged.or_else(|| {
-            (shared.tail_used.load(Ordering::Acquire)).then_some(SnapshotRefusal::TailWritten)
+    /// The scanouts' tail ([`Self::scanouts`]) for the host's read of its bytes into a snapshot, or
+    /// its write of a snapshot's into it, its pages committed: `None` for a device without a
+    /// connected state, or where the host refuses the memory. A snapshot's bytes of it go beside
+    /// the snapshot, where [`DeviceSnapshot::scanouts_used`](crate::snapshot::DeviceSnapshot)
+    /// says it holds any of the guest's.
+    pub fn scanouts_committed(&self) -> Option<(*mut u8, u64)> {
+        self.scanouts().filter(|_| self.shared.region.commit_tail())
+    }
+
+    /// Why this device cannot be the one `snap` is of, in words for a user, where its displays are
+    /// others: another count of them, or a connected state on one of the two alone. `None` where
+    /// they are the same.
+    pub fn snapshot_other_displays(
+        &self,
+        snap: &crate::snapshot::DeviceSnapshot,
+    ) -> Option<String> {
+        let what = |count: usize, connect: bool| {
+            let plugs = if connect { ", which can be plugged in and out" } else { "" };
+            format!("{count} display(s){plugs}")
+        };
+        let saved = (snap.displays.len(), snap.connect);
+        let here = (self.shared.displays.len(), self.shared.connect);
+        (saved != here).then(|| {
+            format!(
+                "the VM was saved with {}, and this one has {}",
+                what(saved.0, saved.1),
+                what(here.0, here.1)
+            )
         })
     }
 
@@ -2961,9 +2945,13 @@ impl Device {
         self.shared.export_snapshot()
     }
 
-    /// Restores device state on a freshly created device (after QEMU restored BAR2). Refused, with
-    /// the device as it was, where the snapshot holds a driver feature taken that this device does
-    /// not offer ([`Self::snapshot_unoffered`]).
+    /// Restores device state on a freshly created device (after QEMU restored BAR2). Each display
+    /// is plugged in or out as the snapshot's was, whatever the device was made with, and where the
+    /// guest held the scanouts' tail it is open ([`Self::scanouts_open`]), which the host follows as
+    /// after a write to the registers. Refused, with the device as it was, where the snapshot
+    /// holds a driver feature taken that this device does not offer ([`Self::snapshot_unoffered`]),
+    /// is of a device with other displays ([`Self::snapshot_other_displays`]), or its guest held
+    /// the scanouts' tail and the host refuses its memory.
     pub fn import_snapshot(
         &self,
         snap: &crate::snapshot::DeviceSnapshot,
@@ -2971,6 +2959,14 @@ impl Device {
         let _call = HostCall::enter();
         if self.snapshot_unoffered(snap).is_some() {
             return Err("snapshot's driver took a feature this device does not offer");
+        }
+        if self.snapshot_other_displays(snap).is_some() {
+            return Err("snapshot of a device with other displays");
+        }
+        if snap.driver_features_ext & RGFX_FEATURE_EXT_DISPLAY_CONNECT != 0
+            && !self.shared.region.open_tail()
+        {
+            return Err("no memory for the scanouts' tail");
         }
         self.shared.import_snapshot(snap)
     }
@@ -3739,6 +3735,7 @@ impl Shared {
             .map(|d| {
                 let st = d.state.lock();
                 DisplaySnapshot {
+                    connected: d.connected.load(Ordering::Acquire),
                     scanout: st.scanout,
                     vblank: st.vblank,
                     asleep: st.asleep,
@@ -3783,6 +3780,8 @@ impl Shared {
             displays,
             region_blocks,
             queues,
+            connect: self.connect,
+            scanouts_used: self.tail_used.load(Ordering::Acquire),
         }
     }
 
@@ -3820,9 +3819,11 @@ impl Shared {
             .set_count(snap.control_completion_count);
         self.vt_ring.lock().set_count(snap.vt_ring_count);
         self.reset_owed.store(false, Ordering::Release);
+        self.tail_used.store(snap.scanouts_used, Ordering::Release);
         for (display, ds) in self.displays.iter().zip(snap.displays.iter()) {
             {
                 let mut st = display.state.lock();
+                display.connected.store(ds.connected, Ordering::Release);
                 st.scanout = ds.scanout;
                 st.vblank = ds.vblank;
                 st.asleep = ds.asleep;
@@ -3834,6 +3835,8 @@ impl Shared {
             display.screen.scanout(ds.scanout);
             display.screen.cursor_image(ds.cursor_image.clone());
             display.screen.power(!ds.asleep);
+            // Its refresh thread may wait as the display it was made as.
+            display.wake_refresh();
         }
         self.status.store(snap.status, Ordering::Release);
         let epoch = self.epoch.load(Ordering::Acquire);

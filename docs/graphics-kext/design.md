@@ -2687,9 +2687,8 @@ only where no negotiation can carry it.
   before it) keeps the fences: each queue's eight, which every encoder waits
   for and updates in turn, and a barrier waits for the seven others. A
   snapshot whose guest took a feature the loading device does not offer, as
-  one built before it, is refused at the load, the device as it was, and a
-  snapshot is version 4, which a host before it refuses. The host offers bit
-  7, `PAGES_BUFFERS`, where it offers `SURFACE_PAGES`, and the kext
+  one built before it, is refused at the load, the device as it was. The host
+  offers bit 7, `PAGES_BUFFERS`, where it offers `SURFACE_PAGES`, and the kext
   takes it: a process's no-copy buffers lie over its own pages, wired by the
   kext in a pages block (selector 4, "The accelerator's user client";
   `BUFFER_OVER_PAGES`). Every host offers bit 3, `QUIET_SCHEDULED`, and
@@ -4636,12 +4635,14 @@ plugged in.
   plugged in, across a logout too; one room, 85.3 MiB, after a logout with
   display 1 plugged in, and no more after it was unplugged and another
   logout.
-- **Snapshots.** A device snapshot (a VM's suspend) carries neither which
-  displays are plugged in nor a byte of BAR 5, so the host refuses one, with
-  one error line naming why and the VM running on, while a display after
-  display 0 is plugged in, and from the first time one was plugged in while
-  the guest held BAR 5 to the device's end, as its room may hold the guest's
-  writes (`Device::snapshot_refusal`).
+- **Snapshots.** A device snapshot (a VM's suspend) carries which displays are
+  plugged in, and BAR 5's bytes from the first time one after display 0 was
+  plugged in while the guest held BAR 5, as its room may hold the guest's
+  writes. A load plugs each display in or out as it was, whatever the VM was
+  started with, opens BAR 5 where the guest held it and opens the windows of
+  the displays plugged in. It refuses a snapshot of a device with another
+  count of displays, or whose displays have a connected state where this one's
+  have none.
 - **The controllers.** IOGraphics makes one controller of the framebuffers that
   publish one `IOFBDependentID`. Without the bit, every display's framebuffer is
   the device's controller's, at its display's index. A kext that took the bit

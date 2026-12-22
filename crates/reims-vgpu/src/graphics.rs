@@ -2014,11 +2014,16 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// theirs; they stay open across a reset, as a plugged-in display's does. Waits for nothing:
     /// the windows open on their own thread.
     fn open_taken_windows(&self, offset: u64) {
-        if offset != u64::from(reims_vgpu_graphics::wire::RGFX_REG_DRIVER_FEATURES_EXT)
-            || !self.device.scanouts_open()
+        if offset == u64::from(reims_vgpu_graphics::wire::RGFX_REG_DRIVER_FEATURES_EXT)
+            && self.device.scanouts_open()
         {
-            return;
+            self.open_plugged_windows("the guest's take of display changes");
         }
+    }
+
+    /// Opens the window of each display after display 0 that is plugged in and has none, as a plug
+    /// would, at `when`.
+    fn open_plugged_windows(&self, when: &str) {
         let _one_at_a_time = self.plugs.lock.lock();
         for at in 1..self.reads.len() {
             let id = u32::try_from(at).unwrap_or(u32::MAX);
@@ -2027,7 +2032,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             if plugged && !open {
                 log::info!(
                     target: "reims_vgpu::graphics",
-                    "display {at}'s window opens at the guest's take of display changes"
+                    "display {at}'s window opens at {when}"
                 );
                 self.open_window(at);
             }
@@ -2173,10 +2178,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// answered: this build records none of them, nor an answer owed, so no load could make them
     /// again, or give the answer.
     ///
-    /// Refused next, with one error line naming the reason, on a device whose displays have a
-    /// connected state where a display after display 0 is plugged in, or was plugged in while the
-    /// guest held BAR 5 ([`reims_vgpu_graphics::Device::snapshot_refusal`]): a snapshot carries
-    /// neither the displays' connected state nor BAR 5's scanout rooms.
+    /// It holds which displays are plugged in, and BAR 5's bytes where a display after display 0
+    /// may have used them.
     ///
     /// Refused too, with one error line naming the piece or block, where a live pool piece or a
     /// Private block of the runtime's has no capture of its block: a load would take another
@@ -2223,7 +2226,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
 
             let replay_identity = control.private_blocks.replay_identity()?;
             let mut device_snapshot = Vec::new();
-            self.device.export_snapshot().encode(&mut device_snapshot);
+            let device_state = self.device.export_snapshot();
+            let scanouts_used = device_state.scanouts_used;
+            device_state.encode(&mut device_snapshot);
             let shared_pool = self
                 .pool
                 .as_ref()
@@ -2273,16 +2278,23 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 .sum();
             to.header(&snap.encode())?;
             let header = to.written;
+            if scanouts_used {
+                let (scanouts, length) = self.scanouts_memory(Refused::save)?;
+                // SAFETY: the tail's `length` committed bytes, mapped while the device lives; the
+                // device is quiesced and the guest stopped, so nothing writes them.
+                to.memory(unsafe { std::slice::from_raw_parts(scanouts, length) })?;
+            }
+            let scanout_bytes = to.written - header;
             if let (Some(pool), Some(ps)) = (&self.pool, &snap.shared_pool) {
                 pool.write_bytes(ps, to)?;
             }
-            let pool_bytes = to.written - header;
+            let pool_bytes = to.written - header - scanout_bytes;
             control.private_blocks.write_bytes(&snap.private_blocks, to)?;
-            let private_bytes = to.written - header - pool_bytes;
+            let private_bytes = to.written - header - scanout_bytes - pool_bytes;
             to.raw(&snapshot::SNAPSHOT_END)?;
             log::info!(
                 target: "reims_vgpu::graphics",
-                "snapshot_save done in {:.2}s (export={:.2}s): total={} B, pool={pool_bytes} B, private={private_bytes} B, textures={} ({:.1} MiB), unattached_caches={} ({:.1} MiB)",
+                "snapshot_save done in {:.2}s (export={:.2}s): total={} B, scanouts={scanout_bytes} B, pool={pool_bytes} B, private={private_bytes} B, textures={} ({:.1} MiB), unattached_caches={} ({:.1} MiB)",
                 control.pool.now().saturating_duration_since(started).as_secs_f64(),
                 export_time.as_secs_f64(),
                 to.written,
@@ -2299,8 +2311,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// state answers without stopping it, for a host to refuse a save before it stops anything
     /// (QEMU's migration notifier, at a migration's setup): refused, with the save's error line,
     /// while the guest holds any GPU object or registered IOSurface pages, or a block whose
-    /// `BLOCK_RELEASE` is not yet answered; where a display after display 0 is plugged in, or was plugged in while the guest held BAR 5; and where a live
-    /// pool piece or a Private block has no capture of its block. An early answer, not the
+    /// `BLOCK_RELEASE` is not yet answered; and where a live pool piece or a Private block has no
+    /// capture of its block. An early answer, not the
     /// authority: the guest may make an object after it, and the save asks every refusal again.
     /// Waits only for the locks of the state it reads: the guest's contexts' tables, the surface
     /// views', the pool's and the Private blocks'.
@@ -2315,15 +2327,28 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// ([`Self::snapshot_check`]), in the save's order, each with its error line.
     fn snapshot_refusals(&self, control: &GraphicsControl<P>) -> Result<(), Refused> {
         Self::refuse_held(control)?;
-        if let Some(why) = self.device.snapshot_refusal() {
-            return Err(Refused::save(Error::HostResources, why.to_string()));
-        }
         // Ahead of the blocks' own refusals, which it is the reason of.
         control.private_blocks.replay_identity()?;
         if let Some(pool) = &self.pool {
             pool.snapshot_check()?;
         }
         control.private_blocks.snapshot_check()
+    }
+
+    /// BAR 5's memory, its first byte and its length, for a save's read or a load's write: `refuse`
+    /// says where the host has no memory for it.
+    fn scanouts_memory(
+        &self,
+        refuse: fn(Error, String) -> Refused,
+    ) -> Result<(*mut u8, usize), Refused> {
+        let memory = self.device.scanouts_committed();
+        (memory.and_then(|(first, length)| Some((first, usize::try_from(length).ok()?))))
+            .ok_or_else(|| {
+                refuse(
+                    Error::HostResources,
+                    "the host has no memory for the displays' pictures".to_owned(),
+                )
+            })
     }
 
     /// This build records none of the guest's objects (`snapshot`'s module doc), so a snapshot of
@@ -2377,14 +2402,16 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     }
 
     /// Loads a snapshot [`Self::snapshot_save`] wrote, whose bytes `from` gives in their order,
-    /// into a device made for it in a new host process: the device's state, the pool's pieces and the Private blocks, each block taken
-    /// again at its GPU address and given its bytes, and the records an older snapshot carries
-    /// (the `snapshot` module's doc). Bytes that are not a snapshot, a snapshot whose guest's
-    /// driver took a feature this device does not offer
+    /// into a device made for it in a new host process: the device's state, its displays plugged in
+    /// as they were with their windows open, the pool's pieces and the Private blocks, each block
+    /// taken again at its GPU address and given its bytes, and the records an older snapshot
+    /// carries (the `snapshot` module's doc). Bytes that are not a snapshot, a snapshot whose
+    /// guest's driver took a feature this device does not offer
     /// ([`reims_vgpu_graphics::Device::snapshot_unoffered`], with one error line naming the
-    /// bits), a device that already holds a guest's objects or blocks (`refuse_used`), a snapshot
-    /// saved on another GPU, driver or build of the library, with one error line, and a
-    /// quiesce refused ([`Self::quiesce`]), are refused with the device as it was;
+    /// bits), one of a device with other displays
+    /// ([`reims_vgpu_graphics::Device::snapshot_other_displays`]), a device that already holds a
+    /// guest's objects or blocks (`refuse_used`), a snapshot saved on another GPU, driver or build
+    /// of the library, with one error line, and a quiesce refused ([`Self::quiesce`]), are refused with the device as it was;
     /// any later refusal leaves it quiesced, and a load that succeeds leaves it running.
     pub fn snapshot_load(&self, from: SnapshotRead<'_>) -> Result<(), Refused> {
         entry::run(|_| {
@@ -2407,6 +2434,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     ),
                 ));
             }
+            if let Some(why) = self.device.snapshot_other_displays(&dev_snap) {
+                return Err(Refused::load(Error::InvalidArgument, why));
+            }
             let control = self.ending.upgrade().ok_or(Error::HostResources)?;
             self.refuse_used(&control)?;
             // The captures of the saved blocks mean something on the same GPU, driver and build
@@ -2424,6 +2454,14 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // Keep device rings and VBLANK paused until full object table replay finishes.
             // Any error below returns without unquiescing so partial restores never report success.
             self.quiesce_rings()?;
+
+            // Ahead of the displays, whose screens show what lies there.
+            if dev_snap.scanouts_used {
+                let (scanouts, length) = self.scanouts_memory(Refused::load)?;
+                // SAFETY: as in the save; the guest has not run yet, and no display scans out of
+                // BAR 5 before the device's state is loaded, below.
+                from.memory(unsafe { std::slice::from_raw_parts_mut(scanouts, length) })?;
+            }
 
             match (&self.pool, &snap.shared_pool) {
                 (Some(pool), Some(ps)) => pool.import_snapshot(ps, &snap.replay_identity)?,
@@ -2443,6 +2481,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             self.device
                 .import_snapshot(&dev_snap)
                 .map_err(|_| Error::InvalidArgument)?;
+            // A display's window opens at the guest's take or a later plug, each of which uses
+            // BAR 5, and stays open across a reset.
+            if dev_snap.scanouts_used {
+                self.open_plugged_windows("the VM's load");
+            }
             control
                 .decoder()
                 .set_managed_at_copy(dev_snap.driver_features & RGFX_FEATURE_MANAGED_AT_COPY != 0);
