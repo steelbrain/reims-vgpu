@@ -24,10 +24,10 @@ mod full_ring;
 mod prepass;
 #[cfg(not(windows))]
 mod records;
-#[cfg(target_os = "linux")]
-mod resumed_rt;
 mod reset_chain;
 mod reset_walks;
+#[cfg(target_os = "linux")]
+mod resumed_rt;
 mod settle;
 mod stage;
 mod trail;
@@ -1495,11 +1495,7 @@ fn answered<P: ApiPlatform>(
 /// Waits for every ring-0 message of `context`'s sent before it to be carried out, as the guest's
 /// process knows its messages done: by an answer of its own context's, which the context's lane
 /// gives after them. A lookup of a library key no library has, which makes nothing.
-fn carried_out_of<P: ApiPlatform>(
-    device: &GraphicsDevice<P>,
-    guest: &mut Guest,
-    context: u32,
-) {
+fn carried_out_of<P: ApiPlatform>(device: &GraphicsDevice<P>, guest: &mut Guest, context: u32) {
     let lookup = library_lookup(obj(context, 0xfff), 0, [0xee; 32]);
     assert_ne!(
         answered(device, guest, lookup),

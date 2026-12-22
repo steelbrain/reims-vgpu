@@ -120,6 +120,7 @@ use crate::core::platform::Handle as _;
 use crate::core::platform::Platform;
 use crate::core::platform::host_range::HostRange;
 use crate::core::platform::resource::{GpuResource, Texture};
+use crate::core::platform::texture_contents::{Contents, ContentsInfo};
 use crate::core::platform::types::{MtlRegion, NsRange, Swizzle};
 use crate::core::platform::values::{NilCause, TextureDesc};
 use crate::core::raise::RaiseResult;
@@ -1703,7 +1704,8 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
             pieces: info.pieces,
             largest_piece: info.largest_piece,
         };
-        (self.rt().import_contents(&info, piece, from.into())).map_err(|error| error.to_string())?;
+        (self.rt().import_contents(&info, piece, from.into()))
+            .map_err(|error| error.to_string())?;
         if let Some(tiled) = self.tiled() {
             tiled.given();
         }

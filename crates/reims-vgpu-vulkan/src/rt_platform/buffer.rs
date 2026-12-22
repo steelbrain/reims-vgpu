@@ -5926,7 +5926,10 @@ mod tests {
         );
         let addresses = made.iter().map(Buffer::gpu_address).collect::<Vec<_>>();
         for ((capture, &at), &(_, len)) in captures.iter().zip(&addresses).zip(&ranges) {
-            assert!(capture.holds(at, len), "{capture:x?}: {len} bytes at {at:#x}");
+            assert!(
+                capture.holds(at, len),
+                "{capture:x?}: {len} bytes at {at:#x}"
+            );
         }
         drop((plain, made, device));
         assert_eq!(
@@ -5961,7 +5964,10 @@ mod tests {
             let read = unsafe { std::slice::from_raw_parts(to.contents().as_ptr::<u8>(), 64) };
             assert_eq!(read, [n; 64], "at {at:#x}");
             let lies = new.gpu_address();
-            assert!(lies + page <= at || at + len <= lies, "{lies:#x} in {at:#x}");
+            assert!(
+                lies + page <= at || at + len <= lies,
+                "{lies:#x} in {at:#x}"
+            );
         }
     }
 
