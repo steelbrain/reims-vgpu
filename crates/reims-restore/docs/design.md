@@ -531,6 +531,10 @@ An entry goes in once each of these holds:
 - TSS signs the four requests a restore makes, for a random ECID;
 - the whole file's SHA-1 is the entry's.
 
+All four entries hold these: each was restored on 2026-12-22, and its first boot made the Data
+volume, was finished, and went on to Setup Assistant's first page **[measured, an arm64 Mac under
+HVF with Ambrosia 0.1.4]**.
+
 As a new release replaces the current one in Apple's catalog, the one replaced is offered no more
 unless the table has it.
 
