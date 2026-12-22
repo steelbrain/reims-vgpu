@@ -130,15 +130,15 @@ constexpr uint32_t kRgfxScrollerResolution = 254 * 100 / 64;
 
 // The scroller's scroll curve (HIDScrollAccelCurves), a straight line from 0: every event scrolls
 // its distance times one gain, whatever its speed. macOS keeps two distances of an event, the one its
-// device says and the one its curve makes of it, a tenth of a point for each point the scroller's
-// events say (kRgfxScrollerFinePerPoint), so the two are one and the same distance. An unaccelerated
-// scroller, which would have to say tenths, scrolls as far, but Safari on macOS 26 moves by the first
-// after the fingers lift, and stood still (measured on 26.7.2, potluck job m3-max-109883).
+// device says and the one its curve makes of it, and both are the points here, as a trackpad's are.
+// With its acceleration off a count would scroll 10 points, and the scroller would have to say tenths
+// of them. Pages scroll as far, but Safari on macOS 26 moves by the first distance once the fingers
+// have lifted, and stood still (measured on 26.7.2, potluck job m3-max-109883).
 //
-// The gain, 16.16, is macOS's: an event's distance times gain x 96 / resolution (IOHIDFamily's
-// IOHIDParametricAcceleration::multiplier and IOHIDScrollAccelerator::accelerate, the same from
-// 1633.100.36 to 2238.100.59). A ten-thousandth short of 1, since macOS takes any part of a point for
-// a whole one (an event of 1.3 points moved 2: 11.7.11, m3-max-108729), and a gain of 1 for none.
+// The gain, 16.16, is macOS's: an event scrolls its distance times gain x 96 / resolution in points
+// (IOHIDFamily's IOHIDParametricAcceleration::multiplier and IOHIDScrollAccelerator::accelerate, the
+// same from 1633.100.36 to 2238.100.59). A ten-thousandth short of 1, since macOS takes any part of a
+// point for a whole one (an event of 1.3 points moved 2: 11.7.11, m3-max-108729).
 constexpr uint32_t kRgfxScrollerGain =
     static_cast<uint32_t>(uint64_t(kRgfxScrollerResolution) * 65536 * 9999 / 96 / 10000);
 

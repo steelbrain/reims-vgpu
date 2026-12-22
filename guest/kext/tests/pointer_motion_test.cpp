@@ -197,9 +197,8 @@ int main()
 		          !std::memcmp(want, kRgfxScrollerReportDescriptor, n),
 		      "the scroller's descriptor is the mouse's at its counts a unit");
 	}
-	// Its curve makes the points macOS scrolls of an event's, a tenth of the curve's distance: never
-	// more, which would be a point too many, and less than a tenth of a point short in any event of
-	// up to 1000 points.
+	// Its curve scrolls the points an event says: never more, which would be a whole point too many,
+	// and about a tenth of one short at the most, in an event of 1000.
 	for (int64_t points = 1; points <= 1000; points++) {
 		const double scrolled = static_cast<double>(points) * kRgfxScrollerGain / 65536 * 96 /
 		                        kRgfxScrollerResolution;
