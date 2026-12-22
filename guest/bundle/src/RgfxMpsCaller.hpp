@@ -15,11 +15,12 @@
  *
  * So MPS gets a name of no vendor (rgfxMpsNameOf), and every other caller the name as it is.
  *
- * What that costs: MPSGraph's 3x3 convolutions take longer, 6.3 ms for 4.5 in float and 5.9 for 4.5
- * in half (measured: 64 to 64 channels on 256x256, macOS 15.8.2 on a Radeon 780M host), their
- * answers right under both names. MPS keeps its fast 3x3 kernel for names with AMD. The two can't be
- * had together: MPSCore reads the name once a device, at the first kernel of any kind, and chooses
- * the products' kernels and the convolutions' by that one answer (both measured: macOS 27.0.1).
+ * What that costs: MPSGraph's 3x3 convolutions take longer, their answers right under both names.
+ * 64 to 64 channels on 256x256 took 6.3 ms for 4.5 in float and 5.9 for 4.5 in half on a Radeon
+ * 780M host, and 38.9 for 22.6 and 20.6 for 16.4 on an RTX 2080 host (measured: macOS 15.8.2 and
+ * 26.7.2). MPS keeps its fast 3x3 kernel for names with AMD. The two can't be had together: MPSCore
+ * reads the name once a device, at the first kernel of any kind, and chooses the products' kernels
+ * and the convolutions' by that one answer (both measured: macOS 27.0.1).
  *
  * Not on macOS 11, whose MPS keeps the name as it is: under a name of no vendor it asks for image
  * convolution kernels that the bundle refuses (RgfxInvalidLocationError), and ends the process.
