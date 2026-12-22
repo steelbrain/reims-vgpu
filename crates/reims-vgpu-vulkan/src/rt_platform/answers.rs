@@ -30,8 +30,9 @@
 //!   float filtering and MSAA), and no for what rt has none of (dynamic libraries, ray tracing);
 //! - `supportsFunctionPointers` is rt's (its `Device::supports_function_pointers`), whose compute
 //!   pipeline states make function handles and visible function tables
-//!   (`super::function_table`), and `supportsFunctionPointersFromRender` no: rt makes no render
-//!   stage's tables;
+//!   (`super::function_table`), and `supportsFunctionPointersFromRender` no, as the AMD Radeon Pro
+//!   5300M and the Intel UHD 630 answer: rt binds a vertex and a fragment function's tables, which
+//!   no command of the guest's carries;
 //! - `areRasterOrderGroupsSupported` is rt's: yes where its device creation enabled the fragment
 //!   shader interlock (`VK_EXT_fragment_shader_interlock`'s `fragmentShaderPixelInterlock`), in
 //!   which its translator orders a fragment function's raster order groups, and no elsewhere,
