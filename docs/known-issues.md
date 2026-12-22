@@ -566,7 +566,9 @@ an update too.
 
 While a VM is suspended, its files have to stay as they are. If another of your VMs uses the same
 disk, OpenCore image or firmware variables, reims-ctl won't start that VM, or take, restore or
-delete a snapshot that changes them, and it says which VM to bring back first.
+delete a snapshot that changes them, and it says which VM to bring back first. If that VM's
+`vm.toml` can't be read, put it right first, or take the VM off the list with `reims-ctl delete NAME
+--keep-files`, which gives up what was unsaved in its open apps.
 
 ## On a Mac
 

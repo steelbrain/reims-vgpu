@@ -1382,14 +1382,10 @@ pub fn now_stamp(fmt: &str) -> String {
 /// the disk. An error where that can't be told ([`other_using`]).
 fn running_on_disk(vm: &Vm) -> Result<Option<String>> {
     let whether = format!("another VM runs on {}'s disk", vm.name());
+    let disk = real(&vm.disk());
     other_using(Some(vm.name()), &whether, |other| {
-        on_disk_of(vm, other) && pid(other).is_some()
+        real(&other.disk()) == disk && pid(other).is_some()
     })
-}
-
-/// Whether `other`'s disk is `vm`'s.
-fn on_disk_of(vm: &Vm, other: &Vm) -> bool {
-    real(&other.disk()) == real(&vm.disk())
 }
 
 /// `p` with its links resolved, or as it is where it can't be.
@@ -1409,11 +1405,13 @@ fn refuse_shared_files(vm: &Vm) -> Result<()> {
         );
     }
     let whether = format!("another VM is suspended on {name}'s disk");
-    if let Some(other) = other_suspended(vm, &whether, |other| on_disk_of(vm, other))? {
+    let ours = real(&vm.disk());
+    if let Some(other) = other_suspended(vm, &whether, |f| real(f) == ours)? {
         bail!(
-            "{other} is suspended on {name}'s disk, {disk}, and can't be brought back once it \
-             changes: {}",
-            crate::suspend::ways_on(&other)
+            "{} is suspended on {name}'s disk, {disk}, and can't be brought back once it changes: \
+             {}",
+            other.name,
+            other.ways
         );
     }
     refuse_suspended_image(vm)?;
@@ -1440,13 +1438,16 @@ pub fn refuse_suspended_image(vm: &Vm) -> Result<()> {
 /// Refuses what would write or replace `vm`'s `file`, which a refusal calls its `what`, where
 /// another VM is suspended on it, which comes back only on the file as it was.
 fn refuse_suspended_file(vm: &Vm, what: &str, file: fn(&Q35) -> &std::path::PathBuf) -> Result<()> {
+    let Some(ours) = vm.config.q35.as_ref().map(|q| real(&vm.path(file(q)))) else {
+        return Ok(());
+    };
     let name = vm.name();
     let whether = format!("another VM is suspended on {name}'s {what}");
-    if let Some(other) = other_suspended(vm, &whether, |other| on_file_of(vm, other, file))? {
+    if let Some(other) = other_suspended(vm, &whether, |f| real(f) == ours)? {
         bail!(
-            "{other} is suspended on {name}'s {what}, and can't be brought back once it changes: \
-             {}",
-            crate::suspend::ways_on(&other)
+            "{} is suspended on {name}'s {what}, and can't be brought back once it changes: {}",
+            other.name,
+            other.ways
         );
     }
     Ok(())
@@ -1456,15 +1457,13 @@ fn refuse_suspended_file(vm: &Vm, what: &str, file: fn(&Q35) -> &std::path::Path
 /// ([`other_using`]).
 fn running_on_image(vm: &Vm) -> Result<Option<String>> {
     let whether = format!("another VM runs on {}'s OpenCore image", vm.name());
+    let at = |v: &Vm| v.config.q35.as_ref().map(|q| real(&v.path(&q.opencore)));
+    let Some(ours) = at(vm) else {
+        return Ok(None);
+    };
     other_using(Some(vm.name()), &whether, |other| {
-        on_file_of(vm, other, |q| &q.opencore) && pid(other).is_some()
+        at(other).as_ref() == Some(&ours) && pid(other).is_some()
     })
-}
-
-/// Whether `other`'s `file` is `vm`'s. An arm64 VM has none.
-fn on_file_of(vm: &Vm, other: &Vm, file: fn(&Q35) -> &std::path::PathBuf) -> bool {
-    let at = |v: &Vm| v.config.q35.as_ref().map(|q| real(&v.path(file(q))));
-    at(vm).is_some_and(|ours| at(other) == Some(ours))
 }
 
 /// The first VM in the list of VMs, but the one named `except`, for which `uses` holds, by the
@@ -1477,53 +1476,82 @@ pub fn other_using(
     whether: &str,
     uses: impl Fn(&Vm) -> bool,
 ) -> Result<Option<String>> {
-    let runs = |dir: &Path| {
-        pid_at(&crate::vm::pidfile_in(dir)).map(|p| format!("runs (pid {p}), and its settings"))
-    };
-    first_other(except, whether, runs, uses)
-}
-
-/// The first VM in the list of VMs other than `vm` that is suspended ([`crate::suspend::saved`])
-/// and for which `on` holds, as [`other_using`] finds one: an error saying it can't tell `whether`
-/// where the list can't be read, or where no VM it reads is one and a VM whose settings don't
-/// read is suspended.
-pub fn other_suspended(vm: &Vm, whether: &str, on: impl Fn(&Vm) -> bool) -> Result<Option<String>> {
-    let suspended = |dir: &Path| {
-        crate::suspend::saved_in(dir).then(|| "is suspended, and its settings".to_string())
-    };
-    first_other(Some(vm.name()), whether, suspended, |other| {
-        crate::suspend::saved(other) && on(other)
-    })
-}
-
-/// [`other_using`], where `unread` says of the directory of a VM whose settings don't read why
-/// that VM may be the one: the start of the refusal's words of it, which end that they can't be
-/// read.
-fn first_other(
-    except: Option<&str>,
-    whether: &str,
-    unread: impl Fn(&Path) -> Option<String>,
-    uses: impl Fn(&Vm) -> bool,
-) -> Result<Option<String>> {
-    let reg = match crate::vm::Registry::load() {
-        Ok(reg) => reg,
-        Err(e) => bail!("can't tell whether {whether}: the list of VMs can't be read ({e:#})"),
-    };
-    let mut may_be = None;
+    let reg = listed(whether)?;
+    let mut unread = None;
     for e in reg.vms.iter().filter(|e| Some(e.name.as_str()) != except) {
         match Vm::load(&e.dir) {
             Ok(other) if uses(&other) => return Ok(Some(e.name.clone())),
             Ok(_) => {}
             Err(err) => {
-                if may_be.is_none()
-                    && let Some(why) = unread(&e.dir)
+                if unread.is_none()
+                    && let Some(p) = pid_at(&crate::vm::pidfile_in(&e.dir))
                 {
-                    may_be = Some(format!("{} {why} can't be read ({err:#})", e.name));
+                    unread = Some(format!(
+                        "{} runs (pid {p}), and its settings can't be read ({err:#})",
+                        e.name
+                    ));
                 }
             }
         }
     }
-    match may_be {
+    match unread {
+        Some(why) => bail!("can't tell whether {whether}: {why}"),
+        None => Ok(None),
+    }
+}
+
+/// The list of VMs, for a guard that asks it `whether` something holds of one of them.
+fn listed(whether: &str) -> Result<crate::vm::Registry> {
+    crate::vm::Registry::load()
+        .map_err(|e| anyhow!("can't tell whether {whether}: the list of VMs can't be read ({e:#})"))
+}
+
+/// A VM that is suspended on a file of another's ([`other_suspended`]).
+pub struct Suspended {
+    pub name: String,
+    /// What to do first, for the end of a refusal.
+    pub ways: String,
+}
+
+/// The first VM in the list of VMs other than `vm` that is suspended ([`crate::suspend`]) on a
+/// file for which `ours` holds, by its record, or by its settings where that doesn't read: one
+/// whose settings don't read holds back only what would change its own files. An error saying it
+/// can't tell `whether` where the list can't be read, or where no VM is one and neither the record
+/// nor the settings of a suspended one read.
+pub fn other_suspended(
+    vm: &Vm,
+    whether: &str,
+    ours: impl Fn(&Path) -> bool,
+) -> Result<Option<Suspended>> {
+    let reg = listed(whether)?;
+    let others = (reg.vms.iter()).filter(|e| e.name != vm.name());
+    let mut unknown = None;
+    for e in others.filter(|e| crate::suspend::saved_in(&e.dir)) {
+        let settings = Vm::load(&e.dir);
+        let ways = match &settings {
+            Ok(_) => crate::suspend::ways_on(&e.name),
+            Err(err) => crate::suspend::ways_on_unread(&e.name, err),
+        };
+        let files = match (crate::suspend::files_in(&e.dir), settings) {
+            (Ok(files), _) => files,
+            (Err(_), Ok(other)) => other.files(),
+            (Err(_), Err(_)) => {
+                unknown.get_or_insert_with(|| {
+                    format!(
+                        "{} is suspended, and neither its settings nor its record say on which \
+                         files: {ways}",
+                        e.name
+                    )
+                });
+                continue;
+            }
+        };
+        if files.iter().any(|f| ours(f)) {
+            let name = e.name.clone();
+            return Ok(Some(Suspended { name, ways }));
+        }
+    }
+    match unknown {
         Some(why) => bail!("can't tell whether {whether}: {why}"),
         None => Ok(None),
     }
@@ -5060,29 +5088,56 @@ mod tests {
         }
     }
 
-    /// A suspended VM whose settings don't read holds back a start of another, and what would
-    /// write another's OpenCore image, as which files it is suspended on can't be known; the
-    /// guards against a running VM pass it over.
+    /// A suspended VM whose settings don't read holds back what would change the files its record
+    /// names, and no other VM: the refusal names its vm.toml and the ways on that work then, which
+    /// `--discard-suspended`, a start, is not. Mended, or taken off the list, it holds back as any
+    /// suspended VM, or nothing.
     #[test]
-    fn a_suspended_vm_whose_settings_don_t_read_holds_back_what_would_change_its_files() {
+    fn a_suspended_vm_whose_settings_don_t_read_holds_back_only_its_files() {
         let env = crate::testenv::Env::new("guards-unread-suspended");
-        let vms = two_on_one_disk(&env);
-        std::fs::write(vms[0].dir.join(crate::vm::CONFIG_FILE), b"name = \n").unwrap();
-        assert!(refuse_shared_files(&vms[1]).is_ok());
-        std::fs::create_dir(vms[0].dir.join("suspended")).unwrap();
+        let mut vms = two_on_one_disk(&env);
+        crate::suspend::suspended_on(&vms[0].dir, &vms[0].files());
+        let settings = vms[0].dir.join(crate::vm::CONFIG_FILE);
+        let good = std::fs::read(&settings).unwrap();
+        std::fs::write(&settings, b"name = \n").unwrap();
         for (r, what) in [
             (refuse_shared_files(&vms[1]), "disk"),
             (refuse_suspended_image(&vms[1]), "OpenCore image"),
         ] {
             let e = format!("{:#}", r.unwrap_err());
-            let said = format!(
-                "can't tell whether another VM is suspended on b's {what}: a is suspended, and its \
-                 settings can't be read ("
+            assert!(
+                e.starts_with(&format!("a is suspended on b's {what}")),
+                "{e}"
             );
-            assert!(e.starts_with(&said), "{e}");
+            assert!(e.contains(&settings.display().to_string()), "{e}");
+            assert!(e.contains("reims-ctl delete a --keep-files"), "{e}");
+            assert!(
+                !e.contains("--discard-suspended") && !e.contains('\n'),
+                "{e}"
+            );
         }
-        assert_eq!(running_on_disk(&vms[1]).unwrap(), None);
-        assert_eq!(running_on_image(&vms[1]).unwrap(), None);
+        // Mended, its state can be given up by a start.
+        std::fs::write(&settings, good).unwrap();
+        let e = format!("{:#}", refuse_shared_files(&vms[1]).unwrap_err());
+        assert!(e.contains("reims-ctl start a --discard-suspended"), "{e}");
+        std::fs::write(&settings, b"name = \n").unwrap();
+        // A VM on none of its files is not held back.
+        let shared = vms[1].clone();
+        vms[1].config.disk = "its-own.img".into();
+        vms[1].config.q35.as_mut().unwrap().opencore = "its-own.qcow2".into();
+        assert!(refuse_shared_files(&vms[1]).is_ok());
+        // With no record to read either, which files it needs can't be told.
+        std::fs::write(vms[0].dir.join("suspended/suspended.toml"), b"version = \n").unwrap();
+        let e = format!("{:#}", refuse_shared_files(&vms[1]).unwrap_err());
+        assert!(
+            e.starts_with("can't tell whether another VM is suspended on b's disk: a is suspended"),
+            "{e}"
+        );
+        assert!(e.contains("reims-ctl delete a --keep-files"), "{e}");
+        // The way on it names.
+        crate::cli::delete_vm("a", true).unwrap();
+        assert!(refuse_shared_files(&shared).is_ok());
+        assert!(vms[0].dir.join("suspended").is_dir());
     }
 
     /// A stopped VM's state says why it stopped, as the last run in its QEMU log tells: the

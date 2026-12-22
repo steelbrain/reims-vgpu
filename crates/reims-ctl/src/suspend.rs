@@ -223,6 +223,47 @@ pub fn ways_on(other: &str) -> String {
     )
 }
 
+/// [`ways_on`] where the settings of `other` don't read, with `err`: no start gives up its state
+/// then, as a start reads them.
+pub fn ways_on_unread(other: &str, err: &anyhow::Error) -> String {
+    // A parse error's first line names the file and the place; the rest quotes the line.
+    let err = format!("{err:#}");
+    let err = err.lines().next().unwrap_or_default();
+    format!(
+        "its settings can't be read ({err}): put them right first, or take {other} off the list \
+         and give up its suspended state and what was unsaved in its open apps (reims-ctl delete \
+         {other} --keep-files, which leaves its files where they are)"
+    )
+}
+
+/// The files the VM whose directory is `dir` is suspended on, by its record.
+pub fn files_in(dir: &Path) -> Result<Vec<PathBuf>> {
+    Ok(read_in(dir)?.files.into_iter().map(|f| f.path).collect())
+}
+
+/// Makes the VM whose directory is `dir` one suspended on `files`, with no state.
+#[cfg(test)]
+pub(crate) fn suspended_on(dir: &Path, files: &[PathBuf]) {
+    let stamp = |path: &PathBuf| Stamp {
+        path: path.clone(),
+        bytes: 0,
+        changed_ns: 0,
+    };
+    let record = Record {
+        version: RECORD_VERSION,
+        suspended: String::new(),
+        program: PathBuf::new(),
+        args: Vec::new(),
+        tsc_frequency: 0,
+        headless: true,
+        state_bytes: 0,
+        files: files.iter().map(stamp).collect(),
+    };
+    std::fs::create_dir_all(dir.join(DIR)).unwrap();
+    let text = toml::to_string(&record).unwrap();
+    std::fs::write(dir.join(DIR).join(RECORD), text).unwrap();
+}
+
 /// Removes what a suspend that was cut off, or a VM that was brought back and has ended, left in
 /// `vm`'s directory. Nothing for a VM that is suspended or runs, on what it names.
 pub fn tidy(vm: &Vm) {
@@ -992,7 +1033,12 @@ pub struct Saved {
 
 /// `vm`'s record.
 fn read(vm: &Vm) -> Result<Record> {
-    let at = vm.dir.join(DIR).join(RECORD);
+    read_in(&vm.dir)
+}
+
+/// The record of the VM whose directory is `dir`.
+fn read_in(dir: &Path) -> Result<Record> {
+    let at = dir.join(DIR).join(RECORD);
     let text = std::fs::read_to_string(&at)
         .with_context(|| format!("read {}", crate::paths::tilde(&at)))?;
     let record: Record =
