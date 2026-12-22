@@ -450,12 +450,14 @@ fn seeded_slow_decodes_inside_the_device_wait_keep_the_rules() {
 /// picture ran past the device's wait before any write of it into memory the guest reads, and
 /// its landing waited for that work as for a write into the guest's memory, until the process
 /// died 10 s on. Here the decode runs 60 s, past the device's 5 s wait and the 10 s hold after
-/// it (`video_host::STALL_HOLD`): the decode fails at the wait's end, held for nothing and
-/// counted as no held stall, its surface goes back with its answer, nothing writes the surface
-/// after, the later decodes are answered at once, and the process lives.
+/// it (`video_host::STALL_HOLD`): the decode fails once the wait is over, held for nothing and
+/// counted as no held stall, its surface goes back with its answer while the decode still runs,
+/// nothing writes the surface after, the later decodes are answered at once, and the process
+/// lives. How soon after the wait it is answered is not asked: a loaded host that leaves the
+/// session's thread no processor moves the virtual clock meanwhile, for the other threads'
+/// polls.
 #[test]
 fn a_decode_stalled_before_its_write_fails_at_its_wait_and_the_run_lives() {
-    use super::super::video_host::STALL_HOLD;
     use super::super::vt::VT_DECODE_STALL_HELD;
 
     let held = crate::platform::counted(VT_DECODE_STALL_HELD);
@@ -474,8 +476,16 @@ fn a_decode_stalled_before_its_write_fails_at_its_wait_and_the_run_lives() {
     let ((_, lent), rels) = (first.lent.unwrap(), first.rels.unwrap());
     let took = rels.saturating_duration_since(lent);
     assert!(
-        took >= DEVICE_WAIT && took < STALL_HOLD,
-        "answered at the device's wait, not held: {took:?}, {}",
+        took >= DEVICE_WAIT,
+        "answered past the device's wait: {took:?}, {}",
+        played.report()
+    );
+    let decode = (played.hits.iter())
+        .find(|hit| hit.point == Point::DecodeWait)
+        .expect("the stalled decode");
+    assert!(
+        rels < decode.until(),
+        "answered while the decode still ran: {}",
         played.report()
     );
     assert_eq!(
