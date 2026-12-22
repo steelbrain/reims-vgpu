@@ -26466,9 +26466,10 @@ pub(super) mod tests {
         std::thread::scope(|scope| {
             let (go, wait_go) = std::sync::mpsc::channel::<()>();
             let finish = scope.spawn(|| {
-                let (cb, queue) = (&cb, &queue);
+                let cb = &cb;
+                let on = OnQueue::new(&queue, &beside(0));
                 caches
-                    .finish(&r.device, 7, Some(queue), cb, uses.unwrap(), move || {
+                    .finish(&r.device, 7, Some(on), cb, uses.unwrap(), move || {
                         in_commit.send(()).unwrap();
                         let _ = wait_go.recv();
                         cb.commit(ON)
