@@ -914,7 +914,7 @@ fn build_name(id: &Identity) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -1003,7 +1003,7 @@ mod tests {
     }
 
     /// A BuildManifest with a virtual Mac's install and erase identities, written from scratch.
-    fn manifest() -> Vec<u8> {
+    pub(crate) fn manifest() -> Vec<u8> {
         let ident = |variant: &str, erase: bool| {
             let mut info = Dictionary::new();
             info.insert("DeviceClass".into(), Value::String(DEVICE_CLASS.into()));

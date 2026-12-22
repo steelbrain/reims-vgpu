@@ -24,6 +24,8 @@ pub mod pipeline;
 pub mod plan;
 pub mod policy;
 pub mod policy_nonce;
+pub mod releases;
+pub mod signed;
 pub mod source;
 pub mod sys;
 pub mod tss;

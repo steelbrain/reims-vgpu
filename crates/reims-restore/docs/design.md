@@ -488,8 +488,11 @@ Each image is read where it lies, as the disk is written: nothing is unpacked to
 ## Downloading IPSWs
 
 `reims-restore download latest` (and `reims-ctl create --ipsw latest`) downloads the current
-macOS's IPSW from Apple; `reims-restore list` lists it and those downloaded. Apple offers only
-its current release: another is restored from an IPSW the user has.
+macOS's IPSW from Apple. An earlier release downloads by its version (15.6.1), by the first
+numbers of one for the newest that begins with them (15), or by its build (24G90), from the
+tool's own table ("The table of earlier releases"). `reims-restore list` lists the current
+release, the table's and those downloaded. Any other release is restored from an IPSW the user
+has.
 
 Apple's sources, as **measured** on 2026-11-11 (macOS 27.0.1 host, 27.2.1 current):
 - `https://mesu.apple.com/assets/macos/com_apple_macOSIPSW/com_apple_macOSIPSW.xml`, the
@@ -504,17 +507,56 @@ Apple's sources, as **measured** on 2026-11-11 (macOS 27.0.1 host, 27.2.1 curren
 - Neither the iTunes version list (`s.mzstatic.com/version`) nor the software update catalogs
   list Mac IPSWs.
 
-So no Apple catalog names the IPSWs of earlier releases: their URLs on Apple's CDN hold a UUID
-and can't be derived, and the tool keeps no list of them. The owner's call (2026-11-11): the
-current release is downloaded, and any other comes from an IPSW the user has.
+So no Apple catalog names the IPSWs of earlier releases, and their URLs on Apple's CDN hold a
+UUID and can't be derived. The files stay there: every release for the virtual Mac from 14.0
+(23A344) to 27.3.1 (26C91), 46 builds, was still on the CDN, and TSS signed the boot ticket of
+each **[measured, 2026-12-22]**. TSS refused a build Apple never issued with status 94, for the
+boot, SFR and Cryptex1 tickets, and signed the LocalPolicy's manifest for it, whose request
+names no build **[measured]**.
+
+### The table of earlier releases
+
+`releases.rs` holds the earlier releases to download: each one's version, build, URL, size and
+SHA-1. The owner's call (2026-12-22): what Apple still offers, the tool offers. It replaces his
+call of 2026-11-11, by which only the current release was downloaded. The table is short on
+purpose, since an entry is a promise that the release installs: the last release of each major
+version from macOS 14 (14.6.1, 15.6.1 and 26.6.2), and 27.2.1, the release the restore's tickets
+and layout were checked against. No build of `ALWAYS_FAILS` is in it. At run time the tool talks
+to Apple alone.
+
+An entry goes in once each of these holds:
+- a restore of it by this tool has reached Setup Assistant;
+- the CDN answers its URL with the size in the entry, and the BuildManifest there, read by
+  ranges, gives its version and build;
+- TSS signs the four requests a restore makes, for a random ECID;
+- the whole file's SHA-1 is the entry's.
+
+As a new release replaces the current one in Apple's catalog, the one replaced is offered no more
+unless the table has it.
+
+`catalog::offered` puts the catalog's releases and the table's together, one in both once, and
+`catalog::pick` chooses by name among them and the IPSWs on disk. `latest` is never the table's:
+where Apple's catalog can't be read, the table may not hold the current release, so `latest` is
+then an IPSW on disk or an error that names the table's.
+
+Before a download, `signed.rs` asks Apple whether the release can still be installed: it reads
+the BuildManifest from the CDN by ranged requests and asks TSS for the boot, SFR and Cryptex1
+tickets of a random ECID. A refusal of the build (status 94 or 69) ends the create before any of
+the IPSW is fetched, and names the table's releases TSS does sign, which it asks for each. Every
+other failure (TSS or the CDN out of reach, another status, no answer within a minute) is not a
+refusal: the download goes on with a note, and the restore asks again. A restore whose tickets
+TSS refuses says the same.
+
+### The download
 
 A download (`download.rs`) goes into `<name>.part` in its directory and only ever appends to
 it: it learns the file's length first (a request for its first byte), checks the space the
 rest takes, continues a part by a ranged request, and starts over by unlinking the part and
 making a new one, never by truncating or rewriting a file in place. A part as long as the file
-is only hashed. The whole file's SHA-1 is checked against the catalog's before it is renamed to
-Apple's name, so the name never holds a file that isn't whole and checked; one that doesn't
-match is removed. Each download holds a lock (`.<name>.lock`), so one runs at a time, looks
+is only hashed. A file of another length than the table's is refused before any of it is
+fetched. The whole file's SHA-1 is checked against the catalog's or the table's before it is
+renamed to Apple's name, so the name never holds a file that isn't whole and checked; one that
+doesn't match is removed. Each download holds a lock (`.<name>.lock`), so one runs at a time, looks
 for the finished file again once it holds it, and removes it after the rename. A cancel (Ctrl-C
 or SIGTERM, which reims-ctl's and the CLI's handlers turn into the cancel flag) ends the
 download within a tenth of a second, however long a request or a body stalls, since each runs

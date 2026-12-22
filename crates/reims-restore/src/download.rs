@@ -1,9 +1,13 @@
-//! Downloading the IPSW Apple's catalog lists (catalog.rs) into a cache directory: from Apple's
+//! Downloading an IPSW, the current one Apple's catalog lists (catalog.rs) or an earlier one of
+//! the tool's table (releases.rs), into a cache directory: from Apple's
 //! CDN through the crate's one client (http.rs), into `<name>.part`, which a later download
-//! continues by a ranged request, then checked against the SHA-1 Apple's catalog gives and
+//! continues by a ranged request, then checked against the SHA-1 the catalog or the table gives and
 //! renamed to Apple's own name for the file, so the file is never at that name before it is
 //! whole and checked. An IPSW already there is taken as it is: it was checked when it was
 //! renamed into place.
+//!
+//! Before anything is fetched, Apple is asked whether it still signs the release (signed.rs):
+//! one it doesn't can't be installed, and isn't downloaded.
 //!
 //! A download only ever appends to its `.part`: one it can't continue (longer than the file, or
 //! where the CDN answers the whole file rather than the rest) is unlinked and a new one made, so
@@ -39,6 +43,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -49,6 +54,8 @@ use sha1::{Digest as _, Sha1};
 use crate::catalog::{self, Entry};
 use crate::http::{Client, content_range};
 use crate::pipeline::Event;
+use crate::tss::TssClient;
+use crate::{releases, signed};
 
 /// Tries of a request that fails other than by an outage ([`is_outage`]), in a row, before the
 /// download gives up.
@@ -86,7 +93,8 @@ const STOP_POLL: Duration = Duration::from_millis(100);
 /// What a download that meets a certificate the client doesn't trust ends with.
 const BAD_CERTIFICATE: &str = "Apple's CDN answered with a certificate that isn't valid";
 
-/// Downloads `e`'s IPSW into `dir`, or finds it there; its path.
+/// Downloads `e`'s IPSW into `dir`, or finds it there; its path. One Apple no longer signs is
+/// refused before any of it is fetched ([`signed`]).
 pub fn download(
     client: &Client,
     e: &Entry,
@@ -94,10 +102,34 @@ pub fn download(
     events: &mut dyn FnMut(Event),
     cancel: &AtomicBool,
 ) -> Result<PathBuf> {
+    download_signed(
+        client,
+        &Arc::new(TssClient::new()),
+        e,
+        &releases::entries(),
+        dir,
+        events,
+        cancel,
+    )
+}
+
+/// [`download`], asking `tss`, with `older` the earlier releases a refusal names.
+fn download_signed(
+    client: &Client,
+    tss: &Arc<TssClient>,
+    e: &Entry,
+    older: &[Entry],
+    dir: &Path,
+    events: &mut dyn FnMut(Event),
+    cancel: &AtomicBool,
+) -> Result<PathBuf> {
+    if !dir.join(e.file_name()).is_file() {
+        signed::check(client, tss, e, older, events, cancel)?;
+    }
     download_with(client, e, dir, events, cancel, &free_space)
 }
 
-/// [`download`], with the space free where `dir` is from `free`.
+/// The download itself, with the space free where `dir` is from `free`.
 fn download_with(
     client: &Client,
     e: &Entry,
@@ -131,6 +163,14 @@ fn download_with(
     let (total, mut validator) = length(client, &e.url, cancel, &mut |began, err| {
         wait_out(&mut at_length, began, err, events, cancel)
     })?;
+    if let Some(size) = e.size {
+        ensure!(
+            total == size,
+            "Apple's CDN has another file for macOS {} than the one known ({total} bytes, not \
+             {size}): it was not downloaded",
+            e.release()
+        );
+    }
     let mut part = match std::fs::metadata(&part_path) {
         Ok(m) if m.len() > total => {
             // longer than the file: start over
@@ -282,8 +322,8 @@ fn download_with(
             let _ = std::fs::remove_file(&part_path);
             let _ = std::fs::remove_file(&kept_path);
             bail!(
-                "the downloaded {name} isn't the file Apple's catalog lists: its SHA-1 is {got}, \
-                 and Apple's is {want}. It was removed: download it again"
+                "the downloaded {name} isn't Apple's file, or was damaged on the way: its SHA-1 is \
+                 {got}, and it should be {want}. It was removed: download it again"
             );
         }
         Some(_) => {}
@@ -605,6 +645,18 @@ fn unless_stopped<T: Send + 'static>(
     cancel: &AtomicBool,
     request: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T> {
+    let answer = unless_stopped_for(cancel, None, request)?;
+    answer.context("the request ended unanswered")
+}
+
+/// [`unless_stopped`], waiting no longer than `limit` where one is given: `None` where no answer
+/// came in it.
+pub(crate) fn unless_stopped_for<T: Send + 'static>(
+    cancel: &AtomicBool,
+    limit: Option<Duration>,
+    request: impl FnOnce() -> T + Send + 'static,
+) -> Result<Option<T>> {
+    let began = Instant::now();
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("ipsw-request".into())
@@ -615,7 +667,10 @@ fn unless_stopped<T: Send + 'static>(
     loop {
         ensure!(!cancel.load(Ordering::SeqCst), "the download was stopped");
         match rx.recv_timeout(STOP_POLL) {
-            Ok(answer) => return Ok(answer),
+            Ok(answer) => return Ok(Some(answer)),
+            Err(RecvTimeoutError::Timeout) if limit.is_some_and(|l| began.elapsed() >= l) => {
+                return Ok(None);
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => bail!("the request ended unanswered"),
         }
@@ -780,6 +835,7 @@ mod tests {
             build: "30A100".into(),
             url: s.url(&format!("/x/{NAME}")),
             sha1,
+            size: None,
         }
     }
 
@@ -1213,6 +1269,7 @@ ZeCM6uT0dnN+QlCBxKajGU8a5iVJ3Djj1Z27ICQb8NmveixxIoOzd2U2\n\
             build: "30A100".into(),
             url: format!("http://127.0.0.1:{port}/x/{NAME}"),
             sha1: None,
+            size: None,
         };
         let dir = temp_dir("refused-connection");
         let cancel = AtomicBool::new(false);
@@ -1306,6 +1363,7 @@ ZeCM6uT0dnN+QlCBxKajGU8a5iVJ3Djj1Z27ICQb8NmveixxIoOzd2U2\n\
             build: "30A100".into(),
             url: format!("https://127.0.0.1:{port}/x/{NAME}"),
             sha1: None,
+            size: None,
         };
         let dir = temp_dir("certificate");
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1518,7 +1576,7 @@ ZeCM6uT0dnN+QlCBxKajGU8a5iVJ3Djj1Z27ICQb8NmveixxIoOzd2U2\n\
         );
         let e = r.unwrap_err().to_string();
         assert!(
-            e.contains(&format!("and Apple's is {wrong}. It was removed")),
+            e.contains(&format!("and it should be {wrong}. It was removed")),
             "{e}"
         );
         assert!(!dir.join(NAME).exists());
@@ -1679,6 +1737,77 @@ ZeCM6uT0dnN+QlCBxKajGU8a5iVJ3Djj1Z27ICQb8NmveixxIoOzd2U2\n\
         exec.join().unwrap();
         assert!(taken.is_ok(), "{taken:?}");
         drop(taken);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A release Apple no longer signs is refused before its IPSW is asked for: only its
+    /// BuildManifest is read, by ranges, and nothing is written. One here already is taken with
+    /// nothing asked.
+    #[test]
+    fn a_release_apple_no_longer_signs_isnt_downloaded() {
+        let zip = crate::ipsw::tests::zip_with(&[(
+            "BuildManifest.plist",
+            &crate::tss::tests::manifest(),
+            true,
+        )]);
+        let ipsw = std::fs::read(&zip.0).unwrap();
+        let s = Server::start(move |_, req| answer(&ipsw, None, req));
+        let tss = Server::start(|_, _| {
+            let no = "STATUS=94&MESSAGE=This device isn't eligible for the requested build.";
+            (200, vec![], no.as_bytes().to_vec())
+        });
+        let client = Arc::new(TssClient::with_url(tss.url("/")).retries(1, Duration::ZERO));
+        let dir = temp_dir("not-signed");
+        let e = entry(&s, None);
+        let get = || {
+            let cancel = AtomicBool::new(false);
+            download_signed(
+                &Client::local(),
+                &client,
+                &e,
+                &[],
+                &dir,
+                &mut |_| {},
+                &cancel,
+            )
+        };
+        let err = get().unwrap_err().to_string();
+        assert!(err.starts_with("Apple no longer lets macOS 31.0"), "{err}");
+        assert!(!dir.exists());
+        for r in s.requests() {
+            let range = r.header("range").unwrap();
+            assert!(
+                !range.ends_with('-'),
+                "the whole file was asked for: {range}"
+            );
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(NAME), b"x").unwrap();
+        let (asked, read) = (tss.requests().len(), s.requests().len());
+        assert_eq!(get().unwrap(), dir.join(NAME));
+        assert_eq!((tss.requests().len(), s.requests().len()), (asked, read));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file of another length than the table's is not the one known, and none of it is
+    /// fetched.
+    #[test]
+    fn a_file_of_another_length_than_the_tables_isnt_downloaded() {
+        let s = cdn(data(), None, false);
+        let mut e = entry(&s, None);
+        let dir = temp_dir("size");
+        e.size = Some(2_999_999);
+        let (r, _) = run(&e, &dir, &AtomicBool::new(false));
+        assert_eq!(
+            r.unwrap_err().to_string(),
+            "Apple's CDN has another file for macOS 31.0 (30A100) than the one known (3000000 \
+             bytes, not 2999999): it was not downloaded"
+        );
+        assert_eq!(s.requests().len(), 1);
+        assert!(!dir.join(format!("{NAME}.part")).exists());
+        e.size = Some(3_000_000);
+        let (r, _) = run(&e, &dir, &AtomicBool::new(false));
+        assert_eq!(r.unwrap(), dir.join(NAME));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

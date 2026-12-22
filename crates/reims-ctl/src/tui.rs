@@ -2340,10 +2340,10 @@ impl App {
                     options,
                     &first,
                     "The macOS restored onto the VM's new disk, with tickets Apple signs for \
-                     this VM, as a Mac restores one. Apple offers only the current macOS to \
-                     download: reims-ctl downloads its IPSW once (about 25 GB) and keeps it for \
-                     the next VM (D lists what's kept); a stopped download continues. For \
-                     another macOS, give an IPSW of your own.",
+                     this VM, as a Mac restores one. reims-ctl downloads the IPSW of the one you \
+                     choose from Apple once and keeps it for the next VM (D lists what's kept); \
+                     a stopped download continues. For a macOS not listed, give an IPSW of your \
+                     own.",
                 ),
                 Field::path(
                     "ipsw",
@@ -2786,7 +2786,8 @@ impl App {
                         .context("give the IPSW to restore")?
                         .display()
                         .to_string(),
-                    // latest, or the path of an IPSW downloaded before
+                    // latest, an earlier release's build, or the path of an IPSW downloaded
+                    // before
                     other => other.to_string(),
                 });
                 s.disk = Some(DiskSource::New {
@@ -3690,9 +3691,9 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
               boots into the installer; its details then say how to install macOS. The form
               stays open until the VM is made, and shows what failed, to fix and create again;
               Esc closes it meanwhile, and it opens again if the create fails. On an arm64
-              Mac or arm64 Linux, it makes an arm64 VM: from the current macOS, which
-              reims-ctl downloads from Apple (about 25 GB) and keeps for the next, or an IPSW
-              you have, restored onto its new disk. On x86-64 Linux, which runs both, it asks
+              Mac or arm64 Linux, it makes an arm64 VM: from the current macOS or an earlier
+              one, which reims-ctl downloads from Apple (15 to 26 GB) and keeps for the next,
+              or an IPSW you have, restored onto its new disk. On x86-64 Linux, which runs both, it asks
               which first; there an arm64 VM is emulated by TCG, several times slower
   s           start it. An x86-64 VM's About This Mac names this host's processor family,
               Core i3 to i9 or Xeon (a Core Ultra 7 or a Ryzen 7 as Core i7), its cores
@@ -4093,33 +4094,46 @@ fn profile_label(p: Profile) -> &'static str {
 }
 
 /// The arm64 form's choices of macOS: the current one from Apple (`latest`), as Apple's catalog
-/// names it once read, unless it is downloaded already; each IPSW downloaded, by its path; or
-/// an IPSW of the user's own (`path`).
+/// names it once read, first; then, newest first, the earlier releases to download
+/// (reims-restore's releases.rs), each by its build, and the IPSWs downloaded, each by its path;
+/// then an IPSW of the user's own (`path`). A release downloaded already is offered once, as
+/// downloaded.
 fn ipsw_options(
     catalog: Option<&Result<Vec<reims_restore::catalog::Entry>, String>>,
 ) -> Vec<(String, String)> {
+    use reims_restore::catalog;
     let have = crate::ipsw::on_disk();
-    let mut v = Vec::new();
-    match catalog
+    let listed = catalog
         .and_then(|c| c.as_ref().ok())
-        .and_then(|l| l.first())
-    {
-        Some(e) if have.iter().any(|o| o.build == e.build) => {}
-        Some(e) => v.push((
-            "latest".into(),
-            format!("macOS {} ({}), downloaded from Apple", e.version, e.build),
-        )),
-        None => v.push((
-            "latest".into(),
-            "The current macOS, downloaded from Apple".into(),
-        )),
+        .map_or(&[][..], Vec::as_slice);
+    let current = listed.first().map(|e| e.build.as_str());
+    let mut latest = Vec::new();
+    if current.is_none() {
+        latest.push(("latest".into(), "The current macOS, to download".into()));
     }
-    for o in &have {
-        v.push((
-            o.path.display().to_string(),
-            format!("macOS {} ({}), downloaded", o.version, o.build),
-        ));
+    let mut rest = Vec::new();
+    for e in catalog::offered(listed, &reims_restore::releases::entries()) {
+        if have.iter().any(|o| o.build == e.build) {
+            continue;
+        }
+        let size = e
+            .size
+            .map_or(String::new(), |s| format!(" ({:.1} GB)", s as f64 / 1e9));
+        if current == Some(e.build.as_str()) {
+            let label = format!("macOS {}, the current one, to download{size}", e.release());
+            latest.push(("latest".into(), label));
+        } else {
+            let label = format!("macOS {}, to download{size}", e.release());
+            rest.push((e.version, e.build.clone(), (e.build, label)));
+        }
     }
+    for o in have {
+        let label = format!("macOS {} ({}), downloaded", o.version, o.build);
+        rest.push((o.version, o.build, (o.path.display().to_string(), label)));
+    }
+    rest.sort_by(|a, b| catalog::newer(&b.0, &b.1, &a.0, &a.1));
+    let mut v: Vec<(String, String)> = latest;
+    v.extend(rest.into_iter().map(|r| r.2));
     v.push(("path".into(), "An IPSW of my own".into()));
     v
 }
@@ -4529,48 +4543,81 @@ mod tests {
         }
     }
 
-    /// The arm64 form offers the current macOS from Apple once its catalog is read, each IPSW
-    /// downloaded, and an IPSW of the user's own.
+    /// The arm64 form offers the current macOS from Apple, by its name once its catalog is read,
+    /// the earlier releases to download, each IPSW downloaded, and an IPSW of the user's own;
+    /// one downloaded already, or in both Apple's catalog and the table, is there once.
     #[test]
-    fn the_arm64_form_offers_apples_current_macos_and_those_downloaded() {
+    fn the_arm64_form_offers_apples_macos_releases_and_those_downloaded() {
         let _env = crate::testenv::Env::new("tui-ipsws");
         let dir = paths::installers_dir();
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("UniversalMac_14.6.1_23G93_Restore.ipsw"), b"a").unwrap();
         let entry = |v: &str, b: &str| reims_restore::catalog::Entry {
             version: v.into(),
             build: b.into(),
             url: format!("https://updates.cdn-apple.com/x/UniversalMac_{v}_{b}_Restore.ipsw"),
             sha1: None,
+            size: None,
         };
+        let older = reims_restore::releases::entries();
+        let to_download = |build: &str| {
+            let e = older.iter().find(|e| e.build == build).unwrap();
+            let gb = e.size.unwrap() as f64 / 1e9;
+            format!("macOS {}, to download ({gb:.1} GB)", e.release())
+        };
+        let mut table: Vec<String> = older.iter().map(|e| to_download(&e.build)).collect();
         let labels = |c| -> Vec<String> { ipsw_options(c).into_iter().map(|o| o.1).collect() };
+        let expect = |first: &[&str], rest: &[String]| {
+            let mut v: Vec<String> = first.iter().map(|s| s.to_string()).collect();
+            v.extend_from_slice(rest);
+            v.push("An IPSW of my own".into());
+            v
+        };
         assert_eq!(
             labels(None),
-            [
-                "The current macOS, downloaded from Apple",
-                "macOS 14.6.1 (23G93), downloaded",
-                "An IPSW of my own"
-            ]
+            expect(&["The current macOS, to download"], &table)
         );
-        let read = Ok(vec![entry("27.2.1", "26B131")]);
-        assert_eq!(
-            labels(Some(&read))[0],
-            "macOS 27.2.1 (26B131), downloaded from Apple"
-        );
-        // downloaded already: offered once, as downloaded
-        let read = Ok(vec![entry("14.6.1", "23G93")]);
+        // 14.6.1 here: offered as downloaded, in its place
+        std::fs::write(dir.join("UniversalMac_14.6.1_23G93_Restore.ipsw"), b"a").unwrap();
+        *table.last_mut().unwrap() = "macOS 14.6.1 (23G93), downloaded".into();
+        let read = Ok(vec![entry("99.1", "80B5")]);
         assert_eq!(
             labels(Some(&read)),
-            ["macOS 14.6.1 (23G93), downloaded", "An IPSW of my own"]
+            expect(&["macOS 99.1 (80B5), the current one, to download"], &table)
         );
+        // the table's newest is the current one: offered once, as latest
+        let first = reims_restore::catalog::Entry {
+            size: None,
+            ..older[0].clone()
+        };
+        let gb = older[0].size.unwrap() as f64 / 1e9;
+        let current = format!(
+            "macOS {}, the current one, to download ({gb:.1} GB)",
+            first.release()
+        );
+        let read = Ok(vec![first]);
+        assert_eq!(labels(Some(&read)), expect(&[&current], &table[1..]));
+        assert_eq!(ipsw_options(Some(&read))[0].0, "latest");
+        // the current one here already: no latest, and it is the first choice
+        std::fs::write(dir.join("UniversalMac_99.1_80B5_Restore.ipsw"), b"a").unwrap();
+        let read = Ok(vec![entry("99.1", "80B5")]);
+        assert_eq!(
+            labels(Some(&read)),
+            expect(&["macOS 99.1 (80B5), downloaded"], &table)
+        );
+        std::fs::remove_file(dir.join("UniversalMac_99.1_80B5_Restore.ipsw")).unwrap();
+
         let mut app = App::with(Host {
             os: Os::Mac,
             arch: Arch::Aarch64,
         });
         app.open_create();
         assert_eq!(form(&app).choice("source"), "latest");
-        app.message(Msg::Ipsws(Ok(vec![entry("27.2.1", "26B131")])));
+        app.message(Msg::Ipsws(Ok(vec![entry("99.1", "80B5")])));
         assert_eq!(form(&app).choice("source"), "latest");
+        // an earlier release is asked for by its build, which no path is taken for
+        let build = &ipsw_options(None)[1].0;
+        assert_eq!(build, &older[0].build);
+        assert!(!crate::ipsw::is_path(build));
     }
 
     /// On x86-64 Linux, which runs x86-64 VMs and arm64 ones, n asks which to make: x86-64 opens
@@ -4613,6 +4660,7 @@ mod tests {
             build: "26B131".into(),
             url: "https://updates.cdn-apple.com/x.ipsw".into(),
             sha1: None,
+            size: None,
         }]));
         press(
             &mut app,

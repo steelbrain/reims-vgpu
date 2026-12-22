@@ -1,7 +1,6 @@
 //! HTTPS to Apple's hosts for files: the client every such request goes through ([`Client`]),
 //! and a file on Apple's CDN read at offsets by ranged requests ([`HttpRange`]): the parts of an
-//! IPSW the tool needs without downloading it, such as AVPBooter from 14.6.1's system image
-//! (avpbooter.rs). Apple's catalog of IPSWs (catalog.rs) and whole IPSWs (download.rs) come
+//! IPSW the tool needs without downloading it, its BuildManifest (signed.rs). Apple's catalog of IPSWs (catalog.rs) and whole IPSWs (download.rs) come
 //! through the same client.
 //!
 //! A request goes only to one of Apple's hosts ([`check_url`]), over HTTPS, with the fixed
@@ -191,7 +190,8 @@ impl HttpRange {
         Self::open_with(url, Client::apple())
     }
 
-    fn open_with(url: &str, client: Client) -> Result<Self> {
+    /// [`HttpRange::open`], through `client`.
+    pub(crate) fn open_with(url: &str, client: Client) -> Result<Self> {
         (client.allow)(url)?;
         let mut s = Self {
             client,

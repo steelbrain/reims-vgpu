@@ -56,6 +56,21 @@ pub struct Ipsw {
     dirs: HashMap<String, Member>,
 }
 
+/// Reads the member `name` of the IPSW whose bytes `src` gives, and nothing else but the zip's
+/// directory: for an IPSW read over the network, where [`Ipsw::from_source`] would take a request
+/// for each member, to learn where its data starts.
+pub fn read_member(src: Arc<dyn ReadAt>, name: &str) -> Result<Vec<u8>> {
+    let mut zip = zip::ZipArchive::new(BufReader::new(Cursor::new(src)))
+        .context("the file is not a zip archive")?;
+    let mut f = zip
+        .by_name(name)
+        .with_context(|| format!("the IPSW has no {name}"))?;
+    let mut out = Vec::new();
+    f.read_to_end(&mut out)
+        .with_context(|| format!("read {name} from the IPSW"))?;
+    Ok(out)
+}
+
 impl Ipsw {
     /// Opens `path` and reads its zip directory.
     pub fn open(path: &Path) -> Result<Self> {
@@ -456,6 +471,9 @@ pub(crate) mod tests {
         crate::source::ReadAt::read_exact_at(&r, 2, &mut buf).unwrap();
         assert_eq!(&buf, b"llo");
         assert!(ipsw.read("missing").is_err());
+        let src = || Arc::new(std::fs::read(&p.0).unwrap()) as Arc<dyn ReadAt>;
+        assert_eq!(read_member(src(), "dir/b.bin").unwrap(), big);
+        assert!(read_member(src(), "missing").is_err());
     }
 
     #[test]

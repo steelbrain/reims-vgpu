@@ -21,7 +21,7 @@ use crate::gpt::Table;
 use crate::ipsw::Ipsw;
 use crate::manifest::{BuildManifest, VARIANT_ERASE, VARIANT_INSTALL};
 use crate::tss::{self, ApNonces, ApTicket, TssClient};
-use crate::{anchors, containers, image, img4, kernelcache, plan, policy, policy_nonce};
+use crate::{anchors, containers, image, img4, kernelcache, plan, policy, policy_nonce, signed};
 
 /// A restore to run.
 #[derive(Debug, Clone)]
@@ -171,14 +171,18 @@ pub fn run(r: &Restore, events: &mut dyn FnMut(Event), cancel: &AtomicBool) -> R
 
     step(events, "Asking Apple to sign the VM's tickets");
     let tss = TssClient::new();
+    let explain = |e| signed::explain(e, &version, &build, cancel);
     let boot_manifest: Arc<[u8]> = tss
-        .ap_ticket(&install, ApTicket::Boot, secrets.ecid, &secrets.nonces)?
+        .ap_ticket(&install, ApTicket::Boot, secrets.ecid, &secrets.nonces)
+        .map_err(explain)?
         .into();
     let sfr_manifest: Arc<[u8]> = tss
-        .ap_ticket(&erase, ApTicket::Sfr, secrets.ecid, &secrets.nonces)?
+        .ap_ticket(&erase, ApTicket::Sfr, secrets.ecid, &secrets.nonces)
+        .map_err(explain)?
         .into();
     let cryptex1: Arc<[u8]> = tss
-        .cryptex1_ticket(&install, secrets.ecid, &secrets.nonces.ap_nonce)?
+        .cryptex1_ticket(&install, secrets.ecid, &secrets.nonces.ap_nonce)
+        .map_err(explain)?
         .into();
     let ronh = img4::sha384(secrets.nvram.recovery_policy_nonce());
     let mut args = Dictionary::new();
@@ -938,7 +942,7 @@ fn isc_holds(disk: &Path, path: &str) -> Result<bool> {
 /// The builds whose first boot's EACS fails every time, its template migration asking for
 /// recoveryOS: 27.0.1 (26A434), in 5 of 5 first boots **[measured]** (docs/design.md, "The Data
 /// volume, by EACS"). [`start_again`]'s give-up asks for another release for them.
-const ALWAYS_FAILS: &[&str] = &["26A434"];
+pub(crate) const ALWAYS_FAILS: &[&str] = &["26A434"];
 
 /// The macOS the restore in `dir` restored, as its copy of the iBoot system container
 /// ([`EACS_ISC`]) records it in iSCPreboot's `SFR/current/SystemVersion.plist`, the IPSW's: its

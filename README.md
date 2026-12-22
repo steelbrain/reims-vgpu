@@ -162,14 +162,20 @@ but building from source with `scripts/install-ctl.sh` is still the supported wa
 
    ```sh
    reims-ctl create mac --ipsw latest --start   # downloads the current macOS's IPSW, about 25 GB
-   reims-ctl create mac --ipsw ~/Downloads/UniversalMac_14.6.1_23G93_Restore.ipsw
+   reims-ctl create mac --ipsw 15.6.1           # an earlier macOS, about 17 GB
+   reims-ctl create mac --ipsw ~/Downloads/UniversalMac_14.5_23F79_Restore.ipsw
    ```
 
-   Apple offers only the current macOS to download, so an older one needs an IPSW you have. The
-   download is kept for your next VM. The VM's first start makes macOS's Data volume (about two
-   minutes on an Apple silicon Mac, far longer on an x86-64 host), then restarts the VM on its
-   own to finish it. Keep `reims-ctl start` (or the interface) open until then;
-   if it's closed first, `reims-ctl start` finishes the VM the next time.
+   Earlier versions download by number: `--ipsw 15.6.1`, or `--ipsw 15` for the newest macOS 15
+   on offer. They are 14.6.1, 15.6.1, 26.6.2 and 27.2.1, and the interface lists them too. For
+   any other, give an IPSW you have. Apple decides which versions can still be installed, so
+   reims-ctl asks it before a download, and tells you if one no longer can. The download is kept
+   for your next VM.
+
+   The VM's first start makes macOS's Data volume (about two minutes on an Apple silicon Mac, far
+   longer on an x86-64 host), then restarts the VM on its own to finish it. Keep
+   `reims-ctl start` (or the interface) open until then; if it's closed first, `reims-ctl start`
+   finishes the VM the next time.
 
 ### Day to day
 

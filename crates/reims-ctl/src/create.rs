@@ -104,8 +104,8 @@ pub struct Spec {
     /// leaves it unset, so the installer asks.
     pub prev_lang: String,
     // vmapple
-    /// The IPSW an arm64 VM's macOS is restored from: its path, or `latest`, the current macOS,
-    /// downloaded from Apple (ipsw.rs).
+    /// The IPSW an arm64 VM's macOS is restored from: its path, or a release downloaded from
+    /// Apple, `latest` (the current macOS), a version or a build (ipsw.rs).
     pub ipsw: Option<String>,
 }
 
@@ -526,7 +526,10 @@ fn create_vmapple(
     // quits.
     let _busy = restore::Busy::new();
     let Some(want) = spec.ipsw.clone() else {
-        bail!("an arm64 VM is made from an IPSW: give one with --ipsw, or --ipsw latest");
+        bail!(
+            "an arm64 VM is made from an IPSW: give one with --ipsw, or a macOS to download, such \
+             as --ipsw latest or --ipsw 15.6.1"
+        );
     };
     let size_mib = match &spec.disk {
         None => DEFAULT_DISK_MIB,
@@ -3427,6 +3430,7 @@ esac
                     url: "https://updates.cdn-apple.com/x/UniversalMac_27.2.1_26B131_Restore.ipsw"
                         .into(),
                     sha1: None,
+                    size: None,
                 },
                 total: if let Fake::Large = self {
                     15 << 30

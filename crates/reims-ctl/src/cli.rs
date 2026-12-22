@@ -614,15 +614,25 @@ fn create_examples_on(host: Host) -> String {
     # far slower than on an arm64 host
     reims-ctl create mac --ipsw latest --start
 
-    # An IPSW of your own, read where it is: Apple offers only the current macOS to download.
-    # The VM's first start runs its first boot, which makes macOS's Data volume and resets the
-    # VM, then finishes it and starts it again on its own
+    # An earlier macOS, downloaded the same way, by its version, or by its first number for
+    # the newest of it (--ipsw 15): {earlier}
+    reims-ctl create mac --ipsw 15.6.1
+
+    # An IPSW of your own, read where it is, of any macOS from 14 that Apple still lets be
+    # installed. The VM's first start runs its first boot, which makes macOS's Data volume and
+    # resets the VM, then finishes it and starts it again on its own
     reims-ctl create mac --ipsw {ipsw}",
         installer = path("~/Downloads/BaseSystem.dmg"),
         old_disk = path("~/vms/old/disk.qcow2"),
         disk = path("~/vms/mac.qcow2"),
         opencore = path("~/vms/OpenCore.qcow2"),
-        ipsw = path("~/Downloads/UniversalMac_14.6.1_23G93_Restore.ipsw"),
+        ipsw = path("~/Downloads/UniversalMac_14.5_23F79_Restore.ipsw"),
+        earlier = reims_restore::catalog::sentence_list(
+            &reims_restore::releases::RELEASES
+                .iter()
+                .map(|r| r.version.to_string())
+                .collect::<Vec<_>>()
+        ),
     )
 }
 
@@ -910,11 +920,12 @@ pub struct CreateArgs {
     #[arg(long)]
     pub installer: Option<PathBuf>,
     /// On an arm64 Mac, arm64 Linux or x86-64 Linux: the IPSW to restore an arm64 VM's macOS
-    /// from: latest,
-    /// the current macOS, downloaded from Apple once and kept (reims-ctl downloads lists it),
-    /// or an IPSW's path, read where it is. The VM's first start runs its first boot, which
-    /// makes its Data volume and resets the VM, and then finishes it
-    #[arg(long, value_name = "latest|PATH", conflicts_with_all = ["macos", "installer", "disk", "opencore"])]
+    /// from. latest is the current macOS, and a version is that release (15.6.1), or the newest
+    /// that begins with it (15): each is downloaded from Apple once and kept (reims-ctl
+    /// downloads lists it), and the examples name the earlier ones there are. A path is an IPSW
+    /// of your own, read where it is. The VM's first start runs its first boot, which makes its
+    /// Data volume and resets the VM, and then finishes it
+    #[arg(long, value_name = "latest|VERSION|PATH", conflicts_with_all = ["macos", "installer", "disk", "opencore"])]
     pub ipsw: Option<String>,
     /// An OpenCore image of your own to copy, with OVMF_CODE.fd and OVMF_VARS.fd beside it
     /// (default: a new one made for the VM, with OVMF, presenting the Mac of the image beside

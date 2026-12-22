@@ -12,7 +12,7 @@ use reims_restore::image;
 use reims_restore::ipsw::Ipsw;
 use reims_restore::manifest::{self, BuildManifest};
 use reims_restore::source::ReadAt;
-use reims_restore::{catalog, download};
+use reims_restore::{catalog, download, releases};
 
 // `reims-restore --version` is the build's version, its commit's date and short hash (build.rs).
 #[derive(Parser)]
@@ -60,18 +60,18 @@ enum Command {
         #[arg(long, value_parser = parse_hex)]
         ecid: Option<u64>,
     },
-    /// Download the IPSW of the current macOS from Apple, or find it downloaded, and print its
-    /// path. Apple offers only the current release: another is restored from an IPSW you have.
-    /// A download that stops is continued by the next.
+    /// Download a macOS IPSW from Apple, the current release's or an earlier one's that `list`
+    /// shows, or find it downloaded, and print its path. A release Apple no longer lets be
+    /// installed is not downloaded. A download that stops is continued by the next.
     Download {
-        /// latest, or the current release's version (27.2.1) or build (26B131); also any
-        /// release of an IPSW already in the directory.
+        /// latest, for the current release; or a version (15.6.1), the first numbers of one
+        /// (15) for its newest release, or a build (24G90), of those `list` shows.
         version: String,
         /// The directory IPSWs are kept in (default: ipsw in the cache).
         #[arg(long)]
         cache: Option<PathBuf>,
     },
-    /// List the IPSW Apple offers to download, and the IPSWs downloaded.
+    /// List the macOS releases to download from Apple, and the IPSWs downloaded.
     List {
         /// The directory IPSWs are kept in (default: ipsw in the cache).
         #[arg(long)]
@@ -191,6 +191,7 @@ fn download(version: &str, cache: Option<PathBuf>) -> Result<()> {
         version,
         &catalog::on_disk(std::slice::from_ref(&dir)),
         &listed,
+        &releases::entries(),
     );
     let found = match (found, unread) {
         (Ok(f), _) => f,
@@ -231,13 +232,20 @@ fn download(version: &str, cache: Option<PathBuf>) -> Result<()> {
 fn list(cache: Option<PathBuf>) -> Result<()> {
     let dir = ipsw_dir(cache)?;
     let (listed, unread) = catalog();
-    match unread {
-        Some(why) => println!("Apple's catalog couldn't be read: {why:#}"),
-        None => {
-            for e in &listed {
-                println!("Apple offers macOS {} ({}): {}", e.version, e.build, e.url);
-            }
-        }
+    if let Some(why) = unread {
+        println!("Apple's catalog, which names the current macOS, couldn't be read: {why:#}");
+    }
+    println!("To download from Apple:");
+    for e in catalog::offered(&listed, &releases::entries()) {
+        let current = listed.first().is_some_and(|l| l.build == e.build);
+        println!(
+            "  macOS {}{}{}  {}",
+            e.release(),
+            e.size
+                .map_or(String::new(), |s| format!("  {:.1} GB", s as f64 / 1e9)),
+            if current { "  the current macOS" } else { "" },
+            e.url
+        );
     }
     let have = catalog::on_disk(std::slice::from_ref(&dir));
     if have.is_empty() {

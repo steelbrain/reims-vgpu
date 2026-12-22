@@ -1,16 +1,18 @@
-//! The IPSWs arm64 VMs are restored from (restore.rs). A create names its IPSW by its path, or
-//! by `latest`, the current macOS Apple's catalog offers (reims-restore's catalog.rs), which is
-//! downloaded once into the installers directory (reims-restore's download.rs), where reims-util
-//! keeps its installers too (reims_util.rs), and every later VM of that release finds it. A
-//! download that stops is continued by the next. Apple offers only its current release: another
-//! is given by its IPSW's path. One downloaded before is also found by its version or build,
-//! there or in the `ipsw` directory the previous reims-ctl downloaded IPSWs into.
+//! The IPSWs arm64 VMs are restored from (restore.rs). A create names its IPSW by its path; by
+//! `latest`, the current macOS Apple's catalog lists (reims-restore's catalog.rs); or by the
+//! version or build of that one or of an earlier release of reims-restore's table (releases.rs).
+//! It is downloaded once into the installers directory (reims-restore's download.rs), where
+//! reims-util keeps its installers too (reims_util.rs), and every later VM of that release finds
+//! it. A download that stops is continued by the next. Any other release is given by its IPSW's
+//! path. One downloaded before is also found by its version or build, there or in the `ipsw`
+//! directory the previous reims-ctl downloaded IPSWs into.
 
 use crate::paths;
 use anyhow::{Context, Result};
 use reims_restore::catalog::{self, Entry, OnDisk};
 use reims_restore::http::Client;
 use reims_restore::pipeline::Event;
+use reims_restore::releases;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -49,7 +51,8 @@ pub enum Found {
 
 /// Where a create's IPSW comes from: Apple's catalog and CDN ([`Apple`]), or a test's.
 pub trait Source {
-    /// Finds the IPSW `want` names: a path, `latest`, or a release downloaded before.
+    /// Finds the IPSW `want` names: a path, `latest`, or a release to download or downloaded
+    /// before.
     fn find(&self, want: &str) -> Result<Found>;
     /// Downloads `e`'s IPSW into [`dir`], or continues its download; the file.
     fn download(
@@ -73,10 +76,12 @@ impl Source for Apple {
             Ok(l) => (l, None),
             Err(e) => (Vec::new(), Some(e)),
         };
-        let found = catalog::pick(want, &on_disk(), &listed).map_err(|e| match unread {
-            Some(why) => e.context(format!("{why:#}")),
-            None => e,
-        })?;
+        let found = catalog::pick(want, &on_disk(), &listed, &releases::entries()).map_err(
+            |e| match unread {
+                Some(why) => e.context(format!("{why:#}")),
+                None => e,
+            },
+        )?;
         Ok(match found {
             catalog::Found::OnDisk(o) => Found::Here(o.path),
             catalog::Found::Download(entry) => {
@@ -151,7 +156,7 @@ mod tests {
         assert!(env.root.exists());
         // a release downloaded before is found with no network
         assert_eq!(
-            catalog::pick("14.6.1", &on_disk(), &[]).unwrap(),
+            catalog::pick("14.6.1", &on_disk(), &[], &releases::entries()).unwrap(),
             catalog::Found::OnDisk(on_disk()[1].clone())
         );
     }
