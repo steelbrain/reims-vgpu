@@ -36,6 +36,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -50,6 +51,7 @@
 #include "RgfxRingWriter.hpp"
 #include "RgfxSerializer.hpp"
 #include "RgfxSlabs.hpp"
+#include "../../kext/src/RgfxUserClientABI.hpp" // kRgfxSelectorMap
 #include "reims_graphics_wire.h"
 #include "rgfx_test_ring.hpp" // CHECK
 
@@ -200,6 +202,7 @@ bool takeControl(void *, const void *message, uint32_t, uint64_t *seqno, uint32_
 		made.max_total_threads_per_threadgroup = 1024;
 		made.thread_execution_width = 32;
 		made.kind = compute ? RGFX_PIPELINE_KIND_COMPUTE : RGFX_PIPELINE_KIND_RENDER;
+		made.flags = RGFX_PIPELINE_REFLECT_SUPPORT_ICB; // whether asked or not: more than an app needs
 		g_replies->deliver(reinterpret_cast<const uint8_t *>(&made), sizeof(made));
 	}
 	return true;
@@ -255,7 +258,10 @@ id makeDevice()
 	struct objc_super base = {device, objc_getClass("_MTLDevice")};
 	((id(*)(struct objc_super *, SEL))objc_msgSendSuper)(&base, @selector(init));
 
-	CHECK(ivar<RgfxCaps>(device, "_caps").load(deviceInfo()));
+	RgfxCaps &caps = ivar<RgfxCaps>(device, "_caps");
+	CHECK(caps.load(deviceInfo()));
+	const uint64_t features[3] = {RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS, 0, kRgfxSelectorMap};
+	CHECK(caps.takeFeatures(0, 3, features));
 	RgfxIdSpace &ids = ivar<RgfxIdSpace>(device, "_ids");
 	ids.setBases(1ull << RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_CONTEXT_VA_BASE, RGFX_CONTEXT_VA_UNIT);
 	auto *region = new RgfxRegion(g_region, kRegionSize);
@@ -416,6 +422,134 @@ void runWorkload(id<MTLDevice> device, NSString *shaders, bool describe)
 	CHECK([view.description containsString:@"\n        label = target"]); // its parent's, further in
 }
 
+// Commits `cb` and waits for it: it must complete with no error.
+void finish(id<MTLCommandBuffer> cb)
+{
+	[cb commit];
+	[cb waitUntilCompleted];
+	CHECK(cb.status == MTLCommandBufferStatusCompleted && cb.error == nil);
+}
+
+// The other objects an app makes, each used once: a heap and its resources, a texture view, a
+// multisample pass with a depth attachment, an indirect command buffer, a concurrent dispatch, a
+// buffer over the app's memory and, on an Apple GPU, a residency set.
+void runObjects(id<MTLDevice> device, NSString *shaders)
+{
+	NSError *error = nil;
+	id<MTLCommandQueue> queue = [device newCommandQueue];
+	MTLHeapDescriptor *heapShape = [MTLHeapDescriptor new];
+	heapShape.size = 1 << 22;
+	heapShape.storageMode = MTLStorageModePrivate;
+	heapShape.hazardTrackingMode = MTLHazardTrackingModeTracked;
+	id<MTLHeap> heap = [device newHeapWithDescriptor:heapShape];
+	heap.label = @"heap";
+	id<MTLBuffer> heapBuffer = [heap newBufferWithLength:0x1000 options:MTLResourceStorageModePrivate];
+	MTLTextureDescriptor *shape =
+	    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+	                                                       width:64
+	                                                      height:64
+	                                                   mipmapped:YES];
+	shape.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
+	shape.storageMode = MTLStorageModePrivate;
+	id<MTLTexture> heapTexture = [heap newTextureWithDescriptor:shape];
+	CHECK(heapBuffer != nil && heapTexture != nil);
+	id<MTLTexture> view = [heapTexture newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB
+	                                                     textureType:MTLTextureType2D
+	                                                          levels:NSMakeRange(0, 1)
+	                                                          slices:NSMakeRange(0, 1)];
+	CHECK(view.parentTexture != nil);
+
+	shape.mipmapLevelCount = 1;
+	shape.textureType = MTLTextureType2DMultisample;
+	shape.sampleCount = 4;
+	shape.usage = MTLTextureUsageRenderTarget;
+	id<MTLTexture> samples = [device newTextureWithDescriptor:shape];
+	shape.pixelFormat = MTLPixelFormatDepth32Float;
+	id<MTLTexture> depth = [device newTextureWithDescriptor:shape];
+	MTLRenderPipelineDescriptor *pipeline = [MTLRenderPipelineDescriptor new];
+	pipeline.vertexFunction = function(device, shaders, @"vert.metallib", @"tri_vert");
+	pipeline.fragmentFunction = function(device, shaders, @"frag.metallib", @"tri_frag");
+	pipeline.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+	pipeline.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+	pipeline.rasterSampleCount = 4;
+	pipeline.supportIndirectCommandBuffers = YES;
+	id<MTLRenderPipelineState> render = [device newRenderPipelineStateWithDescriptor:pipeline error:&error];
+	CHECK(render != nil);
+	MTLIndirectCommandBufferDescriptor *commands = [MTLIndirectCommandBufferDescriptor new];
+	commands.commandTypes = MTLIndirectCommandTypeDraw;
+	commands.inheritBuffers = YES;
+	commands.inheritPipelineState = YES;
+	id<MTLIndirectCommandBuffer> indirect =
+	    [device newIndirectCommandBufferWithDescriptor:commands maxCommandCount:1 options:0];
+	CHECK(indirect != nil);
+	[[indirect indirectRenderCommandAtIndex:0] drawPrimitives:MTLPrimitiveTypeTriangle
+	                                              vertexStart:0
+	                                              vertexCount:3
+	                                            instanceCount:1
+	                                             baseInstance:0];
+
+	id<MTLCommandBuffer> cb = [queue commandBuffer];
+	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+	pass.colorAttachments[0].texture = samples;
+	pass.colorAttachments[0].resolveTexture = heapTexture;
+	pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+	pass.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+	pass.depthAttachment.texture = depth;
+	pass.depthAttachment.loadAction = MTLLoadActionClear;
+	id<MTLRenderCommandEncoder> draw = [cb renderCommandEncoderWithDescriptor:pass];
+	[draw setRenderPipelineState:render];
+	[draw setViewport:(MTLViewport){0, 0, 64, 64, 0, 1}];
+	[draw setScissorRect:(MTLScissorRect){0, 0, 64, 64}];
+	[draw insertDebugSignpost:@"draws"];
+	[draw drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3 instanceCount:2];
+	[draw executeCommandsInBuffer:indirect withRange:NSMakeRange(0, 1)];
+	[draw endEncoding];
+	id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+	[blit generateMipmapsForTexture:heapTexture];
+	[blit fillBuffer:heapBuffer range:NSMakeRange(0, 0x1000) value:0];
+	[blit resetCommandsInBuffer:indirect withRange:NSMakeRange(0, 1)];
+	[blit endEncoding];
+	finish(cb);
+
+	id<MTLFunction> kernel = function(device, shaders, @"compute_add.metallib", @"add_one");
+	id<MTLComputePipelineState> compute = [device newComputePipelineStateWithFunction:kernel error:&error];
+	id<MTLBuffer> out = [device newBufferWithLength:0x1000 options:0];
+	CHECK(compute != nil && out != nil);
+	cb = [queue commandBuffer];
+	id<MTLComputeCommandEncoder> dispatch =
+	    [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
+	[dispatch setComputePipelineState:compute];
+	[dispatch setBuffer:out offset:0 atIndex:0];
+	[dispatch setBuffer:heapBuffer offset:0 atIndex:1];
+	[dispatch useHeap:heap];
+	[dispatch useResource:heapBuffer usage:MTLResourceUsageRead];
+	[dispatch memoryBarrierWithScope:MTLBarrierScopeBuffers];
+	[dispatch dispatchThreads:MTLSizeMake(64, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+	[dispatch endEncoding];
+	finish(cb);
+
+	const size_t page = static_cast<size_t>(getpagesize());
+	id<MTLBuffer> own = [device newBufferWithBytesNoCopy:valloc(page)
+	                                              length:page
+	                                             options:0
+	                                         deallocator:^(void *bytes, NSUInteger) { std::free(bytes); }];
+	CHECK(own != nil);
+#if defined(__arm64__)
+	// The x86-64 device makes none, as the x86 Macs do, and the validation layer ends the process
+	// at the ask there.
+	if (@available(macOS 15, *)) {
+		id<MTLResidencySet> set = [device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new]
+		                                                          error:&error];
+		CHECK(set != nil);
+		[set addAllocation:out];
+		[set commit];
+		cb = [queue commandBuffer];
+		[cb useResidencySet:set];
+		finish(cb);
+	}
+#endif
+}
+
 // The files of the capture at `url` that hold its calls and its objects, none empty.
 void checkDocument(NSURL *url)
 {
@@ -469,6 +603,7 @@ int runCase(const std::string &name, const char *driver, const char *driverClass
 		CHECK(started);
 	}
 	runWorkload(device, shaders, name == "validation");
+	runObjects(device, shaders);
 	if (captures) {
 		[manager stopCapture];
 		CHECK(!manager.isCapturing);

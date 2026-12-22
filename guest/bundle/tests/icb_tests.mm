@@ -6,6 +6,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
+#include <dlfcn.h>
 #include <objc/message.h>
 
 #include <cstdint>
@@ -328,11 +329,51 @@ void test_create_carries_the_descriptor()
 	drainRing(fx.ring);
 }
 
+// The header a buffer of a descriptor answers, in a layout as a release's IOGPU gives it: the M3
+// Max's bytes under macOS 27.0.1 for the same descriptor and that release's layout, a shorter
+// layout, and none where the encoding is not one of a struct with named fields.
+void test_header()
+{
+	MTLIndirectCommandBufferDescriptor *d = [MTLIndirectCommandBufferDescriptor new];
+	d.commandTypes = MTLIndirectCommandTypeDraw | MTLIndirectCommandTypeDrawIndexed;
+	d.inheritBuffers = NO;
+	d.inheritPipelineState = YES;
+	d.maxVertexBufferBindCount = 3;
+	d.maxFragmentBufferBindCount = 5;
+	const char *shorter = "{Header=\"headerSize\"Q\"commandTypes\"I\"inheritPipelineState\"c"
+	                      "\"inheritBuffers\"c\"maxVertexBufferBindCount\"C"
+	                      "\"maxFragmentBufferBindCount\"C\"notAProperty\"C\"size\"Q}";
+	const std::vector<uint8_t> small = {32, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 1, 0, 3, 5,
+	                                    0,  0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0};
+	CHECK(RgfxIcbHeaderOf(shorter, d, 7) == small);
+	for (const char *other : {(const char *)nullptr, "", "Q", "{Header}", "{Header=QI}",
+	                          "{Header=\"size\"[4Q]}", "{Header=\"size\"Q"})
+		CHECK(RgfxIcbHeaderOf(other, d, 7).empty());
+	if (@available(macOS 26, *)) {
+		const char *layout =
+		    "{H=\"headerSize\"Q\"commandTypes\"I\"inheritPipelineState\"c\"inheritBuffers\"c"
+		    "\"maxVertexBufferBindCount\"C\"maxFragmentBufferBindCount\"C\"maxKernelBufferBindCount\"C"
+		    "\"maxObjectBufferBindCount\"C\"maxMeshBufferBindCount\"C\"supportRayTracing\"c"
+		    "\"supportDynamicAttributeStride\"c\"maxKernelThreadgroupMemoryBindCount\"C"
+		    "\"maxObjectThreadgroupMemoryBindCount\"C\"maxScissorRectCount\"C\"maxViewportCount\"C"
+		    "\"inheritDepthStencilState\"c\"inheritDepthBias\"c\"inheritStencilReferenceValues\"c"
+		    "\"inheritDepthClipMode\"c\"inheritCullMode\"c\"inheritFrontFacingWinding\"c"
+		    "\"inheritTriangleFillMode\"c\"inheritDepthTestBounds\"c\"inheritScissorRects\"c"
+		    "\"inheritViewports\"c\"inheritBlendColor\"c\"allowOverrideRenderStates\"q\"size\"Q}";
+		const std::vector<uint8_t> header = RgfxIcbHeaderOf(layout, d, 1000);
+		const uint32_t measured[14] = {0x38,       0, 3,          0x05030001, 0, 0x01001f00, 0x01010101,
+		                               0x01010101, 0x01010101, 0, 0,          0, 1000,       0};
+		CHECK(header.size() == sizeof(measured));
+		CHECK(std::memcmp(header.data(), measured, sizeof(measured)) == 0);
+	}
+}
+
 // The buffer answers the host's id, its size and options, and what every Mac's answers: no heap,
 // no label, not aliasable, a Default hazard mode as Tracked, the purgeable states in turn; and 64
 // bytes a command in whole pages. A refused create, and one with no descriptor, are nil.
 void test_buffer_answers()
 {
+	CHECK(dlopen("/System/Library/PrivateFrameworks/IOGPU.framework/IOGPU", RTLD_NOW) != nullptr);
 	Fixture fx;
 	@autoreleasepool {
 		RgfxIndirectCommandBuffer *icb = fx.make(renderDescriptor(), 16);
@@ -342,12 +383,15 @@ void test_buffer_answers()
 		for (NSString *member in @[ @"resourceIndex", @"gpuHandle", @"uniqueIdentifier" ])
 			CHECK(((uint64_t (*)(id, SEL))objc_msgSend)(icb, NSSelectorFromString(member)) == 7);
 		CHECK(((uint64_t (*)(id, SEL))objc_msgSend)(icb, NSSelectorFromString(@"gpuAddress")) == 0);
-		// No driver header of the buffer in the guest.
-		void *header = &fx;
-		uint64_t headerSize = 1;
+		// Its header, in this Mac's layout, which its IOGPU gives (loaded in the guest by the
+		// device's base class): its own size, then the types.
+		void *header = nullptr;
+		uint64_t headerSize = 0;
 		((void (*)(id, SEL, void **, uint64_t *))objc_msgSend)(
 		    icb, NSSelectorFromString(@"getHeader:headerSize:"), &header, &headerSize);
-		CHECK(header == nullptr && headerSize == 0);
+		CHECK(header != nullptr && headerSize >= 16);
+		CHECK(static_cast<uint64_t *>(header)[0] == headerSize);
+		CHECK(static_cast<uint32_t *>(header)[2] == renderDescriptor().commandTypes);
 		((void (*)(id, SEL, void **, uint64_t *))objc_msgSend)(
 		    icb, NSSelectorFromString(@"getHeader:headerSize:"), nullptr, nullptr);
 		// The resource SPI: an allocation of its own, aliasing nothing; complete, written and not
@@ -1231,6 +1275,7 @@ void test_slots_in_pages_fall_back_to_the_region()
 void rgfxIcbTests()
 {
 	test_create_carries_the_descriptor();
+	test_header();
 	test_buffer_answers();
 	test_command_lookups();
 	test_render_records();

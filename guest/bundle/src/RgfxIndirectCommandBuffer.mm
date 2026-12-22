@@ -12,10 +12,14 @@
 #import "RgfxUnsupported.h"
 
 #include <objc/message.h>
+#include <objc/runtime.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <mutex>
+#include <string>
+#include <vector>
 
 #include "RgfxIcbSlotTable.hpp"
 #include "RgfxRegion.hpp"
@@ -106,6 +110,49 @@ RgfxIcbCreate RgfxIcbCreateOf(MTLIndirectCommandBufferDescriptor *d, NSUInteger 
 	return m;
 }
 
+std::vector<uint8_t> RgfxIcbHeaderOf(const char *encoding, MTLIndirectCommandBufferDescriptor *d,
+                                     NSUInteger maxCount)
+{
+	const char *at = encoding != nullptr ? std::strchr(encoding, '=') : nullptr;
+	if (at == nullptr)
+		return {};
+	at++;
+	std::vector<uint8_t> header;
+	size_t widest = 1, sizeAt = SIZE_MAX;
+	while (*at == '"') {
+		const char *end = std::strchr(++at, '"');
+		if (end == nullptr)
+			return {};
+		const std::string name(at, end);
+		size_t bytes = 0;
+		switch (end[1]) {
+		case 'c': case 'C': case 'B': bytes = 1; break;
+		case 's': case 'S': bytes = 2; break;
+		case 'i': case 'I': bytes = 4; break;
+		case 'q': case 'Q': bytes = 8; break;
+		default: return {}; // a field of a kind no release measured has
+		}
+		at = end + 2;
+		const size_t offset = (header.size() + bytes - 1) / bytes * bytes;
+		header.resize(offset + bytes);
+		widest = std::max(widest, bytes);
+		// Little-endian, as both of the guest's architectures are. The struct's own size comes
+		// last, once it is known.
+		const uint64_t value = name == "size" ? maxCount : spi(d, name.c_str(), 0);
+		if (name == "headerSize" && bytes == sizeof(uint64_t))
+			sizeAt = offset;
+		else
+			std::memcpy(header.data() + offset, &value, bytes);
+	}
+	if (*at != '}' || header.empty())
+		return {};
+	header.resize((header.size() + widest - 1) / widest * widest);
+	const uint64_t all = header.size();
+	if (sizeAt != SIZE_MAX)
+		std::memcpy(header.data() + sizeAt, &all, sizeof(all));
+	return header;
+}
+
 NSRange RgfxIcbClamp(id icb, NSRange range)
 {
 	if (![icb isKindOfClass:[RgfxIndirectCommandBuffer class]])
@@ -147,6 +194,7 @@ NSRange RgfxIcbClamp(id icb, NSRange range)
 	std::atomic<RgfxIcbSlotTable *> _slots;
 	uint64_t _slotBlock;
 	std::mutex _slotLock;
+	std::vector<uint8_t> _header; // getHeader:headerSize:'s, as the buffer was made
 }
 
 // The host drops the buffer as the app lets it go, after any command buffer that names it (each
@@ -238,6 +286,10 @@ NSRange RgfxIcbClamp(id icb, NSRange range)
 		icb->_resourceId = created.resource_id;
 		icb->_slotPages = inPages && region != nullptr && region->hasChunkedPages();
 		[icb rgfxPlanSlots:descriptor region:region];
+		Ivar layout = class_getInstanceVariable(objc_getClass("IOGPUMetalIndirectCommandBuffer"),
+		                                        "_internalHeader");
+		icb->_header = RgfxIcbHeaderOf(layout != nullptr ? ivar_getTypeEncoding(layout) : nullptr,
+		                               descriptor, maxCount);
 	}
 	return icb;
 }
@@ -355,18 +407,18 @@ NSRange RgfxIcbClamp(id icb, NSRange range)
 	return 0;
 }
 
-// Metal's IOAccel buffer answers a pointer to its driver's header of the buffer and the header's
-// size (MTLIOAccelIndirectCommandBuffer, macOS 27.0.1): the buffer's commands live
-// on the host, which keeps no such header in the guest, so these answer none, of size 0.
+// The buffer's header, which Metal's own buffers keep: what its descriptor asked, in the running
+// release's layout (RgfxIcbHeaderOf), good for the buffer's life. Metal's GPU capture layer reads it
+// as it records a command buffer that names this one, with no look at the pointer (observed under
+// macOS 27.0.1). (It used to be null, and a capture ended the app there.)
 - (void)getHeader:(void **)header headerSize:(uint64_t *)headerSize
 {
-	RGFX_UNSUPPORTED("an indirect command buffer's driver header");
-	if (header != nullptr) {
-		*header = nullptr;
-	}
-	if (headerSize != nullptr) {
-		*headerSize = 0;
-	}
+	if (_header.empty())
+		RGFX_UNSUPPORTED("an indirect command buffer's header, whose layout the release's IOGPU does not give");
+	if (header != nullptr)
+		*header = _header.empty() ? nullptr : _header.data();
+	if (headerSize != nullptr)
+		*headerSize = _header.size();
 }
 
 // Every command of the range loses what it was given, on the host's buffer: in its slots, or a

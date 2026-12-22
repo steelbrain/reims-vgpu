@@ -1675,7 +1675,7 @@ allocationID implemented
 doesAliasAllResources:count: implemented
 doesAliasAnyResources:count: implemented
 doesAliasResource: implemented
-getHeader:headerSize: unsupported an indirect command buffer's driver header
+getHeader:headerSize: partial where the release's IOGPU gives the header's layout, as macOS 27.0.1's does (measured); none elsewhere
 gpuAddress gap 0: the buffer's commands live on the host, so the guest sees no GPU address of them; both x86 Macs answer their buffer's (%spi-answers)
 gpuHandle implemented
 isComplete implemented %in-flight (the M3 Max answers the same, macOS 27)

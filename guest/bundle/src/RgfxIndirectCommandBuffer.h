@@ -43,6 +43,8 @@
 #import "RgfxResource.h"
 
 #ifdef __cplusplus
+#include <vector>
+
 #include "reims_graphics_wire.h" // RgfxIcbCreate
 class RgfxRegion;
 #endif
@@ -104,6 +106,16 @@ NS_ASSUME_NONNULL_BEGIN
 /// states inherited, no override: measured, AMD 5300M and Intel 630).
 RgfxIcbCreate RgfxIcbCreateOf(MTLIndirectCommandBufferDescriptor *descriptor, NSUInteger maxCount,
                               MTLResourceOptions options);
+
+/// The header Metal's own buffers answer getHeader:headerSize: with, for a buffer of `maxCount`
+/// commands of `descriptor`: a struct of the descriptor's properties, by their names, with its own
+/// size (`headerSize`) and the count (`size`). `encoding` is its Objective-C type encoding, field
+/// names among it, which each release's IOGPU gives of its buffer's `_internalHeader`: releases add
+/// fields. A field the descriptor does not answer is 0. Empty for an encoding of another form.
+/// (Measured on the M3 Max under macOS 27.0.1: 56 bytes, each property's value at its own field.)
+std::vector<uint8_t> RgfxIcbHeaderOf(const char *_Nullable encoding,
+                                     MTLIndirectCommandBufferDescriptor *descriptor,
+                                     NSUInteger maxCount);
 
 /// `range` clamped to `icb`'s commands where `icb` is one of ours (rgfxClampRange:), else as
 /// given.
