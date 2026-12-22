@@ -22,6 +22,8 @@ mod create_waits;
 mod displays;
 mod full_ring;
 mod prepass;
+#[cfg(not(windows))]
+mod records;
 mod reset_chain;
 mod reset_walks;
 mod settle;
@@ -18595,9 +18597,9 @@ fn a_snapshot_save_leaves_the_device_s_quiesce_as_it_found_it() {
     assert!(!device.device.is_quiesced());
 }
 
-/// A snapshot's save is refused, with one error line, while the guest holds a GPU object, none of
-/// which this build records, ahead of the pool's and the Private blocks' checks and of any
-/// readback; a device that holds none still saves
+/// A snapshot's save is refused, with one error line, while the guest holds a GPU object no record
+/// makes again, as none is kept on a platform that gives no blocks, ahead of the pool's and the
+/// Private blocks' checks and of any readback; a device that holds none still saves
 #[test]
 fn a_snapshot_save_is_refused_while_the_guest_holds_an_object() {
     use reims_vgpu_vulkan::core::logging;

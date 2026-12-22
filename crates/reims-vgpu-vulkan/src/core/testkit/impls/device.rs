@@ -31,7 +31,7 @@ use crate::core::platform::values::{
     FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, HeapMade, IcbDesc, NilCause,
     OptionSet, PagesInPlace, PagesPlane, RenderPipelineDesc, SamplerDesc,
 };
-use crate::core::platform::{HostRange, Platform};
+use crate::core::platform::{HostRange, Platform, made_again};
 use crate::core::raise::{OnFault, RaiseResult};
 
 /// The name the fake logs and scripts [`GpuDevice::new_command_queue_unshared`] under: no selector
@@ -628,7 +628,12 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
             Policy::Caught,
             "newLibraryWithData:error:",
             vec![Arg::Bytes(data.to_vec())],
-            |w| Some(w.new_obj::<kind::Library>(Model::Names(w.library_functions()))),
+            |w| {
+                Some(w.new_obj::<kind::Library>(Model::Library {
+                    names: w.library_functions(),
+                    bytes: data.into(),
+                }))
+            },
         )
     }
 
@@ -950,7 +955,11 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         })
     }
 
-    /// The value's resource index is the state's forced index.
+    /// The state is at the index the descriptor names, or the one a state made again had
+    /// ([`made_again`](crate::core::platform::made_again)), or the smallest free one; nil at one
+    /// made again that is not held ([`GpuDevice::hold_sampler_indices`]). Its `gpuResourceID` is
+    /// its index over a word of the kind's, as the Vulkan platform's is its index and its
+    /// descriptor's word.
     fn new_sampler_state(
         &self,
         desc: &SamplerDesc,
@@ -960,12 +969,29 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
             "newSamplerStateWithDescriptor:",
             vec![Arg::val(desc)],
             |w| {
-                Some(new_state::<kind::SamplerState>(
-                    w,
-                    Some((Space::SAMPLER, desc.resource_index)),
-                ))
+                let again = made_again::take_sampler_index().map(u64::from);
+                if again.is_some_and(|index| !w.let_index_go(Space::SAMPLER, index)) {
+                    return None;
+                }
+                let index = desc.resource_index.or(again);
+                let state = new_state::<kind::SamplerState>(w, Some((Space::SAMPLER, index)));
+                state.set_gpu_resource_id((1 << 32) | state.resource_index_value());
+                Some(state)
             },
         )
+    }
+
+    fn hold_sampler_indices(&self, indices: &[u32]) -> bool {
+        let indices: Vec<u64> = indices.iter().copied().map(u64::from).collect();
+        self.world().hold_indices(Space::SAMPLER, &indices)
+    }
+
+    fn next_unique_identifier(&self) -> u64 {
+        self.world().unique_so_far()
+    }
+
+    fn unique_identifiers_from(&self, next: u64) {
+        self.world().unique_from(next);
     }
 
     fn new_depth_stencil_state(

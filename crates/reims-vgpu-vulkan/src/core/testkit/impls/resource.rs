@@ -1111,8 +1111,26 @@ impl RenderPipeline for Fk<kind::RenderPipeline> {
 impl Library<FakePlatform> for Fk<kind::Library> {
     fn function_names(&self) -> Vec<String> {
         match &self.state().model {
-            Model::Names(n) => n.clone(),
+            Model::Names(names) | Model::Library { names, .. } => names.clone(),
             _ => Vec::new(),
+        }
+    }
+
+    /// The bytes' first 32, with their length in the last 8: the fake hashes nothing.
+    fn content_hash(&self) -> Option<[u8; 32]> {
+        let bytes = self.bytes()?;
+        let mut hash = [0; 32];
+        for (to, from) in hash.iter_mut().zip(&bytes) {
+            *to = *from;
+        }
+        hash[24..].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
+        Some(hash)
+    }
+
+    fn bytes(&self) -> Option<Vec<u8>> {
+        match &self.state().model {
+            Model::Library { bytes, .. } => Some(bytes.to_vec()),
+            _ => None,
         }
     }
 

@@ -65,7 +65,7 @@ impl fmt::Display for Census {
 
 /// The kind of `entry`: its object's, and a buffer's or heap's by what it lies over, where the
 /// decoder counts its make ([`Entry::made_as`]).
-fn kind<P: Platform>(entry: &Entry<P>) -> &'static str {
+pub(super) fn kind<P: Platform>(entry: &Entry<P>) -> &'static str {
     match &entry.handle {
         ObjHandle::Event(_) => "event",
         ObjHandle::Fence(_) => "fence",

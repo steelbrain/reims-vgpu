@@ -40,14 +40,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use reims_vgpu_graphics::wire::{
-    RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_EVT_EVENT_SIGNALLED, RGFX_EVT_SHARED_EVENT_VALUE,
-    RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK, RgfxEventSignalled,
-    RgfxMsgHeader, RgfxSharedEventImport, RgfxSharedEventName, RgfxSharedEventUnname,
-    RgfxSharedEventValue,
+    RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_EVT_EVENT_SIGNALLED,
+    RGFX_EVT_SHARED_EVENT_VALUE, RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_NOT_FOUND,
+    RGFX_STATUS_OK, RgfxEventSignalled, RgfxMsgHeader, RgfxSharedEventCreate, RgfxSharedEventImport,
+    RgfxSharedEventName, RgfxSharedEventUnname, RgfxSharedEventValue,
 };
 use reims_vgpu_vulkan::core::platform::event::SharedEvent as _;
 use reims_vgpu_vulkan::core::platform::{Handle, Platform};
 use reims_vgpu_vulkan::core::sync::Mutex;
+use zerocopy::IntoBytes as _;
 
 use super::{Entry, GraphicsDecoder, ObjHandle, read};
 
@@ -87,6 +88,30 @@ struct Holder {
     obj_id: u64,
     /// Its listen queue's completion ring.
     listen: ListenSink,
+    /// Its listen queue.
+    listen_queue: u64,
+}
+
+/// A shared event with a name or a holder of one, as a save writes it
+/// ([`super::record::SavedObjects`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SavedShare {
+    /// The event's value.
+    pub(crate) value: u64,
+    pub(crate) holders: Vec<SavedHolder>,
+    pub(crate) names: Vec<u64>,
+    /// A context closed while it held the event ([`Share::released_late`]).
+    pub(crate) released_late: bool,
+}
+
+/// A holder of a [`SavedShare`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SavedHolder {
+    pub(crate) obj_id: u64,
+    /// The queue on whose completion ring it hears of the event's values.
+    pub(crate) listen_queue: u64,
+    /// Whether it is still to hear of the event's last value, for which its ring had no room.
+    pub(crate) owed: bool,
 }
 
 /// One host event with a name.
@@ -173,7 +198,13 @@ impl<P: Platform> Shares<P> {
     /// Names `obj_id`'s `event` `name` (`SHARED_EVENT_NAME`), its other holders' values going to
     /// `listen`: a holder from now on. A second name of an event it already holds is one more of
     /// its names, and its listen queue is the latest named.
-    pub(crate) fn name(&self, obj_id: u64, event: &P::SharedEvent, name: u64, listen: ListenSink) {
+    pub(crate) fn name(
+        &self,
+        obj_id: u64,
+        event: &P::SharedEvent,
+        name: u64,
+        (listen_queue, listen): (u64, ListenSink),
+    ) {
         let mut state = self.state.lock();
         let state = &mut *state;
         let number = match state.by_obj.get(&obj_id) {
@@ -210,7 +241,11 @@ impl<P: Platform> Shares<P> {
             share.names.push(name);
         }
         share.holders.retain(|h| h.obj_id != obj_id);
-        share.holders.push(Holder { obj_id, listen });
+        share.holders.push(Holder {
+            obj_id,
+            listen,
+            listen_queue,
+        });
         self.held.store(state.by_obj.len(), Ordering::Release);
     }
 
@@ -221,7 +256,7 @@ impl<P: Platform> Shares<P> {
         &self,
         obj_id: u64,
         name: u64,
-        listen: ListenSink,
+        (listen_queue, listen): (u64, ListenSink),
         value: impl FnOnce(&P::SharedEvent) -> u64,
     ) -> Option<(P::SharedEvent, u64)> {
         let mut state = self.state.lock();
@@ -233,7 +268,11 @@ impl<P: Platform> Shares<P> {
         }
         let share = state.shares.get_mut(&number)?;
         share.holders.retain(|h| h.obj_id != obj_id);
-        share.holders.push(Holder { obj_id, listen });
+        share.holders.push(Holder {
+            obj_id,
+            listen,
+            listen_queue,
+        });
         let event = share.event.clone_ref();
         let at = value(&event);
         state.by_obj.insert(obj_id, number);
@@ -298,6 +337,80 @@ impl<P: Platform> Shares<P> {
         }
         self.held.store(state.by_obj.len(), Ordering::Release);
         kept
+    }
+
+    /// The named events, for a save, in the order they were first named.
+    pub(crate) fn export(&self) -> Vec<SavedShare> {
+        let state = self.state.lock();
+        let owed = self.posts.owed();
+        let mut numbers: Vec<u64> = state.shares.keys().copied().collect();
+        numbers.sort_unstable();
+        (numbers.iter())
+            .filter_map(|number| state.shares.get(number))
+            .map(|share| SavedShare {
+                value: share.event.signaled_value(),
+                holders: (share.holders.iter())
+                    .map(|h| SavedHolder {
+                        obj_id: h.obj_id,
+                        listen_queue: h.listen_queue,
+                        owed: owed.contains(&h.obj_id),
+                    })
+                    .collect(),
+                names: share.names.clone(),
+                released_late: share.released_late,
+            })
+            .collect()
+    }
+
+    /// Names `event` again as `saved` says, each holder's queue's completion ring reached through
+    /// `listen`; a queue the guest destroyed takes its values and drops them, as it did. A load's,
+    /// once `event` stands under each holder's id.
+    pub(crate) fn restore(
+        &self,
+        saved: &SavedShare,
+        event: &P::SharedEvent,
+        listen: &dyn Fn(u64) -> Option<ListenSink>,
+    ) {
+        let mut state = self.state.lock();
+        let state = &mut *state;
+        let number = state.next;
+        state.next += 1;
+        let holders = (saved.holders.iter())
+            .map(|h| Holder {
+                obj_id: h.obj_id,
+                listen: listen(h.listen_queue).unwrap_or_else(|| Arc::new(|_| true)),
+                listen_queue: h.listen_queue,
+            })
+            .collect();
+        state.shares.insert(
+            number,
+            Share {
+                event: event.clone_ref(),
+                holders,
+                names: saved.names.clone(),
+                released_late: saved.released_late,
+            },
+        );
+        (state.by_name).extend(saved.names.iter().map(|&name| (name, number)));
+        (state.by_obj).extend(saved.holders.iter().map(|h| (h.obj_id, number)));
+        self.held.store(state.by_obj.len(), Ordering::Release);
+    }
+
+    /// Posts to each holder of `saved`, restored ([`Self::restore`]), the value it is still to
+    /// hear of.
+    pub(crate) fn post_owed(&self, saved: &SavedShare) {
+        for holder in saved.holders.iter().filter(|h| h.owed) {
+            let listen = {
+                let state = self.state.lock();
+                (state.by_obj.get(&holder.obj_id))
+                    .and_then(|number| state.shares.get(number))
+                    .and_then(|share| share.holders.iter().find(|h| h.obj_id == holder.obj_id))
+                    .map(|h| Arc::clone(&h.listen))
+            };
+            if let Some(listen) = listen {
+                self.posts.post(holder.obj_id, saved.value, listen);
+            }
+        }
     }
 
     /// The device's reset: every name and hold goes, and the posts not yet made.
@@ -371,6 +484,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         else {
             return (seqno, RGFX_STATUS_NOT_FOUND);
         };
+        let listen = (m.listen_queue_obj_id, listen);
         self.shared.shares.name(m.obj_id, event, m.name, listen);
         (seqno, RGFX_STATUS_OK)
     }
@@ -409,13 +523,51 @@ impl<P: Platform> GraphicsDecoder<P> {
         let Some(listen) = listen else {
             return Some(answer(RGFX_STATUS_NOT_FOUND, 0));
         };
+        let listen = (m.listen_queue_obj_id, listen);
         let imported =
             (self.shared.shares).import(m.obj_id, m.name, listen, |e| e.signaled_value());
         let Some((event, value)) = imported else {
             return Some(answer(RGFX_STATUS_NOT_FOUND, 0));
         };
+        self.record_create(message);
         self.store(m.obj_id, Entry::of(ObjHandle::SharedEvent(event)));
         Some(answer(RGFX_STATUS_OK, value))
+    }
+
+    /// `obj_id` holds `event`, a named event of a suspended guest made again
+    /// ([`Shares::restore`]), as the create or the import that made it stored it.
+    pub(crate) fn replay_shared_event(&self, obj_id: u64, event: &P::SharedEvent) {
+        let create = RgfxSharedEventCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_SHARED_EVENT_CREATE,
+                size: size_of::<RgfxSharedEventCreate>() as u32,
+                seqno: 0,
+            },
+            obj_id,
+            ..RgfxSharedEventCreate::default()
+        };
+        self.record_create(create.as_bytes());
+        self.store(obj_id, Entry::of(ObjHandle::SharedEvent(event.clone_ref())));
+    }
+
+    /// The named events of a suspended guest, made again as `events`, named and held as `saved`
+    /// says ([`Shares::restore`]).
+    pub(crate) fn restore_shares(
+        &self,
+        saved: &[SavedShare],
+        events: &[P::SharedEvent],
+        listen: &dyn Fn(u64) -> Option<ListenSink>,
+    ) {
+        for (share, event) in saved.iter().zip(events) {
+            self.shared.shares.restore(share, event, listen);
+        }
+    }
+
+    /// Posts the values the holders of `saved` are still to hear of ([`Shares::post_owed`]).
+    pub(crate) fn post_owed(&self, saved: &[SavedShare]) {
+        for share in saved {
+            self.shared.shares.post_owed(share);
+        }
     }
 
     /// A `SHARED_EVENT_UNNAME` from ring 0: the name's hold goes, and the event, where it was
@@ -544,6 +696,12 @@ impl Posts {
         }
     }
 
+    /// The holders with a post kept or being tried.
+    fn owed(&self) -> HashSet<u64> {
+        let state = self.state.lock();
+        state.kept.keys().chain(&state.trying).copied().collect()
+    }
+
     /// Drops every kept post, and ends the thread.
     fn clear(&self) {
         let mut state = self.state.lock();
@@ -606,9 +764,9 @@ mod tests {
         let (a, to_a) = sink();
         let (b, to_b) = sink();
         let (c, to_c) = sink();
-        shares.name(A, &event(), 5, a);
-        assert!(shares.import(B, 5, b, |_| 0).is_some());
-        assert!(shares.import(C, 5, c, |_| 0).is_some());
+        shares.name(A, &event(), 5, (0, a));
+        assert!(shares.import(B, 5, (0, b), |_| 0).is_some());
+        assert!(shares.import(C, 5, (0, c), |_| 0).is_some());
         shares.reached(B, 3);
         shares.set(A, 4);
         assert_eq!(*to_a.lock(), [(A, 3)]);
@@ -621,12 +779,12 @@ mod tests {
     fn an_import_answers_the_event_and_its_value() {
         let shares = Shares::<FakePlatform>::default();
         let made = event();
-        shares.name(A, &made, 5, sink().0);
-        let (event, value) = shares.import(B, 5, sink().0, |_| 11).unwrap();
+        shares.name(A, &made, 5, (0, sink().0));
+        let (event, value) = shares.import(B, 5, (0, sink().0), |_| 11).unwrap();
         assert_eq!(value, 11);
         assert_eq!(event.id(), made.id());
         assert!(
-            shares.import(B, 6, sink().0, |_| 0).is_none(),
+            shares.import(B, 6, (0, sink().0), |_| 0).is_none(),
             "a name never given"
         );
     }
@@ -639,20 +797,20 @@ mod tests {
         let shares = Shares::<FakePlatform>::default();
         let (a, to_a) = sink();
         let made = event();
-        shares.name(A, &made, 5, a);
+        shares.name(A, &made, 5, (0, a));
         shares.reached(A, 2);
         assert!(to_a.lock().is_empty());
-        assert!(shares.import(B, 5, sink().0, |_| 0).is_some());
+        assert!(shares.import(B, 5, (0, sink().0), |_| 0).is_some());
         assert!(shares.forget(A).is_none());
         assert!(shares.forget(B).is_none());
         assert!(!shares.holds(A) && !shares.holds(B));
         let (event, _) = shares
-            .import(C, 5, sink().0, |_| 0)
+            .import(C, 5, (0, sink().0), |_| 0)
             .expect("the name holds it");
         assert_eq!(event.id(), made.id());
         assert!(shares.unname(5).is_none(), "C still holds it");
         assert!(
-            shares.import(A, 5, sink().0, |_| 0).is_none(),
+            shares.import(A, 5, (0, sink().0), |_| 0).is_none(),
             "the name is gone"
         );
         assert!(shares.forget(C).is_none(), "no closed context waited on it");
@@ -664,21 +822,21 @@ mod tests {
     #[test]
     fn a_close_keeps_an_event_another_context_or_a_name_holds() {
         let shares = Shares::<FakePlatform>::default();
-        shares.name(A, &event(), 5, sink().0);
-        assert!(shares.import(B, 5, sink().0, |_| 0).is_some());
+        shares.name(A, &event(), 5, (0, sink().0));
+        assert!(shares.import(B, 5, (0, sink().0), |_| 0).is_some());
         assert_eq!(shares.close(1), [A]);
         assert!(!shares.holds(A));
         assert!(shares.unname(5).is_none(), "B holds it");
         assert!(shares.forget(B).is_some(), "the last hold after a close");
         // The name alone holds it past its namer's close.
-        shares.name(A, &event(), 6, sink().0);
+        shares.name(A, &event(), 6, (0, sink().0));
         assert_eq!(shares.close(1), [A]);
         assert!(shares.unname(6).is_some(), "the last hold after a close");
         // A close that leaves no other hold keeps nothing: its own release sets the event.
-        shares.name(A, &event(), 7, sink().0);
+        shares.name(A, &event(), 7, (0, sink().0));
         assert!(shares.unname(7).is_none());
         assert!(shares.close(1).is_empty());
-        assert!(shares.import(B, 7, sink().0, |_| 0).is_none());
+        assert!(shares.import(B, 7, (0, sink().0), |_| 0).is_none());
     }
 
     /// A `SHARED_EVENT_NAME` or `SHARED_EVENT_IMPORT` as the kext builds it.
@@ -845,8 +1003,8 @@ mod tests {
             into.lock().push((m.obj_id, m.value));
             true
         });
-        shares.name(A, &event(), 5, sink().0);
-        assert!(shares.import(B, 5, b, |_| 0).is_some());
+        shares.name(A, &event(), 5, (0, sink().0));
+        assert!(shares.import(B, 5, (0, b), |_| 0).is_some());
         shares.reached(A, 3);
         shares.reached(A, 7);
         assert!(posted.lock().is_empty());
@@ -858,5 +1016,44 @@ mod tests {
             posted == [(B, 7)] || posted == [(B, 3), (B, 7)],
             "posted {posted:?}"
         );
+    }
+
+    /// A save's named event, restored in another process, has its names and its holders on their
+    /// queues, and a holder whose ring had no room for its last value at the save is posted it
+    #[test]
+    fn a_restored_event_owes_the_post_its_holder_had_not_heard() {
+        let shares = Shares::<FakePlatform>::default();
+        let made = event();
+        let full: ListenSink = Arc::new(|_: &RgfxEventSignalled| false);
+        shares.name(A, &made, 5, (11, sink().0));
+        assert!(shares.import(B, 5, (12, full), |_| 0).is_some());
+        made.set_signaled_value(3).unwrap();
+        shares.reached(A, 3);
+        let saved = shares.export();
+        let holder = |obj_id, listen_queue, owed| SavedHolder {
+            obj_id,
+            listen_queue,
+            owed,
+        };
+        assert_eq!(
+            saved,
+            [SavedShare {
+                value: 3,
+                holders: vec![holder(A, 11, false), holder(B, 12, true)],
+                names: vec![5],
+                released_late: false,
+            }]
+        );
+        shares.reset();
+
+        let again = Shares::<FakePlatform>::default();
+        let (told, posted) = sink();
+        let listen = |queue: u64| (queue == 12).then(|| Arc::clone(&told));
+        again.restore(&saved[0], &event(), &listen);
+        assert!(again.holds(A) && again.holds(B));
+        assert!(posted.lock().is_empty());
+        again.post_owed(&saved[0]);
+        assert_eq!(*posted.lock(), [(B, 3)]);
+        assert!(again.import(C, 5, (13, sink().0), |_| 3).is_some());
     }
 }

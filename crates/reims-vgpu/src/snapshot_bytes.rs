@@ -26,7 +26,8 @@ const ZEROS: u8 = 0;
 /// The byte ahead of a chunk whose bytes follow.
 const BYTES: u8 = 1;
 
-/// The longest header a load reads: a snapshot's records, which are no memory of the guest's.
+/// The longest header a load reads: a snapshot's records with the guest's GPU libraries, which are
+/// no memory of the guest's.
 const HEADER_MAX: u64 = 1 << 30;
 
 /// Writes a snapshot.
@@ -53,8 +54,14 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// Writes `header` behind its length.
+    /// Writes `header` behind its length: refused where it is longer than a load reads.
     pub(crate) fn header(&mut self, header: &[u8]) -> Result<(), Refused> {
+        if header.len() as u64 > HEADER_MAX {
+            return Err(Refused::save(
+                Error::HostResources,
+                "the VM's apps hold more GPU programs than a suspended VM can hold".to_owned(),
+            ));
+        }
         self.raw(&(header.len() as u64).to_le_bytes())?;
         self.raw(header)
     }

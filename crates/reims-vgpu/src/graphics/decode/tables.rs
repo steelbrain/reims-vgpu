@@ -222,6 +222,9 @@ pub(crate) struct Entry<P: Platform> {
     /// ([`crate::graphics::ShownView`]), kept while the entry lives and while the display shows
     /// the texture; `None` for any other object.
     pub(crate) shown_view: Option<Arc<crate::graphics::ShownView<P>>>,
+    /// What makes the object again in another process ([`super::record`]); `None` where no records
+    /// are kept, and for an object whose make none holds.
+    pub(crate) record: Option<Arc<super::record::Record<P>>>,
     /// The table's clock at its make.
     made: u64,
     /// The first clock of a view that names it: its make's, or the making message's view's where
@@ -259,6 +262,7 @@ impl<P: Platform> Entry<P> {
             escape: None,
             listed: None,
             shown_view: None,
+            record: None,
             made: 0,
             seen: 0,
             live: None,
@@ -1195,6 +1199,16 @@ impl<P: Platform> View<P> {
             }
         }
         false
+    }
+
+    /// Gives `f` each entry the message found or made so far, with its id.
+    pub(crate) fn each_found(&self, mut f: impl FnMut(u64, &Entry<P>)) {
+        for (&id, at) in self.seen.borrow().iter() {
+            if let Some(at) = at {
+                // SAFETY: as in `get`: the view names the entry, so it outlives the view's borrow.
+                f(id, unsafe { at.as_ref() });
+            }
+        }
     }
 
     /// The message made `id`'s entry at `at`: the view sees it from now on.

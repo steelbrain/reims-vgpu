@@ -1393,6 +1393,15 @@ impl Pool {
         })
     }
 
+    /// The GPU range of each piece's block: its first address and its length.
+    pub(crate) fn gpu_ranges(&self) -> Vec<(u64, u64)> {
+        let st = self.shared.state.lock();
+        (st.pieces.values())
+            .filter(|p| matches!(p.mapped, Mapped::Live | Mapped::Adding))
+            .map(|p| (p.block.gpu_address, p.block.len))
+            .collect()
+    }
+
     /// Whether it holds any of its source's blocks: a piece's, or one taken and not yet placed.
     pub(crate) fn holds_blocks(&self) -> bool {
         let st = self.shared.state.lock();

@@ -39,10 +39,10 @@ use super::objects::{
 };
 use super::script::{Policy, Step};
 use crate::core::host::HostPtr;
-use crate::core::platform::Handle;
 use crate::core::platform::blit::ResourceRef;
 use crate::core::platform::types::NsErrorText;
 use crate::core::platform::values::NilCause;
+use crate::core::platform::{Handle, made_again};
 use crate::core::raise::RaiseResult;
 
 /// The identity of a resource argument.
@@ -230,7 +230,7 @@ pub fn common(w: &Arc<World>, index: Option<(Space, Option<u64>)>) -> ResourceCo
     ResourceCommon {
         purgeable: super::objects::PURGEABLE_NON_VOLATILE,
         index: index.map(|(s, forced)| w.alloc_index(s, forced)),
-        unique_id: w.next_unique(),
+        unique_id: made_again::take_unique_identifier().unwrap_or_else(|| w.next_unique()),
         gpu_resource_id: w.next_unique(),
         label: None,
     }

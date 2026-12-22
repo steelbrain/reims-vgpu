@@ -108,7 +108,7 @@
 //! ([`COPY_CODE`]) and by bytes ([`COPY_BYTES_CODE`]): it may lie over the very bytes it is
 //! given, where rt's write into it is a nonoverlapping copy.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -1431,6 +1431,10 @@ struct Own {
     /// buffer its device had committed at the give-back ([`Flights::last`]), which it waits for
     /// with every one before it; one reserved since goes as a take reaches it.
     free: VecDeque<(u32, u64)>,
+    /// The indices held for objects made again at them ([`OwnIndices::hold`]), not taken yet.
+    held: BTreeSet<u32>,
+    /// Every index held so far that `fresh` has not come down to, which passes it over.
+    ahead: BTreeSet<u32>,
 }
 
 impl OwnIndices {
@@ -1503,6 +1507,28 @@ impl OwnIndices {
         Ok(Some(index))
     }
 
+    /// Holds `indices`, none taken yet, for objects a suspended guest had at them
+    /// ([`OwnIndices::take_held`]): no other take has one meanwhile. False, with none held, where
+    /// one is reserved, taken before or none of the class's.
+    pub fn hold(&self, indices: &[u32]) -> bool {
+        self.own.lock().hold(indices)
+    }
+
+    /// Index `index`, which [`OwnIndices::hold`] holds, granted on `device`: once, for the object
+    /// that had it. `None` where it is not held. Its give-back is any other's.
+    pub fn take_held(&self, device: &rt::Device, index: u32) -> Result<Option<u32>, rt::Error> {
+        let mut own = self.own.lock();
+        if !own.held.contains(&index) {
+            return Ok(None);
+        }
+        match device.grant_indices(self.class, index, 1) {
+            Ok(_) | Err(rt::Error::Refused(rt::Refusal::IndicesGranted { .. })) => {}
+            Err(error) => return Err(error),
+        }
+        own.held.remove(&index);
+        Ok(Some(index))
+    }
+
     /// Gives `index` back, counted ([`OwnIndices::given_back`]): it is taken again after those
     /// given back before it whose waits are over, once every command buffer its device has
     /// committed by now, on any of its queues, has completed, its first completed handler run, or
@@ -1538,7 +1564,26 @@ impl Own {
             first: range.start,
             fresh: (range.end.checked_sub(1)).filter(|&last| last >= range.start),
             free: VecDeque::new(),
+            held: BTreeSet::new(),
+            ahead: BTreeSet::new(),
         }
+    }
+
+    /// Holds `indices` where each is one of the class's, not taken yet and not reserved
+    /// ([`OwnIndices::hold`]).
+    fn hold(&mut self, indices: &[u32]) -> bool {
+        let untaken = |index: u32| self.fresh.is_some_and(|next| index <= next);
+        let holds = (indices.iter()).all(|&index| {
+            index >= self.first
+                && untaken(index)
+                && !self.is_reserved(index)
+                && !self.ahead.contains(&index)
+        });
+        if holds {
+            self.held.extend(indices);
+            self.ahead.extend(indices);
+        }
+        holds
     }
 
     /// Notes `index` as reserved: one past the class's last is none of its.
@@ -1555,14 +1600,14 @@ impl Own {
     }
 
     /// The next index to take, and whether it is new (not given back before): the highest not
-    /// taken yet and not reserved, else the one given back longest ago that is not reserved since
-    /// and whose wait is over, every command buffer up to the one it waits for done (`done`, its
+    /// taken yet, not reserved and not held for an object made again, else the one given back
+    /// longest ago that is not reserved since and whose wait is over, every command buffer up to the one it waits for done (`done`, its
     /// device's [`Flights::done_through`]); one still waiting stays in its place. `None` where
     /// neither is left.
     fn next(&mut self, done: u64) -> Option<(u32, bool)> {
         while let Some(index) = self.fresh {
             self.fresh = (index.checked_sub(1)).filter(|&next| next >= self.first);
-            if !self.is_reserved(index) {
+            if !self.ahead.remove(&index) && !self.is_reserved(index) {
                 return Some((index, true));
             }
         }
@@ -2029,6 +2074,27 @@ mod tests {
         assert_eq!(next(&mut own), None);
         own.give_back(2, 0);
         assert_eq!(next(&mut own), Some((2, false)));
+    }
+
+    /// An index held for an object made again is none of the takes', which pass it over on their
+    /// way down, and comes back as any other once it was given back; one taken before, or held
+    /// twice, holds none of its call's
+    #[test]
+    fn an_index_held_for_an_object_made_again_is_passed_over() {
+        let mut own = Own::new(1..8);
+        assert_eq!(own.next(0), Some((7, true)));
+        assert!(!own.hold(&[5, 7]), "7 is taken");
+        assert!(own.hold(&[5, 3]));
+        assert!(!own.hold(&[5]), "held already");
+        assert!(!own.hold(&[0]) && !own.hold(&[8]), "none of the class's");
+        assert_eq!(own.next(0), Some((6, true)));
+        assert_eq!(own.next(0), Some((4, true)));
+        // The object at 3 goes before the takes come down to it.
+        own.give_back(3, 0);
+        assert_eq!(own.next(0), Some((2, true)));
+        assert_eq!(own.next(0), Some((1, true)));
+        assert_eq!(own.next(0), Some((3, false)));
+        assert_eq!(own.next(0), None);
     }
 
     /// A texture and a sampler state of the platform's own indices on `device`, made with

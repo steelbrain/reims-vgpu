@@ -449,9 +449,20 @@ pub(super) fn writes(written: &[u32], index: u64) -> bool {
 }
 
 /// The next `uniqueIdentifier` of a pipeline state, compute or render: one of a process-wide count
-/// from 1.
+/// from 1, or the one a state made again had (`core::platform::made_again`).
 pub(super) fn next_identifier() -> u64 {
-    NEXT_IDENTIFIER.fetch_add(1, Ordering::Relaxed)
+    crate::core::platform::made_again::take_unique_identifier()
+        .unwrap_or_else(|| NEXT_IDENTIFIER.fetch_add(1, Ordering::Relaxed))
+}
+
+/// The `uniqueIdentifier` the next state takes.
+pub(super) fn identifiers_so_far() -> u64 {
+    NEXT_IDENTIFIER.load(Ordering::Relaxed)
+}
+
+/// Has the states made from now on take `uniqueIdentifier`s of at least `next`.
+pub(super) fn identifiers_from(next: u64) {
+    NEXT_IDENTIFIER.fetch_max(next, Ordering::Relaxed);
 }
 
 /// The sampler indices one creation of a state takes (the module's docs): the answer rt's

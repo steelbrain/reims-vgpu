@@ -134,6 +134,8 @@ use reims_vgpu_vulkan::core::platform::command::{
     CommandBuffer as _, CommandQueue as _, CompletedInfo,
 };
 use reims_vgpu_vulkan::core::platform::device::{GpuDevice, SettleBounds};
+use reims_vgpu_vulkan::core::platform::event::SharedEvent as _;
+use reims_vgpu_vulkan::core::platform::made_again::{self, Number};
 use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, Deadline};
 use reims_vgpu_vulkan::core::platform::resource::Texture;
 use reims_vgpu_vulkan::core::platform::stage::{self, FillEnd};
@@ -1473,6 +1475,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 PrivateBlocks::new(block_source, Box::new(move || clock.clock().now_mono()))
             };
             decoder.set_private_blocks(private_blocks.clone());
+            // Where a suspended guest's GPU memory can be given back in another process, each
+            // object keeps what makes it again there (`decode::record`).
+            if private_blocks.replays() {
+                decoder.keep_records();
+            }
             let control = Arc::new(GraphicsControl {
                 decoders: decoder.decoders(),
                 device: gpu_device,
@@ -2209,10 +2216,12 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// the VM: its registers, rings, displays and queues, the guest's Shared pool's pieces and
     /// Private blocks with their bytes, and the GPU's values a load sets again (`LiveValues`).
     ///
-    /// Refused, with one error line naming how many, first of all while the guest holds any GPU
-    /// object or registered IOSurface pages, or a block whose `BLOCK_RELEASE` is not yet
-    /// answered: this build records none of them, nor an answer owed, so no load could make them
-    /// again, or give the answer.
+    /// It holds the guest's GPU objects as what makes each again (`decode::record`), kept with
+    /// the object where the GPU's driver gives blocks again at their addresses.
+    ///
+    /// Refused, with one error line naming how many of each kind, first of all while the guest
+    /// holds a GPU object this build can't make again as the guest holds it, registered IOSurface
+    /// pages, or a block whose `BLOCK_RELEASE` is not yet answered (`refuse_held`).
     ///
     /// It holds which displays are plugged in, and BAR 5's bytes where a display after display 0
     /// may have used them.
@@ -2253,7 +2262,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             self.quiesce_rings()?;
             self.snapshot_refusals(&control)?;
             self.quiesce_device(Some(&control))?;
-            Self::refuse_held(&control)?;
+            self.refuse_held(&control, true)?;
             // An answer the device's flushes gave after its rings stopped, a release's among them,
             // may be handed to the control thread rather than posted: posted here, so the
             // completion ring's count the export reads holds it.
@@ -2273,22 +2282,12 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let private_blocks = control.private_blocks.export_snapshot()?;
             let id_chunks = decoder.export_id_chunks();
 
-            let mut known_ranges: Vec<(u64, u64)> = Vec::new();
-            if let Some(sp) = &shared_pool {
-                for piece in &sp.pieces {
-                    if piece.gpu_address != 0 {
-                        known_ranges.push((piece.gpu_address, piece.len));
-                    }
-                }
-            }
-            for pb in &private_blocks.blocks {
-                if pb.gpu_address != 0 {
-                    known_ranges.push((pb.gpu_address, pb.len));
-                }
-            }
+            let known_ranges = self.block_ranges(&control);
             let live_values = decoder
                 .export_live_values(&control.device, &known_ranges)
                 .map_err(|why| Refused::save(Error::HostResources, why.to_owned()))?;
+            let objects = (decoder.export_records())
+                .map_err(|why| Refused::save(Error::HostResources, why))?;
 
             let snap = snapshot::VgpuSnapshot {
                 device_snapshot,
@@ -2297,7 +2296,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 private_blocks,
                 id_chunks,
                 surface_pages: Vec::new(),
-                live_records: Vec::new(),
+                libraries: objects.libraries,
+                shares: objects.shares,
+                live_records: objects.records,
+                next_identifier: control.device.next_unique_identifier(),
                 standalone_textures: Vec::new(),
                 presented_surfaces: vec![0; control.presented.len()],
                 live_values,
@@ -2312,6 +2314,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 .iter()
                 .map(|(_, b)| b.len())
                 .sum();
+            let (n_records, n_libraries) = (snap.live_records.len(), snap.libraries.len());
             to.header(&snap.encode())?;
             let header = to.written;
             if scanouts_used {
@@ -2332,7 +2335,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             to.raw(&snapshot::SNAPSHOT_END)?;
             log::info!(
                 target: "reims_vgpu::graphics",
-                "snapshot_save done in {:.2}s (export={:.2}s): total={} B, scanouts={scanout_bytes} B, pool={pool_bytes} B, private={private_bytes} B, textures={} ({:.1} MiB), unattached_caches={} ({:.1} MiB)",
+                "snapshot_save done in {:.2}s (export={:.2}s): total={} B, header={header} B, records={n_records}, libraries={n_libraries}, scanouts={scanout_bytes} B, pool={pool_bytes} B, private={private_bytes} B, textures={} ({:.1} MiB), unattached_caches={} ({:.1} MiB)",
                 control.pool.now().saturating_duration_since(started).as_secs_f64(),
                 export_time.as_secs_f64(),
                 to.written,
@@ -2348,10 +2351,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// Whether a save asked now ([`Self::snapshot_save`]) would pass the refusals the device's
     /// state answers without stopping it, for a host to refuse a save before it stops anything
     /// (QEMU's migration notifier, at a migration's setup): refused, with the save's error line,
-    /// while the guest holds any GPU object or registered IOSurface pages, or a block whose
-    /// `BLOCK_RELEASE` is not yet answered; and where a live pool piece or a Private block has no
-    /// capture of its block. An early answer, not the authority: the guest may make an object after
-    /// it, and the save asks every refusal again.
+    /// while the guest holds a GPU object a load can't make again, registered IOSurface pages or a
+    /// block whose `BLOCK_RELEASE` is not yet answered; and where a live pool piece or a Private
+    /// block has no capture of its block. An early answer, not the authority: the guest may make
+    /// an object after it, and the save asks every refusal again.
     /// Waits only for the locks of the state it reads: the guest's contexts' tables, the surface
     /// views', the pool's and the Private blocks'.
     pub fn snapshot_check(&self) -> Result<(), Refused> {
@@ -2366,7 +2369,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     fn snapshot_refusals(&self, control: &GraphicsControl<P>) -> Result<(), Refused> {
         // First, as it holds whatever the guest does, and is the reason of the blocks' own.
         control.private_blocks.replay_identity(Refused::save)?;
-        Self::refuse_held(control)?;
+        self.refuse_held(control, false)?;
         if let Some(pool) = &self.pool {
             pool.snapshot_check()?;
         }
@@ -2389,17 +2392,23 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             })
     }
 
-    /// This build records none of the guest's objects (`snapshot`'s module doc), so a snapshot of
-    /// a device holding any would load with them missing: refused, with one error line naming
-    /// how many of each kind, while the guest holds any GPU object or registered IOSurface pages,
-    /// ahead of every other refusal. Refused too, in the same line, while a `BLOCK_RELEASE` is
-    /// not yet answered (`releases_owed`): the guest holds its block until the answer, which a
-    /// snapshot does not record, so after a load no answer would come.
-    fn refuse_held(control: &GraphicsControl<P>) -> Result<(), Refused> {
-        let (census, pages) = control.decoder().held_for_snapshot();
+    /// A load makes the guest's objects again from the records kept with them
+    /// (`decode::record`): refused, with one error line naming how many of each kind, while the
+    /// guest holds a GPU object no record makes again as the guest holds it, sends a library, or
+    /// holds registered IOSurface pages, ahead of the blocks' refusals. Refused too, in the same
+    /// line, while a `BLOCK_RELEASE` is not yet answered (`releases_owed`): the guest holds its
+    /// block until the answer, which a snapshot does not record, so after a load no answer would
+    /// come.
+    fn refuse_held(&self, control: &GraphicsControl<P>, quiesced: bool) -> Result<(), Refused> {
+        let decoder = control.decoder();
+        let census = decoder.unmade_again(&self.block_ranges(control));
+        let (_, pages) = decoder.held_for_snapshot();
+        // One a lane is making is made once the device is quiesced; one whose bytes are still
+        // coming is not.
+        let library = quiesced && decoder.library_under_way();
         let objects = census.objects();
         let owed = control.releases_owed.load(Ordering::Acquire);
-        if objects == 0 && !pages && owed == 0 {
+        if objects == 0 && !pages && !library && owed == 0 {
             return Ok(());
         }
         let kinds = if objects > 0 {
@@ -2412,6 +2421,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         } else {
             ""
         };
+        let library = if library {
+            " and a library still being sent"
+        } else {
+            ""
+        };
         let owed = if owed > 0 {
             format!(" and {owed} block release(s) not yet answered")
         } else {
@@ -2420,10 +2434,19 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         Err(Refused::save(
             Error::HostResources,
             format!(
-                "the guest holds {objects} GPU object(s){kinds}{pages}{owed}, and this build \
-                 records none of them, so no load could make them again"
+                "the guest holds {objects} GPU object(s){kinds}{pages}{library}{owed}, which this \
+                 build can't make again in a resumed VM"
             ),
         ))
+    }
+
+    /// The GPU ranges, each its first address and length, of the pool's pieces and the Private
+    /// blocks, whose memory a save carries and a load takes again at its addresses.
+    fn block_ranges(&self, control: &GraphicsControl<P>) -> Vec<(u64, u64)> {
+        let mut ranges = control.private_blocks.gpu_ranges();
+        ranges.extend(self.pool.iter().flat_map(Pool::gpu_ranges));
+        ranges.retain(|&(first, _)| first != 0);
+        ranges
     }
 
     /// A load gives the device the snapshot's objects and blocks and takes none away, so one into
@@ -2450,9 +2473,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// Loads a snapshot [`Self::snapshot_save`] wrote, whose bytes `from` gives in their order,
     /// into a device made for it in a new host process: the device's state, its displays plugged in
     /// as they were with their windows open, the pool's pieces and the Private blocks, each block
-    /// taken again at its GPU address and given its bytes, and the records an older snapshot
-    /// carries (the `snapshot` module's doc). Bytes that are not a snapshot, a snapshot whose
-    /// guest's driver took a feature this device does not offer
+    /// taken again at its GPU address and given its bytes, and the guest's GPU objects made
+    /// again, each of which has to answer what the guest read of it (the `snapshot` module's doc).
+    /// Bytes that are not a snapshot, a snapshot whose guest's driver took a feature this device
+    /// does not offer
     /// ([`reims_vgpu_graphics::Device::snapshot_unoffered`], with one error line naming the
     /// bits), one of a device with other displays
     /// ([`reims_vgpu_graphics::Device::snapshot_other_displays`]), one that has blocks into a
@@ -2530,6 +2554,20 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 .private_blocks
                 .import_snapshot(&snap.private_blocks, &snap.replay_identity.bytes)?;
             self.awaits.blocks.store(false, Ordering::SeqCst);
+            // Before anything of the host's takes a number the guest's objects had.
+            let samplers: Vec<u32> = (snap.live_records.iter())
+                .filter_map(|record| match record.number() {
+                    Some(Number::SamplerIndex(index)) => Some(index),
+                    _ => None,
+                })
+                .collect();
+            if !control.device.hold_sampler_indices(&samplers) {
+                return Err(Refused::load(
+                    Error::HostResources,
+                    "a number of one of the guest's sampler states is taken".to_owned(),
+                ));
+            }
+            (control.device).unique_identifiers_from(snap.next_identifier);
             let video = self.awaits.video.lock().take();
             if let Some(video) = video {
                 choose_video_caches(&control.decoder(), &*video, &control.reset_gate);
@@ -2564,14 +2602,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 }
             }
 
-            let mut records = snap.live_records;
-            records.sort_by_key(|r| r.seq);
-            for rec in &records {
-                control.replay_record(rec)?;
-            }
+            control.replay_objects(&snap)?;
 
             let n_surface_pages = snap.surface_pages.len();
-            let n_records = records.len();
+            let n_records = snap.live_records.len();
 
             // The replay's zeroing of new buffers ends first, then the saved bytes are written.
             Self::gpu_idle(&control, Refused::load)?;
@@ -2643,6 +2677,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             );
             Self::gpu_idle(&control, Refused::load)?;
             self.device.unquiesce();
+            control.decoder().post_owed(&snap.shares);
             Ok(())
         })
     }
@@ -4793,188 +4828,125 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         self.decoders.downloaded_at_doorbell(block)
     }
 
-    /// Carries out one record of an older snapshot's (an object's creation or a change of its
-    /// state, [`snapshot::LogRecord`]) during [`GraphicsDevice::snapshot_load`], on the calling
-    /// thread, posting no answer to the guest.
-    fn replay_record(&self, rec: &snapshot::LogRecord) -> Result<(), Error> {
+    /// Makes the guest's objects of `snap` again, for [`GraphicsDevice::snapshot_load`], on the
+    /// calling thread: its libraries and named shared events first, which the records name, then
+    /// each record in its order ([`Self::replay_message`]). Each object has to answer the numbers
+    /// the guest read of it.
+    fn replay_objects(&self, snap: &snapshot::VgpuSnapshot) -> Result<(), Refused> {
+        let refused = |what: String| {
+            log::error!(
+                target: "reims_vgpu::graphics", kind:% = what;
+                "a load could not make one of the guest's GPU objects again: {what}"
+            );
+            Refused::load(
+                Error::HostResources,
+                "the VM's graphics could not be restored: this computer did not make one of its \
+                 apps' GPU objects again"
+                    .to_owned(),
+            )
+        };
+        let mut libraries = Vec::with_capacity(snap.libraries.len());
+        for (at, library) in snap.libraries.iter().enumerate() {
+            let made = refusing(|| self.device.new_library(&library.0));
+            let Ok(Ok(Some(made))) = made else {
+                return Err(refused(format!("library {at} was refused")));
+            };
+            libraries.push(made);
+        }
+        let mut events = Vec::with_capacity(snap.shares.len());
+        for share in &snap.shares {
+            let event = self.device.new_shared_event();
+            let event = event.ok_or_else(|| refused("a shared event was refused".to_owned()))?;
+            refusing(|| event.set_signaled_value(share.value))
+                .map_err(|raise| refused(format!("a shared event's value: {raise}")))?;
+            events.push(event);
+        }
+        for (at, record) in snap.live_records.iter().enumerate() {
+            let obj_id = record.obj_id;
+            let made = match &record.replay {
+                snapshot::Replay::Message(message) => {
+                    let number = record.number();
+                    made_again::with(number, || self.replay_message(record, message))
+                }
+                snapshot::Replay::Library { at, key } => {
+                    let library = usize::try_from(*at).ok().and_then(|at| libraries.get(at));
+                    library
+                        .map(|library| {
+                            self.decoder().replay_library(obj_id, library, *key);
+                        })
+                        .ok_or_else(|| "no such library".to_owned())
+                }
+                snapshot::Replay::SharedEvent(at) => {
+                    let event = usize::try_from(*at).ok().and_then(|at| events.get(at));
+                    event
+                        .map(|event| self.decoder().replay_shared_event(obj_id, event))
+                        .ok_or_else(|| "no such shared event".to_owned())
+                }
+                snapshot::Replay::Refused { kind, memory } => {
+                    self.decoder().replay_refused(obj_id, *kind, *memory);
+                    Ok(())
+                }
+            };
+            let named = || format!("record {at}, object {obj_id:#x}, {}", record.kind());
+            made.map_err(|why| refused(format!("{}: {why}", named())))?;
+            if record.numbers != [0, 0] && !self.decoder().answers_numbers(obj_id, record.numbers) {
+                return Err(refused(format!(
+                    "{}: it answers other numbers than the guest holds",
+                    named()
+                )));
+            }
+        }
+        let listen = |queue: u64| {
+            self.presents.queue_poster(queue).map(|ring| {
+                Arc::new(move |m: &RgfxEventSignalled| ring.try_post(m.as_bytes())) as ListenSink
+            })
+        };
+        self.decoder()
+            .restore_shares(&snap.shares, &events, &listen);
+        Ok(())
+    }
+
+    /// Carries out `message` of `rec`, which made one of the guest's objects or changed it, posting
+    /// no answer to the guest. Err: why it was not.
+    fn replay_message(&self, rec: &snapshot::LogRecord, message: &[u8]) -> Result<(), String> {
         let mut decoder = self.decoders.sender(Some(rec.context), Sinks::default());
-        match rec.msg_type {
-            snapshot::LOG_TAG_ASSEMBLED_LIBRARY => {
-                let guest_key: Option<decode::LibraryKey> = if rec.bytes.is_empty() {
-                    None
-                } else {
-                    Some(
-                        rec.bytes
-                            .as_slice()
-                            .try_into()
-                            .map_err(|_| Error::InvalidArgument)?,
-                    )
-                };
-                let job =
-                    decoder.prepare_library_bytes(rec.obj_id, rec.inline_bytes.clone(), guest_key);
-                let made = refusing(|| make_library::<P>(&self.device, &job)).map_err(|raise| {
-                    log::error!(
-                        target: "reims_vgpu::graphics",
-                        "replay_record: library seq={} obj={:#x} raised: {raise}",
-                        rec.seq, rec.obj_id
-                    );
-                    Error::HostResources
-                })?;
-                let status = decoder.finish_library(made);
-                if status != RGFX_STATUS_OK {
-                    log::error!(
-                        target: "reims_vgpu::graphics",
-                        "replay_record: library seq={} obj={:#x} failed status={status}",
-                        rec.seq, rec.obj_id
-                    );
-                    return Err(Error::HostResources);
-                }
-                Ok(())
-            }
-            RGFX_CMD_LIBRARY_LOOKUP => {
-                let (_, status) = decoder.lookup_library(&rec.bytes);
-                if status != RGFX_STATUS_OK {
-                    log::error!(
-                        target: "reims_vgpu::graphics",
-                        "replay_record: library lookup seq={} obj={:#x} failed status={status}",
-                        rec.seq, rec.obj_id
-                    );
-                    return Err(Error::HostResources);
-                }
-                Ok(())
-            }
+        match decode::record::type_of(message) {
             RGFX_CMD_RENDER_PIPELINE_CREATE
             | RGFX_CMD_MESH_RENDER_PIPELINE_CREATE
             | RGFX_CMD_COMPUTE_PIPELINE_CREATE => {
-                let job = decoder.prepare_pipeline(&rec.bytes).map_err(|e| {
-                    log::error!(
-                        target: "reims_vgpu::graphics",
-                        "replay_record: prepare_pipeline seq={} obj={:#x} failed: {e:?}",
-                        rec.seq, rec.obj_id
-                    );
-                    Error::HostResources
-                })?;
+                let job = (decoder.prepare_pipeline(message)).map_err(|e| format!("{e:?}"))?;
                 let seen_from = job.seen_from;
                 let (compiled, _) = stage::making(|| compile_refusing::<P>(&self.device, job));
-                let _ = compiled.finish(0);
-                let ok = compiled.is_made();
-                decoder.finish_pipeline_if(compiled, Some(seen_from), || true);
-                if !ok {
-                    log::error!(
-                        target: "reims_vgpu::graphics",
-                        "replay_record: pipeline compile seq={} type={:#x} obj={:#x} refused",
-                        rec.seq, rec.msg_type, rec.obj_id
-                    );
-                    return Err(Error::HostResources);
+                if let Some(why) = compiled.refusal() {
+                    return Err(why.to_owned());
                 }
+                let _ = compiled.finish(0);
+                decoder.finish_pipeline_if(compiled, Some(seen_from), || true);
                 Ok(())
             }
-            RGFX_CMD_RATE_MAP_CREATE | RGFX_CMD_RATE_MAP_RESET => {
-                let reset = rec.msg_type == RGFX_CMD_RATE_MAP_RESET;
-                match refusing(|| decoder.rate_map_state(&self.device, &rec.bytes, reset)) {
-                    Ok(Some(st)) if st.status == RGFX_STATUS_OK => Ok(()),
-                    other => {
-                        log::error!(
-                            target: "reims_vgpu::graphics",
-                            "replay_record: rate_map seq={} obj={:#x} failed: {other:?}",
-                            rec.seq, rec.obj_id
-                        );
-                        Err(Error::HostResources)
-                    }
+            kind @ (RGFX_CMD_RATE_MAP_CREATE | RGFX_CMD_RATE_MAP_RESET) => {
+                let reset = kind == RGFX_CMD_RATE_MAP_RESET;
+                match refusing(|| decoder.rate_map_state(&self.device, message, reset)) {
+                    Ok(Some(state)) if state.status == RGFX_STATUS_OK => Ok(()),
+                    other => Err(format!("{other:?}")),
                 }
             }
-            RGFX_CMD_FUNCTION_HANDLE_CREATE | RGFX_CMD_FUNCTION_TABLE_CREATE => {
-                match refusing(|| decoder.function_pointer_state(&rec.bytes)) {
-                    Ok(Some(st)) if st.status == RGFX_STATUS_OK => Ok(()),
-                    other => {
-                        log::error!(
-                            target: "reims_vgpu::graphics",
-                            "replay_record: function_pointer seq={} obj={:#x} failed: {other:?}",
-                            rec.seq, rec.obj_id
-                        );
-                        Err(Error::HostResources)
-                    }
+            RGFX_CMD_FUNCTION_HANDLE_CREATE => {
+                match refusing(|| decoder.function_pointer_state(message)) {
+                    Ok(Some(state)) if state.status == RGFX_STATUS_OK => Ok(()),
+                    other => Err(format!("{other:?}")),
                 }
             }
             RGFX_CMD_DYNAMIC_LIBRARY_CREATE => {
-                match refusing(|| decoder.dynamic_library_create(&self.device, &rec.bytes)) {
+                match refusing(|| decoder.dynamic_library_create(&self.device, message)) {
                     Ok(Some((_, RGFX_STATUS_OK))) => Ok(()),
-                    other => {
-                        log::error!(
-                            target: "reims_vgpu::graphics",
-                            "replay_record: dynamic_library seq={} obj={:#x} failed: {other:?}",
-                            rec.seq, rec.obj_id
-                        );
-                        Err(Error::HostResources)
-                    }
+                    other => Err(format!("{other:?}")),
                 }
             }
-            RGFX_CMD_SHARED_EVENT_NAME => {
-                let listen_queue = RgfxSharedEventName::read_from_prefix(&rec.bytes)
-                    .map_err(|_| Error::InvalidArgument)?
-                    .0
-                    .listen_queue_obj_id;
-                let listen = self.presents.queue_poster(listen_queue).map(|ring| {
-                    Arc::new(move |m: &RgfxEventSignalled| ring.try_post(m.as_bytes()))
-                        as ListenSink
-                });
-                let (_, status) = decoder.name_shared_event(&rec.bytes, listen);
-                if status != RGFX_STATUS_OK {
-                    log::error!(
-                        target: "reims_vgpu::graphics",
-                        "replay_record: shared_event_name seq={} obj={:#x} failed status={status}",
-                        rec.seq, rec.obj_id
-                    );
-                    return Err(Error::HostResources);
-                }
-                Ok(())
-            }
-            RGFX_CMD_SHARED_EVENT_IMPORT => {
-                let listen_queue = RgfxSharedEventName::read_from_prefix(&rec.bytes)
-                    .map_err(|_| Error::InvalidArgument)?
-                    .0
-                    .listen_queue_obj_id;
-                let listen = self.presents.queue_poster(listen_queue).map(|ring| {
-                    Arc::new(move |m: &RgfxEventSignalled| ring.try_post(m.as_bytes()))
-                        as ListenSink
-                });
-                match decoder.import_shared_event(&rec.bytes, listen) {
-                    Some(v) if v.status == RGFX_STATUS_OK => Ok(()),
-                    other => {
-                        log::error!(
-                            target: "reims_vgpu::graphics",
-                            "replay_record: shared_event_import seq={} obj={:#x} failed: {other:?}",
-                            rec.seq, rec.obj_id
-                        );
-                        Err(Error::HostResources)
-                    }
-                }
-            }
-            _ => match refusing(|| decoder.decode(&self.device, &rec.bytes)) {
-                Ok(Ok(())) => {
-                    log::debug!(
-                        target: "reims_vgpu::graphics",
-                        "replay_record: seq={} ctx={} type={:#x} obj={:#x} -> Ok",
-                        rec.seq, rec.context, rec.msg_type, rec.obj_id
-                    );
-                    Ok(())
-                }
-                Ok(Err(e)) => {
-                    log::error!(
-                        target: "reims_vgpu::graphics",
-                        "replay_record: seq={} ctx={} type={:#x} obj={:#x} decode error: {e:?}",
-                        rec.seq, rec.context, rec.msg_type, rec.obj_id
-                    );
-                    Err(Error::HostResources)
-                }
-                Err(raise) => {
-                    log::error!(
-                        target: "reims_vgpu::graphics",
-                        "replay_record: seq={} ctx={} type={:#x} obj={:#x} raised: {raise}",
-                        rec.seq, rec.context, rec.msg_type, rec.obj_id
-                    );
-                    Err(Error::HostResources)
-                }
+            _ => match refusing(|| decoder.decode(&self.device, message)) {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(e)) => Err(format!("{e:?}")),
+                Err(raise) => Err(raise.to_string()),
             },
         }
     }

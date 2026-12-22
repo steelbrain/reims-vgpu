@@ -70,6 +70,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 return answer(RGFX_STATUS_REFUSED);
             }
         };
+        self.record_create(message);
         self.store(m.obj_id, super::Entry::of(ObjHandle::DynamicLibrary(made)));
         answer(RGFX_STATUS_OK)
     }

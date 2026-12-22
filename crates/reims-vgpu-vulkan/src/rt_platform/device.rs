@@ -4276,6 +4276,19 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         event.signaled_value()
     }
 
+    fn hold_sampler_indices(&self, indices: &[u32]) -> bool {
+        self.sampler_indices().hold(indices)
+    }
+
+    /// The pipeline states' process-wide count's (`super::pipeline`).
+    fn next_unique_identifier(&self) -> u64 {
+        super::pipeline::identifiers_so_far()
+    }
+
+    fn unique_identifiers_from(&self, next: u64) {
+        super::pipeline::identifiers_from(next);
+    }
+
     fn event_restore_signaled_value(
         &self,
         event: &<RtPlatform as Platform>::Event,

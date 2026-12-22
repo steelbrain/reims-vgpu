@@ -186,12 +186,16 @@ impl<P: Platform> GraphicsDecoder<P> {
         };
         if let Some(map) = held {
             map.reset(&desc);
+            if let Some(record) = self.entry(m.obj_id).and_then(|e| e.record.as_ref()) {
+                record.change(message);
+            }
             return Ok(Some(state(map)));
         }
         let Some(map) = device.new_rate_map(&desc)? else {
             return Ok(Some(answer(RGFX_STATUS_REFUSED)));
         };
         let made = state(&map);
+        self.record_create(message);
         self.store(m.obj_id, super::Entry::of(ObjHandle::RateMap(map)));
         Ok(Some(made))
     }

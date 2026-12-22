@@ -174,7 +174,7 @@ pub fn new_sampler_state(device: &RtObj<RtDevice>, desc: &SamplerDesc) -> Option
         Err(why) => return refused_metal(SAMPLER, &why),
     };
     let (index, own) = match desc.resource_index.unwrap_or(0) {
-        0 => match device.sampler_indices().take(device.rt()) {
+        0 => match own_index(device) {
             Ok(Some(index)) => (index, Some(index)),
             Ok(None) => {
                 crate::core::platform::device::note_relayed_gap();
@@ -209,6 +209,17 @@ pub fn new_sampler_state(device: &RtObj<RtDevice>, desc: &SamplerDesc) -> Option
             rt_refused_create(SAMPLER, &error);
             None
         }
+    }
+}
+
+/// An index of the platform's own for a state of `device`: the one a state made again had
+/// ([`made_again`](crate::core::platform::made_again)), else the next ([`OwnIndices::take`]).
+///
+/// [`OwnIndices::take`]: super::texture::OwnIndices::take
+fn own_index(device: &RtObj<RtDevice>) -> Result<Option<u32>, rt::Error> {
+    match crate::core::platform::made_again::take_sampler_index() {
+        Some(index) => device.sampler_indices().take_held(device.rt(), index),
+        None => device.sampler_indices().take(device.rt()),
     }
 }
 

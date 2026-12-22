@@ -49,6 +49,7 @@ use sha2::{Digest, Sha256};
 
 use reims_vgpu_graphics::wire::RGFX_CONTEXT_OBJ_ID_SHIFT;
 
+use super::record::Record;
 use super::tables::Entry;
 use super::{DecodeError, GraphicsDecoder, ObjHandle, read};
 
@@ -341,13 +342,16 @@ impl<P: Platform> LibraryCache<P> {
 pub(crate) struct LibrarySlot<P: Platform> {
     made: Mutex<Option<Option<P::Library>>>,
     done: Condvar,
+    /// The library's record, where records are kept ([`super::record`]).
+    record: Option<Arc<Record<P>>>,
 }
 
 impl<P: Platform> LibrarySlot<P> {
-    fn new() -> Arc<Self> {
+    fn new(record: Option<Arc<Record<P>>>) -> Arc<Self> {
         Arc::new(LibrarySlot {
             made: Mutex::new(None),
             done: Condvar::new(),
+            record,
         })
     }
 
@@ -647,7 +651,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             return (Some(m.header.seqno), RGFX_STATUS_NOT_FOUND);
         };
         libraries.forget(m.obj_id);
-        self.put(m.obj_id, Entry::of(ObjHandle::Library(library)));
+        self.put_library(m.obj_id, library, Some((m.key, m.slice_size)));
         libraries.cached.insert(m.obj_id, m.key);
         (Some(m.header.seqno), RGFX_STATUS_OK)
     }
@@ -694,7 +698,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             _ => return refused(DecodeError::Malformed, None),
         };
-        let slot = LibrarySlot::new();
+        let slot = LibrarySlot::new(self.library_record(obj_id));
         let resets = {
             let mut libraries = self.shared.libraries.lock();
             libraries.making.insert(obj_id, Arc::clone(&slot));
@@ -710,27 +714,48 @@ impl<P: Platform> GraphicsDecoder<P> {
         })
     }
 
-    /// Prepares a [`LibraryJob`] directly from snapshotted library bytes for silent replay.
-    pub(crate) fn prepare_library_bytes(
+    /// Library `obj_id` of a suspended guest, `library` made again from its bytes, stored as its
+    /// create stored it: under `key`, with its keyed bytes' length, where the device kept it under
+    /// one, which the ids that share the library then name alike.
+    pub(crate) fn replay_library(
         &self,
         obj_id: u64,
-        bytes: Vec<u8>,
-        guest_key: Option<LibraryKey>,
-    ) -> LibraryJob<P> {
-        let slot = LibrarySlot::new();
-        let resets = {
-            let mut libraries = self.shared.libraries.lock();
-            libraries.making.insert(obj_id, Arc::clone(&slot));
-            libraries.resets
+        library: &P::Library,
+        key: Option<(LibraryKey, u64)>,
+    ) {
+        let mut libraries = self.shared.libraries.lock();
+        libraries.forget(obj_id);
+        let library = match key.and_then(|(key, size)| libraries.cache.take(&key, size)) {
+            Some(library) => library,
+            None => {
+                if let Some((key, size)) = key {
+                    libraries.cache.insert(key, size, library, true);
+                }
+                library.clone_ref()
+            }
         };
-        LibraryJob {
-            obj_id,
-            seqno: 0,
-            bytes,
-            guest_key,
-            slot,
-            resets,
+        self.put_library(obj_id, library, key);
+        if let Some((key, _)) = key {
+            libraries.cached.insert(obj_id, key);
         }
+    }
+
+    /// Stores `library`, kept under `key` where it is, as `obj_id`, with its record.
+    fn put_library(&self, obj_id: u64, library: P::Library, key: Option<(LibraryKey, u64)>) {
+        let record = self.library_record(obj_id);
+        if let Some(record) = &record {
+            record.library_made(&library, key);
+        }
+        let mut entry = Entry::of(ObjHandle::Library(library));
+        entry.record = record;
+        self.put(obj_id, entry);
+    }
+
+    /// Whether a library's bytes are still coming, or one is being made: a save has no record of
+    /// it.
+    pub(crate) fn library_under_way(&self) -> bool {
+        let libraries = self.shared.libraries.lock();
+        !(libraries.chunks.is_empty() && libraries.making.is_empty())
     }
 
     /// One `LIBRARY_FROM_REGION` chunk: its bytes are copied out once (so the platform parses
@@ -820,9 +845,15 @@ impl<P: Platform> GraphicsDecoder<P> {
         let cached = made.resets == libraries.resets
             && (made.key)
                 .is_some_and(|(key, size)| libraries.cache.insert(key, size, &library, live));
+        // For a pipeline that named it too, where a destroy cancelled it meanwhile.
+        if let Some(record) = &made.slot.record {
+            record.library_made(&library, made.key.filter(|_| cached));
+        }
         if live {
             libraries.forget(made.obj_id);
-            self.put(made.obj_id, Entry::of(ObjHandle::Library(library)));
+            let mut entry = Entry::of(ObjHandle::Library(library));
+            entry.record = made.slot.record.clone();
+            self.put(made.obj_id, entry);
             if let (true, Some((key, _))) = (cached, made.key) {
                 libraries.cached.insert(made.obj_id, key);
             }
@@ -863,7 +894,10 @@ impl<P: Platform> GraphicsDecoder<P> {
             Some(ObjHandle::Library(library)) => Ok(LibraryRef::Ready(library.clone_ref())),
             _ => (self.shared.libraries.lock().making.get(&obj_id))
                 .filter(|_| self.owned(obj_id))
-                .map(|slot| LibraryRef::Making(Arc::clone(slot)))
+                .map(|slot| {
+                    self.record_making(slot.record.as_ref());
+                    LibraryRef::Making(Arc::clone(slot))
+                })
                 .ok_or(DecodeError::BadReference),
         }
     }

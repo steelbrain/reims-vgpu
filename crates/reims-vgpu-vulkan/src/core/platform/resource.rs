@@ -798,6 +798,17 @@ impl ConstantLane {
 pub trait Library<P: Platform>: Handle {
     /// sel: functionNames
     fn function_names(&self) -> Vec<String>;
+    /// No Metal counterpart: the SHA-256 of [`bytes`](Self::bytes), which a platform knows without
+    /// putting them together; `None` where the platform keeps no bytes of its libraries.
+    fn content_hash(&self) -> Option<[u8; 32]> {
+        None
+    }
+    /// No Metal counterpart: the `.metallib` the library was made from, byte for byte, which
+    /// [`GpuDevice::new_library`](super::device::GpuDevice::new_library) makes the same library of
+    /// in another process; `None` where the platform keeps none.
+    fn bytes(&self) -> Option<Vec<u8>> {
+        None
+    }
     /// sel: newFunctionWithName:
     /// Reached both under a handler and with none: `on` says which this call is.
     fn new_function(&self, on: OnFault, function_name: &str) -> RaiseResult<Option<P::Function>>;

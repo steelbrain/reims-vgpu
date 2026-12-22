@@ -6,13 +6,14 @@
 //! the Private blocks a source gave follow it, each in the header's order, and
 //! [`SNAPSHOT_END`] ends the snapshot.
 //!
-//! Nothing records the guest's objects at this build: a save is refused while the guest holds
-//! any ([`super::GraphicsDevice::snapshot_save`]), so a snapshot this build writes carries no
-//! [`LogRecord`] and no [`SurfacePagesRecord`], and its load replays what an older one carries.
-//! Recording them needs a library made again from its key rather than its bytes kept for the
-//! VM's life.
+//! The guest's objects are the records that make them again, in the order a load carries them out
+//! ([`LogRecord`], which the `decode::record` module keeps with each object). A save is refused
+//! while the guest holds an object no record makes again, or registered IOSurface pages
+//! ([`super::GraphicsDevice::snapshot_save`]), so a snapshot this build writes carries no
+//! [`SurfacePagesRecord`].
 
 use reims_vgpu_graphics::wire::{RgfxPageRun, RgfxSurfacePages, RgfxSurfacePagesLayout};
+use reims_vgpu_vulkan::core::platform::made_again::Number;
 use zerocopy::{FromBytes, IntoBytes};
 
 use crate::pool::{
@@ -20,30 +21,72 @@ use crate::pool::{
     PrivateBlockSnapshot, PrivateBlocksSnapshot, ReplayIdentity,
 };
 
-use super::decode::LiveValues;
+use super::decode::shares::{SavedHolder, SavedShare};
+use super::decode::{LibraryKey, LiveValues, record};
 
 pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"RVGSNAP1";
-pub(crate) const SNAPSHOT_VERSION: u32 = 3;
+pub(crate) const SNAPSHOT_VERSION: u32 = 4;
 
 /// The snapshot's last bytes, behind its blocks'.
 pub(crate) const SNAPSHOT_END: [u8; 8] = *b"RVGSNEND";
 
-/// Synthetic tag stored in [`LogRecord::msg_type`] for assembled libraries (covers both inline
-/// `LIBRARY_CREATE` and chunked `LIBRARY_FROM_REGION`).
-pub(crate) const LOG_TAG_ASSEMBLED_LIBRARY: u32 = 0xFFFF_0001;
-
-/// A recorded live object creation or persistent state mutation.
-#[derive(Clone, Debug)]
+/// One step of making the guest's objects again: an object's create, a later change of it, or the
+/// destroy of one that others were made of.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LogRecord {
-    pub(crate) seq: u64,
     pub(crate) context: u32,
     pub(crate) obj_id: u64,
-    pub(crate) msg_type: u32,
-    /// Raw wire message bytes (or for `LOG_TAG_ASSEMBLED_LIBRARY`, optional 32-byte key if present).
-    pub(crate) bytes: Vec<u8>,
-    /// Assembled library bytes (for `LOG_TAG_ASSEMBLED_LIBRARY`), empty otherwise.
-    pub(crate) inline_bytes: Vec<u8>,
+    pub(crate) replay: Replay,
+    /// The numbers the guest read of the object that the platform picked
+    /// (`decode::record::numbers`), which the object made again has to answer; 0 where there is
+    /// none.
+    pub(crate) numbers: [u64; 2],
 }
+
+impl LogRecord {
+    /// The number the platform is to give the object as it is made, of those the guest read
+    /// (`decode::record::number_of`).
+    pub(crate) fn number(&self) -> Option<Number> {
+        match &self.replay {
+            Replay::Message(message) if self.numbers != [0, 0] => {
+                record::number_of(record::type_of(message), self.numbers)
+            }
+            _ => None,
+        }
+    }
+
+    /// What it makes, for a refused load's line.
+    pub(crate) fn kind(&self) -> String {
+        match &self.replay {
+            Replay::Message(message) => format!("message {:#x}", record::type_of(message)),
+            Replay::Library { .. } => "a library".to_owned(),
+            Replay::SharedEvent(_) => "a shared event".to_owned(),
+            Replay::Refused { .. } => "a refused object".to_owned(),
+        }
+    }
+}
+
+/// How a [`LogRecord`] is carried out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Replay {
+    /// The wire message is decoded again.
+    Message(Vec<u8>),
+    /// The object is the library at this place of [`VgpuSnapshot::libraries`], kept under a key of
+    /// its bytes, with their length, where it was.
+    Library {
+        at: u32,
+        key: Option<(LibraryKey, u64)>,
+    },
+    /// The object holds the shared event at this place of [`VgpuSnapshot::shares`].
+    SharedEvent(u32),
+    /// The object stands for one whose create, of this message type, the host refused, for memory
+    /// where `memory`.
+    Refused { kind: u32, memory: bool },
+}
+
+/// A library's `.metallib` bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SavedLibrary(pub(crate) Vec<u8>);
 
 /// Recorded `SURFACE_PAGES` registration for an active shared guest-RAM block.
 #[derive(Clone, Debug)]
@@ -65,7 +108,13 @@ pub(crate) struct VgpuSnapshot {
     pub(crate) private_blocks: PrivateBlocksSnapshot,
     pub(crate) id_chunks: Vec<u32>,
     pub(crate) surface_pages: Vec<SurfacePagesRecord>,
+    /// The libraries the records name, each once.
+    pub(crate) libraries: Vec<SavedLibrary>,
+    /// The shared events processes named for one another, which the records name.
+    pub(crate) shares: Vec<SavedShare>,
     pub(crate) live_records: Vec<LogRecord>,
+    /// The `uniqueIdentifier` the next pipeline state takes: those below are the guest's.
+    pub(crate) next_identifier: u64,
     pub(crate) standalone_textures: Vec<u64>,
     pub(crate) presented_surfaces: Vec<u32>,
     pub(crate) live_values: LiveValues,
@@ -145,6 +194,13 @@ impl<'a> Dec<'a> {
     fn u8(&mut self) -> Option<u8> {
         Some(self.take(1)?[0])
     }
+    fn flag(&mut self) -> Option<bool> {
+        match self.u8()? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
     fn u32(&mut self) -> Option<u32> {
         Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
     }
@@ -180,6 +236,11 @@ impl<'a> Dec<'a> {
             _ => None,
         }
     }
+}
+
+/// Whether `at` is a place in `list`.
+fn index<T>(at: u32, list: &[T]) -> bool {
+    usize::try_from(at).is_ok_and(|at| at < list.len())
 }
 
 impl VgpuSnapshot {
@@ -251,15 +312,60 @@ impl VgpuSnapshot {
             }
         }
 
+        e.u32(self.libraries.len() as u32);
+        for library in &self.libraries {
+            e.bytes(&library.0);
+        }
+        e.u32(self.shares.len() as u32);
+        for share in &self.shares {
+            e.u64(share.value);
+            e.u32(share.holders.len() as u32);
+            for h in &share.holders {
+                e.u64(h.obj_id);
+                e.u64(h.listen_queue);
+                e.u8(u8::from(h.owed));
+            }
+            e.u32(share.names.len() as u32);
+            for &name in &share.names {
+                e.u64(name);
+            }
+            e.u8(u8::from(share.released_late));
+        }
         e.u32(self.live_records.len() as u32);
         for r in &self.live_records {
-            e.u64(r.seq);
             e.u32(r.context);
             e.u64(r.obj_id);
-            e.u32(r.msg_type);
-            e.bytes(&r.bytes);
-            e.bytes(&r.inline_bytes);
+            e.u64(r.numbers[0]);
+            e.u64(r.numbers[1]);
+            match &r.replay {
+                Replay::Message(message) => {
+                    e.u8(0);
+                    e.bytes(message);
+                }
+                Replay::Library { at, key } => {
+                    e.u8(1);
+                    e.u32(*at);
+                    match key {
+                        None => e.u8(0),
+                        Some((key, size)) => {
+                            e.u8(1);
+                            e.0.extend_from_slice(key);
+                            e.u64(*size);
+                        }
+                    }
+                }
+                Replay::SharedEvent(at) => {
+                    e.u8(2);
+                    e.u32(*at);
+                }
+                Replay::Refused { kind, memory } => {
+                    e.u8(3);
+                    e.u32(*kind);
+                    e.u8(u8::from(*memory));
+                }
+            }
         }
+        e.u64(self.next_identifier);
 
         e.u32(self.standalone_textures.len() as u32);
         for &id in &self.standalone_textures {
@@ -390,16 +496,48 @@ impl VgpuSnapshot {
             })
         })?;
 
-        let live_records = d.read_vec(40, |d| {
-            Some(LogRecord {
-                seq: d.u64()?,
-                context: d.u32()?,
-                obj_id: d.u64()?,
-                msg_type: d.u32()?,
-                bytes: d.bytes()?,
-                inline_bytes: d.bytes()?,
+        let libraries = d.read_vec(8, |d| Some(SavedLibrary(d.bytes()?)))?;
+        let shares = d.read_vec(17, |d| {
+            Some(SavedShare {
+                value: d.u64()?,
+                holders: d.read_vec(17, |d| {
+                    Some(SavedHolder {
+                        obj_id: d.u64()?,
+                        listen_queue: d.u64()?,
+                        owed: d.flag()?,
+                    })
+                })?,
+                names: d.read_vec(8, Dec::u64)?,
+                released_late: d.flag()?,
             })
         })?;
+        let live_records = d.read_vec(33, |d| {
+            let (context, obj_id) = (d.u32()?, d.u64()?);
+            let numbers = [d.u64()?, d.u64()?];
+            let replay = match d.u8()? {
+                0 => Replay::Message(d.bytes()?),
+                1 => Replay::Library {
+                    at: d.u32().filter(|&at| index(at, &libraries))?,
+                    key: match d.flag()? {
+                        false => None,
+                        true => Some((d.take(32)?.try_into().ok()?, d.u64()?)),
+                    },
+                },
+                2 => Replay::SharedEvent(d.u32().filter(|&at| index(at, &shares))?),
+                3 => Replay::Refused {
+                    kind: d.u32()?,
+                    memory: d.flag()?,
+                },
+                _ => return None,
+            };
+            Some(LogRecord {
+                context,
+                obj_id,
+                replay,
+                numbers,
+            })
+        })?;
+        let next_identifier = d.u64()?;
 
         let standalone_textures = d.read_vec(8, Dec::u64)?;
         let presented_surfaces = d.read_vec(4, Dec::u32)?;
@@ -422,7 +560,10 @@ impl VgpuSnapshot {
             private_blocks,
             id_chunks,
             surface_pages,
+            libraries,
+            shares,
             live_records,
+            next_identifier,
             standalone_textures,
             presented_surfaces,
             live_values,
@@ -449,7 +590,10 @@ mod tests {
             },
             id_chunks: Vec::new(),
             surface_pages: Vec::new(),
+            libraries: Vec::new(),
+            shares: Vec::new(),
             live_records: Vec::new(),
+            next_identifier: 0,
             standalone_textures: Vec::new(),
             presented_surfaces: Vec::new(),
             live_values: LiveValues::default(),
@@ -465,9 +609,10 @@ mod tests {
         with_tail.push(0xAA);
         assert!(VgpuSnapshot::decode(&with_tail).is_none());
 
-        assert_eq!(encoded.len(), 129);
+        assert_eq!(encoded.len(), 145);
         for offset in [
-            12usize, 20, 28, 36, 52, 69, 73, 85, 89, 93, 97, 101, 105, 109, 113, 117, 121, 125,
+            12usize, 20, 28, 36, 52, 69, 73, 85, 89, 93, 97, 101, 105, 117, 121, 125, 129, 133, 137,
+            141,
         ] {
             let mut bad = encoded.clone();
             bad[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -475,6 +620,55 @@ mod tests {
                 VgpuSnapshot::decode(&bad).is_none(),
                 "oversized count at offset {offset} must fail cleanly"
             );
+        }
+    }
+
+    /// Each kind of record comes back as it was written, with the libraries and shared events the
+    /// records name; one that names a library or an event the snapshot does not hold is refused
+    #[test]
+    fn records_come_back_and_name_only_what_the_snapshot_holds() {
+        let record = |replay| LogRecord {
+            context: 3,
+            obj_id: (3 << 40) | 9,
+            replay,
+            numbers: [11, 12],
+        };
+        let mut snap = empty_snapshot();
+        snap.next_identifier = 77;
+        snap.libraries = vec![SavedLibrary(vec![1, 2, 3])];
+        snap.shares = vec![SavedShare {
+            value: 5,
+            holders: vec![SavedHolder {
+                obj_id: 1,
+                listen_queue: 2,
+                owed: true,
+            }],
+            names: vec![4, 6],
+            released_late: true,
+        }];
+        snap.live_records = vec![
+            record(Replay::Message(vec![7; 16])),
+            record(Replay::Library { at: 0, key: None }),
+            record(Replay::Library {
+                at: 0,
+                key: Some(([9; 32], 3)),
+            }),
+            record(Replay::SharedEvent(0)),
+            record(Replay::Refused {
+                kind: 21,
+                memory: true,
+            }),
+        ];
+        let read = VgpuSnapshot::decode(&snap.encode()).unwrap();
+        assert_eq!(read.libraries, snap.libraries);
+        assert_eq!(read.shares, snap.shares);
+        assert_eq!(read.live_records, snap.live_records);
+        assert_eq!(read.next_identifier, 77);
+
+        let library = Replay::Library { at: 1, key: None };
+        for replay in [library, Replay::SharedEvent(1)] {
+            snap.live_records = vec![record(replay)];
+            assert!(VgpuSnapshot::decode(&snap.encode()).is_none());
         }
     }
 }

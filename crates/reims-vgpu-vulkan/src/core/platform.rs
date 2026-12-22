@@ -16,6 +16,7 @@ pub mod event;
 pub mod function_table;
 pub mod host_range;
 pub mod icb;
+pub mod made_again;
 pub mod os;
 pub mod rate_map;
 pub mod render;

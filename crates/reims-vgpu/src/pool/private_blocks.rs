@@ -579,6 +579,23 @@ impl PrivateBlocks {
         }
     }
 
+    /// The GPU range of each block a context holds: its first address and its length.
+    pub(crate) fn gpu_ranges(&self) -> Vec<(u64, u64)> {
+        let st = self.inner.state.lock();
+        (st.held.iter())
+            .filter(|(_, held)| !held.going)
+            .map(|(&at, held)| (at, held.len))
+            .collect()
+    }
+
+    /// Whether its source takes a block again at its address in another process
+    /// ([`BlockSource::replay_identity`]); not where it has none.
+    ///
+    /// [`BlockSource::replay_identity`]: super::BlockSource::replay_identity
+    pub(crate) fn replays(&self) -> bool {
+        (self.inner.source.as_ref()).is_some_and(|source| source.replay_identity().is_ok())
+    }
+
     /// Whether a context holds a block.
     pub(crate) fn holds_blocks(&self) -> bool {
         !self.inner.state.lock().held.is_empty()

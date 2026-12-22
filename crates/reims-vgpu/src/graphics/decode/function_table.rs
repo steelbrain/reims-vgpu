@@ -136,6 +136,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let Some(handle) = pipeline.function_handle(&function)? else {
             return Ok(Some(answer(RGFX_STATUS_NOT_FOUND)));
         };
+        self.record_create(message);
         self.store(obj_id, super::Entry::of(ObjHandle::FunctionHandle(handle)));
         Ok(Some(answer(RGFX_STATUS_OK)))
     }

@@ -139,6 +139,15 @@ impl Library<RtPlatform> for RtObj<RtLibrary> {
             .collect()
     }
 
+    /// The translator's, made as it read the library.
+    fn content_hash(&self) -> Option<[u8; 32]> {
+        Some(*self.rt.content_hash())
+    }
+
+    fn bytes(&self) -> Option<Vec<u8>> {
+        Some(self.rt.bytes())
+    }
+
     /// The function unspecialized, as `newFunctionWithName:` makes it.
     fn new_function(
         &self,

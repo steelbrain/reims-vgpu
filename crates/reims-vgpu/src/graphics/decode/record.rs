@@ -1,0 +1,573 @@
+//! What makes each of the guest's objects again in another process, kept with the object: the
+//! create message that made it, and the records of the objects that message named. A save writes
+//! the records of the objects the guest holds, and of what they were made of
+//! ([`GraphicsDecoder::export_records`]); a load carries the messages out again in their order
+//! ([`crate::graphics::snapshot::LogRecord`]).
+//!
+//! **With the object.** An object's entry holds its record ([`Entry::record`]) and drops it with
+//! the object: no list of creates is kept, and a destroy looks for nothing. An object whose
+//! parent the guest destroyed keeps the parent's record (a pipeline its library's, a buffer its
+//! heap's), as the platform's object keeps the parent.
+//!
+//! **Only where it serves.** Records are kept where the platform's blocks can be taken again at
+//! their addresses in another process ([`GraphicsDecoder::keep_records`]), and nowhere else: a
+//! device that cannot suspend its guest pays nothing for them.
+//!
+//! **A library's record** holds the library, not its bytes, which the platform's library already
+//! holds and gives back at the save ([`Library::bytes`]).
+//!
+//! **What is refused.** A save goes on only where every object can be made again as the guest
+//! holds it ([`again`]): one whose make no record holds, one whose GPU address is no captured
+//! block's, and one whose contents no save carries yet refuse it, by kind. And a load checks each
+//! object it made against what the guest read of the first one ([`numbers`]).
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use reims_vgpu_graphics::wire::{
+    RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_CREATE, RGFX_CMD_BUFFER_MANAGED_AT_OFFSET,
+    RGFX_CMD_BUFFER_OVER_HOST_MEMORY, RGFX_CMD_COMPUTE_PIPELINE_CREATE,
+    RGFX_CMD_DEPTH_STENCIL_CREATE, RGFX_CMD_EVENT_CREATE, RGFX_CMD_FENCE_CREATE,
+    RGFX_CMD_HEAP_CREATE, RGFX_CMD_HEAP_OVER_HOST_MEMORY, RGFX_CMD_HEAP_OVER_POOL,
+    RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, RGFX_CMD_MANAGED_BUFFER_CREATE,
+    RGFX_CMD_MANAGED_TEXTURE_CREATE, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
+    RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_QUEUE_CREATE, RGFX_CMD_RENDER_PIPELINE_CREATE,
+    RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_TEXTURE_CREATE,
+    RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE,
+    RGFX_CMD_TEXTURE_VIEW, RgfxMsgHeader, RgfxObjectDestroy,
+};
+use reims_vgpu_vulkan::core::platform::made_again::Number;
+use reims_vgpu_vulkan::core::platform::resource::{
+    Buffer as _, ComputePipeline as _, Heap as _, Library as _, RenderPipeline as _, SamplerState,
+};
+use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};
+use zerocopy::IntoBytes as _;
+
+use super::census::Census;
+use super::library::LibraryKey;
+use super::shares::SavedShare;
+use super::tables::Entry;
+use super::unkept::Kind;
+use super::{GraphicsDecoder, ObjHandle, context_of, read, refused};
+use crate::graphics::snapshot::{LogRecord, Replay, SavedLibrary};
+
+/// How many makes deep a record may lie (a view of a view of a texture in a heap is four): one
+/// past it holds no parents and is made again by no load, so a guest that chains views without
+/// end neither grows a record without end nor deepens the drop of one.
+const DEEPEST: u32 = 64;
+
+/// Whether the decoder keeps records, and their order.
+#[derive(Default)]
+pub(super) struct Records {
+    on: AtomicBool,
+    /// The number of the next record: a create's place among all contexts' creates.
+    next: AtomicU64,
+}
+
+impl Records {
+    /// The next record's place in the order.
+    fn number(&self) -> u64 {
+        self.next.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
+/// How an object is made.
+enum Make<P: Platform> {
+    /// By this message.
+    Message {
+        create: Box<[u8]>,
+        /// The last message that changed the object as a whole after its create (a rate map's
+        /// reset), carried out after it.
+        changed: reims_vgpu_vulkan::core::sync::Mutex<Option<Box<[u8]>>>,
+    },
+    /// A library, from its bytes: known once it is made, which may be after a pipeline create
+    /// named it.
+    Library(OnceLock<MadeOf<P>>),
+}
+
+/// A library a record holds, and the key the device keeps it under with its keyed bytes' length,
+/// where it keeps it under one.
+struct MadeOf<P: Platform> {
+    library: P::Library,
+    key: Option<(LibraryKey, u64)>,
+}
+
+/// What makes one object again (the module's docs).
+pub(crate) struct Record<P: Platform> {
+    /// Its create's place among all.
+    number: u64,
+    obj_id: u64,
+    make: Make<P>,
+    /// The records of the objects its create named.
+    parents: Box<[Arc<Record<P>>]>,
+    /// How many makes deep it lies.
+    depth: u32,
+    /// The kind of an object its create named that no record makes again.
+    unmade: Option<&'static str>,
+}
+
+impl<P: Platform> Record<P> {
+    /// The message `message` that changed the object as a whole, in place of the one before it.
+    pub(super) fn change(&self, message: &[u8]) {
+        if let Make::Message { changed, .. } = &self.make {
+            *changed.lock() = Some(message.into());
+        }
+    }
+
+    /// The library is made: `library`, kept under `key`.
+    pub(super) fn library_made(&self, library: &P::Library, key: Option<(LibraryKey, u64)>) {
+        if let Make::Library(made) = &self.make {
+            let _ = made.set(MadeOf {
+                library: library.clone_ref(),
+                key,
+            });
+        }
+    }
+
+    /// The kind of an object whose make it lacks, its own library's among them.
+    fn lacks(&self) -> Option<&'static str> {
+        let unmade = match &self.make {
+            Make::Library(made) => made.get().is_none().then_some("library"),
+            Make::Message { .. } => None,
+        };
+        self.unmade.or(unmade)
+    }
+}
+
+/// What the message being carried out leaves for the record of what it makes: its bytes, taken as
+/// it begins, and the records of the libraries still being made that it named, which no table
+/// holds.
+pub(super) struct Recording<P: Platform> {
+    create: RefCell<Option<Box<[u8]>>>,
+    making: RefCell<Vec<Arc<Record<P>>>>,
+}
+
+impl<P: Platform> Default for Recording<P> {
+    fn default() -> Self {
+        Recording {
+            create: RefCell::new(None),
+            making: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl<P: Platform> Recording<P> {
+    /// The message is over: nothing it left is another's.
+    pub(super) fn end(&mut self) {
+        self.create.get_mut().take();
+        self.making.get_mut().clear();
+    }
+}
+
+/// Whether a message of type `kind`, carried out by [`GraphicsDecoder::decode`], makes an object
+/// whose record is the message.
+pub(super) fn is_create(kind: u32) -> bool {
+    matches!(
+        kind,
+        RGFX_CMD_EVENT_CREATE
+            | RGFX_CMD_FENCE_CREATE
+            | RGFX_CMD_SHARED_EVENT_CREATE
+            | RGFX_CMD_QUEUE_CREATE
+            | RGFX_CMD_SAMPLER_CREATE
+            | RGFX_CMD_DEPTH_STENCIL_CREATE
+            | RGFX_CMD_BUFFER_CREATE
+            | RGFX_CMD_BUFFER_OVER_HOST_MEMORY
+            | RGFX_CMD_BUFFER_MANAGED_AT_OFFSET
+            | RGFX_CMD_BUFFER_AT_OFFSET
+            | RGFX_CMD_MANAGED_BUFFER_CREATE
+            | RGFX_CMD_HEAP_CREATE
+            | RGFX_CMD_HEAP_OVER_HOST_MEMORY
+            | RGFX_CMD_HEAP_OVER_POOL
+            | RGFX_CMD_TEXTURE_CREATE
+            | RGFX_CMD_TEXTURE_VIEW
+            | RGFX_CMD_TEXTURE_FROM_BUFFER
+            | RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER
+            | RGFX_CMD_TEXTURE_FROM_IOSURFACE
+            | RGFX_CMD_MANAGED_TEXTURE_CREATE
+            | RGFX_CMD_SHARED_TEXTURE_CREATE
+    )
+}
+
+/// The numbers the guest read of `entry`'s object that the platform picked, which an object made
+/// again has to answer: a buffer's or heap's GPU address, a sampler state's `gpuResourceID` and
+/// resource index, and a pipeline state's `uniqueIdentifier`. 0 where there is none.
+pub(super) fn numbers<P: Platform>(entry: &Entry<P>) -> [u64; 2] {
+    match &entry.handle {
+        ObjHandle::Buffer(buffer) => [buffer.gpu_address(), 0],
+        ObjHandle::Heap(heap) => [heap.gpu_address(), 0],
+        ObjHandle::Sampler(sampler) => [sampler.gpu_resource_id(), sampler.resource_index()],
+        ObjHandle::RenderPipeline(pipeline) => [pipeline.guest_unique_identifier(), 0],
+        ObjHandle::ComputePipeline(pipeline) => [pipeline.guest_unique_identifier(), 0],
+        _ => [0, 0],
+    }
+}
+
+/// The number the replay of a create of type `kind` gives the object it makes, of the `numbers`
+/// the guest read of the first ([`numbers`]): those the platform picks and the message does not
+/// carry.
+pub(crate) fn number_of(kind: u32, numbers: [u64; 2]) -> Option<Number> {
+    match kind {
+        RGFX_CMD_SAMPLER_CREATE => u32::try_from(numbers[1]).ok().map(Number::SamplerIndex),
+        RGFX_CMD_RENDER_PIPELINE_CREATE
+        | RGFX_CMD_MESH_RENDER_PIPELINE_CREATE
+        | RGFX_CMD_COMPUTE_PIPELINE_CREATE => Some(Number::UniqueIdentifier(numbers[0])),
+        _ => None,
+    }
+}
+
+/// Whether a load makes `entry`'s object again as the guest holds it: its record and those under
+/// it make it, its contents lie in a captured block's bytes or in the save's own values, and a
+/// buffer or heap lies in one of `blocks`, the GPU ranges of the blocks a load takes again at
+/// their addresses.
+fn again<P: Platform>(entry: &Entry<P>, blocks: &[(u64, u64)]) -> bool {
+    if entry.managed.is_some() || entry.escape.is_some() {
+        return false;
+    }
+    let lies = |at: u64, length: u64| {
+        (blocks.iter()).any(|&(first, whole)| {
+            at.checked_sub(first)
+                .and_then(|in_it| in_it.checked_add(length))
+                .is_some_and(|end| end <= whole)
+        })
+    };
+    let kept = match &entry.handle {
+        // Made again from the entry itself.
+        ObjHandle::Refused(_) => return true,
+        ObjHandle::Event(_)
+        | ObjHandle::Fence(_)
+        | ObjHandle::SharedEvent(_)
+        | ObjHandle::CommandQueue(_)
+        | ObjHandle::Library(_)
+        | ObjHandle::Sampler(_)
+        | ObjHandle::DepthStencil(_)
+        | ObjHandle::RenderPipeline(_)
+        | ObjHandle::ComputePipeline(_)
+        | ObjHandle::RateMap(_)
+        | ObjHandle::FunctionHandle(_)
+        | ObjHandle::DynamicLibrary(_) => true,
+        ObjHandle::Buffer(buffer) => {
+            matches!(entry.made_as(), None | Some(Kind::Private | Kind::Buffer))
+                && !entry.over_view
+                && !entry.over_cache
+                && lies(buffer.gpu_address(), buffer.length())
+        }
+        ObjHandle::Heap(heap) => {
+            matches!(entry.made_as(), None | Some(Kind::Private | Kind::Pool))
+                && lies(heap.gpu_address(), 1)
+        }
+        ObjHandle::Texture(_)
+        | ObjHandle::Icb(_)
+        | ObjHandle::VideoSession(_)
+        | ObjHandle::FunctionTable(_) => false,
+    };
+    kept && entry.record.as_ref().is_some_and(|r| r.lacks().is_none())
+}
+
+/// The guest's objects as a save writes them.
+pub(crate) struct SavedObjects {
+    /// The libraries the records make, each once.
+    pub(crate) libraries: Vec<SavedLibrary>,
+    /// The records, in the order a load carries them out.
+    pub(crate) records: Vec<LogRecord>,
+    /// The shared events with a name, which their records name by their places here.
+    pub(crate) shares: Vec<SavedShare>,
+}
+
+impl<P: Platform> GraphicsDecoder<P> {
+    /// Keeps a record of each object made from now on (the module's docs).
+    pub(crate) fn keep_records(&self) {
+        self.shared.records.on.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether records are kept.
+    pub(super) fn records(&self) -> bool {
+        self.shared.records.on.load(Ordering::Relaxed)
+    }
+
+    /// `message`, which makes an object if it is carried out, is the record of what is stored next
+    /// ([`Self::take_record`]).
+    pub(super) fn record_create(&self, message: &[u8]) {
+        if self.records() {
+            *self.recording.create.borrow_mut() = Some(message.into());
+        }
+    }
+
+    /// The message, a create, made nothing.
+    pub(super) fn record_nothing(&self) {
+        self.recording.create.borrow_mut().take();
+    }
+
+    /// The message named the library `record` makes, while it was still being made.
+    pub(super) fn record_making(&self, record: Option<&Arc<Record<P>>>) {
+        self.recording.making.borrow_mut().extend(record.cloned());
+    }
+
+    /// The record of `obj_id`, which the message made or is to make, with those of the objects it
+    /// named: `None` where records are not kept, or for an object whose make no record holds.
+    pub(super) fn take_record(&self, obj_id: u64) -> Option<Arc<Record<P>>> {
+        let create = self.recording.create.borrow_mut().take()?;
+        let mut unmade = None;
+        let mut parents: Vec<Arc<Record<P>>> = self.recording.making.borrow_mut().split_off(0);
+        for view in self.views.borrow().iter() {
+            view.each_found(|id, entry| {
+                // The id's own entry before this make is no part of it.
+                if id == obj_id || matches!(entry.handle, ObjHandle::Refused(_)) {
+                    return;
+                }
+                match &entry.record {
+                    Some(record) => parents.push(Arc::clone(record)),
+                    None => unmade = Some(super::census::kind(entry)),
+                }
+            });
+        }
+        let depth = parents.iter().map(|p| p.depth).max().unwrap_or(0) + 1;
+        if depth > DEEPEST {
+            parents.clear();
+            unmade = Some("object made of a long chain of others");
+        }
+        let unmade = unmade.or_else(|| parents.iter().find_map(|p| p.unmade));
+        Some(Arc::new(Record {
+            number: self.shared.records.number(),
+            obj_id,
+            make: Make::Message {
+                create,
+                changed: reims_vgpu_vulkan::core::sync::Mutex::new(None),
+            },
+            parents: parents.into(),
+            depth,
+            unmade,
+        }))
+    }
+
+    /// The record of library `obj_id`, whose make begins, where records are kept
+    /// ([`Record::library_made`] ends it).
+    pub(super) fn library_record(&self, obj_id: u64) -> Option<Arc<Record<P>>> {
+        self.records().then(|| {
+            Arc::new(Record {
+                number: self.shared.records.number(),
+                obj_id,
+                make: Make::Library(OnceLock::new()),
+                parents: Box::default(),
+                depth: 1,
+                unmade: None,
+            })
+        })
+    }
+
+    /// The guest's live objects no load of this build makes again, by kind, with `blocks` the GPU
+    /// ranges of the blocks it takes again ([`again`]).
+    pub(crate) fn unmade_again(&self, blocks: &[(u64, u64)]) -> Census {
+        let mut census = Census::default();
+        for context in self.contexts_in_order() {
+            context.for_each_live(|_, entry| {
+                if !again(entry, blocks) {
+                    census.add(entry);
+                }
+            });
+        }
+        census
+    }
+
+    /// The records of the guest's objects and of what they were made of, for a save of a quiesced
+    /// device every object of which can be made again ([`Self::unmade_again`]). Err: what of them
+    /// the platform no longer gives.
+    pub(crate) fn export_records(&self) -> Result<SavedObjects, String> {
+        let mut export = Export::default();
+        let mut refused = Vec::new();
+        let shares = self.shared.shares.export();
+        let holds: HashMap<u64, u32> = (0..)
+            .zip(&shares)
+            .flat_map(|(at, share)| share.holders.iter().map(move |h| (h.obj_id, at)))
+            .collect();
+        for context in self.contexts_in_order() {
+            context.for_each_live(|id, entry| {
+                if let ObjHandle::Refused(r) = &entry.handle {
+                    refused.push((id, r.kind, r.cause == refused::Cause::Memory));
+                    return;
+                }
+                export.live.insert(id);
+                if let Some(record) = &entry.record {
+                    let share = holds.get(&id).copied();
+                    export.take(record, Some((share, numbers(entry))));
+                }
+            });
+        }
+        let mut objects = export.finish()?;
+        for (obj_id, kind, memory) in refused {
+            objects.records.push(LogRecord {
+                context: context_of(obj_id),
+                obj_id,
+                replay: Replay::Refused { kind, memory },
+                numbers: [0, 0],
+            });
+        }
+        objects.shares = shares;
+        Ok(objects)
+    }
+
+    /// The contexts' states, by id.
+    fn contexts_in_order(&self) -> Vec<Arc<super::Context<P>>> {
+        let mut contexts: Vec<_> = self.shared.contexts.lock().values().cloned().collect();
+        contexts.sort_by_key(|c| c.id);
+        contexts
+    }
+
+    /// Whether the live object `obj_id` answers `numbers`, what the guest read of the object it is
+    /// made again for ([`numbers`]).
+    pub(crate) fn answers_numbers(&self, obj_id: u64, saved: [u64; 2]) -> bool {
+        self.context_state(context_of(obj_id))
+            .and_then(|context| context.with_live(obj_id, |entry| numbers(entry) == saved))
+            .unwrap_or(false)
+    }
+
+    /// The numbers the guest read of the live object `obj_id` ([`numbers`]), for the tests.
+    #[cfg(test)]
+    pub(crate) fn numbers_of(&self, obj_id: u64) -> [u64; 2] {
+        self.context_state(context_of(obj_id))
+            .and_then(|context| context.with_live(obj_id, numbers))
+            .expect("a live object")
+    }
+
+    /// How many of the guest's live objects have a record, for the tests.
+    #[cfg(test)]
+    pub(crate) fn records_held(&self) -> usize {
+        let mut held = 0;
+        for context in self.contexts_in_order() {
+            context.for_each_live(|_, entry| held += usize::from(entry.record.is_some()));
+        }
+        held
+    }
+
+    /// `obj_id` stands for an object whose create, of type `kind`, the host refused, for memory
+    /// where `memory`, as it did where the guest was suspended.
+    pub(crate) fn replay_refused(&self, obj_id: u64, kind: u32, memory: bool) {
+        let cause = if memory {
+            refused::Cause::Memory
+        } else {
+            refused::Cause::Other
+        };
+        self.refuse(obj_id, kind, cause);
+    }
+}
+
+/// A save's records as they are gathered.
+struct Export<P: Platform> {
+    /// Each record by its number, once, with what a live object's needs: the share of a shared
+    /// event ([`super::shares`]), and the numbers the guest read.
+    records: BTreeMap<u64, (Arc<Record<P>>, Option<Taken>)>,
+    /// The ids of the live objects.
+    live: HashSet<u64>,
+}
+
+/// What a live object's record is saved with.
+type Taken = (Option<u32>, [u64; 2]);
+
+impl<P: Platform> Default for Export<P> {
+    fn default() -> Self {
+        Export {
+            records: BTreeMap::new(),
+            live: HashSet::new(),
+        }
+    }
+}
+
+impl<P: Platform> Export<P> {
+    /// Takes `record` and those under it: `live` is what a live object's is saved with.
+    fn take(&mut self, record: &Arc<Record<P>>, live: Option<Taken>) {
+        match self.records.get_mut(&record.number) {
+            Some((_, taken)) => {
+                *taken = taken.or(live);
+                return;
+            }
+            None => {
+                let held = (Arc::clone(record), live);
+                self.records.insert(record.number, held);
+            }
+        }
+        for parent in &record.parents {
+            self.take(parent, None);
+        }
+    }
+
+    /// The records in their order, each library's bytes once, then the destroys of the objects the
+    /// guest destroyed that others are made of.
+    fn finish(self) -> Result<SavedObjects, String> {
+        let mut libraries: Vec<SavedLibrary> = Vec::new();
+        let mut by_hash: HashMap<[u8; 32], u32> = HashMap::new();
+        let mut records = Vec::with_capacity(self.records.len());
+        let mut gone = Vec::new();
+        for (record, live) in self.records.into_values() {
+            let obj_id = record.obj_id;
+            let mut push = |replay, numbers| {
+                records.push(LogRecord {
+                    context: context_of(obj_id),
+                    obj_id,
+                    replay,
+                    numbers,
+                });
+            };
+            let (share, numbers) = live.unwrap_or((None, [0, 0]));
+            match &record.make {
+                _ if share.is_some() => {
+                    push(Replay::SharedEvent(share.unwrap_or_default()), numbers);
+                }
+                Make::Library(made) => {
+                    let Some(MadeOf { library, key }) = made.get() else {
+                        return Err(format!("library {obj_id:#x} is still being made"));
+                    };
+                    let gives = || format!("the platform gives no bytes of library {obj_id:#x}");
+                    let hash = library.content_hash().ok_or_else(gives)?;
+                    let at = match by_hash.get(&hash) {
+                        Some(&at) => at,
+                        None => {
+                            let bytes = library.bytes().ok_or_else(gives)?;
+                            let at = u32::try_from(libraries.len()).unwrap_or(u32::MAX);
+                            libraries.push(SavedLibrary(bytes));
+                            by_hash.insert(hash, at);
+                            at
+                        }
+                    };
+                    push(Replay::Library { at, key: *key }, numbers);
+                }
+                Make::Message { create, changed } => {
+                    push(Replay::Message(create.to_vec()), numbers);
+                    if let Some(changed) = &*changed.lock() {
+                        push(Replay::Message(changed.to_vec()), [0, 0]);
+                    }
+                }
+            }
+            // A live object of the same id is made after it, and takes its place as it is stored.
+            if live.is_none() && !self.live.contains(&obj_id) && !gone.contains(&obj_id) {
+                gone.push(obj_id);
+            }
+        }
+        for obj_id in gone {
+            let destroy = RgfxObjectDestroy {
+                header: RgfxMsgHeader {
+                    r#type: RGFX_CMD_OBJECT_DESTROY,
+                    size: size_of::<RgfxObjectDestroy>() as u32,
+                    seqno: 0,
+                },
+                obj_id,
+            };
+            records.push(LogRecord {
+                context: context_of(obj_id),
+                obj_id,
+                replay: Replay::Message(destroy.as_bytes().to_vec()),
+                numbers: [0, 0],
+            });
+        }
+        Ok(SavedObjects {
+            libraries,
+            records,
+            shares: Vec::new(),
+        })
+    }
+}
+
+/// The message type of `message`; 0 for one too short to carry a header.
+pub(crate) fn type_of(message: &[u8]) -> u32 {
+    read::<RgfxMsgHeader>(message).map_or(0, |h| h.r#type)
+}

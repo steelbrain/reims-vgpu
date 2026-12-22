@@ -665,6 +665,23 @@ pub trait GpuDevice<P: Platform>: Handle {
         true
     }
 
+    /// Keeps the sampler indices `indices`, those a suspended guest's sampler states had, for the
+    /// states made again at them ([`made_again`](super::made_again)): no other state takes one
+    /// meanwhile, and each is any state's again once the state at it goes. False where one is
+    /// held already, or is none of the platform's own.
+    fn hold_sampler_indices(&self, _indices: &[u32]) -> bool {
+        true
+    }
+
+    /// The `uniqueIdentifier` the process's next pipeline state takes.
+    fn next_unique_identifier(&self) -> u64 {
+        0
+    }
+
+    /// Has the pipeline states made from now on take `uniqueIdentifier`s from `next` on, where
+    /// they would take lower ones: those below are a suspended guest's.
+    fn unique_identifiers_from(&self, _next: u64) {}
+
     /// Reads the contents of a standalone GPU buffer (Shared/Managed/Private) for snapshotting.
     /// Returns `Ok(None)` if the buffer has no backed contents or this platform does not support
     /// readback; returns `Err(...)` if a GPU transfer fails.

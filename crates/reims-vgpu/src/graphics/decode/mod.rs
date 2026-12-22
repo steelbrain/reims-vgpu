@@ -232,6 +232,7 @@ mod managed;
 mod pipeline_key;
 pub(crate) mod prepass;
 mod rate_map;
+pub(crate) mod record;
 pub(crate) mod refused;
 mod render;
 mod sequencer;
@@ -1136,6 +1137,8 @@ pub(crate) struct Shared<P: Platform> {
     private: OnceLock<PrivateBlocks>,
     /// The libraries' chunks, makes and cache (`library`).
     libraries: Mutex<Libraries<P>>,
+    /// Whether each object keeps what makes it again, and the creates' order ([`record`]).
+    records: record::Records,
     /// The context holding each small chunk of the texture resource ids
     /// ([`RGFX_RESOURCE_ID_SMALL_CHUNK`] ids), by small chunk, as `RESOURCE_ID_SMALL_CHUNK` gave
     /// it, or `RESOURCE_ID_CHUNK` the four of its chunk, until its `CONTEXT_CLOSE`: every
@@ -1689,6 +1692,8 @@ pub struct GraphicsDecoder<P: Platform> {
     committed: RefCell<Option<(Arc<surface_order::Marks>, u64)>>,
     /// The entries the message found last ([`Recent`]).
     recent: Recent<P>,
+    /// What the message leaves for the record of what it makes ([`record`]).
+    recording: record::Recording<P>,
     /// The uses of textures over laid-out device caches or their wide homes by the encoder its
     /// command buffer's walk is in ([`Self::note_laid`]), and the blocks the walk saw written so
     /// far ([`Self::reconcile_laid`]).
@@ -1914,6 +1919,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             private: OnceLock::new(),
             listener: OnceLock::new(),
             libraries: Mutex::new(Libraries::new()),
+            records: record::Records::default(),
             id_chunks: Mutex::new(
                 vec![None; RGFX_RESOURCE_ID_SMALL_CHUNKS as usize].into_boxed_slice(),
             ),
@@ -2030,6 +2036,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             commit_after: RefCell::new(Vec::new()),
             committed: RefCell::new(None),
             recent: Recent::new(),
+            recording: record::Recording::default(),
             laid_uses: RefCell::new(Vec::new()),
             laid_written: RefCell::new(Vec::new()),
             shapes_written: RefCell::new(Vec::new()),
@@ -2076,6 +2083,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// Ends the message carried out on this handle: what it named is let go of, and its place in
     /// the commit order given back.
     pub(crate) fn end_message(&mut self) {
+        self.recording.end();
         self.recent.clear();
         self.views.get_mut().clear();
         self.mark.set(None);
@@ -5234,6 +5242,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         device: &P::Device,
         message: &[u8],
     ) -> RaiseResult<Option<RgfxSamplerState>> {
+        self.record_create(message);
         sampler_answer::<P>(device, message, |obj_id, sampler| {
             self.store(obj_id, Entry::of(ObjHandle::Sampler(sampler)));
         })
@@ -5343,6 +5352,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         if kind == RGFX_CMD_TEXTURE_FROM_IOSURFACE {
             self.forget_surface_texture(obj_id);
         }
+        self.record_nothing();
         self.store(
             obj_id,
             Entry::of(ObjHandle::Refused(refused::Refused::of(kind, cause))),
@@ -5365,6 +5375,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         };
         // The rt platform's boot diagnostics name an import by the message it was made under.
         reims_vgpu_vulkan::rt_platform::diag::message(header.r#type);
+        if record::is_create(header.r#type) {
+            self.record_create(message);
+        }
         match header.r#type {
             RGFX_CMD_OBJECT_DESTROY => {
                 let Some(m) = read::<RgfxObjectDestroy>(message) else {
@@ -6476,12 +6489,22 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// Stores `entry` under `obj_id` in its context's table, in place of what the id named, which
     /// is let go of where no view needs it; the message sees it from now on.
     fn put(&self, obj_id: u64, entry: Entry<P>) {
+        let entry = self.recorded(obj_id, entry);
         let context = self.context_made(context_of(obj_id));
         let pending = self.uncommitted_over(&context, obj_id);
         let (at, replaced) = context.insert_after(obj_id, entry, self.view_at(&context), pending);
         self.saw(&context, obj_id, Some(at));
         // As a store over a live id let go of what it named.
         drop(replaced.map(tables::Removed::into_entry));
+    }
+
+    /// `entry` with the record of the message that made it as `obj_id` ([`record`]), where it has
+    /// none yet and records are kept.
+    fn recorded(&self, obj_id: u64, mut entry: Entry<P>) -> Entry<P> {
+        if entry.record.is_none() {
+            entry.record = self.take_record(obj_id);
+        }
+        entry
     }
 
     /// [`Self::store`], where `live` answers, under the states' lock where the context has no
@@ -6499,6 +6522,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let Some(context) = self.context_made_if(context_of(obj_id), &live) else {
             return;
         };
+        let entry = self.recorded(obj_id, entry);
         let pending = self.uncommitted_over(&context, obj_id);
         let seen_from = [seen_from, self.view_at(&context)]
             .into_iter()
@@ -6521,6 +6545,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             return;
         };
         self.forget_library(obj_id);
+        let entry = self.recorded(obj_id, entry);
         let pending = self.uncommitted_over(&context, obj_id);
         let (at, replaced) = context.insert_after(obj_id, entry, self.view_at(&context), pending);
         self.saw(&context, obj_id, Some(at));
@@ -6943,6 +6968,14 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     pub(crate) fn prepare_pipeline(&self, message: &[u8]) -> Result<PipelineJob<P>, DecodeError> {
+        self.record_create(message);
+        let mut job = self.read_pipeline(message)?;
+        job.record = self.take_record(job.obj_id);
+        Ok(job)
+    }
+
+    /// [`Self::prepare_pipeline`], but for the pipeline's record.
+    fn read_pipeline(&self, message: &[u8]) -> Result<PipelineJob<P>, DecodeError> {
         let library = |obj_id: u64| self.library_ref(obj_id);
         let header = read::<RgfxMsgHeader>(message).ok_or(DecodeError::Malformed)?;
         if header.r#type == RGFX_CMD_COMPUTE_PIPELINE_CREATE {
@@ -6983,6 +7016,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 seen_from: self.table_clock(m.obj_id),
                 key: self.pipeline_key(message),
                 what,
+                record: None,
                 shape: PipelineShape::Compute {
                     library,
                     name: name.to_owned(),
@@ -7054,6 +7088,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             seen_from: self.table_clock(m.obj_id),
             key: self.pipeline_key(message),
             what,
+            record: None,
             shape: PipelineShape::Render {
                 vertex_library,
                 vertex_name: vertex_name.to_owned(),
@@ -7140,6 +7175,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             seen_from: self.table_clock(m.obj_id),
             key: None,
             what: String::new(),
+            record: None,
             shape: PipelineShape::Mesh(Box::new(MeshShape {
                 object,
                 mesh,
@@ -7286,7 +7322,9 @@ impl<P: Platform> GraphicsDecoder<P> {
             // A pipeline's compile answers no memory of its own (`NsErrorText`).
             ObjHandle::Refused(refused::Refused::of(kind, refused::Cause::Other))
         });
-        self.store_if(compiled.obj_id, Entry::of(handle), seen_from, live);
+        let mut entry = Entry::of(handle);
+        entry.record = compiled.record;
+        self.store_if(compiled.obj_id, entry, seen_from, live);
     }
 }
 
@@ -7307,6 +7345,8 @@ pub(crate) struct PipelineJob<P: Platform> {
     /// What its compile is handed with ([`describe`]): its kind, formats, layout and functions'
     /// keys, never a name of the guest's.
     what: String,
+    /// The pipeline's record, where records are kept ([`record`]).
+    record: Option<Arc<record::Record<P>>>,
     /// The pipeline's functions and descriptor.
     shape: PipelineShape<P>,
 }
@@ -7344,6 +7384,7 @@ impl<P: Platform> PipelineJob<P> {
             seen_from: self.seen_from,
             key: self.key,
             what: self.what.clone(),
+            record: self.record.clone(),
             shape: PipelineShape::Compute {
                 library: library.clone_ref(),
                 name: name.clone(),
@@ -7717,6 +7758,8 @@ pub(crate) struct CompiledPipeline<P: Platform> {
     key: Option<PipelineKey>,
     /// Why it was refused, for the host's log; `None` for a made pipeline.
     refusal: Option<String>,
+    /// A made pipeline's record, where records are kept ([`record`]).
+    record: Option<Arc<record::Record<P>>>,
 }
 
 impl<P: Platform> CompiledPipeline<P> {
@@ -7730,12 +7773,8 @@ impl<P: Platform> CompiledPipeline<P> {
             mesh: None,
             key: None,
             refusal: Some(reason.into()),
+            record: None,
         }
-    }
-
-    /// Whether compilation produced a live pipeline handle (not refused).
-    pub(crate) fn is_made(&self) -> bool {
-        self.handle.is_some()
     }
 
     /// A made pipeline and its reflection.
@@ -7747,6 +7786,7 @@ impl<P: Platform> CompiledPipeline<P> {
             mesh: None,
             key: None,
             refusal: None,
+            record: None,
         }
     }
 
@@ -7817,6 +7857,7 @@ pub(crate) fn compile_refusing<P: Platform>(
 ) -> CompiledPipeline<P> {
     let (obj_id, seqno, kind, key) = (job.obj_id, job.seqno, job.kind(), job.key);
     let functions = job.functions();
+    let record = job.record.clone();
     let mut compiled = match refusing(|| compile_pipeline::<P>(device, job)) {
         Ok(compiled) => compiled,
         Err(raise) => CompiledPipeline::refused(obj_id, seqno, kind, raise.to_string()),
@@ -7824,6 +7865,7 @@ pub(crate) fn compile_refusing<P: Platform>(
     // A made pipeline's reply carries its key; a refusal's never does.
     if !compiled.is_refused() {
         compiled.key = key;
+        compiled.record = record;
     }
     if let Some(reason) = compiled.refusal.as_mut() {
         reason.push_str(&format!("; its functions: {functions}"));

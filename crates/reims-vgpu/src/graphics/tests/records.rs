@@ -1,0 +1,627 @@
+//! The guest's GPU objects made again by a load (`decode::record`): each test saves a device whose
+//! guest holds some, loads the snapshot into a device on a platform of its own, as another process
+//! is, and looks at what the guest finds there.
+
+use std::collections::BTreeMap;
+
+use super::*;
+use crate::pool::{
+    BlockCapture, BlockError, BlockId, BlockInfo, BlockSource, MemoryClass, ReplayIdentity,
+};
+use decode::refused::Cause;
+
+/// Private blocks at addresses that go up from [`BASE`], with bytes, each taken again at its
+/// address: what metal2vulkan-runtime's device gives.
+#[derive(Default)]
+struct Blocks {
+    /// The bytes of the blocks given, by their GPU addresses, which are their numbers.
+    bytes: Mutex<BTreeMap<u64, Vec<u8>>>,
+}
+
+/// The GPU address of the first block.
+const BASE: u64 = 1 << 44;
+
+/// How far apart the blocks lie.
+const APART: u64 = 1 << 24;
+
+impl Blocks {
+    fn give(&self, class: MemoryClass, len: u64, gpu_address: u64) -> BlockInfo {
+        let zeroed = vec![0; usize::try_from(len).unwrap()];
+        self.bytes.lock().insert(gpu_address, zeroed);
+        BlockInfo {
+            id: BlockId(gpu_address),
+            class,
+            len,
+            gpu_address,
+            contents: None,
+        }
+    }
+}
+
+impl BlockSource for Blocks {
+    fn take_block(&self, class: MemoryClass, len: u64) -> Result<BlockInfo, BlockError> {
+        if !matches!(class, MemoryClass::Private) {
+            return Err(BlockError::OutOfMemory);
+        }
+        let last = self.bytes.lock().keys().next_back().copied();
+        Ok(self.give(class, len, last.map_or(BASE, |at| at + APART)))
+    }
+
+    fn release_block(&self, block: BlockId) -> Result<(), BlockError> {
+        self.bytes.lock().remove(&block.0);
+        Ok(())
+    }
+
+    fn replay_identity(&self) -> Result<ReplayIdentity, String> {
+        Ok(ReplayIdentity::default())
+    }
+
+    fn capture_block(&self, block: BlockId) -> Option<BlockCapture> {
+        let len = self.bytes.lock().get(&block.0)?.len() as u64;
+        Some(BlockCapture {
+            class: MemoryClass::Private,
+            alloc_len: len,
+            offset: 0,
+            len,
+            gpu_address: block.0,
+            opaque_buffer_address: block.0,
+            opaque_memory_address: 0,
+        })
+    }
+
+    fn take_block_replayed(
+        &self,
+        cap: BlockCapture,
+        _identity: &[u8],
+    ) -> Result<BlockInfo, BlockError> {
+        Ok(self.give(cap.class, cap.len, cap.gpu_address))
+    }
+
+    fn read_private_block(
+        &self,
+        block: BlockId,
+        to: &mut dyn FnMut(&[u8]) -> Result<(), Refused>,
+    ) -> Result<(), Refused> {
+        to(&self.bytes.lock()[&block.0])
+    }
+
+    fn write_private_block(
+        &self,
+        block: BlockId,
+        from: &mut dyn FnMut(&mut [u8]) -> Result<(), Refused>,
+    ) -> Result<(), Refused> {
+        from(self.bytes.lock().get_mut(&block.0).unwrap())
+    }
+}
+
+/// A device whose guest can be suspended, with its guest.
+struct Machine {
+    device: GraphicsDevice<FakePlatform>,
+    platform: Arc<FakePlatform>,
+    blocks: Arc<Blocks>,
+    guest: Guest,
+}
+
+impl Machine {
+    /// A device on a platform of its own, made to load a snapshot where `loads`.
+    fn made(loads: bool) -> Machine {
+        let platform = Arc::new(FakePlatform::new());
+        let blocks = Arc::new(Blocks::default());
+        let source = Arc::clone(&blocks);
+        crate::platform::fake_block_source(&platform, source);
+        let config = GraphicsConfig {
+            loads_snapshot: loads,
+            ..GraphicsConfig::default()
+        };
+        let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
+        let guest = Guest::new(&device);
+        Machine {
+            device,
+            platform,
+            blocks,
+            guest,
+        }
+    }
+
+    /// One whose guest's driver is up.
+    fn booted() -> Machine {
+        let machine = Machine::made(false);
+        let device = &machine.device;
+        device.mmio_write(
+            RGFX_REG_DRIVER_FEATURES_HI.into(),
+            (RGFX_FEATURE_PRIVATE_BLOCKS >> 32) as u32,
+        );
+        device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+        machine
+    }
+
+    /// Sends `message`, which has no answer.
+    fn send(&mut self, message: Vec<u8>) {
+        self.guest.send(&self.device, message);
+    }
+
+    /// Sends `message`, whose answer is a `COMPLETE`: its status.
+    fn answered(&mut self, message: Vec<u8>) -> u32 {
+        answered(&self.device, &mut self.guest, message)
+    }
+
+    /// Sends `message`, whose answer is an event of `type`: the event.
+    fn asked(&mut self, message: Vec<u8>, r#type: u32) -> Vec<u8> {
+        self.send(message);
+        next_event(&mut self.guest, r#type)
+    }
+
+    /// Waits for `context`'s messages so far to be carried out.
+    fn settled(&mut self, context: u32) {
+        carried_out_of(&self.device, &mut self.guest, context);
+    }
+
+    fn library(&mut self, obj_id: u64) {
+        make_library(&self.device, &mut self.guest, obj_id);
+    }
+
+    /// Sends `create`, a pipeline's, of `obj_id`.
+    fn pipeline(&mut self, obj_id: u64, create: Vec<u8>) {
+        self.send(create);
+        expect_reflection(&mut self.guest, obj_id, RGFX_PIPELINE_OK);
+    }
+
+    fn sampler(&mut self, obj_id: u64) {
+        let status = sampler_answered(&self.device, &mut self.guest, obj_id);
+        assert_eq!(status, RGFX_STATUS_OK);
+    }
+
+    /// A Private block of `context`'s, its bytes `with`: its GPU address.
+    fn block(&mut self, context: u32, with: u8) -> u64 {
+        self.send(private_take(context, 0x1_0000));
+        let (status, at, length) = private_block(&mut self.guest);
+        assert_eq!((status, length), (RGFX_STATUS_OK, 0x1_0000));
+        self.blocks.bytes.lock().get_mut(&at).unwrap().fill(with);
+        at
+    }
+
+    /// Context `context`'s queue `n`, its rings the `at`th pair of the region's.
+    fn queue(&mut self, context: u32, n: u64, at: u64) -> QueueRing {
+        let submit = RGFX_CONTEXT_ALLOCATIONS_OFFSET + at * 0x4_0000;
+        let rings = (submit, submit + 0x2_0000);
+        let (device, guest) = (&self.device, &mut self.guest);
+        let made = create_queue(device, guest, context, n, rings, 0x1_0000, 0);
+        assert_eq!(made, RGFX_STATUS_OK);
+        handle_made(&self.device, submit);
+        QueueRing::new(&self.device, rings.0, rings.1, 0x1_0000)
+    }
+
+    /// What the guest sees of its objects: each one's id and kind, and the numbers it read of it.
+    fn objects(&self) -> Vec<(u64, &'static str, [u64; 2])> {
+        let decoder = self.device.control.decoder();
+        let mut objects: Vec<_> = (self.device.decoder_objects().into_iter())
+            .map(|(obj_id, kind)| (obj_id, kind, decoder.numbers_of(obj_id)))
+            .collect();
+        objects.sort_unstable();
+        objects
+    }
+
+    /// The machine suspended and resumed in another process: every object is there as the guest
+    /// held it, every block with its bytes, and a save of the resumed one holds what the first
+    /// did.
+    fn resumed(&self) -> Machine {
+        let bytes = saved(&self.device).unwrap();
+        let mut next = Machine::made(true);
+        // The region is RAM of the VM's, which its host moves.
+        for (at, length) in [
+            (0, RGFX_ALLOCATIONS_OFFSET as usize),
+            (RGFX_CONTEXT_ALLOCATIONS_OFFSET as usize, 0x10_0000),
+        ] {
+            // SAFETY: both regions are longer, mapped while their devices live, and nothing else
+            // writes either: the first's guest sends nothing, and the second has none yet.
+            unsafe {
+                let from = self.device.region_base().add(at).cast_const();
+                let to = next.device.region_base().add(at);
+                std::ptr::copy_nonoverlapping(from, to, length);
+            }
+        }
+        assert_eq!(kind(loaded(&next.device, &bytes)), Ok(()));
+        next.guest.produced = self.guest.produced;
+        next.guest.consumed = self.guest.consumed;
+        next.guest.seqno = self.guest.seqno;
+
+        assert_eq!(next.objects(), self.objects());
+        assert_eq!(*next.blocks.bytes.lock(), *self.blocks.bytes.lock());
+        let refused = |machine: &Machine| machine.device.decoder_refused_causes();
+        assert_eq!(refused(&next), refused(self));
+        let first = header_of(&bytes);
+        let second = header_of(&saved(&next.device).unwrap());
+        assert_eq!(second.live_records, first.live_records);
+        assert_eq!(second.libraries, first.libraries);
+        assert_eq!(second.shares, first.shares);
+        next
+    }
+
+    /// `ring` of the machine this one was resumed from, as its guest goes on with it here.
+    fn ring(&self, ring: &QueueRing) -> QueueRing {
+        let mut on = QueueRing::new(&self.device, ring.submit_off, ring.complete_off, ring.data);
+        (on.produced, on.consumed) = (ring.produced, ring.consumed);
+        on
+    }
+
+    /// The save's refusal.
+    fn refused(&self) -> String {
+        saved(&self.device).unwrap_err().why().to_owned()
+    }
+}
+
+/// A `FENCE_CREATE` of `obj_id`.
+fn fence_create(obj_id: u64) -> Vec<u8> {
+    let mut create = event_create(obj_id);
+    create[..4].copy_from_slice(&RGFX_CMD_FENCE_CREATE.to_le_bytes());
+    create
+}
+
+/// A `DEPTH_STENCIL_CREATE` of `obj_id`.
+fn depth_stencil_create(obj_id: u64) -> Vec<u8> {
+    let mut create = RgfxDepthStencilCreate::default();
+    create.header.r#type = RGFX_CMD_DEPTH_STENCIL_CREATE;
+    create.obj_id = obj_id;
+    create.as_bytes().to_vec()
+}
+
+/// A `DYNAMIC_LIBRARY_CREATE` of `obj_id` from library `library`.
+fn dynamic_library_create(obj_id: u64, library: u64) -> Vec<u8> {
+    let mut create = RgfxDynamicLibraryCreate::default();
+    create.header.r#type = RGFX_CMD_DYNAMIC_LIBRARY_CREATE;
+    create.obj_id = obj_id;
+    create.library_obj_id = library;
+    create.as_bytes().to_vec()
+}
+
+/// A `FUNCTION_HANDLE_CREATE` of `obj_id`, of library `library`'s `fp_add1` among the functions
+/// `pipeline` links.
+fn function_handle_create(obj_id: u64, pipeline: u64, library: u64) -> Vec<u8> {
+    let name = b"fp_add1\0";
+    let mut create = RgfxFunctionHandleCreate::default();
+    create.header.r#type = RGFX_CMD_FUNCTION_HANDLE_CREATE;
+    create.obj_id = obj_id;
+    create.pipeline_obj_id = pipeline;
+    create.function.library_obj_id = library;
+    create.function.name_offset = size_of::<RgfxFunctionHandleCreate>() as u32;
+    create.function.name_len = 7;
+    create.function.list = RGFX_LINKED_FUNCTIONS;
+    let mut bytes = create.as_bytes().to_vec();
+    bytes.extend_from_slice(name);
+    bytes
+}
+
+/// A `RATE_MAP_CREATE`, or a `RATE_MAP_RESET` by `type`, of `obj_id`: a screen `width` wide of one
+/// layer of one sample each way.
+fn rate_map(r#type: u32, obj_id: u64, width: u32) -> Vec<u8> {
+    let head = size_of::<RgfxRateMapCreate>();
+    let mut create = RgfxRateMapCreate::default();
+    create.header.r#type = r#type;
+    create.obj_id = obj_id;
+    create.screen_width = width.into();
+    create.screen_height = 64;
+    create.layer_count = 1;
+    create.layers_offset = head as u32;
+    let layer = RgfxRateMapLayer {
+        horizontal_count: 1,
+        vertical_count: 1,
+        samples_offset: (head + size_of::<RgfxRateMapLayer>()) as u32,
+        reserved_0c: 0,
+    };
+    let mut bytes = create.as_bytes().to_vec();
+    bytes.extend_from_slice(layer.as_bytes());
+    bytes.extend_from_slice(&[1.0_f32.to_bits(); 2].map(u32::to_le_bytes).concat());
+    bytes
+}
+
+/// A placement heap `obj_id` of 32 KiB at `gpu_address`.
+fn placement_heap_at(obj_id: u64, gpu_address: u64) -> Vec<u8> {
+    let bytes = private_heap_at(obj_id, gpu_address, 0x8000);
+    let mut create = RgfxHeapCreate::read_from_bytes(&bytes).unwrap();
+    create.heap_type = 1;
+    create.as_bytes().to_vec()
+}
+
+/// A buffer `obj_id` of 4 KiB at `offset` of heap `heap`.
+fn buffer_in_heap(obj_id: u64, heap: u64, offset: u64) -> Vec<u8> {
+    let mut create = RgfxBufferAtOffset::default();
+    create.header.r#type = RGFX_CMD_BUFFER_AT_OFFSET;
+    create.obj_id = obj_id;
+    create.heap_obj_id = heap;
+    create.offset = offset;
+    create.length = 0x1000;
+    create.options = HEAP_PRIVATE;
+    create.as_bytes().to_vec()
+}
+
+/// One object of every kind a load makes again comes back under its id, its GPU address and the
+/// numbers the guest read of it the same, its memory with its bytes, and its command queue goes on
+/// from where its rings stood; and the resumed VM is suspended and resumed again
+#[test]
+fn every_kind_a_load_makes_again_comes_back_as_the_guest_holds_it() {
+    let mut vm = Machine::booted();
+    let ring = vm.queue(1, 1, 0);
+    vm.send(event_create(obj(1, 10)));
+    vm.send(fence_create(obj(1, 11)));
+    vm.send(shared_event_create(obj(1, 12), 41));
+    vm.send(depth_stencil_create(obj(1, 13)));
+    vm.sampler(obj(1, 14));
+    vm.library(obj(1, 15));
+    let library = obj(1, 15);
+    let (render, compute) = (obj(1, 16), obj(1, 17));
+    vm.pipeline(render, render_pipeline_create(render, library));
+    vm.pipeline(compute, compute_pipeline_create(compute, library));
+    let state = vm.asked(
+        function_handle_create(obj(1, 18), compute, library),
+        RGFX_EVT_FUNCTION_POINTER_STATE,
+    );
+    let state = RgfxFunctionPointerState::read_from_bytes(&state).unwrap();
+    assert_eq!(state.status, RGFX_STATUS_OK);
+    let made = vm.answered(dynamic_library_create(obj(1, 19), library));
+    assert_eq!(made, RGFX_STATUS_OK);
+    let create = rate_map(RGFX_CMD_RATE_MAP_CREATE, obj(1, 20), 64);
+    let state = vm.asked(create, RGFX_EVT_RATE_MAP_STATE);
+    let state = RgfxRateMapState::read_from_bytes(&state).unwrap();
+    assert_eq!(state.status, RGFX_STATUS_OK);
+    let block = vm.block(1, 0xa5);
+    vm.send(private_buffer_at(obj(1, 21), block + 0x1000, 0x1000));
+    vm.send(placement_heap_at(obj(1, 22), block + 0x8000));
+    vm.send(buffer_in_heap(obj(1, 23), obj(1, 22), 0x2000));
+    vm.settled(1);
+    assert_eq!(vm.device.decoder_object_count(), 15);
+    let address = |vm: &Machine, n| vm.device.decoder_gpu_address(obj(1, n));
+    assert_eq!(address(&vm, 23), Some(block + 0xa000));
+
+    let vm = vm.resumed();
+    assert_eq!(address(&vm, 21), Some(block + 0x1000));
+    assert_eq!(address(&vm, 23), Some(block + 0xa000));
+    let mut ring = vm.ring(&ring);
+    ring.send(&vm.device, command_buffer(obj(1, 1), 100));
+    let done = (RGFX_EVT_CB_COMPLETE, 100, u64::from(RGFX_CB_OK));
+    assert_eq!(ring_events(&vm.platform, &mut ring, 1), [done]);
+
+    let mut vm = vm.resumed();
+    // The guest goes on as before: the library is there for another pipeline of it.
+    let another = obj(1, 24);
+    vm.pipeline(another, compute_pipeline_create(another, library));
+}
+
+/// A pipeline outlives its library, and a buffer its heap: a load makes the library and the heap
+/// for them and lets them go again, and so does the next. One library's bytes are saved once,
+/// however many ids and pipelines name it
+#[test]
+fn what_a_live_object_was_made_of_is_made_again_for_it_and_let_go_of() {
+    let mut vm = Machine::booted();
+    let (library, same) = (obj(1, 10), obj(1, 11));
+    vm.library(library);
+    vm.library(same);
+    let (first, second) = (obj(1, 12), obj(1, 13));
+    vm.pipeline(first, render_pipeline_create(first, library));
+    vm.pipeline(second, compute_pipeline_create(second, same));
+    let block = vm.block(1, 7);
+    vm.send(placement_heap_at(obj(1, 14), block));
+    vm.send(buffer_in_heap(obj(1, 15), obj(1, 14), 0x3000));
+    vm.send(object_destroy(library));
+    vm.send(object_destroy(obj(1, 14)));
+    vm.settled(1);
+    assert_eq!(vm.device.decoder_object_count(), 4);
+    let snap = header_of(&saved(&vm.device).unwrap());
+    assert_eq!(snap.libraries.len(), 1);
+
+    let vm = vm.resumed().resumed();
+    assert_eq!(library_makes(&vm.platform), 1);
+    let kinds = vm.device.decoder_objects();
+    assert_eq!(kinds.len(), 4);
+    let gone = [library, obj(1, 14)];
+    assert!(kinds.iter().all(|(id, _)| !gone.contains(id)));
+}
+
+/// An id the guest gave a new object after it destroyed the first names the new one after a load,
+/// while the pipeline made of the first library keeps the first
+#[test]
+fn an_id_used_again_names_its_last_object_after_a_load() {
+    let mut vm = Machine::booted();
+    let id = obj(1, 10);
+    let first = keyed_library_create(id, &[1; 16], None);
+    assert_eq!(vm.answered(first), RGFX_STATUS_OK);
+    let pipeline = obj(1, 11);
+    vm.pipeline(pipeline, compute_pipeline_create(pipeline, id));
+    vm.send(object_destroy(id));
+    let second = keyed_library_create(id, &[2; 16], None);
+    assert_eq!(vm.answered(second), RGFX_STATUS_OK);
+
+    let vm = vm.resumed();
+    let snap = header_of(&saved(&vm.device).unwrap());
+    let made: Vec<(u64, &snapshot::Replay)> = (snap.live_records.iter())
+        .map(|r| (r.obj_id, &r.replay))
+        .collect();
+    assert_eq!(made.len(), 3, "{made:?}");
+    let library = |at| snapshot::Replay::Library { at, key: None };
+    assert_eq!((made[0], made[2]), ((id, &library(0)), (id, &library(1))));
+    assert_eq!(snap.libraries[1].0, [2; 16]);
+}
+
+/// A sampler state keeps the index the guest's argument buffers hold, and a pipeline state its
+/// `uniqueIdentifier`, whatever was destroyed before the save; what the guest makes after the load
+/// takes none of theirs
+#[test]
+fn a_sampler_s_index_and_a_pipeline_s_identifier_are_kept_across_a_load() {
+    let mut vm = Machine::booted();
+    let samplers: Vec<u64> = (10..14).map(|n| obj(1, n)).collect();
+    for &id in &samplers {
+        vm.sampler(id);
+    }
+    vm.library(obj(1, 20));
+    let pipelines: Vec<u64> = (21..24).map(|n| obj(1, n)).collect();
+    for &id in &pipelines {
+        vm.pipeline(id, compute_pipeline_create(id, obj(1, 20)));
+    }
+    // Gaps before and between, which a load that made them in order would close.
+    for gone in [samplers[0], samplers[2], pipelines[0]] {
+        vm.send(object_destroy(gone));
+    }
+    vm.settled(1);
+
+    let mut vm = vm.resumed();
+    let held = vm.objects();
+    vm.sampler(obj(1, 30));
+    let after = obj(1, 31);
+    vm.pipeline(after, compute_pipeline_create(after, obj(1, 20)));
+    let numbers = |id| vm.device.control.decoder().numbers_of(id);
+    for (id, kind, held) in held {
+        assert_ne!(numbers(obj(1, 30)), held, "{kind} {id:#x}");
+        let other = held[0] == 0 || numbers(after)[0] != held[0];
+        assert!(other, "{kind} {id:#x}");
+    }
+    vm.resumed();
+}
+
+/// A shared event two processes hold under a name is one event after a load too, at its value, and
+/// each hears of the other's values on the queue it named; a third process finds it by the name,
+/// and none finds it once the name is let go of
+#[test]
+fn a_named_shared_event_is_one_event_across_a_load() {
+    let mut vm = Machine::booted();
+    let listens = vm.queue(1, 1, 0);
+    vm.queue(2, 1, 1);
+    vm.queue(3, 1, 2);
+    let (namer, importer) = (obj(1, 20), obj(2, 21));
+    vm.send(shared_event_create(namer, 6));
+    let share = |kind, id, queue| shared_event_share(kind, id, 7, queue);
+    let name = share(RGFX_CMD_SHARED_EVENT_NAME, namer, obj(1, 1));
+    assert_eq!(vm.answered(name), RGFX_STATUS_OK);
+    let value = |bytes: Vec<u8>| {
+        let value = RgfxSharedEventValue::read_from_bytes(&bytes).unwrap();
+        (value.status, value.value)
+    };
+    let import = share(RGFX_CMD_SHARED_EVENT_IMPORT, importer, obj(2, 1));
+    let imported = vm.asked(import, RGFX_EVT_SHARED_EVENT_VALUE);
+    assert_eq!(value(imported), (RGFX_STATUS_OK, 6));
+
+    let mut vm = vm.resumed();
+    let mut listens = vm.ring(&listens);
+    let set = RgfxSharedEventSetValue {
+        header: RgfxMsgHeader {
+            r#type: RGFX_CMD_SHARED_EVENT_SET_VALUE,
+            size: 0,
+            seqno: 0,
+        },
+        obj_id: importer,
+        value: 9,
+    };
+    vm.send(set.as_bytes().to_vec());
+    let told = (RGFX_EVT_EVENT_SIGNALLED, namer, 9);
+    assert_eq!(ring_events(&vm.platform, &mut listens, 1), [told]);
+    let third = share(RGFX_CMD_SHARED_EVENT_IMPORT, obj(3, 22), obj(3, 1));
+    let imported = vm.asked(third, RGFX_EVT_SHARED_EVENT_VALUE);
+    assert_eq!(value(imported), (RGFX_STATUS_OK, 9));
+    let unname = RgfxSharedEventUnname {
+        header: RgfxMsgHeader {
+            r#type: RGFX_CMD_SHARED_EVENT_UNNAME,
+            size: 0,
+            seqno: 0,
+        },
+        reserved_10: 0,
+        name: 7,
+    };
+    vm.send(unname.as_bytes().to_vec());
+    vm.settled(0);
+
+    let mut vm = vm.resumed();
+    let late = share(RGFX_CMD_SHARED_EVENT_IMPORT, obj(3, 23), obj(3, 1));
+    let refused = vm.asked(late, RGFX_EVT_SHARED_EVENT_VALUE);
+    assert_eq!(value(refused), (RGFX_STATUS_NOT_FOUND, 0));
+}
+
+/// An id that stands for a create the host refused stands for it after a load, for the same cause
+#[test]
+fn a_refused_create_stays_refused_across_a_load() {
+    let mut vm = Machine::booted();
+    let block = vm.block(1, 0);
+    let (heap, buffer) = (obj(1, 10), obj(1, 11));
+    for (sel, fault, create) in [
+        (
+            "newHeapWithDescriptor:",
+            Fault::OutOfMemory,
+            placement_heap_at(heap, block),
+        ),
+        (
+            "newBufferWithDescriptor:",
+            Fault::Nil,
+            private_buffer_at(buffer, block, 0x1000),
+        ),
+    ] {
+        vm.platform.faults().at("MTLDevice", sel, 0, fault);
+        vm.send(create);
+        vm.settled(1);
+    }
+    let refused = [(heap, Cause::Memory), (buffer, Cause::Other)];
+    assert_eq!(vm.device.decoder_refused_causes(), refused);
+    vm.resumed();
+}
+
+/// A rate map the guest reset comes back as the reset left it
+#[test]
+fn a_rate_map_comes_back_as_its_last_reset_left_it() {
+    let mut vm = Machine::booted();
+    for (kind, width) in [
+        (RGFX_CMD_RATE_MAP_CREATE, 64),
+        (RGFX_CMD_RATE_MAP_RESET, 128),
+        (RGFX_CMD_RATE_MAP_RESET, 256),
+    ] {
+        let state = vm.asked(rate_map(kind, obj(1, 10), width), RGFX_EVT_RATE_MAP_STATE);
+        let state = RgfxRateMapState::read_from_bytes(&state).unwrap();
+        assert_eq!(state.status, RGFX_STATUS_OK);
+    }
+    let vm = vm.resumed();
+    assert_eq!(vm.platform.call_log().count("resetUsingDescriptor:"), 1);
+    let snap = header_of(&saved(&vm.device).unwrap());
+    let last = snap.live_records.last().map(|r| &r.replay);
+    let Some(snapshot::Replay::Message(reset)) = last else {
+        panic!("{last:?}");
+    };
+    let reset = RgfxRateMapCreate::read_from_prefix(reset).unwrap().0;
+    assert_eq!(reset.screen_width, 256);
+}
+
+/// A save is refused, naming the kind, while the guest holds one object that would not come back
+/// as it is: a texture, whose contents no save carries yet, and a buffer in no block of its
+/// process's, whose address no load gives back. Without them it goes on
+#[test]
+fn a_save_is_refused_while_one_object_would_not_come_back() {
+    let mut vm = Machine::booted();
+    vm.block(1, 0);
+    vm.send(event_create(obj(1, 9)));
+    vm.send(resource_id_chunk(1, 7));
+    let (texture, buffer) = (obj(1, 10), obj(1, 11));
+    vm.send(texture_create(texture, 1 + 7 * RGFX_RESOURCE_ID_CHUNK));
+    vm.settled(1);
+    let why = vm.refused();
+    assert!(why.contains("1 GPU object(s) (1 texture)"), "{why}");
+    vm.send(object_destroy(texture));
+    vm.send(private_buffer_at(buffer, BASE - 0x1_0000, 0x1000));
+    vm.settled(1);
+    let why = vm.refused();
+    assert!(why.contains("1 GPU object(s) (1 "), "{why}");
+    vm.send(object_destroy(buffer));
+    vm.settled(1);
+    vm.resumed();
+}
+
+/// A device whose platform takes no block again keeps no record, so its guest pays nothing for a
+/// suspend it cannot have
+#[test]
+fn a_device_that_cannot_be_suspended_keeps_no_record() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, _platform) = headless_on(&raised);
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    guest.send(&device, event_create(obj(1, 10)));
+    make_library(&device, &mut guest, obj(1, 11));
+    let kept = |device: &GraphicsDevice<FakePlatform>| device.control.decoder().records_held();
+    assert_eq!(kept(&device), 0);
+    let mut vm = Machine::booted();
+    vm.send(event_create(obj(1, 10)));
+    vm.library(obj(1, 11));
+    assert_eq!(kept(&vm.device), 2);
+}

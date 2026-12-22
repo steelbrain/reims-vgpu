@@ -491,6 +491,13 @@ pub enum Model {
     Layer(LayerModel),
     /// A function's name, or a library's function names.
     Names(Vec<String>),
+    /// A library made from bytes: its function names, and the bytes.
+    Library {
+        /// Its function names, the world's as it was made.
+        names: Vec<String>,
+        /// The bytes it was made from.
+        bytes: Arc<[u8]>,
+    },
     /// A handle object's target (shared event handle, shared texture handle).
     Target(AnyHandle),
     /// A device's capabilities.
@@ -1748,6 +1755,16 @@ impl World {
         self.next_unique.fetch_add(1, Ordering::SeqCst)
     }
 
+    /// The next unique number, not taken.
+    pub fn unique_so_far(&self) -> u64 {
+        self.next_unique.load(Ordering::SeqCst)
+    }
+
+    /// Has the unique numbers go on from `next` where they are below it.
+    pub fn unique_from(&self, next: u64) {
+        self.next_unique.fetch_max(next, Ordering::SeqCst);
+    }
+
     /// A GPU VA range of `len` bytes (page granular; never freed).
     pub fn alloc_gpu_va(&self, len: u64) -> u64 {
         let mut g = self.gpu_va.lock();
@@ -1788,6 +1805,23 @@ impl World {
         for &i in indices {
             g.reserved.insert((space, i));
         }
+    }
+
+    /// Holds `indices` of `space` for objects made again at them, reserved until
+    /// [`World::let_index_go`]: false, holding none, where one is in use or reserved.
+    pub fn hold_indices(&self, space: Space, indices: &[u64]) -> bool {
+        let mut g = self.indices.lock();
+        let free = |i: u64| !g.used.contains(&(space, i)) && !g.reserved.contains(&(space, i));
+        if !indices.iter().all(|&i| free(i)) {
+            return false;
+        }
+        g.reserved.extend(indices.iter().map(|&i| (space, i)));
+        true
+    }
+
+    /// Ends the hold of index `index` of `space`: whether it was held.
+    pub fn let_index_go(&self, space: Space, index: u64) -> bool {
+        self.indices.lock().reserved.remove(&(space, index))
     }
 
     /// The indices of `space` in use now (tests).
