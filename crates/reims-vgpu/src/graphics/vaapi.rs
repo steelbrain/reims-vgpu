@@ -545,7 +545,8 @@ impl<P: Platform> VaapiVideo<P> {
         })
     }
 
-    /// What writes pictures into device caches, made now where nothing asked yet.
+    /// What writes pictures into device caches, made now where nothing asked yet. A graphics
+    /// device asks as it is made, before its guest runs, so the guest sees nothing of when.
     fn targets(&self) -> Option<Arc<CacheTargets<P>>> {
         let targets = self.targets.get_or_init(|| {
             CacheTargets::new(
