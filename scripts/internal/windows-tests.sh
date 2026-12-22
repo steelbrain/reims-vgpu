@@ -76,7 +76,9 @@ if [ -n "$job" ]; then
   echo "== windows-tests $job on $(hostname) at $(git rev-parse --short HEAD), workspace $(basename "$PWD"), gpus ${POTLUCK_GPUS:-none}"
   rev=$(grep -E '^metal2vulkan(-runtime)? *=' Cargo.toml | grep -oE 'rev = "[0-9a-f]{40}"' | head -1 | cut -d'"' -f2)
   if [ -n "${POTLUCK_MIRROR_metal2vulkan:-}" ]; then
-    for db in "$HOME"/.cargo/git/db/metal2vulkan-*; do
+    # Cargo's own directory: a job may have no HOME, and MSYS then makes one of its own.
+    cargo_dir=$(cygpath -u "${CARGO_HOME:-$USERPROFILE\\.cargo}")
+    for db in "$cargo_dir"/git/db/metal2vulkan-*; do
       [ -d "$db" ] && { git -C "$db" fetch -q "$POTLUCK_MIRROR_metal2vulkan" "$rev:refs/windows-tests/m2v" || true; }
     done
   fi
