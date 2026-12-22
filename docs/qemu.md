@@ -653,9 +653,9 @@ is its transport:
   alone. It refuses the save, too, where the guest still waits for an answer or
   a command buffer's completion a second after the device's work ended, since a
   snapshot records none. An IOSurface's bytes are its pages', which the save
-  brings up to date first. A save carries which displays are plugged in and BAR 5's scanout rooms, which
-  QEMU migrates itself no more than the pool's memory, and loads into a VM
-  with as many displays
+  brings up to date first. A save carries which displays are plugged in and
+  BAR 5's scanout rooms, which QEMU migrates itself no more than the pool's
+  memory, and loads into a VM with as many displays
   ([graphics-kext/design.md](graphics-kext/design.md), "Snapshots"). QEMU
   makes the device of a VM started with `-incoming` one that loads a snapshot
   (`loads_snapshot`), whose windows open at the load. The device's migration

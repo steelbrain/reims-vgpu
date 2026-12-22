@@ -559,6 +559,24 @@ socket in a new place, so if such a VM is still running from before you update,
 `reims-ctl stop` can't ask it to shut down and powers it off when its timeout runs out: shut such
 a VM down before you update.
 
+## Some VMs can't be suspended
+
+`reims-ctl suspend` works for Intel Mac guests on Linux, with KVM and an AMD or Intel GPU. Where it
+can't save a VM it says why, and the VM runs on as it was. These are the usual cases:
+
+- **An NVIDIA GPU.** Its driver can't give a VM its graphics memory back where it was.
+- **A video is open in the VM.** We don't save a video that's being decoded or encoded on your GPU
+  yet. Close the video, or quit the app that plays or records it, and suspend again.
+- **On an Intel GPU, an app lets the GPU work on its own memory.** Intel's driver puts that memory
+  at another address when the VM comes back. That's fine as long as only we know the address, but an
+  app can ask for it, or give the memory to a shader. Quit that app and suspend again. If you don't
+  know which one it is, quit your apps one by one, or shut the VM down.
+- **The VM has one of your disks:** a whole disk of the host's, or a USB disk. Take it back first.
+
+A suspended VM comes back only on the GPU and graphics driver it was suspended on, so start it again
+before you update the driver. On an Intel GPU, another build of the same driver version can count as
+an update too.
+
 ## On a Mac
 
 ### You need macOS 26 or later to run VMs
