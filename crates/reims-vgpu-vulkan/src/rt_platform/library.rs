@@ -87,7 +87,11 @@ impl RtFunction {
 pub fn new_library(bytes: &[u8]) -> Result<RtObj<RtLibrary>, NsErrorText> {
     match rt::Library::from_metallib(bytes) {
         Ok(rt) => Ok(RtObj::new(RtLibrary { rt })),
-        Err(error) => Err(rt_refused_error(LIBRARY, &translation(error))),
+        Err(error) => {
+            let error = translation(error);
+            super::diag::keep_refused_library(LIBRARY, &error, bytes);
+            Err(rt_refused_error(LIBRARY, &error))
+        }
     }
 }
 

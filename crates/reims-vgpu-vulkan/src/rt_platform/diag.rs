@@ -176,7 +176,10 @@
 //! index, the name its function declares at that index, its type and its bytes in hex) and each
 //! constant it declares with no value, the same of each function it links, and each field of
 //! the descriptor rt was given, as rt's descriptor holds it. The lines give how many it kept.
-//! The AIR and the records are the guest's: they stay on the host that made them, are never
+//! The bytes of each library refused at its create (`newLibraryWithData:error:`), which may be no
+//! metallib, are written there the same way, once, with a line naming their file, their length and
+//! the refusal ([`keep_refused_library`]).
+//! The AIR, those bytes and the records are the guest's: they stay on the host that made them, are never
 //! written to stderr or the log, and nothing commits them or copies them off.
 //!
 //! One count is not a diagnostic but a degradation code on the counts line: each use, by a
@@ -199,6 +202,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 
 use metal2vulkan_runtime as rt;
+use sha2::Digest as _;
 
 use crate::core::sync::Mutex;
 
@@ -2011,6 +2015,37 @@ pub fn keep_refused_render(sel: &str, error: &rt::Error, d: &rt::RenderPipelineD
         ("fragment", d.fragment.as_ref()),
     ];
     keep_refused_air(sel, error, &stages, || render_fields(d));
+}
+
+/// The library of `bytes` was refused by the creator `sel` for `why`: where [`REFUSED_AIR_VAR`]
+/// names a directory, keeps the bytes there (the module's docs).
+pub fn keep_refused_library(sel: &str, why: &dyn std::fmt::Display, bytes: &[u8]) {
+    if let Some(dir) = refused_air_dir() {
+        let _ = keep_library_in(dir, sel, why, bytes);
+    }
+}
+
+/// [`keep_refused_library`] into `dir`.
+fn keep_library_in(
+    dir: &Path,
+    sel: &str,
+    why: &dyn std::fmt::Display,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    let file = hash_file(&sha2::Sha256::digest(bytes)[..8]);
+    let mut kept = KEPT_AIR.lock();
+    if !kept.libraries.contains(&file) {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(dir.join(&file), bytes)?;
+        kept.libraries.insert(file.clone());
+    }
+    let key = format!("{sel}; {file}, {} bytes", bytes.len());
+    if !kept.refusals.contains(&key) {
+        let line = format!("{key}; refused: {why}\n");
+        append(&dir.join("refused.txt"), &line)?;
+        kept.refusals.insert(key);
+    }
+    Ok(())
 }
 
 /// Whether a state refused with `error` has its AIR and record kept (the module's docs): the
@@ -4019,6 +4054,27 @@ mod tests {
         assert!(
             records.starts_with("record ") && records.ends_with(&header),
             "{records}"
+        );
+        std::fs::remove_dir_all(&dir).expect("removed");
+    }
+
+    /// The bytes of a library refused at its create are written once into the directory, whatever
+    /// they are, as their hash names them, and a line of the creator, the file, their length and
+    /// the refusal once.
+    #[test]
+    fn a_refused_library_s_bytes_are_kept_once() {
+        let bytes = b"no metallib";
+        let dir = std::env::temp_dir().join(format!("rvg-refused-library-{}", std::process::id()));
+        for _ in 0..2 {
+            keep_library_in(&dir, "sel:", &"a refusal", bytes).expect("written");
+        }
+        let file = hash_file(&sha2::Sha256::digest(bytes)[..8]);
+        let kept = std::fs::read(dir.join(&file)).expect("the bytes");
+        assert_eq!(kept, bytes);
+        let lines = std::fs::read_to_string(dir.join("refused.txt")).expect("the lines");
+        assert_eq!(
+            lines,
+            format!("sel:; {file}, 11 bytes; refused: a refusal\n")
         );
         std::fs::remove_dir_all(&dir).expect("removed");
     }
