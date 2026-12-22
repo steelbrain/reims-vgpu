@@ -675,7 +675,12 @@ is its transport:
   open for decoding, playing or paused, is saved with the VM: the save holds its
   stream from the last picture a decoder can start at, and the VM that comes back
   decodes that again before the video's next picture. An IOSurface's
-  bytes are its pages', which the save brings up to date first. A save carries
+  bytes are its pages', which the save brings up to date first. In eight float and
+  SNORM formats a texture that comes back can hold another code of the same value
+  (a NaN's other bits, the lowest SNORM code, an RGB9E5 word), which a guest sees
+  only where it reads the texture's raw bits, through an integer view or a copy to
+  a buffer: measured on an RX 7900 XTX, whose driver copies a compressed image by
+  value. A save carries
   which displays are plugged in and BAR 5's scanout rooms, which QEMU migrates
   itself no more than the pool's memory, and loads into a VM with as many displays
   ([graphics-kext/design.md](graphics-kext/design.md), "Snapshots"). QEMU
