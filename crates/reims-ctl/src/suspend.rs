@@ -714,8 +714,8 @@ pub fn open(vm: &Vm) -> Result<Saved> {
 pub fn kept(vm: &Vm, why: &anyhow::Error) -> String {
     let name = vm.name();
     format!(
-        "{name} could not be brought back: {why:#}. Its suspended state is kept as it was: put \
-         that right and start it again, or reims-ctl start {name} --discard-suspended gives that \
+        "{name} could not be brought back: {why:#}. Its suspended state is kept as it was, and \
+         the next start tries it again. Or reims-ctl start {name} --discard-suspended gives that \
          state up and boots it fresh, which loses what was unsaved in its open apps"
     )
 }

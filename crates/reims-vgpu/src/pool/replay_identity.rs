@@ -20,7 +20,7 @@ pub struct ReplayIdentity {
 
 impl ReplayIdentity {
     /// Why a VM a source of `self` saved is not resumed on one of `here`, the first part that
-    /// differs by its name; `None` where it can be.
+    /// differs by its name, and what brings it back; `None` where it can be.
     pub(crate) fn differs(&self, here: &ReplayIdentity) -> Option<String> {
         if self.bytes == here.bytes {
             return None;
@@ -29,11 +29,14 @@ impl ReplayIdentity {
         Some(if self.build != here.build {
             "the VM was suspended by another version of reims-vgpu".to_owned()
         } else if card != now {
-            format!("the VM was suspended on another graphics card ({card}; this one is {now})")
+            format!(
+                "the VM was suspended on another graphics card ({card}; this one is {now}): start \
+                 it again on that card"
+            )
         } else if self.registry_id != here.registry_id {
             format!(
                 "the VM was suspended on another graphics card of this model, or on this one in \
-                 another slot ({card})"
+                 another slot ({card}): start it again on that one, in the slot it was in"
             )
         } else {
             let names = if self.driver == here.driver {
@@ -42,8 +45,8 @@ impl ReplayIdentity {
                 format!(" ({} then, {} now)", self.driver, here.driver)
             };
             format!(
-                "this computer's graphics driver changed since the VM was suspended{names}, and \
-                 the VM comes back only on the driver it was suspended on"
+                "this computer's graphics driver changed since the VM was suspended{names}: go back \
+                 to the driver it was suspended on and start it again"
             )
         })
     }
@@ -87,24 +90,25 @@ mod tests {
         assert_eq!(
             said(&here),
             "this computer's graphics driver changed since the VM was suspended (Mesa 26.3.2 \
-             then, Mesa 26.3.3 now), and the VM comes back only on the driver it was suspended on"
+             then, Mesa 26.3.3 now): go back to the driver it was suspended on and start it again"
         );
         here.driver = was.driver.clone();
         assert_eq!(
             said(&here),
-            "this computer's graphics driver changed since the VM was suspended, and the VM comes \
-             back only on the driver it was suspended on"
+            "this computer's graphics driver changed since the VM was suspended: go back to the \
+             driver it was suspended on and start it again"
         );
         here.registry_id = 8;
         assert_eq!(
             said(&here),
             "the VM was suspended on another graphics card of this model, or on this one in \
-             another slot (Card A)"
+             another slot (Card A): start it again on that one, in the slot it was in"
         );
         here.card = "Card B".to_owned();
         assert_eq!(
             said(&here),
-            "the VM was suspended on another graphics card (Card A; this one is Card B)"
+            "the VM was suspended on another graphics card (Card A; this one is Card B): start it \
+             again on that card"
         );
         here.build = "def".to_owned();
         assert_eq!(

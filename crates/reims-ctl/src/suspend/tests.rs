@@ -241,7 +241,7 @@ fn a_state_of_another_graphics_driver_is_kept_and_the_ways_on_told() {
     answer.unwrap();
     let was = files_of(&vm.dir);
     let device = "this computer's graphics driver changed since the VM was suspended (Mesa 1 \
-                  then, Mesa 2 now), and the VM comes back only on the driver it was suspended on";
+                  then, Mesa 2 now): go back to the driver it was suspended on and start it again";
     let fake = Fake::new("sus-driver-load", move |command, _| match command {
         "query-migrate" => Some(Ok(json!({
             "status": "failed",
@@ -256,8 +256,8 @@ fn a_state_of_another_graphics_driver_is_kept_and_the_ways_on_told() {
     assert_eq!(
         kept(&vm, &why),
         format!(
-            "{name} could not be brought back: {}. Its suspended state is kept as it was: put \
-             that right and start it again, or reims-ctl start {name} --discard-suspended gives \
+            "{name} could not be brought back: {}. Its suspended state is kept as it was, and \
+             the next start tries it again. Or reims-ctl start {name} --discard-suspended gives \
              that state up and boots it fresh, which loses what was unsaved in its open apps",
             device.replace("the VM", name)
         )
