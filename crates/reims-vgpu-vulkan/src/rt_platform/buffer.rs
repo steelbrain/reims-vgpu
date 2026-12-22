@@ -7778,10 +7778,10 @@ mod tests {
     /// On the GPU the test holds: a CPU write to a Managed buffer over a copy of host pages, inside
     /// a range `didModifyRange:` named, made after the name and before the commit of the first
     /// command buffer that names the buffer, reaches the GPU, as rt's copy of the range reads the
-    /// copy's bytes there (`super::copied`'s docs, "Named to a device copy"): where rt keeps a
-    /// device copy, the range is pending until that commit, which compares its chunk once, and a
-    /// later commit that names the buffer, nothing named since, compares nothing; elsewhere each
-    /// blit's commit compares the chunk it reads.
+    /// copy's bytes there (`super::copied`'s docs, "Named to a device copy"). Where rt keeps a
+    /// device copy, that commit compares the whole of a short buffer the GPU has not written, or
+    /// just the range's chunk for `did_modify_range_only`. The next commit compares nothing.
+    /// Elsewhere each blit's commit compares the chunk it reads.
     #[test]
     fn a_write_after_a_name_reaches_the_device_copy_at_the_commit_that_takes_it_on_vulkan() {
         use crate::core::num::ToU64 as _;
@@ -7790,25 +7790,41 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let on = OnFault::Return;
         let queue = device.new_command_queue().expect("a command queue");
-        let (pages, page) = test_pages(&device, 1);
-        let managed = managed_over(&device, pages, page);
+        let (pages, page) = test_pages(&device, 2);
+        let length = 2 * page;
+        let managed = managed_over(&device, pages, length);
         let apart = managed.gpu_copy_apart();
         println!("rt keeps a device copy: {apart}");
         let compared = super::super::copied::BYTES_CODES[0];
         let chunk = super::super::copied::CHUNK.to_u64();
         let at = pages.wrapping_add(256);
-        // SAFETY: the test's pages, which no command buffer in flight uses.
-        unsafe { at.as_ptr::<u8>().write_bytes(0x22, 64) };
-        assert_eq!(managed.did_modify_range(on, NsRange::new(256, 64)), Ok(()));
-        // SAFETY: as above.
-        unsafe { at.as_ptr::<u8>().write_bytes(0x33, 64) };
-        let before = counted(compared);
-        assert_eq!(blit_out(&device, &queue, &managed, 256), [0x33; 64]);
-        assert_eq!(counted(compared), before + chunk, "the range's chunk, once");
-        let before = counted(compared);
-        assert_eq!(blit_out(&device, &queue, &managed, 256), [0x33; 64]);
-        let again = if apart { 0 } else { chunk };
-        assert_eq!(counted(compared), before + again, "apart: {apart}");
+        let named = NsRange::new(256, 64);
+        for (only, byte) in [(false, 0x33), (true, 0x44)] {
+            // SAFETY: the test's pages, which no command buffer in flight uses.
+            unsafe { at.as_ptr::<u8>().write_bytes(0x22, 64) };
+            if only {
+                assert_eq!(managed.did_modify_range_only(on, named), Ok(()));
+            } else {
+                assert_eq!(managed.did_modify_range(on, named), Ok(()));
+            }
+            // SAFETY: as above.
+            unsafe { at.as_ptr::<u8>().write_bytes(byte, 64) };
+            let first = if apart && !only && length <= rt::WHOLE_COPY_IN {
+                length
+            } else {
+                chunk
+            };
+            let again = if apart { 0 } else { chunk };
+            for expected in [first, again] {
+                let before = counted(compared);
+                assert_eq!(blit_out(&device, &queue, &managed, 256), [byte; 64]);
+                assert_eq!(
+                    counted(compared),
+                    before + expected,
+                    "apart: {apart}, only: {only}"
+                );
+            }
+        }
     }
 
     /// On the GPU the test holds: the ranges named to a Managed buffer's device copy go with the
