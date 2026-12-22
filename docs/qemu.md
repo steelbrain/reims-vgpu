@@ -4523,6 +4523,40 @@ lacks the patch.
   current: 1`) and made display 1 the main one in another (m3-max-34945).
   `system_profiler SPDisplaysDataType` lists no display on an arm64 guest at
   either count, so the boots count displays through CoreGraphics.
+- **Measured on Ambrosia 0.1.4.** On its release image (`ambrosia.bin`
+  07b5d0ab) with our bundle, 4 CPUs and no copied pointer authentication keys
+  (`cpu-on-copies-pauth-keys` off), these booted to the desktop, took input
+  and powered off:
+
+  | guest | host | displays | result |
+  |---|---|---|---|
+  | 26.6.2 | TCG on a Radeon 780M | 1 | passed (m3-max-109267) |
+  | 27.0.1 | HVF on an M3 | 1, and 2 | passed (m3-max-109310, m3-max-109338) |
+  | 27.3 | HVF on an M3 | 1 | passed (m3-max-109338) |
+  | 14.6.1 | HVF on an M3 | 2 | passed (m3-max-109416) |
+  | 14.6.1, 26.6.2 | HVF on an M3 | 1 | each passed on its second boot (below) |
+  | 14.6.1 | TCG on a Radeon 780M | 2 | 2 of 4 passed (m3-max-109317, m3-max-109431; below) |
+  | 27.2.1, 15.6.1 | HVF on an M3 | 1 | restored from their IPSWs, then booted to Setup Assistant (m3-max-109314, m3-max-109395) |
+
+  With the keys copied 0.1.4 boots too (14.6.1 under TCG and 27.0.1 under
+  HVF, one display each, m3-max-109362 and m3-max-109338). 0.1.3 without them
+  does not: 27.0.1 under HVF reached no login. Not run: KVM, as no arm64
+  Linux host was at hand, and 15.6.1 under TCG.
+- **What failed there, and why.** Neither failure is Ambrosia's.
+  - 14.6.1 under TCG at two displays drew nothing in two of its four boots,
+    nor in a fifth on the M3 (m3-max-109544): WindowServer logged `Timeout: expect: 2 current: 0` and went on without a
+    display. It waits 30 s for its displays, and macOS registers the kexts of
+    the auxiliary collection, ReimsGraphics among them, only once its
+    `kernelmanagerd` asks, after checks of its own that took about 49 s in the
+    fifth boot and 1.6 s under HVF. ReimsGraphics and Graft
+    take under a second of it. One display has the same limit. 0.1.3 with the
+    keys copied passed the three boots alternated with those (m3-max-109431),
+    but one of its earlier boots had failed in the same way (m3-max-36607).
+  - The first boots of 14.6.1 and 26.6.2 under HVF at one display failed the
+    script's frame checks: 14.6.1 dropped its first 465 frames within 1.5 s,
+    and 26.6.2 stood still once for 9.8 s. Each was translating hundreds of
+    shaders for the first time (211 and 482), which is the likely cause and
+    is not proved; the second boot of each passed.
 - **The boot.** The script boots APFS clones of the guest's disks (`cp -c`;
   `cp --reflink=always` on Linux) in its log directory and removes them at
   the end, with 8 GiB, 4 CPUs, the device, `REIMS_VGPU_WINDOW=0` and
