@@ -2345,8 +2345,12 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 live_records: objects.records,
                 texture_contents: (textures.iter()).map(|&(id, _, info)| (id, info)).collect(),
                 next_identifier: control.device.next_unique_identifier(),
-                presented_surfaces: (control.presented.iter())
-                    .map(|presented| presented.surface_shown(&decoder))
+                displays: (control.presented.iter().zip(&control.colors))
+                    .map(|(presented, staging)| snapshot::SavedDisplay {
+                        surface: presented.surface_shown(&decoder),
+                        color: DisplayColor::clone(&presented.color().1),
+                        staging: staging.lock().clone(),
+                    })
                     .collect(),
                 live_values,
             };
@@ -2675,8 +2679,14 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                         control.presents.restore_finished(q.obj_id, watermark);
                     }
                 }
-                // Each display shows what it showed, as if the guest presented it again.
-                for (display, &iosurface_id) in snap.presented_surfaces.iter().enumerate() {
+                // Each display shows what it showed, through the colour it showed it through, as
+                // if the guest presented it again.
+                for (display, shown) in snap.displays.iter().enumerate() {
+                    let iosurface_id = shown.surface;
+                    let of = (control.presented.get(display)).zip(control.colors.get(display));
+                    let (presented, staging) = of.ok_or(Error::InvalidArgument)?;
+                    presented.color_again(shown.color.clone());
+                    *staging.lock() = shown.staging.clone();
                     if iosurface_id != 0 {
                         let generation = decoder.surface_generation(iosurface_id);
                         let none = PresentAnswer::of_none();
@@ -2691,7 +2701,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 dev_snap.queues.len(),
                 n_surface_pages,
                 n_records,
-                snap.presented_surfaces,
+                snap.displays.iter().map(|d| d.surface).collect::<Vec<_>>(),
                 snap.live_values.events.len(),
                 snap.live_values.shared_events.len(),
                 snap.live_values.buffers.len(),
@@ -3798,6 +3808,18 @@ impl<P: Platform> Presented<P> {
     pub(crate) fn color(&self) -> (u64, Arc<DisplayColor>) {
         let color = self.color.lock();
         (color.0, Arc::clone(&color.1))
+    }
+
+    /// The display's colour is `color`, a saved display's, at a load.
+    fn color_again(&self, color: DisplayColor) {
+        {
+            let mut shown = self.color.lock();
+            *shown = (shown.0.wrapping_add(1), Arc::new(color));
+        }
+        let window = self.window.lock().clone();
+        if let Some(window) = window {
+            window.new_frame();
+        }
     }
 
     /// The device's reset: the display shows the scanout, which the reset keeps, in place of any

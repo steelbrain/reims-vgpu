@@ -996,6 +996,32 @@ fn an_iosurface_comes_back_with_its_device_cache_and_is_shown_again() {
     vm.resumed();
 }
 
+/// A display comes back with its colour, and the stage the guest had sent some parts of takes its
+/// table once the rest are in
+#[test]
+fn a_display_s_colour_comes_back_with_what_is_staged() {
+    let mut vm = Machine::booted();
+    let reds = |vm: &Machine, stage: u32| -> Option<Vec<f32>> {
+        let (_, color) = vm.device.control.presented[0].color();
+        let table = color.stages[usize::try_from(stage).unwrap()].as_ref()?;
+        Some(table.iter().map(|entry| entry[0]).collect())
+    };
+    vm.send(display_color(RGFX_COLOR_POST_GAMMA, 3, 0, 3));
+    assert_eq!(vm.answered(present_surface(0)), RGFX_STATUS_OK);
+    vm.send(display_color(RGFX_COLOR_MATRIX, 3, 0, 3));
+    vm.send(display_color(RGFX_COLOR_PRE_GAMMA, 4, 0, 2));
+    vm.settled(1);
+
+    let mut vm = vm.resumed();
+    assert_eq!(reds(&vm, RGFX_COLOR_POST_GAMMA), Some(vec![0.0, 1.0, 2.0]));
+    assert_eq!(reds(&vm, RGFX_COLOR_MATRIX), None);
+    vm.send(display_color(RGFX_COLOR_PRE_GAMMA, 4, 2, 2));
+    assert_eq!(vm.answered(present_surface(0)), RGFX_STATUS_OK);
+    assert_eq!(reds(&vm, RGFX_COLOR_MATRIX), Some(vec![0.0, 1.0, 2.0]));
+    let ramp = Some(vec![0.0, 1.0, 2.0, 3.0]);
+    assert_eq!(reds(&vm, RGFX_COLOR_PRE_GAMMA), ramp);
+}
+
 /// A deferred IOSurface block that carries some of its pages comes back with them, still owing
 /// its first fill, and takes its own once they are named; it then comes back as any block does
 #[test]

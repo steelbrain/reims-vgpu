@@ -101,13 +101,21 @@ pub(crate) enum Dropped {
     Order,
 }
 
+/// Whether `stage`, one of the four, may hold a table of `entries` entries.
+pub(crate) fn holds(stage: usize, entries: u32) -> bool {
+    if u32::try_from(stage) == Ok(RGFX_COLOR_MATRIX) {
+        return entries == 3;
+    }
+    (1..=RGFX_COLOR_MAX_ENTRIES).contains(&entries)
+}
+
 /// The `DISPLAY_COLOR` parts staged since the last present (the module doc).
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ColorStaging {
     /// By stage: the stage's entry count, and its entries so far, while its parts come.
-    building: [Option<(u32, Vec<[f32; 4]>)>; STAGES],
+    pub(crate) building: [Option<(u32, Vec<[f32; 4]>)>; STAGES],
     /// The stages staged whole.
-    staged: ColorChange,
+    pub(crate) staged: ColorChange,
 }
 
 impl ColorStaging {

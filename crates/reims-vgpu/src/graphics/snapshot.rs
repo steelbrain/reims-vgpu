@@ -32,11 +32,12 @@ use crate::pool::{
 use crate::refused::Refused;
 use crate::snapshot_bytes::{Reader, Writer, damaged};
 
+use super::color::{self, ColorStaging, DisplayColor, Table};
 use super::decode::shares::{SavedHolder, SavedShare};
 use super::decode::{LibraryKey, LiveValues, record};
 
 pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"RVGSNAP1";
-pub(crate) const SNAPSHOT_VERSION: u32 = 6;
+pub(crate) const SNAPSHOT_VERSION: u32 = 7;
 
 /// The snapshot's last bytes, behind its blocks'.
 pub(crate) const SNAPSHOT_END: [u8; 8] = *b"RVGSNEND";
@@ -138,6 +139,17 @@ impl SurfacePagesRecord {
     }
 }
 
+/// What a display shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SavedDisplay {
+    /// The IOSurface it shows, 0 for its scanout.
+    pub(crate) surface: u32,
+    /// Its colour, as it shows it.
+    pub(crate) color: DisplayColor,
+    /// The colour stages its next present takes, and those whose parts are not all in.
+    pub(crate) staging: ColorStaging,
+}
+
 /// A [`super::GraphicsDevice`]'s snapshot, as `RVGSNAP1` carries it.
 pub(crate) struct VgpuSnapshot {
     pub(crate) device_snapshot: Vec<u8>,
@@ -159,7 +171,8 @@ pub(crate) struct VgpuSnapshot {
     pub(crate) texture_contents: Vec<(u64, Option<ContentsInfo>)>,
     /// The `uniqueIdentifier` the next pipeline state takes: those below are the guest's.
     pub(crate) next_identifier: u64,
-    pub(crate) presented_surfaces: Vec<u32>,
+    /// What each display shows, display `i`'s at index `i`.
+    pub(crate) displays: Vec<SavedDisplay>,
     pub(crate) live_values: LiveValues,
 }
 
@@ -194,6 +207,39 @@ impl Enc {
                 self.u64(c.gpu_address);
                 self.u64(c.opaque_buffer_address);
                 self.u64(c.opaque_memory_address);
+            }
+        }
+    }
+    /// The entries of a colour stage's table.
+    fn entries(&mut self, entries: &[[f32; 4]]) {
+        self.u32(entries.len() as u32);
+        for v in entries.iter().flatten() {
+            self.u32(v.to_bits());
+        }
+    }
+    /// A colour stage's table, or that it is off.
+    fn table(&mut self, table: Option<&Table>) {
+        self.u8(u8::from(table.is_some()));
+        if let Some(table) = table {
+            self.entries(table);
+        }
+    }
+    fn display(&mut self, display: &SavedDisplay) {
+        self.u32(display.surface);
+        for table in &display.color.stages {
+            self.table(table.as_ref());
+        }
+        for set in &display.staging.staged.stages {
+            self.u8(u8::from(set.is_some()));
+            if let Some(table) = set {
+                self.table(table.as_ref());
+            }
+        }
+        for building in &display.staging.building {
+            self.u8(u8::from(building.is_some()));
+            if let Some((count, so_far)) = building {
+                self.u32(*count);
+                self.entries(so_far);
             }
         }
     }
@@ -294,6 +340,46 @@ impl<'a> Dec<'a> {
             }
             _ => None,
         }
+    }
+    fn entries(&mut self) -> Option<Vec<[f32; 4]>> {
+        self.read_vec(16, |d| {
+            let [x, y, z, w] = [d.u32()?, d.u32()?, d.u32()?, d.u32()?];
+            Some([x, y, z, w].map(f32::from_bits))
+        })
+    }
+    /// The table of colour stage `stage`, `None` inside where it is off.
+    fn table(&mut self, stage: usize) -> Option<Option<Table>> {
+        if !self.flag()? {
+            return Some(None);
+        }
+        let entries = self.entries()?;
+        let fits = u32::try_from(entries.len()).is_ok_and(|n| color::holds(stage, n));
+        fits.then(|| Some(Table::from(entries)))
+    }
+    fn display(&mut self) -> Option<SavedDisplay> {
+        let mut display = SavedDisplay {
+            surface: self.u32()?,
+            ..SavedDisplay::default()
+        };
+        for (stage, table) in display.color.stages.iter_mut().enumerate() {
+            *table = self.table(stage)?;
+        }
+        for (stage, set) in display.staging.staged.stages.iter_mut().enumerate() {
+            if self.flag()? {
+                *set = Some(self.table(stage)?);
+            }
+        }
+        for (stage, building) in display.staging.building.iter_mut().enumerate() {
+            if self.flag()? {
+                let count = self.u32().filter(|&count| color::holds(stage, count))?;
+                let so_far = self.entries()?;
+                if so_far.len() >= usize::try_from(count).ok()? {
+                    return None;
+                }
+                *building = Some((count, so_far));
+            }
+        }
+        Some(display)
     }
     fn import(&mut self) -> Option<Option<ImportCapture>> {
         if !self.flag()? {
@@ -460,9 +546,9 @@ impl VgpuSnapshot {
         }
         e.u64(self.next_identifier);
 
-        e.u32(self.presented_surfaces.len() as u32);
-        for &id in &self.presented_surfaces {
-            e.u32(id);
+        e.u32(self.displays.len() as u32);
+        for display in &self.displays {
+            e.display(display);
         }
 
         e.u32(self.live_values.events.len() as u32);
@@ -646,7 +732,7 @@ impl VgpuSnapshot {
         })?;
         let next_identifier = d.u64()?;
 
-        let presented_surfaces = d.read_vec(4, Dec::u32)?;
+        let displays = d.read_vec(16, Dec::display)?;
 
         let live_values = LiveValues {
             events: d.read_vec(16, |d| Some((d.u64()?, d.u64()?)))?,
@@ -670,7 +756,7 @@ impl VgpuSnapshot {
             live_records,
             texture_contents,
             next_identifier,
-            presented_surfaces,
+            displays,
             live_values,
         })
     }
@@ -748,6 +834,8 @@ pub(crate) fn read_contents<P: Platform>(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     fn empty_snapshot() -> VgpuSnapshot {
@@ -770,7 +858,7 @@ mod tests {
             live_records: Vec::new(),
             texture_contents: Vec::new(),
             next_identifier: 0,
-            presented_surfaces: Vec::new(),
+            displays: Vec::new(),
             live_values: LiveValues::default(),
         }
     }
@@ -796,6 +884,36 @@ mod tests {
                 "oversized count at offset {offset} must fail cleanly"
             );
         }
+    }
+
+    /// Each display's colour comes back with what is staged of the next, every float's bits kept;
+    /// a table a stage can't hold, or more parts than their stage has entries, is refused
+    #[test]
+    fn displays_come_back_with_their_colour() {
+        let mut display = SavedDisplay {
+            surface: 0x77,
+            ..SavedDisplay::default()
+        };
+        let ramp: Table = Arc::from(vec![[0.0, -0.0, 0.25, 1.0], [1.0, 1.5, f32::MAX, 0.0]]);
+        let matrix: Table = Arc::from(vec![[0.0, 0.0, 1.0, 0.0]; 3]);
+        display.color.stages = [None, Some(Arc::clone(&ramp)), Some(matrix), None];
+        display.staging.staged.stages = [Some(None), None, None, Some(Some(ramp))];
+        display.staging.building[1] = Some((3, vec![[0.5; 4]; 2]));
+        let read = |display: &SavedDisplay| {
+            let mut snap = empty_snapshot();
+            snap.displays = vec![SavedDisplay::default(), display.clone()];
+            Some(VgpuSnapshot::decode(&snap.encode())?.displays)
+        };
+        let back = read(&display).unwrap();
+        assert_eq!(back, [SavedDisplay::default(), display.clone()]);
+        let zero = back[1].color.stages[1].as_ref().unwrap()[0][1];
+        assert!(zero.is_sign_negative());
+
+        let mut full = display.clone();
+        full.staging.building[1] = Some((2, vec![[0.5; 4]; 2]));
+        assert_eq!(read(&full), None);
+        display.color.stages[2] = Some(Arc::from(vec![[0.5; 4]; 2]));
+        assert_eq!(read(&display), None);
     }
 
     /// Each kind of record comes back as it was written, with the libraries and shared events the
