@@ -683,7 +683,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// The live buffer `obj_id`, for a test to look at.
-    #[cfg(test)]
+    #[cfg(all(test, not(windows)))]
     pub(crate) fn buffer_made_again(&self, obj_id: u64) -> Option<P::Buffer> {
         let context = self.context_state(context_of(obj_id))?;
         context.with_live(obj_id, |entry| match &entry.handle {
@@ -768,7 +768,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// The numbers the guest read of the live object `obj_id` ([`numbers`]), for the tests.
-    #[cfg(test)]
+    #[cfg(all(test, not(windows)))]
     pub(crate) fn numbers_of(&self, obj_id: u64) -> [u64; 2] {
         self.context_state(context_of(obj_id))
             .and_then(|context| context.with_live(obj_id, numbers))
@@ -776,7 +776,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// How many of the guest's live objects have a record, for the tests.
-    #[cfg(test)]
+    #[cfg(all(test, not(windows)))]
     pub(crate) fn records_held(&self) -> usize {
         let mut held = 0;
         for context in self.contexts_in_order() {

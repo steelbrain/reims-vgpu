@@ -273,8 +273,10 @@ impl Machine {
             | RGFX_FEATURE_IMPORT_ADDRESSES
             | also
             | pages_16k_here();
-        device.mmio_write(RGFX_REG_DRIVER_FEATURES_LO.into(), taken as u32);
+        // The high half first: a host of 16 KiB pages offers the RAM's features to a driver that
+        // took `PAGES_16K` alone.
         device.mmio_write(RGFX_REG_DRIVER_FEATURES_HI.into(), (taken >> 32) as u32);
+        device.mmio_write(RGFX_REG_DRIVER_FEATURES_LO.into(), taken as u32);
         device.mmio_write(RGFX_REG_DRIVER_FEATURES_EXT.into(), ext);
         device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
         self

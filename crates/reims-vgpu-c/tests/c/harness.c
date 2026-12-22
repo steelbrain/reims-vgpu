@@ -415,7 +415,7 @@ static void check_snapshot(void) {
     memset(why, 'x', sizeof why);
     bool replays = rvg_graphics_device_snapshot_check(d, why, sizeof why) == RVG_OK;
     CHECK((why[0] == '\0') == replays);
-    CHECK(replays || strstr(why, "cannot give a resumed VM its GPU memory again") != NULL);
+    CHECK(replays || strstr(why, "can't be suspended on this computer's graphics") != NULL);
     CHECK_STATUS(rvg_graphics_device_quiesce(d, NULL, 0), RVG_OK);
     CHECK_STATUS(rvg_graphics_device_unquiesce(d), RVG_OK);
     CHECK(rvg_graphics_device_mmio_read(d, 0x000) == 0x58464752); /* MAGIC, "RGFX" */
