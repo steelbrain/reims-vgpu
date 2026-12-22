@@ -1459,6 +1459,10 @@ RGFX_LOG_UNRECOGNIZED
 	// kext took TEXTURE_CREATOR (RgfxSerializer::carriesTextureCreator).
 	_serializer->setCarriesTextureCreator((_caps.kextFeatures() & kRgfxKextFeatureTextureCreator) !=
 	                                      0);
+	// A Managed texture asks to be two copies, by the host GPU's linear alignments, where the kext
+	// took MANAGED_TWO_COPIES (RgfxSerializer::managedRowAnswer).
+	if ((_caps.kextFeatures() & kRgfxKextFeatureManagedTwoCopies) != 0)
+		_serializer->setManagedTwoCopies(&_caps);
 	_serializer->setCarriesBufferEscaped((_caps.features() & RGFX_FEATURE_BUFFER_ESCAPED) != 0);
 	_serializer->setCarriesRateMaps((_caps.features() & RGFX_FEATURE_RATE_MAPS) != 0);
 	_serializer->setSharesPipelines(_controlRing->shares());

@@ -17,7 +17,9 @@
 //!   their GPU copies (`TEXTURE_REPLACE_REGION`), and the read-backs of their GPU copies (each
 //!   level and slice a synchronize copies to the CPU copy, and each blit of one to a buffer, which
 //!   a guest's `getBytes:` on a GPU that shares the CPU's memory is and an app's own may be), with
-//!   the bytes of the texels moved ([`managed_upload`], [`managed_read_back`]).
+//!   the bytes of the texels moved ([`managed_upload`], [`managed_read_back`]). On a GPU that
+//!   shares the CPU's memory these are what a texture asked to be two copies costs, where one over
+//!   its CPU copy costs rt's over-copies.
 //! - **A line** is `copies so far: rt <code> <n>, ...; IOSurface device caches: M made, F fills of
 //!   B bytes, D downloads of E bytes; Managed textures of two copies: U uploads of V bytes, R
 //!   read-backs of W bytes` ([`line()`]), `rt none` where rt counted none.

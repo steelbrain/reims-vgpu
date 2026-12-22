@@ -18287,6 +18287,24 @@ fn managed_at_copy_is_offered_only_on_a_unified_gpu_of_rt_with_the_pool() {
     assert_eq!(offered & RGFX_FEATURE_MANAGED_AT_COPY, 0);
 }
 
+/// `MANAGED_TWO_COPIES` is offered where the GPU shares the CPU's memory, where a `Managed` texture
+/// may lie over its CPU copy, and not on a GPU of its own memory, where each is two copies with no
+/// create asking it
+#[test]
+fn managed_two_copies_are_offered_only_where_the_gpu_shares_the_cpu_s_memory() {
+    for unified in [true, false] {
+        let platform = Arc::new(FakePlatform::new());
+        platform.device().set_unified_memory(unified);
+        let (device, _platform) = headless_over(&Arc::new(AtomicU32::new(0)), platform);
+        let offered = device.mmio_read(RGFX_REG_FEATURES_EXT.into());
+        let want = u32::from(unified) * RGFX_FEATURE_EXT_MANAGED_TWO_COPIES;
+        assert_eq!(offered & RGFX_FEATURE_EXT_MANAGED_TWO_COPIES, want);
+        let take = RGFX_FEATURE_EXT_MANAGED_TWO_COPIES;
+        device.mmio_write(RGFX_REG_DRIVER_FEATURES_EXT.into(), take);
+        assert_eq!(device.mmio_read(RGFX_REG_DRIVER_FEATURES_EXT.into()), want);
+    }
+}
+
 /// An x86-64 guest that took `POOL_ADDRESSES` beside `POOL` is answered each block's GPU address:
 /// on a platform whose pool blocks have none, the host's picks from 2^45 up, each block's span
 /// its pages and a guard page on the 32 KiB granule; a heap over the block at that address is

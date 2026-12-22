@@ -1139,6 +1139,48 @@ fn managed_objects_come_back_with_their_gpu_copies() {
     assert_eq!(vm.device.decoder_object_count(), 4);
 }
 
+/// On a GPU that shares the CPU's memory a `Managed` texture comes back as its create asked: one of
+/// two copies as two, its GPU copy with what the GPU held, which no synchronize had brought to the
+/// CPU copy, and a view of it on it; and one that asked nothing over its CPU copy, whose bytes are
+/// the guest's and are not saved again
+#[test]
+fn a_managed_texture_comes_back_as_its_create_asked() {
+    let mut vm = Machine::booted_taking(RGFX_FEATURE_EXT_MANAGED_TWO_COPIES);
+    vm.send(resource_id_chunk(1, 7));
+    let resource = |n| n + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let [cpu, two, view, over] = [10, 11, 12, 13].map(|n| obj(1, n));
+    vm.pages_block(1, REGION_BLOCKS[0], &[(1, 2)], 0);
+    vm.send(buffer_over_block(&vm, cpu, REGION_BLOCKS[0], 0));
+    let bytes = managed_texture(two, resource(1), cpu);
+    let (mut create, _) = RgfxManagedTextureCreate::read_from_prefix(&bytes).unwrap();
+    create.flags |= RGFX_MANAGED_TEXTURE_TWO_COPIES;
+    vm.send(create.as_bytes().to_vec());
+    vm.send(texture_view(view, resource(2), two));
+    vm.send(managed_texture(over, resource(3), cpu));
+    vm.settled(1);
+    assert_eq!(vm.device.decoder_refused_causes(), []);
+    assert_eq!(vm.device.decoder_object_count(), 4);
+    let texture = |vm: &Machine| {
+        let decoder = vm.device.control.decoder();
+        decoder.texture_made_again(two).unwrap()
+    };
+    let made_over = |vm: &Machine| {
+        let sel = "newTextureWithDescriptor:offset:bytesPerRow:";
+        vm.platform.call_log().calls_to(sel).len()
+    };
+    assert_eq!(made_over(&vm), 1);
+    texture(&vm).set_texels(vec![6; 1024]);
+    for _ in 0..2 {
+        vm = vm.resumed();
+        assert_eq!(vm.device.decoder_object_count(), 4);
+        assert_eq!(texture(&vm).texels(), Some(vec![6; 1024]));
+        assert_eq!(made_over(&vm), 1);
+    }
+    let snap = header_of(&saved(&vm.device).unwrap());
+    let held: Vec<Holds> = snap.texture_contents.iter().map(|(of, _)| *of).collect();
+    assert_eq!(held, [Holds::Texture(two)]);
+}
+
 /// On a GPU that shares the CPU's memory a `Managed` buffer comes back at its CPU copy's address,
 /// and a save copies nothing for it
 #[test]

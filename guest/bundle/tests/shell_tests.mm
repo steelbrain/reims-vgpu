@@ -96,6 +96,7 @@
 #include <string>
 #include <thread>
 
+#include "RgfxCaps.hpp"
 #include "RgfxCompletionThread.hpp"
 #include "RgfxEncoder.hpp"
 #include "RgfxFunctionConstants.hpp"
@@ -16544,6 +16545,102 @@ void test_managed_layout()
 	CHECK(!l.init(desc(2, 0, 8, 1, 1, 1), rgba));
 }
 
+// Which Managed textures ask the host for two copies, by the host GPU's alignment of a linear
+// image's rows of the format: a one-level, one-sample 2D texture of one slice and a linear format
+// whose row rounded up to 256 is not its row rounded up to the answer. A GPU that answers 256
+// (RADV's integrated ones) is asked for none of any width and format, and neither is a host with no
+// answer, or a kext that took no MANAGED_TWO_COPIES (0).
+void test_managed_texture_asks_two_copies()
+{
+	auto desc = [](uint32_t format, uint32_t width) {
+		RgfxTextureDescriptor t = {};
+		t.pixel_format = format;
+		t.texture_type = MTLTextureType2D;
+		t.width = width;
+		t.height = 9;
+		t.depth = 1;
+		t.mipmap_level_count = 1;
+		t.array_length = 1;
+		t.sample_count = 1;
+		return t;
+	};
+	struct Row {
+		MTLPixelFormat format;
+		uint32_t width;
+		uint64_t answer;
+		bool asks;
+	};
+	const Row rows[] = {
+	    // The texel's bytes, as ANV answers: in place only where the texels fill whole 256s.
+	    {MTLPixelFormatBGRA8Unorm, 1024, 4, false},
+	    {MTLPixelFormatBGRA8Unorm, 64, 4, false},
+	    {MTLPixelFormatBGRA8Unorm, 63, 4, true},
+	    {MTLPixelFormatBGRA8Unorm, 65, 4, true},
+	    {MTLPixelFormatBGRA8Unorm, 1, 4, true},
+	    {MTLPixelFormatRGB10A2Unorm, 258, 4, true},
+	    {MTLPixelFormatRGB10A2Unorm, 256, 4, false},
+	    {MTLPixelFormatR8Unorm, 256, 1, false},
+	    {MTLPixelFormatR8Unorm, 255, 1, true},
+	    {MTLPixelFormatRG8Unorm, 128, 2, false},
+	    {MTLPixelFormatRG8Unorm, 100, 2, true},
+	    {MTLPixelFormatRGBA16Float, 32, 8, false},
+	    {MTLPixelFormatRGBA16Float, 258, 8, true},
+	    {MTLPixelFormatRGBA32Float, 16, 16, false},
+	    {MTLPixelFormatRGBA32Float, 17, 16, true},
+	    {static_cast<MTLPixelFormat>(kRgfxR10UnormX6), 100, 2, true},
+	    // Between the texel's bytes and 256: in place where the answer takes the row to 256 too.
+	    {MTLPixelFormatBGRA8Unorm, 60, 64, false},
+	    {MTLPixelFormatBGRA8Unorm, 40, 64, true},
+	    {MTLPixelFormatBGRA8Unorm, 40, 128, false},
+	    // Past 256: a row of 256 is short of the GPU's pitch.
+	    {MTLPixelFormatBGRA8Unorm, 64, 512, true},
+	    {MTLPixelFormatBGRA8Unorm, 128, 512, false},
+	    {MTLPixelFormatBGRA8Unorm, 100, 512, false},
+	    // No power of two is no alignment.
+	    {MTLPixelFormatBGRA8Unorm, 63, 12, false},
+	};
+	for (const Row &r : rows) {
+		RgfxFormatBlock block = {};
+		CHECK(rgfxPixelFormatBlock(static_cast<uint32_t>(r.format), &block) && block.linear);
+		const RgfxTextureDescriptor d = desc(static_cast<uint32_t>(r.format), r.width);
+		CHECK(rgfxManagedAsksTwoCopies(d, block, r.answer) == r.asks);
+	}
+
+	// Every linear format a copy holds, at every width to 600 and some past: none at 256, none at
+	// no answer, and at the texel's bytes all but those whose texels fill whole 256s.
+	unsigned linear = 0;
+	for (uint32_t format = 0; format < 1024; format++) {
+		RgfxFormatBlock block = {};
+		if (!rgfxPixelFormatBlock(format, &block))
+			continue;
+		linear += block.linear;
+		for (uint32_t w = 1; w <= 16384; w += w < 600 ? 1 : 997) {
+			const RgfxTextureDescriptor d = desc(format, w);
+			CHECK(!rgfxManagedAsksTwoCopies(d, block, 256) &&
+			      !rgfxManagedAsksTwoCopies(d, block, 0));
+			const bool fills = (static_cast<uint64_t>(w) * block.bytes) % 256 == 0;
+			CHECK(rgfxManagedAsksTwoCopies(d, block, block.bytes) == (block.linear && !fills));
+		}
+	}
+	CHECK(linear > 40);
+
+	// Any other shape asks for none: it is two copies by its shape, or, a 2D array, by the
+	// platform's answer.
+	RgfxFormatBlock bgra = {};
+	CHECK(rgfxPixelFormatBlock(MTLPixelFormatBGRA8Unorm, &bgra));
+	auto other = [&](auto change) {
+		RgfxTextureDescriptor d = desc(MTLPixelFormatBGRA8Unorm, 63);
+		CHECK(rgfxManagedAsksTwoCopies(d, bgra, 4));
+		change(d);
+		return !rgfxManagedAsksTwoCopies(d, bgra, 4);
+	};
+	CHECK(other([](RgfxTextureDescriptor &d) { d.mipmap_level_count = 2; }));
+	CHECK(other([](RgfxTextureDescriptor &d) { d.array_length = 2; }));
+	CHECK(other([](RgfxTextureDescriptor &d) { d.sample_count = 4; }));
+	for (uint32_t type : {3u, 5u, 6u, 7u}) // a 2D array, a cube, a cube array, a 3D texture
+		CHECK(other([type](RgfxTextureDescriptor &d) { d.texture_type = type; }));
+}
+
 // A Managed buffer's contents are a region block: didModifyRange: tells the host the range
 // (BUFFER_DID_MODIFY_RANGE) and a Shared buffer's posts nothing.
 void test_managed_buffer_range()
@@ -17227,6 +17324,11 @@ void test_managed_texture_cpu_copy()
 // memory, reads its CPU copy, and answers it as its virtualAddress: a CPU write there is what
 // getBytes: answers next, and posts nothing, as on both x86 Macs (oracle_bundle texmem); the one
 // reading its GPU copy answers NULL.
+//
+// A one-level 2D one whose create asks for two copies (rgfxManagedAsksTwoCopies: the host GPU's
+// linear alignment, where the kext took MANAGED_TWO_COPIES) reads its GPU copy as a mipmapped one
+// does, by what its create said and not by its device's answer or its shape, and so does a view of
+// it.
 void test_managed_texture_reads_on_unified_memory()
 {
 	Fixture fx;
@@ -17237,19 +17339,42 @@ void test_managed_texture_reads_on_unified_memory()
 		NSUInteger levels;
 		NSUInteger arrayLength;
 		bool readsGpuCopy;
+		NSUInteger width = 64;
+		uint32_t answer = 0; // the format's linear alignment; 0 where the kext took no bit
+		bool asks = false;
 	};
 	const Case cases[] = {
-	    {YES, 3, 1, true},  {YES, 3, 2, true}, {YES, 1, 2, false}, {YES, 1, 1, false},
-	    {NO, 3, 1, false},  {NO, 1, 2, false}, {NO, 1, 1, false},
+	    {YES, 3, 1, true},
+	    {YES, 3, 2, true},
+	    {YES, 1, 2, false},
+	    {YES, 1, 1, false},
+	    {NO, 3, 1, false},
+	    {NO, 1, 2, false},
+	    {NO, 1, 1, false},
+	    // 100 texels: 400 bytes at the GPU's own rows, 512 at the copy's.
+	    {YES, 1, 1, false, 100, 0},
+	    {YES, 1, 1, false, 100, 256},
+	    {YES, 1, 1, true, 100, 4, true},
+	    {YES, 1, 1, false, 64, 4},
+	    {YES, 3, 1, true, 100, 4},
+	    {YES, 1, 2, false, 100, 4},
 	};
 	for (const Case &c : cases) {
+		RgfxDeviceInfo info = {};
+		info.version = RGFX_DEVICE_INFO_VERSION;
+		info.format_count = 1;
+		info.formats[0].format = MTLPixelFormatRGBA8Unorm;
+		info.formats[0].linear_alignment = c.answer;
+		RgfxCaps caps;
+		CHECK(caps.load(info));
+		fx.ser.setManagedTwoCopies(c.answer != 0 ? &caps : nullptr);
 		drainRing(fx.ring); // the last case's destroys
 		@autoreleasepool {
 			RgfxUnifiedAnswerDevice *device = [RgfxUnifiedAnswerDevice new];
 			device.unified = c.unified;
 			MTLTextureDescriptor *desc =
 			    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-			                                                       width:64
+			                                                       width:c.width
 			                                                      height:16
 			                                                   mipmapped:c.levels > 1];
 			desc.mipmapLevelCount = c.levels;
@@ -17266,8 +17391,12 @@ void test_managed_texture_reads_on_unified_memory()
 			CHECK(tex != nil);
 			auto cpu =
 			    expectMessage<RgfxBufferOverHostMemory>(fx.ring, RGFX_CMD_BUFFER_OVER_HOST_MEMORY);
-			(void)expectMessage<RgfxManagedTextureCreate>(fx.ring,
-			                                              RGFX_CMD_MANAGED_TEXTURE_CREATE);
+			auto create = expectMessage<RgfxManagedTextureCreate>(fx.ring,
+			                                                      RGFX_CMD_MANAGED_TEXTURE_CREATE);
+			CHECK(create.flags == (RGFX_MANAGED_TEXTURE_LINEAR |
+			                       (c.asks ? RGFX_MANAGED_TEXTURE_TWO_COPIES : 0)));
+			if (c.levels == 1 && c.arrayLength == 1) // the copy's rows are at 256 either way
+				CHECK(cpu.length == (c.width == 64 ? 256 : 512) * 16);
 			uint8_t *copy = mem.data() + cpu.region_offset;
 
 			// replaceRegion: writes the CPU copy and posts its region, on every GPU.
@@ -17310,8 +17439,31 @@ void test_managed_texture_reads_on_unified_memory()
 			RgfxMsgHeader extra = {};
 			std::vector<uint8_t> extraBytes;
 			CHECK(!fx.ring.next(&extra, &extraBytes)); // neither read posts a message
+			if (!c.asks)
+				continue;
+			// A view of it: its CPU reads are its texture's, and so are its writes.
+			id<MTLTexture> view = [tex newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm];
+			CHECK(view != nil);
+			drainRing(fx.ring);
+			const NSUInteger asked = device.queuesAsked;
+			[view getBytes:back
+			    bytesPerRow:4
+			     fromRegion:MTLRegionMake2D(0, 0, 1, 1)
+			    mipmapLevel:0];
+			CHECK(device.queuesAsked == asked + 1 && back[0] == 0);
+			CHECK([(id<RgfxMetalTextureInternals>)view virtualAddress] == nullptr);
+			const uint8_t other[4] = {5, 6, 7, 8};
+			[view replaceRegion:MTLRegionMake2D(2, 1, 1, 1)
+			        mipmapLevel:0
+			          withBytes:other
+			        bytesPerRow:4];
+			CHECK(std::memcmp(copy + 512 + 8, other, 4) == 0);
+			auto replaced = expectMessage<RgfxTextureReplaceRegion>(
+			    fx.ring, RGFX_CMD_TEXTURE_REPLACE_REGION);
+			CHECK(replaced.obj_id == tex.rgfxObjId && replaced.origin[0] == 2);
 		}
 	}
+	fx.ser.setManagedTwoCopies(nullptr);
 	drainRing(fx.ring);
 }
 
@@ -26327,6 +26479,7 @@ int main(int argc, char **argv)
 		test_queue_count_goes_with_its_create_and_only_command_buffer_waits();
 		test_texture_destroy_waits_for_buffers();
 		test_managed_layout();
+		test_managed_texture_asks_two_copies();
 		test_managed_buffer_range();
 		test_buffer_texture_replace_region_tells_the_host();
 		test_buffer_texture_replace_region_past_the_length_tells_the_length();

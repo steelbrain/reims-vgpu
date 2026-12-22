@@ -1095,14 +1095,19 @@ fn a_queue_s_count_is_handed_to_the_host_in_its_create_s_tail() {
 }
 
 /// `TEXTURE_CREATOR` is taken where the host offers it, and is not where it does not (a host
-/// built before it), whatever the driver writes: a guest then sends neither of its records.
+/// built before it), whatever the driver writes: a guest then sends neither of its records. So is
+/// `MANAGED_TWO_COPIES`, without which a guest's creates ask for no texture of two copies.
 #[test]
-fn texture_creator_is_taken_only_where_the_host_offers_it() {
-    let feature = RGFX_FEATURE_EXT_TEXTURE_CREATOR;
-    for offered in [0, feature] {
-        let mut guest = FakeGuest::offered_ext(EVERY_FEATURE, offered);
-        let (_, taken_ext) = guest.start_taking_ext(Some(0), feature);
-        assert_eq!(taken_ext, offered, "{offered:#x} offered");
+fn texture_creator_and_managed_two_copies_are_taken_only_where_the_host_offers_them() {
+    for feature in [
+        RGFX_FEATURE_EXT_TEXTURE_CREATOR,
+        RGFX_FEATURE_EXT_MANAGED_TWO_COPIES,
+    ] {
+        for offered in [0, feature] {
+            let mut guest = FakeGuest::offered_ext(EVERY_FEATURE, offered);
+            let (_, taken_ext) = guest.start_taking_ext(Some(0), feature);
+            assert_eq!(taken_ext, offered, "{offered:#x} offered of {feature:#x}");
+        }
     }
 }
 

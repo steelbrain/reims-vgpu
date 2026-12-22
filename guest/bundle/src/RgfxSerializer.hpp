@@ -42,6 +42,7 @@
 #include "RgfxRingWriter.hpp"
 #include "reims_graphics_wire.h"
 
+class RgfxCaps;
 class RgfxIcbSlotTable;
 
 /// The MTLResourceOptions bits a heap or buffer create carries to the host: the CPU cache mode
@@ -443,6 +444,15 @@ public:
 	/// once, before the first texture; off by default, and then each message goes as before it.
 	void setCarriesTextureCreator(bool carries) { m_textureCreator = carries; }
 	bool carriesTextureCreator() const { return m_textureCreator; }
+	/// The caps by whose linear alignments a Managed texture asks the host for two copies
+	/// (rgfxManagedAsksTwoCopies): given where the kext took RGFX_FEATURE_EXT_MANAGED_TWO_COPIES
+	/// (kRgfxKextFeatureManagedTwoCopies), and borrowed for the serializer's life. Set once,
+	/// before the first texture; none by default, and then no create asks it.
+	void setManagedTwoCopies(const RgfxCaps *caps) { m_managedTwoCopies = caps; }
+	/// The host GPU's alignment of a linear image's rows of the raw `MTLPixelFormat` `format`,
+	/// where a Managed texture's create may ask for two copies; 0 where it may not, or the host
+	/// answers none.
+	uint64_t managedRowAnswer(uint32_t format) const;
 	/// Whether the host hears of a no-copy buffer's identity leaving with no message
 	/// (bufferEscaped): the host took RGFX_FEATURE_BUFFER_ESCAPED. Set once, before the first
 	/// buffer; off by default, and then no buffer notes its escape (RgfxBuffer.h, RgfxNoteEscape).
@@ -691,9 +701,10 @@ public:
 
 	/// A Managed texture of shape `desc` at a picked GPU address, whose CPU copy is the Shared
 	/// buffer `cpu_buffer` over a block, of blocks `bytes_per_block` bytes and `block_width` by
-	/// `block_height` texels (RgfxManagedLayout.hpp), `flags` RGFX_MANAGED_TEXTURE_LINEAR or 0,
-	/// the address's range `span` bytes (its allocatedSize). A resource id is picked. No one waits
-	/// for it: held where the control ring batches, as createBufferAtOffset's buffer is.
+	/// `block_height` texels (RgfxManagedLayout.hpp), `flags`
+	/// RGFX_MANAGED_TEXTURE_LINEAR or 0, with RGFX_MANAGED_TEXTURE_TWO_COPIES or 0, the address's
+	/// range `span` bytes (its allocatedSize). A resource id is picked. No one waits for it: held
+	/// where the control ring batches, as createBufferAtOffset's buffer is.
 	RgfxCreated createManagedTexture(const RgfxTextureDescriptor &desc, RgfxObjId cpu_buffer,
 	                                 uint32_t bytes_per_block, uint32_t block_width,
 	                                 uint32_t block_height, uint32_t flags,
@@ -1064,6 +1075,7 @@ private:
 	bool m_privateRenderState = false;
 	bool m_textureDidModifyData = false;
 	bool m_textureCreator = false;
+	const RgfxCaps *m_managedTwoCopies = nullptr;
 	bool m_bufferEscaped = false;
 	bool m_rateMaps = false;
 	bool m_functionPointers = false;

@@ -516,7 +516,8 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 			kext &= ~static_cast<uint64_t>(kRgfxKextFeatureGpuTime);
 		kext = rgfxHoldKextWord(rgfxShtexKextWord(kext, owner->featureExt()),
 		                        owner->surfaceHold() ? RGFX_FEATURE_EXT_SURFACE_HOLD : 0);
-		out[1] = rgfxCreatorKextWord(kext, owner->featureExtTaken());
+		const uint32_t taken = owner->featureExtTaken();
+		out[1] = rgfxManagedTwoCopiesKextWord(rgfxCreatorKextWord(kext, taken), taken);
 		out[2] = kRgfxSelectorMap;
 		return kIOReturnSuccess;
 	}

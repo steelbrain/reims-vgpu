@@ -302,6 +302,9 @@ public:
 	/// smaller texel at its own alignment is made, not nil. A guest reaches no format without an
 	/// answer on a real Mac, and one that does gets the largest, never a 0 to align up by.
 	uint64_t minimumLinearTextureAlignment(uint64_t format) const;
+	/// The blob's own linear alignment of the raw `MTLPixelFormat` `format`, the host GPU's of a
+	/// linear image's rows; 0 where it has none, unlike minimumLinearTextureAlignment.
+	uint64_t linearRowAlignment(uint64_t format) const;
 	/// `sparseTileSizeWithTextureType:pixelFormat:sampleCount:sparsePageSize:` of `format` at
 	/// `samples` (1, 2 or 4) in pages of the raw `MTLSparsePageSize` `page` (101, 102 or 103),
 	/// the same for every texture type, into `out` (width, height, depth); false, with `out`

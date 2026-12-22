@@ -89,8 +89,9 @@ use reims_vgpu_graphics::wire::{
     RGFX_FEATURE_COMMIT_ORDER, RGFX_FEATURE_CURSOR_COLOR, RGFX_FEATURE_DISPLAY_COLOR,
     RGFX_FEATURE_DISPLAY_POWER, RGFX_FEATURE_DISPLAY_SCALE, RGFX_FEATURE_DOORBELL_ASKS,
     RGFX_FEATURE_DOORBELL_PAGES, RGFX_FEATURE_DYNAMIC_LIBRARIES, RGFX_FEATURE_EXT_DISPLAY_RATE,
-    RGFX_FEATURE_EXT_QUEUE_COUNT, RGFX_FEATURE_EXT_RESUMED, RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES,
-    RGFX_FEATURE_EXT_STOP_REQUEST, RGFX_FEATURE_EXT_SURFACE_HOLD, RGFX_FEATURE_EXT_TEXTURE_CREATOR,
+    RGFX_FEATURE_EXT_MANAGED_TWO_COPIES, RGFX_FEATURE_EXT_QUEUE_COUNT, RGFX_FEATURE_EXT_RESUMED,
+    RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES, RGFX_FEATURE_EXT_STOP_REQUEST,
+    RGFX_FEATURE_EXT_SURFACE_HOLD, RGFX_FEATURE_EXT_TEXTURE_CREATOR,
     RGFX_FEATURE_FUNCTION_POINTERS, RGFX_FEATURE_GUEST_TIMES, RGFX_FEATURE_HEAP_OVER_PAGES,
     RGFX_FEATURE_HOST_TIME, RGFX_FEATURE_ICB_SLOTS, RGFX_FEATURE_ICB_SLOTS_IN_PAGES,
     RGFX_FEATURE_IMPORT_ADDRESSES, RGFX_FEATURE_IMPORT_ADDRESSES_LATER,
@@ -1534,13 +1535,16 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // (`STOP_REQUEST`), makes each guest queue with the count of command buffers the
             // guest's queue holds (`QUEUE_COUNT`), counts textures over buffers by the creator
             // the guest names (`TEXTURE_CREATOR`, `decode::creator`), and tells the guest that its
-            // VM came back from a suspend (`RESUMED`).
+            // VM came back from a suspend (`RESUMED`). One whose GPU shares the CPU's memory lays
+            // a `Managed` texture over its CPU copy where it can, and makes it two copies where
+            // the guest's create asks it (`MANAGED_TWO_COPIES`, `decode::managed`).
             let features_ext = RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES
                 | RGFX_FEATURE_EXT_DISPLAY_RATE
                 | RGFX_FEATURE_EXT_STOP_REQUEST
                 | RGFX_FEATURE_EXT_QUEUE_COUNT
                 | RGFX_FEATURE_EXT_TEXTURE_CREATOR
                 | RGFX_FEATURE_EXT_RESUMED
+                | managed_two_copies(unified_memory)
                 | if unified_memory && decoder.surface_pages_available() {
                     RGFX_FEATURE_EXT_SURFACE_HOLD
                 } else {
@@ -8699,6 +8703,19 @@ fn cache_every(shapes: bool, pool: bool) -> u64 {
 fn managed_at_copy(unified: bool, pins_in_blocks: bool, pool: bool) -> u64 {
     if unified && pins_in_blocks && pool {
         RGFX_FEATURE_MANAGED_AT_COPY
+    } else {
+        0
+    }
+}
+
+/// `MANAGED_TWO_COPIES` where the GPU shares the CPU's memory (`unified`): a one-level 2D `Managed`
+/// texture there lies over its CPU copy, in place only where the copy's rows are at the pitch of
+/// the GPU's linear images, so the guest's create asks for two copies where they are not
+/// (`decode::managed`). On a GPU of its own memory every `Managed` texture is two copies, and
+/// there is nothing to ask.
+fn managed_two_copies(unified: bool) -> u32 {
+    if unified {
+        RGFX_FEATURE_EXT_MANAGED_TWO_COPIES
     } else {
         0
     }

@@ -368,25 +368,27 @@ fn cap_apple_families(identity: &mut IdentityCaps, wired: &[Piece]) {
 /// `deviceLinearTextureAlignmentBytes` are the platform's too, as each Mac answers its own GPU's
 /// (256 bytes on an AMD Radeon Pro 5300M and an Intel UHD 630, 16 on an Apple M3 Max, macOS
 /// 26.7.1): the alignment of a texture's offset and rows in a buffer at which the host GPU's
-/// linear images hold it in place (`Device::minimum_linear_texture_alignment_for_pixel_format` of
-/// the runtime, which asks the driver whether its images take a texture's reads, renders and
-/// shader writes in place, and answers at least the device's `nonCoherentAtomSize`: 256 on RADV
-/// and 128 on NVIDIA's driver, read from its records on the hosts, 2026-11-12; 64 on ANV, whose
-/// stores write back a row's last 64-byte line whole, and on lavapipe; 16 on MoltenVK). The
-/// selector answers each format's own, as the format answers carry it
-/// ([`RgfxFormatAnswers::linear_alignment`]), and the SPI ones the largest of the formats a
-/// buffer backs. The Macs measured answer one value for every format, but a host GPU may ask more
-/// of larger texels: a Radeon RX 550 answers 256 bytes for texels of 1 to 4 bytes, 512 for 8 and
-/// 1024 for 16 (read on 2026-11-12). With the largest for every format, a texture of smaller
-/// texels at its own alignment was nil: Geekbench's `MPSImageGaussianBlur` source on the RX 550,
-/// `RGBA8Unorm` rows of 7680 bytes over a buffer, against 1024. The guest's frameworks lay the
-/// rows of a texture over a buffer out at a multiple of the answer, and its device answers nil to
-/// one off it, as the 5300M's does (`RgfxBuffer.mm`): over a cold boot and a 15 s Safari scroll
-/// of a macOS 11.7.11 guest on a Radeon 780M, 1399 textures were shadows for their pitch with the
-/// device answering 16 (A8 rows of 64 and 128 bytes, a BGRA8 surface 463 pixels wide at 1856),
-/// and 11 with it answering 512. A layout at the GPU's own pitch is one the runtime takes in
-/// place: on NVIDIA's driver only that pitch is (the tight row rounded up to 128), so rows at
-/// another multiple of 128, such as the tight row rounded up to 256, are the runtime's shadow.
+/// linear images hold it in place (`Device::minimum_linear_texture_alignment` of the runtime, which
+/// reads the rows of the driver's own linear images of the format, made to be read, rendered to and
+/// written by shaders: the smallest power of two, from the texel's bytes on, that rounds a row to
+/// the image's: 256 on RADV and 128 on NVIDIA's driver, read from its records on the hosts,
+/// 2026-11-12; the texel's own bytes, 1 to 16, on ANV, which rounds a row to nothing more). The
+/// guest asks for a `Managed` texture of two copies by the same answer
+/// (`RGFX_FEATURE_EXT_MANAGED_TWO_COPIES`, `decode::managed`). The selector answers each format's
+/// own, as the format answers carry it ([`RgfxFormatAnswers::linear_alignment`]), and the SPI ones
+/// the largest of the formats a buffer backs. The Macs measured answer one value for every format,
+/// but a host GPU may ask more of larger texels: a Radeon RX 550 answers 256 bytes for texels of 1
+/// to 4 bytes, 512 for 8 and 1024 for 16 (read on 2026-11-12). With the largest for every format, a
+/// texture of smaller texels at its own alignment was nil: Geekbench's `MPSImageGaussianBlur`
+/// source on the RX 550, `RGBA8Unorm` rows of 7680 bytes over a buffer, against 1024. The guest's
+/// frameworks lay the rows of a texture over a buffer out at a multiple of the answer, and its
+/// device answers nil to one off it, as the 5300M's does (`RgfxBuffer.mm`): over a cold boot and a
+/// 15 s Safari scroll of a macOS 11.7.11 guest on a Radeon 780M, 1399 textures were shadows for
+/// their pitch with the device answering 16 (A8 rows of 64 and 128 bytes, a BGRA8 surface 463
+/// pixels wide at 1856), and 11 with it answering 512. A layout at the GPU's own pitch is one the
+/// runtime takes in place: on NVIDIA's driver only that pitch is (the tight row rounded up to 128),
+/// so rows at another multiple of 128, such as the tight row rounded up to 256, are the runtime's
+/// shadow.
 ///
 /// The answer moves only the layouts the guest's frameworks make by it. The device's tiled form
 /// (`newTiledTextureWithBytesNoCopy:` and a buffer's `newTiledTextureWithDescriptor:offset:

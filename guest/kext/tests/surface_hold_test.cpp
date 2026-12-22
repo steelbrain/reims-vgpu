@@ -116,11 +116,24 @@ int main()
 	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_RESUMED) ==
 	          (RGFX_GUEST_ARM64 ? 0u : RGFX_FEATURE_EXT_RESUMED),
 	      "the resume taken where offered, by the x86-64 kext alone");
+	// Managed textures of two copies where the create asks it (bit 9), taken where offered by both
+	// kexts: the bundle then asks it (rgfxManagedTwoCopiesKextWord). A host from before it, or one
+	// whose GPU has memory of its own, offers no bit 9, and is asked for none.
+	check(RGFX_FEATURE_EXT_MANAGED_TWO_COPIES == (1u << 9), "the two copies are bit 9");
+	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_MANAGED_TWO_COPIES) ==
+	          RGFX_FEATURE_EXT_MANAGED_TWO_COPIES,
+	      "the two copies taken where offered, by both kexts");
+	check((rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
+	                             RGFX_FEATURE_EXT_STOP_REQUEST | RGFX_FEATURE_EXT_QUEUE_COUNT |
+	                             RGFX_FEATURE_EXT_TEXTURE_CREATOR | RGFX_FEATURE_EXT_RESUMED) &
+	       RGFX_FEATURE_EXT_MANAGED_TWO_COPIES) == 0,
+	      "an older host's offer: no two copies taken");
 	check(rgfxDriverFeaturesExt(~0u) ==
 	          (RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
 	           (RGFX_GUEST_ARM64 ? 0u : RGFX_FEATURE_EXT_STOP_REQUEST) |
 	           RGFX_FEATURE_EXT_QUEUE_COUNT | RGFX_FEATURE_EXT_TEXTURE_CREATOR |
-	           (RGFX_GUEST_ARM64 ? 0u : RGFX_FEATURE_EXT_RESUMED)),
+	           (RGFX_GUEST_ARM64 ? 0u : RGFX_FEATURE_EXT_RESUMED) |
+	           RGFX_FEATURE_EXT_MANAGED_TWO_COPIES),
 	      "no unknown bit taken");
 	// Displays connected or not (bit 4): the x86-64 kext takes it only where BAR 5 maps the
 	// scanouts' whole span, where the displays after display 0 then scan out; the arm64e kext
@@ -176,6 +189,14 @@ int main()
 	check(rgfxCreatorKextWord(kRgfxKextFeaturePagesBlock | kRgfxKextFeatureTextureCreator,
 	                          RGFX_FEATURE_EXT_QUEUE_COUNT) == kRgfxKextFeaturePagesBlock,
 	      "not taken: no creator");
+	// And the two copies only where MANAGED_TWO_COPIES was taken.
+	check(rgfxManagedTwoCopiesKextWord(kRgfxKextFeaturePagesBlock,
+	                                   RGFX_FEATURE_EXT_MANAGED_TWO_COPIES) ==
+	          (kRgfxKextFeaturePagesBlock | kRgfxKextFeatureManagedTwoCopies),
+	      "taken: the two copies");
+	check(rgfxManagedTwoCopiesKextWord(kRgfxKextFeaturePagesBlock | kRgfxKextFeatureManagedTwoCopies,
+	                                   RGFX_FEATURE_EXT_TEXTURE_CREATOR) == kRgfxKextFeaturePagesBlock,
+	      "not taken: no two copies");
 
 	// The flag: a texture over a buffer, where the kext took the hold.
 	check(rgfxSubmitAnsweredAdmitted(RGFX_CMD_TEXTURE_FROM_BUFFER, true), "a texture over a buffer");

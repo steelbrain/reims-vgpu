@@ -4,6 +4,7 @@
  */
 
 #include "RgfxSerializer.hpp"
+#include "RgfxCaps.hpp"
 #include "RgfxLog.hpp"
 #include "RgfxLogOnce.hpp"
 
@@ -932,6 +933,11 @@ bool RgfxSerializer::bufferEscaped(RgfxObjId buffer, uint32_t kind)
 	msg.kind = kind;
 	uint64_t seqno = 0;
 	return postUnwaited(RGFX_CMD_BUFFER_ESCAPED, &msg, sizeof(msg), &seqno);
+}
+
+uint64_t RgfxSerializer::managedRowAnswer(uint32_t format) const
+{
+	return m_managedTwoCopies != nullptr ? m_managedTwoCopies->linearRowAlignment(format) : 0;
 }
 
 RgfxCreated RgfxSerializer::createManagedTexture(const RgfxTextureDescriptor &desc,

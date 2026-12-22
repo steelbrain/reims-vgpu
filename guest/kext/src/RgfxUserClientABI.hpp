@@ -599,6 +599,12 @@ enum {
 	// connection (kRgfxSharedEventUserClientType) where the feature word holds
 	// RGFX_FEATURE_SHARED_EVENT_NAMES too; the x86-64 and arm64e kexts.
 	kRgfxKextFeatureSharedEventTokens = 1 << 26,
+	// Submit's MANAGED_TEXTURE_CREATE that asks for two copies on a GPU that shares the CPU's
+	// memory (RGFX_MANAGED_TEXTURE_TWO_COPIES in its flags), which the bundle sends where the word
+	// holds it; set only where the kext took RGFX_FEATURE_EXT_MANAGED_TWO_COPIES in
+	// DRIVER_FEATURES_EXT (rgfxManagedTwoCopiesKextWord, RgfxSurfaceHold.hpp); the x86-64 and
+	// arm64e kexts.
+	kRgfxKextFeatureManagedTwoCopies = 1 << 27,
 };
 
 // Where a cached block's header holds its surface's CPU generation, a 64-bit count the kext

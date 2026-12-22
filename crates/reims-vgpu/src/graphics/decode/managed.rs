@@ -21,12 +21,21 @@
 //!   [`GraphicsDecoder::set_unified_memory`]): one copy, over the Shared buffer of its CPU copy,
 //!   where a texture over a buffer can have its shape ([`in_place_shape`]). Its range messages are
 //!   checked and order nothing more: the platform sees the bytes at each command buffer's commit.
-//! - **A texture on any other GPU**: two copies, as Metal keeps a discrete GPU's `Managed`
-//!   resources. The object the command buffers use is the platform's own `Managed` texture, and
-//!   its CPU copy is the guest's bytes, through the `Shared` buffer over them. A
-//!   `TEXTURE_REPLACE_REGION` is the platform's `replaceRegion:` from the bytes, carried out as a
-//!   range message (below), and `synchronizeTexture:slice:level:` and `synchronizeResource:`
-//!   copy the GPU's copy to the bytes where the blit encoder runs them
+//!   The GPU uses the bytes themselves only where the copy's rows, at multiples of 256 bytes, are
+//!   at the pitch it gives a linear image; anywhere else the platform's runtime keeps an image of
+//!   its own over them, copied whole from the bytes at every submission that uses the texture and
+//!   back after each that writes it. So a guest that took `RGFX_FEATURE_EXT_MANAGED_TWO_COPIES`,
+//!   offered where the GPU shares the CPU's memory alone, asks in the create for two copies of a
+//!   texture whose rows would lie so (`RGFX_MANAGED_TEXTURE_TWO_COPIES`, the bundle's
+//!   `rgfxManagedAsksTwoCopies`), and gets the next item's. The create alone says which it is: the
+//!   host asks its own answers nothing, so guest and host cannot disagree, and a texture made
+//!   again after a suspend is what it was.
+//! - **A texture on any other GPU, or one whose create asks it**: two copies, as Metal keeps a
+//!   discrete GPU's `Managed` resources. The object the command buffers use is the platform's own
+//!   `Managed` texture, and its CPU copy is the guest's bytes, through the `Shared` buffer over
+//!   them. A `TEXTURE_REPLACE_REGION` is the platform's `replaceRegion:` from the bytes, carried
+//!   out as a range message (below), and `synchronizeTexture:slice:level:` and
+//!   `synchronizeResource:` copy the GPU's copy to the bytes where the blit encoder runs them
 //!   ([`GraphicsDecoder::synchronize_managed`]), so the CPU sees it once the command buffer
 //!   completes.
 //!
@@ -48,14 +57,14 @@
 //! stays there: without it an upload (`replaceRegion:`) would be a staging blit the call waits for,
 //! as a `Shared` texture's is, 340 to 420 us a call on the lane where a `Managed` one's is 2 to 4
 //! (docs/graphics-kext/dgpu-oracle.md Q17). On a GPU that shares the CPU's memory the guest's CPU
-//! reads of such a texture (`getBytes:`) take its GPU copy, copied on the device: there Metal's
-//! CPU reads of a `Managed` texture see the GPU's writes with no synchronize (the Intel UHD 630
-//! and the M3, dgpu-oracle.md Q2). The bundle knows the shape alone ([`in_place_shape`], its
-//! `rgfxManagedLiesOverCopy`), so a texture of that shape whose texture over its buffer the
-//! platform refuses, two copies too, reads its CPU copy, as the last synchronize left it; that is
-//! counted, and logged, by the shape: a 2D array apart ([`MANAGED_2D_ARRAY_TWO_COPIES`]), as the
-//! Vulkan platform makes no texture over a buffer for any 2D array, and a 2D texture as a refusal
-//! ([`MANAGED_TEXTURE_TWO_COPIES`]).
+//! reads of such a texture (`getBytes:`) take its GPU copy, copied on the device: there Metal's CPU
+//! reads of a `Managed` texture see the GPU's writes with no synchronize (the Intel UHD 630 and the
+//! M3, dgpu-oracle.md Q2). The bundle knows what its create asked and the shape alone
+//! ([`in_place_shape`], its `rgfxManagedLiesOverCopy`), so a texture of that shape whose texture
+//! over its buffer the platform refuses, two copies too, reads its CPU copy, as the last
+//! synchronize left it; that is counted, and logged, by the shape: a 2D array apart
+//! ([`MANAGED_2D_ARRAY_TWO_COPIES`]), as the Vulkan platform makes no texture over a buffer for any
+//! 2D array, and a 2D texture as a refusal ([`MANAGED_TEXTURE_TWO_COPIES`]).
 //!
 //! **Where the platform refuses a buffer, or a texture's GPU copy**, the create is refused, as
 //! Metal's answers nil. Metal answers no `Managed` resource nil for want of the GPU's memory alone:
@@ -92,9 +101,10 @@ use reims_vgpu_graphics::managed::LinearLayout;
 use reims_vgpu_graphics::ops::RgfxUploadWritten;
 use reims_vgpu_graphics::region::Region;
 use reims_vgpu_graphics::wire::{
-    RGFX_MANAGED_BUFFER_ZERO_OFFSET, RGFX_MANAGED_TEXTURE_LINEAR, RgfxBufferDidModifyRange,
-    RgfxBufferManagedAtOffset, RgfxBufferOverHostMemory, RgfxManagedBufferCreate,
-    RgfxManagedBufferZero, RgfxManagedTextureCreate, RgfxTextureReplaceRegion,
+    RGFX_MANAGED_BUFFER_ZERO_OFFSET, RGFX_MANAGED_TEXTURE_LINEAR, RGFX_MANAGED_TEXTURE_TWO_COPIES,
+    RgfxBufferDidModifyRange, RgfxBufferManagedAtOffset, RgfxBufferOverHostMemory,
+    RgfxManagedBufferCreate, RgfxManagedBufferZero, RgfxManagedTextureCreate,
+    RgfxTextureReplaceRegion,
 };
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder};
@@ -316,6 +326,18 @@ fn in_place_shape(create: &RgfxManagedTextureCreate) -> bool {
         && shaped
         && d.mipmap_level_count == 1
         && d.sample_count <= 1
+}
+
+/// Whether `create` asks for two copies ([`RGFX_MANAGED_TEXTURE_TWO_COPIES`]).
+fn asks_two_copies(create: &RgfxManagedTextureCreate) -> bool {
+    create.flags & RGFX_MANAGED_TEXTURE_TWO_COPIES != 0
+}
+
+/// Whether a guest asks for two copies of the texture `create` names, on a GPU that shares the
+/// CPU's memory where `unified`: of a one-slice 2D texture that would lie over its CPU copy there,
+/// and of no other, which is two copies with no asking (the bundle's `rgfxManagedAsksTwoCopies`).
+fn may_ask_two_copies(create: &RgfxManagedTextureCreate, unified: bool) -> bool {
+    unified && create.desc.texture_type == TEXTURE_TYPE_2D && in_place_shape(create)
 }
 
 /// Counts an `UPLOADS_WRITTEN` record the host drops ([`UPLOADS_WRITTEN_DROPPED`]), and logs it
@@ -803,8 +825,10 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// `MANAGED_TEXTURE_CREATE`: over the CPU copy's buffer in place where the GPU shares the
-    /// CPU's memory and the platform makes a texture over a buffer of the shape, else the
-    /// platform's own `Managed` texture beside it, refused where the platform refuses that one.
+    /// CPU's memory, the create does not ask for two copies ([`RGFX_MANAGED_TEXTURE_TWO_COPIES`])
+    /// and the platform makes a texture over a buffer of the shape, else the platform's own
+    /// `Managed` texture beside it, refused where the platform refuses that one. Malformed for a
+    /// create that asks for two copies where no guest does ([`may_ask_two_copies`]).
     /// The CPU copy is the buffer's contents wherever they lie in the guest's memory
     /// ([`GuestBytes`]): over a block of the sender's, placed in a heap over one or over a pages
     /// block's guest RAM, or over a pages block's view. A bad reference for a CPU copy that is no
@@ -818,6 +842,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         let Some(m) = read::<RgfxManagedTextureCreate>(message) else {
             return Ok(Err(DecodeError::Malformed));
         };
+        if asks_two_copies(&m) && !may_ask_two_copies(&m, self.unified()) {
+            return Ok(Err(DecodeError::Malformed));
+        }
         // Read before the make, so a texture made as the device recovers counts as made before
         // it, and is filled again ([`Self::refill_managed`]).
         let made_at = device.recoveries();
@@ -869,7 +896,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 _ => cpu.new_texture(OnFault::Return, &descriptor, 0, level.bytes_per_row),
             }
         };
-        if self.unified() && in_place_shape(&m) {
+        if self.unified() && in_place_shape(&m) && !asks_two_copies(&m) {
             if let Some(texture) = in_place(self)? {
                 self.count_texture_pick(m.gpu_address);
                 let copy = (bytes, None, layout, made_at);
@@ -1278,6 +1305,27 @@ mod tests {
             cpu: u64,
             desc: RgfxTextureDescriptor,
         ) -> Result<(), DecodeError> {
+            self.texture_flagged(obj_id, cpu, desc, RGFX_MANAGED_TEXTURE_LINEAR)
+        }
+
+        /// [`Self::texture`], its create asking for two copies.
+        fn texture_of_two_copies(
+            &mut self,
+            obj_id: u64,
+            cpu: u64,
+            desc: RgfxTextureDescriptor,
+        ) -> Result<(), DecodeError> {
+            let flags = RGFX_MANAGED_TEXTURE_LINEAR | RGFX_MANAGED_TEXTURE_TWO_COPIES;
+            self.texture_flagged(obj_id, cpu, desc, flags)
+        }
+
+        fn texture_flagged(
+            &mut self,
+            obj_id: u64,
+            cpu: u64,
+            desc: RgfxTextureDescriptor,
+            flags: u32,
+        ) -> Result<(), DecodeError> {
             self.send(&RgfxManagedTextureCreate {
                 header: header(RGFX_CMD_MANAGED_TEXTURE_CREATE),
                 obj_id,
@@ -1287,7 +1335,7 @@ mod tests {
                 bytes_per_block: 4,
                 block_width: 1,
                 block_height: 1,
-                flags: RGFX_MANAGED_TEXTURE_LINEAR,
+                flags,
                 desc,
             })
         }
@@ -1963,16 +2011,23 @@ mod tests {
     /// After a recovery of the device, the first command buffer of the process fills each
     /// two-copy texture made before it again from its CPU copy, every level whole, before the
     /// buffer is begun on the platform; a texture made after the recovery, and every later buffer,
-    /// takes none, and a second recovery refills both textures again.
+    /// takes none, and a second recovery refills both textures again. On a GPU that shares the
+    /// CPU's memory too, a third texture there, two copies as its create asked, among them.
     #[test]
     fn a_recovery_fills_two_copy_textures_again_from_their_cpu_copies() {
+        for unified in [false, true] {
+            check_a_recovery_s_refills(unified);
+        }
+    }
+
+    fn check_a_recovery_s_refills(unified: bool) {
         use reims_vgpu_graphics::ops::{RGFX_COMMAND_BUFFER_OPS_OFFSET, RgfxCommandBuffer};
         use reims_vgpu_graphics::wire::RgfxQueueCreate;
         use reims_vgpu_graphics::wire::{RGFX_CMD_COMMAND_BUFFER, RGFX_CMD_QUEUE_CREATE};
         use reims_vgpu_vulkan::core::testkit::objects::CompleteOn;
 
         let replace = "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:";
-        let mut r = rig(false);
+        let mut r = rig(unified);
         let at = BLOCKS + 0x1_0000;
         let later = at + 0x2_0000;
         // 100x60 RGBA8, three levels: 42240 bytes, its levels at 0, 30720 and 38400.
@@ -2068,14 +2123,26 @@ mod tests {
             "one refill a recovery"
         );
 
+        // One level of 100x60, at rows of 512 bytes, beside one that lies over its CPU copy, which
+        // no recovery touches.
+        let asked = later + 0x2_0000;
+        if unified {
+            assert_eq!(r.buffer(24, asked, 30720, 0), Ok(()));
+            assert_eq!(r.texture_of_two_copies(25, 24, rgba(100, 60, 1)), Ok(()));
+            assert_eq!(r.buffer(26, asked + 0x1_0000, 30720, 0), Ok(()));
+            assert_eq!(r.texture(27, 26, rgba(100, 60, 1)), Ok(()));
+        }
         r.p.world().recover();
         let mut both = whole(&r, at);
         both.extend(whole(&r, later));
+        if unified {
+            both.extend(whole(&r, asked).into_iter().take(1));
+        }
         let mut got = refills(&begin(&mut r));
         let key = |args: &Vec<Arg>| format!("{args:?}");
         got.sort_by_key(key);
         both.sort_by_key(key);
-        assert_eq!(got, both, "a second recovery refills both textures");
+        assert_eq!(got, both, "a second recovery refills them all");
     }
 
     /// A `Managed` texture's CPU copy is its buffer's contents wherever they lie in the guest's
@@ -3187,6 +3254,112 @@ mod tests {
         );
     }
 
+    /// On a GPU that shares the CPU's memory a one-level 2D `Managed` texture whose create asks for
+    /// two copies is made as on a GPU of its own memory, with no ask of the platform for one over
+    /// its CPU copy: the platform's own `Managed` texture, which a replaced region uploads to from
+    /// the copy's bytes and a synchronize copies back to it. It is what the guest asked and no
+    /// refusal, so neither code of two copies on unified memory counts it; the same create that
+    /// does not ask lies over the copy.
+    #[test]
+    fn a_managed_texture_on_unified_memory_is_two_copies_where_its_create_asks_it() {
+        let counts = || {
+            [MANAGED_2D_ARRAY_TWO_COPIES, MANAGED_TEXTURE_TWO_COPIES].map(crate::platform::counted)
+        };
+        let before = counts();
+        let mut r = rig(true);
+        let at = BLOCKS + 0x1_0000;
+        // 258 x 9 RGBA8: 1032 bytes of texels a row, at 1280 in the copy.
+        let desc = rgba(258, 9, 1);
+        assert_eq!(r.buffer(20, at, 1280 * 9, 0), Ok(()));
+        let mark = r.p.call_log().mark();
+        assert_eq!(r.texture_of_two_copies(21, 20, desc), Ok(()));
+        assert_eq!(
+            made(r.p.call_log().sels_since(mark)),
+            ["newTextureWithDescriptor:"]
+        );
+        assert!(r.dec.managed_copy(21).unwrap().cpu.is_some());
+        assert_eq!(counts(), before, "what the guest asked, and no refusal");
+
+        let mark = r.p.call_log().mark();
+        assert_eq!(r.replaced(21, 0, 0, [2, 1, 0], [4, 3, 1]), Ok(()));
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].sel,
+            "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:"
+        );
+        let first = r.region.base() as usize + (at + 1280 + 8) as usize;
+        assert_eq!(
+            calls[0].args[1..],
+            [
+                Arg::U64(0),
+                Arg::U64(0),
+                Arg::Ptr(first),
+                Arg::U64(1280),
+                Arg::U64(0)
+            ]
+        );
+        let copy = "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:\
+                    destinationOffset:destinationBytesPerRow:destinationBytesPerImage:";
+        let mark = r.p.call_log().mark();
+        assert!(r.synchronize_texture(21, 0, 0).unwrap());
+        assert!(r.synchronize(21, RGFX_BLIT_RESOURCE_TEXTURE).unwrap());
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(calls.len(), 2);
+        for call in calls {
+            assert_eq!(call.sel, copy);
+            assert_eq!(call.args[0], r.obj(21));
+            assert_eq!(
+                call.args[5..],
+                [r.cpu_of(21), Arg::U64(0), Arg::U64(1280), Arg::U64(0)]
+            );
+        }
+
+        assert_eq!(r.buffer(30, at + 0x2_0000, 1280 * 9, 0), Ok(()));
+        let mark = r.p.call_log().mark();
+        assert_eq!(r.texture(31, 30, desc), Ok(()));
+        assert_eq!(
+            made(r.p.call_log().sels_since(mark)),
+            ["newTextureWithDescriptor:offset:bytesPerRow:"]
+        );
+        assert!(r.dec.managed_copy(31).unwrap().cpu.is_none());
+    }
+
+    /// A create that asks for two copies where no guest does is malformed, and makes nothing: on a
+    /// GPU of its own memory, where every `Managed` texture is two copies, and on unified memory
+    /// for a shape that lies over no CPU copy or that the guest asks nothing of (more levels, more
+    /// slices, a 2D array, a cube, a 3D texture), or a format it does not call linear.
+    #[test]
+    fn a_create_that_asks_for_two_copies_where_no_guest_does_is_malformed() {
+        let shape = |texture_type, array_length| RgfxTextureDescriptor {
+            texture_type,
+            array_length,
+            ..rgba(16, 16, 1)
+        };
+        let (linear, asks) = (RGFX_MANAGED_TEXTURE_LINEAR, RGFX_MANAGED_TEXTURE_TWO_COPIES);
+        let cases = [
+            (false, rgba(16, 16, 1), linear | asks),
+            (true, rgba(16, 16, 2), linear | asks),
+            (true, shape(2, 2), linear | asks),
+            (true, shape(3, 1), linear | asks),
+            (true, shape(3, 3), linear | asks),
+            (true, shape(5, 1), linear | asks),
+            (true, shape(7, 1), linear | asks),
+            (true, rgba(16, 16, 1), asks),
+        ];
+        for (unified, desc, flags) in cases {
+            let mut r = rig(unified);
+            assert_eq!(r.buffer(20, BLOCKS + 0x1_0000, 0x1_0000, 0), Ok(()));
+            let mark = r.p.call_log().mark();
+            let refused = r.texture_flagged(21, 20, desc, flags);
+            assert_eq!(refused, Err(DecodeError::Malformed), "{unified} {desc:?}");
+            assert!(made(r.p.call_log().sels_since(mark)).is_empty());
+            assert!(r.dec.named(21).is_none());
+            let kept = r.texture_flagged(21, 20, desc, flags & !asks);
+            assert_eq!(kept, Ok(()), "{unified} {desc:?}");
+        }
+    }
+
     /// On unified memory a one-level `Managed` 2D array asks the platform's linear SPI for a
     /// texture over its CPU copy, its slices at the layout's: rows of 256 bytes, each slice its
     /// rows' bytes after the one before. The Vulkan platform makes no linear 2D array and answers
@@ -3649,5 +3822,228 @@ mod tests {
             "a 2D array's two copies, no refusal"
         );
         check_managed_array_in_place(in_place, answers);
+    }
+
+    /// On the Vulkan platform on a GPU that shares the CPU's memory, the guest's rule for two
+    /// copies (`rgfxManagedAsksTwoCopies`) is the GPU's: of each pixel format, size and usage here,
+    /// a texture it asks for two copies of is one the GPU could not use in place over the copy's
+    /// rows of 256 bytes, and every other lies in place there. The texture shows what the guest's
+    /// `replaceRegion:` brought, its GPU's write reaches the CPU copy at a synchronize with the
+    /// bytes between the rows kept, and none of it copies a texture over a buffer (rt's
+    /// over-copies). How many are of each kind is printed: none asks where the GPU answers 256. On
+    /// a GPU of its own memory nothing is checked: its guests are not offered the feature.
+    #[test]
+    fn on_vulkan_a_managed_texture_is_two_copies_only_where_its_rows_are_not_the_gpu_s() {
+        use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
+        use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
+        use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+        use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
+
+        use crate::platform::ApiPlatform as _;
+        type Rt = reims_vgpu_vulkan::RtPlatform;
+
+        // The formats of a CPU copy a shader reads on every GPU the platform takes, with their
+        // texels' bytes: R8Unorm, RG8Unorm, R16Float, RGBA8Unorm, BGRA8Unorm, RGB10A2Unorm,
+        // R32Float, RGBA16Float, RGBA32Float.
+        const FORMATS: [(u32, u32); 9] = [
+            (10, 1),
+            (30, 2),
+            (25, 2),
+            (70, 4),
+            (80, 4),
+            (90, 4),
+            (55, 4),
+            (115, 8),
+            (125, 16),
+        ];
+        // ShaderRead; and ShaderWrite and RenderTarget; and PixelFormatView.
+        const USAGES: [u32; 3] = [0x1, 0x7, 0x17];
+        const SIZES: [(u32, u32); 6] = [(1, 1), (33, 17), (64, 64), (256, 5), (258, 60), (1024, 3)];
+
+        let platform = Rt::process();
+        let device = platform.metal_device(None).unwrap();
+        let identity = device.identity_caps();
+        if identity.flags.has_unified_memory != Some(true) {
+            eprintln!("managed two copies: the GPU's memory is its own: nothing to check");
+            return;
+        }
+        crate::graphics::reserve_guest_texture_ids(platform.as_ref(), &device, true);
+        let size = BLOCKS + 0x40_0000 + RGFX_CURSOR_SPAN;
+        let region = Arc::new(crate::platform::test_region(&*platform, size as usize));
+        let mut dec = GraphicsDecoder::<Rt>::new(Arc::clone(&platform), Arc::clone(&region));
+        dec.set_unified_memory(true);
+        dec.hold_resource_ids(0, 0);
+        let queue = device.new_command_queue().unwrap();
+        let at = BLOCKS + 0x1_0000;
+        let bytes_at = |offset: u64| region.base().wrapping_add((at + offset) as usize);
+        let send = |dec: &mut GraphicsDecoder<Rt>, bytes: &[u8], case: &str| {
+            assert_eq!(dec.decode(&device, bytes).unwrap(), Ok(()), "{case}");
+        };
+        let (mut in_place, mut two_copies, mut wrong) = (0, 0, Vec::new());
+        let mut next = 20;
+        for ((format, texel), usage, (w, h)) in FORMATS.into_iter().flat_map(|f| {
+            (USAGES.into_iter()).flat_map(move |u| SIZES.into_iter().map(move |s| (f, u, s)))
+        }) {
+            let answer = (identity.formats.iter())
+                .find(|a| a.format == u64::from(format))
+                .and_then(|a| a.linear_alignment)
+                .expect("a linear format's answer");
+            let tight = u64::from(w * texel);
+            let row = tight.next_multiple_of(256);
+            // As the guest asks (`rgfxManagedAsksTwoCopies`).
+            let asks = answer.is_power_of_two() && row != tight.next_multiple_of(answer);
+            let length = row * u64::from(h);
+            let (cpu, texture) = (next, next + 1);
+            next += 2;
+            let case = format!("format {format}, {w} x {h}, usage {usage:#x}, answer {answer}");
+            let buffer = RgfxBufferOverHostMemory {
+                header: header(RGFX_CMD_BUFFER_OVER_HOST_MEMORY),
+                obj_id: cpu,
+                region_offset: at,
+                length,
+                ..RgfxBufferOverHostMemory::default()
+            };
+            send(&mut dec, buffer.as_bytes(), &case);
+            let asked = if asks {
+                RGFX_MANAGED_TEXTURE_TWO_COPIES
+            } else {
+                0
+            };
+            let create = RgfxManagedTextureCreate {
+                header: header(RGFX_CMD_MANAGED_TEXTURE_CREATE),
+                obj_id: texture,
+                gpu_address: 0,
+                resource_id: 1,
+                cpu_buffer_obj_id: cpu,
+                bytes_per_block: texel,
+                block_width: 1,
+                block_height: 1,
+                flags: RGFX_MANAGED_TEXTURE_LINEAR | asked,
+                desc: RgfxTextureDescriptor {
+                    pixel_format: format,
+                    usage,
+                    ..rgba(w, h, 1)
+                },
+            };
+            // The copy's bytes, each its place's: no two rows alike.
+            let wrote: Vec<u8> = (0..length).map(|i| (i % 251) as u8).collect();
+            // SAFETY: inside the region's block the buffer lies over, which no command uses.
+            unsafe { std::ptr::copy_nonoverlapping(wrote.as_ptr(), bytes_at(0), wrote.len()) };
+            send(&mut dec, create.as_bytes(), &case);
+            assert_eq!(
+                dec.managed_copy(texture).unwrap().cpu.is_some(),
+                asks,
+                "{case}"
+            );
+            let replace = RgfxTextureReplaceRegion {
+                header: header(RGFX_CMD_TEXTURE_REPLACE_REGION),
+                obj_id: texture,
+                level: 0,
+                slice: 0,
+                origin: [0; 3],
+                size: [w, h, 1],
+            };
+            send(&mut dec, replace.as_bytes(), &case);
+            let mut over = texture_desc(&create.desc, create.resource_id);
+            over.resource_options = Some(0);
+            let descriptor = platform.texture_descriptor(&over);
+            let over_bytes = dec.require_buffer(cpu).unwrap();
+            let lies = over_bytes.texture_lies_in_place(&descriptor, 0, row) == Some(true);
+            if lies == asks {
+                wrong.push(case.clone());
+            }
+            *(if asks { &mut two_copies } else { &mut in_place }) += 1;
+            let Some(ObjHandle::Texture(t)) = dec.named(texture) else {
+                panic!("no texture: {case}");
+            };
+            // The texture read whole by the GPU, its last texel written there, and the guest's
+            // synchronizeResource: of it.
+            let shared = |length| {
+                (device.new_buffer_of_length(OnFault::Return, length, 0))
+                    .unwrap()
+                    .unwrap()
+            };
+            let (out, fill) = (shared(tight * u64::from(h)), shared(16));
+            // Bytes that are a texel of every format here: 0x3c3c is no NaN of a half.
+            // SAFETY: a Shared buffer's 16 bytes, which no command uses yet.
+            unsafe { std::ptr::write_bytes(fill.contents().as_ptr::<u8>(), 0x3c, 16) };
+            let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
+            let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+            for cmd in [
+                BlitCmd::CopyTextureToBuffer {
+                    source_texture: t,
+                    source_slice: 0,
+                    source_level: 0,
+                    source_origin: MtlOrigin::new(0, 0, 0),
+                    source_size: MtlSize::new(w.into(), h.into(), 1),
+                    destination_buffer: &out,
+                    destination_offset: 0,
+                    destination_bytes_per_row: tight,
+                    destination_bytes_per_image: tight * u64::from(h),
+                },
+                BlitCmd::CopyBufferToTexture {
+                    source_buffer: &fill,
+                    source_offset: 0,
+                    source_bytes_per_row: texel.into(),
+                    source_bytes_per_image: texel.into(),
+                    source_size: MtlSize::new(1, 1, 1),
+                    destination_texture: t,
+                    destination_slice: 0,
+                    destination_level: 0,
+                    destination_origin: MtlOrigin::new(u64::from(w) - 1, u64::from(h) - 1, 0),
+                },
+            ] {
+                e.encode(OnFault::Return, cmd).unwrap().go_on();
+            }
+            let synchronize = RgfxBlitOpSynchronizeResource {
+                resource_obj_id: texture,
+                resource_kind: RGFX_BLIT_RESOURCE_TEXTURE,
+                reserved_0c: 0,
+            };
+            let op = RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE;
+            let encoded = decode_op(op, synchronize.as_bytes(), &dec, &e, OnFault::Return);
+            assert!(encoded.unwrap(), "{case}");
+            e.encode(OnFault::Return, BlitCmd::EndEncoding)
+                .unwrap()
+                .go_on();
+            cb.commit(OnFault::Return).unwrap();
+            cb.wait_until_completed(OnFault::Return).unwrap();
+            assert!(cb.error().is_none(), "{case}: {:?}", cb.error());
+            let read = |from: *const u8, length: u64| {
+                // SAFETY: a buffer's bytes of that length, read after the blits completed.
+                unsafe { std::slice::from_raw_parts(from, length as usize) }.to_vec()
+            };
+            let texels = read(out.contents().as_ptr::<u8>(), tight * u64::from(h));
+            for (y, row_read) in texels.chunks_exact(tight as usize).enumerate() {
+                let from = y * row as usize;
+                let want = &wrote[from..from + tight as usize];
+                assert_eq!(row_read, want, "{case}, row {y}");
+            }
+            let mut want = wrote;
+            let last = (row * u64::from(h - 1) + tight - u64::from(texel)) as usize;
+            want[last..last + texel as usize].fill(0x3c);
+            assert!(
+                read(bytes_at(0), length) == want,
+                "{case}: the written texel alone"
+            );
+            for obj_id in [texture, cpu] {
+                let destroy = RgfxObjectDestroy {
+                    header: header(RGFX_CMD_OBJECT_DESTROY),
+                    obj_id,
+                };
+                send(&mut dec, destroy.as_bytes(), &case);
+            }
+        }
+        eprintln!("managed two copies: {in_place} textures in place, {two_copies} of two copies");
+        assert!(
+            wrong.is_empty(),
+            "the guest's rule is not the GPU's: {wrong:#?}"
+        );
+        let copies = reims_vgpu_vulkan::rt_platform::device::over_copy_counts_now().unwrap();
+        let copied: Vec<_> = copies.into_iter().filter(|&(_, n)| n > 0).collect();
+        assert!(
+            copied.is_empty(),
+            "a texture over a buffer copied: {copied:?}"
+        );
     }
 }

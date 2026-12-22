@@ -1235,8 +1235,9 @@ bool rgfxTexturePastLength(MTLTextureDescriptor *d, uint64_t maxLength)
 	RgfxBuffer *_managedCpu;
 	uint8_t *_managedBytes;
 	std::unique_ptr<RgfxManagedLayout> _managedLayout;
-	// A Managed texture the host keeps in two copies on a GPU that shares the CPU's memory: its
-	// getBytes: reads the GPU's copy on the device (rgfxManagedGetBytes:).
+	// A Managed texture the host keeps in two copies on a GPU that shares the CPU's memory, by its
+	// shape or as its create asked (rgfxManagedAsksTwoCopies): its getBytes: reads the GPU's copy
+	// on the device (rgfxManagedGetBytes:).
 	BOOL _managedReadsGpuCopy;
 	// The buffer a texture made over one lies in (kept), its offset and bytes per row, and the
 	// guest's creator that made it (an RGFX_TEXTURE_CREATOR_*; 0 for a texture over no buffer).
@@ -1327,10 +1328,15 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 			return nil;
 		}
 	}
+	// Two copies where the host's GPU could not use the copy's rows in place. The create says so,
+	// and the texture goes by what its create said.
+	const bool asksTwoCopies =
+	    rgfxManagedAsksTwoCopies(desc, block, serializer->managedRowAnswer(desc.pixel_format));
+	const uint32_t flags = (block.linear ? RGFX_MANAGED_TEXTURE_LINEAR : 0) |
+	                       (asksTwoCopies ? RGFX_MANAGED_TEXTURE_TWO_COPIES : 0);
 	RgfxCreated created = serializer->createManagedTexture(
-	    desc, [cpu rgfxObjId], block.bytes, block.width, block.height,
-	    block.linear ? RGFX_MANAGED_TEXTURE_LINEAR : 0, RgfxSerializer::kDefaultAddressAlign,
-	    rgfxTextureBytes(desc));
+	    desc, [cpu rgfxObjId], block.bytes, block.width, block.height, flags,
+	    RgfxSerializer::kDefaultAddressAlign, rgfxTextureBytes(desc));
 	if (created.resource_id == 0) {
 		return nil;
 	}
@@ -1347,7 +1353,7 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 		t->_managedBytes = bytes;
 		t->_managedLayout = std::move(layout);
 		t->_managedReadsGpuCopy =
-		    [device hasUnifiedMemory] && !rgfxManagedLiesOverCopy(desc, block);
+		    asksTwoCopies || ([device hasUnifiedMemory] && !rgfxManagedLiesOverCopy(desc, block));
 		[t rgfxTakeDescriptor:descriptor];
 	}
 	return t;
@@ -2943,7 +2949,8 @@ RGFX_RESOURCE_SPI
 // what getBytes: answers next). So a Managed one answers its CPU copy, laid out as
 // RgfxManagedLayout lays it, where getBytes: reads that copy and replaceRegion: writes it; a CPU
 // write there reaches the GPU's copy only where the host's texture lies over the copy itself (a
-// one-level 2D texture of a linear format on a GPU that shares the CPU's memory), and elsewhere
+// one-level 2D texture of a linear format on a GPU that shares the CPU's memory, whose rows the
+// GPU uses where the copy has them), and elsewhere
 // not, as nothing tells the host, the AMD's two copies' rule. One the host keeps in two copies on
 // a GPU that shares the CPU's memory reads its GPU copy at getBytes: (rgfxManagedGetBytes:), so a
 // write at its CPU copy would not be what getBytes: answers: NULL. A Shared one is NULL: the device
