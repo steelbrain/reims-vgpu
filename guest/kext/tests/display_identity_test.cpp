@@ -61,6 +61,12 @@ void edidBlock()
 			check(serial == ((0x5247u << 16) | (id + 1)), "the serial names the display", "edid");
 			check(b[17] == 36 && b[18] == 1 && b[19] == 4, "made in 2026, EDID 1.4", "edid");
 			check(b[20] == 0xa5 && b[24] == 0x04, "digital, 8 bits, sRGB the default", "edid");
+			// Red's and green's low bits, blue's and white's, then the high eight bits of red x,
+			// red y, green x, green y, blue x, blue y, white x and white y. An EDID that says
+			// sRGB is its default colour space gives sRGB's points: these ten bytes.
+			const uint8_t srgb[10] = {0xee, 0x91, 0xa3, 0x54, 0x4c,
+			                          0x99, 0x26, 0x0f, 0x50, 0x54};
+			check(std::memcmp(b + 25, srgb, 10) == 0, "sRGB's primaries and white", "edid");
 			for (int i = 35; i < 38; i++)
 				check(b[i] == 0, "no established timings", "edid");
 			for (int i = 38; i < 54; i++)

@@ -546,8 +546,8 @@ OSDictionary *colorPoint(RgfxDisplayChromaticity c)
 	OSDictionary *dict = OSDictionary::withCapacity(3);
 	if (!dict)
 		return nullptr;
-	putNumber(dict, "X", (c.x * 65536 + 500) / 1000);
-	putNumber(dict, "Y", (c.y * 65536 + 500) / 1000);
+	putNumber(dict, "X", (c.x * 65536 + 5000) / 10000);
+	putNumber(dict, "Y", (c.y * 65536 + 5000) / 10000);
 	putNumber(dict, "Gamma", 0x10000);
 	return dict;
 }

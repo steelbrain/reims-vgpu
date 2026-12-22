@@ -56,14 +56,15 @@ constexpr uint32_t rgfxDisplayMillimetres(uint32_t pixels, uint32_t scale120ths)
 	       (rgfxDisplayPixelsPerInch(scale120ths) * 10);
 }
 
-// sRGB's primaries and D65 white, the display's colours, in thousandths of CIE 1931 x and y.
+// sRGB's primaries and D65 white, the display's colours, in ten-thousandths of CIE 1931 x
+// and y, the digits sRGB gives its white in: 0.3127, 0.3290.
 struct RgfxDisplayChromaticity {
 	uint32_t x, y;
 };
-constexpr RgfxDisplayChromaticity kRgfxDisplayRed = {640, 330};
-constexpr RgfxDisplayChromaticity kRgfxDisplayGreen = {300, 600};
-constexpr RgfxDisplayChromaticity kRgfxDisplayBlue = {150, 60};
-constexpr RgfxDisplayChromaticity kRgfxDisplayWhite = {313, 329};
+constexpr RgfxDisplayChromaticity kRgfxDisplayRed = {6400, 3300};
+constexpr RgfxDisplayChromaticity kRgfxDisplayGreen = {3000, 6000};
+constexpr RgfxDisplayChromaticity kRgfxDisplayBlue = {1500, 600};
+constexpr RgfxDisplayChromaticity kRgfxDisplayWhite = {3127, 3290};
 
 // The x86-64 framebuffer's connection flags (IOFramebuffer's kConnectionFlags): built in
 // (IOGraphicsTypes.h's kIOConnectionBuiltIn), as a Mac's own panel is; the VM's window is the
@@ -90,10 +91,10 @@ constexpr uint32_t rgfxDisplayEdidCentimetres(uint32_t pixels, uint32_t scale120
 	return (rgfxDisplayMillimetres(pixels, scale120ths) + 5) / 10;
 }
 
-// One 10-bit chromaticity coordinate of the EDID, from thousandths.
-constexpr uint32_t rgfxEdidChroma(uint32_t thousandths)
+// One 10-bit chromaticity coordinate of the EDID, from ten-thousandths.
+constexpr uint32_t rgfxEdidChroma(uint32_t tenThousandths)
 {
-	return (thousandths * 1024 + 500) / 1000;
+	return (tenThousandths * 1024 + 5000) / 10000;
 }
 
 // The x86-64 framebuffer's EDID, one base block of 128 bytes: the identity, sRGB colour, the size
