@@ -80,10 +80,11 @@
 //! scheduling: posted at its take, it would need its ticket in the commit order there, as a
 //! `CB_SUBMITTED` there does, and a walk held on one of a process's queues would then hold up the
 //! process's other queues' commits ([`Begun::scheduled_at_take`]). A thread that waits for it to
-//! be scheduled asks for it (`SCHEDULED_ASK`), and where it would have got the record at its take
-//! had it asked for its `CB_SUBMITTED`, the ask posts it, its ticket issued first ([`Askable`]):
-//! then a held walk holds up the process's other queues' later commits, as after a `CB_SUBMITTED`,
-//! only once a thread waits for it. Metal makes such a buffer `Scheduled` within a fraction of a millisecond of its
+//! be scheduled asks for it (`SCHEDULED_ASK`), and where neither it nor a buffer before it on its
+//! queue that owes its record waits for an event or a deferred copy, the ask posts the records of
+//! those before it and then its own, each one's ticket issued first ([`Line::ask`]): then a held
+//! walk holds up the process's other queues' later commits, as after a `CB_SUBMITTED`, only once a
+//! thread waits for it or for a buffer behind it. Metal makes such a buffer `Scheduled` within a fraction of a millisecond of its
 //! commit, whatever its queue runs on the GPU before it: on the M3 Max (macOS 27) the scheduled
 //! handler of a buffer on an idle queue runs about 10 us after `commitAndWaitUntilSubmitted`
 //! returns, and behind a 120 ms buffer `waitUntilScheduled` returns in 0.1 ms; commit to the
@@ -477,8 +478,8 @@ type Records = (Option<Arc<Submitted>>, Arc<Scheduled>);
 pub(crate) struct Line {
     /// The committed buffers' records not seen posted, oldest first.
     line: Mutex<VecDeque<Records>>,
-    /// The begun buffers whose `CB_SCHEDULED` a waiting thread's ask may post ([`Askable`]),
-    /// oldest first, each until its record is posted, or it ends uncommitted.
+    /// The begun buffers that owe their `CB_SCHEDULED`, which a waiting thread's ask may post
+    /// ([`Self::ask`]), oldest first, each until its record is posted, or it ends uncommitted.
     asks: Mutex<VecDeque<Arc<Askable>>>,
     /// How many committed buffers of the queue that wait on the GPU for a buffer of another queue
     /// the platform has not yet taken.
@@ -534,11 +535,11 @@ impl Line {
         line.push_back((submitted, scheduled));
     }
 
-    /// Notes `askable`, a buffer just begun whose `CB_SCHEDULED` an ask may post, last in the
-    /// queue's order; those at the front whose records went, or that ended uncommitted, leave
-    /// first. A queue's records are posted in its order, so its asks close in it, but for a buffer
-    /// that ends uncommitted, which leaves once those before it have: an ask of one that closed
-    /// does nothing, here or gone ([`Askable::ask`]). Only the front is looked at: the retain over
+    /// Notes `askable`, a buffer just begun that owes its `CB_SCHEDULED`, last in the queue's
+    /// order; those at the front whose records went, or that ended uncommitted, leave first. A
+    /// queue's records are posted in its order, so its asks close in it, but for a buffer that
+    /// ends uncommitted, which leaves once those before it have: an ask of one that closed does
+    /// nothing, here or gone ([`Askable::ask`]). Only the front is looked at: the retain over
     /// every open ask, which took each one's lock (and its record's) on every begin, took 0.47 µs
     /// of a Super Resolution buffer's begin on the Iris Xe host (**measured** 2026-11-14, laps of
     /// the begin, gpre m3-max-31335).
@@ -556,12 +557,32 @@ impl Line {
         self.asks.lock().len()
     }
 
-    /// The buffer at `seqno`, `cb_obj_id`, where an ask may still post its `CB_SCHEDULED`.
-    fn asked(&self, seqno: u64, cb_obj_id: u64) -> Option<Arc<Askable>> {
-        let asks = self.asks.lock();
-        (asks.iter())
-            .find(|a| a.seqno == seqno && a.cb_obj_id == cb_obj_id)
-            .cloned()
+    /// A thread waits for the buffer at `seqno`, `cb_obj_id`, to be scheduled: posts the
+    /// `CB_SCHEDULED` of each buffer up to it in the queue's order that owes it, then its own, each
+    /// one's ticket in the commit order issued before its record is posted ([`Askable::ask`]). So
+    /// the queue's records keep their order, and a small buffer sent right behind one whose walk is
+    /// long, as WebKit's GPU process sends one that signals an event behind a frame's and waits for
+    /// the small one, does not wait for that walk.
+    ///
+    /// Where one of them waits, for an event or a deferred copy of a device cache, or was begun
+    /// behind one that did, and its record is still to come, the ask changes nothing: Metal
+    /// schedules neither that buffer nor one behind it until its wait is met.
+    fn ask(&self, seqno: u64, cb_obj_id: u64, sequencer: &Arc<super::sequencer::Sequencer>) {
+        let through: Vec<_> = {
+            let asks = self.asks.lock();
+            let Some(at) =
+                (asks.iter()).position(|a| a.seqno == seqno && a.cb_obj_id == cb_obj_id)
+            else {
+                return;
+            };
+            asks.iter().take(at + 1).cloned().collect()
+        };
+        if through.iter().any(|a| a.waits()) {
+            return;
+        }
+        for askable in through {
+            askable.ask(sequencer);
+        }
     }
 
     /// Posts, in commit order, the records of every buffer up to and including `last` (one
@@ -581,14 +602,14 @@ impl Line {
     }
 }
 
-/// A begun command buffer whose `CB_SCHEDULED` a thread of its process that waits for it to be
-/// scheduled may ask for (`SCHEDULED_ASK`, [`GraphicsDecoder::ask_scheduled`]): one that would get
-/// it at its take had it asked for its `CB_SUBMITTED` ([`Begun::askable`]). The ask posts it at
-/// once, its ticket in the commit order issued first and given back at its commit, as an answer at
-/// its take does: a buffer its process sends once the record is posted is committed after it.
-/// So a walk held on one of a process's queues holds up the process's other queues' commits only
-/// once a thread has asked to wait for it; until then the buffer keeps its record to its
-/// scheduling, holding none of them up.
+/// A begun command buffer that owes its `CB_SCHEDULED`, which a thread of its process that waits
+/// for it, or for a buffer behind it on its queue, to be scheduled may ask for (`SCHEDULED_ASK`,
+/// [`GraphicsDecoder::ask_scheduled`], [`Line::ask`]). The ask posts it at once, its ticket in the
+/// commit order issued first and given back at its commit, as an answer at its take does: a buffer
+/// its process sends once the record is posted is committed after it. So a walk held on one of a
+/// process's queues holds up the process's other queues' commits only once a thread has asked to
+/// wait for it or for one behind it; until then the buffer keeps its record to its scheduling,
+/// holding none of them up.
 pub(crate) struct Askable {
     /// Its message's seqno, and the guest's id of the buffer.
     seqno: u64,
@@ -601,15 +622,19 @@ pub(crate) struct Askable {
 
 /// Where an [`Askable`] buffer is.
 enum Asking {
+    /// It waited for an event or a deferred copy of a device cache as it was begun, or was behind
+    /// a buffer of its queue that did: its record goes at its scheduling, and no ask reaches it or
+    /// a buffer behind it before that ([`Line::ask`]).
+    Waits(Arc<Scheduled>),
     /// Begun and not yet committed, its record unposted.
     Begun(Arc<Scheduled>),
     /// Asked before its commit: its record posted, its ticket out until its commit. Nothing reads
     /// the ticket: it is held for its drop, which gives it back to the commit order where
     /// [`Askable::end`] leaves this state, at the buffer's commit or as it ends uncommitted.
     Asked { _ticket: Option<Ticket> },
-    /// Committed before an ask: an ask posts its record at once, with no ticket, as its commit
-    /// already has its place.
-    Committed(Arc<Scheduled>),
+    /// Its place in the commit order is taken, by its commit, or by the ticket issued as it was
+    /// answered its `CB_SUBMITTED` at its take: an ask posts its record at once, with no ticket.
+    Placed(Arc<Scheduled>),
     /// Ended: asked and committed, or never committed (its stand-in's completion stands for its
     /// record).
     Ended,
@@ -620,14 +645,20 @@ impl Askable {
     fn open(&self) -> bool {
         match &*self.state.lock() {
             Asking::Begun(_) | Asking::Asked { .. } => true,
-            Asking::Committed(scheduled) => !scheduled.is_posted(),
+            Asking::Waits(scheduled) | Asking::Placed(scheduled) => !scheduled.is_posted(),
             Asking::Ended => false,
         }
     }
 
-    /// A thread waits for it to be scheduled: before its commit, its ticket in the commit order
-    /// is issued, then its `CB_SCHEDULED` posted; after it, its record is posted. Once asked, or
-    /// once it ended, an ask does nothing.
+    /// Whether its record goes at its scheduling, which is still to come.
+    fn waits(&self) -> bool {
+        matches!(&*self.state.lock(), Asking::Waits(scheduled) if !scheduled.is_posted())
+    }
+
+    /// A thread waits for it, or for a buffer behind it on its queue, to be scheduled: where its
+    /// place in the commit order is still to be taken, its ticket is issued, then its
+    /// `CB_SCHEDULED` posted; where it is taken, its record is posted. Once asked, or once it
+    /// ended, an ask does nothing.
     fn ask(&self, sequencer: &Arc<super::sequencer::Sequencer>) {
         let scheduled = {
             let mut state = self.state.lock();
@@ -638,7 +669,7 @@ impl Askable {
                     };
                     scheduled
                 }
-                Asking::Committed(scheduled) => scheduled,
+                Asking::Placed(scheduled) => scheduled,
                 other => {
                     *state = other;
                     return;
@@ -653,7 +684,10 @@ impl Askable {
     fn end(&self, committed: bool) {
         let mut state = self.state.lock();
         let ended = match std::mem::replace(&mut *state, Asking::Ended) {
-            Asking::Begun(scheduled) if committed => Asking::Committed(scheduled),
+            waits @ Asking::Waits(_) if committed => waits,
+            Asking::Begun(scheduled) | Asking::Placed(scheduled) if committed => {
+                Asking::Placed(scheduled)
+            }
             _ => Asking::Ended,
         };
         *state = ended;
@@ -1073,14 +1107,21 @@ impl<P: Platform> Begun<P> {
         (self.scheduled.as_ref()).filter(|_| self.first && self.submitted_at_take().is_some())
     }
 
-    /// Its `CB_SCHEDULED`, where a thread that waits for it to be scheduled may ask for it there
-    /// and then (`SCHEDULED_ASK`, [`Askable`]): it would get it at its take had it asked for its
-    /// `CB_SUBMITTED` ([`Self::scheduled_at_take`]), and did not ask (one that did got it there,
-    /// or has a buffer before it on its queue that owes its own).
-    fn askable(&self) -> Option<&Arc<Scheduled>> {
-        (self.scheduled.as_ref())
-            .filter(|_| self.first && self.submitted.is_none())
-            .filter(|_| self.held.is_none() && !self.behind)
+    /// Where a thread's ask for its `CB_SCHEDULED` finds it ([`Askable`]): `None` where it gets the
+    /// record at its take ([`Self::scheduled_at_take`]), or has none to post.
+    fn asking(&self) -> Option<Asking> {
+        let scheduled = Arc::clone(self.scheduled.as_ref()?);
+        if self.scheduled_at_take().is_some() {
+            return None;
+        }
+        Some(if self.held.is_some() || self.behind {
+            Asking::Waits(scheduled)
+        } else if self.posts_at_take() {
+            // Its ticket is issued before its `CB_SUBMITTED` is posted there.
+            Asking::Placed(scheduled)
+        } else {
+            Asking::Begun(scheduled)
+        })
     }
 
     /// Whether it gets a record at its take ([`Self::post_at_take`]), so its ticket in the commit
@@ -1825,16 +1866,14 @@ impl<P: Platform> GraphicsDecoder<P> {
 
     /// A `SCHEDULED_ASK` on the ring of queue `queue_obj_id`, taken by its service thread: a
     /// thread of the queue's process waits for the queue's command buffer `cb_obj_id`, at
-    /// `cb_seqno`, to be scheduled. Where an ask may post its `CB_SCHEDULED` ([`Askable`]), it
-    /// does, once its ticket in the commit order is issued where it is not yet committed; any
-    /// other buffer is scheduled as it would have been.
+    /// `cb_seqno`, to be scheduled. Where neither it nor one before it on its queue still waits for
+    /// an event or a deferred copy, the records they owe are posted ([`Line::ask`]); any other
+    /// buffer is scheduled as it would have been.
     pub(crate) fn ask_scheduled(&self, queue_obj_id: u64, cb_seqno: u64, cb_obj_id: u64) {
         let Some(counts) = self.queue_counts(queue_obj_id) else {
             return;
         };
-        if let Some(askable) = counts.line.asked(cb_seqno, cb_obj_id) {
-            askable.ask(&self.shared.sequencer);
-        }
+        (counts.line).ask(cb_seqno, cb_obj_id, &self.shared.sequencer);
     }
 
     /// The command buffer's turn in the lane of the queue whose counts are `counts`
@@ -2451,14 +2490,14 @@ impl<P: Platform> GraphicsDecoder<P> {
             work_names,
             early_copy,
         };
-        // A thread of its process that waits for it to be scheduled may ask for its record from
-        // now, where it would have got it here had it asked for its `CB_SUBMITTED`.
-        if let Some(scheduled) = begun.askable() {
+        // A thread of its process that waits for it, or for a buffer behind it on its queue, to be
+        // scheduled may ask for its record from now.
+        if let Some(asking) = begun.asking() {
             let askable = Arc::new(Askable {
                 seqno: m.header.seqno,
                 cb_obj_id: m.cb_obj_id,
                 context: self.context,
-                state: Mutex::new(Asking::Begun(Arc::clone(scheduled))),
+                state: Mutex::new(asking),
             });
             counts.line.askable(Arc::clone(&askable));
             *self.asked.borrow_mut() = Some(askable);
@@ -9971,7 +10010,7 @@ mod tests {
         second.end(false);
         let _third = begin(3);
         assert_eq!(line.asks_kept(), 3, "the second waits behind the first");
-        line.asked(2, 102).expect("kept").ask(&sequencer);
+        second.ask(&sequencer);
         assert!(
             posted.lock().is_empty(),
             "an ask of the ended buffer posts nothing"
@@ -9985,9 +10024,16 @@ mod tests {
             2,
             "the first two left: the third and the fourth"
         );
-        assert!(line.asked(1, 101).is_none() && line.asked(2, 102).is_none());
         first.ask(&sequencer);
+        line.ask(1, 101, &sequencer);
+        line.ask(2, 102, &sequencer);
         assert_eq!(*posted.lock(), [101], "posted once");
+        line.ask(4, 104, &sequencer);
+        assert_eq!(
+            *posted.lock(),
+            [101, 103, 104],
+            "the third's goes with the fourth's, ahead of it"
+        );
     }
 
     /// A command buffer that asks for its `CB_SUBMITTED` gets it once, ahead of its

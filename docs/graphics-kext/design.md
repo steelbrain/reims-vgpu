@@ -7468,13 +7468,17 @@ carry out has no `CB_SCHEDULED`, and its `CB_COMPLETE` stands for both; so does 
 `SCHEDULED_ASK`: the bundle posts `SCHEDULED_ASK` (`RgfxScheduledAsk`, the buffer's `ObjId` and
 the seqno of its message; 32 bytes) on the buffer's queue's ring, after the buffer's message,
 once, unless the buffer is held as far as the process knows or is scheduled already. The queue's
-service thread takes the ask after its begin of the buffer. Where the buffer would have got its
-`CB_SCHEDULED` at its take had it asked for its `CB_SUBMITTED` (it waits for no event, follows
-no deferred copy of a device cache, is behind no buffer of its queue that waits for one, and
-found no buffer before it on its queue owing its `CB_SCHEDULED`), the host issues the buffer's
-ticket in the commit order, given back at its commit, and posts the record then, whether or not
-the walk is done; for a buffer already committed, the record goes at once with no ticket. Any
-other ask changes nothing. So a walk held on one of a process's queues holds up the commits of
+service thread takes the ask after its begin of the buffer. Where the buffer waits for no event,
+follows no deferred copy of a device cache and is behind no buffer of its queue that does and is
+not yet scheduled, the host posts the `CB_SCHEDULED` of each buffer before it on its queue that
+owes its own, in their order, and then the buffer's, whether or not their walks are done
+(`an_ask_schedules_the_buffers_before_it_on_its_queue_too`). Ahead of each record it issues that
+buffer's ticket in the commit order, given back at its commit; for a buffer already committed, or
+answered its `CB_SUBMITTED` at its take, the record goes with no ticket of its own. Any other ask
+changes nothing (`an_ask_behind_a_buffer_that_waits_changes_nothing`). Before it posted those of
+the buffers before it, a buffer sent behind one with a long walk got its record only once that
+walk was done: WebKit's GPU process sends a small buffer that signals an event behind each frame's
+and waits for the small one, about 18 ms a frame of a WebGL page with 30,000 draws. So a walk held on one of a process's queues holds up the commits of
 its other queues only for buffers sent once a thread has asked to wait for it, as after a
 `CB_SUBMITTED` at its take
 (`a_held_walk_holds_up_its_process_s_other_queues_only_once_waited_for`). Without the ask,

@@ -1663,8 +1663,9 @@ pub struct GraphicsDecoder<P: Platform> {
     /// The command buffer's ticket in the commit order, where it was answered at its take; given
     /// back with the handle, after its commit or its stand-in's.
     ticket: RefCell<Option<Ticket>>,
-    /// The command buffer, where a thread that waits for it to be scheduled may ask for its
-    /// `CB_SCHEDULED` ([`cmdbuf::Askable`]), from its begin to its commit, or the handle's end.
+    /// The command buffer, where it owes its `CB_SCHEDULED`, which a thread that waits for it or
+    /// for one behind it to be scheduled may ask for ([`cmdbuf::Askable`]), from its begin to its
+    /// commit, or the handle's end.
     asked: RefCell<Option<Arc<cmdbuf::Askable>>>,
     /// The command buffer's turn in its queue's lane ([`lane`]), from its begin; it passes with
     /// the handle, once the buffer's commit, stand-in or failure is done.

@@ -5406,6 +5406,197 @@ fn an_ask_of_a_buffer_that_waits_for_an_event_changes_nothing() {
     assert_eq!(held.scheduled, [(1, 100), (2, 101)]);
 }
 
+/// An ask of a command buffer behind others of its queue that owe their `CB_SCHEDULED` posts
+/// theirs first, in the queue's order, then its own: with the first one's walk held inside the
+/// platform's draw, both records come before either buffer is committed, and none of a buffer
+/// behind them, which no thread waits for. A buffer of the process's other queue sent after the
+/// records is committed after both, and each buffer completes in its queue's order
+#[test]
+fn an_ask_schedules_the_buffers_before_it_on_its_queue_too() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, platform, _guest, [mut held, mut beside, _]) =
+        two_processes_taking(&raised, RGFX_FEATURE_SCHEDULED_ASK);
+    walk_on_lanes(&device);
+    let draw = hold_next_draw(&platform);
+    let commits = platform.call_log().count("commit");
+    held.send(
+        &device,
+        at_seqno(
+            render_command_buffer(obj(1, 1), 100, obj(1, 11), obj(1, 20)),
+            1,
+        ),
+    );
+    assert!(
+        draw.reached(Duration::from_secs(3)),
+        "the walk did not reach its draw"
+    );
+    for (cb, seqno) in [(101, 2), (102, 3)] {
+        let small = sampler_command_buffer(obj(1, 1), cb, obj(1, 4));
+        held.send(&device, at_seqno(small, seqno));
+    }
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(
+        !held.has_event() && held.scheduled.is_empty(),
+        "scheduled before the ask"
+    );
+    held.send(&device, scheduled_ask(101, 2, 4));
+    assert!(
+        scheduled_comes(&mut held, (2, 101)),
+        "no CB_SCHEDULED at the ask, behind a buffer that owes its own"
+    );
+    assert_eq!(held.scheduled, [(1, 100), (2, 101)], "the queue's order");
+
+    // Sent after the records: answered, and committed only after both buffers.
+    beside.send(&device, at_seqno(asking(obj(1, 2), 300), 1));
+    assert_eq!(
+        ring_events(&platform, &mut beside, 1),
+        [(RGFX_EVT_CB_SUBMITTED, 300, 0)]
+    );
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(
+        platform.call_log().count("commit"),
+        commits,
+        "a buffer was committed before the held one"
+    );
+
+    draw.open();
+    assert_eq!(
+        ring_events(&platform, &mut held, 5),
+        [
+            (RGFX_EVT_EVENT_SIGNALLED, obj(1, 20), 4),
+            (RGFX_EVT_EVENT_SIGNALLED, obj(1, 20), 5),
+            (RGFX_EVT_CB_COMPLETE, 100, u64::from(RGFX_CB_OK)),
+            (RGFX_EVT_CB_COMPLETE, 101, u64::from(RGFX_CB_OK)),
+            (RGFX_EVT_CB_COMPLETE, 102, u64::from(RGFX_CB_OK)),
+        ]
+    );
+    assert_eq!(
+        ring_events(&platform, &mut beside, 1),
+        [(RGFX_EVT_CB_COMPLETE, 300, u64::from(RGFX_CB_OK))]
+    );
+    assert_eq!(
+        held.scheduled,
+        [(1, 100), (2, 101), (3, 102)],
+        "a record posted twice, or out of the queue's order"
+    );
+}
+
+/// An ask of a buffer behind one of its queue that waits for an event changes nothing, whatever
+/// comes before that one: no record goes, and no ticket is out, so the process's other queue is
+/// not held up behind the first buffer's held walk, and a buffer of it that signals the event is
+/// committed and completed meanwhile. An ask of the first buffer, which waits for nothing, posts
+/// its record alone
+#[test]
+fn an_ask_behind_a_buffer_that_waits_changes_nothing() {
+    use reims_vgpu_graphics::ops::{RGFX_OP_SIGNAL_EVENT, RGFX_OP_WAIT_EVENT, RgfxOpEvent};
+
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, platform, mut guest, [mut held, mut beside, _]) =
+        two_processes_taking(&raised, RGFX_FEATURE_SCHEDULED_ASK);
+    guest.send(&device, shared_event_create(obj(1, 21), 0));
+    // Answered behind the event's create.
+    assert_eq!(
+        sampler_answered(&device, &mut guest, obj(1, 5)),
+        RGFX_STATUS_OK
+    );
+    walk_on_lanes(&device);
+    let draw = hold_next_draw(&platform);
+    held.send(
+        &device,
+        at_seqno(
+            render_command_buffer(obj(1, 1), 100, obj(1, 11), obj(1, 20)),
+            1,
+        ),
+    );
+    assert!(
+        draw.reached(Duration::from_secs(3)),
+        "the walk did not reach its draw"
+    );
+    let shared = RgfxOpEvent {
+        event_obj_id: obj(1, 21),
+        value: 1,
+    };
+    let waits = command_buffer_of(obj(1, 1), 101, &[(RGFX_OP_WAIT_EVENT, shared.as_bytes())]);
+    held.send(&device, at_seqno(waits, 2));
+    let small = sampler_command_buffer(obj(1, 1), 102, obj(1, 4));
+    held.send(&device, at_seqno(small, 3));
+    held.send(&device, scheduled_ask(102, 3, 4));
+    held.send(&device, scheduled_ask(101, 2, 5));
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(
+        !held.has_event() && held.scheduled.is_empty(),
+        "an ask posted a record of a buffer that waits, or of one behind it"
+    );
+
+    // The other queue's buffer that signals the event: not held up by the asks.
+    let signals = [(RGFX_OP_SIGNAL_EVENT, shared.as_bytes())];
+    beside.send(
+        &device,
+        at_seqno(command_buffer_of(obj(1, 2), 300, &signals), 1),
+    );
+    assert_eq!(
+        ring_events(&platform, &mut beside, 2),
+        [
+            (RGFX_EVT_EVENT_SIGNALLED, obj(1, 21), 1),
+            (RGFX_EVT_CB_COMPLETE, 300, u64::from(RGFX_CB_OK)),
+        ]
+    );
+    assert!(held.scheduled.is_empty());
+    held.send(&device, scheduled_ask(100, 1, 6));
+    assert!(
+        scheduled_comes(&mut held, (1, 100)),
+        "no CB_SCHEDULED at the ask"
+    );
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(!held.has_event());
+    assert_eq!(held.scheduled, [(1, 100)]);
+
+    draw.open();
+    assert_eq!(
+        ring_events(&platform, &mut held, 5)[2..],
+        [
+            (RGFX_EVT_CB_COMPLETE, 100, u64::from(RGFX_CB_OK)),
+            (RGFX_EVT_CB_COMPLETE, 101, u64::from(RGFX_CB_OK)),
+            (RGFX_EVT_CB_COMPLETE, 102, u64::from(RGFX_CB_OK)),
+        ]
+    );
+    assert_eq!(held.scheduled, [(1, 100), (2, 101), (3, 102)]);
+}
+
+/// A command buffer scheduled at an ask of one behind it, whose walk then fails, still completes
+/// with its failure, in its queue's order, and the one behind it as it would have
+#[test]
+fn a_buffer_scheduled_at_an_ask_behind_it_still_reports_its_failure() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, platform, _guest, [mut held, _, _]) =
+        two_processes_taking(&raised, RGFX_FEATURE_SCHEDULED_ASK);
+    walk_on_lanes(&device);
+    let gate = WalkGate::on(&device);
+    // It binds a sampler its process does not hold.
+    let fails = sampler_command_buffer(obj(1, 1), 100, obj(1, 9));
+    held.send(&device, at_seqno(fails, 1));
+    assert!(gate.reached(), "the walk did not start");
+    let small = sampler_command_buffer(obj(1, 1), 101, obj(1, 4));
+    held.send(&device, at_seqno(small, 2));
+    held.send(&device, scheduled_ask(101, 2, 3));
+    assert!(
+        scheduled_comes(&mut held, (2, 101)),
+        "no CB_SCHEDULED at the ask"
+    );
+    gate.open();
+    let ends = ring_events(&platform, &mut held, 2);
+    assert_eq!(
+        (ends[0].0, ends[0].1, ends[1]),
+        (
+            RGFX_EVT_CB_COMPLETE,
+            100,
+            (RGFX_EVT_CB_COMPLETE, 101, u64::from(RGFX_CB_OK))
+        )
+    );
+    assert_ne!(ends[0].2, u64::from(RGFX_CB_OK), "its failure");
+    assert_eq!(held.scheduled, [(1, 100), (2, 101)]);
+}
+
 /// A command buffer answered its `CB_SUBMITTED` whose walk is held inside the platform's draw
 /// holds up no other queue's take or begin, and only the commits of its own process's buffers
 /// begun after its answer, which come after it ([`decode::sequencer`]): with the draw held,
