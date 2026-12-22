@@ -103,6 +103,16 @@ const GIVE_UP_WAIT: Duration = Duration::from_secs(5);
 /// How long a suspend that lost its QEMU waits to see it ended.
 const END_WAIT: Duration = Duration::from_secs(20);
 
+/// How long a suspend tries again where what refuses it can pass by itself ([`while_it_passes`]).
+const PASSING: Duration = Duration::from_secs(10);
+
+/// The pause between two of its tries, while the guest runs on.
+const PASSING_LOOK: Duration = Duration::from_millis(500);
+
+/// What the device's refusals that can pass by themselves say: an app's graphics memory, which the
+/// guest may be about to let go, and a library still being sent.
+const CAN_PASS: [&str; 2] = ["an app uses graphics memory", "again in a moment"];
+
 /// How long a suspend that a forced stop gave up waits to see the stop end QEMU: longer than the
 /// stop's own waits ([`runtime::stop`]).
 fn turn_off_wait() -> Duration {
@@ -462,7 +472,8 @@ pub fn suspend(
              lets it run on"
         );
     }
-    refuse_now(&mut q, name)?;
+    let mut until = None;
+    while_it_passes(&mut until, cancel, progress, |_| refuse_now(&mut q, name))?;
     let tsc_frequency = tsc_frequency(&mut q)?;
     for left in [PART, USED] {
         let _ = std::fs::remove_dir_all(vm.dir.join(left));
@@ -482,7 +493,12 @@ pub fn suspend(
 
     let taken = crate::usb::take_out(&mut q);
     let gone = || runtime::wait_gone(pid, END_WAIT);
-    if let Err(mut e) = taken.and_then(|()| save(&mut q, vm, record, progress, cancel, &gone)) {
+    let answer = taken.and_then(|()| {
+        while_it_passes(&mut until, cancel, progress, |progress| {
+            save(&mut q, vm, record.clone(), progress, cancel, &gone)
+        })
+    });
+    if let Err(mut e) = answer {
         if e.is::<GivenUp>() {
             progress("a forced stop gave its save up: waiting for it to turn off");
             // QMP serves one client, and the stop asks QEMU to quit there.
@@ -630,6 +646,38 @@ fn refuse_now(q: &mut Qmp, name: &str) -> Result<()> {
     match said.as_str().unwrap_or_default() {
         "" => Ok(()),
         why => Err(runs_on_for(name, &why.replace("the VM", name))),
+    }
+}
+
+/// `ask`'s answer, asked again where its refusal is one that can pass by itself ([`CAN_PASS`]), the
+/// guest running on in between: until `until`, which the first such refusal of a suspend sets
+/// [`PASSING`] ahead, and says so. `cancel` ends it with the refusal.
+fn while_it_passes(
+    until: &mut Option<Instant>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&str),
+    mut ask: impl FnMut(&mut dyn FnMut(&str)) -> Result<()>,
+) -> Result<()> {
+    loop {
+        let Err(e) = ask(progress) else {
+            return Ok(());
+        };
+        let why = format!("{e:#}");
+        if !CAN_PASS.iter().any(|words| why.contains(words)) || cancel.load(Ordering::SeqCst) {
+            return Err(e);
+        }
+        let first = until.is_none();
+        if Instant::now() >= *until.get_or_insert_with(|| Instant::now() + PASSING) {
+            return Err(e);
+        }
+        if first {
+            progress(&format!(
+                "an app is using graphics memory that can't be saved yet: trying again for up to \
+                 {} seconds",
+                PASSING.as_secs()
+            ));
+        }
+        std::thread::sleep(PASSING_LOOK);
     }
 }
 

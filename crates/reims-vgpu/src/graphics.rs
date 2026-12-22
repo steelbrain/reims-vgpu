@@ -2516,6 +2516,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             return Ok(());
         }
         // What the VM's user can do about it comes first, and what the guest holds after it.
+        // `reims-ctl suspend` asks again for a while where it reads the first or the last of these
+        // (its `CAN_PASS`): what an app holds may be about to go.
         let held = objects > 0 || lost > 0 || surfaces > 0;
         let user = if !held {
             "an app is still loading its graphics: suspend the VM again in a moment"
