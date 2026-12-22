@@ -146,6 +146,7 @@ virtio device (`d151bcd9`, upstream's `b501f21312`).
 | the console's surface is the library's frame of the display (`rvg_graphics_device_display_frame_at`), memory the GPU copies the display into, and the console flips to a new one at each frame the display changed; before, each update copied the frame twice on the CPU, once under the BQL, changed or not ("The reims-graphics device", below) | `2926bb35` |
 | QEMU's VNC server lets its encoding jobs run on across a flip to a surface of the same size and format, where it aborted each and waited for it on the main loop | `a7360e62` |
 | QEMU's SPICE display asks its console for no update while no client has a display channel open, where it asked every 30 ms | `da4e1b0b` |
+| QEMU's VNC display lets go of the console's surface as it goes: at the quit of a paused VM it goes before the device, whose release waits for each of its frames | `f4cc0f9a` |
 | a screendump waits for the console's read of the display at most 3 s from the read's start, then is answered with what the console shows, so QMP goes on while the GPU never answers the read | `fa600694` |
 | the device's realize warns where BAR 2 would get no address: on a PC machine with RAM at 1 GiB ("The reims-graphics device", below) | `b7d7fdaf` |
 | the window opens at the `resolution` property's size, 1920x1080 without it | `9bf62d84` |
@@ -584,8 +585,10 @@ is its transport:
   update has a new frame, as the guest writes it with no command. So QMP's
   `screendump` of head i saves display i's frame (head 0 by default). One read
   of a display runs at a time; an update that comes while one is under way is
-  done with it. The read waits for its draw on the GPU, never under the BQL, and the guest sees nothing
-  of it. A `screendump` answers once the read is done, and QMP runs its
+  done with it. The read waits for its draw on the GPU, never under the BQL,
+  and the guest sees nothing of it. QEMU's D-Bus display, which mapped the
+  console's one surface before, takes each changed frame whole over the bus.
+  A `screendump` answers once the read is done, and QMP runs its
   commands one at a time, on every monitor, so none answers meanwhile; HMP's
   do. A read still under way 3 s after its start is late: a `screendump`
   waiting for it is answered then with what the console shows, the frame of
