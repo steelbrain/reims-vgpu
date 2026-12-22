@@ -5085,7 +5085,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     other => Err(format!("{other:?}").into()),
                 }
             }
-            RGFX_CMD_FUNCTION_HANDLE_CREATE => {
+            RGFX_CMD_FUNCTION_HANDLE_CREATE | RGFX_CMD_FUNCTION_TABLE_CREATE => {
                 match refusing(|| decoder.function_pointer_state(message)) {
                     Ok(Some(state)) if state.status == RGFX_STATUS_OK => Ok(()),
                     other => Err(format!("{other:?}").into()),

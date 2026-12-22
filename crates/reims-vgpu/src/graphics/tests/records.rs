@@ -1604,15 +1604,12 @@ impl Churn {
                 }
             }
             6 | 7 => {
-                // The region's blocks are no longer the process's, whatever the answer.
+                // The region's blocks are no longer the process's, whatever the answer. This guest
+                // grants one again that the device kept, which macOS's kernel never does.
                 let n = self.pick(CHURNED.len() as u64) as usize;
                 if std::mem::take(&mut self.region[n]) {
                     let size = if n < 2 { SURFACE_BLOCK_SIZE } else { 0x1_0000 };
-                    let kept = self.vm.answered(block_release(1, CHURNED[n], size));
-                    // A block kept is granted to nobody again.
-                    if kept != RGFX_STATUS_OK {
-                        self.region[n] = false;
-                    }
+                    self.vm.answered(block_release(1, CHURNED[n], size));
                 }
             }
             8 | 9 => {
