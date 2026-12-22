@@ -198,44 +198,38 @@ fn a_null_device_is_an_invalid_argument_to_the_unquiesce() {
     assert_eq!(answer, RVG_ERR_INVALID_ARGUMENT);
 }
 
-/// A NULL device is RVG_ERR_INVALID_ARGUMENT from `rvg_graphics_device_snapshot_save`, which then
-/// writes neither out-parameter
+/// A NULL device, and a NULL function, is RVG_ERR_INVALID_ARGUMENT from
+/// `rvg_graphics_device_snapshot_save`, which then writes nothing
 #[test]
 fn a_null_device_is_an_invalid_argument_to_the_snapshot_save() {
-    let mut data = std::ptr::null_mut();
-    let mut len = 7;
-    // SAFETY: a NULL device, which it takes, and live out-parameters.
-    let answer = unsafe {
-        rvg_graphics_device_snapshot_save(
-            std::ptr::null_mut(),
-            &mut data,
-            &mut len,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    assert_eq!(
-        (answer, data.is_null(), len),
-        (RVG_ERR_INVALID_ARGUMENT, true, 7)
-    );
+    unsafe extern "C-unwind" fn write(_: *mut c_void, _: *const u8, _: usize) -> bool {
+        unreachable!("a refused save writes nothing");
+    }
+    let null = std::ptr::null_mut();
+    for write in [Some(write as unsafe extern "C-unwind" fn(_, _, _) -> _), None] {
+        // SAFETY: a NULL device, which it takes, and a function that takes any context.
+        let answer = unsafe {
+            rvg_graphics_device_snapshot_save(null, write, null.cast(), null.cast(), 0)
+        };
+        assert_eq!(answer, RVG_ERR_INVALID_ARGUMENT);
+    }
 }
 
-/// A NULL device is RVG_ERR_INVALID_ARGUMENT from `rvg_graphics_device_snapshot_load`, as the
-/// header's preamble says for every function that answers a status
+/// A NULL device, and a NULL function, is RVG_ERR_INVALID_ARGUMENT from
+/// `rvg_graphics_device_snapshot_load`, which then reads nothing
 #[test]
 fn a_null_device_is_an_invalid_argument_to_the_snapshot_load() {
-    let bytes = [0u8; 8];
-    // SAFETY: a NULL device, which it takes, and 8 readable bytes.
-    let answer = unsafe {
-        rvg_graphics_device_snapshot_load(
-            std::ptr::null_mut(),
-            bytes.as_ptr(),
-            bytes.len(),
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    assert_eq!(answer, RVG_ERR_INVALID_ARGUMENT);
+    unsafe extern "C-unwind" fn read(_: *mut c_void, _: *mut u8, _: usize) -> bool {
+        unreachable!("a refused load reads nothing");
+    }
+    let null = std::ptr::null_mut();
+    for read in [Some(read as unsafe extern "C-unwind" fn(_, _, _) -> _), None] {
+        // SAFETY: a NULL device, which it takes, and a function that takes any context.
+        let answer = unsafe {
+            rvg_graphics_device_snapshot_load(null, read, null.cast(), null.cast(), 0)
+        };
+        assert_eq!(answer, RVG_ERR_INVALID_ARGUMENT);
+    }
 }
 
 /// A refusal's reason is written with its NUL in the room the host gives, cut between

@@ -37,6 +37,7 @@ mod refused;
 #[cfg(test)]
 mod rt_test_end;
 pub mod singleton;
+mod snapshot_bytes;
 mod trail;
 mod video;
 mod window;
@@ -57,6 +58,7 @@ pub use pool::{BLOCK_LEN, PIECE_ALIGN, PoolAddFn, PoolConfig, PoolRemoveFn, RELE
 pub use refused::Refused;
 pub use reims_vgpu_graphics::RawDoorbell;
 pub use reims_vgpu_vulkan::RtPlatform;
+pub use snapshot_bytes::{SnapshotRead, SnapshotWrite};
 
 /// The platform every handle is made on: `RtPlatform`, over metal2vulkan-runtime.
 pub type DefaultPlatform = RtPlatform;

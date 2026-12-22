@@ -221,6 +221,9 @@
 // An arm64 guest.
 #define RVG_GUEST_ARCH_ARM64 1
 
+// The most bytes a refusal's reason takes with its NUL ([`rvg_graphics_device_quiesce`]'s `why`).
+#define RVG_WHY_LENGTH 1024
+
 // The PCI vendor ID the Wi-Fi device presents; the host gives its device ID
 // (RvgWirelessDeviceConfig).
 #define RVG_WIRELESS_PCI_VENDOR_ID 5348
@@ -942,6 +945,24 @@ typedef struct {
   uint32_t connected_displays;
 } RvgGraphicsDeviceConfig;
 
+// `write(ctx, data, length)`: take the next `length` bytes of a snapshot, at `data`, which the
+// library may use again once the call returns. Return false where the host takes no more (its
+// file failed or its disk is full): the save then ends, refused, with no further call.
+//
+// Thread: the one that called rvg_graphics_device_snapshot_save, inside that call, with no lock
+// of the library's held that a callback waits for. It may block. May call: nothing of the
+// library's.
+typedef bool (*RvgSnapshotWriteFn)(void *ctx, const uint8_t *data, size_t length);
+
+// `read(ctx, data, length)`: fill the `length` bytes at `data` with a snapshot's next bytes, in
+// the order `write` was given them. Return false where there are no such many more: the load then
+// ends, refused, with no further call.
+//
+// Thread: the one that called rvg_graphics_device_snapshot_load, inside that call, as `write` is
+// called. It must return on the thread's own stack before anything else runs on the thread (in
+// QEMU, a coroutine that calls the load must not yield in it).
+typedef bool (*RvgSnapshotReadFn)(void *ctx, uint8_t *data, size_t length);
+
 // `dma_read(ctx, address, buf, len)`: read `len` bytes of guest memory at guest physical
 // `address` into `buf`, as the device's DMA (QEMU: pci_dma_read, which honours bus mastering).
 // Return false where the guest memory refused; the device then reads zeros there. Called on the
@@ -1462,8 +1483,9 @@ RvgStatus rvg_graphics_device_snapshot_check(const RvgGraphicsDevice *device,
 // are still busy after 5 s, or a surface cache could not be written back.
 //
 // `why`, where it is not NULL, takes the reason of a refusal in words, for the host to show its
-// user: UTF-8 with a NUL, as much of it as fits `why_length` bytes, 1024 of which hold most. It is
-// the empty string where the call refuses for no reason of the device's, or succeeds.
+// user: UTF-8 with a NUL, as much of it as fits `why_length` bytes and RVG_WHY_LENGTH. It is for
+// people to read, not for the host to parse, and names nothing of the guest's: its words change.
+// It is the empty string where the call refuses for no reason of the device's, or succeeds.
 //
 // # Safety
 // `device` is NULL or a live graphics device handle; `why` is NULL or points to `why_length`
@@ -1478,66 +1500,58 @@ RvgStatus rvg_graphics_device_quiesce(RvgGraphicsDevice *device, char *why, size
 // `device` is NULL or a live graphics device handle.
 RvgStatus rvg_graphics_device_unquiesce(RvgGraphicsDevice *device);
 
-// Writes the device's state into a buffer the caller frees with
-// [`rvg_graphics_snapshot_free`]: its registers, rings, displays and queues, the guest's
-// Shared pool's pieces and Private blocks with their bytes, and the values of the GPU's that a
-// load sets again. It stops the device as [`rvg_graphics_device_quiesce`] does, with its
-// waits and `raise_interrupt`s, then waits for the Private blocks' takes (5 s at most), and
-// leaves the device stopped or running as it found it. Refusals:
-// RVG_ERR_INVALID_ARGUMENT for a NULL `out_data` or `out_len`; RVG_ERR_HOST_RESOURCES while
-// the guest holds any GPU object or registered IOSurface pages, none of which a snapshot
-// carries, or a block whose release is not yet answered, whose answer a snapshot does not
-// carry either; where a display after display 0 is plugged in, or was plugged in while the guest
-// held BAR 5, since a snapshot carries neither the displays' connected state nor BAR 5's
-// scanouts; where a pool piece or Private block has no capture of its block, which a load
-// could not take again at its GPU address; where the device's work under way has not ended, or
-// the pool's or the Private blocks' takes are still busy, after 5 s; and where a read of the
-// GPU's values fails. [`rvg_graphics_device_snapshot_check`] gives the refusals of the guest's
-// state without stopping the device. A refusal's reason is written to `why`, as
-// [`rvg_graphics_device_quiesce`] says.
+// Writes the device's state through `write`, a piece at a time: its registers, rings, displays
+// and queues, the guest's Shared pool's pieces and Private blocks with their bytes, and the values
+// of the GPU's that a load sets again. It stops the device as [`rvg_graphics_device_quiesce`]
+// does, with its waits and `raise_interrupt`s, then waits for the Private blocks' takes (5 s at
+// most), and leaves the device stopped or running as it found it. What `write` took of a save
+// that is refused is no snapshot. Refusals: RVG_ERR_INVALID_ARGUMENT for a NULL `write`;
+// RVG_ERR_HOST_RESOURCES while the guest holds any GPU object or registered IOSurface pages, none
+// of which a snapshot carries, or a block whose release is not yet answered, whose answer a
+// snapshot does not carry either; where a display after display 0 is plugged in, or was plugged in
+// while the guest held BAR 5, since a snapshot carries neither the displays' connected state nor
+// BAR 5's scanouts; where the GPU or its driver gives no block of memory again at its GPU address,
+// or a pool piece or Private block has no capture of its block, which a load could not take again
+// there; where the device's work under way has not ended, or the pool's or the Private blocks'
+// takes are still busy, after 5 s; where a read of the GPU's memory or values is refused; and
+// where `write` returns false; RVG_ERR_GPU where a read of the GPU's memory ends in an error.
+// [`rvg_graphics_device_snapshot_check`] gives the refusals of the guest's state without stopping
+// the device. A refusal's reason is written to `why`, as [`rvg_graphics_device_quiesce`] says.
 //
 // # Safety
-// `device` is NULL or a live graphics device handle; `out_data` and `out_len` are valid non-null
-// pointers; `why` is NULL or points to `why_length` writable bytes.
+// `device` is NULL or a live graphics device handle; `write` is NULL or a function that takes
+// `ctx`; `why` is NULL or points to `why_length` writable bytes.
 RvgStatus rvg_graphics_device_snapshot_save(RvgGraphicsDevice *device,
-                                            uint8_t **out_data,
-                                            size_t *out_len,
+                                            RvgSnapshotWriteFn write,
+                                            void *ctx,
                                             char *why,
                                             size_t why_length);
 
-// Frees a buffer [`rvg_graphics_device_snapshot_save`] returned; NULL frees nothing. On any
-// thread. Waits for nothing. Calls back: never.
-//
-// # Safety
-// `data` and `len` must come from a single [`rvg_graphics_device_snapshot_save`] call and not
-// be freed more than once.
-void rvg_graphics_snapshot_free(uint8_t *data, size_t len);
-
-// Loads a snapshot [`rvg_graphics_device_snapshot_save`] wrote into a device made for it in a
-// new process, before the guest runs: the device's state, the Shared pool's pieces and the
-// Private blocks, each block taken again at its GPU address and given its bytes. It calls
-// `pool_add` on the calling thread for each pool piece, at its guest address, and
+// Loads a snapshot [`rvg_graphics_device_snapshot_save`] wrote, whose bytes `read` gives, into a
+// device made for it in a new process, before the guest runs: the device's state, the Shared
+// pool's pieces and the Private blocks, each block taken again at its GPU address and given its
+// bytes. It calls `pool_add` on the calling thread for each pool piece, at its guest address, and
 // `route_doorbell` or `route_doorbell_page` there for each command queue it makes again where
-// the guest took DOORBELL_ASKS, and waits for the GPU's work. A load that succeeds leaves the
-// device running. Bytes that are not a snapshot, a snapshot whose guest took a device feature
-// this device does not offer, one saved on another GPU, driver version or build of the library,
-// and a load into a device whose guest already made an object or took a block are refused with
-// the device as it was, and any later refusal leaves it stopped. Refusals:
-// RVG_ERR_INVALID_ARGUMENT for NULL `data` with a length, bytes that are not a snapshot or not
-// one of this device's form, a snapshot whose guest took a device feature this device does not
-// offer, one saved on another GPU, driver version or build, and a pool piece with no capture of
-// its block;
-// RVG_ERR_HOST_RESOURCES where the device already holds a guest's objects or blocks, has no
-// pool and the snapshot has pieces, or a block, object or shown surface cannot be made again,
-// or where the GPU's work has not ended after 5 s. A refusal's reason is written to `why`, as
-// [`rvg_graphics_device_quiesce`] says.
+// the guest took DOORBELL_ASKS, and waits for the GPU's work. A load that succeeds has read every
+// byte the save wrote and none past them, and leaves the device running. Bytes that are not a
+// snapshot, a snapshot whose guest took a device feature this device does not offer, one saved on
+// another GPU, driver version or build of the library, and a load into a device whose guest
+// already made an object or took a block are refused with the device as it was, and any later
+// refusal leaves it stopped. Refusals: RVG_ERR_INVALID_ARGUMENT for a NULL `read`, bytes that are
+// not a snapshot, end early or are not one of this device's form, a snapshot whose guest took a
+// device feature this device does not offer, one saved on another GPU, driver version or build,
+// and a pool piece with no capture of its block; RVG_ERR_HOST_RESOURCES where the device already
+// holds a guest's objects or blocks, has no pool and the snapshot has pieces, or a block, object or
+// shown surface cannot be made again, where a write of the GPU's memory is refused, or where the
+// GPU's work has not ended after 5 s; RVG_ERR_GPU where a write of the GPU's memory ends in an
+// error. A refusal's reason is written to `why`, as [`rvg_graphics_device_quiesce`] says.
 //
 // # Safety
-// `device` is NULL or a live graphics device handle; `data` points to `len` readable bytes; `why`
-// is NULL or points to `why_length` writable bytes.
+// `device` is NULL or a live graphics device handle; `read` is NULL or a function that takes
+// `ctx`; `why` is NULL or points to `why_length` writable bytes.
 RvgStatus rvg_graphics_device_snapshot_load(RvgGraphicsDevice *device,
-                                            const uint8_t *data,
-                                            size_t len,
+                                            RvgSnapshotReadFn read,
+                                            void *ctx,
                                             char *why,
                                             size_t why_length);
 

@@ -2,6 +2,10 @@
 //! [`super::GraphicsDevice::snapshot_save`] writes and [`super::GraphicsDevice::snapshot_load`]
 //! reads.
 //!
+//! It is the snapshot's header ([`crate::snapshot_bytes`]). The bytes of the pool's pieces and of
+//! the Private blocks a source gave follow it, each in the header's order, and
+//! [`SNAPSHOT_END`] ends the snapshot.
+//!
 //! Nothing records the guest's objects at this build: a save is refused while the guest holds
 //! any ([`super::GraphicsDevice::snapshot_save`]), so a snapshot this build writes carries no
 //! [`LogRecord`] and no [`SurfacePagesRecord`], and its load replays what an older one carries.
@@ -20,6 +24,9 @@ use super::decode::LiveValues;
 
 pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"RVGSNAP1";
 pub(crate) const SNAPSHOT_VERSION: u32 = 2;
+
+/// The snapshot's last bytes, behind its blocks'.
+pub(crate) const SNAPSHOT_END: [u8; 8] = *b"RVGSNEND";
 
 /// Synthetic tag stored in [`LogRecord::msg_type`] for assembled libraries (covers both inline
 /// `LIBRARY_CREATE` and chunked `LIBRARY_FROM_REGION`).
@@ -191,7 +198,6 @@ impl VgpuSnapshot {
                     e.u64(p.len);
                     e.u64(p.gpu_address);
                     e.capture(p.capture);
-                    e.bytes(&p.bytes);
                 }
                 e.u32(pool.carves.len() as u32);
                 for c in &pool.carves {
@@ -213,7 +219,6 @@ impl VgpuSnapshot {
             e.u64(b.len);
             e.u64(b.serial);
             e.capture(b.capture);
-            e.bytes(&b.bytes);
         }
 
         e.u32(self.id_chunks.len() as u32);
@@ -301,13 +306,12 @@ impl VgpuSnapshot {
             0 => None,
             1 => {
                 let serial = d.u64()?;
-                let pieces = d.read_vec(33, |d| {
+                let pieces = d.read_vec(25, |d| {
                     Some(PoolPieceSnapshot {
                         gpa: d.u64()?,
                         len: d.u64()?,
                         gpu_address: d.u64()?,
                         capture: d.capture()?,
-                        bytes: d.bytes()?,
                     })
                 })?;
                 let carves = d.read_vec(37, |d| {
@@ -330,14 +334,13 @@ impl VgpuSnapshot {
         };
 
         let pb_serial = d.u64()?;
-        let blocks = d.read_vec(37, |d| {
+        let blocks = d.read_vec(29, |d| {
             Some(PrivateBlockSnapshot {
                 gpu_address: d.u64()?,
                 context: d.u32()?,
                 len: d.u64()?,
                 serial: d.u64()?,
                 capture: d.capture()?,
-                bytes: d.bytes()?,
             })
         })?;
         let private_blocks = PrivateBlocksSnapshot {

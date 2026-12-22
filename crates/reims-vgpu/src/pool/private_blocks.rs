@@ -68,6 +68,7 @@ use reims_vgpu_vulkan::exit_gate;
 use super::addresses::HostAddresses;
 use super::{BlockId, BlockSource, Live, MemoryClass, PoolNow, Threads};
 use crate::refused::Refused;
+use crate::snapshot_bytes::{Reader, Writer};
 
 /// A block's length is a multiple of this: 64 KiB, the wire's `RGFX_PRIVATE_BLOCK_ALIGN`.
 pub const TAKE_ALIGN: u64 = 64 << 10;
@@ -139,7 +140,8 @@ pub(crate) struct HeldRef {
     serial: u64,
 }
 
-/// Serializable snapshot of a single Private GPU-address block and its VRAM contents.
+/// A Private block as a snapshot's header carries it. The bytes of one a source gave follow the
+/// header ([`PrivateBlocks::write_bytes`]).
 #[derive(Clone, Debug)]
 pub(crate) struct PrivateBlockSnapshot {
     pub(crate) gpu_address: u64,
@@ -147,7 +149,6 @@ pub(crate) struct PrivateBlockSnapshot {
     pub(crate) len: u64,
     pub(crate) serial: u64,
     pub(crate) capture: Option<super::BlockCapture>,
-    pub(crate) bytes: Vec<u8>,
 }
 
 /// Complete snapshot of all contexts' Private blocks.
@@ -513,7 +514,8 @@ impl PrivateBlocks {
         Ok(())
     }
 
-    /// Waits until in-flight private take workers are idle, then exports all held Private blocks + VRAM.
+    /// Waits until in-flight private take workers are idle, then
+    /// exports all held Private blocks; [`Self::write_bytes`] writes their bytes.
     pub(crate) fn export_snapshot(&self) -> Result<PrivateBlocksSnapshot, Refused> {
         let deadline = (self.inner.now)().saturating_add(Duration::from_secs(5));
         loop {
@@ -548,23 +550,15 @@ impl PrivateBlocks {
             captures.push(self.block_capture(gpu_address, block_id)?);
         }
         let mut blocks = Vec::with_capacity(entries.len());
-        for ((gpu_address, context, len, bserial, block_id), capture) in
+        for ((gpu_address, context, len, bserial, _), capture) in
             entries.into_iter().zip(captures)
         {
-            let bytes = match (&self.inner.source, block_id) {
-                (Some(src), Some(bid)) => src
-                    .read_private_block(bid)
-                    .map_err(|_| super::Error::HostResources)?
-                    .unwrap_or_default(),
-                _ => Vec::new(),
-            };
             blocks.push(PrivateBlockSnapshot {
                 gpu_address,
                 context,
                 len,
                 serial: bserial,
                 capture,
-                bytes,
             });
         }
         Ok(PrivateBlocksSnapshot { serial, blocks })
@@ -593,7 +587,7 @@ impl PrivateBlocks {
         !self.inner.state.lock().held.is_empty()
     }
 
-    /// Restores Private blocks at their exact Vulkan BDAs; [`Self::restore_bytes`] gives them their
+    /// Restores Private blocks at their exact Vulkan BDAs; [`Self::read_bytes`] gives them their
     /// bytes. `identity` is the saving source's ([`BlockSource::replay_identity`]).
     pub(crate) fn import_snapshot(
         &self,
@@ -648,37 +642,49 @@ impl PrivateBlocks {
         Ok(())
     }
 
-    /// Uploads snapshotted Private Block VRAM bytes after the load's object replay (so `new_buffer`
-    /// zeroing during replay never clobbers restored Private VRAM).
-    pub(crate) fn restore_bytes(&self, snap: &PrivateBlocksSnapshot) -> Result<(), Refused> {
-        let Some(src) = &self.inner.source else {
-            if snap.blocks.iter().any(|b| !b.bytes.is_empty()) {
-                return Err(super::Error::HostResources.into());
+    /// The source's blocks of `snap`, in its order: none on a ledger with no source, whose blocks
+    /// have no bytes. Refused where one is not held.
+    fn blocks_of(&self, snap: &PrivateBlocksSnapshot) -> Result<Vec<BlockId>, Refused> {
+        if self.inner.source.is_none() {
+            return Ok(Vec::new());
+        }
+        let st = self.inner.state.lock();
+        (snap.blocks.iter())
+            .map(|b| {
+                let held = st.held.get(&b.gpu_address).filter(|held| held.len == b.len);
+                let block = held.and_then(|held| held.block);
+                block.ok_or_else(|| Refused::from(super::Error::HostResources))
+            })
+            .collect()
+    }
+
+    /// Writes the bytes of `snap`'s blocks ([`Self::export_snapshot`]), in its order, holding no
+    /// lock of the ledger's over a write. The guest and the GPU write none of them meanwhile.
+    pub(crate) fn write_bytes(
+        &self,
+        snap: &PrivateBlocksSnapshot,
+        to: &mut Writer<'_>,
+    ) -> Result<(), Refused> {
+        for block in self.blocks_of(snap)? {
+            if let Some(source) = &self.inner.source {
+                source.read_private_block(block, &mut |bytes| to.memory(bytes))?;
             }
-            return Ok(());
-        };
-        let ids: Vec<(BlockId, &[u8])> = {
-            let st = self.inner.state.lock();
-            let mut out = Vec::with_capacity(snap.blocks.len());
-            for b in &snap.blocks {
-                if b.bytes.is_empty() {
-                    continue;
-                }
-                let held = st
-                    .held
-                    .get(&b.gpu_address)
-                    .ok_or(super::Error::HostResources)?;
-                if b.bytes.len() as u64 != held.len {
-                    return Err(super::Error::InvalidArgument.into());
-                }
-                let id = held.block.ok_or(super::Error::HostResources)?;
-                out.push((id, b.bytes.as_slice()));
+        }
+        Ok(())
+    }
+
+    /// Reads the bytes [`Self::write_bytes`] wrote into `snap`'s blocks
+    /// ([`Self::import_snapshot`]): after the load's object replay, whose new buffers may zero
+    /// theirs.
+    pub(crate) fn read_bytes(
+        &self,
+        snap: &PrivateBlocksSnapshot,
+        from: &mut Reader<'_>,
+    ) -> Result<(), Refused> {
+        for block in self.blocks_of(snap)? {
+            if let Some(source) = &self.inner.source {
+                source.write_private_block(block, &mut |bytes| from.memory(bytes))?;
             }
-            out
-        };
-        for (id, bytes) in ids {
-            src.write_private_block(id, bytes)
-                .map_err(|_| super::Error::HostResources)?;
         }
         Ok(())
     }
@@ -1097,7 +1103,6 @@ mod tests {
                 opaque_buffer_address: 0,
                 opaque_memory_address: 0,
             }),
-            bytes: Vec::new(),
         };
         let snap = PrivateBlocksSnapshot {
             serial: 2,
@@ -1239,7 +1244,6 @@ mod tests {
                 len: 0x10_0000,
                 serial: 1,
                 capture: None,
-                bytes: Vec::new(),
             }],
         };
         assert_eq!(

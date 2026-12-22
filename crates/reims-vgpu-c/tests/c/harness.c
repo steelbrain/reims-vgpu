@@ -360,6 +360,35 @@ static void check_displays(void) {
  * release ends its table. */
 static _Atomic int snapshot_destroyed;
 
+/* A snapshot in memory: its bytes, and how many a load has read. */
+typedef struct {
+    uint8_t *bytes;
+    size_t length;
+    size_t at;
+} Snapshot;
+
+static bool on_snapshot_write(void *ctx, const uint8_t *data, size_t length) {
+    Snapshot *file = ctx;
+    uint8_t *bytes = realloc(file->bytes, file->length + length);
+    if (!bytes) {
+        return false;
+    }
+    memcpy(bytes + file->length, data, length);
+    file->bytes = bytes;
+    file->length += length;
+    return true;
+}
+
+static bool on_snapshot_read(void *ctx, uint8_t *data, size_t length) {
+    Snapshot *file = ctx;
+    if (length > file->length - file->at) {
+        return false;
+    }
+    memcpy(data, file->bytes + file->at, length);
+    file->at += length;
+    return true;
+}
+
 static void check_snapshot(void) {
     RvgGraphicsCallbacks cb;
     memset(&cb, 0, sizeof cb);
@@ -390,19 +419,17 @@ static void check_snapshot(void) {
     CHECK_STATUS(rvg_graphics_device_quiesce(d, NULL, 0), RVG_OK);
     CHECK_STATUS(rvg_graphics_device_unquiesce(d), RVG_OK);
     CHECK(rvg_graphics_device_mmio_read(d, 0x000) == 0x58464752); /* MAGIC, "RGFX" */
-    uint8_t *data = NULL;
-    size_t len = 0;
-    CHECK_STATUS(rvg_graphics_device_snapshot_save(d, NULL, &len, NULL, 0), RVG_ERR_INVALID_ARGUMENT);
-    CHECK_STATUS(rvg_graphics_device_snapshot_save(d, &data, NULL, NULL, 0), RVG_ERR_INVALID_ARGUMENT);
-    CHECK_STATUS(rvg_graphics_device_snapshot_save(NULL, &data, &len, NULL, 0),
+    Snapshot file = {NULL, 0, 0};
+    CHECK_STATUS(rvg_graphics_device_snapshot_save(d, NULL, &file, NULL, 0), RVG_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(rvg_graphics_device_snapshot_save(NULL, on_snapshot_write, &file, NULL, 0),
                  RVG_ERR_INVALID_ARGUMENT);
-    CHECK(data == NULL && len == 0);
+    CHECK(file.length == 0);
     CHECK_STATUS(rvg_graphics_device_quiesce(d, why, sizeof why), RVG_OK);
     CHECK(why[0] == '\0');
-    CHECK_STATUS(rvg_graphics_device_snapshot_save(d, &data, &len, why, sizeof why),
+    CHECK_STATUS(rvg_graphics_device_snapshot_save(d, on_snapshot_write, &file, why, sizeof why),
                  replays ? RVG_OK : RVG_ERR_HOST_RESOURCES);
     CHECK_STATUS(rvg_graphics_device_unquiesce(d), RVG_OK);
-    CHECK((data != NULL && len > 0) == replays);
+    CHECK(file.length > 0 || !replays);
     CHECK((why[0] == '\0') == replays);
     CHECK(rvg_graphics_device_mmio_read(d, 0x000) == 0x58464752);
     rvg_graphics_device_release(d);
@@ -411,25 +438,26 @@ static void check_snapshot(void) {
     d = NULL;
     CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);
     CHECK(d != NULL);
-    if (d && data && len > 0) {
-        CHECK_STATUS(rvg_graphics_device_snapshot_load(d, NULL, len, NULL, 0), RVG_ERR_INVALID_ARGUMENT);
-        CHECK_STATUS(rvg_graphics_device_snapshot_load(NULL, data, len, NULL, 0),
+    if (d && replays) {
+        size_t whole = file.length;
+        CHECK_STATUS(rvg_graphics_device_snapshot_load(d, NULL, &file, NULL, 0), RVG_ERR_INVALID_ARGUMENT);
+        CHECK_STATUS(rvg_graphics_device_snapshot_load(NULL, on_snapshot_read, &file, NULL, 0),
                      RVG_ERR_INVALID_ARGUMENT);
-        CHECK_STATUS(rvg_graphics_device_snapshot_load(d, data, 0, NULL, 0),
-                     RVG_ERR_INVALID_ARGUMENT);
-        CHECK_STATUS(rvg_graphics_device_snapshot_load(d, data, len - 1, why, sizeof why),
+        /* A file that ends in the snapshot's header leaves the device as it was. */
+        file.length = 12;
+        CHECK_STATUS(rvg_graphics_device_snapshot_load(d, on_snapshot_read, &file, why, sizeof why),
                      RVG_ERR_INVALID_ARGUMENT);
         CHECK(why[0] != '\0');
-        CHECK_STATUS(rvg_graphics_device_snapshot_load(d, data, len, why, sizeof why), RVG_OK);
+        file.length = whole;
+        file.at = 0;
+        CHECK_STATUS(rvg_graphics_device_snapshot_load(d, on_snapshot_read, &file, why, sizeof why),
+                     RVG_OK);
+        CHECK(file.at == whole);
         CHECK(why[0] == '\0');
         CHECK(rvg_graphics_device_mmio_read(d, 0x000) == 0x58464752);
         CHECK(rvg_graphics_device_mmio_read(d, 0x010) == 0);
     }
-    if (data) {
-        rvg_graphics_snapshot_free(data, len);
-    }
-    /* No buffer: nothing to free. */
-    rvg_graphics_snapshot_free(NULL, 0);
+    free(file.bytes);
     if (d) {
         rvg_graphics_device_release(d);
         CHECK(wait_for(&snapshot_destroyed, 2));

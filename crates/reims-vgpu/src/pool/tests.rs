@@ -2406,7 +2406,6 @@ fn a_snapshot_load_of_a_piece_with_no_capture_is_refused_before_any_block_is_tak
             len: BLOCK_LEN,
             gpu_address: 1 << 40,
             capture: None,
-            bytes: vec![0; usize::try_from(BLOCK_LEN).unwrap()],
         }],
         carves: Vec::new(),
     };
@@ -2469,7 +2468,6 @@ fn a_snapshot_load_that_fails_part_way_gives_its_blocks_back() {
             opaque_buffer_address: 0,
             opaque_memory_address: 0,
         }),
-        bytes: vec![0x5a; usize::try_from(BLOCK_LEN).unwrap()],
     };
     let snap = PoolSnapshot {
         serial: 1,

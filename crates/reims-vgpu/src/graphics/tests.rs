@@ -18567,10 +18567,10 @@ fn failed_dynamic_libraries_and_refused_vt_messages_are_each_counted_and_logged_
 fn a_snapshot_save_leaves_the_device_s_quiesce_as_it_found_it() {
     let raised = Arc::new(AtomicU32::new(0));
     let device = headless(&raised);
-    let _ = device.snapshot_save();
+    let _ = saved(&device);
     assert!(!device.device.is_quiesced());
     device.quiesce().unwrap();
-    let _ = device.snapshot_save();
+    let _ = saved(&device);
     assert!(device.device.is_quiesced());
     device.unquiesce();
     assert!(!device.device.is_quiesced());
@@ -18592,11 +18592,11 @@ fn a_snapshot_save_is_refused_while_the_guest_holds_an_object() {
     let raised = Arc::new(AtomicU32::new(0));
     let (device, _platform) = headless_on(&raised);
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
-    let empty = device.snapshot_save();
+    let empty = saved(&device);
     let mut guest = Guest::new(&device);
     guest.send(&device, event_create(obj(1, 10)));
     assert!(eventually(|| device.decoder_object_count() == 1));
-    let held = device.snapshot_save();
+    let held = saved(&device);
     logging::clear_hook();
     assert!(empty.is_ok_and(|bytes| !bytes.is_empty()));
     let held = held.unwrap_err();
@@ -18651,7 +18651,7 @@ fn a_snapshot_save_is_refused_while_a_block_release_is_owed_its_answer() {
         quiet(&guest),
         "the release was answered while the display shows the surface"
     );
-    let owed = device.snapshot_save();
+    let owed = saved(&device);
 
     guest.send(&device, present_surface(0));
     let scanout = guest.seqno;
@@ -18721,7 +18721,7 @@ fn a_snapshot_load_is_refused_where_its_guest_took_a_feature_the_device_does_not
         let ext = device.mmio_read(RGFX_REG_DRIVER_FEATURES_EXT.into());
         (u64::from(lo) | (u64::from(hi) << 32), ext)
     };
-    let saved = |take_all: bool| {
+    let saved_by = |take_all: bool| {
         let saver = headless(&raised);
         saver.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
         if take_all {
@@ -18734,21 +18734,21 @@ fn a_snapshot_load_is_refused_where_its_guest_took_a_feature_the_device_does_not
             }
         }
         saver.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
-        (saver.snapshot_save().unwrap(), taken(&saver))
+        (saved(&saver).unwrap(), taken(&saver))
     };
 
-    let (none, none_taken) = saved(false);
+    let (none, none_taken) = saved_by(false);
     assert_eq!(none_taken, (0, 0));
     let loader = headless(&raised);
-    assert_eq!(loader.snapshot_load(&none), Ok(()));
+    assert_eq!(loaded(&loader, &none), Ok(()));
     assert_eq!(taken(&loader), (0, 0));
 
-    let (all, all_taken) = saved(true);
+    let (all, all_taken) = saved_by(true);
     let loader = headless(&raised);
-    assert_eq!(loader.snapshot_load(&all), Ok(()));
+    assert_eq!(loaded(&loader, &all), Ok(()));
     assert_eq!(taken(&loader), all_taken);
 
-    let mut snap = snapshot::VgpuSnapshot::decode(&all).unwrap();
+    let mut snap = header_of(&all);
     let mut dev_slice: &[u8] = &snap.device_snapshot;
     let mut dev_snap =
         reims_vgpu_graphics::snapshot::DeviceSnapshot::decode(&mut dev_slice).unwrap();
@@ -18761,7 +18761,7 @@ fn a_snapshot_load_is_refused_where_its_guest_took_a_feature_the_device_does_not
         (u64::from(offered_hi) << 32) & RGFX_FEATURE_MULTI_DISPLAY,
         0
     );
-    let refused = kind(loader.snapshot_load(&snap.encode()));
+    let refused = kind(loaded(&loader, &bytes_of(&snap)));
     logging::clear_hook();
     assert_eq!(refused, Err(Error::InvalidArgument));
     assert!(!loader.device.is_quiesced());
@@ -18832,13 +18832,13 @@ fn a_snapshot_is_refused_while_the_gpu_s_work_does_not_end() {
     let raised = Arc::new(AtomicU32::new(0));
     let (device, platform) = headless_on(&raised);
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
-    let saved = device.snapshot_save().unwrap();
+    let bytes = saved(&device).unwrap();
     platform.world().keep_gpu_busy(true);
     let quiesce = kind(device.quiesce());
     assert!(!device.device.is_quiesced());
-    let save = kind(device.snapshot_save());
+    let save = kind(saved(&device));
     assert!(!device.device.is_quiesced());
-    let load = kind(device.snapshot_load(&saved));
+    let load = kind(loaded(&device, &bytes));
     logging::clear_hook();
     assert_eq!(quiesce, Err(Error::HostResources));
     assert_eq!(save.err(), Some(Error::HostResources));
@@ -18851,6 +18851,51 @@ fn a_snapshot_is_refused_while_the_gpu_s_work_does_not_end() {
     };
     assert_eq!(refused("snapshot refused"), 1, "{lines:?}");
     assert_eq!(refused("snapshot load refused"), 1, "{lines:?}");
+}
+
+/// `device`'s snapshot, whole.
+pub(super) fn saved(device: &GraphicsDevice<FakePlatform>) -> Result<Vec<u8>, Refused> {
+    let mut bytes = Vec::new();
+    device.snapshot_save(&mut |next| {
+        bytes.extend_from_slice(next);
+        true
+    })?;
+    Ok(bytes)
+}
+
+/// `device`'s load of the snapshot `bytes`, all of which a load that succeeds takes.
+fn loaded(device: &GraphicsDevice<FakePlatform>, bytes: &[u8]) -> Result<(), Refused> {
+    let mut left = bytes;
+    device.snapshot_load(&mut |into| {
+        let Some((next, rest)) = left.split_at_checked(into.len()) else {
+            return false;
+        };
+        into.copy_from_slice(next);
+        left = rest;
+        true
+    })?;
+    assert_eq!(left.len(), 0, "bytes the load did not take");
+    Ok(())
+}
+
+/// The header of a snapshot's `bytes` ([`crate::snapshot_bytes`]).
+fn header_of(bytes: &[u8]) -> snapshot::VgpuSnapshot {
+    let length = u64::from_le_bytes(*bytes.first_chunk().unwrap());
+    let end = 8 + usize::try_from(length).unwrap();
+    snapshot::VgpuSnapshot::decode(&bytes[8..end]).unwrap()
+}
+
+/// A snapshot's bytes of the header `snap`, which names no block that has bytes.
+fn bytes_of(snap: &snapshot::VgpuSnapshot) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut to = |next: &[u8]| {
+        bytes.extend_from_slice(next);
+        true
+    };
+    let mut writer = Writer::new(&mut to);
+    writer.header(&snap.encode()).unwrap();
+    writer.raw(&snapshot::SNAPSHOT_END).unwrap();
+    bytes
 }
 
 /// The copy of a cached surface into the guest's pages, in the fake's log.
@@ -18967,11 +19012,11 @@ fn a_snapshot_load_is_refused_where_another_gpu_driver_or_build_saved_it() {
     let raised = Arc::new(AtomicU32::new(0));
     let (saver, _platform) = headless_on(&raised);
     saver.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
-    let mut snap = snapshot::VgpuSnapshot::decode(&saver.snapshot_save().unwrap()).unwrap();
+    let mut snap = header_of(&saved(&saver).unwrap());
     assert!(snap.replay_identity.is_empty());
     snap.replay_identity = b"another GPU's".to_vec();
     let (loader, _platform) = headless_on(&raised);
-    let (refused, lines) = with_error_lines(|| kind(loader.snapshot_load(&snap.encode())));
+    let (refused, lines) = with_error_lines(|| kind(loaded(&loader, &bytes_of(&snap))));
     assert_eq!(refused, Err(Error::InvalidArgument));
     assert!(!loader.device.is_quiesced());
     let said = "snapshot load refused: the VM was saved on another GPU";
@@ -18981,7 +19026,7 @@ fn a_snapshot_load_is_refused_where_another_gpu_driver_or_build_saved_it() {
         "{lines:?}"
     );
     snap.replay_identity.clear();
-    assert_eq!(loader.snapshot_load(&snap.encode()), Ok(()));
+    assert_eq!(loaded(&loader, &bytes_of(&snap)), Ok(()));
 }
 
 /// A snapshot's load is refused, with one error line, into a device whose guest already made an
@@ -18999,11 +19044,11 @@ fn a_snapshot_load_is_refused_into_a_device_a_guest_already_used() {
     let raised = Arc::new(AtomicU32::new(0));
     let (device, _platform) = headless_on(&raised);
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
-    let saved = device.snapshot_save().unwrap();
+    let bytes = saved(&device).unwrap();
     let mut guest = Guest::new(&device);
     guest.send(&device, event_create(obj(1, 10)));
     assert!(eventually(|| device.decoder_object_count() == 1));
-    let refused = kind(device.snapshot_load(&saved));
+    let refused = kind(loaded(&device, &bytes));
     logging::clear_hook();
     assert_eq!(refused, Err(Error::HostResources));
     assert!(!device.device.is_quiesced());

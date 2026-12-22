@@ -187,6 +187,7 @@ use crate::pool::{
     PrivateBlocks, PrivateGive, PrivateTakeAnswer, PrivateTakeError, TAKE_MAX,
 };
 use crate::refused::Refused;
+use crate::snapshot_bytes::{Reader, SnapshotRead, SnapshotWrite, Writer, damaged};
 use crate::trail;
 use crate::window::WindowLink;
 
@@ -2186,13 +2187,16 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     ///
     /// Refused, with an error line, where its quiesce is ([`Self::quiesce`]).
     ///
+    /// The snapshot's bytes go to `to` as they are read, the blocks' among them: refused where it
+    /// takes no more, and what it took of a save refused is no snapshot.
+    ///
     /// The device's quiesce is left as the save found it, so a host that did not quiesce the
     /// device first finds it running again whatever the answer, and one that did (QEMU's
     /// migration notifier) ends it itself.
-    pub fn snapshot_save(&self) -> Result<Vec<u8>, Refused> {
+    pub fn snapshot_save(&self, to: SnapshotWrite<'_>) -> Result<(), Refused> {
         entry::run(|_| {
             let was_quiesced = self.device.is_quiesced();
-            let saved = self.snapshot_save_quiesced();
+            let saved = self.snapshot_save_quiesced(&mut Writer::new(to));
             if !was_quiesced {
                 self.device.unquiesce();
             }
@@ -2201,7 +2205,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     }
 
     /// [`Self::snapshot_save`], which leaves the device quiesced.
-    fn snapshot_save_quiesced(&self) -> Result<Vec<u8>, Refused> {
+    fn snapshot_save_quiesced(&self, to: &mut Writer<'_>) -> Result<(), Refused> {
         entry::run(|_| {
             let control = self.ending.upgrade().ok_or(Error::HostResources)?;
             let started = control.pool.now();
@@ -2267,19 +2271,27 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 .iter()
                 .map(|(_, b)| b.len())
                 .sum();
-            let encoded = snap.encode();
+            to.header(&snap.encode())?;
+            let header = to.written;
+            if let (Some(pool), Some(ps)) = (&self.pool, &snap.shared_pool) {
+                pool.write_bytes(ps, to)?;
+            }
+            let pool_bytes = to.written - header;
+            control.private_blocks.write_bytes(&snap.private_blocks, to)?;
+            let private_bytes = to.written - header - pool_bytes;
+            to.raw(&snapshot::SNAPSHOT_END)?;
             log::info!(
                 target: "reims_vgpu::graphics",
-                "snapshot_save done in {:.2}s (export={:.2}s): total={} B, textures={} ({:.1} MiB), unattached_caches={} ({:.1} MiB)",
+                "snapshot_save done in {:.2}s (export={:.2}s): total={} B, pool={pool_bytes} B, private={private_bytes} B, textures={} ({:.1} MiB), unattached_caches={} ({:.1} MiB)",
                 control.pool.now().saturating_duration_since(started).as_secs_f64(),
                 export_time.as_secs_f64(),
-                encoded.len(),
+                to.written,
                 n_tex,
                 tex_bytes as f64 / (1024.0 * 1024.0),
                 n_caches,
                 cache_bytes as f64 / (1024.0 * 1024.0),
             );
-            Ok(encoded)
+            Ok(())
         })
     }
 
@@ -2364,8 +2376,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         ))
     }
 
-    /// Loads a snapshot [`Self::snapshot_save`] wrote into a device made for it in a new host
-    /// process: the device's state, the pool's pieces and the Private blocks, each block taken
+    /// Loads a snapshot [`Self::snapshot_save`] wrote, whose bytes `from` gives in their order,
+    /// into a device made for it in a new host process: the device's state, the pool's pieces and the Private blocks, each block taken
     /// again at its GPU address and given its bytes, and the records an older snapshot carries
     /// (the `snapshot` module's doc). Bytes that are not a snapshot, a snapshot whose guest's
     /// driver took a feature this device does not offer
@@ -2374,14 +2386,12 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// saved on another GPU, driver or build of the library, with one error line, and a
     /// quiesce refused ([`Self::quiesce`]), are refused with the device as it was;
     /// any later refusal leaves it quiesced, and a load that succeeds leaves it running.
-    pub fn snapshot_load(&self, data: &[u8]) -> Result<(), Refused> {
+    pub fn snapshot_load(&self, from: SnapshotRead<'_>) -> Result<(), Refused> {
         entry::run(|_| {
-            let snap = snapshot::VgpuSnapshot::decode(data).ok_or_else(|| {
-                Refused::load(
-                    Error::InvalidArgument,
-                    "the save is damaged, or another version of reims-vgpu made it".to_owned(),
-                )
-            })?;
+            let mut from = Reader::new(from);
+            let header = from.header()?;
+            let snap = snapshot::VgpuSnapshot::decode(&header).ok_or_else(damaged)?;
+            drop(header);
             let mut dev_slice: &[u8] = &snap.device_snapshot;
             let dev_snap = reims_vgpu_graphics::snapshot::DeviceSnapshot::decode(&mut dev_slice)
                 .ok_or(Error::InvalidArgument)?;
@@ -2465,9 +2475,14 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // The replay's zeroing of new buffers ends first, then the saved bytes are written.
             Self::gpu_idle(&control, Refused::load)?;
             if let (Some(pool), Some(ps)) = (&self.pool, &snap.shared_pool) {
-                pool.restore_bytes(ps)?;
+                pool.read_bytes(ps, &mut from)?;
             }
-            control.private_blocks.restore_bytes(&snap.private_blocks)?;
+            (control.private_blocks).read_bytes(&snap.private_blocks, &mut from)?;
+            let mut end = [0; snapshot::SNAPSHOT_END.len()];
+            from.raw(&mut end)?;
+            if end != snapshot::SNAPSHOT_END {
+                return Err(damaged());
+            }
 
             {
                 let decoder = control.decoder();

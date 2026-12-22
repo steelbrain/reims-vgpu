@@ -131,6 +131,7 @@ pub(crate) use takes::{Give, PoolLedger, TAKE_MAX};
 use takes::{TAKE_ALIGN, TakeAnswer, Taken};
 
 use crate::refused::Refused;
+use crate::snapshot_bytes::{Reader, Writer};
 use crate::{Error, trail};
 
 /// The code of a block the source handed out whose mapping is not whole host pages from a host
@@ -358,7 +359,6 @@ pub struct PoolPieceSnapshot {
     pub len: u64,
     pub gpu_address: u64,
     pub capture: Option<BlockCapture>,
-    pub bytes: Vec<u8>,
 }
 
 /// Snapshot of a context's carved sub-block inside a Shared Pool piece.
@@ -464,15 +464,26 @@ pub trait BlockSource: Send + Sync {
         Err(BlockError::OutOfMemory)
     }
 
-    /// Reads back raw VRAM bytes of a Private block (via GPU staging blit).
-    /// Returns `Ok(None)` when the source has no GPU-backed VRAM (unit-test fakes).
-    fn read_private_block(&self, _block: BlockId) -> Result<Option<Vec<u8>>, BlockError> {
-        Ok(None)
+    /// Gives `to` the bytes of a Private block from its first to its last, a piece at a time, each
+    /// but the last a multiple of [`crate::snapshot_bytes::CHUNK`] long, waiting for the GPU's copy of each. Refused where
+    /// a copy is, or as `to` refuses.
+    fn read_private_block(
+        &self,
+        _block: BlockId,
+        _to: &mut dyn FnMut(&[u8]) -> Result<(), Refused>,
+    ) -> Result<(), Refused> {
+        Err(Error::HostResources.into())
     }
 
-    /// Uploads raw VRAM bytes into a Private block (via GPU staging blit).
-    fn write_private_block(&self, _block: BlockId, _data: &[u8]) -> Result<(), BlockError> {
-        Ok(())
+    /// Writes a Private block from its first byte to its last with what `from` fills, a piece at a
+    /// time, of the lengths [`Self::read_private_block`] gives, waiting for the GPU's copy of
+    /// each. Refused where a copy is, or as `from` refuses.
+    fn write_private_block(
+        &self,
+        _block: BlockId,
+        _from: &mut dyn FnMut(&mut [u8]) -> Result<(), Refused>,
+    ) -> Result<(), Refused> {
+        Err(Error::HostResources.into())
     }
 }
 
@@ -1353,7 +1364,8 @@ impl Pool {
         Ok(())
     }
 
-    /// Exports all live Shared Pool pieces (with raw bytes & BDA capture metadata) and carves.
+    /// The live pieces, with their captures, and the carves in them; [`Self::write_bytes`] writes
+    /// the pieces' bytes.
     pub(crate) fn export_snapshot(&self) -> Result<PoolSnapshot, Refused> {
         self.quiesce()?;
         let st = self.shared.state.lock();
@@ -1364,15 +1376,11 @@ impl Pool {
                 continue;
             }
             let cap = Self::piece_capture(source.as_ref(), gpa, p)?;
-            let ptr = p.block.contents.ok_or(Error::HostResources)?;
-            let bytes =
-                unsafe { std::slice::from_raw_parts(ptr.as_ptr(), p.block.len as usize).to_vec() };
             pieces.push(PoolPieceSnapshot {
                 gpa,
                 len: p.block.len,
                 gpu_address: p.block.gpu_address,
                 capture: Some(cap),
-                bytes,
             });
         }
         let carves = takes::export_carves(&st.carves);
@@ -1389,7 +1397,8 @@ impl Pool {
         !(st.pieces.is_empty() && st.ahead.is_empty() && st.own.is_empty())
     }
 
-    /// Restores Shared Pool pieces at their exact GPAs and Vulkan BDAs, and asks host to map them.
+    /// Restores Shared Pool pieces at their exact GPAs and Vulkan BDAs, and asks host to map them;
+    /// [`Self::read_bytes`] gives them their bytes.
     /// `identity` is the saving source's ([`BlockSource::replay_identity`]).
     pub(crate) fn import_snapshot(
         &self,
@@ -1428,12 +1437,8 @@ impl Pool {
         for ps in &snap.pieces {
             let cap = ps.capture.ok_or(Error::InvalidArgument)?;
             let blk = taken.take(cap)?;
-            let ptr = blk.contents.ok_or(Error::HostResources)?;
-            if ps.bytes.len() as u64 != blk.len {
+            if blk.contents.is_none() || blk.len != ps.len {
                 return Err(Error::InvalidArgument.into());
-            }
-            unsafe {
-                std::ptr::copy_nonoverlapping(ps.bytes.as_ptr(), ptr.as_ptr(), ps.bytes.len());
             }
             restored_pieces.push((ps.gpa, blk));
         }
@@ -1483,19 +1488,58 @@ impl Pool {
         Ok(())
     }
 
-    /// Re-copies snapshotted Shared Pool piece bytes after the load's object replay (so any
-    /// `new_buffer` zero-initialization during replay cannot clobber saved guest/GPU contents).
-    pub(crate) fn restore_bytes(&self, snap: &PoolSnapshot) -> Result<(), Refused> {
-        let st = self.shared.state.lock();
+    /// The bytes of the piece `ps` names, held while the answer lives: the pool's thread gives the
+    /// piece back no sooner, however long its bytes take. Refused where the piece is not there.
+    fn piece_bytes(&self, ps: &PoolPieceSnapshot) -> Result<(PieceHold, usize), Refused> {
+        let mut st = self.shared.state.lock();
+        let held = (st.pieces.get_mut(&ps.gpa))
+            .filter(|piece| piece.usable() && piece.block.len == ps.len)
+            .and_then(|piece| {
+                let host = piece.block.contents?;
+                piece.holds = piece.holds.checked_add(1)?;
+                Some((piece.block.id, host))
+            });
+        drop(st);
+        let (block, host) = held.ok_or(Error::HostResources)?;
+        let hold = PieceHold {
+            shared: Arc::clone(&self.shared),
+            physical_address: ps.gpa,
+            block,
+            offset: 0,
+            host,
+        };
+        let len = usize::try_from(ps.len).map_err(|_| Error::HostResources)?;
+        Ok((hold, len))
+    }
+
+    /// Writes the bytes of `snap`'s pieces ([`Self::export_snapshot`]), in its order, holding no
+    /// lock of the pool's over a write. The guest and the GPU write none of them meanwhile.
+    pub(crate) fn write_bytes(
+        &self,
+        snap: &PoolSnapshot,
+        to: &mut Writer<'_>,
+    ) -> Result<(), Refused> {
         for ps in &snap.pieces {
-            let piece = st.pieces.get(&ps.gpa).ok_or(Error::HostResources)?;
-            let ptr = piece.block.contents.ok_or(Error::HostResources)?;
-            if ps.bytes.len() as u64 != piece.block.len {
-                return Err(Error::InvalidArgument.into());
-            }
-            unsafe {
-                std::ptr::copy_nonoverlapping(ps.bytes.as_ptr(), ptr.as_ptr(), ps.bytes.len());
-            }
+            let (hold, len) = self.piece_bytes(ps)?;
+            // SAFETY: the held piece's mapping is `len` bytes long and lives as long as the hold;
+            // the device is quiesced and the guest stopped, so nothing writes it.
+            to.memory(unsafe { std::slice::from_raw_parts(hold.host.as_ptr(), len) })?;
+        }
+        Ok(())
+    }
+
+    /// Reads the bytes [`Self::write_bytes`] wrote into `snap`'s pieces
+    /// ([`Self::import_snapshot`]): after the load's object replay, whose new buffers may zero
+    /// theirs.
+    pub(crate) fn read_bytes(
+        &self,
+        snap: &PoolSnapshot,
+        from: &mut Reader<'_>,
+    ) -> Result<(), Refused> {
+        for ps in &snap.pieces {
+            let (hold, len) = self.piece_bytes(ps)?;
+            // SAFETY: as in `write_bytes`; the guest has not run yet, and nothing reads it.
+            from.memory(unsafe { std::slice::from_raw_parts_mut(hold.host.as_ptr(), len) })?;
         }
         Ok(())
     }

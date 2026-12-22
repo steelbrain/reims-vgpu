@@ -1074,9 +1074,9 @@ fn a_snapshot_save_is_refused_while_a_later_display_is_plugged_in() {
         Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
     ));
     let device = plugged_of(2, 0b11);
-    let saved = kind(device.snapshot_save());
+    let answer = kind(saved(&device));
     logging::clear_hook();
-    assert_eq!(saved.err(), Some(Error::HostResources));
+    assert_eq!(answer.err(), Some(Error::HostResources));
     assert!(!device.device.is_quiesced(), "left running");
     let lines = lines.lock().clone();
     let refused = (lines.iter())
