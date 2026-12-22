@@ -12,7 +12,7 @@
 //!   windowed again, and hides and shows it, with no error and no stall of either; an event
 //!   another thread pushes wakes the UI thread's wait in 0.11 ms (median of 50, at most 10.6 ms).
 //! - **DPI.** SDL's video start declares the process per-monitor DPI aware (v2), unless the
-//!   process has declared its awareness already (read from SDL 3.4.18's code,
+//!   process has declared its awareness already (read from SDL 3.4.22's code,
 //!   `WIN_InitDPIAwareness`): SDL's sizes are then pixels, its modes have a pixel density of 1,
 //!   and a screen's content scale is its DPI over 96, as on X11 (`crate::sdl::units`). A window's
 //!   pixels over its size are 1 at any scale, so the scale its guest is told is SDL's display
@@ -21,7 +21,7 @@
 //! - **The keyboard grab** (`SDL_SetWindowKeyboardGrab`, `crate::grab`) is a low-level keyboard
 //!   hook SDL installs on the UI thread while the window has the keyboard, which takes the
 //!   system's shortcuts (the Windows key, Alt+Tab, Alt+Esc) before Windows does (read from SDL
-//!   3.4.18's code, `WIN_GrabKeyboard`). No hook sees Win+L or Ctrl+Alt+Del: they stay
+//!   3.4.22's code, `WIN_GrabKeyboard`). No hook sees Win+L or Ctrl+Alt+Del: they stay
 //!   Windows' own. Windows calls the hook on that thread, so it is answered
 //!   between the thread's events and jobs.
 //! - **The host's input method is off** in every window ([`input_method_off`]): the guest takes
@@ -30,7 +30,7 @@
 //!   while each key reached the guest too: SDL sends a key the IME takes (`VK_PROCESSKEY`) with
 //!   the scan code its message carries. SDL turns the input method off as it makes each window
 //!   (`WIN_StopTextInput`), but keeps one input method state for the process, set up from its
-//!   first window, whose input context alone it then takes away (read from SDL 3.4.18's code,
+//!   first window, whose input context alone it then takes away (read from SDL 3.4.22's code,
 //!   `IME_Init`, `IME_Disable`, `WIN_WindowProc`): the second and later windows kept theirs. So
 //!   the library takes away each window's input context itself as SDL makes it, before it shows
 //!   (`ImmAssociateContextEx` with no context and no flags), on the UI thread, which made it. SDL
@@ -42,10 +42,10 @@
 //!   the chord holds with Ctrl and Alt, so the title names the chord Ctrl+Alt+Win. SDL gives the
 //!   left and right Windows keys (`VK_LWIN` and `VK_RWIN` in the keyboard grab's hook, scan codes
 //!   E0 5B and E0 5C otherwise) as `SDL_SCANCODE_LGUI` and `SDL_SCANCODE_RGUI`, the guest's left
-//!   and right ⌘ (read from SDL 3.4.18's code, `WIN_KeyboardHookProc` and
+//!   and right ⌘ (read from SDL 3.4.22's code, `WIN_KeyboardHookProc` and
 //!   `scancodes_windows.h`).
 //! - **Full screen to the shell.** A borderless window is SDL's desktop full screen: a popup
-//!   window over its monitor's whole rect (read from SDL 3.4.18's code,
+//!   window over its monitor's whole rect (read from SDL 3.4.22's code,
 //!   `WIN_SetWindowFullscreen`). SDL never tells the shell a window is full screen (read from its
 //!   code: it makes the taskbar list only for a window's progress), and a taskbar set to hide
 //!   itself then comes up over the window when the pointer meets the screen's bottom edge
@@ -59,7 +59,7 @@
 //!   the UI thread until the loop ends. SDL lifts the keys it holds as the loop starts
 //!   (`SDL_ResetKeyboard`), but queues their ups, which reach the window's input only once the
 //!   loop ends, so a key held in the guest stayed held there through the loop (read from SDL
-//!   3.4.18's code, `WIN_WindowProc`). SDL calls its message hook (`SDL_SetWindowsMessageHook`,
+//!   3.4.22's code, `WIN_WindowProc`). SDL calls its message hook (`SDL_SetWindowsMessageHook`,
 //!   set as its video starts, [`hook_messages`]) with either message before its reset, and the
 //!   hook has the window's input lift every key and button it holds and send their ups at once
 //!   (`super::sdl_thread::sdl::modal_loop_started`); SDL's own ups then send nothing. SDL handles
@@ -75,7 +75,7 @@
 //!   takes the rectangle back as the handler leaves it. SDL calls its message hook with each
 //!   message a window gets during a modal loop, the rectangle's pointer among them, before it
 //!   handles the message itself, and takes the message back as the hook leaves it (read from
-//!   SDL 3.4.18's code, `WIN_WindowProc` and `DispatchModalLoopMessageHook`); SDL itself changes
+//!   SDL 3.4.22's code, `WIN_WindowProc` and `DispatchModalLoopMessageHook`); SDL itself changes
 //!   the rectangle only for a window given an aspect ratio, which this one is not. So the hook
 //!   makes the rectangle the frame of the most whole steps inside it, led by the edge dragged
 //!   (`crate::sdl::units::shaped_drag`): the window never takes a size off its steps, and the
@@ -521,7 +521,7 @@ struct TaskbarList2Methods {
 /// It follows the call's documented contract: the taskbar list (`CLSID_TaskbarList`) is made with
 /// `CoCreateInstance` on a thread where COM is initialised, and `HrInit` is called before any of
 /// its other methods. COM is SDL's on this thread already, single-threaded (its video start
-/// initialises it, `WIN_VideoInit`, read from SDL 3.4.18's code); the mark initialises it again
+/// initialises it, `WIN_VideoInit`, read from SDL 3.4.22's code); the mark initialises it again
 /// for itself, which COM counts, and lets that go after the list. The list is held while the mark
 /// is.
 pub(super) struct FullScreenMark {

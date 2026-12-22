@@ -6,7 +6,7 @@
 //!   (`super::super::windows`, `ask_in_a_message_box`), for every close.
 //! - **On Linux** it is zenity's question (`zenity`), where the window draws no question of its
 //!   own (`super::sdl`, `overlay_unshown`) and zenity is installed. zenity is a process of its
-//!   own, which the window does not own; it is run as SDL 3.4.18 runs it for a message box
+//!   own, which the window does not own; it is run as SDL 3.4.22 runs it for a message box
 //!   (`SDL_Zenity_ShowMessageBox`, read from its code), with the same arguments.
 //!
 //! The answer goes back to the UI thread, posted ([`ask`]). Where the dialog does not show

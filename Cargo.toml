@@ -49,9 +49,9 @@ sha2 = "0.10.9"
 # version: `loaded` opens the Vulkan loader at run time, as the runtime does.
 ash = { version = "0.38", default-features = false, features = ["std", "loaded"] }
 # A display's window on Linux, and on macOS with REIMS_VGPU_WINDOW_IMPL=sdl
-# (reims-vgpu-window/src/sdl): SDL3, built from its pinned source release (sdl3-src 3.4.18) and
+# (reims-vgpu-window/src/sdl): SDL3, built from its pinned source release (sdl3-src 3.4.22) and
 # linked statically, with its video subsystem alone; its Vulkan types are ash's.
-sdl3-sys = { version = "=0.7.2", default-features = false, features = [
+sdl3-sys = { version = "=0.7.4", default-features = false, features = [
     "build-from-source-static",
     "no-default-subsystems",
     "sdl-video",

@@ -56,7 +56,7 @@ pub const DEPLOYMENT_TARGET: &str = "11.0";
 /// The dylib's install name.
 pub const INSTALL_NAME: &str = "@rpath/libreims_vgpu.dylib";
 
-/// The Objective-C names SDL 3.4.18's Cocoa video defines: its classes, then the class method its
+/// The Objective-C names SDL 3.4.22's Cocoa video defines: its classes, then the class method its
 /// category adds to `NSCursor`. Each is given [`SDL_OBJC_PREFIX`] in the library's build (module
 /// doc).
 pub const SDL_OBJC_NAMES: [&str; 13] = [

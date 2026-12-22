@@ -46,7 +46,7 @@
 //!   the window's reaches the guest, no key, button, pointer or wheel, from the close's lift of
 //!   every key and button to the answer. A key that goes down after the lift never reaches it,
 //!   nor does its up: SDL on Windows hands Alt+F4's close over before F4's down (read from SDL
-//!   3.4.18's code, `WIN_WindowProc`), and a question in a dialog of its own takes the ups of the
+//!   3.4.22's code, `WIN_WindowProc`), and a question in a dialog of its own takes the ups of the
 //!   keys held as it shows (SDL lifts the keys it holds as the window loses the keyboard to the
 //!   dialog, and SDL's message box as it shows, `SDL_ResetKeyboard`, their ups coming once it is
 //!   answered). The keys and clicks that answer the question are the question's.

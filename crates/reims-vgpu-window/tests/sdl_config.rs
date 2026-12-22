@@ -1,6 +1,6 @@
 //! The check of SDL3's build configuration that the window's build script makes on Linux
 //! (`build/sdl_config.rs`), over configuration headers written for these tests in the form SDL
-//! 3.4.18's CMake writes `SDL_build_config.h` (`tests/fixtures/sdl-config`): an option compiled in
+//! 3.4.22's CMake writes `SDL_build_config.h` (`tests/fixtures/sdl-config`): an option compiled in
 //! as `#define NAME VALUE`, one left out as `/* #undef NAME */`.
 
 #[path = "../build/sdl_config.rs"]

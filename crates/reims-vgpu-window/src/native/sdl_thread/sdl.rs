@@ -39,7 +39,7 @@
 //! and lets it go as the window loses it. No click is needed, and nothing holds the pointer, so a
 //! click on another window leaves. The release chord lets the grab go until the window next gains
 //! the keyboard (`crate::grab`), and the display's end lets it go; each is logged with whether SDL
-//! then holds the grab. SDL 3.4.18 opens windows through XWayland on a Wayland compositor without
+//! then holds the grab. SDL 3.4.22 opens windows through XWayland on a Wayland compositor without
 //! fifo-v1 (read from its code), and cosmic-comp has none. Measured 2026-10-13 on cosmic-comp
 //! 1.9.0, nested: through either route, with the grab, its shortcuts (Super alone, Super+Q,
 //! Super+A, Alt+Tab) stay unused and their keys reach the guest, a click that focuses the window
@@ -54,7 +54,7 @@
 //! the release chord's letting go with the chord's keys (`crate::grab::keyboard_line`).
 //!
 //! **The keyboard taken past the window's focus.** On X11 another client's grab of the keyboard
-//! reaches the window as `FocusOut` in `NotifyGrab` mode, which SDL 3.4.18 passes over as a global
+//! reaches the window as `FocusOut` in `NotifyGrab` mode, which SDL 3.4.22 passes over as a global
 //! hot key's (read from its code, `X11_DispatchEvent`): SDL keeps the window focused and never
 //! sends the ups of the keys the grab took. `super::ui` hooks SDL's X11 events for it, and the
 //! window's input lifts every key and button held (`Input::keyboard_taken`). KWin's Overview
@@ -1065,7 +1065,7 @@ pub(crate) fn grab_keyboard(shell: &mut Shell, wanted: bool) {
 /// shell its keys, Alt+F4 closes the window, as the shell's own would. SDL answers a key message
 /// itself and never hands it to `DefWindowProc`, so Windows' own Alt+F4 never closes the window,
 /// and with the hint at its default SDL closes it at Alt+F4 even through its hook, F4 never
-/// reaching the guest (read from SDL 3.4.18's code, `WIN_WindowProc`; measured on Windows 11 with
+/// reaching the guest (read from SDL 3.4.22's code, `WIN_WindowProc`; measured on Windows 11 with
 /// the grab, potluck job m3-max-85459: the guest got Alt alone, and the close's question opened).
 #[cfg_attr(
     not(any(target_os = "windows", test)),
@@ -1290,7 +1290,7 @@ pub(super) fn finish(id: u64, ids: &[u64], answer: Answer) {
 /// Asks the question for windows `ids` in SDL's message box over window `id`, where the OS's dialog
 /// did not show (`super::dialog`): on Linux SDL tries zenity's question, then its own X11 dialog,
 /// which the window owns on X11 and under XWayland, and on Wayland nothing else; on Windows its own
-/// dialog, which the window owns. Read from SDL 3.4.18's code. SDL's message box holds the thread it
+/// dialog, which the window owns. Read from SDL 3.4.22's code. SDL's message box holds the thread it
 /// runs on until it is answered, the UI thread here, which made the window, as SDL asks: the other
 /// windows' events and the work posted wait meanwhile, while the render threads draw on. A window
 /// whose display ended meanwhile asks nothing.

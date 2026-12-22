@@ -10,7 +10,7 @@
 //!
 //! **Its wait.** While SDL has a window, the thread waits in SDL for the next event, so it costs
 //! nothing while nothing happens. While SDL has none (from SDL's start to the first window's
-//! opening, after an opening that failed, after the last window's close), SDL 3.4.18 would look
+//! opening, after an opening that failed, after the last window's close), SDL 3.4.22 would look
 //! for events every millisecond, whatever its driver: `SDL_WaitEventTimeoutNS` waits in the
 //! driver only where it has a window to wake (`SDL_find_active_window`), and otherwise pumps and
 //! sleeps a millisecond at a time (`EVENT_POLL_INTERVAL_NS`; read from its code,
@@ -30,14 +30,14 @@
 //! **SDL's settings**, before its video starts: no signal handlers of its own (the host's stay
 //! the host's), the screen saver allowed (the windows keep the host from sleeping no more than
 //! any other window), `reims-vgpu` the windows' application ID (the task bar's entry on Wayland;
-//! SDL 3.4.18's Windows driver does not read it), cursors drawn at the size they are given (no
-//! `SDL_MOUSE_DPI_SCALE_CURSORS`, which SDL 3.4.18's Windows driver alone reads: the window gives
+//! SDL 3.4.22's Windows driver does not read it), cursors drawn at the size they are given (no
+//! `SDL_MOUSE_DPI_SCALE_CURSORS`, which SDL 3.4.22's Windows driver alone reads: the window gives
 //! a cursor's image in SDL's sizes, pixels there, which the hint would scale again by the
 //! monitor's content scale; [`crate::sdl::cursor`]), no quit event when the last window closes,
 //! as the windows' end is the display's, the locked pointer's motion as the compositor or window
 //! system accelerates it, so a drag gone past the image's edge (`crate::beyond`) moves on as fast
 //! as it moved over the image, and Alt+Tab the guest's in a full screen window as in any other
-//! (`SDL_ALLOW_ALT_TAB_WHILE_GRABBED` 0): SDL 3.4.18 otherwise minimizes a full screen window
+//! (`SDL_ALLOW_ALT_TAB_WHILE_GRABBED` 0): SDL 3.4.22 otherwise minimizes a full screen window
 //! that holds the keyboard grab at Alt+Tab, the keys still sent (read from its code,
 //! `SDL_SendKeyboardKeyInternal`). Measured without the hint, borderless with the grab: on KWin
 //! 6.8.3 Alt+Tab reached the guest in full and another window was then active, in each of 4
@@ -648,7 +648,7 @@ fn list_screens() -> Vec<HostScreen> {
 /// Screen `id`'s size in pixels, scale, refresh rate (its current mode's,
 /// `crate::screens::screen_refresh`) and the rates of its modes of that size
 /// (`crate::screens::screen_rates`), or `None` where SDL gives no current mode. On Wayland SDL
-/// lists its modes at the current rate alone (SDL 3.4.18's `handle_wl_output_mode` keeps only the
+/// lists its modes at the current rate alone (SDL 3.4.22's `handle_wl_output_mode` keeps only the
 /// current mode's rate, and its full-screen modes are sizes at the desktop's rate; read from its
 /// code), so a screen there lists no rate but its own.
 pub(crate) fn host_screen(id: SDL_DisplayID) -> Option<HostScreen> {
@@ -766,7 +766,7 @@ mod tests {
 
     /// SDL is not told to scale cursors by the screen's content scale: the window gives a
     /// cursor's image in SDL's sizes (`crate::sdl::cursor`), pixels on X11 and Windows, where
-    /// SDL 3.4.18's Windows driver would draw it again at the monitor's scale under the hint
+    /// SDL 3.4.22's Windows driver would draw it again at the monitor's scale under the hint
     #[test]
     fn sdl_draws_a_cursor_at_the_size_it_is_given() {
         assert!(

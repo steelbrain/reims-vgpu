@@ -2,13 +2,15 @@
 //! image shows it, or hidden while the guest hides its own. UI thread only.
 //!
 //! The glyph's RGBA bytes are straight alpha, as the guest's glyph comes, so a guest's cursor
-//! looks as it does on macOS and in QEMU's own displays. SDL takes a cursor's image in its sizes
+//! looks as it does on macOS and in QEMU's own displays; SDL's X11 driver premultiplies them for
+//! Xcursor from 3.4.20 on, and before drew a soft edge's light pixels too bright. SDL takes a
+//! cursor's image in its sizes
 //! ([`images`]). Where they are points (Wayland, macOS), that is the image at the screen's 100%
 //! scale, with an alternate image for the screen's own scale, in pixels
 //! (`SDL_AddSurfaceAlternateImage`), which SDL draws on a screen of that scale: at 190% a guest one
 //! to one with the screen's pixels gets one glyph pixel per screen pixel. Where they are pixels
 //! (X11, Windows), it is the image at the window's pixels alone, which SDL draws as it is: read
-//! from SDL 3.4.18's code, its X11 driver never scales a cursor's image, and its Windows driver
+//! from SDL 3.4.22's code, its X11 driver never scales a cursor's image, and its Windows driver
 //! scales it by the monitor's content scale only under `SDL_HINT_MOUSE_DPI_SCALE_CURSORS`, which
 //! the window leaves off there (`native/sdl_thread/ui.rs`): on a Windows screen at 150% that would
 //! draw the guest's cursor half as large again, its hot spot not scaled with it. Each image is the

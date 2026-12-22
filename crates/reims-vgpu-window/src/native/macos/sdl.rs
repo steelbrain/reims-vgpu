@@ -152,7 +152,7 @@ fn attach_layer(window: &Window, sdl: *mut SDL_Window) -> Option<SDL_MetalView> 
 
 /// Has SDL's window `sdl`, whose `NSWindow` is `ns_window`, keep `shape`, through SDL's and
 /// AppKit's documented calls alone: SDL's aspect ratio (`SDL_SetWindowAspectRatio`, the shape's
-/// ratio as both bounds, which SDL 3.4.18 gives the `NSWindow` as its content aspect ratio,
+/// ratio as both bounds, which SDL 3.4.22 gives the `NSWindow` as its content aspect ratio,
 /// `Cocoa_SetWindowAspectRatio`), the fewest steps as its minimum size, and at the end of each
 /// live resize (`NSWindowDidEndLiveResizeNotification`, observed on `ns_window`) the largest whole
 /// steps inside the size the drag left ([`snap_to_shape`]). So the drag itself keeps the ratio to
