@@ -30,11 +30,13 @@
 //!   buffer), or that it declares with `useResource:` or `useHeap:`, which Metal asks for a
 //!   resource a shader reaches through an address (an argument buffer's). Each object over a copy
 //!   holds it from its make, so a use costs one check; a command buffer that uses no copy syncs
-//!   none. Each use notes whether it can write the copy: a buffer bound to a shader's slot, a
-//!   blit's destination or fill, an attachment, a visibility result buffer, a heap, a texture of
-//!   shader-write or atomic usage bound to a shader's slot (except a YCbCr texture held as
-//!   its planes, `RtTexture::shader_writes`) and a resource declared for writing can. An index,
-//!   indirect or tessellation factor buffer, a blit's source, another texture bound to a
+//!   none. A render encoder notes a bound buffer for reading, then for writing where a draw's
+//!   pipeline can write its slot, all bound slots for indirect command buffers. A compute encoder
+//!   notes every bound buffer for writing. A blit's destination or fill, an attachment, a
+//!   visibility result buffer, a heap, a texture of shader-write or atomic usage bound to a
+//!   shader's slot (except a YCbCr texture held as its planes, `RtTexture::shader_writes`) and
+//!   a resource declared for writing can write the copy. An index, indirect or tessellation
+//!   factor buffer, a blit's source, another texture bound to a
 //!   shader's slot and a resource declared for reading alone cannot.
 //! - **By the bytes each use reaches** ([`Used::buffer_ranges`], [`Used::texture`]): each use of
 //!   a buffer over the copy (the copy's own, a heap's in it, one pinned in it) notes the bytes it
@@ -151,9 +153,8 @@
 //!     one (`Buffer::escaped_copy`) and nothing where it does not. So a member over no copy is
 //!     declared at no commit, and a member's copy at each commit that syncs it, as any escaped
 //!     copy.
-//! - **Refined by what rt's recorded commands actually write** ([`refine_writes`]): a buffer bound
-//!   to a shader's slot (`Used::buffer`) is initially noted as writable because Metal's bind does
-//!   not distinguish read-only from read-write slots. Before `copy_in` and completion scheduling,
+//! - **Refined by what rt's recorded commands actually write** ([`refine_writes`]): even a buffer
+//!   bound to a writable slot may see no work. Before `copy_in` and completion scheduling,
 //!   when `!rt.writes_unbound()`, each copy whose block `rt.wrote_block` proves no recorded
 //!   command wrote is demoted to read-only while keeping its recorded write ranges intact for
 //!   `copy_in`, without expanding `reads` past [`MAX_RANGES`]. A demoted copy whose GPU writes
