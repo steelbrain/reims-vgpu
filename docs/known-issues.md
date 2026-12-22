@@ -483,11 +483,10 @@ Xcode adds to debug builds.
 
 ## A Metal capture can miss part of a frame
 
-When you open a `.gputrace` captured in a guest, a frame can be missing what was drawn before one of
-its command buffers, if that command buffer loads the drawable an earlier one drew into. Draws from an
-indirect command buffer can be missing too, if its commands were encoded before the capture started.
-What your program shows on the screen isn't affected. To get a complete capture, draw the frame into
-the drawable in one command buffer, and encode the indirect commands again in the frames you capture.
+When you open a `.gputrace` captured in a guest, draws from an indirect command buffer can be
+missing, if its commands were encoded before the capture started. What your program shows on the
+screen isn't affected. To get those draws in the capture, encode the indirect commands again in the
+frames you capture.
 
 ## Bluetooth's service restarts every 32 seconds on Intel Mac guests
 
