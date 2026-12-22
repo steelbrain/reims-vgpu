@@ -955,8 +955,9 @@ fn managed_texture(obj_id: u64, resource_id: u64, cpu: u64) -> Vec<u8> {
 
 /// `Managed` objects on a GPU of its own memory come back with their GPU copies: a buffer at its
 /// address in a Private block, whose copy the save brought up to date with what the guest said it
-/// changed and no command buffer had taken, and a texture with its contents. A texture over the
-/// buffer refuses the save
+/// changed and no command buffer had taken, and a texture with its contents. A buffer whose copy
+/// the GPU wrote is one it wrote after the load too, so that a later `didModifyRange:` brings its
+/// range alone. A texture over the buffer refuses the save
 #[test]
 fn managed_objects_come_back_with_their_gpu_copies() {
     let mut vm = Machine::booted_on(false, 0);
@@ -991,6 +992,20 @@ fn managed_objects_come_back_with_their_gpu_copies() {
         assert_eq!(at, Some(block + 0x2000));
         assert_eq!(copy(&vm).texels(), Some(vec![6; 1024]));
     }
+    let written_again = |vm: &Machine| {
+        let calls = vm.platform.call_log().calls();
+        let used = |call: &&Call| {
+            call.sel == "useResources:count:usage:" && call.args.last() == Some(&Arg::U64(2))
+        };
+        calls.iter().filter(used).count()
+    };
+    assert_eq!(written_again(&vm), 0);
+    let decoder = vm.device.control.decoder();
+    let buffer = decoder.buffer_made_again(managed).unwrap();
+    buffer.set_gpu_wrote();
+    drop((decoder, buffer));
+    let mut vm = vm.resumed();
+    assert_eq!(written_again(&vm), 1);
     vm.send(texture_from_buffer(over, resource(2), managed));
     vm.settled(1);
     let why = vm.refused();

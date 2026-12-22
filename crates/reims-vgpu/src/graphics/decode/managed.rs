@@ -164,6 +164,9 @@ const TEXTURE_TYPE_3D: u64 = 7;
 /// `MTLResourceUsageRead`.
 const RESOURCE_USAGE_READ: u64 = 1;
 
+/// `MTLResourceUsageWrite`.
+const RESOURCE_USAGE_WRITE: u64 = 2;
+
 /// The storage mode `options` (`MTLResourceOptions`) name.
 pub(super) fn storage_mode(options: u64) -> u64 {
     (options & STORAGE_MODE_MASK) >> STORAGE_MODE_SHIFT
@@ -396,19 +399,58 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// Brings the GPU copy of each live `Managed` buffer that has one up to date with the ranges
     /// the guest said it changed (`didModifyRange:`), as the first command buffer that names the
     /// buffer would, and waits for it: for a save of a device whose GPU work is done, as no load
-    /// tells the platform those ranges again. Nothing where no buffer has a GPU copy. Err: why
-    /// one may lack what the guest wrote.
-    pub(crate) fn settle_managed(&self, device: &P::Device) -> Result<(), String> {
+    /// tells the platform those ranges again. Nothing where no buffer has a GPU copy. The ids of
+    /// those whose GPU copy the GPU may have written ([`Buffer::gpu_wrote`]), which a load says
+    /// again ([`Self::managed_written_again`]). The platform's answer is a buffer's too while a
+    /// texture over it is an image of its own, but none lives here: such a texture refuses the
+    /// save, and one the guest destroyed went with its last command buffer, before the save's
+    /// wait for the GPU ended. Err: why one may lack what the guest wrote.
+    pub(crate) fn settle_managed(&self, device: &P::Device) -> Result<Vec<u64>, String> {
         let mut buffers = Vec::new();
         for context in self.contexts_in_order() {
-            context.for_each_live(|_, entry| {
+            context.for_each_live(|obj_id, entry| {
                 if let ObjHandle::Buffer(buffer) = &entry.handle
                     && self.gpu_copy_apart(entry)
                 {
-                    buffers.push(buffer.clone_ref());
+                    buffers.push((obj_id, buffer.clone_ref()));
                 }
             });
         }
+        let written = (buffers.iter())
+            .filter(|(_, buffer)| buffer.gpu_wrote())
+            .map(|&(obj_id, _)| obj_id)
+            .collect();
+        Self::use_managed(device, &buffers, RESOURCE_USAGE_READ)?;
+        Ok(written)
+    }
+
+    /// The GPU copies of the `Managed` buffers `written`, made again by a load with the bytes they
+    /// held, are ones the GPU may have written: a `didModifyRange:` brings the range alone to
+    /// them, not what else the CPU's bytes say, as before the save. The others stay ones it wrote
+    /// nothing of: a load gives the copies their bytes as the Private blocks they lie in, through
+    /// a buffer of its own over the block, and the platform marks the buffer a command names.
+    /// Err: why it may not.
+    pub(crate) fn managed_written_again(
+        &self,
+        device: &P::Device,
+        written: &[u64],
+    ) -> Result<(), String> {
+        let mut buffers = Vec::new();
+        for &obj_id in written {
+            let buffer = (self.buffer_made_again(obj_id))
+                .ok_or_else(|| "a Managed buffer the GPU wrote is not there".to_owned())?;
+            buffers.push((obj_id, buffer));
+        }
+        Self::use_managed(device, &buffers, RESOURCE_USAGE_WRITE)
+    }
+
+    /// Commits a command buffer that names `buffers`, `Managed` ones with a GPU copy, for `usage`
+    /// (`MTLResourceUsage`), and waits for it. Nothing for none. Err: why it did not run.
+    fn use_managed(
+        device: &P::Device,
+        buffers: &[(u64, P::Buffer)],
+        usage: u64,
+    ) -> Result<(), String> {
         if buffers.is_empty() {
             return Ok(());
         }
@@ -421,11 +463,11 @@ impl<P: Platform> GraphicsDecoder<P> {
         let encoder = (buffer.compute_encoder(on).map_err(raised)?)
             .ok_or_else(|| failed("no compute encoder"))?;
         let named: Vec<_> = (buffers.iter())
-            .map(|buffer| Some(ResourceRef::Buffer(buffer)))
+            .map(|(_, buffer)| Some(ResourceRef::Buffer(buffer)))
             .collect();
         let uses = ComputeCmd::UseResources {
             resources: &named,
-            usage: RESOURCE_USAGE_READ,
+            usage,
         };
         for command in [uses, ComputeCmd::EndEncoding] {
             if !encoder.encode(on, command).map_err(raised)?.recorded() {

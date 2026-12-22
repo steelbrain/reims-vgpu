@@ -52,6 +52,10 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
     /// of a buffer the GPU wrote nothing of, as an AMD Mac's does. `on` as
     /// [`did_modify_range`](Self::did_modify_range)'s.
     fn did_modify_range_only(&self, on: OnFault, range: NsRange) -> RaiseResult<()>;
+    /// No Metal counterpart: whether a command may have written the GPU's own copy of a `Managed`
+    /// buffer, from which on a `didModifyRange:` brings the range alone. A buffer made again for a
+    /// VM that comes back is a new one, which a use for writing has it be so again.
+    fn gpu_wrote(&self) -> bool;
     /// sel: gpuAddress SPI
     fn gpu_address(&self) -> u64;
     /// sel: length

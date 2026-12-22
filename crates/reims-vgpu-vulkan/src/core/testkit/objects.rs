@@ -207,6 +207,10 @@ pub struct BufferModel {
     /// [`GpuDevice::new_deferred_buffer_of_length`]: crate::core::platform::device::GpuDevice::new_deferred_buffer_of_length
     /// [`Buffer::make_memory`]: crate::core::platform::resource::Buffer::make_memory
     pub deferred: Option<bool>,
+    /// Whether a test had the GPU write its copy of a `Managed` buffer ([`Buffer::gpu_wrote`]).
+    ///
+    /// [`Buffer::gpu_wrote`]: crate::core::platform::resource::Buffer::gpu_wrote
+    pub gpu_wrote: bool,
     /// Common resource state.
     pub common: ResourceCommon,
 }

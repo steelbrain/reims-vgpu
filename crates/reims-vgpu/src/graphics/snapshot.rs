@@ -178,6 +178,8 @@ pub(crate) struct VgpuSnapshot {
     /// The textures whose contents are their own: what they take, or `None` for one that held
     /// nothing.
     pub(crate) texture_contents: Vec<(Holds, Option<ContentsInfo>)>,
+    /// The `Managed` buffers whose GPU copy the GPU may have written.
+    pub(crate) gpu_written: Vec<u64>,
     /// The `uniqueIdentifier` the next pipeline state takes: those below are the guest's.
     pub(crate) next_identifier: u64,
     /// What each display shows, display `i`'s at index `i`.
@@ -575,6 +577,10 @@ impl VgpuSnapshot {
                 }
             }
         }
+        e.u32(self.gpu_written.len() as u32);
+        for &obj_id in &self.gpu_written {
+            e.u64(obj_id);
+        }
         e.u64(self.next_identifier);
 
         e.u32(self.displays.len() as u32);
@@ -774,6 +780,7 @@ impl VgpuSnapshot {
             };
             Some((of, info))
         })?;
+        let gpu_written = d.read_vec(8, Dec::u64)?;
         let next_identifier = d.u64()?;
 
         let displays = d.read_vec(16, Dec::display)?;
@@ -800,6 +807,7 @@ impl VgpuSnapshot {
             storages,
             live_records,
             texture_contents,
+            gpu_written,
             next_identifier,
             displays,
             live_values,
@@ -842,10 +850,10 @@ pub(crate) fn write_contents<P: Platform>(
 }
 
 /// Gives the textures of `saved` the contents [`write_contents`] wrote, and has those that held
-/// nothing hold nothing: `made` answers a texture by what it is. Once every object of the guest's is
-/// made and every block has its bytes, with none of the GPU's work under way: a texture's making
-/// may write over the bytes of a buffer that shares its heap's, and its contents are the last
-/// write of them.
+/// nothing hold nothing: `made` answers a texture by what it is. Once every object of the guest's
+/// is made and every block has its bytes, with none of the GPU's work under way: a texture's
+/// making may write over the bytes of a buffer that shares its heap's, and its contents are the
+/// last write of them.
 pub(crate) fn read_contents<P: Platform>(
     saved: &[(Holds, Option<ContentsInfo>)],
     made: impl Fn(Holds) -> Option<P::Texture>,
@@ -903,6 +911,7 @@ mod tests {
             storages: Vec::new(),
             live_records: Vec::new(),
             texture_contents: Vec::new(),
+            gpu_written: Vec::new(),
             next_identifier: 0,
             displays: Vec::new(),
             live_values: LiveValues::default(),
@@ -918,10 +927,10 @@ mod tests {
         with_tail.push(0xAA);
         assert!(VgpuSnapshot::decode(&with_tail).is_none());
 
-        assert_eq!(encoded.len(), 153);
+        assert_eq!(encoded.len(), 157);
         for offset in [
-            12usize, 20, 28, 36, 52, 69, 73, 85, 89, 93, 97, 101, 105, 109, 113, 125, 129, 133,
-            137, 141, 145, 149,
+            12usize, 20, 28, 36, 52, 69, 73, 85, 89, 93, 97, 101, 105, 109, 113, 117, 129, 133,
+            137, 141, 145, 149, 153,
         ] {
             let mut bad = encoded.clone();
             bad[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -996,6 +1005,7 @@ mod tests {
             told: true,
         };
         snap.surface_pages = vec![pages(None), pages(Some(view))];
+        snap.gpu_written = vec![24, 25];
         snap.next_identifier = 77;
         snap.libraries = vec![SavedLibrary(vec![1, 2, 3])];
         snap.shares = vec![SavedShare {
@@ -1054,6 +1064,7 @@ mod tests {
         assert_eq!(read.shares, snap.shares);
         assert_eq!(read.storages, snap.storages);
         assert_eq!(read.live_records, snap.live_records);
+        assert_eq!(read.gpu_written, [24, 25]);
         assert_eq!(read.next_identifier, 77);
 
         let library = Replay::Library { at: 1, key: None };

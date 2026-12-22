@@ -385,8 +385,8 @@ fn again<P: Platform>(entry: &Entry<P>, imports: &Imports) -> Again {
     }
 }
 
-/// A live texture whose contents a save asks for: what it is, the object, and what its own take, or
-/// `None` where it holds nothing.
+/// A live texture whose contents a save asks for: what it is, the object, and what its own take,
+/// or `None` where it holds nothing.
 pub(crate) type TextureHeld<P> = (Holds, <P as Platform>::Texture, Option<ContentsInfo>);
 
 /// The guest's objects as a save writes them.
@@ -540,8 +540,9 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// The live textures with contents of their own, or that hold nothing, in the order of their
-    /// ids, then the shared storages: the object, and what its contents take ([`Contents`]; `None` for one that holds
-    /// nothing). For a save of a device whose GPU work is done. Err: why one's can't be taken.
+    /// ids, then the shared storages: the object, and what its contents take ([`Contents`]; `None`
+    /// for one that holds nothing). For a save of a device whose GPU work is done. Err: why one's
+    /// can't be taken.
     pub(crate) fn texture_contents(&self) -> Result<Vec<TextureHeld<P>>, String> {
         let mut held = Vec::new();
         let mut refused = None;
@@ -587,6 +588,15 @@ impl<P: Platform> GraphicsDecoder<P> {
             context.for_each_live(|_, entry| census.add(entry));
         }
         census
+    }
+
+    /// The live buffer `obj_id`.
+    pub(crate) fn buffer_made_again(&self, obj_id: u64) -> Option<P::Buffer> {
+        let context = self.context_state(context_of(obj_id))?;
+        context.with_live(obj_id, |entry| match &entry.handle {
+            ObjHandle::Buffer(buffer) => Some(buffer.clone_ref()),
+            _ => None,
+        })?
     }
 
     /// The live texture `obj_id`.

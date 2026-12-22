@@ -59,6 +59,13 @@ impl Fk<kind::Buffer> {
         }
     }
 
+    /// Has the GPU have written the buffer's copy of its own ([`Buffer::gpu_wrote`]).
+    pub fn set_gpu_wrote(&self) {
+        if let Model::Buffer(m) = &mut self.state().model {
+            m.gpu_wrote = true;
+        }
+    }
+
     /// Its length; `None` for a buffer a test made with no model, whose length nothing checks.
     pub(super) fn modelled_length(&self) -> Option<u64> {
         self.buffer(|m| Some(m.length))
@@ -297,6 +304,10 @@ impl GpuResource<FakePlatform> for Fk<kind::Texture> {
 impl Buffer<FakePlatform> for Fk<kind::Buffer> {
     fn contents(&self) -> HostPtr {
         self.buffer(|m| m.contents)
+    }
+
+    fn gpu_wrote(&self) -> bool {
+        self.buffer(|m| m.gpu_wrote)
     }
 
     /// A dma-buf buffer's memory ([`GpuDevice::new_dma_buf_buffer_of_length_padding_unobserved`]

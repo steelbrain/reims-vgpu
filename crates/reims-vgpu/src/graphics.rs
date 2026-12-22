@@ -2302,7 +2302,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             self.snapshot_refusals(&control)?;
             self.quiesce_device(Some(&control))?;
             self.refuse_held(&control, true)?;
-            (control.decoder().settle_managed(&control.device))
+            let gpu_written = (control.decoder().settle_managed(&control.device))
                 .map_err(|why| Refused::save(Error::Gpu, why))?;
             // An answer the device's flushes gave after its rings stopped, a release's among them,
             // may be handed to the control thread rather than posted: posted here, so the
@@ -2347,6 +2347,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 live_records: objects.records,
                 storages: objects.storages,
                 texture_contents: (textures.iter()).map(|&(of, _, info)| (of, info)).collect(),
+                gpu_written,
                 next_identifier: control.device.next_unique_identifier(),
                 displays: (control.presented.iter().zip(&control.colors))
                     .map(|(presented, staging)| snapshot::SavedDisplay {
@@ -2664,6 +2665,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
 
             {
                 let decoder = control.decoder();
+                (decoder.managed_written_again(&control.device, &snap.gpu_written))
+                    .map_err(|why| Refused::load(Error::Gpu, why))?;
                 decoder
                     .import_live_values(&control.device, &snap.live_values)
                     .map_err(|why| Refused::load(Error::HostResources, why.to_owned()))?;
@@ -4908,8 +4911,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
 
     /// Makes the guest's objects of `snap` again but for those [`Self::replay_imports`] made, for
     /// [`GraphicsDevice::snapshot_load`], on the calling thread: its libraries, named shared
-    /// events and shared textures' storages first, which the records name, and its IOSurfaces' device caches, which they lie
-    /// over, then each record in its order ([`Self::replay_record`]).
+    /// events and shared textures' storages first, which the records name, and its IOSurfaces'
+    /// device caches, which they lie over, then each record in its order
+    /// ([`Self::replay_record`]).
     fn replay_objects(&self, snap: &snapshot::VgpuSnapshot) -> Result<(), Refused> {
         let refused = |what: String| Self::not_made_again(&what);
         let mut libraries = Vec::with_capacity(snap.libraries.len());

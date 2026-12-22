@@ -3527,6 +3527,17 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         Ok(())
     }
 
+    /// What rt's `Buffer::modified_range` takes of the buffer for one byte named: that byte, once
+    /// a command may have written the device copy, or of a buffer longer than rt ever takes
+    /// whole.
+    fn gpu_wrote(&self) -> bool {
+        let one = |made: &rt::Buffer| {
+            let named = made.modified_range(0, 1);
+            named.is_ok_and(|named| named.range() == (0, 1))
+        };
+        self.gpu_copy_apart() && self.rt.get().is_some_and(one)
+    }
+
     /// rt's: the Vulkan device address of its first byte (of a Managed buffer's device copy where
     /// it has one); 0 for a deferred buffer whose memory is not made (the module's docs,
     /// "Deferred memory").
