@@ -672,8 +672,7 @@ fn while_it_passes(
         }
         if first {
             progress(&format!(
-                "an app is using graphics memory that can't be saved yet: trying again for up to \
-                 {} seconds",
+                "the VM is busy: trying again for up to {} seconds",
                 PASSING.as_secs()
             ));
         }
