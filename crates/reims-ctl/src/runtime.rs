@@ -2294,9 +2294,9 @@ fn run_qemu(
                 }
                 return Ok((p, note));
             }
-            CameUp::NotStarted => bail!("QEMU did not start:\n{}", tail(&vm.qemu_log(), 15)),
+            CameUp::NotStarted => bail!("QEMU did not start:\n{}", said_last(&vm.qemu_log(), 15)),
             CameUp::Exited => {
-                let log = tail(&vm.qemu_log(), 15);
+                let log = said_last(&vm.qemu_log(), 15);
                 let how = ram_refused(&log, vm.config.profile, host);
                 if let Some(wait) = retry_after(how, tries) {
                     let line = format!(
@@ -3187,6 +3187,27 @@ fn unprivileged_port_start() -> Option<u16> {
         .ok()
 }
 
+/// The last `n` lines of the QEMU log at `path` that can say why QEMU ended: without the graphics
+/// library's notes on its run and its counts, which it writes as QEMU exits, after QEMU's own
+/// error. All of the last lines where those are all there is.
+fn said_last(path: &Path, n: usize) -> String {
+    let text = tail(path, usize::MAX);
+    let notes = [
+        "reims-vgpu INFO ",
+        "reims-vgpu: rt-diag ",
+        "reims-vgpu: degradation counts:",
+        "reims-vgpu: pacing",
+    ];
+    let said: Vec<&str> = text
+        .lines()
+        .filter(|l| !notes.iter().any(|n| l.contains(n)))
+        .collect();
+    match said.is_empty() {
+        true => tail(path, n),
+        false => said[said.len().saturating_sub(n)..].join("\n"),
+    }
+}
+
 /// The last `n` lines of a text file.
 pub fn tail(path: &Path, n: usize) -> String {
     let Ok(mut f) = std::fs::File::open(path) else {
@@ -3757,6 +3778,30 @@ mod tests {
 
     /// The log is read from where the last read ended, a line QEMU is still writing left for the
     /// next, and from its start again once it was rotated: a start's new log.
+    #[test]
+    fn a_start_that_failed_shows_qemus_error_not_the_librarys_counts() {
+        let env = Env::new("said-last");
+        let log = env.root.join("qemu.log");
+        let error = "2026-12-22T14:04:34.511442Z qemu-system-x86_64: -device \
+                     reims-graphics-pci,romfile=/a.rom: failed to find romfile \"/a.rom\"";
+        let mut text = format!(
+            "exec qemu\n2026-12-22T14:04:34.4Z reims-vgpu INFO reims_vgpu::graphics: up\n{error}\n"
+        );
+        for _ in 0..20 {
+            text.push_str("2026-12-22T14:04:34.5Z reims-vgpu: rt-diag memory: 0 blocks\n");
+        }
+        text.push_str("2026-12-22T14:04:34.6Z reims-vgpu: degradation counts: a 1\n");
+        std::fs::write(&log, &text).unwrap();
+        assert_eq!(said_last(&log, 15), format!("exec qemu\n{error}"));
+        assert_eq!(said_last(&log, 1), error);
+
+        let fatal = "2026-12-22T14:04:34.5Z reims-vgpu: fatal: the GPU was lost";
+        std::fs::write(&log, format!("{text}{fatal}\n")).unwrap();
+        assert_eq!(said_last(&log, 1), fatal, "the library's own end");
+        std::fs::write(&log, "2026-12-22T14:04:34.4Z reims-vgpu INFO a: b\n").unwrap();
+        assert!(said_last(&log, 15).ends_with("a: b"), "all there is");
+    }
+
     #[test]
     fn a_qemu_log_is_read_on_as_it_grows() {
         let d = std::env::temp_dir().join(format!("reims-ctl-drivers-{}", std::process::id()));
