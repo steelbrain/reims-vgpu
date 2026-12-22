@@ -21402,6 +21402,7 @@ void test_iosurface_planes()
 			{578, 32, 24, 1, 0x02421e24, kChroma, 4},
 		};
 		for (const auto &p : photo) {
+			@autoreleasepool {
 			RgfxIOSurfaceTexture *t = overPlane(surface, static_cast<MTLPixelFormat>(p.format), p.width,
 			                                    p.height, p.plane);
 			CHECK(t != nil && src.acquired == 1 && blocks.allocated.empty());
@@ -21418,8 +21419,9 @@ void test_iosurface_planes()
 			CHECK(std::memcmp(block + p.at + 5 * kPitch + 3 * p.bytes, &put, p.bytes) == 0);
 			[t getBytes:&got bytesPerRow:p.bytes fromRegion:one mipmapLevel:0];
 			CHECK(std::memcmp(&got, &put, p.bytes) == 0);
+			}
+			drainRing(fx.ring); // the texture's destroy
 		}
-		drainRing(fx.ring);
 
 		// A plane the surface lacks: no texture, nothing sent.
 		CHECK(overPlane(surface, MTLPixelFormatR16Unorm, 64, 48, 2) == nil);
