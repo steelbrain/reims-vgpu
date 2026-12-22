@@ -801,9 +801,12 @@ mod tests {
         assert_eq!(CELL * at_2.shape.scale, 24);
         let on_wayland = geometry::layout((1280.0, 720.0), 2.0, Insets::default(), None);
         assert_eq!(on_wayland.drawable, (2560, 1440));
-        assert_eq!(Question::new(vec![1], &on_wayland).shape, at_2.shape);
+        let on_wayland = Question::new(vec![1], &on_wayland, Topic::TurnOff);
+        assert_eq!(on_wayland.shape, at_2.shape);
         assert_eq!(
-            CELL * Question::new(vec![1], &x11(1.5), Topic::TurnOff).shape.scale,
+            CELL * Question::new(vec![1], &x11(1.5), Topic::TurnOff)
+                .shape
+                .scale,
             16
         );
         let mut q = Question::new(vec![1], &x11(1.0), Topic::TurnOff);

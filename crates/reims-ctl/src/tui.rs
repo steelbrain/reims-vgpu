@@ -1693,7 +1693,10 @@ impl App {
         self.overlay = Some(Overlay::Confirm {
             title: format!("Power off {name}?"),
             body: body.into(),
-            options: vec![("Cancel", Action::None), ("Power off", Action::ForceStop(name))],
+            options: vec![
+                ("Cancel", Action::None),
+                ("Power off", Action::ForceStop(name)),
+            ],
             choice: 0,
         });
     }
@@ -3206,7 +3209,9 @@ fn vm_menu(row: &VmRow, all: bool, host: Host) -> Vec<(VmCommand, &'static str)>
                 VmCommand::Start => ("Start", !running),
                 VmCommand::View => ("View screen in terminal", running),
                 VmCommand::Stop => ("Stop", running),
-                VmCommand::Suspend => ("Suspend to disk", running && x86_64 && host.os == Os::Linux),
+                VmCommand::Suspend => {
+                    ("Suspend to disk", running && x86_64 && host.os == Os::Linux)
+                }
                 VmCommand::Resume => ("Resume", running && row.paused.is_some()),
                 VmCommand::PowerOff => ("Power off…", running),
                 VmCommand::Edit => ("Edit settings…", true),
@@ -4912,9 +4917,7 @@ mod tests {
         let mut running = vm_row("t");
         running.pid = Some(1);
         let running_menu = [
-            &[
-                View, Stop, Suspend, PowerOff, Edit, Usb, Disks, Snapshots,
-            ][..],
+            &[View, Stop, Suspend, PowerOff, Edit, Usb, Disks, Snapshots][..],
             &every,
         ]
         .concat();
@@ -4942,7 +4945,11 @@ mod tests {
                 .any(|it| it.0 == Usb || it.0 == Disks)
         );
         // Only a Linux host suspends one.
-        assert!(!vm_menu(&running, false, mac).iter().any(|it| it.0 == Suspend));
+        assert!(
+            !vm_menu(&running, false, mac)
+                .iter()
+                .any(|it| it.0 == Suspend)
+        );
         let broken = VmRow {
             vm: Err("parse vm.toml".into()),
             ..vm_row("t")

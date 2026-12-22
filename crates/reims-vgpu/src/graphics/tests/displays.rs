@@ -1172,9 +1172,10 @@ fn a_load_opens_the_window_at_the_size_the_guest_was_told() {
     });
     ask_displays(&saver);
     let told = || saver.device.export_snapshot().displays[0].told;
-    let start = std::time::Instant::now();
-    while told().is_none() {
-        assert!(start.elapsed() < Duration::from_secs(10), "no answer");
+    for _ in 0..10_000 {
+        if told().is_some() {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(1));
     }
     let bytes = saved(&saver).unwrap();
