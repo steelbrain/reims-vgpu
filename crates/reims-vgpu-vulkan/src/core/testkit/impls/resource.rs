@@ -36,6 +36,10 @@ const HEAP_BUFFER_ALIGNMENT: u64 = 256;
 /// is not made under: no selector of Metal's names it.
 pub const MAKE_MEMORY: &str = "makeMemory (deferred buffer)";
 
+/// The name the fake logs and scripts [`Buffer::did_modify_range_only`] under: no selector of
+/// Metal's names it.
+pub const MODIFIED_ONLY: &str = "didModifyRange: (no other byte)";
+
 /// The name the fake logs and scripts each view [`Texture::retarget_views`] moves under, on the
 /// view, with the image it moves onto and its resource index: no selector of Metal's names it.
 pub const RETARGET: &str = "retargetOnto:resourceIndex: (no Metal counterpart)";
@@ -280,6 +284,11 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
 
     fn did_modify_range(&self, on: OnFault, range: NsRange) -> RaiseResult<()> {
         self.act(Policy::On(on), "didModifyRange:", vec![Arg::val(&range)])
+    }
+
+    /// Logged as [`MODIFIED_ONLY`], apart from a `didModifyRange:`.
+    fn did_modify_range_only(&self, on: OnFault, range: NsRange) -> RaiseResult<()> {
+        self.act(Policy::On(on), MODIFIED_ONLY, vec![Arg::val(&range)])
     }
 
     fn gpu_address(&self) -> u64 {

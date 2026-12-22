@@ -201,17 +201,23 @@ the M3).
 | texture: as above, with a first kernel that spins in place of the event wait, the replace 24 ms after the GPU started the buffer (`mtexcap full`, last step) | not seen: the blit reads A | seen |
 | texture: the three above with only the rect (64,64)-(192,128) replaced (`mtexcap part`) | B in the rect, A elsewhere, while the wait holds the buffer; A where the replace came 29 ms after the GPU's start | B in the rect, A elsewhere, in all three |
 
-Our stack: on a discrete host Managed resources are two copies. `didModifyRange:` copies exactly
-the named range to the GPU copy, ordered before the next commit; `synchronizeResource:` copies
+Our stack: on a discrete host Managed resources are two copies. `didModifyRange:` copies the
+named range to the GPU copy, ordered before the next commit, and the whole of a buffer of at most
+64 KiB while no command may have written its GPU copy; `synchronizeResource:` copies
 back inside the blit encoder; `replaceRegion:` uploads its region (decode/managed.rs). On a
 unified host they are one copy, as on Intel, a one-level 2D array by the linear SPI among them,
 but for a texture of a shape no texture over a buffer has (more than one level, a cube or 3D
 texture, multisampled, or of a block-compressed format): it keeps two copies there too, and the
 bundle's `getBytes:` of it reads its GPU copy, copied on the device, so the GPU's writes show
 with no synchronize, as on Intel. **Relaxation: none.** AMD is
-looser than Metal in one way that costs us nothing: it uploads more than the named range when the
-GPU copy is clean, so an app with a short `didModifyRange:` works on AMD, where ours uploads the
-range alone.
+looser than Metal's contract in one way that an app relies on: it uploads more than the named
+range when the GPU copy is clean. The Memoji picker and editor write each mesh's 128-byte matrix
+into one Managed buffer and never name it, only bytes beside it: while ours uploaded the named
+range alone, the heads were missing on every discrete card (macOS 26.7.2, issue 300). So ours
+uploads the whole buffer there too, up to 64 KiB (metal2vulkan-runtime's
+`Buffer::did_modify_range`). A longer buffer's unnamed bytes stay undefined, as Metal has them.
+The bundle's own upload chunks, which name every byte they wrote, are copied by their ranges
+(`Buffer::did_modify_range_only`).
 
 When the 5300M takes the bytes (`capture`, 11-17): after the commit returns and by the time the
 command buffer starts on the GPU. A write in that window (step 5) is seen whole at 64 MiB, so
@@ -271,8 +277,7 @@ Probes: `oracle_storage DEVICE shtex`, `lintex shared|managed`, `argenc shared|m
   buffer's bytes hold the rows. A replaceRegion: of a 16 x 1 corner after a CPU write of the
   whole buffer with no call shows the GPU the corner and the CPU's write: AMD uploads the whole
   buffer, Intel is one copy. Ours: the bundle tells the host the rows' span, as the buffer's
-  `didModifyRange:` of it (`RgfxTexture.mm`, rgfxCopyRegion:), and only the span, as Q2's
-  `didModifyRange:` uploads its range alone.
+  `didModifyRange:` of it (`RgfxTexture.mm`, rgfxCopyRegion:), which uploads what Q2's does.
 - **didModifyData (SPI) of a linear texture over a Managed buffer** (`didmodify`, 11-03): on AMD
   the GPU sees a CPU write with no call only after the texture's `didModifyData`, which uploads
   the whole buffer, made by `newBufferWithLength:` or over the app's pages alike; Intel is one

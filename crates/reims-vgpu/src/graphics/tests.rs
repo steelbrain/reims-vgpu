@@ -8055,11 +8055,13 @@ fn a_managed_range_behind_an_answered_walk_holds_up_nothing_on_ring_0() {
 }
 
 /// The bytes a command buffer's `UPLOADS_WRITTEN` names in a `Managed` buffer reach the platform
-/// as its `didModifyRange:` from the buffer's start, as the buffer begins, before its commit, with
-/// no message on ring 0; the walk steps past the op, and the buffer completes
+/// as its `didModifyRange:` from the buffer's start and of no other byte
+/// (`did_modify_range_only`), as the buffer begins, before its commit, with no message on ring 0;
+/// the walk steps past the op, and the buffer completes
 #[test]
 fn uploads_written_are_carried_out_before_their_command_buffer_s_commit() {
     use reims_vgpu_graphics::ops::{RGFX_OP_UPLOADS_WRITTEN, RgfxUploadWritten};
+    use reims_vgpu_vulkan::core::testkit::impls::resource::MODIFIED_ONLY;
 
     let raised = Arc::new(AtomicU32::new(0));
     let (device, platform) = headless_on(&raised);
@@ -8113,8 +8115,8 @@ fn uploads_written_are_carried_out_before_their_command_buffer_s_commit() {
         ))
     };
     let commit = at("commit", None);
-    assert!(at("didModifyRange:", range(0x110)) < commit);
-    assert!(at("didModifyRange:", range(0x1000)) < commit);
+    assert!(at(MODIFIED_ONLY, range(0x110)) < commit);
+    assert!(at(MODIFIED_ONLY, range(0x1000)) < commit);
     assert!(complete_until_event(&platform, &mut ring), "no completion");
     let done = RgfxCbComplete::read_from_bytes(&ring.event().unwrap()).unwrap();
     assert_eq!((done.cb_obj_id, done.status), (100, RGFX_CB_OK));
@@ -8126,6 +8128,7 @@ fn uploads_written_are_carried_out_before_their_command_buffer_s_commit() {
 #[test]
 fn uploads_written_of_no_managed_buffer_are_dropped() {
     use reims_vgpu_graphics::ops::{RGFX_OP_UPLOADS_WRITTEN, RgfxUploadWritten};
+    use reims_vgpu_vulkan::core::testkit::impls::resource::MODIFIED_ONLY;
 
     let raised = Arc::new(AtomicU32::new(0));
     let (device, platform) = headless_on(&raised);
@@ -8182,7 +8185,7 @@ fn uploads_written_of_no_managed_buffer_are_dropped() {
         assert_eq!((done.cb_obj_id, done.status), (n, RGFX_CB_OK), "{what}");
     }
     let modified: Vec<Arg> = (platform.call_log().calls().iter())
-        .filter(|c| c.sel == "didModifyRange:")
+        .filter(|c| c.sel == MODIFIED_ONLY)
         .filter_map(|c| c.args.first().cloned())
         .collect();
     let range = |length| {

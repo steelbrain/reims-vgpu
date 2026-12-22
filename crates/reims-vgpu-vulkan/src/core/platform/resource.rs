@@ -45,6 +45,11 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
     /// sel: didModifyRange:
     /// Reached both under a handler and with none: `on` says which this call is.
     fn did_modify_range(&self, on: OnFault, range: NsRange) -> RaiseResult<()>;
+    /// No Metal counterpart: `didModifyRange:` of a buffer no other byte of which changed since
+    /// the last, which brings the range alone to its GPU copy. A `didModifyRange:` may bring more
+    /// of a buffer the GPU wrote nothing of, as an AMD Mac's does. `on` as
+    /// [`did_modify_range`](Self::did_modify_range)'s.
+    fn did_modify_range_only(&self, on: OnFault, range: NsRange) -> RaiseResult<()>;
     /// sel: gpuAddress SPI
     fn gpu_address(&self) -> u64;
     /// sel: length

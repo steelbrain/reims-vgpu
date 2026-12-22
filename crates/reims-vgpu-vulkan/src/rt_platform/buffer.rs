@@ -2956,6 +2956,53 @@ pub fn pages_memory_kind() -> Option<&'static str> {
 }
 
 impl RtObj<RtBuffer> {
+    /// `range` of the buffer changed, and with `only` no other byte: `didModifyRange:`
+    /// ([`Buffer::did_modify_range`]) and [`Buffer::did_modify_range_only`].
+    fn modified(&self, range: NsRange, only: bool) {
+        let recorded_call = crate::recorder::rec_call!("didModifyRange:", self, range);
+        if self.storage_mode() == MANAGED {
+            // The bytes rt's copy may read: the range, or the whole buffer.
+            let read = match self.rt().modified_range(range.location, range.length) {
+                Ok(named) if !only => named.range(),
+                _ => (range.location, range.length),
+            };
+            let read = NsRange::new(read.0, read.1);
+            crate::recorder::before_modify(&recorded_call, self, &read);
+            // Over a copy, those bytes are copied in before rt is told, and pending once it was:
+            // rt fills its device copy from the copy at the first commit, on any queue, of a
+            // command buffer whose encoders name the buffer, which syncs them again
+            // (`super::copied`'s docs, "Named to a device copy").
+            let named = read.location..read.location.saturating_add(read.length);
+            let named = named.start.min(self.byte_length())..named.end.min(self.byte_length());
+            if let Some(copied) = &self.copied
+                && self.gpu_copy_apart()
+            {
+                super::copied::modified(copied, self.rt().offset(), named.clone());
+            }
+            let told = match only {
+                true => self
+                    .rt()
+                    .did_modify_range_only(range.location, range.length),
+                false => self.rt().did_modify_range(range.location, range.length),
+            };
+            match told {
+                Ok(()) => {
+                    if let Some(pending) = &self.pending {
+                        pending.name(named);
+                    }
+                }
+                Err(error) => {
+                    rt_refused("didModifyRange:", &error);
+                }
+            }
+        } else {
+            crate::recorder::before_modify(&recorded_call, self, &range);
+        }
+        crate::recorder::rec_done!(recorded_call, ());
+    }
+}
+
+impl RtObj<RtBuffer> {
     /// The kind of memory this buffer's bytes lie in, as [`pages_memory_kind`] names it, where
     /// `why`, its refusal of a texture in place ([`Self::new_texture_in_place_for_views`]), is one
     /// of rt's causes that hold for every buffer of that kind ([`KIND_ONLY_WHYS`]): `own` in a
@@ -3254,46 +3301,28 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         self.host_contents()
     }
 
-    /// Of a Managed buffer, rt's, which copies the range into its device copy at the next commit;
-    /// a range past the buffer changes nothing, counted, where Metal's validation aborts. Over a
-    /// copy of host pages, on a GPU where rt keeps a device copy, the range's bytes are first
-    /// copied into the copy (`super::copied`, "Named to a device copy"). Of any other, nothing,
-    /// as Metal. In a process that records, the recorder first writes each chunk
-    /// of the range whose bytes differ from those the stream last recorded
-    /// ([`crate::recorder::before_modify`]).
+    /// Of a Managed buffer, rt's, which copies the range into its device copy at the next commit,
+    /// or the whole of a short buffer whose device copy the GPU wrote nothing of (rt's
+    /// `Buffer::did_modify_range`), as an AMD Mac does
+    /// (docs/graphics-kext/dgpu-oracle.md, Q2); a range past the buffer changes nothing, counted,
+    /// where Metal's validation aborts. Over a copy of host pages, on a GPU where rt keeps a
+    /// device copy, the bytes rt may read are first copied into the copy (`super::copied`, "Named
+    /// to a device copy"). Of any other, nothing, as Metal. In a process that records, the
+    /// recorder first writes each chunk of the bytes rt may read that differs from what the
+    /// stream last recorded ([`crate::recorder::before_modify`]).
     fn did_modify_range(&self, on: OnFault, range: NsRange) -> RaiseResult<()> {
-        let recorded_call = crate::recorder::rec_call!("didModifyRange:", self, range);
-        crate::recorder::before_modify(&recorded_call, self, &range);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<()> {
-            let _ = on;
-            if self.storage_mode() != MANAGED {
-                return Ok(());
-            }
-            // Over a copy, the bytes named are copied in before rt is told, and pending once it
-            // was: rt fills its device copy from the copy at the first commit, on any queue, of a
-            // command buffer whose encoders name the buffer, which syncs them again
-            // (`super::copied`'s docs, "Named to a device copy").
-            let named = range.location..range.location.saturating_add(range.length);
-            let named = named.start.min(self.byte_length())..named.end.min(self.byte_length());
-            if let Some(copied) = &self.copied
-                && self.gpu_copy_apart()
-            {
-                super::copied::modified(copied, self.rt().offset(), named.clone());
-            }
-            match self.rt().did_modify_range(range.location, range.length) {
-                Ok(()) => {
-                    if let Some(pending) = &self.pending {
-                        pending.name(named);
-                    }
-                }
-                Err(error) => {
-                    rt_refused("didModifyRange:", &error);
-                }
-            }
-            Ok(())
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        let _ = on;
+        self.modified(range, false);
+        Ok(())
+    }
+
+    /// As [`did_modify_range`](Self::did_modify_range), of the range alone (rt's
+    /// `Buffer::did_modify_range_only`). A stream holds it as a `didModifyRange:`, whose player
+    /// may copy bytes past the range, which nothing changed.
+    fn did_modify_range_only(&self, on: OnFault, range: NsRange) -> RaiseResult<()> {
+        let _ = on;
+        self.modified(range, true);
+        Ok(())
     }
 
     /// rt's: the Vulkan device address of its first byte (of a Managed buffer's device copy where
@@ -7204,6 +7233,73 @@ mod tests {
         };
         blit_and_wait(&queue, vec![copy]);
         assert_eq!(read(out.contents(), 64), [0x22; 64]);
+    }
+
+    /// On the GPU the test holds: `didModifyRange:` of 64 bytes of a two-page Managed buffer whose
+    /// device copy the GPU wrote nothing of brings the bytes the CPU changed in its other page
+    /// too, which nothing names, as an AMD Mac does (docs/graphics-kext/dgpu-oracle.md, Q2):
+    /// Memoji's meshes keep their matrices so. `did_modify_range_only` of them, and a
+    /// `didModifyRange:` once the GPU wrote the buffer, leave the other page to the device copy
+    /// where rt keeps one. Of a buffer of rt's own memory and of one over a copy of host pages,
+    /// whose other page is then copied in as well.
+    #[test]
+    fn a_named_range_brings_the_unnamed_bytes_of_a_buffer_the_gpu_wrote_nothing_of_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let page = device.facts().page_size;
+        for over_copy in [false, true] {
+            let managed = if over_copy {
+                let (pages, _) = test_pages(&device, 2);
+                managed_over(&device, pages, 2 * page)
+            } else {
+                let made = device.new_buffer_of_length(on, 2 * page, MANAGED << 4);
+                made.expect("never a raise").expect("a Managed buffer")
+            };
+            let apart = managed.gpu_copy_apart();
+            println!("over a copy: {over_copy}; rt keeps a device copy: {apart}");
+            // The CPU's bytes, `of` for the 64 named and for the 64 of the other page.
+            let write = |of: u8| {
+                let at = managed.contents();
+                for offset in [256, page + 512] {
+                    // SAFETY: the buffer's own bytes, which no command buffer in flight uses.
+                    unsafe { (at.wrapping_add(offset).as_ptr::<u8>()).write_bytes(of, 64) };
+                }
+            };
+            let named = NsRange::new(256, 64);
+            let gpu = || {
+                let [named, other] = [256, page + 512].map(|offset| {
+                    let bytes = blit_out(&device, &queue, &managed, offset);
+                    assert!(bytes.iter().all(|byte| *byte == bytes[0]));
+                    bytes[0]
+                });
+                (named, other)
+            };
+            write(1);
+            assert_eq!(managed.did_modify_range(on, named), Ok(()));
+            assert_eq!(gpu(), (1, 1), "the first bytes");
+            write(2);
+            assert_eq!(managed.did_modify_range(on, named), Ok(()));
+            assert_eq!(gpu(), (2, 2), "nothing of the GPU's in the device copy");
+            write(3);
+            assert_eq!(managed.did_modify_range_only(on, named), Ok(()));
+            assert_eq!(gpu(), (3, if apart { 2 } else { 3 }), "the range alone");
+            // The GPU writes 64 bytes of neither range.
+            let zeros = device.new_buffer_of_length(on, 64, 0);
+            let zeros = zeros.expect("never a raise").expect("a buffer");
+            let written = BlitCmd::CopyBufferToBuffer {
+                source_buffer: Some(&zeros),
+                source_offset: 0,
+                destination_buffer: Some(&managed),
+                destination_offset: page + 1024,
+                size: 64,
+            };
+            blit_and_wait(&queue, vec![written]);
+            write(4);
+            assert_eq!(managed.did_modify_range(on, named), Ok(()));
+            assert_eq!(gpu(), (4, if apart { 2 } else { 4 }), "the GPU wrote it");
+        }
     }
 
     /// A Managed buffer over a copy of host pages for the tests: `length` bytes at `pages`, their

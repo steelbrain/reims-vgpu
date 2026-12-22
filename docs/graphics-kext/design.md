@@ -85,8 +85,10 @@ Stages:
        into the guest.
      - Managed resources are two copies: the VRAM copy, which is primary, and
        a host-cached CPU copy the guest maps.
-       - `didModifyRange:` copies exactly the named range to VRAM, before any
-         command of the next submission.
+       - `didModifyRange:` copies the named range to VRAM, before any command
+         of the next submission, or the whole of a buffer of at most 64 KiB
+         whose VRAM copy no command may have written, as an AMD Mac does
+         (dgpu-oracle.md, Q2).
        - `synchronizeResource:` copies VRAM back to the CPU copy inside the
          blit encoder.
        - A range message is ordered before every later commit of its
@@ -3180,8 +3182,8 @@ only where no negotiation can carry it.
   as many `RgfxUploadWritten` records, `buffer_obj_id` and `length`, as its
   `len` holds), the bytes its encoders wrote from the start of each Managed
   upload chunk it used. The host carries each out as the platform's
-  `didModifyRange:` of that range as it begins the buffer, before its commit,
-  so the buffer waits at the gate for no range message on ring 0: no command
+  `didModifyRange:` of that range alone as it begins the buffer, before its
+  commit, so the buffer waits at the gate for no range message on ring 0: no command
   buffer committed before it uses a chunk it names, as the bundle gives a
   chunk back only once the buffer that used it has completed. A record of an
   object that is no Managed buffer, or of bytes past one, is dropped (logged

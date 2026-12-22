@@ -746,10 +746,11 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// A command buffer's `UPLOADS_WRITTEN` records, `written`, as it begins: the platform's
-    /// `didModifyRange:` of each buffer's bytes from its start, which brings them to its GPU copy
-    /// by the buffer's commit, at once, as the buffer's own chunks are used by no command buffer
-    /// committed before it (the module doc). A buffer whose create the host refused holds
-    /// nothing to bring over ([`super::refused`]). A record of an object that is no `Managed`
+    /// `didModifyRange:` of each buffer's bytes from its start, and of no other
+    /// (`Buffer::did_modify_range_only`: the bundle wrote nothing past them), which brings them to
+    /// its GPU copy by the buffer's commit, at once, as the buffer's own chunks are used by no
+    /// command buffer committed before it (the module doc). A buffer whose create the host refused
+    /// holds nothing to bring over ([`super::refused`]). A record of an object that is no `Managed`
     /// buffer, or of bytes past one, is dropped (counted), and so is one the platform raises
     /// at (logged), as a range message the host refuses or cannot carry out is, and the buffer
     /// runs, as it would behind such a message, the same whether or not it was answered at its
@@ -777,7 +778,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 continue;
             }
             let (obj_id, range) = (w.buffer_obj_id, NsRange::new(0, w.length));
-            match refusing(|| buffer.did_modify_range(OnFault::Return, range)) {
+            match refusing(|| buffer.did_modify_range_only(OnFault::Return, range)) {
                 Ok(()) => {
                     chunks += 1;
                     bytes += w.length;
@@ -1461,6 +1462,7 @@ mod tests {
     #[test]
     fn the_summary_counts_the_app_s_ranges_apart_from_the_upload_chunks() {
         use super::super::super::summary::managed::{self, Period};
+        use reims_vgpu_vulkan::core::testkit::impls::resource::MODIFIED_ONLY;
 
         managed::count();
         let mut r = rig(false);
@@ -1496,14 +1498,14 @@ mod tests {
         // whose one call the platform raises at.
         r.dec.uploads_written(&[]);
         r.dec.uploads_written(&[w(13, 0x10)]);
-        r.p.script().push("didModifyRange:", raise());
+        r.p.script().push(MODIFIED_ONLY, raise());
         r.dec.uploads_written(&[w(10, 0x100)]);
 
         let sels = r.p.call_log().sels();
-        let made = sels.iter().filter(|sel| **sel == "didModifyRange:").count();
+        let made = |name| sels.iter().filter(|sel| **sel == name).count();
         assert_eq!(
-            made,
-            2 + 1 + 2 + 1,
+            (made("didModifyRange:"), made(MODIFIED_ONLY)),
+            (2 + 1, 2 + 1),
             "the platform's calls, those it raised at among them"
         );
         assert_eq!(

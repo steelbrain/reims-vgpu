@@ -92,7 +92,9 @@
 //!     from the pages at the make, before rt hears of the buffer ([`made`]);
 //!   - the ranges `didModifyRange:` named, at the first commit, on any queue, of a command buffer
 //!     whose encoders name the buffer, with the bytes the copy holds as rt's copy runs (rt's
-//!     `Buffer::did_modify_range`). Each range is copied in as it is named, before rt hears of it
+//!     `Buffer::did_modify_range`), a range here being the bytes rt may read for the name: the
+//!     whole of a short buffer whose device copy the GPU wrote nothing of (rt's
+//!     `Buffer::modified_range`). Each range is copied in as it is named, before rt hears of it
 //!     ([`modified`]), and kept on the buffer, pending ([`Pending`]), until a commit whose
 //!     command buffer uses the buffer takes it into the bytes that use reads ([`take_named`]).
 //!     An encoder names the buffer in rt by binding it to a slot of any stage, declaring it with
