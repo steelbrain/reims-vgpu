@@ -24,6 +24,8 @@ mod full_ring;
 mod prepass;
 #[cfg(not(windows))]
 mod records;
+#[cfg(target_os = "linux")]
+mod resumed_rt;
 mod reset_chain;
 mod reset_walks;
 mod settle;
@@ -1493,7 +1495,11 @@ fn answered<P: ApiPlatform>(
 /// Waits for every ring-0 message of `context`'s sent before it to be carried out, as the guest's
 /// process knows its messages done: by an answer of its own context's, which the context's lane
 /// gives after them. A lookup of a library key no library has, which makes nothing.
-fn carried_out_of(device: &GraphicsDevice<FakePlatform>, guest: &mut Guest, context: u32) {
+fn carried_out_of<P: ApiPlatform>(
+    device: &GraphicsDevice<P>,
+    guest: &mut Guest,
+    context: u32,
+) {
     let lookup = library_lookup(obj(context, 0xfff), 0, [0xee; 32]);
     assert_ne!(
         answered(device, guest, lookup),
@@ -14504,7 +14510,11 @@ const SURFACE_BLOCK_SIZE: u64 = 0x2000;
 
 /// A `SURFACE_PAGES` of the block at [`SURFACE_BLOCK`] for context 1's surface of `runs`, given
 /// as (page, pages) of guest RAM, written into the block's second half here.
-fn surface_pages(device: &GraphicsDevice<FakePlatform>, page: u64, runs: &[(u64, u64)]) -> Vec<u8> {
+fn surface_pages<P: ApiPlatform>(
+    device: &GraphicsDevice<P>,
+    page: u64,
+    runs: &[(u64, u64)],
+) -> Vec<u8> {
     let runs: Vec<RgfxPageRun> = runs
         .iter()
         .map(|&(at, n)| RgfxPageRun {
@@ -18875,7 +18885,7 @@ fn a_snapshot_is_refused_while_the_gpu_s_work_does_not_end() {
 }
 
 /// `device`'s snapshot, whole.
-pub(super) fn saved(device: &GraphicsDevice<FakePlatform>) -> Result<Vec<u8>, Refused> {
+pub(super) fn saved<P: ApiPlatform>(device: &GraphicsDevice<P>) -> Result<Vec<u8>, Refused> {
     let mut bytes = Vec::new();
     device.snapshot_save(&mut |next| {
         bytes.extend_from_slice(next);
@@ -18885,7 +18895,7 @@ pub(super) fn saved(device: &GraphicsDevice<FakePlatform>) -> Result<Vec<u8>, Re
 }
 
 /// `device`'s load of the snapshot `bytes`, all of which a load that succeeds takes.
-fn loaded(device: &GraphicsDevice<FakePlatform>, bytes: &[u8]) -> Result<(), Refused> {
+fn loaded<P: ApiPlatform>(device: &GraphicsDevice<P>, bytes: &[u8]) -> Result<(), Refused> {
     let mut left = bytes;
     device.snapshot_load(&mut |into| {
         let Some((next, rest)) = left.split_at_checked(into.len()) else {

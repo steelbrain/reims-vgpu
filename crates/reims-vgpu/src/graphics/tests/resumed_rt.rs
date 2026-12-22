@@ -1,0 +1,312 @@
+//! A VM suspended and resumed on the host's GPU, through metal2vulkan-runtime: the guest's memory
+//! comes back at its GPU addresses with what the CPU wrote there and what the GPU did. The first
+//! device goes before the next is made, as a QEMU ends before the one that resumes its VM starts;
+//! the guest's RAM stays, which a host saves itself.
+
+use reims_vgpu_vulkan::RtPlatform;
+use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
+use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
+use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
+use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize, NsRange};
+
+use super::records::managed_buffer;
+use super::*;
+use crate::pool::PoolConfig;
+use decode::surface_pages::costs;
+
+/// How long the first device's threads have to let go of it.
+const BOUND: Duration = Duration::from_secs(30);
+
+/// The objects: a Private buffer, a Shared one over an app's own pages, a Managed one over that
+/// one's bytes and a Private texture.
+const PRIVATE: u64 = 1 << RGFX_CONTEXT_OBJ_ID_SHIFT | 10;
+const SHARED: u64 = PRIVATE + 1;
+const MANAGED: u64 = PRIVATE + 2;
+const TEXTURE: u64 = PRIVATE + 3;
+
+/// The length of the Private and the Managed buffer, and of the texture's texels.
+const LENGTH: u64 = 0x1000;
+const TEXELS: u64 = 64 * 64 * 4;
+
+/// The bytes of the region the guest wrote its blocks' runs in, by their offset.
+const RUNS: (u64, usize) = (SURFACE_BLOCK, SURFACE_BLOCK_SIZE as usize);
+
+/// A device on the host's GPU with its guest.
+struct Vm {
+    platform: Arc<RtPlatform>,
+    device: GraphicsDevice<RtPlatform>,
+    guest: Guest,
+    /// The addresses of the pool's pieces the device asked its host for.
+    pieces: std::sync::mpsc::Receiver<u64>,
+}
+
+impl Vm {
+    /// A device over the guest's RAM `ram` with a Shared pool, made to load a snapshot where
+    /// `loads`.
+    fn made(ram: &costs::Ram, loads: bool) -> Vm {
+        let platform = crate::rt_test_end::platform();
+        let (asked, pieces) = std::sync::mpsc::channel();
+        let config = GraphicsConfig {
+            callbacks: GraphicsCallbacks {
+                pool_add: Some(Arc::new(move |at, _, _| {
+                    let _ = asked.send(at);
+                })),
+                pool_remove: Some(Arc::new(|_, _| {})),
+                ..GraphicsCallbacks::default()
+            },
+            pool: Some(PoolConfig {
+                physical_address: 52 << 30,
+                physical_length: 4 << 30,
+            }),
+            memory_map: Some(ram.map.clone()),
+            loads_snapshot: loads,
+            ..GraphicsConfig::default()
+        };
+        let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
+        let guest = Guest::new(&device);
+        Vm {
+            platform,
+            device,
+            guest,
+            pieces,
+        }
+    }
+
+    fn send(&mut self, message: Vec<u8>) {
+        self.guest.send(&self.device, message);
+    }
+
+    fn settled(&mut self) {
+        carried_out_of(&self.device, &mut self.guest, 1);
+    }
+
+    /// Carries out `commands` on the GPU, to their end.
+    fn blit(&self, commands: Vec<BlitCmd<'_, RtPlatform>>) {
+        let gpu = self.platform.metal_device(None).unwrap();
+        let queue = gpu.new_command_queue().unwrap();
+        let cb = queue.command_buffer(OnFault::Die).unwrap().unwrap();
+        let blit = cb.blit_encoder(OnFault::Die).unwrap().unwrap();
+        for command in commands {
+            blit.encode(OnFault::Die, command).unwrap().go_on();
+        }
+        let end = BlitCmd::EndEncoding;
+        blit.encode(OnFault::Die, end).unwrap().go_on();
+        cb.commit(OnFault::Die).unwrap();
+        cb.wait_until_completed(OnFault::Die).unwrap();
+        assert_eq!(cb.error(), None);
+    }
+
+    /// Fills `range` of buffer `obj_id` with `value` on the GPU.
+    fn fill(&self, obj_id: u64, range: std::ops::Range<u64>, value: u8) {
+        let decoder = self.device.control.decoder();
+        self.blit(vec![BlitCmd::FillBuffer {
+            buffer: decoder.require_buffer(obj_id).unwrap(),
+            range: NsRange::new(range.start, range.end - range.start),
+            value,
+        }]);
+    }
+
+    /// The first `length` bytes of buffer `obj_id`, or the texels of the texture, as the GPU
+    /// reads them.
+    fn read(&self, obj_id: u64, length: u64) -> Vec<u8> {
+        let gpu = self.platform.metal_device(None).unwrap();
+        let out = gpu.new_buffer_of_length(OnFault::Die, length, 0);
+        let out = out.unwrap().unwrap();
+        let decoder = self.device.control.decoder();
+        self.blit(vec![if obj_id == TEXTURE {
+            BlitCmd::CopyTextureToBuffer {
+                source_texture: decoder.require_texture(obj_id).unwrap(),
+                source_slice: 0,
+                source_level: 0,
+                source_origin: MtlOrigin::new(0, 0, 0),
+                source_size: MtlSize::new(64, 64, 1),
+                destination_buffer: &out,
+                destination_offset: 0,
+                destination_bytes_per_row: 64 * 4,
+                destination_bytes_per_image: TEXELS,
+            }
+        } else {
+            BlitCmd::CopyBufferToBuffer {
+                source_buffer: Some(decoder.require_buffer(obj_id).unwrap()),
+                source_offset: 0,
+                destination_buffer: Some(&out),
+                destination_offset: 0,
+                size: length,
+            }
+        }]);
+        // SAFETY: a Shared buffer of `length` bytes, read after the blit that wrote it completed.
+        unsafe { std::slice::from_raw_parts(out.contents().as_ptr::<u8>(), length as usize) }
+            .to_vec()
+    }
+
+    /// The GPU addresses of the buffers.
+    fn addresses(&self) -> [Option<u64>; 3] {
+        [PRIVATE, SHARED, MANAGED].map(|obj_id| self.device.decoder_gpu_address(obj_id))
+    }
+
+    /// The VM suspended, its device gone, and resumed on a new one.
+    fn resumed(self, ram: &costs::Ram) -> Vm {
+        let bytes = saved(&self.device).unwrap_or_else(|refused| panic!("{}", refused.why()));
+        println!("the save is {} bytes", bytes.len());
+        // SAFETY: the bytes lie in the region, mapped while the device lives; nothing writes them.
+        let region = [
+            (0, RGFX_ALLOCATIONS_OFFSET as usize),
+            (RUNS.0 as usize, RUNS.1),
+        ]
+        .map(|(at, length)| (at, unsafe { self.guest.read(at, length) }));
+        let (produced, consumed, seqno) =
+            (self.guest.produced, self.guest.consumed, self.guest.seqno);
+        let Vm {
+            platform, device, ..
+        } = self;
+        drop(device);
+        platform.let_go_of_device(BOUND).unwrap();
+
+        let mut next = Vm::made(ram, true);
+        for (at, bytes) in region {
+            // SAFETY: the region is as long, mapped while its device lives, and nothing else
+            // writes it: the device waits for its load.
+            unsafe { next.guest.write(at, &bytes) };
+        }
+        loaded(&next.device, &bytes).unwrap_or_else(|refused| panic!("{}", refused.why()));
+        next.pieces_added();
+        next.guest.produced = produced;
+        next.guest.consumed = consumed;
+        next.guest.seqno = seqno;
+        next
+    }
+
+    /// Tells the device that its host mapped the pieces it asked for so far.
+    fn pieces_added(&self) {
+        for at in self.pieces.try_iter() {
+            self.device.pool_added(at).unwrap();
+        }
+    }
+}
+
+/// On the Vulkan platform, a suspended guest's buffers come back at their GPU addresses in a later
+/// device, with the bytes the CPU wrote and those the GPU did, and its Private texture with its
+/// texels, and so again after the resumed VM is suspended. The Managed buffer has a GPU copy of
+/// its own on a GPU with its own memory, whose bytes no CPU ever saw, and is its CPU copy's bytes
+/// on one that shares the CPU's; the save comes while the guest's last CPU write, which it named,
+/// waits for a commit to carry it over. Nothing is checked on a device that gives no address again,
+/// where no VM is suspended
+#[test]
+fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
+    let page = reims_vgpu_vulkan::core::memory::PAGE_SIZE as u64;
+    let ram = costs::guest_ram(8 * page, true);
+    // SAFETY: the guest's second and third page, mapped while the test runs; nothing else writes
+    // them while the test holds the slice, no command of the GPU's in flight.
+    let cpu = || unsafe {
+        std::slice::from_raw_parts_mut(ram.at.add(page as usize), 2 * page as usize)
+    };
+    cpu().fill(0x11);
+    let mut vm = Vm::made(&ram, false);
+    let gpu = vm.platform.metal_device(None).unwrap();
+    println!("rt's device: {}", gpu.facts().name);
+    if !gpu.rt().buffer_device_address_capture_replay()
+        || gpu.rt().dma_buf_replay_granule().is_none()
+    {
+        println!("the device gives no address again; unchecked");
+        return;
+    }
+    drop(gpu);
+    let piece = vm.pieces.recv_timeout(Duration::from_secs(60));
+    vm.device.pool_added(piece.unwrap()).unwrap();
+    let offered = [RGFX_REG_FEATURES_LO, RGFX_REG_FEATURES_HI];
+    let offered = offered.map(|register| vm.device.mmio_read(register.into()));
+    let wanted = u64::from(RGFX_FEATURE_SURFACE_PAGES | RGFX_FEATURE_SURFACE_CACHE)
+        | RGFX_FEATURE_PRIVATE_BLOCKS
+        | RGFX_FEATURE_IMPORT_ADDRESSES
+        | RGFX_FEATURE_POOL
+        | RGFX_FEATURE_POOL_ADDRESSES
+        | RGFX_FEATURE_MANAGED_AT_COPY
+        | pages_16k_here();
+    let taken = wanted & (u64::from(offered[1]) << 32 | u64::from(offered[0]));
+    (vm.device).mmio_write(RGFX_REG_DRIVER_FEATURES_LO.into(), taken as u32);
+    (vm.device).mmio_write(RGFX_REG_DRIVER_FEATURES_HI.into(), (taken >> 32) as u32);
+    (vm.device).mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+
+    vm.send(resource_id_chunk(1, 0));
+    vm.send(private_take(1, 0x1_0000));
+    let (status, block, _) = private_block(&mut vm.guest);
+    assert_eq!(status, RGFX_STATUS_OK);
+    vm.send(private_buffer_at(PRIVATE, block, LENGTH));
+    vm.send(block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    let first = (costs::RAM - SURFACE_RAM) / page + 1;
+    let mut message = surface_pages(&vm.device, page, &[(first, 2)]);
+    let cache = RgfxSurfacePagesCache {
+        flags: RGFX_SURFACE_PAGES_PRIVATE,
+        reserved_04: 0,
+    };
+    message.extend_from_slice(cache.as_bytes());
+    vm.send(message);
+    let answer = next_event(&mut vm.guest, RGFX_EVT_COMPLETE);
+    let answer = RgfxPagesAnswer::read_from_bytes(&answer).unwrap();
+    assert_eq!(answer.status, RGFX_STATUS_OK);
+    vm.send(buffer_over_pages(SHARED, 2 * page));
+    let at_copy = taken & RGFX_FEATURE_MANAGED_AT_COPY != 0;
+    let at = if at_copy {
+        answer.gpu_address
+    } else {
+        block + 0x2000
+    };
+    vm.send(managed_buffer(MANAGED, SHARED, at));
+    vm.send(texture_create(TEXTURE, 1));
+    vm.settled();
+    assert_eq!(vm.device.decoder_object_count(), 4);
+
+    vm.fill(PRIVATE, 0..LENGTH, 0x55);
+    vm.fill(MANAGED, 0x800..LENGTH, 0x33);
+    vm.fill(SHARED, page..2 * page, 0x22);
+    {
+        let decoder = vm.device.control.decoder();
+        vm.blit(vec![BlitCmd::CopyBufferToTexture {
+            source_buffer: decoder.require_buffer(PRIVATE).unwrap(),
+            source_offset: 0,
+            source_bytes_per_row: 64 * 4,
+            source_bytes_per_image: 0,
+            source_size: MtlSize::new(64, 8, 1),
+            destination_texture: decoder.require_texture(TEXTURE).unwrap(),
+            destination_slice: 0,
+            destination_level: 0,
+            destination_origin: MtlOrigin::new(0, 16, 0),
+        }]);
+    }
+    let one = cpu()[0x800] == 0x33;
+    println!("the Managed buffer is {}", if one { "one copy" } else { "two copies" });
+    assert_eq!(one, at_copy);
+    cpu()[0x40..0x50].fill(0x44);
+    vm.send(modified_range(MANAGED, 0x40));
+    vm.settled();
+
+    let mut managed = vec![0x11; LENGTH as usize];
+    managed[0x40..0x50].fill(0x44);
+    let mut pages = managed.clone();
+    managed[0x800..].fill(0x33);
+    if one {
+        pages.clone_from(&managed);
+    }
+    pages.resize(page as usize, 0x11);
+    pages.resize(2 * page as usize, 0x22);
+    let mut texels = vec![0; TEXELS as usize];
+    texels[16 * 256..24 * 256].fill(0x55);
+    let addresses = vm.addresses();
+    assert_eq!(addresses[2], Some(at));
+    for _ in 0..2 {
+        vm = vm.resumed(&ram);
+        assert_eq!(vm.addresses(), addresses);
+        assert_eq!(cpu(), pages);
+        assert_eq!(vm.read(MANAGED, LENGTH), managed);
+        assert_eq!(vm.read(SHARED, 2 * page), pages);
+        assert_eq!(vm.read(PRIVATE, LENGTH), vec![0x55; LENGTH as usize]);
+        assert!(vm.read(TEXTURE, TEXELS) == texels, "the texture's texels");
+        vm.settled();
+    }
+    // The resumed guest's writes reach the GPU as before.
+    cpu()[0x40..0x50].fill(0x66);
+    vm.send(modified_range(MANAGED, 0x40));
+    vm.settled();
+    managed[0x40..0x50].fill(0x66);
+    assert_eq!(vm.read(MANAGED, LENGTH), managed);
+}

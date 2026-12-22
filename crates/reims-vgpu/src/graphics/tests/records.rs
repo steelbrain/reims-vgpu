@@ -913,7 +913,7 @@ fn a_view_of_a_destroyed_texture_refuses_the_save() {
 }
 
 /// A `Managed` buffer of 0x1000 bytes over those of the Shared buffer `cpu`, at `gpu_address`.
-fn managed_buffer(obj_id: u64, cpu: u64, gpu_address: u64) -> Vec<u8> {
+pub(super) fn managed_buffer(obj_id: u64, cpu: u64, gpu_address: u64) -> Vec<u8> {
     let mut create = RgfxManagedBufferCreate::default();
     create.header.r#type = RGFX_CMD_MANAGED_BUFFER_CREATE;
     create.obj_id = obj_id;
