@@ -4257,8 +4257,8 @@ mod tests {
     /// point bound without set 1, and each dispatch after it in the command buffer read its
     /// textures and samplers through an unbound set (at metal2vulkan 5a04298008 the rendering
     /// sample's indirect path lost the device on an RTX 3090 and an RX 7900 XTX, and rt's own test
-    /// of the pattern crashed lavapipe). On a device without `VK_EXT_device_generated_commands` the
-    /// make answers nil, rt's gap, which the test prints and stops at.
+    /// of the pattern crashed lavapipe). Where rt runs no commands on the device the make
+    /// answers nil, rt's gap, which the test prints and stops at.
     #[test]
     fn on_vulkan_a_dispatch_after_a_held_range_execution_reads_its_texture_and_sampler() {
         use reims_vgpu_graphics::ops::blit::{
@@ -4398,7 +4398,7 @@ mod tests {
                 None,
                 "a device of the extension made no buffer"
             );
-            println!("no VK_EXT_device_generated_commands: the make answers nil, rt's gap");
+            println!("rt makes no indirect command buffer on this device: nil, its gap");
             return;
         };
 

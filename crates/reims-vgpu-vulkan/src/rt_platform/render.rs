@@ -4461,6 +4461,17 @@ mod tests {
         device.facts().indirect_tokens
     }
 
+    /// Whether rt makes an indirect command buffer on `device`; a line printed where it does not,
+    /// for a test that then stops.
+    fn makes_commands(device: &RtObj<RtDevice>) -> bool {
+        let made = device.new_indirect_command_buffer(&icb_desc(1), 1, 0);
+        let made = made.expect("never a raise").is_some();
+        if !made {
+            println!("rt makes no indirect command buffer on this device: nil, its gap");
+        }
+        made
+    }
+
     /// The state of `vertex` and `icb_fragment` on `device` into one `RGBA8Unorm` colour
     /// attachment, made for indirect command buffers where `flagged`.
     fn icb_state(device: &RtObj<RtDevice>, vertex: &str, flagged: bool) -> RtObj<RtRenderPipeline> {
@@ -4596,9 +4607,8 @@ mod tests {
     /// of commands that set their own pipeline state, of 32 vertex buffers or of no commands are
     /// rt's gaps;
     /// the CPU's encodes and reset and a buffer of a resource index are unbuilt; each is
-    /// counted and draws or makes nothing. On a device without
-    /// `VK_EXT_device_generated_commands` the make answers nil, rt's gap, which the test prints
-    /// and stops at.
+    /// counted and draws or makes nothing. Where rt runs no commands on
+    /// the device the make answers nil, rt's gap, which the test prints and stops at.
     #[test]
     fn indirect_command_buffers_on_vulkan() {
         let platform = RtPlatform::new();
@@ -4624,7 +4634,7 @@ mod tests {
                 "a device of the extension made no buffer"
             );
             assert_eq!(counted(gap), before.1 + 1);
-            println!("no VK_EXT_device_generated_commands: the make answers nil, rt's gap");
+            println!("rt makes no indirect command buffer on this device: nil, its gap");
             return;
         };
         assert_eq!(icb.size(), 2);
@@ -4823,9 +4833,8 @@ mod tests {
     /// arrives drawing nothing, one reset or encoded again after its copy leaves the copy as it
     /// was. A whole buffer of 300 commands is copied to its last. An empty range copies nothing. A
     /// range or a place past either buffer's commands, or past 32 bits, and a destination of other
-    /// vertex bind counts are Metal's refusals, each counted, with nothing copied. On a device
-    /// without `VK_EXT_device_generated_commands`, which makes no buffer, the test prints so and
-    /// stops.
+    /// vertex bind counts are Metal's refusals, each counted, with nothing copied. Where rt
+    /// makes no indirect command buffer on the device, the test prints so and stops.
     #[test]
     fn a_blit_copies_indirect_commands_on_vulkan() {
         let platform = RtPlatform::new();
@@ -4836,14 +4845,13 @@ mod tests {
             let made = queue.command_buffer(on).expect("never a raise");
             made.expect("a command buffer")
         };
-        if tokens(&device).is_none() {
-            println!("no VK_EXT_device_generated_commands: no commands to copy");
-            return;
-        }
         let make = |vertex: u64, count: u64| {
             let made = device.new_indirect_command_buffer(&icb_desc(vertex), count, 0);
             made.expect("never a raise").expect("a buffer")
         };
+        if !makes_commands(&device) {
+            return;
+        }
         let done = CommandBufferStatus::COMPLETED;
         let target = device.new_texture(
             on,
@@ -5077,7 +5085,7 @@ mod tests {
             made.expect("a command buffer")
         };
         let Some(tokens) = tokens(&device) else {
-            println!("no VK_EXT_device_generated_commands: no execution to measure");
+            println!("no indirect command tokens on this device: no bound to measure");
             return;
         };
         let gap = RtRefusal::Gap.code();

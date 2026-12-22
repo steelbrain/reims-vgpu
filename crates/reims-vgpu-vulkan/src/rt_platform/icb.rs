@@ -12,15 +12,14 @@
 //!   records in Private memory, which no CPU encode reaches. Each of rt's refusals answers nil,
 //!   counted under its kind (`rt-refused-gap` for `Gap::IndirectCommandBuffers`, its kind named in
 //!   the boot diagnostics, `IndirectCommandBuffers-<kind>`, and in the first line of each kind):
-//!   `Extension` on a device without `VK_EXT_device_generated_commands` (an Intel Iris Xe, the UHD
-//!   630 on Windows, a Mac host's Vulkan), `CommandTypes` for no type or a type past the four
-//!   draws' (mesh draws, dispatches), its lines naming the descriptor's types in hex
-//!   (`command types 0x80`; `super::diag::TypedCause`), `TessellationStages` for patch draws
-//!   alone on a device whose executions do not run the tessellation stages (a buffer of other
-//!   draws too is refused at an execution of patches there), `CommandPipelines` for commands that
-//!   set their own pipeline state, `BindCount` past 31 vertex or fragment buffers, and `Capacity`
-//!   for no commands or more than the device runs in one execution. A descriptor of a resource
-//!   index (`setResourceIndex:`) is unbuilt ([`Unbuilt::Icb`]): nil, counted.
+//!   `Extension` where rt runs no commands on the device at all, `CommandTypes` for no type or a
+//!   type past the four draws' (mesh draws, dispatches), its lines naming the descriptor's types
+//!   in hex (`command types 0x80`; `super::diag::TypedCause`), `TessellationStages` for patch
+//!   draws alone on a device whose executions do not run the tessellation stages (a buffer of
+//!   other draws too is refused at an execution of patches there), `CommandPipelines` for commands
+//!   that set their own pipeline state, `BindCount` past 31 vertex or fragment buffers, and
+//!   `Capacity` for no commands or more than the device runs in one execution. A descriptor of a
+//!   resource index (`setResourceIndex:`) is unbuilt ([`Unbuilt::Icb`]): nil, counted.
 //! - **Its memory.** Its records lie in a block the host took for them where a VM can be suspended
 //!   ([`length`]), so that a later process takes them again at their address, and in rt's own
 //!   elsewhere. A command's words name buffers by their addresses, and a slot no encode bound by
