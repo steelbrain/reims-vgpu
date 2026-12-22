@@ -1015,7 +1015,9 @@ fn a_shared_texture_is_one_storage_across_a_load() {
     let mut unname = RgfxSharedTextureUnname::default();
     unname.header.r#type = RGFX_CMD_SHARED_TEXTURE_UNNAME;
     unname.name = 7;
+    // The kext's own message, on context 0's lane, which no other context's wait waits for.
     vm.send(unname.as_bytes().to_vec());
+    vm.settled(0);
     vm.send(object_destroy(importer));
     vm.settled(2);
     assert!(storage(&vm).is_some());
