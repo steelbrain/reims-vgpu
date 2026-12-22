@@ -208,6 +208,37 @@ int main()
 		check(rgfxScrollerCounts(&rest, 2000) == 0 && rest == 2000, "a turn starts afresh");
 		check(rgfxScrollerCounts(&rest, 0) == 0 && rest == 2000, "nothing keeps the rest");
 	}
+	// Tenths of a line in 16.16, never more than the tenth, which macOS would take for two.
+	check(rgfxScrollFixed(10) == 65536 && rgfxScrollFixed(-10) == -65536, "ten are one");
+	check(rgfxScrollFixed(1) == 6553 && rgfxScrollFixed(-1) == -6553, "one is no more");
+	check(rgfxScrollFixed(0) == 0, "none is none");
+	check(rgfxScrollFixed(INT32_MAX) == INT32_MAX && rgfxScrollFixed(INT32_MIN) == INT32_MIN,
+	      "the extremes hold");
+	// Sideways: a report's pan is above 0 to the right, and the dispatch's second distance to the
+	// left, so the same scroll has the opposite sign in the two; up and down it has the same.
+	{
+		RgfxMotion right = {};
+		right.wheel = 1;
+		right.pan = 1;
+		check(rgfxMouseReports(right, r) == 1 && static_cast<int8_t>(r[0][5]) == 1 &&
+		          static_cast<int8_t>(r[0][6]) == 1,
+		      "a report goes up and right above 0");
+		const RgfxScrollDispatch one = rgfxScrollDispatch(10, 10), other = rgfxScrollDispatch(-10, -10);
+		check(one.up == 65536 && one.left == -65536, "the dispatch goes up above 0 and right below");
+		check(other.up == -65536 && other.left == 65536, "and the other way");
+		check(rgfxScrollDispatch(0, INT32_MIN).left == INT32_MAX, "the extreme turns without overflow");
+	}
+	// SCROLL_STEP: SCROLL's four words and its flags; a SCROLL has none, and a short one is not read.
+	{
+		const uint32_t words[8] = {1, uint32_t(-2), 3, uint32_t(-4), 5, 0, 0, 0};
+		const auto *payload = reinterpret_cast<const uint8_t *>(words);
+		RgfxScrolled s = {};
+		check(rgfxScrollStepRead(payload, sizeof(words), &s) && s.notchesUp == 1 &&
+		          s.notchesRight == -2 && s.fineUp == 3 && s.fineRight == -4 && s.flags == 5,
+		      "a SCROLL_STEP is read");
+		check(rgfxScrollRead(payload, sizeof(words), &s) && !s.flags, "a SCROLL has no flags");
+		check(!rgfxScrollStepRead(payload, 4 * sizeof(uint32_t), &s), "a short one is not");
+	}
 	// The extremes: i32's range either way makes at most what one SCROLL's reports carry, 8 x 127,
 	// the rest past whole counts kept, and a rest beside it overflows nothing.
 	{

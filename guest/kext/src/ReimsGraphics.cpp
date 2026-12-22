@@ -972,6 +972,15 @@ UInt32 ReimsGraphics::serviceDisplay(ReimsGraphics *fb)
 	bool want = fb->vblankWanted || fb->pipes.anyVblank();
 	const bool panel = fb->panelWanted;
 	IOSimpleLockUnlock(interruptLock);
+#if defined(__x86_64__)
+	// A wheel's notches glide a step at each refresh of display 0 (pointerGlide), and no further
+	// once its panel goes dark.
+	if (fb == this) {
+		if (!panel)
+			endPointerGlide();
+		want = want || pointerGlides();
+	}
+#endif
 	UInt32 served = 0;
 	if (late.proc) {
 		late.proc(late.target, late.ref);
@@ -1265,6 +1274,10 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		ReimsGraphics *fb = copyDisplay(drivenIndex(rgfxEventDisplay(payload, size)));
 		if (!fb)
 			return;
+#if defined(__x86_64__)
+		if (fb == this)
+			pointerGlide();
+#endif
 		OSObject *clients[kMaxPipeClients];
 		IOSimpleLockLock(interruptLock);
 		const Interrupt fire = fb->vblank;
@@ -1315,13 +1328,18 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		return;
 	}
 	case RGFX_EVT_POINTER_MOTION:
-		// The host's pointer drives the guest's own mouse (RgfxPointerDevice.hpp).
+		// The host's pointer drives the guest's own mouse (RgfxPointerDevice.hpp), in a game: no
+		// glide goes on into it.
+#if defined(__x86_64__)
+		endPointerGlide();
+#endif
 		pointerMotion(payload, size);
 		return;
 #if defined(__x86_64__)
 	case RGFX_EVT_SCROLL:
+	case RGFX_EVT_SCROLL_STEP:
 		// The host's scrolling scrolls the guest's own mouse (RgfxPointerMotion.hpp).
-		pointerScroll(payload, size);
+		pointerScroll(payload, size, type == RGFX_EVT_SCROLL_STEP);
 		return;
 	case RGFX_EVT_POINTER_LOOK:
 		// The host's pointer moved the tablet while the cursor hides: the kext looks where the
@@ -1352,8 +1370,12 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		stopRequested();
 		return;
 	case RGFX_EVT_RESUMED:
-		// The VM was suspended and has come back: the guest's wall clock is set (RgfxResumed.hpp).
+		// The VM was suspended and has come back: the guest's wall clock is set (RgfxResumed.hpp),
+		// and no glide goes on.
 		resumed();
+#if defined(__x86_64__)
+		endPointerGlide();
+#endif
 		return;
 	default:
 		// The creates' and queries' answers, a POOL_TAKE's POOL_BLOCK, a PRIVATE_TAKE's
@@ -1453,14 +1475,15 @@ void ReimsGraphics::startPointerDevice()
 	IOLog("ReimsGraphics: the guest's mouse for POINTER_MOTION is up\n");
 #if defined(__x86_64__)
 	// The host's scrolling goes to it from here, sideways included, until the next reset: a
-	// wheel's notches to the mouse, and a touchpad's distance to the scroller where it is up, as
-	// the mouse's notches where it is not.
+	// wheel's notches to the mouse, whole or as glides, and a touchpad's distance to the scroller
+	// where it is up, as the mouse's notches where it is not.
 	RgfxPointerDevice *scroller = RgfxPointerDevice::withProvider(this, true);
 	if (!scroller)
 		IOLog("ReimsGraphics: the guest's scroller did not start: the mouse takes its scrolling\n");
 	__atomic_store_n(&scrollerDevice, scroller, __ATOMIC_RELEASE);
 	RgfxScrollDevices devices = {};
-	devices.devices = RGFX_SCROLL_DEVICE_WHEEL | (scroller ? RGFX_SCROLL_DEVICE_PRECISE : 0);
+	devices.devices = RGFX_SCROLL_DEVICE_WHEEL | RGFX_SCROLL_DEVICE_GLIDE |
+	                  (scroller ? RGFX_SCROLL_DEVICE_PRECISE : 0);
 	if (post(RGFX_CMD_SCROLL_DEVICES, &devices, sizeof(devices), nullptr) != kIOReturnSuccess)
 		IOLog("ReimsGraphics: SCROLL_DEVICES was not sent: the tablet keeps the scrolling\n");
 	// The kext reports where its hidden cursor goes when the host asks, where it can look
@@ -1488,6 +1511,9 @@ void ReimsGraphics::stopPointerDevice()
 	RgfxPointerDevice *mouse = __atomic_exchange_n(&pointerDevice, nullptr, __ATOMIC_ACQ_REL);
 	if (!mouse)
 		return;
+#if defined(__x86_64__)
+	mouse->dropEventService();
+#endif
 	mouse->terminate();
 	mouse->release();
 }
@@ -1508,24 +1534,49 @@ void ReimsGraphics::pointerMotion(const volatile UInt8 *payload, UInt32 size)
 }
 
 #if defined(__x86_64__)
-// handleEvent's SCROLL, on the device's work loop: its notches to the guest's mouse, and its
-// distance to the scroller.
-void ReimsGraphics::pointerScroll(const volatile UInt8 *payload, UInt32 size)
+// handleEvent's SCROLL and SCROLL_STEP (`step`), on the device's work loop: its notches to the
+// guest's mouse, gliding or whole, and its distance to the scroller.
+void ReimsGraphics::pointerScroll(const volatile UInt8 *payload, UInt32 size, bool step)
 {
 	RgfxScrolled scrolled = {};
 	RgfxPointerDevice *mouse = __atomic_load_n(&pointerDevice, __ATOMIC_ACQUIRE);
-	if (!mouse || !rgfxScrollRead(payload, size, &scrolled)) {
+	if (!mouse || !(step ? rgfxScrollStepRead(payload, size, &scrolled)
+	                     : rgfxScrollRead(payload, size, &scrolled))) {
 		static char unread;
 		if (rgfxFirstCalls(&unread, size, 1))
-			IOLog("ReimsGraphics: a SCROLL of %u bytes scrolls nothing%s\n", size,
+			IOLog("ReimsGraphics: a SCROLL%s of %u bytes scrolls nothing%s\n",
+			      step ? "_STEP" : "", size,
 			      mouse ? "" : " (no mouse is up)");
 		return;
 	}
-	if (scrolled.notchesUp || scrolled.notchesRight)
+	if (scrolled.flags & RGFX_SCROLL_STEP_END)
+		mouse->endGlide();
+	if ((scrolled.notchesUp || scrolled.notchesRight) &&
+	    !((scrolled.flags & RGFX_SCROLL_STEP_GLIDE) && mouse->glide(scrolled)))
 		mouse->scroll(scrolled);
 	RgfxPointerDevice *scroller = __atomic_load_n(&scrollerDevice, __ATOMIC_ACQUIRE);
 	if (scroller && (scrolled.fineUp || scrolled.fineRight))
 		scroller->scrollFine(scrolled);
+}
+
+// Whether a wheel's notches still glide on the mouse, and their step at a refresh, on the work loop.
+bool ReimsGraphics::pointerGlides()
+{
+	RgfxPointerDevice *mouse = __atomic_load_n(&pointerDevice, __ATOMIC_ACQUIRE);
+	return mouse && mouse->glides();
+}
+
+void ReimsGraphics::pointerGlide()
+{
+	if (RgfxPointerDevice *mouse = __atomic_load_n(&pointerDevice, __ATOMIC_ACQUIRE))
+		mouse->stepGlide();
+}
+
+// Drops what still glides, on the work loop.
+void ReimsGraphics::endPointerGlide()
+{
+	if (RgfxPointerDevice *mouse = __atomic_load_n(&pointerDevice, __ATOMIC_ACQUIRE))
+		mouse->endGlide();
 }
 #endif
 

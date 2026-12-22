@@ -4149,7 +4149,7 @@ named.
 | 8 | `SET_DISPLAY_POWER` | display u32, on u32; 0 turns the display's panel off (`DISPLAY_POWER`) | `COMPLETE` |
 | 9 | `DISPLAY_BOUNDS` | display u32, min_x i32, min_y i32, max_x i32, max_y i32, a reserved u32: the display's rectangle in the guest's desktop, in points (`DISPLAY_BOUNDS`) | none |
 | 10 | `CURSOR_COLOR` | display u32, on u32, then the source's curves (red, green, blue: form u32 and seven f32 parameters each), the source's matrix to XYZ and the matrix from XYZ to the blend space (nine f32 each, row by row), and the blend space's curves (`CURSOR_COLOR`) | none |
-| 11 | `SCROLL_DEVICES` | devices u32 (`RGFX_SCROLL_DEVICE_WHEEL` 1, `_PRECISE` 2), a reserved u32: the guest's own devices that scroll, after each start ("Scrolling") | none |
+| 11 | `SCROLL_DEVICES` | devices u32 (`RGFX_SCROLL_DEVICE_WHEEL` 1, `_PRECISE` 2, `_GLIDE` 4: it glides a wheel's notches, and is sent `SCROLL_STEP` in place of `SCROLL`), a reserved u32: the guest's own devices that scroll, after each start ("Scrolling") | none |
 | 12 | `HIDDEN_PLACES` | reports u32 (1 where the guest reports where its hidden cursor goes), a reserved u32; after each start ("A pointer for games", the hidden cursor's place) | none |
 | 13 | `SET_DISPLAY_RATE` | display u32, refresh_mhz u32: the rate of the mode the guest set, after each `SET_SCANOUT` of a mode (`DISPLAY_RATE`) | `COMPLETE` |
 
@@ -4170,6 +4170,7 @@ stage 2.
 | 0x107 | `POINTER_LOOK` | display u32, a reserved u32: the host's pointer moved the tablet while the guest hides its cursor; only to a guest whose `HIDDEN_PLACES` said it reports, one every 50 ms at most ("A pointer for games", the hidden cursor's place) |
 | 0x108 | `STOP_REQUEST` | none, the header alone: the host asks the guest to shut down; only to a guest that took `STOP_REQUEST` ("The stop request") |
 | 0x109 | `RESUMED` | none, the header alone: the guest's VM was suspended and has come back; only to a guest that took `RESUMED` ("The resume") |
+| 0x10a | `SCROLL_STEP` | notches_up i32, notches_right i32, fine_up i32, fine_right i32 (1/256 point), flags u32 (`RGFX_SCROLL_STEP_GLIDE` 1, `_END` 2), three reserved u32; only to a guest whose `SCROLL_DEVICES` named `_GLIDE` ("Scrolling") |
 
 **Display.** The first mode offered, which the guest prefers, is the host
 window's size, its width rounded down to a multiple of 16 pixels and its height
@@ -5671,10 +5672,58 @@ instead:
   and each `SCROLL`'s distance goes to it as counts, one per 10 points
   (`kRgfxScrollerFinePerCount`), the rest carried on and started afresh
   where the scrolling turns back, at most 8 x 127 a `SCROLL`.
+- **A wheel's glide.** A notch that glides (`RGFX_SCROLL_STEP_GLIDE`) goes
+  out over `kRgfxGlideNs`, 150 ms, as several wheel events: one with the
+  event itself and the others at display 0's refreshes after it, as each
+  step falls due (`RgfxScrollGlide.hpp`). The kext asks for the refreshes
+  only while something glides; no timer and no thread runs. Overlapping
+  notches add up. A turn back, `RGFX_SCROLL_STEP_END`, a `POINTER_MOTION`,
+  the display's panel going off, a `RESUMED`, or 250 ms without a refresh
+  ends it, and what is left is dropped.
+  The steps are lines and not points, because a line is each app's own
+  distance: 10 points in a scroll view, 24 in a table of that row height, 40
+  pixels in Safari and Chrome. A step is a line at least, but for the part
+  left at a notch's end, and a longer one goes by halves. That is for the
+  apps that count lines: Terminal takes 0.1 to 1 line in an event for one
+  line, 1.2 to 2 for two (measured, 26.7.2), so for `less` and `vim` ten
+  notches 100 ms apart counted 46 lines in steps of a tenth or two, where
+  they count 18 whole. A notch of a line or less, as slow turning gives, is
+  one event, as before.
+  macOS accelerates each wheel event by how fast they come, so a notch cut
+  into events before that scrolls much further: at 125 notches a second an
+  event of one notch scrolled 9.5 lines, one of two notches 12. The steps
+  therefore go out unaccelerated, and `RgfxNotchPace` gives each notch the
+  lines macOS gives it at the wheel's pace and the guest's scrolling speed,
+  which the kext reads from the mouse's event service at each notch
+  (`HIDMouseScrollAcceleration`), so the slider in System Settings counts
+  from the next one. Its table is measured on 11.7.11 at the slider's eight
+  settings, and between them it goes in a straight line. 26.7.2 gave the same
+  distances within 5% in 85 of 86 runs and 5.5% in the other; macOS 12 to 15
+  are taken to be alike. A setting below 0, acceleration off, is a line a
+  notch, and one past the fastest counts as the fastest.
+- **Parts of a line.** A report holds whole lines, so the x86-64 kext
+  dispatches a glide's events itself, on the event service macOS made for the
+  mouse, with the service's own `dispatchScrollWheelEventWithFixed`:
+  distances in 16.16, up and left above 0, and an option for no acceleration
+  (`RgfxPointerScroll.cpp`). The method is virtual and protected, one of
+  `IOHIDEventService`'s reserved vtable slots, so the kext imports no name a
+  release could lack and keep the whole kext out over: it finds the service
+  below its device by class name (`metaCast`), and calls slot 310. The same
+  place holds in the sources of IOHIDFamily 1633.40.25 (macOS 11.0.1, read
+  from its source alone), 1633.100.36, 1787.40.10, 2008.1.1 and 2238.100.59,
+  and in the kernel collections of 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.8.2
+  and 26.7.2, for `IOHIDEventService` and every class derived from it there
+  (`guest/tools/kc-slot.py`, which `make -C guest kc-check KC=...` runs). The
+  service is an `AppleUserHIDEventService` on 11.7.11 and 26.7.2 (measured).
+  Until macOS has made it, a notch goes whole, in reports.
 - **The device.** From a guest's `SCROLL_DEVICES` to its next reset, a
-  window's scroll (`PointerLink::scroll`) is owed as a `SCROLL` and posted
-  after the owed motion, joined into the owed one while the ring is held or
-  full, field by field, saturating. A precise device's distance goes where
+  window's scroll (`PointerLink::scroll`) is owed as a `SCROLL_STEP`, or as a
+  `SCROLL` where the guest names no `RGFX_SCROLL_DEVICE_GLIDE`, and posted
+  after the owed motion. While the ring is held or full, one joins the last
+  owed field by field, saturating, but whole notches and gliding ones do not
+  join each other. A key's or a button's press (`PointerLink::end_glide`)
+  sends `RGFX_SCROLL_STEP_END` where notches may still glide. A precise
+  device's distance goes where
   the guest names a precise device (`RGFX_SCROLL_DEVICE_PRECISE`), and
   otherwise as the notches in it, one per 10 points each way
   (`FINE_PER_NOTCH`, a line of SDL's, so a touchpad on Linux and Windows
@@ -5685,13 +5734,20 @@ instead:
   the host's `wheel` and `scroll` callbacks hear none of it: a wheel's whole
   notches, and a precise device's distance (SDL's events in parts of a line,
   at 10 points a line, on Linux and Windows; AppKit's precise events,
-  momentum included, in points). The
+  momentum included, in points). A notch glides unless a modifier key is
+  held, when it stays whole for the apps that count it: a zoom gets what it
+  always has. Whole lines within 100 ms of one in parts, a touchpad's, stay
+  whole notches too, and so does a captured pointer's wheel, which goes in
+  `POINTER_MOTION`. The
   pointer's position still goes by the tablet, before the scroll, by another
   path: a scroll that follows a move within a tablet's poll may land where
   the cursor was.
 - **Compatibility.** A guest that does not send `SCROLL_DEVICES` (the arm64e
   kext, a kext built before it, the option ROM, Ambrosia's module) is sent no
-  `SCROLL`, and its scrolling reaches the tablet as before.
+  `SCROLL`, and its scrolling reaches the tablet as before. One that sends it
+  without `RGFX_SCROLL_DEVICE_GLIDE` (a kext built before the glide) is sent
+  `SCROLL`. A host built before the glide reads the two flags it knows and
+  sends a newer kext `SCROLL`, whose notches turn the mouse's wheel whole.
 
 ## The resume
 

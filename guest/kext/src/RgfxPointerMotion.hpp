@@ -149,6 +149,38 @@ inline int32_t rgfxScrollerCounts(int64_t *rest, int32_t fine)
 	const int64_t most = int64_t(kRgfxMouseReportsMax) * kRgfxMouseReportWheelMax;
 	return static_cast<int32_t>(counts > most ? most : (counts < -most ? -most : counts));
 }
+
+// `tenths` of a line in 16.16, toward 0, so a tenth is never a hair over one: macOS rounds a scroll
+// event's distance up. At most what 16.16 holds.
+inline int32_t rgfxScrollFixed(int32_t tenths)
+{
+	const int64_t fixed = int64_t(tenths) * 65536 / 10;
+	return static_cast<int32_t>(fixed > INT32_MAX ? INT32_MAX
+	                                              : (fixed < INT32_MIN ? INT32_MIN : fixed));
+}
+
+// A scroll's distances as IOHIDEventService's dispatch takes them, in 16.16: the first above 0 up,
+// the second above 0 left. A report's pan is above 0 right, and Apple's driver turns its sign for
+// the dispatch (IOHIDEventDriver::handleScrollReport), so the kext does too: without it, sideways
+// scrolling went the wrong way (measured on macOS 26.7.2).
+struct RgfxScrollDispatch {
+	int32_t up;
+	int32_t left;
+};
+
+// `up` and `right`, in tenths of a line, for the dispatch.
+inline RgfxScrollDispatch rgfxScrollDispatch(int32_t up, int32_t right)
+{
+	return {rgfxScrollFixed(up), rgfxScrollFixed(right == INT32_MIN ? INT32_MAX : -right)};
+}
+
+// The slot of IOHIDEventService's vtable that holds its dispatchScrollWheelEventWithFixed, which
+// RgfxPointerScroll.cpp calls and guest/tools/kc-slot.py checks in a release's kernel collection.
+constexpr size_t kRgfxScrollDispatchSlot = 310;
+
+// The option that leaves a scroll event unaccelerated: the SDK's IOHIDEventService.h's
+// kHIDDispatchOptionScrollNoAcceleration.
+constexpr uint32_t kRgfxScrollUnaccelerated = 1u << 0;
 #endif
 
 // POINTER_MOTION's motion, wheel and buttons (RgfxPointerMotion past its header), and on x86-64 a
@@ -164,12 +196,13 @@ struct RgfxMotion {
 };
 
 // SCROLL's notches and distance (RgfxScroll past its header): up and right, the distance in
-// 1/256 point.
+// 1/256 point; and SCROLL_STEP's flags (RGFX_SCROLL_STEP_*), 0 in a SCROLL.
 struct RgfxScrolled {
 	int32_t notchesUp;
 	int32_t notchesRight;
 	int32_t fineUp;
 	int32_t fineRight;
+	uint32_t flags;
 };
 
 // The motion, wheel and buttons of a POINTER_MOTION whose payload (past its header) is `size`
@@ -195,6 +228,16 @@ inline bool rgfxScrollRead(const volatile uint8_t *payload, uint32_t size, RgfxS
 	scroll->notchesRight = static_cast<int32_t>(rgfxPayload32(payload, 4));
 	scroll->fineUp = static_cast<int32_t>(rgfxPayload32(payload, 8));
 	scroll->fineRight = static_cast<int32_t>(rgfxPayload32(payload, 12));
+	scroll->flags = 0;
+	return true;
+}
+
+// The same of a SCROLL_STEP, with its flags.
+inline bool rgfxScrollStepRead(const volatile uint8_t *payload, uint32_t size, RgfxScrolled *scroll)
+{
+	if (size < 5 * sizeof(uint32_t) || !rgfxScrollRead(payload, size, scroll))
+		return false;
+	scroll->flags = rgfxPayload32(payload, 16);
 	return true;
 }
 

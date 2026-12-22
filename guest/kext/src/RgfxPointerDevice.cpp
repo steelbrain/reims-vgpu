@@ -24,6 +24,11 @@ RgfxPointerDevice *RgfxPointerDevice::withProvider(IOService *provider)
 	device->buttons = 0;
 	device->scroller = scroller;
 	device->rest[0] = device->rest[1] = 0;
+	device->service = nullptr;
+	device->glideUp = {};
+	device->glideRight = {};
+	device->paceUp = {};
+	device->paceRight = {};
 #endif
 	if (!device->init(nullptr)) {
 		device->release();
@@ -70,6 +75,8 @@ void RgfxPointerDevice::post(const RgfxMotion &motion)
 #if !RGFX_GUEST_ARM64
 void RgfxPointerDevice::scroll(const RgfxScrolled &scrolled)
 {
+	glideUp.turned(scrolled.notchesUp);
+	glideRight.turned(scrolled.notchesRight);
 	RgfxMotion motion = {};
 	motion.wheel = scrolled.notchesUp;
 	motion.pan = scrolled.notchesRight;

@@ -8,7 +8,9 @@
 // 0x5247, the PCI IDs of the device it belongs to. It is a child of display 0's framebuffer,
 // started by it once the guest took the feature and stopped with it. The x86-64 kext's
 // framebuffer starts a second beside it, the precise scroller, "Reims vGPU Scroller", product
-// 0x5248, which takes a SCROLL's distance (RgfxPointerMotion.hpp) with its acceleration off.
+// 0x5248, which takes a SCROLL's distance (RgfxPointerMotion.hpp) with its acceleration off. A
+// wheel's notches glide on the mouse (RgfxScrollGlide.hpp) through the event service macOS makes
+// for it (RgfxPointerScroll.cpp).
 //
 // It imports only what every release of both sets defines (x86-64 11 to 26, arm64 14 to 27).
 // The SDK's IOHIDDevice.h is the newest release's, and a class inheriting a method imports it by
@@ -30,6 +32,9 @@
 #include <IOKit/hid/IOHIDDevice.h>
 
 #include "RgfxPointerMotion.hpp"
+#if !RGFX_GUEST_ARM64
+#include "RgfxScrollGlide.hpp"
+#endif
 
 class RgfxPointerDevice final : public IOHIDDevice
 {
@@ -55,6 +60,15 @@ public:
 	// Hands the scroller a SCROLL's distance as counts of 10 points, keeping the rest for the
 	// next (rgfxScrollerCounts); nothing where it makes no count.
 	void scrollFine(const RgfxScrolled &scrolled);
+	// Glides a SCROLL_STEP's notches on the mouse, the first step at once: false, and nothing
+	// scrolled, before macOS has made its event service. Then a step at each refresh while
+	// `glides`, until what is left has gone or endGlide drops it.
+	bool glide(const RgfxScrolled &scrolled);
+	void stepGlide();
+	bool glides() const { return glideUp.active() || glideRight.active(); }
+	void endGlide();
+	// Lets the event service go, before the device stops.
+	void dropEventService();
 #endif
 
 	IOReturn newReportDescriptor(IOMemoryDescriptor **descriptor) const override;
@@ -118,6 +132,20 @@ private:
 	// point.
 	bool scroller;
 	int64_t rest[2];
+	// The mouse's event service (RgfxPointerScroll.cpp), retained once found, and its glides of a
+	// wheel's notches.
+	IOService *service;
+	RgfxGlideAxis glideUp;
+	RgfxGlideAxis glideRight;
+	RgfxNotchPace paceUp;
+	RgfxNotchPace paceRight;
+	IOService *eventService();
+	// The guest's scrolling speed (HIDMouseScrollAcceleration, 16.16), as macOS last gave it to the
+	// service.
+	int32_t scrollSpeed();
+	// Hands the service one unaccelerated scroll event of `up` and `right`, tenths of a line: false
+	// where there is none yet.
+	bool dispatchScroll(int32_t up, int32_t right);
 #endif
 };
 

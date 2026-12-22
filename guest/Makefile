@@ -37,13 +37,14 @@
 #                 KC64=<an arm64 guest's kernelcache> [SET=prebuilt] [SET64=prebuilt-arm64e]
 #       check that a release's kernel collection defines every name the set
 #       it boots imports (tools/kc-imports.py): SET against KC, SET64 against
-#       KC64, each where it is given. After `make prebuilt` and `make
-#       prebuilt-arm64e`, run it against the oldest release of each set
-#       (x86-64 11.7.11, arm64 14.6.1) and the newest: the SDK's headers are
-#       the newest release's, and an import an older release lacks keeps the
-#       set off it (Ambrosia refuses the boot). The collections are the
-#       guests' own, copied out of a guest, kept local and never committed
-#       (docs/development.md, Testing)
+#       KC64, each where it is given; and that KC holds the scroll dispatch in
+#       the vtable slot the x86-64 kext calls it by (tools/kc-slot.py). After
+#       `make prebuilt` and `make prebuilt-arm64e`, run it against the oldest
+#       release of each set (x86-64 11.7.11, arm64 14.6.1) and the newest:
+#       the SDK's headers are the newest release's, and an import an older
+#       release lacks keeps the set off it (Ambrosia refuses the boot). The
+#       collections are the guests' own, copied out of a guest, kept local
+#       and never committed (docs/development.md, Testing)
 #   make test   the parts' own tests: kext/, rgfxgate/ and bundle/, and on an
 #               Apple-silicon Mac bundle/'s again for arm64, natively, in a
 #               build of their own (bundle/build/arm64): the arm64 guest's
@@ -109,6 +110,7 @@ set-check:
 kc-check:
 	@[ -n "$(KC)$(KC64)" ] || { echo "kc-check: give KC (an x86-64 guest's Boot KC), KC64 (an arm64 guest's kernelcache) or both" >&2; exit 2; }
 	$(if $(KC),python3 -I -B tools/kc-imports.py "$(KC)" $(SET))
+	$(if $(KC),python3 -I -B tools/kc-slot.py "$(KC)",@echo "kc-check: NOT RUN: the scroll dispatch's slot (tools/kc-slot.py): no KC given")
 	$(if $(KC64),python3 -I -B tools/kc-imports.py "$(KC64)" $(SET64))
 
 # An Apple-silicon Mac, which runs bundle/'s arm64 checks natively.

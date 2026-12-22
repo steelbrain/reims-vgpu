@@ -83,12 +83,13 @@ HEADERS = $(wildcard src/*.hpp src/shim/*/*.h src/shim/*/*/*.h)
 # The Stage-2 framebuffer (ReimsGraphics), the Stage-3 Metal accelerator
 # (RgfxAccelerator) and its region-map + doorbell user client, the guest's own mouse for
 # POINTER_MOTION (RgfxPointerDevice), the pointer's moves (ReimsGraphicsPointer), on x86-64 the
-# device control (RgfxDeviceControl) and the guest PAT's entry 2 (RgfxPat), the VideoToolbox
+# device control (RgfxDeviceControl), the guest PAT's entry 2 (RgfxPat) and the mouse's glides of
+# a wheel's notches (RgfxPointerScroll), the VideoToolbox
 # service (RgfxVtService), and on arm64e the front end (ReimsGraphicsMobile), all one kext: the
 # objects both architectures build, with each architecture's own (OBJECTS_x86_64,
 # OBJECTS_arm64e) third in the link.
 OBJECTS_x86_64 = $(BUILD)/obj/RgfxDeviceControl.o $(BUILD)/obj/ReimsGraphicsPointer.o \
-	$(BUILD)/obj/RgfxPat.o
+	$(BUILD)/obj/RgfxPat.o $(BUILD)/obj/RgfxPointerScroll.o
 OBJECTS_arm64e = $(BUILD)/obj/ReimsGraphicsMobile.o $(BUILD)/obj/ReimsGraphicsPointer.o
 OBJECTS = $(BUILD)/obj/ReimsGraphics.o \
 	$(BUILD)/obj/RgfxVtService.o \
@@ -170,6 +171,7 @@ TESTS = $(BUILD)/tests/spans_test $(BUILD)/tests/blocks_test $(BUILD)/tests/surf
 	$(BUILD)/tests/display_table_test $(BUILD)/tests/agdc_displays_test \
 	$(BUILD)/tests/pointer_over_test $(BUILD)/tests/display_bounds_test $(BUILD)/tests/display_places_test \
 	$(BUILD)/tests/pointer_motion_test $(BUILD)/tests/pointer_motion_arm64_test $(BUILD)/tests/hidden_cursor_test \
+	$(BUILD)/tests/scroll_glide_test \
 	$(BUILD)/tests/register_hold_test $(BUILD)/tests/vt_routes_test \
 	$(BUILD)/tests/vt_ring_test $(BUILD)/tests/pat_test \
 	$(BUILD)/tests/block_zero_test $(BUILD)/tests/block_zero_arm64_test $(BUILD)/tests/pool_blocks_test \

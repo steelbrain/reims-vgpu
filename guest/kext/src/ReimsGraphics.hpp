@@ -840,11 +840,16 @@ private:
 	void pointerMotion(const volatile UInt8 *payload, UInt32 size);
 #if defined(__x86_64__)
 	// The x86-64 kext's precise scroller beside the mouse (RgfxPointerDevice.hpp), made and
-	// stopped with it and stored as it is; and handleEvent's SCROLL, which hands the mouse the
-	// event's notches and the scroller its distance on the work loop: the host sends it once the
-	// start has named them (SCROLL_DEVICES, design.md "Scrolling").
+	// stopped with it and stored as it is; and handleEvent's SCROLL and SCROLL_STEP, which hand
+	// the mouse the event's notches, whole or to glide, and the scroller its distance, on the work
+	// loop: the host sends them once the start has named the two (SCROLL_DEVICES, design.md
+	// "Scrolling"). A glide steps at display 0's VBLANKs, which the work loop asks for
+	// while one is under way (serviceDisplay).
 	RgfxPointerDevice *scrollerDevice;
-	void pointerScroll(const volatile UInt8 *payload, UInt32 size);
+	void pointerScroll(const volatile UInt8 *payload, UInt32 size, bool step);
+	bool pointerGlides();
+	void pointerGlide();
+	void endPointerGlide();
 	// The hidden cursor's place (RgfxHiddenCursor.hpp, ReimsGraphicsPointer.cpp), display 0's
 	// alone: each driven display's cursor as the last MOVE_CURSOR of it left it and the place of
 	// its hidden cursor last reported (hiddenCursors, by drivenIndex), and the looks at them
