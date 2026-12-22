@@ -368,17 +368,17 @@ that reports an Apple GPU family. Our virtual GPU doesn't report one, because it
 only once it can do everything that family promises. Intel Mac guests aren't affected: Preview
 shows 3D models there.
 
-## On macOS 12, a program that uses MPSGraph's higher optimization level can hang
+## On macOS 12, a program that compiles an MPSGraph network can hang
 
-MPSGraph is Apple's framework for machine learning on the GPU. A program can ask it for
-optimization level 1, which lets it split the work between processors. On a macOS 12.7.6 guest,
-one of our tests hung there: a small network of half-precision numbers. The same test with another
-name for the GPU stopped with "ANE compilation failed!", so we think MPSGraph looks for Apple's
-Neural Engine, which our virtual machines don't have. The network ran at the default level, in
-full precision at either level, and on macOS 13.7.8. We haven't checked whether a real Mac without
-a Neural Engine does the same.
+MPSGraph is Apple's framework for machine learning. A program can compile a network ahead with an
+optimization level, and at level 1, Apple's default, MPSGraph may also use the CPU and the Neural
+Engine. On a macOS 12.7.6 guest, one of our tests hung there: a small network of half-precision
+numbers. The same test with another name for the GPU stopped with "ANE compilation failed!", so we
+think MPSGraph looks for a Neural Engine, which our virtual machines don't have. The same network
+ran at level 0, when it was run without compiling it first, in full precision at level 1, and at
+level 1 on macOS 13.7.8. We haven't checked whether a real Mac without a Neural Engine does the same.
 
-If you write the program, leave the optimization level at 0, or use macOS 13 or later.
+If you write the program, compile with `MPSGraphOptimizationLevel0`, or use macOS 13 or later.
 
 ## A macOS debug kernel may not start on an AMD host
 
