@@ -20,6 +20,7 @@ const VIDEO_SESSION: &str = "video session";
 pub(crate) struct Census {
     kinds: BTreeMap<&'static str, usize>,
     objects: usize,
+    whys: BTreeMap<&'static str, usize>,
 }
 
 impl Census {
@@ -57,11 +58,24 @@ impl Census {
         }
     }
 
+    /// Why no load makes an object it counted again ([`Self::whys`]).
+    pub(super) fn why(&mut self, why: &'static str) {
+        *self.whys.entry(why).or_default() += 1;
+    }
+
+    /// The reasons it was told ([`Self::why`]) and their counts, as its `Display` has the kinds.
+    pub(crate) fn whys(&self) -> String {
+        listed(&self.whys)
+    }
+
     /// Counts what `other` counted too.
     pub(super) fn merge(&mut self, other: Census) {
         self.objects += other.objects;
         for (kind, n) in other.kinds {
             *self.kinds.entry(kind).or_default() += n;
+        }
+        for (why, n) in other.whys {
+            *self.whys.entry(why).or_default() += n;
         }
     }
 
@@ -82,11 +96,14 @@ impl Census {
 
 impl fmt::Display for Census {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, (kind, n)) in self.kinds.iter().enumerate() {
-            write!(f, "{}{n} {kind}", if i > 0 { ", " } else { "" })?;
-        }
-        Ok(())
+        f.write_str(&listed(&self.kinds))
     }
+}
+
+/// `counts` in one line, in its keys' order: `2 event, 1 texture`.
+fn listed(counts: &BTreeMap<&'static str, usize>) -> String {
+    let each: Vec<String> = counts.iter().map(|(of, n)| format!("{n} {of}")).collect();
+    each.join(", ")
 }
 
 /// The kind of `entry`: its object's, and a buffer's or heap's by what it lies over, where the

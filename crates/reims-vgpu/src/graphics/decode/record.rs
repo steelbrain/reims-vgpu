@@ -377,6 +377,32 @@ fn unheld<P: Platform>(entry: &Entry<P>) -> bool {
     entry.escape.as_ref().is_some_and(|escape| escape.unheld())
 }
 
+/// The rule by which no load makes `entry`'s object again ([`again`]), for a refused save's line.
+fn why_not<P: Platform>(entry: &Entry<P>, imports: &Imports) -> &'static str {
+    if entry.record.as_ref().is_none_or(|r| r.lacks().is_some()) {
+        return "whose make, or that of what it is made of, no record holds";
+    }
+    let over_cache = (entry.over_view && entry.over_cache) || entry.texels_in_cache();
+    if over_cache && !over_saved_cache(entry, imports) {
+        let named =
+            (entry.span).is_some_and(|(block, _)| imports.surfaces.since.contains_key(&block));
+        return if named {
+            "over an IOSurface's block that was given another surface since"
+        } else {
+            "over an IOSurface's block with no device cache a load gives again"
+        };
+    }
+    match &entry.handle {
+        ObjHandle::Buffer(_) if entry.over_view => "over an IOSurface's own pages",
+        ObjHandle::Texture(_) if entry.place.is_some() => "over an IOSurface's own pages",
+        ObjHandle::Texture(_) => "whose contents the platform does not give",
+        ObjHandle::Buffer(_) | ObjHandle::Heap(_) => {
+            "whose address something holds, in no memory a load takes again there"
+        }
+        _ => "in memory of the platform's own",
+    }
+}
+
 /// The numbers a load holds `entry`'s object, made again, to: the guest's ([`numbers`]), but 0, for
 /// any, for the address of a buffer nothing holds it of ([`unheld`]) and that lies in none of the
 /// memory a load takes again at its addresses, `imports`'.
@@ -602,10 +628,14 @@ impl<P: Platform> GraphicsDecoder<P> {
                 (Again::With, Some(record)) => {
                     let mut one = Census::default();
                     one.add(entry);
+                    one.why("over an object that is not made again");
                     with.insert(record.number, (Arc::clone(record), one));
                 }
                 (Again::Yes, record) => made.extend(record.as_ref().map(|r| r.number)),
-                _ => census.add(entry),
+                _ => {
+                    census.add(entry);
+                    census.why(why_not(entry, imports));
+                }
             });
         }
         // What a record is made of has a lower number.

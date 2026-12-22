@@ -1447,6 +1447,33 @@ fn an_iosurface_a_texture_lies_over_is_kept_across_a_load() {
     assert!(!vm.cached(SURFACE_BLOCK));
 }
 
+/// A save is refused, saying why, while a texture and its buffer lie over the surface their
+/// IOSurface's block had before it was given another, and goes on once the guest let them go
+#[test]
+fn a_save_is_refused_while_a_texture_lies_over_the_surface_its_block_had_before() {
+    let mut vm = Machine::booted();
+    let page = vm.page();
+    vm.send(resource_id_chunk(1, 7));
+    let [buffer, texture] = [10, 11].map(|n| obj(1, n));
+    vm.send(block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    vm.surface(SURFACE_BLOCK, &[(1, 2)], RGFX_SURFACE_PAGES_CACHED);
+    vm.send(buffer_over_surface_pages(buffer, 2 * page));
+    let resource = 1 + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let over = texture_from_iosurface(texture, resource, buffer, 9, 32, RGFX_SURFACE_NO_WRITERS);
+    vm.send(over);
+    vm.settled(1);
+    vm.surface(SURFACE_BLOCK, &[(5, 2)], RGFX_SURFACE_PAGES_CACHED);
+    let why = vm.refused();
+    assert!(
+        why.ends_with(": 2 over an IOSurface's block that was given another surface since"),
+        "{why}"
+    );
+    vm.send(object_destroy(texture));
+    vm.send(object_destroy(buffer));
+    vm.settled(1);
+    vm.resumed();
+}
+
 /// A save is refused while the platform gives an import of the guest's own pages back at no
 /// address and the guest was told where it lies: a buffer's address, which it asked for, and a
 /// block's, though no object lies over its pages
@@ -1643,11 +1670,13 @@ fn a_save_is_refused_while_one_object_would_not_come_back() {
     made.unwrap().refuse_contents();
     let why = vm.refused();
     assert!(why.contains("1 GPU object(s) (1 texture)"), "{why}");
+    assert!(why.ends_with(": 1 whose contents the platform does not give"), "{why}");
     vm.send(object_destroy(texture));
     vm.send(private_buffer_at(buffer, BASE - 0x1_0000, 0x1000));
     vm.settled(1);
     let why = vm.refused();
     assert!(why.contains("1 GPU object(s) (1 "), "{why}");
+    assert!(why.contains(": 1 whose address something holds"), "{why}");
     vm.send(object_destroy(buffer));
     vm.settled(1);
     vm.resumed();

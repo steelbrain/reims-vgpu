@@ -2546,11 +2546,17 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         } else {
             ""
         };
+        // The rules they are refused by, for whoever reads a report of it.
+        let whys = if census.all_video() || objects == 0 {
+            String::new()
+        } else {
+            format!(": {}", census.whys())
+        };
         Err(Refused::save(
             Error::HostResources,
             format!(
                 "{user}. The guest holds {objects} GPU object(s){kinds}{lost}{surfaces}{library}, \
-                 which this build can't make again in a resumed VM"
+                 which this build can't make again in a resumed VM{whys}"
             ),
         ))
     }
