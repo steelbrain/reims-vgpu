@@ -470,7 +470,7 @@ impl Platform for RtPlatform {
     type RenderPipeline = RtObj<RtRenderPipeline>;
     type RateMap = Unmade<kinds::RateMap>;
     type Icb = RtObj<RtIcb>;
-    type IndirectRenderCommand<'a> = RtIndirectRenderCommand;
+    type IndirectRenderCommand<'a> = RtIndirectRenderCommand<'a>;
     type IndirectComputeCommand<'a> = Unmade<kinds::IndirectComputeCommand>;
     type TextureDescriptor = RtObj<TextureFields>;
     type RenderPassDescriptor = RtObj<PassFields>;

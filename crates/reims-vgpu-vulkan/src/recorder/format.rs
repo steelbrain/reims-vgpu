@@ -34,12 +34,11 @@
 //! a blob where long, as a copied buffer's `contents` are.
 //!
 //! The commands the CPU encodes into an indirect command buffer are call records on the buffer,
-//! `indirectRenderCommandAtIndex:` or `indirectComputeCommandAtIndex:`, whose arguments are
-//! `[index, commands]` (the spec's section 8): the command's index, and a list of the commands
-//! sent to it, in order, each a map of one pair whose name is the command's selector
-//! (`MTLIndirectRenderCommand`'s or `MTLIndirectComputeCommand`'s) and whose value is the list of
-//! its arguments, as an encoder's command of that selector carries them: objects by their ids
-//! (nil for none), sizes and regions as maps, a command of no arguments an empty list.
+//! `indirectRenderCommandAtIndex:`, whose arguments are `[index, commands]` (the spec's section
+//! 8): the command's index, and a list of the commands sent to it, in order, each a map of one
+//! pair whose name is the command's selector (`MTLIndirectRenderCommand`'s) and whose value is
+//! the list of its arguments, as an encoder's command of that selector carries them: objects by
+//! their ids (nil for none), a command of no arguments an empty list.
 //!
 //! A texture of the recording platform's own (the window's cursor glyph), which takes no
 //! resource ID and no range of Metal's space, is a `newTextureWithDescriptor:` on the device as

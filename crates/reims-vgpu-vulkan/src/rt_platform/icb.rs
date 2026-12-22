@@ -304,7 +304,11 @@ impl IndirectCommandBuffer<RtPlatform> for RtObj<RtIcb> {
         let taken = commands(NsRange::new(command_index, 1))
             .and_then(|at| Ok(self.rt.indirect_render_command(at.start)?));
         Ok(match taken {
-            Ok(command) => Some(RtIndirectRenderCommand(command)),
+            Ok(rt) => Some(RtIndirectRenderCommand {
+                rt,
+                icb: self,
+                index: command_index,
+            }),
             Err(stopped) => {
                 report("indirectRenderCommandAtIndex:", stopped);
                 None
@@ -314,11 +318,17 @@ impl IndirectCommandBuffer<RtPlatform> for RtObj<RtIcb> {
 
     /// rt's; a range past the buffer's commands resets nothing, counted.
     fn reset_with_range(&self, location: u64, length: u64) -> RaiseResult<()> {
-        let range = commands(NsRange::new(location, length));
-        if let Err(stopped) = range.and_then(|range| Ok(self.rt.reset(range)?)) {
-            report("resetWithRange:", stopped);
-        }
-        Ok(())
+        let range = NsRange::new(location, length);
+        let recorded_call = crate::recorder::rec_call!("resetWithRange:", self, range);
+        let recorded_answer = crate::recorder::run(|| -> RaiseResult<()> {
+            let reset = commands(range).and_then(|range| Ok(self.rt.reset(range)?));
+            if let Err(stopped) = reset {
+                report("resetWithRange:", stopped);
+            }
+            Ok(())
+        });
+        crate::recorder::rec_done!(recorded_call, recorded_answer);
+        recorded_answer
     }
 
     /// 0: rt gives the buffer no index.
@@ -339,7 +349,13 @@ impl IndirectCommandBuffer<RtPlatform> for RtObj<RtIcb> {
 
 /// `id<MTLIndirectRenderCommand>` on metal2vulkan-runtime: rt's command, which the CPU encodes
 /// (the module's docs).
-pub struct RtIndirectRenderCommand(rt::IndirectRenderCommand);
+pub struct RtIndirectRenderCommand<'a> {
+    rt: rt::IndirectRenderCommand,
+    /// The buffer it is a command of, and its index there, which its records name
+    /// ([`crate::recorder`]).
+    icb: &'a RtObj<RtIcb>,
+    index: u64,
+}
 
 /// `MTLAttributeStrideStatic`: a vertex buffer's stride is its layout's in the vertex descriptor.
 const STRIDE_STATIC: u64 = u64::MAX;
@@ -506,21 +522,32 @@ fn factors(
     })
 }
 
-impl IndirectRenderCommand<RtPlatform> for RtIndirectRenderCommand {
+impl IndirectRenderCommand<RtPlatform> for RtIndirectRenderCommand<'_> {
     /// rt's encode of the field `cmd` sets; what is refused of it is counted, and the module's
     /// docs say what the command holds then.
     fn encode(&self, cmd: IcbRenderCmd<'_, RtPlatform>) -> RaiseResult<()> {
-        let (sel, draws) = (cmd.selector(), draws(&cmd));
-        let Err(stopped) = encode(&self.0, cmd) else {
-            return Ok(());
-        };
-        report(sel, stopped);
-        // A refused draw leaves none of the command's earlier ones: a draw of no vertices, which
-        // rt has no refusal of.
-        if draws && let Err(error) = self.0.draw_primitives(PrimitiveType::Triangle, 0, 0, 0, 0) {
-            report(sel, Stop::Rt(error));
-        }
-        Ok(())
+        let recorded_call = crate::recorder::rec_call!(
+            "indirectRenderCommandAtIndex:",
+            self.icb,
+            self.index,
+            crate::recorder::IcbCommands(std::slice::from_ref(&cmd))
+        );
+        let recorded_answer = crate::recorder::run(|| -> RaiseResult<()> {
+            let (sel, draws) = (cmd.selector(), draws(&cmd));
+            let Err(stopped) = encode(&self.rt, cmd) else {
+                return Ok(());
+            };
+            report(sel, stopped);
+            // A refused draw leaves none of the command's earlier ones: a draw of no vertices,
+            // which rt has no refusal of.
+            let nothing = || (self.rt).draw_primitives(PrimitiveType::Triangle, 0, 0, 0, 0);
+            if draws && let Err(error) = nothing() {
+                report(sel, Stop::Rt(error));
+            }
+            Ok(())
+        });
+        crate::recorder::rec_done!(recorded_call, recorded_answer);
+        recorded_answer
     }
 
     /// Unbuilt: 0 ([`Unbuilt::Icb`]).

@@ -20,6 +20,11 @@
 //!   `new_deferred_buffer_of_length`, an IOSurface device cache's in the per-shape form) as the
 //!   `newBufferWithLength:options:` of its length and options; an object's last reference going
 //!   (`RtObj`'s drop) is its `release` record.
+//! - **Indirect command buffers' commands.** What the CPU encodes into an indirect command buffer
+//!   lies in the runtime's records, which no memory write carries, so each command sent to one is
+//!   a call record on the buffer, `indirectRenderCommandAtIndex:`, `[index, commands]`, the
+//!   commands a list of the one, a map of one pair: `MTLIndirectRenderCommand`'s selector and the
+//!   list of its arguments ([`typed::icb_command`]). Its `resetWithRange:` is one of the range.
 //! - **The device's identity.** Right after the record that made a device, an
 //!   [`IDENTITY`] record on it answers what decides how a player makes its resources: the
 //!   device's `name`, which the guest's device info gives, and `hasUnifiedMemory`, by which a
@@ -235,6 +240,8 @@ pub const FIXES: &[&str] = &[
     "exported-surfaces",
     // the commit that adds this name: one comparison point for host bytes two objects share
     "shared-host-bytes",
+    // the commit that adds this name: the commands the CPU encodes into indirect command buffers
+    "icb-cpu-commands",
 ];
 
 /// The stats file's lines that name the recorder's build: its commit ([`crate::stamp::commit`]), the display
@@ -604,8 +611,8 @@ macro_rules! rec_val {
     ($e:expr) => {{
         #[allow(unused_imports)]
         use $crate::recorder::spec::{
-            ViaBytes as _, ViaDebug as _, ViaEvent as _, ViaHost as _, ViaNil as _, ViaScalar as _,
-            ViaSet as _, ViaStr as _,
+            ViaBytes as _, ViaCommands as _, ViaDebug as _, ViaEvent as _, ViaHost as _,
+            ViaNil as _, ViaScalar as _, ViaSet as _, ViaStr as _,
         };
         (&&&$crate::recorder::spec::V(&$e)).rec_value()
     }};
@@ -818,6 +825,17 @@ pub mod spec {
         }
     }
 
+    /// An indirect command buffer's commands, each read from its fields.
+    pub trait ViaCommands {
+        /// The value.
+        fn rec_value(&self) -> Value;
+    }
+    impl<C: typed::Command> ViaCommands for &&V<'_, super::IcbCommands<'_, C>> {
+        fn rec_value(&self) -> Value {
+            with_cx(|cx| Value::List(self.0.0.iter().map(|c| typed::icb_command(c, cx)).collect()))
+        }
+    }
+
     /// Anything that prints itself.
     pub trait ViaDebug {
         /// The value.
@@ -1018,6 +1036,13 @@ where
         self.heap.as_made()
     }
 }
+
+/// Commands sent to an indirect command buffer, as a call's argument: the list of each one read
+/// from its fields ([`typed::icb_command`]).
+pub struct IcbCommands<'a, C>(
+    /// The commands, in the order sent.
+    pub &'a [C],
+);
 
 /// A receiver's stream id.
 pub trait Receiver {
@@ -2611,8 +2636,9 @@ impl State {
             if parent_is_cb { parent } else { 0 }
         };
         if cb == 0 {
-            // A descriptor keeps what its calls name, for the encoder made of it.
-            if is_descriptor(recv_type) && !named.is_empty() {
+            // A descriptor keeps what its calls name, for the encoder made of it, and an indirect
+            // command buffer what its commands name, for the command buffers that execute it.
+            if (is_descriptor(recv_type) || is_icb(recv_type)) && !named.is_empty() {
                 let mut objects = self.objects.lock();
                 if let Some(info) = objects.info.get_mut(&call.receiver) {
                     info.refs.extend(named.iter().copied());
@@ -2630,13 +2656,37 @@ impl State {
         let mut reach: Vec<u64> = named.clone();
         let mut gpu_writes = Vec::new();
         {
-            let objects = self.objects.lock();
+            let mut objects = self.objects.lock();
             for id in &named {
                 if let Some(info) = objects.info.get(id) {
                     reach.extend(info.refs.iter().copied());
                     // A pass's descriptor names what the pass renders into, all of each.
                     if call.selector.starts_with("renderCommandEncoder") {
                         gpu_writes.extend(info.refs.iter().map(|&r| (r, None)));
+                    }
+                }
+            }
+            // A copy of indirect commands copies what they name too.
+            let copy = "copyIndirectCommandBuffer:sourceRange:destination:destinationIndex:";
+            if call.selector == copy
+                && let [Value::Object(from), _, Value::Object(to), ..] = call.args.as_slice()
+                && let Some(refs) = objects.info.get(from).map(|i| i.refs.clone())
+                && let Some(info) = objects.info.get_mut(to)
+            {
+                info.refs.extend(refs);
+            }
+            // An indirect command buffer named here lets go of what was released since its
+            // commands named it, which no command of it reaches now.
+            for id in &named {
+                let Some(info) = objects.info.get(id).filter(|i| is_icb(i.type_name)) else {
+                    continue;
+                };
+                let gone: Vec<u64> = (info.refs.iter().copied())
+                    .filter(|r| objects.info.get(r).is_none_or(|o| o.dead))
+                    .collect();
+                if let Some(info) = objects.info.get_mut(id) {
+                    for r in &gone {
+                        info.refs.remove(r);
                     }
                 }
             }
@@ -3404,6 +3454,12 @@ fn is_descriptor(type_name: &str) -> bool {
     type_name.contains("Descriptor")
 }
 
+/// Whether objects of the type `type_name` are indirect command buffers, which keep what their
+/// commands name for the command buffers that execute them.
+fn is_icb(type_name: &str) -> bool {
+    is::<crate::rt_platform::RtIcb>(type_name)
+}
+
 /// Whether objects of the type `type_name` are blit encoders ([`blit_writes`]).
 fn is_blit_encoder(type_name: &str) -> bool {
     is::<crate::rt_platform::RtBlitEncoder>(type_name)
@@ -3766,6 +3822,7 @@ mod tests {
         use crate::core::platform::Handle as _;
         use crate::core::platform::blit::BlitCmd as B;
         use crate::core::platform::compute::ComputeCmd as Cc;
+        use crate::core::platform::icb::IcbRenderCmd as Ir;
         use crate::core::platform::render::RenderCmd as R;
         use crate::core::platform::types::{
             MtlOrigin, MtlRegion, MtlScissorRect, MtlSize, MtlViewport, NsRange,
@@ -4076,7 +4133,112 @@ mod tests {
         for c in &blit {
             check(&|cx| of(c, cx));
         }
-        assert_eq!(checked, render.len() + compute.len() + blit.len());
+        let icb_render: Vec<Ir<'_, F>> = vec![
+            Ir::ClearBarrier,
+            Ir::DrawIndexedPatches {
+                number_of_patch_control_points: 4,
+                patch_start: 1,
+                patch_count: 2,
+                patch_index_buffer: Some(&buf),
+                patch_index_buffer_offset: 8,
+                control_point_index_buffer: None,
+                control_point_index_buffer_offset: 16,
+                instance_count: 3,
+                base_instance: 4,
+                buffer: Some(&lost),
+                offset: 48,
+                instance_stride: 12,
+            },
+            Ir::DrawIndexedPrimitives {
+                primitive_type: 3,
+                index_count: 6,
+                index_type: 1,
+                index_buffer: Some(&buf),
+                index_buffer_offset: 64,
+                instance_count: 1,
+                base_vertex: -4,
+                base_instance: 0,
+            },
+            Ir::DrawIndexedPrimitives {
+                primitive_type: 3,
+                index_count: 3,
+                index_type: 0,
+                index_buffer: None,
+                index_buffer_offset: u64::MAX,
+                instance_count: 2,
+                base_vertex: i64::MAX,
+                base_instance: 7,
+            },
+            Ir::DrawPatches {
+                number_of_patch_control_points: 3,
+                patch_start: 0,
+                patch_count: 9,
+                patch_index_buffer: None,
+                patch_index_buffer_offset: 0,
+                instance_count: 1,
+                base_instance: 0,
+                buffer: Some(&buf),
+                offset: 4,
+                instance_stride: 0,
+            },
+            Ir::DrawPrimitives {
+                primitive_type: 4,
+                vertex_start: 1,
+                vertex_count: 6,
+                instance_count: 2,
+                base_instance: 7,
+            },
+            Ir::Reset,
+            Ir::SetBarrier,
+            Ir::SetFragmentBuffer {
+                buffer: Some(&buf),
+                offset: 16,
+                index: 0,
+            },
+            Ir::SetRenderPipelineState {
+                pipeline_state: Some(&rps),
+            },
+            Ir::SetRenderPipelineState {
+                pipeline_state: None,
+            },
+            Ir::SetVertexBuffer {
+                buffer: None,
+                offset: 0,
+                index: 30,
+            },
+            Ir::SetVertexBufferAttributeStride {
+                buffer: Some(&lost),
+                offset: 8,
+                stride: 24,
+                index: 1,
+            },
+        ];
+        for c in &icb_render {
+            check(&|cx| of(c, cx));
+        }
+        assert_eq!(
+            checked,
+            render.len() + compute.len() + blit.len() + icb_render.len()
+        );
+        // The commands one record lists: each a map of its selector to its arguments.
+        let mut cx = typed::Cx::new(&ids);
+        let bind = Ir::<F>::SetVertexBuffer {
+            buffer: Some(&buf),
+            offset: 16,
+            index: 1,
+        };
+        let pair =
+            |sel: &str, args: Vec<Value>| Value::Map(vec![(sel.to_owned(), Value::List(args))]);
+        assert_eq!(
+            [&bind, &Ir::Reset].map(|c| typed::icb_command(c, &mut cx)),
+            [
+                pair(
+                    "setVertexBuffer:offset:atIndex:",
+                    vec![Value::Object(11), Value::Uint(16), Value::Uint(1)]
+                ),
+                pair("reset", vec![]),
+            ]
+        );
         let mut cx = typed::Cx::new(&ids);
         let untyped: R<'_, F> = R::SetLineWidth { line_width: 1.5 };
         assert!(

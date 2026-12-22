@@ -16,9 +16,12 @@ use crate::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _};
 use crate::core::platform::compute::{ComputeCmd, ComputeEncoder as _};
 use crate::core::platform::device::GpuDevice;
+use crate::core::platform::icb::{
+    IcbRenderCmd, IndirectCommandBuffer as _, IndirectRenderCommand as _,
+};
 use crate::core::platform::resource::{Buffer as _, Heap as _, Library as _};
 use crate::core::platform::types::{MtlSize, NsRange};
-use crate::core::platform::values::{BufferDesc, HeapDesc, OptionSet};
+use crate::core::platform::values::{BufferDesc, HeapDesc, IcbDesc, OptionSet};
 use crate::core::platform::{HostRange, Platform};
 use crate::core::raise::OnFault;
 use crate::rt_platform::RtPlatform;
@@ -592,6 +595,89 @@ fn on_vulkan_rt_an_exported_surface_is_recorded_as_the_replay_format_s() {
             textures[0] != 0 && textures[1] != 0 && textures[0] != textures[1],
             "each plane a texture of its own: {textures:?}"
         );
+    });
+}
+
+/// A command buffer reaches what the commands of an indirect command buffer it executes name, as
+/// the CPU encoded them, and what those copied from another name: a CPU write into a block buffer
+/// that only such a command binds is in the stream before the commit of the next command buffer
+/// that executes it, and so is the write before one that executes its copy. On the rt platform's
+/// default device; where rt makes no indirect command buffer there, the test says so and checks
+/// nothing.
+#[test]
+fn on_vulkan_rt_a_cpu_write_an_indirect_command_binds_is_written_before_its_commit() {
+    let test = "recorder::memory_tests::\
+                on_vulkan_rt_a_cpu_write_an_indirect_command_binds_is_written_before_its_commit";
+    in_recording_child(test, |streams| {
+        let d = rt_device();
+        let desc = IcbDesc {
+            command_types: 1,
+            inherit_pipeline_state: true,
+            max_vertex_buffer_bind_count: 1,
+            ..IcbDesc::default()
+        };
+        let icb = || d.new_indirect_command_buffer(&desc, 1, 0).unwrap();
+        let Some((icb, copied)) = icb().zip(icb()) else {
+            eprintln!("recorder-test: rt makes no indirect command buffer on this device");
+            return;
+        };
+        let (heap, block) = block_on::<RtPlatform>(&d);
+        let b = in_block_with::<RtPlatform>(&heap, 0x5a);
+        let length = IN_BLOCK.end - IN_BLOCK.start;
+        let command = icb.render_command(0).unwrap().unwrap();
+        let bind = IcbRenderCmd::SetVertexBuffer {
+            buffer: Some(&b),
+            offset: 0,
+            index: 0,
+        };
+        command.encode(bind).unwrap();
+        let q = d.new_command_queue().expect("a queue");
+        // A compute encoder executes no draws, but its call names the buffer of them.
+        let execute = |icb| {
+            let cb = q.command_buffer(OnFault::Return).unwrap().unwrap();
+            let e = cb.compute_encoder(OnFault::Return).unwrap().unwrap();
+            let execute = ComputeCmd::ExecuteCommandsInBuffer {
+                indirect_command_buffer: icb,
+                execution_range: NsRange::new(0, 1),
+            };
+            for cmd in [execute, ComputeCmd::EndEncoding] {
+                e.encode(OnFault::Return, cmd).unwrap().go_on();
+            }
+            cb.commit(OnFault::Return).unwrap();
+            cb.wait_until_completed(OnFault::Return).unwrap();
+        };
+        execute(&icb);
+        write_at(b.contents().addr(), 0..length, 0x5b);
+        execute(&icb);
+        // The copy's commit, the third, names both buffers, and so reaches the block too: the
+        // write before the fourth comes after it.
+        let cb = q.command_buffer(OnFault::Return).unwrap().unwrap();
+        let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+        let copy = BlitCmd::CopyIndirectCommandBuffer {
+            source: &icb,
+            source_range: NsRange::new(0, 1),
+            destination: &copied,
+            destination_index: 0,
+        };
+        for cmd in [copy, BlitCmd::EndEncoding] {
+            e.encode(OnFault::Return, cmd).unwrap().go_on();
+        }
+        cb.commit(OnFault::Return).unwrap();
+        cb.wait_until_completed(OnFault::Return).unwrap();
+        write_at(b.contents().addr(), 0..length, 0x5c);
+        execute(&copied);
+
+        let records = records_once(streams, |rs| place(rs, "commit", 3).is_some());
+        let sent = place(&records, "indirectRenderCommandAtIndex:", 0);
+        let commits = [0, 1, 2, 3].map(|n| place(&records, "commit", n).expect("a commit"));
+        assert!(sent.is_some_and(|sent| sent < commits[0]), "{sent:?}");
+        for (n, value) in [(0, 0x5a), (1, 0x5b), (2, 0x5b), (3, 0x5c)] {
+            assert_eq!(
+                in_block(&played(&records, block, commits[n])),
+                &bytes(value, IN_BLOCK.end as usize - IN_BLOCK.start as usize)[..],
+                "the stream's bytes of the buffer at commit {n}"
+            );
+        }
     });
 }
 
