@@ -102,7 +102,10 @@
 //! cut where one's limits end at multiples of rt's granule and the last padded with zeroed memory
 //! of its own (`crate::os`'s `dma_bufs_of_host`), which rt binds behind one buffer, its addresses
 //! running across them as over one range (rt's `import_dma_bufs`), counted
-//! ([`IMPORTS_DMA_BUFS`]). Where rt binds none so on the device (no granule: Mesa's Intel driver), the host makes none, or
+//! ([`IMPORTS_DMA_BUFS`]). One dma-buf whose bytes are a multiple of 64 KiB is bound behind a
+//! buffer so too on a device that can make the import again at its address (Mesa's RADV; rt's
+//! `dma_buf_replay_granule`), by a sparse bind rt's next submission waits for
+//! ([`super::device::SPARSE_BINDS_CODE`]). Where rt binds none so on the device (no granule: Mesa's Intel driver), the host makes none, or
 //! rt refuses them, counted ([`IMPORTS_DMA_BUFS_REFUSED`]), the pages are imported as a copy ("A
 //! copy at the refusal point"), counted as too large with their runs and bytes
 //! ([`IMPORTS_TOO_LARGE`], `super::diag::import_path`); so are pages with no file behind them. rt

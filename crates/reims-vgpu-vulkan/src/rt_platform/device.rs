@@ -1287,6 +1287,19 @@ pub const ATTACHMENT_IN_PLACE_READS_CODE: &str = "rt-attachment-in-place-reads";
 /// sample; an amount on the counts line ([`fold_metrics`]).
 pub const IN_PASS_BARRIERS_CODE: &str = "rt-in-pass-barriers";
 
+/// The code of the declarations (`useResource:usage:`) of a read of a texture made without the
+/// `ShaderRead` usage, whose sampled element is null (`Metrics::unread_texture_declarations`), an
+/// amount on the counts line ([`fold_metrics`]): a function that reads such a texture through an
+/// argument buffer or a resource ID reads zeros with nothing refused, where Metal without its
+/// validation reads the texels.
+pub const UNREAD_TEXTURE_DECLARATIONS_CODE: &str = "rt-unread-texture-declarations";
+
+/// The code of the sparse binds of imported dma-bufs into their buffers (`Metrics::sparse_binds`),
+/// an amount on the counts line ([`fold_metrics`]): one for each import over several dma-bufs, and
+/// on a device that can make an import again at its address one for each import of one dma-buf
+/// whose bytes are a multiple of rt's granule. The next submission waits for each.
+pub const SPARSE_BINDS_CODE: &str = "rt-sparse-binds";
+
 /// The code of the copies into an image's shadow that a draw reading an attachment of its own
 /// pass takes first on a device without the attachment feedback loop
 /// (`Metrics::attachment_read_copies`), an amount on the counts line ([`fold_metrics`]).
@@ -1503,8 +1516,10 @@ const UNKEPT_KIND_METRICS: usize = 16;
 /// textures moved out of the undefined
 /// layout, the draws that read an attachment of their own pass through the feedback loop, those
 /// that read one in place on a device without it and the in-pass barriers before such reads, the
-/// copies into attachments' shadows on a device without it, their bytes and those bytes by read
-/// and by moment, the draws of stencil
+/// declared reads of textures made without the usage to be read, the sparse binds of imported
+/// dma-bufs, the copies into attachments'
+/// shadows on a device without the loop, their bytes and those bytes by read and by moment, the
+/// draws of stencil
 /// output by bits, the executions of indirect command buffers and the commands their ranges
 /// named, the main pipelines the states' finishes made and their nanoseconds, the
 /// first-use waits for an unfinished main pipeline and their nanoseconds, the over-copies of a
@@ -1524,7 +1539,7 @@ const UNKEPT_KIND_METRICS: usize = 16;
 /// during frees and their time, the tiled textures' fills and their bytes, the over-copies of the
 /// copy-ins and those draws took for rows, and the rows' contents, their time, those no dispatch
 /// runs and the dispatches that reached rows.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 137;
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 139;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
@@ -2042,10 +2057,13 @@ fn over_copy_kind_line(
 /// layout ([`HEAP_MOVES_CODE`]), the draws that read an attachment of their own pass through the
 /// feedback loop ([`ATTACHMENT_LOOP_READS_CODE`]), those that read one in place on a device without
 /// it ([`ATTACHMENT_IN_PLACE_READS_CODE`]) and the in-pass barriers before such reads
-/// ([`IN_PASS_BARRIERS_CODE`]), the copies into attachments' shadows on a device without it
-/// ([`ATTACHMENT_READ_COPIES_CODE`]) and their bytes ([`ATTACHMENT_READ_COPY_BYTES_CODE`]), the
-/// draws of stencil output by bits ([`STENCIL_BIT_DRAWS_CODE`]), the executions of indirect command
-/// buffers ([`INDIRECT_EXECUTIONS_CODE`]) and the commands their ranges named
+/// ([`IN_PASS_BARRIERS_CODE`]), the declared reads of textures made without the usage to be read
+/// ([`UNREAD_TEXTURE_DECLARATIONS_CODE`]), the sparse binds of imported dma-bufs
+/// ([`SPARSE_BINDS_CODE`]), the copies into attachments' shadows on a device without the loop
+/// ([`ATTACHMENT_READ_COPIES_CODE`]) and their bytes
+/// ([`ATTACHMENT_READ_COPY_BYTES_CODE`]), the draws of stencil output by bits
+/// ([`STENCIL_BIT_DRAWS_CODE`]), the executions of indirect command buffers
+/// ([`INDIRECT_EXECUTIONS_CODE`]) and the commands their ranges named
 /// ([`INDIRECT_EXECUTION_COMMANDS_CODE`]), the main pipelines the states' finishes made
 /// ([`FINISHED_PIPELINES_CODE`]) and their nanoseconds ([`FINISHED_PIPELINE_NS_CODE`]), the
 /// first-use waits for an unfinished main pipeline ([`UNFINISHED_WAITS_CODE`]) and their
@@ -2149,6 +2167,11 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
         (ATTACHMENT_LOOP_READS_CODE, m.attachment_loop_reads),
         (ATTACHMENT_IN_PLACE_READS_CODE, m.attachment_in_place_reads),
         (IN_PASS_BARRIERS_CODE, m.in_pass_barriers),
+        (
+            UNREAD_TEXTURE_DECLARATIONS_CODE,
+            m.unread_texture_declarations,
+        ),
+        (SPARSE_BINDS_CODE, m.sparse_binds),
         (ATTACHMENT_READ_COPIES_CODE, m.attachment_read_copies),
         (
             ATTACHMENT_READ_COPY_BYTES_CODE,
@@ -4891,6 +4914,8 @@ mod tests {
             ATTACHMENT_LOOP_READS_CODE,
             ATTACHMENT_IN_PLACE_READS_CODE,
             IN_PASS_BARRIERS_CODE,
+            UNREAD_TEXTURE_DECLARATIONS_CODE,
+            SPARSE_BINDS_CODE,
             ATTACHMENT_READ_COPIES_CODE,
             ATTACHMENT_READ_COPY_BYTES_CODE,
             ATTACHMENT_READ_COPY_OWN_PIXEL_CODE,
@@ -5013,6 +5038,8 @@ mod tests {
         m.attachment_loop_reads = 7;
         m.attachment_in_place_reads = 5;
         m.in_pass_barriers = 3;
+        m.unread_texture_declarations = 2;
+        m.sparse_binds = 4;
         m.attachment_read_copies = 1;
         m.attachment_read_copy_bytes = 1_048_576;
         m.attachment_read_copy_bytes_own_pixel = 786_432;
@@ -5122,6 +5149,8 @@ mod tests {
         m.attachment_loop_reads = 7 + 12;
         m.attachment_in_place_reads = 5 + 16;
         m.in_pass_barriers = 3 + 14;
+        m.unread_texture_declarations = 2 + 3;
+        m.sparse_binds = 4 + 6;
         m.attachment_read_copies = 3;
         m.attachment_read_copy_bytes = 3 * 1_048_576;
         m.attachment_read_copy_bytes_own_pixel = 3 * 786_432;
@@ -5197,11 +5226,11 @@ mod tests {
                 3, 12288, 1, 4096, 1, 4096, 1, 4096, 1, 4096, 2, 8192, 1, 4096, 2, 8192, 5, 3,
                 98_304, 9, 4, 4_250_000, 6, 28_500_000, 5, 2, 3, 1, 2, 3, 9_000, 2, 3, 1, 7, 5, 11,
                 2, 10, 4, 14_745_600, 5, 41_472_000, 3, 24_883_200, 3, 6, 13, 9, 4, 12, 5, 8, 6,
-                19, 21, 17, 3, 3_145_728, 2_359_296, 786_432, 1_572_864, 786_432, 786_432, 24, 10,
-                246, 5, 18_750_000, 3, 1_300_000, 6, 1, 1, 2, 1, 1, 25, 102_400, 10, 20_480, 1, 5,
-                1_500_000, 10_000_000, 7, 2, 7_000_000, 7, 3, 5, 3_300, 30, 5, 1, 6, 3_150, 3_310,
-                20, 2, 1, 12, 65, 9, 9, 10, 3, 3, 1, 1, 1, 5, 1, 8, 6, 8192, 4096, 3, 64_000_000,
-                3, 3, 1_300_000, 3, 1, 43_000_000, 220_000, 57_500_000, 3, 51_800_000
+                19, 21, 17, 5, 10, 3, 3_145_728, 2_359_296, 786_432, 1_572_864, 786_432, 786_432,
+                24, 10, 246, 5, 18_750_000, 3, 1_300_000, 6, 1, 1, 2, 1, 1, 25, 102_400, 10,
+                20_480, 1, 5, 1_500_000, 10_000_000, 7, 2, 7_000_000, 7, 3, 5, 3_300, 30, 5, 1, 6,
+                3_150, 3_310, 20, 2, 1, 12, 65, 9, 9, 10, 3, 3, 1, 1, 1, 5, 1, 8, 6, 8192, 4096, 3,
+                64_000_000, 3, 3, 1_300_000, 3, 1, 43_000_000, 220_000, 57_500_000, 3, 51_800_000
             ]
         );
         let named = over_copy_counts(&m).map(|(code, _)| code);
