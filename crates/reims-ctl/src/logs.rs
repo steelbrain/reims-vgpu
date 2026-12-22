@@ -15,8 +15,12 @@
 //! version the VM's disk names ([`guest_macos`]). On a Linux host, system.txt sets a running VM's
 //! QEMU command line against what reims-ctl start would run now, flag by flag
 //! ([`command_section`]). On a Windows host, display-resets.txt holds Windows' own record of
-//! display driver resets around the VM's last run ([`resets`]).
+//! display driver resets around the VM's last run ([`resets`]). Every file written into the zip
+//! goes through [`private`] so known host and VM values (home directory, user name in paths, MAC,
+//! OpenCore identity, USB and disk serials, and secret environment values) are replaced with
+//! stand-ins, and system.txt leaves out the host name, user id and display serial numbers.
 
+mod private;
 mod resets;
 mod run;
 
@@ -76,7 +80,7 @@ const LAUNCH_COMMENT: &str = "the QEMU command reims-ctl start runs from the VM'
 pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
     let stamp = runtime::now_stamp("%Y%m%d-%H%M%S");
     let out = crate::paths::downloads_dir().join(format!("reims-ctl-{}-{stamp}.zip", vm.name()));
-    let mut zip = Zip::create(&out)?;
+    let mut zip = Zip::create(&out, private::Private::for_vm(vm))?;
     let prefix = format!("reims-ctl-{}-{stamp}", vm.name());
     // First, before vulkaninfo loads the host's GPU, and so before the logs are read: the
     // counts, the build and the pacing line of the 10 s between the two asks.
@@ -825,7 +829,7 @@ fn system_info(
     if let Some(command) = command {
         section("the running QEMU's command", command.into());
     }
-    section("uname", run("uname", &["-a"]));
+    section("uname", run("uname", &["-srvm"]));
     match host.os {
         Os::Mac => {
             section("sw_vers", run("sw_vers", &[]));
@@ -836,7 +840,10 @@ fn system_info(
                     &["machdep.cpu.brand_string", "hw.ncpu", "hw.memsize"],
                 ),
             );
-            section("displays", run("system_profiler", &["SPDisplaysDataType"]));
+            section(
+                "displays",
+                strip_display_serials(&run("system_profiler", &["SPDisplaysDataType"])),
+            );
         }
         Os::Linux => {
             section(
@@ -875,17 +882,18 @@ fn system_info(
                     ],
                 ),
             );
-            section(
-                "kernel",
-                run(
-                    "sh",
-                    &[
-                        "-c",
-                        "cat /proc/sys/vm/max_map_count; ls -l /dev/kvm /dev/udmabuf; \
-                         grep -H . /sys/module/udmabuf/parameters/*; id; cat /proc/cmdline",
-                    ],
-                ),
+            let devices = run(
+                "sh",
+                &[
+                    "-c",
+                    "cat /proc/sys/vm/max_map_count; ls -l /dev/kvm /dev/udmabuf; \
+                     grep -H . /sys/module/udmabuf/parameters/*",
+                ],
             );
+            let groups = device_groups(&run("id", &["-Gn"]), &devices);
+            let options =
+                boot_options(&std::fs::read_to_string("/proc/cmdline").unwrap_or_default());
+            section("kernel", format!("{devices}\n{groups}\n{options}"));
             section(
                 "session",
                 format!(
@@ -917,8 +925,73 @@ fn warnings_list(warnings: &[String]) -> String {
         .join("\n")
 }
 
+/// The groups of `id -Gn`'s output `names` that matter for KVM, GPU and USB access (`kvm`,
+/// `render`, `video`, `input`, and any that `devices`, `ls -l` of the device nodes, names as
+/// their owner), never the user's name, private group or uid: `groups: kvm render`, or
+/// `groups: none` where the user is in none of them.
+fn device_groups(names: &str, devices: &str) -> String {
+    let mut kept = Vec::new();
+    for g in names.split_whitespace() {
+        if (matches!(g, "kvm" | "render" | "video" | "input")
+            || devices.split_whitespace().any(|d| d == g))
+            && !kept.contains(&g)
+        {
+            kept.push(g);
+        }
+    }
+    if kept.is_empty() {
+        "groups: none".into()
+    } else {
+        format!("groups: {}", kept.join(" "))
+    }
+}
+
+/// The kernel's command line `text` without what its disks and network are named: a volume group
+/// often has the host's name, as `root=/dev/mapper/alices--laptop--vg-root` does.
+fn boot_options(text: &str) -> String {
+    text.split_whitespace()
+        .map(|option| match option.split_once('=') {
+            Some((key, _))
+                if matches!(
+                    key,
+                    "root"
+                        | "hostname"
+                        | "initrd"
+                        | "systemd.machine_id"
+                        | "resume"
+                        | "cryptdevice"
+                        | "ip"
+                        | "nfsroot"
+                        | "systemd.hostname"
+                ) || key.starts_with("rd.lvm.")
+                    || key.starts_with("rd.luks.")
+                    || key.starts_with("luks.") =>
+            {
+                format!("{key}=<hidden>")
+            }
+            _ => option.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `system_profiler SPDisplaysDataType`'s output with every line whose key (the text before its
+/// first `:`) contains `Serial Number` dropped, so a display's serial number stays out of the
+/// report.
+fn strip_display_serials(text: &str) -> String {
+    text.lines()
+        .filter(|line| {
+            !line
+                .split_once(':')
+                .is_some_and(|(key, _)| key.to_ascii_lowercase().contains("serial number"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// A zip archive, written as it goes: deflated entries, no ZIP64 (each entry is capped well
-/// below 4 GiB).
+/// below 4 GiB). Every entry's contents pass through `private` before compression; entry names
+/// stay unchanged.
 struct Zip {
     file: std::io::BufWriter<std::fs::File>,
     offset: u32,
@@ -927,10 +1000,11 @@ struct Zip {
     dos_time: u16,
     dos_date: u16,
     path: PathBuf,
+    private: private::Private,
 }
 
 impl Zip {
-    fn create(path: &Path) -> Result<Zip> {
+    fn create(path: &Path, private: private::Private) -> Result<Zip> {
         let file =
             std::fs::File::create(path).with_context(|| format!("create {}", path.display()))?;
         let (dos_time, dos_date) = dos_now();
@@ -942,10 +1016,13 @@ impl Zip {
             dos_time,
             dos_date,
             path: path.to_path_buf(),
+            private,
         })
     }
 
     fn add(&mut self, name: &str, data: &[u8]) -> Result<()> {
+        let data = self.private.scrub(data);
+        let data: &[u8] = &data;
         let crc = crc32fast::hash(data);
         let mut enc =
             flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
@@ -1731,7 +1808,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("reims-ctl-zip-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("t.zip");
-        let mut z = Zip::create(&p).unwrap();
+        let mut z = Zip::create(&p, private::Private::empty()).unwrap();
         z.add("a/one.txt", b"hello hello hello").unwrap();
         z.add("a/two.txt", &vec![b'x'; 100_000]).unwrap();
         z.finish().unwrap();
@@ -1739,5 +1816,280 @@ mod tests {
             assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Only the four device-access groups appear in the Linux kernel section, never the user's
+    /// name, private group or uid.
+    #[test]
+    fn device_groups_keeps_only_kvm_render_video_input() {
+        assert_eq!(
+            device_groups("alice wheel kvm render plugdev", ""),
+            "groups: kvm render"
+        );
+        assert_eq!(
+            device_groups("alice video input kvm render kvm", ""),
+            "groups: video input kvm render"
+        );
+        assert_eq!(device_groups("alice wheel staff", ""), "groups: none");
+        assert_eq!(device_groups("", ""), "groups: none");
+        let devices = "crw-rw---- 1 root vmusers 10, 125 Dec 22 10:00 /dev/udmabuf";
+        assert_eq!(
+            device_groups("alice vmusers wheel", devices),
+            "groups: vmusers"
+        );
+        assert_eq!(device_groups("root", devices), "groups: root");
+    }
+
+    /// The options that name the host's disks and network lose their values, and those that tell
+    /// how the kernel drives the GPU and the IOMMU stay.
+    #[test]
+    fn boot_options_hides_what_the_disks_are_named() {
+        assert_eq!(
+            boot_options(
+                "BOOT_IMAGE=/vmlinuz root=/dev/mapper/alices--laptop--vg-root ro \
+                 rd.lvm.lv=alices-laptop/root resume=UUID=12 amd_iommu=on nvidia-drm.modeset=1 \
+                 luks.name=12=alices-laptop hostname=alices-laptop systemd.machine_id=34 \
+                 initrd=\\34\\6.9\\initrd\n"
+            ),
+            "BOOT_IMAGE=/vmlinuz root=<hidden> ro rd.lvm.lv=<hidden> resume=<hidden> \
+             amd_iommu=on nvidia-drm.modeset=1 luks.name=<hidden> hostname=<hidden> \
+             systemd.machine_id=<hidden> initrd=<hidden>"
+        );
+    }
+
+    /// Lines of `system_profiler SPDisplaysDataType` whose key contains `Serial Number` are
+    /// dropped while the rest of the display listing stays.
+    #[test]
+    fn strip_display_serials_drops_serial_number_lines() {
+        let raw = "\
+Graphics/Displays:
+    Apple M3 Max:
+      Displays:
+        LG UltraFine:
+          Resolution: 5120 x 2880
+          Display Serial Number: 1234ABCD5678
+          Serial Number: 9999XYZ
+          Online: Yes";
+        assert_eq!(
+            strip_display_serials(raw),
+            "\
+Graphics/Displays:
+    Apple M3 Max:
+      Displays:
+        LG UltraFine:
+          Resolution: 5120 x 2880
+          Online: Yes"
+        );
+    }
+
+    /// Reads every entry of a zip archive written by [`Zip`], inflating deflated entries with
+    /// `flate2` and checking each entry's length and CRC-32.
+    fn read_zip_entries(path: &Path) -> Vec<(String, Vec<u8>)> {
+        use std::io::Read;
+        let bytes = std::fs::read(path).unwrap();
+        let u16_at = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
+        let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let mut out = Vec::new();
+        let mut at = 0usize;
+        while at + 4 <= bytes.len() && u32_at(at) == 0x0403_4b50 {
+            let method = u16_at(at + 8);
+            let crc = u32_at(at + 14);
+            let comp_len = u32_at(at + 18) as usize;
+            let uncomp_len = u32_at(at + 22) as usize;
+            let name_len = u16_at(at + 26) as usize;
+            let extra_len = u16_at(at + 28) as usize;
+            let name_start = at + 30;
+            let name_bytes = &bytes[name_start..name_start + name_len];
+            let name = String::from_utf8(name_bytes.to_vec()).unwrap();
+            let data_start = name_start + name_len + extra_len;
+            let comp = &bytes[data_start..data_start + comp_len];
+            let data = match method {
+                0 => comp.to_vec(),
+                8 => {
+                    let mut dec = flate2::read::DeflateDecoder::new(comp);
+                    let mut buf = Vec::with_capacity(uncomp_len);
+                    dec.read_to_end(&mut buf).unwrap();
+                    buf
+                }
+                other => panic!("unexpected zip compression method {other} for {name}"),
+            };
+            assert_eq!(data.len(), uncomp_len, "{name}");
+            assert_eq!(crc32fast::hash(&data), crc, "{name}");
+            out.push((name, data));
+            at = data_start + comp_len;
+        }
+        assert!(at + 4 <= bytes.len() && u32_at(at) == 0x0201_4b50);
+        out
+    }
+
+    fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+        !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    fn contains_bytes_icase(haystack: &[u8], needle: &[u8]) -> bool {
+        !needle.is_empty()
+            && haystack
+                .windows(needle.len())
+                .any(|w| w.eq_ignore_ascii_case(needle))
+    }
+
+    /// End-to-end check of [`bundle`]: every file added to the report zip has the host's home,
+    /// user path component, VM MAC, USB serial, `/dev/disk/by-id/` link names, OpenCore identity
+    /// and secret `extra_env` values replaced, while ordinary settings and non-UTF-8 bytes stay.
+    #[test]
+    fn a_report_zip_replaces_known_private_values() {
+        let env = crate::testenv::Env::new("report-private");
+        let downloads = env.root.join("downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+        env.set("XDG_DOWNLOAD_DIR", &downloads);
+
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        // Raw OpenCore image whose ROM is 525400AB12CD (base64 `UlQAqxLN`).
+        let oc_plist = crate::opencore::tests::plist("")
+            .replace("<data>UlQAAQID</data>", "<data>UlQAqxLN</data>");
+        std::fs::write(
+            dir.join("opencore.img"),
+            crate::opencore::tests::image(oc_plist.as_bytes()),
+        )
+        .unwrap();
+
+        let home = crate::paths::home();
+        let home_extra = crate::testenv::toml_path(&home.join("secret.img"));
+        // The name to look for: the home's last part, which is the user's but where it names no one.
+        let user = home
+            .file_name()
+            .map_or("root".into(), |n| n.to_string_lossy().into_owned());
+        let named = !private::NOT_USERS.contains(&user.as_str());
+
+        let mac = "52:54:00:ab:cd:ef";
+        let usb_serial = "00008110-001234567890001E";
+        let disk1 = "nvme-Samsung_SSD_980_PRO_S69ENX0T123456";
+        let disk2 = "ata-WDC_WD40EFZX-68AWUN0_WD-WX1234567890";
+        let token = "ghp_reportSecretToken99";
+        let toml = format!(
+            r#"
+            name = "t"
+            profile = "q35-x86_64"
+            cpus = 2
+            memory_mib = 4096
+            disk = "disk.img"
+            disk_format = "raw"
+            extra_args = ["-drive", "file={home_extra}"]
+            [network]
+            mac = "{mac}"
+            [q35]
+            opencore = "opencore.img"
+            opencore_format = "raw"
+            firmware_code = "OVMF_CODE.fd"
+            firmware_vars = "OVMF_VARS.fd"
+            [extra_env]
+            API_TOKEN = "{token}"
+            MESA_VK_DEVICE_SELECT = "10de:2204"
+            [[usb]]
+            id = "05ac:12a8"
+            serial = "{usb_serial}"
+            [[host_disk]]
+            path = "/dev/disk/by-id/{disk1}"
+            [[host_disk]]
+            path = "/dev/loop7"
+            [[host_disk]]
+            path = "/dev/disk/by-id/{disk2}"
+            "#
+        );
+        std::fs::write(dir.join(crate::vm::CONFIG_FILE), toml).unwrap();
+        let vm = Vm::load(&dir).unwrap();
+
+        let mut log = Vec::new();
+        writeln!(log, "home={}", home.join("vms/secret.img").display()).unwrap();
+        writeln!(log, "mount=/run/media/{user}/disk").unwrap();
+        writeln!(
+            log,
+            "mac=52:54:00:AB:CD:EF usb={usb_serial} \
+             d1=/dev/disk/by-id/{disk1} d2=/dev/disk/by-id/{disk2} loop=/dev/loop7"
+        )
+        .unwrap();
+        writeln!(
+            log,
+            "oc=C02D40VEPN5T C02029100GU0000JA \
+             4a2b8c1d-0e3f-4a5b-8c6d-7e8f9a0b1c2d 525400ab12cd"
+        )
+        .unwrap();
+        writeln!(log, "API_TOKEN={token} MESA_VK_DEVICE_SELECT=10de:2204").unwrap();
+        log.extend_from_slice(b"raw=\xff\xfe\x80\n");
+        std::fs::write(vm.qemu_log(), &log).unwrap();
+
+        let zip_path = bundle(&vm, Host::current()).unwrap();
+        assert_eq!(zip_path.parent(), Some(downloads.as_path()));
+        let entries = read_zip_entries(&zip_path);
+        assert!(entries.iter().any(|(n, _)| n.ends_with("/system.txt")));
+        assert!(entries.iter().any(|(n, _)| n.ends_with("/vm.toml")));
+        // Where this host can run the VM, and so has a command for it.
+        assert_eq!(
+            entries.iter().any(|(n, _)| n.ends_with("/launch.sh")),
+            runtime::invocation_for_print(&vm, Host::current(), false).is_ok()
+        );
+        assert!(entries.iter().any(|(n, _)| n.ends_with("/logs/qemu.log")));
+
+        for (name, bytes) in &entries {
+            assert!(!contains_bytes_icase(bytes, mac.as_bytes()), "{name}");
+            assert!(!contains_bytes(bytes, usb_serial.as_bytes()), "{name}");
+            assert!(!contains_bytes(bytes, disk1.as_bytes()), "{name}");
+            assert!(!contains_bytes(bytes, disk2.as_bytes()), "{name}");
+            assert!(!contains_bytes(bytes, b"C02D40VEPN5T"), "{name}");
+            assert!(!contains_bytes(bytes, b"C02029100GU0000JA"), "{name}");
+            assert!(
+                !contains_bytes_icase(bytes, b"4A2B8C1D-0E3F-4A5B-8C6D-7E8F9A0B1C2D"),
+                "{name}"
+            );
+            assert!(!contains_bytes_icase(bytes, b"525400AB12CD"), "{name}");
+            assert!(!contains_bytes(bytes, token.as_bytes()), "{name}");
+            for sep in ["/", "\\"] {
+                let part = format!("{sep}{user}{sep}");
+                assert!(!named || !contains_bytes(bytes, part.as_bytes()), "{name}");
+            }
+        }
+
+        let (_, qemu_log) = entries
+            .iter()
+            .find(|(n, _)| n.ends_with("/logs/qemu.log"))
+            .unwrap();
+        for expected in [
+            &b"mac=<mac>"[..],
+            b"usb=<serial>",
+            b"d1=/dev/disk/by-id/<disk 1>",
+            b"d2=/dev/disk/by-id/<disk 2>",
+            b"loop=/dev/loop7",
+            b"oc=<serial> <mlb> <uuid> <rom>",
+            b"API_TOKEN=<hidden> MESA_VK_DEVICE_SELECT=10de:2204",
+            b"raw=\xff\xfe\x80\n",
+        ] {
+            assert!(
+                contains_bytes(qemu_log, expected),
+                "missing {:?} in qemu.log",
+                String::from_utf8_lossy(expected)
+            );
+        }
+        assert!(home.parent().is_none() || contains_bytes(qemu_log, b"home=~"));
+        assert!(!named || contains_bytes(qemu_log, b"mount=/run/media/<user>/disk"));
+        let (_, vm_toml) = entries
+            .iter()
+            .find(|(n, _)| n.ends_with("/vm.toml"))
+            .unwrap();
+        for expected in [
+            &b"mac = \"<mac>\""[..],
+            b"API_TOKEN = <hidden>",
+            b"MESA_VK_DEVICE_SELECT = \"10de:2204\"",
+            b"serial = \"<serial>\"",
+            b"path = \"/dev/disk/by-id/<disk 1>\"",
+            b"path = \"/dev/loop7\"",
+            b"path = \"/dev/disk/by-id/<disk 2>\"",
+        ] {
+            assert!(
+                contains_bytes(vm_toml, expected),
+                "missing {:?} in vm.toml",
+                String::from_utf8_lossy(expected)
+            );
+        }
     }
 }
