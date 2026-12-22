@@ -159,14 +159,22 @@ impl IndirectCommandBuffer<FakePlatform> for Fk<kind::Icb> {
         &self,
         command_index: u64,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::IndirectComputeCommand<'_>>> {
-        self.cpu_command("indirectComputeCommandAtIndex:", ("compute", true), command_index)
+        self.cpu_command(
+            "indirectComputeCommandAtIndex:",
+            ("compute", true),
+            command_index,
+        )
     }
 
     fn render_command(
         &self,
         command_index: u64,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::IndirectRenderCommand<'_>>> {
-        self.cpu_command("indirectRenderCommandAtIndex:", ("render", false), command_index)
+        self.cpu_command(
+            "indirectRenderCommandAtIndex:",
+            ("render", false),
+            command_index,
+        )
     }
 
     /// One call for the range: the commands made so far inside it lose what they were set, as a

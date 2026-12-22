@@ -5213,9 +5213,8 @@ mod tests {
         let since = || -> [u64; 3] { std::array::from_fn(|i| counted(codes[i]) - start[i]) };
 
         // Vertices 0 to 2 at (0, 0), which draw no pixel, then 3 to 5 a triangle over the target.
-        let floats = |values: &[f32]| -> Vec<u8> {
-            values.iter().flat_map(|v| v.to_le_bytes()).collect()
-        };
+        let floats =
+            |values: &[f32]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
         let mut corners = vec![0.0f32; 12];
         for (x, y) in [(-1.0, -1.0), (3.0, -1.0), (-1.0, 3.0)] {
             corners.extend([x, y, 0.0, 1.0]);
