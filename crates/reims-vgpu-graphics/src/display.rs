@@ -215,13 +215,21 @@ const SMALLER_MODE_STEPS: [(u64, u64); 6] = [(7, 8), (47, 60), (3, 4), (2, 3), (
 const SMALLER_MODE_FLOOR: (u32, u32) = (800, 600);
 
 // A host-side bound: the guest reads each display's count from the answer, so cbindgen leaves it out of
-// the wire header. The guest's kexts take 64 a display (`ReimsGraphics::kMaxModes`).
-/// The most modes a display offers, its first among them: its sizes at up to three rates each.
+// the wire header.
+/// The most modes a display offers, its first among them: as many as the guest's kexts take of a
+/// display (`ReimsGraphics::kMaxModes`).
 /// cbindgen:ignore
-pub const MODES_MAX: usize = 24;
+pub const MODES_MAX: usize = 64;
 
-// The first mode, one for each step and the larger mode fit, at three rates.
-const _: () = assert!((SMALLER_MODE_STEPS.len() + 2) * 3 <= MODES_MAX);
+/// The most modes a display's first size and its smaller ones make at all their rates, which says
+/// how many rates it offers: three where all seven sizes fit, four at six. A larger size comes at
+/// those rates past this bound ([`offered_modes`]), so it costs no rate, and no rate costs it.
+const RATED_MODES_MAX: usize = 24;
+
+// The first mode and one for each step fit, at three rates; and the larger mode at every rate, at
+// most as many modes as those, fits beside them.
+const _: () = assert!((SMALLER_MODE_STEPS.len() + 1) * 3 <= RATED_MODES_MAX);
+const _: () = assert!(RATED_MODES_MAX * 2 <= MODES_MAX);
 
 /// The step of the one mode larger than its first that a display offers on a screen above 1x, to
 /// a guest told the screen's scale (`RgfxDisplayScale`): 4/3 of the first mode's width. A
@@ -265,11 +273,12 @@ const RATES_APART_MHZ: u32 = 500;
 /// it, as the host's screen keeps running at its own, and each more than [`RATES_APART_MHZ`] from
 /// the first mode's and from each other. Of rates closer than that the one nearer the first
 /// mode's is kept: of 60 Hz and 59.94 below 120, 60. Every size gets the same rates, as many as
-/// the bound leaves room for: two besides the first mode's where seven sizes fit.
+/// [`RATED_MODES_MAX`] leaves room for: two besides the first mode's where seven sizes fit, three
+/// where six do.
 ///
 /// Last, on a screen above 1x ([`DENSE_ABOVE_120THS`]) to a guest told its scale, comes the
 /// larger mode ([`larger_mode`]), at the first mode's rate and then at each other rate in the
-/// same order, where its scanout fits the room and it fits the bound beside every mode before it.
+/// same order, where its scanout fits the room, however many rates there are.
 /// So every mode before it keeps its place, and with it the ID the guest's kexts gave it, and
 /// the first stays the one the guest prefers.
 pub fn offered_modes(mode: Mode, rates: &[u32], count: u32, scale_told: bool) -> Vec<Mode> {
@@ -328,7 +337,7 @@ pub fn offered_modes_shaped_in(
         });
     }
     let sizes = modes.clone();
-    let rates = other_rates(first.refresh_mhz, rates, MODES_MAX / sizes.len() - 1);
+    let rates = other_rates(first.refresh_mhz, rates, RATED_MODES_MAX / sizes.len() - 1);
     for &rate in &rates {
         modes.extend(sizes.iter().map(|size| Mode {
             refresh_mhz: rate,
@@ -336,9 +345,7 @@ pub fn offered_modes_shaped_in(
         }));
     }
     let dense = scale_told && first.scale_120ths > DENSE_ABOVE_120THS;
-    if let Some(larger) = larger_mode(first, room, step).filter(|_| dense)
-        && (sizes.len() + 1) * (rates.len() + 1) <= MODES_MAX
-    {
+    if let Some(larger) = larger_mode(first, room, step).filter(|_| dense) {
         modes.push(larger);
         modes.extend(rates.iter().map(|&rate| Mode {
             refresh_mhz: rate,
@@ -1047,8 +1054,8 @@ mod tests {
         assert_eq!(modes.len(), 24);
     }
 
-    /// However many rates a screen lists, a display offers at most `MODES_MAX` modes, and every
-    /// size it offers at each rate it offers, its first mode first (the larger mode a guest told
+    /// However many rates a screen lists, a display offers at most `RATED_MODES_MAX` modes, and
+    /// every size it offers at each rate it offers, its first mode first (the larger mode a guest told
     /// a dense screen's scale is offered after them:
     /// `a_dense_screen_s_display_offers_a_larger_mode_after_every_other`)
     #[test]
@@ -1064,7 +1071,7 @@ mod tests {
                 };
                 let sizes = offered_modes(first, &[], count, false);
                 let modes = offered_modes(first, &listed, count, false);
-                assert!(modes.len() <= MODES_MAX, "{w}x{h} on {count}");
+                assert!(modes.len() <= RATED_MODES_MAX, "{w}x{h} on {count}");
                 assert_eq!(modes[..sizes.len()], sizes[..], "{w}x{h} on {count}");
                 assert_eq!(modes.len() % sizes.len(), 0, "{w}x{h} on {count}");
                 assert!(modes.len() / sizes.len() >= 3, "{w}x{h} on {count}");
@@ -1083,8 +1090,9 @@ mod tests {
     /// mode before it keeps its place, the first, which the guest prefers, among them, so the
     /// guest's kexts give each the ID they gave it before. At 1x (and before a screen shows the
     /// display, at 0), or to a guest not told the scale, the display offers what it did; where
-    /// the larger mode's scanout misses the room, or it would not fit the bound beside every
-    /// rate, it is left out, never a rate or a smaller mode
+    /// the larger mode's scanout misses the room, it is left out, never a rate or a smaller mode.
+    /// However many rates the screen lists, it is offered at each the display takes: a screen of
+    /// six sizes at four rates (1920 x 1200, 2560 x 1440) keeps its one HiDPI size above half
     #[test]
     fn a_dense_screen_s_display_offers_a_larger_mode_after_every_other() {
         let mode = |width, height, refresh_mhz, scale_120ths| Mode {
@@ -1121,13 +1129,19 @@ mod tests {
         // Too large for the room of three displays (42.6 MiB), not for two (64 MiB).
         assert_eq!(sizes(3840, 2160, 2).last(), Some(&(5120, 2880)));
         assert_eq!(sizes(3840, 2160, 3).last(), Some(&(1440, 810)));
-        // Six sizes at four rates fill the bound: the larger mode is left out.
-        let six = mode(2560, 1440, 120_000, 240);
+        // Six sizes at four rates, all their bound takes: the larger mode comes at the four too.
         let listed = [100_000, 60_000, 50_000, 30_000];
-        let untold = offered_modes(six, &listed, 2, false);
-        assert_eq!(untold.len(), 24);
-        assert_eq!(offered_modes(six, &listed, 2, true), untold);
-        assert_eq!(offered_modes(six, &[], 2, true).len(), 7);
+        for (w, h, larger) in [(1920, 1200, (2560, 1600)), (2560, 1440, (3408, 1916))] {
+            let six = mode(w, h, 120_000, 180);
+            let untold = offered_modes(six, &listed, 2, false);
+            assert_eq!(untold.len(), 24);
+            let told = offered_modes(six, &listed, 2, true);
+            assert_eq!(told[..24], untold[..]);
+            assert_eq!(
+                told[24..],
+                [120_000, 100_000, 60_000, 50_000].map(|hz| mode(larger.0, larger.1, hz, 180))
+            );
+        }
         // No larger mode where the step gives no more pixels.
         assert_eq!(sizes(16, 12, 1), [(16, 12)]);
 

@@ -4190,9 +4190,10 @@ its sizes: only rates below the screen's own, which the host's screen keeps
 running at, each more than 0.5 Hz from the screen's and from the others, since
 the kexts take a listed rate within 500 mHz of another for the same mode; of
 two closer than that, the one nearer the screen's rate is kept (60 Hz rather
-than 59.94 below 120). Every size takes the same rates, as many as 24 modes in
-all leave room for: two besides the screen's where seven sizes fit. Where the
-host sets the display one rate (`Screen::fixed_rate`: a VM's refresh rate, which
+than 59.94 below 120). Every size takes the same rates, as many as 24 modes of
+the first size and the smaller ones leave room for: two besides the screen's
+where seven sizes fit, three where six do. Where the host sets the display one
+rate (`Screen::fixed_rate`: a VM's refresh rate, which
 reaches a window's display as `REIMS_VGPU_WINDOW_REFRESH_RATE`), such a guest's
 display offers every size at that rate alone, in place of the screen's rate and
 its other rates, and at the screen's rate where the set one is above it; the
@@ -4221,9 +4222,9 @@ mode they offer HiDPI, `RgfxMode::hiDpi`), a guest that took `DISPLAY_SCALE` is
 offered one larger mode after all of those, at each of their rates in the same
 order: 4/3 of the first mode's width, rounded down to a multiple of 16, with
 the first mode's ratio of that width rounded down to even, where its scanout
-fits the display's room and it fits the 24 modes beside every other
-(`LARGER_MODE_STEP`, `offered_modes`). The kexts offer it HiDPI, at half its
-pixels each way, so a 3840 × 2160 window offers 5120 × 2880, "looks like
+fits the display's room; the 24 modes that bound the rates don't count it, and
+the kexts take 64 a display (`LARGER_MODE_STEP`, `offered_modes`). The kexts
+offer it HiDPI, at half its pixels each way, so a 3840 × 2160 window offers 5120 × 2880, "looks like
 2560 × 1440": the backing a Mac draws that mode at for an external
 3840 × 2160 screen, scaled down to the panel (from the owner's issue list,
 item 196; not read on a Mac of ours). macOS lists no 1x copy of it: on
