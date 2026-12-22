@@ -22145,12 +22145,18 @@ void test_iosurface_planes()
 		RgfxIOSurfaceTexture *tileChroma = inside(MTLPixelFormatRG16Unorm, 16, 8, 16, 16, 1);
 		CHECK(tileChroma != nil);
 		auto fourth = expectMessage<RgfxSurfaceTextureMessage>(fx.ring, RGFX_CMD_TEXTURE_FROM_IOSURFACE);
-		CHECK(fourth.facts.ycbcr_matrix == RGFX_YCBCR_MATRIX_OTHER);
+		CHECK(fourth.facts.ycbcr_matrix == RGFX_YCBCR_MATRIX_ITU_R_601_4);
 		CHECK(fourth.texture.buffer_obj_id == buffer.obj_id &&
 		      fourth.texture.offset == kChroma + 8 * kPitch + 16 * 4 &&
 		      fourth.texture.bytes_per_row == kPitch && fourth.texture.plane == 1);
 		CHECK([(id<RgfxMetalTextureInternals>)tileChroma gpuAddress] ==
 		      [(id<RgfxMetalTextureInternals>)luma gpuAddress] + kChroma + 8 * kPitch + 16 * 4);
+		// Another numeric name whose texels differ from BT.601 keeps its own refusal.
+		IOSurfaceSetValue(surface, CFSTR("IOSurfaceYCbCrMatrix"), CFSTR("YCbCrMatrix#250"));
+		RgfxIOSurfaceTexture *other = inside(MTLPixelFormatR16Unorm, 32, 16, 32, 32, 0);
+		CHECK(other != nil);
+		auto fifth = expectMessage<RgfxSurfaceTextureMessage>(fx.ring, RGFX_CMD_TEXTURE_FROM_IOSURFACE);
+		CHECK(fifth.facts.ycbcr_matrix == RGFX_YCBCR_MATRIX_OTHER);
 		const uint8_t before = block[16 * kPitch + 32 * 2];
 		const uint16_t sample = 0xbeef;
 		[tile replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:&sample bytesPerRow:2];
