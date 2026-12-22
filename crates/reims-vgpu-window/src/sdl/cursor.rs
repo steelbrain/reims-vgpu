@@ -12,8 +12,10 @@
 //! scales it by the monitor's content scale only under `SDL_HINT_MOUSE_DPI_SCALE_CURSORS`, which
 //! the window leaves off there (`native/sdl_thread/ui.rs`): on a Windows screen at 150% that would
 //! draw the guest's cursor half as large again, its hot spot not scaled with it. Each image is the
-//! glyph resampled to its size by nearest pixel ([`resample`]), so a 1× guest's glyph keeps its
-//! hard edges as the image scales it.
+//! glyph resampled to its size by area ([`resample`]): at a whole scale up, a 1× guest's on a 2×
+//! screen, the glyph keeps its own pixels and their hard edges, and at any other each of its rows
+//! and columns counts the same, where the nearest pixel alone would drop some or draw some wider
+//! than others, and leave its edges jagged.
 
 use sdl3_sys::everything::{
     SDL_AddSurfaceAlternateImage, SDL_CreateColorCursor, SDL_CreateSurface, SDL_Cursor,
@@ -160,9 +162,11 @@ fn surface(glyph: &Glyph, size: (u32, u32)) -> Option<*mut SDL_Surface> {
     Some(surface)
 }
 
-/// `glyph`'s pixels resampled to `size` by nearest pixel: `size.1` rows of `size.0 * 4` RGBA
-/// bytes. A pixel the glyph's bytes do not cover is transparent. `None` for a glyph or a size
-/// with no pixels.
+/// `glyph`'s pixels resampled to `size` by area: `size.1` rows of `size.0 * 4` RGBA bytes, each
+/// pixel the average of the glyph's pixels under it, by how much of it each covers. A colour
+/// counts by its alpha too, as the bytes are straight alpha: a clear pixel's colour is not seen.
+/// A pixel the glyph's bytes do not cover is transparent. `None` for a glyph or a size with no
+/// pixels.
 pub(crate) fn resample(glyph: &Glyph, size: (u32, u32)) -> Option<Vec<u8>> {
     let (gw, gh) = (
         usize::try_from(glyph.width).ok()?,
@@ -172,18 +176,38 @@ pub(crate) fn resample(glyph: &Glyph, size: (u32, u32)) -> Option<Vec<u8>> {
     if gw == 0 || gh == 0 || w == 0 || h == 0 {
         return None;
     }
+    let average = |sum: u64, of: u64| u8::try_from((sum + of / 2) / of).unwrap_or(u8::MAX);
     let mut out = vec![0u8; w.checked_mul(h)?.checked_mul(4)?];
     for (y, row) in out.chunks_exact_mut(w * 4).enumerate() {
-        let sy = y * gh / h;
         for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let sx = x * gw / w;
-            let at = (sy * gw + sx) * 4;
-            if let Some(src) = glyph.rgba.get(at..at + 4) {
-                px.copy_from_slice(src);
+            let mut colour = [0u64; 3];
+            let mut alpha = 0;
+            for (sy, high) in under(y, h, gh) {
+                for (sx, wide) in under(x, w, gw) {
+                    let at = (sy * gw + sx) * 4;
+                    if let Some(&[r, g, b, a]) = glyph.rgba.get(at..at + 4) {
+                        let weight = (high * wide) as u64 * u64::from(a);
+                        alpha += weight;
+                        for (sum, c) in colour.iter_mut().zip([r, g, b]) {
+                            *sum += weight * u64::from(c);
+                        }
+                    }
+                }
+            }
+            if alpha > 0 {
+                let [r, g, b] = colour.map(|sum| average(sum, alpha));
+                *px = [r, g, b, average(alpha, (gw * gh) as u64)];
             }
         }
     }
     Some(out)
+}
+
+/// The pixels of a side of `from` under pixel `at` of the same side drawn in `to` pixels, each
+/// with how much of it is under that pixel, in `to`ths: `from` of them in all.
+fn under(at: usize, to: usize, from: usize) -> impl Iterator<Item = (usize, usize)> {
+    let (start, end) = (at * from, (at + 1) * from);
+    (start / to..end.div_ceil(to)).map(move |s| (s, end.min((s + 1) * to) - start.max(s * to)))
 }
 
 #[cfg(test)]
@@ -205,7 +229,7 @@ mod tests {
 
     /// At its own size the glyph is its own pixels; doubled, each pixel is a 2×2 block
     #[test]
-    fn a_glyph_is_resampled_by_nearest_pixel() {
+    fn a_glyph_at_a_whole_scale_keeps_its_pixels() {
         assert_eq!(resample(&glyph(), (2, 2)), Some(glyph().rgba));
         let doubled = resample(&glyph(), (4, 4)).unwrap();
         let px = |x: usize, y: usize| &doubled[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4];
@@ -214,6 +238,37 @@ mod tests {
         assert_eq!(px(2, 0), &[0, 255, 0, 255]);
         assert_eq!(px(0, 3), &[0, 0, 255, 255]);
         assert_eq!(px(3, 3), &[0, 0, 0, 0]);
+    }
+
+    /// Between whole scales each pixel is the average of the glyph under it, so no row or column
+    /// of the glyph is dropped or drawn wider than the next
+    #[test]
+    fn a_glyph_between_whole_scales_is_averaged_by_area() {
+        let row = |values: &[u8]| Glyph {
+            width: u32::try_from(values.len()).unwrap(),
+            height: 1,
+            hot_spot: (0, 0),
+            rgba: values.iter().flat_map(|&v| [v, v, v, 255]).collect(),
+        };
+        // Three pixels on two: each takes one end and half of the middle.
+        let shrunk = resample(&row(&[0, 255, 0]), (2, 1));
+        assert_eq!(shrunk, Some(row(&[85, 85]).rgba));
+        // Two pixels on three: the middle one takes half of each.
+        let stretched = resample(&row(&[0, 255]), (3, 1));
+        assert_eq!(stretched, Some(row(&[0, 128, 255]).rgba));
+        // Colours count by their alpha: the clear pixel thins the three others' average, and
+        // does not darken it.
+        assert_eq!(resample(&glyph(), (1, 1)), Some(vec![85, 85, 85, 191]));
+        // Each side by its own scale: two columns doubled, and three rows on two.
+        let grey = |values: &[u8]| values.iter().flat_map(|&v| [v, v, v, 255]).collect();
+        let tall = Glyph {
+            width: 2,
+            height: 3,
+            hot_spot: (0, 0),
+            rgba: grey(&[0, 30, 90, 60, 180, 150]),
+        };
+        let sized = grey(&[30, 30, 40, 40, 150, 150, 120, 120]);
+        assert_eq!(resample(&tall, (4, 2)), Some(sized));
     }
 
     /// SDL takes the guest's cursor at the size the image shows it, on every host: where SDL's

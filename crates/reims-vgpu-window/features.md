@@ -1270,15 +1270,18 @@ runtime's own device. The switches above apply, and `resolution=` too.
   for HiDPI, and on X11 and a Windows host at the window's pixels, which
   SDL draws as they are (on a Windows screen at 150%, a guest shown a
   pixel to a screen pixel has its cursor at its own pixels, not half as
-  large again); hidden when the guest hides its own; the host's arrow over
-  the bars and the title bar. Where the guest's
+  large again); its pixels its own at a whole scale up, and averaged by area
+  at any other, so no row or column of it is dropped or drawn wider than the
+  next; hidden when the guest hides its own; the host's arrow over the bars
+  and the title bar. Where the guest's
   cursor position changes with no pointer move of the window's in the second
   before, the window draws the cursor into the image where the guest puts it,
   and hides the host's over the image, as on macOS, its changes alone at most
   once a refresh of the window's screen.
   `test: sdl::cursor::a_cursor_is_handed_sdl_at_the_guest_s_size_in_sdl_s_units`,
   `test: native::sdl_thread::ui::sdl_draws_a_cursor_at_the_size_it_is_given`,
-  `test: sdl::cursor::a_glyph_is_resampled_by_nearest_pixel`,
+  `test: sdl::cursor::a_glyph_at_a_whole_scale_keeps_its_pixels`,
+  `test: sdl::cursor::a_glyph_between_whole_scales_is_averaged_by_area`,
   `test: sdl::cursor::a_short_or_empty_glyph`,
   `test: handle::a_cursor_the_guest_moves_on_its_own_is_the_window_s_to_draw`,
   `test: reims-vgpu::graphics::tests::the_window_draws_the_cursor_the_guest_moves_on_its_own`,
