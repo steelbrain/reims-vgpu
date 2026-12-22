@@ -564,9 +564,11 @@ a VM down before you update.
 can't save a VM it says why, and the VM runs on as it was. These are the usual cases:
 
 - **An NVIDIA GPU.** Its driver can't give a VM its graphics memory back where it was.
-- **An app is recording or sending video.** We don't save a video that's being encoded on your GPU
-  yet. End the recording or the call, or quit the app, and suspend again. A video that plays or is
-  paused is fine, but for a rare one that can't be started from its middle: close that one.
+- **An app is recording or playing a video that a suspend can't save.** A video that plays or is
+  paused is saved with the VM and plays on when it comes back, and so is macOS 26's screen saver.
+  What we can't save yet is video that an app encodes on your GPU, as when it records the screen or
+  exports a movie: end that, or quit the app, and suspend again. A video can also run for more than
+  64 MiB without a picture that a player can start at. That's rare: close it, and suspend again.
 - **On an Intel GPU, an app lets the GPU work on its own memory.** Intel's driver puts that memory
   at another address when the VM comes back. That's fine as long as only we know the address, but an
   app can ask for it, or give the memory to a shader. Quit that app and suspend again. If you don't
