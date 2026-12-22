@@ -4972,7 +4972,18 @@ mod tests {
             copied(&source, (4, 0), &other, 6),
         ];
         assert_eq!(blit(&commands, nothing), [true, true]);
+        // Buffers of other bind counts than the source's: two vertex buffers a command, and two
+        // fragment buffers.
         let wide = make(2, 6);
+        let made_deep = device.new_indirect_command_buffer(
+            &IcbDesc {
+                max_fragment_buffer_bind_count: 2,
+                ..icb_desc(1)
+            },
+            6,
+            0,
+        );
+        let deep = made_deep.expect("never a raise").expect("a buffer");
         let metal = RtRefusal::Refused.code();
         let before = (counted(metal), refusals());
         let refused = vec![
@@ -4984,9 +4995,11 @@ mod tests {
             copied(&source, (u64::MAX, 2), &other, 1),
             copied(&source, (0, 1), &wide, 0),
             copied(&wide, (0, 1), &other, 1),
+            copied(&source, (0, 1), &deep, 0),
+            copied(&deep, (0, 1), &other, 1),
         ];
-        assert_eq!(blit(&commands, refused), [false; 8]);
-        assert_eq!((counted(metal), refusals()), (before.0 + 8, before.1 + 8));
+        assert_eq!(blit(&commands, refused), [false; 10]);
+        assert_eq!((counted(metal), refusals()), (before.0 + 10, before.1 + 10));
         finish(&commands);
         assert_eq!(all(&other), held);
 
