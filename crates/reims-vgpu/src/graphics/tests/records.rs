@@ -159,9 +159,7 @@ impl Machine {
         let imports = Arc::new(Imports::default());
         crate::platform::fake_view_imports(&platform, imports.of());
         platform.world().give_import_captures(true);
-        platform
-            .world()
-            .set_auto_complete(Some(CompleteOn::Thread));
+        platform.world().set_auto_complete(Some(CompleteOn::Thread));
         let page = platform.vm().page_size();
         let ram = GuestRam::with_range(SURFACE_RAM, RAM_PAGES * page).unwrap();
         platform.fake_vm().adopt(&ram);
@@ -202,9 +200,8 @@ impl Machine {
     fn booted_taking(ext: u32) -> Machine {
         let machine = Machine::made(false);
         let device = &machine.device;
-        let surfaces = RGFX_FEATURE_SURFACE_PAGES
-            | RGFX_FEATURE_SURFACE_CACHE
-            | RGFX_FEATURE_SURFACE_DEFERRED;
+        let surfaces =
+            RGFX_FEATURE_SURFACE_PAGES | RGFX_FEATURE_SURFACE_CACHE | RGFX_FEATURE_SURFACE_DEFERRED;
         let taken = u64::from(surfaces)
             | RGFX_FEATURE_SURFACE_DEFERRED_CARRY
             | RGFX_FEATURE_PRIVATE_BLOCKS
@@ -966,9 +963,8 @@ fn an_iosurface_comes_back_with_its_device_cache_and_is_shown_again() {
     vm.send(block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
     vm.surface(SURFACE_BLOCK, &[(1, 2)], RGFX_SURFACE_PAGES_CACHED);
     vm.send(buffer_over_surface_pages(buffer, 2 * page));
-    let over = |id, n| {
-        texture_from_iosurface(id, resource(n), buffer, 0x77, 32, RGFX_SURFACE_NO_WRITERS)
-    };
+    let over =
+        |id, n| texture_from_iosurface(id, resource(n), buffer, 0x77, 32, RGFX_SURFACE_NO_WRITERS);
     vm.send(over(texture, 1));
     vm.send(texture_view(view, resource(2), texture));
     vm.settled(1);

@@ -53,7 +53,12 @@ pub(crate) fn layout_of(planes: &[PagesPlane]) -> Option<RgfxSurfacePagesLayout>
         plane_count: u32::try_from(planes.len()).ok()?,
         ..RgfxSurfacePagesLayout::default()
     };
-    for (to, plane) in layout.planes.get_mut(..planes.len())?.iter_mut().zip(planes) {
+    for (to, plane) in layout
+        .planes
+        .get_mut(..planes.len())?
+        .iter_mut()
+        .zip(planes)
+    {
         to.offset = plane.offset;
         to.bytes_per_row = plane.bytes_per_row;
         to.row_bytes = plane.row_bytes;
