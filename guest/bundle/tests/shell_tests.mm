@@ -21389,6 +21389,38 @@ void test_iosurface_planes()
 		CHECK(std::memcmp(plane1 + 2 * 128 + 4, &written, 4) == 0);
 		IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, nullptr);
 
+		// The planes in the 10-bit formats Photos reads them in, R10Unorm_X6 (576) and
+		// RG10Unorm_X12 (578): in the same buffer at the plane's offset, the ID an argument
+		// buffer takes holding the format's word above the index, and the CPU's bytes copied
+		// whole, their low six bits too.
+		const struct {
+			NSUInteger format, width, height, plane;
+			uint64_t word, at;
+			uint32_t bytes;
+		} photo[] = {
+			{576, 64, 48, 0, 0x02401e04, 0, 2},
+			{578, 32, 24, 1, 0x02421e24, kChroma, 4},
+		};
+		for (const auto &p : photo) {
+			RgfxIOSurfaceTexture *t = overPlane(surface, static_cast<MTLPixelFormat>(p.format), p.width,
+			                                    p.height, p.plane);
+			CHECK(t != nil && src.acquired == 1 && blocks.allocated.empty());
+			auto made = expectMessage<RgfxSurfaceTextureMessage>(fx.ring,
+			                                                     RGFX_CMD_TEXTURE_FROM_IOSURFACE);
+			CHECK(made.texture.buffer_obj_id == buffer.obj_id && made.texture.offset == p.at &&
+			      made.texture.desc.pixel_format == p.format && made.texture.plane == p.plane);
+			CHECK(made.texture.resource_id != 0 && made.texture.resource_id <= UINT32_MAX);
+			CHECK(t.gpuResourceID._impl == (p.word << 32 | made.texture.resource_id));
+			const uint32_t put = 0xffc1807f;
+			uint32_t got = 0;
+			const MTLRegion one = MTLRegionMake2D(3, 5, 1, 1);
+			[t replaceRegion:one mipmapLevel:0 withBytes:&put bytesPerRow:p.bytes];
+			CHECK(std::memcmp(block + p.at + 5 * kPitch + 3 * p.bytes, &put, p.bytes) == 0);
+			[t getBytes:&got bytesPerRow:p.bytes fromRegion:one mipmapLevel:0];
+			CHECK(std::memcmp(&got, &put, p.bytes) == 0);
+		}
+		drainRing(fx.ring);
+
 		// A plane the surface lacks: no texture, nothing sent.
 		CHECK(overPlane(surface, MTLPixelFormatR16Unorm, 64, 48, 2) == nil);
 		CHECK(ringEmpty(fx.ring));
