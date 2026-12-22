@@ -946,8 +946,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
                     size,
                     heap_type,
                     options: opts,
-                    gpu_address: (w.host_memory_va(pinned))
-                        .unwrap_or_else(|| w.alloc_gpu_va(size)),
+                    gpu_address: (w.host_memory_va(pinned)).unwrap_or_else(|| w.alloc_gpu_va(size)),
                     mem: None,
                     over_host_memory: true,
                     deallocator,

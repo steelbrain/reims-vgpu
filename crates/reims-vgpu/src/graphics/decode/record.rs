@@ -155,7 +155,9 @@ impl<P: Platform> Record<P> {
         {
             return Some(self.number);
         }
-        self.parents.iter().find_map(|parent| parent.imports_pages())
+        self.parents
+            .iter()
+            .find_map(|parent| parent.imports_pages())
     }
 
     /// The kind of an object whose make it lacks, its own library's among them.

@@ -512,8 +512,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
 
     fn export_contents(&self, piece: u32, into: &mut [u8]) -> Result<u64, String> {
         let texels = self.texels().unwrap_or_default();
-        let taken =
-            (texels.chunks(CONTENTS_PIECE).nth(piece.to_usize())).ok_or("no such piece")?;
+        let taken = (texels.chunks(CONTENTS_PIECE).nth(piece.to_usize())).ok_or("no such piece")?;
         let into = into.get_mut(..taken.len()).ok_or("no room for the piece")?;
         into.copy_from_slice(taken);
         Ok(taken.len().to_u64())

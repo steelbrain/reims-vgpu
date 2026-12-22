@@ -8337,13 +8337,6 @@ typedef struct {
   uint32_t chunk;
 } RgfxResourceIdChunk;
 
-// `RESUMED`: the guest's VM was suspended and has come back ([`RGFX_FEATURE_EXT_RESUMED`]). The
-// header is the whole message.
-typedef struct {
-  // [`RGFX_EVT_RESUMED`], `seqno` 0.
-  RgfxMsgHeader header;
-} RgfxResumed;
-
 // A ring's header, at the start of the ring: each field in a 64-byte line of its own, so the
 // producer's and the consumer's writes never share a cache line.
 typedef struct {
@@ -8779,6 +8772,13 @@ typedef struct {
   // [`RGFX_EVT_STOP_REQUEST`], `seqno` 0.
   RgfxMsgHeader header;
 } RgfxStopRequest;
+
+// `RESUMED`: the guest's VM was suspended and has come back ([`RGFX_FEATURE_EXT_RESUMED`]). The
+// header is the whole message.
+typedef struct {
+  // [`RGFX_EVT_RESUMED`], `seqno` 0.
+  RgfxMsgHeader header;
+} RgfxResumed;
 
 // `SURFACE_DOWNLOAD`: the device cache of the IOSurface whose cached block is at
 // `block_offset`, copied into the surface's pages.

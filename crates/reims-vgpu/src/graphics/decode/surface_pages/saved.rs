@@ -12,10 +12,10 @@ use reims_vgpu_graphics::wire::{
     RGFX_SURFACE_PAGES_READ_ONLY, RGFX_SURFACE_PAGES_UNCHANGING, RGFX_SURFACE_PAGES_WHY_SHIFT,
     RgfxMsgHeader, RgfxPageRun, RgfxSurfacePages,
 };
-use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::made_again::{self, Number};
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::platform::values::PagesAccess;
+use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};
 use reims_vgpu_vulkan::core::raise::refusals;
 
 use super::{Cached, Private, SurfaceViews, ViewsLock};
@@ -117,9 +117,10 @@ impl<P: Platform> SurfaceViews<P> {
             refusals::refusing(|| Self::private_view(views, platform, device, block, 0, None))
         });
         match made {
-            Ok(Some(_)) => {}
-            Ok(None) => return Err("its view was not made".to_owned()),
-            Err(raise) => return Err(raise.to_string()),
+            Ok(Ok(Some(_))) => {}
+            Ok(Ok(None)) => return Err("its view was not made".to_owned()),
+            Ok(Err(raise)) => return Err(raise.to_string()),
+            Err(refusal) => return Err(refusal.to_string()),
         }
         let mut v = views.lock();
         let at = (v.private.get(&block))
@@ -131,7 +132,11 @@ impl<P: Platform> SurfaceViews<P> {
         if saved.told {
             v.pages_address(block);
         }
-        let evicted = if shared { v.cache_held(block) } else { Vec::new() };
+        let evicted = if shared {
+            v.cache_held(block)
+        } else {
+            Vec::new()
+        };
         drop(v);
         drop(evicted);
         Ok(())

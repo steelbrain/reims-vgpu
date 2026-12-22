@@ -11,6 +11,7 @@ use crate::wire::*;
 struct Offers;
 
 impl Host for Offers {
+    fn raise_interrupt(&self, _vector: u32) {}
     fn features_ext(&self) -> u32 {
         RGFX_FEATURE_EXT_DISPLAY_RATE | RGFX_FEATURE_EXT_RESUMED
     }

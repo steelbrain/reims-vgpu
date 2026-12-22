@@ -913,7 +913,10 @@ fn a_save_is_refused_while_an_app_s_own_memory_would_not_come_back() {
     vm.platform.world().give_import_captures(false);
     let why = vm.refused();
     assert!(why.contains("1 GPU object(s) (1 "), "{why}");
-    assert!(why.contains("and 1 block(s) of an app's own memory"), "{why}");
+    assert!(
+        why.contains("and 1 block(s) of an app's own memory"),
+        "{why}"
+    );
     vm.send(object_destroy(obj(1, 10)));
     vm.settled(1);
     let why = vm.refused();
@@ -937,7 +940,10 @@ fn a_save_is_refused_where_an_import_s_id_names_two_objects() {
     vm.send(event_create(heap));
     vm.settled(1);
     let why = vm.refused();
-    assert!(why.contains("an app still uses memory it let go of"), "{why}");
+    assert!(
+        why.contains("an app still uses memory it let go of"),
+        "{why}"
+    );
     vm.send(object_destroy(heap));
     vm.settled(1);
     vm.resumed();
