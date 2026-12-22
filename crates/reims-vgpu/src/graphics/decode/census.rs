@@ -24,7 +24,7 @@ impl Census {
     /// platform's, by whether that address escaped ([`super::escape`]) or a kernel or a draw was
     /// handed it, and a texture of two copies, whose GPU copy its CPU copy does not hold
     /// ([`super::managed`]).
-    pub(crate) fn add<P: Platform>(&mut self, entry: &Entry<P>) {
+    pub(super) fn add<P: Platform>(&mut self, entry: &Entry<P>) {
         self.objects += 1;
         self.count(kind(entry));
         if let Some(escape) = &entry.escape {
