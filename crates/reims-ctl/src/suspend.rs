@@ -57,7 +57,8 @@ const RECORD_VERSION: u32 = 1;
 /// gives the guest its graphics memory again. Mesa's for AMD cards names itself by its version
 /// alone (measured: `driverUUID` "AMD-MESA-DRV" and `driverVersion` 26.3.2 of the package
 /// 26.3.2-arch3.2), so a distribution's rebuild of one version is still the same; Intel's may
-/// name its build, which any update of the system can change.
+/// name its build, which any update of the system can change. An update of reims-ctl does not
+/// matter: the VM comes back on the QEMU it ran on, which is kept ([`keep_qemu`]).
 pub fn before_an_update(vm: &Vm) -> String {
     let amd = matches!(vm.config.gpu.selected(), Ok(Some((0x1002, _))));
     let what = if amd {
@@ -66,8 +67,8 @@ pub fn before_an_update(vm: &Vm) -> String {
         "graphics driver or its system"
     };
     format!(
-        "Do that before you update this computer's {what}: after an update it can only be booted \
-         fresh, and what was unsaved in its open apps is lost"
+        "Do that before you update this computer's {what}: after an update it can't be brought \
+         back, only booted fresh, and what was unsaved in its open apps is lost"
     )
 }
 
@@ -713,9 +714,9 @@ pub fn open(vm: &Vm) -> Result<Saved> {
 pub fn kept(vm: &Vm, why: &anyhow::Error) -> String {
     let name = vm.name();
     format!(
-        "{name} could not be brought back: {why:#}. Its suspended state is kept: put that right \
-         and start it again, or reims-ctl start {name} --discard-suspended boots it fresh, which \
-         loses what was unsaved in its open apps"
+        "{name} could not be brought back: {why:#}. Its suspended state is kept as it was: put \
+         that right and start it again, or reims-ctl start {name} --discard-suspended gives that \
+         state up and boots it fresh, which loses what was unsaved in its open apps"
     )
 }
 

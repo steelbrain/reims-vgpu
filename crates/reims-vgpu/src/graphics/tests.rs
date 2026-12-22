@@ -19025,7 +19025,8 @@ fn a_quiesce_asks_for_no_surface_copy_behind_work_that_does_not_end() {
 }
 
 /// A snapshot whose blocks were captured on another GPU, driver or build is refused, with one
-/// error line that says so, before the load stops the device
+/// error line that says so, before the load stops the device, makes anything on the platform or
+/// reads past the snapshot's header
 #[test]
 fn a_snapshot_load_is_refused_where_another_gpu_driver_or_build_saved_it() {
     let raised = Arc::new(AtomicU32::new(0));
@@ -19035,9 +19036,21 @@ fn a_snapshot_load_is_refused_where_another_gpu_driver_or_build_saved_it() {
     assert!(snap.replay_identity.bytes.is_empty());
     snap.replay_identity.bytes = b"another GPU's".to_vec();
     snap.replay_identity.card = "Card A".to_owned();
-    let (loader, _platform) = headless_on(&raised);
-    let (refused, lines) = with_error_lines(|| kind(loaded(&loader, &bytes_of(&snap))));
+    let (loader, platform) = headless_on(&raised);
+    let bytes = bytes_of(&snap);
+    let header = bytes.len() - snapshot::SNAPSHOT_END.len();
+    let (mark, mut read) = (platform.call_log().mark(), 0);
+    let (refused, lines) = with_error_lines(|| {
+        kind(loader.snapshot_load(&mut |into| {
+            into.copy_from_slice(&bytes[read..read + into.len()]);
+            read += into.len();
+            true
+        }))
+    });
     assert_eq!(refused, Err(Error::InvalidArgument));
+    assert_eq!(read, header);
+    let made = platform.call_log().sels_since(mark);
+    assert!(!made.iter().any(|sel| sel.starts_with("new")), "{made:?}");
     assert!(!loader.device.is_quiesced());
     let said = "snapshot load refused: the VM was suspended on another graphics card (Card A;";
     assert_eq!(

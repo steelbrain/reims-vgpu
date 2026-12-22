@@ -35,14 +35,16 @@ impl ReplayIdentity {
                 "the VM was suspended on another graphics card of this model, or on this one in \
                  another slot ({card})"
             )
-        } else if self.driver != here.driver {
-            format!(
-                "this computer's graphics driver changed since the VM was suspended ({} then, {} \
-                 now)",
-                self.driver, here.driver
-            )
         } else {
-            "this computer's graphics driver changed since the VM was suspended".to_owned()
+            let names = if self.driver == here.driver {
+                String::new()
+            } else {
+                format!(" ({} then, {} now)", self.driver, here.driver)
+            };
+            format!(
+                "this computer's graphics driver changed since the VM was suspended{names}, and \
+                 the VM comes back only on the driver it was suspended on"
+            )
         })
     }
 }
@@ -85,12 +87,13 @@ mod tests {
         assert_eq!(
             said(&here),
             "this computer's graphics driver changed since the VM was suspended (Mesa 26.3.2 \
-             then, Mesa 26.3.3 now)"
+             then, Mesa 26.3.3 now), and the VM comes back only on the driver it was suspended on"
         );
         here.driver = was.driver.clone();
         assert_eq!(
             said(&here),
-            "this computer's graphics driver changed since the VM was suspended"
+            "this computer's graphics driver changed since the VM was suspended, and the VM comes \
+             back only on the driver it was suspended on"
         );
         here.registry_id = 8;
         assert_eq!(
