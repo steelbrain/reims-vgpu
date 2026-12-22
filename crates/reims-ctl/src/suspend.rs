@@ -512,13 +512,19 @@ fn save_stopped(
     record.files = (vm.files().iter())
         .map(|f| Stamp::of(f))
         .collect::<Result<_>>()?;
-    let file = std::fs::File::open(&state)?;
-    record.state_bytes = file.metadata()?.len();
-    file.sync_all().context("write the state to the disk")?;
-    let at = part.join(RECORD);
-    let mut f = private_file(&at)?;
-    std::io::Write::write_all(&mut f, toml::to_string(&record)?.as_bytes())?;
-    f.sync_all()?;
+    // Windows writes a file out only through a handle that may write it, and renames no
+    // directory while a file in it is open: each is closed again here.
+    record.state_bytes = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&state)
+        .and_then(|f| f.sync_all().and_then(|()| f.metadata()))
+        .context("write the state to the disk")?
+        .len();
+    let text = toml::to_string(&record)?;
+    private_file(&part.join(RECORD)).and_then(|mut f| {
+        std::io::Write::write_all(&mut f, text.as_bytes())?;
+        f.sync_all()
+    })?;
     crate::snapshot::sync_dir(part);
     std::fs::rename(part, vm.dir.join(DIR))?;
     crate::snapshot::sync_dir(&vm.dir);
