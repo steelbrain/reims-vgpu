@@ -218,6 +218,7 @@ mod dispatch_cost;
 #[cfg(test)]
 pub(super) mod draw_cost;
 mod dynamic_library;
+mod early_copy;
 mod escape;
 mod function_table;
 #[cfg(test)]

@@ -795,8 +795,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// at (logged), as a range message the host refuses or cannot carry out is, and the buffer
     /// runs, as it would behind such a message, the same whether or not it was answered at its
     /// doorbell before its begin. The records carried out are counted as the buffer's upload
-    /// chunks (`summary::managed`).
-    pub(super) fn uploads_written(&self, written: &[RgfxUploadWritten]) {
+    /// chunks (`summary::managed`). The bytes of those carried out.
+    pub(super) fn uploads_written(&self, written: &[RgfxUploadWritten]) -> u64 {
         let (mut chunks, mut bytes) = (0, 0);
         for w in written {
             if let Some(ObjHandle::Refused(r)) = self.named(w.buffer_obj_id) {
@@ -831,6 +831,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
         }
         super::super::summary::managed::uploads_carried_out(chunks, bytes);
+        bytes
     }
 
     /// Whether a `Managed` object `name` makes may take the CPU copy that lies over `span` (its
@@ -1675,6 +1676,7 @@ mod tests {
                 upload_buffers: 1,
                 chunks: 2,
                 chunk_bytes: 0x110 + 0x1000,
+                copies_ahead: 0,
             }
         );
         assert_eq!(

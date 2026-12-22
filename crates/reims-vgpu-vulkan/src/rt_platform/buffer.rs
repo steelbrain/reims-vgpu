@@ -7692,6 +7692,165 @@ mod tests {
         }
     }
 
+    /// On the GPU the test holds: which part of a command buffer takes the ranges named of the
+    /// `Managed` buffers it reads, as an upload chunk's are (rt's `managed_bytes_captured`), where
+    /// rt keeps a device copy. A part cut before any encoder names none of them, so it copies
+    /// nothing. A part whose one compute encoder declares them read (`useResources:`), with no
+    /// dispatch, takes them all, and completes, its copies done, while the rest is still to be
+    /// committed; the rest, which reads them, copies nothing more and reads the bytes.
+    #[test]
+    fn a_first_part_that_declares_the_buffers_a_command_buffer_reads_copies_them_in_on_vulkan() {
+        use crate::core::platform::blit::ResourceRef;
+        const CHUNK: u64 = 0x1_0000;
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let command_buffer = || {
+            let made = queue.command_buffer(on).expect("never a raise");
+            made.expect("a command buffer")
+        };
+        let chunks: Vec<_> = (0..4)
+            .map(|_| {
+                let made = device.new_buffer_of_length(on, CHUNK, MANAGED << 4);
+                made.expect("never a raise").expect("a Managed buffer")
+            })
+            .collect();
+        let apart = chunks[0].gpu_copy_apart();
+        println!("rt keeps a device copy: {apart}");
+        // The bytes the buffers were made with go at the next commit, whatever it names.
+        let empty = command_buffer();
+        assert_eq!(empty.commit(on), Ok(()));
+        assert_eq!(empty.wait_until_completed(on), Ok(()));
+        let captured = || device.rt().counters().metrics().managed_bytes_captured;
+        let out = device.new_buffer_of_length(on, 64, 0);
+        let out = out.expect("never a raise").expect("a buffer");
+        let whole = 4 * CHUNK;
+        for (byte, declares) in [(0x21, false), (0x42, true)] {
+            for chunk in &chunks {
+                // SAFETY: the buffer's own bytes, which no command buffer in flight uses.
+                unsafe { (chunk.contents().as_ptr::<u8>()).write_bytes(byte, 0x1_0000) };
+                let all = NsRange::new(0, CHUNK);
+                assert_eq!(chunk.did_modify_range_only(on, all), Ok(()));
+            }
+            let first = command_buffer();
+            if declares {
+                let encoder = first.compute_encoder(on).expect("never a raise");
+                let encoder = encoder.expect("a compute encoder");
+                let read: Vec<_> = (chunks.iter())
+                    .map(|chunk| Some(ResourceRef::Buffer(chunk)))
+                    .collect();
+                for cmd in [
+                    ComputeCmd::UseResources {
+                        resources: &read,
+                        usage: 1,
+                    },
+                    ComputeCmd::EndEncoding,
+                ] {
+                    let encoded = encoder.encode(on, cmd);
+                    assert_eq!(encoded, Ok(crate::core::platform::Encoded::RECORDED));
+                }
+            }
+            let before = captured();
+            let rest = first.split(on).expect("never a raise").expect("a part");
+            let took = captured() - before;
+            let want = if apart && declares { whole } else { 0 };
+            assert_eq!(took, want, "declares: {declares}");
+            assert_eq!(first.wait_until_completed(on), Ok(()));
+            let before = captured();
+            let encoder = rest.blit_encoder(on).expect("never a raise");
+            let encoder = encoder.expect("a blit encoder");
+            for (chunk, at) in chunks.iter().zip((0..).step_by(16)) {
+                let copy = BlitCmd::CopyBufferToBuffer {
+                    source_buffer: Some(chunk),
+                    source_offset: CHUNK - 16,
+                    destination_buffer: Some(&out),
+                    destination_offset: at,
+                    size: 16,
+                };
+                let encoded = encoder.encode(on, copy);
+                assert_eq!(encoded, Ok(crate::core::platform::Encoded::RECORDED));
+            }
+            assert_eq!(
+                encoder.encode(on, BlitCmd::EndEncoding),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
+            assert_eq!(rest.commit(on), Ok(()));
+            let took = captured() - before;
+            let want = if apart && !declares { whole } else { 0 };
+            assert_eq!(took, want, "the rest, declares: {declares}");
+            assert_eq!(rest.wait_until_completed(on), Ok(()));
+            assert_eq!(read(out.contents(), 64), [byte; 64]);
+        }
+    }
+
+    /// What copying a command buffer's upload chunks in a command buffer of their own costs the
+    /// thread that commits it, and how long the copy takes, by the chunks' bytes: from none, the
+    /// price of a command buffer whose encoder declares nothing, to the 8 MiB of a frame of 30,000
+    /// draws. What a copy started ahead of a walk saves is the copy's time past none's, where the
+    /// walk is as long. The median of 300 each, the sizes taken in turn.
+    #[test]
+    #[ignore = "a measurement, run by hand in a release build holding the GPU: prints the times"]
+    #[allow(clippy::disallowed_methods)] // a measurement: real time is what it measures
+    fn what_a_copy_of_upload_chunks_costs_on_vulkan() {
+        use crate::core::platform::blit::ResourceRef;
+        use std::time::Instant;
+        const CHUNK: u64 = 0x1_0000;
+        const ROUNDS: usize = 300;
+        const CHUNKS: [usize; 9] = [0, 1, 2, 4, 8, 16, 32, 64, 128];
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let chunks: Vec<_> = (0..CHUNKS[CHUNKS.len() - 1])
+            .map(|_| {
+                let made = device.new_buffer_of_length(on, CHUNK, MANAGED << 4);
+                made.expect("never a raise").expect("a Managed buffer")
+            })
+            .collect();
+        println!("rt keeps a device copy: {}", chunks[0].gpu_copy_apart());
+        let mut taken = CHUNKS.map(|_| [Vec::new(), Vec::new()]);
+        for round in 0..ROUNDS + 20 {
+            for (n, taken) in CHUNKS.iter().zip(&mut taken) {
+                for chunk in &chunks[..*n] {
+                    let all = NsRange::new(0, CHUNK);
+                    assert_eq!(chunk.did_modify_range_only(on, all), Ok(()));
+                }
+                let read: Vec<_> = (chunks[..*n].iter())
+                    .map(|chunk| Some(ResourceRef::Buffer(chunk)))
+                    .collect();
+                let start = Instant::now();
+                let cb = queue.command_buffer(on).expect("never a raise");
+                let cb = cb.expect("a command buffer");
+                let encoder = cb.compute_encoder(on).expect("never a raise");
+                let encoder = encoder.expect("a compute encoder");
+                let declares = ComputeCmd::UseResources {
+                    resources: &read,
+                    usage: 1,
+                };
+                for cmd in [declares, ComputeCmd::EndEncoding] {
+                    let encoded = encoder.encode(on, cmd);
+                    assert_eq!(encoded, Ok(crate::core::platform::Encoded::RECORDED));
+                }
+                assert_eq!(cb.commit(on), Ok(()));
+                let committed = start.elapsed();
+                assert_eq!(cb.wait_until_completed(on), Ok(()));
+                if round >= 20 {
+                    taken[0].push(committed);
+                    taken[1].push(start.elapsed());
+                }
+            }
+        }
+        println!("     KiB   to its commit's return us   to its completion us (median)");
+        for (n, taken) in CHUNKS.iter().zip(&mut taken) {
+            let [committed, completed] = taken.each_mut().map(|times| {
+                times.sort_unstable();
+                times[times.len() / 2].as_secs_f64() * 1e6
+            });
+            println!("{:>8} {committed:>27.1} {completed:>22.1}", n * 64);
+        }
+    }
+
     /// A Managed buffer over a copy of host pages for the tests: `length` bytes at `pages`, their
     /// pointer refused, so over a copy made for it, or over the copy made before it of those pages.
     fn managed_over(device: &RtObj<RtDevice>, pages: HostPtr, length: u64) -> RtObj<RtBuffer> {

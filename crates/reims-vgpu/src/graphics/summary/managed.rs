@@ -9,6 +9,9 @@
 //!   carried out, their bytes, and the command buffers that named at least one
 //!   ([`uploads_carried_out`], which the decoder's `uploads_written` calls once a buffer's records
 //!   are carried out).
+//! - **Copies ahead**: of those command buffers, the ones whose chunks the host had copied to the
+//!   GPU ahead of their walk, each a command buffer more on the queue ([`copied_early`],
+//!   `decode::early_copy`).
 //!
 //! A range or record the host refuses (a malformed range, a bad reference, a record of no
 //! `Managed` buffer or past one), skips (a refused create's, a record of no bytes) or cannot carry
@@ -46,6 +49,8 @@ static UPLOAD_BUFFERS: AtomicU64 = AtomicU64::new(0);
 static CHUNKS: AtomicU64 = AtomicU64::new(0);
 /// Those chunks' bytes.
 static CHUNK_BYTES: AtomicU64 = AtomicU64::new(0);
+/// The command buffers whose chunks were copied ahead of their walk.
+static COPIES_AHEAD: AtomicU64 = AtomicU64::new(0);
 
 /// What was counted over a period ([`take`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -60,6 +65,8 @@ pub(crate) struct Period {
     pub(crate) chunks: u64,
     /// Those chunks' bytes.
     pub(crate) chunk_bytes: u64,
+    /// The command buffers whose chunks the host had copied ahead of their walk.
+    pub(crate) copies_ahead: u64,
 }
 
 /// Turns counting on, for the rest of the process.
@@ -90,6 +97,14 @@ pub(crate) fn uploads_carried_out(chunks: u64, bytes: u64) {
     }
 }
 
+/// The host committed the copy of a command buffer's upload chunks ahead of its walk: counted
+/// where counting is on.
+pub(crate) fn copied_early() {
+    if on() {
+        COPIES_AHEAD.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// What was counted since the take before; each is counted from none again.
 pub(crate) fn take() -> Period {
     Period {
@@ -98,20 +113,23 @@ pub(crate) fn take() -> Period {
         upload_buffers: UPLOAD_BUFFERS.swap(0, Ordering::Relaxed),
         chunks: CHUNKS.swap(0, Ordering::Relaxed),
         chunk_bytes: CHUNK_BYTES.swap(0, Ordering::Relaxed),
+        copies_ahead: COPIES_AHEAD.swap(0, Ordering::Relaxed),
     }
 }
 
 /// The summary's part of `period`: `managed ranges: ...`, the app's with their bytes, then the
-/// upload chunks with their bytes and the command buffers that named them.
+/// upload chunks with their bytes, the command buffers that named them and how many of those had
+/// them copied ahead of their walk.
 pub(crate) fn line(period: &Period) -> String {
     format!(
         "managed ranges: the app's {}, their bytes {}; upload chunks {}, their bytes {}, in \
-         command buffers {}",
+         command buffers {}, copied ahead of the walk in {}",
         period.app_ranges,
         period.app_range_bytes,
         period.chunks,
         period.chunk_bytes,
         period.upload_buffers,
+        period.copies_ahead,
     )
 }
 
@@ -129,16 +147,17 @@ mod tests {
             upload_buffers: 2,
             chunks: 3,
             chunk_bytes: 196_608,
+            copies_ahead: 1,
         };
         assert_eq!(
             line(&period),
             "managed ranges: the app's 12, their bytes 49152; upload chunks 3, their bytes 196608, \
-             in command buffers 2"
+             in command buffers 2, copied ahead of the walk in 1"
         );
         assert_eq!(
             line(&Period::default()),
             "managed ranges: the app's 0, their bytes 0; upload chunks 0, their bytes 0, in \
-             command buffers 0"
+             command buffers 0, copied ahead of the walk in 0"
         );
     }
 }

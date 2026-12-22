@@ -85,6 +85,9 @@ pub(crate) struct QueueCounts {
     /// completion is not yet seen. A walk behind one cuts its buffer's parts by their estimated
     /// GPU time ([`super::split`], "How many parts").
     pub(crate) out: Arc<AtomicUsize>,
+    /// How many of the copies of upload chunks the host committed on it ahead of a command buffer's
+    /// walk have not completed ([`super::early_copy`]): in flight, and not among `out`.
+    pub(crate) copies: Arc<AtomicUsize>,
     /// Its last rate of GPU time to walk time, as a walk in parts of one of its buffers measured
     /// it ([`super::split`], "How far ahead of the GPU").
     pub(crate) rate: Arc<super::split::QueueRate>,
@@ -114,6 +117,7 @@ impl QueueCounts {
             held: Arc::default(),
             in_flight: Arc::default(),
             out: Arc::default(),
+            copies: Arc::default(),
             rate: Arc::default(),
             order,
             line: Arc::default(),

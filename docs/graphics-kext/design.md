@@ -6403,7 +6403,10 @@ the host's import, and the kext's block table holds one entry per slab:
   bit 53), or, on a host without the bit, in a `BUFFER_DID_MODIFY_RANGE` of
   each ahead of the command buffer, so the host copies them into the GPU's
   own memory before the buffer runs, as Metal's driver copies `setBytes:` data
-  into its own memory on the AMD 5300M (`guest/bundle/src/RgfxUploads.h`). A slab let go
+  into its own memory on the AMD 5300M (`guest/bundle/src/RgfxUploads.h`). Where
+  a buffer's chunks hold 512 KiB or more, the host starts that copy as the
+  buffer begins, in a command buffer of its own ahead of the walk
+  (`decode/early_copy.rs`). A slab let go
   destroys its heap, releases its pages block (the
   kext answers once the host let go of it, and unwires the pages), then
   deallocates its pages.

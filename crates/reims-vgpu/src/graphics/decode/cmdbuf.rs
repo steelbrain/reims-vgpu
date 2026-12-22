@@ -177,6 +177,7 @@ use super::super::completion::{cb_complete, cb_failed, cb_refused_named, cb_unla
 use super::super::{present, rt_now};
 use super::commit_order::Until;
 use super::completions::{CompletionTurn, Completions, Post};
+use super::early_copy::EarlyCopy;
 use super::helpers::{Hand, Slots};
 use super::lane::{Lane, Turn};
 use super::sequencer::Ticket;
@@ -676,7 +677,7 @@ const LANDING_WAIT_SLICE_MS: u64 = 10;
 /// ([`leaving`]), or with the buffer where it is never committed. From its commit on
 /// ([`Self::commits`]) it holds a place in the queue's count of those committed too
 /// ([`QueueCounts::out`](super::tables::QueueCounts::out)), which it leaves with the other.
-struct InFlight {
+pub(super) struct InFlight {
     count: Arc<AtomicUsize>,
     out: Arc<AtomicUsize>,
     committed: bool,
@@ -688,7 +689,7 @@ struct InFlight {
 impl InFlight {
     /// A place in `count`, a queue's count of command buffers made and not completed, whose count
     /// of those committed is `out`.
-    fn new(count: &Arc<AtomicUsize>, out: &Arc<AtomicUsize>) -> InFlight {
+    pub(super) fn new(count: &Arc<AtomicUsize>, out: &Arc<AtomicUsize>) -> InFlight {
         count.fetch_add(1, Ordering::AcqRel);
         InFlight {
             count: Arc::clone(count),
@@ -968,6 +969,8 @@ pub(crate) struct Begun<P: Platform> {
     /// The names of its work, which the platform keeps for the line of a lost device that loses
     /// it in flight ([`WorkNames`]), its walk noting the firsts of them.
     work_names: Arc<WorkNames>,
+    /// The copy of its upload chunks committed ahead of its walk ([`super::early_copy`]).
+    early_copy: Option<EarlyCopy>,
 }
 
 /// A command buffer's turn of its completion post, taken by the first of its completion handler
@@ -2280,7 +2283,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.escaped_copy_commit(context_of(m.queue_obj_id));
         // The bytes it wrote in its `Managed` chunks reach their GPU copies by its commit, before
         // its work, as a range message of each before it would bring them.
-        self.uploads_written(&take.written);
+        let uploaded = self.uploads_written(&take.written);
         let Some(cb) = queue.command_buffer(ON)? else {
             return Ok(Err(DecodeError::Refused));
         };
@@ -2298,6 +2301,14 @@ impl<P: Platform> GraphicsDecoder<P> {
         // it in flight ([`WorkNames`]).
         let work_names = Arc::new(WorkNames::new(m.cb_obj_id));
         cb.names_work(&work_names);
+        // Those bytes start for the GPU now, where they are many, rather than after its walk.
+        let early_copy = self.copy_uploads_early(
+            queue,
+            counts,
+            (&take.written, uploaded),
+            &work_names,
+            drain.as_ref(),
+        );
         super::work::command_buffer(self.context);
         let in_flight = InFlight::new(&counts.in_flight, &counts.out);
         // Its queue's commit marks rise to it, where its begin on a queue's service thread did
@@ -2437,6 +2448,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             ahead,
             computes: take.computes,
             work_names,
+            early_copy,
         };
         // A thread of its process that waits for it to be scheduled may ask for its record from
         // now, where it would have got it here had it asked for its `CB_SUBMITTED`.
@@ -2491,6 +2503,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             completions,
             ahead,
             work_names,
+            early_copy,
             ..
         } = begun;
         // Its walk notes the first pipeline states its encoders set in its names
@@ -2661,6 +2674,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         );
         let handler = signalling(handler, signalled);
         let handler = completed_with(handler, order_hold.clone());
+        let handler = match early_copy {
+            Some(copy) => copy.failing(handler),
+            None => handler,
+        };
         let handler = match parts {
             Some(parts) => parts.merged(handler),
             None => handler,
