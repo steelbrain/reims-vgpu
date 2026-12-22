@@ -32,8 +32,10 @@
 //!   `resourceIndex` is 0 (rt gives the buffer no index); `uniqueIdentifier` is one of the pipeline
 //!   states' process-wide count from 1 (`super::pipeline`).
 //! - **Its commands** are the GPU's to encode. A render encoder's executions are rt's, of a range
-//!   the CPU gives and of one a buffer holds (`super::render`); a blit's reset and optimize are
-//!   rt's, and so is a synchronize of the buffer, which records nothing (`super::blit`); a
+//!   the CPU gives and of one a buffer holds (`super::render`); a blit's reset, optimize and copy
+//!   between buffers are rt's ([`copy`]; a copy only between buffers of the same vertex and
+//!   fragment bind counts, Metal's refusal of others), and so is a synchronize of the buffer, which
+//!   records nothing (`super::blit`); a
 //!   `useResource:` of it is rt's, the command buffer keeping its records until it retires
 //!   (`super::compute`'s `declared`). Every buffer of rt's holds draws alone, so a compute
 //!   encoder's execution of one is Metal's refusal, counted (`rt-refused-metal`).
@@ -57,9 +59,8 @@
 //!   cannot carry (`IndirectCommandBuffers-DrawInput`).
 //! - **Unbuilt** ([`Unbuilt::Icb`]), each counted: commands the CPU encodes
 //!   (`indirectRenderCommandAtIndex:`, `indirectComputeCommandAtIndex:`), which answer nil, so
-//!   each of the guest's records of a CPU encode is refused; a CPU `resetWithRange:`, which resets
-//!   nothing; and a blit's copy between buffers (`copyIndirectCommandBuffer:...`), which encodes
-//!   nothing.
+//!   each of the guest's records of a CPU encode is refused; and a CPU `resetWithRange:`, which
+//!   resets nothing.
 
 use std::ops::Range;
 
@@ -171,18 +172,19 @@ pub(super) trait CopyCommands {
     ) -> Result<(), Stop>;
 }
 
-/// Unbuilt: copies nothing ([`Unbuilt::Icb`]).
+/// rt's.
 impl CopyCommands for rt::BlitCommandEncoder {
     type Icb = rt::IndirectCommandBuffer;
 
     fn copy_commands(
         &mut self,
-        _source: &rt::IndirectCommandBuffer,
-        _source_range: Range<u32>,
-        _destination: &rt::IndirectCommandBuffer,
-        _destination_index: u32,
+        source: &rt::IndirectCommandBuffer,
+        source_range: Range<u32>,
+        destination: &rt::IndirectCommandBuffer,
+        destination_index: u32,
     ) -> Result<(), Stop> {
-        Err(Stop::Unbuilt(Unbuilt::Icb))
+        self.copy_indirect_command_buffer(source, source_range, destination, destination_index)?;
+        Ok(())
     }
 }
 

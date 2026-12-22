@@ -4595,7 +4595,7 @@ mod tests {
     /// made without `supportIndirectCommandBuffers` and a buffer of draws and dispatches together,
     /// of commands that set their own pipeline state, of 32 vertex buffers or of no commands are
     /// rt's gaps;
-    /// the CPU's encodes, reset and copies and a buffer of a resource index are unbuilt; each is
+    /// the CPU's encodes and reset and a buffer of a resource index are unbuilt; each is
     /// counted and draws or makes nothing. On a device without
     /// `VK_EXT_device_generated_commands` the make answers nil, rt's gap, which the test prints
     /// and stops at.
@@ -4766,7 +4766,7 @@ mod tests {
         ]);
         assert_eq!(drawn(executed(state, &icb, (0, 2))), every(green));
         assert_eq!(drawn(executed(state, &icb, (1, 1))), every(red));
-        // A reset past the commands: Metal's refusal. A copy between buffers: unbuilt.
+        // A reset past the commands: Metal's refusal. A copy of command 0 over command 1.
         blit(vec![
             BlitCmd::ResetCommandsInBuffer {
                 buffer: &icb,
@@ -4780,7 +4780,7 @@ mod tests {
             },
         ]);
         assert_eq!(counted(metal), before.0 + 6);
-        assert_eq!(counted(unbuilt), before.2 + 2);
+        assert_eq!(drawn(executed(state, &icb, (1, 1))), every(green));
         // The kernel encodes command 1 again.
         scene.encode((&device, &made()), &kernel, &icb, 2);
         assert_eq!(drawn(executed(state, &icb, (0, 2))), every(blue));
@@ -4789,7 +4789,7 @@ mod tests {
         assert!(matches!(icb.render_command(0), Ok(None)));
         assert!(matches!(icb.compute_command(0), Ok(None)));
         assert_eq!(icb.reset_with_range(0, 2), Ok(()));
-        assert_eq!(counted(unbuilt), before.2 + 5);
+        assert_eq!(counted(unbuilt), before.2 + 4);
         assert_eq!(drawn(executed(state, &icb, (0, 2))), every(blue));
 
         // An execution in a compute encoder: Metal's refusal.
@@ -4813,6 +4813,201 @@ mod tests {
         assert_eq!(commands.status(), done);
         assert_eq!(counted(metal), before.0 + 7);
         assert_eq!(counted(gap), before.1 + 5);
+    }
+
+    /// A blit's copy of commands from one indirect command buffer to another is rt's
+    /// (`copyIndirectCommandBuffer:sourceRange:destination:destinationIndex:`): each command of
+    /// the range draws from its new place as it did from its own, with the executing encoder's
+    /// pipeline state, and the destination's other commands stay as they were. The copies, resets
+    /// and executions of a command buffer run in its order: a command reset before its copy
+    /// arrives drawing nothing, one reset or encoded again after its copy leaves the copy as it
+    /// was. A whole buffer of 300 commands is copied to its last. An empty range copies nothing. A
+    /// range or a place past either buffer's commands, or past 32 bits, and a destination of other
+    /// vertex bind counts are Metal's refusals, each counted, with nothing copied. On a device
+    /// without `VK_EXT_device_generated_commands`, which makes no buffer, the test prints so and
+    /// stops.
+    #[test]
+    fn a_blit_copies_indirect_commands_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let made = || {
+            let made = queue.command_buffer(on).expect("never a raise");
+            made.expect("a command buffer")
+        };
+        if tokens(&device).is_none() {
+            println!("no VK_EXT_device_generated_commands: no commands to copy");
+            return;
+        }
+        let make = |vertex: u64, count: u64| {
+            let made = device.new_indirect_command_buffer(&icb_desc(vertex), count, 0);
+            made.expect("never a raise").expect("a buffer")
+        };
+        let done = CommandBufferStatus::COMPLETED;
+        let target = device.new_texture(
+            on,
+            &platform.texture_descriptor(&TextureDesc {
+                width: 4,
+                height: 4,
+                usage: 5,
+                ..TextureDesc::default()
+            }),
+        );
+        let target = target.expect("never a raise").expect("a render target");
+        let state = &icb_state(&device, "icb_vertex", true);
+        let texel = || {
+            let mut texels = [0u8; 64];
+            target.read_pixels(&mut texels, 16);
+            assert!(texels.chunks(4).all(|t| t == &texels[..4]), "{texels:?}");
+            [texels[0], texels[1], texels[2], texels[3]]
+        };
+        // The colour command `at` of `icb` draws over opaque red, which one that draws nothing
+        // leaves.
+        let draws = |icb: &RtObj<RtIcb>, at: u64| {
+            assert_eq!(
+                run(&made(), &pass(&target, 2), executed(state, icb, (at, 1))),
+                done
+            );
+            texel()
+        };
+        let all = |icb: &RtObj<RtIcb>| -> Vec<[u8; 4]> {
+            (0..icb.size()).map(|at| draws(icb, at)).collect()
+        };
+        // Encodes `cmds` into one blit encoder of `commands`; whether each was recorded.
+        let blit = |commands: &RtObj<RtCommandBuffer>, cmds: Vec<BlitCmd<'_, RtPlatform>>| {
+            let encoder = commands.blit_encoder(on).expect("never a raise");
+            let encoder = encoder.expect("a blit encoder");
+            let recorded: Vec<bool> = (cmds.into_iter())
+                .map(|cmd| encoder.encode(on, cmd).expect("never a raise").recorded())
+                .collect();
+            let end = encoder.encode(on, BlitCmd::EndEncoding);
+            assert_eq!(end, Ok(Encoded::RECORDED));
+            recorded
+        };
+        let finish = |commands: &RtObj<RtCommandBuffer>| {
+            assert_eq!(commands.commit(on), Ok(()));
+            assert_eq!(commands.wait_until_completed(on), Ok(()));
+            assert_eq!(commands.status(), done);
+        };
+        fn copied<'a>(
+            source: &'a RtObj<RtIcb>,
+            (location, length): (u64, u64),
+            destination: &'a RtObj<RtIcb>,
+            destination_index: u64,
+        ) -> BlitCmd<'a, RtPlatform> {
+            BlitCmd::CopyIndirectCommandBuffer {
+                source,
+                source_range: NsRange::new(location, length),
+                destination,
+                destination_index,
+            }
+        }
+        fn reset(icb: &RtObj<RtIcb>, location: u64, length: u64) -> BlitCmd<'_, RtPlatform> {
+            BlitCmd::ResetCommandsInBuffer {
+                buffer: icb,
+                range: NsRange::new(location, length),
+            }
+        }
+        let kernel = function(&device, ICB, "icb_encode");
+        let kernel = device.new_compute_pipeline_state_for_function(Some(&kernel));
+        let kernel = kernel.expect("a compute state").expect("a compute state");
+        let (red, green, blue) = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]);
+        let (yellow, white) = ([255, 255, 0, 255], [255, 255, 255, 255]);
+        let scene = IcbScene::new(
+            &device,
+            &[
+                [0.0, 1.0, 0.0, 1.0],
+                [0.0, 0.0, 1.0, 1.0],
+                [1.0, 1.0, 0.0, 1.0],
+                [1.0, 1.0, 1.0, 1.0],
+            ],
+        );
+        let source = make(1, 4);
+        scene.encode((&device, &made()), &kernel, &source, 4);
+        assert_eq!(all(&source), [green, blue, yellow, white]);
+
+        // Two commands of the source into the middle of a buffer of commands that draw nothing.
+        let other = make(1, 6);
+        let commands = made();
+        let recorded = blit(
+            &commands,
+            vec![reset(&other, 0, 6), copied(&source, (1, 2), &other, 2)],
+        );
+        assert_eq!(recorded, [true, true]);
+        finish(&commands);
+        assert_eq!(all(&other), [red, red, blue, yellow, red, red]);
+
+        // In one command buffer's order: a copy, a reset of its source, a copy of the command
+        // reset over one that drew, and, in a later encoder, a copy that the pass after it draws.
+        let commands = made();
+        let recorded = blit(
+            &commands,
+            vec![
+                copied(&source, (0, 1), &other, 5),
+                reset(&source, 0, 1),
+                copied(&source, (0, 1), &other, 3),
+            ],
+        );
+        assert_eq!(recorded, [true; 3]);
+        assert_eq!(
+            blit(&commands, vec![copied(&source, (3, 1), &other, 0)]),
+            [true]
+        );
+        let cmds = executed(state, &other, (0, 1));
+        assert_eq!(run(&commands, &pass(&target, 2), cmds), done);
+        assert_eq!(texel(), white);
+        let held = [white, red, blue, red, red, green];
+        assert_eq!(all(&other), held);
+        assert_eq!(all(&source), [red, blue, yellow, white]);
+
+        // The source encoded again: the copies stay.
+        scene.encode((&device, &made()), &kernel, &source, 4);
+        assert_eq!(all(&other), held);
+
+        // Nothing copied: an empty range, recorded; each of the others Metal's refusal, counted.
+        let commands = made();
+        let nothing = vec![
+            copied(&source, (0, 0), &other, 1),
+            copied(&source, (4, 0), &other, 6),
+        ];
+        assert_eq!(blit(&commands, nothing), [true, true]);
+        let wide = make(2, 6);
+        let metal = RtRefusal::Refused.code();
+        let before = (counted(metal), refusals());
+        let refused = vec![
+            copied(&source, (3, 2), &other, 0),
+            copied(&source, (0, 2), &other, 5),
+            copied(&source, (0, 1), &other, 6),
+            copied(&source, (1 << 32, 1), &other, 1),
+            copied(&source, (0, 1), &other, (1 << 32) + 1),
+            copied(&source, (u64::MAX, 2), &other, 1),
+            copied(&source, (0, 1), &wide, 0),
+            copied(&wide, (0, 1), &other, 1),
+        ];
+        assert_eq!(blit(&commands, refused), [false; 8]);
+        assert_eq!((counted(metal), refusals()), (before.0 + 8, before.1 + 8));
+        finish(&commands);
+        assert_eq!(all(&other), held);
+
+        // Every command of a larger buffer, its last drawn on top.
+        let mut colours = vec![[0.0, 1.0, 0.0, 1.0]; 300];
+        colours[299] = [0.0, 0.0, 1.0, 1.0];
+        let (many, into) = (make(1, 300), make(1, 300));
+        let scene = IcbScene::new(&device, &colours);
+        scene.encode((&device, &made()), &kernel, &many, 300);
+        let commands = made();
+        assert_eq!(
+            blit(&commands, vec![copied(&many, (0, 300), &into, 0)]),
+            [true]
+        );
+        finish(&commands);
+        assert_eq!(
+            run(&made(), &pass(&target, 2), executed(state, &into, (0, 300))),
+            done
+        );
+        assert_eq!(texel(), blue);
+        assert_eq!([0, 149, 298].map(|at| draws(&into, at)), [green; 3]);
     }
 
     /// The most vertex buffer slots of a command that rt's push range holds: a 25th vertex slot

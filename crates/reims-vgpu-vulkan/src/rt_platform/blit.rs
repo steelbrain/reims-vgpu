@@ -24,7 +24,9 @@
 //!   and Metal's optimize changes no texel), and `invalidateCompressedTexture:` (rt keeps no
 //!   lossless compression whose contents an invalidate would drop).
 //! - **Indirect command buffers** (`super::icb`): a reset of a range of commands
-//!   (`resetCommandsInBuffer:withRange:`) is rt's, each command then drawing nothing; an optimize
+//!   (`resetCommandsInBuffer:withRange:`) is rt's, each command then drawing nothing, and so is a
+//!   copy of a range from one buffer to another
+//!   (`copyIndirectCommandBuffer:sourceRange:destination:destinationIndex:`); an optimize
 //!   (`optimizeIndirectCommandBuffer:withRange:`) and a synchronize of one are rt's, which record
 //!   nothing. A range past the buffer's commands is rt's refusal of Metal's
 //!   (`Refusal::CommandRange`), counted (`rt-refused-metal`), and so is one past 32 bits.
@@ -32,8 +34,7 @@
 //!   texture with a colour, a fill of a buffer with a 4-byte pattern of more than one byte value,
 //!   a copy between textures with blit options, and a copy between a buffer and a texture with
 //!   blit options other than one plane's (`MTLBlitOptionRowLinearPVRTC`, as rt makes no PVRTC
-//!   texture, or more than one option) ([`Unbuilt::Blit`]); a copy between indirect command
-//!   buffers ([`Unbuilt::Icb`]). Each encodes nothing, counted.
+//!   texture, or more than one option) ([`Unbuilt::Blit`]). Each encodes nothing, counted.
 //! - **The guest's RAM** is copied by no blit: the device copies none
 //!   (`GpuDevice::copies_guest_ram`), so each copy of it answers false.
 //! - **Its names for a lost device's lines** (`super::fault`'s docs, "The command buffers in

@@ -42,9 +42,7 @@ fn runs_arg(runs: &[Range<u64>]) -> Arg {
 impl Fk<kind::BlitEncoder> {
     /// A blit command: logged, with the script's death or raise answered as [`Fk::act`] answers
     /// them; refused, recording nothing, where the script answers nil for it ([`Step::Nil`], the
-    /// platform's refusal of the command), else recorded. A copy between indirect command
-    /// buffers is the exception: refused unless the script answers a value ([`Step::Value`]), as
-    /// the Vulkan platform refuses every one.
+    /// platform's refusal of the command), else recorded.
     fn blit_act(&self, policy: Policy, sel: &'static str, args: Vec<Arg>) -> RaiseResult<Encoded> {
         let step = self.call(sel, args);
         step.throws(policy, sel)?;
@@ -313,25 +311,16 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 source_range,
                 destination,
                 destination_index,
-            } => {
-                // Refused, as the Vulkan platform refuses it (it builds no copy between indirect
-                // command buffers, `rt-unbuilt-icb`), unless the script answers a value for it.
-                let step = self.call(
-                    sel,
-                    vec![
-                        Arg::obj(source),
-                        Arg::val(&source_range),
-                        Arg::obj(destination),
-                        Arg::U64(destination_index),
-                    ],
-                );
-                step.throws(Policy::Caught, sel)?;
-                Ok(if matches!(step, Step::Value(_)) {
-                    Encoded::RECORDED
-                } else {
-                    Encoded::REFUSED
-                })
-            }
+            } => self.blit_act(
+                Policy::Caught,
+                sel,
+                vec![
+                    Arg::obj(source),
+                    Arg::val(&source_range),
+                    Arg::obj(destination),
+                    Arg::U64(destination_index),
+                ],
+            ),
             BlitCmd::EndEncoding => {
                 // Ended whatever it answers, so its command buffer may make another encoder.
                 let encoded = self.blit_act(Policy::On(on), sel, vec![]);

@@ -320,7 +320,7 @@ pub(crate) fn decode_op<P: Platform>(
                 },
             )?;
             // The commands' dropped draws follow them where the platform copies them; a copy it
-            // refuses (the Vulkan platform builds none) leaves the destination's as they were.
+            // refuses leaves the destination's as they were.
             if copied.recorded() {
                 objs.icb_commands_copied(
                     (m.source_obj_id, m.source_range_location),

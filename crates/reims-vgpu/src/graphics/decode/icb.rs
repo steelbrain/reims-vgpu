@@ -2755,9 +2755,8 @@ mod tests {
     }
 
     /// A blit's copy or reset of commands carries their dropped draws ([`Dropped`]) only where
-    /// the platform records it: a copy the platform refuses (the Vulkan platform refuses every
-    /// copy between indirect command buffers, and the fake does unless scripted) leaves the
-    /// destination's command drawing, and a reset it refuses leaves a dropped command dropped.
+    /// the platform records it: a copy the platform refuses leaves the destination's command
+    /// drawing, and a reset it refuses leaves a dropped command dropped.
     #[test]
     fn a_blit_carries_dropped_draws_only_where_the_platform_records_it() {
         let (p, mut dec) = setup();
@@ -2804,6 +2803,10 @@ mod tests {
             ["reset"]
         );
         // Refused, the copy leaves command 5 drawing.
+        p.script().push(
+            "copyIndirectCommandBuffer:sourceRange:destination:destinationIndex:",
+            Step::Nil,
+        );
         blit(
             &dec,
             RGFX_OP_BLIT_COPY_INDIRECT_COMMAND_BUFFER,
@@ -2814,10 +2817,6 @@ mod tests {
             [DRAW]
         );
         // Recorded, it drops command 5's draws.
-        p.script().push(
-            "copyIndirectCommandBuffer:sourceRange:destination:destinationIndex:",
-            Step::value(()),
-        );
         blit(
             &dec,
             RGFX_OP_BLIT_COPY_INDIRECT_COMMAND_BUFFER,
