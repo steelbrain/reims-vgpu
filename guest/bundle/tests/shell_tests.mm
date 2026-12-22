@@ -22661,65 +22661,70 @@ void test_commit_order_retry()
 // Two queues posting at once never name each other's buffers both ways: a post reads the other
 // queue's latest before its buffer goes on its ring and raises its own after, so where one waits
 // for the other, the other was on its ring before the read, and its own read came before this
-// one's raise. Only a run whose posts interleave, each queue naming the other, checks that: the
-// two threads start together, and a run where one finished before the other started, naming
-// nothing, runs again, up to 50 runs.
+// one's raise. Only posts that interleave, each queue naming the other, check that. So the two
+// threads meet twice at every kMeet-th post, and run free between: once within the post, between
+// its read and its raise, so that each reads while the other's is not raised yet (and, were the
+// raise first, each would name the other's: a cycle), and once after it, so that each one's next
+// post names the other's.
 void test_commit_order_names_no_cycle()
 {
-	constexpr int kPosts = 20000;
+	constexpr uint64_t kPosts = 20000, kMeet = 1000;
 	struct Post {
 		uint64_t seqno;
 		uint64_t named; // the other queue's seqno it names, 0 for none
 	};
-	bool interleaved = false;
-	for (int attempt = 0; attempt < 50 && !interleaved; attempt++) {
-		RgfxCommitOrder order;
-		std::vector<Post> posts[2];
-		std::atomic<int> ready{0};
-		auto run = [&](int me) {
-			const size_t slot = order.join(0x100 + static_cast<uint64_t>(me));
-			CHECK(slot != RgfxCommitOrder::kNoSlot);
-			ready++;
-			while (ready.load() < 2)
-				std::this_thread::yield();
-			RgfxCommitNamed named;
-			uint64_t last = 0;
-			for (int i = 1; i <= kPosts; i++) {
-				std::vector<RgfxSurfaceOrderWait> waits;
-				order.name(slot, named, waits);
-				CHECK(waits.size() <= 1);
-				// What it names is cumulative: the latest named stands for every one before it.
-				if (!waits.empty())
-					last = waits[0].seqno;
-				posts[me].push_back({static_cast<uint64_t>(i), last});
-				order.posted(slot, static_cast<uint64_t>(i));
-			}
-		};
-		std::thread t0(run, 0), t1(run, 1);
-		t0.join();
-		t1.join();
-		bool names[2] = {false, false};
-		for (int q = 0; q < 2; q++)
-			for (const Post &p : posts[q])
-				names[q] = names[q] || p.named != 0;
-		interleaved = names[0] && names[1];
-		// Post p of queue 0 waits for queue 1 through p.named; post q of queue 1 waits for queue
-		// 0 through q.named. A cycle: q.seqno <= p.named and p.seqno <= q.named.
-		size_t j = 0;
-		for (const Post &p : posts[0]) {
-			// The posts of queue 1 that p waits for are 1..p.named; any of them that waits for p
-			// names queue 0 at p.seqno or past. The named seqnos only rise, so the first of them
-			// that can is the one to check: queue 1's posts up to p.named, the last of which
-			// names most.
-			if (p.named == 0)
-				continue;
-			while (j + 1 < posts[1].size() && posts[1][j + 1].seqno <= p.named)
-				j++;
-			CHECK(posts[1][j].seqno <= p.named);
-			CHECK(posts[1][j].named < p.seqno);
+	RgfxCommitOrder order;
+	std::vector<Post> posts[2];
+	std::atomic<uint64_t> met[2] = {};
+	// Returns once both threads came to it as often as this one.
+	auto meet = [&](int me) {
+		const uint64_t times = ++met[me];
+		while (met[1 - me].load() < times)
+			std::this_thread::yield();
+	};
+	auto run = [&](int me) {
+		const size_t slot = order.join(0x100 + static_cast<uint64_t>(me));
+		CHECK(slot != RgfxCommitOrder::kNoSlot);
+		meet(me);
+		RgfxCommitNamed named;
+		uint64_t last = 0;
+		for (uint64_t i = 1; i <= kPosts; i++) {
+			std::vector<RgfxSurfaceOrderWait> waits;
+			order.name(slot, named, waits);
+			if (i % kMeet == 0)
+				meet(me);
+			order.posted(slot, i);
+			if (i % kMeet == 0)
+				meet(me);
+			CHECK(waits.size() <= 1);
+			// What it names is cumulative: the latest named stands for every one before it.
+			if (!waits.empty())
+				last = waits[0].seqno;
+			posts[me].push_back({i, last});
 		}
+	};
+	std::thread t0(run, 0), t1(run, 1);
+	t0.join();
+	t1.join();
+	// Post p of queue 0 waits for queue 1 through p.named; post q of queue 1 waits for queue 0
+	// through q.named. A cycle: q.seqno <= p.named and p.seqno <= q.named.
+	size_t j = 0;
+	for (const Post &p : posts[0]) {
+		// The posts of queue 1 that p waits for are 1..p.named; any of them that waits for p names
+		// queue 0 at p.seqno or past. The named seqnos only rise, so the first of them that can is
+		// the one to check: queue 1's posts up to p.named, the last of which names most.
+		if (p.named == 0)
+			continue;
+		while (j + 1 < posts[1].size() && posts[1][j + 1].seqno <= p.named)
+			j++;
+		CHECK(posts[1][j].seqno <= p.named);
+		CHECK(posts[1][j].named < p.seqno);
 	}
-	CHECK(interleaved);
+	// The posts did interleave: each queue's first post after a meeting names the other's post of
+	// that meeting, or a later one.
+	for (const std::vector<Post> &queue : posts)
+		for (uint64_t i = kMeet; i < kPosts; i += kMeet)
+			CHECK(queue[i].seqno == i + 1 && queue[i].named >= i);
 }
 
 // A process that names its command buffers' order (rgfxIOSurfaceSetOrder; RgfxIOSurface.h): the
