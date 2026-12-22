@@ -772,8 +772,8 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   kext's precise scroller beside the mouse: continuous, precise scrolling in
   points, as far as the host reports and unaccelerated, sideways too, in whole
   points, the rest carried on to the next event. An app that counts lines, as
-  Terminal does for `less` and `vim`, gets one per 10 points, from a second
-  scroller. A high-resolution wheel's parts of a notch scroll the same way.
+  Terminal does for `less` and `vim`, gets about one per 10 points. A
+  high-resolution wheel's parts of a notch scroll the same way.
   `test: reims-vgpu-graphics::device::tests::motion::scrolling_goes_to_the_devices_the_guest_names`,
   `test: native::sdl_thread::input::the_guest_s_own_devices_take_the_wheel_where_they_scroll`,
   `test: native::sdl_thread::input::whole_lines_among_a_touchpad_s_parts_are_its_distance`,

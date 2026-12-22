@@ -5708,31 +5708,30 @@ instead:
   127 notches each way, with the buttons its last `POINTER_MOTION` left
   held. The arm64e kext sends none: vmapple's tablet scrolls smoothly and
   sideways.
-- **The guest's precise scrollers.** Beside the mouse the x86-64 kext starts
-  "Reims vGPU Scroller" (product 0x5248) and a second for the events that
-  count a line ("Two scrollers", below): the mouse's descriptor and reports,
+- **The guest's precise scroller.** Beside the mouse the x86-64 kext starts
+  "Reims vGPU Scroller" (product 0x5248): the mouse's descriptor and reports,
   with a physical range on the wheel and pan against their logical -127 to
-  127, which `IOHIDEventService::determineResolution` reads as counts a unit.
-  macOS marks their events continuous and precise, in points, as a
-  touchpad's. Their acceleration is off
-  (`HIDSupportsScrollAcceleration` false on the device, which IOHIDInterface
-  and the event service copy down and the scroll filter reads), and then a
-  count scrolls 10 points however fast counts come: 120 counts made 1200
-  points slow (100 ms apart), fast (8 ms) and in lumps (4 every 16 ms), on
-  both axes, at 127 and at 90 counts a unit, on 26.7.2 and 11.7.11
-  (measured, potluck jobs m3-max-75987 and m3-max-75994). Apple's driver
-  passes each count whole (`getValue() << 16`) and reads no resolution
-  multiplier, so no descriptor makes a count worth less: a report scrolls
-  in steps of 10 points. With the acceleration on, neither a flat
-  `HIDScrollAccelerationTable` nor one linear `HIDScrollAccelCurves` curve
-  scrolled as far a count at every speed: the table up to 6.3 times as far
-  fast as slow, the curve 25% further in lumps (job m3-max-76084). With the
-  scroller up, `SCROLL_DEVICES` names it too (`RGFX_SCROLL_DEVICE_PRECISE`,
-  with `RGFX_SCROLL_DEVICE_PHASES`: it takes a gesture's phases and coasts).
-  Until macOS has made its event service, each step's distance goes as
-  counts, one per 10 points (`kRgfxScrollerFinePerCount`), the rest carried
-  on and started afresh where the scrolling turns back, at most 8 x 127 a
-  step; from then on as the scroll events below.
+  127, which `IOHIDEventService::determineResolution` reads as 396 counts a
+  unit. macOS marks its events continuous and precise, in points, as a
+  touchpad's. A point of a touchpad's is one of its counts, whatever its
+  speed: its event service's scroll curve (`HIDScrollAccelCurves`) is a
+  straight line (`kRgfxScrollerGain`), which the kext sets as macOS makes the
+  service, before macOS reads it. Points came out as sent at 4 to 100 ms an
+  event, and in lumps (measured, 26.7.2, potluck job m3-max-109883). The
+  guest's scrolling speed is for wheels, and the scroller names an
+  acceleration setting of its own (`HIDScrollAccelerationType`). macOS keeps
+  two distances of an event, the one the device says and the one its curve
+  makes of it, and both are the points here, as a trackpad's are. A scroller
+  with its acceleration off (`HIDSupportsScrollAcceleration` false) scrolls a
+  count 10 points, so it has to say a tenth of the points, and Safari on
+  26.7.2 moves by what it says once the fingers have lifted: the page stood
+  still (measured there). A report holds whole counts, so whole points, and no
+  phase. The kext sends reports until macOS has made the event service, and
+  from then on the scroll events below. The rest under a point is carried on
+  within a gesture, and started afresh where the scrolling turns back; a step
+  is at most 8 x 127 points. With the scroller up, `SCROLL_DEVICES` names it
+  too (`RGFX_SCROLL_DEVICE_PRECISE`, with `RGFX_SCROLL_DEVICE_PHASES`: it
+  takes a gesture's phases and coasts).
 - **Parts of a line and phases.** A report holds whole counts and no phase,
   so the x86-64 kext dispatches its scroll events itself, on the event
   service macOS made for each device, with the service's own
@@ -5784,37 +5783,26 @@ instead:
   distances within 5% in 85 of 86 runs and 5.5% in the other; macOS 12 to 15
   are taken to be alike. A setting below 0, acceleration off, is a line a
   notch, and one past the fastest counts as the fastest.
-- **Two scrollers.** An app scrolls by a scroll event's points, or counts its
+- **Whole lines.** An app scrolls by a scroll event's points, or counts its
   whole lines, as Terminal does for `less` and `vim`. macOS works the lines
-  out of an event's distance by the resolution of the device it came from,
-  and nothing in the event can say otherwise. On 26.7.2 a device of 40
-  counts a unit or fewer gives a line with every event, however short, so
-  slow fingers page through `less`. One of 127 or more gives none to events
-  of 2 or 5 points, and so did copies of a real trackpad's properties
-  (measured). No one device is right for both. So the points' scroller, of
-  1270 counts a unit, takes each step that counts no line. The lines'
-  scroller, "Reims vGPU Line Scroller" (product 0x5249), of 31, takes the
-  step that passes the next 10 points (`RgfxLineCount`), a step of 10 points
-  or more always. A step goes whole to one of them. Only one whose axes part,
-  one passing a line and the other not, goes as two events, and a gesture
-  begins with the first and ends with the second (`rgfxScrollPart`). macOS
-  takes the two devices' events for one gesture: it began and ended once in
-  AppKit, Safari and Chrome, scrolled as far as through one device, and
-  stretched as far past a page's top (measured, 26.7.2).
-- **A touchpad's gesture.** Its steps go to the scrollers as whole points, the
-  rest carried on within the gesture, with its phase and its momentum's. A
-  gesture's end with `RGFX_SCROLL_STEP_COAST` carries no distance but the
-  speed the fingers lifted at, and the guest coasts on from it, again a step
-  a refresh and ended by the same things: the speed falls to 1/e every 325
-  ms, to 60 points a second. The coast goes out as more of the gesture, whose
-  end follows it, and is cancelled where something ends it early. Momentum
-  events after the gesture's end, as a Mac's trackpad sends them, move
-  Safari on 11.7.11 but not on 26.7.2, which works out its own momentum from
-  the event's raw distance, next to nothing for this device; and AppKit's
-  scroll views coast by themselves from any gesture's end at speed
-  (measured). So a page flung at its edge stays stretched until the coast is
-  over. A host's own momentum goes out as momentum events all the same, but
-  only a Mac host has any, and no x86-64 guest runs on one.
+  out of an event's distance and its device's resolution, and nothing in the
+  event can say otherwise. At the scroller's resolution and curve `less` goes
+  about a line per 10 points: 6 lines for 60 points at 2 an event, 18 for 150
+  at 5, 60 for 450 at 15 and 88 for 750 at 25 (measured, 26.7.2, potluck job
+  m3-max-109883). With the acceleration off, a scroller of 40 counts a unit or
+  fewer gave a line with every event, however short, and one of 127 or more
+  gave none to events of 2 or 5 points.
+- **A touchpad's gesture.** Its steps go to the scroller with its phase and
+  its momentum's. A gesture's end with `RGFX_SCROLL_STEP_COAST` carries no
+  distance but the speed the fingers lifted at. The guest gets the gesture's
+  end at once, and then momentum, as a Mac's own trackpad sends it: a first
+  step with the end, one at each refresh after it, and its own end. The speed
+  falls to 1/e every 325 ms, to 60 points a second. Whatever ends a wheel's
+  glide ends the momentum at once, and so does any other scroll. An app goes a
+  page back by the speed a sideways gesture ends at, so the coast cannot go
+  out as more of the gesture: Safari and Chrome sprang back from every swipe
+  then (measured, 26.7.2). A host's own momentum goes out as momentum events
+  too, but only a Mac host has any, and no x86-64 guest runs on one.
 - **The device.** From a guest's `SCROLL_DEVICES` to its next reset, a
   window's scroll (`PointerLink::scroll`) is owed as a `SCROLL_STEP`, or as a
   `SCROLL` where the guest names no `RGFX_SCROLL_DEVICE_GLIDE`, and posted

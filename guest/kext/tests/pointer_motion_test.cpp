@@ -173,11 +173,9 @@ int main()
 		      "the arm64e descriptor's bytes as before");
 	}
 #if !RGFX_GUEST_ARM64
-	// The scrollers' descriptors are the mouse's with a physical range and its exponent from the
-	// wheel on, set after the wheel's logical range and cleared before the collections end: the
-	// points' -1 to 1 at tenths, 1270 counts a unit, and the lines' -4 to 4, 31.
-	for (int kind = 0; kind < 2; kind++) {
-		const uint8_t *made = kind ? kRgfxLinesReportDescriptor : kRgfxPointsReportDescriptor;
+	// The scroller's descriptor is the mouse's with a physical range of -0.32 to 0.32 from the wheel
+	// on, set after the wheel's logical range and cleared before the collections end.
+	{
 		uint8_t want[sizeof(kRgfxMouseReportDescriptor) + 12];
 		size_t n = 0;
 		const uint8_t wheel[] = {0x09, 0x38, 0x15, 0x81, 0x25, 0x7f};
@@ -190,80 +188,46 @@ int main()
 			want[n++] = kRgfxMouseReportDescriptor[i];
 			if (i >= sizeof(wheel) - 1 &&
 			    !std::memcmp(kRgfxMouseReportDescriptor + i + 1 - sizeof(wheel), wheel, sizeof(wheel))) {
-				const uint8_t points[] = {0x35, 0xff, 0x45, 0x01, 0x55, 0x0f},
-				              lines[] = {0x35, 0xfc, 0x45, 0x04, 0x55, 0x00};
-				const uint8_t(&set)[6] = kind ? lines : points;
+				const uint8_t set[] = {0x35, 0xe0, 0x45, 0x20, 0x55, 0x0e};
 				std::memcpy(want + n, set, sizeof(set));
 				n += sizeof(set);
 			}
 		}
-		check(n == sizeof(kRgfxPointsReportDescriptor) && n == sizeof(kRgfxLinesReportDescriptor) &&
-		          !std::memcmp(want, made, n),
-		      "a scroller's descriptor is the mouse's at its counts a unit");
+		check(n == sizeof(kRgfxScrollerReportDescriptor) &&
+		          !std::memcmp(want, kRgfxScrollerReportDescriptor, n),
+		      "the scroller's descriptor is the mouse's at its counts a unit");
 	}
-	constexpr int64_t kCount = kRgfxScrollerFinePerCount;
-	// The scroller's counts: one for each whole 10 points, toward zero, the rest carried on and
-	// started afresh where the scrolling turns back.
-	{
-		int64_t rest = 0;
-		check(rgfxScrollerCounts(&rest, 2560, kCount) == 1 && rest == 0, "10 points are a count");
-		check(rgfxScrollerCounts(&rest, 1280, kCount) == 0 && rest == 1280, "5 points wait");
-		check(rgfxScrollerCounts(&rest, 1280, kCount) == 1 && rest == 0, "and make one with 5 more");
-		check(rgfxScrollerCounts(&rest, -3520, kCount) == -1 && rest == -960, "down, toward zero");
-		check(rgfxScrollerCounts(&rest, 2000, kCount) == 0 && rest == 2000, "a turn starts afresh");
-		check(rgfxScrollerCounts(&rest, 0, kCount) == 0 && rest == 2000, "nothing keeps the rest");
+	// Its curve makes the points macOS scrolls of an event's, a tenth of the curve's distance: never
+	// more, which would be a point too many, and less than a tenth of a point short in any event of
+	// up to 1000 points.
+	for (int64_t points = 1; points <= 1000; points++) {
+		const double scrolled = static_cast<double>(points) * kRgfxScrollerGain / 65536 * 96 /
+		                        kRgfxScrollerResolution;
+		check(scrolled < static_cast<double>(points) && scrolled > static_cast<double>(points) - 0.11,
+		      "the curve scrolls the points it is given");
 	}
-	// The scroller's whole points, for its event service: the same, by the point.
+	// The scroller's whole points, toward zero, the rest carried on and started afresh where the
+	// scrolling turns back.
 	{
 		int64_t rest = 0, sum = 0;
-		check(rgfxScrollerCounts(&rest, 100, 256) == 0 && rest == 100, "a part of a point waits");
-		check(rgfxScrollerCounts(&rest, 200, 256) == 1 && rest == 44, "and joins the next");
-		check(rgfxScrollerCounts(&rest, -640, 256) == -2 && rest == -128, "a turn starts afresh");
+		check(rgfxScrollerCounts(&rest, 100) == 0 && rest == 100, "a part of a point waits");
+		check(rgfxScrollerCounts(&rest, 200) == 1 && rest == 44, "and joins the next");
+		check(rgfxScrollerCounts(&rest, 0) == 0 && rest == 44, "nothing keeps the rest");
+		check(rgfxScrollerCounts(&rest, -640) == -2 && rest == -128, "a turn starts afresh");
 		rest = 0;
 		for (int i = 0; i < 256; i++)
-			sum += rgfxScrollerCounts(&rest, 77, 256);
+			sum += rgfxScrollerCounts(&rest, 77);
 		check(sum == 77 && rest == 0, "parts add up");
 	}
-	// A line each 10 points, whatever the steps, counted on over them and afresh where the scrolling
-	// turns back; a step of 10 points or more always passes one.
-	static const int32_t steps[] = {1, 2, 3, 5, 7, 9};
-	for (int32_t step : steps) {
-		RgfxLineCount count = {};
-		int lines = 0;
-		for (int32_t at = 0; at < 180; at += step)
-			lines += count.passes(-step);
-		check(lines == (180 + step - 1) / step * step / 10, "a line each 10 points");
-	}
-	{
-		RgfxLineCount count = {};
-		check(!count.passes(0) && !count.passes(9) && count.passes(1), "the tenth point passes it");
-		check(!count.passes(9) && !count.passes(-9) && count.passes(-1), "a turn starts afresh");
-		for (int i = 0; i < 20; i++)
-			check(count.passes(i % 2 ? 10 : 25) && count.passes(-10), "10 points always do");
-		check(count.passes(INT32_MAX) && count.passes(INT32_MIN), "the extremes do");
-	}
-	// A step in two events: its gesture begins with the first and ends with the second.
-	{
-		const uint32_t began = rgfxScrollOptions(RGFX_SCROLL_PHASE_BEGAN, 0),
-		               changed = rgfxScrollOptions(RGFX_SCROLL_PHASE_CHANGED, 0),
-		               ended = rgfxScrollOptions(RGFX_SCROLL_PHASE_ENDED, 0),
-		               momentum = rgfxScrollOptions(0, RGFX_SCROLL_PHASE_BEGAN),
-		               goes = rgfxScrollOptions(0, RGFX_SCROLL_PHASE_CHANGED),
-		               stops = rgfxScrollOptions(0, RGFX_SCROLL_PHASE_ENDED);
-		check(rgfxScrollPart(began, true) == began && rgfxScrollPart(began, false) == changed, "begins");
-		check(rgfxScrollPart(changed, true) == changed && rgfxScrollPart(changed, false) == changed,
-		      "goes on");
-		check(rgfxScrollPart(ended, true) == changed && rgfxScrollPart(ended, false) == ended, "ends");
-		check(rgfxScrollPart(momentum, true) == momentum && rgfxScrollPart(momentum, false) == goes &&
-		          rgfxScrollPart(stops, true) == goes && rgfxScrollPart(stops, false) == stops,
-		      "momentum too");
-		check(!rgfxScrollPart(0, true) && !rgfxScrollPart(0, false), "and in none in none");
-	}
-	// Tenths in 16.16, never more than the tenth, which macOS would take for two.
-	check(rgfxScrollerFixed(10) == 65536 && rgfxScrollerFixed(-10) == -65536, "ten are one");
-	check(rgfxScrollerFixed(1) == 6553 && rgfxScrollerFixed(-1) == -6553, "one is no more");
-	check(rgfxScrollerFixed(0) == 0, "none is none");
-	check(rgfxScrollerFixed(INT32_MAX) == INT32_MAX && rgfxScrollerFixed(INT32_MIN) == INT32_MIN,
+	// The mouse's tenths of a line and the scroller's points in 16.16, never more than they are,
+	// which macOS would take for one more.
+	check(rgfxScrollDispatch(10, 0, 10).up == 65536 && rgfxScrollDispatch(1, 0, 10).up == 6553 &&
+	          rgfxScrollDispatch(-1, 0, 10).up == -6553,
+	      "ten tenths are one, and one no more");
+	check(rgfxScrollDispatch(3, 0, 1).up == 3 * 65536 && rgfxScrollDispatch(0, 0, 1).up == 0,
+	      "a point is one");
+	check(rgfxScrollDispatch(INT32_MAX, 0, 1).up == INT32_MAX &&
+	          rgfxScrollDispatch(INT32_MIN, 0, 10).up == INT32_MIN,
 	      "the extremes hold");
 	// Sideways: a report's pan is above 0 to the right, and the dispatch's second distance to the
 	// left, so the same scroll has the opposite sign in the two; up and down it has the same.
@@ -274,10 +238,11 @@ int main()
 		check(rgfxMouseReports(right, r) == 1 && static_cast<int8_t>(r[0][5]) == 1 &&
 		          static_cast<int8_t>(r[0][6]) == 1,
 		      "a report goes up and right above 0");
-		const RgfxScrollDispatch one = rgfxScrollDispatch(10, 10), other = rgfxScrollDispatch(-10, -10);
+		const RgfxScrollDispatch one = rgfxScrollDispatch(1, 1, 1),
+		                         other = rgfxScrollDispatch(-1, -1, 1);
 		check(one.up == 65536 && one.left == -65536, "the dispatch goes up above 0 and right below");
 		check(other.up == -65536 && other.left == 65536, "and the other way");
-		check(rgfxScrollDispatch(0, INT32_MIN).left == INT32_MAX, "the extreme turns without overflow");
+		check(rgfxScrollDispatch(0, INT32_MIN, 1).left == INT32_MAX, "the extreme turns without overflow");
 	}
 	// A phase's options, and none for a phase of a newer host's.
 	check(rgfxScrollOptions(RGFX_SCROLL_PHASE_NONE, RGFX_SCROLL_PHASE_NONE) == 0 &&
@@ -302,13 +267,13 @@ int main()
 	// The extremes: i32's range either way makes at most what one SCROLL's reports carry, 8 x 127,
 	// the rest past whole counts kept, and a rest beside it overflows nothing.
 	{
-		int64_t rest = 2559;
-		check(rgfxScrollerCounts(&rest, INT32_MAX, kCount) == 1016 &&
-		          rest == (int64_t(INT32_MAX) + 2559) % 2560,
+		int64_t rest = 255;
+		check(rgfxScrollerCounts(&rest, INT32_MAX) == 1016 &&
+		          rest == (int64_t(INT32_MAX) + 255) % 256,
 		      "up, at most 1016 counts");
-		rest = -2559;
-		check(rgfxScrollerCounts(&rest, INT32_MIN, kCount) == -1016 &&
-		          rest == (int64_t(INT32_MIN) - 2559) % 2560,
+		rest = -255;
+		check(rgfxScrollerCounts(&rest, INT32_MIN) == -1016 &&
+		          rest == (int64_t(INT32_MIN) - 255) % 256,
 		      "down, at most 1016 counts");
 		RgfxMotion m = {};
 		m.wheel = 1016;

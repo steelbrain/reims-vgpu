@@ -268,6 +268,10 @@ constexpr uint64_t kRgfxCoastNs = 325000000ull;
 // The speed a coast ends at, in 1/256 point a second: 60 points, a point a refresh at 60 Hz.
 constexpr int64_t kRgfxCoastLeast = 60 * 256;
 
+// How far into a coast its first step is, which goes out as the fingers lift: a refresh at 60 Hz, as
+// the next is a refresh away.
+constexpr uint64_t kRgfxCoastLeadNs = 16666667ull;
+
 // The part of a coast's way gone after `ns`, of 65536: 1 - e^-x, x the part of kRgfxCoastNs, by its
 // series, for steps up to kRgfxGlideGapNs.
 inline int64_t rgfxCoastPart(uint64_t ns)
@@ -283,20 +287,20 @@ inline int64_t rgfxCoastPart(uint64_t ns)
 
 // A gesture coasting on from the speed it ended at, on both axes: above 0 up and right.
 //
-// The coast goes out as more of the gesture, whose end the guest gets once it is over, and not as
-// the momentum a Mac's own trackpad sends after its gesture's end. Safari on macOS 26.7.2 drops
-// such momentum, and works out its own from the event's raw distance, which for this device is next
-// to nothing: the page stood still (measured; Safari on 11.7.11 took it). AppKit's scroll views
-// coast by themselves after a gesture's end, whatever comes next. More of the gesture moves both
-// alike.
+// It goes out as a Mac's own trackpad's does, as momentum after the gesture's end: an app that
+// knows gestures takes the end for the fingers' lift, and goes a page back by the speed it lifts
+// at.
 class RgfxCoast
 {
 public:
-	// Coasts on from `up` and `right`, in 1/256 point a second, at `nowNs`.
+	// Coasts on from `up` and `right`, in 1/256 point a second, at `nowNs`, where either is faster
+	// than kRgfxCoastLeast.
 	void start(int32_t up, int32_t right, uint64_t nowNs)
 	{
-		speed[0] = up;
-		speed[1] = right;
+		const auto slow = [](int32_t v) { return v <= kRgfxCoastLeast && v >= -kRgfxCoastLeast; };
+		const bool goes = !slow(up) || !slow(right);
+		speed[0] = goes ? up : 0;
+		speed[1] = goes ? right : 0;
 		stepped = nowNs;
 	}
 

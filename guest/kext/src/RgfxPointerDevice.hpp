@@ -8,7 +8,7 @@
 // 0x5247, the PCI IDs of the device it belongs to. It is a child of display 0's framebuffer,
 // started by it once the guest took the feature and stopped with it. The x86-64 kext's
 // framebuffer starts a second beside it, the precise scroller, "Reims vGPU Scroller", product
-// 0x5248, which takes a SCROLL's distance (RgfxPointerMotion.hpp) with its acceleration off. The
+// 0x5248, which takes a SCROLL's distance (RgfxPointerMotion.hpp) at a gain of its own. The
 // distance, and a wheel's notches as glides on the mouse (RgfxScrollGlide.hpp), go through the
 // event service macOS makes for each (RgfxPointerScroll.cpp).
 //
@@ -36,24 +36,15 @@
 #include "RgfxScrollGlide.hpp"
 #endif
 
-#if !RGFX_GUEST_ARM64
-// What a device is: the mouse, or one of the two precise scrollers a touchpad's distance goes to
-// (RgfxPointerMotion.hpp), of the points alone and of those that count a line. Its product ID is
-// 0x5247 and this.
-enum RgfxPointerKind : uint8_t { kRgfxPointerMouse, kRgfxPointerPoints, kRgfxPointerLines };
-#endif
-
 class RgfxPointerDevice final : public IOHIDDevice
 {
 	OSDeclareFinalStructors(RgfxPointerDevice);
 
 public:
 #if !RGFX_GUEST_ARM64
-	// The device, of `kind`, attached to `provider` and started: nullptr where it does not start.
-	static RgfxPointerDevice *withProvider(IOService *provider, RgfxPointerKind kind);
-	// Gives the points' scroller the lines' one, which outlives it: a step that counts a line goes
-	// there.
-	void setLines(RgfxPointerDevice *scroller) { lines = scroller; }
+	// The device, the mouse or (`scroller`) the precise scroller, attached to `provider` and
+	// started: nullptr where it does not start.
+	static RgfxPointerDevice *withProvider(IOService *provider, bool scroller);
 #else
 	// The device, attached to `provider` and started: nullptr where it does not start.
 	static RgfxPointerDevice *withProvider(IOService *provider);
@@ -66,10 +57,10 @@ public:
 	// Hands it a SCROLL's notches as reports, with the buttons the last POINTER_MOTION left held,
 	// as post does.
 	void scroll(const RgfxScrolled &scrolled);
-	// Hands the scroller a SCROLL's distance and phases as one scroll event, coasting on from a
-	// gesture's end that says so (RGFX_SCROLL_STEP_COAST) as the mouse glides (below). Before macOS
-	// has made its event service, the distance goes as counts of 10 points, and the rest is kept
-	// for the next (rgfxScrollerCounts).
+	// Hands the scroller a SCROLL's distance and phases as a scroll event of whole points, keeping
+	// the rest for the next (rgfxScrollerCounts), or as reports before macOS has made its event
+	// service. After a gesture's end that says so (RGFX_SCROLL_STEP_COAST) it coasts, a step at each
+	// refresh, as the mouse glides (below).
 	void scrollFine(const RgfxScrolled &scrolled);
 	// Glides a SCROLL_STEP's notches on the mouse, the first step at once: false, and nothing
 	// scrolled, before macOS has made its event service. Then a step at each refresh while
@@ -78,7 +69,7 @@ public:
 	void stepGlide();
 	bool glides() const { return glideUp.active() || glideRight.active() || coasting.active(); }
 	void endGlide();
-	// Lets the event service go, before the device stops.
+	// Lets the event service go, and looks for none more, before the device stops.
 	void dropEventService();
 #endif
 
@@ -139,13 +130,12 @@ private:
 #if !RGFX_GUEST_ARM64
 	// The buttons the last report held.
 	uint32_t buttons;
-	// What it is (withProvider); the points' scroller's fellow for the lines (setLines), nullptr
-	// where that did not start; and of its scrolling, up and right, the distance not yet a point (a
-	// count, where it goes as reports), in 1/256 point, and the lines.
-	RgfxPointerKind kind;
-	RgfxPointerDevice *lines;
+	// The scroller (withProvider), and the distance its counts have left, up and right, in 1/256
+	// point; and what tells it of the event service macOS makes for it, whose curve it sets
+	// (setCurve).
+	bool scroller;
 	int64_t rest[2];
-	RgfxLineCount lineCounts[2];
+	IONotifier *published;
 	// The device's event service (RgfxPointerScroll.cpp), retained once found, and the mouse's
 	// glides of a wheel's notches.
 	IOService *service;
@@ -153,23 +143,24 @@ private:
 	RgfxGlideAxis glideRight;
 	RgfxNotchPace paceUp;
 	RgfxNotchPace paceRight;
-	// The scroller's coast, the rest of the gesture whose fingers lifted.
+	// One step of a gesture on the scroller, and the coast of one whose fingers lifted: a momentum's
+	// start, its steps and its end.
 	RgfxCoast coasting;
-	// Ends that gesture, with `phase`: over, or cancelled.
-	void endGesture(uint32_t phase);
-	// Hands the scrollers `fine` more, up and right, as whole points with `options`
-	// (rgfxScrollOptions): an axis that passes a line to the lines' scroller, one that does not to
-	// this, in one event or, where the axes part, in two (rgfxScrollPart).
-	void scrollPoints(const int32_t fine[2], uint32_t options);
-	// Coasts on from the speed `up` and `right`, 1/256 point a second.
-	void coast(int32_t up, int32_t right);
+	void gesture(const RgfxScrolled &scrolled);
+	void stepCoast(uint64_t now, uint32_t momentum);
+	void endMomentum();
+	// Hands the scroller this much more, in 1/256 point, as whole points with `options`
+	// (rgfxScrollOptions).
+	void scrollPoints(int32_t fineUp, int32_t fineRight, uint32_t options);
+	// Has macOS's event service for the scroller, `made`, which it is about to publish, scroll at
+	// kRgfxScrollerGain: true, as the other devices' services are none of its own.
+	static bool setCurve(void *device, void *, IOService *made, IONotifier *);
 	IOService *eventService();
 	// The guest's scrolling speed (HIDMouseScrollAcceleration, 16.16), as macOS last gave it to the
 	// service.
 	int32_t scrollSpeed();
-	// Hands the service one scroll event of `up` and `right`, tenths of the device's unit (a line of
-	// the mouse's, 10 points of the scroller's), with `options`: false where there is none yet.
-	bool dispatchScroll(int32_t up, int32_t right, uint32_t options);
+	// Hands the service one scroll event of `scroll`, with `options`: false where there is none yet.
+	bool dispatchScroll(const RgfxScrollDispatch &scroll, uint32_t options);
 #endif
 };
 

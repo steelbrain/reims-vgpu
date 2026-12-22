@@ -852,7 +852,6 @@ private:
 	// "Scrolling"). A glide steps at display 0's VBLANKs, which the work loop asks for
 	// while one is under way (serviceDisplay).
 	RgfxPointerDevice *scrollerDevice;
-	RgfxPointerDevice *lineScroller; // the scroller's fellow for the lines (setLines)
 	void pointerScroll(const volatile UInt8 *payload, UInt32 size, bool step);
 	bool pointerGlides();
 	void pointerGlide();

@@ -1463,7 +1463,7 @@ void ReimsGraphics::startPointerDevice()
 	if (!pointerMotionTaken || __atomic_load_n(&pointerDevice, __ATOMIC_ACQUIRE))
 		return;
 #if defined(__x86_64__)
-	RgfxPointerDevice *made = RgfxPointerDevice::withProvider(this, kRgfxPointerMouse);
+	RgfxPointerDevice *made = RgfxPointerDevice::withProvider(this, false);
 #else
 	RgfxPointerDevice *made = RgfxPointerDevice::withProvider(this);
 #endif
@@ -1476,16 +1476,10 @@ void ReimsGraphics::startPointerDevice()
 #if defined(__x86_64__)
 	// The host's scrolling goes to it from here, sideways included, until the next reset: a
 	// wheel's notches to the mouse, whole or as glides, and a touchpad's distance to the scroller
-	// where it is up, as the mouse's notches where it is not. What of it counts a line goes to the
-	// lines' scroller, or, where that is not up, to the first, and apps that count lines get few.
-	RgfxPointerDevice *scroller = RgfxPointerDevice::withProvider(this, kRgfxPointerPoints);
+	// where it is up, as the mouse's notches where it is not.
+	RgfxPointerDevice *scroller = RgfxPointerDevice::withProvider(this, true);
 	if (!scroller)
 		IOLog("ReimsGraphics: the guest's scroller did not start: the mouse takes its scrolling\n");
-	lineScroller = scroller ? RgfxPointerDevice::withProvider(this, kRgfxPointerLines) : nullptr;
-	if (scroller && !lineScroller)
-		IOLog("ReimsGraphics: the guest's line scroller did not start: apps that count lines get few of a touchpad's\n");
-	if (lineScroller)
-		scroller->setLines(lineScroller);
 	__atomic_store_n(&scrollerDevice, scroller, __ATOMIC_RELEASE);
 	RgfxScrollDevices devices = {};
 	devices.devices = RGFX_SCROLL_DEVICE_WHEEL | RGFX_SCROLL_DEVICE_GLIDE |
@@ -1513,12 +1507,6 @@ void ReimsGraphics::stopPointerDevice()
 		scroller->dropEventService();
 		scroller->terminate();
 		scroller->release();
-	}
-	if (lineScroller) {
-		lineScroller->dropEventService();
-		lineScroller->terminate();
-		lineScroller->release();
-		lineScroller = nullptr;
 	}
 #endif
 	RgfxPointerDevice *mouse = __atomic_exchange_n(&pointerDevice, nullptr, __ATOMIC_ACQ_REL);

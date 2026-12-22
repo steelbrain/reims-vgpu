@@ -280,6 +280,17 @@ int main()
 		CHECK(side > 30 && side < 32);
 		CHECK(now - kStart < 2000000000);
 	}
+	// Fingers that lift at rest, or next to it, leave nothing to coast; one axis at speed takes the
+	// other along.
+	{
+		RgfxCoast coast = {};
+		coast.start(kRgfxCoastLeast, -kRgfxCoastLeast, kStart);
+		CHECK(!coast.active());
+		coast.start(kRgfxCoastLeast, -2 * kRgfxCoastLeast, kStart);
+		int32_t out[2];
+		coast.step(kStart + kRgfxCoastLeadNs, out);
+		CHECK(coast.active() && out[0] > 0 && out[1] < 0);
+	}
 	// Refreshes that stop end it where it is.
 	{
 		RgfxCoast coast = {};
