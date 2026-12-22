@@ -197,6 +197,9 @@ pub(crate) struct ManagedCopy<P: Platform> {
     /// its GPU copy holds what the uploads from its CPU copy brought, its make's, then each
     /// refill's ([`GraphicsDecoder::refill_managed`]). Unread for any other.
     pub(super) gpu_as_of: AtomicU64,
+    /// A texture of two copies, counted live on the line of the copies so far while this lives
+    /// (`copy_counts::two_copies`), where that is on; `None` for any other.
+    _counted: Option<copy_counts::TwoCopies>,
 }
 
 /// What a no-copy `Managed` buffer over the guest's bytes holds until the platform runs its
@@ -548,6 +551,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             layout: None,
             ram,
             gpu_as_of: AtomicU64::new(0),
+            _counted: None,
         };
         self.store_managed(m.obj_id, buffer, span, copy, live);
         Ok(Ok(()))
@@ -640,6 +644,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             layout: None,
             ram: bytes.ram,
             gpu_as_of: AtomicU64::new(0),
+            _counted: None,
         };
         let mut entry = Entry::of(ObjHandle::Buffer(buffer))
             .over(span)
@@ -707,6 +712,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             layout: None,
             ram: None,
             gpu_as_of: AtomicU64::new(0),
+            _counted: None,
         };
         self.store_managed(obj_id, buffer, (at, length), copy, live);
     }
@@ -927,6 +933,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         (bytes, cpu, layout, made_at): (GuestBytes, Option<P::Buffer>, LinearLayout, u64),
     ) -> RaiseResult<Result<(), DecodeError>> {
         let mut entry = Entry::of(ObjHandle::Texture(texture)).over(span);
+        let counted = (cpu.as_ref()).and_then(|_| copy_counts::two_copies(layout.size()));
         entry.managed = Some(ManagedCopy {
             at: bytes.at,
             length: layout.size(),
@@ -934,6 +941,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             layout: Some(layout),
             ram: bytes.ram,
             gpu_as_of: AtomicU64::new(made_at),
+            _counted: counted,
         });
         self.store(obj_id, entry);
         Ok(Ok(()))
