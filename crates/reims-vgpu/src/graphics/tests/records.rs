@@ -1061,35 +1061,6 @@ pub(super) fn managed_buffer(obj_id: u64, cpu: u64, gpu_address: u64) -> Vec<u8>
     create.as_bytes().to_vec()
 }
 
-/// A 16x16 RGBA8 `Managed` texture over the bytes of the Shared buffer `cpu`.
-pub(super) fn managed_texture(obj_id: u64, resource_id: u64, cpu: u64) -> Vec<u8> {
-    let (texture, _) = RgfxTextureCreate::read_from_prefix(&texture_create(0, 0)).unwrap();
-    let mut create = RgfxManagedTextureCreate::default();
-    create.header.r#type = RGFX_CMD_MANAGED_TEXTURE_CREATE;
-    create.obj_id = obj_id;
-    create.resource_id = resource_id;
-    create.cpu_buffer_obj_id = cpu;
-    (
-        create.bytes_per_block,
-        create.block_width,
-        create.block_height,
-    ) = (4, 1, 1);
-    create.flags = RGFX_MANAGED_TEXTURE_LINEAR;
-    create.desc = RgfxTextureDescriptor {
-        pixel_format: 70,
-        texture_type: 2,
-        width: 16,
-        height: 16,
-        depth: 1,
-        mipmap_level_count: 1,
-        array_length: 1,
-        sample_count: 1,
-        options: 1 << 4,
-        ..texture.desc
-    };
-    create.as_bytes().to_vec()
-}
-
 /// `Managed` objects on a GPU of its own memory come back with their GPU copies: a buffer at its
 /// address in a Private block, whose copy the save has the platform bring up to date first, and
 /// which is one the GPU wrote after the load where it was before; a texture over the buffer; and a

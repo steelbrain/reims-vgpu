@@ -7552,6 +7552,35 @@ fn block_share(context: u32, offset: u64, size: u64, holds: bool) -> Vec<u8> {
     share
 }
 
+/// A 16x16 RGBA8 `Managed` texture over the bytes of the Shared buffer `cpu`.
+fn managed_texture(obj_id: u64, resource_id: u64, cpu: u64) -> Vec<u8> {
+    let (texture, _) = RgfxTextureCreate::read_from_prefix(&texture_create(0, 0)).unwrap();
+    let mut create = RgfxManagedTextureCreate::default();
+    create.header.r#type = RGFX_CMD_MANAGED_TEXTURE_CREATE;
+    create.obj_id = obj_id;
+    create.resource_id = resource_id;
+    create.cpu_buffer_obj_id = cpu;
+    (
+        create.bytes_per_block,
+        create.block_width,
+        create.block_height,
+    ) = (4, 1, 1);
+    create.flags = RGFX_MANAGED_TEXTURE_LINEAR;
+    create.desc = RgfxTextureDescriptor {
+        pixel_format: 70,
+        texture_type: 2,
+        width: 16,
+        height: 16,
+        depth: 1,
+        mipmap_level_count: 1,
+        array_length: 1,
+        sample_count: 1,
+        options: 1 << 4,
+        ..texture.desc
+    };
+    create.as_bytes().to_vec()
+}
+
 /// A `BUFFER_OVER_HOST_MEMORY` of `length` bytes at region offset `offset`.
 fn buffer_over_host_memory(obj_id: u64, offset: u64, length: u64) -> Vec<u8> {
     RgfxBufferOverHostMemory {
@@ -8101,7 +8130,7 @@ fn a_managed_texture_s_place_is_answered_behind_a_walk() {
     guest.send(&device, resource_id_chunk(1, 0));
     guest.send(&device, buffer_over_host_memory(obj(1, 2), BLOCK, 0x1000));
     platform.world().answer_in_place(Some(false));
-    guest.send(&device, records::managed_texture(obj(1, 3), 1, obj(1, 2)));
+    guest.send(&device, managed_texture(obj(1, 3), 1, obj(1, 2)));
     let mut ring = QueueRing::new(&device, SUBMIT, COMPLETE, u64::from(RING_DATA));
     let gate = WalkGate::on(&device);
     ring.send(&device, asking(obj(1, 1), 100));
