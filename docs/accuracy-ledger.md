@@ -305,13 +305,23 @@ twins, `BGRA10_XR_sRGB` and `RGB10A8_2P_XR10_sRGB`, which it holds raw
 from code, `texture.rs`'s `form`), so no pass renders one, whatever pipeline state the guest made
 for it. A function that reads a `BGR10_XR_sRGB` texture is lowered again for it at the first draw
 or dispatch that binds one, or that may reach one through a handle while one lives, and takes the
-sRGB transfer after the device's sample. Three things differ from Metal (metal2vulkan's
-measurements and its runtime's known gaps; read from code). A linear sample decodes the device's
-filter of the codes, where Metal filters the decoded values: between texels of unlike codes the two
-lie up to 0.45 apart; a read, a gather and a nearest sample mix no texels. Work encoded while no
+sRGB transfer. Three things differ from Metal (metal2vulkan's
+measurements and its runtime's known gaps; read from code). Metal's linear sample filters the
+decoded values, and since metal2vulkan a8aa262651 so does one of a 2D or 2D array texture bound at
+a slot, in a function of at most four samples that may filter it: equal to Metal's over one level,
+within `1 / 8192` between two (its measurement against an M3 Max), at about five times the cost of
+the device's own filter. Every other linear sample (through a handle, through an anisotropic
+sampler, of a 1D, 3D or cube texture, or in a function of more) decodes the device's filter of the
+codes, which lies up to 0.45 from Metal's between texels of unlike codes; a read, a gather and a
+nearest sample mix no texels. Work encoded while no
 such texture lived, which then reaches one through a handle (a heap's under `useHeap:`, or a
 resource ID written before the commit), reads its raw UNORM fields. That first draw waits for its
-second lowering, where Metal makes none. Since metal2vulkan 37c2dccc50, a view of an `RGB10A8_2P_XR10` texture in
+second lowering, where Metal makes none. The padded 10-bit planes, `R10Unorm_X6` (576) and
+`RG10Unorm_X12` (578), are read, sampled and written through a handle or an argument buffer since
+metal2vulkan 9a44008f05, by a function lowered again while one that shaders may reach lives; the
+handle's upper half names the format, which the guest's bundle writes (`RgfxManagedLayout.hpp`).
+Work encoded before the first such plane was made reads its raw fields, where Metal's reads the
+codes (read from code). Since metal2vulkan 37c2dccc50, a view of an `RGB10A8_2P_XR10` texture in
 that format, over a texture that holds its alpha plane, is made too: it takes that plane of its
 own levels and slices. Since metal2vulkan 37fb6b7e91, so is a view in that format of a texture over a surface's two planes: it takes both planes of the surface, and rt's copies of them where it copies them. Since metal2vulkan ea3ae5c095, a texture of it over plane 0 of a two-plane
 IOSurface that is not a view of a shape's image of the surface's device cache is rt's texture over
