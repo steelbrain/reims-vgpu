@@ -810,6 +810,117 @@ fn the_rt_platforms_va_api_arm_answers_the_drivers_decoders_and_encoders() {
     });
 }
 
+/// A session made again from what another saved lands each later picture of the stream as the
+/// stream's own decode does, byte for byte, from whichever picture on: our H.264 High stream, 30
+/// pictures of which only the first starts afresh, cut after every tenth.
+#[test]
+#[ignore = "needs a VA-API GPU: run on the VA-API host"]
+fn a_session_made_again_from_a_save_decodes_the_rest_of_its_stream() {
+    use reims_vgpu_video::codec::h264::nal::access_units;
+    use reims_vgpu_video_conformance::md5::Md5;
+    use reims_vgpu_vulkan::core::platform::event::EventRef;
+    use reims_vgpu_vulkan::core::platform::event::SharedEvent as _;
+
+    use crate::graphics::decode::{GraphicsVideoSession, VideoDecode, VideoPlane};
+
+    const STREAM: &[u8] = include_bytes!("../video_harness/streams/high-640x360.264");
+    const MD5S: &str = include_str!("../video_harness/streams/high-640x360.md5");
+    /// The rows' pitch, and where the chroma plane starts.
+    const PITCH: usize = 768;
+    const CHROMA: usize = PITCH * 368;
+
+    let platform = crate::rt_test_end::platform();
+    crate::entry::run(|_| {
+        let device = platform.system_default_device().expect("an rt device");
+        crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::VaApi);
+        let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
+        let video = open_on_rt(&device, runtime).expect("VA-API on the rt device's GPU");
+        let on = reims_vgpu_vulkan::core::raise::OnFault::Return;
+        let shared = |len: usize| {
+            let made = device.new_buffer_of_length(on, len as u64, 0);
+            made.expect("never a raise").expect("a Shared buffer")
+        };
+        let (bitstream, output) = (shared(1 << 20), shared(CHROMA + PITCH * 184));
+        let units = access_units(STREAM);
+        let md5s: Vec<&str> = MD5S.lines().collect();
+        assert_eq!(units.len(), md5s.len());
+        let session = || {
+            let session = video.session(RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_DECODE);
+            let session = session.expect("an H.264 session");
+            session.keep_for_save();
+            session
+        };
+        // The MD5 of the picture of access unit `n`, decoded on `session`.
+        let picture = |session: &dyn GraphicsVideoSession<_>, n: usize| {
+            let unit = units[n];
+            // SAFETY: the buffer's 1 MiB, which the session's last decode, signalled, let go of.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    unit.as_ptr(),
+                    bitstream.contents().as_ptr::<u8>(),
+                    unit.len(),
+                );
+            }
+            let plane = |offset: usize, width, height| VideoPlane {
+                buffer: &output,
+                offset: offset as u64,
+                bytes_per_row: PITCH as u64,
+                row_bytes: 640,
+                width,
+                height,
+                cached: false,
+                pages: None,
+                cache: None,
+                rows_room: None,
+                image: None,
+                surface: None,
+                #[cfg(windows)]
+                drawn: None,
+            };
+            let done = session.decode(&VideoDecode {
+                bitstream: &bitstream,
+                offset: 0,
+                size: unit.len() as u64,
+                parameter_sets: &[],
+                luma: plane(0, 640, 360),
+                chroma: plane(CHROMA, 320, 180),
+                output_rows: 0,
+            });
+            let done = done.expect("a decode");
+            let EventRef::Shared(event) = session.event() else {
+                panic!("a plain event");
+            };
+            assert!(event.wait_until_signaled_value(done.value, 10_000), "{n}");
+            let mut md5 = Md5::new();
+            for (at, rows) in [(0, 360), (CHROMA, 180)] {
+                for row in 0..rows {
+                    // SAFETY: a row of the output's plane, landed.
+                    md5.update(unsafe {
+                        let row = output.contents().as_ptr::<u8>().add(at + row * PITCH);
+                        std::slice::from_raw_parts(row, 640)
+                    });
+                }
+            }
+            md5.hex()
+        };
+        for cut in (1..units.len()).step_by(10) {
+            let first = session();
+            for (n, md5) in md5s.iter().enumerate().take(cut) {
+                assert_eq!(picture(&*first, n), *md5, "picture {n}");
+            }
+            assert!(first.is_savable());
+            let saved = first.saved().expect("the stream kept");
+            drop(first);
+            let again = session();
+            assert!(again.restore(&saved));
+            for (n, md5) in md5s.iter().enumerate().skip(cut) {
+                assert_eq!(picture(&*again, n), *md5, "picture {n}, cut at {cut}");
+            }
+        }
+        println!("{} pictures, cut after every tenth", units.len());
+    });
+}
+
 /// A picture the driver decoded into a surface of its own, written by its video processing into a
 /// buffer the platform made as a dma-buf device cache
 /// (`new_dma_buf_buffer_of_length_padding_unobserved`), through the cache's memory as the arm

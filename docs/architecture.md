@@ -1028,6 +1028,10 @@ their addresses in another process.
   Where the driver gives no import back at its address (Mesa's for Intel), a buffer over one is made
   again at another, and the save is refused while something of the guest's may hold the old one
   (`graphics/decode/imports.rs`).
+- **An open video** is saved as the part of its stream that the next pictures predict from, which its
+  decode session keeps as it decodes (`reims-vgpu-video`'s `codec/kept.rs`), and not as the
+  hardware's pictures. The session made again hands them to its decoder before its next picture
+  (`graphics/video_host.rs`, "A session saved"). An encode session refuses the save.
 - **The load** goes into a device that has made nothing on the GPU yet (`loads_snapshot`). It takes
   every block and import at its address first, then makes the objects in the order they were first
   made, checks what each answers against what the guest read of the first one, and gives the bytes

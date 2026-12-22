@@ -100,6 +100,14 @@
 //! - **An end** ([`Drop`]) closes the landing thread's queue and waits up to [`TEARDOWN_WAIT`]
 //!   for the last value: the thread lands every picture it was given first. A picture keeps
 //!   alive what it lands from, so a decoder may go before its last pictures land.
+//! - **A session saved** ([`GraphicsVideoSession::saved`]), of a VM that is suspended, is the part
+//!   of its stream its decoder's state follows from, not the hardware's pictures: from the last
+//!   picture nothing after predicts past on, with the parameter sets in force
+//!   ([`KeptStream`]). A session of a VM that can be suspended keeps a copy of it as it decodes
+//!   ([`KEPT_MOST`] at most, past which the save is refused until the stream's next such picture),
+//!   where its decoder can decode a picture that lands nowhere ([`HostDecoder::passes`]). A session
+//!   made again hands its decoder those units at its next decode, before that decode's own, and
+//!   none where that one starts afresh, as after a seek: a video left paused costs a load nothing.
 //!
 //! The session logs at `info` ("hardware video: ...") its start, with its codec; its first
 //! decode, with its output's size, the picture its access unit started
@@ -112,12 +120,13 @@
 
 #![allow(dead_code, reason = "each of the host's video arms uses a part of it")]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use reims_vgpu_graphics::wire::{RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC};
 use reims_vgpu_video::codec::PictureStart;
+use reims_vgpu_video::codec::kept::{KeptCodec, KeptStream, KeptUnit};
 use reims_vgpu_video::core::device_memory::MemoryIdentity;
 use reims_vgpu_video::core::device_wait::{KeptMark, Lingering, poll_until};
 use reims_vgpu_video::core::runtime::{MonoTime, Runtime};
@@ -284,6 +293,19 @@ pub(crate) trait HostDecoder<P: Platform>: Send + 'static {
         output: &DecodeOutput<P>,
     ) -> Result<Option<Box<dyn HostPicture<P>>>, BackendError>;
 
+    /// Whether it takes access units whose pictures land nowhere ([`Self::pass`]): false, the
+    /// default, where its session goes on in no later process.
+    fn passes(&self) -> bool {
+        false
+    }
+
+    /// Starts the decode of the access unit `au` as [`Self::decode`] does, for the pictures after
+    /// it alone: its own lands nowhere. Answers what tells it done, up to which `au` stays as it
+    /// is, or `None` for a picture the stream's random access skips.
+    fn pass(&mut self, _au: &[u8]) -> Result<Option<Box<dyn PassedPicture>>, BackendError> {
+        Err("the decoder lands every picture".into())
+    }
+
     /// The most pictures it lets its session hold unlanded, queued for the landing thread or
     /// landing, beside its references and the picture being decoded: a picture holds the
     /// hardware's surface until it has landed, and the decoder has this many to spare. A decode
@@ -297,6 +319,12 @@ pub(crate) trait HostDecoder<P: Platform>: Send + 'static {
     fn last_picture(&self) -> Option<PictureStart> {
         None
     }
+}
+
+/// A picture of [`HostDecoder::pass`]'s, which lands nowhere.
+pub(crate) trait PassedPicture: Send {
+    /// Returns once its decode is done.
+    fn wait(self: Box<Self>) -> Result<(), BackendError>;
 }
 
 /// A decoded picture, which the session's landing thread lands in its decode's output.
@@ -1599,6 +1627,78 @@ struct State<P: Platform> {
     outputs: Outputs,
     /// Whether its first decode was logged.
     first_said: bool,
+    /// The part of its stream that a save writes, where one can (the module docs, "A session
+    /// saved").
+    kept: Option<KeptStream>,
+    /// Its decoder was handed none of `kept` yet, which a save in another process wrote.
+    behind: bool,
+}
+
+impl<P: Platform> State<P> {
+    /// Hands the decoder, which was handed nothing yet, what `kept` holds, before the access unit
+    /// `au`: the parameter sets alone where `au` needs nothing else, and else every unit, each
+    /// picture landing nowhere. What does not decode did not in the session that kept it either,
+    /// or is a failure whose pictures `au`'s decode answers for, so either is logged alone.
+    fn catch_up(&mut self, au: &[u8], name: &str, clock: &dyn Runtime) {
+        let Some(kept) = &self.kept else {
+            return;
+        };
+        let began = clock.now();
+        let decoder = &mut self.decoder;
+        let mut failed = 0u64;
+        let mut first = None;
+        let mut note = |done: Result<(), BackendError>| {
+            if let Err(error) = done {
+                failed += 1;
+                first.get_or_insert_with(|| error.to_string());
+            }
+        };
+        let alone = kept.starts_alone(au);
+        let sets = if alone { kept.sets_in_force() } else { kept.sets() };
+        if !sets.is_empty() {
+            note(decoder.parameter_sets(&sets));
+        }
+        let most = decoder.most_unlanded().max(1);
+        let mut passed: VecDeque<Box<dyn PassedPicture>> = VecDeque::new();
+        let mut pictures = 0u64;
+        for unit in kept.units().take_while(|_| !alone) {
+            match unit {
+                KeptUnit::Sets(sets) => note(decoder.parameter_sets(sets)),
+                KeptUnit::Picture(unit) => {
+                    if passed.len() == most
+                        && let Some(oldest) = passed.pop_front()
+                    {
+                        note(oldest.wait());
+                    }
+                    pictures += 1;
+                    match decoder.pass(unit) {
+                        Ok(picture) => passed.extend(picture),
+                        Err(error) => note(Err(error)),
+                    }
+                }
+            }
+        }
+        passed.into_iter().for_each(|picture| note(picture.wait()));
+        let ms = clock.now().saturating_duration_since(began).as_secs_f64() * 1e3;
+        let first = first.map_or_else(String::new, |why| format!(", the first: {why}"));
+        log::info!(
+            "hardware video: {name}: a session goes on where a suspended VM's was: {pictures} \
+             pictures decoded again in {ms:.1} ms, {failed} units failed{first}"
+        );
+    }
+}
+
+/// The most bytes of a session's stream kept for a save: two groups of pictures of 5 s each at
+/// 50 Mbit/s, past what a 4K stream of a site or a phone's camera takes.
+const KEPT_MOST: usize = 64 << 20;
+
+/// The codec `codec` (`RGFX_VIDEO_CODEC_*`) of the streams kept, where they are.
+fn kept_codec(codec: u32) -> Option<KeptCodec> {
+    match codec {
+        RGFX_VIDEO_CODEC_H264 => Some(KeptCodec::H264),
+        RGFX_VIDEO_CODEC_HEVC => Some(KeptCodec::Hevc),
+        _ => None,
+    }
 }
 
 impl<P: Platform> HostVideoSession<P> {
@@ -1658,6 +1758,8 @@ impl<P: Platform> HostVideoSession<P> {
                 value: 0,
                 outputs: Outputs::default(),
                 first_said: false,
+                kept: None,
+                behind: false,
             }),
             event,
             counts,
@@ -1709,6 +1811,33 @@ impl<P: Platform> GraphicsVideoSession<P> for HostVideoSession<P> {
         }
         decoded
     }
+
+    fn keep_for_save(&self) {
+        let mut state = self.state.lock();
+        if state.decoder.passes() && state.kept.is_none() {
+            state.kept = kept_codec(self.codec).map(|codec| KeptStream::new(codec, KEPT_MOST));
+        }
+    }
+
+    fn is_savable(&self) -> bool {
+        (self.state.lock().kept.as_ref()).is_some_and(KeptStream::is_whole)
+    }
+
+    fn saved(&self) -> Option<Vec<u8>> {
+        self.state.lock().kept.as_ref()?.write()
+    }
+
+    fn restore(&self, saved: &[u8]) -> bool {
+        let read = kept_codec(self.codec)
+            .and_then(|codec| KeptStream::read(codec, KEPT_MOST, saved));
+        let mut state = self.state.lock();
+        if !state.decoder.passes() || read.is_none() {
+            return false;
+        }
+        state.kept = read;
+        state.behind = true;
+        true
+    }
 }
 
 impl<P: Platform> HostVideoSession<P> {
@@ -1718,11 +1847,20 @@ impl<P: Platform> HostVideoSession<P> {
         let output = DecodeOutput::of(decode)?;
         let au = access_unit(decode)?;
         let mut state = self.state.lock();
+        if std::mem::take(&mut state.behind) {
+            state.catch_up(au, self.name, &*self.clock);
+        }
         if !decode.parameter_sets.is_empty() {
             (state.decoder.parameter_sets(decode.parameter_sets))
                 .map_err(|error| decode_fault(format_args!("its parameter sets: {error}")))?;
+            if let Some(kept) = &mut state.kept {
+                kept.took_sets(decode.parameter_sets);
+            }
         }
         let answer = state.decoder.decode(au, &output);
+        if let Some(kept) = &mut state.kept {
+            kept.took(au);
+        }
         if !state.first_said {
             state.first_said = true;
             let decoded = match &answer {

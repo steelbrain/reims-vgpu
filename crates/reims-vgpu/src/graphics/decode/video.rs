@@ -495,6 +495,28 @@ pub trait GraphicsVideoSession<P: Platform>: Send + Sync {
     fn encode(&self, _encode: &VideoEncode<'_, P>) -> RaiseResult<u64> {
         Err(op_fault("a video encode on a session that does not encode"))
     }
+
+    /// Keeps from now on what a save writes of the session ([`Self::saved`]), where it can; asked
+    /// before its first work, of a VM that can be suspended.
+    fn keep_for_save(&self) {}
+
+    /// Whether a save can write the session: false, the default, for one that keeps nothing.
+    fn is_savable(&self) -> bool {
+        false
+    }
+
+    /// What makes a session of the same codec, made anew, go on as this one would
+    /// ([`Self::restore`]), once its work is done; `None` where nothing does
+    /// ([`Self::is_savable`]).
+    fn saved(&self) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Goes on as the session that answered `saved` would, before the session's first work;
+    /// false where it cannot.
+    fn restore(&self, _saved: &[u8]) -> bool {
+        false
+    }
 }
 
 /// A decode the session took ([`GraphicsVideoSession::decode`]).

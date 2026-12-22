@@ -86,6 +86,10 @@ enum Seen {
     Sets(Vec<u8>),
     /// An access unit: its host address and length.
     Unit(usize, usize),
+    /// An access unit whose picture lands nowhere.
+    Passed(Vec<u8>),
+    /// The wait for the last picture passed, so many of them waited for by then.
+    Waited(usize),
     /// A picture's landing: whether each plane's host bytes were staged.
     Landed {
         luma: bool,
@@ -390,7 +394,28 @@ struct Decoder {
     most_unlanded: usize,
 }
 
+/// A picture that lands nowhere, which logs its wait.
+struct Passed(Log);
+
+impl PassedPicture for Passed {
+    fn wait(self: Box<Self>) -> Result<(), BackendError> {
+        let mut log = self.0.lock();
+        let waited = log.iter().filter(|s| matches!(s, Seen::Waited(_))).count();
+        log.push(Seen::Waited(waited + 1));
+        Ok(())
+    }
+}
+
 impl HostDecoder<P> for Decoder {
+    fn passes(&self) -> bool {
+        true
+    }
+
+    fn pass(&mut self, au: &[u8]) -> Result<Option<Box<dyn PassedPicture>>, BackendError> {
+        self.log.lock().push(Seen::Passed(au.to_vec()));
+        Ok(Some(Box::new(Passed(Arc::clone(&self.log)))))
+    }
+
     fn parameter_sets(&mut self, sets: &[u8]) -> Result<(), BackendError> {
         self.log.lock().push(Seen::Sets(sets.to_vec()));
         Ok(())
@@ -592,6 +617,74 @@ fn a_decode_hands_its_parameter_sets_then_its_access_unit_in_place() {
         chroma: false,
     };
     assert_eq!(landed, [in_pages.clone(), in_pages]);
+}
+
+/// A session made again from what another saved hands its decoder the pictures that one kept,
+/// landing nowhere, at its next decode and before it, holding no more of them than the decoder
+/// spares; at a picture that starts afresh it hands it none. Each saves again as the first would.
+#[test]
+fn a_session_goes_on_from_what_another_saved() {
+    let p = FakePlatform::new();
+    let pages = buffer(&p, 16384, STORAGE_SHARED);
+    // An access unit of one slice, of 100 bytes with its start code: an IDR picture's, or a P's.
+    let unit = |kind: u8, n: u8| {
+        let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+        let mut au = vec![n | 0x80; 100];
+        au[..5].copy_from_slice(&[0, 0, 0, 1, kind]);
+        // SAFETY: the fake's Shared buffer holds 4096 host bytes.
+        let to = unsafe { bitstream.contents().as_ptr::<u8>().add(256) };
+        // SAFETY: as above, and nothing else uses them yet.
+        unsafe { std::ptr::copy_nonoverlapping(au.as_ptr(), to, au.len()) };
+        (bitstream, au)
+    };
+    let (idr, idr_bytes) = unit(0x65, 1);
+    let (second, second_bytes) = unit(0x41, 2);
+    let (third, _) = unit(0x41, 3);
+    let hand = |s: &HostVideoSession<P>, unit: &FakeBuffer| {
+        let decode = decode(unit, &[], planes(&pages, &pages, 96));
+        s.decode(&decode).unwrap().value
+    };
+    let first = session(&p, vec![], &Log::default());
+    hand(&first, &idr);
+    assert_eq!((first.is_savable(), first.saved()), (false, None));
+    let first = session(&p, vec![], &Log::default());
+    first.keep_for_save();
+    hand(&first, &idr);
+    hand(&first, &second);
+    assert!(first.is_savable());
+    let saved = first.saved().unwrap();
+
+    let again = |unit: &FakeBuffer| {
+        let log = Log::default();
+        let s = session_sparing(&p, vec![], &log, 1);
+        assert!(!s.restore(&saved[1..]), "bytes no session saved");
+        assert!(s.restore(&saved));
+        assert_eq!(s.saved().as_ref(), Some(&saved), "before its next decode");
+        assert_eq!(hand(&s, unit), 1);
+        let handed = log.lock().iter().cloned();
+        let handed: Vec<_> = handed
+            .filter(|seen| !matches!(seen, Seen::Landed { .. }))
+            .collect();
+        (handed, s.saved())
+    };
+    let at = |unit: &FakeBuffer| Seen::Unit(unit.contents().addr() + 256, 100);
+    let (handed, after) = again(&third);
+    assert_eq!(
+        handed,
+        [
+            Seen::Passed(idr_bytes),
+            Seen::Waited(1),
+            Seen::Passed(second_bytes),
+            Seen::Waited(2),
+            at(&third)
+        ]
+    );
+    hand(&first, &third);
+    assert_eq!(after, first.saved());
+    let (handed, after) = again(&idr);
+    assert_eq!(handed, [at(&idr)]);
+    hand(&first, &idr);
+    assert_eq!(after, first.saved());
 }
 
 /// A picture lands in the surface's pages, its crop's rows alone, the bytes past each row and

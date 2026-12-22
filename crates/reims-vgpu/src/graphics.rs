@@ -2515,8 +2515,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         let user = if !held {
             "an app is still loading its graphics: suspend the VM again in a moment"
         } else if census.all_video() && lost == 0 && surfaces == 0 {
-            "an app has a video open, which a suspend can't save: close the video or quit the app, \
-             and suspend the VM again, or shut it down instead"
+            "an app is recording or playing a video that a suspend can't save: end it or quit \
+             the app, and suspend the VM again, or shut it down instead"
         } else {
             "an app uses graphics memory that a suspend can't save: quit some of your apps and \
              suspend the VM again, or shut it down instead"

@@ -47,6 +47,11 @@
 //! which the save writes and the load takes again ([`super::object_blocks`]); its bytes are the
 //! object's commands or entries, whoever wrote them.
 //!
+//! **A video session** is made again by its create, and then given what its next pictures predict
+//! from, the part of its stream it kept ([`super::GraphicsVideoSession::saved`]): a decoder's. An
+//! encoder's is made again by no load, nor is a decoder's whose stream runs too long between the
+//! pictures it can start at.
+//!
 //! **An object over an IOSurface** lies over its block's device cache, which a load gives the
 //! block again from the `SURFACE_PAGES` that named it (`super::surface_cache::saved`): the
 //! surface's bytes are the pages', or the save's own of a block with none, so the object is made
@@ -68,9 +73,10 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_QUEUE_CREATE, RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE,
     RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_SHARED_TEXTURE_IMPORT,
     RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE,
-    RGFX_CMD_TEXTURE_VIEW, RgfxBufferOverPages, RgfxBufferOverSurfacePages, RgfxHeapOverHostMemory,
-    RgfxHeapOverPages, RgfxMsgHeader, RgfxObjectDestroy, RgfxPageRun, RgfxSharedTextureCreate,
-    RgfxSharedTextureImport, RgfxSurfacePages,
+    RGFX_CMD_TEXTURE_VIEW, RGFX_CMD_VIDEO_SESSION_CREATE, RgfxBufferOverPages,
+    RgfxBufferOverSurfacePages, RgfxHeapOverHostMemory, RgfxHeapOverPages, RgfxMsgHeader,
+    RgfxObjectDestroy, RgfxPageRun, RgfxSharedTextureCreate, RgfxSharedTextureImport,
+    RgfxSurfacePages,
 };
 use reims_vgpu_vulkan::core::platform::function_table::VisibleFunctionTable as _;
 use reims_vgpu_vulkan::core::platform::icb::IndirectCommandBuffer as _;
@@ -299,6 +305,7 @@ pub(super) fn is_create(kind: u32) -> bool {
             | RGFX_CMD_TEXTURE_FROM_IOSURFACE
             | RGFX_CMD_MANAGED_TEXTURE_CREATE
             | RGFX_CMD_SHARED_TEXTURE_CREATE
+            | RGFX_CMD_VIDEO_SESSION_CREATE
     )
 }
 
@@ -442,7 +449,7 @@ fn again<P: Platform>(entry: &Entry<P>, imports: &Imports) -> Again {
         ObjHandle::Icb(_) | ObjHandle::FunctionTable(_) => {
             (entry.own_block.as_ref()).is_some_and(|block| block.capture().is_some())
         }
-        ObjHandle::VideoSession(_) => false,
+        ObjHandle::VideoSession(hold) => hold.session().is_savable(),
     };
     if !kept || entry.record.as_ref().is_none_or(|r| r.lacks().is_some()) {
         return Again::No;

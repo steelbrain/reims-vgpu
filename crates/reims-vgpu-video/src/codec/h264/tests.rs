@@ -467,6 +467,68 @@ fn each_picture_is_asked_for_as_a_reference_or_not_as_its_nal_ref_idc_says() -> 
     Ok(())
 }
 
+/// A decoder handed what a stream kept, written and read as a save and a load do, decodes what
+/// comes after as the first does: each picture's order counts and lists, by the pictures' order
+/// counts, across an IDR picture and past parameter sets that came in an access unit let go of.
+#[test]
+fn a_kept_stream_makes_the_decoders_state_again_at_every_picture() -> Result<(), Error> {
+    use crate::codec::kept::{KeptCodec, KeptStream, KeptUnit};
+
+    /// What each sample came to: its picture's order counts, and those its lists name.
+    fn each(d: &mut Decoder<Recorder>, samples: &[Vec<u8>]) -> Result<Vec<String>, Error> {
+        let mut came = Vec::new();
+        for sample in samples {
+            d.decode(sample, 0)?;
+            let decoded = &d.accelerator().submitted;
+            let poc = |picture: u32| {
+                let of = |s: &&Submitted| s.picture == picture;
+                decoded.iter().find(of).map(|s| s.pocs)
+            };
+            let last = decoded.last().expect("a picture decoded");
+            let lists = (last.lists.each_ref())
+                .map(|list| list.iter().map(|p| p.and_then(poc)).collect::<Vec<_>>());
+            came.push(format!("{:?} {lists:?}", last.pocs));
+        }
+        Ok(came)
+    }
+
+    let spec = SpsSpec::default();
+    let one = |s: SliceSpec| sample(&[slice(&s, &spec)]);
+    let first = sample(&[sps(&spec), pps(false), slice(&idr(), &spec)]);
+    let samples = [
+        first,
+        one(p(1, 8)),
+        one(b(2, 4, true)),
+        one(b(3, 2, false)),
+        one(b(3, 6, false)),
+        one(p(3, 12)),
+        one(idr()),
+        one(p(1, 4)),
+        one(b(2, 2, false)),
+        one(p(2, 8)),
+    ];
+    let whole = each(&mut decoder(OutputOrder::Decode), &samples)?;
+    let mut kept = KeptStream::new(KeptCodec::H264, 1 << 20);
+    let mut pictures = Vec::new();
+    for (at, au) in samples.iter().enumerate() {
+        kept.took(au);
+        let bytes = kept.write().expect("nothing was let go of for its size");
+        let read = KeptStream::read(KeptCodec::H264, 1 << 20, &bytes).expect("what was written");
+        assert_eq!(read.write(), Some(bytes));
+        let mut again = decoder(OutputOrder::Decode);
+        again.decode(&read.sets(), 0)?;
+        pictures.push(read.units().count());
+        for unit in read.units() {
+            let (KeptUnit::Sets(au) | KeptUnit::Picture(au)) = unit;
+            again.decode(au, 0)?;
+        }
+        assert_eq!(each(&mut again, &samples[at + 1..])?, whole[at + 1..], "{at}");
+    }
+    // From the last IDR picture on, whose sets came in the first one's access unit.
+    assert_eq!(pictures, [1, 2, 3, 4, 5, 6, 1, 2, 3, 4]);
+    Ok(())
+}
+
 #[test]
 fn decode_order_emits_each_picture_as_it_is_decoded() -> Result<(), Error> {
     let spec = SpsSpec::default();

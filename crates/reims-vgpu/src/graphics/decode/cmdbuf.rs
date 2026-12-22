@@ -5867,6 +5867,10 @@ mod tests {
         seen: Arc<VideoSeen>,
         event: <FakePlatform as Platform>::SharedEvent,
         decodes: AtomicUsize,
+        /// Whether it decodes, which a save can write.
+        savable: bool,
+        /// What it keeps for a save, once it does: its decodes' sizes.
+        kept: Mutex<Option<Vec<u8>>>,
     }
 
     impl GraphicsVideo<FakePlatform> for FakeVideo {
@@ -5891,6 +5895,8 @@ mod tests {
                 seen: Arc::clone(&self.0),
                 event,
                 decodes: AtomicUsize::new(0),
+                savable: !encodes,
+                kept: Mutex::new(None),
             }))
         }
     }
@@ -5948,6 +5954,9 @@ mod tests {
                 landed.decoded();
             }
             self.seen.landings.lock().push(Arc::clone(&landed));
+            if let Some(kept) = &mut *self.kept.lock() {
+                kept.push(d.size as u8);
+            }
             Ok(Decoded {
                 value: self.decodes.fetch_add(1, Ordering::Relaxed) as u64 + 1,
                 skipped: self.seen.skipped.load(Ordering::Relaxed),
@@ -5962,6 +5971,72 @@ mod tests {
             self.seen.encodes.lock().push(e.frame_index);
             Ok(self.decodes.fetch_add(1, Ordering::Relaxed) as u64 + 1)
         }
+
+        fn keep_for_save(&self) {
+            *self.kept.lock() = self.savable.then(Vec::new);
+        }
+
+        fn is_savable(&self) -> bool {
+            self.kept.lock().is_some()
+        }
+
+        fn saved(&self) -> Option<Vec<u8>> {
+            self.kept.lock().clone()
+        }
+
+        fn restore(&self, saved: &[u8]) -> bool {
+            *self.kept.lock() = Some(saved.to_vec());
+            true
+        }
+    }
+
+    /// Of a VM that can be suspended a decode session is saved, with what it keeps, and a load
+    /// gives that to the one it makes again; an encode session refuses the save, and so does a
+    /// decode session of a VM that cannot be, which keeps nothing.
+    #[test]
+    fn a_decode_session_is_saved_with_what_it_keeps_and_an_encode_session_is_not() {
+        use super::super::imports::Imports;
+
+        let none = || Imports {
+            pages: Default::default(),
+            surfaces: Default::default(),
+            lost_surfaces: 0,
+            own: Default::default(),
+            ranges: Vec::new(),
+        };
+        let encode = || RgfxVideoSessionCreate {
+            direction: reims_vgpu_graphics::wire::RGFX_VIDEO_ENCODE,
+            ..video_session_create(41)
+        };
+        let made = |keeps: bool| {
+            let (p, mut dec) = setup();
+            let device = p.device();
+            dec.set_video(Arc::new(FakeVideo(Arc::default(), p.device())));
+            let before = dec.unmade_again(&none()).objects();
+            if keeps {
+                dec.keep_records();
+            }
+            let create = video_session_create(40);
+            assert_eq!(dec.decode(&device, create.as_bytes()).unwrap(), Ok(()));
+            let after = dec.unmade_again(&none()).objects();
+            assert_eq!(after - before, usize::from(!keeps));
+            (device, dec, after)
+        };
+        let (_, plain, _) = made(false);
+        drop(plain);
+        let (device, mut dec, before) = made(true);
+        let session = dec.require_video_session(40).unwrap();
+        session.session().restore(&[7, 9]);
+        let values = dec.export_live_values(&device, &[]).unwrap();
+        assert_eq!(values.video_sessions, [(40, vec![7, 9])]);
+        assert_eq!(dec.decode(&device, encode().as_bytes()).unwrap(), Ok(()));
+        assert_eq!(dec.unmade_again(&none()).objects(), before + 1);
+        assert!(dec.export_live_values(&device, &[]).is_err());
+
+        let (device, again, _) = made(true);
+        assert_eq!(again.import_live_values(&device, &values), Ok(()));
+        let session = again.require_video_session(40).unwrap();
+        assert_eq!(session.session().saved(), Some(vec![7, 9]));
     }
 
     /// A texture over IOSurface 0x99's plane `plane`, in buffer 6, at `offset` with rows of 64

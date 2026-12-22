@@ -650,6 +650,8 @@ pub(crate) struct LiveValues {
     pub(crate) shared_events: Vec<(u64, u64)>,
     pub(crate) buffers: Vec<(u64, Vec<u8>)>,
     pub(crate) surface_caches: Vec<(u64, Vec<u8>)>,
+    /// What each video session goes on from ([`GraphicsVideoSession::saved`]).
+    pub(crate) video_sessions: Vec<(u64, Vec<u8>)>,
 }
 
 /// A host handle for one guest object, by kind. Later increments read these to
@@ -4365,6 +4367,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                             }
                         }
                     }
+                    ObjHandle::VideoSession(hold) => match hold.session().saved() {
+                        Some(bytes) => values.video_sessions.push((id, bytes)),
+                        None => first_err = Some("a video session's stream is not whole"),
+                    },
                     _ => {}
                 }
             });
@@ -4439,6 +4445,25 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         self.surface_caches
             .import_unattached(device, &values.surface_caches)?;
+        for (id, bytes) in &values.video_sessions {
+            let ctx = self
+                .context_state(context_of(*id))
+                .ok_or("missing context for video session")?;
+            let ok = ctx
+                .with_live(*id, |entry| match &entry.handle {
+                    ObjHandle::VideoSession(hold) => hold.session().restore(bytes),
+                    _ => false,
+                })
+                .unwrap_or(false);
+            if !ok {
+                log::error!(
+                    target: "reims_vgpu::graphics",
+                    "snapshot_load: failed to restore video session {id:#x} ({} bytes)",
+                    bytes.len()
+                );
+                return Err("video session restore failed");
+            }
+        }
         Ok(())
     }
 
@@ -6361,6 +6386,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                     );
                     return Ok(Err(DecodeError::Refused));
                 };
+                if self.records() {
+                    session.keep_for_save();
+                }
                 let hold = video::SessionHold::new(m.obj_id, session, &self.shared.video_worker);
                 self.insert(m.obj_id, ObjHandle::VideoSession(hold))
             }

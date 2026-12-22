@@ -47,7 +47,7 @@ pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"RVGSNAP1";
 /// Moves with every change of the header's layout and of what a record of it means. metal2vulkan's
 /// replay identity tells only whether a captured block or import means the same to it, not whether
 /// another build of this library wrote the save.
-pub(crate) const SNAPSHOT_VERSION: u32 = 11;
+pub(crate) const SNAPSHOT_VERSION: u32 = 12;
 
 /// The snapshot's last bytes, behind its blocks'.
 pub(crate) const SNAPSHOT_END: [u8; 8] = *b"RVGSNEND";
@@ -485,7 +485,8 @@ impl VgpuSnapshot {
             )
             .chain(values.events.iter().map(|&(id, _)| id))
             .chain(values.shared_events.iter().map(|&(id, _)| id))
-            .chain(values.buffers.iter().map(|&(id, _)| id));
+            .chain(values.buffers.iter().map(|&(id, _)| id))
+            .chain(values.video_sessions.iter().map(|&(id, _)| id));
         match held.find(|id| !made.contains(id)) {
             Some(id) => Err(format!(
                 "no object {id:#x}, whose contents or value it holds"
@@ -752,6 +753,11 @@ impl VgpuSnapshot {
             e.u64(*block);
             e.bytes(bytes);
         }
+        e.u32(self.live_values.video_sessions.len() as u32);
+        for (id, bytes) in &self.live_values.video_sessions {
+            e.u64(*id);
+            e.bytes(bytes);
+        }
         e.0
     }
 
@@ -967,6 +973,7 @@ impl VgpuSnapshot {
             shared_events: d.read_vec(16, |d| Some((d.u64()?, d.u64()?)))?,
             buffers: d.read_vec(16, |d| Some((d.u64()?, d.bytes()?)))?,
             surface_caches: d.read_vec(16, |d| Some((d.u64()?, d.bytes()?)))?,
+            video_sessions: d.read_vec(16, |d| Some((d.u64()?, d.bytes()?)))?,
         };
         if d.remaining() != 0 {
             return None;

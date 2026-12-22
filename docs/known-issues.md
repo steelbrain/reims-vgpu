@@ -564,8 +564,9 @@ a VM down before you update.
 can't save a VM it says why, and the VM runs on as it was. These are the usual cases:
 
 - **An NVIDIA GPU.** Its driver can't give a VM its graphics memory back where it was.
-- **A video is open in the VM.** We don't save a video that's being decoded or encoded on your GPU
-  yet. Close the video, or quit the app that plays or records it, and suspend again.
+- **An app is recording or sending video.** We don't save a video that's being encoded on your GPU
+  yet. End the recording or the call, or quit the app, and suspend again. A video that plays or is
+  paused is fine, but for a rare one that can't be started from its middle: close that one.
 - **On an Intel GPU, an app lets the GPU work on its own memory.** Intel's driver puts that memory
   at another address when the VM comes back. That's fine as long as only we know the address, but an
   app can ask for it, or give the memory to a shader. Quit that app and suspend again. If you don't

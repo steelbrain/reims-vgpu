@@ -197,7 +197,7 @@ use super::gather::GatherPipeline;
 use super::video_host::Failed;
 use super::video_host::{
     BackendError, CONVERTED_CODE, DecodeOutput, Extent, HostDecoder, HostEncodeSession,
-    HostPicture, HostPlane, HostVideoSession, Landing, OutputPlane, picture_error,
+    HostPicture, HostPlane, HostVideoSession, Landing, OutputPlane, PassedPicture, picture_error,
 };
 
 mod encode;
@@ -1645,6 +1645,20 @@ impl<P: Platform> HostDecoder<P> for VaDecoder<P> {
         })))
     }
 
+    fn passes(&self) -> bool {
+        true
+    }
+
+    fn pass(&mut self, au: &[u8]) -> Result<Option<Box<dyn PassedPicture>>, BackendError> {
+        let frames = match self.frames(au, None) {
+            Ok(frames) => frames,
+            Err(error) if error.is_picture_error() => return Err(picture_error(error)),
+            Err(error) => return Err(error.into()),
+        };
+        let frame = frames.into_iter().next();
+        Ok(frame.map(|frame| Box::new(VaPassed(frame)) as Box<dyn PassedPicture>))
+    }
+
     /// A picture holds its decode surface until it lands, and the decoder's pool keeps its spare
     /// surfaces for the frames its caller holds.
     fn most_unlanded(&self) -> usize {
@@ -2087,6 +2101,15 @@ impl<P: Platform> VaPicture<P> {
             log::info!(kind:% = why; "hardware video: {NAME}: a picture copied by the CPU: {why}");
             said.push(why);
         }
+    }
+}
+
+/// A picture decoded for the ones that predict from it ([`HostDecoder::pass`]).
+struct VaPassed(Frame);
+
+impl PassedPicture for VaPassed {
+    fn wait(self: Box<Self>) -> Result<(), BackendError> {
+        Ok(self.0.sync()?)
     }
 }
 
