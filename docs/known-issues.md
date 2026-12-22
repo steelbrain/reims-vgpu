@@ -299,18 +299,18 @@ sudo tailscale set --accept-dns=false   # and =true once macOS is installed
 
 Nobody has told us yet whether that is enough.
 
-## On a Windows host, deleting files in macOS doesn't make the VM's disk file smaller
+## Some disk files don't get smaller when you delete files in macOS
 
-A VM's disk file grows as macOS writes to it. On a Linux host, space you free in an Intel Mac VM
-goes back to the host: in our test, a 4 GiB file deleted in macOS gave the host back 4 GiB. The
-file's size as listed stays the same; what it takes on your disk (`du`) shrinks.
+A VM's disk file grows as macOS writes to it. Space you free in an Intel Mac VM goes back to the
+host: in our test on a Linux host, a 4 GiB file deleted in macOS gave the host back 4 GiB. The
+file's size as listed stays the same; what it takes on your disk shrinks (`du` on Linux, "Size on
+disk" in the file's properties on Windows). We haven't measured it on a Windows host yet.
 
-On a Windows host the file keeps the space: QEMU on Windows can't give a file's space back while
-the VM runs, and we haven't tested the option that marks freed space on a Windows host yet.
-macOS writes new files over the space it freed, so the file grows to about the most the guest
-has held at once, and no further. In our test, a new 4 GiB file took only 0.1 GiB more on the
-host, written over space macOS had freed. The same holds on a Linux host for a disk image in
-qcow2's older version 2 format, which reims-ctl never makes but you may have brought in.
+The file keeps the space where the drive it's on can't hold a file with holes in it, as an exFAT
+drive can't, and where the disk image is in qcow2's older version 2 format, which reims-ctl never
+makes but you may have brought in. macOS writes new files over the space it freed, so the file
+grows to about the most the guest has held at once, and no further. In our test, a new 4 GiB file
+took only 0.1 GiB more on the host, written over space macOS had freed.
 
 When you start a VM, reims-ctl checks whether its disk file takes at least twice the space its
 data needs. If it does, the start copies the disk into a new, smaller file and puts it in place
@@ -319,8 +319,7 @@ got; then it tells you how much space that gave back and starts the VM. It copie
 drive with the VM has twice the disk's data free, so the drive never fills while it copies; with
 less, the start says how much it needs and goes on without copying. A disk with snapshots is left
 as it is, since the copy would lose them, and the start tells you that too. We haven't run this
-on a Windows host yet. There it can give back the space macOS freed on a disk on virtio, but not
-yet on one on NVMe, the default.
+on a Windows host yet.
 
 ## VMs made before NVMe became the default move their disk to NVMe
 

@@ -256,19 +256,21 @@ pub struct Ctx {
 /// Whether the system disk keeps each cluster the guest TRIMs, QEMU's qcow2 `discard-no-unref=on`
 /// beside `discard=unmap`. The cluster's L2 entry is marked to read as zeros and keeps its
 /// refcount, so the image keeps its place for the guest's next write there, and the TRIM goes on
-/// to the image's file, where Linux punches it out of the file (`fallocate`'s `PUNCH_HOLE`,
-/// QEMU's `block/file-posix.c`): the host gets its space back and the file keeps its length.
-/// Without the option a TRIM frees the cluster in the image, changing its refcount.
+/// to the image's file, which QEMU punches it out of: on Linux with `fallocate`'s `PUNCH_HOLE`
+/// (`block/file-posix.c`), on Windows with `FSCTL_SET_ZERO_DATA` on the file, marked sparse
+/// (`block/file-win32.c`). The host gets its space back and the file keeps its length. Where the
+/// host's file system has no sparse files, as exFAT, the file keeps the space, and the guest's
+/// next write there takes it again. Without the option a TRIM frees the cluster in the image,
+/// changing its refcount.
 ///
 /// It holds for a qcow2 image of version 3 or later ([`Ctx::disk_qcow2_version`]), as every disk
 /// `create` makes is (qemu-img's default): QEMU refuses a version 2 image with the option
-/// (`block/qcow2.c`), and such a disk keeps the drive line it had. And on a Linux host alone for
-/// now: on Windows QEMU's `block/file-win32.c` punches no hole, and no Windows host has run the
-/// option.
+/// (`block/qcow2.c`), and such a disk keeps the drive line it had. And on a Linux or a Windows
+/// host, the two x86-64 VMs run on.
 pub fn keeps_trimmed_clusters(c: &crate::vm::VmConfig, ctx: &Ctx) -> bool {
     c.disk_format == crate::vm::ImageFormat::Qcow2
         && ctx.disk_qcow2_version.is_some_and(|v| v >= 3)
-        && ctx.host.os == Os::Linux
+        && matches!(ctx.host.os, Os::Linux | Os::Windows)
 }
 
 /// Whether an x86-64 guest's CPU lists the AVX-512 state components in CPUID leaf 0xD while leaf
@@ -2894,9 +2896,9 @@ pub(crate) mod tests {
         assert!(!has_sound(&vm, mac()) && !has_sound(&vm, linux()));
     }
 
-    /// A disk on NVMe is on a controller of its own at slot 10, and on a Linux host a qcow2
-    /// version 3 image takes the guest's TRIMs keeping their clusters; with no installer or host
-    /// disks, AHCI is omitted and OpenCore attaches over NVMe at slot 11.
+    /// A disk on NVMe is on a controller of its own at slot 10, and a qcow2 version 3 image takes
+    /// the guest's TRIMs keeping their clusters; with no installer or host disks, AHCI is omitted
+    /// and OpenCore attaches over NVMe at slot 11.
     #[test]
     fn a_disk_on_nvme_has_a_controller_of_its_own() {
         let mut vm = q35_vm();
@@ -3011,12 +3013,12 @@ pub(crate) mod tests {
         ));
     }
 
-    /// The system disk keeps the clusters the guest TRIMs only as a qcow2 image of version 3 on a
-    /// Linux host, on virtio and on NVMe. On Windows, at version 2, where its header doesn't read
-    /// and as a raw image, virtio passes the guest's TRIMs on to free their clusters and NVMe
-    /// drops them, as before: QEMU refuses a version 2 image with `discard-no-unref`.
+    /// The system disk keeps the clusters the guest TRIMs only as a qcow2 image of version 3, on
+    /// virtio and on NVMe, on a Linux host and on a Windows one. At version 2, where its header
+    /// doesn't read and as a raw image, virtio passes the guest's TRIMs on to free their clusters
+    /// and NVMe drops them: QEMU refuses a version 2 image with `discard-no-unref`.
     #[test]
-    fn a_disk_keeps_trimmed_clusters_only_at_qcow2_v3_on_linux() {
+    fn a_disk_keeps_trimmed_clusters_only_at_qcow2_v3() {
         let windows = Host {
             os: Os::Windows,
             arch: crate::host::Arch::X86_64,
@@ -3039,15 +3041,21 @@ pub(crate) mod tests {
         };
         let qcow2 = "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M";
         let raw = "id=disk,if=none,format=raw,file=/vms/t/disk.img";
-        assert_eq!(
-            drive(linux(), Some(3), DiskController::Virtio, false),
-            format!("{qcow2},discard=unmap,discard-no-unref=on")
-        );
-        assert_eq!(
-            drive(linux(), Some(3), DiskController::Nvme, false),
-            format!("{qcow2},discard=unmap,discard-no-unref=on")
-        );
-        for (host, version) in [(windows, Some(3)), (linux(), Some(2)), (linux(), None)] {
+        for host in [linux(), windows] {
+            for controller in [DiskController::Virtio, DiskController::Nvme] {
+                assert_eq!(
+                    drive(host, Some(3), controller, false),
+                    format!("{qcow2},discard=unmap,discard-no-unref=on"),
+                    "{host:?}, {controller:?}"
+                );
+            }
+        }
+        for (host, version) in [
+            (linux(), Some(2)),
+            (linux(), None),
+            (windows, Some(2)),
+            (windows, None),
+        ] {
             let at = format!("{host:?}, version {version:?}");
             assert_eq!(
                 drive(host, version, DiskController::Virtio, false),

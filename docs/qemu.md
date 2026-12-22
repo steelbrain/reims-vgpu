@@ -1562,13 +1562,17 @@ earlier measurement on SATA, against QEMU's synchronous pool before the
 fork's, had native AIO ahead; against the fork's pool on SATA it is not
 measured.
 
-The space the guest frees stays in the image's file on a Windows host. NVMe
-drops the guest's TRIMs there, and virtio passes them on, freeing their
-clusters in the image for its next writes; but QEMU's `block/file-win32.c`
-has no discard, so no TRIM punches the file. reims-ctl gives a Windows host's
-disk no `discard-no-unref`, which keeps a TRIMmed cluster in the image marked
-to read as zeros ("x86-64 macOS guests: the disk on NVMe"): it is not run,
-as no Windows host has booted with it.
+The space the guest frees goes back to a Windows host as to a Linux one, on
+NVMe and on virtio ("x86-64 macOS guests: the disk on NVMe"). The fork's
+`block/file-win32.c` frees a discarded range of the image's file, and one of
+a write of zeros that may unmap: `FSCTL_SET_ZERO_DATA`, which gives back each
+whole unit of the file system in the range (64 KiB on NTFS with clusters of
+4 KiB, a qcow2 cluster's size) and writes zeros to the rest, on a file
+marked sparse. An image QEMU makes is sparse from the start; one that isn't,
+as a copy need not be, is marked at its first discard. Upstream's has no
+discard. On a file system with no sparse files (exFAT) the file keeps the
+space, and a write of zeros is written, as before. No Windows host's VM has
+been measured with it yet.
 
 ### Windows hosts: guest RAM in a section
 
@@ -3349,8 +3353,8 @@ runs, with the disk on NVMe. An older reims-ctl that saves the settings drops
 `disk_controller = "ahci"`, which it took for the default, so after such a
 save a VM set to SATA moves at its next start. The move frees AHCI port 3: of
 three host disks the VM is given (`crates/reims-ctl/src/disks.rs`), the
-third goes from port 5 to port 3. On NVMe, on a Linux host, the drive and
-device of a qcow2 image of version 3, as every disk reims-ctl makes is, are:
+third goes from port 5 to port 3. On NVMe the drive and device of a qcow2
+image of version 3, as every disk reims-ctl makes is, are:
 
 ```sh
 -drive id=disk,if=none,format=qcow2,file=disk.qcow2,l2-cache-size=32M,discard=unmap,discard-no-unref=on \
@@ -3360,15 +3364,16 @@ device of a qcow2 image of version 3, as every disk reims-ctl makes is, are:
 The guest's TRIMs (NVMe's Dataset Management deallocations) reach the image,
 which keeps each whole cluster they cover in its place, its L2 entry marked
 to read as zeros and its refcount as it was, and QEMU punches the cluster's
-range out of the image's file (`fallocate`'s `PUNCH_HOLE`, which keeps the
-file's length): the host gets the space back, and the guest's next write
+range out of the image's file (`fallocate`'s `PUNCH_HOLE` on Linux,
+`FSCTL_SET_ZERO_DATA` on Windows, which both keep the file's length): the
+host gets the space back, and the guest's next write
 there lands in the same cluster. A whole cluster the guest TRIMs then reads
 as zeros, as the namespace tells the guest a deallocated block does (its
 DLFEAT, `hw/nvme/ns.c`), where without the option it read what it held. A
 TRIM of part of a cluster changes nothing and reads as before
-(`qcow2_co_pdiscard`). On a Windows host, and for an image of version 2,
-which QEMU refuses with `discard-no-unref` (`block/qcow2.c`), the drive has
-neither option and drops the guest's TRIMs:
+(`qcow2_co_pdiscard`). For an image of version 2, which QEMU refuses with
+`discard-no-unref` (`block/qcow2.c`), the drive has neither option and drops
+the guest's TRIMs:
 
 ```sh
 -drive id=disk,if=none,format=qcow2,file=disk.qcow2,l2-cache-size=32M \
@@ -3492,8 +3497,8 @@ each figure is per boot, the two rounds in order:
   launch took 3.13 and 2.59 s, and its next two 2.85 and 2.40 s. With
   `discard=unmap`, sequential writes took 1,355 MB/s.
 
-Without `discard=unmap`, as on a Windows host and for a version 2 image
-now, the image keeps the space the guest frees, as on AHCI. **Measured** on
+Without `discard=unmap`, as for a version 2 image now, the image keeps the
+space the guest frees, as on AHCI. **Measured** on
 2026-11-12 on a host whose home is btrfs as this one's, from reflink clones
 of a macOS 26.7.2 disk on NVMe (jobs m3-max-21375 and 21412): a 4 GiB file
 written, synced and deleted came
@@ -3527,8 +3532,8 @@ above, of 300 ms or more, each figure per boot:
 **Unknown**: how NVMe and AHCI compare on a host whose SSD shows no waits
 (the Samsung 970 EVO Plus, above); how the three NVMe drives' waits compare
 on an image that shares no extents with another file, as a user's does,
-where these boots ran on reflink clones; and anything of
-`discard-no-unref` on a Windows host, where no run has used it.
+where these boots ran on reflink clones; and the waits and the space given
+back on a Windows host, where no run has used `discard-no-unref`.
 
 ### x86-64 macOS guests: the disk on virtio
 
@@ -3537,9 +3542,9 @@ A VM whose settings choose virtio has its system disk on QEMU's
 of the machine takes, with `discard=unmap`, which passes the guest's TRIMs to
 the image, and an iothread of its own (`io0`), which runs the disk's
 requests and their completions outside QEMU's main loop. OpenCore's image
-and the installer stay on AHCI (`crates/reims-ctl/src/qemu.rs`). On a Linux
-host, a qcow2 image of version 3, as every disk reims-ctl makes is, also
-takes `discard-no-unref=on`:
+and the installer stay on AHCI (`crates/reims-ctl/src/qemu.rs`). A qcow2
+image of version 3, as every disk reims-ctl makes is, also takes
+`discard-no-unref=on`:
 
 ```sh
 -object iothread,id=io0 \
@@ -3549,14 +3554,12 @@ takes `discard-no-unref=on`:
 
 With it, a cluster the guest TRIMs keeps its place in the image, its L2
 entry marked to read as zeros and its refcount as it was, and QEMU punches
-its range out of the image's file (`fallocate`'s `PUNCH_HOLE`, which keeps
-the file's length): the host gets the space back, and the guest's next write
-there lands in the same cluster. Without it, as on a Windows host and for a
-version 2 image, which QEMU refuses with the option (`block/qcow2.c`), a TRIM
-frees the cluster in the image, changing its refcount. Either way a whole
-TRIMmed cluster reads as zeros, and a TRIM of part of a cluster changes
-nothing (`qcow2_co_pdiscard`). On Windows QEMU punches no hole: its
-`block/file-win32.c` has no discard, so the image's file keeps the space.
+its range out of the image's file, as on NVMe: the host gets the space back,
+and the guest's next write there lands in the same cluster. Without it, as
+for a version 2 image, which QEMU refuses with the option (`block/qcow2.c`),
+a TRIM frees the cluster in the image, changing its refcount. Either way a
+whole TRIMmed cluster reads as zeros, and a TRIM of part of a cluster changes
+nothing (`qcow2_co_pdiscard`).
 
 macOS's AppleVirtIO (`com.apple.driver.AppleVirtIO`) drives it as an
 `AppleVirtIOBlockStorageDevice`, a solid-state disk. Disk Utility names the
@@ -3639,13 +3642,13 @@ file on ReFS, where reims-ctl can't tell what the file shares with a block
 clone, or less room than twice the copy, naming what it needs.
 
 What an image holds beyond what it needs is clusters it freed that its file
-keeps: a TRIM's on a Windows host, whose QEMU punches no hole (the virtio
-section above), and those a deleted internal snapshot held there. On a
-Linux host QEMU punches a TRIMmed or freed cluster's range out of the file,
-so the rule finds little to give back. A TRIM the drive drops leaves the
-image as it was: the disk on NVMe takes no `discard=unmap` on a Windows
-host or for a version 2 image (the NVMe section above), so the clusters
-macOS frees there keep their data, which `required` counts.
+keeps. QEMU punches a TRIMmed or freed cluster's range out of the file, so
+the rule finds little to give back, but where the host's file system has no
+sparse files (exFAT), and in a Windows host's image that a QEMU without the
+fork's `block/file-win32.c` freed them in. A TRIM the drive drops leaves the
+image as it was: the disk on NVMe takes no `discard=unmap` for a version 2
+image (the NVMe section above), so the clusters macOS frees there keep their
+data, which `required` counts.
 
 A copy that fails is removed, and the start goes on with the disk as it
 was; the start says why. One stopped by Ctrl-C or SIGTERM (Ctrl+C or
