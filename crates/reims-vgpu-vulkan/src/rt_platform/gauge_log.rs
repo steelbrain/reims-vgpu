@@ -50,7 +50,7 @@
 //!   since the device was made, the idle allocations rt freed, Shared and Private together, by
 //!   how long each had been idle as its free began (`Metrics::idle_frees_by_age`, each bucket
 //!   named for its counts line code, `idle_frees_under_250ms` to `idle_frees_1s_up`), the
-//!   Private allocations made within a second after such a free of a Private one
+//!   Private allocations made within a second after such a free of a Private one of their length
 //!   (`private_remade_after_frees`), and the same frees by why each was freed
 //!   (`Metrics::idle_frees_by_cause`, each cause named for its counts line code,
 //!   `idle_frees_passed_over`, `idle_frees_quiet`, `idle_frees_short_of_memory`,

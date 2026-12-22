@@ -12,8 +12,10 @@
 //!   static note `PrecisionNote::RestrictedDepthUpload`: a value within [0, 1] is kept exactly,
 //!   except that a device may store a denormal or -0.0 as +0.0, and a value outside [0, 1] is the
 //!   device's, where Metal keeps it. rt refuses a plane option of a format without its aspect, no
-//!   option of a format of depth and stencil both and a plane option of a multisample texture
-//!   (`Gap::TextureBytes`), each counted (`rt-refused-gap`).
+//!   option of a format of depth and stencil both and, of a multisample texture, a copy into a
+//!   32-bit float depth, one into a texture made without `RenderTarget` usage and one out of a
+//!   texture made without `ShaderRead` usage (`Gap::TextureBytes`), each counted
+//!   (`rt-refused-gap`).
 //! - **`synchronizeTexture:slice:level:`** synchronizes the whole texture, rt's one form: the
 //!   other slices' and levels' bytes the host reads take the GPU's too, which for a Managed
 //!   texture whose host writes reached the GPU (`replaceRegion`, `didModifyRange`) are the

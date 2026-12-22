@@ -505,8 +505,8 @@
 //! began (`Metrics::idle_frees_by_age`: under 250 ms, 250 to 275 ms, 275 to 350 ms, 350 to
 //! 500 ms, 500 ms to 1 s, and 1 s or more), and by why (`Metrics::idle_frees_by_cause`: passed
 //! over, the device quiet, short of memory, spilled, and over the long allocations' bound), and
-//! the Private allocations made within a second after the block-maker thread freed an idle Private
-//! one (`Metrics::private_remade_after_frees`): memory given back and taken again. The counts line
+//! the Private allocations made within a second after an idle Private one of the same length was
+//! freed (`Metrics::private_remade_after_frees`): memory given back and taken again. The counts line
 //! carries the six age buckets, the five causes and the Private allocations made again as
 //! amounts, [`IDLE_FREES_BY_AGE_CODES`], [`IDLE_FREES_BY_CAUSE_CODES`] and
 //! [`PRIVATE_REMADE_AFTER_FREES_CODE`], so a run's frees and remakes are its last counts line's
@@ -1122,8 +1122,8 @@ pub const IDLE_FREES_BY_CAUSE_CODES: [&str; 5] = [
     "rt-idle-frees-over-bound",
 ];
 
-/// The code of rt's Private allocations made within a second after its block-maker thread freed
-/// an idle Private one (`Metrics::private_remade_after_frees`), an amount on the counts line
+/// The code of rt's Private allocations made within a second after an idle Private one of the same
+/// length was freed (`Metrics::private_remade_after_frees`), an amount on the counts line
 /// ([`fold_metrics`]).
 pub const PRIVATE_REMADE_AFTER_FREES_CODE: &str = "rt-private-remade-after-frees";
 

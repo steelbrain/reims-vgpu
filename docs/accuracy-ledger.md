@@ -346,8 +346,18 @@ device without the loop, since metal2vulkan cd956baac4, the function's state is 
 alpha plane through a second input attachment where the pass takes both planes as inputs below
 index 4, and a draw of it in a pass that takes none is rt's `Draw` gap of `FetchedAttachment`
 (read from code; before, the state was refused at its make). Since metal2vulkan
-754817b236, such a texture made with `RenderTarget` usage alone has no element through which a
-function reads its alpha plane (read from code). A fragment function whose SIMD-group operations
+799414a307, a wide-colour texture made with `RenderTarget` usage alone (`BGR10_XR`,
+`BGR10_XR_sRGB`, `BGRA10_XR` or `RGB10A8_2P_XR10`) is read as Metal reads it, its colour and its
+alpha both, at a texture slot, and through an argument buffer or a resource ID whose read the
+encoder declares (`useResource:usage:`); a colour texture of one sample that the device holds in
+its own format is since metal2vulkan a92ac70442 (metal2vulkan's measurements against an M3 Max).
+Two differences stay (read from code). An `RGB10A8_2P_XR10` target over a surface whose planes rt
+copies, on a device with the attachment feedback loop and without unified image layouts, is
+refused at a slot (`Refusal::TextureUsageAtSlot`, counted as `rt-refused-metal`) and read as a
+null texture through a handle, `rt-unread-texture-declarations` counting the declared reads of
+one. And a wide-colour target read through a handle with no such declaration, as `useHeap:` or a
+residency set alone leaves it, may be read as its raw codes, off Metal's scale and with alpha 1.
+A fragment function whose SIMD-group operations
 read, combine or count other lanes is made where the device reports `shaderQuadControl`
 (`VK_KHR_shader_quad_control`), its quads run whole, helpers included, as Metal runs them, and
 is refused elsewhere (`Translation-SubgroupOperations`): metal2vulkan measured KosmicKrisp on
