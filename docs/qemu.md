@@ -2031,8 +2031,8 @@ and 10 ms steps. So at this reserve a period's write waits about 100 ms to
 play, and the worst start of a run needed up to 58.0 ms of reserve.
 
 From vendor/qemu `364cd364` a dsound voice trims its rate to its guest's
-posts and its device's clock (read from code: `audio/dsound-ring.h`,
-`dsound_trim_*`; `audio/dsoundaudio.c`; `audio/mixeng.c`,
+posts and its device's clock (read from code: `audio/trim.h`,
+`audio_trim_*`; `audio/dsoundaudio.c`; `audio/mixeng.c`,
 `st_rate_set_out_mhz`; `audio/audio-mixeng-be.c`, `audio_pcm_hw_trim_out`):
 - A stream still starts 60 ms past the write cursor, which its first posts
   need at any phase of the guest's grid. At each read with audio flowing the
@@ -2958,6 +2958,51 @@ PipeWire's voice plays 12 ms of silence and one of its cycles first
 (`audio/start-reserve.h`), which covers them, and PulseAudio's and ALSA's do
 the same. In the run after, the host's ring never held less than 12.0 ms as
 QEMU wrote.
+
+The guest's clock and the clock the host's sound plays by are two, and they
+part: the guest's was the slower on one host in each of five boots, by about
+27, 85 and, in three, 40 parts in a million (**measured**, the first two by
+how its posts' waits moved, the others by its posts' times). A slower guest
+uses up what its sound starts with, and the sound breaks. A faster one adds to
+its delay. DirectSound's voice follows its device's clock ("Windows hosts:
+sound"), and from vendor/qemu `4c5883eb` PipeWire's, PulseAudio's and ALSA's
+follow theirs by the same trim (read from code: `audio/trim.h`;
+`audio_pcm_hw_held_out` in `audio/audio-mixeng-be.c`):
+- The guest's samples stay as they are until the clocks show that they part:
+  the least the voice held in the last 10 s is 4 ms under or 10 ms over the
+  sound's first, or the voice runs dry.
+- From then on the mixing engine plays that sound faster or slower by what
+  keeps the first level, at most 1000 parts in a million. Its filter delays
+  the sound 0.65 ms.
+- A recording is not corrected.
+
+**Measured** with a 26.7.2 guest on a Radeon RX 550 and PipeWire (2026-12-22):
+a steady tone of 7.6 minutes with the sound server's clock forced 100 parts in
+a million fast, then as long with it 100 slow, the last minute of each with
+the guest busy. The guest's own clock was about 40 slower, so the two were 141
+and 63 apart. Before is job `m3-max-109489`, and after is `m3-max-109612`
+(vendor/qemu `4cc6a280`, the sound code of `ec432fe8`).
+
+| | before | after |
+|---|---|---|
+| breaks, the host's clock fast | 3 | 0 |
+| the least the ring held as QEMU wrote, the same | 0 ms | 6.4 ms |
+| breaks, the host's clock slow | 0 | 0 |
+| a post's median wait in the first, third and last minute, the same | 36.9, 43.7 and 54.6 ms | 35.8, 42.8 and 33.9 ms |
+
+The correction began 41 s into the judged part with the host's clock fast, and
+165 s with it slow. On PipeWire's PulseAudio server, the same way (job
+`m3-max-109676`), no sound broke either, and the least it held was 8.5 ms. That
+server asks for sound in steps of 10.7 ms, and what QEMU reads of its level
+moves by as much. So the correction began sooner, at 31 and 49 s, and moved
+the rate by up to 25 Hz of 48,000 (0.9 cents) where the clocks needed 7 and 3.
+ALSA was not measured with the clocks forced apart.
+
+A voice starts with 15 to 22 ms in hand, by the times between the breaks
+before. So with the clocks 27 parts in a million apart a sound broke every 9
+to 13 minutes, and every 3 to 4 at 85 (computed). With the correction no limit
+was found: the unit test (`test-audio-trim`) plays an hour at 20 to 300 parts
+in a million, either way, with no break.
 
 **Measured** with the same guest and card, the voices opened again and again
 (job `m3-max-109283`, vendor/qemu `98f768ea`), on PipeWire, on PulseAudio's
