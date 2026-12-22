@@ -1383,9 +1383,8 @@ impl World {
 
     /// The GPU address of a buffer or heap over host memory a device makes, pinned at `pin` or
     /// not: a pin kept ([`World::kept_pin`]), else, for one made again
-    /// ([`made_again`](crate::core::platform::made_again)), the address it had, past which the
-    /// addresses the devices pick go on, as a driver gives none of a buffer's that lives; `None`
-    /// where the devices pick one.
+    /// ([`made_again`]), the address it had, past which the addresses the devices pick go on, as a
+    /// driver gives none of a buffer's that lives; `None` where the devices pick one.
     pub fn host_memory_va(&self, pin: Option<u64>) -> Option<u64> {
         let again = made_again::take_import();
         self.kept_pin(pin).or_else(|| {

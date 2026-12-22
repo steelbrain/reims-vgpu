@@ -16,6 +16,8 @@
 //! **A library's record** holds the library, not its bytes, which the platform's library already
 //! holds and gives back at the save ([`Library::bytes`]).
 //!
+//! [`Library::bytes`]: reims_vgpu_vulkan::core::platform::resource::Library::bytes
+//!
 //! **What each names** goes with it: the ids of the objects its create named, and the ranges of
 //! Private blocks its memory was placed in, so that the finished save can be read as a load would
 //! carry it out ([`crate::graphics::snapshot::VgpuSnapshot::whole`]). A process may give a block

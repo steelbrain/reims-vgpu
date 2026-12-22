@@ -968,10 +968,9 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     }
 
     /// The state is at the index the descriptor names, or the one a state made again had
-    /// ([`made_again`](crate::core::platform::made_again)), or the smallest free one; nil at one
-    /// made again that is not held ([`GpuDevice::hold_sampler_indices`]). Its `gpuResourceID` is
-    /// its index over a word of the kind's, as the Vulkan platform's is its index and its
-    /// descriptor's word.
+    /// ([`made_again`]), or the smallest free one; nil at one made again that is not held
+    /// ([`GpuDevice::hold_sampler_indices`]). Its `gpuResourceID` is its index over a word of the
+    /// kind's, as the Vulkan platform's is its index and its descriptor's word.
     fn new_sampler_state(
         &self,
         desc: &SamplerDesc,
