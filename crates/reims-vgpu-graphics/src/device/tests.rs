@@ -18,6 +18,7 @@ mod idle;
 mod motion;
 mod posting;
 mod redraws;
+mod resumed;
 mod stop;
 mod vt;
 

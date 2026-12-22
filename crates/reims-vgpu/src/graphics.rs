@@ -87,7 +87,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_FEATURE_COMMIT_ORDER, RGFX_FEATURE_CURSOR_COLOR, RGFX_FEATURE_DISPLAY_COLOR,
     RGFX_FEATURE_DISPLAY_POWER, RGFX_FEATURE_DISPLAY_SCALE, RGFX_FEATURE_DOORBELL_ASKS,
     RGFX_FEATURE_DOORBELL_PAGES, RGFX_FEATURE_DYNAMIC_LIBRARIES, RGFX_FEATURE_EXT_DISPLAY_RATE,
-    RGFX_FEATURE_EXT_QUEUE_COUNT, RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES,
+    RGFX_FEATURE_EXT_QUEUE_COUNT, RGFX_FEATURE_EXT_RESUMED, RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES,
     RGFX_FEATURE_EXT_STOP_REQUEST, RGFX_FEATURE_EXT_SURFACE_HOLD, RGFX_FEATURE_EXT_TEXTURE_CREATOR,
     RGFX_FEATURE_FUNCTION_POINTERS, RGFX_FEATURE_GUEST_TIMES, RGFX_FEATURE_HEAP_OVER_PAGES,
     RGFX_FEATURE_HOST_TIME, RGFX_FEATURE_ICB_SLOTS, RGFX_FEATURE_ICB_SLOTS_IN_PAGES,
@@ -1526,13 +1526,15 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // host offers a display's other rates and paces it at the one the guest sets
             // (`DISPLAY_RATE`), asks the guest to shut down where its user stops the VM
             // (`STOP_REQUEST`), makes each guest queue with the count of command buffers the
-            // guest's queue holds (`QUEUE_COUNT`), and counts textures over buffers by the
-            // creator the guest names (`TEXTURE_CREATOR`, `decode::creator`).
+            // guest's queue holds (`QUEUE_COUNT`), counts textures over buffers by the creator
+            // the guest names (`TEXTURE_CREATOR`, `decode::creator`), and tells the guest that its
+            // VM came back from a suspend (`RESUMED`).
             let features_ext = RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES
                 | RGFX_FEATURE_EXT_DISPLAY_RATE
                 | RGFX_FEATURE_EXT_STOP_REQUEST
                 | RGFX_FEATURE_EXT_QUEUE_COUNT
                 | RGFX_FEATURE_EXT_TEXTURE_CREATOR
+                | RGFX_FEATURE_EXT_RESUMED
                 | if unified_memory && decoder.surface_pages_available() {
                     RGFX_FEATURE_EXT_SURFACE_HOLD
                 } else {
@@ -2678,6 +2680,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             Self::gpu_idle(&control, Refused::load)?;
             self.device.unquiesce();
             control.decoder().post_owed(&snap.shares);
+            self.device.resumed();
             Ok(())
         })
     }

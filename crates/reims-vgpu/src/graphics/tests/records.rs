@@ -125,12 +125,18 @@ impl Machine {
 
     /// One whose guest's driver is up.
     fn booted() -> Machine {
+        Machine::booted_taking(0)
+    }
+
+    /// [`Self::booted`], the driver having taken the bits `ext` of `FEATURES_EXT`.
+    fn booted_taking(ext: u32) -> Machine {
         let machine = Machine::made(false);
         let device = &machine.device;
         device.mmio_write(
             RGFX_REG_DRIVER_FEATURES_HI.into(),
             (RGFX_FEATURE_PRIVATE_BLOCKS >> 32) as u32,
         );
+        device.mmio_write(RGFX_REG_DRIVER_FEATURES_EXT.into(), ext);
         device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
         machine
     }
@@ -606,6 +612,17 @@ fn a_save_is_refused_while_one_object_would_not_come_back() {
     vm.send(object_destroy(buffer));
     vm.settled(1);
     vm.resumed();
+}
+
+/// The guest is told that its VM came back, once a load, where its driver took `RESUMED`, so that
+/// it sets its wall clock; one whose driver did not is told nothing
+#[test]
+fn a_load_tells_a_guest_that_took_it_that_its_vm_came_back() {
+    let mut told = Machine::booted_taking(RGFX_FEATURE_EXT_RESUMED).resumed();
+    next_event(&mut told.guest, RGFX_EVT_RESUMED);
+    assert!(told.guest.quiet_for(100));
+    let mut untold = Machine::booted().resumed();
+    assert!(untold.guest.quiet_for(100));
 }
 
 /// A device whose platform takes no block again keeps no record, so its guest pays nothing for a

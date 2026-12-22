@@ -1881,12 +1881,13 @@
 // `FEATURES_EXT`, RO: feature bits 64 to 95 the host offers. The guest uses each with no take, but
 // those [`RGFX_REG_DRIVER_FEATURES_EXT`] takes ([`RGFX_FEATURE_EXT_SURFACE_HOLD`],
 // [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_STOP_REQUEST`],
-// [`RGFX_FEATURE_EXT_QUEUE_COUNT`], [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`]): a guest that sees one
-// of the others may send the messages it names, and the host carries out nothing else for a guest
-// that does, so a guest that never reads it gets the wire it had before. It reads
-// [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`], [`RGFX_FEATURE_EXT_SURFACE_HOLD`],
-// [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_STOP_REQUEST`],
-// [`RGFX_FEATURE_EXT_QUEUE_COUNT`] and [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`] where the host offers
+// [`RGFX_FEATURE_EXT_QUEUE_COUNT`], [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`],
+// [`RGFX_FEATURE_EXT_RESUMED`]): a guest that sees one of the others may send the messages it
+// names, and the host carries out nothing else for a guest that does, so a guest that never reads
+// it gets the wire it had before. It reads [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`],
+// [`RGFX_FEATURE_EXT_SURFACE_HOLD`], [`RGFX_FEATURE_EXT_DISPLAY_RATE`],
+// [`RGFX_FEATURE_EXT_STOP_REQUEST`], [`RGFX_FEATURE_EXT_QUEUE_COUNT`],
+// [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`] and [`RGFX_FEATURE_EXT_RESUMED`] where the host offers
 // them; 0 from a host older than it, as at any offset a host does not know. A write is ignored.
 // Bit 1 is offered by no host: hosts built before the hold word left the block's header offered
 // `SURFACE_HOLD` there, with the word in the header, and kexts built before it take it; a write of
@@ -1896,12 +1897,12 @@
 // `DRIVER_FEATURES_EXT`, RW: the feature bits 64 to 95 the guest's driver took of those
 // `FEATURES_EXT` offers that are taken ([`RGFX_FEATURE_EXT_SURFACE_HOLD`],
 // [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_STOP_REQUEST`],
-// [`RGFX_FEATURE_EXT_QUEUE_COUNT`], [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`]). A write takes the bits
-// written that `FEATURES_EXT` offers and that are taken, and a read answers the bits taken.
-// As at `DRIVER_FEATURES_LO`, a write while `STATUS` reads [`RGFX_STATUS_DRIVER_READY`] is
-// ignored, and a reset clears it. A guest that never writes it (the option ROM, a kext built
-// before it) gets the wire it had before; a host older than it reads 0 there and ignores a
-// write, as at any offset it does not know.
+// [`RGFX_FEATURE_EXT_QUEUE_COUNT`], [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`],
+// [`RGFX_FEATURE_EXT_RESUMED`]). A write takes the bits written that `FEATURES_EXT` offers and
+// that are taken, and a read answers the bits taken. As at `DRIVER_FEATURES_LO`, a write while
+// `STATUS` reads [`RGFX_STATUS_DRIVER_READY`] is ignored, and a reset clears it. A guest that
+// never writes it (the option ROM, a kext built before it) gets the wire it had before; a host
+// older than it reads 0 there and ignores a write, as at any offset it does not know.
 #define RGFX_REG_DRIVER_FEATURES_EXT 92
 
 // `FEATURES_EXT` bit 0, feature bit 64, `SHARED_TEXTURE_NAMES`: ring 0 carries
@@ -2044,6 +2045,15 @@
 // `TEXTURE_DID_MODIFY_DATA` for a texture of more than one level alone, as before. Every host
 // offers it; both kexts take it.
 #define RGFX_FEATURE_EXT_TEXTURE_CREATOR (1 << 7)
+
+// `FEATURES_EXT` bit 8, feature bit 72, `RESUMED`, taken in [`RGFX_REG_DRIVER_FEATURES_EXT`].
+// Where the guest took it, the host tells it with [`RGFX_EVT_RESUMED`] on the control completion
+// ring that its VM was suspended and has come back in another process of the host's: the guest's
+// time counter went on from where the VM was saved, so its wall clock is behind by the time in
+// between, and its driver sets it from the machine's clock, as at a wake from sleep. The host
+// posts it once a load, before the guest runs. A guest that does not take it is told nothing.
+// Every host offers it; the x86-64 kext takes it, and the arm64e kext does not.
+#define RGFX_FEATURE_EXT_RESUMED (1 << 8)
 
 // A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
 // and the accelerator registered for it.
@@ -2345,6 +2355,10 @@
 // Event `STOP_REQUEST` ([`RgfxStopRequest`]), sent only to a guest that took
 // [`RGFX_FEATURE_EXT_STOP_REQUEST`]: the host asks the guest to shut down.
 #define RGFX_EVT_STOP_REQUEST 264
+
+// Event `RESUMED` ([`RgfxResumed`]), sent only to a guest that took
+// [`RGFX_FEATURE_EXT_RESUMED`]: its VM was suspended and has come back.
+#define RGFX_EVT_RESUMED 265
 
 // `COMPLETE`'s status: the command was done.
 #define RGFX_STATUS_OK 0
@@ -8322,6 +8336,13 @@ typedef struct {
   // `1 + chunk * RGFX_RESOURCE_ID_SMALL_CHUNK` and up.
   uint32_t chunk;
 } RgfxResourceIdChunk;
+
+// `RESUMED`: the guest's VM was suspended and has come back ([`RGFX_FEATURE_EXT_RESUMED`]). The
+// header is the whole message.
+typedef struct {
+  // [`RGFX_EVT_RESUMED`], `seqno` 0.
+  RgfxMsgHeader header;
+} RgfxResumed;
 
 // A ring's header, at the start of the ring: each field in a 64-byte line of its own, so the
 // producer's and the consumer's writes never share a cache line.

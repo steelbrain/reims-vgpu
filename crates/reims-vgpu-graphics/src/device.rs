@@ -415,7 +415,8 @@ pub(crate) const TAKEN_EXT_FEATURES: u32 = RGFX_FEATURE_EXT_SURFACE_HOLD
     | RGFX_FEATURE_EXT_DISPLAY_CONNECT
     | RGFX_FEATURE_EXT_STOP_REQUEST
     | RGFX_FEATURE_EXT_QUEUE_COUNT
-    | RGFX_FEATURE_EXT_TEXTURE_CREATOR;
+    | RGFX_FEATURE_EXT_TEXTURE_CREATOR
+    | RGFX_FEATURE_EXT_RESUMED;
 
 /// The feature bits whose meaning the host knows, which a `DRIVER_FEATURES` write may take:
 /// `RGFX_FEATURE_*`, bits 0 to 9 and 11 to 63.
@@ -2569,6 +2570,22 @@ impl Device {
             "the host asked the guest to shut down (STOP_REQUEST)"
         );
         true
+    }
+
+    /// Tells the guest that its VM was suspended and has come back
+    /// ([`RGFX_FEATURE_EXT_RESUMED`]): posts one `RESUMED` onto the control completion ring where
+    /// the guest's driver took the bit and has started, and nothing where it did not. A load's
+    /// call, once the device runs again. Waits for nothing.
+    pub fn resumed(&self) {
+        let shared = &self.shared;
+        let epoch = shared.epoch.load(Ordering::Acquire);
+        if !shared.started() || !shared.driver_took_ext(RGFX_FEATURE_EXT_RESUMED) {
+            return;
+        }
+        let event = RgfxResumed {
+            header: event_header(RGFX_EVT_RESUMED),
+        };
+        shared.post_unwaiting(&sized(&event), epoch);
     }
 
     /// The region's scanouts' tail, which the host maps into the guest as BAR 5

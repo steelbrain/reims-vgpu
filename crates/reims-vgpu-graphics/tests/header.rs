@@ -63,6 +63,8 @@ CHECK(RGFX_EVT_POINTER_LOOK == 0x107 && sizeof(RgfxPointerLook) == 24);
 CHECK(offsetof(RgfxPointerLook, display) == 16);
 CHECK(RGFX_EVT_STOP_REQUEST == 0x108 && sizeof(RgfxStopRequest) == 16);
 CHECK(RGFX_FEATURE_EXT_STOP_REQUEST == (1u << 5));
+CHECK(RGFX_EVT_RESUMED == 0x109 && sizeof(RgfxResumed) == 16);
+CHECK(RGFX_FEATURE_EXT_RESUMED == (1u << 8));
 CHECK(offsetof(RgfxScroll, fine_up) == 24);
 CHECK(RGFX_FEATURE_VT_MESSAGES == (1ULL << 52));
 CHECK(RGFX_CMD_VT_MESSAGE == 0x2fa);
