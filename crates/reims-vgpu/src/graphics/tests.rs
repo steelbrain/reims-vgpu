@@ -19060,7 +19060,7 @@ fn a_snapshot_load_is_refused_where_another_gpu_driver_or_build_saved_it() {
     let made = platform.call_log().sels_since(mark);
     assert!(!made.iter().any(|sel| sel.starts_with("new")), "{made:?}");
     assert!(!loader.device.is_quiesced());
-    let said = "snapshot load refused: the VM was suspended on another graphics card (Card A;";
+    let said = "snapshot load refused: the VM was suspended on other graphics (Card A;";
     assert_eq!(
         lines.iter().filter(|line| line.starts_with(said)).count(),
         1,

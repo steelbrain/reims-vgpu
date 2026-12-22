@@ -453,7 +453,7 @@ pub trait BlockSource: Send + Sync {
     /// captured block again at its GPU address. Err: why, for a user, where this source takes no
     /// block again (the GPU's driver cannot, or is not trusted to), whose captures are all `None`.
     fn replay_identity(&self) -> Result<ReplayIdentity, String> {
-        Err(replay_identity::no_replay(0))
+        Err(replay_identity::no_replay(""))
     }
 
     /// Returns capture/replay metadata for a live block, if supported.

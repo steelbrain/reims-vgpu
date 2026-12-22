@@ -197,7 +197,7 @@ VM keeps the QEMU it started with across an update.
 `reims-ctl suspend` writes a running x86-64 VM's memory to its directory, readable by you alone, and
 ends it. The next `reims-ctl start` brings it back as it was, its open apps and unsaved documents
 with it. It works on Linux with an AMD GPU; where it can't save a VM it says why, and the VM runs on.
-The saved state comes back only on the same graphics card and driver, so start the VM again before
+The saved state comes back only on the same graphics and driver, so start the VM again before
 you update this computer's graphics driver. If it's too late for that, `reims-ctl start mac
 --discard-suspended` boots the VM fresh, and what was unsaved in its open apps is lost. An update of
 reims-vgpu doesn't matter: the VM keeps the version it was suspended with until its next boot.

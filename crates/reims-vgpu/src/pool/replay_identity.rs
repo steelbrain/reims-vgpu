@@ -30,8 +30,8 @@ impl ReplayIdentity {
             "the VM was suspended by another version of reims-vgpu".to_owned()
         } else if card != now {
             format!(
-                "the VM was suspended on another graphics card ({card}; this one is {now}): start \
-                 it again on that card"
+                "the VM was suspended on other graphics ({card}; this computer's are now {now}): \
+                 start it again on those"
             )
         } else if self.registry_id != here.registry_id {
             format!(
@@ -52,16 +52,19 @@ impl ReplayIdentity {
     }
 }
 
-/// Why a VM on a GPU of PCI vendor `vendor`, whose driver gives no memory again at its address,
-/// cannot be suspended.
-pub(crate) fn no_replay(vendor: u32) -> String {
-    let card = match vendor {
-        0x10de => "an NVIDIA graphics card",
-        0x8086 => "an Intel graphics card",
-        0x1002 => "an AMD graphics card",
-        _ => "this graphics card",
+/// Why a VM cannot be suspended on the GPU `card`, by the name its driver gives it, if any, which
+/// gives no memory again at its address: the same words for a graphics card and for graphics built
+/// into the processor.
+pub(crate) fn no_replay(card: &str) -> String {
+    let card = if card.is_empty() {
+        String::new()
+    } else {
+        format!(", {card}")
     };
-    format!("the VM can't be suspended on {card}: its driver can't restore the graphics memory")
+    format!(
+        "the VM can't be suspended on this computer's graphics{card}: their driver can't restore \
+         graphics memory"
+    )
 }
 
 #[cfg(test)]
@@ -107,8 +110,8 @@ mod tests {
         here.card = "Card B".to_owned();
         assert_eq!(
             said(&here),
-            "the VM was suspended on another graphics card (Card A; this one is Card B): start it \
-             again on that card"
+            "the VM was suspended on other graphics (Card A; this computer's are now Card B): \
+             start it again on those"
         );
         here.build = "def".to_owned();
         assert_eq!(
@@ -117,15 +120,19 @@ mod tests {
         );
     }
 
-    /// A card that takes no memory again is named by its maker, and any other by none
+    /// Graphics that take no memory again are named as their driver names them, and by no maker
+    /// where it gives no name
     #[test]
-    fn a_refusal_names_the_cards_maker() {
+    fn a_refusal_names_the_graphics_as_their_driver_does() {
         assert_eq!(
-            no_replay(0x10de),
-            "the VM can't be suspended on an NVIDIA graphics card: its driver can't restore the \
+            no_replay("NVIDIA GeForce RTX 2080"),
+            "the VM can't be suspended on this computer's graphics, NVIDIA GeForce RTX 2080: \
+             their driver can't restore graphics memory"
+        );
+        assert_eq!(
+            no_replay(""),
+            "the VM can't be suspended on this computer's graphics: their driver can't restore \
              graphics memory"
         );
-        assert!(no_replay(0x8086).contains("on an Intel graphics card:"));
-        assert!(no_replay(0x5143).contains("on this graphics card:"));
     }
 }

@@ -185,7 +185,7 @@ impl BlockSource for RtBlocks {
     fn replay_identity(&self) -> Result<ReplayIdentity, String> {
         let (rt, facts) = (self.device.rt(), self.device.facts());
         if !rt.buffer_device_address_capture_replay() || !takes_imports_again(rt) {
-            return Err(no_replay(facts.vendor_id));
+            return Err(no_replay(&facts.name));
         }
         let build = reims_vgpu_vulkan::stamp::commit();
         let mut bytes = rt.replay_identity();
