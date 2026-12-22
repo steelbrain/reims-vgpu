@@ -36,13 +36,13 @@ const OVER_ROWS: u32 = 16;
 /// The bytes of the region the guest wrote its blocks' runs in, by their offset.
 const RUNS: (u64, usize) = (SURFACE_BLOCK, SURFACE_BLOCK_SIZE as usize);
 
-/// A `TEXTURE_FROM_BUFFER` of [`OVER`] at resource id `resource_id` over the whole of the Managed
-/// buffer, of storage `Managed` as its buffer.
-fn texture_over_managed(resource_id: u64) -> Vec<u8> {
+/// A `TEXTURE_FROM_BUFFER` of [`OVER`] at resource id `resource_id` over the whole of the buffer
+/// [`MANAGED`], of storage mode `storage` as its buffer.
+fn texture_over(resource_id: u64, storage: u32) -> Vec<u8> {
     let message = texture_from_buffer(OVER, resource_id, MANAGED);
     let (mut create, _) = RgfxTextureFromBuffer::read_from_prefix(&message).unwrap();
     create.desc.height = OVER_ROWS;
-    create.desc.options = 1 << 4;
+    create.desc.options = storage << 4;
     create.as_bytes().to_vec()
 }
 
@@ -249,7 +249,8 @@ impl Vm {
 /// the resumed guest names and no other, and the one it never wrote takes the CPU's whole, as
 /// before the save. What the GPU wrote through the texture over the Managed buffer, which nothing
 /// had read, is in both after the load. Where the driver gives no import of the guest's pages back
-/// at its address, the Shared buffer over them, whose address nothing holds, comes back at any.
+/// at its address, two Shared buffers over them, whose addresses nothing holds, come back at any,
+/// with the texture over one.
 /// Nothing is checked on a device that gives no address again, where no VM is suspended.
 #[test]
 fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
@@ -321,9 +322,17 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
     } else {
         block + 0x2000
     };
-    vm.send(managed_buffer(MANAGED, SHARED, at));
+    // The guest places a Managed buffer that is one copy at its bytes' address, which it asks for:
+    // no save is made then where the import does not come back there. Another Shared buffer over
+    // the pages takes its place.
+    let elsewhere = at_copy && !takes_imports;
+    if elsewhere {
+        vm.send(buffer_over_pages(MANAGED, LENGTH));
+    } else {
+        vm.send(managed_buffer(MANAGED, SHARED, at));
+    }
     vm.send(texture_create(TEXTURE, 1));
-    vm.send(texture_over_managed(2));
+    vm.send(texture_over(2, u32::from(!elsewhere)));
     if !at_copy {
         vm.send(managed_buffer(UNWRITTEN, SHARED, block + 0x4000));
     }
@@ -342,7 +351,9 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
     );
     assert_eq!(one, at_copy);
     cpu()[0x40..0x50].fill(0x44);
-    vm.send(modified_range(MANAGED, 0x40));
+    if !elsewhere {
+        vm.send(modified_range(MANAGED, 0x40));
+    }
     if !one {
         vm.send(modified_range(UNWRITTEN, 0x40));
     }
@@ -364,10 +375,17 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
     texels[16 * 256..24 * 256].fill(0x55);
     let kept = |vm: &Vm| {
         let [private, shared, managed] = vm.addresses();
-        [private, shared.filter(|_| takes_imports), managed]
+        if elsewhere {
+            assert_eq!(shared, managed, "both start the pages' view");
+        }
+        [
+            private,
+            shared.filter(|_| takes_imports),
+            managed.filter(|_| !elsewhere),
+        ]
     };
     let addresses = kept(&vm);
-    assert_eq!(addresses[2], Some(at));
+    assert_eq!(addresses[2], (!elsewhere).then_some(at));
     for _ in 0..2 {
         vm = vm.resumed(&ram);
         assert_eq!(kept(&vm), addresses);
@@ -389,7 +407,9 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
         managed[0x200..0x210].fill(0x77);
     }
     cpu()[0x40..0x50].fill(0x66);
-    vm.send(modified_range(MANAGED, 0x40));
+    if !elsewhere {
+        vm.send(modified_range(MANAGED, 0x40));
+    }
     if !one {
         vm.send(modified_range(UNWRITTEN, 0x40));
     }
