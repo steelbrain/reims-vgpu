@@ -72,6 +72,10 @@ pub fn before_an_update(vm: &Vm) -> String {
     )
 }
 
+/// The graphics device's property that says why a save asked now would be refused, "" where it
+/// would not.
+const SNAPSHOT_REFUSAL: &str = "snapshot-refusal";
+
 /// How long QEMU has to answer QMP while it saves or loads: it answers nothing while the device
 /// writes or reads the GPU's memory, gigabytes of it on a slow disk.
 const QMP_WAIT: Duration = Duration::from_secs(900);
@@ -239,6 +243,7 @@ pub fn suspend(
              lets it run on"
         );
     }
+    refuse_now(&mut q, name)?;
     let tsc_frequency = tsc_frequency(&mut q)?;
     for left in [PART, USED] {
         let _ = std::fs::remove_dir_all(vm.dir.join(left));
@@ -374,6 +379,34 @@ fn tsc_frequency(q: &mut Qmp) -> Result<u64> {
     Ok(q.execute("qom-get", Some(at))?.as_u64().unwrap_or(0))
 }
 
+/// Refuses, before a file is written, a USB device is taken out or the guest is paused, what QEMU
+/// would refuse as it began to save the VM `name`: a device that holds a migration up (one of the
+/// host's passed through), and what its graphics device says of a save asked now. The device asks
+/// again as the save begins, as the guest runs on until then. A QEMU from before the property
+/// says it there alone.
+fn refuse_now(q: &mut Qmp, name: &str) -> Result<()> {
+    let state = q.execute("query-migrate", None)?;
+    if let Some(why) = state["blocked-reasons"][0].as_str() {
+        return Err(runs_on_for(name, &device_s(why, name)));
+    }
+    let at = json!({ "path": crate::logs::DISPLAY_PATH, "property": SNAPSHOT_REFUSAL });
+    let said = q.execute("qom-get", Some(at)).unwrap_or_default();
+    match said.as_str().unwrap_or_default() {
+        "" => Ok(()),
+        why => Err(runs_on_for(name, &why.replace("the VM", name))),
+    }
+}
+
+/// What a user is told of a suspend refused or failed for `why`, whose VM `name` runs on. The
+/// device's refusals can be whole sentences: "NAME can't be suspended on ...".
+fn runs_on_for(name: &str, why: &str) -> anyhow::Error {
+    if why.starts_with(&format!("{name} can't be suspended")) {
+        anyhow!("{why}. {name} runs on")
+    } else {
+        anyhow!("{name} was not suspended, and runs on: {why}")
+    }
+}
+
 /// Whether QEMU writes the VM's state now.
 fn migrating(q: &mut Qmp) -> Result<bool> {
     let state = q.execute("query-migrate", None)?;
@@ -384,8 +417,12 @@ fn migrating(q: &mut Qmp) -> Result<bool> {
 /// Why QEMU did not save or load the VM `name`, from `query-migrate`'s answer `s`: the graphics
 /// device's own words, without QEMU's before them, where it is the device that refused.
 fn reason(s: &serde_json::Value, name: &str) -> String {
+    device_s(s["error-desc"].as_str().unwrap_or("QEMU gave no reason"), name)
+}
+
+/// `said`, or what the graphics device said in it, of the VM `name`.
+fn device_s(said: &str, name: &str) -> String {
     const DEVICE: &str = "reims-graphics-pci: ";
-    let said = s["error-desc"].as_str().unwrap_or("QEMU gave no reason");
     match said.rfind(DEVICE) {
         Some(at) => said[at + DEVICE.len()..].replace("the VM", name),
         None => said.to_string(),
@@ -414,15 +451,7 @@ fn save(
     };
     let _ = std::fs::remove_dir_all(&part);
     match q.execute("cont", None) {
-        // The device's refusals are whole sentences: "NAME can't be suspended on ...".
-        Ok(_)
-            if why
-                .to_string()
-                .starts_with(&format!("{name} can't be suspended")) =>
-        {
-            Err(anyhow!("{why}. {name} runs on"))
-        }
-        Ok(_) => Err(anyhow!("{name} was not suspended, and runs on: {why:#}")),
+        Ok(_) => Err(runs_on_for(name, &format!("{why:#}"))),
         Err(e) => Err(anyhow!(
             "{name} was not suspended: {why:#}. It is paused, and did not run on ({e:#}): \
              reims-ctl resume {name} tries again"

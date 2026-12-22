@@ -660,7 +660,10 @@ is its transport:
   notifier asks the library for these refusals at the migration's setup
   (`rvg_graphics_device_snapshot_check`), before it quiesces the device and
   before QEMU writes any of the guest's RAM, so the migration fails there and
-  the guest runs on; the save asks every refusal again. Each refusal's reason
+  the guest runs on; the save asks every refusal again. The device's
+  `snapshot-refusal` property answers the same question at any time, "" where a
+  save would go ahead, and reims-ctl's suspend reads it before it writes a file,
+  takes a USB device out or pauses the guest. Each refusal's reason
   is the migration's error (`error-desc` of `query-migrate`), at every ask;
   the library's `snapshot refused` log line comes once a process for each
   kind. A finished save is read as a load would carry it out before it says

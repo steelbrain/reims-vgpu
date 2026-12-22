@@ -167,9 +167,9 @@ fn a_suspend_that_fails_lets_the_guest_run_on() {
     let answers = [
         ("No space", "t was not suspended, and runs on: No space"),
         (
-            "Save failed: reims-graphics-pci: the VM can't be suspended on an NVIDIA graphics \
-             card: its driver can't restore the graphics memory",
-            "t can't be suspended on an NVIDIA graphics card: its driver can't restore the \
+            "Save failed: reims-graphics-pci: the VM can't be suspended on this computer's \
+             graphics: their driver can't restore graphics memory",
+            "t can't be suspended on this computer's graphics: their driver can't restore \
              graphics memory. t runs on",
         ),
         (
@@ -186,6 +186,47 @@ fn a_suspend_that_fails_lets_the_guest_run_on() {
         assert!(!saved(&vm));
         assert!(!vm.dir.join(PART).exists());
     }
+}
+
+/// What QEMU or its graphics device would refuse as a save begins is refused before anything of
+/// it: no command changes the VM, and a QEMU without the device's property goes on to the save
+#[test]
+fn a_refusal_known_before_the_save_changes_nothing() {
+    let asked = |tag: &str, blocked: Value, device: Result<Value, String>| {
+        let fake = Fake::new(tag, move |command, args| match command {
+            "query-migrate" => Some(Ok(blocked.clone())),
+            "qom-get" => {
+                assert_eq!(args["path"], crate::logs::DISPLAY_PATH);
+                assert_eq!(args["property"], SNAPSHOT_REFUSAL);
+                Some(device.clone())
+            }
+            _ => None,
+        });
+        let answer = refuse_now(&mut fake.connect(), "t").map_err(|e| format!("{e:#}"));
+        let said = fake.said();
+        assert!(
+            said.iter().all(|c| c == "query-migrate" || c == "qom-get"),
+            "{said:?}"
+        );
+        answer
+    };
+    let why = "the VM can't be suspended on this computer's graphics: their driver can't restore \
+               graphics memory";
+    assert_eq!(
+        asked("sus-now-device", json!({}), Ok(json!(why))),
+        Err(format!("{}. t runs on", why.replace("the VM", "t")))
+    );
+    let blocked = json!({ "blocked-reasons": ["0000:01:00.0: VFIO migration is not supported"] });
+    assert_eq!(
+        asked("sus-now-blocked", blocked, Ok(json!(""))),
+        Err(
+            "t was not suspended, and runs on: 0000:01:00.0: VFIO migration is not supported"
+                .to_owned()
+        )
+    );
+    assert_eq!(asked("sus-now-none", json!({}), Ok(json!(""))), Ok(()));
+    let old = Err("Property 'reims-graphics-pci.snapshot-refusal' not found".to_owned());
+    assert_eq!(asked("sus-now-old", json!({}), old), Ok(()));
 }
 
 /// Every file below `dir` with its bytes and its time of last change.
@@ -356,7 +397,7 @@ fn a_state_is_loaded_once_and_a_failed_load_keeps_it() {
     answer.unwrap();
     let s = open(&vm).unwrap();
 
-    let why = "the VM was suspended on another graphics card (A; this one is B)";
+    let why = "the VM was suspended on other graphics (A; this computer's are now B)";
     let desc = format!("error while loading state: reims-graphics-pci: {why}");
     let why = why.replace("the VM", "t");
     let status = json!({ "status": "failed", "error-desc": desc });
