@@ -694,8 +694,8 @@ impl Askable {
 }
 
 /// The most command buffers a queue may hold made and not completed for its next to be answered
-/// on a doorbell's thread ([`Decoders::answer_at_doorbell`]), and for a buffer to be cut into
-/// parts (`super::split`): Metal's `commandBuffer`, and the Vulkan platform's, wait while a queue
+/// on a doorbell's thread ([`Decoders::answer_at_doorbell`]), for a buffer to be cut into parts
+/// (`super::split`), and for an early copy behind one of its buffers ([`OnQueue::place`]): Metal's `commandBuffer`, and the Vulkan platform's, wait while a queue
 /// holds its `maxCommandBufferCount`, which for a guest's queue is the guest's count and this
 /// many more (`super::host_queue_count`), and a buffer leaves the count as its completion handler
 /// ends, which may come before the platform lets its place go.
@@ -754,6 +754,32 @@ impl Drop for InFlight {
             self.out.fetch_sub(1, Ordering::AcqRel);
         }
         self.count.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// A guest's queue, for command buffers of the host's own on it behind one of the guest's, and its
+/// counts ([`InFlight`]).
+pub(super) struct OnQueue<'a, P: Platform> {
+    pub(super) queue: &'a P::CommandQueue,
+    in_flight: Arc<AtomicUsize>,
+    out: Arc<AtomicUsize>,
+}
+
+impl<'a, P: Platform> OnQueue<'a, P> {
+    /// `queue`, which holds the command buffer whose place is `beside`.
+    pub(super) fn new(queue: &'a P::CommandQueue, beside: &InFlight) -> OnQueue<'a, P> {
+        OnQueue {
+            queue,
+            in_flight: Arc::clone(&beside.count),
+            out: Arc::clone(&beside.out),
+        }
+    }
+
+    /// A place for one command buffer more, whose make then waits for none; `None` where the
+    /// queue holds [`TAKE_IN_FLIGHT_MAX`] already.
+    pub(super) fn place(&self) -> Option<InFlight> {
+        (self.in_flight.load(Ordering::Acquire) < TAKE_IN_FLIGHT_MAX)
+            .then(|| InFlight::new(&self.in_flight, &self.out))
     }
 }
 
@@ -2728,6 +2754,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         // ([`GraphicsDecoder::failed`]).
         self.failed.take().max(failure).fail::<P>(&cb);
         self.name_firsts();
+        let on = (queue.as_ref()).map(|queue| OnQueue::new(queue, &in_flight));
         let commit = || {
             if let Some(submission) = submission {
                 cb.add_submission_handler(ON, submission)?;
@@ -2768,14 +2795,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                 uses.saw_shapes_written(self.shapes_written.borrow_mut().drain(..));
                 uses.saw_named(self.shapes_named.borrow_mut().drain(..));
                 uses.saw_over_cache(self.over_caches.borrow_mut().drain(..));
-                self.surface_caches.finish(
-                    device,
-                    queue_obj_id,
-                    queue.as_ref(),
-                    &cb,
-                    uses,
-                    commit,
-                )?
+                self.surface_caches
+                    .finish(device, queue_obj_id, on, &cb, uses, commit)?
             }
             None => commit()?,
         }

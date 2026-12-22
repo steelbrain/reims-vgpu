@@ -229,7 +229,12 @@
 //!   waits for it on the GPU, on the cache's own event ([`Caches`]): no begin of a buffer, no
 //!   present and no ring-0 copy waits on the CPU for another queue's walk. Each copy's command
 //!   buffer is encoded under the caches' lock and committed once the lock is let go of, in the
-//!   order encoded, so the transfer event's values are signalled in order ([`Commits`]).
+//!   order encoded, so the transfer event's values are signalled in order ([`Commits`]). The
+//!   fills made under one hold of the lock that wait for nothing on the GPU go in one command
+//!   buffer, each signalling its own value: a first use after a load of a snapshot, or a
+//!   recovery of the device, fills every cache at once. No make of a command buffer under the
+//!   lock waits for a place in its queue ([`NO_MOST`], `cmdbuf::OnQueue::place`), as what gives
+//!   one back may need the lock.
 //! - **Releases' pace.** A release's copy into the pages waits for its turn ([`ReleasePace`]):
 //!   until the last release's copy has landed, and as long again as that copy held the GPU has
 //!   passed, so a burst of releases leaves the GPU to other work between its copies and takes at
@@ -321,8 +326,8 @@
 //!   runs the platform refuses makes the view there and then, the copy goes through it, and the
 //!   cache copies through it from then on: what a command buffer wrote of the cache reaches the
 //!   pages all the same. The runtime orders a copy by runs against nothing made over the view's
-//!   mapping of the pages, so the two never share a command buffer: each copy has a transfer
-//!   command buffer of its own, and a refused copy by runs encodes nothing in it.
+//!   mapping of the pages, so the two never share a command buffer: each copy by runs has a
+//!   transfer command buffer of its own, and a refused one encodes nothing in it.
 //!
 //! - **Staged copies.** On a platform whose imports of the host's memory may cost each of its
 //!   submissions while they live (`ApiPlatform::STAGED_SURFACE_COPIES`, set at the device's make,
@@ -658,6 +663,7 @@ use reims_vgpu_vulkan::core::sync::{
 };
 use reims_vgpu_vulkan::rt_platform::RestoreFence;
 
+use super::cmdbuf::OnQueue;
 use super::refusing;
 use super::surface_order::Marks;
 use super::surface_pages::{PagesRefusal, SurfaceView, Unmade, buffer_over};
@@ -3273,7 +3279,16 @@ impl CarriedPages {
     }
 }
 
-/// The host's transfer queue, on which every copy runs, and the event its fills signal.
+/// The `maxCommandBufferCount` of the caches' own queues ([`Transfer`]): one no make reaches, as
+/// 2^32 command buffers take more memory than a host has, at over a KiB each. A queue's
+/// `commandBuffer` waits while it holds its count, made and not completed. The caches make theirs
+/// under their lock, and commit them once it is let go of ([`Commits`]); a command buffer in
+/// flight may need the lock too, in a handler, before those behind it complete. So a make that
+/// waited there might wait for good, with the lock held.
+const NO_MOST: u32 = u32::MAX;
+
+/// The host's transfer queue, on which every copy runs, and the event its fills signal. Each
+/// queue holds any number of command buffers ([`NO_MOST`]).
 struct Transfer<P: Platform> {
     /// Unshared ([`new_command_queue_unshared`]): a present of a surface waits for its fill, and
     /// a frame drawn from a cache for the fill before it ([`FillWait`]).
@@ -3300,7 +3315,8 @@ impl<P: Platform> Transfer<P> {
     /// A transfer queue and its event, its fills telling `hook`; `None` where the platform makes
     /// either not.
     fn new(device: &P::Device, hook: &Arc<OnceLock<FillHook>>) -> RaiseResult<Option<Self>> {
-        let Some(queue) = device.new_command_queue_unshared() else {
+        let unshared = || device.new_command_queue_unshared_with_max_command_buffer_count(NO_MOST);
+        let Some(queue) = unshared() else {
             return Ok(None);
         };
         let Some(event) = device.new_event(ON)? else {
@@ -3308,9 +3324,9 @@ impl<P: Platform> Transfer<P> {
         };
         Ok(Some(Transfer {
             queue,
-            read_back: device.new_command_queue(),
+            read_back: device.new_command_queue_with_max_command_buffer_count(NO_MOST),
             event,
-            rounds: device.new_command_queue_unshared(),
+            rounds: unshared(),
             signalled: 0,
             fills: Arc::new(Fills {
                 done: AtomicU64::new(0),
@@ -3735,6 +3751,10 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     /// The transfer queue's command buffers encoded whole under the caches' lock and not yet
     /// committed, in the order encoded: committed once the lock is let go of ([`Commits`]).
     owed_commits: Vec<P::CommandBuffer>,
+    /// The index in [`Self::owed_commits`] of the last command buffer of fills that wait for
+    /// nothing on the GPU: while it is the last of them all, the next such fill is encoded in it
+    /// ([`Self::fill`]).
+    fills_in: Option<usize>,
     /// The staged copies' reads of their pages owed, made once the lock is let go of
     /// ([`OwedRead`]).
     owed_reads: OwedReads<P>,
@@ -4251,6 +4271,7 @@ impl<P: Platform> SurfaceCaches<P> {
             by_block: HashMap::default(),
             transfer: None,
             owed_commits: Vec::new(),
+            fills_in: None,
             owed_reads: OwedReads {
                 owed: Vec::new(),
                 by_block: HashMap::default(),
@@ -7848,12 +7869,12 @@ impl<P: Platform> SurfaceCaches<P> {
         &mut self,
         device: &P::Device,
         queue: u64,
-        on: Option<&P::CommandQueue>,
+        on: Option<OnQueue<'_, P>>,
         counts: &[Count],
     ) -> RaiseResult<()> {
         // The copies' queue, the end event they signal, and the writer's end it waits for there.
-        let (copies_on, signals) = match on {
-            Some(on) => (on, queue),
+        let (copies_on, signals) = match &on {
+            Some(on) => (on.queue, queue),
             None => match self.transfer.as_ref().and_then(|t| t.read_back.as_ref()) {
                 Some(read_back) => (read_back, READ_BACK),
                 None => return Ok(()),
@@ -7892,6 +7913,13 @@ impl<P: Platform> SurfaceCaches<P> {
             if matches!(cache.pages, Some(CachePages::Copied(_)) | None) {
                 continue;
             }
+            // None on the writer's own queue where its count leaves no room for one, so its make
+            // waits for no place under the lock: the download that follows copies.
+            let place = match on.as_ref().map(OnQueue::place) {
+                Some(None) => continue,
+                Some(place) => place,
+                None => None,
+            };
             // The buffer's memory first, as for every copy through it ("Deferred memory").
             let Some(cb) = (copies_on.command_buffer(ON)?)
                 .filter(|_| cache.copy_through(MemoryFor::EarlyCopy))
@@ -7966,6 +7994,7 @@ impl<P: Platform> SurfaceCaches<P> {
             let held = (
                 cache.device.clone_ref(),
                 view.map(|pages| pages.clone_ref()),
+                place,
             );
             cb.add_completed_handler(ON, Box::new(move |_: CompletedInfo| drop(held)))?;
             // The queue's next end value, the queue's once the buffer is committed.
@@ -8041,9 +8070,25 @@ impl<P: Platform> SurfaceCaches<P> {
         // ("Straight fills"); else the buffer's memory first, as for every copy through it
         // ("Deferred memory").
         let straight = self.shaped && cache.fills_straight(self.spares.piece);
-        let Some(cb) = transfer.queue.command_buffer(ON)? else {
-            self.fill_not_made(block, WHAT, "no command buffer");
-            return Ok(None);
+        // One that waits for nothing goes in the command buffer of the one before it under this
+        // lock, where nothing else was made since: a first use after a load, or a recovery, fills
+        // every cache at once. One that waits has its own, as in a shared one its wait would hold
+        // back the end of the fills before it; so has a copy by runs (the module doc, "By runs or
+        // by a view").
+        let by_runs = matches!(cache.pages, Some(CachePages::Runs { .. }));
+        let alone = by_runs || signal.is_some() || waits_for_users(&self.ends, cache);
+        let shared = (self.fills_in)
+            .filter(|at| !alone && at + 1 == self.owed_commits.len())
+            .and_then(|at| Some((at, self.owed_commits.get(at)?.clone_ref())));
+        let (at, cb) = match shared {
+            Some((at, cb)) => (Some(at), cb),
+            None => match transfer.queue.command_buffer(ON)? {
+                Some(cb) => (None, cb),
+                None => {
+                    self.fill_not_made(block, WHAT, "no command buffer");
+                    return Ok(None);
+                }
+            },
         };
         if !straight && !cache.copy_through(MemoryFor::Fill) {
             self.failed = Failure::OutOfMemory;
@@ -8099,18 +8144,26 @@ impl<P: Platform> SurfaceCaches<P> {
         cb.encode_signal(Some(EventRef::Event(&transfer.event)), value)?;
         signal_after::<P>(&cb, signal.as_ref())?;
         let fills = Arc::clone(&transfer.fills);
-        let gpu = Arc::clone(&self.copy_gpu);
+        // The GPU's time of a shared command buffer is counted once, by its first fill.
+        let gpu = at.is_none().then(|| Arc::clone(&self.copy_gpu));
         // Told as the platform sees the fill done, with no handler thread woken between: the
         // presents and decodes waiting for it go on then.
         cb.add_completion_seen_handler(
             ON,
             Box::new(move |info: CompletedInfo| {
-                CopyGpu::add(&gpu.fills, info.gpu_times_ns);
+                if let Some(gpu) = gpu {
+                    CopyGpu::add(&gpu.fills, info.gpu_times_ns);
+                }
                 fills.finished(value)
             }),
         )?;
-        let at = self.owed_commits.len();
-        self.owed_commits.push(cb);
+        let at = at.unwrap_or_else(|| {
+            self.owed_commits.push(cb);
+            self.owed_commits.len() - 1
+        });
+        if !alone {
+            self.fills_in = Some(at);
+        }
         self.owed_reads.owe(block, Some(at), read);
         if signal.is_some() {
             self.signal_with = None;
@@ -10651,6 +10704,7 @@ impl<P: Platform> Locked<'_, P> {
             self.give_back(left);
         }
         let owed = std::mem::take(&mut self.owed_commits);
+        self.fills_in = None;
         let reads = std::mem::take(&mut self.owed_reads.owed);
         // Each command buffer goes with what its commit waits for, its staged copies' reads.
         let owed = (owed.into_iter().enumerate())
@@ -12413,11 +12467,11 @@ impl<P: Platform> Caches<P> {
     /// finished, and only this queue's finish moves the queue's end value. A writer of the block
     /// begun meanwhile on another queue counts a second write, so the block takes no early copy
     /// and its download copies it, as where that writer began before the buffer's commit.
-    pub(crate) fn finish(
+    pub(super) fn finish(
         &self,
         device: &P::Device,
         queue: u64,
-        on: Option<&P::CommandQueue>,
+        on: Option<OnQueue<'_, P>>,
         cb: &P::CommandBuffer,
         mut uses: Uses<P>,
         commit: impl FnOnce() -> RaiseResult<()>,
@@ -13694,6 +13748,15 @@ fn note_fill_waits<P: Platform>(
         users,
         out,
     };
+}
+
+/// Whether [`wait_for_users`] has a command buffer wait for anything on the GPU.
+fn waits_for_users<P: Platform>(
+    ends: &HashMap<u64, (P::SharedEvent, u64)>,
+    cache: &SurfaceCache<P>,
+) -> bool {
+    let out = (cache.out.as_ref()).is_some_and(|out| out.own.is_some() && !out.landing.landed());
+    out || cache.users.keys().any(|queue| ends.contains_key(queue))
 }
 
 /// Makes `cb` wait for the latest command buffer of each queue that used `cache`; how many it
@@ -15784,6 +15847,7 @@ pub(super) mod tests {
         RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_DEFERRED, RgfxMsgHeader, RgfxObjectDestroy,
         RgfxPageRun, RgfxQueueCreate, RgfxSurfacePages, RgfxSurfacePagesLayout,
     };
+    use reims_vgpu_vulkan::core::platform::device::METAL_MAX_COMMAND_BUFFER_COUNT;
     use reims_vgpu_vulkan::core::platform::values::PagesInPlace;
     use reims_vgpu_vulkan::core::testkit::FakePlatform;
     use reims_vgpu_vulkan::core::testkit::calllog::{Arg, Call};
@@ -15793,6 +15857,7 @@ pub(super) mod tests {
     use reims_vgpu_vulkan::core::testkit::script::HeldCall;
     use zerocopy::IntoBytes;
 
+    use super::super::cmdbuf::{InFlight, TAKE_IN_FLIGHT_MAX};
     use super::super::surface_pages::tests::{BLOCK, RAM, Rig, rig};
     use super::super::{DecodeError, no_raise};
     use super::*;
@@ -16349,6 +16414,134 @@ pub(super) mod tests {
             "filled once"
         );
         assert_eq!(r.dec.caches().counts().made_fills, 1);
+    }
+
+    /// More surfaces than a queue of Metal's default count holds command buffers.
+    const MANY: u64 = METAL_MAX_COMMAND_BUFFER_COUNT as u64 + 1;
+
+    /// A rig of [`MANY`] cached blocks, a page each, with command queues 1 and 2; the blocks.
+    fn many_cached() -> (Rig, Vec<u64>) {
+        let mut r = rig(MANY);
+        let page = r.page;
+        let blocks: Vec<u64> = (0..MANY).map(|i| BLOCK + i * 0x3000).collect();
+        for (i, &block) in (0..).zip(&blocks) {
+            assert_eq!(r.pages_cached(block, &[(i, 1)], page, true), RGFX_STATUS_OK);
+        }
+        queues(&mut r);
+        (r, blocks)
+    }
+
+    /// The guest's command buffer of `calls` waits on the GPU for every fill of them, each made in
+    /// a command buffer committed before it; and how many command buffers the fills took.
+    fn fills_before_the_guests(calls: &[Call]) -> usize {
+        let commits: Vec<_> = calls.iter().filter(|c| c.sel == "commit").collect();
+        let guests = commits.last().expect("the guest's").obj;
+        let waited: Vec<_> = (calls.iter())
+            .filter(|c| c.obj == guests)
+            .cloned()
+            .collect();
+        let waited = events(&waited, WAIT);
+        let fills: Vec<_> = (calls.iter())
+            .filter(|c| c.obj != guests)
+            .cloned()
+            .collect();
+        for fill in events(&fills, SIGNAL) {
+            assert!(waited.contains(&fill), "the buffer waits for {fill:?}");
+        }
+        commits.len() - 1
+    }
+
+    /// The first command buffer of work in a context with more new caches than a queue holds
+    /// command buffers, as after a load of a snapshot, which makes every cache again owing its
+    /// first fill, fills them all, waits for no place in the transfer queue with the caches' lock
+    /// held, and waits on the GPU for each fill, all of them in one command buffer committed
+    /// before it
+    #[test]
+    fn work_that_reaches_more_new_caches_than_a_queue_holds_fills_them_all() {
+        let (mut r, blocks) = many_cached();
+        let caches = Arc::clone(&r.dec.surface_caches);
+        for &block in &blocks {
+            caches.buffer_made(&r.device, block, None).unwrap();
+        }
+        let mark = r.p.call_log().mark();
+        assert_eq!(r.dec.decode(&r.device, &blit_work(0x100)).unwrap(), Ok(()));
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(copies(&calls).len(), blocks.len());
+        assert_eq!(caches.lock().counts.made_fills, MANY);
+        assert_eq!(fills_before_the_guests(&calls), 1);
+        r.p.world().complete_all(CompleteOn::Caller);
+    }
+
+    /// The first begin past a recovery of the device fills every cache again, more of them than a
+    /// queue holds command buffers, and waits for no place in the transfer queue
+    #[test]
+    fn a_recovery_fills_more_caches_than_a_queue_holds_command_buffers() {
+        let (mut r, blocks) = many_cached();
+        let uses: Vec<_> = blocks.iter().map(|&block| (block, 1, false)).collect();
+        for (cb, some) in (0x200..).zip(uses.chunks(16)) {
+            use_surfaces(&mut r, 1, cb, some);
+            r.p.world().complete_all(CompleteOn::Caller);
+        }
+        r.p.world().recover();
+        let mark = r.p.call_log().mark();
+        assert_eq!(r.dec.decode(&r.device, &blit_work(0x102)).unwrap(), Ok(()));
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(copies(&calls).len(), blocks.len());
+        let commits = calls.iter().filter(|c| c.sel == "commit").count();
+        assert_eq!(commits, 2, "the fills' one command buffer, and the guest's");
+        r.p.world().complete_all(CompleteOn::Caller);
+    }
+
+    /// A command buffer that uses more surfaces the CPU wrote than a queue holds command buffers
+    /// has each filled before it; where a command buffer of another queue still uses each, each
+    /// fill waits for that one alone, in a command buffer of its own, so none holds back the end
+    /// of another
+    #[test]
+    fn a_buffer_of_more_surfaces_than_a_queue_holds_fills_them_all() {
+        let (mut r, blocks) = many_cached();
+        let uses =
+            |generation| -> Vec<_> { blocks.iter().map(|&b| (b, generation, false)).collect() };
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x100, &uses(1));
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(copies(&calls).len(), blocks.len());
+        assert_eq!(fills_before_the_guests(&calls), 1, "none waits: one buffer");
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 2, 0x101, &uses(2));
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(copies(&calls).len(), blocks.len());
+        assert_eq!(fills_before_the_guests(&calls), blocks.len(), "each waits");
+        r.p.world().complete_all(CompleteOn::Caller);
+    }
+
+    /// The finish of a command buffer that writes more surfaces than a queue holds command
+    /// buffers, each asked for a download meanwhile, makes every copy out, and waits for no place
+    /// in the transfer queue
+    #[test]
+    fn a_finish_copies_out_more_caches_than_a_queue_holds_command_buffers() {
+        let (r, blocks) = many_cached();
+        let caches = Arc::clone(&r.dec.surface_caches);
+        let queue = r.device.new_command_queue().unwrap();
+        let writer = queue.command_buffer(ON).unwrap().unwrap();
+        let writes: Vec<_> = (blocks.iter())
+            .map(|&block| RgfxOpSurfaceUse {
+                flags: RGFX_SURFACE_USE_WRITES,
+                ..reading(block, 0)[0]
+            })
+            .collect();
+        let (_, uses) = caches
+            .before(&r.device, &writer, &writes, &NO_REACH)
+            .unwrap();
+        let asked: Vec<_> = blocks.iter().map(|&block| download(&r, block)).collect();
+        let answered = || asked.iter().filter(|a| a.load(Ordering::SeqCst)).count();
+        assert_eq!(answered(), 0, "behind the writer");
+        caches
+            .finish(&r.device, 1, None, &writer, uses.unwrap(), || {
+                writer.commit(ON)
+            })
+            .unwrap();
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert_eq!(answered(), blocks.len());
     }
 
     /// A command buffer of work that names no use, begun while no cache owes its first fill,
@@ -17868,20 +18061,27 @@ pub(super) mod tests {
 
     /// The transfer queue is made with the first command queue, once, and unshared: a present of
     /// a surface waits for its fill. The read-back queue is made with it, plain, and the queue of
-    /// the long copies' later rounds, unshared, each of Metal's default count, where the guest's
-    /// queues are made with theirs. The fills make no queue
+    /// the long copies' later rounds, unshared, each of a count no make reaches ([`NO_MOST`]),
+    /// where the guest's queues are made with theirs. The fills make no queue
     #[test]
     fn the_transfer_queue_is_made_unshared_with_the_first_queue() {
-        use reims_vgpu_vulkan::core::testkit::impls::device::{COUNTED_QUEUE, UNSHARED_QUEUE};
+        use reims_vgpu_vulkan::core::testkit::impls::device::{
+            COUNTED_QUEUE, UNSHARED_QUEUE_WITH_COUNT,
+        };
         let mut r = cached();
-        let (unshared, plain, guests) = (
-            r.p.call_log().count(UNSHARED_QUEUE),
-            r.p.call_log().count("newCommandQueue"),
-            r.p.call_log().count(COUNTED_QUEUE),
-        );
+        let made = |r: &Rig| {
+            let calls = r.p.call_log().since(0);
+            let of = |sel: &str| -> Vec<bool> {
+                (calls.iter().filter(|c| c.sel == sel))
+                    .map(|c| c.args[0].as_u64() == Some(u64::from(NO_MOST)))
+                    .collect()
+            };
+            (of(UNSHARED_QUEUE_WITH_COUNT), of(COUNTED_QUEUE))
+        };
+        let queues = made(&r);
         assert_eq!(
-            (unshared, plain, guests),
-            (2, 1, 2),
+            queues,
+            (vec![true, true], vec![false, true, false]),
             "made with queue 1, the read-back queue, with the rounds' queue, beside queues 1 and 2"
         );
         let mark = r.p.call_log().mark();
@@ -17894,9 +18094,7 @@ pub(super) mod tests {
             2,
             "a second fill"
         );
-        assert_eq!(r.p.call_log().count(UNSHARED_QUEUE), unshared);
-        assert_eq!(r.p.call_log().count("newCommandQueue"), plain);
-        assert_eq!(r.p.call_log().count(COUNTED_QUEUE), guests);
+        assert_eq!(made(&r), queues, "the fills made no queue");
     }
 
     /// A queue's end event is made with the queue, so its first command buffer that uses a cache
@@ -18431,8 +18629,9 @@ pub(super) mod tests {
             !waits && reading_uses.is_some(),
             "begun before the copies were made"
         );
+        let on = OnQueue::new(&queue, &beside(0));
         (r.dec.surface_caches)
-            .finish(&r.device, 1, Some(&queue), &writer, uses.unwrap(), || {
+            .finish(&r.device, 1, Some(on), &writer, uses.unwrap(), || {
                 writer.commit(ON)
             })
             .unwrap();
@@ -26043,6 +26242,16 @@ pub(super) mod tests {
     /// finished on the caches as the decoder does one that holds a video encoder: its queue is
     /// handed to [`Caches::finish`], for the early copies behind it.
     fn decode_into(r: &Rig, id: u64, queue: &Queue) {
+        decode_beside(r, id, queue, 0);
+    }
+
+    /// The place of a command buffer on a queue that holds `held` others.
+    fn beside(held: usize) -> InFlight {
+        InFlight::new(&Arc::new(held.into()), &Arc::default())
+    }
+
+    /// [`decode_into`], its queue holding `held` command buffers beside it.
+    fn decode_beside(r: &Rig, id: u64, queue: &Queue, held: usize) {
         let cb = queue.command_buffer(ON).unwrap().unwrap();
         let writes = [RgfxOpSurfaceUse {
             flags: RGFX_SURFACE_USE_WRITES,
@@ -26050,10 +26259,34 @@ pub(super) mod tests {
         }];
         let caches = &r.dec.surface_caches;
         let (_, uses) = caches.before(&r.device, &cb, &writes, &NO_REACH).unwrap();
-        (caches.finish(&r.device, id, Some(queue), &cb, uses.unwrap(), || {
+        let on = OnQueue::new(queue, &beside(held));
+        (caches.finish(&r.device, id, Some(on), &cb, uses.unwrap(), || {
             cb.commit(ON)
         }))
         .unwrap();
+    }
+
+    /// An early copy takes a place on the writer's queue only while the queue holds room for the
+    /// host's own command buffers: past it none is made, as its make would wait for the guest's
+    /// buffers with the caches' lock held, and the download that follows copies
+    #[test]
+    fn a_full_queue_takes_no_early_copy() {
+        let r = cached();
+        let queue = r.device.new_command_queue().unwrap();
+        decode_then_lock(&r, 7, &queue);
+        for (held, early) in [(TAKE_IN_FLIGHT_MAX, 0), (0, 1)] {
+            let before = r.dec.caches().counts().early;
+            decode_beside(&r, 7, &queue, held);
+            assert_eq!(
+                r.dec.caches().counts().early - before,
+                early,
+                "behind {held}"
+            );
+            r.p.world().complete_all(CompleteOn::Caller);
+            let done = download(&r, BLOCK);
+            r.p.world().complete_all(CompleteOn::Caller);
+            assert!(done.load(Ordering::SeqCst), "behind {held}");
+        }
     }
 
     /// [`decode_into`], its completion, then a download: whether that was answered once done,

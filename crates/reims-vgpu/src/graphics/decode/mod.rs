@@ -10380,13 +10380,13 @@ mod tests {
     /// each stored under its id, and then its surface timeline and its device caches' end event,
     /// the first queue's followed by the caches' transfer queue, unshared, and its event, their
     /// read-back queue, plain, the queue of their long copies' later rounds, unshared, and the
-    /// read-back's end event, the host's own queues each of Metal's default count. A queue the
+    /// read-back's end event, the caches' queues each of a count no make reaches. A queue the
     /// platform makes nothing of, either way, is refused, and stores and makes nothing more.
     #[test]
     fn an_unshared_queue_create_makes_the_platforms_unshared_queue() {
         use reims_vgpu_graphics::wire::{RGFX_QUEUE_QUIET_SCHEDULED, RGFX_QUEUE_UNSHARED};
         use reims_vgpu_vulkan::core::testkit::impls::device::{
-            COUNTED_QUEUE, UNSHARED_QUEUE, UNSHARED_QUEUE_WITH_COUNT,
+            COUNTED_QUEUE, UNSHARED_QUEUE_WITH_COUNT,
         };
 
         let p = Arc::new(FakePlatform::new());
@@ -10414,10 +10414,10 @@ mod tests {
         let unshared = Some(RGFX_QUEUE_UNSHARED);
         let mut first = made(UNSHARED_QUEUE_WITH_COUNT);
         first.extend([
-            UNSHARED_QUEUE,
+            UNSHARED_QUEUE_WITH_COUNT,
             "newEvent",
-            "newCommandQueue",
-            UNSHARED_QUEUE,
+            COUNTED_QUEUE,
+            UNSHARED_QUEUE_WITH_COUNT,
             "newSharedEvent",
         ]);
         assert_eq!(decode(&mut dec, &create(1, unshared)), (Ok(()), first));
