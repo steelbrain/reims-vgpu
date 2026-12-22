@@ -8,21 +8,36 @@
 //   bytes   plane 1's bytes, under a read-only lock of the surface
 // and, once every surface's cases ran, after kWait seconds in which nothing names a surface:
 //   again   `read` and `bytes` once more, of the last alpha each surface was given
+// and, after kWait seconds more, with a second set of surfaces of the same sizes made, cleared to
+// another colour and alpha, and kept:
+//   beside others   `read` and `bytes` of the first set once more
 // The host keeps an image of a surface for 10 s after its last texture went
 // (surface_cache/shapes.rs, UNREFERENCED_FOR), so `read`, right after `write`, may be served from
-// that image and hold where the surface's bytes do not; `again` waits it out. An alpha of 0 says
-// nothing of bytes that were 0 before it, so the last alpha is not 0.
+// that image and hold where the surface's bytes do not; `again` waits it out. An image made then
+// may lie in the memory the last one gave back and still hold its alpha, which `beside others`
+// rules out: the second set's images take that memory first. An alpha of 0 says nothing of bytes
+// that were 0 before it, so the last alpha is not 0.
+//
+// The last surface is the control, "held": a view of it lives throughout, so its image never goes
+// and its reads hold whatever becomes of the others'.
 //
 //   xr10_probe      runs every case; prints a line a case and FAIL for each check that does not
 //                   hold, and exits 0 where all hold
+//   xr10_probe -w   also draws each surface over a checker as it is read after `write`, `again` and
+//                   `beside others`, and then shows the drawings in a window for kShow seconds: a
+//                   row a surface, the control last, and a column a time. The last alpha is 255,
+//                   so a cell is one solid colour, and the checker shows wherever the alpha read
+//                   is less. Needs the logged-in user's session
 //
 // For an arm64 guest or an Apple-silicon Mac: the x86 Macs' Metal ends the process at the format.
 // Build on a Mac, never on the guest:
 //   xcrun clang -arch arm64 -mmacosx-version-min=14.0 -fobjc-arc -O2 -Wall -Wextra -Werror \
-//       xr10_probe.m -framework Foundation -framework Metal -framework IOSurface -o xr10_probe
-#import <Foundation/Foundation.h>
+//       xr10_probe.m -framework AppKit -framework Metal -framework IOSurface \
+//       -framework QuartzCore -o xr10_probe
+#import <AppKit/AppKit.h>
 #import <IOSurface/IOSurfaceRef.h>
 #import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -31,6 +46,8 @@
 static const MTLPixelFormat kXR10TwoPlane = (MTLPixelFormat)550;
 static const uint32_t kSurfaceFormat = 'b3a8';
 static const unsigned kWait = 12;
+static const unsigned kShow = 120;
+enum { kTimes = 3, kCellWidth = 400, kCellHeight = 200, kGap = 16, kMargin = 40 };
 static int g_failures;
 
 static bool check(bool ok, const char *what)
@@ -191,8 +208,115 @@ static void readCase(id<MTLCommandQueue> q, id<MTLComputePipelineState> kernel, 
 	check(bytes == w * h, "every byte of the alpha plane is the cleared alpha");
 }
 
-int main(void)
+// Draws the surface, through a texture and view of its own, over a checker into the sheet's cell
+// of `row` and `column`: its colour where its alpha is 1, the checker where it is 0.
+static void drawCell(id<MTLCommandQueue> q, id<MTLRenderPipelineState> cell, IOSurfaceRef s,
+                     id<MTLTexture> sheet, size_t row, size_t column)
 {
+	id<MTLTexture> view = newViewOf(q.device, s);
+	if (!view)
+		return;
+	MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+	rp.colorAttachments[0].texture = sheet;
+	rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+	rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+	id<MTLCommandBuffer> cb = [q commandBuffer];
+	id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
+	[e setRenderPipelineState:cell];
+	[e setViewport:(MTLViewport){column * (kCellWidth + kGap), row * (kCellHeight + kGap),
+	                             kCellWidth, kCellHeight, 0, 1}];
+	[e setFragmentTexture:view atIndex:0];
+	[e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+	[e endEncoding];
+	finish(cb);
+}
+
+static id<MTLRenderPipelineState> cellPipeline(id<MTLDevice> device, id<MTLLibrary> library)
+{
+	MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+	d.vertexFunction = [library newFunctionWithName:@"corner"];
+	d.fragmentFunction = [library newFunctionWithName:@"overChecker"];
+	d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+	return d.vertexFunction && d.fragmentFunction
+	           ? [device newRenderPipelineStateWithDescriptor:d error:NULL]
+	           : nil;
+}
+
+static id<MTLTexture> makeSheet(id<MTLCommandQueue> q, size_t rows)
+{
+	MTLTextureDescriptor *d = [MTLTextureDescriptor
+	    texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+	                                 width:kTimes * (kCellWidth + kGap) - kGap
+	                                height:rows * (kCellHeight + kGap) - kGap
+	                             mipmapped:NO];
+	d.usage = MTLTextureUsageRenderTarget;
+	d.storageMode = MTLStorageModePrivate;
+	id<MTLTexture> sheet = [q.device newTextureWithDescriptor:d];
+	if (!sheet)
+		return nil;
+	MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+	rp.colorAttachments[0].texture = sheet;
+	rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+	rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+	rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+	id<MTLCommandBuffer> cb = [q commandBuffer];
+	[[cb renderCommandEncoderWithDescriptor:rp] endEncoding];
+	return finish(cb) ? sheet : nil;
+}
+
+// Shows the sheet, its columns' times above it, for kShow seconds.
+static void showSheet(id<MTLCommandQueue> q, id<MTLTexture> sheet)
+{
+	static NSString *const times[kTimes] = {@"right after the write", @"12 seconds later",
+	                                        @"12 more, beside other surfaces"};
+	[NSApplication sharedApplication];
+	[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+	[NSApp finishLaunching];
+	const NSRect frame = NSMakeRect(0, 0, sheet.width, sheet.height + kMargin);
+	NSWindow *window = [[NSWindow alloc] initWithContentRect:frame
+	                                               styleMask:NSWindowStyleMaskTitled
+	                                                 backing:NSBackingStoreBuffered
+	                                                   defer:NO];
+	window.releasedWhenClosed = NO;
+	window.title = @"xr10_probe: solid: alpha kept, checker: alpha lost; last row: held";
+	window.level = NSStatusWindowLevel; // over the Dock
+	CAMetalLayer *layer = [CAMetalLayer layer];
+	layer.device = q.device;
+	layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+	layer.framebufferOnly = NO;
+	layer.drawableSize = CGSizeMake(sheet.width, sheet.height);
+	NSView *picture = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, sheet.width, sheet.height)];
+	picture.layer = layer;
+	picture.wantsLayer = YES;
+	[window.contentView addSubview:picture];
+	for (size_t i = 0; i < kTimes; i++) {
+		NSTextField *label = [NSTextField labelWithString:times[i]];
+		label.font = [NSFont systemFontOfSize:18];
+		label.frame = NSMakeRect(i * (kCellWidth + kGap) + 8, sheet.height + 6, kCellWidth - 8, 26);
+		[window.contentView addSubview:label];
+	}
+	[window center];
+	[window makeKeyAndOrderFront:nil];
+	[NSApp activateIgnoringOtherApps:YES];
+	[NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:2]];
+	id<CAMetalDrawable> drawable = [layer nextDrawable];
+	if (!check(drawable != nil, "the window's drawable is made"))
+		return;
+	id<MTLCommandBuffer> cb = [q commandBuffer];
+	id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
+	[e copyFromTexture:sheet toTexture:drawable.texture];
+	[e endEncoding];
+	[cb presentDrawable:drawable];
+	if (!finish(cb))
+		return;
+	[NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:3]];
+	printf("xr10_probe: window up\n");
+	[NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:kShow]];
+}
+
+int main(int argc, char **argv)
+{
+	const bool show = argc > 1 && strcmp(argv[1], "-w") == 0;
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	@autoreleasepool {
 		id<MTLDevice> device = MTLCreateSystemDefaultDevice();
@@ -209,6 +333,17 @@ int main(void)
 		                          "                   device float4 *out [[buffer(0)]],\n"
 		                          "                   uint2 at [[thread_position_in_grid]])\n"
 		                          "{ out[at.y * t.get_width() + at.x] = t.read(at); }\n"
+		                          "struct Corner { float4 at [[position]]; float2 uv; };\n"
+		                          "vertex Corner corner(uint i [[vertex_id]])\n"
+		                          "{ float2 uv = float2(i & 1, i >> 1);\n"
+		                          "  return {float4(uv.x * 2 - 1, 1 - uv.y * 2, 0, 1), uv}; }\n"
+		                          "fragment float4 overChecker(Corner in [[stage_in]],\n"
+		                          "    texture2d<float> t [[texture(0)]])\n"
+		                          "{ uint2 square = uint2(in.at.xy) / 20;\n"
+		                          "  float3 under = (square.x + square.y) & 1 ? float3(0.95, 0.3, 0.2)\n"
+		                          "                                           : float3(1, 0.95, 0.8);\n"
+		                          "  float4 over = t.sample(sampler(filter::nearest), in.uv);\n"
+		                          "  return float4(mix(under, over.rgb, over.a), 1); }\n"
 		                 options:nil
 		                   error:&error];
 		id<MTLFunction> function = [library newFunctionWithName:@"texels"];
@@ -218,15 +353,26 @@ int main(void)
 			// The surface's own bytes still say what the pass stored: the cases go on.
 			printf("xr10_probe: no kernel, so no texel is read back\n");
 		}
-		static const size_t sizes[][2] = {{64, 64}, {200, 120}, {1024, 640}};
+		static const size_t sizes[][2] = {{64, 64}, {200, 120}, {1024, 640}, {1024, 640}};
 		static const uint8_t alphas[] = {255, 0, 128, 255};
-		enum { kSizes = sizeof sizes / sizeof *sizes, kAlphas = sizeof alphas };
+		enum { kSizes = sizeof sizes / sizeof *sizes, kHeld = kSizes - 1, kAlphas = sizeof alphas };
+		__attribute__((objc_precise_lifetime)) id<MTLTexture> held = nil;
 		float c[4] = {0.25f, 0.5f, 0.75f, 0};
-		IOSurfaceRef surfaces[kSizes];
+		const float other[4] = {0.1f, 0.6f, 0.2f, 64 / 255.0f};
+		IOSurfaceRef surfaces[kSizes], others[kSizes] = {NULL};
+		id<MTLRenderPipelineState> cell = show && library ? cellPipeline(device, library) : nil;
+		id<MTLTexture> sheet = cell ? makeSheet(q, kSizes) : nil;
+		if (show)
+			check(sheet != nil, "the drawing's pipeline and sheet are made");
 		for (size_t i = 0; i < kSizes; i++) {
 			surfaces[i] = makeSurface(sizes[i][0], sizes[i][1]);
 			if (!check(surfaces[i] != NULL, "the surface is made"))
 				continue;
+			if (i == kHeld) {
+				@autoreleasepool {
+					held = newViewOf(device, surfaces[i]);
+				}
+			}
 			for (size_t a = 0; a < kAlphas; a++) {
 				bool cleared;
 				c[3] = alphas[a] / 255.0f;
@@ -234,16 +380,48 @@ int main(void)
 					cleared = clearTo(q, surfaces[i], c);
 				}
 				if (cleared)
-					readCase(q, kernel, surfaces[i], c, alphas[a], "");
+					readCase(q, kernel, surfaces[i], c, alphas[a],
+					         i == kHeld ? " held" : "");
+			}
+			if (sheet) {
+				@autoreleasepool {
+					drawCell(q, cell, surfaces[i], sheet, i, 0);
+				}
 			}
 		}
-		sleep(kWait);
-		for (size_t i = 0; i < kSizes; i++) {
-			if (!surfaces[i])
-				continue;
-			readCase(q, kernel, surfaces[i], c, alphas[kAlphas - 1], " again");
-			CFRelease(surfaces[i]);
+		for (size_t time = 1; time < kTimes; time++) {
+			const bool beside = time == 2;
+			sleep(kWait);
+			for (size_t i = 0; beside && i < kHeld; i++) {
+				others[i] = makeSurface(sizes[i][0], sizes[i][1]);
+				if (!check(others[i] != NULL, "the other surface is made"))
+					continue;
+				@autoreleasepool {
+					clearTo(q, others[i], other);
+				}
+			}
+			for (size_t i = 0; i < kSizes; i++) {
+				if (!surfaces[i])
+					continue;
+				const char *when = beside ? " beside others" : " again";
+				if (i == kHeld)
+					when = beside ? " held, beside others" : " held, again";
+				readCase(q, kernel, surfaces[i], c, alphas[kAlphas - 1], when);
+				if (sheet) {
+					@autoreleasepool {
+						drawCell(q, cell, surfaces[i], sheet, i, time);
+					}
+				}
+			}
 		}
+		for (size_t i = 0; i < kSizes; i++) {
+			if (surfaces[i])
+				CFRelease(surfaces[i]);
+			if (others[i])
+				CFRelease(others[i]);
+		}
+		if (sheet)
+			showSheet(q, sheet);
 	}
 	printf("xr10_probe: %s, %d checks failed\n", g_failures ? "RED" : "OK", g_failures);
 	return g_failures != 0;
