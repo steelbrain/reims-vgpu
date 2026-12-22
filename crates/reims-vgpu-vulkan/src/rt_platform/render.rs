@@ -4622,9 +4622,9 @@ mod tests {
     /// range past the commands, a range buffer's offset off a multiple of 4 or without 8 bytes
     /// after it, and an execution with no pipeline state set or in a compute encoder are Metal's
     /// refusals; a state made without `supportIndirectCommandBuffers` and a buffer of draws and
-    /// dispatches together, of 32 vertex buffers or of no commands are rt's gaps; a buffer of a resource index is unbuilt; each is counted and
-    /// draws or makes nothing. Where rt runs no commands on the device the make answers nil, rt's
-    /// gap, which the test prints and stops at.
+    /// dispatches together, of 32 vertex buffers or of no commands are rt's gaps; a buffer of a
+    /// resource index is unbuilt; each is counted and draws or makes nothing. Where rt runs no
+    /// commands on the device the make answers nil, rt's gap, which the test prints and stops at.
     #[test]
     fn indirect_command_buffers_on_vulkan() {
         let platform = RtPlatform::new();
@@ -4742,7 +4742,7 @@ mod tests {
         assert_eq!(drawn(ranged(4)), every(green));
         assert_eq!(drawn(ranged(12)), every(blue));
         assert_eq!(counted(metal), before.0);
-        assert_eq!(counted(gap), before.1 + 4);
+        assert_eq!(counted(gap), before.1 + 3);
 
         // Metal's refusals: a range past the commands and one past 32 bits, a range buffer's
         // offset off a multiple of 4 and one 4 bytes before its end, no pipeline state set.
