@@ -22,10 +22,12 @@
  * reads the name once a device, at the first kernel of any kind, and chooses the products' kernels
  * and the convolutions' by that one answer (both measured: macOS 27.0.1).
  *
- * Not on macOS 11, whose MPS keeps the name as it is: under a name of no vendor it asks for image
- * convolution kernels that the bundle refuses (RgfxInvalidLocationError), and ends the process.
- * Ten of the eleven Vision requests tried died of it. Under the name as it is all eleven were
- * right, and so were MPSNDArray's products (measured: macOS 11.7.11 on a Radeon 780M host).
+ * Not on macOS 11, whose MPS keeps the name as it is: under a name of no vendor its MPS gives 0 for
+ * the constant that places an image convolution's second group of textures (macOS 27's gives 64), so
+ * two textures share a location, which the bundle refuses (RgfxInvalidLocationError), and MPS ends
+ * the process. Twelve of the thirteen Vision requests tried died of it. Under the name as it is all
+ * thirteen passed, and products were as right as under the other, in half and in float (measured:
+ * macOS 11.7.11 on a Radeon 780M host).
  * kRgfxMpsNameFirstDarwin is the oldest release the name of no vendor was measured right on.
  */
 
