@@ -1670,7 +1670,10 @@ fn a_save_is_refused_while_one_object_would_not_come_back() {
     made.unwrap().refuse_contents();
     let why = vm.refused();
     assert!(why.contains("1 GPU object(s) (1 texture)"), "{why}");
-    assert!(why.ends_with(": 1 whose contents the platform does not give"), "{why}");
+    assert!(
+        why.ends_with(": 1 whose contents the platform does not give"),
+        "{why}"
+    );
     vm.send(object_destroy(texture));
     vm.send(private_buffer_at(buffer, BASE - 0x1_0000, 0x1000));
     vm.settled(1);

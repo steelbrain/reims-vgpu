@@ -260,7 +260,10 @@ fn a_refusal_that_can_pass_is_asked_again() {
     assert_eq!(tried(Some(later), false, &[memory]), (2, 0, true));
     assert_eq!(tried(Some(Instant::now()), false, &[memory]), (1, 0, false));
     assert_eq!(tried(None, true, &[memory]), (1, 0, false));
-    assert_eq!(tried(None, false, &["a video is playing", memory]), (1, 0, false));
+    assert_eq!(
+        tried(None, false, &["a video is playing", memory]),
+        (1, 0, false)
+    );
 }
 
 /// Every file below `dir` with its bytes and its time of last change.
