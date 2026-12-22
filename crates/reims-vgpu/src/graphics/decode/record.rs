@@ -34,6 +34,10 @@
 //! buffer of two copies has a third the platform keeps in step by the buffer's own events alone,
 //! which a load does not replay, so it refuses the save.
 //!
+//! **An indirect command buffer or a visible function table** lies in a block of the host's own,
+//! which the save writes and the load takes again ([`super::object_blocks`]); its bytes are the
+//! object's commands or entries, whoever wrote them.
+//!
 //! **An object over an IOSurface** lies over its block's device cache, which a load gives the
 //! block again from the `SURFACE_PAGES` that named it (`super::surface_cache::saved`): the
 //! surface's bytes are the pages', or the save's own of a block with none, so the object is made
@@ -58,6 +62,8 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_TEXTURE_VIEW, RgfxMsgHeader, RgfxObjectDestroy, RgfxPageRun, RgfxSharedTextureCreate,
     RgfxSharedTextureImport, RgfxSurfacePages,
 };
+use reims_vgpu_vulkan::core::platform::function_table::VisibleFunctionTable as _;
+use reims_vgpu_vulkan::core::platform::icb::IndirectCommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::made_again::Number;
 use reims_vgpu_vulkan::core::platform::resource::{
     Buffer as _, ComputePipeline as _, Heap as _, Library as _, RenderPipeline as _, SamplerState,
@@ -270,8 +276,8 @@ pub(super) fn is_create(kind: u32) -> bool {
 }
 
 /// The numbers the guest read of `entry`'s object that the platform picked, which an object made
-/// again has to answer: a buffer's or heap's GPU address, a texture's `gpuResourceID`, a sampler
-/// state's `gpuResourceID` and resource index, and a pipeline state's `uniqueIdentifier`. 0 where
+/// again has to answer: a buffer's or heap's GPU address, a texture's, an indirect command
+/// buffer's or a visible function table's `gpuResourceID`, a sampler state's `gpuResourceID` and resource index, and a pipeline state's `uniqueIdentifier`. 0 where
 /// there is none, and for a buffer over an IOSurface, whose address the guest is not told.
 pub(super) fn numbers<P: Platform>(entry: &Entry<P>) -> [u64; 2] {
     match &entry.handle {
@@ -280,6 +286,8 @@ pub(super) fn numbers<P: Platform>(entry: &Entry<P>) -> [u64; 2] {
         ObjHandle::Heap(heap) => [heap.gpu_address(), 0],
         ObjHandle::Texture(texture) => [texture.gpu_resource_id(), 0],
         ObjHandle::Sampler(sampler) => [sampler.gpu_resource_id(), sampler.resource_index()],
+        ObjHandle::Icb(icb) => [icb.gpu_resource_id(), 0],
+        ObjHandle::FunctionTable(table) => [table.gpu_resource_id(), 0],
         ObjHandle::RenderPipeline(pipeline) => [pipeline.guest_unique_identifier(), 0],
         ObjHandle::ComputePipeline(pipeline) => [pipeline.guest_unique_identifier(), 0],
         _ => [0, 0],
@@ -374,7 +382,11 @@ fn again<P: Platform>(entry: &Entry<P>, imports: &Imports) -> Again {
             // a device cache where a VM can be suspended.
             entry.place.is_none() && texture.contents().is_ok()
         }
-        ObjHandle::Icb(_) | ObjHandle::VideoSession(_) | ObjHandle::FunctionTable(_) => false,
+        // One in the platform's own memory is made again nowhere the guest can find it.
+        ObjHandle::Icb(_) | ObjHandle::FunctionTable(_) => {
+            (entry.own_block.as_ref()).is_some_and(|block| block.capture().is_some())
+        }
+        ObjHandle::VideoSession(_) => false,
     };
     if !kept || entry.record.as_ref().is_none_or(|r| r.lacks().is_some()) {
         return Again::No;
@@ -411,8 +423,13 @@ pub(crate) enum Holds {
 }
 
 impl<P: Platform> GraphicsDecoder<P> {
-    /// Keeps a record of each object made from now on (the module's docs).
+    /// Keeps a record of each object made from now on (the module's docs), and gives each that the
+    /// guest picks no place for a block of its own ([`super::object_blocks`]). After
+    /// [`Self::set_private_blocks`], whose source the blocks are of.
     pub(crate) fn keep_records(&self) {
+        if let Some(blocks) = self.shared.private.get().and_then(|p| p.object_blocks()) {
+            let _ = self.shared.object_blocks.set(blocks);
+        }
         self.shared.records.on.store(true, Ordering::Relaxed);
     }
 

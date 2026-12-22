@@ -596,6 +596,13 @@ impl PrivateBlocks {
         (self.inner.source.as_ref()).is_some_and(|source| source.replay_identity().is_ok())
     }
 
+    /// The blocks of its source's for the objects the guest picks no place for
+    /// ([`super::object_blocks`]); `None` where it has no source.
+    pub(crate) fn object_blocks(&self) -> Option<super::object_blocks::ObjectBlocks> {
+        let source = self.inner.source.clone()?;
+        Some(super::object_blocks::ObjectBlocks::new(source))
+    }
+
     /// Whether a context holds a block.
     pub(crate) fn holds_blocks(&self) -> bool {
         !self.inner.state.lock().held.is_empty()

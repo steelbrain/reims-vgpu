@@ -156,6 +156,10 @@ pub(crate) struct Entry<P: Platform> {
     pub(crate) managed: Option<ManagedCopy<P>>,
     /// The object.
     pub(crate) handle: ObjHandle<P>,
+    /// The block of the host's an indirect command buffer or a visible function table lies in
+    /// ([`super::object_blocks`]), given back after it; `None` for any other object, and for one
+    /// the platform placed itself.
+    pub(crate) own_block: Option<Arc<crate::pool::ObjectBlock>>,
     /// The region span (offset, length) it lies over, for an object over the region's memory: a
     /// buffer or heap over host memory, and what is placed in one (a buffer at an offset, a texture
     /// in the heap or over the buffer), with its parent's span. A block is not given out again
@@ -253,6 +257,7 @@ impl<P: Platform> Entry<P> {
         Entry {
             managed: None,
             handle,
+            own_block: None,
             span: None,
             place: None,
             queue: None,

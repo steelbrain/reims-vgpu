@@ -2348,6 +2348,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 storages: objects.storages,
                 texture_contents: (textures.iter()).map(|&(of, _, info)| (of, info)).collect(),
                 gpu_written,
+                object_blocks: decoder.object_blocks(),
+                command_zeros: (decoder.command_zeros())
+                    .map_err(|why| Refused::save(Error::HostResources, why))?,
+                dropped_commands: decoder.dropped_commands(),
                 next_identifier: control.device.next_unique_identifier(),
                 displays: (control.presented.iter().zip(&control.colors))
                     .map(|(presented, staging)| snapshot::SavedDisplay {
@@ -2383,6 +2387,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             control
                 .private_blocks
                 .write_bytes(&snap.private_blocks, to)?;
+            decoder.write_object_blocks(&snap.object_blocks, to)?;
             let private_bytes = to.written - header - scanout_bytes - pool_bytes;
             let ahead = to.written;
             snapshot::write_contents::<P>(&textures, to)?;
@@ -2607,6 +2612,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             control
                 .private_blocks
                 .import_snapshot(&snap.private_blocks, &snap.replay_identity.bytes)?;
+            control
+                .decoder()
+                .take_object_blocks(&snap, &snap.replay_identity.bytes)?;
             // The creates of the guest's no-copy objects name blocks of the region.
             self.device.import_region_blocks(&dev_snap);
             control.replay_imports(&snap)?;
@@ -2651,6 +2659,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 pool.read_bytes(ps, &mut from)?;
             }
             (control.private_blocks).read_bytes(&snap.private_blocks, &mut from)?;
+            (control.decoder()).read_object_blocks(
+                &snap.object_blocks,
+                &snap.dropped_commands,
+                &mut from,
+            )?;
             Self::gpu_idle(&control, Refused::load)?;
             {
                 let decoder = control.decoder();

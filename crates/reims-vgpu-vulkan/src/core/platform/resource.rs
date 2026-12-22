@@ -579,6 +579,13 @@ pub trait ComputePipeline<P: Platform>: Handle {
         &self,
         function_count: u64,
     ) -> RaiseResult<Option<P::VisibleFunctionTable>>;
+    /// No Metal counterpart: the bytes a table of `function_count` entries takes in a Shared block
+    /// of the host's, as
+    /// [`GpuDevice::indirect_command_buffer_length`](super::device::GpuDevice::indirect_command_buffer_length)
+    /// says of an indirect command buffer; `None` where the platform places none.
+    fn visible_function_table_length(&self, _function_count: u64) -> Option<u64> {
+        None
+    }
     /// sel: imageblockMemoryLengthForDimensions:
     fn imageblock_memory_length(&self, imageblock_dimensions: MtlSize) -> RaiseResult<u64>;
     /// sel: maxTotalThreadsPerThreadgroup

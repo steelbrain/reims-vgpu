@@ -1033,13 +1033,22 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
             vec![Arg::val(desc), Arg::U64(max_count), Arg::U64(options)],
             refused,
             |w| {
+                let mut common = common(w, Some((Space::ICB, desc.resource_index)));
+                if let Some(at) = made_again::take_place() {
+                    common.gpu_resource_id = at;
+                }
                 Some(w.new_obj::<kind::Icb>(Model::Icb(IcbModel {
-                    common: common(w, Some((Space::ICB, desc.resource_index))),
+                    common,
                     size: max_count,
                     options,
                 })))
             },
         )
+    }
+
+    /// Where the Vulkan platform makes the buffer, 64 bytes a command.
+    fn indirect_command_buffer_length(&self, desc: &IcbDesc, max_count: u64) -> Option<u64> {
+        (!super::icb::the_platform_refuses(desc, max_count)).then(|| max_count.saturating_mul(64))
     }
 
     /// The value's resource index is forced when its flag is set.

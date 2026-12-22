@@ -15,10 +15,16 @@ use reims_vgpu_vulkan::core::testkit::GuestRam;
 use reims_vgpu_vulkan::core::testkit::calllog::Call;
 use reims_vgpu_vulkan::core::testkit::impls::resource::CONTENTS_PIECE;
 
-/// Private blocks at addresses that go up from [`BASE`], with bytes, each taken again at its
-/// address: what metal2vulkan-runtime's device gives.
+/// Blocks at addresses that go up from [`BASE`], with bytes, each taken again at its address:
+/// what metal2vulkan-runtime's device gives.
 #[derive(Default)]
 struct Blocks {
+    /// The addresses of the Shared ones.
+    shared: Mutex<BTreeSet<u64>>,
+    /// The address of the platform's zeros for indirect command buffers, where it has some.
+    zeros: Mutex<Option<u64>>,
+    /// Whether it gives no Shared block.
+    no_shared: AtomicBool,
     /// The bytes of the blocks given, by their GPU addresses, which are their numbers.
     bytes: Mutex<BTreeMap<u64, Vec<u8>>>,
 }
@@ -33,6 +39,9 @@ impl Blocks {
     fn give(&self, class: MemoryClass, len: u64, gpu_address: u64) -> BlockInfo {
         let zeroed = vec![0; usize::try_from(len).unwrap()];
         self.bytes.lock().insert(gpu_address, zeroed);
+        if matches!(class, MemoryClass::Shared) {
+            self.shared.lock().insert(gpu_address);
+        }
         BlockInfo {
             id: BlockId(gpu_address),
             class,
@@ -45,7 +54,7 @@ impl Blocks {
 
 impl BlockSource for Blocks {
     fn take_block(&self, class: MemoryClass, len: u64) -> Result<BlockInfo, BlockError> {
-        if !matches!(class, MemoryClass::Private) {
+        if matches!(class, MemoryClass::Shared) && self.no_shared.load(Ordering::SeqCst) {
             return Err(BlockError::OutOfMemory);
         }
         let last = self.bytes.lock().keys().next_back().copied();
@@ -64,7 +73,10 @@ impl BlockSource for Blocks {
     fn capture_block(&self, block: BlockId) -> Option<BlockCapture> {
         let len = self.bytes.lock().get(&block.0)?.len() as u64;
         Some(BlockCapture {
-            class: MemoryClass::Private,
+            class: match self.shared.lock().contains(&block.0) {
+                true => MemoryClass::Shared,
+                false => MemoryClass::Private,
+            },
             alloc_len: len,
             offset: 0,
             len,
@@ -80,6 +92,24 @@ impl BlockSource for Blocks {
         _identity: &[u8],
     ) -> Result<BlockInfo, BlockError> {
         Ok(self.give(cap.class, cap.len, cap.gpu_address))
+    }
+
+    fn command_zeros(&self) -> Result<Option<BlockCapture>, String> {
+        Ok(self.zeros.lock().map(|gpu_address| BlockCapture {
+            class: MemoryClass::Private,
+            alloc_len: 0x1_0000,
+            offset: 0,
+            len: 0x1_0000,
+            gpu_address,
+            opaque_buffer_address: 0,
+            opaque_memory_address: 0,
+        }))
+    }
+
+    fn replay_command_zeros(&self, cap: BlockCapture, _identity: &[u8]) -> Result<(), BlockError> {
+        assert!(self.bytes.lock().is_empty(), "ahead of every object's block");
+        *self.zeros.lock() = Some(cap.gpu_address);
+        Ok(())
     }
 
     fn read_private_block(
@@ -398,6 +428,9 @@ impl Machine {
         assert_eq!(second.surface_pages, first.surface_pages);
         assert_eq!(second.libraries, first.libraries);
         assert_eq!(second.shares, first.shares);
+        assert_eq!(second.object_blocks, first.object_blocks);
+        assert_eq!(second.command_zeros, first.command_zeros);
+        assert_eq!(second.dropped_commands, first.dropped_commands);
         next
     }
 
@@ -592,6 +625,61 @@ fn every_kind_a_load_makes_again_comes_back_as_the_guest_holds_it() {
     // The guest goes on as before: the library is there for another pipeline of it.
     let another = obj(1, 24);
     vm.pipeline(another, compute_pipeline_create(another, library));
+}
+
+/// An indirect command buffer and a visible function table come back in the blocks they were made
+/// in, at the ids the guest's argument buffers hold, with the commands the GPU encoded, the entries
+/// the guest set, the commands the host drops and the platform's zeros; each block goes back with
+/// its object. A table the source gave no block refuses the save, by its kind
+#[test]
+fn indirect_commands_and_function_tables_come_back_in_their_blocks() {
+    let mut vm = Machine::booted();
+    let library = obj(1, 10);
+    vm.library(library);
+    let pipeline = obj(1, 11);
+    vm.pipeline(pipeline, compute_pipeline_create(pipeline, library));
+    let (icb, table) = (obj(1, 12), obj(1, 13));
+    let made = vm.asked(icb_create(icb), RGFX_EVT_ICB_STATE);
+    let made = RgfxIcbState::read_from_bytes(&made).unwrap();
+    assert_eq!((made.status, made.gpu_resource_id), (RGFX_STATUS_OK, BASE));
+    let table_create = |obj_id| {
+        let mut create = RgfxFunctionTableCreate::default();
+        create.header.r#type = RGFX_CMD_FUNCTION_TABLE_CREATE;
+        create.obj_id = obj_id;
+        create.pipeline_obj_id = pipeline;
+        create.function_count = 3;
+        create.as_bytes().to_vec()
+    };
+    let state = vm.asked(table_create(table), RGFX_EVT_FUNCTION_POINTER_STATE);
+    let state = RgfxFunctionPointerState::read_from_bytes(&state).unwrap();
+    let at = (state.status, state.gpu_resource_id);
+    assert_eq!(at, (RGFX_STATUS_OK, BASE + APART));
+    for (at, with) in [(BASE, 0x31), (BASE + APART, 0x42)] {
+        (vm.blocks.bytes.lock().get_mut(&at).unwrap()).fill(with);
+    }
+    *vm.blocks.zeros.lock() = Some(0x7000_0000);
+    let decoder = vm.device.control.decoder();
+    decoder.drop_command(icb, 2, true);
+    decoder.drop_command(icb, 3, false);
+    drop(decoder);
+
+    let mut vm = vm.resumed().resumed();
+    assert_eq!(*vm.blocks.zeros.lock(), Some(0x7000_0000));
+    let snap = header_of(&saved(&vm.device).unwrap());
+    assert_eq!(snap.object_blocks.len(), 2);
+    let dropped = snap.dropped_commands.iter().map(|d| (d.index, d.memory));
+    assert_eq!(dropped.collect::<Vec<_>>(), [(2, true), (3, false)]);
+
+    vm.send(object_destroy(icb));
+    vm.send(object_destroy(table));
+    vm.settled(1);
+    assert!(vm.blocks.bytes.lock().is_empty());
+    vm.blocks.no_shared.store(true, Ordering::SeqCst);
+    let state = vm.asked(table_create(table), RGFX_EVT_FUNCTION_POINTER_STATE);
+    let state = RgfxFunctionPointerState::read_from_bytes(&state).unwrap();
+    assert_eq!(state.status, RGFX_STATUS_OK);
+    let why = vm.refused();
+    assert!(why.contains("1 GPU object(s) (1 function table)"), "{why}");
 }
 
 /// A pipeline outlives its library, and a buffer its heap: a load makes the library and the heap

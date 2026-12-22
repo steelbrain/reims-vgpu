@@ -230,6 +230,7 @@ mod imports;
 mod lane;
 mod library;
 mod managed;
+pub(crate) mod object_blocks;
 mod pipeline_key;
 pub(crate) mod prepass;
 mod rate_map;
@@ -1135,6 +1136,9 @@ pub(crate) struct Shared<P: Platform> {
     /// where its sender holds the block ([`GraphicsDecoder::pin_block`]); unset in the decoder's
     /// own tests, where every pin is the guest's own pick.
     private: OnceLock<PrivateBlocks>,
+    /// The blocks of the objects the guest picks no place for ([`object_blocks`]), where records
+    /// are kept.
+    object_blocks: OnceLock<crate::pool::ObjectBlocks>,
     /// The libraries' chunks, makes and cache (`library`).
     libraries: Mutex<Libraries<P>>,
     /// Whether each object keeps what makes it again, and the creates' order ([`record`]).
@@ -1917,6 +1921,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             video: OnceLock::new(),
             pool: OnceLock::new(),
             private: OnceLock::new(),
+            object_blocks: OnceLock::new(),
             listener: OnceLock::new(),
             libraries: Mutex::new(Libraries::new()),
             records: record::Records::default(),

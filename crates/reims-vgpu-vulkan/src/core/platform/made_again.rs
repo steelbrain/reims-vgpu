@@ -3,7 +3,8 @@
 //! for. A replay names them around the create ([`with`]), and the platform's create, on the same
 //! thread, gives the object the number named rather than its next one
 //! ([`take_sampler_index`], [`take_unique_identifier`], [`take_import`]). Outside a replay each
-//! answers `None`.
+//! answers `None`. An object the host gives a block of its own is made in it the same way, in a
+//! replay or not ([`take_place`]).
 
 use std::cell::Cell;
 
@@ -18,6 +19,10 @@ pub enum Number {
     /// Where the memory of a no-copy object lay in the GPU's addresses, some of which the guest
     /// holds.
     Import(ImportCapture),
+    /// The GPU address of the block the host took for the object's memory
+    /// ([`GpuDevice::indirect_command_buffer_length`](super::device::GpuDevice::indirect_command_buffer_length)):
+    /// not only in a replay.
+    Place(u64),
 }
 
 /// What takes the memory a platform made for the host pages of a no-copy buffer or heap, its
@@ -96,6 +101,15 @@ pub fn take_import() -> Option<ImportCapture> {
     };
     NUMBER.set(None);
     Some(capture)
+}
+
+/// The GPU address of the block the object being made on this thread is to lie in, once.
+pub fn take_place() -> Option<u64> {
+    let Some(Number::Place(at)) = NUMBER.get() else {
+        return None;
+    };
+    NUMBER.set(None);
+    Some(at)
 }
 
 #[cfg(test)]

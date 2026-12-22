@@ -615,6 +615,14 @@ pub trait GpuDevice<P: Platform>: Handle {
         max_count: u64,
         options: u64,
     ) -> RaiseResult<Option<P::Icb>>;
+    /// No Metal counterpart: the bytes the commands of an indirect command buffer of `desc` and
+    /// `max_count` take in a Private block of the host's, for the host to have it made in one, its
+    /// first byte the block's: with the block's GPU address as the create's number
+    /// ([`Number::Place`](super::made_again::Number::Place)). `None` where the platform makes no
+    /// such buffer or places none, whose memory is then its own.
+    fn indirect_command_buffer_length(&self, _desc: &IcbDesc, _max_count: u64) -> Option<u64> {
+        None
+    }
     /// sel: newRenderPipelineStateWithDescriptor:error: — from a render pipeline descriptor
     /// made from `desc` (a raise from its colour attachment lookup comes first). No path reaches
     /// it under a handler: either raise dies at its send.

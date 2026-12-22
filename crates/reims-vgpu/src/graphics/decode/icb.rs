@@ -50,6 +50,7 @@ use reims_vgpu_vulkan::core::sync::Mutex;
 use zerocopy::FromBytes;
 
 use super::refused::Cause;
+use crate::pool::MemoryClass;
 use super::{
     DecodeError, Entry, GraphicsDecoder, ObjHandle, op_fault, read, refused, refused_raise,
     refusing,
@@ -207,6 +208,18 @@ impl Dropped {
         commands.range(start..end).map(|(&i, &c)| (i, c)).collect()
     }
 
+    /// Every dropped command, and whether what its encode named was refused for memory, for a save.
+    pub(super) fn saved(&self) -> Vec<(u64, bool)> {
+        let all = self.of(0, u64::MAX).into_iter();
+        all.map(|(index, cause)| (index, cause == Cause::Memory))
+            .collect()
+    }
+
+    /// Command `index` is dropped, as [`Self::saved`] said, for a load.
+    pub(super) fn drop_again(&self, index: u64, memory: bool) {
+        self.mark(index, if memory { Cause::Memory } else { Cause::Other });
+    }
+
     /// `len` commands of `source` from `from` are copied over `self`'s from `to`: each copied
     /// command is dropped where its source is, with its cause, and carried out where it is not.
     pub(crate) fn copied(&self, source: &Dropped, from: u64, to: u64, len: u64) {
@@ -262,9 +275,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         let Some(m) = read::<RgfxIcbCreate>(message) else {
             return Ok(Err(DecodeError::Malformed));
         };
-        let made =
-            device.new_indirect_command_buffer(&icb_desc(&m), m.max_command_count, m.options)?;
-        let Some(icb) = made else {
+        let desc = icb_desc(&m);
+        let length = device.indirect_command_buffer_length(&desc, m.max_command_count);
+        let (own_block, made) = self.in_a_block(m.obj_id, MemoryClass::Private, length, || {
+            device.new_indirect_command_buffer(&desc, m.max_command_count, m.options)
+        });
+        let Some(icb) = made? else {
             log::warn!(
                 target: "reims_vgpu::graphics",
                 "indirect command buffer {:#x} not made: the platform answered nil for {} \
@@ -278,7 +294,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         };
         let id = icb.gpu_resource_id();
         let mut entry = Entry::of(ObjHandle::Icb(icb));
+        entry.own_block = own_block;
         entry.icb_dropped = Some(Box::default());
+        self.record_create(message);
         if late {
             self.store_late(m.obj_id, entry);
         } else {

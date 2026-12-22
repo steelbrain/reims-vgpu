@@ -96,7 +96,11 @@ impl<P: Platform> GraphicsDecoder<P> {
             let Some(m) = read::<RgfxFunctionTableCreate>(message) else {
                 return Ok(Some(answer(RGFX_STATUS_INVALID_ARGUMENT)));
             };
-            let Some(table) = pipeline.new_visible_function_table(m.function_count)? else {
+            let length = pipeline.visible_function_table_length(m.function_count);
+            let (own_block, table) = self.in_a_block(obj_id, MemoryClass::Shared, length, || {
+                pipeline.new_visible_function_table(m.function_count)
+            });
+            let Some(table) = table? else {
                 return Ok(Some(answer(RGFX_STATUS_REFUSED)));
             };
             let made = RgfxFunctionPointerState {
@@ -105,7 +109,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                 resource_options: table.resource_options(),
                 ..answer(RGFX_STATUS_OK)
             };
-            self.store(obj_id, super::Entry::of(ObjHandle::FunctionTable(table)));
+            let mut entry = super::Entry::of(ObjHandle::FunctionTable(table));
+            entry.own_block = own_block;
+            self.record_create(message);
+            self.store(obj_id, entry);
             return Ok(Some(made));
         }
         let refs = match self.linked_tail(message, FUNCTION_AT, 1) {

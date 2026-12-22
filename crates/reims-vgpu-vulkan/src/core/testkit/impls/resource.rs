@@ -16,7 +16,7 @@ use super::{Backing, fatal, new_buffer, new_texture};
 use crate::core::host::HostPtr;
 use crate::core::num::{ToU64, ToUsize};
 use crate::core::platform::compute::Dispatch;
-use crate::core::platform::made_again::ImportCapture;
+use crate::core::platform::made_again::{self, ImportCapture};
 use crate::core::platform::resource::*;
 use crate::core::platform::stage::Site;
 use crate::core::platform::texture_contents::{Contents, ContentsInfo};
@@ -1008,15 +1008,26 @@ impl ComputePipeline<FakePlatform> for Fk<kind::ComputePipeline> {
                 if refused {
                     return None;
                 }
+                let mut common = super::common(w, None);
+                if let Some(at) = made_again::take_place() {
+                    common.gpu_resource_id = at;
+                }
                 Some(w.new_obj(Model::FunctionTable(
                     super::function_table::FunctionTableModel {
-                        common: super::common(w, None),
+                        common,
                         count: function_count,
                         set: Default::default(),
                     },
                 )))
             },
         )
+    }
+
+    /// Where rt makes the table: its header and four bytes an entry.
+    fn visible_function_table_length(&self, function_count: u64) -> Option<u64> {
+        let count = u32::try_from(function_count).ok()?;
+        (!rt_refuses_function_table(function_count))
+            .then(|| metal2vulkan::bind::function_table_entry_offset(count))
     }
 
     fn imageblock_memory_length(&self, imageblock_dimensions: MtlSize) -> RaiseResult<u64> {

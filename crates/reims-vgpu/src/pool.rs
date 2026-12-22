@@ -94,8 +94,10 @@ mod addresses;
 mod host_blocks;
 #[cfg(target_os = "linux")]
 mod host_memory_blocks;
+mod object_blocks;
 mod private_blocks;
 mod replay_identity;
+pub(crate) use object_blocks::{ObjectBlock, ObjectBlocks, SavedObjectBlock};
 pub(crate) use private_blocks::{PrivateBlockSnapshot, PrivateBlocksSnapshot};
 mod rt_blocks;
 mod takes;
@@ -466,7 +468,25 @@ pub trait BlockSource: Send + Sync {
         Err(BlockError::OutOfMemory)
     }
 
-    /// Gives `to` the bytes of a Private block from its first to its last, a piece at a time, each
+    /// What takes the platform's own zeros again, which the commands of its indirect command
+    /// buffers name by their GPU address for a slot no encode bound: `None` where it has none.
+    /// Err: why it can't be taken.
+    fn command_zeros(&self) -> Result<Option<BlockCapture>, String> {
+        Ok(None)
+    }
+
+    /// Takes the zeros [`Self::command_zeros`] answered on a source of `identity`
+    /// ([`ReplayIdentity::bytes`]) again at their address, ahead of the first indirect command
+    /// buffer.
+    fn replay_command_zeros(
+        &self,
+        _cap: BlockCapture,
+        _identity: &[u8],
+    ) -> Result<(), BlockError> {
+        Err(BlockError::Replay)
+    }
+
+    /// Gives `to` the bytes of a block of either class from its first to its last, a piece at a time, each
     /// but the last a multiple of [`crate::snapshot_bytes::CHUNK`] long, waiting for the GPU's copy
     /// of each. Refused where a copy is, or as `to` refuses.
     fn read_private_block(
@@ -477,7 +497,7 @@ pub trait BlockSource: Send + Sync {
         Err(Error::HostResources.into())
     }
 
-    /// Writes a Private block from its first byte to its last with what `from` fills, a piece at a
+    /// Writes a block of either class from its first byte to its last with what `from` fills, a piece at a
     /// time, of the lengths [`Self::read_private_block`] gives, waiting for the GPU's copy of
     /// each. Refused where a copy is, or as `from` refuses.
     fn write_private_block(
