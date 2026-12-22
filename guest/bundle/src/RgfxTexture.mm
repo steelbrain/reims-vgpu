@@ -2507,8 +2507,8 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 // no didModifyRange: of the app's (measured on the AMD 5300M, whose Managed buffers are two
 // copies, under macOS 26.7.1: `oracle_storage AMD lintex managed`), so a write there tells the
 // host the rows' span, as the buffer's didModifyRange: would. The AMD uploads the whole buffer
-// at a replaceRegion: of a corner, bytes the CPU wrote with no call among them; the span alone
-// is uploaded here, as a didModifyRange: uploads its range alone (docs/graphics-kext/
+// at a replaceRegion: of a corner, bytes the CPU wrote with no call among them; here the host is
+// told the rows' span, as a didModifyRange: tells it its range (docs/graphics-kext/
 // dgpu-oracle.md, Q2 and Q3).
 
 // The bytes from one slice of a texture over a buffer to the next in the buffer: its rows'
