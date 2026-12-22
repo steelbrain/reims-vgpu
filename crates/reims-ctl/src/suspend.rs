@@ -417,7 +417,10 @@ fn migrating(q: &mut Qmp) -> Result<bool> {
 /// Why QEMU did not save or load the VM `name`, from `query-migrate`'s answer `s`: the graphics
 /// device's own words, without QEMU's before them, where it is the device that refused.
 fn reason(s: &serde_json::Value, name: &str) -> String {
-    device_s(s["error-desc"].as_str().unwrap_or("QEMU gave no reason"), name)
+    device_s(
+        s["error-desc"].as_str().unwrap_or("QEMU gave no reason"),
+        name,
+    )
 }
 
 /// `said`, or what the graphics device said in it, of the VM `name`.
