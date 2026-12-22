@@ -670,6 +670,13 @@ is its transport:
   the library's `snapshot refused` log line comes once a process for each
   kind. A finished save is read as a load would carry it out before it says
   yes, so a save that a load would refuse fails while the guest can run on.
+- **A shutdown asked for while a migration runs waits for its end**
+  (`shutdown_waits_for_save`, `system/runstate.c`): a signal, or a window's close
+  that crossed the save's start, would otherwise end QEMU and drop the save.
+  Where the migration fails or is cancelled the shutdown is carried out then, and
+  once it is whole QEMU stays up to 10 s for the `quit` of whoever asked for it.
+  QMP's `quit` waits for nothing. The device ignores its window's close while a
+  migration runs.
 - **The CPUs' time counters across a save.** reims-ctl's VMs have an invariant
   TSC (`+invtsc`) and no fixed `tsc-frequency`. Upstream's KVM code lets no
   such VM be saved; this QEMU does where it knows the frequency, which the save

@@ -1032,6 +1032,11 @@ their addresses in another process.
   every block and import at its address first, then makes the objects in the order they were first
   made, checks what each answers against what the guest read of the first one, and gives the bytes
   back. A load that fails returns what it took, and the guest does not run.
+- **The windows across it.** While the device is quiesced a window's close tells the host nothing: it
+  says that the VM is being saved (`reims-vgpu-window`'s `close.rs`). A load opens each window at the
+  size the guest was last told of its display, so a window the person resized comes back at its size.
+- **Nothing ends the VM by accident meanwhile.** QEMU holds a shutdown until the migration has ended
+  ([qemu.md](qemu.md)), a stop of reims-ctl waits for the save, and a forced one gives it up.
 - **The same GPU, driver and build alone:** the replay identity (`pool/replay_identity.rs`) goes in the
   save's header, and a load compares it before it takes anything. reims-ctl keeps the QEMU a VM was
   suspended on with its state, so an update of the library does not end the way back.
