@@ -472,14 +472,17 @@ void test_cl_library()
 	const std::vector<uint8_t> container = clContainer(kernels);
 	std::vector<uint8_t> out;
 	CHECK(RgfxMetallibOfClLibrary(container.data(), container.size(), out));
-	// The writer's VERS: the container states none.
-	for (RgfxMetallibFunction &f : kernels) {
-		const RgfxMetallibFunction defaults;
-		f.airMajor = defaults.airMajor;
-		f.airMinor = defaults.airMinor;
-		f.languageMajor = defaults.languageMajor;
-		f.languageMinor = defaults.languageMinor;
-	}
+	// VERS holds the container's versions, clContainer's AIR 2.8 and language 1.1.
+	const auto versioned = [](std::vector<RgfxMetallibFunction> fs, uint32_t air, uint32_t language) {
+		for (RgfxMetallibFunction &f : fs) {
+			f.airMajor = static_cast<uint16_t>(air >> 16);
+			f.airMinor = static_cast<uint16_t>(air);
+			f.languageMajor = static_cast<uint16_t>(language >> 16);
+			f.languageMinor = static_cast<uint16_t>(language);
+		}
+		return fs;
+	};
+	kernels = versioned(kernels, 0x20008, 0x10001);
 	CHECK(out == RgfxWriteMetallib(kernels));
 	checkPlaced(out, kernels);
 	id<MTLDevice> metal = MTLCreateSystemDefaultDevice();
@@ -497,7 +500,8 @@ void test_cl_library()
 	const size_t table = le32(container.data() + 0x10), modules = le32(container.data() + 0x28);
 	CHECK(broken(0, 2));                                   // the leading 1
 	CHECK(broken(0x10, static_cast<uint32_t>(container.size()))); // the table past the end
-	CHECK(broken(table, 0x00030008));                      // the table's head
+	CHECK(broken(table, 0x00000008));                      // no AIR version
+	CHECK(broken(table + 4, 0x00000001));                  // no language version
 	CHECK(broken(table + 8, 0));                           // no functions
 	CHECK(broken(table + 12, 3));                          // a stage past a kernel
 	CHECK(broken(table + 12 + 16, 0x7fffffff));            // a module past the section
@@ -505,17 +509,22 @@ void test_cl_library()
 	CHECK(broken(modules + 4, 0x12345678));                // no wrapper
 	CHECK(broken(0x14, 12 + 28 + 5));                      // a table that ends inside a name
 	CHECK(none == std::vector<uint8_t>{7});
-	// The table's first u16 is a release's own (macOS 27's 9).
-	std::vector<uint8_t> c9 = container, out9;
-	set32(c9, table, 0x00020009);
-	CHECK(RgfxMetallibOfClLibrary(c9.data(), c9.size(), out9) && out9 == out);
-	// macOS 11's container: the head 3, then 2, 3 and 2, read alike.
-	std::vector<uint8_t> c11 = container, out11;
-	set32(c11, table, 0x00020003);
-	set32(c11, table + 4, 0x00020003);
-	CHECK(RgfxMetallibOfClLibrary(c11.data(), c11.size(), out11) && out11 == out);
-	// Another head after the first u16 stays refused.
-	CHECK(broken(table + 4, 0x00020001));
+	// Every version reads, and Metal's own loader takes the library made of it: macOS 11's
+	// compiler answers AIR 2.3 and the language version the app asked for, its default 2.3 among
+	// them; Metal's capture tool asks for 2.1, which was refused once and left captures without
+	// their shaders. macOS 27's OpenCL C is 2.9 and 1.1.
+	for (const auto &[air, language] : std::initializer_list<std::pair<uint32_t, uint32_t>>{
+	         {0x20003, 0x10000}, {0x20003, 0x10001}, {0x20003, 0x10002}, {0x20003, 0x20000},
+	         {0x20003, 0x20001}, {0x20003, 0x20002}, {0x20003, 0x20003}, {0x20009, 0x10001},
+	         {0x20004, 0x20004}, {0x30001, 0x40000}}) {
+		std::vector<uint8_t> c = container, read;
+		set32(c, table, air);
+		set32(c, table + 4, language);
+		CHECK(RgfxMetallibOfClLibrary(c.data(), c.size(), read));
+		CHECK(read == RgfxWriteMetallib(versioned(kernels, air, language)));
+		if (air == 0x20003)
+			CHECK([metalLoads(metal, read, kernels) isEqualToArray:namesOf(kernels)]);
+	}
 	// A compile that warned: its warnings' text ahead of the other sections, read past alike; a
 	// pair at 8 outside the bytes, or of a size at no offset, is refused.
 	const std::vector<uint8_t> cw =

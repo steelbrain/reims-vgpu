@@ -29,6 +29,7 @@
 #include <mutex>
 #include <utility>
 
+#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -119,6 +120,17 @@ std::map<RgfxShadowKey, id<MTLLibrary>> &keptShadows()
 	if (RgfxMetallibOfClLibrary(static_cast<const uint8_t *>(bytes), length, clKernels)) {
 		bytes = clKernels.data();
 		length = clKernels.size();
+	} else if (length < 16 || memcmp(bytes, "MTLB", 4) != 0) {
+		// Neither: the host refuses it, and this says what it was. A compile whose container the
+		// reader does not follow shows here as an app's shaders missing.
+		static const int site = 0;
+		uint32_t head[4] = {};
+		if (bytes != nullptr)
+			memcpy(head, bytes, MIN(length, sizeof(head)));
+		if (rgfxLogFirst(&site))
+			rgfxLogLine(@"RGFX: library: %lu bytes are neither a .metallib nor a container of Metal's "
+			            @"compiler that reads: the u32s 0x%x 0x%x 0x%x 0x%x (logged once a process)",
+			            (unsigned long)length, head[0], head[1], head[2], head[3]);
 	}
 	RgfxSerializer *ser = [self serializer];
 	if (ser == nullptr) {

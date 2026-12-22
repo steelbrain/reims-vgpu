@@ -58,9 +58,10 @@ std::vector<uint8_t> RgfxWriteMetallib(const RgfxMetallibFunction &f);
 /// compiler answers (libraryDataContents) for a library of OpenCL C source (MTLCompileOptions'
 /// sourceLanguage 1, as the GL renderer compiles a compute program), and, on macOS 11, for a
 /// library of Metal source too (newLibraryWithSource:, as Core Image compiles its kernels at run
-/// time): each function's module under its name and stage, in the container's order, and the
-/// writer's VERS (the container states no versions; the host compiles from each module's own
-/// metadata, read from metal2vulkan's code at the pin).
+/// time): each function's module under its name and stage, in the container's order, with the
+/// container's AIR and language versions as its VERS (the host compiles from each module's own
+/// metadata, read from metal2vulkan's code at the pin). Any versions are taken: an app compiles for
+/// whichever language version it asks for (MTLCompileOptions' languageVersion).
 /// False, with `out` untouched, where `bytes` are not that container or do not read whole. The
 /// layout (measured: macOS 26.7.1, the Intel UHD 630's and the AMD Radeon Pro 5300M's devices, 15
 /// programs of our own of one or two kernels, and 8 more, 3 of them warned of; macOS 27, the M3
@@ -76,8 +77,11 @@ std::vector<uint8_t> RgfxWriteMetallib(const RgfxMetallibFunction &f);
 ///     function table and the fourth the modules (the others are not read: the second holds 8
 ///     zero bytes a function, the sixth "default.metallib", the seventh a u32 count and the names),
 ///     then 8 zero bytes (not read); the sections follow from 0x68;
-///   - the function table: a u16 (3 on macOS 11.7.11, 8 on macOS 26.7.1, 9 on macOS 27; not
-///     read), the u16s 2, 1 and 1 (2, 3 and 2 on macOS 11.7.11), a u32 count, then each
+///   - the function table: the AIR version and the language version the source was compiled for,
+///     each a u32 of the major version << 16 | the minor, as MTLLanguageVersion's values are (AIR
+///     2.3 on macOS 11.7.11, 2.8 on macOS 26.7.1 and 2.9 on macOS 27; OpenCL C's language version is
+///     1.1; both equal to the versions the modules' own metadata states, read from a container
+///     of 2.3 and 2.1 and one of 2.9 and 1.1), a u32 count, then each
 ///     function's seven u32s and its NUL-terminated name. The first u32 is the stage, as TYPE
 ///     holds it (0 a vertex, 1 a fragment and 2 a kernel function; the first two seen on macOS
 ///     11.7.11),
