@@ -751,8 +751,8 @@ mod tests {
     #[test]
     fn every_window_opens_with_the_host_input_method_off() {
         use sdl3_sys::everything::{
-            SDL_CreateWindow, SDL_DestroyWindow, SDL_INIT_VIDEO, SDL_Init, SDL_Quit,
-            SDL_WINDOW_HIDDEN,
+            SDL_CreateWindow, SDL_DestroyWindow, SDL_GetPrimaryDisplay, SDL_INIT_VIDEO, SDL_Init,
+            SDL_Quit, SDL_WINDOW_HIDDEN,
         };
         use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_IMMENABLED};
 
@@ -780,6 +780,7 @@ mod tests {
                 super::super::sdl_thread::sdl::create_window(
                     &c_string(name),
                     name,
+                    SDL_GetPrimaryDisplay(),
                     (640, 360),
                     SDL_WINDOW_HIDDEN,
                 )

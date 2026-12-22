@@ -727,7 +727,8 @@ fn focus_of(kind: u32) -> Option<bool> {
 
 /// Whether a window event of type `kind` shows the window to the person, or hides it: shown,
 /// exposed or restored; hidden, minimized or covered (`SDL_EVENT_WINDOW_OCCLUDED`, which SDL
-/// sends on Wayland for a window the compositor suspends, and on macOS for one fully covered).
+/// sends on Wayland for a window the compositor suspends, on X11 for one its window manager
+/// hides without closing, and on macOS for one fully covered).
 /// `None` for any other event.
 fn shows(kind: u32) -> Option<bool> {
     match kind {

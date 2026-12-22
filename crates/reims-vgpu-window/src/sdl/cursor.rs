@@ -3,17 +3,17 @@
 //!
 //! The glyph's RGBA bytes are straight alpha, as the guest's glyph comes, so a guest's cursor
 //! looks as it does on macOS and in QEMU's own displays; SDL's X11 driver premultiplies them for
-//! Xcursor from 3.4.20 on, and before drew a soft edge's light pixels too bright. SDL takes a
-//! cursor's image in its sizes
-//! ([`images`]). Where they are points (Wayland, macOS), that is the image at the screen's 100%
-//! scale, with an alternate image for the screen's own scale, in pixels
-//! (`SDL_AddSurfaceAlternateImage`), which SDL draws on a screen of that scale: at 190% a guest one
-//! to one with the screen's pixels gets one glyph pixel per screen pixel. Where they are pixels
-//! (X11, Windows), it is the image at the window's pixels alone, which SDL draws as it is: read
-//! from SDL 3.4.22's code, its X11 driver never scales a cursor's image, and its Windows driver
-//! scales it by the monitor's content scale only under `SDL_HINT_MOUSE_DPI_SCALE_CURSORS`, which
-//! the window leaves off there (`native/sdl_thread/ui.rs`): on a Windows screen at 150% that would
-//! draw the guest's cursor half as large again, its hot spot not scaled with it. Each image is the
+//! Xcursor, whose images are premultiplied (read from SDL 3.4.22's code,
+//! `X11_CreateXCursorImage`). SDL takes a cursor's image in its sizes ([`images`]). Where they
+//! are points (Wayland, macOS), that is the image at the screen's 100% scale, with an alternate
+//! image for the screen's own scale, in pixels (`SDL_AddSurfaceAlternateImage`), which SDL draws
+//! on a screen of that scale: at 190% a guest one to one with the screen's pixels gets one glyph
+//! pixel per screen pixel. Where they are pixels (X11, Windows), it is the image at the window's
+//! pixels alone, which SDL draws as it is: read from SDL 3.4.22's code, its X11 driver never
+//! scales a cursor's image, and its Windows driver scales it by the monitor's content scale only
+//! under `SDL_HINT_MOUSE_DPI_SCALE_CURSORS`, which the window leaves off there
+//! (`native/sdl_thread/ui.rs`): on a Windows screen at 150% that would draw the guest's cursor
+//! half as large again, its hot spot not scaled with it. Each image is the
 //! glyph resampled to its size by area ([`resample`]): at a whole scale up, a 1× guest's on a 2×
 //! screen, the glyph keeps its own pixels and their hard edges, and at any other each of its rows
 //! and columns counts the same, where the nearest pixel alone would drop some or draw some wider

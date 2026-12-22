@@ -963,6 +963,14 @@ runtime's own device. The switches above apply, and `resolution=` too.
   a window: each time the window's client area and the guest's mode are the
   same pixels afterwards, and the edge not dragged stays put; snap the
   window to half the screen: it keeps the half)
+- On a Windows host whose screens are at different scales, a window opens at
+  the size its own screen calls for, centred there: it is made on that
+  screen, not moved to it from the main one, which would scale it again. A
+  window the person drags to a screen of another scale keeps its size in
+  pixels. One moved there without a drag (Win+Shift+Arrow), or whose
+  screen's scale is changed, takes the size Windows gives it, and then the
+  next smaller size the guest is offered whole. `manual` (on a Windows host
+  with screens at 100% and 200%: a VM of two displays)
 - A shape kept ("A shape kept" above), on a Windows host: the person's drag
   takes whole steps of the shape at every size it passes through. Windows'
   sizing loop sends the window `WM_SIZING` with the frame's rectangle as the

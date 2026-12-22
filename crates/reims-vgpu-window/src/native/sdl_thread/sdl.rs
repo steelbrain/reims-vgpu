@@ -273,7 +273,7 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
         | SDL_WINDOW_RESIZABLE
         | SDL_WINDOW_HIDDEN;
     // SAFETY: SDL's video runs on this thread.
-    let sdl = unsafe { create_window(&title, window.title(), size, flags) };
+    let sdl = unsafe { create_window(&title, window.title(), display, size, flags) };
     if sdl.is_null() {
         let why = sdl_error();
         shell::refused("no window", window.title());
@@ -356,7 +356,8 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
 }
 
 /// Makes SDL's window titled `title` (`c_title`, the string SDL takes), its content `size` in
-/// SDL's sizes, with `flags`; on Windows with the host's input method off before it can show
+/// SDL's sizes, with `flags`; on Windows on screen `display` from the start (`make_on`), and
+/// with the host's input method off before it can show
 /// (`super::super::windows::input_method_off`). Null where SDL refuses.
 ///
 /// # Safety
@@ -365,19 +366,70 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
 pub(crate) unsafe fn create_window(
     c_title: &CStr,
     title: &str,
+    display: SDL_DisplayID,
     size: (i32, i32),
     flags: SDL_WindowFlags,
 ) -> *mut SDL_Window {
     // SAFETY: SDL's video runs on this thread (the caller's promise); the title is copied.
+    #[cfg(not(target_os = "windows"))]
     let sdl = unsafe { SDL_CreateWindow(c_title.as_ptr(), size.0, size.1, flags) };
+    // SAFETY: SDL's video runs on this thread (the caller's promise).
+    #[cfg(target_os = "windows")]
+    let sdl = unsafe { make_on(c_title, display, size, flags) };
     #[cfg(target_os = "windows")]
     if !sdl.is_null() {
         // SAFETY: the window just made, on this thread, which made it.
         unsafe { super::super::windows::input_method_off(sdl, title) };
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = title;
+    let _ = (title, display);
     sdl
+}
+
+/// Makes SDL's window titled `title` centred on screen `display`, its content `size` in SDL's
+/// sizes, with `flags`. Null where SDL refuses.
+///
+/// `size` is in that screen's pixels, so the window is made there: `SDL_CreateWindow` makes one
+/// on the main screen, and where the two screens' scales differ, SDL's move of it to `display`
+/// resizes it by their ratio (read from SDL 3.4.22's code, `WIN_SetWindowPositionInternal` and
+/// its `WM_DPICHANGED`, which takes the size Windows suggests).
+///
+/// # Safety
+///
+/// SDL's video runs on this thread.
+#[cfg(target_os = "windows")]
+unsafe fn make_on(
+    title: &CStr,
+    display: SDL_DisplayID,
+    size: (i32, i32),
+    flags: SDL_WindowFlags,
+) -> *mut SDL_Window {
+    let centered = i64::from(SDL_WINDOWPOS_CENTERED_DISPLAY(display));
+    let numbers = [
+        (SDL_PROP_WINDOW_CREATE_X_NUMBER, centered),
+        (SDL_PROP_WINDOW_CREATE_Y_NUMBER, centered),
+        (SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, i64::from(size.0)),
+        (SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, i64::from(size.1)),
+        (SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, flags.0 as i64),
+    ];
+    // SAFETY: SDL's video runs on this thread (the caller's promise); the properties are SDL's,
+    // made and destroyed here, and copy the title.
+    unsafe {
+        let made_with = SDL_CreateProperties();
+        let kept = SDL_SetStringProperty(
+            made_with,
+            SDL_PROP_WINDOW_CREATE_TITLE_STRING,
+            title.as_ptr(),
+        ) && (numbers.into_iter())
+            .all(|(name, value)| SDL_SetNumberProperty(made_with, name, value));
+        let window = if kept {
+            SDL_CreateWindowWithProperties(made_with)
+        } else {
+            std::ptr::null_mut()
+        };
+        SDL_DestroyProperties(made_with);
+        window
+    }
 }
 
 /// Has SDL's window `sdl`, windowed and hidden, keep `shape` as the person resizes it, on
