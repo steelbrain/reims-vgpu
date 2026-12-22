@@ -10575,6 +10575,39 @@ mod tests {
         assert!(!line.owes());
     }
 
+    /// An ask of a buffer behind others that owe their `CB_SCHEDULED`, the platform holding every
+    /// submission, posts theirs in the queue's order, then its own. The one among them that asked
+    /// for its `CB_SUBMITTED` got that at its take, so it comes ahead of its `CB_SCHEDULED`, on
+    /// the ring as at the guest; and no ticket stays out, each buffer's place being taken by its
+    /// commit. The submissions then post nothing again.
+    #[test]
+    fn an_ask_keeps_a_submitted_record_ahead_of_its_scheduled() {
+        const SUB: u32 = RGFX_EVT_CB_SUBMITTED;
+        const SCHED: u32 = RGFX_EVT_CB_SCHEDULED;
+        let (p, mut dec, posted) = posting(true);
+        let device = p.device();
+        p.world().hold_submissions();
+        let plain = |cb, seqno| command_buffer_message(cb, seqno, &render_ops());
+        for message in [plain(200, 130), asking(201, 131), plain(202, 132)] {
+            assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+        }
+        assert_eq!(*posted.lock(), [(SUB, 201, 131)], "at its take");
+        dec.ask_scheduled(1, 132, 202);
+        let records = [
+            (SUB, 201, 131),
+            (SCHED, 200, 130),
+            (SCHED, 201, 131),
+            (SCHED, 202, 132),
+        ];
+        assert_eq!(*posted.lock(), records);
+        dec.end_message();
+        assert_eq!(dec.shared.sequencer.out(), 0, "no ticket stays out");
+        p.world().release_submissions();
+        assert_eq!(*posted.lock(), records, "posted once");
+        p.world().complete_all(CompleteOn::Caller);
+        assert!(!dec.queue_counts(1).unwrap().line.owes());
+    }
+
     /// An answer on a doorbell's thread posts the buffer's `CB_SCHEDULED` after its
     /// `CB_SUBMITTED` where no buffer begun before it on its queue owes its own, and the buffer's
     /// take posts neither again and adds no submission handler. Where one is owed, the answer
