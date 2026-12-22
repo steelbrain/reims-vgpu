@@ -4305,21 +4305,37 @@ screen, no `IOFB0Hz`, and every size at 120 and at 60 Hz (potluck
 m3-max-86474). The arm64e framebuffer's modes, IOMobileFramebuffer's timing
 elements, list at the host's rate.
 
-**A borderless display's first start in an x86-64 guest.** Where each size
-is listed at more than one rate, x86-64 macOS starts a display its disk has
-not seen on the default size at 60 Hz, though the kext names the size at the
-screen's rate the default and native mode: CoreGraphics moves the default
-flag (`kDisplayModeDefaultFlag` in `CGDisplayModeGetIOFlags`) from the
-HiDPI mode at 120 Hz to the same size's at 60 Hz, while the framebuffer's
-`IOFBConfig` keeps it on the 120 Hz mode's `DM` record. Listing the other
-rates' modes first left it at 60 Hz, and with the 60 Hz mode of the default
-size not safe the guest started at the next size down, at 60 Hz (macOS
-26.7.2 on a 120 Hz screen, scratch kexts; potluck m3-max-86474). The guest's
-NVRAM plays no part, and the disk holds no windowserver preferences file
-for it: of three boots on copies, a fresh disk started at 60 Hz with fresh
-NVRAM and with the NVRAM of a boot before, and the disk of that boot started
-at 120 Hz (m3-max-86426, one such pair). A mode set through CoreGraphics
-(`CGConfigureDisplayWithDisplayMode`) moves it to 120 Hz and back at once.
+**A large fast display's first start in an x86-64 guest.** x86-64 macOS
+starts a display its disk has not seen on no mode of 3840 pixels or more
+either way at 120 Hz or more while the display offers it another to start on,
+though the kext names the screen's size and rate the default and native mode
+(measured at 120 and 180 Hz; the rates between 60 and 120 were not). With
+every mode flagged safe, a 3840 x 2160 display on a host screen at 1.5x that
+listed 180 and 60 Hz started at 60 Hz, at 2560 x 1440 HiDPI, on macOS
+11.7.11, 15.8.2 and 26.7.2 (potluck m3-max-108976, m3-max-109180,
+m3-max-109255), and one whose window's rates changed to 180, 144 and 120 Hz
+went to 3360 x 1890 at 1x on 26.7.2 and left 3840 x 2160 at 1x off macOS's
+list (m3-max-108976). A display of 2560 x 1440 that listed 180 and 60 Hz
+started at 180 (m3-max-108975). The link's speed is not what decides:
+3360 x 1890 at 180 Hz takes more pixels a second than 3840 x 2160 at 120.
+
+So where a mode at the preferred one's rate is 3840 pixels or more either way
+and faster than 60 Hz, the kext flags safe only the modes at that rate and at
+least the preferred one's size, and answers the others valid alone
+(`RgfxDisplayModes::starts`, `ReimsGraphics::modeFlags`). macOS then starts on
+one of those and lists every mode: the 180 and 60 Hz display above started at
+180 Hz at 2560 x 1440 HiDPI on all three releases, with its 30 modes as
+before. On 26.7.2 the 180, 144 and 120 Hz one ran 2560 x 1440 HiDPI at 180,
+and one of 120 Hz alone started at 120 with 3840 x 2160 at 1x listed. A mode
+the person sets, at 60 Hz on the three releases or a smaller size on 26.7.2,
+stays over a restart, and on 26.7.2 over the display's sleep
+(m3-max-109254, m3-max-109255).
+
+Other marks do not do it (scratch kexts, macOS 26.7.2). Taking the safe flag
+from the default size's 60 Hz mode alone started the guest on the next size
+down, at 60 Hz (m3-max-86474). Marking the other modes valid for mirroring or
+for AirPlay started it at 180, but left 4 of the 30 modes listed
+(m3-max-109180).
 
 **The cursor's colour.** An arm64 WindowServer gives each layer a colour
 chain of its own (item 13): the layer's source curve and matrix to XYZ
