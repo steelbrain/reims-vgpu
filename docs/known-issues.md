@@ -302,9 +302,12 @@ Nobody has told us yet whether that is enough.
 ## Some disk files don't get smaller when you delete files in macOS
 
 A VM's disk file grows as macOS writes to it. Space you free in an Intel Mac VM goes back to the
-host: in our test on a Linux host, a 4 GiB file deleted in macOS gave the host back 4 GiB. The
-file's size as listed stays the same; what it takes on your disk shrinks (`du` on Linux, "Size on
-disk" in the file's properties on Windows). We haven't measured it on a Windows host yet.
+host while the VM runs: on Linux hosts, and on Windows hosts where the VM is on an NTFS or ReFS
+drive. In our test on a Linux host, a 4 GiB file deleted in macOS gave the host back 4 GiB. We
+haven't tried it with macOS running on a Windows host yet, so we can't say how much comes back
+there or whether giving it back slows the VM's disk. The file's size as listed stays the same;
+what it takes on your disk shrinks (`du` on Linux, "Size on disk" in the file's properties on
+Windows).
 
 The file keeps the space where the drive it's on can't hold a file with holes in it, as an exFAT
 drive can't, and where the disk image is in qcow2's older version 2 format, which reims-ctl never

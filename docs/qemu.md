@@ -1562,8 +1562,9 @@ earlier measurement on SATA, against QEMU's synchronous pool before the
 fork's, had native AIO ahead; against the fork's pool on SATA it is not
 measured.
 
-The space the guest frees goes back to a Windows host as to a Linux one, on
-NVMe and on virtio ("x86-64 macOS guests: the disk on NVMe"). The fork's
+On NVMe and on virtio, QEMU frees the space of the clusters the guest TRIMs
+in the image's file while the VM runs, as on a Linux host ("x86-64 macOS
+guests: the disk on NVMe"), where the file is on NTFS or ReFS. The fork's
 `block/file-win32.c` frees a discarded range of the image's file, and one of
 a write of zeros that may unmap: `FSCTL_SET_ZERO_DATA`, which gives back each
 whole unit of the file system in the range (64 KiB on NTFS with clusters of
@@ -1571,8 +1572,9 @@ whole unit of the file system in the range (64 KiB on NTFS with clusters of
 marked sparse. An image QEMU makes is sparse from the start; one that isn't,
 as a copy need not be, is marked at its first discard. Upstream's has no
 discard. On a file system with no sparse files (exFAT) the file keeps the
-space, and a write of zeros is written, as before. No Windows host's VM has
-been measured with it yet.
+space, and a write of zeros is written, as before. **Unknown**: how much
+comes back from a macOS guest on a Windows host, and what its disk waits
+while a range is freed, as no macOS guest has run there with it.
 
 ### Windows hosts: guest RAM in a section
 
@@ -3365,15 +3367,14 @@ The guest's TRIMs (NVMe's Dataset Management deallocations) reach the image,
 which keeps each whole cluster they cover in its place, its L2 entry marked
 to read as zeros and its refcount as it was, and QEMU punches the cluster's
 range out of the image's file (`fallocate`'s `PUNCH_HOLE` on Linux,
-`FSCTL_SET_ZERO_DATA` on Windows, which both keep the file's length): the
-host gets the space back, and the guest's next write
-there lands in the same cluster. A whole cluster the guest TRIMs then reads
-as zeros, as the namespace tells the guest a deallocated block does (its
-DLFEAT, `hw/nvme/ns.c`), where without the option it read what it held. A
-TRIM of part of a cluster changes nothing and reads as before
-(`qcow2_co_pdiscard`). For an image of version 2, which QEMU refuses with
-`discard-no-unref` (`block/qcow2.c`), the drive has neither option and drops
-the guest's TRIMs:
+`FSCTL_SET_ZERO_DATA` on Windows, which both keep the file's length): the host
+gets the space back, and the guest's next write there lands in the same
+cluster. A whole cluster the guest TRIMs then reads as zeros, as the namespace
+tells the guest a deallocated block does (its DLFEAT, `hw/nvme/ns.c`), where
+without the option it read what it held. A TRIM of part of a cluster changes
+nothing and reads as before (`qcow2_co_pdiscard`). For an image of version 2,
+which QEMU refuses with `discard-no-unref` (`block/qcow2.c`), the drive has
+neither option and drops the guest's TRIMs:
 
 ```sh
 -drive id=disk,if=none,format=qcow2,file=disk.qcow2,l2-cache-size=32M \
