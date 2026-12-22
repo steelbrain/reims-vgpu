@@ -4847,7 +4847,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 // answer carries it.
                 let at = match (status, &answer) {
                     (Some(RGFX_STATUS_OK), Some(_)) if wants_address => {
-                        (me.decoder()).pages_address(&me.device, block)
+                        (me.decoder()).pages_address_told(&me.device, block)
                     }
                     _ => 0,
                 };
@@ -4958,6 +4958,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         }
         for record in snap.live_records.iter().filter(|r| r.import.is_some()) {
             self.replay_record(record, &[], &[])?;
+        }
+        // Those the platform places, once nothing of the guest's is left to take.
+        for block in snap.surface_pages.iter().filter(|b| b.view_elsewhere) {
+            decoder.pages_address(&self.device, block.pages.block_offset);
         }
         Ok(())
     }

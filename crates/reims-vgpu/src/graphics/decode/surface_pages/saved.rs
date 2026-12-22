@@ -45,20 +45,22 @@ fn flags_of(access: PagesAccess, why: u8) -> u32 {
 }
 
 impl<P: Platform> Private<P> {
-    /// The block, at region offset `block`, as a snapshot carries it; `None` where its view was
-    /// made and the platform does not give its import back at its address.
+    /// The block, at region offset `block`, as a snapshot carries it: its view to be made again
+    /// elsewhere where the platform does not give its import back at its address and the guest was
+    /// not told that address, `None` where it was.
     fn saved(&self, block: u64) -> Option<SurfacePagesRecord> {
-        let view = match &self.view {
-            None => None,
-            Some((_, import)) => {
-                let import = import.as_ref().filter(|_| self.known)?;
-                Some(SavedView {
-                    import: import.import_capture()?,
-                    gpu_address: import.gpu_address(),
-                    told: self.address.is_some(),
-                })
-            }
-        };
+        let kept = self.view.as_ref().and_then(|(_, import)| {
+            let import = import.as_ref().filter(|_| self.known)?;
+            Some(SavedView {
+                import: import.import_capture()?,
+                gpu_address: import.gpu_address(),
+                told: self.address.is_some(),
+            })
+        });
+        let view_elsewhere = self.view.is_some() && kept.is_none();
+        if view_elsewhere && self.told {
+            return None;
+        }
         let runs: Vec<RgfxPageRun> = (self.runs.iter())
             .map(|&(address, length)| RgfxPageRun { address, length })
             .collect();
@@ -79,7 +81,8 @@ impl<P: Platform> Private<P> {
             runs,
             flags: flags_of(self.access, self.why),
             layout: None,
-            view,
+            view: kept,
+            view_elsewhere,
         })
     }
 }
@@ -89,7 +92,7 @@ impl<P: Platform> Private<P> {
 pub(crate) struct SavedPages {
     /// Them, those that share an import beside one another.
     pub(crate) blocks: Vec<SurfacePagesRecord>,
-    /// How many have a view the platform does not give back at its address.
+    /// How many have a view the platform does not give back at the address the guest was told.
     pub(crate) lost: usize,
     /// The place of each block's `SURFACE_PAGES` among the guest's creates, by the block's offset.
     pub(crate) since: HashMap<u64, u64>,
@@ -143,6 +146,7 @@ impl<P: Platform> SurfaceViews<P> {
                     flags: RGFX_SURFACE_PAGES_ASK_CACHE,
                     layout: Some(layout_of(planes)?),
                     view: None,
+                    view_elsewhere: false,
                 })
             })
             .collect();
@@ -179,6 +183,7 @@ impl<P: Platform> SurfaceViews<P> {
         }
         if saved.told {
             v.pages_address(block);
+            v.told(block);
         }
         let evicted = if shared {
             v.cache_held(block)

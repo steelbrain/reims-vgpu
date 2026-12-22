@@ -116,8 +116,8 @@ pub(crate) enum NoCopy {
     ReadOnlyPages,
 }
 
-/// What a command handed a no-copy buffer's address to, with no note of the guest's
-/// ([`Escape::hand`]): each a bit of [`Escape::handed`].
+/// What a no-copy buffer's address was handed to with no note of the guest's ([`Escape::hand`]):
+/// each a bit of [`Escape::handed`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum HandedTo {
@@ -127,6 +127,8 @@ pub(crate) enum HandedTo {
     Draw = 2,
     /// A command of an indirect command buffer, whose memory holds the address.
     Icb = 4,
+    /// The guest itself: it placed the buffer at the address, or asked for it.
+    Guest = 8,
 }
 
 /// A no-copy buffer's escape: what it lies over, and whether the guest noted that its identity
@@ -191,7 +193,7 @@ impl Escape {
         self.over
     }
 
-    /// A command handed the buffer's address to `to`.
+    /// The buffer's address was handed to `to`.
     pub(crate) fn hand(&self, to: HandedTo) {
         let bit = to as u8;
         if self.handed.load(Ordering::Relaxed) & bit == 0 {
@@ -199,7 +201,13 @@ impl Escape {
         }
     }
 
-    /// Whether a command ever handed the buffer's address to `to`.
+    /// Whether nothing holds the buffer's address: no note of the guest's says that it escaped, and
+    /// it was handed to nothing. A resumed VM's buffer may lie at another then.
+    pub(crate) fn unheld(&self) -> bool {
+        !self.escaped() && self.handed.load(Ordering::Relaxed) == 0
+    }
+
+    /// Whether the buffer's address was ever handed to `to`.
     pub(crate) fn handed(&self, to: HandedTo) -> bool {
         self.handed.load(Ordering::Relaxed) & to as u8 != 0
     }

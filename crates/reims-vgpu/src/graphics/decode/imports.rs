@@ -9,6 +9,16 @@
 //! `GraphicsControl::replay_imports`). An object that lies in none of them, nor in a block of the
 //! pool's or a Private one, is not made again as the guest holds it (`super::record`).
 //!
+//! **Where no import is taken again** (Mesa's Intel driver): a buffer over one is made again at
+//! whatever address its new import has, where nothing holds the old one
+//! ([`super::escape::Escape::unheld`]): the guest did not place it there, did not ask for the
+//! address and noted no escape of it, and no kernel, draw or indirect command buffer was given it,
+//! whose shader could have stored it. A save is refused while one is held. **Measured** 2026-12-22
+//! on an Iris Xe (Mesa ANV 26.2.6), an x86-64 macOS 26.7.2 guest with a WebGL page, Photos, Maps,
+//! Chess and QuickTime Player open: 84 to 203 such buffers live, none escaped, none given to a
+//! kernel, a draw or an indirect command buffer, and one texture over each of those over an app's
+//! pages, which the load makes again at the index the guest holds.
+//!
 //! An IOSurface's pages take no such import: the guest is told no GPU address in them, and its
 //! block's device cache is given again beside the objects (`super::surface_cache::saved`).
 

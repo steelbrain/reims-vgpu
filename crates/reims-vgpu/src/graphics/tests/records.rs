@@ -176,6 +176,8 @@ impl Imports {
 struct Machine {
     /// Whether its GPU shares the CPU's memory.
     unified: bool,
+    /// Whether its platform gives an import back at its address.
+    takes_imports: bool,
     device: GraphicsDevice<FakePlatform>,
     platform: Arc<FakePlatform>,
     blocks: Arc<Blocks>,
@@ -192,8 +194,9 @@ const RAM_PAGES: u64 = 16;
 const ZEROS: u64 = RAM_PAGES;
 
 impl Machine {
-    /// A device on a platform of its own, made to load a snapshot where `loads`.
-    fn made(loads: bool, unified: bool) -> Machine {
+    /// A device on a platform of its own, made to load a snapshot where `loads`, whose platform
+    /// gives an import back at its address where `takes_imports`.
+    fn made(loads: bool, unified: bool, takes_imports: bool) -> Machine {
         let platform = Arc::new(FakePlatform::new());
         platform.device().set_unified_memory(unified);
         let blocks = Arc::new(Blocks::default());
@@ -201,7 +204,7 @@ impl Machine {
         crate::platform::fake_block_source(&platform, source);
         let imports = Arc::new(Imports::default());
         crate::platform::fake_view_imports(&platform, imports.of());
-        platform.world().give_import_captures(true);
+        platform.world().give_import_captures(takes_imports);
         platform.world().set_auto_complete(Some(CompleteOn::Thread));
         let page = platform.vm().page_size();
         let ram = GuestRam::with_range(SURFACE_RAM, RAM_PAGES * page).unwrap();
@@ -226,6 +229,7 @@ impl Machine {
         let guest = Guest::new(&device);
         Machine {
             unified,
+            takes_imports,
             device,
             platform,
             blocks,
@@ -247,20 +251,33 @@ impl Machine {
 
     /// [`Self::booted_taking`], on a GPU that shares the CPU's memory where `unified`.
     fn booted_on(unified: bool, ext: u32) -> Machine {
-        let machine = Machine::made(false, unified);
-        let device = &machine.device;
+        Machine::made(false, unified, true).up(0, ext)
+    }
+
+    /// One whose guest's driver took `IMPORT_ADDRESSES_LATER`, on a platform that gives no import
+    /// back at its address.
+    fn booted_elsewhere() -> Machine {
+        let later = u64::from(RGFX_FEATURE_IMPORT_ADDRESSES_LATER);
+        Machine::made(false, true, false).up(later, 0)
+    }
+
+    /// This one, its guest's driver up, which took `also` beside the features each takes and the
+    /// bits `ext` of `FEATURES_EXT`.
+    fn up(self, also: u64, ext: u32) -> Machine {
+        let device = &self.device;
         let surfaces =
             RGFX_FEATURE_SURFACE_PAGES | RGFX_FEATURE_SURFACE_CACHE | RGFX_FEATURE_SURFACE_DEFERRED;
         let taken = u64::from(surfaces)
             | RGFX_FEATURE_SURFACE_DEFERRED_CARRY
             | RGFX_FEATURE_PRIVATE_BLOCKS
             | RGFX_FEATURE_IMPORT_ADDRESSES
+            | also
             | pages_16k_here();
         device.mmio_write(RGFX_REG_DRIVER_FEATURES_LO.into(), taken as u32);
         device.mmio_write(RGFX_REG_DRIVER_FEATURES_HI.into(), (taken >> 32) as u32);
         device.mmio_write(RGFX_REG_DRIVER_FEATURES_EXT.into(), ext);
         device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
-        machine
+        self
     }
 
     /// Sends `message`, which has no answer.
@@ -297,6 +314,16 @@ impl Machine {
     fn sampler(&mut self, obj_id: u64) {
         let status = sampler_answered(&self.device, &mut self.guest, obj_id);
         assert_eq!(status, RGFX_STATUS_OK);
+    }
+
+    /// The answer to the guest's ask where no-copy buffer `obj_id` lies: its status and the GPU
+    /// address.
+    fn address_of(&mut self, obj_id: u64) -> (u32, u64) {
+        let mut ask = RgfxPagesBufferAddress::default();
+        (ask.header.r#type, ask.obj_id) = (RGFX_CMD_PAGES_BUFFER_ADDRESS, obj_id);
+        let answer = self.asked(ask.as_bytes().to_vec(), RGFX_EVT_COMPLETE);
+        let answer = RgfxPagesAnswer::read_from_bytes(&answer).unwrap();
+        (answer.status, answer.gpu_address)
     }
 
     /// A Private block of `context`'s, its bytes `with`: its GPU address.
@@ -398,11 +425,11 @@ impl Machine {
     }
 
     /// The machine suspended and resumed in another process: every object is there as the guest
-    /// held it, every block with its bytes, and a save of the resumed one holds what the first
-    /// did.
+    /// held it, but for the address of one over an import where the platform gives none back, every
+    /// block with its bytes, and a save of the resumed one holds what the first did.
     fn resumed(&self) -> Machine {
         let bytes = saved(&self.device).unwrap();
-        let mut next = Machine::made(true, self.unified);
+        let mut next = Machine::made(true, self.unified, self.takes_imports);
         // The guest's RAM and the region are the VM's memory, which its host moves.
         for range in self.ram.ranges() {
             let mut bytes = vec![0; usize::try_from(range.physical().physical_length).unwrap()];
@@ -426,7 +453,14 @@ impl Machine {
         next.guest.consumed = self.guest.consumed;
         next.guest.seqno = self.guest.seqno;
 
-        assert_eq!(next.objects(), self.objects());
+        let objects = |machine: &Machine| {
+            let mut objects = machine.objects();
+            if !self.takes_imports {
+                objects.iter_mut().for_each(|object| object.2 = [0, 0]);
+            }
+            objects
+        };
+        assert_eq!(objects(&next), objects(self));
         assert_eq!(*next.blocks.bytes.lock(), *self.blocks.bytes.lock());
         let refused = |machine: &Machine| machine.device.decoder_refused_causes();
         assert_eq!(refused(&next), refused(self));
@@ -1344,7 +1378,8 @@ fn an_iosurface_a_texture_lies_over_is_kept_across_a_load() {
 }
 
 /// A save is refused while the platform gives an import of the guest's own pages back at no
-/// address, though no object lies over the pages: the guest holds the block's address
+/// address and the guest was told where it lies: a buffer's address, which it asked for, and a
+/// block's, though no object lies over its pages
 #[test]
 fn a_save_is_refused_while_an_app_s_own_memory_would_not_come_back() {
     let mut vm = Machine::booted();
@@ -1352,7 +1387,8 @@ fn a_save_is_refused_while_an_app_s_own_memory_would_not_come_back() {
     vm.pages_block(1, pages, &[(1, 1)], 0);
     vm.send(block_grant(1, region, 0x1_0000));
     vm.send(buffer_over_host_memory(obj(1, 10), region, 0x1000));
-    vm.settled(1);
+    let (status, _) = vm.address_of(obj(1, 10));
+    assert_eq!(status, RGFX_STATUS_OK);
     vm.platform.world().give_import_captures(false);
     let why = vm.refused();
     assert!(why.contains("1 GPU object(s) (1 "), "{why}");
@@ -1366,6 +1402,93 @@ fn a_save_is_refused_while_an_app_s_own_memory_would_not_come_back() {
     assert!(why.contains("0 GPU object(s) and 1 block(s)"), "{why}");
     vm.platform.world().give_import_captures(true);
     vm.resumed();
+}
+
+/// Where the platform gives no import back at its address, the buffers over the guest's own memory
+/// that nothing holds the address of come back over the same bytes wherever their new imports lie,
+/// with the texture over one, and so again after the resumed VM is suspended. The guest then asks
+/// for an address and gets the new one, and from there on no save is made
+#[test]
+fn an_app_s_own_memory_nothing_holds_the_address_of_comes_back_elsewhere() {
+    let mut vm = Machine::booted_elsewhere();
+    let [pages, region, before] = REGION_BLOCKS;
+    vm.send(resource_id_chunk(1, 0));
+    vm.send(block_grant(1, region, 0x1_0000));
+    // A view before the one that stays, so that a resumed VM's lies elsewhere.
+    assert_eq!(vm.pages_block(1, before, &[(1, 1)], 0), 0);
+    let gone = obj(1, 9);
+    vm.send(buffer_over_block(&vm, gone, before, 0));
+    vm.send(object_destroy(gone));
+    let released = vm.answered(block_release(1, before, SURFACE_BLOCK_SIZE));
+    assert_eq!(released, RGFX_STATUS_OK);
+
+    let page = vm.page();
+    let told = vm.pages_block(1, pages, &[(7, 4), (3, 1)], 0);
+    assert_eq!(told, 0, "the guest is told no address");
+    let [first, second, own, texture] = [10, 11, 12, 13].map(|n| obj(1, n));
+    vm.send(buffer_over_block(&vm, first, pages, 0));
+    let mut create = RgfxBufferOverPages::read_from_bytes(&buffer_over_pages(second, 0)).unwrap();
+    (create.block_offset, create.offset, create.length) = (pages, page, 0x4000.max(page));
+    vm.send(create.as_bytes().to_vec());
+    vm.send(texture_from_buffer(texture, 1, second));
+    vm.send(buffer_over_host_memory(own, region, 0x1000));
+    vm.settled(1);
+    let address = |vm: &Machine, id| vm.device.decoder_gpu_address(id);
+    let at = address(&vm, first).unwrap();
+    assert_eq!(address(&vm, second), Some(at + page));
+
+    for _ in 0..2 {
+        vm = vm.resumed();
+        let now = address(&vm, first).unwrap();
+        assert_ne!(now, at, "the view lies elsewhere");
+        assert_eq!(address(&vm, second), Some(now + page), "and both over it");
+        assert_eq!(vm.imports.made.load(Ordering::SeqCst), 1);
+    }
+    let now = address(&vm, second).unwrap();
+    assert_eq!(vm.address_of(second), (RGFX_STATUS_OK, now));
+    let why = vm.refused();
+    assert!(why.contains("1 GPU object(s) (1 "), "{why}");
+    assert!(!why.contains("block(s)"), "{why}");
+    vm.send(object_destroy(texture));
+    vm.send(object_destroy(second));
+    vm.settled(1);
+    vm.resumed();
+}
+
+/// Where the platform gives no import back at its address, a save is refused while anything holds
+/// the address of a buffer over the guest's own memory: the guest noted that it escaped, asked for
+/// it, or was told its block's
+#[test]
+fn a_save_is_refused_while_anything_holds_an_address_that_would_not_come_back() {
+    let [pages, ..] = REGION_BLOCKS;
+    let buffer = obj(1, 10);
+    let escaped = {
+        let mut note = RgfxBufferEscaped::default();
+        (note.header.r#type, note.obj_id) = (RGFX_CMD_BUFFER_ESCAPED, buffer);
+        note.as_bytes().to_vec()
+    };
+    let holds: [&dyn Fn(&mut Machine); 2] = [&|vm| vm.send(escaped.clone()), &|vm| {
+        assert_eq!(vm.address_of(buffer).0, RGFX_STATUS_OK);
+    }];
+    for hold in holds {
+        let mut vm = Machine::booted_elsewhere();
+        vm.pages_block(1, pages, &[(7, 2)], 0);
+        vm.send(buffer_over_block(&vm, buffer, pages, 0));
+        vm.settled(1);
+        assert!(saved(&vm.device).is_ok());
+        hold(&mut vm);
+        vm.settled(1);
+        let why = vm.refused();
+        assert!(why.contains("1 GPU object(s) (1 "), "{why}");
+        vm.send(object_destroy(buffer));
+        vm.settled(1);
+        vm.resumed();
+    }
+    // A guest that takes the address in the block's answer holds it as long as the block.
+    let mut vm = Machine::made(false, true, false).up(0, 0);
+    assert_ne!(vm.pages_block(1, pages, &[(7, 2)], 0), 0);
+    let why = vm.refused();
+    assert!(why.contains("0 GPU object(s) and 1 block(s)"), "{why}");
 }
 
 /// A save is refused where the id of a heap over the region the guest destroyed, with a buffer
@@ -1485,7 +1608,7 @@ fn a_load_with_no_room_says_what_to_do_and_can_be_tried_again() {
     vm.settled(1);
     let bytes = saved(&vm.device).unwrap();
     let full = |on: fn(&Machine)| {
-        let next = Machine::made(true, true);
+        let next = Machine::made(true, true, true);
         on(&next);
         loaded(&next.device, &bytes).unwrap_err().why().to_owned()
     };
@@ -1498,7 +1621,7 @@ fn a_load_with_no_room_says_what_to_do_and_can_be_tried_again() {
         assert!(why.contains("isn't enough free graphics memory"), "{why}");
         assert!(why.ends_with("and start the VM again"), "{why}");
     }
-    loaded(&Machine::made(true, true).device, &bytes).unwrap();
+    loaded(&Machine::made(true, true, true).device, &bytes).unwrap();
 }
 
 /// A block of the region [`Churn`] lays objects in, each kind of its own.

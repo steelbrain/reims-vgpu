@@ -22,9 +22,9 @@ pub(crate) struct Census {
 impl Census {
     /// Counts `entry`: once by its kind, and once more by each thing about it that a load could
     /// not give back by making it again from its create: a no-copy buffer, whose address is the
-    /// platform's, by whether that address escaped ([`super::escape`]) or a kernel, a draw or an
-    /// indirect command buffer was handed it, and a texture of two copies, whose GPU copy its CPU
-    /// copy does not hold ([`super::managed`]).
+    /// platform's, by whether that address escaped ([`super::escape`]) or a kernel, a draw, an
+    /// indirect command buffer or the guest was handed it, and a texture of two copies, whose GPU
+    /// copy its CPU copy does not hold ([`super::managed`]).
     pub(super) fn add<P: Platform>(&mut self, entry: &Entry<P>) {
         self.objects += 1;
         self.count(kind(entry));
@@ -35,6 +35,9 @@ impl Census {
             }
             if escape.handed(HandedTo::Icb) {
                 self.count("no-copy buffer an indirect command buffer names");
+            }
+            if escape.handed(HandedTo::Guest) {
+                self.count("no-copy buffer whose address the guest was told");
             }
             match (
                 escape.handed(HandedTo::Kernel),

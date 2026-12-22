@@ -2614,6 +2614,16 @@ impl<P: Platform> GraphicsDecoder<P> {
         views.lock().pages_address(block)
     }
 
+    /// [`Self::pages_address`], for an answer that tells the guest: a resumed VM's view has to lie
+    /// there again.
+    pub(crate) fn pages_address_told(&self, device: &P::Device, block: u64) -> u64 {
+        let at = self.pages_address(device, block);
+        if at != 0 {
+            self.shared.surface_views.lock().told(block);
+        }
+        at
+    }
+
     /// The platform knows a pages block's view's import as a block, which `imports` makes
     /// ([`crate::platform::ViewImports`]): each pages block's view is made at its
     /// `SURFACE_PAGES` answer, and its address is its import's ([`Self::pages_address`]).

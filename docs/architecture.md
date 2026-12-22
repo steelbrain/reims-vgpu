@@ -1025,6 +1025,9 @@ their addresses in another process.
   the rings, the display and the objects' records; the capture of every block and import, which is
   what the driver needs to give an address again; then the blocks' bytes and the textures' contents.
   The finished save is then read as a load would carry it out, and refused where that would fail.
+  Where the driver gives no import back at its address (Mesa's for Intel), a buffer over one is made
+  again at another, and the save is refused while something of the guest's may hold the old one
+  (`graphics/decode/imports.rs`).
 - **The load** goes into a device that has made nothing on the GPU yet (`loads_snapshot`). It takes
   every block and import at its address first, then makes the objects in the order they were first
   made, checks what each answers against what the guest read of the first one, and gives the bytes

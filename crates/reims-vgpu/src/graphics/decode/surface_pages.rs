@@ -1222,6 +1222,8 @@ pub(crate) struct Private<P: Platform> {
     /// `SURFACE_PAGES` answer ([`SurfaceViews::pages_address`]); none for a block whose answer
     /// asked for none.
     address: Option<ViewAddress>,
+    /// Whether the guest was told that address ([`SurfaceViews::told`]).
+    told: bool,
     /// Its view's import is a block the platform knows, at the import buffer's address
     /// ([`ViewImports`]): every buffer over the block at the view's address is pinned there.
     known: bool,
@@ -1573,6 +1575,14 @@ impl<P: Platform> SurfaceViews<P> {
             picks: Some(picks),
         });
         at
+    }
+
+    /// The guest was told the address of the view of the pages block at `block`
+    /// ([`Self::pages_address`]), by its `SURFACE_PAGES`' answer.
+    pub(crate) fn told(&mut self, block: u64) {
+        if let Some(p) = self.private.get_mut(&block) {
+            p.told = p.address.is_some();
+        }
     }
 
     /// Whether a buffer at `gpu_address` over the pages block at `block` lies at the address
@@ -1957,6 +1967,7 @@ impl<P: Platform> SurfaceViews<P> {
                         block_size: pages.block_size,
                         context: pages.context,
                         since: 0,
+                        told: false,
                         view: None,
                         ram,
                         access,
@@ -3785,10 +3796,14 @@ impl<P: Platform> super::GraphicsDecoder<P> {
         } else {
             super::escape::NoCopy::Pages
         };
+        let escape = super::escape::Escape::made(over);
+        if m.gpu_address != 0 {
+            escape.hand(super::escape::HandedTo::Guest);
+        }
         let entry = super::tables::Entry::of(super::ObjHandle::Buffer(buffer))
             .over(Some((m.block_offset, m.block_size)))
             .with_bytes(Some(bytes))
-            .escapes(super::escape::Escape::made(over))
+            .escapes(escape)
             .counted(live);
         self.store(m.obj_id, entry);
         if read_only {
@@ -3823,6 +3838,9 @@ impl<P: Platform> super::GraphicsDecoder<P> {
             return Some(answer(RGFX_STATUS_INVALID_ARGUMENT, 0));
         };
         let entry = self.entry(m.obj_id);
+        if let Some(escape) = entry.and_then(|e| e.escape.as_ref()) {
+            escape.hand(super::escape::HandedTo::Guest);
+        }
         Some(
             match entry.map(|e| (&e.handle, e.escape.as_ref().map(|e| e.over()))) {
                 Some((super::ObjHandle::Refused(refused), _)) => {

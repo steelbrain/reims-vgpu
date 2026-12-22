@@ -47,7 +47,7 @@ pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"RVGSNAP1";
 /// Moves with every change of the header's layout and of what a record of it means. metal2vulkan's
 /// replay identity tells only whether a captured block or import means the same to it, not whether
 /// another build of this library wrote the save.
-pub(crate) const SNAPSHOT_VERSION: u32 = 10;
+pub(crate) const SNAPSHOT_VERSION: u32 = 11;
 
 /// The snapshot's last bytes, behind its blocks'.
 pub(crate) const SNAPSHOT_END: [u8; 8] = *b"RVGSNEND";
@@ -148,6 +148,9 @@ pub(crate) struct SurfacePagesRecord {
     pub(crate) flags: u32,
     pub(crate) layout: Option<RgfxSurfacePagesLayout>,
     pub(crate) view: Option<SavedView>,
+    /// Whether it has a view that a load makes again wherever the platform places it: one whose
+    /// import the platform gives at no address again, and whose address the guest was not told.
+    pub(crate) view_elsewhere: bool,
 }
 
 impl SurfacePagesRecord {
@@ -608,6 +611,7 @@ impl VgpuSnapshot {
                 e.u64(view.gpu_address);
                 e.u8(u8::from(view.told));
             }
+            e.u8(u8::from(sp.view_elsewhere));
         }
 
         e.u32(self.libraries.len() as u32);
@@ -831,7 +835,7 @@ impl VgpuSnapshot {
 
         let id_chunks = d.read_vec(4, Dec::u32)?;
 
-        let surface_pages = d.read_vec(18, |d| {
+        let surface_pages = d.read_vec(19, |d| {
             let pages_b = d.bytes()?;
             let (pages, _) = RgfxSurfacePages::read_from_prefix(&pages_b).ok()?;
             let runs = d.read_vec(8 + std::mem::size_of::<RgfxPageRun>(), |d| {
@@ -863,6 +867,7 @@ impl VgpuSnapshot {
                 flags,
                 layout,
                 view,
+                view_elsewhere: d.flag()?,
             })
         })?;
 
@@ -1251,6 +1256,7 @@ mod tests {
             flags: RGFX_SURFACE_PAGES_PRIVATE,
             layout: None,
             view: None,
+            view_elsewhere: false,
         };
         pages.pages.block_offset = 0x5000;
         held.surface_pages = vec![pages];
@@ -1296,6 +1302,7 @@ mod tests {
             flags: 1,
             layout: None,
             view,
+            view_elsewhere: view.is_none(),
         };
         let view = SavedView {
             import,

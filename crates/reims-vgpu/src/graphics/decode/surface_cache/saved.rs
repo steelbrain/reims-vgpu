@@ -95,6 +95,7 @@ impl<P: Platform> SurfaceCache<P> {
             flags,
             layout,
             view: None,
+            view_elsewhere: false,
         };
         Some((named.number, record))
     }

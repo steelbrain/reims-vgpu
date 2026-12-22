@@ -46,6 +46,18 @@ fn texture_over_managed(resource_id: u64) -> Vec<u8> {
     create.as_bytes().to_vec()
 }
 
+/// Whether `rt` gives an import of the guest's pages back at its GPU address.
+#[cfg(target_os = "linux")]
+fn takes_imports(rt: &metal2vulkan_runtime::Device) -> bool {
+    rt.dma_buf_replay_granule().is_some()
+}
+
+/// None off Linux.
+#[cfg(not(target_os = "linux"))]
+fn takes_imports(_rt: &metal2vulkan_runtime::Device) -> bool {
+    false
+}
+
 /// A device on the host's GPU with its guest.
 struct Vm {
     platform: Arc<RtPlatform>,
@@ -236,8 +248,9 @@ impl Vm {
 /// waits for a commit to carry it over. Of two GPU copies, the one the GPU wrote takes the bytes
 /// the resumed guest names and no other, and the one it never wrote takes the CPU's whole, as
 /// before the save. What the GPU wrote through the texture over the Managed buffer, which nothing
-/// had read, is in both after the load. Nothing is checked on a device that gives no address again,
-/// where no VM is suspended.
+/// had read, is in both after the load. Where the driver gives no import of the guest's pages back
+/// at its address, the Shared buffer over them, whose address nothing holds, comes back at any.
+/// Nothing is checked on a device that gives no address again, where no VM is suspended.
 #[test]
 fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
     let page = reims_vgpu_vulkan::core::memory::PAGE_SIZE;
@@ -252,12 +265,12 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
     let mut vm = Vm::made(&ram, false);
     let gpu = vm.platform.metal_device(None).unwrap();
     println!("rt's device: {}", gpu.facts().name);
-    if !gpu.rt().buffer_device_address_capture_replay()
-        || gpu.rt().dma_buf_replay_granule().is_none()
-    {
+    if !gpu.rt().buffer_device_address_capture_replay() || !cfg!(target_os = "linux") {
         println!("the device gives no address again; unchecked");
         return;
     }
+    let takes_imports = takes_imports(gpu.rt());
+    println!("it takes an import again at its address: {takes_imports}");
     drop(gpu);
     let offered = [RGFX_REG_FEATURES_LO, RGFX_REG_FEATURES_HI];
     let offered = offered.map(|register| vm.device.mmio_read(register.into()));
@@ -267,6 +280,11 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
         | RGFX_FEATURE_POOL
         | RGFX_FEATURE_POOL_ADDRESSES
         | RGFX_FEATURE_MANAGED_AT_COPY
+        | if takes_imports {
+            0
+        } else {
+            u64::from(RGFX_FEATURE_IMPORT_ADDRESSES_LATER)
+        }
         | pages_16k_here();
     let taken = wanted & (u64::from(offered[1]) << 32 | u64::from(offered[0]));
     (vm.device).mmio_write(RGFX_REG_DRIVER_FEATURES_LO.into(), taken as u32);
@@ -344,11 +362,15 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
     pages.resize(2 * page as usize, 0x22);
     let mut texels = vec![0; TEXELS as usize];
     texels[16 * 256..24 * 256].fill(0x55);
-    let addresses = vm.addresses();
+    let kept = |vm: &Vm| {
+        let [private, shared, managed] = vm.addresses();
+        [private, shared.filter(|_| takes_imports), managed]
+    };
+    let addresses = kept(&vm);
     assert_eq!(addresses[2], Some(at));
     for _ in 0..2 {
         vm = vm.resumed(&ram);
-        assert_eq!(vm.addresses(), addresses);
+        assert_eq!(kept(&vm), addresses);
         assert_eq!(cpu(), pages);
         assert_eq!(vm.read(OVER, LENGTH), managed);
         assert_eq!(vm.read(MANAGED, LENGTH), managed);

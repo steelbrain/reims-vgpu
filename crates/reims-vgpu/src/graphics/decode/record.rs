@@ -25,9 +25,9 @@
 //!
 //! **What is refused.** A save goes on only where every object can be made again as the guest
 //! holds it ([`again`]): one whose make no record holds, one whose GPU address is no captured
-//! block's or import's (`super::imports`), and one whose contents no save carries yet refuse it, by
-//! kind. And a load checks each object it made against what the guest read of the first one
-//! ([`numbers`]).
+//! block's or import's (`super::imports`) and is held by something, and one whose contents no
+//! save carries yet refuse it, by kind. And a load checks each object it made against what the
+//! guest read of the first one ([`numbers`]).
 //!
 //! **A texture's contents** lie in no block's bytes: the save asks each texture for its own
 //! ([`GraphicsDecoder::texture_contents`]), and the load gives them back once every object is made
@@ -364,10 +364,31 @@ fn over_saved_cache<P: Platform>(entry: &Entry<P>, imports: &Imports) -> bool {
     since.zip(made).is_some_and(|(&since, made)| since < made)
 }
 
+/// Whether nothing holds the address of `entry`'s object, a no-copy buffer
+/// ([`super::escape::Escape::unheld`]): a load makes it again wherever the platform places it.
+fn unheld<P: Platform>(entry: &Entry<P>) -> bool {
+    entry.escape.as_ref().is_some_and(|escape| escape.unheld())
+}
+
+/// The numbers a load holds `entry`'s object, made again, to: the guest's ([`numbers`]), but 0, for
+/// any, for the address of a buffer nothing holds it of ([`unheld`]) and that lies in none of the
+/// memory a load takes again at its addresses, `imports`'.
+fn numbers_kept<P: Platform>(entry: &Entry<P>, imports: &Imports) -> [u64; 2] {
+    let [first, second] = numbers(entry);
+    match &entry.handle {
+        ObjHandle::Buffer(buffer)
+            if unheld(entry) && !imports.hold(buffer.gpu_address(), buffer.length()) =>
+        {
+            [0, second]
+        }
+        _ => [first, second],
+    }
+}
+
 /// Whether a load makes `entry`'s object again as the guest holds it: its record and those under
 /// it make it, its contents lie in a captured block's bytes, in the VM's own memory, in the save's
 /// own values, in a device cache a load gives its block again or in the contents its texture
-/// gives, and a buffer or heap whose address the guest was told lies in the memory a load takes
+/// gives, and a buffer or heap whose address something holds lies in the memory a load takes
 /// again at its addresses, `imports`'.
 fn again<P: Platform>(entry: &Entry<P>, imports: &Imports) -> Again {
     let in_cache = entry.texels_in_cache();
@@ -402,7 +423,7 @@ fn again<P: Platform>(entry: &Entry<P>, imports: &Imports) -> Again {
                         | Kind::ManagedUnified
                 )
             );
-            kinds && imports.hold(buffer.gpu_address(), buffer.length())
+            kinds && (imports.hold(buffer.gpu_address(), buffer.length()) || unheld(entry))
         }
         ObjHandle::Heap(heap) => {
             let kinds = matches!(
@@ -708,7 +729,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 export.live.insert(id);
                 if let Some(record) = &entry.record {
                     let share = holds.get(&id).copied();
-                    export.take(record, Some((share, numbers(entry))));
+                    export.take(record, Some((share, numbers_kept(entry, imports))));
                 }
             });
         }
@@ -736,11 +757,14 @@ impl<P: Platform> GraphicsDecoder<P> {
         contexts
     }
 
-    /// Whether the live object `obj_id` answers `numbers`, what the guest read of the object it is
-    /// made again for ([`numbers`]).
+    /// Whether the live object `obj_id` answers `saved`, what a load holds it to
+    /// ([`numbers_kept`]).
     pub(crate) fn answers_numbers(&self, obj_id: u64, saved: [u64; 2]) -> bool {
+        let answers = |[first, second]: [u64; 2]| {
+            (saved[0] == 0 || saved[0] == first) && saved[1] == second
+        };
         self.context_state(context_of(obj_id))
-            .and_then(|context| context.with_live(obj_id, |entry| numbers(entry) == saved))
+            .and_then(|context| context.with_live(obj_id, |entry| answers(numbers(entry))))
             .unwrap_or(false)
     }
 

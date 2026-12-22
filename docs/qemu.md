@@ -643,15 +643,17 @@ is its transport:
   bytes of the blocks that hold the rest. The library refuses the save while
   the guest holds an object a load of this build can't make again as the guest
   holds it (a video session, an object in memory its app gave back since, a
-  buffer or heap at an address the host can't give again, each named with its
-  count); and on a GPU whose driver gives no block of memory, or no import of
-  the guest's RAM, again at the GPU address the guest holds (NVIDIA's, Mesa's
-  for Intel, its KosmicKrisp and lavapipe). A save loads on the same GPU,
-  driver version and build of the library alone. It refuses the save, too,
-  where the guest still waits for an answer or a command buffer's completion a
-  second after the device's work ended, since a snapshot records none. An
-  IOSurface's bytes are its pages', which the save brings up to date first. A
-  save carries which displays are plugged in and BAR 5's scanout rooms, which
+  buffer or heap at an address the host can't give again and that something of
+  the guest's may hold, each named with its count); and on a GPU whose driver
+  gives no block of memory again at the GPU address the guest holds (NVIDIA's,
+  Mesa's KosmicKrisp and lavapipe). Mesa's driver for Intel gives a block again
+  and no import of the guest's RAM, so there a buffer over an import comes back
+  at another address, and a save is refused while something may hold the old
+  one. A save loads on the same GPU, driver version and build of the library
+  alone. It refuses the save, too, where the guest still waits for an answer or
+  a command buffer's completion a second after the device's work ended, since a
+  snapshot records none. An IOSurface's bytes are its pages', which the save
+  brings up to date first. A save carries which displays are plugged in and BAR 5's scanout rooms, which
   QEMU migrates itself no more than the pool's memory, and loads into a VM
   with as many displays
   ([graphics-kext/design.md](graphics-kext/design.md), "Snapshots"). QEMU
