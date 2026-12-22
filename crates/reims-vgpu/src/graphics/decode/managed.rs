@@ -3835,15 +3835,17 @@ mod tests {
     /// On the Vulkan platform on a GPU that shares the CPU's memory, the guest's rule for two
     /// copies (`rgfxManagedAsksTwoCopies`) is the GPU's: of each pixel format, size and usage here,
     /// a texture it asks for two copies of is one the GPU could not use in place over the copy's
-    /// rows of 256 bytes, and every other lies in place there, but for one the driver misreads at
-    /// that pitch: RADV, of a dma-buf's plane whose pitch times its rows is no whole number of 64
-    /// texels, nor of 256 bytes, which rt copies on every GPU of RADV's
-    /// (`DriverBug::LinearPlanePitch`; of these formats only those of 8 and 16 bytes a texel). The
-    /// texture shows what the guest's `replaceRegion:` brought, its GPU's write reaches the CPU
-    /// copy at a synchronize with the bytes between the rows kept, and none but those copies a
-    /// texture over a buffer (rt's over-copies). How many are of each kind is printed: none asks
-    /// where the GPU answers 256. On a GPU of its own memory nothing is checked: its guests are not
-    /// offered the feature.
+    /// rows of 256 bytes, and every other lies in place there, but for those rt copies for a cause
+    /// no pitch answers, which the test holds as rt names it: on Linux, one the driver misreads at
+    /// that pitch (RADV, of a dma-buf's plane whose pitch times its rows is no whole number of 64
+    /// texels, nor of 256 bytes, `DriverBug::LinearPlanePitch`; of these formats only those of 8
+    /// and 16 bytes a texel); off Linux, one the GPU writes, where the driver takes no such image
+    /// over the CPU's pages (KosmicKrisp, `OverCause::HostMemory`). The texture shows what the
+    /// guest's `replaceRegion:` brought, its GPU's write reaches the CPU copy at a synchronize with
+    /// the bytes between the rows kept, and none but those copies a texture over a buffer at its
+    /// uses (rt's over-copies). How many are of each kind is printed: none asks where the GPU
+    /// answers 256. On a GPU of its own memory nothing is checked: its guests are not offered the
+    /// feature.
     #[test]
     fn on_vulkan_a_managed_texture_is_two_copies_only_where_its_rows_are_not_the_gpu_s() {
         use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
@@ -3892,7 +3894,7 @@ mod tests {
             assert_eq!(dec.decode(&device, bytes).unwrap(), Ok(()), "{case}");
         };
         let (mut in_place, mut two_copies) = (0, 0);
-        let (mut wrong, mut misread) = (Vec::new(), Vec::new());
+        let (mut wrong, mut elsewhere) = (Vec::new(), Vec::new());
         let mut next = 20;
         for ((format, texel), usage, (w, h)) in FORMATS.into_iter().flat_map(|f| {
             (USAGES.into_iter()).flat_map(move |u| SIZES.into_iter().map(move |s| (f, u, s)))
@@ -3962,12 +3964,18 @@ mod tests {
             let descriptor = platform.texture_descriptor(&over);
             let over_bytes = dec.require_buffer(cpu).unwrap();
             let lies = over_bytes.texture_lies_in_place(&descriptor, 0, row) == Some(true);
-            // What the driver misreads at the GPU's own pitch, which the platform copies.
+            // Why rt copies one at the GPU's own pitch, where it does.
             let slice = u64::from(texel * (256 / texel).max(64));
-            if !lies && !asks && !length.is_multiple_of(slice) {
-                misread.push(case.clone());
-            } else if lies == asks {
-                wrong.push(case.clone());
+            let writes = usage & 0x6 != 0;
+            let cause = match cfg!(target_os = "linux") {
+                true if !length.is_multiple_of(slice) => Some("cause PlaneLayout(Misread),"),
+                false if writes => Some("cause HostMemory,"),
+                _ => None,
+            };
+            match cause {
+                Some(cause) if !lies && !asks => elsewhere.push((cause, case.clone())),
+                _ if lies == asks => wrong.push(case.clone()),
+                _ => {}
             }
             *(if asks { &mut two_copies } else { &mut in_place }) += 1;
             let Some(ObjHandle::Texture(t)) = dec.named(texture) else {
@@ -4054,8 +4062,8 @@ mod tests {
         let kinds = reims_vgpu_vulkan::rt_platform::device::over_copy_kinds_now().unwrap();
         eprintln!(
             "managed two copies: {in_place} textures over their CPU copies, {two_copies} of two \
-             copies; of the first, the driver misreads {}",
-            misread.len()
+             copies; of the first, {} copied for another cause",
+            elsewhere.len()
         );
         for kind in &kinds {
             eprintln!("managed two copies: {kind}");
@@ -4064,14 +4072,21 @@ mod tests {
             wrong.is_empty(),
             "the guest's rule is not the GPU's: {wrong:#?}"
         );
-        // rt names its driver-bug row as the cause of each texture it copied, those alone.
+        // rt copied those alone, each for its cause; a restore is one pair of copies in the make
+        // of a texture that lies in place.
+        let copied: Vec<_> = (kinds.iter())
+            .filter(|kind| !kind.contains("cause HostMemoryRestore,"))
+            .collect();
         assert_eq!(
-            kinds.len(),
-            misread.len(),
-            "copied {kinds:#?}, not {misread:#?}"
+            copied.len(),
+            elsewhere.len(),
+            "copied {copied:#?}, not {elsewhere:#?}"
         );
-        for kind in &kinds {
-            assert!(kind.contains("cause PlaneLayout(Misread),"), "{kind}");
+        for (cause, _) in &elsewhere {
+            assert!(
+                copied.iter().all(|kind| kind.contains(cause)),
+                "{copied:#?}"
+            );
         }
     }
 }
