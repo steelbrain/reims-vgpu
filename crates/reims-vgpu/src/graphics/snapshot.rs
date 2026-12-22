@@ -452,7 +452,9 @@ mod tests {
         assert!(VgpuSnapshot::decode(&with_tail).is_none());
 
         assert_eq!(encoded.len(), 97);
-        for offset in [12usize, 20, 37, 41, 53, 57, 61, 65, 69, 73, 77, 81, 85, 89, 93] {
+        for offset in [
+            12usize, 20, 37, 41, 53, 57, 61, 65, 69, 73, 77, 81, 85, 89, 93,
+        ] {
             let mut bad = encoded.clone();
             bad[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
             assert!(

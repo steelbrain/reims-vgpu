@@ -1600,9 +1600,8 @@ pub unsafe extern "C" fn rvg_graphics_device_unquiesce(
 /// Thread: the one that called rvg_graphics_device_snapshot_save, inside that call, with no lock
 /// of the library's held that a callback waits for. It may block. May call: nothing of the
 /// library's.
-pub type RvgSnapshotWriteFn = Option<
-    unsafe extern "C-unwind" fn(ctx: *mut c_void, data: *const u8, length: usize) -> bool,
->;
+pub type RvgSnapshotWriteFn =
+    Option<unsafe extern "C-unwind" fn(ctx: *mut c_void, data: *const u8, length: usize) -> bool>;
 
 /// `read(ctx, data, length)`: fill the `length` bytes at `data` with a snapshot's next bytes, in
 /// the order `write` was given them. Return false where there are no such many more: the load then

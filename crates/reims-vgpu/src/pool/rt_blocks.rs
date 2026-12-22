@@ -317,10 +317,7 @@ impl Copies {
         if cb.status() != rt::CommandBufferStatus::Completed {
             return Err((self.refused)(
                 Error::Gpu,
-                format!(
-                    "a copy of the VM's GPU memory ended with {:?}",
-                    cb.error()
-                ),
+                format!("a copy of the VM's GPU memory ended with {:?}", cb.error()),
             ));
         }
         Ok(())
@@ -357,15 +354,14 @@ impl RtBlocks {
             let contents = stage.contents.ok_or(Error::HostResources)?;
             let mut at = 0;
             while at < len {
-                let next = (len - at).min(STAGE);
+                let next = len.saturating_sub(at).min(STAGE);
                 let bytes = usize::try_from(next).map_err(|_| Error::HostResources)?;
                 // SAFETY: the staging block's mapping holds `STAGE` or the block's whole length,
                 // lives until the block is given back below, and only the copies `step` waits for
                 // read or write it beside this.
-                let piece =
-                    unsafe { std::slice::from_raw_parts_mut(contents.as_ptr(), bytes) };
+                let piece = unsafe { std::slice::from_raw_parts_mut(contents.as_ptr(), bytes) };
                 step(&copies, piece, at)?;
-                at += next;
+                at = at.saturating_add(next);
             }
             Ok(())
         })();
@@ -501,7 +497,9 @@ mod tests {
             None => {
                 let mut left = data;
                 let mut from = |into: &mut [u8]| {
-                    let next = left.split_off(..into.len()).expect("no more bytes than the block's");
+                    let next = left
+                        .split_off(..into.len())
+                        .expect("no more bytes than the block's");
                     into.copy_from_slice(next);
                     Ok(())
                 };
@@ -549,7 +547,11 @@ mod tests {
             assert_eq!(replayed.err(), Some(BlockError::Replay));
             return;
         };
-        println!("{}: {} bytes of identity", device.facts().name, identity.len());
+        println!(
+            "{}: {} bytes of identity",
+            device.facts().name,
+            identity.len()
+        );
         let captures: Vec<BlockCapture> = (taken.iter())
             .map(|block| first.capture_block(block.id).expect("a capture"))
             .collect();

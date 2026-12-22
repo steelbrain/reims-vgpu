@@ -2141,8 +2141,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// The device's stop of its rings and displays ([`reims_vgpu_graphics::Device::quiesce`]),
     /// refused, with an error line, where its work under way does not end within 5 s.
     fn quiesce_rings(&self) -> Result<(), Refused> {
-        (self.device.quiesce())
-            .map_err(|why| Refused::save(Error::HostResources, why.to_string()))
+        (self.device.quiesce()).map_err(|why| Refused::save(Error::HostResources, why.to_string()))
     }
 
     /// Quiesces the graphics device prior to VM RAM & state snapshotting: pauses VBLANK/rings,
@@ -2289,7 +2288,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 pool.write_bytes(ps, to)?;
             }
             let pool_bytes = to.written - header - scanout_bytes;
-            control.private_blocks.write_bytes(&snap.private_blocks, to)?;
+            control
+                .private_blocks
+                .write_bytes(&snap.private_blocks, to)?;
             let private_bytes = to.written - header - scanout_bytes - pool_bytes;
             to.raw(&snapshot::SNAPSHOT_END)?;
             log::info!(
@@ -2312,8 +2313,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// (QEMU's migration notifier, at a migration's setup): refused, with the save's error line,
     /// while the guest holds any GPU object or registered IOSurface pages, or a block whose
     /// `BLOCK_RELEASE` is not yet answered; and where a live pool piece or a Private block has no
-    /// capture of its block. An early answer, not the
-    /// authority: the guest may make an object after it, and the save asks every refusal again.
+    /// capture of its block. An early answer, not the authority: the guest may make an object after
+    /// it, and the save asks every refusal again.
     /// Waits only for the locks of the state it reads: the guest's contexts' tables, the surface
     /// views', the pool's and the Private blocks'.
     pub fn snapshot_check(&self) -> Result<(), Refused> {
@@ -2364,8 +2365,16 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         if objects == 0 && !pages && owed == 0 {
             return Ok(());
         }
-        let kinds = if objects > 0 { format!(" ({census})") } else { String::new() };
-        let pages = if pages { " and registered IOSurface pages" } else { "" };
+        let kinds = if objects > 0 {
+            format!(" ({census})")
+        } else {
+            String::new()
+        };
+        let pages = if pages {
+            " and registered IOSurface pages"
+        } else {
+            ""
+        };
         let owed = if owed > 0 {
             format!(" and {owed} block release(s) not yet answered")
         } else {

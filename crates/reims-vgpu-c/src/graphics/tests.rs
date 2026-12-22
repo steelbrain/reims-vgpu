@@ -173,7 +173,8 @@ fn a_null_device_is_an_invalid_argument_where_a_status_answers() {
 #[test]
 fn a_null_device_is_an_invalid_argument_to_the_snapshot_check() {
     // SAFETY: a NULL device, which it takes.
-    let answer = unsafe { rvg_graphics_device_snapshot_check(std::ptr::null(), std::ptr::null_mut(), 0) };
+    let answer =
+        unsafe { rvg_graphics_device_snapshot_check(std::ptr::null(), std::ptr::null_mut(), 0) };
     assert_eq!(answer, RVG_ERR_INVALID_ARGUMENT);
 }
 
@@ -183,9 +184,8 @@ fn a_null_device_is_an_invalid_argument_to_the_snapshot_check() {
 fn a_null_device_is_an_invalid_argument_to_the_quiesce() {
     let mut why = [7; 4];
     // SAFETY: a NULL device, which it takes, and 4 writable bytes.
-    let answer = unsafe {
-        rvg_graphics_device_quiesce(std::ptr::null_mut(), why.as_mut_ptr(), why.len())
-    };
+    let answer =
+        unsafe { rvg_graphics_device_quiesce(std::ptr::null_mut(), why.as_mut_ptr(), why.len()) };
     assert_eq!((answer, why), (RVG_ERR_INVALID_ARGUMENT, [0, 7, 7, 7]));
 }
 
@@ -206,11 +206,13 @@ fn a_null_device_is_an_invalid_argument_to_the_snapshot_save() {
         unreachable!("a refused save writes nothing");
     }
     let null = std::ptr::null_mut();
-    for write in [Some(write as unsafe extern "C-unwind" fn(_, _, _) -> _), None] {
+    for write in [
+        Some(write as unsafe extern "C-unwind" fn(_, _, _) -> _),
+        None,
+    ] {
         // SAFETY: a NULL device, which it takes, and a function that takes any context.
-        let answer = unsafe {
-            rvg_graphics_device_snapshot_save(null, write, null.cast(), null.cast(), 0)
-        };
+        let answer =
+            unsafe { rvg_graphics_device_snapshot_save(null, write, null.cast(), null.cast(), 0) };
         assert_eq!(answer, RVG_ERR_INVALID_ARGUMENT);
     }
 }
@@ -223,11 +225,13 @@ fn a_null_device_is_an_invalid_argument_to_the_snapshot_load() {
         unreachable!("a refused load reads nothing");
     }
     let null = std::ptr::null_mut();
-    for read in [Some(read as unsafe extern "C-unwind" fn(_, _, _) -> _), None] {
+    for read in [
+        Some(read as unsafe extern "C-unwind" fn(_, _, _) -> _),
+        None,
+    ] {
         // SAFETY: a NULL device, which it takes, and a function that takes any context.
-        let answer = unsafe {
-            rvg_graphics_device_snapshot_load(null, read, null.cast(), null.cast(), 0)
-        };
+        let answer =
+            unsafe { rvg_graphics_device_snapshot_load(null, read, null.cast(), null.cast(), 0) };
         assert_eq!(answer, RVG_ERR_INVALID_ARGUMENT);
     }
 }

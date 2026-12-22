@@ -12755,9 +12755,7 @@ impl<P: Platform> Caches<P> {
                     .iter()
                     .any(|(_, _, cb)| cb.status() != CommandBufferStatus::COMPLETED)
             {
-                return Err(
-                    "surface cache command buffer did not complete successfully",
-                );
+                return Err("surface cache command buffer did not complete successfully");
             }
             let mut state = self.lock();
             let state = &mut *state;

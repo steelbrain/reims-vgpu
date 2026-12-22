@@ -206,7 +206,10 @@ mod tests {
         let (answer, left) = reading(&[0xff; 64], |r| r.header().map(drop));
         assert_eq!((kind(answer), left), (Err(Error::InvalidArgument), 56));
         let out = written(|w| w.header(b"a header").unwrap());
-        assert_eq!(reading(&out, |r| r.header().unwrap()), (b"a header".to_vec(), 0));
+        assert_eq!(
+            reading(&out, |r| r.header().unwrap()),
+            (b"a header".to_vec(), 0)
+        );
     }
 
     /// A write the host refuses ends the save, saying so

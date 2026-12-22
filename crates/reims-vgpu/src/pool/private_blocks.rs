@@ -550,8 +550,7 @@ impl PrivateBlocks {
             captures.push(self.block_capture(gpu_address, block_id)?);
         }
         let mut blocks = Vec::with_capacity(entries.len());
-        for ((gpu_address, context, len, bserial, _), capture) in
-            entries.into_iter().zip(captures)
+        for ((gpu_address, context, len, bserial, _), capture) in entries.into_iter().zip(captures)
         {
             blocks.push(PrivateBlockSnapshot {
                 gpu_address,
@@ -608,8 +607,8 @@ impl PrivateBlocks {
                 ),
             ));
         }
-        let mut taken = (self.inner.source.clone())
-            .map(|source| super::Replayed::new(source, identity));
+        let mut taken =
+            (self.inner.source.clone()).map(|source| super::Replayed::new(source, identity));
         let mut restored = Vec::with_capacity(snap.blocks.len());
         for b in &snap.blocks {
             let block_id = match &mut taken {
