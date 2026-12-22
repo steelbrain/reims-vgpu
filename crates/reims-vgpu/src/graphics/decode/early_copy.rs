@@ -26,6 +26,12 @@
 //! completed. So the copy changes nothing another command buffer or the guest sees, whenever it
 //! runs before the buffer's own work, which the queue's order holds.
 //!
+//! **What it gains** (measured on the RTX 2080 above, a macOS 26.7.2 guest, two boots each way in
+//! turn, m3-max-109273 to m3-max-109276). At 30,000 fish the GPU started 0.7 ms after the buffer's
+//! submission, not 6.6 ms, and the page went from 19.1-19.5 to 23.0-23.1 frames a second; at 20,000
+//! from 28.1-28.5 to 32.5-32.7. The queue's submissions rose by one a frame there. At 500 fish no
+//! buffer held enough, and the submissions a second stayed the same.
+//!
 //! **Which buffers.** One whose chunks hold [`EARLY_COPY_BYTES`] at least, on a GPU with memory of
 //! its own: where the GPU shares the CPU's there is no copy. And only while the queue has at most
 //! [`EARLY_COPY_OUT_MOST`] command buffers out, as the platform's runtime hands the driver no more
@@ -59,7 +65,11 @@ use super::{Drain, GraphicsDecoder, ObjHandle, refusing};
 
 /// The bytes a command buffer's upload chunks hold, at least, for their copy to be committed ahead
 /// of its walk: the copy costs a command buffer and a submission of its own, which only a copy
-/// worth starting early pays for.
+/// worth starting early pays for. On an RTX 2080 (Linux; medians of three runs of the Vulkan
+/// platform's ignored test `what_a_copy_of_upload_chunks_costs_on_vulkan`, m3-max-109081) that
+/// command buffer took the committing thread 15 to 20 µs at this size, and the copy ended 260 to
+/// 299 µs after an empty one would have: what starting it ahead can save. At 256 KiB it was 157 to
+/// 198 µs, and at 64 KiB 93 to 132.
 pub(super) const EARLY_COPY_BYTES: u64 = 512 * 1024;
 
 /// The most command buffers a queue may have out, committed and not completed, for a copy to be
