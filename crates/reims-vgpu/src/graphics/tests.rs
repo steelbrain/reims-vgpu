@@ -19070,6 +19070,44 @@ fn a_snapshot_load_is_refused_where_another_gpu_driver_or_build_saved_it() {
     assert_eq!(loaded(&loader, &bytes_of(&snap)), Ok(()));
 }
 
+/// A snapshot of another version's layout is refused in words that say so, whatever its blocks'
+/// GPU, driver and build say, before the load stops the device or makes anything on the platform;
+/// bytes that name no snapshot are refused as damaged
+#[test]
+fn a_snapshot_load_is_refused_where_another_version_saved_it() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let (saver, _platform) = headless_on(&raised);
+    saver.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let bytes = saved(&saver).unwrap();
+    let (loader, platform) = headless_on(&raised);
+    let refused = |at: usize, new: &[u8]| {
+        let mut bytes = bytes.clone();
+        bytes[at..at + new.len()].copy_from_slice(new);
+        let (mark, mut read) = (platform.call_log().mark(), 0);
+        let refused = (loader.snapshot_load(&mut |into| {
+            into.copy_from_slice(&bytes[read..read + into.len()]);
+            read += into.len();
+            true
+        }))
+        .unwrap_err();
+        assert_eq!(refused.error(), Error::InvalidArgument);
+        let made = platform.call_log().sels_since(mark);
+        assert!(!made.iter().any(|sel| sel.starts_with("new")), "{made:?}");
+        assert!(!loader.device.is_quiesced());
+        refused.why().to_owned()
+    };
+    // The header's length, its name, then its version.
+    let version = 8 + snapshot::SNAPSHOT_MAGIC.len();
+    for other in [0, snapshot::SNAPSHOT_VERSION - 1, snapshot::SNAPSHOT_VERSION + 1] {
+        assert_eq!(
+            refused(version, &other.to_le_bytes()),
+            "the VM was suspended by another version of reims-vgpu"
+        );
+    }
+    assert!(refused(8, b"RVGSNAP0").contains("damaged"));
+    assert_eq!(loaded(&loader, &bytes), Ok(()));
+}
+
 /// A snapshot's load is refused, with one error line, into a device whose guest already made an
 /// object, and leaves that device as it was: running, the object still there
 #[test]

@@ -2573,13 +2573,14 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         entry::run(|_| {
             let mut from = Reader::new(from);
             let header = from.header()?;
+            snapshot::VgpuSnapshot::of_this_version(&header)?;
             let snap = snapshot::VgpuSnapshot::decode(&header).ok_or_else(damaged)?;
             drop(header);
             let mut dev_slice: &[u8] = &snap.device_snapshot;
             let dev_snap = reims_vgpu_graphics::snapshot::DeviceSnapshot::decode(&mut dev_slice)
-                .ok_or(Error::InvalidArgument)?;
+                .ok_or_else(damaged)?;
             if !dev_slice.is_empty() {
-                return Err(Error::InvalidArgument.into());
+                return Err(damaged());
             }
             if let Some((lo_hi, ext)) = self.device.snapshot_unoffered(&dev_snap) {
                 return Err(Refused::load(

@@ -44,6 +44,9 @@ use super::decode::shares::{SavedHolder, SavedShare};
 use super::decode::{LibraryKey, LiveValues, record};
 
 pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"RVGSNAP1";
+/// Moves with every change of the header's layout and of what a record of it means. metal2vulkan's
+/// replay identity tells only whether a captured block or import means the same to it, not whether
+/// another build of this library wrote the save.
 pub(crate) const SNAPSHOT_VERSION: u32 = 10;
 
 /// The snapshot's last bytes, behind its blocks'.
@@ -739,6 +742,21 @@ impl VgpuSnapshot {
             e.bytes(bytes);
         }
         e.0
+    }
+
+    /// Refuses the header `data` of a snapshot in another version's layout, which
+    /// [`Self::decode`] cannot tell from a damaged one.
+    pub(crate) fn of_this_version(data: &[u8]) -> Result<(), Refused> {
+        let mut d = Dec { buf: data, pos: 0 };
+        let named = d.take(8).is_some_and(|magic| magic == SNAPSHOT_MAGIC);
+        match d.u32() {
+            Some(SNAPSHOT_VERSION) if named => Ok(()),
+            Some(_) if named => Err(Refused::load(
+                Error::InvalidArgument,
+                "the VM was suspended by another version of reims-vgpu".to_owned(),
+            )),
+            _ => Err(damaged()),
+        }
     }
 
     pub(crate) fn decode(data: &[u8]) -> Option<Self> {
