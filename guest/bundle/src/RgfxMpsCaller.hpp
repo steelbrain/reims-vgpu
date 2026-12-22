@@ -17,11 +17,9 @@
  *
  * What that costs: MPSGraph's 3x3 convolutions take longer, 6.3 ms for 4.5 in float and 5.9 for 4.5
  * in half (measured: 64 to 64 channels on 256x256, macOS 15.8.2 on a Radeon 780M host), their
- * answers right under both names. MPS keeps a Winograd kernel for a name that holds "AMD" and
- * others for Apple's families, and runs any other GPU's convolution directly. The two can't be had
- * together: MPSCore reads the name once a device, at the first kernel of any kind, and chooses the
- * products' kernels and the convolutions' by that one answer (both measured: macOS 27.0.1, on
- * Apple's own device answering such a name and no Apple family).
+ * answers right under both names. MPS keeps its fast 3x3 kernel for names with AMD. The two can't be
+ * had together: MPSCore reads the name once a device, at the first kernel of any kind, and chooses
+ * the products' kernels and the convolutions' by that one answer (both measured: macOS 27.0.1).
  *
  * Not on macOS 11, whose MPS keeps the name as it is: under a name of no vendor it asks for image
  * convolution kernels that the bundle refuses (RgfxInvalidLocationError), and ends the process.
