@@ -172,7 +172,7 @@ TESTS = $(BUILD)/tests/spans_test $(BUILD)/tests/blocks_test $(BUILD)/tests/surf
 	$(BUILD)/tests/pointer_over_test $(BUILD)/tests/display_bounds_test $(BUILD)/tests/display_places_test \
 	$(BUILD)/tests/pointer_motion_test $(BUILD)/tests/pointer_motion_arm64_test $(BUILD)/tests/hidden_cursor_test \
 	$(BUILD)/tests/scroll_glide_test \
-	$(BUILD)/tests/register_hold_test $(BUILD)/tests/vt_routes_test \
+	$(BUILD)/tests/register_hold_test $(BUILD)/tests/late_displays_test $(BUILD)/tests/vt_routes_test \
 	$(BUILD)/tests/vt_ring_test $(BUILD)/tests/pat_test \
 	$(BUILD)/tests/block_zero_test $(BUILD)/tests/block_zero_arm64_test $(BUILD)/tests/pool_blocks_test \
 	$(BUILD)/tests/lifecycle_answers_test $(BUILD)/tests/lifecycle_answers_arm64_test \

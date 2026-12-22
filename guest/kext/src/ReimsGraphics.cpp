@@ -2436,6 +2436,7 @@ bool ReimsGraphics::start(IOService *provider)
 		registerHold.open(rgfxFramebuffersOf(displayCount, mobileNodes), due);
 		IOLockUnlock(stateLock);
 	}
+	noteWindowServer();
 #endif
 	// The device is ours and its rings are up: contexts may open from here, as the class's start
 	// can register the framebuffer and WindowServer open it before it returns.
@@ -2445,6 +2446,7 @@ bool ReimsGraphics::start(IOService *provider)
 		startHeads();
 #if defined(__arm64e__)
 		releaseRegistrations();
+		watchWindowServer();
 #endif
 		startPointerDevice();
 		startVtService();

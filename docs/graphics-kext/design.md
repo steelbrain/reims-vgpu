@@ -5258,6 +5258,40 @@ deadline, and the hold and the window end inside the 30 seconds. So a new
 release's boot at two displays checks the desktop on every head, and that
 display 0 is the main display.
 
+*Displays that come after WindowServer's wait.* The 30 seconds run from
+WindowServer's start, not from the kext's. macOS registers the kexts of the
+auxiliary collection, ours among them, only once its `kernelmanagerd` asks for
+them, after checks of its own, and under TCG those can take longer than the
+wait: in an arm64 14.6.1 boot whose log was read (m3-max-109544) they took 49
+seconds, and the collection was added 5 seconds after WindowServer had logged
+`Timeout: expect: 2 current: 0` and gone on without a display. Under HVF the
+same checks took 1.6 seconds. A WindowServer that gave up takes no display
+that comes later, so the guest ran on with its displays black. One display has
+the same limit as two.
+
+The kext cannot start earlier, so it gives WindowServer a second start
+(`RgfxLateDisplays.hpp`, arm64e alone). Before any display's service
+registers, display 0's start notes the process named WindowServer that already
+runs, and 31 seconds after the registrations it looks once: a wait begun
+before them is over by then. It ends the noted process, which launchd starts
+again, only where no process has a display's service open and the noted one has
+opened the accelerator. A WindowServer that has its displays opens them
+before the accelerator (14.6.1: by 0.3 seconds), so one with the
+accelerator alone has given up on them; and the accelerator's client is where
+the process is known to be macOS's own, by its name and an entitlement only
+Apple grants. Where the noted process has opened neither yet, the kext looks
+again every 5 seconds, for two minutes. A WindowServer that starts after the
+registrations finds the services and is never ended, and at most one is ended
+a boot, with one line in the kernel's log. The signal is `proc_signal`, of the
+kernel's public interface.
+
+What the user gets is the login window, on every display, in place of a black
+screen: the restarted WindowServer finds every service registered (14.6.1 at
+two displays, m3-max-109636, its WindowServer ended by hand). macOS logs the
+session out with it, so a guest that logs in by itself asks for the password
+once in such a boot. That WindowServer also takes the services as they are, not
+in the window's order, and in that boot display 1 was the main display.
+
 **The option ROM** drives display 0 alone, unchanged: it takes no feature, so
 it sees one display, and its GOP framebuffer lies in display 0's room. Its
 bytes do not change. Displays 1 and up show black until the kext drives them.

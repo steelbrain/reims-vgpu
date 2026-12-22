@@ -49,6 +49,7 @@
 // The Graft SDK stand-in's methods answer graft_iomfb_word, a uint64_t; the arm64e front end
 // (ReimsGraphicsMobile.cpp) names it RgfxIOMFBWord.
 typedef graft_iomfb_word RgfxIOMFBWord;
+#include "RgfxLateDisplays.hpp"
 #include "RgfxLegacySwapInfo.hpp"
 #include "RgfxLegacySwapLayout.hpp"
 #include "RgfxMobileCursor.hpp"
@@ -284,6 +285,11 @@ public:
 	// The scanout's owner moved to `owner`: the accelerator takes every other task's hold of the
 	// scanout back (RgfxAccelerator::scanoutOwnerMoved). With no lock held.
 	void scanoutOwnerMoved(task_t owner);
+#if defined(__arm64e__)
+	// The accelerator made WindowServer's client for process `pid` (RgfxAcceleratorUserClient,
+	// RgfxLateDisplays.hpp).
+	static void windowServerOpened(int pid);
+#endif
 	// The accelerator on our PCI device, retained for the caller, or nullptr before it started.
 	RgfxAccelerator *copyAccelerator();
 	// Whether the framebuffer has started: its start has taken the device and brought its rings
@@ -1062,6 +1068,16 @@ private:
 	void registerReleased();
 	void waitRegistrations(UInt32 display);
 	void freeRegistrations();
+	// The WindowServer that runs before the services register, and the looks at whether it gave up
+	// on the displays (RgfxLateDisplays.hpp), display 0's alone: noteWindowServer finds it, before
+	// the class's start registers any; watchWindowServer asks for the first look, once they have
+	// registered. lateDisplays is the start's until then, and the thread call's from there.
+	RgfxLateDisplays lateDisplays;
+	thread_call_t lateCall;
+	void noteWindowServer();
+	void watchWindowServer();
+	static void lateDisplaysDue(thread_call_param_t self, thread_call_param_t);
+	bool displayOpen();
 	// The displays whose node the firmware placed under /arm-io, counted from display 0 to the
 	// first without one (countMobileNodes, as display 0's start takes the device): MULTI_DISPLAY
 	// is taken only where display 1 has one (RgfxFeatures.hpp), and only displays with one get a

@@ -8,6 +8,9 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 
+#if defined(__arm64e__)
+#include "ReimsGraphics.hpp"
+#endif
 #include "RgfxIOGPUReplies.hpp"
 #include "RgfxTrace.hpp"
 
@@ -46,8 +49,12 @@ bool RgfxAcceleratorUserClient::initWithTask(task_t owningTask, void *securityID
 		return false;
 	task = owningTask;
 	windowServer = rgfxIsWindowServer(owningTask);
-	if (windowServer)
+	if (windowServer) {
 		IOLog("RgfxAccelerator: WindowServer's client, whose blocks may take the reserve\n");
+#if defined(__arm64e__)
+		ReimsGraphics::windowServerOpened(proc_selfpid());
+#endif
+	}
 	owner = nullptr;
 	ucType = type;
 	asks = {};

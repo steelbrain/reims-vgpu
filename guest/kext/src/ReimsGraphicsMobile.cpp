@@ -56,6 +56,8 @@
 #include <kern/task.h>
 #include <libkern/libkern.h>
 #include <libkern/version.h>
+#include <sys/proc.h>
+#include <sys/signal.h>
 
 #include "RgfxDisplayIdentity.hpp"
 #include "RgfxIOSurfaceKPI.hpp"
@@ -492,6 +494,15 @@ OSObject *ReimsGraphics::copyProperty(const char *aKey) const
 // it.
 void ReimsGraphics::freeRegistrations()
 {
+	if (lateCall) {
+		// A pending look holds the framebuffer. One under way ends first and can ask for another,
+		// which the second cancel takes.
+		for (int i = 0; i < 2; i++)
+			if (thread_call_cancel_wait(lateCall))
+				release();
+		thread_call_free(lateCall);
+		lateCall = nullptr;
+	}
 	if (thread_call_t call = registerCall) {
 		registerCall = nullptr;
 		if (thread_call_cancel_wait(call))
@@ -506,6 +517,110 @@ void ReimsGraphics::freeRegistrations()
 		IOLockWakeup(registerLock, &registerWindow.taken, false);
 		IOLockUnlock(registerLock);
 	}
+}
+
+// MARK: - Displays that come after WindowServer's wait
+
+namespace {
+
+constexpr char kWindowServerName[] = "WindowServer";
+constexpr int kPidMax = 99999;
+
+// The process whose WindowServer client the accelerator made last, 0 before the first.
+int gWindowServerOpened = 0;
+// Whether a WindowServer has been ended this boot: only one is.
+bool gWindowServerEnded = false;
+
+bool rgfxNamedWindowServer(int pid)
+{
+	char name[MAXCOMLEN + 1] = {};
+	proc_name(pid, name, sizeof(name));
+	return strncmp(name, kWindowServerName, sizeof(name)) == 0;
+}
+
+} // namespace
+
+void ReimsGraphics::windowServerOpened(int pid)
+{
+	__atomic_store_n(&gWindowServerOpened, pid, __ATOMIC_RELEASE);
+}
+
+// The scan of the process IDs is once a boot, at display 0's start: a WindowServer started before
+// it has a low ID, and with none the whole range is a hash lookup each.
+void ReimsGraphics::noteWindowServer()
+{
+	lateDisplays = RgfxLateDisplays();
+	if (!mobileNodes || __atomic_load_n(&gWindowServerEnded, __ATOMIC_ACQUIRE))
+		return;
+	for (int pid = 1; pid <= kPidMax; pid++) {
+		if (rgfxNamedWindowServer(pid)) {
+			lateDisplays.noted = pid;
+			return;
+		}
+	}
+}
+
+void ReimsGraphics::watchWindowServer()
+{
+	if (!lateDisplays.noted)
+		return;
+	if (!lateCall)
+		lateCall = thread_call_allocate(lateDisplaysDue, this);
+	if (!lateCall)
+		return;
+	uint64_t due = 0;
+	clock_interval_to_deadline(kRgfxLateDisplaysMs, kMillisecondScale, &due);
+	// The call holds the framebuffer while it is pending.
+	retain();
+	if (thread_call_enter_delayed(lateCall, due))
+		release();
+}
+
+// Whether any process has a display's service open: a user client on any display's framebuffer.
+bool ReimsGraphics::displayOpen()
+{
+	for (UInt32 d = 0; d < RGFX_DISPLAYS_MAX; d++) {
+		ReimsGraphics *fb = copyDisplay(d);
+		if (!fb)
+			continue;
+		bool open = false;
+		if (OSIterator *clients = fb->getClientIterator()) {
+			while (OSObject *o = clients->getNextObject())
+				open = open || OSDynamicCast(IOUserClient, o);
+			// Clients that came or went meanwhile count as one: nothing is ended on a doubt.
+			open = open || !clients->isValid();
+			clients->release();
+		} else {
+			open = true;
+		}
+		fb->release();
+		if (open)
+			return true;
+	}
+	return false;
+}
+
+void ReimsGraphics::lateDisplaysDue(thread_call_param_t self, thread_call_param_t)
+{
+	ReimsGraphics *fb = static_cast<ReimsGraphics *>(self);
+	const int pid = fb->lateDisplays.noted;
+	const RgfxLateDisplays::Step step =
+	    fb->lateDisplays.look(rgfxNamedWindowServer(pid), fb->displayOpen(),
+	                          __atomic_load_n(&gWindowServerOpened, __ATOMIC_ACQUIRE));
+	if (step == RgfxLateDisplays::Step::Again) {
+		uint64_t due = 0;
+		clock_interval_to_deadline(kRgfxLateDisplaysAgainMs, kMillisecondScale, &due);
+		fb->retain();
+		if (thread_call_enter_delayed(fb->lateCall, due))
+			fb->release();
+	} else if (step == RgfxLateDisplays::Step::End &&
+	           !__atomic_exchange_n(&gWindowServerEnded, true, __ATOMIC_ACQ_REL)) {
+		IOLog("ReimsGraphics: WindowServer (pid %d) gave up on the displays before they came: "
+		      "ending it once, for launchd to start it again\n",
+		      pid);
+		proc_signal(pid, SIGKILL);
+	}
+	fb->release();
 }
 
 // MARK: - The display as a process finds it
