@@ -763,6 +763,16 @@ pub fn set_at_interrupt(flag: &'static std::sync::atomic::AtomicBool) {
     }
 }
 
+/// From now, the terminal's close (SIGHUP) and SIGTERM, as when the person logs out, end this
+/// process no more: it finishes what it does first.
+pub fn outlive_the_session() {
+    // SAFETY: SIG_IGN is always a valid disposition.
+    unsafe {
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        libc::signal(libc::SIGTERM, libc::SIG_IGN);
+    }
+}
+
 /// Ctrl-C (SIGINT) and SIGTERM set `flag` while the guard lives ([`set_at_interrupt`]), and
 /// then do what they did before: set the flag an earlier [`set_at_interrupt`] gave, or end the
 /// process.

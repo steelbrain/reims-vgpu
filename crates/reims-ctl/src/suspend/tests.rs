@@ -118,6 +118,7 @@ fn suspended(env: &Env, tag: &str, status: Value) -> (Vm, Fake, Result<()>) {
         record(&vm),
         &mut |_| {},
         &AtomicBool::new(false),
+        &|| false,
     );
     (vm, fake, saved)
 }
@@ -377,6 +378,7 @@ fn an_interrupted_suspend_lets_the_guest_run_on() {
         record(&vm),
         &mut |_| {},
         &AtomicBool::new(true),
+        &|| false,
     );
     assert_eq!(
         format!("{:#}", answer.unwrap_err()),
@@ -386,6 +388,112 @@ fn an_interrupted_suspend_lets_the_guest_run_on() {
     assert_eq!(said.iter().filter(|c| *c == "migrate_cancel").count(), 1);
     assert_eq!(said.last().map(String::as_str), Some("cont"));
     assert!(!vm.dir.join(PART).exists());
+}
+
+/// While a suspend is under way every other process of reims-ctl sees that it is, a second one of
+/// the VM is refused, and a stop waits for its end, which ended the VM
+#[cfg(unix)]
+#[test]
+fn a_stop_waits_for_the_suspend_under_way() {
+    let env = Env::new("suspend-under-way");
+    let vm = vm(&env);
+    assert!(!under_way(&vm));
+    let lock = Lock::new(&vm).unwrap();
+    assert!(under_way(&vm));
+    let second = Lock::new(&vm).err().map(|e| format!("{e:#}"));
+    assert_eq!(second.as_deref(), Some("t is being suspended already"));
+    let ends = std::thread::spawn({
+        let vm = vm.clone();
+        move || {
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::create_dir(vm.dir.join(DIR)).unwrap();
+            drop(lock);
+        }
+    });
+    let mut said = Vec::new();
+    end_with(&vm, &mut |s| said.push(s.to_string())).unwrap();
+    ends.join().unwrap();
+    assert!(!under_way(&vm));
+    assert!(said[0].starts_with("it is being suspended, and turns off by itself once it is saved"));
+    assert_eq!(said[1..], ["suspended"]);
+}
+
+/// A forced stop has the suspend under way give its save up, and removes what is left of it; a
+/// save that was whole by then is kept, and it says so
+#[test]
+fn a_forced_stop_gives_the_save_up() {
+    let env = Env::new("suspend-given-up");
+    let vm = vm(&env);
+    let mut given_up_at = None;
+    let fake = Fake::new("sus-given-up", move |command, args| match command {
+        "migrate" => {
+            let part = file_of(args).parent().unwrap().to_path_buf();
+            std::fs::write(part.join(GIVE_UP), "").unwrap();
+            given_up_at = Some(part);
+            None
+        }
+        "migrate_cancel" => {
+            given_up_at = None;
+            None
+        }
+        "query-migrate" => {
+            let status = match given_up_at {
+                Some(_) => "active",
+                None => "cancelled",
+            };
+            Some(Ok(json!({ "status": status })))
+        }
+        _ => None,
+    });
+    let answer = save(
+        &mut fake.connect(),
+        &vm,
+        record(&vm),
+        &mut |_| {},
+        &AtomicBool::new(false),
+        &|| false,
+    );
+    assert_eq!(
+        format!("{:#}", answer.unwrap_err()),
+        "t was not suspended, and runs on: it was interrupted"
+    );
+
+    std::fs::create_dir(vm.dir.join(PART)).unwrap();
+    std::fs::write(vm.dir.join(PART).join(STATE), "half of it").unwrap();
+    assert_eq!(
+        given_up(&vm),
+        "its save was not finished, and it is off: what was unsaved in its open apps is lost"
+    );
+    assert!(!vm.dir.join(PART).exists());
+    std::fs::create_dir(vm.dir.join(DIR)).unwrap();
+    assert!(given_up(&vm).ends_with("it is suspended"));
+    assert!(saved(&vm));
+}
+
+/// A QEMU that ends while it writes the state leaves the VM off, and the suspend says so, never
+/// that it is paused, and leaves no part of the state
+#[test]
+fn a_qemu_that_ends_in_the_save_leaves_the_vm_off() {
+    let env = Env::new("suspend-qemu-ends");
+    let vm = vm(&env);
+    let fake = Fake::new("sus-qemu-ends", |command, _| match command {
+        "query-migrate" | "cont" => Some(Err("QEMU is gone".into())),
+        _ => None,
+    });
+    let answer = save(
+        &mut fake.connect(),
+        &vm,
+        record(&vm),
+        &mut |_| {},
+        &AtomicBool::new(false),
+        &|| true,
+    );
+    assert_eq!(
+        format!("{:#}", answer.unwrap_err()),
+        "t is off, and its save was not finished: QEMU ended while it wrote it. What was unsaved \
+         in its open apps is lost; reims-ctl start t boots it"
+    );
+    assert!(!saved(&vm) && !vm.dir.join(PART).exists());
 }
 
 /// A load puts the state out of reach of a second one before the guest runs, and a load that
@@ -643,6 +751,7 @@ fn a_vm_is_suspended_and_brought_back_again_and_again() {
                 record.clone(),
                 &mut |_| {},
                 &AtomicBool::new(false),
+                &|| false,
             )
             .unwrap();
             if round == 0 {
@@ -685,6 +794,7 @@ fn a_vm_is_suspended_and_brought_back_again_and_again() {
             lost,
             &mut |_| {},
             &AtomicBool::new(false),
+            &|| false,
         )
         .unwrap_err();
         assert!(

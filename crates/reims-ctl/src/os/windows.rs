@@ -1340,6 +1340,9 @@ pub fn set_at_interrupt(flag: &'static std::sync::atomic::AtomicBool) {
     unsafe { SetConsoleCtrlHandler(Some(interrupted), 1) };
 }
 
+/// Nothing here: only a suspend outlives its session, and no VM on Windows is suspended.
+pub fn outlive_the_session() {}
+
 /// Ctrl+C and Ctrl+Break set `flag` while the guard lives ([`set_at_interrupt`]), and then do
 /// what they did before: set the flag an earlier [`set_at_interrupt`] gave, or end the process.
 pub fn at_interrupt_while(flag: &'static std::sync::atomic::AtomicBool) -> AtInterrupt {

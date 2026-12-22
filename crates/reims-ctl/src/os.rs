@@ -13,6 +13,13 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
+/// Writes `line` to stdout, where that still goes somewhere: a line for a terminal that closed is
+/// lost, where `println!` would end the process.
+pub fn say(line: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stdout(), "{line}");
+}
+
 /// Whether the host has a sound output device and a recording device (`sound_devices`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SoundDevices {

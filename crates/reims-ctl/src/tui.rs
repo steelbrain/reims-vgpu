@@ -72,6 +72,7 @@ pub fn run() -> Result<()> {
     let result = app.run(&mut terminal);
     let _ = app.hand_over();
     ratatui::restore();
+    crate::suspend::finish_all();
     stop_restores();
     stop_snapshots();
     stop_compactions();
@@ -326,6 +327,7 @@ enum VmCommand {
     Start,
     View,
     Stop,
+    Suspend,
     Resume,
     PowerOff,
     Edit,
@@ -342,10 +344,11 @@ enum VmCommand {
 
 impl VmCommand {
     /// Each with its key, in the menu's order.
-    const ALL: [(VmCommand, char); 15] = [
+    const ALL: [(VmCommand, char); 16] = [
         (VmCommand::Start, 's'),
         (VmCommand::View, 'v'),
         (VmCommand::Stop, 'x'),
+        (VmCommand::Suspend, 'z'),
         (VmCommand::Resume, 'R'),
         (VmCommand::PowerOff, 'K'),
         (VmCommand::Edit, 'e'),
@@ -1444,7 +1447,7 @@ impl App {
                  but is no longer powered off if it does not; a VM being created is left unfinished, \
                  though a download of macOS picks up where it stopped when you create it again; an \
                  arm64 VM being restored is stopped, and its files removed; a snapshot being taken or \
-                 restored stops, and leaves its VM as it was."
+                 restored stops, and leaves its VM as it was; a VM being suspended is saved first."
             ),
             options: vec![("Keep working", Action::None), ("Quit", Action::Quit)],
             choice: 0,
@@ -1485,6 +1488,7 @@ impl App {
             VmCommand::Start => self.start(),
             VmCommand::View => self.view_screen(),
             VmCommand::Stop => self.stop(false),
+            VmCommand::Suspend => self.suspend(),
             VmCommand::Resume => self.resume(),
             VmCommand::PowerOff => self.ask_force_stop(),
             VmCommand::Edit => self.open_edit(),
@@ -1646,6 +1650,21 @@ impl App {
         });
     }
 
+    /// Saves the VM to disk as it is and ends it (suspend::suspend), which says why where it does
+    /// not.
+    fn suspend(&mut self) {
+        let Some(vm) = self.selected_vm() else { return };
+        if !runtime::running(&vm) {
+            let s = format!("{} is not running", vm.name());
+            return self.say_state(&s, Level::Info, vm.name(), None);
+        }
+        let host = self.host;
+        self.spawn(&vm.config.name.clone(), "suspending", move |p| {
+            let s = crate::suspend::suspend(&vm, host, p, crate::suspend::cancel_flag())?;
+            Ok(Said::stating(s, vm.name(), None))
+        });
+    }
+
     /// Resumes the VM QEMU paused because the host's disk is full (runtime::resume), which
     /// says why where it does not.
     fn resume(&mut self) {
@@ -1663,11 +1682,17 @@ impl App {
             return self.say_state(&format!("{n} is not running"), Level::Info, &n, None);
         }
         let name = row.name.clone();
+        let saving = (row.vm.as_ref()).is_ok_and(crate::suspend::under_way);
+        let body = if saving {
+            "It is being suspended, and turns off by itself once it is saved. Powering off now gives the save \
+             up: what is unsaved in its open apps is lost."
+        } else {
+            "Powering off is pulling the plug: whatever the guest has not written to its disk is lost. \
+             Stop (x) asks the guest to shut down first."
+        };
         self.overlay = Some(Overlay::Confirm {
             title: format!("Power off {name}?"),
-            body: "Powering off is pulling the plug: whatever the guest has not written to its disk is lost. \
-                   Stop (x) asks the guest to shut down first."
-                .into(),
+            body: body.into(),
             options: vec![("Cancel", Action::None), ("Power off", Action::ForceStop(name))],
             choice: 0,
         });
@@ -3181,6 +3206,7 @@ fn vm_menu(row: &VmRow, all: bool, host: Host) -> Vec<(VmCommand, &'static str)>
                 VmCommand::Start => ("Start", !running),
                 VmCommand::View => ("View screen in terminal", running),
                 VmCommand::Stop => ("Stop", running),
+                VmCommand::Suspend => ("Suspend to disk", running && x86_64 && host.os == Os::Linux),
                 VmCommand::Resume => ("Resume", running && row.paused.is_some()),
                 VmCommand::PowerOff => ("Power off…", running),
                 VmCommand::Edit => ("Edit settings…", true),
@@ -3670,6 +3696,9 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
               through v alone (reims-ctl help start)
   x           stop it: the guest is asked to shut down, and powered off if it has not
               when its shutdown timeout ends (edit e to change it)
+  z           suspend it (an x86-64 VM on a Linux host): save it to disk as it is, its open
+              apps with it, and end it; s brings it back where it was. Start it again before
+              you update this computer's graphics driver
   R           resume it, where QEMU paused it because this host's disk is full (its state
               says so): free space on that disk first; its guest carries on from where it
               stopped
@@ -4883,7 +4912,9 @@ mod tests {
         let mut running = vm_row("t");
         running.pid = Some(1);
         let running_menu = [
-            &[View, Stop, PowerOff, Edit, Usb, Disks, Snapshots][..],
+            &[
+                View, Stop, Suspend, PowerOff, Edit, Usb, Disks, Snapshots,
+            ][..],
             &every,
         ]
         .concat();
@@ -4893,7 +4924,9 @@ mod tests {
         paused.pid = Some(1);
         paused.paused = Some(runtime::DiskFull { file: None });
         let paused_menu = [
-            &[View, Stop, Resume, PowerOff, Edit, Usb, Disks, Snapshots][..],
+            &[
+                View, Stop, Suspend, Resume, PowerOff, Edit, Usb, Disks, Snapshots,
+            ][..],
             &every,
         ]
         .concat();
@@ -4908,6 +4941,8 @@ mod tests {
                 .iter()
                 .any(|it| it.0 == Usb || it.0 == Disks)
         );
+        // Only a Linux host suspends one.
+        assert!(!vm_menu(&running, false, mac).iter().any(|it| it.0 == Suspend));
         let broken = VmRow {
             vm: Err("parse vm.toml".into()),
             ..vm_row("t")

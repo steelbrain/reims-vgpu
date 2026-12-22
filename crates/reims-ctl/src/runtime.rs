@@ -210,6 +210,9 @@ pub fn resume(vm: &Vm) -> Result<String> {
         }
         bail!("{name} is not running");
     }
+    if crate::suspend::under_way(vm) {
+        bail!("{name} is being suspended, and turns off by itself once it is saved");
+    }
     let mut q = qmp::Qmp::connect(&vm.qmp_socket(), Duration::from_secs(10))?;
     if q.execute("query-status", None)?["running"] == true {
         bail!("{name} is not paused: it runs");
@@ -2701,6 +2704,10 @@ pub const COMMIT_RETRY: Duration = Duration::from_secs(10);
 /// waits it out as for any guest that does not shut down, then powers the VM off, saying what
 /// that loses.
 ///
+/// A stop of a VM that is being suspended waits for the suspend, which ends the VM once it is saved,
+/// whatever its `timeout` ([`crate::suspend::end_with`]); with `force` it gives the save up and ends
+/// the VM, saying that the save was not finished.
+///
 /// Stopped or not, the markers that keep the host's usbmuxd off the VM's iOS devices go where no
 /// running VM has them ([`crate::usb::hold_ios`]).
 pub fn stop(
@@ -2709,7 +2716,27 @@ pub fn stop(
     timeout: Option<Duration>,
     progress: impl FnMut(&str),
 ) -> Result<()> {
-    let stopped = stop_qemu(vm, force, timeout, progress);
+    let mut progress = progress;
+    let saving = running(vm) && crate::suspend::under_way(vm);
+    if saving && !force {
+        return crate::suspend::end_with(vm, &mut progress);
+    }
+    if saving {
+        crate::suspend::give_up(vm, &mut progress);
+        // One stuck in its save, on a disk that takes nothing, answers no quit and holds a SIGTERM
+        // until the save ends.
+        if let Some(p) = pid(vm)
+            && crate::suspend::under_way(vm)
+            && let Some(end) = crate::os::ENDS.last()
+        {
+            (end.send)(p);
+            wait_gone(p, end_wait(end, true));
+        }
+    }
+    let stopped = stop_qemu(vm, force, timeout, &mut progress);
+    if saving && stopped.is_ok() {
+        progress(crate::suspend::given_up(vm));
+    }
     crate::usb::hold_ios(None, &vm.config.usb);
     stopped
 }
@@ -2932,7 +2959,8 @@ fn end_wait(end: &crate::os::End, quit: bool) -> Duration {
     }
 }
 
-fn wait_gone(p: i32, t: Duration) -> bool {
+/// Whether process `p` ended within `t`.
+pub fn wait_gone(p: i32, t: Duration) -> bool {
     let deadline = Instant::now() + t;
     while Instant::now() < deadline {
         if !alive(p) {

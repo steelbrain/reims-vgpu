@@ -26,6 +26,14 @@
 //! last change of each of the VM's files, and a start refuses a state whose files changed; and
 //! while a VM is suspended, what would change them, or its settings, is refused
 //! ([`refuse_saved`]).
+//!
+//! **While the state is written nothing ends the VM by accident**, as the unsaved work of its open
+//! apps would go with it. The suspend holds a lock in the VM's directory ([`under_way`]), by which
+//! a stop knows to wait for it ([`end_with`]): the VM ends once it is saved, and runs on where it
+//! can't be. QEMU holds a shutdown asked for meanwhile (its window's close, a signal, as when the
+//! person logs out) until the save has ended, and the suspend itself finishes though its terminal
+//! closes or it is sent SIGTERM. Ctrl-C gives the save up, and the guest runs on; a forced stop
+//! gives it up and ends the VM, the way out where something is stuck.
 
 use crate::host::{Host, Profile};
 use crate::qmp::Qmp;
@@ -35,7 +43,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// A suspended VM's state and its record, in the VM's directory.
@@ -46,6 +54,10 @@ const PART: &str = "suspended.part";
 const USED: &str = "suspended.used";
 /// The QEMU a suspended VM ran on, in the VM's directory.
 const QEMU: &str = "suspended-qemu";
+/// In [`PART`], what a forced stop leaves the suspend that writes it: give the save up.
+const GIVE_UP: &str = "give-up";
+/// The file in the VM's directory a suspend under way holds a lock on ([`Lock`]).
+const LOCK: &str = "suspend.lock";
 /// QEMU's migration stream, in [`DIR`].
 const STATE: &str = "state";
 /// The record, in [`DIR`].
@@ -82,6 +94,12 @@ const QMP_WAIT: Duration = Duration::from_secs(900);
 
 /// How often a save or a load asks QEMU how it stands.
 const LOOK: Duration = Duration::from_millis(100);
+
+/// How long a forced stop waits for a suspend to give its save up.
+const GIVE_UP_WAIT: Duration = Duration::from_secs(5);
+
+/// How long a suspend that lost its QEMU waits to see it ended.
+const END_WAIT: Duration = Duration::from_secs(20);
 
 /// How often a save says how far it is.
 const TELL: Duration = Duration::from_secs(3);
@@ -209,6 +227,128 @@ pub fn discard(vm: &Vm) -> Result<bool> {
     Ok(true)
 }
 
+// ------------------------------------------------------------------ a suspend under way
+
+/// Set to give up the suspends of this process: at Ctrl-C ([`stop_at_interrupt`]).
+static CANCEL: AtomicBool = AtomicBool::new(false);
+
+/// The suspends running in this process ([`Lock`]).
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+
+/// The flag the suspends of this process watch.
+pub fn cancel_flag() -> &'static AtomicBool {
+    &CANCEL
+}
+
+/// From now, Ctrl-C gives up this process's suspend, whose guest runs on; its terminal's close and
+/// SIGTERM, as when the person logs out, let it finish.
+pub fn stop_at_interrupt() {
+    crate::os::set_at_interrupt(&CANCEL);
+    crate::os::outlive_the_session();
+}
+
+/// Waits for the suspends running in this process, as the interface ends. Ctrl-C gives them up
+/// ([`stop_at_interrupt`]).
+pub fn finish_all() {
+    if RUNNING.load(Ordering::SeqCst) == 0 {
+        return;
+    }
+    stop_at_interrupt();
+    crate::os::say(
+        "Saving the VM being suspended first. Ctrl-C gives that up, and the VM runs on.",
+    );
+    while RUNNING.load(Ordering::SeqCst) > 0 {
+        std::thread::sleep(LOOK);
+    }
+}
+
+/// Held by a suspend from before it stops the VM until the VM has ended or runs on: an exclusive
+/// lock on [`LOCK`], which the OS lets go of however this process ends. The file goes with it; one
+/// a killed suspend left is locked by none.
+struct Lock {
+    #[expect(dead_code, reason = "held for its lock alone")]
+    file: std::fs::File,
+    path: PathBuf,
+}
+
+impl Lock {
+    fn new(vm: &Vm) -> Result<Lock> {
+        let path = vm.dir.join(LOCK);
+        let at = || crate::paths::tilde(&path);
+        let file = std::fs::File::create(&path).with_context(|| format!("create {}", at()))?;
+        // [`under_way`] holds it, shared, for an instant.
+        let end = Instant::now() + Duration::from_secs(1);
+        while let Err(e) = file.try_lock() {
+            match e {
+                std::fs::TryLockError::WouldBlock if Instant::now() < end => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                std::fs::TryLockError::WouldBlock => {
+                    bail!("{} is being suspended already", vm.name())
+                }
+                std::fs::TryLockError::Error(e) => {
+                    return Err(e).with_context(|| format!("lock {}", at()));
+                }
+            }
+        }
+        RUNNING.fetch_add(1, Ordering::SeqCst);
+        Ok(Lock { file, path })
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Whether a suspend of `vm` is under way, in this process or another ([`Lock`]).
+pub fn under_way(vm: &Vm) -> bool {
+    std::fs::File::open(vm.dir.join(LOCK))
+        .is_ok_and(|f| matches!(f.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock)))
+}
+
+/// A stop of `vm` while a suspend of it is under way: waits for the suspend, which ends the VM once
+/// it is saved. An error where the VM could not be saved, and runs on.
+pub fn end_with(vm: &Vm, progress: &mut dyn FnMut(&str)) -> Result<()> {
+    progress(
+        "it is being suspended, and turns off by itself once it is saved: waiting for that (stop \
+         --force gives the save up and turns it off now)",
+    );
+    while under_way(vm) {
+        std::thread::sleep(LOOK);
+    }
+    let name = vm.name();
+    if runtime::running(vm) {
+        bail!("{name} was not suspended, and runs on: stop it again to shut it down");
+    }
+    progress(if saved(vm) { "suspended" } else { "shut down" });
+    Ok(())
+}
+
+/// A forced stop of `vm` while a suspend of it is under way: the suspend is asked to give its save
+/// up, and has [`GIVE_UP_WAIT`] to, before the stop ends QEMU, whatever holds the save up.
+pub fn give_up(vm: &Vm, progress: &mut dyn FnMut(&str)) {
+    progress("it is being suspended: giving the save up");
+    // Where the suspend has written nothing yet there is no directory to leave it in.
+    let end = Instant::now() + GIVE_UP_WAIT;
+    while under_way(vm) && Instant::now() < end {
+        let _ = std::fs::write(vm.dir.join(PART).join(GIVE_UP), "");
+        std::thread::sleep(LOOK);
+    }
+}
+
+/// Once a forced stop has ended `vm`, whose save it gave up: what is left of the save goes, and
+/// what it says. The save may have been whole before it was given up.
+pub fn given_up(vm: &Vm) -> &'static str {
+    if saved(vm) {
+        return "it was saved before it could be given up: it is suspended";
+    }
+    let _ = std::fs::remove_dir_all(vm.dir.join(PART));
+    "its save was not finished, and it is off: what was unsaved in its open apps is lost"
+}
+
 // ------------------------------------------------------------------ the save
 
 /// Suspends the running `vm`: what it says once it is done. A refusal or a failure, and `cancel`
@@ -232,6 +372,7 @@ pub fn suspend(
     refuse_command(name, &args)?;
     refuse_usb_storage(vm, &crate::usb::host_devices())?;
     room(vm, reims_restore::pipeline::free_space(&vm.dir)?)?;
+    let _under_way = Lock::new(vm)?;
 
     let mut q = Qmp::connect(&vm.qmp_socket(), QMP_WAIT)?;
     if migrating(&mut q)? {
@@ -262,8 +403,11 @@ pub fn suspend(
     };
 
     let taken = crate::usb::take_out(&mut q);
-    if let Err(e) = taken.and_then(|()| save(&mut q, vm, record, progress, cancel)) {
-        crate::usb::put_back(vm, &mut q);
+    let gone = || runtime::wait_gone(pid, END_WAIT);
+    if let Err(e) = taken.and_then(|()| save(&mut q, vm, record, progress, cancel, &gone)) {
+        if runtime::running(vm) {
+            crate::usb::put_back(vm, &mut q);
+        }
         // The one it runs on, where it was brought back before, stays.
         if !runs_on_kept {
             let _ = std::fs::remove_dir_all(vm.dir.join(QEMU));
@@ -438,13 +582,15 @@ fn ended(status: &str) -> bool {
 }
 
 /// Pauses `vm`, has QEMU write its state and `record` into [`DIR`], and leaves QEMU standing
-/// still, its state no longer its own. On any failure the part is removed and the guest runs on.
+/// still, its state no longer its own. On any failure the part is removed and the guest runs on,
+/// or, where QEMU ended, is off: `gone` waits for that, and says it.
 fn save(
     q: &mut Qmp,
     vm: &Vm,
     record: Record,
     progress: &mut dyn FnMut(&str),
     cancel: &AtomicBool,
+    gone: &dyn Fn() -> bool,
 ) -> Result<()> {
     let name = vm.name();
     q.execute("stop", None)?;
@@ -455,6 +601,11 @@ fn save(
     let _ = std::fs::remove_dir_all(&part);
     match q.execute("cont", None) {
         Ok(_) => Err(runs_on_for(name, &format!("{why:#}"))),
+        Err(_) if gone() => Err(anyhow!(
+            "{name} is off, and its save was not finished: QEMU ended while it wrote it{}. What was \
+             unsaved in its open apps is lost; reims-ctl start {name} boots it",
+            runtime::stopped_why(vm).map_or(String::new(), |s| format!(" ({s})"))
+        )),
         Err(e) => Err(anyhow!(
             "{name} was not suspended: {why:#}. It is paused, and did not run on ({e:#}): \
              reims-ctl resume {name} tries again"
@@ -492,7 +643,7 @@ fn save_stopped(
             "cancelled" => bail!("it was interrupted"),
             _ => {}
         }
-        if cancel.load(Ordering::SeqCst) && !cancelled {
+        if !cancelled && (cancel.load(Ordering::SeqCst) || part.join(GIVE_UP).exists()) {
             cancelled = true;
             q.execute("migrate_cancel", None)?;
         }

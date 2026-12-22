@@ -99,7 +99,8 @@ pub enum Cmd {
     /// brings it back where it was
     ///
     /// Bring it back before you update this computer's graphics driver or its system: after an
-    /// update it can only be booted fresh, and what was unsaved in its open apps is lost.
+    /// update it can only be booted fresh, and what was unsaved in its open apps is lost. Ctrl-C
+    /// while it saves gives the save up, and the VM runs on.
     Suspend { name: String },
     /// Shut a VM down; if the guest has not shut down when the timeout ends, power it off
     #[command(after_help = STOP_HELP)]
@@ -338,6 +339,9 @@ timeout in, stop presses the VM's power button and asks macOS to shut down throu
 drivers, which run macOS's own shutdown -h now: that shuts down a guest that ignores the keys and \
 the button, as Setup Assistant does. At the timeout stop powers the VM off. With no timeout it \
 asks nothing of the drivers, and waits for the guest.
+
+A VM that is being suspended turns off by itself once it is saved, and stop waits for that. \
+--force gives the save up and turns the VM off at once.
 
 The drivers add a background item that runs shutdown. On macOS 26, System Settings lists it \
 under General, Login Items & Extensions, App Background Activity, as shutdown, an item from an \
@@ -1147,14 +1151,14 @@ pub fn main(cli: Cli) -> Result<i32> {
         }
         Cmd::Suspend { name } => {
             let vm = Registry::load()?.open(&name)?;
-            crate::snapshot::stop_at_interrupt();
+            crate::suspend::stop_at_interrupt();
             let said = crate::suspend::suspend(
                 &vm,
                 host,
-                &mut |s| println!("{name}: {s}"),
-                crate::snapshot::cancel_flag(),
+                &mut |s| crate::os::say(&format!("{name}: {s}")),
+                crate::suspend::cancel_flag(),
             )?;
-            println!("{said}");
+            crate::os::say(&said);
         }
         Cmd::Stop {
             name,
