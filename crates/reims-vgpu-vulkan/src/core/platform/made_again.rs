@@ -19,6 +19,9 @@ pub enum Number {
     /// Where the memory of a no-copy object lay in the GPU's addresses, some of which the guest
     /// holds.
     Import(ImportCapture),
+    /// Whether the GPU may have written the copy of a `Managed` buffer it keeps, as
+    /// [`Buffer::gpu_wrote`](super::resource::Buffer::gpu_wrote) answered.
+    GpuWrote(bool),
     /// The GPU address of the block the host took for the object's memory
     /// ([`GpuDevice::indirect_command_buffer_length`](super::device::GpuDevice::indirect_command_buffer_length)):
     /// not only in a replay.
@@ -101,6 +104,16 @@ pub fn take_import() -> Option<ImportCapture> {
     };
     NUMBER.set(None);
     Some(capture)
+}
+
+/// Whether the GPU may have written its copy of the `Managed` buffer being made again on this
+/// thread, once: such a copy keeps the bytes its block has, which a load gives it.
+pub fn take_gpu_wrote() -> Option<bool> {
+    let Some(Number::GpuWrote(wrote)) = NUMBER.get() else {
+        return None;
+    };
+    NUMBER.set(None);
+    Some(wrote)
 }
 
 /// The GPU address of the block the object being made on this thread is to lie in, once.

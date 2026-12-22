@@ -97,17 +97,13 @@ use reims_vgpu_graphics::wire::{
     RgfxManagedBufferZero, RgfxManagedTextureCreate, RgfxTextureReplaceRegion,
 };
 use reims_vgpu_vulkan::core::host::HostPtr;
-use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder, ResourceRef};
-use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
-use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder as _};
+use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder};
 use reims_vgpu_vulkan::core::platform::device::GpuDevice;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer, Texture};
-use reims_vgpu_vulkan::core::platform::types::{
-    CommandBufferStatus, MtlOrigin, MtlRegion, MtlSize, NsRange,
-};
+use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlRegion, MtlSize, NsRange};
 use reims_vgpu_vulkan::core::platform::values::{BufferDesc, NilCause, OptionSet};
 use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
-use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult};
+use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
 
 use super::surface_pages::TEARDOWN;
 use super::tables::{Entry, GuestBytes};
@@ -160,12 +156,6 @@ const TEXTURE_TYPE_2D_ARRAY: u32 = 3;
 const _: () = assert!(reims_vgpu_graphics::wire::RGFX_MANAGED_ROW_ALIGN.is_multiple_of(128));
 /// `MTLTextureType3D`.
 const TEXTURE_TYPE_3D: u64 = 7;
-
-/// `MTLResourceUsageRead`.
-const RESOURCE_USAGE_READ: u64 = 1;
-
-/// `MTLResourceUsageWrite`.
-const RESOURCE_USAGE_WRITE: u64 = 2;
 
 /// The storage mode `options` (`MTLResourceOptions`) name.
 pub(super) fn storage_mode(options: u64) -> u64 {
@@ -391,99 +381,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.surface_caches.set_early(!unified);
     }
 
-    /// Whether `entry`'s object is a `Managed` buffer whose GPU copy lies apart from its bytes.
-    pub(super) fn gpu_copy_apart(&self, entry: &Entry<P>) -> bool {
-        !self.unified() && entry.managed.is_some() && matches!(entry.handle, ObjHandle::Buffer(_))
-    }
-
-    /// Brings the GPU copy of each live `Managed` buffer that has one up to date with the ranges
-    /// the guest said it changed (`didModifyRange:`), as the first command buffer that names the
-    /// buffer would, and waits for it: for a save of a device whose GPU work is done, as no load
-    /// tells the platform those ranges again. Nothing where no buffer has a GPU copy. The ids of
-    /// those whose GPU copy the GPU may have written ([`Buffer::gpu_wrote`]), which a load says
-    /// again ([`Self::managed_written_again`]). The platform's answer is a buffer's too while a
-    /// texture over it is an image of its own, but none lives here: such a texture refuses the
-    /// save, and one the guest destroyed went with its last command buffer, before the save's
-    /// wait for the GPU ended. Err: why one may lack what the guest wrote.
-    pub(crate) fn settle_managed(&self, device: &P::Device) -> Result<Vec<u64>, String> {
-        let mut buffers = Vec::new();
-        for context in self.contexts_in_order() {
-            context.for_each_live(|obj_id, entry| {
-                if let ObjHandle::Buffer(buffer) = &entry.handle
-                    && self.gpu_copy_apart(entry)
-                {
-                    buffers.push((obj_id, buffer.clone_ref()));
-                }
-            });
-        }
-        let written = (buffers.iter())
-            .filter(|(_, buffer)| buffer.gpu_wrote())
-            .map(|&(obj_id, _)| obj_id)
-            .collect();
-        Self::use_managed(device, &buffers, RESOURCE_USAGE_READ)?;
-        Ok(written)
-    }
-
-    /// The GPU copies of the `Managed` buffers `written`, made again by a load with the bytes they
-    /// held, are ones the GPU may have written: a `didModifyRange:` brings the range alone to
-    /// them, not what else the CPU's bytes say, as before the save. The others stay ones it wrote
-    /// nothing of: a load gives the copies their bytes as the Private blocks they lie in, through
-    /// a buffer of its own over the block, and the platform marks the buffer a command names.
-    /// Err: why it may not.
-    pub(crate) fn managed_written_again(
-        &self,
-        device: &P::Device,
-        written: &[u64],
-    ) -> Result<(), String> {
-        let mut buffers = Vec::new();
-        for &obj_id in written {
-            let buffer = (self.buffer_made_again(obj_id))
-                .ok_or_else(|| "a Managed buffer the GPU wrote is not there".to_owned())?;
-            buffers.push((obj_id, buffer));
-        }
-        Self::use_managed(device, &buffers, RESOURCE_USAGE_WRITE)
-    }
-
-    /// Commits a command buffer that names `buffers`, `Managed` ones with a GPU copy, for `usage`
-    /// (`MTLResourceUsage`), and waits for it. Nothing for none. Err: why it did not run.
-    fn use_managed(
-        device: &P::Device,
-        buffers: &[(u64, P::Buffer)],
-        usage: u64,
-    ) -> Result<(), String> {
-        if buffers.is_empty() {
-            return Ok(());
-        }
-        let failed = |why: &str| format!("the guest's Managed buffers were not copied: {why}");
-        let raised = |raise: Raise| failed(&format!("the platform raised ({raise})"));
-        let on = OnFault::Return;
-        let queue = (device.new_command_queue()).ok_or_else(|| failed("no command queue"))?;
-        let buffer = (queue.command_buffer(on).map_err(raised)?)
-            .ok_or_else(|| failed("no command buffer"))?;
-        let encoder = (buffer.compute_encoder(on).map_err(raised)?)
-            .ok_or_else(|| failed("no compute encoder"))?;
-        let named: Vec<_> = (buffers.iter())
-            .map(|(_, buffer)| Some(ResourceRef::Buffer(buffer)))
-            .collect();
-        let uses = ComputeCmd::UseResources {
-            resources: &named,
-            usage,
-        };
-        for command in [uses, ComputeCmd::EndEncoding] {
-            if !encoder.encode(on, command).map_err(raised)?.recorded() {
-                return Err(failed("the platform refused a command"));
-            }
-        }
-        buffer.commit(on).map_err(raised)?;
-        buffer.wait_until_completed(on).map_err(raised)?;
-        if buffer.status() == CommandBufferStatus::COMPLETED {
-            return Ok(());
-        }
-        Err(failed("their copies failed"))
-    }
-
     /// Whether the device's GPU shares the CPU's memory ([`Self::set_unified_memory`]).
-    fn unified(&self) -> bool {
+    pub(super) fn unified(&self) -> bool {
         (self.shared.unified_memory).load(std::sync::atomic::Ordering::Acquire)
     }
 

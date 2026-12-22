@@ -2302,7 +2302,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             self.snapshot_refusals(&control)?;
             self.quiesce_device(Some(&control))?;
             self.refuse_held(&control, true)?;
-            let gpu_written = (control.decoder().settle_managed(&control.device))
+            (control.device.settle_managed_copies())
                 .map_err(|why| Refused::save(Error::Gpu, why))?;
             // An answer the device's flushes gave after its rings stopped, a release's among them,
             // may be handed to the control thread rather than posted: posted here, so the
@@ -2347,7 +2347,6 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 live_records: objects.records,
                 storages: objects.storages,
                 texture_contents: (textures.iter()).map(|&(of, _, info)| (of, info)).collect(),
-                gpu_written,
                 object_blocks: decoder.object_blocks(),
                 command_zeros: (decoder.command_zeros())
                     .map_err(|why| Refused::save(Error::HostResources, why))?,
@@ -2678,8 +2677,6 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
 
             {
                 let decoder = control.decoder();
-                (decoder.managed_written_again(&control.device, &snap.gpu_written))
-                    .map_err(|why| Refused::load(Error::Gpu, why))?;
                 decoder
                     .import_live_values(&control.device, &snap.live_values)
                     .map_err(|why| Refused::load(Error::HostResources, why.to_owned()))?;

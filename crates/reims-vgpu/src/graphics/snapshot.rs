@@ -179,8 +179,6 @@ pub(crate) struct VgpuSnapshot {
     /// The textures whose contents are their own: what they take, or `None` for one that held
     /// nothing.
     pub(crate) texture_contents: Vec<(Holds, Option<ContentsInfo>)>,
-    /// The `Managed` buffers whose GPU copy the GPU may have written.
-    pub(crate) gpu_written: Vec<u64>,
     /// The blocks the guest's indirect command buffers and visible function tables lie in.
     pub(crate) object_blocks: Vec<SavedObjectBlock>,
     /// The platform's own zeros the commands of its indirect command buffers name.
@@ -584,10 +582,6 @@ impl VgpuSnapshot {
                 }
             }
         }
-        e.u32(self.gpu_written.len() as u32);
-        for &obj_id in &self.gpu_written {
-            e.u64(obj_id);
-        }
         e.u32(self.object_blocks.len() as u32);
         for one in &self.object_blocks {
             e.u64(one.obj_id);
@@ -799,7 +793,6 @@ impl VgpuSnapshot {
             };
             Some((of, info))
         })?;
-        let gpu_written = d.read_vec(8, Dec::u64)?;
         let object_blocks = d.read_vec(58, |d| {
             Some(SavedObjectBlock {
                 obj_id: d.u64()?,
@@ -840,7 +833,6 @@ impl VgpuSnapshot {
             storages,
             live_records,
             texture_contents,
-            gpu_written,
             object_blocks,
             command_zeros,
             dropped_commands,
@@ -947,7 +939,6 @@ mod tests {
             storages: Vec::new(),
             live_records: Vec::new(),
             texture_contents: Vec::new(),
-            gpu_written: Vec::new(),
             object_blocks: Vec::new(),
             command_zeros: None,
             dropped_commands: Vec::new(),
@@ -966,10 +957,10 @@ mod tests {
         with_tail.push(0xAA);
         assert!(VgpuSnapshot::decode(&with_tail).is_none());
 
-        assert_eq!(encoded.len(), 166);
+        assert_eq!(encoded.len(), 154);
         for offset in [
-            12usize, 20, 28, 36, 52, 69, 73, 85, 89, 93, 97, 101, 105, 109, 113, 117, 122, 138,
-            142, 146, 150, 154, 158, 162,
+            12usize, 20, 28, 36, 52, 69, 73, 85, 89, 93, 97, 101, 105, 109, 113, 117, 122, 134,
+            138, 142, 146, 150,
         ] {
             let mut bad = encoded.clone();
             bad[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -1044,7 +1035,6 @@ mod tests {
             told: true,
         };
         snap.surface_pages = vec![pages(None), pages(Some(view))];
-        snap.gpu_written = vec![24, 25];
         let capture = BlockCapture {
             class: MemoryClass::Private,
             alloc_len: 1 << 24,
@@ -1122,7 +1112,6 @@ mod tests {
         assert_eq!(read.shares, snap.shares);
         assert_eq!(read.storages, snap.storages);
         assert_eq!(read.live_records, snap.live_records);
-        assert_eq!(read.gpu_written, [24, 25]);
         assert_eq!(read.object_blocks, snap.object_blocks);
         assert_eq!(read.command_zeros, Some(capture));
         assert_eq!(read.dropped_commands, snap.dropped_commands);

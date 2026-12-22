@@ -188,6 +188,11 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         !self.world().gpu_is_busy()
     }
 
+    fn settle_managed_copies(&self) -> Result<(), String> {
+        fatal(self.act(Policy::Fatal, "settleManagedCopies", vec![]));
+        Ok(())
+    }
+
     fn allow_foreign_libraries(&self) {
         fatal(self.act(Policy::Fatal, "allowLibrariesFromOtherPlatforms", vec![]));
     }
@@ -878,6 +883,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
             let b = new_buffer(w, length, opts, backing, at)?;
             if let Model::Buffer(m) = &mut b.state().model {
                 m.desc_deallocator = deallocator.take().map(DescDeallocator);
+                m.gpu_wrote = made_again::take_gpu_wrote().unwrap_or_default();
             }
             Some(b)
         });

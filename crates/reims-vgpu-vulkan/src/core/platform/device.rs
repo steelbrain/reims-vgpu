@@ -663,6 +663,13 @@ pub trait GpuDevice<P: Platform>: Handle {
         true
     }
 
+    /// Brings the GPU's copy of every live `Managed` buffer that has one up to what the first
+    /// command buffer that names it would, the ranges the CPU said it changed
+    /// (`didModifyRange:`) and what the GPU wrote to a texture over it, and waits for that: for a
+    /// save that reads the copies' bytes with none of the GPU's work under way. Err: why one may
+    /// lack some.
+    fn settle_managed_copies(&self) -> Result<(), String>;
+
     /// Reads the current timeline value of a non-shared `MTLEvent` (0 if unsupported).
     fn event_signaled_value(&self, _event: &P::Event) -> u64 {
         0

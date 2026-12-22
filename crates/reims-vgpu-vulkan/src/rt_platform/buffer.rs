@@ -1915,7 +1915,13 @@ fn range_of(
             };
             let copied = zero_from.map_or(length, |from| from.min(length));
             let at = copy.or(own.as_ref().map(|own| (own.id, 0)));
-            (device.rt()).new_managed_buffer((block.id, offset), at, length, copied)
+            match made_again::take_gpu_wrote() {
+                // A load's: the copy's bytes are its block's, which the load gives it.
+                Some(wrote) => {
+                    (device.rt()).restore_managed_buffer((block.id, offset), at, length, wrote)
+                }
+                None => (device.rt()).new_managed_buffer((block.id, offset), at, length, copied),
+            }
         }
         Storage::Shared | Storage::Private => {
             (device.rt()).new_buffer(block.id, offset, length, None)
@@ -3538,15 +3544,9 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         Ok(())
     }
 
-    /// What rt's `Buffer::modified_range` takes of the buffer for one byte named: that byte, once
-    /// a command may have written the device copy, or of a buffer longer than rt ever takes
-    /// whole.
+    /// rt's `Buffer::device_copy_written`.
     fn gpu_wrote(&self) -> bool {
-        let one = |made: &rt::Buffer| {
-            let named = made.modified_range(0, 1);
-            named.is_ok_and(|named| named.range() == (0, 1))
-        };
-        self.gpu_copy_apart() && self.rt.get().is_some_and(one)
+        self.rt.get().is_some_and(rt::Buffer::device_copy_written)
     }
 
     /// rt's: the Vulkan device address of its first byte (of a Managed buffer's device copy where

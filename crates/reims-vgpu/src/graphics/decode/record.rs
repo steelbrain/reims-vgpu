@@ -29,10 +29,12 @@
 //!
 //! **A `Managed` object's** CPU copy is another object's bytes, and what the GPU wrote of it since
 //! lies in its GPU copy: a buffer's in the Private block at its address, whose bytes the save
-//! writes, once what the guest said it changed has reached the copy
-//! ([`GraphicsDecoder::settle_managed`]), and a texture's in its own contents. A texture over a
-//! buffer of two copies has a third the platform keeps in step by the buffer's own events alone,
-//! which a load does not replay, so it refuses the save.
+//! writes, once what the guest said it changed and what the GPU wrote to a texture over it have
+//! reached the copy ([`GpuDevice::settle_managed_copies`]), and a texture's in its own contents.
+//! Whether the GPU may have written a buffer's copy goes with it, as a number ([`numbers`]): what
+//! a `didModifyRange:` brings to the copy hangs on it.
+//!
+//! [`GpuDevice::settle_managed_copies`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::settle_managed_copies
 //!
 //! **An indirect command buffer or a visible function table** lies in a block of the host's own,
 //! which the save writes and the load takes again ([`super::object_blocks`]); its bytes are the
@@ -282,6 +284,9 @@ pub(super) fn is_create(kind: u32) -> bool {
 pub(super) fn numbers<P: Platform>(entry: &Entry<P>) -> [u64; 2] {
     match &entry.handle {
         ObjHandle::Buffer(_) if entry.over_view => [0, 0],
+        ObjHandle::Buffer(buffer) if entry.managed.is_some() => {
+            [buffer.gpu_address(), u64::from(buffer.gpu_wrote())]
+        }
         ObjHandle::Buffer(buffer) => [buffer.gpu_address(), 0],
         ObjHandle::Heap(heap) => [heap.gpu_address(), 0],
         ObjHandle::Texture(texture) => [texture.gpu_resource_id(), 0],
@@ -303,6 +308,9 @@ pub(crate) fn number_of(kind: u32, numbers: [u64; 2]) -> Option<Number> {
         RGFX_CMD_RENDER_PIPELINE_CREATE
         | RGFX_CMD_MESH_RENDER_PIPELINE_CREATE
         | RGFX_CMD_COMPUTE_PIPELINE_CREATE => Some(Number::UniqueIdentifier(numbers[0])),
+        RGFX_CMD_MANAGED_BUFFER_CREATE | RGFX_CMD_BUFFER_MANAGED_AT_OFFSET => {
+            Some(Number::GpuWrote(numbers[1] != 0))
+        }
         _ => None,
     }
 }
@@ -516,8 +524,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         // answer waits for theirs.
         let mut made = HashSet::new();
         let mut with = BTreeMap::new();
-        // Those with a GPU copy of their own, over which a texture is made again by no load.
-        let mut apart = HashSet::new();
         for context in self.contexts_in_order() {
             context.for_each_live(|_, entry| match (again(entry, imports), &entry.record) {
                 (Again::With, Some(record)) => {
@@ -525,20 +531,13 @@ impl<P: Platform> GraphicsDecoder<P> {
                     one.add(entry);
                     with.insert(record.number, (Arc::clone(record), one));
                 }
-                (Again::Yes, record) => {
-                    let number = record.as_ref().map(|r| r.number);
-                    made.extend(number);
-                    if self.gpu_copy_apart(entry) {
-                        apart.extend(number);
-                    }
-                }
+                (Again::Yes, record) => made.extend(record.as_ref().map(|r| r.number)),
                 _ => census.add(entry),
             });
         }
         // What a record is made of has a lower number.
         for (number, (record, one)) in with {
-            let holds = |p: &Arc<Record<P>>| made.contains(&p.number) && !apart.contains(&p.number);
-            if record.parents.iter().all(holds) {
+            if record.parents.iter().all(|p| made.contains(&p.number)) {
                 made.insert(number);
             } else {
                 census.merge(one);

@@ -12,7 +12,6 @@ use decode::record::Holds;
 use decode::refused::Cause;
 use reims_vgpu_vulkan::core::platform::made_again;
 use reims_vgpu_vulkan::core::testkit::GuestRam;
-use reims_vgpu_vulkan::core::testkit::calllog::Call;
 use reims_vgpu_vulkan::core::testkit::impls::resource::CONTENTS_PIECE;
 
 /// Blocks at addresses that go up from [`BASE`], with bytes, each taken again at its address:
@@ -1042,10 +1041,9 @@ fn managed_texture(obj_id: u64, resource_id: u64, cpu: u64) -> Vec<u8> {
 }
 
 /// `Managed` objects on a GPU of its own memory come back with their GPU copies: a buffer at its
-/// address in a Private block, whose copy the save brought up to date with what the guest said it
-/// changed and no command buffer had taken, and a texture with its contents. A buffer whose copy
-/// the GPU wrote is one it wrote after the load too, so that a later `didModifyRange:` brings its
-/// range alone. A texture over the buffer refuses the save
+/// address in a Private block, whose copy the save has the platform bring up to date first, and
+/// which is one the GPU wrote after the load where it was before; a texture over the buffer; and a
+/// `Managed` texture with its contents
 #[test]
 fn managed_objects_come_back_with_their_gpu_copies() {
     let mut vm = Machine::booted_on(false, 0);
@@ -1065,39 +1063,35 @@ fn managed_objects_come_back_with_their_gpu_copies() {
         decoder.texture_made_again(texture).unwrap()
     };
     copy(&vm).set_texels(vec![6; 1024]);
-    let settles = |vm: &Machine| {
-        let calls = vm.platform.call_log().calls();
-        let used = |call: &&Call| call.sel == "useResources:count:usage:";
-        calls.iter().filter(used).count()
-    };
+    let settles = |vm: &Machine| vm.platform.call_log().calls_to("settleManagedCopies").len();
     assert_eq!(settles(&vm), 0);
     saved(&vm.device).unwrap();
     assert_eq!(settles(&vm), 1);
 
+    let wrote = |vm: &Machine| {
+        let decoder = vm.device.control.decoder();
+        decoder.buffer_made_again(managed).unwrap().gpu_wrote()
+    };
     for _ in 0..2 {
         vm = vm.resumed();
         let at = vm.device.decoder_gpu_address(managed);
         assert_eq!(at, Some(block + 0x2000));
         assert_eq!(copy(&vm).texels(), Some(vec![6; 1024]));
+        assert!(!wrote(&vm));
     }
-    let written_again = |vm: &Machine| {
-        let calls = vm.platform.call_log().calls();
-        let used = |call: &&Call| {
-            call.sel == "useResources:count:usage:" && call.args.last() == Some(&Arg::U64(2))
-        };
-        calls.iter().filter(used).count()
-    };
-    assert_eq!(written_again(&vm), 0);
     let decoder = vm.device.control.decoder();
-    let buffer = decoder.buffer_made_again(managed).unwrap();
-    buffer.set_gpu_wrote();
-    drop((decoder, buffer));
-    let mut vm = vm.resumed();
-    assert_eq!(written_again(&vm), 1);
-    vm.send(texture_from_buffer(over, resource(2), managed));
+    decoder.buffer_made_again(managed).unwrap().set_gpu_wrote();
+    drop(decoder);
+    let (mut create, _) =
+        RgfxTextureFromBuffer::read_from_prefix(&texture_from_buffer(over, resource(2), managed))
+            .unwrap();
+    (create.desc.width, create.desc.height) = (16, 16);
+    vm.send(create.as_bytes().to_vec());
     vm.settled(1);
-    let why = vm.refused();
-    assert!(why.contains("1 GPU object(s) (1 texture)"), "{why}");
+    assert_eq!(vm.device.decoder_refused_causes(), []);
+    let vm = vm.resumed().resumed();
+    assert!(wrote(&vm));
+    assert_eq!(vm.device.decoder_object_count(), 4);
 }
 
 /// On a GPU that shares the CPU's memory a `Managed` buffer comes back at its CPU copy's address,
@@ -1113,8 +1107,8 @@ fn a_managed_buffer_of_one_copy_comes_back_at_its_bytes() {
     let vm = vm.resumed().resumed();
     assert_eq!(vm.device.decoder_gpu_address(managed), Some(at));
     let calls = vm.platform.call_log().calls();
-    let settles = (calls.iter()).any(|call| call.sel == "useResources:count:usage:");
-    assert!(!settles);
+    let used = (calls.iter()).any(|call| call.sel == "useResources:count:usage:");
+    assert!(!used);
 }
 
 /// The blocks of the region the tests' no-copy objects and pages blocks take.

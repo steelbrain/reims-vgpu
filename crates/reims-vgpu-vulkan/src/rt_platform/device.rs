@@ -4277,6 +4277,14 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         })
     }
 
+    /// rt's `Device::settle_managed_copies`.
+    fn settle_managed_copies(&self) -> Result<(), String> {
+        (self.rt().settle_managed_copies()).map_err(|error| {
+            super::unbuilt::rt_refused("Device::settle_managed_copies", &error);
+            format!("the guest's Managed buffers were not copied: {error}")
+        })
+    }
+
     fn event_signaled_value(&self, event: &<RtPlatform as Platform>::Event) -> u64 {
         event.signaled_value()
     }
