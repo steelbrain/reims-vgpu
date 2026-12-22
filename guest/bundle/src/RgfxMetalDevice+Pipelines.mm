@@ -117,7 +117,13 @@ std::map<RgfxShadowKey, id<MTLLibrary>> &keptShadows()
 {
 	selectAirSlice(bytes, length);
 	std::vector<uint8_t> clKernels;
-	if (RgfxMetallibOfClLibrary(static_cast<const uint8_t *>(bytes), length, clKernels)) {
+	std::vector<std::string> leftOut;
+	if (RgfxMetallibOfClLibrary(static_cast<const uint8_t *>(bytes), length, clKernels, &leftOut)) {
+		static const int leftSite = 0;
+		if (!leftOut.empty() && rgfxLogFirst(&leftSite))
+			rgfxLogLine(@"RGFX: library: %lu of a compiled library's functions are of a kind the reader "
+			            @"does not know, %s the first: left out (logged once a process)",
+			            (unsigned long)leftOut.size(), leftOut[0].c_str());
 		bytes = clKernels.data();
 		length = clKernels.size();
 	} else if (length < 16 || memcmp(bytes, "MTLB", 4) != 0) {

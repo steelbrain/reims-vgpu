@@ -503,7 +503,6 @@ void test_cl_library()
 	CHECK(broken(table, 0x00000008));                      // no AIR version
 	CHECK(broken(table + 4, 0x00000001));                  // no language version
 	CHECK(broken(table + 8, 0));                           // no functions
-	CHECK(broken(table + 12, 4));                          // a stage past a visible function
 	CHECK(broken(table + 12 + 16, 0x7fffffff));            // a module past the section
 	CHECK(broken(modules, 0x7fffffff));                    // a module's size past the section
 	CHECK(broken(modules + 4, 0x12345678));                // no wrapper
@@ -555,6 +554,17 @@ void test_cl_library()
 	visible[0].stage = RgfxMetallibStage::Visible;
 	CHECK(RgfxMetallibOfClLibrary(cv.data(), cv.size(), outv) && outv == RgfxWriteMetallib(visible));
 	CHECK(static_cast<int>(RgfxMetallibStage::Visible) == 4);
+	// A function of a stage the reader does not know is left out, and the library holds the others;
+	// one of none but such functions does not read.
+	std::vector<uint8_t> cu = container, outu;
+	std::vector<std::string> left;
+	set32(cu, table + 12, 4);
+	CHECK(RgfxMetallibOfClLibrary(cu.data(), cu.size(), outu, &left));
+	CHECK(outu == RgfxWriteMetallib(kernels[1]) && left == std::vector<std::string>{kernels[0].name});
+	CHECK([metalLoads(metal, outu, {kernels[1]}) isEqualToArray:namesOf({kernels[1]})]);
+	set32(cu, table + 12 + 28 + kernels[0].name.size() + 1, 4);
+	CHECK(!RgfxMetallibOfClLibrary(cu.data(), cu.size(), none) && none == std::vector<uint8_t>{7});
+	CHECK(RgfxMetallibOfClLibrary(container.data(), container.size(), outu, &left) && left.empty());
 
 	// This Mac's own container, where its Metal compiles OpenCL C (two kernels, one program).
 	NSArray<NSString *> *names = nil;
@@ -631,6 +641,17 @@ void test_cl_library_arguments()
 		drainRing(ring);
 		return made;
 	};
+	// A function left out of the library is one it does not hold: nil by name, as Metal's answer.
+	std::vector<uint8_t> partial = container;
+	set32(partial, le32(partial.data() + 0x10) + 12, 4);
+	const std::vector<uint8_t> whole = metallib;
+	CHECK(RgfxMetallibOfClLibrary(partial.data(), partial.size(), metallib));
+	RgfxLibrary *overPartial = keptOver(partial);
+	CHECK([overPartial newFunctionWithName:@(kernels[0].name.c_str())] == nil);
+	CHECK([overPartial newFunctionWithName:@(kernels[1].name.c_str())] != nil);
+	CHECK([overPartial.functionNames isEqualToArray:@[ @(kernels[1].name.c_str()) ]]);
+	drainRing(ring);
+	metallib = whole;
 	RgfxLibrary *overContainer = keptOver(container);
 	RgfxLibrary *overMetallib = keptOver(metallib);
 	CHECK(overContainer != nil && overMetallib != nil);

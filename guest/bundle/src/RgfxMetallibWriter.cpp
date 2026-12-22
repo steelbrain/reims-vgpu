@@ -6,6 +6,7 @@
 #include <CommonCrypto/CommonDigest.h>
 
 #include <cstring>
+#include <utility>
 
 namespace {
 
@@ -142,7 +143,8 @@ std::vector<uint8_t> RgfxWriteMetallib(const RgfxMetallibFunction &f)
 	return RgfxWriteMetallib(std::vector<RgfxMetallibFunction>{f});
 }
 
-bool RgfxMetallibOfClLibrary(const uint8_t *bytes, size_t length, std::vector<uint8_t> &out)
+bool RgfxMetallibOfClLibrary(const uint8_t *bytes, size_t length, std::vector<uint8_t> &out,
+                             std::vector<std::string> *leftOut)
 {
 	constexpr size_t kPairsAt = 0x10, kPairs = 10, kEntryWords = 7;
 	if (bytes == nullptr || length < kPairsAt + 8 * kPairs || le32(bytes) != 1 || le32(bytes + 4) != 0)
@@ -174,6 +176,7 @@ bool RgfxMetallibOfClLibrary(const uint8_t *bytes, size_t length, std::vector<ui
 	if (count == 0)
 		return false;
 	std::vector<RgfxMetallibFunction> functions;
+	std::vector<std::string> left;
 	size_t at = 12;
 	for (uint32_t i = 0; i < count; i++) {
 		if (tableSize - at < 4 * kEntryWords + 1)
@@ -187,7 +190,7 @@ bool RgfxMetallibOfClLibrary(const uint8_t *bytes, size_t length, std::vector<ui
 		const uint32_t stage = le32(entry), module = le32(entry + 16);
 		static const RgfxMetallibStage kStages[] = {RgfxMetallibStage::Vertex, RgfxMetallibStage::Fragment,
 		                                            RgfxMetallibStage::Kernel, RgfxMetallibStage::Visible};
-		if (stage >= sizeof(kStages) / sizeof(*kStages) || module > modulesSize || modulesSize - module < 4)
+		if (module > modulesSize || modulesSize - module < 4)
 			return false;
 		const uint32_t moduleSize = le32(modules + module);
 		if (moduleSize > modulesSize - module - 4)
@@ -197,6 +200,10 @@ bool RgfxMetallibOfClLibrary(const uint8_t *bytes, size_t length, std::vector<ui
 		const uint8_t *bitcode = RgfxUnwrapBitcode(wrapped, &bitcodeLength);
 		if (bitcode == wrapped)
 			return false;
+		if (stage >= sizeof(kStages) / sizeof(*kStages)) {
+			left.emplace_back(reinterpret_cast<const char *>(name), nameLength);
+			continue;
+		}
 		RgfxMetallibFunction f;
 		f.name.assign(reinterpret_cast<const char *>(name), nameLength);
 		f.stage = kStages[stage];
@@ -208,7 +215,11 @@ bool RgfxMetallibOfClLibrary(const uint8_t *bytes, size_t length, std::vector<ui
 		f.bitcodeLength = bitcodeLength;
 		functions.push_back(f);
 	}
+	if (functions.empty())
+		return false;
 	out = RgfxWriteMetallib(functions);
+	if (leftOut != nullptr)
+		*leftOut = std::move(left);
 	return true;
 }
 
