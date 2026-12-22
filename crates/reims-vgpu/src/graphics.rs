@@ -14,7 +14,9 @@
 //! its render thread last drew into it, its width rounded down to a multiple of 16 and its height
 //! to even, so each row of a guest surface of the mode's width starts and ends on a 64-byte line of
 //! the GPU's memory (`geometry::offered_mode`; a window of other pixels shows the guest's mode
-//! unscaled, beside up to 15 columns and a row of black), then the smaller modes of its ratio and,
+//! unscaled, beside up to 15 columns and a row of black; one that fills its screen but for a
+//! fraction of a point is offered the screen's size, `geometry::offered_mode_filling`), then the
+//! smaller modes of its ratio and,
 //! on a screen above 1x, one larger one (`reims-vgpu-graphics`' `display::offered_modes`), which
 //! the window shows scaled to fill it,
 //! keeping its size (`sink`, "Sizes"), every one at the refresh rate of the host screen it is on
@@ -8529,7 +8531,9 @@ impl Screen for WindowScreen {
     /// The window's size in pixels as last drawn into, else the mode it opened for, its width
     /// rounded down to a multiple of 16 and its height to even ([`geometry::offered_mode`]), or
     /// for a window that keeps a shape the largest whole steps of it inside that size
-    /// ([`geometry::offered_mode_shaped`]: the whole window where the window is whole steps), at
+    /// ([`geometry::offered_mode_shaped`]: the whole window where the window is whole steps), or
+    /// for one that fills its screen but for a fraction of a point, the screen's size
+    /// ([`geometry::offered_mode_filling`]), at
     /// the rate of the host screen it is on now, titled or borderless (`Window::screen`, as its
     /// OS's side last found it; before that, the screen it opens on), with the backing scale it
     /// was last drawn at (none before its first draw): the display's first mode, which its
@@ -8544,9 +8548,14 @@ impl Screen for WindowScreen {
             },
             |d| d.pixels,
         );
-        let (width, height) = match self.window.shape() {
-            Some(shape) => geometry::offered_mode_shaped(pixels, shape),
-            None => geometry::offered_mode(pixels),
+        let (width, height) = match (self.window.shape(), self.window.filled_screen()) {
+            (Some(shape), _) => geometry::offered_mode_shaped(pixels, shape),
+            (None, Some(screen)) => geometry::offered_mode_filling(
+                pixels,
+                (screen.pixels.0.into(), screen.pixels.1.into()),
+                drawn.map_or(screen.scale, |d| d.scale),
+            ),
+            (None, None) => geometry::offered_mode(pixels),
         };
         let clamp = |v: u64| u32::try_from(v.max(1)).unwrap_or(u32::MAX);
         let on = self.window.screen();

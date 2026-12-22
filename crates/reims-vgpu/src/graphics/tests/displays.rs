@@ -653,10 +653,10 @@ fn a_window_s_device_offers_pointer_motion_and_drives_the_guest_s_mouse() {
     assert_eq!(scroll(&mut guest), (0, 0, 256, -512));
 }
 
-/// The rates of the modes display 0 lists in `device`'s answer to a `GET_DISPLAYS` (the guest
-/// took no `DISPLAY_SCALE`), each once, in the order listed; a `DISPLAY_CHANGED` before the
-/// answer is passed over.
-fn listed_rates(device: &GraphicsDevice<FakePlatform>, guest: &mut Guest) -> Vec<u32> {
+/// The modes display 0 lists in `device`'s answer to a `GET_DISPLAYS` (the guest took no
+/// `DISPLAY_SCALE`), each its width, height and rate, in the order listed; a `DISPLAY_CHANGED`
+/// before the answer is passed over.
+fn listed_modes(device: &GraphicsDevice<FakePlatform>, guest: &mut Guest) -> Vec<[u32; 3]> {
     let ask = RgfxGetDisplays {
         header: RgfxMsgHeader {
             r#type: RGFX_CMD_GET_DISPLAYS,
@@ -672,11 +672,45 @@ fn listed_rates(device: &GraphicsDevice<FakePlatform>, guest: &mut Guest) -> Vec
         }
     };
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-    let mut rates: Vec<u32> = (0..word(32) as usize)
-        .map(|i| word(36 + i * 12 + 8))
+    (0..word(32) as usize)
+        .map(|i| [0, 4, 8].map(|at| word(36 + i * 12 + at)))
+        .collect()
+}
+
+/// The rates of [`listed_modes`], each once, in the order listed.
+fn listed_rates(device: &GraphicsDevice<FakePlatform>, guest: &mut Guest) -> Vec<u32> {
+    let mut rates: Vec<u32> = (listed_modes(device, guest).iter())
+        .map(|&[_, _, rate]| rate)
         .collect();
     rates.dedup();
     rates
+}
+
+/// A borderless window whose whole points come to a column less than its screen's pixels (1706
+/// points at 1.5 on a 2560 × 1440 screen) offers its guest the screen's own size first; the same
+/// window titled offers its own, to the step
+#[test]
+fn a_window_a_column_short_of_the_screen_it_fills_offers_the_screen_s_size() {
+    let (device, _platform) = windowed();
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    *device.shown.as_ref().unwrap().drawable.lock() = Some(Drawable {
+        pixels: (2559, 1440),
+        scale: 1.5,
+    });
+    let first = |guest: &mut Guest| listed_modes(&device, guest)[0];
+    assert_eq!(first(&mut guest), [2544, 1440, 60_000]);
+    let window = device.window_of(0).unwrap();
+    window.fills(Some(reims_vgpu_window::HostScreen {
+        id: 1,
+        pixels: (2560, 1440),
+        scale: 1.5,
+        refresh_hz: 180.0,
+        rates_hz: vec![180.0],
+    }));
+    assert_eq!(first(&mut guest), [2560, 1440, 180_000]);
+    window.fills(None);
+    assert_eq!(first(&mut guest), [2544, 1440, 60_000]);
 }
 
 /// A titled window's display offers each of its sizes at the rate of the screen it opened on

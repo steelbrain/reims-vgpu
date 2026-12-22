@@ -10,7 +10,9 @@
 //! pixels, its width rounded down to a multiple of 16 and its height to even, so the image is the
 //! whole drawable, or, for a drawable of other pixels, all of it but up to 15 columns and a row,
 //! which stay black: the layout draws that mode a guest pixel to a pixel, at the drawable's top
-//! left (`geometry::offered_mode`); or a smaller mode of its ratio, or on a screen above 1x a
+//! left (`geometry::offered_mode`); for a window that fills its screen a point's pixels short of
+//! it, the screen's size, drawn the same way and cut at the drawable's edge
+//! (`geometry::offered_mode_filling`); or a smaller mode of its ratio, or on a screen above 1x a
 //! larger one, a HiDPI mode's backing (`reims-vgpu-graphics`' `display::offered_modes`), which
 //! the layout scales to fill the drawable, the window keeping its size. One rule draws what the
 //! display shows, the scanout or a presented surface: a draw of the display's present shaders
@@ -241,17 +243,24 @@ const LOAD_ACTION_CLEAR: u64 = 2;
 /// `MTLStoreActionStore`.
 const STORE_ACTION_STORE: u64 = 1;
 
+/// `region` of `texture` as a pass's viewport: its top left kept to the texture, its size its own
+/// where it reaches past the texture's right or bottom edge, which then cuts what is drawn there
+/// instead of squeezing it (the module doc, "Sizes").
+fn cut_place<P: Platform>(region: PixelRect, texture: &P::Texture) -> PixelRect {
+    PixelRect {
+        x: region.x.min(texture.width()),
+        y: region.y.min(texture.height()),
+        ..region
+    }
+}
+
 /// The load action of a render pass that draws over `at` of `texture`, clipped to it: none where
 /// `at` covers every pixel of it, which the draw then writes (no fragment function of the
 /// display's discards, and none blends), else a clear to black first (the module doc, "Clears").
 fn pass_load<P: Platform>(texture: &P::Texture, at: PixelRect) -> u64 {
-    let whole = PixelRect {
-        x: 0,
-        y: 0,
-        width: texture.width(),
-        height: texture.height(),
-    };
-    if at == whole && at.width > 0 && at.height > 0 {
+    let from_the_corner = (at.x, at.y) == (0, 0);
+    let covers = at.width >= texture.width() && at.height >= texture.height();
+    if from_the_corner && covers && at.width > 0 && at.height > 0 {
         LOAD_ACTION_DONT_CARE
     } else {
         LOAD_ACTION_CLEAR
@@ -1391,15 +1400,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         recorded: &mut Encoded,
     ) -> Option<P::CommandBuffer> {
         let command_buffer = self.surface_command_buffer()?;
-        let (texture_width, texture_height) = (texture.width(), texture.height());
-        let x = region.x.min(texture_width);
-        let y = region.y.min(texture_height);
-        let at = PixelRect {
-            x,
-            y,
-            width: region.width.min(texture_width - x),
-            height: region.height.min(texture_height - y),
-        };
+        let at = cut_place::<P>(region, texture);
         self.encode_color_pass(
             &command_buffer,
             changes,
@@ -1935,17 +1936,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             gamma: false,
         })?;
         let command_buffer = self.surface_command_buffer()?;
-        let (texture_width, texture_height) = (texture.width(), texture.height());
-        let x = region.x.min(texture_width);
-        let y = region.y.min(texture_height);
-        let width = region.width.min(texture_width - x);
-        let height = region.height.min(texture_height - y);
-        let at = PixelRect {
-            x,
-            y,
-            width,
-            height,
-        };
+        let at = cut_place::<P>(region, texture);
         let pass = self.platform.render_pass_descriptor();
         no_catch(pass.set_color_attachment(
             OnFault::Die,
@@ -1970,14 +1961,14 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         let encoder = Open::new(encoder, end_render::<P>);
         #[expect(clippy::as_conversions, reason = "pixel counts far below 2^52")]
         let viewport = MtlViewport {
-            origin_x: x as f64,
-            origin_y: y as f64,
-            width: width as f64,
-            height: height as f64,
+            origin_x: at.x as f64,
+            origin_y: at.y as f64,
+            width: at.width as f64,
+            height: at.height as f64,
             znear: 0.0,
             zfar: 1.0,
         };
-        if width > 0 && height > 0 {
+        if at.width > 0 && at.height > 0 {
             for cmd in [
                 RenderCmd::SetRenderPipelineState {
                     pipeline_state: Some(&pipeline),
@@ -4311,6 +4302,57 @@ mod tests {
         assert_eq!(viewports(&platform, mark), [viewport_over(WHOLE)]);
     }
 
+    /// A frame whose place reaches past the drawable's edges, the screen's size in a window that
+    /// fills it but for a fraction of a point, is drawn over the whole of that place, which the
+    /// drawable's edges cut, never squeezed into it, and with no clear; so it is through a colour,
+    /// the scanout and a presented surface alike
+    #[test]
+    fn a_place_past_the_drawable_s_edge_is_cut_there_and_not_squeezed() {
+        let (platform, draw, presented, _) = rig();
+        draw.without_tables();
+        let log = platform.call_log();
+        let short = platform.texture_descriptor(&TextureDesc {
+            pixel_format: 80,
+            width: WHOLE.width - 1,
+            height: WHOLE.height - 1,
+            usage: 0x1 | 0x4,
+            ..TextureDesc::default()
+        });
+        let short = (draw.device.new_texture(OnFault::Die, &short).unwrap()).unwrap();
+        assert_eq!(
+            pass_load::<FakePlatform>(&short, WHOLE),
+            LOAD_ACTION_DONT_CARE
+        );
+        let invert: Table = Arc::from(vec![[1.0, 1.0, 1.0, 0.0], [0.0, 0.0, 0.0, 0.0]]);
+        for surface in [false, true] {
+            *presented.texture.lock() = surface.then(|| ShownTexture {
+                texture: texture(&draw, 80),
+                view: Arc::default(),
+                hold: Arc::new(DisplayHold {
+                    span: None,
+                    answers: Mutex::default(),
+                    queued: false,
+                    stamps: Default::default(),
+                    handed: Default::default(),
+                }),
+            });
+            for color in [None, Some(Arc::clone(&invert))] {
+                // The scanout's colour is drawn a pixel to a pixel by the pixel's place, so its
+                // own viewport may stop at the drawable's edge.
+                let by_place = color.is_some() && !surface;
+                set_color(&presented, 1, [None, None, None, color]);
+                let mark = log.mark();
+                let _ = draw.encode(&short, WHOLE, None, None).expect("a draw");
+                let place = PixelRect {
+                    width: WHOLE.width - u64::from(by_place),
+                    height: WHOLE.height - u64::from(by_place),
+                    ..WHOLE
+                };
+                assert_eq!(viewports(&platform, mark), [viewport_over(place)]);
+            }
+        }
+    }
+
     /// A frame larger than its place, a mode above the window's size (the backing of a HiDPI
     /// mode the display offers on a screen above 1x), is sampled over its whole place by the
     /// present shaders, never copied, as a smaller one is: the scanout through a texture over its
@@ -5071,8 +5113,9 @@ mod tests {
     /// value, alpha among them, its rows 256 bytes apart from a room's start, and 48 x 20
     /// surfaces of the same bytes in `BGRA8Unorm` and in `BGRA8Unorm_sRGB` (read undecoded,
     /// through the display's view in its unorm twin), each drawn at the top left of a 63 x 21
-    /// drawable, as the layout places a mode a pixel to a pixel: inside the place the drawable's
-    /// bytes are the frame's, byte for byte, and outside it black. The draw makes no blit encoder
+    /// drawable, as the layout places a mode a pixel to a pixel, and of a 47 x 19 one, whose edges
+    /// cut off the frame's last column and row: inside the place the drawable's bytes are the
+    /// frame's, byte for byte, and outside it black. The draw makes no blit encoder
     #[test]
     fn on_vulkan_a_frame_at_its_own_size_is_drawn_byte_for_byte() {
         let platform = crate::rt_test_end::platform();
@@ -5086,7 +5129,7 @@ mod tests {
 
         const WIDTH: usize = 48;
         const HEIGHT: usize = 20;
-        const DRAWABLE: (usize, usize) = (WIDTH + 15, HEIGHT + 1);
+        const DRAWABLES: [(usize, usize); 2] = [(WIDTH + 15, HEIGHT + 1), (WIDTH - 1, HEIGHT - 1)];
         // Bytes of every value, each 256 a permutation of them (113 is odd), no two neighbours
         // alike.
         let pixels: Vec<u8> = (0..WIDTH * HEIGHT * 4)
@@ -5157,11 +5200,14 @@ mod tests {
             width: WIDTH as u64,
             height: HEIGHT as u64,
         };
-        for (source, format) in [
+        for ((source, format), drawable) in [
             ("the scanout", None),
             ("a BGRA8Unorm surface", Some(80)),
             ("a BGRA8Unorm_sRGB surface", Some(81)),
-        ] {
+        ]
+        .into_iter()
+        .flat_map(|source| DRAWABLES.map(|size| (source, size)))
+        {
             *presented.texture.lock() = format.map(|format| ShownTexture {
                 texture: surface(format),
                 view: Arc::default(),
@@ -5173,7 +5219,7 @@ mod tests {
                     handed: Default::default(),
                 }),
             });
-            let target = new_texture(80, 0x1 | 0x4, DRAWABLE);
+            let target = new_texture(80, 0x1 | 0x4, drawable);
             let (command_buffer, hold) = drawn_shown(&draw, &target, rect).expect(source);
             command_buffer.commit(OnFault::Die).unwrap();
             command_buffer.wait_until_completed(OnFault::Die).unwrap();
@@ -5183,19 +5229,22 @@ mod tests {
                 "{source}"
             );
             drop(hold);
-            let mut bytes = vec![0; DRAWABLE.0 * DRAWABLE.1 * 4];
-            platform.read_pixels(&target, &mut bytes, DRAWABLE.0 * 4);
-            let unlike = (0..DRAWABLE.0 * DRAWABLE.1)
-                .map(|p| (p % DRAWABLE.0, p / DRAWABLE.0))
+            let mut bytes = vec![0; drawable.0 * drawable.1 * 4];
+            platform.read_pixels(&target, &mut bytes, drawable.0 * 4);
+            let unlike = (0..drawable.0 * drawable.1)
+                .map(|p| (p % drawable.0, p / drawable.0))
                 .find_map(|(x, y)| {
-                    let drawn = &bytes[(y * DRAWABLE.0 + x) * 4..][..4];
+                    let drawn = &bytes[(y * drawable.0 + x) * 4..][..4];
                     let want = match x < WIDTH && y < HEIGHT {
                         true => &pixels[(y * WIDTH + x) * 4..][..4],
                         false => &[0, 0, 0, 255][..],
                     };
                     (drawn != want).then(|| (x, y, drawn.to_vec(), want.to_vec()))
                 });
-            assert_eq!(unlike, None, "{source}: a pixel unlike the frame's");
+            assert_eq!(
+                unlike, None,
+                "{source} in {drawable:?}: a pixel unlike the frame's"
+            );
         }
     }
 }

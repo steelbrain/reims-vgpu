@@ -215,6 +215,17 @@ Unset or unparsable values give the defaults below.
   where its pixels halve exactly, and a guest given a 3841 × 2161 mode
   never brought its display up, HiDPI or not.
   `test: geometry::a_drawable_offers_a_mode_a_multiple_of_16_wide_drawn_unscaled`
+- A borderless or full-screen window that comes to less than its screen by a
+  fraction of a point is offered the screen's own size, drawn unscaled, with
+  no black beside it. A Wayland compositor gives a window whole points: on a
+  2560 × 1440 screen at 150%, sway gives 1706 of the 1706.67 points across,
+  2559 pixels, which the step alone would make a 2544 × 1440 mode beside 15
+  black columns. The guest's last column is past the window's edge and is not
+  seen; the pointer at that edge is at the guest's last pixel. A window that
+  keeps a shape is offered whole steps inside its own pixels, as elsewhere.
+  `test: geometry::a_window_that_fills_a_fractional_screen_is_offered_the_screen_s_size`,
+  `test: reims-vgpu::graphics::tests::displays::a_window_a_column_short_of_the_screen_it_fills_offers_the_screen_s_size`,
+  `test: reims-vgpu::graphics::sink::a_place_past_the_drawable_s_edge_is_cut_there_and_not_squeezed`
 - After that mode, which it prefers, that guest is offered the smaller modes
   of its ratio at a Mac's steps: 7/8, 47/60, 3/4, 2/3, 1/2 and 3/8 of its
   width (7/8, 3/4, 1/2 and 3/8 as a MacBook Pro 16-inch (2019) lists below
