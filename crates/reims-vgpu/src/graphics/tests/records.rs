@@ -8,6 +8,7 @@ use super::*;
 use crate::pool::{
     BlockCapture, BlockError, BlockId, BlockInfo, BlockSource, MemoryClass, ReplayIdentity,
 };
+use decode::record::Holds;
 use decode::refused::Cause;
 use reims_vgpu_vulkan::core::platform::made_again;
 use reims_vgpu_vulkan::core::testkit::GuestRam;
@@ -830,10 +831,65 @@ fn a_texture_comes_back_with_its_contents() {
         assert_eq!(texture(&vm, empty).texels(), None);
     }
     let snap = header_of(&saved(&vm.device).unwrap());
-    let held: Vec<(u64, bool)> = (snap.texture_contents.iter())
-        .map(|(id, info)| (*id, info.is_some()))
+    let held: Vec<(Holds, bool)> = (snap.texture_contents.iter())
+        .map(|(of, info)| (*of, info.is_some()))
         .collect();
-    assert_eq!(held, [(own, true), (empty, false), (placed, true)]);
+    let of = [(own, true), (empty, false), (placed, true)];
+    assert_eq!(held, of.map(|(id, held)| (Holds::Texture(id), held)));
+}
+
+/// A texture processes share is one storage after a load too, with its contents once: the holders'
+/// views lie over it, the process that made it gone among them, its name opens it, and it goes
+/// with its last holder and name
+#[test]
+fn a_shared_texture_is_one_storage_across_a_load() {
+    let mut vm = Machine::booted();
+    for context in 1..4 {
+        vm.send(resource_id_chunk(context, 6 + context));
+    }
+    let resource = |context: u32| 1 + u64::from(6 + context) * RGFX_RESOURCE_ID_CHUNK;
+    let [maker, importer, later] = [1, 2, 3].map(|context| obj(context, 20));
+    let (texture, _) = RgfxTextureCreate::read_from_prefix(&texture_create(0, 0)).unwrap();
+    let mut create = RgfxSharedTextureCreate::default();
+    create.header.r#type = RGFX_CMD_SHARED_TEXTURE_CREATE;
+    (create.obj_id, create.resource_id) = (maker, resource(1));
+    create.desc = texture.desc;
+    create.desc.options = 2 << 4;
+    vm.send(create.as_bytes().to_vec());
+    let mut name = RgfxSharedTextureName::default();
+    name.header.r#type = RGFX_CMD_SHARED_TEXTURE_NAME;
+    (name.obj_id, name.name) = (maker, 7);
+    assert_eq!(vm.answered(name.as_bytes().to_vec()), RGFX_STATUS_OK);
+    let open = |vm: &mut Machine, context, obj_id| {
+        let mut import = RgfxSharedTextureImport::default();
+        import.header.r#type = RGFX_CMD_SHARED_TEXTURE_IMPORT;
+        (import.obj_id, import.name) = (obj_id, 7);
+        import.resource_id = resource(context);
+        let opened = vm.asked(import.as_bytes().to_vec(), RGFX_EVT_SHARED_TEXTURE);
+        RgfxSharedTexture::read_from_bytes(&opened).unwrap().status
+    };
+    assert_eq!(open(&mut vm, 2, importer), RGFX_STATUS_OK);
+    let storage = |vm: &Machine| vm.device.control.decoder().storage_made_again(0);
+    storage(&vm).unwrap().set_texels(vec![4; 300]);
+    vm.send(object_destroy(maker));
+    vm.settled(1);
+
+    let mut vm = vm.resumed().resumed();
+    assert_eq!(storage(&vm).unwrap().texels(), Some(vec![4; 300]));
+    let snap = header_of(&saved(&vm.device).unwrap());
+    assert_eq!((snap.storages.len(), snap.texture_contents.len()), (1, 1));
+    assert_eq!(vm.device.decoder_object_count(), 1);
+    assert_eq!(open(&mut vm, 3, later), RGFX_STATUS_OK);
+    let mut unname = RgfxSharedTextureUnname::default();
+    unname.header.r#type = RGFX_CMD_SHARED_TEXTURE_UNNAME;
+    unname.name = 7;
+    vm.send(unname.as_bytes().to_vec());
+    vm.send(object_destroy(importer));
+    vm.settled(2);
+    assert!(storage(&vm).is_some());
+    vm.send(object_destroy(later));
+    vm.settled(3);
+    assert!(storage(&vm).is_none());
 }
 
 /// A view whose texture the guest destroyed is refused, as its contents are no live object's to
@@ -1151,10 +1207,10 @@ fn a_deferred_iosurface_comes_back_with_the_pages_it_carries() {
     assert_eq!(unattached(&vm), None);
 }
 
-/// A save is refused while the guest holds a texture over an IOSurface whose block it released
-/// and named again for another: a load would make the texture over the other
+/// The device keeps an IOSurface's block while a texture lies over it, in the process that loaded
+/// the VM too, and lets it go once the texture and its buffer are gone
 #[test]
-fn a_save_is_refused_while_a_texture_lies_over_a_block_s_last_iosurface() {
+fn an_iosurface_a_texture_lies_over_is_kept_across_a_load() {
     let mut vm = Machine::booted();
     let page = vm.page();
     vm.send(resource_id_chunk(1, 7));
@@ -1165,19 +1221,16 @@ fn a_save_is_refused_while_a_texture_lies_over_a_block_s_last_iosurface() {
     let resource = 1 + 7 * RGFX_RESOURCE_ID_CHUNK;
     let over = texture_from_iosurface(texture, resource, buffer, 9, 32, RGFX_SURFACE_NO_WRITERS);
     vm.send(over);
-    vm.settled(1);
-    let released = vm.answered(block_release(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
-    assert_eq!(released, RGFX_STATUS_OK);
-    let why = vm.refused();
-    assert!(why.contains("2 GPU object(s)"), "{why}");
-    vm.send(block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
-    vm.surface(SURFACE_BLOCK, &[(4, 2)], RGFX_SURFACE_PAGES_CACHED);
-    let why = vm.refused();
-    assert!(why.contains("2 GPU object(s)"), "{why}");
+    let release = || block_release(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE);
+    assert_eq!(vm.answered(release()), RGFX_STATUS_REFUSED);
+    let mut vm = vm.resumed();
+    assert_eq!(vm.answered(release()), RGFX_STATUS_REFUSED);
     vm.send(object_destroy(texture));
     vm.send(object_destroy(buffer));
     vm.settled(1);
-    vm.resumed();
+    assert_eq!(vm.answered(release()), RGFX_STATUS_OK);
+    let vm = vm.resumed();
+    assert!(!vm.cached(SURFACE_BLOCK));
 }
 
 /// A save is refused while the platform gives an import of the guest's own pages back at no

@@ -53,9 +53,10 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, RGFX_CMD_MANAGED_BUFFER_CREATE,
     RGFX_CMD_MANAGED_TEXTURE_CREATE, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_OBJECT_DESTROY,
     RGFX_CMD_QUEUE_CREATE, RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE,
-    RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_TEXTURE_CREATE,
-    RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_VIEW,
-    RgfxMsgHeader, RgfxObjectDestroy, RgfxPageRun, RgfxSurfacePages,
+    RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_SHARED_TEXTURE_IMPORT,
+    RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE,
+    RGFX_CMD_TEXTURE_VIEW, RgfxMsgHeader, RgfxObjectDestroy, RgfxPageRun, RgfxSharedTextureCreate,
+    RgfxSharedTextureImport, RgfxSurfacePages,
 };
 use reims_vgpu_vulkan::core::platform::made_again::Number;
 use reims_vgpu_vulkan::core::platform::resource::{
@@ -69,6 +70,7 @@ use zerocopy::IntoBytes as _;
 use super::census::Census;
 use super::imports::Imports;
 use super::library::LibraryKey;
+use super::shared_textures::SavedStorage;
 use super::shares::SavedShare;
 use super::tables::Entry;
 use super::unkept::Kind;
@@ -153,10 +155,21 @@ impl<P: Platform> Record<P> {
         self.number
     }
 
-    /// Whether it is a texture's made for processes to share, by a name no save carries yet.
-    fn names_a_share(&self) -> bool {
-        matches!(&self.make, Make::Message { create, .. }
-            if type_of(create) == RGFX_CMD_SHARED_TEXTURE_CREATE)
+    /// The resource id of a texture processes share, which lies over a storage of the host's
+    /// (`super::shared_textures`).
+    fn shared_texture(&self) -> Option<u64> {
+        let Make::Message { create, .. } = &self.make else {
+            return None;
+        };
+        match type_of(create) {
+            RGFX_CMD_SHARED_TEXTURE_CREATE => {
+                read::<RgfxSharedTextureCreate>(create).map(|m| m.resource_id)
+            }
+            RGFX_CMD_SHARED_TEXTURE_IMPORT => {
+                read::<RgfxSharedTextureImport>(create).map(|m| m.resource_id)
+            }
+            _ => None,
+        }
     }
 
     /// The number of the record whose create may import host pages of its own for the object: the
@@ -360,7 +373,6 @@ fn again<P: Platform>(entry: &Entry<P>, imports: &Imports) -> Again {
             // One over an IOSurface's pages themselves is made again by no load: every surface has
             // a device cache where a VM can be suspended.
             entry.place.is_none()
-                && !entry.record.as_ref().is_some_and(|r| r.names_a_share())
                 && texture.contents().is_ok()
         }
         ObjHandle::Icb(_) | ObjHandle::VideoSession(_) | ObjHandle::FunctionTable(_) => false,
@@ -374,9 +386,9 @@ fn again<P: Platform>(entry: &Entry<P>, imports: &Imports) -> Again {
     }
 }
 
-/// A live texture whose contents a save asks for: its id, the object, and what its own take, or
+/// A live texture whose contents a save asks for: what it is, the object, and what its own take, or
 /// `None` where it holds nothing.
-type TextureHeld<P> = (u64, <P as Platform>::Texture, Option<ContentsInfo>);
+pub(crate) type TextureHeld<P> = (Holds, <P as Platform>::Texture, Option<ContentsInfo>);
 
 /// The guest's objects as a save writes them.
 pub(crate) struct SavedObjects {
@@ -386,6 +398,17 @@ pub(crate) struct SavedObjects {
     pub(crate) records: Vec<LogRecord>,
     /// The shared events with a name, which their records name by their places here.
     pub(crate) shares: Vec<SavedShare>,
+    /// The storages of the textures processes share, which their views' records name alike.
+    pub(crate) storages: Vec<SavedStorage>,
+}
+
+/// Whose contents a save writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Holds {
+    /// The texture of this id.
+    Texture(u64),
+    /// The shared storage at this place ([`SavedObjects::storages`]).
+    Storage(u32),
 }
 
 impl<P: Platform> GraphicsDecoder<P> {
@@ -518,36 +541,47 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// The live textures with contents of their own, or that hold nothing, in the order of their
-    /// ids: the object, and what its contents take ([`Contents`]; `None` for one that holds
+    /// ids, then the shared storages: the object, and what its contents take ([`Contents`]; `None` for one that holds
     /// nothing). For a save of a device whose GPU work is done. Err: why one's can't be taken.
     pub(crate) fn texture_contents(&self) -> Result<Vec<TextureHeld<P>>, String> {
         let mut held = Vec::new();
         let mut refused = None;
-        for context in self.contexts_in_order() {
-            context.for_each_live(|id, entry| {
-                let ObjHandle::Texture(texture) = &entry.handle else {
-                    return;
-                };
-                if entry.texels_in_cache() {
+        let mut hold = |of, texture: &P::Texture| {
+            let info = match texture.contents() {
+                Ok(Contents::Own(info)) => Some(info),
+                Ok(Contents::Nothing) => None,
+                Ok(Contents::Anothers) => return,
+                Err(why) => {
+                    refused = Some(format!("a texture's contents can't be saved: {why}"));
                     return;
                 }
-                let info = match texture.contents() {
-                    Ok(Contents::Own(info)) => Some(info),
-                    Ok(Contents::Nothing) => None,
-                    Ok(Contents::Anothers) => return,
-                    Err(why) => {
-                        refused = Some(format!("a texture's contents can't be saved: {why}"));
-                        return;
-                    }
-                };
-                held.push((id, texture.clone_ref(), info));
+            };
+            held.push((of, texture.clone_ref(), info));
+        };
+        for context in self.contexts_in_order() {
+            context.for_each_live(|id, entry| match &entry.handle {
+                ObjHandle::Texture(texture) if !entry.texels_in_cache() => {
+                    hold(Holds::Texture(id), texture);
+                }
+                _ => {}
             });
+        }
+        for (at, one) in (0..).zip(self.shared.shared_textures.saved()) {
+            hold(Holds::Storage(at), &one.storage);
         }
         held.sort_unstable_by_key(|&(id, ..)| id);
         refused.map_or(Ok(held), Err)
     }
 
-    /// The live texture `obj_id`, for a load that gives it its contents.
+    /// The live texture `of` names, for a load that gives it its contents.
+    pub(crate) fn holder_made_again(&self, of: Holds) -> Option<P::Texture> {
+        match of {
+            Holds::Texture(obj_id) => self.texture_made_again(obj_id),
+            Holds::Storage(at) => self.storage_made_again(at),
+        }
+    }
+
+    /// The live texture `obj_id`.
     pub(crate) fn texture_made_again(&self, obj_id: u64) -> Option<P::Texture> {
         let context = self.context_state(context_of(obj_id))?;
         context.with_live(obj_id, |entry| match &entry.handle {
@@ -564,10 +598,17 @@ impl<P: Platform> GraphicsDecoder<P> {
         let mut export = Export::default();
         let mut refused = Vec::new();
         let shares = self.shared.shares.export();
-        let holds: HashMap<u64, u32> = (0..)
+        let storages = self.shared.shared_textures.saved();
+        // An object holds one of either at most: each is of its own kind.
+        let mut holds: HashMap<u64, u32> = (0..)
             .zip(&shares)
             .flat_map(|(at, share)| share.holders.iter().map(move |h| (h.obj_id, at)))
             .collect();
+        holds.extend(
+            (0..)
+                .zip(&storages)
+                .flat_map(|(at, one)| one.holders.iter().map(move |&id| (id, at))),
+        );
         for context in self.contexts_in_order() {
             context.for_each_live(|id, entry| {
                 if let ObjHandle::Refused(r) = &entry.handle {
@@ -592,6 +633,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             });
         }
         objects.shares = shares;
+        objects.storages = storages.into_iter().map(|one| one.saved).collect();
         Ok(objects)
     }
 
@@ -643,7 +685,8 @@ impl<P: Platform> GraphicsDecoder<P> {
 /// A save's records as they are gathered.
 struct Export<P: Platform> {
     /// Each record by its number, once, with what a live object's needs: the share of a shared
-    /// event ([`super::shares`]), and the numbers the guest read.
+    /// event ([`super::shares`]) or the storage of a shared texture ([`super::shared_textures`]),
+    /// and the numbers the guest read.
     records: BTreeMap<u64, (Arc<Record<P>>, Option<Taken>)>,
     /// The ids of the live objects.
     live: HashSet<u64>,
@@ -712,6 +755,11 @@ impl<P: Platform> Export<P> {
                 });
             };
             let (share, numbers) = live.unwrap_or((None, [0, 0]));
+            if let Some(resource_id) = record.shared_texture() {
+                let at = share.ok_or("a shared texture lies over no storage")?;
+                push(Replay::SharedTexture { at, resource_id }, numbers, None);
+                continue;
+            }
             match &record.make {
                 _ if share.is_some() => {
                     push(
@@ -772,6 +820,7 @@ impl<P: Platform> Export<P> {
             libraries,
             records,
             shares: Vec::new(),
+            storages: Vec::new(),
         })
     }
 }

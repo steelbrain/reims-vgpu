@@ -2345,7 +2345,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 libraries: objects.libraries,
                 shares: objects.shares,
                 live_records: objects.records,
-                texture_contents: (textures.iter()).map(|&(id, _, info)| (id, info)).collect(),
+                storages: objects.storages,
+                texture_contents: (textures.iter()).map(|&(of, _, info)| (of, info)).collect(),
                 next_identifier: control.device.next_unique_identifier(),
                 displays: (control.presented.iter().zip(&control.colors))
                     .map(|(presented, staging)| snapshot::SavedDisplay {
@@ -2651,7 +2652,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             Self::gpu_idle(&control, Refused::load)?;
             {
                 let decoder = control.decoder();
-                let made = |id| decoder.texture_made_again(id);
+                let made = |of| decoder.holder_made_again(of);
                 snapshot::read_contents::<P>(&snap.texture_contents, made, &mut from)?;
             }
             let mut end = [0; snapshot::SNAPSHOT_END.len()];
@@ -4905,8 +4906,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     }
 
     /// Makes the guest's objects of `snap` again but for those [`Self::replay_imports`] made, for
-    /// [`GraphicsDevice::snapshot_load`], on the calling thread: its libraries and named shared
-    /// events first, which the records name, and its IOSurfaces' device caches, which they lie
+    /// [`GraphicsDevice::snapshot_load`], on the calling thread: its libraries, named shared
+    /// events and shared textures' storages first, which the records name, and its IOSurfaces' device caches, which they lie
     /// over, then each record in its order ([`Self::replay_record`]).
     fn replay_objects(&self, snap: &snapshot::VgpuSnapshot) -> Result<(), Refused> {
         let refused = |what: String| Self::not_made_again(&what);
@@ -4926,6 +4927,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 .map_err(|raise| refused(format!("a shared event's value: {raise}")))?;
             events.push(event);
         }
+        (self.decoder().storages_again(&self.device, &snap.storages)).map_err(refused)?;
         for block in snap.surface_pages.iter().filter(|b| !b.is_pages_block()) {
             (self.decoder().surface_again(&self.device, block)).map_err(|why| {
                 let at = block.pages.block_offset;
@@ -4972,6 +4974,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 event
                     .map(|event| self.decoder().replay_shared_event(obj_id, event))
                     .ok_or_else(|| "no such shared event".to_owned())
+            }
+            snapshot::Replay::SharedTexture { at, resource_id } => {
+                (self.decoder()).shared_texture_again(obj_id, *at, *resource_id)
             }
             snapshot::Replay::Refused { kind, memory } => {
                 self.decoder().replay_refused(obj_id, *kind, *memory);

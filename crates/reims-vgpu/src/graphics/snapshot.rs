@@ -17,6 +17,7 @@
 
 use reims_vgpu_graphics::wire::{
     RGFX_SURFACE_PAGES_PRIVATE, RgfxPageRun, RgfxSurfacePages, RgfxSurfacePagesLayout,
+    RgfxTextureDescriptor,
 };
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::made_again::{ImportCapture, Number};
@@ -33,11 +34,13 @@ use crate::refused::Refused;
 use crate::snapshot_bytes::{Reader, Writer, damaged};
 
 use super::color::{self, ColorStaging, DisplayColor, Table};
+use super::decode::record::{Holds, TextureHeld};
+use super::decode::shared_textures::SavedStorage;
 use super::decode::shares::{SavedHolder, SavedShare};
 use super::decode::{LibraryKey, LiveValues, record};
 
 pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"RVGSNAP1";
-pub(crate) const SNAPSHOT_VERSION: u32 = 7;
+pub(crate) const SNAPSHOT_VERSION: u32 = 8;
 
 /// The snapshot's last bytes, behind its blocks'.
 pub(crate) const SNAPSHOT_END: [u8; 8] = *b"RVGSNEND";
@@ -83,6 +86,7 @@ impl LogRecord {
             Replay::Message(message) => format!("message {:#x}", record::type_of(message)),
             Replay::Library { .. } => "a library".to_owned(),
             Replay::SharedEvent(_) => "a shared event".to_owned(),
+            Replay::SharedTexture { .. } => "a shared texture".to_owned(),
             Replay::Refused { .. } => "a refused object".to_owned(),
         }
     }
@@ -101,6 +105,9 @@ pub(crate) enum Replay {
     },
     /// The object holds the shared event at this place of [`VgpuSnapshot::shares`].
     SharedEvent(u32),
+    /// The object is a view, at the guest's resource id, over the shared storage at this place of
+    /// [`VgpuSnapshot::storages`].
+    SharedTexture { at: u32, resource_id: u64 },
     /// The object stands for one whose create, of this message type, the host refused, for memory
     /// where `memory`.
     Refused { kind: u32, memory: bool },
@@ -166,9 +173,11 @@ pub(crate) struct VgpuSnapshot {
     /// The shared events processes named for one another, which the records name.
     pub(crate) shares: Vec<SavedShare>,
     pub(crate) live_records: Vec<LogRecord>,
-    /// The textures whose contents are their own, by id: what they take, or `None` for one that
-    /// held nothing.
-    pub(crate) texture_contents: Vec<(u64, Option<ContentsInfo>)>,
+    /// The storages of the textures processes share, which the records name.
+    pub(crate) storages: Vec<SavedStorage>,
+    /// The textures whose contents are their own: what they take, or `None` for one that held
+    /// nothing.
+    pub(crate) texture_contents: Vec<(Holds, Option<ContentsInfo>)>,
     /// The `uniqueIdentifier` the next pipeline state takes: those below are the guest's.
     pub(crate) next_identifier: u64,
     /// What each display shows, display `i`'s at index `i`.
@@ -495,6 +504,14 @@ impl VgpuSnapshot {
             }
             e.u8(u8::from(share.released_late));
         }
+        e.u32(self.storages.len() as u32);
+        for storage in &self.storages {
+            e.bytes(storage.desc.as_bytes());
+            e.u32(storage.names.len() as u32);
+            for &name in &storage.names {
+                e.u64(name);
+            }
+        }
         e.u32(self.live_records.len() as u32);
         for r in &self.live_records {
             e.u32(r.context);
@@ -528,11 +545,25 @@ impl VgpuSnapshot {
                     e.u32(*kind);
                     e.u8(u8::from(*memory));
                 }
+                Replay::SharedTexture { at, resource_id } => {
+                    e.u8(4);
+                    e.u32(*at);
+                    e.u64(*resource_id);
+                }
             }
         }
         e.u32(self.texture_contents.len() as u32);
-        for (id, info) in &self.texture_contents {
-            e.u64(*id);
+        for (of, info) in &self.texture_contents {
+            match *of {
+                Holds::Texture(id) => {
+                    e.u8(0);
+                    e.u64(id);
+                }
+                Holds::Storage(at) => {
+                    e.u8(1);
+                    e.u32(at);
+                }
+            }
             match info {
                 None => e.u8(0),
                 Some(info) => {
@@ -689,6 +720,11 @@ impl VgpuSnapshot {
                 released_late: d.flag()?,
             })
         })?;
+        let storages = d.read_vec(12, |d| {
+            let desc = RgfxTextureDescriptor::read_from_bytes(&d.bytes()?).ok()?;
+            let names = d.read_vec(8, Dec::u64)?;
+            Some(SavedStorage { desc, names })
+        })?;
         let live_records = d.read_vec(34, |d| {
             let (context, obj_id) = (d.u32()?, d.u64()?);
             let numbers = [d.u64()?, d.u64()?];
@@ -703,6 +739,10 @@ impl VgpuSnapshot {
                     },
                 },
                 2 => Replay::SharedEvent(d.u32().filter(|&at| index(at, &shares))?),
+                4 => Replay::SharedTexture {
+                    at: d.u32().filter(|&at| index(at, &storages))?,
+                    resource_id: d.u64()?,
+                },
                 3 => Replay::Refused {
                     kind: d.u32()?,
                     memory: d.flag()?,
@@ -717,8 +757,12 @@ impl VgpuSnapshot {
                 import,
             })
         })?;
-        let texture_contents = d.read_vec(9, |d| {
-            let id = d.u64()?;
+        let texture_contents = d.read_vec(6, |d| {
+            let of = match d.u8()? {
+                0 => Holds::Texture(d.u64()?),
+                1 => Holds::Storage(d.u32().filter(|&at| index(at, &storages))?),
+                _ => return None,
+            };
             let info = match d.flag()? {
                 false => None,
                 true => Some(ContentsInfo {
@@ -728,7 +772,7 @@ impl VgpuSnapshot {
                     largest_piece: d.u64().filter(|&most| most <= PIECE_MAX)?,
                 }),
             };
-            Some((id, info))
+            Some((of, info))
         })?;
         let next_identifier = d.u64()?;
 
@@ -753,6 +797,7 @@ impl VgpuSnapshot {
             surface_pages,
             libraries,
             shares,
+            storages,
             live_records,
             texture_contents,
             next_identifier,
@@ -765,7 +810,7 @@ impl VgpuSnapshot {
 /// Writes the contents of the `textures` that have some of their own, each piece behind its
 /// length, holding one piece at a time.
 pub(crate) fn write_contents<P: Platform>(
-    textures: &[(u64, P::Texture, Option<ContentsInfo>)],
+    textures: &[TextureHeld<P>],
     to: &mut Writer<'_>,
 ) -> Result<(), Refused> {
     let refused = |why| {
@@ -797,22 +842,22 @@ pub(crate) fn write_contents<P: Platform>(
 }
 
 /// Gives the textures of `saved` the contents [`write_contents`] wrote, and has those that held
-/// nothing hold nothing: `made` answers a texture by its id. Once every object of the guest's is
+/// nothing hold nothing: `made` answers a texture by what it is. Once every object of the guest's is
 /// made and every block has its bytes, with none of the GPU's work under way: a texture's making
 /// may write over the bytes of a buffer that shares its heap's, and its contents are the last
 /// write of them.
 pub(crate) fn read_contents<P: Platform>(
-    saved: &[(u64, Option<ContentsInfo>)],
-    made: impl Fn(u64) -> Option<P::Texture>,
+    saved: &[(Holds, Option<ContentsInfo>)],
+    made: impl Fn(Holds) -> Option<P::Texture>,
     from: &mut Reader<'_>,
 ) -> Result<(), Refused> {
     let mut piece_bytes = Vec::new();
-    for (id, info) in saved {
+    for (of, info) in saved {
         let refused = |why: String| {
             let why = format!("a texture was not given its contents back: {why}");
             Refused::load(Error::HostResources, why)
         };
-        let texture = made(*id).ok_or_else(|| refused("it is not there".to_owned()))?;
+        let texture = made(*of).ok_or_else(|| refused("it is not there".to_owned()))?;
         let Some(info) = info else {
             texture.import_nothing().map_err(refused)?;
             continue;
@@ -855,6 +900,7 @@ mod tests {
             surface_pages: Vec::new(),
             libraries: Vec::new(),
             shares: Vec::new(),
+            storages: Vec::new(),
             live_records: Vec::new(),
             texture_contents: Vec::new(),
             next_identifier: 0,
@@ -872,10 +918,10 @@ mod tests {
         with_tail.push(0xAA);
         assert!(VgpuSnapshot::decode(&with_tail).is_none());
 
-        assert_eq!(encoded.len(), 149);
+        assert_eq!(encoded.len(), 153);
         for offset in [
-            12usize, 20, 28, 36, 52, 69, 73, 85, 89, 93, 97, 101, 105, 109, 121, 125, 129, 133,
-            137, 141, 145,
+            12usize, 20, 28, 36, 52, 69, 73, 85, 89, 93, 97, 101, 105, 109, 113, 125, 129, 133,
+            137, 141, 145, 149,
         ] {
             let mut bad = encoded.clone();
             bad[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -962,6 +1008,13 @@ mod tests {
             names: vec![4, 6],
             released_late: true,
         }];
+        snap.storages = vec![SavedStorage {
+            desc: RgfxTextureDescriptor {
+                width: 64,
+                ..RgfxTextureDescriptor::default()
+            },
+            names: vec![3, 8],
+        }];
         snap.live_records = vec![
             record(Replay::Message(vec![7; 16])),
             LogRecord {
@@ -974,6 +1027,10 @@ mod tests {
                 key: Some(([9; 32], 3)),
             }),
             record(Replay::SharedEvent(0)),
+            record(Replay::SharedTexture {
+                at: 0,
+                resource_id: 5,
+            }),
             record(Replay::Refused {
                 kind: 21,
                 memory: true,
@@ -985,17 +1042,26 @@ mod tests {
             pieces: 3,
             largest_piece: 4 << 20,
         };
-        snap.texture_contents = vec![(21, Some(info)), (22, None)];
+        snap.texture_contents = vec![
+            (Holds::Texture(21), Some(info)),
+            (Holds::Texture(22), None),
+            (Holds::Storage(0), Some(info)),
+        ];
         let read = VgpuSnapshot::decode(&snap.encode()).unwrap();
         assert_eq!(read.surface_pages, snap.surface_pages);
         assert_eq!(read.texture_contents, snap.texture_contents);
         assert_eq!(read.libraries, snap.libraries);
         assert_eq!(read.shares, snap.shares);
+        assert_eq!(read.storages, snap.storages);
         assert_eq!(read.live_records, snap.live_records);
         assert_eq!(read.next_identifier, 77);
 
         let library = Replay::Library { at: 1, key: None };
-        for replay in [library, Replay::SharedEvent(1)] {
+        let texture = Replay::SharedTexture {
+            at: 1,
+            resource_id: 5,
+        };
+        for replay in [library, Replay::SharedEvent(1), texture] {
             snap.live_records = vec![record(replay)];
             assert!(VgpuSnapshot::decode(&snap.encode()).is_none());
         }

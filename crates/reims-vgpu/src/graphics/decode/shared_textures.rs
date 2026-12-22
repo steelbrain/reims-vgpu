@@ -16,13 +16,18 @@
 //! nothing but the kext holds the handle it named: so a handle another process holds opens the
 //! texture after every holder is gone, as Metal's handle does. The storage goes once its last
 //! view and its last name have; a later import of the name is answered `NOT_FOUND`.
+//!
+//! **In a suspended VM** a save writes each storage once, with its names and its contents, and
+//! each holder's view by the storage's place among them ([`SharedTextures::saved`]); a load makes
+//! the storages first ([`GraphicsDecoder::storages_again`]), then each view over its own, whoever
+//! of its holders made it.
 
 use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use reims_vgpu_graphics::wire::{
-    RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_EVT_SHARED_TEXTURE, RGFX_STATUS_INVALID_ARGUMENT,
+    RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_EVT_SHARED_TEXTURE, RGFX_STATUS_INVALID_ARGUMENT,
     RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK, RgfxMsgHeader, RgfxSharedTexture,
     RgfxSharedTextureCreate, RgfxSharedTextureImport, RgfxSharedTextureName,
     RgfxSharedTextureUnname, RgfxTextureDescriptor,
@@ -30,9 +35,11 @@ use reims_vgpu_graphics::wire::{
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::resource::Texture as _;
 use reims_vgpu_vulkan::core::platform::types::{NsRange, Swizzle};
+use reims_vgpu_vulkan::core::platform::values::NilCause;
 use reims_vgpu_vulkan::core::platform::{Handle, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
 use reims_vgpu_vulkan::core::sync::Mutex;
+use zerocopy::IntoBytes as _;
 
 use super::{DecodeError, Entry, GraphicsDecoder, ObjHandle, read};
 
@@ -66,6 +73,23 @@ impl<P: Platform> Share<P> {
     }
 }
 
+/// A shared storage as a save writes it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SavedStorage {
+    /// Its shape, as its create gave it.
+    pub(crate) desc: RgfxTextureDescriptor,
+    /// Its names, each held until its unname.
+    pub(crate) names: Vec<u64>,
+}
+
+/// A held storage for a save ([`SharedTextures::saved`]).
+pub(crate) struct HeldStorage<P: Platform> {
+    pub(crate) saved: SavedStorage,
+    pub(crate) storage: P::Texture,
+    /// The ids of the views over it.
+    pub(crate) holders: Vec<u64>,
+}
+
 /// [`SharedTextures`]' state.
 struct State<P: Platform> {
     /// By share number.
@@ -90,6 +114,13 @@ impl<P: Platform> Default for State<P> {
 }
 
 impl<P: Platform> State<P> {
+    /// The shares' numbers, in the order the shares were made.
+    fn numbers(&self) -> Vec<u64> {
+        let mut numbers: Vec<u64> = self.shares.keys().copied().collect();
+        numbers.sort_unstable();
+        numbers
+    }
+
     /// Takes `obj_id`'s hold of its share, forgetting the share where it was the last hold.
     fn let_go(&mut self, obj_id: u64) -> Option<P::Texture> {
         let number = self.by_obj.remove(&obj_id)?;
@@ -251,6 +282,61 @@ impl<P: Platform> SharedTextures<P> {
         drop(gone);
     }
 
+    /// Every storage, for a save, in the order they were made.
+    pub(crate) fn saved(&self) -> Vec<HeldStorage<P>> {
+        let state = self.state.lock();
+        (state.numbers().iter())
+            .filter_map(|number| state.shares.get(number))
+            .map(|share| HeldStorage {
+                saved: SavedStorage {
+                    desc: share.desc,
+                    names: share.names.clone(),
+                },
+                storage: share.storage.clone_ref(),
+                holders: share.holders.iter().copied().collect(),
+            })
+            .collect()
+    }
+
+    /// `storage` is `saved` made again, with its names and no holder yet: a load's, in the order
+    /// the save wrote them.
+    fn again(&self, saved: &SavedStorage, storage: P::Texture) {
+        let mut state = self.state.lock();
+        let number = state.next;
+        state.next += 1;
+        (state.by_name).extend(saved.names.iter().map(|&name| (name, number)));
+        let share = Share {
+            storage,
+            desc: saved.desc,
+            holders: HashSet::new(),
+            names: saved.names.clone(),
+        };
+        state.shares.insert(number, share);
+    }
+
+    /// The storage at place `at` of those held, in the order they were made, and its shape.
+    fn at(&self, at: u32) -> Option<(P::Texture, RgfxTextureDescriptor)> {
+        let state = self.state.lock();
+        let number = *state.numbers().get(usize::try_from(at).ok()?)?;
+        let share = state.shares.get(&number)?;
+        Some((share.storage.clone_ref(), share.desc))
+    }
+
+    /// `obj_id` is a view over the storage at place `at` ([`Self::at`]).
+    fn held_at(&self, obj_id: u64, at: u32) {
+        let mut state = self.state.lock();
+        let state = &mut *state;
+        let numbers = state.numbers();
+        let Some(&number) = usize::try_from(at).ok().and_then(|at| numbers.get(at)) else {
+            return;
+        };
+        if let Some(share) = state.shares.get_mut(&number) {
+            share.holders.insert(obj_id);
+        }
+        state.by_obj.insert(obj_id, number);
+        self.held.store(state.by_obj.len(), Ordering::Release);
+    }
+
     /// The device's reset: every name and hold goes.
     pub(crate) fn reset(&self) {
         let state = std::mem::take(&mut *self.state.lock());
@@ -328,14 +414,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         {
             return Ok(Err(DecodeError::Refused));
         }
-        // The storage holds no guest pick: its swizzle is each view's, and its index the
-        // platform's own.
-        let mut desc = super::texture_desc(&m.desc, 0);
-        desc.swizzle = None;
-        desc.resource_index = None;
-        let descriptor = self.platform.texture_descriptor(&desc);
         // Refused for what the platform says it was ([`DecodeError::refused_for`]).
-        let storage = match device.new_texture_or_cause(OnFault::Return, &descriptor)? {
+        let storage = match self.shared_storage(device, &m.desc)? {
             Ok(storage) => storage,
             Err(cause) => return Ok(Err(DecodeError::refused_for(cause))),
         };
@@ -345,6 +425,72 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.store(m.obj_id, Entry::of(ObjHandle::Texture(view)));
         self.shared.shared_textures.made(m.obj_id, storage, m.desc);
         Ok(Ok(()))
+    }
+
+    /// A storage of the shape `desc` names: a texture that holds no guest pick, as its swizzle is
+    /// each view's, and its index the platform's own.
+    fn shared_storage(
+        &self,
+        device: &P::Device,
+        desc: &RgfxTextureDescriptor,
+    ) -> RaiseResult<Result<P::Texture, NilCause>> {
+        let mut desc = super::texture_desc(desc, 0);
+        desc.swizzle = None;
+        desc.resource_index = None;
+        let descriptor = self.platform.texture_descriptor(&desc);
+        device.new_texture_or_cause(OnFault::Return, &descriptor)
+    }
+
+    /// Makes the shared storages `saved` again, named as they were ([`SharedTextures::again`]).
+    /// Err: why one was not.
+    pub(crate) fn storages_again(
+        &self,
+        device: &P::Device,
+        saved: &[SavedStorage],
+    ) -> Result<(), String> {
+        for one in saved {
+            let made = super::refusing(|| self.shared_storage(device, &one.desc));
+            let Ok(Ok(storage)) = made else {
+                return Err("a shared texture was refused".to_owned());
+            };
+            self.shared.shared_textures.again(one, storage);
+        }
+        Ok(())
+    }
+
+    /// The shared storage at place `at` of those a load made again, for its contents.
+    pub(crate) fn storage_made_again(&self, at: u32) -> Option<P::Texture> {
+        Some(self.shared.shared_textures.at(at)?.0)
+    }
+
+    /// `obj_id` is a view at `resource_id` over the shared storage at place `at` of those a load
+    /// made again, as the create or the import that made it stored it. Err: why it is not.
+    pub(crate) fn shared_texture_again(
+        &self,
+        obj_id: u64,
+        at: u32,
+        resource_id: u64,
+    ) -> Result<(), String> {
+        let shared = &self.shared.shared_textures;
+        let (storage, desc) = shared.at(at).ok_or("no such shared texture")?;
+        let made = super::refusing(|| view_over::<P>(&storage, &desc, resource_id));
+        let Ok(Some(view)) = made else {
+            return Err("the view of the shared texture was refused".to_owned());
+        };
+        let import = RgfxSharedTextureImport {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_SHARED_TEXTURE_IMPORT,
+                size: size_of::<RgfxSharedTextureImport>() as u32,
+                seqno: 0,
+            },
+            obj_id,
+            resource_id,
+            ..RgfxSharedTextureImport::default()
+        };
+        self.record_create(import.as_bytes());
+        self.store(obj_id, Entry::of(ObjHandle::Texture(view)));
+        shared.held_at(obj_id, at);
+        Ok(())
     }
 
     /// A `SHARED_TEXTURE_NAME` from ring 0, on its context's lane: the storage of the sender's
@@ -408,6 +554,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         if !self.shared.shared_textures.imported(m.obj_id, m.name) {
             return Ok(Some(answer(RGFX_STATUS_NOT_FOUND, none)));
         }
+        self.record_create(message);
         self.store(m.obj_id, Entry::of(ObjHandle::Texture(view)));
         Ok(Some(answer(RGFX_STATUS_OK, desc)))
     }
