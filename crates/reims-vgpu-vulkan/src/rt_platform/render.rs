@@ -5447,7 +5447,7 @@ mod tests {
             alpha: 1.0,
             ..ClearColor::default()
         };
-        let drawn = |cmds| {
+        let drawn = |cmds: Vec<RenderCmd<'_, RtPlatform>>| {
             let status = run(&made(), &pass_cleared(&target, 2, opaque), cmds);
             assert_eq!(status, CommandBufferStatus::COMPLETED);
             let mut texels = [0u8; 64];
