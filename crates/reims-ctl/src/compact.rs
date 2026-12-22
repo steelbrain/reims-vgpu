@@ -2,12 +2,12 @@
 //! space the image holds that the guest no longer uses goes back to the host. `qemu-img convert`
 //! writes the disk to a copy beside it, which is synced and then renamed over it.
 //!
-//! An image holds such space where clusters it freed, or marked to read as zeros, stay in its
-//! file. QEMU punches such a cluster out of the file as the guest TRIMs it, on a drive that passes
-//! TRIMs to the image (`crate::qemu`), or as a deleted internal snapshot frees it; it stays where
-//! the host's file system has no sparse files, and on a Windows host where a QEMU whose
-//! `block/file-win32.c` punched no hole left it. Three numbers decide, read at each start, with no setting and no threshold of
-//! reims-ctl's own ([`Sizes`]):
+//! An image holds such space where clusters it freed, or marked to read as zeros, stay in its file.
+//! QEMU punches such a cluster out of the file as the guest TRIMs it, on a drive that passes TRIMs
+//! to the image (`crate::qemu`), or as a deleted internal snapshot frees it; it stays where the
+//! host's file system has no sparse files, and on a Windows host where a QEMU whose
+//! `block/file-win32.c` punched no hole left it. Three numbers decide, read at each start, with no
+//! setting and no threshold of reims-ctl's own ([`Sizes`]):
 //! - what the image needs: `qemu-img measure`'s `required`, the metadata of the whole disk's size
 //!   and every cluster that does not read as zeros, which a TRIMmed or unwritten cluster does;
 //! - what it holds on the host: its file's bytes no other file shares, where the file system
