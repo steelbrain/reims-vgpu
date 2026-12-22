@@ -920,10 +920,14 @@ pub fn sound_routing(backend: &str, devices: crate::os::SoundDevices) -> (&str, 
 /// the rate and in the format of the guest's stream (`fixed-settings=off`), so that a host at the
 /// guest's rate gets the guest's samples as they are, those over full scale among them. QEMU's
 /// default is 16-bit samples at 44.1 kHz, to which it converts and cuts them.
+///
+/// Two output voices, as two devices play on `snd0`: the guest's virtio sound device and the HDA
+/// codec of OpenCore's boot chime. The codec opens its voice first, 16-bit at 44.1 kHz, and keeps
+/// it, and with QEMU's default of one voice the guest's sound shared that one, converted to it.
 fn audiodev(backend: &str) -> String {
     let own = match backend {
         "pipewire" | "pa" | "alsa" | "dsound" | "sdl" | "none" => {
-            ",out.fixed-settings=off,in.fixed-settings=off"
+            ",out.fixed-settings=off,out.voices=2,in.fixed-settings=off"
         }
         _ => "",
     };
@@ -1441,7 +1445,7 @@ pub(crate) mod tests {
                 &[
                     "reims-graphics-pci,id=gfx",
                     "-audiodev",
-                    "pipewire,id=snd0,out.fixed-settings=off,in.fixed-settings=off",
+                    "pipewire,id=snd0,out.fixed-settings=off,out.voices=2,in.fixed-settings=off",
                     "-device",
                     "virtio-sound-pci,id=audio,audiodev=snd0,streams=1",
                     "-device",
@@ -1730,7 +1734,7 @@ pub(crate) mod tests {
             "-device",
             "usb-tablet,id=tablet,bus=xhci.0",
             "-audiodev",
-            "pipewire,id=snd0,out.fixed-settings=off,in.fixed-settings=off",
+            "pipewire,id=snd0,out.fixed-settings=off,out.voices=2,in.fixed-settings=off",
             "-device",
             "virtio-sound-pci,id=audio,audiodev=snd0,addr=0x7,streams=1",
             "-device",
@@ -1869,7 +1873,7 @@ pub(crate) mod tests {
             ],
             &[
                 "-audiodev",
-                "pipewire,id=snd0,out.fixed-settings=off,in.fixed-settings=off",
+                "pipewire,id=snd0,out.fixed-settings=off,out.voices=2,in.fixed-settings=off",
             ],
             &[
                 "-device",
@@ -2823,6 +2827,29 @@ pub(crate) mod tests {
         assert!(!inv.args.iter().any(|a| a.contains("virtio-sound")));
     }
 
+    /// Each device that plays on `snd0` has a voice of the host's to itself: one that found none
+    /// free would play through another's, converted to its format and rate.
+    #[test]
+    fn each_playing_device_has_a_host_voice() {
+        let a = invocation(&q35_vm(), &ctx(linux())).unwrap().args;
+        let voices: usize = a
+            .iter()
+            .find_map(|x| {
+                x.contains("id=snd0")
+                    .then(|| x.split("out.voices=").nth(1))?
+            })
+            .and_then(|x| x.split(',').next())
+            .unwrap()
+            .parse()
+            .unwrap();
+        let playing = a
+            .iter()
+            .filter(|x| x.contains("audiodev=snd0") && !x.contains("input-streams=1"))
+            .count();
+        assert_eq!(playing, 2, "{a:?}");
+        assert_eq!(voices, playing);
+    }
+
     /// On DirectSound, which opens Windows' devices as its voices start: with no recording device
     /// the input device records from an audiodev of its own, `none`, and with no output device the
     /// VM's sound is all `none`, each said at the start; the other backends, and `none` itself,
@@ -2843,7 +2870,9 @@ pub(crate) mod tests {
             .unwrap()
             .args
         };
-        let snd0 = |b: &str| format!("{b},id=snd0,out.fixed-settings=off,in.fixed-settings=off");
+        let snd0 = |b: &str| {
+            format!("{b},id=snd0,out.fixed-settings=off,out.voices=2,in.fixed-settings=off")
+        };
         let a = args(devices(true, true));
         assert!(has(&a, &["-audiodev", &snd0("dsound")]), "{a:?}");
         assert!(!a.iter().any(|x| x.contains("sndin")), "{a:?}");
