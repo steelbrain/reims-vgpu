@@ -3776,8 +3776,8 @@ mod tests {
         assert!(guest_drivers_advice("t", &GuestDrivers::default(), true, true).is_empty());
     }
 
-    /// The log is read from where the last read ended, a line QEMU is still writing left for the
-    /// next, and from its start again once it was rotated: a start's new log.
+    /// What a failed start shows ends at QEMU's own error, or the library's fatal line, not at the
+    /// notes and counts the library writes as QEMU exits
     #[test]
     fn a_start_that_failed_shows_qemus_error_not_the_librarys_counts() {
         let env = crate::testenv::Env::new("said-last");
@@ -3802,6 +3802,8 @@ mod tests {
         assert!(said_last(&log, 15).ends_with("a: b"), "all there is");
     }
 
+    /// The log is read from where the last read ended, a line QEMU is still writing left for the
+    /// next, and from its start again once it was rotated: a start's new log.
     #[test]
     fn a_qemu_log_is_read_on_as_it_grows() {
         let d = std::env::temp_dir().join(format!("reims-ctl-drivers-{}", std::process::id()));
