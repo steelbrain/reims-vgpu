@@ -18849,6 +18849,113 @@ fn a_snapshot_is_refused_while_the_gpu_s_work_does_not_end() {
     assert_eq!(refused("snapshot load refused"), 1, "{lines:?}");
 }
 
+/// The copy of a cached surface into the guest's pages, in the fake's log.
+const COPY_INTO_PAGES: &str = "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:";
+
+/// [`unrefreshed_surface_device`] with context 1's cached IOSurface shown
+/// ([`show_cached_surface`]) and then written by a command buffer that has completed, so its cache
+/// holds bytes the guest's pages lack; with the platform and the RAM.
+fn written_cached_surface() -> (
+    GraphicsDevice<FakePlatform>,
+    Arc<FakePlatform>,
+    reims_vgpu_vulkan::core::testkit::GuestRam,
+) {
+    use reims_vgpu_graphics::ops::{
+        RGFX_OP_SURFACE_USE, RGFX_SURFACE_USE_WRITES, RgfxOpSurfaceUse,
+    };
+
+    let (device, platform, ram, mut guest, page) = unrefreshed_surface_device();
+    show_cached_surface(&device, &mut guest, page, (obj(1, 2), obj(1, 3), 1));
+    assert_eq!(
+        create_queue(&device, &mut guest, 1, 1, (SUBMIT, COMPLETE), 0x1_0000, 0),
+        RGFX_STATUS_OK
+    );
+    let mut ring = QueueRing::new(&device, SUBMIT, COMPLETE, 0x1_0000);
+    let writes = RgfxOpSurfaceUse {
+        block_offset: SURFACE_BLOCK,
+        cpu_gen: 0,
+        flags: RGFX_SURFACE_USE_WRITES,
+        reserved_14: 0,
+    };
+    let ops = [(RGFX_OP_SURFACE_USE, writes.as_bytes())];
+    ring.send(&device, command_buffer_of(obj(1, 1), 100, &ops));
+    ring.event().expect("the command buffer's CB_COMPLETE");
+    (device, platform, ram)
+}
+
+/// The copies of cached surfaces into the guest's pages asked of the platform since `mark`.
+fn copies_into_pages(platform: &FakePlatform, mark: u64) -> usize {
+    (platform.call_log().since(mark).iter())
+        .filter(|call| call.sel == COPY_INTO_PAGES)
+        .count()
+}
+
+/// What `run` answers, and the error lines it logs.
+fn with_error_lines<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
+    use reims_vgpu_vulkan::core::logging;
+
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Error,
+        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+    ));
+    let answer = run();
+    logging::clear_hook();
+    let lines = lines.lock().clone();
+    (answer, lines)
+}
+
+/// A quiesce whose copy of a cached surface's last GPU write into the guest's pages the platform
+/// refuses is refused, with an error line, and leaves the device running: a snapshot of the pages
+/// would lack the write. The next quiesce copies it
+#[test]
+fn a_quiesce_whose_surface_copy_is_refused_is_refused() {
+    use reims_vgpu_vulkan::core::testkit::Step;
+
+    let (device, platform, _ram) = written_cached_surface();
+    platform.script().push(COPY_INTO_PAGES, Step::Nil);
+    let (refused, lines) = with_error_lines(|| device.quiesce());
+    assert_eq!(refused, Err(Error::HostResources));
+    assert!(!device.device.is_quiesced());
+    let said = "snapshot refused: the last GPU writes of 1 IOSurface(s) were not copied";
+    assert_eq!(
+        lines.iter().filter(|line| line.starts_with(said)).count(),
+        1,
+        "{lines:?}"
+    );
+
+    let mark = platform.call_log().mark();
+    assert_eq!(device.quiesce(), Ok(()));
+    assert_eq!(copies_into_pages(&platform, mark), 1, "copied again");
+    device.unquiesce();
+}
+
+/// A quiesce while the GPU's work does not end is refused before it asks for any copy of a cached
+/// surface, whose end it would wait for behind that work with no bound; the write is copied by
+/// the next quiesce, once the work has ended
+#[test]
+fn a_quiesce_asks_for_no_surface_copy_behind_work_that_does_not_end() {
+    let (device, platform, _ram) = written_cached_surface();
+    platform.world().keep_gpu_busy(true);
+    let mark = platform.call_log().mark();
+    let (refused, lines) = with_error_lines(|| device.quiesce());
+    assert_eq!(refused, Err(Error::HostResources));
+    assert!(!device.device.is_quiesced());
+    let said = "snapshot refused: the GPU's work under way had not ended";
+    assert_eq!(
+        lines.iter().filter(|line| line.starts_with(said)).count(),
+        1,
+        "{lines:?}"
+    );
+    assert_eq!(copies_into_pages(&platform, mark), 0);
+
+    platform.world().keep_gpu_busy(false);
+    assert_eq!(device.quiesce(), Ok(()));
+    assert_eq!(copies_into_pages(&platform, mark), 1);
+    device.unquiesce();
+}
+
 /// A snapshot's load is refused, with one error line, into a device whose guest already made an
 /// object, and leaves that device as it was: running, the object still there
 #[test]

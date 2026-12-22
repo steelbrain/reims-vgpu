@@ -4139,7 +4139,10 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// Downloads every live device-cached IOSurface into the guest's memory, each ended before the
     /// next. How many the platform refused: their pages may lack what the GPU wrote last.
     pub(crate) fn flush_all_surface_caches(&self, device: &P::Device) -> usize {
+        use std::sync::atomic::AtomicUsize;
+
         use reims_vgpu_vulkan::core::sync::Condvar;
+
         let blocks = self.surface_caches.attached_live_blocks();
         let refused = Arc::new(AtomicUsize::new(0));
         for block in blocks {
