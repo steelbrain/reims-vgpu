@@ -5714,7 +5714,8 @@ instead:
   and in the kernel collections of 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.8.2
   and 26.7.2, for `IOHIDEventService` and every class derived from it there
   (`guest/tools/kc-slot.py`, which `make -C guest kc-check KC=...` runs). The
-  service is an `AppleUserHIDEventService` on 11.7.11 and 26.7.2 (measured).
+  service is an `AppleUserHIDEventService` on 11.7.11, 15.8.2 and 26.7.2
+  (measured).
   Until macOS has made it, a notch goes whole, in reports.
 - **The device.** From a guest's `SCROLL_DEVICES` to its next reset, a
   window's scroll (`PointerLink::scroll`) is owed as a `SCROLL_STEP`, or as a
