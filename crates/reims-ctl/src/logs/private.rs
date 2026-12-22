@@ -11,7 +11,9 @@
 //!   component, skipping `root` and the names of system directories) -> `<user>`, only as a whole path component after a separator, so
 //!   a bare name such as `amd`, `intel` or `mac` does not garble the log;
 //! - the VM's MAC (`vm.config.network.mac`) -> `<mac>`, ASCII case-insensitively;
-//! - each passed-through USB device's serial (`vm.config.usb[].serial`) -> `<serial>`;
+//! - each passed-through USB device's serial (`vm.config.usb[].serial`) of at least 8 bytes, as a
+//!   shorter one, such as the `1` some devices all have, is no one's and would match any number ->
+//!   `<serial>`;
 //! - each passed-through host disk under `/dev/disk/by-id/` -> its link name as `<disk N>`,
 //!   counted from 1, leaving loop devices and other paths unchanged;
 //! - the VM's OpenCore identity, read best-effort from its image without mounting: serial ->
@@ -136,7 +138,9 @@ impl Private {
             p.push_plain(mac, "<mac>", true);
         }
         for serial in src.usb_serials {
-            p.push_plain(serial, "<serial>", false);
+            if serial.len() >= 8 {
+                p.push_plain(serial, "<serial>", false);
+            }
         }
         let mut disk_num = 0usize;
         for path in &src.host_disks {
@@ -710,6 +714,20 @@ mod tests {
         );
     }
 
+    /// A USB device's short serial, which every device of its model may have, stays, and with it
+    /// every number of the log that holds it.
+    #[test]
+    fn a_short_usb_serial_leaves_the_logs_numbers_alone() {
+        let p = Private::from_sources(Sources {
+            usb_serials: vec!["1".into(), "".into(), "00008110-001234567890001E".into()],
+            ..Sources::default()
+        });
+        assert_eq!(
+            scrub_str(&p, "cpus = 12, 1024x768, usb 00008110-001234567890001E"),
+            "cpus = 12, 1024x768, usb <serial>"
+        );
+    }
+
     /// An image's identity is replaced value by value, so one it lacks spares no other.
     #[test]
     fn an_identity_without_a_rom_is_still_replaced() {
@@ -853,7 +871,7 @@ mod tests {
     }
 
     /// Secret `extra_env` values (name containing TOKEN, PASSWORD or SECRET in any case, length
-    /// at least 4) are hidden, while short values and ordinary variables such as
+    /// at least 8) are hidden, while short values and ordinary variables such as
     /// `MESA_VK_DEVICE_SELECT` stay.
     #[test]
     fn secret_env_values_are_hidden_and_ordinary_ones_stay() {

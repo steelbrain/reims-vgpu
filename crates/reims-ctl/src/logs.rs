@@ -78,6 +78,12 @@ const LAUNCH_COMMENT: &str = "the QEMU command reims-ctl start runs from the VM'
      of its QEMU log, logs/qemu.log.";
 
 pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
+    bundle_with(vm, host, "vulkaninfo")
+}
+
+/// [`bundle`], with the program it runs as `vulkaninfo`: a test names none there is, as the
+/// host's opens its GPU.
+fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str) -> Result<PathBuf> {
     let stamp = runtime::now_stamp("%Y%m%d-%H%M%S");
     let out = crate::paths::downloads_dir().join(format!("reims-ctl-{}-{stamp}.zip", vm.name()));
     let mut zip = Zip::create(&out, private::Private::for_vm(vm))?;
@@ -86,7 +92,7 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
     // counts, the build and the pacing line of the 10 s between the two asks.
     let running = runtime::pid(vm);
     let run = the_run(vm, PACING_SPAN, COUNTS_WAIT);
-    let vulkaninfo = run_limited(Command::new("vulkaninfo"), VULKANINFO_LIMIT);
+    let vulkaninfo = run_limited(Command::new(vulkaninfo), VULKANINFO_LIMIT);
     let command = match &run.running {
         Some(qemu) if host.os == Os::Linux => Some(command_section(vm, host, qemu)),
         _ => None,
@@ -2019,7 +2025,7 @@ Graphics/Displays:
         log.extend_from_slice(b"raw=\xff\xfe\x80\n");
         std::fs::write(vm.qemu_log(), &log).unwrap();
 
-        let zip_path = bundle(&vm, Host::current()).unwrap();
+        let zip_path = bundle_with(&vm, Host::current(), "reims-ctl-no-vulkaninfo").unwrap();
         assert_eq!(zip_path.parent(), Some(downloads.as_path()));
         let entries = read_zip_entries(&zip_path);
         assert!(entries.iter().any(|(n, _)| n.ends_with("/system.txt")));
