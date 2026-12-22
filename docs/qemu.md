@@ -4594,7 +4594,7 @@ lacks the patch.
   | 14.6.1 | HVF on an M3 | 2 | passed (m3-max-109416) |
   | 14.6.1, 26.6.2 | HVF on an M3 | 1 | each passed on its second boot (below) |
   | 14.6.1 | TCG on a Radeon 780M | 2 | 2 of 4 passed (m3-max-109317, m3-max-109431; below) |
-  | 27.2.1, 15.6.1 | HVF on an M3 | 1 | restored from their IPSWs, then booted to Setup Assistant (m3-max-109314, m3-max-109395) |
+  | 27.3.1, 27.2.1, 15.6.1 | HVF on an M3 | 1 | restored from their IPSWs, then booted to Setup Assistant (m3-max-109961, m3-max-109314, m3-max-109395) |
 
   With the keys copied 0.1.4 boots too (14.6.1 under TCG and 27.0.1 under
   HVF, one display each, m3-max-109362 and m3-max-109338). 0.1.3 without them

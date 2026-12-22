@@ -7,8 +7,9 @@
 //! reached Setup Assistant, and once these were read from Apple: the file's size, the version
 //! and build its BuildManifest gives, and a ticket for each request a restore makes
 //! (docs/design.md, "Downloading IPSWs"). The list is short on purpose: the last release of each
-//! major version from macOS 14, and 27.2.1, the release the restore's tickets and layout were
-//! checked against.
+//! major version from macOS 14 (macOS 27's was 27.3.1 on 2026-12-22), and 27.2.1, the release the
+//! restore's tickets and layout were checked against. One the catalog still lists is offered once
+//! ([`crate::catalog::offered`]).
 
 use crate::catalog::Entry;
 
@@ -25,6 +26,13 @@ pub struct Release {
 
 /// The table, newest first.
 pub const RELEASES: &[Release] = &[
+    Release {
+        version: "27.3.1",
+        build: "26C91",
+        url: "https://updates.cdn-apple.com/2026FallFCS/b4fd2908-58c9-4027-b19b-0a631089ba22/UniversalMac_27.3.1_26C91_Restore.ipsw",
+        size: 25_731_481_818,
+        sha1: "5069a448777fa91c545c0175efa9fae459804ea1",
+    },
     Release {
         version: "27.2.1",
         build: "26B131",

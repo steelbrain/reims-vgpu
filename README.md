@@ -167,8 +167,8 @@ but building from source with `scripts/install-ctl.sh` is still the supported wa
    ```
 
    Earlier versions download by number: `--ipsw 15.6.1`, or `--ipsw 15` for the newest macOS 15
-   on offer. They are 14.6.1, 15.6.1, 26.6.2 and 27.2.1, and the interface lists them too. For
-   any other, give an IPSW you have. Apple decides which versions can still be installed, so
+   on offer. They are 14.6.1, 15.6.1, 26.6.2, 27.2.1 and 27.3.1, and the interface lists them too.
+   For any other, give an IPSW you have. Apple decides which versions can still be installed, so
    reims-ctl asks it before a download, and tells you if one no longer can. The download is kept
    for your next VM.
 

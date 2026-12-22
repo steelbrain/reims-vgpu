@@ -520,8 +520,9 @@ names no build **[measured]**.
 SHA-1. The owner's call (2026-12-22): what Apple still offers, the tool offers. It replaces his
 call of 2026-11-11, by which only the current release was downloaded. The table is short on
 purpose, since an entry is a promise that the release installs: the last release of each major
-version from macOS 14 (14.6.1, 15.6.1 and 26.6.2), and 27.2.1, the release the restore's tickets
-and layout were checked against. No build of `ALWAYS_FAILS` is in it. At run time the tool talks
+version from macOS 14 (14.6.1, 15.6.1, 26.6.2, and 27.3.1, the current one on 2026-12-22, which
+Apple's catalog drops as the next one comes), and 27.2.1, the release the restore's tickets and
+layout were checked against. No build of `ALWAYS_FAILS` is in it. At run time the tool talks
 to Apple alone.
 
 An entry goes in once each of these holds:
@@ -531,7 +532,7 @@ An entry goes in once each of these holds:
 - TSS signs the four requests a restore makes, for a random ECID;
 - the whole file's SHA-1 is the entry's.
 
-All four entries hold these: each was restored on 2026-12-22, and its first boot made the Data
+All five entries hold these: each was restored on 2026-12-22, and its first boot made the Data
 volume, was finished, and went on to Setup Assistant's first page **[measured, an arm64 Mac under
 HVF with Ambrosia 0.1.4]**.
 
