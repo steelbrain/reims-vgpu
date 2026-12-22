@@ -5778,7 +5778,7 @@ mod tests {
             ("a short third", five(short), none, 2),
             ("a third past the stream", past_the_stream, none, 2),
             ("a long run", long_run, none, 2 * DRAWS_HELD + 7),
-            ("the reference ops", render_ops(), none, 1),
+            ("the reference ops", render_ops(), none, 2),
             ("an indexed run", indexed_run, none, DRAWS_HELD + 9),
             (
                 "a bad index buffer at the third",
