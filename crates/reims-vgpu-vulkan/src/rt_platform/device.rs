@@ -4172,6 +4172,11 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         recorded_answer
     }
 
+    /// rt's length of its records (`super::icb`).
+    fn indirect_command_buffer_length(&self, desc: &IcbDesc, max_count: u64) -> Option<u64> {
+        super::icb::length(self, desc, max_count)
+    }
+
     /// rt's buffer (`super::icb`); nil where rt refuses it, counted.
     fn new_indirect_command_buffer(
         &self,

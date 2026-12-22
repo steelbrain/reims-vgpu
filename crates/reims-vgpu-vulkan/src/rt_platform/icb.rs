@@ -22,6 +22,10 @@
 //!   buffers, and `Capacity` for no commands or more than the device runs in one execution. A
 //!   descriptor of a resource index (`setResourceIndex:`) is unbuilt ([`Unbuilt::Icb`]): nil,
 //!   counted.
+//! - **Its memory.** Its records lie in a block the host took for them where a VM can be suspended
+//!   ([`length`]), so that a later process takes them again at their address, and in rt's own
+//!   elsewhere. A command's words name buffers by their addresses, and a slot no encode bound by
+//!   the address of the device's zeros, which the host has rt take again too.
 //! - **Its answers.** `gpuResourceID` is rt's, the device address of the records' header: the
 //!   guest's argument encoder writes it into an argument buffer's `command_buffer` member, and a
 //!   shader's encodes reach the records through it. `size` is rt's, the command count asked;
@@ -63,6 +67,7 @@ use metal2vulkan_runtime as rt;
 
 use crate::core::platform::Platform;
 use crate::core::platform::icb::IndirectCommandBuffer;
+use crate::core::platform::made_again::take_place;
 use crate::core::platform::types::NsRange;
 use crate::core::platform::values::IcbDesc;
 use crate::core::raise::RaiseResult;
@@ -148,13 +153,8 @@ pub(super) fn commands(range: NsRange) -> Result<Range<u32>, Stop> {
     }
 }
 
-/// `newIndirectCommandBufferWithDescriptor:maxCommandCount:options:` of `desc` and `max_count` on
-/// `device` (the module's docs); nil where rt refuses it, or of a resource index, counted.
-pub(super) fn make(device: &RtDevice, desc: &IcbDesc, max_count: u64) -> Option<RtObj<RtIcb>> {
-    if desc.resource_index.is_some() {
-        refuse_create(Unbuilt::Icb, MAKE);
-        return None;
-    }
+/// rt's descriptor of `desc`.
+fn described(desc: &IcbDesc) -> rt::IndirectCommandBufferDescriptor {
     let mut d = rt::IndirectCommandBufferDescriptor::new();
     d.command_types = rt::IndirectCommandType::from_bits(desc.command_types);
     d.inherit_pipeline_state = desc.inherit_pipeline_state;
@@ -162,6 +162,29 @@ pub(super) fn make(device: &RtDevice, desc: &IcbDesc, max_count: u64) -> Option<
     d.max_vertex_buffer_bind_count = count(desc.max_vertex_buffer_bind_count);
     d.max_fragment_buffer_bind_count = count(desc.max_fragment_buffer_bind_count);
     d.max_kernel_buffer_bind_count = count(desc.max_kernel_buffer_bind_count);
+    d
+}
+
+/// The bytes the records of `max_count` commands of `desc` take in a block of the host's (rt's
+/// `indirect_command_buffer_size_and_align`); `None` where rt makes no such buffer.
+pub(super) fn length(device: &RtDevice, desc: &IcbDesc, max_count: u64) -> Option<u64> {
+    if desc.resource_index.is_some() {
+        return None;
+    }
+    let taken = (device.rt()).indirect_command_buffer_size_and_align(&described(desc), count(max_count));
+    taken.ok().map(|taken| taken.size)
+}
+
+/// `newIndirectCommandBufferWithDescriptor:maxCommandCount:options:` of `desc` and `max_count` on
+/// `device` (the module's docs), its records at the first byte of the block the host took for them
+/// where it took one ([`take_place`]), else in rt's own; nil where rt refuses it, or of a resource
+/// index, counted.
+pub(super) fn make(device: &RtDevice, desc: &IcbDesc, max_count: u64) -> Option<RtObj<RtIcb>> {
+    if desc.resource_index.is_some() {
+        refuse_create(Unbuilt::Icb, MAKE);
+        return None;
+    }
+    let d = described(desc);
     let detail = ExecutionDetail {
         binds: (
             d.max_vertex_buffer_bind_count,
@@ -169,9 +192,14 @@ pub(super) fn make(device: &RtDevice, desc: &IcbDesc, max_count: u64) -> Option<
         ),
         tokens: device.facts().indirect_tokens,
     };
-    let made = device
-        .rt()
-        .new_indirect_command_buffer(&d, count(max_count));
+    let (rt, max) = (device.rt(), count(max_count));
+    let made = match take_place() {
+        Some(at) => {
+            let (block, offset) = device.known_blocks().placed(at, MAKE)?;
+            rt.new_indirect_command_buffer_in(&d, max, block, offset)
+        }
+        None => rt.new_indirect_command_buffer(&d, max),
+    };
     match made {
         Ok(made) => Some(RtObj::new(RtIcb {
             rt: made,

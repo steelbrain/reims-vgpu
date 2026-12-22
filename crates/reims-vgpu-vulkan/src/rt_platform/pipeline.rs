@@ -74,6 +74,7 @@ use metal2vulkan::pipeline::{
 use metal2vulkan_runtime as rt;
 
 use crate::core::platform::compute::Dispatch;
+use crate::core::platform::made_again::take_place;
 use crate::core::platform::resource::ComputePipeline;
 use crate::core::platform::stage::{self, Site, StageFills};
 use crate::core::platform::types::{MtlSize, NsErrorText};
@@ -83,6 +84,7 @@ use crate::core::raise::RaiseResult;
 use crate::core::sync::Mutex;
 use crate::core::trace;
 
+use super::buffer::KnownBlocks;
 use super::device::RtDevice;
 use super::diag::FunctionName;
 use super::function_table::{RtFunctionHandle, RtFunctionTable};
@@ -236,6 +238,8 @@ pub struct RtComputePipeline {
     /// names (`super::compute`): the name alone, which keeps none of a library the guest
     /// released.
     kernel: Option<FunctionName>,
+    /// The blocks its device knows, among them those the host takes for its function tables.
+    known: KnownBlocks,
 }
 
 impl RtComputePipeline {
@@ -430,6 +434,7 @@ fn make(
         written,
         fills: Arc::clone(device.stage_fills()),
         kernel,
+        known: device.known_blocks().clone(),
     }))
 }
 
@@ -553,8 +558,16 @@ impl ComputePipeline<RtPlatform> for RtObj<RtComputePipeline> {
         recorded_answer
     }
 
-    /// rt's table of `function_count` null entries (`super::function_table`); nil where rt
-    /// refuses it, counted under its kind.
+    /// rt's length of the table's words.
+    fn visible_function_table_length(&self, function_count: u64) -> Option<u64> {
+        let descriptor = rt::VisibleFunctionTableDescriptor::new(function_count);
+        let taken = self.rt.visible_function_table_size_and_align(&descriptor);
+        taken.ok().map(|taken| taken.size)
+    }
+
+    /// rt's table of `function_count` null entries (`super::function_table`), its words at the
+    /// first byte of the block the host took for them where it took one, else in rt's own; nil
+    /// where rt refuses it, counted under its kind.
     fn new_visible_function_table(
         &self,
         function_count: u64,
@@ -564,7 +577,16 @@ impl ComputePipeline<RtPlatform> for RtObj<RtComputePipeline> {
         let recorded_answer = crate::recorder::run(
             || -> RaiseResult<Option<<RtPlatform as Platform>::VisibleFunctionTable>> {
                 let descriptor = rt::VisibleFunctionTableDescriptor::new(function_count);
-                match self.rt.new_visible_function_table(&descriptor) {
+                let made = match take_place() {
+                    Some(at) => {
+                        let Some((block, offset)) = self.known.placed(at, SEL) else {
+                            return Ok(None);
+                        };
+                        (self.rt).new_visible_function_table_in(&descriptor, block, offset)
+                    }
+                    None => self.rt.new_visible_function_table(&descriptor),
+                };
+                match made {
                     // rt makes no table past `MAX_BUFFER_LENGTH`, whose entries fit 32 bits.
                     Ok(table) => Ok(u32::try_from(function_count)
                         .ok()

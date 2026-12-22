@@ -184,18 +184,37 @@ impl BlockSource for RtBlocks {
                 reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused("Block::capture_info", &error)
             })
             .ok()?;
-        Some(BlockCapture {
-            class: match capture.class {
-                rt::MemoryClass::Private => MemoryClass::Private,
-                rt::MemoryClass::Shared => MemoryClass::Shared,
-            },
-            alloc_len: capture.alloc_len,
-            offset: capture.offset,
-            len: capture.len,
-            gpu_address: capture.gpu_address,
-            opaque_buffer_address: capture.opaque_buffer_address,
-            opaque_memory_address: capture.opaque_memory_address,
+        Some(captured(capture))
+    }
+
+    /// rt's zeros of its indirect command buffers (`Device::indirect_command_zeros`), one block of
+    /// the device's.
+    fn command_zeros(&self) -> Result<Option<BlockCapture>, String> {
+        let zeros = self.device.rt().indirect_command_zeros();
+        zeros.map(|zeros| zeros.map(captured)).map_err(|error| {
+            reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused(
+                "Device::indirect_command_zeros",
+                &error,
+            );
+            format!("the runtime's zeros can't be taken again: {error}")
         })
+    }
+
+    /// `Device::replay_indirect_command_zeros`.
+    fn replay_command_zeros(&self, cap: BlockCapture, identity: &[u8]) -> Result<(), BlockError> {
+        if !(self.replay_identity()).is_ok_and(|own| own.bytes == identity) {
+            return Err(BlockError::Replay);
+        }
+        let rt = self.device.rt();
+        (rt.replay_indirect_command_zeros(capture_of(cap), &rt.replay_identity())).map_err(
+            |error| {
+                reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused(
+                    "Device::replay_indirect_command_zeros",
+                    &error,
+                );
+                BlockError::Replay
+            },
+        )
     }
 
     /// rt's block at `cap`'s GPU address (`Device::take_block_replayed`), known from now. Err:
@@ -210,20 +229,7 @@ impl BlockSource for RtBlocks {
             return Err(BlockError::Replay);
         }
         let rt = self.device.rt();
-        let capture = rt::BlockCaptureInfo {
-            class: match cap.class {
-                MemoryClass::Private => rt::MemoryClass::Private,
-                MemoryClass::Shared => rt::MemoryClass::Shared,
-            },
-            alloc_len: cap.alloc_len,
-            offset: cap.offset,
-            len: cap.len,
-            gpu_address: cap.gpu_address,
-            opaque_buffer_address: cap.opaque_buffer_address,
-            opaque_memory_address: cap.opaque_memory_address,
-            imported: false,
-        };
-        let block = (rt.take_block_replayed(capture, &rt.replay_identity())).map_err(|error| {
+        let block = (rt.take_block_replayed(capture_of(cap), &rt.replay_identity())).map_err(|error| {
             reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused(
                 "Device::take_block_replayed",
                 &error,
@@ -275,6 +281,39 @@ impl BlockSource for RtBlocks {
             from(stage)?;
             copies.copy((&copies.staging, 0), (&copies.block, at), stage.len())
         })
+    }
+}
+
+/// rt's capture of a block of its own as the pool carries it.
+fn captured(capture: rt::BlockCaptureInfo) -> BlockCapture {
+    BlockCapture {
+        class: match capture.class {
+            rt::MemoryClass::Private => MemoryClass::Private,
+            rt::MemoryClass::Shared => MemoryClass::Shared,
+        },
+        alloc_len: capture.alloc_len,
+        offset: capture.offset,
+        len: capture.len,
+        gpu_address: capture.gpu_address,
+        opaque_buffer_address: capture.opaque_buffer_address,
+        opaque_memory_address: capture.opaque_memory_address,
+    }
+}
+
+/// [`captured`] back.
+fn capture_of(cap: BlockCapture) -> rt::BlockCaptureInfo {
+    rt::BlockCaptureInfo {
+        class: match cap.class {
+            MemoryClass::Private => rt::MemoryClass::Private,
+            MemoryClass::Shared => rt::MemoryClass::Shared,
+        },
+        alloc_len: cap.alloc_len,
+        offset: cap.offset,
+        len: cap.len,
+        gpu_address: cap.gpu_address,
+        opaque_buffer_address: cap.opaque_buffer_address,
+        opaque_memory_address: cap.opaque_memory_address,
+        imported: false,
     }
 }
 

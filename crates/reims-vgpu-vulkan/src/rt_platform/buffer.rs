@@ -1008,6 +1008,17 @@ impl KnownBlocks {
         inside.then(|| (block.clone(), offset))
     }
 
+    /// The known block at GPU address `at` that the host took for an object `sel` makes, and the
+    /// object's offset in it; `None`, logged, where none is known there: an object in rt's own
+    /// memory would not be where the host saves it.
+    pub(super) fn placed(&self, at: u64, sel: &'static str) -> Option<(rt::BlockId, u64)> {
+        let known = self.at(at, 1).map(|(block, offset)| (block.id, offset));
+        if known.is_none() {
+            log::error!("{sel}: no block of the host's is known at GPU address {at:#x}: nil");
+        }
+        known
+    }
+
     /// The known Shared block whose mapping holds the `length` bytes at `first`, and their offset
     /// in it: rt's, or the host's of a dma-buf import ([`Self::contents_of`]).
     pub fn mapping(&self, first: HostPtr, length: u64) -> Option<(rt::Block, u64)> {

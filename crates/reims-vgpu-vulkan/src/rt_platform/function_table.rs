@@ -6,8 +6,8 @@
 //! - **A handle** is rt's word of a function among those the state's kernel links in `functions`
 //!   or `binary_functions`; a function it does not link (a private one, the kernel itself, any
 //!   other) has none, Metal's nil.
-//! - **A table** is rt's: its words, a header and one word an entry, in a Shared block of rt's
-//!   own, which a dispatch reads as they stand when it runs, so an entry set after a dispatch is
+//! - **A table** is rt's: its words, a header and one word an entry, in a Shared block the host
+//!   took for them where a VM can be suspended, else in one of rt's own, which a dispatch reads as they stand when it runs, so an entry set after a dispatch is
 //!   encoded and before its command buffer commits is the one it calls. A null entry, or a handle
 //!   none of the dispatch's state's linked functions has, calls nothing and yields zero.
 //! - **A set** (`setFunctions:withRange:`, which the guest's `setFunction:atIndex:` sends too) is
