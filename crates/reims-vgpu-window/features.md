@@ -241,8 +241,8 @@ Unset or unparsable values give the defaults below.
   its 3072 × 1920 panel's; 47/60 and 2/3 as a Mac lists for an external 4K
   screen, from a user's report, not read on a Mac of ours), each rounded
   down to a multiple of 16 pixels wide and its height to even, none below
-  800 × 600 (the smallest that Mac lists for its desktop), at most eight
-  modes in all, every one at the screen's refresh rate. A 3840 × 2160
+  800 × 600 (the smallest that Mac lists for its desktop), at most seven
+  sizes with its own, every one at the screen's refresh rate. A 3840 × 2160
   window is offered 3360 × 1890, 3008 × 1692, 2880 × 1620, 2560 × 1440,
   1920 × 1080 and 1440 × 810 after its own. At a
   smaller mode the window keeps its size, and the guest's frame is drawn
@@ -266,7 +266,7 @@ Unset or unparsable values give the defaults below.
   other, at each of their rates: 4/3 of the window's width, rounded down to
   a multiple of 16 pixels, its height the window's ratio of that rounded
   down to even, where its scanout fits the display's share of the 128 MiB
-  of scanout and it fits the 24 modes beside every other. The guest's kexts
+  of scanout, however many rates the screen lists. The guest's kexts
   offer it HiDPI, at half its pixels each way, so a 3840 × 2160 window
   offers "looks like 2560 × 1440" at 5120 × 2880, as a Mac offers for an
   external 4K screen (from the owner's issue list, item 196, not read on a
@@ -283,6 +283,18 @@ Unset or unparsable values give the defaults below.
   `manual` (on a 3840 × 2160 window above 1x, choose 2560 × 1440 in the
   guest's Displays settings: the window keeps its size, the image fills it,
   and a click lands under the pointer)
+- On a screen from 1.1x to under 2x that guest is offered, after that mode
+  and at the same rates, one more: as many pixels as make its HiDPI size the
+  host's own desktop, 2/S of the window's width on a screen of scale S,
+  rounded the same way and within the same scanout. So a full window on a
+  1920 × 1200 screen at 1.25x offers "looks like 1536 × 960" at 3072 × 1920,
+  where text is as large as the host's (issue 333). It is left out where it
+  is within a step of the 4/3 mode, which it is at 1.5x.
+  `test: reims-vgpu-graphics::display::a_fractional_screen_s_display_offers_the_size_of_the_host_s_desktop`,
+  `test: reims-vgpu-graphics::display::the_scale_s_mode_follows_every_other_at_every_rate`,
+  `manual` (on a 1920 × 1200 screen at 1.25x, full screen, choose 1536 × 960
+  in the guest's Displays settings: the text is as large as the host's and
+  the image fills the screen)
 - That guest is told the scale of the screen the window was last drawn on,
   and its display is as dense as that screen, 110 pixels per inch a point
   of it. An arm64 guest runs at 1x on a screen at 1x and HiDPI on one above

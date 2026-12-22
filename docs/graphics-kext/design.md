@@ -4238,9 +4238,15 @@ mode's width rounded the same way, within the same room
 guest's desktop is as many points as the host's, so a 1920 × 1200 screen at 1.25
 offers 3072 × 1920, "looks like 1536 × 960", beside 2560 × 1600, "looks like
 1280 × 800". It is left out where it is within a step of the 4/3 mode's width
-(at 1.5 it is that mode) or of the first's. Every mode before them keeps
-its place, and with it the ID the kexts give it, and the first stays the
-default. The 4/3 mode's scanout, 56.25 MiB at 5120 × 2880, fits the room of one
+(at 1.5 it is that mode) or of the first's. Measured 12-22 on macOS 26.7.2 and
+11.7.11 (x86-64), in a full window on a 1920 × 1200 screen at 1.25 listing 165,
+120, 60 and 50 Hz: 32 modes offered, both larger ones listed HiDPI at all four
+rates, the start at 1920 × 1200 and 165 Hz; and on a 2560 × 1440 one at 1.25
+listing 144 and 60 Hz, where the scale's mode is 4096 pixels wide, the start at
+2560 × 1440 and 144 Hz. Where the screen goes to 1.5 while the scale's mode is
+set, the mode leaves the list and the guest goes to its first mode. Every mode
+before them keeps its place, and with it the ID the kexts give it, and the first
+stays the default. The 4/3 mode's scanout, 56.25 MiB at 5120 × 2880, fits the room of one
 display (128 MiB) or of two (64 MiB), not of three or four. The display
 record's mode count is the mode records that follow it. The guest is told each
 change of the modes offered (`DISPLAY_CHANGED`): of the first mode, which the
