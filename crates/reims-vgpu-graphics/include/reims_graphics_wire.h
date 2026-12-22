@@ -3147,11 +3147,11 @@
 // took [`RGFX_FEATURE_SCHEDULED_ASK`]: a thread of the queue's process waits for the queue's
 // command buffer `cb_obj_id`, posted on the ring before the ask at `cb_seqno`, to be scheduled
 // (`waitUntilScheduled`). Where the buffer waits for no event, follows no deferred copy of a
-// device cache, is behind no buffer of its queue that waits for one, and found no buffer before
-// it on its queue owing its `CB_SCHEDULED` as it was taken, the host posts the buffer's
-// [`RGFX_EVT_CB_SCHEDULED`] as it takes the ask, whether or not the buffer's work has reached
-// its platform, and commits every command buffer the process sends after the record after that
-// buffer, as after a [`RGFX_EVT_CB_SUBMITTED`]. An ask of any other buffer, of one already
+// device cache and is behind no buffer of its queue that does and is not yet scheduled, the host
+// posts, as it takes the ask, the [`RGFX_EVT_CB_SCHEDULED`] of each buffer before it on its queue
+// that owes its own, in their order, then the buffer's, whether or not their work has reached its
+// platform, and commits every command buffer the process sends after a record after its buffer, as
+// after a [`RGFX_EVT_CB_SUBMITTED`]. An ask of any other buffer, of one already
 // scheduled, or of one the host does not hold changes nothing: the buffer is scheduled as
 // without it. The host answers nothing for the ask itself.
 #define RGFX_CMD_SCHEDULED_ASK 771
