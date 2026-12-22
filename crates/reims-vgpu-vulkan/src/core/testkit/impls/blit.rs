@@ -16,7 +16,7 @@ use crate::core::platform::blit::*;
 use crate::core::platform::types::{MtlOrigin, MtlSize};
 use crate::core::platform::{Encoded, Handle as _, ObjId};
 use crate::core::raise::{OnFault, RaiseResult};
-use crate::core::testkit::script::{Policy, Step};
+use crate::core::testkit::script::Policy;
 
 /// The name the fake logs and scripts [`BlitEncoder::copy_from_guest_ram`] under, with the runs
 /// (each run's start and end, in order), the destination and its offset: no selector of Metal's
@@ -43,6 +43,8 @@ impl Fk<kind::BlitEncoder> {
     /// A blit command: logged, with the script's death or raise answered as [`Fk::act`] answers
     /// them; refused, recording nothing, where the script answers nil for it ([`Step::Nil`], the
     /// platform's refusal of the command), else recorded.
+    ///
+    /// [`Step::Nil`]: crate::core::testkit::Step::Nil
     fn blit_act(&self, policy: Policy, sel: &'static str, args: Vec<Arg>) -> RaiseResult<Encoded> {
         let step = self.call(sel, args);
         step.throws(policy, sel)?;
