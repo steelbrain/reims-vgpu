@@ -481,6 +481,14 @@ sudo DevToolsSecurity -enable
 macOS didn't ask for a program signed with the `com.apple.security.get-task-allow` entitlement, which
 Xcode adds to debug builds.
 
+## A Metal capture can miss part of a frame
+
+When you open a `.gputrace` captured in a guest, a frame can be missing what was drawn before one of
+its command buffers, if that command buffer loads the drawable an earlier one drew into. Draws from an
+indirect command buffer can be missing too, if its commands were encoded before the capture started.
+What your program shows on the screen isn't affected. To get a complete capture, draw the frame into
+the drawable in one command buffer, and encode the indirect commands again in the frames you capture.
+
 ## Bluetooth's service restarts every 32 seconds on Intel Mac guests
 
 An Intel Mac guest has no Bluetooth, because the VM has no Bluetooth controller. macOS's Bluetooth
