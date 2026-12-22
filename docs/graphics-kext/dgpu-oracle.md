@@ -3129,6 +3129,27 @@ its scheduling (`decode/cmdbuf.rs`'s module docs and `take`, held by
 `a_reached_shared_event_wait_leaves_the_queue_free` and
 `the_take_keeps_reached_and_unreadable_waits_distinct`). The walk still encodes every wait.
 
+## Q56: a buffer offset on a slot last set with bytes
+
+Measured on the M3 with `oracle_byteoffset`; the 5300M and the 630 were not measured.
+Unclassed: one Mac measured it, and Metal's header asks for a buffer set at the slot before an
+offset call, which its validation layer aborts without.
+
+- After `setBytes:length:atIndex:` at a slot, `setBufferOffset:atIndex:` at it leaves the shader
+  reading 0 there, at offsets 0, 16 and 256, whether sent once or twice and whatever is set at
+  another slot after it. So do the vertex and the fragment calls. The bytes at the other slot
+  read as they were set, and the command buffer completes with no error.
+- With a buffer set at the slot since, the offset is that buffer's, as documented.
+
+So no app that works on the M3 sends the call: the slot holds no bytes after it, at offset 0
+too.
+
+What our stack does: the bundle sends the offset as it is, and the host binds the upload chunk
+the bytes lie in at that offset from the chunk's start, so the shader reads bytes the same
+process set in the same command buffer or earlier, or zeros, and never another process's. It is
+kept: the call is an app's error that Metal leaves undefined, and an answer of 0 would take a
+note of every slot's bytes at each `setBytes:` and `setBuffer:`.
+
 ## Not measured
 
 - Cross-process lock waits for pending GPU work: rgk-lock's `lock_probe` (x86 matches the M3,
