@@ -4136,12 +4136,15 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.shared.video_worker.flush();
     }
 
-    /// Synchronously downloads every live device-cached IOSurface back to Guest RAM.
-    pub(crate) fn flush_all_surface_caches(&self, device: &P::Device) {
+    /// Downloads every live device-cached IOSurface into the guest's memory, each ended before the
+    /// next. How many the platform refused: their pages may lack what the GPU wrote last.
+    pub(crate) fn flush_all_surface_caches(&self, device: &P::Device) -> usize {
         use reims_vgpu_vulkan::core::sync::Condvar;
         let blocks = self.surface_caches.attached_live_blocks();
+        let refused = Arc::new(AtomicUsize::new(0));
         for block in blocks {
             let pair = Arc::new((Mutex::new(false), Condvar::new()));
+            let failed = Arc::clone(&refused);
             let p_done = Arc::clone(&pair);
             let p_fail = Arc::clone(&pair);
             self.surface_download(
@@ -4152,6 +4155,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     p_done.1.notify_all();
                 }),
                 Box::new(move |_| {
+                    failed.fetch_add(1, Ordering::Relaxed);
                     *p_fail.0.lock() = true;
                     p_fail.1.notify_all();
                 }),
@@ -4161,6 +4165,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 pair.1.wait(&mut done);
             }
         }
+        refused.load(Ordering::Relaxed)
     }
 
     /// Exports the resource-ID small-chunk grant table (0 = ungranted, ctx + 1 = granted to ctx).

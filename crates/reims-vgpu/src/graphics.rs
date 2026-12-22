@@ -747,7 +747,7 @@ pub const LET_GO_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long a snapshot's save or load, and a quiesce for one, waits for the GPU's work under way
 /// before it is refused. A command buffer that waits for an event the guest signals never ends
 /// while the VM is stopped.
-const GPU_IDLE_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+pub(crate) const GPU_IDLE_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How long the device's reset waits for the decoder's locks its settle takes and for the queue
 /// walks begun before it, which commit their work as they end, from its start; and for the
@@ -2098,7 +2098,17 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         control.icb_worker.flush();
         let decoder = control.decoder();
         decoder.flush_workers();
-        decoder.flush_all_surface_caches(&control.device);
+        // Before the flush too, which waits for the work that may write a cache with no bound.
+        Self::gpu_idle(control, "snapshot refused")?;
+        let refused = decoder.flush_all_surface_caches(&control.device);
+        if refused > 0 {
+            log::error!(
+                target: "reims_vgpu::graphics",
+                "snapshot refused: the last GPU writes of {refused} IOSurface(s) were not copied \
+                 into the guest's memory"
+            );
+            return Err(Error::HostResources);
+        }
         Self::gpu_idle(control, "snapshot refused")
     }
 
@@ -2129,8 +2139,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// drains pending compiles and workers, flushes dirty device-cached IOSurfaces back to Guest
     /// RAM, and waits for GPU idle. Fails (HostResources), with an error line, where the
     /// device's work under way, ring 0's take and its lanes' jobs, has not ended after 5 s, the
-    /// pool's takes are still busy after 5 s, or the GPU's work has not ended after 5 s, leaving
-    /// the device's quiesce as it found it.
+    /// pool's takes are still busy after 5 s, the platform refused a surface's flush, or the
+    /// GPU's work has not ended after 5 s, leaving the device's quiesce as it found it.
     pub fn quiesce(&self) -> Result<(), Error> {
         entry::run(|_| {
             let was_quiesced = self.device.is_quiesced();

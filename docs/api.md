@@ -674,7 +674,7 @@ returns. The library logs through the `log` crate; a Rust host installs its own 
 | `rvg_graphics_device_scanouts_open` | never | nothing |
 | `rvg_graphics_device_set_display_connected` | never | nothing: a window it opens or closes does so on the windows' own thread |
 | `rvg_graphics_device_snapshot_check` | never | the locks of the state it reads: the guest's contexts' object tables, the surface views', the Shared pool's and the Private blocks' |
-| `rvg_graphics_device_quiesce` | `raise_interrupt`, on the calling thread, for an answer it posts as it takes what the guest has published | the guest's work under way on the device's threads, 5 s at most, then refused; the Shared pool's takes, 5 s at most, then refused; the compiles, the device's workers and the surface caches' writes into the guest's memory, until they end; the GPU's work, 5 s at most, then refused |
+| `rvg_graphics_device_quiesce` | `raise_interrupt`, on the calling thread, for an answer it posts as it takes what the guest has published | the guest's work under way on the device's threads, 5 s at most, then refused; the Shared pool's takes, 5 s at most, then refused; the compiles and the device's workers, until they end; the GPU's work, 5 s at most, then refused; the surface caches' writes into the guest's memory, until they end, then the GPU's work again |
 | `rvg_graphics_device_unquiesce` | never | nothing |
 | `rvg_graphics_device_snapshot_save` | as `rvg_graphics_device_quiesce` | as `rvg_graphics_device_quiesce`, then the Private blocks' takes, 5 s at most, then refused, and the GPU's reads of the blocks' bytes and values |
 | `rvg_graphics_snapshot_free` | never | nothing |

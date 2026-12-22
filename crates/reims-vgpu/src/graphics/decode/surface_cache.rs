@@ -12650,7 +12650,7 @@ impl<P: Platform> Caches<P> {
             device,
             |queue| queue.command_buffer(ON),
             |cb| cb.commit(ON),
-            || device.wait_idle(),
+            || device.wait_idle(crate::graphics::GPU_IDLE_WITHIN),
             |cb| cb.wait_until_completed(ON),
             |buffer| device.read_standalone_buffer(buffer),
         )
@@ -12661,7 +12661,7 @@ impl<P: Platform> Caches<P> {
         device: &P::Device,
         mut command_buffer: impl FnMut(&P::CommandQueue) -> RaiseResult<Option<P::CommandBuffer>>,
         mut commit: impl FnMut(&P::CommandBuffer) -> RaiseResult<()>,
-        mut wait_idle: impl FnMut(),
+        mut wait_idle: impl FnMut() -> bool,
         mut wait_completed: impl FnMut(&P::CommandBuffer) -> RaiseResult<()>,
         mut read_buffer: impl FnMut(&P::Buffer) -> Result<Option<Vec<u8>>, &'static str>,
     ) -> Result<Vec<(u64, Vec<u8>)>, &'static str> {
@@ -12740,7 +12740,9 @@ impl<P: Platform> Caches<P> {
             })();
             let mut wait_failed = false;
             if !submitted.is_empty() {
-                wait_idle();
+                if !wait_idle() {
+                    return Err("snapshot_save: the surface caches' copies did not end");
+                }
                 for (_, _, cb) in &submitted {
                     if wait_completed(cb).is_err() {
                         wait_failed = true;
@@ -21378,6 +21380,33 @@ pub(super) mod tests {
         assert_eq!(out[0].0, cache);
         r.p.world().complete_all(CompleteOn::Caller);
         assert!(done.load(Ordering::SeqCst) && !refused.load(Ordering::SeqCst));
+    }
+
+    /// A snapshot's flush of the caches counts the surfaces whose copy into their pages the
+    /// platform refused, for the snapshot to be refused; the next flush copies them and counts none
+    #[test]
+    fn a_flush_counts_the_surfaces_whose_copy_was_refused() {
+        use reims_vgpu_vulkan::core::testkit::Step;
+        use reims_vgpu_vulkan::core::testkit::impls::blit::BUFFER_TO_GUEST_RAM;
+        let mut r = cached_by_runs();
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, true)]);
+        r.p.script().push(BUFFER_TO_GUEST_RAM, Step::value(false));
+        r.p.script().push(COPY, Step::Nil);
+        let world = Arc::clone(r.p.world());
+        let over = AtomicBool::new(false);
+        let refused = std::thread::scope(|scope| {
+            // The flush waits for each copy: another thread completes the command buffers.
+            scope.spawn(|| {
+                while !over.load(Ordering::SeqCst) {
+                    world.complete_all(CompleteOn::Caller);
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            });
+            let refused = [(); 2].map(|()| r.dec.flush_all_surface_caches(&r.device));
+            over.store(true, Ordering::SeqCst);
+            refused
+        });
+        assert_eq!(refused, [1, 0]);
     }
 
     /// A block named by its runs that the platform makes no cache for takes its view then, and
