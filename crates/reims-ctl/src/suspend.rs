@@ -208,6 +208,15 @@ pub fn refuse_saved(vm: &Vm, what: &str) -> Result<()> {
     );
 }
 
+/// What to do first where `other`, a suspended VM, holds up what would change its files. Its
+/// state given up is the way on where its start is refused too.
+pub fn ways_on(other: &str) -> String {
+    format!(
+        "start and stop {other} first, or give up its suspended state and what was unsaved in its \
+         open apps (reims-ctl start {other} --discard-suspended)"
+    )
+}
+
 /// Removes what a suspend that was cut off, or a VM that was brought back and has ended, left in
 /// `vm`'s directory. Nothing for a VM that is suspended or runs, on what it names.
 pub fn tidy(vm: &Vm) {
@@ -474,6 +483,13 @@ fn supported(vm: &Vm, host: Host) -> Result<()> {
 
 /// Refuses a command whose disks do not outlive its QEMU.
 fn refuse_command(name: &str, args: &[String]) -> Result<()> {
+    if args.iter().any(|a| a.starts_with("id=installer,")) {
+        bail!(
+            "{name} runs with its installer, which goes at a start after it is ejected: once macOS \
+             is installed, eject it (reims-ctl eject {name}) if you have not yet, then stop and \
+             start {name}, and suspend it then"
+        );
+    }
     let lost = |a: &String| a == "-snapshot" || a.split(',').any(|o| o == "snapshot=on");
     if args.iter().any(lost) {
         bail!(

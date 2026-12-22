@@ -302,7 +302,8 @@ pub enum ProcessorTypeChange {
 
 /// Gives a stopped x86-64 VM's OpenCore image PlatformInfo > Generic > ProcessorType `value`
 /// where it has another (processor.rs), so the guest's About This Mac names the processor as
-/// `value` does from its next boot; refused while the VM, or another VM on the same image, runs.
+/// `value` does from its next boot; refused while the VM runs, or another VM runs or is suspended
+/// on the same image.
 /// The value goes into a copy of the image beside it, `<image>.part`, which is read back and then
 /// renamed over the image, so a write stopped at any point leaves the image as it was, byte for
 /// byte, or the whole new one at the VM's path, and either boots. Only config.plist's own
@@ -324,9 +325,8 @@ pub fn match_processor_type(vm: &Vm, value: u16) -> Result<ProcessorTypeChange> 
     if runtime::running(vm) {
         bail!("{name} is running: stop it first");
     }
-    if let Some(other) = runtime::running_on_image(vm)? {
-        bail!("{other} is running on {name}'s OpenCore image: stop it first");
-    }
+    runtime::refuse_running_image(vm)?;
+    runtime::refuse_suspended_image(vm)?;
     let config = read_file(&image, format, CONFIG_PLIST)?
         .context("its EFI system partition has no EFI/OC/config.plist")?;
     let edited = with_processor_type(&config, value)?;
@@ -669,7 +669,8 @@ pub fn made_for_other_graphics(vm: &Vm) -> bool {
 
 /// Replaces a stopped VM's OpenCore image with one the installed reims-util makes, presenting
 /// the same Mac, with its boot picker shown where `show_picker` says, or as the old image shows
-/// it when `None`; refused while the VM, or another VM on the same image, runs. The new image is
+/// it when `None`; refused while the VM runs, or another VM runs on the same image, or
+/// is suspended on it where it is in the VM's directory. The new image is
 /// made beside the old one, which stays as it was if that fails: reims-util writes it through a
 /// file of its own that it syncs and renames, and it is read back and then renamed over the old
 /// one, so a renewal stopped at any point leaves the old image or the whole new one at the VM's
@@ -720,9 +721,7 @@ fn renewal(
     if runtime::running(vm) {
         bail!("{name} is running: stop it first");
     }
-    if let Some(other) = runtime::running_on_image(vm)? {
-        bail!("{other} is running on {name}'s OpenCore image: stop it first");
-    }
+    runtime::refuse_running_image(vm)?;
     crate::snapshot::refuse_waiting(vm)?;
     let q = vm
         .config
@@ -730,6 +729,13 @@ fn renewal(
         .clone()
         .context("only x86-64 VMs boot OpenCore")?;
     let old = vm.path(&q.opencore);
+    // Only an image in the VM's directory is replaced: another stays, as a VM suspended on it
+    // needs.
+    if let (Some(e), Ok(dir)) = (entry(&old), std::fs::canonicalize(&vm.dir))
+        && e.starts_with(dir)
+    {
+        runtime::refuse_suspended_image(vm)?;
+    }
     let read = || format!("read the Mac {} presents", paths::tilde(&old));
     let config = Config::read(&old, q.opencore_format).with_context(read)?;
     let id = config.identity().with_context(read)?;
@@ -4981,6 +4987,24 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(&shared).unwrap(), image);
         let _ = qemu.kill();
         let _ = qemu.wait();
+        // Shut down but suspended, it still comes back with the image as it was.
+        std::fs::create_dir(o.dir.join("suspended")).unwrap();
+        let refused = renew(&mut v, None, &mut |_| {}).unwrap_err().to_string();
+        assert!(
+            refused.contains("o is suspended on t's OpenCore image"),
+            "{refused}"
+        );
+        assert_eq!(std::fs::read(&shared).unwrap(), image);
+        // o's own new image goes into its directory, and leaves t's, suspended on it, as it was.
+        assert!(crate::suspend::discard(&o).unwrap());
+        std::fs::create_dir(dir.join("suspended")).unwrap();
+        let mut o = o;
+        renew(&mut o, None, &mut |_| {}).unwrap();
+        assert_eq!(
+            o.path(&o.config.q35.as_ref().unwrap().opencore),
+            other.join("opencore.qcow2")
+        );
+        assert_eq!(std::fs::read(&shared).unwrap(), image);
     }
 
     /// A Kernel > Add entry loading `bundle`.
@@ -5545,6 +5569,14 @@ pub(crate) mod tests {
         assert!(!dir.join("opencore.img.part").exists());
         let _ = qemu.kill();
         let _ = qemu.wait();
+        // Shut down but suspended, it still comes back with the image as it was.
+        std::fs::create_dir(o.dir.join("suspended")).unwrap();
+        let refused = match_processor_type(&v, 0x0709).unwrap_err().to_string();
+        assert!(
+            refused.contains("o is suspended on t's OpenCore image"),
+            "{refused}"
+        );
+        assert_eq!(std::fs::read(&shared).unwrap(), image);
     }
 
     /// A start writes the host's processor type after it makes an image of an older set again,

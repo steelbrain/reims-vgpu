@@ -2165,6 +2165,8 @@ pub fn set_installer(
     path: Option<PathBuf>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<String> {
+    // Before a DMG's copy replaces the installer it is suspended with.
+    crate::suspend::refuse_saved(vm, "its settings can't change")?;
     let running = runtime::running(vm);
     let name = vm.name().to_string();
     let dir = vm.dir.clone();
