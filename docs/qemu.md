@@ -168,6 +168,7 @@ virtio device (`d151bcd9`, upstream's `b501f21312`).
 | `vmapple`'s second clock, `vmapple-rtc` at 0x30240000 as Virtualization.framework has it: a 64-bit microsecond count from the Unix epoch that follows `-rtc`, an ID register reading 0xf001 and no interrupt, beside the PL031. macOS 14 and later keep their RTC offset in it; without it each boot logs "RTC reset likely" and steps the clock back to the disk's last write until a time server answers. macOS 12 and 13 have no driver for it | `665035aa` |
 | `vmapple`'s `max` CPU offers no SME by default under TCG (an optional compat default: under HVF the CPU gets its `sme` property only as its vCPU starts, after the default would apply, so HVF's CPU keeps what the host gives; `-cpu max,sme=on` turns it back on): TCG's streaming vectors reach 2048 bits, and a macOS 14.6.1 kernel sizes each thread's SME state zone from the longest, 74328 bytes, and panics with "zone_create: element size too large". 15.6.1, 26.6.2 and 27.0.1 boot either way; an M1 to M3 under HVF offers no SME | `a25cd13a`, `d4489ead` |
 | `vmapple` under KVM on an arm64 Linux host: KVM passes the guest's PSCI CPU_ON calls to QEMU (an SMCCC filter, `KVM_ARM_VM_SMCCC_FILTER`, Linux 6.4 and later; at `-smp` above 1 a kernel without it is fatal), which starts the CPU through `arm_set_cpu_on()` as under HVF and TCG, so its secondary CPUs take the boot CPU's pointer authentication keys (`cpu-on-copies-pauth-keys`) instead of KVM's reset values; and its CPUs get no PMU (vmapple initializes none, and KVM runs no vCPU with one uninitialized) and PSCI 1.1, which macOS's ApplePSCI takes where it refuses the 1.3 current kernels give. Tested by the Asahi Linux experiment on an M2 Pro (Linux 6.19.14, macOS 27.2.1, `-smp 4`); under HVF and TCG nothing changes | `3d06c211`, `8dda3627`, `055cc6c4` |
+| `vmapple` copies no pointer authentication keys to the CPUs a guest powers on under HVF and TCG, as Ambrosia 0.1.4 has each CPU set the boot CPU's itself, at the kernel's reset vector: `cpu-on-copies-pauth-keys` stays off there, and `-global arm-cpu.cpu-on-copies-pauth-keys=on` turns it on for an older Ambrosia. Under KVM it stays on, with CPU_ON passed to QEMU, as no boot of ours there has run without them | `81b7cf93` |
 | each HVF vCPU thread runs at the user-initiated QoS, above the default QoS a host build runs at and below the host's user-interactive work, so a guest keeps its share of the CPU beside a build (HVF is built on macOS alone) | `2c3a3650` |
 | HVF's in-kernel GIC writes each SPI's enable, pending, active and group bits, trigger and priority to that SPI's own distributor registers, and clears the set/clear pairs with ones, as the KVM GIC does, so a guest reboot clears the last boot's SPIs: kept, the MSIs a panicking macOS left pending reached AppleVirtIO in the next boot before it had set up its queues (a data abort in `AppleVirtIOQueue::handleEvent`) | `47098463` |
 | `vmapple`'s AES engine resets as at power-on, its FIFO, keys, IVs and mode with its registers, and lowers its interrupt: the words a panicking macOS left in its FIFO otherwise led the next boot's first command, which failed as invalid ("AES Error: IntStatus 0x4") | `06688caa` |
@@ -4489,10 +4490,12 @@ lacks the patch.
 - **The Ambrosia it needs.** `Graphics` > `DisplayNode` as a list needs
   Ambrosia 0.1.3 (tag `v0.1.3`, commit `1b924d9`) or later (Ambrosia's
   `docs/configuration.md`, "Graphics > DisplayNode"); an older Ambrosia
-  refuses the bundle (`Graphics.DisplayNode is not a string`). Where the module drives a
-  display, Ambrosia adds `/arm-io/reims-display0`, a `display-subsystem`
-  node, to the device tree before the kernel starts, and one for each other
-  display the module reports, and logs `ambrosia: display node
+  refuses the bundle (`Graphics.DisplayNode is not a string`). Under HVF and
+  TCG a guest of more than one CPU needs Ambrosia 0.1.4, whose CPUs set their
+  own pointer authentication keys ("What vendor/qemu carries", above). Where
+  the module drives a display, Ambrosia adds `/arm-io/reims-display0`, a
+  `display-subsystem` node, to the device tree before the kernel starts, and
+  one for each other display the module reports, and logs `ambrosia: display node
   /arm-io/reims-display<i>, a display-subsystem` for each; ReimsGraphics uses
   each node as its display's ([architecture.md](architecture.md) 11.5).
 - **Several displays need Ambrosia 0.1.3.** On a device of two displays or
