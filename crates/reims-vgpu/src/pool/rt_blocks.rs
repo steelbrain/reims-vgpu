@@ -51,6 +51,19 @@ use crate::Error;
 use crate::refused::Refused;
 use crate::snapshot_bytes::CHUNK;
 
+/// Whether rt takes an import of the guest's memory again at its GPU address
+/// (`Device::dma_buf_replay_granule`): dma-bufs, so on Linux alone.
+#[cfg(target_os = "linux")]
+fn takes_imports_again(rt: &rt::Device) -> bool {
+    rt.dma_buf_replay_granule().is_some()
+}
+
+/// None off Linux.
+#[cfg(not(target_os = "linux"))]
+fn takes_imports_again(_rt: &rt::Device) -> bool {
+    false
+}
+
 /// The pool's blocks from an rt device, with the handle of each one handed out.
 pub(crate) struct RtBlocks {
     /// The platform's handle of the device, which its let-go counts (the module's docs).
@@ -166,10 +179,12 @@ impl BlockSource for RtBlocks {
 
     /// rt's identity (`Device::replay_identity`: its build, the GPU and the driver), then this
     /// library's commit, as a snapshot holds more than rt's blocks; refused on a device rt takes no
-    /// block again on (`Device::buffer_device_address_capture_replay`).
+    /// block again on (`Device::buffer_device_address_capture_replay`), and on one it takes no
+    /// import of the guest's memory again on ([`takes_imports_again`]), whose guest always holds
+    /// addresses in some.
     fn replay_identity(&self) -> Result<ReplayIdentity, String> {
         let (rt, facts) = (self.device.rt(), self.device.facts());
-        if !rt.buffer_device_address_capture_replay() {
+        if !rt.buffer_device_address_capture_replay() || !takes_imports_again(rt) {
             return Err(no_replay(facts.vendor_id));
         }
         let build = reims_vgpu_vulkan::stamp::commit();
@@ -594,8 +609,10 @@ mod tests {
             .map(|&(class, len)| first.take_block(class, len).unwrap())
             .collect();
         let Ok(identity) = first.replay_identity() else {
-            println!("{}: rt takes no block again here", device.facts().name);
-            assert_eq!(first.capture_block(taken[0].id), None);
+            println!("{}: no VM is suspended here", device.facts().name);
+            // Mesa's Intel driver gives a block again, and no import.
+            let blocks = device.rt().buffer_device_address_capture_replay();
+            assert_eq!(first.capture_block(taken[0].id).is_some(), blocks);
             let capture = BlockCapture {
                 class: MemoryClass::Shared,
                 alloc_len: taken[0].len,

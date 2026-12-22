@@ -644,9 +644,9 @@ is its transport:
   the guest holds an object a load of this build can't make again as the guest
   holds it (a video session, an object in memory its app gave back since, a
   buffer or heap at an address the host can't give again, each named with its
-  count); and on a GPU whose driver gives no block of memory again at the GPU
-  address the guest holds
-  (NVIDIA's, Mesa's KosmicKrisp and lavapipe). A save loads on the same GPU,
+  count); and on a GPU whose driver gives no block of memory, or no import of
+  the guest's RAM, again at the GPU address the guest holds (NVIDIA's, Mesa's
+  for Intel, its KosmicKrisp and lavapipe). A save loads on the same GPU,
   driver version and build of the library alone. It refuses the save, too,
   where the guest still waits for an answer or a command buffer's completion a
   second after the device's work ended, since a snapshot records none. An
