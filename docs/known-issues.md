@@ -557,10 +557,16 @@ can't save a VM it says why, and the VM runs on as it was. These are the usual c
   app can ask for it, or give the memory to a shader. Quit that app and suspend again. If you don't
   know which one it is, quit your apps one by one, or shut the VM down.
 - **The VM has one of your disks:** a whole disk of the host's, or a USB disk. Take it back first.
+- **The VM still has its installer.** Once macOS is installed, eject it with `reims-ctl eject`, then
+  stop the VM and start it again: the installer goes at that start.
 
 A suspended VM comes back only on the GPU and graphics driver it was suspended on, so start it again
 before you update the driver. On an Intel GPU, another build of the same driver version can count as
 an update too.
+
+While a VM is suspended, its files have to stay as they are. If another of your VMs uses the same
+disk, OpenCore image or firmware variables, reims-ctl won't start that VM, or take, restore or
+delete a snapshot that changes them, and it says which VM to bring back first.
 
 ## On a Mac
 
