@@ -15,7 +15,7 @@
 //! ring, Cancel's at first.
 //!
 //! **The font** ([`FONT`]) is the 8 by 8 one SDL draws its debug text with, its glyphs `!` to `~`
-//! copied from SDL 3.4.18's `src/render/SDL_render_debug_font.h`: Marcel Sondaar's `font8_8`, of
+//! copied from SDL 3.4.22's `src/render/SDL_render_debug_font.h`: Marcel Sondaar's `font8_8`, of
 //! IBM's VGA font, which that file marks public domain. Each of its pixels is a square of a whole
 //! number of the drawable's pixels ([`scale_for`]): about 1.5 a point of the screen's, so a line
 //! is about 12 points high at every scale, fractional ones included; less where the question would
@@ -33,7 +33,7 @@ use crate::geometry::Layout;
 use crate::handle::{DrawnOverlay, Glyph};
 
 /// The font's glyphs for `!` (0x21) to `~` (0x7e), 8 rows each from the top, a row's lowest bit
-/// its leftmost pixel: copied from SDL 3.4.18's `src/render/SDL_render_debug_font.h`, whose font,
+/// its leftmost pixel: copied from SDL 3.4.22's `src/render/SDL_render_debug_font.h`, whose font,
 /// Marcel Sondaar's `font8_8` of IBM's VGA font, is in the public domain (the module doc).
 #[rustfmt::skip]
 const FONT: [[u8; 8]; 94] = [

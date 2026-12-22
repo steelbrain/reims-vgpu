@@ -1,4 +1,4 @@
-/* SDL_build_config.h in the form SDL 3.4.18's CMake writes it, cut to its X11, Wayland,
+/* SDL_build_config.h in the form SDL 3.4.22's CMake writes it, cut to its X11, Wayland,
    libdecor and Vulkan lines, of an SDL built with:
    no X11 driver (no X11/extensions/Xext.h), so none of its extensions.
    Written for reims-vgpu-window's tests (tests/sdl_config.rs). */

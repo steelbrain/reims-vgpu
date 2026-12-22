@@ -475,7 +475,7 @@ impl Shell {
     /// Logs at info that the window gained the keyboard (`gained`) or lost it, with whether SDL
     /// holds its keyboard grab then (`crate::grab::keyboard_line`): SDL takes the grab of a
     /// window that asks for it as the window gains the keyboard, and lets it go as it loses it,
-    /// before it hands the event over (read from SDL 3.4.18's code, `SDL_SendWindowEvent`).
+    /// before it hands the event over (read from SDL 3.4.22's code, `SDL_SendWindowEvent`).
     fn log_focus(&self, gained: bool) {
         // SAFETY: the window is SDL's, on this thread.
         let grabbed = unsafe { SDL_GetWindowKeyboardGrab(self.sdl) };
@@ -597,7 +597,7 @@ impl Shell {
     /// rate alone its display offers. Until SDL first says the window moved, a titled window's
     /// display offers the rate of the screen it opens on ([`crate::screens::screen_for_port`]).
     /// On Wayland, SDL's answer is the output the compositor last said the window's surface
-    /// entered (SDL 3.4.18's `Wayland_GetDisplayForWindow`, read from its code).
+    /// entered (SDL 3.4.22's `Wayland_GetDisplayForWindow`, read from its code).
     fn tell_screen(&self) {
         if self.closed {
             return;

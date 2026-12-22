@@ -1,5 +1,5 @@
 //! An X11 window's resize steps: its `WM_NORMAL_HINTS` size increments (`PResizeInc`) and base
-//! size (`PBaseSize`), which SDL 3.4.18 has no call for (ICCCM 4.1.2.3). A window that keeps a
+//! size (`PBaseSize`), which SDL 3.4.22 has no call for (ICCCM 4.1.2.3). A window that keeps a
 //! shape (`crate::geometry::Shape`) asks its window manager for the shape's step as the
 //! increments and a base of none, beside the shape's ratio as both aspect bounds, which SDL's own
 //! aspect ratio sets (`SDL_SetWindowAspectRatio`, `PAspect`, from SDL's fraction of the float,
@@ -7,7 +7,7 @@
 //! float's equal). A window manager that honours both then gives a drag only whole steps. SDL
 //! rewrites the hints when its minimum size or aspect ratio changes, reading them back first and
 //! clearing only `PMinSize`, `PMaxSize` and `PAspect` (`X11_SetWindowMinMax`, read from SDL
-//! 3.4.18's code), so the increments and base size set here stay.
+//! 3.4.22's code), so the increments and base size set here stay.
 //!
 //! Xlib is the library SDL opened (`libX11.so.6`, opened again by its name, which answers the
 //! same library), its calls looked up by name; nothing of Xlib is linked. Where the library or a

@@ -1,18 +1,18 @@
 //! SDL's sizes, and a windowed window's first size in them. SDL's sizes are points on Wayland and
 //! on macOS, and pixels on X11, where a desktop at a content scale above 1 has more than one of
-//! them to the host's point: read from SDL 3.4.18's code, its X11 driver makes a window of the
+//! them to the host's point: read from SDL 3.4.22's code, its X11 driver makes a window of the
 //! size asked for in pixels, its display bounds and usable bounds are pixels, its modes have a
 //! pixel density of 1, and the content scale is the desktop's (`Xft.dpi` over 96, else GDK's
 //! scale). Wayland's modes have the output's scale as their density, with SDL's sizes in points.
 //! Windows's are as X11's, in a process SDL declares per-monitor DPI aware (`native/windows.rs`):
-//! read from SDL 3.4.18's code, its windows driver makes a window's client area of the size asked
+//! read from SDL 3.4.22's code, its windows driver makes a window's client area of the size asked
 //! for in pixels, its display bounds and usable bounds (the monitor's work area) are pixels, its
 //! modes have a pixel density of 1, and the content scale is the monitor's effective DPI over 96.
 //!
 //! So a window's pixels over its size in SDL's sizes are its screen's scale on Wayland alone: on
 //! X11 and Windows they are 1 at any scale, and the screen's scale is SDL's display scale of the
 //! window, which SDL documents as the pixel density times the content scale of the window's screen
-//! (`SDL_GetWindowDisplayScale`, docs/README-highdpi.md, read in SDL 3.4.18's code: X11's and
+//! (`SDL_GetWindowDisplayScale`, docs/README-highdpi.md, read in SDL 3.4.22's code: X11's and
 //! Windows' drivers have no window content scale of their own, and Wayland's is the window's
 //! buffer scale). The scale a window's guest is told is chosen as a screen's is
 //! ([`pixels_per_point`]), from the window's density and that display scale.
@@ -85,7 +85,7 @@ impl Units {
 
     /// The pixels SDL makes of `size`, one of its sizes: the size times the pixels per unit,
     /// rounded halfway away from zero, as SDL's Wayland backend rounds a window's buffer from its
-    /// size in points (its `PointToPixel`, read from SDL 3.4.18's code); on X11 the size itself.
+    /// size in points (its `PointToPixel`, read from SDL 3.4.22's code); on X11 the size itself.
     fn pixels_of(self, size: i32) -> i64 {
         (f64::from(size) * self.pixels + 1e-6).round() as i64
     }

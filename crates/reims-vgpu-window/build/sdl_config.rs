@@ -1,5 +1,5 @@
 //! What SDL3 must have compiled in for the window on Linux, read from SDL's build configuration,
-//! `SDL_build_config.h`, which SDL 3.4.18's CMake writes into its build tree
+//! `SDL_build_config.h`, which SDL 3.4.22's CMake writes into its build tree
 //! (`include-config-<build type>/build_config/`, its `CMakeLists.txt`) and does not install.
 //!
 //! SDL builds a video driver or option where it finds its headers, and leaves it out, with no
@@ -23,7 +23,7 @@ pub struct Piece {
     pub define: &'static str,
     /// The piece, as the build's failure names it.
     pub name: &'static str,
-    /// What the window lacks where SDL was built without it (read from SDL 3.4.18's code and the
+    /// What the window lacks where SDL was built without it (read from SDL 3.4.22's code and the
     /// window's).
     pub loss: &'static str,
 }
