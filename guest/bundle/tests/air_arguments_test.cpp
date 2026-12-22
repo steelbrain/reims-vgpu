@@ -29,6 +29,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <set>
@@ -1695,8 +1696,8 @@ int main()
 
 	// A module built for macOS 11 (tests/air_arguments_11.metal, RGFX_AIR_ARGUMENTS_11) names no
 	// air.address_space on its buffers, as the compiler of macOS 11 and 12 writes them: each
-	// buffer's address space is its parameter's (device 1, constant 2, threadgroup 3), and nothing
-	// else of a node takes one.
+	// buffer's address space is its parameter's (device 1, constant 2, threadgroup 3), an argument
+	// buffer's member's its struct's pointer's, and nothing else of a node takes one.
 	{
 		const char *path11 = std::getenv("RGFX_AIR_ARGUMENTS_11");
 		check(path11 != nullptr, "RGFX_AIR_ARGUMENTS_11 names the macOS 11 test library");
@@ -1738,6 +1739,57 @@ int main()
 		check(space(v, "mvp") == 2 && space(v, "pos") == -1, "v_11: a constant matrix; its stage input of none");
 		const RgfxAirEntry f = entry11("f_11");
 		check(space(f, "tint") == 2 && space(f, "color") == -1, "f_11: a constant colour; its texture of none");
+		// The argument buffers' members, each buffer its address space, by its place: a struct's
+		// members and an argument buffer's of its own in parentheses after its name.
+		std::function<std::string(const std::vector<RgfxAirMember> &)> members =
+		    [&](const std::vector<RgfxAirMember> &layout) {
+			    std::string out;
+			    for (const RgfxAirMember &m : layout) {
+				    const RgfxAirNode *n = m.indirect.get();
+				    out += m.name + ":" + (n != nullptr && n->hasAddressSpace ? std::to_string(n->addressSpace) : "-");
+				    const auto &own = n != nullptr ? n->layout : m.layout;
+				    if (own != nullptr)
+					    out += "(" + members(*own) + ")";
+				    out += " ";
+			    }
+			    return out;
+		    };
+		auto argumentBuffer = [&](const std::string &name, const std::string &arg, int expected,
+		                          const std::string &spaces) {
+			const RgfxAirEntry e = entry11(name);
+			std::string got = "no such argument";
+			for (const RgfxAirNode &n : e.arguments)
+				if (n.name == arg)
+					got = n.layout != nullptr ? members(*n.layout) : "no layout";
+			check(space(e, arg) == expected && got == spaces, name + ": its members' address spaces: " + got);
+		};
+		const std::string leaf = "leafOut:1 leafIn:2 ", sub = "subTex:- subOut:1 subScale:- subIn:2 ";
+		const std::string inner = "innerIn:2 innerTex:- leaf:2(" + leaf + ") ";
+		argumentBuffer("args_11", "a", 2,
+		               "out:1 tex:- smp:- in:2 read:1 texs:- outs:1 color:- one:-(" + sub + ") subs:-(" + sub +
+		                   ") inner:2(" + inner + ") leaves:2(" + leaf + ") readsDevice:1(same:1 ) " +
+		                   "readsConstant:2(same:2 ) packed:- last:1 ");
+		check(space(entry11("args_11"), "plain") == 1, "args_11: a device buffer beside its argument buffer");
+		argumentBuffer("args_v_11", "a", 2, inner);
+		argumentBuffer("args_f_11", "a", 1, sub);
+		// A spoilt module's struct may hold itself, or anything: the reader ends.
+		const uint8_t *args = nullptr;
+		size_t argsSize = 0;
+		check(rgfxMetallibBitcode(lib11.data(), lib11.size(), "args_11", &args, &argsSize),
+		      "args_11's bitcode, to spoil");
+		uint32_t state = 251;
+		int answered = 0;
+		for (int round = 0; round < 4000; round++) {
+			std::vector<uint8_t> spoilt(args, args + argsSize);
+			for (int k = 0; k < 1 + round % 4; k++) {
+				state = state * 1103515245u + 12345u;
+				spoilt[(state >> 8) % spoilt.size()] ^= static_cast<uint8_t>(1u << ((state >> 4) & 7));
+			}
+			RgfxAirEntries e;
+			answered += rgfxReadAirEntries(spoilt.data(), spoilt.size(), e) ? 1 : 0;
+		}
+		check(true, "4000 spoilt modules' argument buffers read without a crash (" + std::to_string(answered) +
+		                " answered)");
 	}
 
 	// Bytes that are not such a module: none answers, and none crashes the reader.

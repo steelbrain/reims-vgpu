@@ -7,20 +7,24 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <set>
+#include <utility>
 
 // A module's code (RgfxAirArguments.hpp, "An entry point's specialisation"), as the reader decodes
 // it: the types, the global values, the constants and the function bodies, each value by its value
 // number (LLVM's: the global values in their records' order, then the module's constants, then, in
 // a body, its arguments, its own constants and its instructions' results).
 struct RgfxAirCode {
-	enum class Kind : uint8_t { Other, Void, Label, Metadata, Int, Half, Float, Double, Pointer, Function };
+	enum class Kind : uint8_t {
+		Other, Void, Label, Metadata, Int, Half, Float, Double, Pointer, Function, Struct, Array
+	};
 	struct Type {
 		Kind kind = Kind::Other;
 		uint32_t width = 0;           // Int: its bits; Pointer: its address space
-		uint32_t pointee = UINT32_MAX; // Pointer (typed): the type it points to
+		uint32_t pointee = UINT32_MAX; // Pointer (typed): the type it points to; Array: its element's
 		uint32_t result = UINT32_MAX; // Function: its return type
-		std::vector<uint32_t> params; // Function: its parameters' types
+		std::vector<uint32_t> params; // Function: its parameters' types; Struct: its members'
 		bool vararg = false;
 	};
 	// An integer of `width` bits (the bits above it zero), or a floating-point value.
@@ -119,8 +123,9 @@ constexpr unsigned kConstSetType = 1, kConstNull = 2, kConstInteger = 4, kConstF
 constexpr unsigned kVstEntry = 1, kVstFnEntry = 3;
 // TYPE_BLOCK's records: every one defines a type but NUMENTRY and STRUCT_NAME.
 constexpr unsigned kTypeNumEntry = 1, kTypeVoid = 2, kTypeFloat = 3, kTypeDouble = 4, kTypeLabel = 5,
-                   kTypeInteger = 7, kTypePointer = 8, kTypeHalf = 10, kTypeMetadata = 16,
-                   kTypeStructName = 19, kTypeFunction = 21, kTypeOpaquePointer = 25;
+                   kTypeInteger = 7, kTypePointer = 8, kTypeHalf = 10, kTypeArray = 11, kTypeMetadata = 16,
+                   kTypeStructAnon = 18, kTypeStructName = 19, kTypeStructNamed = 20, kTypeFunction = 21,
+                   kTypeOpaquePointer = 25;
 // PARAMATTR_BLOCK's list of groups, and PARAMATTR_GROUP_BLOCK's group: [id, index, attributes].
 constexpr unsigned kParamAttrEntry = 2, kParamAttrGroupEntry = 3;
 // The index of a group of a function's own attributes, and the attributes read: readnone,
@@ -775,6 +780,18 @@ private:
 				t.result = static_cast<uint32_t>(o[1]);
 				for (size_t i = 2; i < o.size(); i++)
 					t.params.push_back(static_cast<uint32_t>(o[i]));
+			}
+			break;
+		case kTypeStructAnon:
+		case kTypeStructNamed: // [packed, its members' types ...]
+			t.kind = K::Struct;
+			for (size_t i = 1; i < o.size(); i++)
+				t.params.push_back(static_cast<uint32_t>(o[i]));
+			break;
+		case kTypeArray: // [count, its element's type]
+			if (o.size() >= 2) {
+				t.kind = K::Array;
+				t.pointee = static_cast<uint32_t>(o[1]);
 			}
 			break;
 		default: break;
@@ -3116,13 +3133,113 @@ bool functionsOf(const Module &m, std::vector<RgfxAirFunction> &out)
 	return true;
 }
 
+// The address spaces of an argument buffer's buffers where its nodes name none, from the struct the
+// entry point's parameter points to: each member that is a resource, or an array of them, is a
+// pointer of that struct's, a buffer's of its own address space, a texture's or a sampler's in
+// Metal's struct of one (read: the compiler's modules, `{ i32 addrspace(1)*, %"struct.metal::texture2d",
+// ... }`), in its nodes' order, and a constant none.
+class ArgumentBufferSpaces {
+public:
+	using Layout = std::shared_ptr<const std::vector<RgfxAirMember>>;
+
+	explicit ArgumentBufferSpaces(const RgfxAirCode &c) : c_(c) {}
+
+	// `layout` with the address spaces of the struct `type`'s pointers; as it is where the struct's
+	// pointers are not one for each of its resources. A layout of its own for each struct: two
+	// structs whose nodes read alike share one node, and may differ in their pointers' spaces.
+	Layout of(const Layout &layout, uint32_t type, unsigned depth = 0)
+	{
+		if (layout == nullptr || depth > kRgfxAirNesting)
+			return layout;
+		const std::pair<const void *, uint32_t> key(layout.get(), type);
+		auto known = spaced_.find(key);
+		if (known != spaced_.end())
+			return known->second;
+		spaced_[key] = layout;
+		std::vector<uint32_t> pointers;
+		size_t next = 0;
+		Layout out;
+		if (pointersOf(type, 0, pointers) && members(*layout, pointers, next, depth, out) && next == pointers.size())
+			spaced_[key] = out;
+		return spaced_[key];
+	}
+
+private:
+	// The pointers the struct `type` holds, in order, an array's element's once. False where a type
+	// is not of the table, or past what a struct of a shader's holds.
+	bool pointersOf(uint32_t type, unsigned depth, std::vector<uint32_t> &out)
+	{
+		if (type >= c_.types.size() || depth > kRgfxAirNesting || ++steps_ > kSteps)
+			return false;
+		const RgfxAirCode::Type &t = c_.types[type];
+		if (t.kind == RgfxAirCode::Kind::Pointer)
+			out.push_back(type);
+		else if (t.kind == RgfxAirCode::Kind::Array)
+			return pointersOf(t.pointee, depth + 1, out);
+		else if (t.kind == RgfxAirCode::Kind::Struct)
+			for (uint32_t member : t.params)
+				if (!pointersOf(member, depth + 1, out))
+					return false;
+		return true;
+	}
+
+	// The members `in` with their buffers' address spaces, the pointers from `next` on theirs.
+	bool members(const std::vector<RgfxAirMember> &in, const std::vector<uint32_t> &pointers, size_t &next,
+	             unsigned depth, Layout &out)
+	{
+		if (depth > kRgfxAirNesting)
+			return false;
+		auto copy = std::make_shared<std::vector<RgfxAirMember>>(in);
+		for (RgfxAirMember &m : *copy) {
+			if (++steps_ > kSteps)
+				return false;
+			if (m.hasFirstId && m.layout != nullptr) {
+				// A struct of members, or an array of them: its own in place.
+				Layout own;
+				if (!members(*m.layout, pointers, next, depth + 1, own))
+					return false;
+				m.layout = std::move(own);
+				continue;
+			}
+			if (m.indirect == nullptr)
+				return false;
+			if (m.indirect->kind == "air.indirect_constant")
+				continue;
+			if (next >= pointers.size())
+				return false;
+			const RgfxAirCode::Type &pointer = c_.types[pointers[next++]];
+			if (m.indirect->kind != "air.buffer" && m.indirect->kind != "air.indirect_buffer")
+				continue;
+			auto node = std::make_shared<RgfxAirNode>(*m.indirect);
+			if (!node->hasAddressSpace) {
+				node->hasAddressSpace = true;
+				node->addressSpace = pointer.width;
+			}
+			if (node->kind == "air.indirect_buffer")
+				node->layout = of(node->layout, pointer.pointee, depth + 1);
+			m.indirect = std::move(node);
+		}
+		out = std::move(copy);
+		return true;
+	}
+
+	// How many types and members it reads of a module: far past any shader's, and an end to a
+	// spoilt module's.
+	static constexpr uint32_t kSteps = 1u << 16;
+	const RgfxAirCode &c_;
+	uint32_t steps_ = 0;
+	std::map<std::pair<const void *, uint32_t>, Layout> spaced_;
+};
+
 // A buffer node's address space where its node names none: its parameter's, the address space of
-// the entry point's parameter at the node's position, where that is a pointer. Before macOS 13 the
+// the entry point's parameter at the node's position, where that is a pointer, and an argument
+// buffer's members' from the struct it points to (ArgumentBufferSpaces). Before macOS 13 the
 // compiler writes no air.address_space on a buffer argument, device, constant or threadgroup alike,
-// and its parameter's pointer is of that space (measured: macOS 11.7.11's and 12.7.6's compiler, a
-// kernel's, a vertex function's and a fragment function's buffers, in a guest); macOS 13's and
-// later write it.
-void addressSpaceFromParameter(const Module &m, uint64_t function, RgfxAirNode &n)
+// nor on an argument buffer's member, and its parameter's or its struct's pointer is of that space
+// (measured: macOS 11.7.11's and 12.7.6's compiler, a kernel's, a vertex function's and a fragment
+// function's buffers, in a guest; an argument buffer's members read from the modules the compiler
+// builds for macOS 11); macOS 13's and later write it.
+void addressSpaceFromParameter(const Module &m, uint64_t function, ArgumentBufferSpaces *members, RgfxAirNode &n)
 {
 	if (n.hasAddressSpace || !n.hasPosition || (n.kind != "air.buffer" && n.kind != "air.indirect_buffer") ||
 	    m.code == nullptr || function >= m.code->globals.size())
@@ -3137,13 +3254,16 @@ void addressSpaceFromParameter(const Module &m, uint64_t function, RgfxAirNode &
 		return;
 	n.hasAddressSpace = true;
 	n.addressSpace = c.types[param].width;
+	if (n.kind == "air.indirect_buffer" && members != nullptr)
+		n.layout = members->of(n.layout, c.types[param].pointee);
 }
 
 // One entry point's node whole (entriesOf), its function's name and value number first, the rest
 // after: false where a node of it is not one the reader follows. `out.name` is then the function's
 // name, or empty where the node names no function of the module.
 bool entryOf(const Module &m, uint64_t id,
-             std::map<uint64_t, std::shared_ptr<const std::vector<RgfxAirMember>>> &layouts, RgfxAirEntry &out)
+             std::map<uint64_t, std::shared_ptr<const std::vector<RgfxAirMember>>> &layouts,
+             ArgumentBufferSpaces *spaces, RgfxAirEntry &out)
 {
 	const Module::Md *entry = mdNode(m, id);
 	const Module::Md *fn = entry != nullptr && !entry->ops.empty() ? mdAt(m, entry->ops[0]) : nullptr;
@@ -3159,7 +3279,7 @@ bool entryOf(const Module &m, uint64_t id,
 		RgfxAirNode n;
 		if (!wholeNode(m, a, 0, layouts, n))
 			return false;
-		addressSpaceFromParameter(m, fn->value, n);
+		addressSpaceFromParameter(m, fn->value, spaces, n);
 		out.arguments.push_back(std::move(n));
 	}
 	for (size_t k = 3; k < entry->ops.size(); k++) {
@@ -3195,6 +3315,9 @@ bool entriesOf(const Module &m, RgfxAirEntries &out)
 	               {"air.fragment", RgfxAirEntryStage::Fragment}, {"air.object", RgfxAirEntryStage::Object},
 	               {"air.mesh", RgfxAirEntryStage::Mesh}};
 	std::map<uint64_t, std::shared_ptr<const std::vector<RgfxAirMember>>> layouts;
+	std::optional<ArgumentBufferSpaces> spaces;
+	if (m.code != nullptr)
+		spaces.emplace(*m.code);
 	for (const auto &s : kStages) {
 		auto it = m.named.find(s.name);
 		if (it == m.named.end())
@@ -3202,7 +3325,7 @@ bool entriesOf(const Module &m, RgfxAirEntries &out)
 		for (uint64_t id : it->second) {
 			RgfxAirEntry e;
 			e.stage = s.stage;
-			if (!entryOf(m, id, layouts, e)) {
+			if (!entryOf(m, id, layouts, spaces ? &*spaces : nullptr, e)) {
 				if (e.name.empty())
 					continue;
 				RgfxAirEntry unread;

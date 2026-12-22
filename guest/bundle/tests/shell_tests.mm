@@ -9869,7 +9869,7 @@ namespace {
 // stages' plugin return data are kept; and a mesh pipeline, which Metal before macOS 13 has not,
 // answers none. Over a library built for macOS 11 (tests/air_arguments_11.metal), whose AIR names
 // no buffer's address space, a kernel's device and constant buffers and its threadgroup memory are
-// each of its kind. Metal's own classes answer again after.
+// each of its kind, and an argument buffer's members are of theirs. Metal's own classes answer again after.
 void test_pipeline_reflection_before_macos13()
 {
 	Fixture fx(0x80000); // the libraries' bytes fit
@@ -10103,6 +10103,13 @@ void test_pipeline_reflection_before_macos13()
 		                                        [lib11 newFunctionWithName:@"f_11"], both);
 		CHECK(shape(ask(v11, @"vertexArguments")) == "mvp:0 " && shape(ask(v11, @"fragmentArguments")) == "color:2 smp:3 tint:0 " &&
 		      classes(ask(v11, @"fragmentArguments")) == "TAB");
+		// Of argument buffers, whose members' nodes name none either.
+		id args11 = RgfxComputePipelineReflectionOf([lib11 newFunctionWithName:@"args_11"], nil, both);
+		CHECK(shape(ask(args11, @"arguments")) == "a:0 plain:0 " && classes(ask(args11, @"arguments")) == "BB");
+		id stages11 = RgfxRenderPipelineReflectionOf([lib11 newFunctionWithName:@"args_v_11"], nil,
+		                                             [lib11 newFunctionWithName:@"args_f_11"], both);
+		CHECK(shape(ask(stages11, @"vertexArguments")) == "a:0 " &&
+		      shape(ask(stages11, @"fragmentArguments")) == "a:0 ");
 
 		// No getter that fails on the release was asked.
 		CHECK(gKindGettersFailed11 == 0);
@@ -10111,6 +10118,23 @@ void test_pipeline_reflection_before_macos13()
 	id own = RgfxComputePipelineReflectionOf(fn(@"k_basic"), nil, both);
 	CHECK([NSStringFromClass([own class]) isEqualToString:@"MTLComputePipelineReflectionInternal"] &&
 	      [ask(own, @"bindings") count] == 9);
+	// The argument buffer's members built for macOS 11, in this Mac's classes: a constant buffer's
+	// alignment is 32, a device buffer's its pointee's, in the argument buffer, in a struct of
+	// members and in an argument buffer it points to.
+	id<MTLBufferBinding> a11 = (id<MTLBufferBinding>)[ask(
+	    RgfxComputePipelineReflectionOf([lib11 newFunctionWithName:@"args_11"], nil, both), @"bindings") firstObject];
+	auto alignment = [](MTLStructType *st, NSString *name) { return [st memberByName:name].pointerType.alignment; };
+	MTLStructType *args = a11.bufferStructType;
+	MTLStructType *inner = [args memberByName:@"inner"].pointerType.elementStructType;
+	MTLStructType *leaf = [inner memberByName:@"leaf"].pointerType.elementStructType;
+	MTLStructType *subs = [args memberByName:@"subs"].arrayType.elementStructType;
+	CHECK(args.members.count == 16 && alignment(args, @"out") == 4 && alignment(args, @"in") == 32 &&
+	      alignment(args, @"read") == 4 && alignment(args, @"last") == 1);
+	CHECK(alignment(inner, @"innerIn") == 32 && alignment(leaf, @"leafOut") == 4 && alignment(leaf, @"leafIn") == 32);
+	CHECK(alignment(subs, @"subOut") == 4 && alignment(subs, @"subIn") == 32 &&
+	      [args memberByName:@"outs"].arrayType.elementPointerType.alignment == 4);
+	CHECK(alignment([args memberByName:@"readsDevice"].pointerType.elementStructType, @"same") == 4 &&
+	      alignment([args memberByName:@"readsConstant"].pointerType.elementStructType, @"same") == 32);
 }
 
 // A visible function answers its reflection from its signature in its AIR module
