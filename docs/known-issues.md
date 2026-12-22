@@ -458,6 +458,27 @@ To type Chinese, Japanese or Korean, add an input source in the guest's keyboard
 it from the input menu in the guest's menu bar. The guest then composes the text itself, with its
 own candidate window.
 
+## Capturing a program's Metal work can ask for a password
+
+The first time you capture a program's Metal work to a `.gputrace` file in a macOS 26 guest, macOS
+can show a window titled "Developer Tools Access", which asks for an administrator's password. We
+saw it on macOS 26.7.2, and not on 15.8.2 or 11.7.11. It comes from macOS, not from your VM. Apple's
+manual page for `DevToolsSecurity` describes the same question on a Mac, the first time in a login
+session that a developer tool examines a program.
+
+Answer it before you go on. Until you do, the captured program can wait, and so can other programs
+you built yourself: in our tests they didn't start at all while the window was open. Once it was
+answered, they started and the capture was saved.
+
+To stop macOS from asking, run this once in the guest, from an administrator's account:
+
+```sh
+sudo DevToolsSecurity -enable
+```
+
+macOS didn't ask for a program signed with the `com.apple.security.get-task-allow` entitlement, which
+Xcode adds to debug builds.
+
 ## Bluetooth's service restarts every 32 seconds on Intel Mac guests
 
 An Intel Mac guest has no Bluetooth, because the VM has no Bluetooth controller. macOS's Bluetooth
