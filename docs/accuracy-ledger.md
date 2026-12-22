@@ -217,7 +217,9 @@ None of the devices metal2vulkan's README names offers such a type (lavapipe, th
 RX 7900 XTX, the Radeon 780M, the Iris Xe and the RTX 3090); the others are not measured. As an
 attachment it is stored at every end of a rendering, so
 its contents last the whole render encoder, as Metal's do, and a later encoder's `Load` of it reads
-what it last held, where Metal leaves its contents undefined (`MTLResource.h`; an M3 Max reads
+what it last held (but for a transient one of a pass that resolves each of its colours, on a device
+without the attachment feedback loop: the pass's end drops its samples, and a depth or stencil's
+beside them whose store is `DontCare`), where Metal leaves its contents undefined (`MTLResource.h`; an M3 Max reads
 zeros, metal2vulkan's probe `memoryless_load_heap.m`). `heapTextureSizeAndAlignWithDescriptor:` of
 a memoryless descriptor answers rt's device image's size and alignment, never 0, where an M3 Max
 answers its own (16384 and 128 at 64 x 64 `RGBA8Unorm`, against 16512 and 128 for a Private one,
