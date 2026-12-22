@@ -2175,7 +2175,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     ///
     /// Refused too, with one error line naming the piece or block, where a live pool piece or a
     /// Private block of the runtime's has no capture of its block: a load would take another
-    /// block for it, at GPU addresses other than those the guest holds. [`Self::snapshot_check`]
+    /// block for it, at GPU addresses other than those the guest holds; and, with one error line
+    /// too, where the GPU or its driver gives no block again at its address
+    /// ([`crate::pool::BlockSource::replay_identity`]). [`Self::snapshot_check`]
     /// gives these refusals without stopping the device.
     ///
     /// Refused, with an error line, where its quiesce is ([`Self::quiesce`]).
@@ -2211,6 +2213,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             self.quiesce_rings()?;
             let decoder = control.decoder();
 
+            let replay_identity = control.private_blocks.replay_identity()?;
             let mut device_snapshot = Vec::new();
             self.device.export_snapshot().encode(&mut device_snapshot);
             let shared_pool = self
@@ -2240,6 +2243,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
 
             let snap = snapshot::VgpuSnapshot {
                 device_snapshot,
+                replay_identity,
                 shared_pool,
                 private_blocks,
                 id_chunks,
@@ -2299,6 +2303,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             log::error!(target: "reims_vgpu::graphics", "snapshot refused: {why}");
             return Err(Error::HostResources);
         }
+        // Ahead of the blocks' own refusals, which it is the reason of.
+        control.private_blocks.replay_identity()?;
         if let Some(pool) = &self.pool {
             pool.snapshot_check()?;
         }
@@ -2359,7 +2365,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// (the `snapshot` module's doc). Bytes that are not a snapshot, a snapshot whose guest's
     /// driver took a feature this device does not offer
     /// ([`reims_vgpu_graphics::Device::snapshot_unoffered`], with one error line naming the
-    /// bits), a device that already holds a guest's objects or blocks (`refuse_used`), and a
+    /// bits), a device that already holds a guest's objects or blocks (`refuse_used`), a snapshot
+    /// saved on another GPU, driver or build of the library, with one error line, and a
     /// quiesce refused ([`Self::quiesce`]), are refused with the device as it was;
     /// any later refusal leaves it quiesced, and a load that succeeds leaves it running.
     pub fn snapshot_load(&self, data: &[u8]) -> Result<(), Error> {
@@ -2381,19 +2388,30 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             }
             let control = self.ending.upgrade().ok_or(Error::HostResources)?;
             self.refuse_used(&control)?;
+            // The captures of the saved blocks mean something on the same GPU, driver and build
+            // alone.
+            if control.private_blocks.replay_identity()? != snap.replay_identity {
+                log::error!(
+                    target: "reims_vgpu::graphics",
+                    "snapshot load refused: the VM was saved on another GPU, another version of \
+                     its driver or another build of reims-vgpu, so its GPU memory cannot be made \
+                     again here at the addresses its guest holds"
+                );
+                return Err(Error::InvalidArgument);
+            }
 
             // Keep device rings and VBLANK paused until full object table replay finishes.
             // Any error below returns without unquiescing so partial restores never report success.
             self.quiesce_rings()?;
 
             match (&self.pool, &snap.shared_pool) {
-                (Some(pool), Some(ps)) => pool.import_snapshot(ps)?,
+                (Some(pool), Some(ps)) => pool.import_snapshot(ps, &snap.replay_identity)?,
                 (None, Some(ps)) if !ps.pieces.is_empty() => return Err(Error::HostResources),
                 _ => {}
             }
             control
                 .private_blocks
-                .import_snapshot(&snap.private_blocks)?;
+                .import_snapshot(&snap.private_blocks, &snap.replay_identity)?;
 
             self.device
                 .import_snapshot(&dev_snap)

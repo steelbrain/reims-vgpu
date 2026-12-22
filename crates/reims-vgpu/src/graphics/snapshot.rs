@@ -19,7 +19,7 @@ use crate::pool::{
 use super::decode::LiveValues;
 
 pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"RVGSNAP1";
-pub(crate) const SNAPSHOT_VERSION: u32 = 1;
+pub(crate) const SNAPSHOT_VERSION: u32 = 2;
 
 /// Synthetic tag stored in [`LogRecord::msg_type`] for assembled libraries (covers both inline
 /// `LIBRARY_CREATE` and chunked `LIBRARY_FROM_REGION`).
@@ -50,6 +50,10 @@ pub(crate) struct SurfacePagesRecord {
 /// A [`super::GraphicsDevice`]'s snapshot, as `RVGSNAP1` carries it.
 pub(crate) struct VgpuSnapshot {
     pub(crate) device_snapshot: Vec<u8>,
+    /// The identity of the source of the pool's pieces and the Private blocks
+    /// ([`crate::pool::BlockSource::replay_identity`]), whose captures mean something to a source
+    /// of the same bytes alone; empty where the platform gives no blocks.
+    pub(crate) replay_identity: Vec<u8>,
     pub(crate) shared_pool: Option<PoolSnapshot>,
     pub(crate) private_blocks: PrivateBlocksSnapshot,
     pub(crate) id_chunks: Vec<u32>,
@@ -174,6 +178,7 @@ impl VgpuSnapshot {
         e.0.extend_from_slice(SNAPSHOT_MAGIC);
         e.u32(SNAPSHOT_VERSION);
         e.bytes(&self.device_snapshot);
+        e.bytes(&self.replay_identity);
 
         match &self.shared_pool {
             None => e.u8(0),
@@ -290,6 +295,7 @@ impl VgpuSnapshot {
             return None;
         }
         let device_snapshot = d.bytes()?;
+        let replay_identity = d.bytes()?;
 
         let shared_pool = match d.u8()? {
             0 => None,
@@ -394,6 +400,7 @@ impl VgpuSnapshot {
 
         Some(VgpuSnapshot {
             device_snapshot,
+            replay_identity,
             shared_pool,
             private_blocks,
             id_chunks,
@@ -413,6 +420,7 @@ mod tests {
     fn empty_snapshot() -> VgpuSnapshot {
         VgpuSnapshot {
             device_snapshot: Vec::new(),
+            replay_identity: Vec::new(),
             shared_pool: Some(PoolSnapshot {
                 serial: 1,
                 pieces: Vec::new(),
@@ -440,8 +448,8 @@ mod tests {
         with_tail.push(0xAA);
         assert!(VgpuSnapshot::decode(&with_tail).is_none());
 
-        assert_eq!(encoded.len(), 89);
-        for offset in [29usize, 33, 45, 49, 53, 57, 61, 65, 69, 73, 77, 81, 85] {
+        assert_eq!(encoded.len(), 97);
+        for offset in [12usize, 20, 37, 41, 53, 57, 61, 65, 69, 73, 77, 81, 85, 89, 93] {
             let mut bad = encoded.clone();
             bad[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
             assert!(

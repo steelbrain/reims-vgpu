@@ -2406,11 +2406,14 @@ fn a_snapshot_load_of_a_piece_with_no_capture_is_refused_before_any_block_is_tak
         }],
         carves: Vec::new(),
     };
-    assert_eq!(pool.import_snapshot(&snap), Err(Error::InvalidArgument));
+    assert_eq!(pool.import_snapshot(&snap, IDENTITY), Err(Error::InvalidArgument));
     assert_eq!(blocks.counts(), (0, 0));
     assert!(host.calls().is_empty());
     assert!(pool.live().is_empty());
 }
+
+/// The identity the tests' loads give, which a [`Replays`] expects.
+const IDENTITY: &[u8] = b"the test source";
 
 /// A source that takes `left` more blocks again at their addresses, then refuses: [`HostBlocks`]'
 /// blocks.
@@ -2428,7 +2431,12 @@ impl BlockSource for Replays {
         self.blocks.release_block(block)
     }
 
-    fn take_block_replayed(&self, cap: BlockCapture) -> Result<BlockInfo, BlockError> {
+    fn take_block_replayed(
+        &self,
+        cap: BlockCapture,
+        identity: &[u8],
+    ) -> Result<BlockInfo, BlockError> {
+        assert_eq!(identity, IDENTITY);
         let mut left = self.left.lock();
         *left = left.checked_sub(1).ok_or(BlockError::OutOfMemory)?;
         let mut block = self.blocks.take_block(cap.class, cap.len)?;
@@ -2471,7 +2479,7 @@ fn a_snapshot_load_that_fails_part_way_gives_its_blocks_back() {
         let pool =
             Pool::with_delay(range(64), None, host.pool_host(), LONG, now(), blocks).unwrap();
         assert!(!pool.holds_blocks());
-        assert_eq!(pool.import_snapshot(&snap), loaded);
+        assert_eq!(pool.import_snapshot(&snap, IDENTITY), loaded);
         let held = if loaded.is_ok() { 2 } else { 0 };
         assert_eq!(source.blocks.counts().0, held);
         assert_eq!(host.calls().len(), held);

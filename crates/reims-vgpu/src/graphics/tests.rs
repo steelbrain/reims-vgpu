@@ -18957,6 +18957,30 @@ fn a_quiesce_asks_for_no_surface_copy_behind_work_that_does_not_end() {
     device.unquiesce();
 }
 
+/// A snapshot whose blocks were captured on another GPU, driver or build is refused, with one
+/// error line that says so, before the load stops the device
+#[test]
+fn a_snapshot_load_is_refused_where_another_gpu_driver_or_build_saved_it() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let (saver, _platform) = headless_on(&raised);
+    saver.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut snap = snapshot::VgpuSnapshot::decode(&saver.snapshot_save().unwrap()).unwrap();
+    assert!(snap.replay_identity.is_empty());
+    snap.replay_identity = b"another GPU's".to_vec();
+    let (loader, _platform) = headless_on(&raised);
+    let (refused, lines) = with_error_lines(|| loader.snapshot_load(&snap.encode()));
+    assert_eq!(refused, Err(Error::InvalidArgument));
+    assert!(!loader.device.is_quiesced());
+    let said = "snapshot load refused: the VM was saved on another GPU";
+    assert_eq!(
+        lines.iter().filter(|line| line.starts_with(said)).count(),
+        1,
+        "{lines:?}"
+    );
+    snap.replay_identity.clear();
+    assert_eq!(loader.snapshot_load(&snap.encode()), Ok(()));
+}
+
 /// A snapshot's load is refused, with one error line, into a device whose guest already made an
 /// object, and leaves that device as it was: running, the object still there
 #[test]

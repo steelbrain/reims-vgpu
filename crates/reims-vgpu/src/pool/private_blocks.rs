@@ -570,13 +570,35 @@ impl PrivateBlocks {
         Ok(PrivateBlocksSnapshot { serial, blocks })
     }
 
+    /// The source's identity ([`BlockSource::replay_identity`]) for a snapshot of its blocks and of
+    /// the pool's: empty on a ledger with no source, whose blocks are addresses alone. Refused,
+    /// with an error line, where the source takes no block again: a load could not give the guest
+    /// its GPU memory at the addresses it holds.
+    pub(crate) fn replay_identity(&self) -> Result<Vec<u8>, super::Error> {
+        let Some(source) = &self.inner.source else {
+            return Ok(Vec::new());
+        };
+        source.replay_identity().ok_or_else(|| {
+            log::error!(
+                "snapshot refused: this host's GPU, or its driver, cannot give a resumed VM its \
+                 GPU memory again at the addresses its guest holds"
+            );
+            super::Error::HostResources
+        })
+    }
+
     /// Whether a context holds a block.
     pub(crate) fn holds_blocks(&self) -> bool {
         !self.inner.state.lock().held.is_empty()
     }
 
-    /// Restores Private blocks at their exact Vulkan BDAs and uploads saved VRAM contents.
-    pub(crate) fn import_snapshot(&self, snap: &PrivateBlocksSnapshot) -> Result<(), super::Error> {
+    /// Restores Private blocks at their exact Vulkan BDAs; [`Self::restore_bytes`] gives them their
+    /// bytes. `identity` is the saving source's ([`BlockSource::replay_identity`]).
+    pub(crate) fn import_snapshot(
+        &self,
+        snap: &PrivateBlocksSnapshot,
+        identity: &[u8],
+    ) -> Result<(), super::Error> {
         // On a source that gives blocks, a block with no capture would come back at another GPU
         // address than the one the guest's objects hold: refused before any block is taken.
         if self.inner.source.is_some()
@@ -589,7 +611,8 @@ impl PrivateBlocks {
             );
             return Err(super::Error::InvalidArgument);
         }
-        let mut taken = self.inner.source.clone().map(super::Replayed::new);
+        let mut taken = (self.inner.source.clone())
+            .map(|source| super::Replayed::new(source, identity));
         let mut restored = Vec::with_capacity(snap.blocks.len());
         for b in &snap.blocks {
             let block_id = match &mut taken {
@@ -945,6 +968,9 @@ mod tests {
     /// The length of the takes a [`Source`] holds while its gate is shut: 16 MiB.
     const GATED: u64 = 16 << 20;
 
+    /// The identity the tests' loads give, which a [`Source`] expects.
+    const IDENTITY: &[u8] = b"the test source";
+
     /// The worker's thread's name.
     const WORKER: &str = "reims-vgpu.graphics-private-take";
 
@@ -1038,7 +1064,9 @@ mod tests {
         fn take_block_replayed(
             &self,
             cap: super::super::BlockCapture,
+            identity: &[u8],
         ) -> Result<BlockInfo, BlockError> {
+            assert_eq!(identity, IDENTITY);
             let mut left = self.replays.lock();
             *left = left.checked_sub(1).ok_or(BlockError::OutOfMemory)?;
             let mut block = self.take_block(cap.class, cap.len)?;
@@ -1075,7 +1103,7 @@ mod tests {
         *source.replays.lock() = 1;
         let blocks = ledger(Some(Arc::clone(&source)));
         assert_eq!(
-            blocks.import_snapshot(&snap),
+            blocks.import_snapshot(&snap, IDENTITY),
             Err(super::super::Error::HostResources)
         );
         assert_eq!(source.out.lock().len(), 1);
@@ -1083,7 +1111,7 @@ mod tests {
         assert!(!blocks.holds_blocks());
 
         *source.replays.lock() = 2;
-        assert_eq!(blocks.import_snapshot(&snap), Ok(()));
+        assert_eq!(blocks.import_snapshot(&snap, IDENTITY), Ok(()));
         assert_eq!(source.back.lock().len(), 1);
         assert_eq!(blocks.held().len(), 2);
         assert!(blocks.holds_blocks());
@@ -1169,6 +1197,30 @@ mod tests {
         );
     }
 
+    /// A source that takes no block again refuses a snapshot, holding a block or none, with the
+    /// reason in an error line; with no source, the identity is empty.
+    #[test]
+    fn a_snapshot_on_a_source_that_takes_no_block_again_is_refused() {
+        use reims_vgpu_vulkan::core::logging;
+
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&lines);
+        assert!(logging::set_hook(
+            log::LevelFilter::Error,
+            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+        ));
+        let blocks = ledger(Some(Arc::new(Source::default())));
+        let refused = blocks.replay_identity();
+        logging::clear_hook();
+        assert_eq!(refused, Err(super::super::Error::HostResources));
+        let lines = lines.lock().clone();
+        assert!(
+            (lines.iter()).any(|line| line.starts_with("snapshot refused: this host's GPU")),
+            "{lines:?}"
+        );
+        assert_eq!(ledger(None).replay_identity(), Ok(Vec::new()));
+    }
+
     /// A load of a block with no capture is refused before any block is taken from the source;
     /// with no source, a block is addresses alone, which the load keeps.
     #[test]
@@ -1187,11 +1239,11 @@ mod tests {
             }],
         };
         assert_eq!(
-            blocks.import_snapshot(&snap),
+            blocks.import_snapshot(&snap, IDENTITY),
             Err(super::super::Error::InvalidArgument)
         );
         assert!(source.out.lock().is_empty());
-        assert_eq!(ledger(None).import_snapshot(&snap), Ok(()));
+        assert_eq!(ledger(None).import_snapshot(&snap, IDENTITY), Ok(()));
     }
 
     /// With no source, a take is the host's pick in the Private range, its length rounded up to

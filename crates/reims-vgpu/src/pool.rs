@@ -379,23 +379,26 @@ pub struct PoolSnapshot {
 
 /// The blocks a snapshot's load took again so far: given back to their source where it goes before
 /// [`Self::keep`], a load that failed part way.
-struct Replayed {
+struct Replayed<'a> {
     source: Arc<dyn BlockSource>,
+    /// The saving source's ([`BlockSource::replay_identity`]).
+    identity: &'a [u8],
     blocks: Vec<BlockId>,
 }
 
-impl Replayed {
-    /// None taken, from `source`.
-    fn new(source: Arc<dyn BlockSource>) -> Self {
+impl<'a> Replayed<'a> {
+    /// None taken, from `source`, of captures the source of `identity` gave.
+    fn new(source: Arc<dyn BlockSource>, identity: &'a [u8]) -> Self {
         Replayed {
             source,
+            identity,
             blocks: Vec::new(),
         }
     }
 
     /// The block of `capture`, taken again at its GPU address.
     fn take(&mut self, capture: BlockCapture) -> Result<BlockInfo, Error> {
-        let block = (self.source.take_block_replayed(capture)).map_err(|e| {
+        let block = (self.source.take_block_replayed(capture, self.identity)).map_err(|e| {
             log::error!(
                 "snapshot load refused: the block at GPU address {:#x} was not taken again: {e:?}",
                 capture.gpu_address
@@ -412,7 +415,7 @@ impl Replayed {
     }
 }
 
-impl Drop for Replayed {
+impl Drop for Replayed<'_> {
     fn drop(&mut self) {
         for block in self.blocks.drain(..) {
             if let Err(e) = self.source.release_block(block) {
@@ -433,13 +436,26 @@ pub trait BlockSource: Send + Sync {
     /// freed.
     fn release_block(&self, block: BlockId) -> Result<(), BlockError>;
 
+    /// The bytes that name what this source's captures ([`Self::capture_block`]) mean something
+    /// to, the GPU, its driver and this build: a source whose bytes are the same can take a
+    /// captured block again at its GPU address. `None` where this source takes no block again
+    /// (the GPU's driver cannot, or is not trusted to), whose captures are all `None`.
+    fn replay_identity(&self) -> Option<Vec<u8>> {
+        None
+    }
+
     /// Returns capture/replay metadata for a live block, if supported.
     fn capture_block(&self, _block: BlockId) -> Option<BlockCapture> {
         None
     }
 
-    /// Replays a previously captured block at its exact Vulkan device address.
-    fn take_block_replayed(&self, _cap: BlockCapture) -> Result<BlockInfo, BlockError> {
+    /// Replays a block captured by a source of `identity` ([`Self::replay_identity`]) at its exact
+    /// Vulkan device address, its bytes undefined.
+    fn take_block_replayed(
+        &self,
+        _cap: BlockCapture,
+        _identity: &[u8],
+    ) -> Result<BlockInfo, BlockError> {
         Err(BlockError::OutOfMemory)
     }
 
@@ -1365,7 +1381,12 @@ impl Pool {
     }
 
     /// Restores Shared Pool pieces at their exact GPAs and Vulkan BDAs, and asks host to map them.
-    pub(crate) fn import_snapshot(&self, snap: &PoolSnapshot) -> Result<(), Error> {
+    /// `identity` is the saving source's ([`BlockSource::replay_identity`]).
+    pub(crate) fn import_snapshot(
+        &self,
+        snap: &PoolSnapshot,
+        identity: &[u8],
+    ) -> Result<(), Error> {
         self.quiesce()?;
         let source = {
             let st = self.shared.state.lock();
@@ -1389,7 +1410,7 @@ impl Pool {
             );
             return Err(Error::InvalidArgument);
         }
-        let mut taken = Replayed::new(source);
+        let mut taken = Replayed::new(source, identity);
         let mut restored_pieces: Vec<(u64, BlockInfo)> = Vec::with_capacity(snap.pieces.len());
         for ps in &snap.pieces {
             let Some(cap) = ps.capture else {
