@@ -659,9 +659,11 @@ is its transport:
   the object, each library's bytes once, each texture's contents, and the
   bytes of the blocks that hold the rest. The library refuses the save while
   the guest holds an object a load of this build can't make again as the guest
-  holds it (a video session, an object in memory its app gave back since, a
-  buffer or heap at an address the host can't give again and that something of
-  the guest's may hold, each named with its count); and on a GPU whose driver
+  holds it (a video encode session, a video decode session whose stream has run
+  past 64 MiB since the last picture a decoder can start at, an object in memory
+  its app gave back since, a buffer or heap at an address the host can't give
+  again and that something of the guest's may hold, each named with its count);
+  and on a GPU whose driver
   gives no block of memory again at the GPU address the guest holds (NVIDIA's,
   Mesa's KosmicKrisp and lavapipe). Mesa's driver for Intel gives a block again
   and no import of the guest's RAM (measured on Mesa 26.2.6 with an Iris Xe),
@@ -669,7 +671,10 @@ is its transport:
   refused while something may hold the old one. A save loads on the same GPU,
   driver version and build of the library alone. It refuses the save, too, where
   the guest still waits for an answer or a command buffer's completion a second
-  after the device's work ended, since a snapshot records none. An IOSurface's
+  after the device's work ended, since a snapshot records none. A video that is
+  open for decoding, playing or paused, is saved with the VM: the save holds its
+  stream from the last picture a decoder can start at, and the VM that comes back
+  decodes that again before the video's next picture. An IOSurface's
   bytes are its pages', which the save brings up to date first. A save carries
   which displays are plugged in and BAR 5's scanout rooms, which QEMU migrates
   itself no more than the pool's memory, and loads into a VM with as many displays
