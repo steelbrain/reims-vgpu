@@ -744,6 +744,11 @@ static ENDING: Mutex<Vec<Weak<dyn std::any::Any + Send + Sync>>> = Mutex::new(Ve
 /// threads, objects and GPU work to let go of the GPU device ([`GraphicsDevice::let_go_of_gpu`]).
 pub const LET_GO_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long a snapshot's save or load, and a quiesce for one, waits for the GPU's work under way
+/// before it is refused. A command buffer that waits for an event the guest signals never ends
+/// while the VM is stopped.
+const GPU_IDLE_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// How long the device's reset waits for the decoder's locks its settle takes and for the queue
 /// walks begun before it, which commit their work as they end, from its start; and for the
 /// guest's work committed to the GPU before it with none of that work completing
@@ -2094,8 +2099,21 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         let decoder = control.decoder();
         decoder.flush_workers();
         decoder.flush_all_surface_caches(&control.device);
-        control.device.wait_idle();
-        Ok(())
+        Self::gpu_idle(control, "snapshot refused")
+    }
+
+    /// Waits for the GPU's work under way: refused, with an error line that starts with `what`,
+    /// where it has not ended within [`GPU_IDLE_WITHIN`].
+    fn gpu_idle(control: &GraphicsControl<P>, what: &str) -> Result<(), Error> {
+        if control.device.wait_idle(GPU_IDLE_WITHIN) {
+            return Ok(());
+        }
+        log::error!(
+            target: "reims_vgpu::graphics",
+            "{what}: the GPU's work under way had not ended after {} s, or its device is lost",
+            GPU_IDLE_WITHIN.as_secs()
+        );
+        Err(Error::HostResources)
     }
 
     /// The device's stop of its rings and displays ([`reims_vgpu_graphics::Device::quiesce`]),
@@ -2110,8 +2128,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// Quiesces the graphics device prior to VM RAM & state snapshotting: pauses VBLANK/rings,
     /// drains pending compiles and workers, flushes dirty device-cached IOSurfaces back to Guest
     /// RAM, and waits for GPU idle. Fails (HostResources), with an error line, where the
-    /// device's work under way, ring 0's take and its lanes' jobs, has not ended after 5 s, or
-    /// the pool's takes are still busy after 5 s, leaving the device's quiesce as it found it.
+    /// device's work under way, ring 0's take and its lanes' jobs, has not ended after 5 s, the
+    /// pool's takes are still busy after 5 s, or the GPU's work has not ended after 5 s, leaving
+    /// the device's quiesce as it found it.
     pub fn quiesce(&self) -> Result<(), Error> {
         entry::run(|_| {
             let was_quiesced = self.device.is_quiesced();
@@ -2304,13 +2323,34 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         Err(Error::HostResources)
     }
 
+    /// A load gives the device the snapshot's objects and blocks and takes none away, so one into
+    /// a device that holds any would leave the guest both, or drop a block the source still
+    /// counts as given: refused, with one error line, while it holds an object, registered
+    /// IOSurface pages, a pool piece or a Private block.
+    fn refuse_used(&self, control: &GraphicsControl<P>) -> Result<(), Error> {
+        let (census, pages) = control.decoder().held_for_snapshot();
+        let pool = self.pool.as_ref().is_some_and(Pool::holds_blocks);
+        let private = control.private_blocks.holds_blocks();
+        if census.objects() == 0 && !pages && !pool && !private {
+            return Ok(());
+        }
+        log::error!(
+            target: "reims_vgpu::graphics",
+            "snapshot load refused: a guest already used this device: it holds {} GPU object(s), \
+             registered IOSurface pages: {pages}, pool pieces: {pool}, Private blocks: {private}",
+            census.objects()
+        );
+        Err(Error::HostResources)
+    }
+
     /// Loads a snapshot [`Self::snapshot_save`] wrote into a device made for it in a new host
     /// process: the device's state, the pool's pieces and the Private blocks, each block taken
     /// again at its GPU address and given its bytes, and the records an older snapshot carries
     /// (the `snapshot` module's doc). Bytes that are not a snapshot, a snapshot whose guest's
     /// driver took a feature this device does not offer
     /// ([`reims_vgpu_graphics::Device::snapshot_unoffered`], with one error line naming the
-    /// bits), and a quiesce refused ([`Self::quiesce`]), are refused with the device as it was;
+    /// bits), a device that already holds a guest's objects or blocks (`refuse_used`), and a
+    /// quiesce refused ([`Self::quiesce`]), are refused with the device as it was;
     /// any later refusal leaves it quiesced, and a load that succeeds leaves it running.
     pub fn snapshot_load(&self, data: &[u8]) -> Result<(), Error> {
         entry::run(|_| {
@@ -2330,6 +2370,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 return Err(Error::InvalidArgument);
             }
             let control = self.ending.upgrade().ok_or(Error::HostResources)?;
+            self.refuse_used(&control)?;
 
             // Keep device rings and VBLANK paused until full object table replay finishes.
             // Any error below returns without unquiescing so partial restores never report success.
@@ -2377,7 +2418,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let n_records = records.len();
 
             // The replay's zeroing of new buffers ends first, then the saved bytes are written.
-            control.device.wait_idle();
+            Self::gpu_idle(&control, "snapshot load refused")?;
             if let (Some(pool), Some(ps)) = (&self.pool, &snap.shared_pool) {
                 pool.restore_bytes(ps)?;
             }
@@ -2437,7 +2478,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 snap.live_values.textures.len(),
                 snap.live_values.surface_caches.len(),
             );
-            control.device.wait_idle();
+            Self::gpu_idle(&control, "snapshot load refused")?;
             self.device.unquiesce();
             Ok(())
         })

@@ -183,6 +183,11 @@ impl Default for DeviceModel {
 }
 
 impl GpuDevice<FakePlatform> for Fk<kind::Device> {
+    /// True, but where the test keeps the GPU busy (`World::keep_gpu_busy`).
+    fn wait_idle(&self, _within: std::time::Duration) -> bool {
+        !self.world().gpu_is_busy()
+    }
+
     fn allow_foreign_libraries(&self) {
         fatal(self.act(Policy::Fatal, "allowLibrariesFromOtherPlatforms", vec![]));
     }

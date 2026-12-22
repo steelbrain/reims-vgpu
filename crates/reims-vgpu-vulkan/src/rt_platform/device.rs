@@ -4262,6 +4262,14 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         crate::recorder::rec_done!(recorded_call, recorded_answer);
         recorded_answer
     }
+    /// rt's wait: false, and rt's error logged, where rt refuses it or the device is lost.
+    fn wait_idle(&self, within: std::time::Duration) -> bool {
+        self.rt().wait_idle(within).unwrap_or_else(|error| {
+            log::error!("the wait for the GPU's work to end failed: {error}");
+            false
+        })
+    }
+
     fn event_signaled_value(&self, event: &<RtPlatform as Platform>::Event) -> u64 {
         event.signaled_value()
     }

@@ -2412,6 +2412,73 @@ fn a_snapshot_load_of_a_piece_with_no_capture_is_refused_before_any_block_is_tak
     assert!(pool.live().is_empty());
 }
 
+/// A source that takes `left` more blocks again at their addresses, then refuses: [`HostBlocks`]'
+/// blocks.
+struct Replays {
+    blocks: HostBlocks,
+    left: Mutex<usize>,
+}
+
+impl BlockSource for Replays {
+    fn take_block(&self, class: MemoryClass, len: u64) -> Result<BlockInfo, BlockError> {
+        self.blocks.take_block(class, len)
+    }
+
+    fn release_block(&self, block: BlockId) -> Result<(), BlockError> {
+        self.blocks.release_block(block)
+    }
+
+    fn take_block_replayed(&self, cap: BlockCapture) -> Result<BlockInfo, BlockError> {
+        let mut left = self.left.lock();
+        *left = left.checked_sub(1).ok_or(BlockError::OutOfMemory)?;
+        let mut block = self.blocks.take_block(cap.class, cap.len)?;
+        block.gpu_address = cap.gpu_address;
+        Ok(block)
+    }
+}
+
+/// A load whose second piece's block is not taken again gives the first one's back, asks the host
+/// for no add and leaves the pool empty; with both taken, each piece is asked for at its address
+#[test]
+fn a_snapshot_load_that_fails_part_way_gives_its_blocks_back() {
+    let piece = |n: u64| PoolPieceSnapshot {
+        gpa: BASE + n * BLOCK_LEN,
+        len: BLOCK_LEN,
+        gpu_address: ADDRESSED + n * BLOCK_LEN,
+        capture: Some(BlockCapture {
+            class: MemoryClass::Shared,
+            alloc_len: BLOCK_LEN,
+            offset: 0,
+            len: BLOCK_LEN,
+            gpu_address: ADDRESSED + n * BLOCK_LEN,
+            opaque_buffer_address: 0,
+            opaque_memory_address: 0,
+        }),
+        bytes: vec![0x5a; usize::try_from(BLOCK_LEN).unwrap()],
+    };
+    let snap = PoolSnapshot {
+        serial: 1,
+        pieces: vec![piece(0), piece(1)],
+        carves: Vec::new(),
+    };
+    for (left, loaded) in [(1, Err(Error::HostResources)), (2, Ok(()))] {
+        let host = Arc::new(Host::default());
+        let source = Arc::new(Replays {
+            blocks: HostBlocks::new(),
+            left: Mutex::new(left),
+        });
+        let blocks: Arc<dyn BlockSource> = Arc::clone(&source) as _;
+        let pool =
+            Pool::with_delay(range(64), None, host.pool_host(), LONG, now(), blocks).unwrap();
+        assert!(!pool.holds_blocks());
+        assert_eq!(pool.import_snapshot(&snap), loaded);
+        let held = if loaded.is_ok() { 2 } else { 0 };
+        assert_eq!(source.blocks.counts().0, held);
+        assert_eq!(host.calls().len(), held);
+        assert_eq!(pool.holds_blocks(), loaded.is_ok());
+    }
+}
+
 #[test]
 fn a_quiesce_that_finds_the_pool_still_busy_after_5_s_fails() {
     let host = Arc::new(Host::default());

@@ -647,8 +647,13 @@ pub trait GpuDevice<P: Platform>: Handle {
         desc: &FullComputePipelineDesc<'_, P>,
     ) -> Result<Option<P::ComputePipeline>, NsErrorText>;
 
-    /// Waits for all submitted GPU work on this device to complete without tearing down the device.
-    fn wait_idle(&self) {}
+    /// Waits, at most `within`, until the GPU has completed everything submitted to this device,
+    /// its writes to host memory done, stopping nothing. False where work is still under way then
+    /// (a command buffer that waits for an event the guest has not signalled among it), or where
+    /// the device is lost. True at once on a platform whose work ends as it is submitted.
+    fn wait_idle(&self, _within: std::time::Duration) -> bool {
+        true
+    }
 
     /// Reads the current timeline value of a non-shared `MTLEvent` (0 if unsupported).
     fn event_signaled_value(&self, _event: &P::Event) -> u64 {

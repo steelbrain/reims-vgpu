@@ -377,6 +377,51 @@ pub struct PoolSnapshot {
     pub carves: Vec<PoolCarveSnapshot>,
 }
 
+/// The blocks a snapshot's load took again so far: given back to their source where it goes before
+/// [`Self::keep`], a load that failed part way.
+struct Replayed {
+    source: Arc<dyn BlockSource>,
+    blocks: Vec<BlockId>,
+}
+
+impl Replayed {
+    /// None taken, from `source`.
+    fn new(source: Arc<dyn BlockSource>) -> Self {
+        Replayed {
+            source,
+            blocks: Vec::new(),
+        }
+    }
+
+    /// The block of `capture`, taken again at its GPU address.
+    fn take(&mut self, capture: BlockCapture) -> Result<BlockInfo, Error> {
+        let block = (self.source.take_block_replayed(capture)).map_err(|e| {
+            log::error!(
+                "snapshot load refused: the block at GPU address {:#x} was not taken again: {e:?}",
+                capture.gpu_address
+            );
+            Error::HostResources
+        })?;
+        self.blocks.push(block.id);
+        Ok(block)
+    }
+
+    /// Every block is the load's now.
+    fn keep(mut self) {
+        self.blocks.clear();
+    }
+}
+
+impl Drop for Replayed {
+    fn drop(&mut self) {
+        for block in self.blocks.drain(..) {
+            if let Err(e) = self.source.release_block(block) {
+                log::warn!("snapshot load: the source refused a block back: {e:?}");
+            }
+        }
+    }
+}
+
 /// Where the pool's blocks come from (metal2vulkan-runtime's `Device::take_block` and
 /// `release_block`).
 pub trait BlockSource: Send + Sync {
@@ -1313,6 +1358,12 @@ impl Pool {
         })
     }
 
+    /// Whether it holds any of its source's blocks: a piece's, or one taken and not yet placed.
+    pub(crate) fn holds_blocks(&self) -> bool {
+        let st = self.shared.state.lock();
+        !(st.pieces.is_empty() && st.ahead.is_empty() && st.own.is_empty())
+    }
+
     /// Restores Shared Pool pieces at their exact GPAs and Vulkan BDAs, and asks host to map them.
     pub(crate) fn import_snapshot(&self, snap: &PoolSnapshot) -> Result<(), Error> {
         self.quiesce()?;
@@ -1338,15 +1389,13 @@ impl Pool {
             );
             return Err(Error::InvalidArgument);
         }
-        // First release any pre-existing empty pieces if any (fresh device has none).
+        let mut taken = Replayed::new(source);
         let mut restored_pieces: Vec<(u64, BlockInfo)> = Vec::with_capacity(snap.pieces.len());
         for ps in &snap.pieces {
             let Some(cap) = ps.capture else {
                 return Err(Error::InvalidArgument);
             };
-            let blk = source
-                .take_block_replayed(cap)
-                .map_err(|_| Error::HostResources)?;
+            let blk = taken.take(cap)?;
             let ptr = blk.contents.ok_or(Error::HostResources)?;
             if ps.bytes.len() as u64 != blk.len {
                 return Err(Error::InvalidArgument);
@@ -1356,6 +1405,7 @@ impl Pool {
             }
             restored_pieces.push((ps.gpa, blk));
         }
+        taken.keep();
         {
             let mut st = self.shared.state.lock();
             st.serial = st.serial.max(snap.serial);

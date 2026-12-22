@@ -18806,5 +18806,77 @@ fn a_snapshot_check_is_refused_while_the_guest_holds_an_object_and_stops_nothing
         .filter(|line| line.contains("snapshot refused"))
         .collect();
     assert_eq!(refused.len(), 1, "{lines:?}");
-    assert!(refused[0].contains("1 GPU object"), "{lines:?}");
+    assert!(
+        refused[0].contains("1 GPU object(s) (1 event)"),
+        "{lines:?}"
+    );
+}
+
+/// A quiesce, a snapshot's save and its load are refused, each with one error line, while the
+/// GPU's work does not end, as a command buffer's that waits for an event the stopped guest would
+/// signal does not. The quiesce and the save leave the device running
+#[test]
+fn a_snapshot_is_refused_while_the_gpu_s_work_does_not_end() {
+    use reims_vgpu_vulkan::core::logging;
+
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Error,
+        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+    ));
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, platform) = headless_on(&raised);
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let saved = device.snapshot_save().unwrap();
+    platform.world().keep_gpu_busy(true);
+    let quiesce = device.quiesce();
+    assert!(!device.device.is_quiesced());
+    let save = device.snapshot_save();
+    assert!(!device.device.is_quiesced());
+    let load = device.snapshot_load(&saved);
+    logging::clear_hook();
+    assert_eq!(quiesce, Err(Error::HostResources));
+    assert_eq!(save.err(), Some(Error::HostResources));
+    assert_eq!(load, Err(Error::HostResources));
+    let lines = lines.lock().clone();
+    let refused = |what: &str| {
+        (lines.iter())
+            .filter(|line| line.starts_with(what) && line.contains("the GPU's work"))
+            .count()
+    };
+    assert_eq!(refused("snapshot refused"), 2, "{lines:?}");
+    assert_eq!(refused("snapshot load refused"), 1, "{lines:?}");
+}
+
+/// A snapshot's load is refused, with one error line, into a device whose guest already made an
+/// object, and leaves that device as it was: running, the object still there
+#[test]
+fn a_snapshot_load_is_refused_into_a_device_a_guest_already_used() {
+    use reims_vgpu_vulkan::core::logging;
+
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Error,
+        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+    ));
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, _platform) = headless_on(&raised);
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let saved = device.snapshot_save().unwrap();
+    let mut guest = Guest::new(&device);
+    guest.send(&device, event_create(obj(1, 10)));
+    assert!(eventually(|| device.decoder_object_count() == 1));
+    let refused = device.snapshot_load(&saved);
+    logging::clear_hook();
+    assert_eq!(refused, Err(Error::HostResources));
+    assert!(!device.device.is_quiesced());
+    assert_eq!(device.decoder_object_count(), 1);
+    let lines = lines.lock().clone();
+    let refusals: Vec<&String> = (lines.iter())
+        .filter(|line| line.contains("snapshot load refused"))
+        .collect();
+    assert_eq!(refusals.len(), 1, "{lines:?}");
+    assert!(refusals[0].contains("1 GPU object(s)"), "{lines:?}");
 }

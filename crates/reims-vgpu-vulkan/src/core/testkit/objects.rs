@@ -1076,6 +1076,9 @@ pub struct World {
     /// Whether the surfaces the devices make answer their planes not in place
     /// ([`World::copy_exported_surfaces`]).
     exported_surfaces_copied: AtomicBool,
+    /// Whether the devices' `GpuDevice::wait_idle` finds work that does not end
+    /// ([`World::keep_gpu_busy`]).
+    gpu_busy: AtomicBool,
     /// What the devices' [`GpuDevice::recoveries`] answers ([`World::recover`]).
     ///
     /// [`GpuDevice::recoveries`]: crate::core::platform::device::GpuDevice::recoveries
@@ -1232,6 +1235,7 @@ impl World {
             dma_buf_memory: AtomicBool::new(false),
             exported_surfaces: AtomicBool::new(false),
             exported_surfaces_copied: AtomicBool::new(false),
+            gpu_busy: AtomicBool::new(false),
             recoveries: AtomicU64::new(0),
             linear_rows: AtomicU64::new(0),
             surface_pages: Mutex::new((PagesInPlace::Yes, Vec::new())),
@@ -1535,6 +1539,17 @@ impl World {
     /// first.
     pub fn copy_exported_surfaces(&self, on: bool) {
         self.exported_surfaces_copied.store(on, Ordering::SeqCst);
+    }
+
+    /// Has the devices' `GpuDevice::wait_idle` answer false at once, as where a command buffer
+    /// waits for an event nothing signals; true at first.
+    pub fn keep_gpu_busy(&self, on: bool) {
+        self.gpu_busy.store(on, Ordering::SeqCst);
+    }
+
+    /// Whether the devices' `GpuDevice::wait_idle` answers false ([`World::keep_gpu_busy`]).
+    pub fn gpu_is_busy(&self) -> bool {
+        self.gpu_busy.load(Ordering::SeqCst)
     }
 
     /// Whether the devices' exported surfaces answer their planes not in place

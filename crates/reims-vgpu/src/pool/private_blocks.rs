@@ -570,6 +570,11 @@ impl PrivateBlocks {
         Ok(PrivateBlocksSnapshot { serial, blocks })
     }
 
+    /// Whether a context holds a block.
+    pub(crate) fn holds_blocks(&self) -> bool {
+        !self.inner.state.lock().held.is_empty()
+    }
+
     /// Restores Private blocks at their exact Vulkan BDAs and uploads saved VRAM contents.
     pub(crate) fn import_snapshot(&self, snap: &PrivateBlocksSnapshot) -> Result<(), super::Error> {
         // On a source that gives blocks, a block with no capture would come back at another GPU
@@ -584,20 +589,20 @@ impl PrivateBlocks {
             );
             return Err(super::Error::InvalidArgument);
         }
+        let mut taken = self.inner.source.clone().map(super::Replayed::new);
         let mut restored = Vec::with_capacity(snap.blocks.len());
         for b in &snap.blocks {
-            let block_id = if let Some(src) = &self.inner.source {
-                let Some(cap) = b.capture else {
-                    return Err(super::Error::InvalidArgument);
-                };
-                let info = src
-                    .take_block_replayed(cap)
-                    .map_err(|_| super::Error::HostResources)?;
-                Some(info.id)
-            } else {
-                None
+            let block_id = match &mut taken {
+                Some(taken) => {
+                    let cap = b.capture.ok_or(super::Error::InvalidArgument)?;
+                    Some(taken.take(cap)?.id)
+                }
+                None => None,
             };
             restored.push((b, block_id));
+        }
+        if let Some(taken) = taken {
+            taken.keep();
         }
         let mut st = self.inner.state.lock();
         st.serial = st.serial.max(snap.serial);
@@ -954,6 +959,8 @@ mod tests {
         refuse: std::sync::atomic::AtomicBool,
         gate: Mutex<Gate>,
         changed: Condvar,
+        /// How many more blocks it takes again at their addresses before it refuses.
+        replays: Mutex<usize>,
     }
 
     /// A [`Source`]'s gate: whether it is shut, and how many takes wait at it.
@@ -1028,6 +1035,58 @@ mod tests {
             self.back.lock().push(block);
             Ok(())
         }
+        fn take_block_replayed(
+            &self,
+            cap: super::super::BlockCapture,
+        ) -> Result<BlockInfo, BlockError> {
+            let mut left = self.replays.lock();
+            *left = left.checked_sub(1).ok_or(BlockError::OutOfMemory)?;
+            let mut block = self.take_block(cap.class, cap.len)?;
+            block.gpu_address = cap.gpu_address;
+            Ok(block)
+        }
+    }
+
+    /// A load whose second block is not taken again gives the first one back and holds none; with
+    /// both taken, it holds both.
+    #[test]
+    fn a_snapshot_load_that_fails_part_way_gives_its_blocks_back() {
+        let block = |n: u64| PrivateBlockSnapshot {
+            gpu_address: (1 << 40) + (n << 30),
+            context: 3,
+            len: 0x10_0000,
+            serial: n,
+            capture: Some(super::super::BlockCapture {
+                class: MemoryClass::Private,
+                alloc_len: 0x10_0000,
+                offset: 0,
+                len: 0x10_0000,
+                gpu_address: (1 << 40) + (n << 30),
+                opaque_buffer_address: 0,
+                opaque_memory_address: 0,
+            }),
+            bytes: Vec::new(),
+        };
+        let snap = PrivateBlocksSnapshot {
+            serial: 2,
+            blocks: vec![block(1), block(2)],
+        };
+        let source = Arc::new(Source::default());
+        *source.replays.lock() = 1;
+        let blocks = ledger(Some(Arc::clone(&source)));
+        assert_eq!(
+            blocks.import_snapshot(&snap),
+            Err(super::super::Error::HostResources)
+        );
+        assert_eq!(source.out.lock().len(), 1);
+        assert_eq!(*source.back.lock(), *source.out.lock());
+        assert!(!blocks.holds_blocks());
+
+        *source.replays.lock() = 2;
+        assert_eq!(blocks.import_snapshot(&snap), Ok(()));
+        assert_eq!(source.back.lock().len(), 1);
+        assert_eq!(blocks.held().len(), 2);
+        assert!(blocks.holds_blocks());
     }
 
     /// The tests' monotonic clock: nanoseconds since its first reading.
