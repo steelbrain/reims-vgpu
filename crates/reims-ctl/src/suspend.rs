@@ -53,10 +53,23 @@ const RECORD: &str = "suspended.toml";
 /// The version of the record a suspend writes, and the one a start reads.
 const RECORD_VERSION: u32 = 1;
 
-/// What a user of a suspended VM is told before they rely on it: only the same graphics driver
-/// gives the guest its graphics memory again.
-pub const BEFORE_AN_UPDATE: &str = "Do that before you update this computer's graphics driver: \
-     after an update it can only be booted fresh, and what was unsaved in its open apps is lost";
+/// What a user of the suspended `vm` is told before they rely on it: only the same graphics driver
+/// gives the guest its graphics memory again. Mesa's for AMD cards names itself by its version
+/// alone (measured: `driverUUID` "AMD-MESA-DRV" and `driverVersion` 26.3.2 of the package
+/// 26.3.2-arch3.2), so a distribution's rebuild of one version is still the same; Intel's may
+/// name its build, which any update of the system can change.
+pub fn before_an_update(vm: &Vm) -> String {
+    let amd = matches!(vm.config.gpu.selected(), Ok(Some((0x1002, _))));
+    let what = if amd {
+        "graphics driver"
+    } else {
+        "graphics driver or its system"
+    };
+    format!(
+        "Do that before you update this computer's {what}: after an update it can only be booted \
+         fresh, and what was unsaved in its open apps is lost"
+    )
+}
 
 /// How long QEMU has to answer QMP while it saves or loads: it answers nothing while the device
 /// writes or reads the GPU's memory, gigabytes of it on a slow disk.
@@ -235,7 +248,8 @@ pub fn suspend(
     drop(q);
     runtime::end_saved(vm, pid)?;
     Ok(format!(
-        "{name} is suspended: reims-ctl start {name} brings it back where it was. {BEFORE_AN_UPDATE}."
+        "{name} is suspended: reims-ctl start {name} brings it back where it was. {}.",
+        before_an_update(vm)
     ))
 }
 
@@ -380,7 +394,11 @@ fn save(
     let _ = std::fs::remove_dir_all(&part);
     match q.execute("cont", None) {
         // The device's refusals are whole sentences: "NAME can't be suspended on ...".
-        Ok(_) if why.to_string().starts_with(&format!("{name} can't be suspended")) => {
+        Ok(_)
+            if why
+                .to_string()
+                .starts_with(&format!("{name} can't be suspended")) =>
+        {
             Err(anyhow!("{why}. {name} runs on"))
         }
         Ok(_) => Err(anyhow!("{name} was not suspended, and runs on: {why:#}")),
@@ -428,7 +446,10 @@ fn save_stopped(
         if told.elapsed() >= TELL {
             told = Instant::now();
             if let Some(b) = s["ram"]["transferred"].as_u64() {
-                progress(&format!("saving: {} written", crate::vm::format_mib(b >> 20)));
+                progress(&format!(
+                    "saving: {} written",
+                    crate::vm::format_mib(b >> 20)
+                ));
             }
         }
         std::thread::sleep(LOOK);
@@ -439,8 +460,7 @@ fn save_stopped(
         .collect::<Result<_>>()?;
     let file = std::fs::File::open(&state)?;
     record.state_bytes = file.metadata()?.len();
-    file.sync_all()
-        .context("write the state to the disk")?;
+    file.sync_all().context("write the state to the disk")?;
     let at = part.join(RECORD);
     let mut f = private_file(&at)?;
     std::io::Write::write_all(&mut f, toml::to_string(&record)?.as_bytes())?;

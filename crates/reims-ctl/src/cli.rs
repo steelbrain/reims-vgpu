@@ -98,8 +98,8 @@ pub enum Cmd {
     /// Save a running VM to disk as it is, its open apps with it, and end it: `reims-ctl start`
     /// brings it back where it was
     ///
-    /// Bring it back before you update this computer's graphics driver: after an update it can
-    /// only be booted fresh, and what was unsaved in its open apps is lost.
+    /// Bring it back before you update this computer's graphics driver or its system: after an
+    /// update it can only be booted fresh, and what was unsaved in its open apps is lost.
     #[command(hide = true)]
     Suspend { name: String },
     /// Shut a VM down; if the guest has not shut down when the timeout ends, power it off
@@ -1139,7 +1139,7 @@ pub fn main(cli: Cli) -> Result<i32> {
                     ))
                 {
                     println!("nothing discarded: {name} is still suspended");
-                    return Ok(());
+                    return Ok(0);
                 }
                 crate::suspend::discard(&vm)?;
             }

@@ -1,6 +1,5 @@
 use super::*;
 use crate::testenv::{Env, SocketDir};
-use crate::vm::UsbDevice;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::sync::{Arc, Mutex};
@@ -30,7 +29,9 @@ fn record(vm: &Vm) -> Record {
         version: RECORD_VERSION,
         suspended: "2026-12-22 03:00:00".into(),
         program: vm.dir.join("disk.img"),
-        args: ["-cpu", "Skylake,+invtsc", "-nographic"].map(String::from).to_vec(),
+        args: ["-cpu", "Skylake,+invtsc", "-nographic"]
+            .map(String::from)
+            .to_vec(),
         tsc_frequency: 3_800_000_000,
         headless: true,
         state_bytes: 0,
@@ -294,14 +295,20 @@ fn a_state_is_loaded_once_and_a_failed_load_keeps_it() {
     assert_eq!(fake.said(), ["migrate-incoming", "query-migrate"]);
     assert!(open(&vm).is_ok(), "kept whole");
     let told = kept(&vm, &e);
-    assert!(told.contains(&why) && told.contains("--discard-suspended"), "{told}");
+    assert!(
+        told.contains(&why) && told.contains("--discard-suspended"),
+        "{told}"
+    );
 
     let loads = |tag: &str, runs: bool| {
         let dir = vm.dir.clone();
         Fake::new(tag, move |command, _| match command {
             "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
             "cont" => {
-                assert!(!dir.join(DIR).exists(), "out of reach before the guest runs");
+                assert!(
+                    !dir.join(DIR).exists(),
+                    "out of reach before the guest runs"
+                );
                 (!runs).then(|| Err("no".to_string()))
             }
             _ => None,
@@ -421,9 +428,15 @@ fn the_qemu_a_vm_ran_on_is_kept() {
     std::fs::write(&rom, "rom").unwrap();
     let args = vec![
         "-drive".to_string(),
-        format!("if=pflash,file={}/share/code.fd,readonly=on", root.join("qemu/current").display()),
+        format!(
+            "if=pflash,file={}/share/code.fd,readonly=on",
+            root.join("qemu/current").display()
+        ),
         "-device".to_string(),
-        format!("reims-graphics-pci,id=gfx,romfile={},connected=1", rom.display()),
+        format!(
+            "reims-graphics-pci,id=gfx,romfile={},connected=1",
+            rom.display()
+        ),
         "-pidfile".to_string(),
         format!("{}/qemu.pid", vm.dir.display()),
     ];
@@ -434,7 +447,10 @@ fn the_qemu_a_vm_ran_on_is_kept() {
     assert_eq!(program, kept.join("build/bin/qemu"));
     assert_eq!(
         now[1],
-        format!("if=pflash,file={}/build/share/code.fd,readonly=on", kept.display())
+        format!(
+            "if=pflash,file={}/build/share/code.fd,readonly=on",
+            kept.display()
+        )
     );
     assert_eq!(
         now[3],
@@ -447,8 +463,14 @@ fn the_qemu_a_vm_ran_on_is_kept() {
     std::fs::remove_dir_all(root.join("qemu")).unwrap();
     std::fs::remove_file(&rom).unwrap();
     assert_eq!(std::fs::read(&program).unwrap(), b"qemu");
-    assert_eq!(std::fs::read(kept.join("build/share/link.fd")).unwrap(), b"code");
-    assert_eq!(std::fs::read(kept.join("ReimsGraphics-1.rom")).unwrap(), b"rom");
+    assert_eq!(
+        std::fs::read(kept.join("build/share/link.fd")).unwrap(),
+        b"code"
+    );
+    assert_eq!(
+        std::fs::read(kept.join("ReimsGraphics-1.rom")).unwrap(),
+        b"rom"
+    );
     let again = keep_qemu(&dir, &program, now.clone()).unwrap();
     assert_eq!(again, (program, now));
 }
@@ -479,15 +501,24 @@ fn a_suspend_is_refused_without_room_or_with_a_usb_disk() {
             serial: None,
         };
         let devices = |d: &crate::usb::HostDevice| [d.clone()];
-        assert!(refuse_usb_storage(&vm, &devices(&stick)).is_ok(), "the host's");
-        vm.config.usb = vec![UsbDevice {
+        assert!(
+            refuse_usb_storage(&vm, &devices(&stick)).is_ok(),
+            "the host's"
+        );
+        vm.config.usb = vec![crate::vm::UsbDevice {
             id: "0781:5581".into(),
             port: None,
             name: String::new(),
             serial: None,
         }];
-        let e = format!("{:#}", refuse_usb_storage(&vm, &devices(&stick)).unwrap_err());
-        assert!(e.contains("Stick") && e.contains("--remove 0781:5581"), "{e}");
+        let e = format!(
+            "{:#}",
+            refuse_usb_storage(&vm, &devices(&stick)).unwrap_err()
+        );
+        assert!(
+            e.contains("Stick") && e.contains("--remove 0781:5581"),
+            "{e}"
+        );
         stick.kinds = vec!["keyboard"];
         assert!(refuse_usb_storage(&vm, &devices(&stick)).is_ok());
     }

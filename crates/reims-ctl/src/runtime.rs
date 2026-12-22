@@ -340,7 +340,7 @@ pub fn state_line(vm: &Vm, pid: Option<i32>, full: Option<&DiskFull>) -> String 
             "suspended{}: reims-ctl start {} brings it back where it was. {}",
             crate::suspend::since(vm).map_or(String::new(), |s| format!(" since {s}")),
             vm.name(),
-            crate::suspend::BEFORE_AN_UPDATE
+            crate::suspend::before_an_update(vm)
         ),
         // Its first boot ends at the guest's reset, which QEMU does not trace, so its log alone
         // would say QEMU ended without shutting it down.
