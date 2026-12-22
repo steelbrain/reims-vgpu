@@ -366,13 +366,14 @@ is refused elsewhere (`Translation-SubgroupOperations`): metal2vulkan measured K
 the M3 Max and the UHD 630's Windows driver without it, and RADV, ANV, NVIDIA and lavapipe with
 it.
 
-Among them too, a compute pipeline state whose kernel reads a visible function table through an
-argument buffer is refused on every device, where Metal makes it: nil and an `NSError` at the
-create. A kernel that takes its table at a buffer index is made, and its handles and tables are
-rt's (`rt_platform/function_table.rs`); a table's `allocatedSize` is its words' bytes, 4 for
-each of its two header words and each entry, in pages of 4 KiB (4096 up to 1022 entries), where
-the AMD Radeon Pro 5300M and the Intel UHD Graphics 630 count about 8 bytes an entry
-(`docs/graphics-kext/dgpu-oracle.md` Q29). Render pipelines take no tables: the device
+A compute pipeline state whose kernel calls through a visible function table is made, whether the
+kernel takes its table at a buffer index or from an argument buffer, and its handles and tables are
+rt's (`rt_platform/function_table.rs`). On a host whose Shared memory is not host-coherent, a
+dispatch that reaches a table through an argument buffer alone can read entries from before the
+last set, as nothing flushes them (read from code; every GPU this project tests on has coherent
+Shared memory). A table's `allocatedSize` is its words' bytes, 4 for each of its two header words
+and each entry, in pages of 4 KiB (4096 up to 1022 entries), where the AMD Radeon Pro 5300M and the
+Intel UHD Graphics 630 count about 8 bytes an entry (`docs/graphics-kext/dgpu-oracle.md` Q29). Render pipelines take no tables: the device
 answers `supportsFunctionPointersFromRender` NO, as the two Macs do.
 
 A pipeline create whose driver's create fails after its reply is answered made, where Metal's

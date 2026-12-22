@@ -15,8 +15,9 @@
 //!   refusal of an index past the table), counted under its kind (`rt-refused-ours`), and sets
 //!   none of the entries.
 //! - **Its answers.** `gpuResourceID` is rt's, the device address of the table's words, which the
-//!   guest's argument encoder writes where an argument buffer holds the table; rt refuses the
-//!   state of a kernel that reads a table through an argument buffer (`rt-refused-translation`).
+//!   guest's argument encoder writes where an argument buffer holds the table, and at which a
+//!   kernel that takes its table from the argument buffer reads the words, with or without a
+//!   `useResource:` of it. An ID of 0 is a null table, whose entries call nothing.
 //!   `allocatedSize` is the bytes of the table's words in whole pages of 4 KiB ([`PAGE`]), as the
 //!   guest counts a buffer's, and `resourceOptions` is `Shared` and tracked ([`OPTIONS`]), as
 //!   rt's words are.
@@ -380,5 +381,83 @@ mod tests {
         assert_eq!(words(&outs[1]), expected([mul, add, mul, add]));
         assert_eq!(words(&outs[2]), [0; THREADS]);
         assert_eq!(words(&outs[3]), expected([add, mul, add, add]));
+    }
+
+    /// A kernel that takes its table from an argument buffer (`table_arg_kernel`) calls the
+    /// functions of the table whose resource ID the argument buffer holds, a set after the encoding
+    /// and before the commit among them, and none through an ID of 0. No command binds or declares
+    /// the table, and nothing is counted as refused. (The AMD Radeon Pro 5300M and the Intel UHD
+    /// Graphics 630 call the functions of a table held so and declared with `useResource:`:
+    /// docs/graphics-kext/dgpu-oracle.md Q29.)
+    #[test]
+    fn a_kernel_calls_through_a_table_an_argument_buffer_holds_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let library = device.new_library(TABLES).expect("never a raise");
+        let library = library.expect("a metallib").expect("a library");
+        let function = |name: &str| {
+            let made = library.new_function(on, name).expect("never a raise");
+            made.expect("a function of the library")
+        };
+        let kernel = function("table_arg_kernel");
+        let (add1, mul2) = (function("table_add1"), function("table_mul2"));
+        let refusals = || [RtRefusal::Translation, RtRefusal::Gap].map(|r| counted(r.code()));
+        let before = refusals();
+        let mut desc = FullComputePipelineDesc::new(&kernel);
+        desc.linked.functions = vec![add1.clone_ref(), mul2.clone_ref()];
+        let state = device.new_compute_pipeline_state_full(&desc);
+        let state = state.expect("a compute state").expect("a compute state");
+        let handle = |f: &RtObj<RtFunction>| state.function_handle(f).expect("never a raise");
+        let h_add = handle(&add1).expect("table_add1's handle");
+        let h_mul = handle(&mul2).expect("table_mul2's handle");
+        let table = state.new_visible_function_table(4);
+        let table = table.expect("never a raise").expect("a table");
+        let set = |entries: &[Option<&RtObj<RtFunctionHandle>>], first: u64| {
+            let range = NsRange::new(first, entries.len().to_u64());
+            table.set_functions(entries, range).expect("never a raise");
+        };
+        set(&[Some(&h_add), Some(&h_mul)], 0);
+
+        let buffer = |fill: [u32; THREADS]| {
+            let made = device.new_buffer_of_length(on, (4 * THREADS).to_u64(), 0);
+            let made = made.expect("never a raise").expect("a buffer");
+            // SAFETY: the Shared buffer's contents are mapped, `THREADS` words long.
+            unsafe {
+                let at = made.contents().as_ptr::<u32>();
+                at.copy_from_nonoverlapping(fill.as_ptr(), THREADS);
+            }
+            made
+        };
+        let which = buffer(WHICH);
+        let id = table.gpu_resource_id();
+        let mut words_of_id = [0; THREADS];
+        (words_of_id[0], words_of_id[1]) = (id as u32, (id >> 32) as u32);
+        let (holding, null) = (buffer(words_of_id), buffer([0; THREADS]));
+        let unwritten = [UNWRITTEN.cast_unsigned(); THREADS];
+        let outs = [buffer(unwritten), buffer(unwritten)];
+        let arguments = [Some(&holding), Some(&null)];
+        let bound = [
+            [Some(&which), Some(&outs[0])],
+            [Some(&which), Some(&outs[1])],
+        ];
+        let mut cmds = vec![ComputeCmd::SetComputePipelineState {
+            state: Some(&state),
+        }];
+        for (argument, bound) in arguments.iter().zip(&bound) {
+            cmds.push(ComputeCmd::SetBuffers {
+                buffers: std::slice::from_ref(argument),
+                offsets: &[0],
+                range: NsRange::new(0, 1),
+            });
+            cmds.extend(dispatch(bound));
+        }
+        let status = run(&queue, cmds, || set(&[Some(&h_mul)], 3));
+        assert_eq!(status, CommandBufferStatus::COMPLETED);
+        let (add, mul) = (Some(ADD1), Some(MUL2));
+        assert_eq!(words(&outs[0]), expected([add, mul, None, mul]));
+        assert_eq!(words(&outs[1]), [0; THREADS]);
+        assert_eq!(refusals(), before);
     }
 }
