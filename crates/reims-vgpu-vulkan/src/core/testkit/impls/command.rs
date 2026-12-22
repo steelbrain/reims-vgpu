@@ -52,14 +52,25 @@ fn note_encoder<K: Kind>(cb: &Fk<kind::CommandBuffer>, made: &Option<Fk<K>>) {
 }
 
 impl CommandQueue<FakePlatform> for Fk<kind::CommandQueue> {
+    /// Waits while the queue holds its most command buffers made and not completed, as Metal's
+    /// does, and fails the test where none completes in time ([`QueueRoom`]).
+    ///
+    /// [`QueueRoom`]: super::super::objects::QueueRoom
     fn command_buffer(
         &self,
         on: OnFault,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::CommandBuffer>> {
+        let room = match &self.state().model {
+            Model::Queue(room) => Some(Arc::clone(room)),
+            _ => None,
+        };
         self.make(Policy::On(on), "commandBuffer", vec![], |w| {
-            Some(w.new_obj::<kind::CommandBuffer>(Model::CommandBuffer(
-                CommandBufferModel::default(),
-            )))
+            Some(
+                w.new_obj::<kind::CommandBuffer>(Model::CommandBuffer(CommandBufferModel {
+                    place: room.map(|room| room.place()),
+                    ..CommandBufferModel::default()
+                })),
+            )
         })
     }
 

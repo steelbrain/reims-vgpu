@@ -432,6 +432,64 @@ pub struct CommandBufferModel {
     /// ended, and the Vulkan platform then refuses its next encoder, signal and wait
     /// (`impls::command`).
     pub encoder: Option<Weak<FakeObj>>,
+    /// Its place among those its queue holds ([`QueueRoom`]), given back as it completes or, never
+    /// committed, as it goes; `None` for one no queue made (a split's, a part's).
+    pub place: Option<QueuePlace>,
+}
+
+/// How many command buffers made and not completed a queue holds, and holds at most
+/// (`maxCommandBufferCount`), as Metal's queue and the Vulkan platform's runtime count them.
+#[derive(Debug)]
+pub struct QueueRoom {
+    most: u32,
+    held: Mutex<u32>,
+    freed: Condvar,
+}
+
+/// The longest a queue's `commandBuffer` waits for a place, in real time, before the test fails:
+/// Metal's waits for good, and a test whose code waits for a place only it can give back would
+/// hang.
+const PLACE_WAIT_MOST: std::time::Duration = std::time::Duration::from_secs(5);
+
+impl QueueRoom {
+    /// A queue's room for `most` command buffers.
+    pub(crate) fn new(most: u32) -> Arc<QueueRoom> {
+        Arc::new(QueueRoom {
+            most,
+            held: Mutex::new(0),
+            freed: Condvar::new(),
+        })
+    }
+
+    /// A place, waited for while the queue holds its most, as `commandBuffer` waits.
+    ///
+    /// # Panics
+    ///
+    /// Where none is given back in time ([`PLACE_WAIT_MOST`]).
+    pub(crate) fn place(self: &Arc<QueueRoom>) -> QueuePlace {
+        let mut held = self.held.lock();
+        while *held >= self.most {
+            let waited = self.freed.wait_for(&mut held, PLACE_WAIT_MOST);
+            assert!(
+                !waited.timed_out() || *held < self.most,
+                "commandBuffer waited {PLACE_WAIT_MOST:?} while its queue holds {held} made and \
+                 not completed, its most"
+            );
+        }
+        *held += 1;
+        QueuePlace(Arc::clone(self))
+    }
+}
+
+/// A command buffer's place in its queue's [`QueueRoom`], given back as it is dropped.
+#[derive(Debug)]
+pub struct QueuePlace(Arc<QueueRoom>);
+
+impl Drop for QueuePlace {
+    fn drop(&mut self) {
+        *self.0.held.lock() -= 1;
+        self.0.freed.notify_one();
+    }
 }
 
 impl std::fmt::Debug for CommandBufferModel {
@@ -464,9 +522,11 @@ pub struct LayerModel {
 /// What an object's model holds.
 #[derive(Debug, Default)]
 pub enum Model {
-    /// Nothing (encoders, fences, queues).
+    /// Nothing (fences).
     #[default]
     None,
+    /// A command queue: the command buffers it holds.
+    Queue(Arc<QueueRoom>),
     /// A buffer.
     Buffer(BufferModel),
     /// A texture.
@@ -2339,6 +2399,8 @@ pub fn complete_obj(
         };
         m.status = status;
         m.error = error.clone();
+        // Before its handlers, as the Vulkan platform's runtime gives it back.
+        drop(m.place.take());
         let mut handlers = std::mem::take(&mut m.seen);
         handlers.append(&mut m.handlers);
         (

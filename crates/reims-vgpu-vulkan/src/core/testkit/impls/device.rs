@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use super::super::calllog::Arg;
 use super::super::guest_ram::{PAGE_SIZE, RawRegion};
-use super::super::objects::{DescDeallocator, FAKE_MAX_BYTES, Fk, HeapModel, Model, Space, kind};
+use super::super::objects::{
+    DescDeallocator, FAKE_MAX_BYTES, Fk, HeapModel, Model, QueueRoom, Space, kind,
+};
 use super::super::platform::FakePlatform;
 use super::fatal;
 use super::icb::IcbModel;
@@ -33,6 +35,11 @@ use crate::core::platform::values::{
 };
 use crate::core::platform::{HostRange, Platform, made_again};
 use crate::core::raise::{OnFault, RaiseResult};
+
+/// The model of a queue that holds `most` command buffers.
+fn queue_of(most: u32) -> Model {
+    Model::Queue(QueueRoom::new(most))
+}
 
 /// The name the fake logs and scripts [`GpuDevice::new_command_queue_unshared`] under: no selector
 /// of Metal's names it.
@@ -490,7 +497,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
 
     fn new_command_queue(&self) -> Option<<FakePlatform as Platform>::CommandQueue> {
         fatal(self.make(Policy::Fatal, "newCommandQueue", vec![], |w| {
-            Some(w.new_obj::<kind::CommandQueue>(Model::None))
+            Some(w.new_obj::<kind::CommandQueue>(queue_of(METAL_MAX_COMMAND_BUFFER_COUNT)))
         }))
     }
 
@@ -498,24 +505,24 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     /// queue is `newCommandQueue`'s.
     fn new_command_queue_unshared(&self) -> Option<<FakePlatform as Platform>::CommandQueue> {
         fatal(self.make(Policy::Fatal, UNSHARED_QUEUE, vec![], |w| {
-            Some(w.new_obj::<kind::CommandQueue>(Model::None))
+            Some(w.new_obj::<kind::CommandQueue>(queue_of(METAL_MAX_COMMAND_BUFFER_COUNT)))
         }))
     }
 
-    /// Logged and scripted under [`COUNTED_QUEUE`], with its count, as `NSUInteger`; its queue is
-    /// `newCommandQueue`'s, as the fake's queues hold any number of command buffers.
+    /// Logged and scripted under [`COUNTED_QUEUE`], with its count, as `NSUInteger`, which its
+    /// queue holds at most.
     fn new_command_queue_with_max_command_buffer_count(
         &self,
         max_command_buffer_count: u32,
     ) -> Option<<FakePlatform as Platform>::CommandQueue> {
         let args = vec![Arg::U64(u64::from(max_command_buffer_count))];
         fatal(self.make(Policy::Fatal, COUNTED_QUEUE, args, |w| {
-            Some(w.new_obj::<kind::CommandQueue>(Model::None))
+            Some(w.new_obj::<kind::CommandQueue>(queue_of(max_command_buffer_count)))
         }))
     }
 
-    /// Logged and scripted under [`UNSHARED_QUEUE_WITH_COUNT`], with its count, as `NSUInteger`;
-    /// its queue is `newCommandQueue`'s.
+    /// Logged and scripted under [`UNSHARED_QUEUE_WITH_COUNT`], with its count, as `NSUInteger`,
+    /// which its queue holds at most.
     fn new_command_queue_unshared_with_max_command_buffer_count(
         &self,
         max_command_buffer_count: u32,
@@ -523,7 +530,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         let args = vec![Arg::U64(u64::from(max_command_buffer_count))];
         fatal(
             self.make(Policy::Fatal, UNSHARED_QUEUE_WITH_COUNT, args, |w| {
-                Some(w.new_obj::<kind::CommandQueue>(Model::None))
+                Some(w.new_obj::<kind::CommandQueue>(queue_of(max_command_buffer_count)))
             }),
         )
     }
