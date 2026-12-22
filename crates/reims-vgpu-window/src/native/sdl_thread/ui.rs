@@ -645,7 +645,7 @@ fn list_screens() -> Vec<HostScreen> {
     screens.into_iter().map(|(_, _, s)| s).collect()
 }
 
-/// Screen `id`'s size in pixels, scale, refresh rate (its current mode's,
+/// Screen `id`'s size in pixels ([`screen_pixels`]), scale, refresh rate (its current mode's,
 /// `crate::screens::screen_refresh`) and the rates of its modes of that size
 /// (`crate::screens::screen_rates`), or `None` where SDL gives no current mode. On Wayland SDL
 /// lists its modes at the current rate alone (SDL 3.4.22's `handle_wl_output_mode` keeps only the
@@ -659,8 +659,9 @@ pub(crate) fn host_screen(id: SDL_DisplayID) -> Option<HostScreen> {
     let content = unsafe { SDL_GetDisplayContentScale(id) };
     let density = f64::from(mode.pixel_density);
     let scale = crate::sdl::units::pixels_per_point(density, content);
-    let pixels = (mode_pixels(mode.w, density), mode_pixels(mode.h, density));
+    let current = (mode_pixels(mode.w, density), mode_pixels(mode.h, density));
     let mut fullscreen = Vec::new();
+    let mut unscaled = Vec::new();
     let mut count = 0;
     // SAFETY: as above; the list is SDL's to free.
     let modes = unsafe { SDL_GetFullscreenDisplayModes(id, &mut count) };
@@ -673,11 +674,15 @@ pub(crate) fn host_screen(id: SDL_DisplayID) -> Option<HostScreen> {
                 let density = f64::from(m.pixel_density);
                 let size = (mode_pixels(m.w, density), mode_pixels(m.h, density));
                 fullscreen.push((size, f64::from(m.refresh_rate)));
+                if density <= 1.0 {
+                    unscaled.push(size);
+                }
             }
         }
         // SAFETY: the list is SDL's allocation.
         unsafe { SDL_free(modes.cast()) };
     }
+    let pixels = screen_pixels(current, density, unscaled);
     Some(HostScreen {
         id: id.0,
         pixels,
@@ -691,6 +696,28 @@ pub(crate) fn host_screen(id: SDL_DisplayID) -> Option<HostScreen> {
     })
 }
 
+/// The pixels of a screen whose current mode SDL gives as `current` pixels at `density` pixels a
+/// point, among `unscaled`, the sizes of its full-screen modes of 1 pixel a point. On Wayland a
+/// scaled screen's current mode is whole points, so `current`, those points at the density, can
+/// pass the screen's own pixels or fall short of them: a 2560 × 1440 screen at 1.5 that its
+/// compositor makes 1706 × 960 points reads 2560 × 1441. SDL lists the screen's own mode too,
+/// unscaled, and every other unscaled mode smaller (SDL 3.4.22's `handle_wl_output_done` and
+/// `AddEmulatedModes`, which take the density from the widths, so the width is exact; read from
+/// its code). So the screen is the largest of `unscaled`, where that is as wide as `current` and
+/// within three points of its height, more than whole points move it; else `current`, as for a
+/// screen that is not scaled.
+fn screen_pixels(current: (u32, u32), density: f64, unscaled: Vec<(u32, u32)>) -> (u32, u32) {
+    if density <= 1.0 {
+        return current;
+    }
+    let area = |&(w, h): &(u32, u32)| u64::from(w) * u64::from(h);
+    unscaled
+        .into_iter()
+        .max_by_key(area)
+        .filter(|own| own.0 == current.0 && f64::from(own.1.abs_diff(current.1)) <= 3.0 * density)
+        .unwrap_or(current)
+}
+
 /// The pixels of a side of an SDL display mode, `points` long at `density` pixels per point
 /// (SDL's points are pixels where the density is 1 or less).
 fn mode_pixels(points: i32, density: f64) -> u32 {
@@ -700,6 +727,51 @@ fn mode_pixels(points: i32, density: f64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A scaled Wayland screen's size is its own mode's, which SDL lists unscaled, not its whole
+    /// points at the density: a 2560 × 1440 screen at 1.25, 1.5 and 1.75, in the points of a
+    /// compositor that drops a part of a point and of one that rounds it, and a turned one
+    #[test]
+    fn a_scaled_screen_is_the_size_of_its_own_mode() {
+        // As SDL makes the current mode: the points each way, the density from the widths.
+        let read = |own: (u32, u32), points: (i32, i32)| {
+            let density = f64::from((f64::from(own.0) / f64::from(points.0)) as f32);
+            let current = (
+                mode_pixels(points.0, density),
+                mode_pixels(points.1, density),
+            );
+            // Its own mode, then the smaller ones SDL emulates, one of them as wide.
+            let listed = vec![own, (own.0, own.1 - 90), (1920, 1080), (1280, 720)];
+            (current, screen_pixels(current, density, listed))
+        };
+        let own = (2560, 1440);
+        assert_eq!(read(own, (2048, 1152)), (own, own));
+        assert_eq!(read(own, (1706, 960)), ((2560, 1441), own));
+        assert_eq!(read(own, (1707, 960)), (own, own));
+        assert_eq!(read(own, (1462, 822)), ((2560, 1439), own));
+        assert_eq!(read(own, (1463, 823)), (own, own));
+        assert_eq!(
+            read((1440, 2560), (960, 1706)),
+            ((1440, 2559), (1440, 2560))
+        );
+        assert_eq!(read((3840, 2160), (1829, 1029)).1, (3840, 2160));
+    }
+
+    /// Where SDL lists no unscaled mode of the screen's width, or only one of another height, as
+    /// where the compositor scales whole pixels alone, and on a screen that is not scaled, the
+    /// size is the current mode's
+    #[test]
+    fn a_screen_whose_own_mode_sdl_does_not_list_is_its_current_mode_s_size() {
+        let at = (2560, 1441);
+        assert_eq!(screen_pixels(at, 1.5, vec![]), at);
+        assert_eq!(screen_pixels(at, 1.5, vec![(1920, 1080)]), at);
+        assert_eq!(screen_pixels(at, 1.5, vec![(2560, 1600), (1920, 1080)]), at);
+        assert_eq!(screen_pixels(at, 1.5, vec![(3840, 2160), (2560, 1440)]), at);
+        assert_eq!(
+            screen_pixels((2560, 1440), 1.0, vec![(3840, 2160)]),
+            (2560, 1440)
+        );
+    }
 
     /// Where the session has neither a Wayland compositor nor an X server, SDL's video does not
     /// start: SDL's own pick there, its KMS/DRM driver, opened a window that stayed empty, read

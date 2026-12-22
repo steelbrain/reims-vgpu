@@ -329,6 +329,8 @@ mod tests {
         // A size the panel does not list, at a rate it lists at another.
         assert_eq!(rates_of(&[laptop_edp()], (1920, 1200), 60.0), None);
         assert_eq!(rates_of(&[laptop_edp()], (3840, 2400), 144.0), None);
+        // A size a row off the panel's is another size.
+        assert_eq!(rates_of(&[laptop_edp()], (3840, 2401), 120.0), None);
         // A 1080i mode, as CEA-861 times it, asked at the rate its read gives it.
         let interlaced = modes(&[(1920, 1080, 2200, 1125, 74250, INTERLACE | 5)]);
         let hz = interlaced[0].hz;
