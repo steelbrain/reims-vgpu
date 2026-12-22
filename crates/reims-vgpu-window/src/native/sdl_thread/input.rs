@@ -26,7 +26,9 @@
 //!   callbacks take it. Where the guest's own devices take scrolling
 //!   ([`crate::PointerMotion::scrolled`]), it goes to them instead: an event in whole lines as
 //!   its notches, one in parts of a line (a touchpad's) as its distance, at the same
-//!   [`crate::scroll::POINTS_PER_LINE`].
+//!   [`crate::scroll::POINTS_PER_LINE`]. Its notches glide there while no modifier is held, but
+//!   for one right after a precise device's scrolling ([`PRECISE_NS`]); a key or a button down
+//!   ends the glide.
 //! - **Keys** by position ([`super::keymap`]), one down and one up each: the host's repeats are
 //!   dropped, since the guest repeats a held key itself. With no menu of the host's to drive,
 //!   every key goes to the guest while the window has the keyboard, and the window holds the
@@ -83,13 +85,13 @@ use std::sync::Arc;
 use super::super::HOST_OS;
 use crate::beyond::{Back, Beyond, Hold, point_of};
 use crate::config::{
-    BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, PointerBeyond,
-    PointerMotion, ScrollEvent, WindowCallbacks,
+    BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, GuestScroll,
+    PointerBeyond, PointerMotion, ScrollEvent, WindowCallbacks,
 };
 use crate::game::Game;
 use crate::geometry::{self, Rect};
 use crate::grab::{self, Grab};
-use crate::keys::{KeyEvent, KeyState};
+use crate::keys::{KeyEvent, KeyState, Modifiers};
 use crate::scroll::POINTS_PER_LINE;
 
 /// What the window knows when an event reaches it.
@@ -146,7 +148,14 @@ pub(crate) struct Wheel {
     pub(crate) lines: (f32, f32),
     /// SDL reports the deltas flipped (natural scrolling on).
     pub(crate) flipped: bool,
+    /// The event's time, in ns (`timestamp`).
+    pub(crate) at: u64,
 }
+
+/// How long after an event in parts of a line one in whole lines may still be the same precise
+/// device's, in ns: a touchpad's moves come far closer together, and a hand takes longer from it
+/// to a wheel.
+const PRECISE_NS: u64 = 100_000_000;
 
 /// The `BUTTON_*` bit of SDL's button `button` (`SDL_BUTTON_LEFT` 1 to `SDL_BUTTON_X2` 5), 0 for
 /// any other.
@@ -213,6 +222,8 @@ pub(crate) struct Input {
     motion: Option<Arc<dyn PointerMotion>>,
     /// Whether the locked pointer drives it.
     game: Game,
+    /// When the last wheel event in parts of a line came, in ns.
+    precise_at: Option<u64>,
     /// A close's question is open over the window: nothing reaches the guest (the module doc).
     question: bool,
     /// Whether a drag that went past the edge and ended over another display keeps the pointer
@@ -458,6 +469,7 @@ impl Input {
         if self.question {
             return;
         }
+        self.end_glide();
         if self.game.press(self.motion.as_deref(), bit) {
             return;
         }
@@ -517,6 +529,13 @@ impl Input {
         }
     }
 
+    /// A key or a button went down: what the guest glides of the wheel's notches ends.
+    fn end_glide(&self) {
+        if let Some(motion) = &self.motion {
+            motion.end_glide();
+        }
+    }
+
     /// The wheel turned (the module doc).
     pub(crate) fn wheel(&mut self, wheel: Wheel, at: &At) {
         if self.question {
@@ -554,11 +573,23 @@ impl Input {
         }
         // Lines in parts are a precise device's (a touchpad's); whole lines, a wheel's notches.
         let precise = lines.0.fract() != 0.0 || lines.1.fract() != 0.0;
-        let delta = if precise { smooth } else { notches };
+        let swiping = self
+            .precise_at
+            .is_some_and(|then| wheel.at.saturating_sub(then) < PRECISE_NS);
+        if precise {
+            self.precise_at = Some(wheel.at);
+        }
+        // A notch stays whole with a modifier held, where it may mean something else than
+        // scrolling (a zoom), and among a touchpad's parts, which are no wheel's turning.
+        let scroll = GuestScroll {
+            delta: if precise { smooth } else { notches },
+            precise,
+            glide: !precise && !swiping && self.keys.held_modifiers() == Modifiers::default(),
+        };
         if !self
             .motion
             .as_ref()
-            .is_some_and(|motion| motion.scrolled(delta, precise))
+            .is_some_and(|motion| motion.scrolled(scroll))
         {
             self.out.push(ToHost::Wheel { notches, smooth });
         }
@@ -583,6 +614,7 @@ impl Input {
             };
         }
         if let Some(event) = self.keys.key_down(usage, repeat) {
+            self.end_glide();
             self.out.push(ToHost::Key(event));
         }
         if self
@@ -1231,6 +1263,7 @@ mod tests {
                 notches: (0, 1),
                 lines: (0.0, 1.0),
                 flipped: false,
+                at: 0,
             },
             &at((30.0, 30.0)),
         );
@@ -1256,12 +1289,14 @@ mod tests {
             notches: (0, 1),
             lines: (0.0, 1.0),
             flipped: false,
+            at: 0,
         };
         input.wheel(up, &at((10.0, 10.0)));
         let flipped_right = Wheel {
             notches: (-2, 0),
             lines: (-2.0, 0.0),
             flipped: true,
+            at: 0,
         };
         input.wheel(flipped_right, &at((10.0, 10.0)));
         input.wheel(up, &at((150.0, 10.0)));
@@ -1281,16 +1316,104 @@ mod tests {
         );
     }
 
+    /// A wheel's notches, as the guest's own devices get them.
+    fn notches(delta: (i32, i32), glide: bool) -> GuestScroll {
+        GuestScroll {
+            delta,
+            glide,
+            ..GuestScroll::default()
+        }
+    }
+
+    /// A touchpad's distance, as the guest's own devices get it.
+    fn fine(delta: (i32, i32)) -> GuestScroll {
+        GuestScroll {
+            delta,
+            precise: true,
+            ..GuestScroll::default()
+        }
+    }
+
+    /// A wheel's notch turned with a modifier key held stays whole, as apps count it (a zoom),
+    /// and glides again once the key is up; each key and button that goes down ends what glides,
+    /// a key's repeat and a key or a button that comes up do not
+    #[test]
+    fn a_modifier_keeps_a_notch_whole_and_a_press_ends_a_glide() {
+        let up = Wheel {
+            notches: (0, 1),
+            lines: (0.0, 1.0),
+            flipped: false,
+            at: 0,
+        };
+        let over = at((10.0, 10.0));
+        let mouse = Arc::new(Mouse::scrolling());
+        let ended = || mouse.ended.load(std::sync::atomic::Ordering::Relaxed);
+        let mut input = Input::with_links(None, Some(Arc::clone(&mouse) as Arc<dyn PointerMotion>));
+        input.focus_gained();
+        // Left Control, Shift, Option and Command.
+        for (n, modifier) in (0xe0..=0xe3).enumerate() {
+            input.key(modifier, true, false);
+            assert_eq!(ended() as usize, n + 1, "a key down ends the glide");
+            input.key(modifier, true, true);
+            input.wheel(up, &over);
+            input.key(modifier, false, false);
+            input.wheel(up, &over);
+            assert_eq!(ended() as usize, n + 1, "a repeat, a turn and an up do not");
+        }
+        assert_eq!(
+            mouse.take_scrolled(),
+            [notches((1, 0), false), notches((1, 0), true)].repeat(4)
+        );
+        input.button_down(BUTTON_LEFT, &over);
+        assert_eq!(ended(), 5);
+        input.button_up(BUTTON_LEFT, &over);
+        assert_eq!(ended(), 5);
+    }
+
+    /// A whole line among a touchpad's parts is a whole notch, which does not glide; once the parts
+    /// are over, a wheel's, which does
+    #[test]
+    fn whole_lines_among_a_touchpad_s_parts_do_not_glide() {
+        let up = |lines: f32, at_ms: u64| Wheel {
+            notches: (0, lines as i32),
+            lines: (0.0, lines),
+            flipped: false,
+            at: at_ms * 1_000_000,
+        };
+        let mouse = Arc::new(Mouse::scrolling());
+        let mut input = Input::with_links(None, Some(Arc::clone(&mouse) as Arc<dyn PointerMotion>));
+        for wheel in [
+            up(1.0, 0),
+            up(0.5, 5000),
+            up(2.0, 5010),
+            up(1.0, 5095),
+            up(1.0, 5105),
+        ] {
+            input.wheel(wheel, &at((10.0, 10.0)));
+        }
+        assert_eq!(
+            mouse.take_scrolled(),
+            vec![
+                notches((1, 0), true),
+                fine((1280, 0)),
+                notches((2, 0), false),
+                notches((1, 0), false),
+                notches((1, 0), true),
+            ]
+        );
+    }
+
     /// Where the guest's own devices take scrolling, the wheel goes to them and the host hears
-    /// none of it, after the pointer's position: whole lines as their notches, lines in parts (a
-    /// touchpad's) as their distance, at 10 points a line, up and left in the device's own
-    /// direction; a guest whose devices do not take it leaves it to the host
+    /// none of it, after the pointer's position: whole lines as their notches, which glide, lines
+    /// in parts (a touchpad's) as their distance, at 10 points a line, up and left in the device's
+    /// own direction; a guest whose devices do not take it leaves it to the host
     #[test]
     fn the_guest_s_own_devices_take_the_wheel_where_they_scroll() {
         let wheel = |notches, lines, flipped| Wheel {
             notches,
             lines,
             flipped,
+            at: 0,
         };
         let mouse = Arc::new(Mouse::scrolling());
         let mut input = Input::with_links(None, Some(Arc::clone(&mouse) as Arc<dyn PointerMotion>));
@@ -1303,10 +1426,10 @@ mod tests {
         assert_eq!(
             mouse.take_scrolled(),
             vec![
-                ((1, 0), false),
-                ((0, -2), false),
-                ((-1280, -640), true),
-                ((-3520, 0), true),
+                notches((1, 0), true),
+                notches((0, -2), true),
+                fine((-1280, -640)),
+                fine((-3520, 0)),
             ]
         );
         let mouse = Arc::new(Mouse::default());
@@ -1423,6 +1546,7 @@ mod tests {
                 notches: (0, 1),
                 lines: (0.0, 1.0),
                 flipped: false,
+                at: 0,
             },
             &at((99.9, 25.0)),
         );
@@ -1666,6 +1790,7 @@ mod tests {
                 notches: (0, 1),
                 lines: (0.0, 1.0),
                 flipped: false,
+                at: 0,
             },
             &at((60.0, 30.0)),
         );
@@ -1727,6 +1852,7 @@ mod tests {
                 notches: (0, 2),
                 lines: (0.0, 2.0),
                 flipped: true,
+                at: 0,
             },
             &at((99.0, 10.0)),
         );

@@ -328,6 +328,7 @@ include = [
     "RgfxScissorRectElem",
     "RgfxScroll",
     "RgfxScrollDevices",
+    "RgfxScrollStep",
     "RgfxSetCursor",
     "RgfxSetDisplayPower",
     "RgfxSetDisplayRate",

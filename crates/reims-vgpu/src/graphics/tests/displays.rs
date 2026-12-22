@@ -3,7 +3,7 @@
 //! window's pointer driving the guest's own mouse (`POINTER_MOTION`).
 
 use reims_vgpu_graphics::Spot;
-use reims_vgpu_window::Landed;
+use reims_vgpu_window::{GuestScroll, Landed};
 
 use super::*;
 
@@ -568,7 +568,8 @@ fn a_drag_s_end_past_the_shared_edge_puts_the_host_s_pointer_on_the_guest_s_curs
 /// device gives the guest's mouse ([`crate::window::give_motion`]), one with a pointer callback,
 /// is told how long the guest has hidden its cursor, and its motion reaches a guest that took
 /// `POINTER_MOTION` as the event, and its scrolling a guest that named its devices that scroll as
-/// `SCROLL`; a window with no pointer callback is given no mouse
+/// `SCROLL`, or as `SCROLL_STEP` where they glide; a window with no pointer
+/// callback is given no mouse
 #[test]
 fn a_window_s_device_offers_pointer_motion_and_drives_the_guest_s_mouse() {
     let offers = |device: &GraphicsDevice<FakePlatform>| {
@@ -631,8 +632,18 @@ fn a_window_s_device_offers_pointer_motion_and_drives_the_guest_s_mouse() {
     carried(&device, &mut guest, move_cursor(0, 10, 10));
     assert_eq!(mouse.hidden_for(), None, "shown again");
     // The guest's devices that scroll take the window's scrolling, sideways to the right.
-    assert!(!mouse.scrolled((1, 2), false), "no devices named");
-    let devices = RgfxScrollDevices {
+    let turned = |delta| GuestScroll {
+        delta,
+        precise: false,
+        glide: true,
+    };
+    let swiped = |delta| GuestScroll {
+        delta,
+        precise: true,
+        glide: false,
+    };
+    assert!(!mouse.scrolled(turned((1, 2))), "no devices named");
+    let mut devices = RgfxScrollDevices {
         header: RgfxMsgHeader {
             r#type: RGFX_CMD_SCROLL_DEVICES,
             size: 0,
@@ -647,10 +658,26 @@ fn a_window_s_device_offers_pointer_motion_and_drives_the_guest_s_mouse() {
         assert_eq!(s.header.r#type, RGFX_EVT_SCROLL);
         (s.notches_up, s.notches_right, s.fine_up, s.fine_right)
     };
-    assert!(mouse.scrolled((1, 2), false));
+    assert!(mouse.scrolled(turned((1, 2))));
     assert_eq!(scroll(&mut guest), (1, -2, 0, 0));
-    assert!(mouse.scrolled((256, 512), true));
+    assert!(mouse.scrolled(swiped((256, 512))));
     assert_eq!(scroll(&mut guest), (0, 0, 256, -512));
+    devices.devices |= RGFX_SCROLL_DEVICE_GLIDE;
+    carried(&device, &mut guest, devices.as_bytes().to_vec());
+    let step = |guest: &mut Guest| {
+        let s = RgfxScrollStep::read_from_bytes(&guest.event().unwrap()).unwrap();
+        assert_eq!(s.header.r#type, RGFX_EVT_SCROLL_STEP);
+        (
+            (s.notches_up, s.notches_right, s.fine_up, s.fine_right),
+            s.flags,
+        )
+    };
+    assert!(mouse.scrolled(turned((1, 2))));
+    assert_eq!(step(&mut guest), ((1, -2, 0, 0), RGFX_SCROLL_STEP_GLIDE));
+    mouse.end_glide();
+    assert_eq!(step(&mut guest), ((0, 0, 0, 0), RGFX_SCROLL_STEP_END));
+    assert!(mouse.scrolled(swiped((256, 512))));
+    assert_eq!(step(&mut guest), ((0, 0, 256, -512), 0));
 }
 
 /// The modes display 0 lists in `device`'s answer to a `GET_DISPLAYS` (the guest took no

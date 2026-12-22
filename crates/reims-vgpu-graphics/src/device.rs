@@ -1575,13 +1575,90 @@ struct Pointer {
     /// The guest's devices that scroll, as its last `SCROLL_DEVICES` named them
     /// (`RGFX_SCROLL_DEVICE_*`).
     scroll_devices: u32,
-    /// The `SCROLL` not posted yet, posted after the owed motion as it is ([`Shared::scroll`]):
-    /// scrolling joins it.
-    scroll: Option<RgfxScroll>,
+    /// The scrolling not posted yet, oldest first, posted after the owed motion as it is
+    /// ([`Shared::scroll`]).
+    scroll: VecDeque<ScrollStep>,
+    /// Until when the last notches may still glide in the guest, on the device's clock: none once
+    /// their end is sent ([`Shared::end_glide`]).
+    glides_until: Option<u64>,
     /// A precise device's distance, up and right in 1/256 point, not yet a notch, for a guest
     /// with no precise device ([`FINE_PER_NOTCH`]).
     fine_left: (i64, i64),
 }
+
+/// One step of the host's scrolling ([`PointerLink::scroll`]), each distance up, then right.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScrollStep {
+    /// The wheel's notches.
+    pub notches: (i32, i32),
+    /// A precise device's (a trackpad's) distance, in 1/256 point.
+    pub fine: (i32, i32),
+    /// Whether the notches glide in a guest that glides them; else they turn its wheel whole.
+    pub glide: bool,
+    /// Whether what the guest still glides ends before it.
+    pub end: bool,
+}
+
+impl ScrollStep {
+    /// Whether it scrolls no distance.
+    fn scrolls_nothing(&self) -> bool {
+        self.notches == (0, 0) && self.fine == (0, 0)
+    }
+
+    /// Whether `next`'s scrolling may join this step's: not where it ends a glide, nor where one's
+    /// notches glide and the other's are whole.
+    fn takes(&self, next: &ScrollStep) -> bool {
+        !next.end && (self.glide == next.glide || self.notches == (0, 0) || next.notches == (0, 0))
+    }
+
+    /// Joins `next`'s distances to this step's, saturating.
+    fn join(&mut self, next: &ScrollStep) {
+        self.end |= next.end;
+        if next.notches != (0, 0) {
+            self.glide = next.glide;
+        }
+        for (to, by) in [
+            (&mut self.notches.0, next.notches.0),
+            (&mut self.notches.1, next.notches.1),
+            (&mut self.fine.0, next.fine.0),
+            (&mut self.fine.1, next.fine.1),
+        ] {
+            *to = to.saturating_add(by);
+        }
+    }
+}
+
+/// `step` as a [`RgfxScrollStep`].
+fn scroll_step_event(step: &ScrollStep) -> RgfxScrollStep {
+    RgfxScrollStep {
+        header: event_header(RGFX_EVT_SCROLL_STEP),
+        notches_up: step.notches.0,
+        notches_right: step.notches.1,
+        fine_up: step.fine.0,
+        fine_right: step.fine.1,
+        flags: if step.glide {
+            RGFX_SCROLL_STEP_GLIDE
+        } else {
+            0
+        } | if step.end { RGFX_SCROLL_STEP_END } else { 0 },
+        ..RgfxScrollStep::default()
+    }
+}
+
+/// `step`'s distances as a [`RgfxScroll`], for a guest that glides none.
+fn scroll_event(step: &ScrollStep) -> RgfxScroll {
+    RgfxScroll {
+        header: event_header(RGFX_EVT_SCROLL),
+        notches_up: step.notches.0,
+        notches_right: step.notches.1,
+        fine_up: step.fine.0,
+        fine_right: step.fine.1,
+    }
+}
+
+/// How long after a notch that glides a key or a button still ends its glide
+/// ([`PointerLink::end_glide`]): past the longest a guest glides one.
+const GLIDE_NS: u64 = 500_000_000;
 
 /// The distance, in 1/256 point, of a notch counted in a precise device's scrolling for a guest
 /// with no precise device of its own: 10 points, a line of a host that reports lines (SDL's), so
@@ -1852,17 +1929,25 @@ impl PointerLink {
             .is_some_and(|shared| shared.pointer_motion(dx, dy, wheel, buttons))
     }
 
-    /// The host's wheel turned `delta` notches (up, right), or, where `precise`, its precise
-    /// device scrolled `delta` (up, right, in 1/256 point): where the guest's devices take
-    /// scrolling (`SCROLL_DEVICES`), it is sent `SCROLL` ([`RgfxScroll`]), a precise device's
-    /// distance as it is where the guest has a precise device, else as the notches in it, one per
-    /// [`FINE_PER_NOTCH`]. Waits for no other thread, as [`Self::motion`]. Whether the guest takes
-    /// it: false, and nothing sent, where its devices do not, it is not started, and once the
-    /// device has ended; the host's own pointing device scrolls then.
-    pub fn scroll(&self, delta: (i32, i32), precise: bool) -> bool {
+    /// The host scrolled by `step`: where the guest's devices take scrolling (`SCROLL_DEVICES`),
+    /// it is sent `SCROLL_STEP` ([`RgfxScrollStep`]) where it glides, else `SCROLL`
+    /// ([`RgfxScroll`]), a precise device's distance as it is where the guest has a precise
+    /// device, else as the notches in it, one per [`FINE_PER_NOTCH`]. Waits for no other thread,
+    /// as [`Self::motion`]. Whether the guest takes it: false, and nothing sent, where its devices
+    /// do not, it is not started, and once the device has ended; the host's own pointing device
+    /// scrolls then.
+    pub fn scroll(&self, step: ScrollStep) -> bool {
         self.shared
             .upgrade()
-            .is_some_and(|shared| shared.scroll(delta, precise))
+            .is_some_and(|shared| shared.scroll(step))
+    }
+
+    /// The person pressed a key or a button: what the guest still glides of a wheel's notches ends
+    /// (`SCROLL_STEP`'s `RGFX_SCROLL_STEP_END`), where they may still glide.
+    pub fn end_glide(&self) {
+        if let Some(shared) = self.shared.upgrade() {
+            shared.end_glide();
+        }
     }
 }
 
@@ -4530,9 +4615,10 @@ impl Shared {
         self.pointer.lock().at(epoch).scroll_devices = devices;
     }
 
-    /// [`PointerLink::scroll`]: the scrolling joins the owed `SCROLL`, which goes out after the
-    /// owed motion. Whether the guest takes it.
-    pub(crate) fn scroll(&self, delta: (i32, i32), precise: bool) -> bool {
+    /// [`PointerLink::scroll`]: the step joins the last owed one where the two are alike, else is
+    /// owed after it, and the owed go out in order after the owed motion. Whether the guest takes
+    /// it.
+    pub(crate) fn scroll(&self, mut step: ScrollStep) -> bool {
         if !self.started() {
             return false;
         }
@@ -4544,33 +4630,53 @@ impl Shared {
             if devices & RGFX_SCROLL_DEVICE_WHEEL == 0 {
                 return false;
             }
-            let fine = precise && devices & RGFX_SCROLL_DEVICE_PRECISE != 0;
-            let (up, right) = if precise && !fine {
-                (
-                    count_notches(&mut pointer.fine_left.0, delta.0),
-                    count_notches(&mut pointer.fine_left.1, delta.1),
-                )
-            } else {
-                delta
-            };
-            if (up, right) == (0, 0) {
+            if devices & RGFX_SCROLL_DEVICE_PRECISE == 0 {
+                let (up, right) = std::mem::take(&mut step.fine);
+                for (notches, left, fine) in [
+                    (&mut step.notches.0, &mut pointer.fine_left.0, up),
+                    (&mut step.notches.1, &mut pointer.fine_left.1, right),
+                ] {
+                    *notches = notches.saturating_add(count_notches(left, fine));
+                }
+            }
+            if devices & RGFX_SCROLL_DEVICE_GLIDE == 0 {
+                (step.glide, step.end) = (false, false);
+            }
+            if step.scrolls_nothing() && !step.end {
                 return true;
             }
-            let owed = pointer.scroll.get_or_insert(RgfxScroll {
-                header: event_header(RGFX_EVT_SCROLL),
-                ..RgfxScroll::default()
-            });
-            let (owed_up, owed_right) = if fine {
-                (&mut owed.fine_up, &mut owed.fine_right)
-            } else {
-                (&mut owed.notches_up, &mut owed.notches_right)
-            };
-            *owed_up = owed_up.saturating_add(up);
-            *owed_right = owed_right.saturating_add(right);
+            if step.end {
+                pointer.glides_until = None;
+            }
+            if step.glide && step.notches != (0, 0) {
+                pointer.glides_until = Some(now_ns().saturating_add(GLIDE_NS));
+            }
+            let full = pointer.scroll.len() >= MOTION_OWED_MAX;
+            match pointer.scroll.back_mut() {
+                Some(last) if full || last.takes(&step) => last.join(&step),
+                _ => pointer.scroll.push_back(step),
+            }
         }
         self.post_motion(epoch, false);
         self.wake_for_pointer();
         true
+    }
+
+    /// [`PointerLink::end_glide`]: a step that ends the glide, where one may still go on.
+    pub(crate) fn end_glide(&self) {
+        let epoch = self.epoch.load(Ordering::Acquire);
+        let glides = self
+            .pointer
+            .lock()
+            .at(epoch)
+            .glides_until
+            .is_some_and(|until| now_ns() < until);
+        if glides {
+            self.scroll(ScrollStep {
+                end: true,
+                ..ScrollStep::default()
+            });
+        }
     }
 
     /// Posts the `POINTER_MOTION`s owed at reset count `epoch`, oldest first, waiting for the
@@ -4614,35 +4720,47 @@ impl Shared {
         }
     }
 
-    /// Posts the `SCROLL` owed at reset count `epoch`, as [`Self::post_motion`] does the motion,
-    /// whose lock its caller holds: what joined it while it was posted stays owed.
+    /// Posts the scrolling owed at reset count `epoch`, oldest first, as [`Self::post_motion`] does
+    /// the motion, whose lock its caller holds: what joined a step while it was posted stays owed.
     fn post_scroll(&self, epoch: u64, wait: bool) {
-        let Some(event) = self.pointer.lock().at(epoch).scroll else {
-            return;
-        };
-        if self.control_handing.load(Ordering::Acquire)
-            || !matches!(
-                self.post_on(&sized(&event), epoch, wait),
-                Post::Done | Post::Dropped
-            )
-        {
-            return;
-        }
-        let mut pointer = self.pointer.lock();
-        let pointer = pointer.at(epoch);
-        if let Some(owed) = &mut pointer.scroll {
-            owed.notches_up = owed.notches_up.saturating_sub(event.notches_up);
-            owed.notches_right = owed.notches_right.saturating_sub(event.notches_right);
-            owed.fine_up = owed.fine_up.saturating_sub(event.fine_up);
-            owed.fine_right = owed.fine_right.saturating_sub(event.fine_right);
-            if (
-                owed.notches_up,
-                owed.notches_right,
-                owed.fine_up,
-                owed.fine_right,
-            ) == (0, 0, 0, 0)
-            {
-                pointer.scroll = None;
+        loop {
+            let (step, glides) = {
+                let mut pointer = self.pointer.lock();
+                let pointer = pointer.at(epoch);
+                let Some(step) = pointer.scroll.front().copied() else {
+                    return;
+                };
+                (step, pointer.scroll_devices & RGFX_SCROLL_DEVICE_GLIDE != 0)
+            };
+            if self.control_handing.load(Ordering::Acquire) {
+                return;
+            }
+            let posted = if glides {
+                self.post_on(&sized(&scroll_step_event(&step)), epoch, wait)
+            } else {
+                self.post_on(&sized(&scroll_event(&step)), epoch, wait)
+            };
+            if !matches!(posted, Post::Done | Post::Dropped) {
+                return;
+            }
+            let mut pointer = self.pointer.lock();
+            let owed = &mut pointer.at(epoch).scroll;
+            let Some(front) = owed.front_mut() else {
+                return;
+            };
+            // Scrolling joined it while it was posted, the only change to the first owed while this
+            // thread posts: the guest has the step as it was, and what joined stays owed.
+            for (left, sent) in [
+                (&mut front.notches.0, step.notches.0),
+                (&mut front.notches.1, step.notches.1),
+                (&mut front.fine.0, step.fine.0),
+                (&mut front.fine.1, step.fine.1),
+            ] {
+                *left = left.saturating_sub(sent);
+            }
+            front.end = false;
+            if front.scrolls_nothing() {
+                owed.pop_front();
             }
         }
     }
@@ -4695,7 +4813,7 @@ impl Shared {
         let epoch = self.epoch.load(Ordering::Acquire);
         let mut pointer = self.pointer.lock();
         let pointer = pointer.at(epoch);
-        pointer.owed.is_some() || !pointer.motion.is_empty() || pointer.scroll.is_some()
+        pointer.owed.is_some() || !pointer.motion.is_empty() || !pointer.scroll.is_empty()
     }
 
     /// After a post of the window's thread: where it left a pointer's event owed, display 0's

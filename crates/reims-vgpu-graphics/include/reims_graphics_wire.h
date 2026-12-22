@@ -2393,6 +2393,11 @@
 // [`RGFX_FEATURE_EXT_RESUMED`]: its VM was suspended and has come back.
 #define RGFX_EVT_RESUMED 265
 
+// Event `SCROLL_STEP` ([`RgfxScrollStep`]), sent in `SCROLL`'s place to a guest whose devices
+// since its last start ([`RGFX_CMD_SCROLL_DEVICES`]) glide ([`RGFX_SCROLL_DEVICE_GLIDE`]): the
+// host's wheel or trackpad scrolled, with whether the wheel's notches glide.
+#define RGFX_EVT_SCROLL_STEP 266
+
 // `COMPLETE`'s status: the command was done.
 #define RGFX_STATUS_OK 0
 
@@ -3341,6 +3346,18 @@
 // [`RgfxScrollDevices`]'s `devices`, beside [`RGFX_SCROLL_DEVICE_WHEEL`]: a precise device of
 // the guest's takes a trackpad's distance ([`RgfxScroll`]'s `fine_up` and `fine_right`).
 #define RGFX_SCROLL_DEVICE_PRECISE (1 << 1)
+
+// [`RgfxScrollDevices`]'s `devices`, beside the wheel: the guest glides a wheel's notches, so its
+// scrolling comes as [`RGFX_EVT_SCROLL_STEP`] and not as [`RGFX_EVT_SCROLL`].
+#define RGFX_SCROLL_DEVICE_GLIDE (1 << 2)
+
+// [`RgfxScrollStep`]'s `flags`: the notches glide, over a few of the guest's frames; without it
+// they turn the guest's wheel whole, at once.
+#define RGFX_SCROLL_STEP_GLIDE (1 << 0)
+
+// [`RgfxScrollStep`]'s `flags`: what still glides ends here, before the step's own scrolling: the
+// person pressed a key or a button.
+#define RGFX_SCROLL_STEP_END (1 << 1)
 
 // [`RgfxPointerOver`]'s `buttons`: the left button held.
 #define RGFX_POINTER_BUTTON_LEFT (1 << 0)
@@ -8593,6 +8610,28 @@ typedef struct {
   // 0.
   uint32_t reserved_14;
 } RgfxScrollDevices;
+
+// `SCROLL_STEP`: [`RgfxScroll`]'s notches and distance, to a guest that glides them
+// ([`RGFX_SCROLL_DEVICE_GLIDE`]), with `flags` (`RGFX_SCROLL_STEP_*`: whether the notches glide,
+// and whether what glides ends). A step that finds the ring held or full waits for the next
+// refresh, and later scrolling joins it, but for a step that ends a glide and for whole notches
+// after gliding ones or the other way round, which wait behind it.
+typedef struct {
+  // [`RGFX_EVT_SCROLL_STEP`], `seqno` 0.
+  RgfxMsgHeader header;
+  // Wheel notches, above 0 up.
+  int32_t notches_up;
+  // Wheel notches, above 0 right.
+  int32_t notches_right;
+  // The precise distance up, in 1/256 point.
+  int32_t fine_up;
+  // The precise distance right, in 1/256 point.
+  int32_t fine_right;
+  // `RGFX_SCROLL_STEP_*` bits.
+  uint32_t flags;
+  // 0.
+  uint32_t reserved_24[3];
+} RgfxScrollStep;
 
 // `SET_CURSOR`: the display's cursor is `height` rows of `width` premultiplied BGRA8 pixels,
 // `width * 4` bytes a row, from `offset` in the region, its hot spot at (`hot_x`, `hot_y`). A

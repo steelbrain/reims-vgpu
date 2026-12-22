@@ -140,15 +140,31 @@ pub trait PointerMotion: Send + Sync {
     /// turned its wheel `wheel` notches up, and holds the `BUTTON_*` `buttons` after it: the
     /// guest's mouse does the same. Whether the guest took it.
     fn moved(&self, by: (i32, i32), wheel: i32, buttons: u32) -> bool;
-    /// The wheel turned `delta` notches (up, left), or, where `precise`, a precise device (a
-    /// trackpad) scrolled `delta` (up, left, in 1/256 point), in a game or not. Where the guest's
-    /// own devices take scrolling (an x86-64 guest's, whose tablet has no sideways wheel: the
-    /// reims-graphics device's `SCROLL`), they scroll, and the host's callbacks hear nothing of
-    /// it. Whether they took it.
-    fn scrolled(&self, delta: (i32, i32), precise: bool) -> bool {
-        let _ = (delta, precise);
+    /// The wheel or a trackpad scrolled, in a game or not. Where the guest's own devices take
+    /// scrolling (an x86-64 guest's, whose tablet has no sideways wheel: the reims-graphics
+    /// device's `SCROLL` and `SCROLL_STEP`), they scroll, and the host's callbacks hear nothing
+    /// of it. Whether they took it.
+    fn scrolled(&self, scroll: GuestScroll) -> bool {
+        let _ = scroll;
         false
     }
+    /// The person pressed a key or a button: what the guest still glides of the wheel's notches
+    /// ([`GuestScroll::glide`]) ends.
+    fn end_glide(&self) {}
+}
+
+/// A scroll for the guest's own devices ([`PointerMotion::scrolled`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GuestScroll {
+    /// `(up, left)`, the device's own direction: the wheel's notches, or, where `precise`, a
+    /// precise device's (a trackpad's) distance in 1/256 point.
+    pub delta: (i32, i32),
+    /// Whether it is a precise device's.
+    pub precise: bool,
+    /// Whether the notches glide, over a few of the guest's frames; else they turn the guest's
+    /// wheel whole, which an app that gives a notch with a modifier key held a meaning of its own
+    /// (a zoom) counts.
+    pub glide: bool,
 }
 
 impl std::fmt::Debug for dyn PointerMotion {

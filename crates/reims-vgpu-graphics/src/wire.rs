@@ -1227,6 +1227,10 @@ pub const RGFX_EVT_STOP_REQUEST: u32 = 0x108;
 /// Event `RESUMED` ([`RgfxResumed`]), sent only to a guest that took
 /// [`RGFX_FEATURE_EXT_RESUMED`]: its VM was suspended and has come back.
 pub const RGFX_EVT_RESUMED: u32 = 0x109;
+/// Event `SCROLL_STEP` ([`RgfxScrollStep`]), sent in `SCROLL`'s place to a guest whose devices
+/// since its last start ([`RGFX_CMD_SCROLL_DEVICES`]) glide ([`RGFX_SCROLL_DEVICE_GLIDE`]): the
+/// host's wheel or trackpad scrolled, with whether the wheel's notches glide.
+pub const RGFX_EVT_SCROLL_STEP: u32 = 0x10a;
 
 /// `COMPLETE`'s status: the command was done.
 pub const RGFX_STATUS_OK: u32 = 0;
@@ -2633,6 +2637,16 @@ pub const RGFX_SCROLL_DEVICE_WHEEL: u32 = 1 << 0;
 /// [`RgfxScrollDevices`]'s `devices`, beside [`RGFX_SCROLL_DEVICE_WHEEL`]: a precise device of
 /// the guest's takes a trackpad's distance ([`RgfxScroll`]'s `fine_up` and `fine_right`).
 pub const RGFX_SCROLL_DEVICE_PRECISE: u32 = 1 << 1;
+/// [`RgfxScrollDevices`]'s `devices`, beside the wheel: the guest glides a wheel's notches, so its
+/// scrolling comes as [`RGFX_EVT_SCROLL_STEP`] and not as [`RGFX_EVT_SCROLL`].
+pub const RGFX_SCROLL_DEVICE_GLIDE: u32 = 1 << 2;
+
+/// [`RgfxScrollStep`]'s `flags`: the notches glide, over a few of the guest's frames; without it
+/// they turn the guest's wheel whole, at once.
+pub const RGFX_SCROLL_STEP_GLIDE: u32 = 1 << 0;
+/// [`RgfxScrollStep`]'s `flags`: what still glides ends here, before the step's own scrolling: the
+/// person pressed a key or a button.
+pub const RGFX_SCROLL_STEP_END: u32 = 1 << 1;
 
 /// `SCROLL`: the host's wheel turned `notches_up` notches up (away from the person) and
 /// `notches_right` to the right, or its precise device (a trackpad) scrolled `fine_up` up and
@@ -2657,6 +2671,32 @@ pub struct RgfxScroll {
     pub fine_up: i32,
     /// The precise distance right, in 1/256 point.
     pub fine_right: i32,
+}
+
+/// `SCROLL_STEP`: [`RgfxScroll`]'s notches and distance, to a guest that glides them
+/// ([`RGFX_SCROLL_DEVICE_GLIDE`]), with `flags` (`RGFX_SCROLL_STEP_*`: whether the notches glide,
+/// and whether what glides ends). A step that finds the ring held or full waits for the next
+/// refresh, and later scrolling joins it, but for a step that ends a glide and for whole notches
+/// after gliding ones or the other way round, which wait behind it.
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxScrollStep {
+    /// [`RGFX_EVT_SCROLL_STEP`], `seqno` 0.
+    pub header: RgfxMsgHeader,
+    /// Wheel notches, above 0 up.
+    pub notches_up: i32,
+    /// Wheel notches, above 0 right.
+    pub notches_right: i32,
+    /// The precise distance up, in 1/256 point.
+    pub fine_up: i32,
+    /// The precise distance right, in 1/256 point.
+    pub fine_right: i32,
+    /// `RGFX_SCROLL_STEP_*` bits.
+    pub flags: u32,
+    /// 0.
+    pub reserved_24: [u32; 3],
 }
 
 /// [`RgfxPointerOver`]'s `buttons`: the left button held.
@@ -2732,6 +2772,8 @@ const _: () = {
     assert!(size_of::<RgfxResumed>() == 16);
     assert!(size_of::<RgfxScroll>() == 32);
     assert!(offset_of!(RgfxScroll, fine_up) == 24);
+    assert!(size_of::<RgfxScrollStep>() == 48);
+    assert!(offset_of!(RgfxScrollStep, flags) == 32);
     assert!(size_of::<RgfxDisplayBounds>() == 40);
     assert!(RGFX_CONTROL_RING_DATA_SIZE.is_power_of_two());
     assert!(

@@ -581,6 +581,44 @@ fn scroll_devices(devices: u32) -> Vec<u8> {
     .to_vec()
 }
 
+/// A wheel's notches, up then right.
+fn turned(notches: (i32, i32)) -> ScrollStep {
+    ScrollStep {
+        notches,
+        ..ScrollStep::default()
+    }
+}
+
+/// A precise device's distance, up then right.
+fn swiped(fine: (i32, i32)) -> ScrollStep {
+    ScrollStep {
+        fine,
+        ..ScrollStep::default()
+    }
+}
+
+/// A wheel's notches that glide, up then right.
+fn glides(notches: (i32, i32)) -> ScrollStep {
+    ScrollStep {
+        glide: true,
+        ..turned(notches)
+    }
+}
+
+/// The next event, as a `SCROLL_STEP`: its notches and distance, each up then right, and its flags.
+fn stepped(rig: &mut Rig) -> ((i32, i32, i32, i32), u32) {
+    let s = RgfxScrollStep::read_from_bytes(&rig.event().expect("a SCROLL_STEP")).unwrap();
+    assert_eq!(
+        (s.header.r#type, s.header.size, s.header.seqno),
+        (RGFX_EVT_SCROLL_STEP, 48, 0)
+    );
+    assert_eq!(s.reserved_24, [0; 3]);
+    (
+        (s.notches_up, s.notches_right, s.fine_up, s.fine_right),
+        s.flags,
+    )
+}
+
 /// The next event, as a `SCROLL`: its notches up and right, then its distance up and right.
 fn scrolled(rig: &mut Rig) -> (i32, i32, i32, i32) {
     let s = RgfxScroll::read_from_bytes(&rig.event().expect("a SCROLL")).unwrap();
@@ -600,26 +638,26 @@ fn scrolling_goes_to_the_devices_the_guest_names() {
     let mut rig = motion_rig(1);
     take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
     let link = rig.device.pointer_link();
-    assert!(!link.scroll((1, 0), false), "no devices named");
+    assert!(!link.scroll(turned((1, 0))), "no devices named");
     moved(&mut rig, scroll_devices(RGFX_SCROLL_DEVICE_WHEEL));
-    assert!(link.scroll((2, -3), false));
+    assert!(link.scroll(turned((2, -3))));
     assert_eq!(scrolled(&mut rig), (2, -3, 0, 0));
     moved(
         &mut rig,
         scroll_devices(RGFX_SCROLL_DEVICE_WHEEL | RGFX_SCROLL_DEVICE_PRECISE),
     );
-    assert!(link.scroll((100, -200), true));
+    assert!(link.scroll(swiped((100, -200))));
     assert_eq!(scrolled(&mut rig), (0, 0, 100, -200));
-    assert!(link.scroll((0, 1), false), "a wheel's notch stays a notch");
+    assert!(link.scroll(turned((0, 1))), "a wheel's notch stays a notch");
     assert_eq!(scrolled(&mut rig), (0, 1, 0, 0));
     moved(&mut rig, scroll_devices(0));
-    assert!(!link.scroll((1, 0), false), "none named");
+    assert!(!link.scroll(turned((1, 0))), "none named");
     moved(&mut rig, scroll_devices(RGFX_SCROLL_DEVICE_WHEEL));
     rig.device
         .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
     (rig.produced, rig.consumed, rig.seqno) = (0, 0, 0);
     take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
-    assert!(!link.scroll((1, 0), false), "none named since the reset");
+    assert!(!link.scroll(turned((1, 0))), "none named since the reset");
     assert!(rig.quiet_for(100));
 }
 
@@ -634,21 +672,21 @@ fn a_mouse_alone_gets_a_notch_per_10_points() {
     let link = rig.device.pointer_link();
     assert_eq!(FINE_PER_NOTCH, 2560);
     assert!(
-        link.scroll((1280, -640), true),
+        link.scroll(swiped((1280, -640))),
         "taken, though no notch yet"
     );
     assert!(rig.quiet_for(100), "no notch yet");
-    assert!(link.scroll((1280, -1920), true));
+    assert!(link.scroll(swiped((1280, -1920))));
     assert_eq!(scrolled(&mut rig), (1, -1, 0, 0));
-    assert!(link.scroll((6000, 0), true));
+    assert!(link.scroll(swiped((6000, 0))));
     assert_eq!(scrolled(&mut rig), (2, 0, 0, 0));
     assert!(
-        link.scroll((-1000, 0), true),
+        link.scroll(swiped((-1000, 0))),
         "back the other way: counted afresh"
     );
-    assert!(link.scroll((-1600, 0), true));
+    assert!(link.scroll(swiped((-1600, 0))));
     assert_eq!(scrolled(&mut rig), (-1, 0, 0, 0));
-    assert!(link.scroll((i32::MAX, i32::MIN), true));
+    assert!(link.scroll(swiped((i32::MAX, i32::MIN))));
     assert_eq!(scrolled(&mut rig), (i32::MAX / 2560, i32::MIN / 2560, 0, 0));
 }
 
@@ -672,15 +710,112 @@ fn owed_scrolling_joins_after_the_motion() {
     );
     let link = rig.device.pointer_link();
     assert!(link.motion(1, 2, 0, 0));
-    assert!(link.scroll((1, 2), false));
-    assert!(link.scroll((300, -5), true));
-    assert!(link.scroll((3, 0), false));
-    assert!(link.scroll((i32::MAX, 0), false));
+    assert!(link.scroll(turned((1, 2))));
+    assert!(link.scroll(swiped((300, -5))));
+    assert!(link.scroll(turned((3, 0))));
+    assert!(link.scroll(turned((i32::MAX, 0))));
     for seqno in 3..=count + 2 {
         assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
     }
     rig.refresh();
     assert_eq!(motion(&mut rig), (1, 2, 0, 0));
     assert_eq!(scrolled(&mut rig), (i32::MAX, 2, 300, -5));
+    assert!(rig.quiet_for(100), "nothing more");
+}
+
+/// A guest whose devices glide is sent `SCROLL_STEP`, with whether a wheel's notches glide; one whose
+/// devices do not is sent `SCROLL`
+#[test]
+fn a_guest_that_glides_gets_the_glide() {
+    let mut rig = motion_rig(1);
+    take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
+    let link = rig.device.pointer_link();
+    let both = RGFX_SCROLL_DEVICE_WHEEL | RGFX_SCROLL_DEVICE_PRECISE;
+    moved(&mut rig, scroll_devices(both));
+    assert!(link.scroll(glides((1, -2))));
+    assert_eq!(scrolled(&mut rig), (1, -2, 0, 0));
+    moved(&mut rig, scroll_devices(both | RGFX_SCROLL_DEVICE_GLIDE));
+    assert!(link.scroll(glides((1, -2))));
+    assert_eq!(stepped(&mut rig), ((1, -2, 0, 0), RGFX_SCROLL_STEP_GLIDE));
+    assert!(link.scroll(turned((3, 0))));
+    assert_eq!(stepped(&mut rig), ((3, 0, 0, 0), 0), "whole");
+    assert!(link.scroll(swiped((5, 6))));
+    assert_eq!(stepped(&mut rig), ((0, 0, 5, 6), 0));
+    assert!(link.scroll(ScrollStep::default()));
+    assert!(rig.quiet_for(100), "nothing of nothing");
+}
+
+/// A key or a button ends a glide once, where a notch that glides was sent a moment ago, and
+/// sends nothing after a whole notch, a second time, or to a guest whose devices do not glide
+#[test]
+fn a_press_ends_a_glide_once() {
+    let mut rig = motion_rig(1);
+    take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
+    let link = rig.device.pointer_link();
+    let both = RGFX_SCROLL_DEVICE_WHEEL | RGFX_SCROLL_DEVICE_PRECISE;
+    moved(&mut rig, scroll_devices(both));
+    assert!(link.scroll(glides((1, 0))));
+    assert_eq!(scrolled(&mut rig), (1, 0, 0, 0));
+    link.end_glide();
+    assert!(rig.quiet_for(100), "a guest that glides nothing");
+    moved(&mut rig, scroll_devices(both | RGFX_SCROLL_DEVICE_GLIDE));
+    assert!(link.scroll(turned((1, 0))));
+    assert_eq!(stepped(&mut rig), ((1, 0, 0, 0), 0));
+    link.end_glide();
+    assert!(rig.quiet_for(100), "a whole notch glides nothing");
+    assert!(link.scroll(glides((1, 0))));
+    assert_eq!(stepped(&mut rig), ((1, 0, 0, 0), RGFX_SCROLL_STEP_GLIDE));
+    link.end_glide();
+    link.end_glide();
+    assert_eq!(stepped(&mut rig), ((0, 0, 0, 0), RGFX_SCROLL_STEP_END));
+    assert!(rig.quiet_for(100), "once");
+}
+
+/// Steps that find the ring full are owed in order: scrolling joins the last owed step, but for
+/// whole notches among gliding ones and a glide's end, which each keep a step of their own
+#[test]
+fn owed_steps_join_only_what_loses_nothing() {
+    let mut rig = motion_rig(1);
+    take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
+    moved(
+        &mut rig,
+        scroll_devices(
+            RGFX_SCROLL_DEVICE_WHEEL | RGFX_SCROLL_DEVICE_PRECISE | RGFX_SCROLL_DEVICE_GLIDE,
+        ),
+    );
+    let count = 1400u64;
+    for _ in 0..count {
+        rig.send(vblank(0));
+    }
+    assert!(
+        eventually(|| !rig.degraded.lock().is_empty()),
+        "the ring never filled"
+    );
+    let link = rig.device.pointer_link();
+    for step in [
+        swiped((8, 0)),
+        glides((1, 0)),
+        glides((2, 0)),
+        swiped((0, 16)),
+        turned((4, 0)),
+        swiped((32, 0)),
+        glides((64, 0)),
+    ] {
+        assert!(link.scroll(step));
+    }
+    link.end_glide();
+    assert!(link.scroll(glides((-1, 0))));
+    for seqno in 3..=count + 2 {
+        assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
+    }
+    rig.refresh();
+    for sent in [
+        ((3, 0, 8, 16), RGFX_SCROLL_STEP_GLIDE),
+        ((4, 0, 32, 0), 0),
+        ((64, 0, 0, 0), RGFX_SCROLL_STEP_GLIDE),
+        ((-1, 0, 0, 0), RGFX_SCROLL_STEP_GLIDE | RGFX_SCROLL_STEP_END),
+    ] {
+        assert_eq!(stepped(&mut rig), sent);
+    }
     assert!(rig.quiet_for(100), "nothing more");
 }

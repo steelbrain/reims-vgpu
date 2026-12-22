@@ -972,6 +972,7 @@ pub(crate) fn input_event(shell: &mut Shell, kind: u32, event: &SDL_Event) -> bo
                 notches: (w.integer_x, w.integer_y),
                 lines: (w.x, w.y),
                 flipped: w.direction == SDL_MOUSEWHEEL_FLIPPED,
+                at: w.timestamp,
             };
             shell.input.0.wheel(wheel, &at);
             false

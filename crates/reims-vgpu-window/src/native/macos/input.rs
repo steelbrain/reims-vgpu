@@ -74,14 +74,15 @@ use reims_vgpu_vulkan::os::msg;
 
 use crate::beyond::{Back, Beyond, Hold, point_of};
 use crate::config::{
-    MomentumPhase, PointerBeyond, PointerMotion, ScrollEvent, ScrollPhase, WindowCallbacks,
+    GuestScroll, MomentumPhase, PointerBeyond, PointerMotion, ScrollEvent, ScrollPhase,
+    WindowCallbacks,
 };
 use crate::game::Game;
 use crate::geometry::{self, Rect};
 use crate::grab::{self, Grab, HostOs};
 use crate::handle::Window;
 use crate::keymap;
-use crate::keys::{FLAG_COMMAND, KeyEvent, KeyState};
+use crate::keys::{FLAG_COMMAND, KeyEvent, KeyState, Modifiers};
 use crate::scroll::{self, Gesture, Scroll, ScrollInput};
 
 // CoreGraphics' own, which objc2-core-graphics binds only with its `libc` feature.
@@ -346,6 +347,7 @@ impl InputLogic {
     /// `flags` the event's `modifierFlags`. Sent over the image, the click that makes the window
     /// key too; driving the guest's mouse, it goes down there.
     fn button_down(&mut self, bit: u32, flags: u64, cx: &ViewContext) {
+        self.end_glide();
         if self.game.press(self.motion.as_deref(), bit) {
             return;
         }
@@ -539,14 +541,27 @@ impl InputLogic {
     /// Whether the guest's own devices took the event ([`PointerMotion::scrolled`]): a precise
     /// device's distance, else its `notches`.
     fn guest_scrolls(&self, notches: (i32, i32), input: ScrollInput) -> bool {
-        let delta = if input.precise {
-            scroll::smooth(input)
-        } else {
-            notches
+        // With a modifier held a notch may mean something else than scrolling (a zoom), so it
+        // stays whole.
+        let scroll = GuestScroll {
+            delta: if input.precise {
+                scroll::smooth(input)
+            } else {
+                notches
+            },
+            precise: input.precise,
+            glide: !input.precise && self.keys.held_modifiers() == Modifiers::default(),
         };
         self.motion
             .as_ref()
-            .is_some_and(|motion| motion.scrolled(delta, input.precise))
+            .is_some_and(|motion| motion.scrolled(scroll))
+    }
+
+    /// A key or a button went down: what the guest glides of the wheel's notches ends.
+    fn end_glide(&self) {
+        if let Some(motion) = &self.motion {
+            motion.end_glide();
+        }
     }
 
     /// Smooth scrolling: the event goes where [`Gesture::route`] sends it, the pointer at `at`,
@@ -595,6 +610,7 @@ impl InputLogic {
         if let Some(usage) = keymap::usb_usage(key.keycode, self.iso) {
             let event = self.keys.key_down(usage, false);
             if event.is_some() {
+                self.end_glide();
                 self.downs.retain(|&(keycode, _)| keycode != key.keycode);
                 self.downs.push((key.keycode, usage));
             }
@@ -1318,8 +1334,9 @@ mod tests {
 
     /// Where the guest's own devices take scrolling, each event goes to them and the host hears
     /// none of it, after the pointer's position, with the host's smooth scrolling and without: a
-    /// notched wheel's as its notches, a precise device's with its points, the momentum after a
-    /// gesture (a Mac's coasting) included, up and left in the device's own direction
+    /// notched wheel's as its notches, which glide, a precise device's with its points, the
+    /// momentum after a gesture (a Mac's coasting) included, up and left in the device's own
+    /// direction
     #[test]
     fn the_guest_s_own_devices_take_scrolling_where_they_scroll() {
         use MomentumPhase as M;
@@ -1342,14 +1359,19 @@ mod tests {
                 vec![pointer(960, 600, 0)],
                 "smooth {smooth}"
             );
+            let fine = |up| GuestScroll {
+                delta: (up, 0),
+                precise: true,
+                glide: false,
+            };
+            let turned = GuestScroll {
+                delta: (2, -1),
+                precise: false,
+                glide: true,
+            };
             assert_eq!(
                 mouse.take_scrolled(),
-                vec![
-                    ((2, -1), false),
-                    ((1536, 0), true),
-                    ((0, 0), true),
-                    ((-640, 0), true),
-                ],
+                vec![turned, fine(1536), fine(0), fine(-640)],
                 "smooth {smooth}"
             );
         }

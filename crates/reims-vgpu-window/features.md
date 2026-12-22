@@ -732,14 +732,27 @@ On an x86-64 guest whose kext has its own mouse up (docs/graphics-kext/design.md
 "Scrolling"), every scroll over the image goes to that mouse, on every host,
 and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
 
-- A mouse wheel scrolls one notch per notch, up, down and sideways. Each notch
-  is the tablet's notch: the same line and point deltas and the same
-  acceleration (measured on x86-64 26.7.2 and 11.7.11).
+- A mouse wheel's notch glides, up, down and sideways: it scrolls the lines
+  macOS gives a notch at the wheel's pace and the guest's own scrolling speed
+  setting, as before, but over a few of the guest's frames, the first with the
+  notch itself. A notch macOS gives a line or less, as slow turning does,
+  goes in one. Notches that follow each other add up to an even scroll. A
+  turn back, a key, a button and a captured pointer end it at once.
   `test: native::sdl_thread::input::the_guest_s_own_devices_take_the_wheel_where_they_scroll`,
+  `test: native::sdl_thread::input::a_modifier_keeps_a_notch_whole_and_a_press_ends_a_glide`,
   `test: native::macos::input::the_guest_s_own_devices_take_scrolling_where_they_scroll`,
   `test: reims-vgpu-graphics::device::tests::motion::scrolling_goes_to_the_devices_the_guest_names`,
-  `manual` (an x86-64 guest on a Linux host: a sideways scroll in Finder and
-  Safari)
+  `test: reims-vgpu-graphics::device::tests::motion::a_guest_that_glides_gets_the_glide`,
+  `test: reims-vgpu-graphics::device::tests::motion::a_press_ends_a_glide_once`,
+  `manual` (`make -C guest test` runs the glide's own test,
+  `guest/kext/tests/scroll_glide_test.cpp`; an x86-64 guest on a Linux host:
+  a scroll and a sideways one in Finder and Safari)
+- A notch turned with a modifier key held (Shift, Control, Option or Command)
+  stays whole, one of the guest's wheel events a notch, for the apps that
+  give it a meaning of its own, such as a zoom. A captured pointer's wheel is
+  whole notches too, and so are whole lines among a touchpad's parts.
+  `test: native::sdl_thread::input::a_modifier_keeps_a_notch_whole_and_a_press_ends_a_glide`,
+  `test: native::sdl_thread::input::whole_lines_among_a_touchpad_s_parts_do_not_glide`
 - A touchpad, and a Mac's precise scrolling with its coasting, scroll the
   kext's precise scroller beside the mouse: continuous, precise scrolling in
   points, as far as the host reports and unaccelerated, sideways too, in steps
