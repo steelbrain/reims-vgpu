@@ -3428,7 +3428,7 @@ mod tests {
         const SLICE: u64 = ROW * H;
         let platform = P::process();
         let device = platform.metal_device(None).unwrap();
-        crate::graphics::reserve_guest_texture_ids(platform.as_ref(), &device);
+        crate::graphics::reserve_guest_texture_ids(platform.as_ref(), &device, true);
         let size = BLOCKS + 0x10_0000 + RGFX_CURSOR_SPAN;
         let region = Arc::new(crate::platform::test_region(&*platform, size as usize));
         let mut dec = GraphicsDecoder::<P>::new(Arc::clone(&platform), Arc::clone(&region));

@@ -2659,7 +2659,11 @@ impl Device {
         snap: &crate::snapshot::DeviceSnapshot,
     ) -> Option<String> {
         let what = |count: usize, connect: bool| {
-            let plugs = if connect { ", which can be plugged in and out" } else { "" };
+            let plugs = if connect {
+                ", which can be plugged in and out"
+            } else {
+                ""
+            };
             format!("{count} display(s){plugs}")
         };
         let saved = (snap.displays.len(), snap.connect);

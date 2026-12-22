@@ -11919,7 +11919,7 @@ mod tests {
         use reims_vgpu_vulkan::core::platform::resource::{GpuResource as _, Texture as _};
         let platform = reims_vgpu_vulkan::RtPlatform::process();
         let device = platform.metal_device(None).unwrap();
-        crate::graphics::reserve_guest_texture_ids(platform.as_ref(), &device);
+        crate::graphics::reserve_guest_texture_ids(platform.as_ref(), &device, true);
         let mut dec = GraphicsDecoder::new(
             Arc::clone(&platform),
             Arc::new(crate::platform::test_region(&*platform, 0x10000)),

@@ -3114,7 +3114,7 @@ mod tests {
         const HEIGHT: u64 = 16;
         let platform = V::process();
         let device = platform.metal_device(None).unwrap();
-        crate::graphics::reserve_guest_texture_ids(&*platform, &device);
+        crate::graphics::reserve_guest_texture_ids(&*platform, &device, true);
         let queue = device.new_command_queue().unwrap();
         // (pixel format, texel bytes): R8Unorm, RG8Unorm, R16Unorm, RG16Unorm.
         let formats: [(u64, u64); 4] = [(10, 1), (30, 2), (20, 2), (60, 4)];
@@ -3245,7 +3245,7 @@ mod tests {
         const ROW: u64 = 256;
         let platform = V::process();
         let device = platform.metal_device(None).unwrap();
-        crate::graphics::reserve_guest_texture_ids(&*platform, &device);
+        crate::graphics::reserve_guest_texture_ids(&*platform, &device, true);
         let queue = device.new_command_queue().unwrap();
         // The cache: 16 rows of 256 bytes, no two rows alike.
         let length = ROW * 16;

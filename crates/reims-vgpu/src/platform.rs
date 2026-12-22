@@ -492,12 +492,11 @@ mod fake {
     }
 
     /// The fake processes that give blocks, each with their source (`fake_block_source`, in tests).
-    static BLOCK_SOURCES: Mutex<
-        Vec<(
-            std::sync::Weak<FakePlatform>,
-            Arc<dyn crate::pool::BlockSource>,
-        )>,
-    > = parking_lot::const_mutex(Vec::new());
+    static BLOCK_SOURCES: Mutex<Vec<(std::sync::Weak<FakePlatform>, FakeSource)>> =
+        parking_lot::const_mutex(Vec::new());
+
+    /// A fake process's block source.
+    type FakeSource = Arc<dyn crate::pool::BlockSource>;
 
     /// Has `platform` give the blocks of `source`, as metal2vulkan-runtime's gives its own
     /// ([`ApiPlatform::block_source`]), to a graphics device made on it from now on. The entries
@@ -619,7 +618,7 @@ mod fake {
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use fake::fake_exported_plane;
 #[cfg(test)]
-pub(crate) use fake::{fake_host_memory_limits, fake_view_imports};
+pub(crate) use fake::{fake_block_source, fake_host_memory_limits, fake_view_imports};
 
 #[cfg(test)]
 mod tests {

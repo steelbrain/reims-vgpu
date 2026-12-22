@@ -146,11 +146,14 @@ impl<P: ApiPlatform> DisplayRead<P> {
             .ok()
             .and_then(|length| dst.get_mut(..length))
             .map(|dst| {
-                for pixel in dst.chunks_exact_mut(4) {
-                    pixel.copy_from_slice(&[0, 0, 0, 0xff]);
+                for pixel in dst.as_chunks_mut::<4>().0 {
+                    *pixel = [0, 0, 0, 0xff];
                 }
             });
-        ((mode.width, mode.height), shown.ok_or(Error::InvalidArgument))
+        (
+            (mode.width, mode.height),
+            shown.ok_or(Error::InvalidArgument),
+        )
     }
 
     /// [`Self::read`] at the mode's size `(width, height)`.

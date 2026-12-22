@@ -1280,7 +1280,10 @@ fn a_load_takes_the_guest_s_blocks_before_the_device_takes_anything() {
     let before: Vec<&str> = (calls[..last].iter().copied())
         .filter(|sel| sel.starts_with("new") || sel.starts_with("commit") || *sel == "takeBlock")
         .collect();
-    assert!(before.is_empty(), "taken before the guest's blocks: {before:?}");
+    assert!(
+        before.is_empty(),
+        "taken before the guest's blocks: {before:?}"
+    );
     assert_eq!(platform.call_log().count(REPLAYED), 2);
 
     let (other, platform) = on(false);

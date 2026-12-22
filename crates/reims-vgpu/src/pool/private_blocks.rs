@@ -573,8 +573,9 @@ impl PrivateBlocks {
     ) -> Result<super::ReplayIdentity, Refused> {
         match &self.inner.source {
             None => Ok(super::ReplayIdentity::default()),
-            Some(source) => (source.replay_identity())
-                .map_err(|why| refuse(super::Error::HostResources, why)),
+            Some(source) => {
+                (source.replay_identity()).map_err(|why| refuse(super::Error::HostResources, why))
+            }
         }
     }
 
@@ -1220,7 +1221,8 @@ mod tests {
         assert_eq!(refused, Err(super::super::Error::HostResources));
         let lines = lines.lock().clone();
         assert!(
-            (lines.iter()).any(|line| line.starts_with("snapshot refused: the VM can't be suspended")),
+            (lines.iter())
+                .any(|line| line.starts_with("snapshot refused: the VM can't be suspended")),
             "{lines:?}"
         );
         assert_eq!(

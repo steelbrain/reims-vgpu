@@ -56,9 +56,7 @@ pub(crate) fn no_replay(vendor: u32) -> String {
         0x1002 => "an AMD graphics card",
         _ => "this graphics card",
     };
-    format!(
-        "the VM can't be suspended on {card}: its driver can't restore the graphics memory"
-    )
+    format!("the VM can't be suspended on {card}: its driver can't restore the graphics memory")
 }
 
 #[cfg(test)]

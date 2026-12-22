@@ -14238,7 +14238,7 @@ lacks {part}"
     fn surface_decoder<P: crate::platform::ApiPlatform>() -> (GraphicsDecoder<P>, P::Device) {
         let platform = P::process();
         let device = platform.metal_device(None).unwrap();
-        crate::graphics::reserve_guest_texture_ids(platform.as_ref(), &device);
+        crate::graphics::reserve_guest_texture_ids(platform.as_ref(), &device, true);
         let mut dec = GraphicsDecoder::<P>::new(
             Arc::clone(&platform),
             Arc::new(crate::platform::test_region(&*platform, 0x10000)),
@@ -14956,7 +14956,7 @@ lacks {part}"
         let platform = P::process();
         let region = Arc::new(crate::platform::test_region(&*platform, size as usize));
         let device = platform.metal_device(None).unwrap();
-        crate::graphics::reserve_guest_texture_ids(platform.as_ref(), &device);
+        crate::graphics::reserve_guest_texture_ids(platform.as_ref(), &device, true);
         // The guest's RAM, where the surface lies in place: mapped until it and the last lease on
         // it, which the decoder, its views and the platform's imports hold, have gone.
         let mut ram = None;
