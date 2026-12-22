@@ -44,13 +44,28 @@ const LOG_CAP: u64 = 64 << 20;
 /// the report goes on without the rest of its output.
 pub const VULKANINFO_LIMIT: Duration = Duration::from_secs(30);
 
-/// How long the ask for a Windows host's display adapters may take: WMI, which answers it, can
-/// be slow or hang, and the report goes on without it.
-const ADAPTERS_LIMIT: Duration = Duration::from_secs(30);
+/// How long an ask of Windows PowerShell may take ([`powershell`]): WMI, which answers it, can be
+/// slow or hang, and the report goes on without it.
+const POWERSHELL_LIMIT: Duration = Duration::from_secs(30);
 
-/// What Windows PowerShell runs for system.txt's display adapters ([`display_adapters`]): a line
-/// an adapter, its name, PnP device ID and driver version as Windows' `Win32_VideoController`
-/// gives them. Progress records are off, so none reaches stderr as CLIXML.
+/// What Windows PowerShell runs for system.txt's section on a Windows host's computer: Windows'
+/// name, version and build, each CPU's name with its cores and threads, and the memory Windows
+/// has. The names of the computer and its owner are not asked for.
+const COMPUTER_QUERY: &str = "$ProgressPreference = 'SilentlyContinue'; \
+    Get-CimInstance Win32_OperatingSystem | ForEach-Object { \
+    '{0}  {1}' -f $_.Caption, $_.Version }; \
+    Get-CimInstance Win32_Processor | ForEach-Object { \
+    'cpu: {0}, {1} cores, {2} threads' -f $_.Name.Trim(), $_.NumberOfCores, \
+    $_.NumberOfLogicalProcessors }; \
+    Get-CimInstance Win32_OperatingSystem | ForEach-Object { \
+    'memory: {0} KiB' -f $_.TotalVisibleMemorySize }";
+
+/// What Windows PowerShell runs for system.txt's display adapters: a line an adapter, its name,
+/// its PnP device ID (`PCI\VEN_10DE&DEV_2204&...`, its vendor and device IDs among it) and its
+/// driver package's version, as Windows' `Win32_VideoController` gives them. It names a GPU whose
+/// Vulkan driver is broken or absent, which the section of Vulkan GPUs cannot: a manifest's probe
+/// finds only what its driver answers. Progress records are off, here and in [`COMPUTER_QUERY`],
+/// so none reaches stderr as CLIXML.
 const ADAPTERS_QUERY: &str = "$ProgressPreference = 'SilentlyContinue'; \
     Get-CimInstance Win32_VideoController | ForEach-Object { \
     '{0}  [{1}]  driver {2}' -f $_.Name, $_.PNPDeviceID, $_.DriverVersion }";
@@ -732,17 +747,14 @@ fn first_lines(run: Limited, tool: &str) -> String {
     s
 }
 
-/// system.txt's display adapters on a Windows host: each one Windows has, its name, its PnP
-/// device ID (`PCI\VEN_10DE&DEV_2204&...`, its vendor and device IDs among it) and its driver
-/// package's version, from Windows PowerShell, which every Windows has, under
-/// [`ADAPTERS_LIMIT`]. It names a GPU whose Vulkan driver is broken or absent, which the
-/// section of Vulkan GPUs cannot: a manifest's probe finds only what its driver answers.
-fn display_adapters() -> String {
+/// What `query` writes, as a section of system.txt on a Windows host, from Windows PowerShell,
+/// which every Windows has, under [`POWERSHELL_LIMIT`].
+fn powershell(query: &str) -> String {
     let root =
         std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
     let mut cmd = Command::new(root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", ADAPTERS_QUERY]);
-    first_lines(run_limited(cmd, ADAPTERS_LIMIT), "powershell")
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", query]);
+    first_lines(run_limited(cmd, POWERSHELL_LIMIT), "powershell")
 }
 
 /// system.txt's Vulkan GPUs, those of `gpus` ([`crate::gpu::list`]): each on a line, its label,
@@ -775,7 +787,6 @@ fn vulkan_gpus(gpus: &[GpuInfo]) -> String {
         .join("\n")
 }
 
-/// What the host is: the parts a report about a guest's graphics needs.
 /// What the host is, and `warnings`, the ones reims-ctl gives the VM as the report is made: what
 /// its user was shown. `vulkaninfo` is how the run of vulkaninfo's whole report ended
 /// ([`vulkan_summary`]); `head` the builds, which the reims-ctl section starts with: it names
@@ -911,7 +922,8 @@ fn system_info(
             );
         }
         Os::Windows => {
-            section("display adapters", display_adapters());
+            section("computer", powershell(COMPUTER_QUERY));
+            section("display adapters", powershell(ADAPTERS_QUERY));
             section("vulkan gpus", vulkan_gpus(&crate::gpu::list()));
         }
         Os::Other => {}
