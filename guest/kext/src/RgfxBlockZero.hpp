@@ -27,7 +27,8 @@
 
 // The blocks the kext zeroes, by what the asker's mapping makes them, as its log line names them.
 enum RgfxZeroKind : uint32_t {
-	// Write-combined from the first byte (writeCombinedFrom 0): command buffers' bodies.
+	// Write-combined from the first byte (writeCombinedFrom 0): command buffers' bodies, which
+	// the bundle asks write-back now.
 	kRgfxZeroBodies = 0,
 	// Write-back up to a page's offset, write-combined past it: a submission ring, a library's
 	// staging chunks.

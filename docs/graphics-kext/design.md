@@ -182,9 +182,10 @@ Stages:
      storage"), and its indirect command buffers' slots in the process's own
      pages (`ICB_SLOTS_IN_PAGES`);
      and what the process only writes takes a write-combined part of its
-     block, which the kext maps so (a submission ring's data, command
-     buffers' bodies and a library's staging chunks; the bundle's
-     `RgfxRegion.hpp`): measured on the 780M host, draws.10k's encode took
+     block, which the kext maps so (a submission ring's data and a library's
+     staging chunks; the bundle's `RgfxRegion.hpp`), as did a large command
+     buffer's message before entry 2 was write-back ("A command buffer too
+     large", below): measured on the 780M host, draws.10k's encode took
      9.2-9.5 ms with everything in the region, 7.7 ms with the slabs and
      chunks in the process's pages, and 1.05-1.3 ms with those parts
      write-combined as well. The kext maps those parts from a descriptor of
@@ -7540,17 +7541,21 @@ A command buffer too large for half its queue's submission ring goes out of
 line: the whole `COMMAND_BUFFER` message lies in a block of the process's own,
 from its queue's pool, and the ring carries a `COMMAND_BUFFER_IN_REGION`
 (region offset and length).
-- The bundle builds the message on its own heap, write-back memory, whatever
-  its size. When it outgrows half the ring, its buffer grows at once to the
-  queue's recent largest message, and doubles after that.
+- The bundle starts the message on its own heap. When it outgrows half the
+  ring, it moves to a block of the pool, of the queue's recent largest
+  message at once, and to one of twice the size after that, and the rest of
+  it is built there. The commit copies nothing.
 - The header and the commit's `SURFACE_USE` ops go into room kept before the
   ops, so they move nothing.
-- At the commit, the whole message is copied once into a block of the pool,
-  from the block's start. It is not built there: the block is write-combined
-  where the kext maps it so, and on an AMD host, which applies the guest's
-  memory type, a write-combined store still pending stalls the encoding
+- The block is write-back. In a write-combined one, on an AMD host, which
+  applies the guest's memory type, a store still pending stalled the encoding
   thread's next locked instruction (an app's retain or release among them) by
-  about 90 ns (`RgfxEncoder.hpp`).
+  about 90 ns, and a message built on the heap and copied into one at the
+  commit took 1.1 ms for the 2.4 MB of a WebGL page's 30,000 draws
+  (`RgfxEncoder.hpp`).
+- Where the region has no block to give, the message is built on the heap and
+  copied into one at the commit; where there is none then either, the buffer
+  fails with `MTLCommandBufferErrorOutOfMemory`.
 
 The queue's service thread copies the message out of the block once, as it
 does a ring's, with the reference's seqno, and the host walks and commits the

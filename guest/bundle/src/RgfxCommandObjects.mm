@@ -2155,8 +2155,8 @@ enum RgfxStage : unsigned {
 		// Its stream starts with the guest's times where the device takes them: made now.
 		if (queue.stampsGuestTimes)
 			cb->_encoder->stampGuestTimes(rgfxGuestClockNs());
-		// Past its ring, the message grows to the size of the queue's recent largest at once, and
-		// goes into a block of the queue's pool at the commit.
+		// Past its ring, the message moves to a block of the queue's pool, of the size of the
+		// queue's recent largest at once, and is built on there.
 		cb->_encoder->setMessageBlocks([queue rgfxBodyPool], reserve);
 		// One with unretained references keeps them too, though it answers retainedReferences
 		// NO: the host must not drop an object before a buffer that names it has run.
@@ -2659,8 +2659,8 @@ enum RgfxStage : unsigned {
 	[queue rgfxPrependCommitOrder:_encoder];
 
 	// Post the command buffer on the queue's submission ring, waiting for room; one too
-	// large for the ring lies in a block of the queue's pool, which the ring names, held until
-	// it completes. Its size sizes the queue's next messages first.
+	// large for the ring lies in the block of the queue's pool it was built in, which the ring
+	// names, held until it completes. Its size sizes the queue's next messages first.
 	// The block is the buffer's before the host can see it: its completion may come before the
 	// post returns.
 	const uint64_t messageBytes = _encoder->messageSize();

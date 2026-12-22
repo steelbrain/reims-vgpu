@@ -59,7 +59,7 @@ RgfxEncoder::RgfxEncoder(RgfxRingWriter &ring, RgfxObjId queue_obj_id, RgfxObjId
 	m_head.cb_obj_id = cb_obj_id;
 	m_head.op_bytes = 0;
 	// Room for the reserve, up to what the ring takes: past it the message moves to a region
-	// block (setMessageBlocks, grow), sized from the queue's guess.
+	// block, sized from the queue's guess, and is built on there (setMessageBlocks, grow).
 	const size_t inline_max = ring.dataSize() / 2;
 	const size_t ops = std::min(reserve, inline_max);
 	const size_t size = kHeadroom + RGFX_COMMAND_BUFFER_OPS_OFFSET + std::max<size_t>(ops, 64);
@@ -85,10 +85,7 @@ RgfxEncoder::RgfxEncoder(SegmentOf of)
 
 RgfxEncoder::~RgfxEncoder()
 {
-	if (m_inBlock)
-		giveBackBlock();
-	else
-		std::free(m_store);
+	freeStore();
 }
 
 void RgfxEncoder::giveBackBlock()
@@ -102,21 +99,52 @@ void RgfxEncoder::grow(size_t n)
 {
 	const size_t used = static_cast<size_t>(m_cur - m_store);
 	size_t size = std::max(used + n, 2 * static_cast<size_t>(m_end - m_store));
-	// A message that outgrows its ring grows to its queue's guess at once (setMessageBlocks), so
-	// a large one is not copied again at each doubling.
+	// A message that outgrows its ring moves to a block, where the rest of it is built, of its
+	// queue's guess at once (setMessageBlocks), so a large one is not moved at each doubling.
 	if (m_ring != nullptr) {
 		const uint64_t message = RGFX_COMMAND_BUFFER_OPS_OFFSET + m_prefix +
 		                         static_cast<uint64_t>(m_cur - m_ops) + n;
-		if (message > UINT32_MAX || !m_ring->fits(static_cast<uint32_t>(message)))
+		if (message > UINT32_MAX || !m_ring->fits(static_cast<uint32_t>(message))) {
 			size = std::max<size_t>(size, kHeadroom + RGFX_COMMAND_BUFFER_OPS_OFFSET + m_sizeHint);
+			RgfxMessageBlock block = {};
+			if (m_blocks != nullptr && m_blocks->take(size, &block)) {
+				uint8_t *to = const_cast<uint8_t *>(block.ptr);
+				std::memcpy(to, m_store, used);
+				freeStore();
+				m_block = block;
+				m_inBlock = true;
+				moved(to, used, block.size);
+				return;
+			}
+		}
 	}
-	uint8_t *to = static_cast<uint8_t *>(std::realloc(m_store, size));
+	// None to be had, or none needed: the builder's own buffer. A message there past its ring is
+	// copied into a block at the commit, where one is to be had by then (finish).
+	uint8_t *to = static_cast<uint8_t *>(m_inBlock ? std::malloc(size) : std::realloc(m_store, size));
 	if (to == nullptr)
 		std::abort(); // as std::vector's growth ends the process where memory runs out
+	if (m_inBlock) {
+		std::memcpy(to, m_store, used);
+		freeStore();
+	}
+	moved(to, used, size);
+}
+
+void RgfxEncoder::moved(uint8_t *to, size_t used, size_t size)
+{
 	m_ops = to + (m_ops - m_store);
 	m_cur = to + used;
 	m_store = to;
 	m_end = to + size;
+}
+
+void RgfxEncoder::freeStore()
+{
+	if (m_inBlock)
+		giveBackBlock();
+	else
+		std::free(m_store);
+	m_inBlock = false;
 }
 
 void RgfxEncoder::prependSurfaceUses(const RgfxOpSurfaceUse *uses, size_t count)
@@ -217,27 +245,32 @@ bool RgfxEncoder::finish(uint64_t *out_seqno, const std::function<void()> &while
 		                    out_seqno, whileWaiting, beforePublish, endsInAsk(),
 		                    timed ? RGFX_GUEST_TIMES_POSTED_OFFSET : 0, via);
 	}
-	// Out of line: the whole message copied once into a block of the pool, from its start. The
-	// host reads the block once the reference's `producer` is published, which the ring writer
-	// orders after these stores, write-combined ones among them (RgfxRingWriter's storeFence).
+	// Out of line: the message lies in its block already, built there (grow), past what is left
+	// of the room before its header, and the reference names it there. The host reads the block
+	// once the reference's `producer` is published, which the ring writer orders after these
+	// stores (RgfxRingWriter's storeFence).
 	m_head.header.type = RGFX_CMD_COMMAND_BUFFER;
 	m_head.header.size = static_cast<uint32_t>(size);
 	m_head.header.seqno = 0;
 	std::memcpy(message, &m_head, sizeof(m_head));
-	RgfxMessageBlock block = {};
-	if (m_blocks == nullptr || !m_blocks->take(size, &block))
-		return false;
-	uint8_t *to = const_cast<uint8_t *>(block.ptr);
-	std::memcpy(to, message, static_cast<size_t>(size));
-	std::free(m_store);
-	m_store = to;
-	m_ops = to + RGFX_COMMAND_BUFFER_OPS_OFFSET + m_prefix;
-	m_cur = to + size;
-	m_end = to + block.size;
-	m_block = block;
-	m_inBlock = true;
+	if (!m_inBlock) {
+		// Built in the builder's own buffer, no block having been had as it grew: copied into
+		// one now, from its start.
+		RgfxMessageBlock block = {};
+		if (m_blocks == nullptr || !m_blocks->take(size, &block))
+			return false;
+		uint8_t *to = const_cast<uint8_t *>(block.ptr);
+		std::memcpy(to, message, static_cast<size_t>(size));
+		std::free(m_store);
+		m_store = message = to;
+		m_ops = to + RGFX_COMMAND_BUFFER_OPS_OFFSET + m_prefix;
+		m_cur = to + size;
+		m_end = to + block.size;
+		m_block = block;
+		m_inBlock = true;
+	}
 	RgfxCommandBufferInRegion ref = {};
-	ref.region_offset = block.offset;
+	ref.region_offset = m_block.offset + static_cast<uint64_t>(message - m_store);
 	ref.byte_length = size;
 	if (held != nullptr) {
 		// The holder has it before the host can see the message, as the completion may come
@@ -256,7 +289,7 @@ bool RgfxEncoder::finish(uint64_t *out_seqno, const std::function<void()> &while
 	// lock, after the caller's beforePublish and before the publish, which the ring writer's
 	// storeFence orders it before: the wait for the ring is the post's, as a message on the ring
 	// is stamped.
-	uint8_t *posted = to + RGFX_GUEST_TIMES_POSTED_OFFSET;
+	uint8_t *posted = message + RGFX_GUEST_TIMES_POSTED_OFFSET;
 	const std::function<void(uint64_t)> stamped = [&beforePublish, posted](uint64_t seqno) {
 		if (beforePublish)
 			beforePublish(seqno);

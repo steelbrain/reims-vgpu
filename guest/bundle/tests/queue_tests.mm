@@ -2049,9 +2049,9 @@ void test_no_copy_write_backs_land_at_the_take()
 
 // A command buffer let go with no completion gives back the region block its message lies in, as
 // its completion does: one posted out of line on a queue whose completion ring nothing reads.
-// Buffer after buffer reuse one block, and the queue's going gives it back to the region; one
-// encoded past what its queue's ring takes and never committed takes none, its message copied
-// into a block only at the commit. (A buffer let go so used to keep its block, and the region
+// Buffer after buffer reuse the same blocks, and the queue's going gives them back to the region;
+// one encoded past what its queue's ring takes and never committed gives back the block it was
+// built in too. (A buffer let go so used to keep its block, and the region
 // lost one a buffer.)
 void test_buffers_let_go_give_their_blocks_back()
 {
@@ -2082,7 +2082,8 @@ void test_buffers_let_go_give_their_blocks_back()
 				(void)encode();
 			}
 		}
-		CHECK(blocks.made == 0);
+		// Each took the two it grew through and gave them back as it went.
+		CHECK(blocks.made == 2);
 		for (int i = 0; i < n; i++) {
 			@autoreleasepool {
 				id<MTLCommandBuffer> cb = encode();
@@ -2092,8 +2093,8 @@ void test_buffers_let_go_give_their_blocks_back()
 				CHECK(q.submit.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER_IN_REGION);
 			}
 		}
-		CHECK(blocks.made == 1);
-		CHECK(blocks.live.size() == 1);
+		CHECK(blocks.made == 2);
+		CHECK(blocks.live.size() == 2);
 	}
 	CHECK(weakQueue == nil);
 	CHECK(blocks.live.empty());

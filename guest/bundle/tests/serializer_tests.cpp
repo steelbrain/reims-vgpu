@@ -2520,10 +2520,12 @@ struct TestBlocks final : RgfxMessageBlocks {
 };
 
 // A command buffer's message is built in the builder's own buffer and posted from it on the ring
-// while it fits half of it, else copied at the commit into one block, from its start, which the
-// COMMAND_BUFFER_IN_REGION names, the whole COMMAND_BUFFER in it; the block goes to whoever holds
-// the posted message. The buffer grows to the queue's guess as the message outgrows the ring.
-// The surface uses a commit puts first lead the op stream, in the order put, before every op,
+// while it fits half of it. Past that it is built in a block, of the queue's guess at once, and in
+// a larger one as it outgrows that, the one before given back; the commit copies nothing, and the
+// COMMAND_BUFFER_IN_REGION names the message where it was built, the whole COMMAND_BUFFER there.
+// The block goes to whoever holds the posted message, and back to the pool with a builder that
+// never posts it. Where no block is to be had, the message is built in the builder's buffer, and
+// copied into one at the commit where there is one by then. The surface uses a commit puts first lead the op stream, in the order put, before every op,
 // however many.
 void test_command_buffer_storage()
 {
@@ -2586,9 +2588,9 @@ void test_command_buffer_storage()
 		CHECK(blocks->taken.empty());
 	}
 
-	// Past the ring: built in the builder's buffer, which grows to the guess at the op that
-	// outgrows the ring and doubles past it, with no block taken; more uses than the room before
-	// the header move the ops; the commit copies the message into one block, from its start.
+	// Past the ring: it moves to a block of the guess at the op that outgrows the ring, and to
+	// one twice as large past that; more uses than the room before the header move the ops; the
+	// commit names it where it was built.
 	{
 		RgfxEncoder enc(writer, 1, 3, 0x100);
 		enc.setMessageBlocks(blocks, 0x10000);
@@ -2601,29 +2603,38 @@ void test_command_buffer_storage()
 		while (enc.fitsRing())
 			fill();
 		CHECK(fills > 2048 / 48 && fills < 4096 / 32);
-		// Its first growth past the ring takes the guess at once.
+		// Its first growth past the ring takes a block of the guess at once.
 		const size_t fitted = enc.capacity();
+		CHECK(blocks->taken.empty() && !enc.inBlock());
 		while (enc.capacity() == fitted)
 			fill();
 		CHECK(fitted < 0x10000 && enc.capacity() >= 0x10000);
+		CHECK(blocks->taken.size() == 1 && blocks->given.empty() && enc.inBlock());
 		while (fills < 5000) // 5000 fills of 40 bytes: 200 KB, past the 64 KiB guess
 			fill();
 		enc.endEncoder();
-		CHECK(blocks->taken.empty() && !enc.inBlock());
 		std::vector<RgfxOpSurfaceUse> u = uses(100, 1000);
 		enc.prependSurfaceUses(u.data(), u.size());
+		const size_t took = blocks->taken.size();
+		CHECK(took > 1 && enc.inBlock());
+		const uint8_t *built = enc.ops();
 		uint64_t seqno = 0;
 		RgfxMessageBlock held = {};
 		CHECK(enc.finish(&seqno, {}, {}, &held));
-		CHECK(blocks->taken.size() == 1 && held.ptr == blocks->taken.back().ptr &&
-		      blocks->given.empty() && !enc.inBlock());
+		CHECK(blocks->taken.size() == took && held.ptr == blocks->taken.back().ptr && !enc.inBlock());
+		// Each block before the last went back as the message left it, and none else.
+		CHECK(blocks->given.size() == took - 1);
+		for (size_t i = 0; i < blocks->given.size(); i++)
+			CHECK(blocks->given[i].ptr == blocks->taken[i].ptr);
 		RgfxMsgHeader h = {};
 		std::vector<uint8_t> bytes;
 		CHECK(ring.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER_IN_REGION);
 		RgfxCommandBufferInRegion ref = {};
 		std::memcpy(&ref, bytes.data(), sizeof(ref));
-		CHECK(ref.region_offset == held.offset && ref.byte_length <= held.size);
+		CHECK(ref.region_offset >= held.offset && ref.region_offset % 8 == 0 &&
+		      ref.region_offset + ref.byte_length <= held.offset + held.size);
 		const uint8_t *message = blocks->mem.data() + ref.region_offset;
+		CHECK(message + RGFX_COMMAND_BUFFER_OPS_OFFSET == built); // no copy at the commit
 		RgfxCommandBuffer cb = {};
 		std::memcpy(&cb, message, sizeof(cb));
 		CHECK(cb.header.type == RGFX_CMD_COMMAND_BUFFER && cb.header.size == ref.byte_length &&
@@ -2658,6 +2669,65 @@ void test_command_buffer_storage()
 		std::vector<uint8_t> bytes;
 		CHECK(!ring.next(&h, &bytes));
 		blocks->refuse = false;
+	}
+
+	// Refused as it outgrows its block: built on in a buffer of its own, the block given back,
+	// and copied at the commit into a block had by then, from its start. And none to be had at
+	// all but at the commit.
+	for (const bool atFirst : {false, true}) {
+		blocks->taken.clear();
+		blocks->given.clear();
+		blocks->next = 0;
+		blocks->refuse = atFirst;
+		RgfxEncoder enc(writer, 1, 5);
+		enc.setMessageBlocks(blocks, 0);
+		enc.beginBlitPass();
+		int fills = 0;
+		while (fills < 100 || (!atFirst && !enc.inBlock()))
+			enc.blitFillBuffer(static_cast<RgfxObjId>(fills++), 0, 4, 1);
+		CHECK(enc.inBlock() == !atFirst);
+		blocks->refuse = true;
+		while (fills < 5000)
+			enc.blitFillBuffer(static_cast<RgfxObjId>(fills++), 0, 4, 1);
+		enc.endEncoder();
+		const size_t took = atFirst ? 0 : 1;
+		CHECK(!enc.inBlock() && blocks->taken.size() == took && blocks->given.size() == took);
+		blocks->refuse = false;
+		RgfxMessageBlock held = {};
+		CHECK(enc.finish(nullptr, {}, {}, &held));
+		CHECK(blocks->taken.size() == took + 1 && blocks->given.size() == took);
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		CHECK(ring.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER_IN_REGION);
+		RgfxCommandBufferInRegion ref = {};
+		std::memcpy(&ref, bytes.data(), sizeof(ref));
+		CHECK(ref.region_offset == held.offset);
+		std::vector<uint16_t> tags;
+		std::vector<uint64_t> words;
+		CHECK(walkOps(blocks->mem.data() + ref.region_offset + RGFX_COMMAND_BUFFER_OPS_OFFSET,
+		              ref.byte_length - RGFX_COMMAND_BUFFER_OPS_OFFSET, &tags, &words));
+		CHECK(tags.size() == 5002);
+		bool inOrder = tags.size() == 5002;
+		for (size_t i = 0; inOrder && i < 5000; i++)
+			inOrder = tags[1 + i] == RGFX_OP_BLIT_FILL_BUFFER && words[1 + i] == i;
+		CHECK(inOrder);
+	}
+
+	// A builder that never posts its message gives its block back as it goes.
+	{
+		blocks->taken.clear();
+		blocks->given.clear();
+		blocks->next = 0;
+		{
+			RgfxEncoder enc(writer, 1, 6);
+			enc.setMessageBlocks(blocks, 0);
+			enc.beginBlitPass();
+			while (!enc.inBlock())
+				enc.blitFillBuffer(9, 0, 4, 1);
+			CHECK(blocks->given.empty());
+		}
+		CHECK(blocks->taken.size() == 1 && blocks->given.size() == 1 &&
+		      blocks->given[0].ptr == blocks->taken[0].ptr);
 	}
 }
 
@@ -2800,7 +2870,8 @@ void test_guest_times_go_first()
 		CHECK(ring.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER_IN_REGION);
 		RgfxCommandBufferInRegion ref = {};
 		std::memcpy(&ref, bytes.data(), sizeof(ref));
-		CHECK(ref.byte_length == size && ref.region_offset == held.offset);
+		CHECK(ref.byte_length == size && ref.region_offset >= held.offset &&
+		      ref.region_offset + size <= held.offset + held.size);
 		const uint8_t *message = blocks->mem.data() + ref.region_offset;
 		RgfxCommandBuffer cb = {};
 		std::memcpy(&cb, message, sizeof(cb));

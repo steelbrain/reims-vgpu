@@ -124,13 +124,13 @@ private:
 using RgfxBodyBlock = RgfxMessageBlock;
 
 /// A queue's blocks for the messages of its command buffers too large for its ring: one taken
-/// at the commit, the message copied into it (RgfxEncoder::finish), given back at the completion
-/// (the host read the message out of it before it ran the buffer), or as a buffer no completion
-/// comes for goes, and reused by a later such buffer, so the block stays
+/// as a message outgrows the ring, which is built on in it (RgfxEncoder::grow), given back at the
+/// completion (the host read the message out of it before it ran the buffer), or as a buffer no
+/// completion comes for goes, and reused by a later such buffer, so the block stays
 /// the process's, and in its window, with no kext call per buffer. A block is a power of two of
 /// at least kGranule bytes. The pool keeps every block given back, as the upload pool keeps its
 /// chunks, and a take reuses the smallest free one that holds the message: so of each size it
-/// makes blocks only up to the most of its buffers in flight at once (the queue's
+/// makes blocks only up to the most of its buffers encoded and in flight at once (the queue's
 /// maxCommandBufferCount at most), and a stream of large buffers calls the kext for none past
 /// them, where a block given back to the region beyond a few kept cost a later buffer a block's
 /// allocation and release in the kext, a mapping into the process and the device's grant and

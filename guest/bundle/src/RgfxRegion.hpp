@@ -33,8 +33,9 @@
  * on every CPU at its start (guest/kext/src/RgfxPat.hpp), so a write-back ask is write-back from
  * then on. Where the kext maps part of a block write-combined (setWriteCombinedSource,
  * kRgfxKextFeatureWriteCombined), the bytes the process only writes take that part: a submission
- * ring's data (allocateRingPair, its header alone in the page before it), command buffers' bodies
- * and a library's staging chunks (allocate's `writeCombinedFrom`). Write-combined stores are weakly
+ * ring's data (allocateRingPair, its header alone in the page before it) and a library's staging
+ * chunks (allocate's `writeCombinedFrom`). A command buffer's message too large for its ring is
+ * built in its block, write-back (RgfxEncoder.hpp). Write-combined stores are weakly
  * ordered: the ring writer fences them (sfence) before it publishes a message that names them, and
  * a lock or a fence orders them for another thread, as for any store. The process never reads them
  * back, nor takes an atomic there: loads there are uncached, and a locked operation on
