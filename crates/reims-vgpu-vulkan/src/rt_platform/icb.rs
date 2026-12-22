@@ -153,6 +153,53 @@ pub(super) fn commands(range: NsRange) -> Result<Range<u32>, Stop> {
     }
 }
 
+/// What records a blit's copy of commands from one indirect command buffer to another
+/// (`copyIndirectCommandBuffer:sourceRange:destination:destinationIndex:`): rt's blit encoder, or a
+/// test's stand-in.
+pub(super) trait CopyCommands {
+    /// Its indirect command buffer.
+    type Icb;
+
+    /// Copies the commands `source_range` of `source` over `destination`'s from
+    /// `destination_index`, in the command buffer's order.
+    fn copy_commands(
+        &mut self,
+        source: &Self::Icb,
+        source_range: Range<u32>,
+        destination: &Self::Icb,
+        destination_index: u32,
+    ) -> Result<(), Stop>;
+}
+
+/// Unbuilt: copies nothing ([`Unbuilt::Icb`]).
+impl CopyCommands for rt::BlitCommandEncoder {
+    type Icb = rt::IndirectCommandBuffer;
+
+    fn copy_commands(
+        &mut self,
+        _source: &rt::IndirectCommandBuffer,
+        _source_range: Range<u32>,
+        _destination: &rt::IndirectCommandBuffer,
+        _destination_index: u32,
+    ) -> Result<(), Stop> {
+        Err(Stop::Unbuilt(Unbuilt::Icb))
+    }
+}
+
+/// A blit's copy of the commands `source_range` of `source` over `destination`'s from
+/// `destination_index`, recorded in `encoder`. Commands past 32 bits, the source's or the
+/// destination's, are past every buffer's: Metal's refusal ([`commands`]), and `encoder` is asked
+/// nothing. Commands past either buffer's own are `encoder`'s to refuse.
+pub(super) fn copy<E: CopyCommands>(
+    encoder: &mut E,
+    (source, source_range): (&E::Icb, NsRange),
+    (destination, destination_index): (&E::Icb, u64),
+) -> Result<(), Stop> {
+    let from = commands(source_range)?;
+    let into = commands(NsRange::new(destination_index, source_range.length))?;
+    encoder.copy_commands(source, from, destination, into.start)
+}
+
 /// rt's descriptor of `desc`.
 fn described(desc: &IcbDesc) -> rt::IndirectCommandBufferDescriptor {
     let mut d = rt::IndirectCommandBufferDescriptor::new();
@@ -277,6 +324,101 @@ mod tests {
         for range in past {
             assert!(matches!(commands(range), Err(Stop::Metal(_))), "{range:?}");
         }
+    }
+
+    /// A stand-in for rt's blit encoder: its buffers are names, and it records each copy asked of
+    /// it, or refuses it where `refuses`.
+    #[derive(Default)]
+    struct Copies {
+        refuses: bool,
+        asked: Vec<(char, Range<u32>, char, u32)>,
+    }
+
+    impl CopyCommands for Copies {
+        type Icb = char;
+
+        fn copy_commands(
+            &mut self,
+            source: &char,
+            source_range: Range<u32>,
+            destination: &char,
+            destination_index: u32,
+        ) -> Result<(), Stop> {
+            if self.refuses {
+                return Err(Stop::Metal("the encoder's own refusal"));
+            }
+            self.asked
+                .push((*source, source_range, *destination, destination_index));
+            Ok(())
+        }
+    }
+
+    /// A copy of commands reaches the encoder as the guest asked it: each range and index as it
+    /// is, an empty range, a buffer over itself where the two ranges overlap, and the last
+    /// commands 32 bits number.
+    #[test]
+    fn a_copy_of_commands_is_the_encoder_s_as_asked() {
+        let mut encoder = Copies::default();
+        let last = u64::from(u32::MAX);
+        let asked = [
+            (('a', 0, 4), ('b', 0)),
+            (('a', 3, 2), ('b', 7)),
+            (('a', 4, 0), ('b', 4)),
+            (('a', 0, 3), ('a', 1)),
+            (('a', 1, 3), ('a', 0)),
+            (('a', last - 2, 2), ('b', last - 2)),
+        ];
+        for ((source, location, length), (destination, index)) in asked {
+            let source_range = NsRange::new(location, length);
+            let copied = copy(&mut encoder, (&source, source_range), (&destination, index));
+            assert!(copied.is_ok(), "{source_range:?} to {index}");
+        }
+        assert_eq!(
+            encoder.asked,
+            [
+                ('a', 0..4, 'b', 0),
+                ('a', 3..5, 'b', 7),
+                ('a', 4..4, 'b', 4),
+                ('a', 0..3, 'a', 1),
+                ('a', 1..4, 'a', 0),
+                ('a', u32::MAX - 2..u32::MAX, 'b', u32::MAX - 2),
+            ]
+        );
+    }
+
+    /// A copy whose source or destination commands start or end past 32 bits, or past 64, is
+    /// Metal's refusal and never reaches the encoder, wrapped to commands the guest did not name;
+    /// the encoder's own refusal is the copy's.
+    #[test]
+    fn a_copy_of_commands_past_32_bits_never_reaches_the_encoder() {
+        let mut encoder = Copies::default();
+        let (last, past) = (u64::from(u32::MAX), 1u64 << 32);
+        let refused = [
+            ((past, 1), 0),
+            ((past, 0), 0),
+            ((last, 1), 0),
+            ((0, past + 1), 0),
+            ((u64::MAX, 2), 0),
+            ((0, 1), past),
+            ((0, 0), past),
+            ((0, 2), last - 1),
+            ((0, 1), u64::MAX),
+        ];
+        for ((location, length), index) in refused {
+            let source_range = NsRange::new(location, length);
+            let copied = copy(&mut encoder, (&'a', source_range), (&'b', index));
+            assert!(
+                matches!(copied, Err(Stop::Metal(_))),
+                "{source_range:?} to {index}"
+            );
+        }
+        assert_eq!(encoder.asked, []);
+        encoder.refuses = true;
+        let copied = copy(&mut encoder, (&'a', NsRange::new(0, 1)), (&'b', 0));
+        assert!(matches!(
+            copied,
+            Err(Stop::Metal("the encoder's own refusal"))
+        ));
     }
 
     /// A refused execution's detail names its buffer's bind counts, the most slot words a command

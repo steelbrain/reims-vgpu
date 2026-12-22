@@ -902,7 +902,16 @@ fn encode(
                 counts,
             )?;
         }
-        BlitCmd::CopyIndirectCommandBuffer { .. } => return Err(Stop::Unbuilt(Unbuilt::Icb)),
+        BlitCmd::CopyIndirectCommandBuffer {
+            source,
+            source_range,
+            destination,
+            destination_index,
+        } => super::icb::copy(
+            e,
+            (source.rt(), source_range),
+            (destination.rt(), destination_index),
+        )?,
         BlitCmd::OptimizeIndirectCommandBuffer {
             indirect_command_buffer,
             range,
