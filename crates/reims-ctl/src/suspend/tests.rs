@@ -476,7 +476,14 @@ fn what_would_change_a_suspended_vm_is_refused() {
     let mut changed = vm.clone();
     changed.config.cpus += 1;
     let cancel = AtomicBool::new(false);
+    // A DMG, whose copy would replace the installer in the VM's directory.
+    let dmg = env.root.join("x.dmg");
+    let mut trailer = vec![0u8; 512];
+    trailer[..4].copy_from_slice(b"koly");
+    std::fs::write(&dmg, trailer).unwrap();
+    let insert = crate::cli::set_installer(&mut vm.clone(), Some(dmg), &mut |_| {});
     let refusals = [
+        insert.unwrap_err(),
         changed.save().unwrap_err(),
         crate::snapshot::take(&vm, None, &mut |_| {}, &cancel).unwrap_err(),
         crate::snapshot::restore(&vm, "one", &mut |_| {}, &cancel).unwrap_err(),
@@ -693,6 +700,29 @@ fn a_vm_is_suspended_and_brought_back_again_and_again() {
         );
         assert!(!saved(&vm));
     }
+}
+
+/// A VM started with its installer still has it once it is ejected, until its next start: the
+/// refusal names the installer and what to do, whether the settings still have it or not
+#[test]
+fn a_suspend_with_the_installer_attached_says_how_to_take_it_out() {
+    let env = Env::new("suspend-installer");
+    let mut vm = vm(&env);
+    let q = vm.config.q35.as_mut().unwrap();
+    q.installer = Some("/isos/BaseSystem.img".into());
+    let ctx = crate::qemu::tests::ctx(Host::current());
+    let ran = crate::qemu::invocation(&vm, &ctx).unwrap().args;
+    let e = format!("{:#}", refuse_command("t", &ran).unwrap_err());
+    assert_eq!(
+        e,
+        "t runs with its installer, which goes at a start after it is ejected: once macOS is \
+         installed, eject it (reims-ctl eject t) if you have not yet, then stop and start t, and \
+         suspend it then"
+    );
+    // A disk of the user's own that loses its writes is still named as one.
+    let own = ["-drive", "id=scratch,file=/x,snapshot=on"].map(String::from);
+    let e = format!("{:#}", refuse_command("t", &own).unwrap_err());
+    assert!(e.contains("whose writes are lost"), "{e}");
 }
 
 /// A suspend asks for the guest's RAM and 2 GiB beside it, naming both figures where the disk

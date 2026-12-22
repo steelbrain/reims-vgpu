@@ -920,6 +920,41 @@ fn a_take_restore_or_delete_is_refused_where_the_list_of_vms_can_t_be_read() {
     assert_eq!(names(&vm), Vec::<String>::new());
 }
 
+/// A take, restore or delete is refused while another VM is suspended on the VM's disk, which it
+/// would no longer come back with; the disk and the snapshots stay as they were.
+#[test]
+fn a_take_restore_or_delete_waits_for_a_vm_suspended_on_the_disk() {
+    let env = Env::new("snap-suspended-other");
+    let vm = x86_vm(&env, None);
+    let cancel = AtomicBool::new(false);
+    take(&vm, Some("one"), &mut |_| {}, &cancel).unwrap();
+    let mut other = vm.clone();
+    other.dir = env.root.join("vms/o");
+    other.config.name = "o".into();
+    other.config.disk = vm.disk();
+    std::fs::create_dir_all(&other.dir).unwrap();
+    other.save().unwrap();
+    let mut reg = crate::vm::Registry::load().unwrap();
+    reg.add("o", &other.dir).unwrap();
+    reg.save().unwrap();
+    std::fs::create_dir(other.dir.join("suspended")).unwrap();
+    let disk = std::fs::read(vm.disk()).unwrap();
+    let refused = [
+        take(&vm, Some("two"), &mut |_| {}, &cancel).map(|_| String::new()),
+        restore(&vm, "one", &mut |_| {}, &cancel),
+        delete(&vm, "one", &mut |_| {}),
+    ];
+    for r in refused {
+        let e = format!("{:#}", r.unwrap_err());
+        assert!(e.starts_with("o is suspended on t's files"), "{e}");
+    }
+    assert!(std::fs::read(vm.disk()).unwrap() == disk);
+    assert_eq!(names(&vm), ["one"]);
+    // Its state given up, they go on.
+    assert!(crate::suspend::discard(&other).unwrap());
+    delete(&vm, "one", &mut |_| {}).unwrap();
+}
+
 /// A snapshot keeps the level of reims-ctl's migrations ([`crate::migrate::level`]), and the
 /// restore of one from before a migration has them run on the VM at its next start
 /// ([`crate::migrate::defer`]). While the migrations' record, which keeps both, can't be read, a
