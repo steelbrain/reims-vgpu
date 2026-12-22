@@ -44,8 +44,17 @@ int main()
 	const size_t event = kext.find("case RGFX_EVT_RESUMED:");
 	check(event != std::string::npos && holds(kext.substr(event, 200), "resumed();"),
 	      "the event's handler is called for RESUMED");
-	check(holds(kext, "gate->callPlatformFunction(kRgfxResumedFunction,"),
-	      "the handler asks RgfxGate");
+	// The clock is set on a thread call, not in the work loop's gate, which a thread that holds
+	// other locks may be in as it takes the event.
+	const size_t handler = kext.find("void ReimsGraphics::resumed()");
+	const size_t ask = kext.find("callPlatformFunction(kRgfxResumedFunction,");
+	const size_t call = kext.find("void setClockResumed(");
+	check(handler != std::string::npos && holds(kext.substr(handler, 300), "thread_call_enter("),
+	      "the handler enters a thread call");
+	check(call != std::string::npos && ask > call && ask < handler &&
+	          kext.find("callPlatformFunction(kRgfxResumedFunction,", ask + 1) ==
+	              std::string::npos,
+	      "the thread call alone asks RgfxGate");
 
 	const std::string gate = source("../../rgfxgate/src/RgfxGate.cpp");
 	check(holds(gate, std::string("kResumedFunction = \"") + kRgfxResumedFunction + "\";"),

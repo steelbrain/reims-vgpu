@@ -5671,8 +5671,10 @@ the clock its firmware keeps. The resume does the same:
   (0x109, `RgfxResumed`, its header alone) onto the control completion ring
   once as a saved VM is loaded, before the guest runs, and raises its vector
   as the VM first runs. A guest that did not take it is told nothing.
-- **The kext.** The x86-64 kext takes the bit. At each `RESUMED` it asks
-  RgfxGate (`callPlatformFunction`, `rgfx-resumed`), which calls the kernel's
+- **The kext.** The x86-64 kext takes the bit. At each `RESUMED` it enters one
+  thread call, which asks RgfxGate (`callPlatformFunction`, `rgfx-resumed`)
+  with no lock of the kext's held, as reading the machine's clock may wait for
+  it. RgfxGate calls the kernel's
   `clock_wakeup_calendar`: it reads the machine's clock, moves the wall clock
   forward to it and never back, counts the time in between as time asleep, and
   tells every process that asked about a change of the clock. It is no KPI, so

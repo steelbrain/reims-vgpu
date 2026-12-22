@@ -1365,21 +1365,48 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 	}
 }
 
-// The host resumed the VM: has RgfxGate set the wall clock from the machine's clock, once for each
-// event (RgfxResumed.hpp). On the work loop's thread, as every event is taken.
-void ReimsGraphics::resumed()
+namespace {
+// Has RgfxGate set the wall clock from the machine's clock, once (RgfxResumed.hpp), and logs how
+// long that took: the read of the machine's clock may wait for it. On the kernel's thread-call
+// thread, with no lock of the kext's held.
+void setClockResumed(thread_call_param_t, thread_call_param_t)
 {
 	OSDictionary *match = IOService::serviceMatching("RgfxGate");
 	IOService *gate = match ? IOService::copyMatchingService(match) : nullptr;
 	OSSafeReleaseNULL(match);
+	const UInt64 from = mach_absolute_time();
 	const IOReturn set = gate ? gate->callPlatformFunction(kRgfxResumedFunction, false, nullptr,
 	                                                       nullptr, nullptr, nullptr)
 	                          : kIOReturnNoDevice;
+	const UInt64 took = clockNs(mach_absolute_time() - from) / 1000;
 	OSSafeReleaseNULL(gate);
-	IOLog("ReimsGraphics: the VM was suspended and has come back: %s (0x%x)\n",
-	      set == kIOReturnSuccess ? "the clock is set from the machine's"
-	                              : "the clock is not set, and is behind until the time service sets it",
-	      set);
+	if (set == kIOReturnSuccess)
+		IOLog("ReimsGraphics: the VM was suspended and has come back: the clock was set from the "
+		      "machine's in %llu us\n",
+		      took);
+	else
+		IOLog("ReimsGraphics: the VM was suspended and has come back: the clock was not set (0x%x), "
+		      "and is behind until the time service sets it\n",
+		      set);
+}
+
+// setClockResumed's call, made at the first RESUMED and kept for the kext's life.
+thread_call_t gResumedCall = nullptr;
+} // namespace
+
+// The host resumed the VM: the clock is set on a thread call, once for each event
+// (RgfxResumed.hpp). In the work loop's gate, as every event is taken, and sometimes on the thread
+// of a caller that waits for an answer and holds locks of its own (lookForAnswer), so nothing here
+// waits for the machine's clock.
+void ReimsGraphics::resumed()
+{
+	if (!gResumedCall)
+		gResumedCall = thread_call_allocate(setClockResumed, nullptr);
+	if (gResumedCall)
+		thread_call_enter(gResumedCall);
+	else
+		IOLog("ReimsGraphics: the VM was suspended and has come back: no thread call to set the "
+		      "clock\n");
 }
 
 // The host asked the guest to shut down: the first request of a boot, where the kext took

@@ -70,7 +70,10 @@ uint64_t lookUpKeepingState(const char *what, const char *symbol)
 // Sets the wall clock forward to the machine's clock with clock_wakeup_calendar, the kernel's own
 // step at a wake from sleep: it reads the clock the firmware keeps, which ran on while the VM was
 // suspended, moves the wall clock forward to it and never back, counts the time in between as time
-// asleep, and tells every process that asked about a change of the clock. Looked up at the call,
+// asleep, and tells every process that asked about a change of the clock. That is its branch for a
+// machine with no kern.monotonicclock_usecs, which AppleSMCRTC alone registers, for the ACPI000E
+// clock no VM of ours has; it compares the machine's clock with the wall clock and keeps no mark of
+// a last sleep, so it holds for a guest that never slept (docs/lessons.md). Looked up at the call,
 // so a guest that is never suspended looks nothing up; x86-64 kernels from macOS 11 to 26 define
 // it. False where it is not found, and nothing is changed.
 bool wakeCalendar()
