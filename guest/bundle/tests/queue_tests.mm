@@ -785,6 +785,38 @@ void test_handlers_accept_a_global_block_without_a_class()
 	CHECK(order == "sc");
 }
 
+// What Metal's API validation layer asks of a command buffer and of an encoder of the device's,
+// members of Metal's base classes, answered as those answer (measured on the M3 Max under macOS
+// 27.0.1). An ended encoder names no command buffer, though the buffer lives on: the layer takes an
+// encoder that names one for open, and ends the process as the buffer makes its next.
+void test_what_the_validation_layer_asks()
+{
+	Queue q(true);
+	id<MTLCommandBuffer> cb = [q.queue commandBuffer];
+	auto answers = [&](const char *name) {
+		return ((BOOL(*)(id, SEL))objc_msgSend)(cb, sel_registerName(name));
+	};
+	CHECK(!answers("isStatEnabled") && !answers("isCommitted"));
+	id<MTLCommandEncoder> (^makes[])(void) = {
+	    ^id<MTLCommandEncoder> { return [cb renderCommandEncoderWithDescriptor:pass()]; },
+	    ^id<MTLCommandEncoder> { return [cb computeCommandEncoder]; },
+	    ^id<MTLCommandEncoder> { return [cb blitCommandEncoder]; },
+	    ^id<MTLCommandEncoder> { return [cb parallelRenderCommandEncoderWithDescriptor:pass()]; },
+	};
+	for (auto make : makes) {
+		id<MTLCommandEncoder> encoder = make();
+		CHECK([(id)encoder commandBuffer] == cb);
+		[encoder endEncoding];
+		CHECK([(id)encoder commandBuffer] == nil);
+	}
+	[cb enqueue];
+	CHECK(!answers("isCommitted"));
+	[cb commit];
+	CHECK(answers("isCommitted"));
+	complete(q, cb);
+	CHECK(answers("isCommitted"));
+}
+
 // A handler added after the commit ends the process at the call with Metal's words, before the
 // buffer completes and after, as Metal does; so does presentDrawable: after the commit, which
 // adds a scheduled handler. (It used to race the delivering thread's walk of the list, or be
@@ -3492,6 +3524,7 @@ void rgfxQueueTests(const char *self)
 	test_encoder_spi_members();
 	test_handlers_release_their_captures_in_turn();
 	test_handlers_accept_a_global_block_without_a_class();
+	test_what_the_validation_layer_asks();
 	test_handlers_after_commit_end_the_process();
 	test_handlers_of_queues_wait_for_each_other();
 	test_handlers_run_on_the_completion_queue();

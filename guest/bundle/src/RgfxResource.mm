@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <dlfcn.h>
 #include <mach/mach_time.h>
 #include <mutex>
 #include <unistd.h>
@@ -405,3 +406,57 @@ bool RgfxIsResourceClassSlow(__unsafe_unretained id obj, uintptr_t cls)
 }
 
 @end
+
+// --- descriptions (formattedDescription:) ------------------------------------------
+
+NSString *RgfxLabelText(id<MTLResource> resource)
+{
+	return [NSString stringWithFormat:@"label = %@", resource.label ?: @"<none>"];
+}
+
+NSArray<NSString *> *RgfxResourceModeTexts(id<MTLResource> resource)
+{
+	using Words = NSString *(*)(NSUInteger);
+	static const Words hazardWords =
+	    reinterpret_cast<Words>(dlsym(RTLD_DEFAULT, "MTLHazardTrackingModeString"));
+	static const Words optionWords =
+	    reinterpret_cast<Words>(dlsym(RTLD_DEFAULT, "MTLResourceOptionsString"));
+	const MTLStorageMode storage = resource.storageMode;
+	NSString *storageText = storage == MTLStorageModeShared       ? @"MTLStorageModeShared"
+	                        : storage == MTLStorageModeManaged    ? @"MTLStorageModeManaged"
+	                        : storage == MTLStorageModePrivate    ? @"MTLStorageModePrivate"
+	                        : storage == MTLStorageModeMemoryless ? @"MTLStorageModeMemoryless"
+	                                                              : @(storage).stringValue;
+	NSString *cacheText = resource.cpuCacheMode == MTLCPUCacheModeWriteCombined
+	                          ? @"MTLCPUCacheModeWriteCombined"
+	                          : @"MTLCPUCacheModeDefaultCache";
+	const MTLHazardTrackingMode hazard = resource.hazardTrackingMode;
+	const MTLResourceOptions options = resource.resourceOptions;
+	NSString *hazardText = hazardWords != nullptr ? hazardWords(hazard) : @(hazard).stringValue;
+	NSString *optionText = optionWords != nullptr ? optionWords(options) : @(options).stringValue;
+	return @[
+		[@"cpuCacheMode = " stringByAppendingString:cacheText],
+		[@"storageMode = " stringByAppendingString:storageText],
+		[@"hazardTrackingMode = " stringByAppendingString:hazardText ?: @""],
+		[@"resourceOptions = " stringByAppendingString:optionText ?: @""]
+	];
+}
+
+NSString *RgfxPurgeableText(id<MTLResource> resource)
+{
+	switch ([resource setPurgeableState:MTLPurgeableStateKeepCurrent]) {
+	case MTLPurgeableStateVolatile:
+		return @"purgeableState = MTLPurgeableStateVolatile";
+	case MTLPurgeableStateEmpty:
+		return @"purgeableState = MTLPurgeableStateEmpty";
+	default:
+		return @"purgeableState = MTLPurgeableStateNonVolatile";
+	}
+}
+
+NSString *RgfxDescriptionOf(id object, NSArray<NSString *> *fields, NSUInteger indent)
+{
+	NSString *pad = [@"\n" stringByPaddingToLength:indent + 5 withString:@" " startingAtIndex:0];
+	return [NSString stringWithFormat:@"<%@: %p>%@%@", [object class], object, pad,
+	                                  [fields componentsJoinedByString:pad]];
+}

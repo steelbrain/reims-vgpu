@@ -3184,4 +3184,63 @@ RGFX_RESOURCE_SPI
 	return [[MTLSharedTextureHandle alloc] initWithIOSurface:token label:self.label];
 }
 
+// MTLTextureImplementation's own member: the texture as Metal's textures describe theirs, its
+// label, shape and modes, then what it is a view of or lies over. The shape's enumerations are
+// worded by Metal's own descriptor of the same shape. Metal's validation layer sends it to the
+// texture it describes, with no respondsToSelector: first.
+- (NSString *)formattedDescription:(NSUInteger)indent
+{
+	MTLTextureDescriptor *shape = [[MTLTextureDescriptor alloc] init];
+	shape.textureType = self.textureType;
+	shape.pixelFormat = self.pixelFormat;
+	shape.usage = self.usage;
+	shape.swizzle = self.swizzle;
+	NSMutableDictionary<NSString *, NSString *> *words = [NSMutableDictionary dictionary];
+	for (NSString *line in [shape.description componentsSeparatedByString:@"\n"]) {
+		const NSRange equals = [line rangeOfString:@" = "];
+		if (equals.location == NSNotFound)
+			continue;
+		NSCharacterSet *space = NSCharacterSet.whitespaceCharacterSet;
+		NSString *name = [[line substringToIndex:equals.location] stringByTrimmingCharactersInSet:space];
+		words[name] = [[line substringFromIndex:NSMaxRange(equals)] stringByTrimmingCharactersInSet:space];
+	}
+	auto worded = [words](NSString *name, NSUInteger value) {
+		return [NSString stringWithFormat:@"%@ = %@", name, words[name] ?: @(value).stringValue];
+	};
+	auto count = [](NSString *name, NSUInteger value) {
+		return [NSString stringWithFormat:@"%@ = %lu", name, (unsigned long)value];
+	};
+	NSMutableArray<NSString *> *fields = [NSMutableArray
+	    arrayWithObjects:RgfxLabelText(self), worded(@"textureType", self.textureType),
+	                     worded(@"pixelFormat", self.pixelFormat), count(@"width", self.width),
+	                     count(@"height", self.height), count(@"depth", self.depth),
+	                     count(@"arrayLength", self.arrayLength),
+	                     count(@"mipmapLevelCount", self.mipmapLevelCount),
+	                     count(@"sampleCount", self.sampleCount), nil];
+	[fields addObjectsFromArray:RgfxResourceModeTexts(self)];
+	[fields addObjectsFromArray:@[
+		worded(@"usage", self.usage), count(@"shareable", self.isShareable),
+		count(@"framebufferOnly", self.isFramebufferOnly), RgfxPurgeableText(self),
+		worded(@"swizzle", self.swizzleKey), count(@"isCompressed", [self isCompressed])
+	]];
+	id<MTLTexture> parent = self.parentTexture;
+	id<MTLBuffer> buffer = self.buffer;
+	[fields addObjectsFromArray:@[
+		[NSString stringWithFormat:@"parentTexture = %@",
+		                           [(RgfxTexture *)parent formattedDescription:indent + 4] ?: @"<null>"],
+		count(@"parentRelativeLevel", self.parentRelativeLevel),
+		count(@"parentRelativeSlice", self.parentRelativeSlice),
+		[NSString stringWithFormat:@"buffer = %@", buffer ?: (id)@"<null>"],
+		count(@"bufferOffset", self.bufferOffset), count(@"bufferBytesPerRow", self.bufferBytesPerRow),
+		[NSString stringWithFormat:@"iosurface = %p", (void *)self.iosurface],
+		count(@"iosurfacePlane", self.iosurfacePlane)
+	]];
+	return RgfxDescriptionOf(self, fields, indent);
+}
+
+- (NSString *)description
+{
+	return [self formattedDescription:0];
+}
+
 @end

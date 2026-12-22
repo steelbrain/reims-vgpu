@@ -311,6 +311,19 @@ void RgfxResourceWaitsStop(void);
 		return self.rgfxIsPurgeable;                                                               \
 	}
 
+/// What the descriptions of Metal's own resources (`formattedDescription:`, SPI) say of
+/// `resource`, one "name = value" each: its label, and its CPU cache, storage and hazard tracking
+/// modes and its options. The last two are worded by Metal's own MTLHazardTrackingModeString and
+/// MTLResourceOptionsString, where the guest's Metal has them, and are numbers where it does not.
+NSString *RgfxLabelText(id<MTLResource> resource);
+NSArray<NSString *> *RgfxResourceModeTexts(id<MTLResource> resource);
+/// Its purgeable state, "purgeableState = ...", which asking leaves as it is.
+NSString *RgfxPurgeableText(id<MTLResource> resource);
+
+/// A description of `object` as Metal's objects give theirs: its class and address, then each of
+/// `fields` on a line of its own, indented by `indent` + 4 spaces.
+NSString *RgfxDescriptionOf(id object, NSArray<NSString *> *fields, NSUInteger indent);
+
 /// The options Metal answers for an object made with `options`: a Default hazard tracking mode is
 /// `fallback`, as Metal resolves it as it makes the object (Untracked for a heap, Tracked for a
 /// resource in no heap; measured on the M3 Max under macOS 27).

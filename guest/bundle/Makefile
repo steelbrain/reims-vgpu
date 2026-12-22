@@ -26,7 +26,9 @@
 #                   (tests/inherited_tests.mm), the protocol members' check against
 #                   their register (x86_64, under Rosetta, which loads the bundle:
 #                   tests/protocol_members_tests.mm, tests/protocol_members.txt,
-#                   tests/protocol_members_releases.txt), and the
+#                   tests/protocol_members_releases.txt), the device inside Metal's
+#                   API validation layer (x86_64, under Rosetta:
+#                   tests/metal_tools_tests.mm), and the
 #                   video driver's H.264 and HEVC parameter-set checks and its entry
 #                   points' check (x86_64, under Rosetta, tests/video_h264_tests.cpp,
 #                   tests/video_h265_tests.cpp, tests/video_driver_tests.cpp), and that the bundle
@@ -183,6 +185,7 @@ AIR_TESTBIN   = $(BUILD)/air_arguments_test
 SHELL_TESTBIN = $(BUILD)/shell_tests
 INHERIT_TESTBIN = $(BUILD)/inherited_tests
 MEMBERS_TESTBIN = $(BUILD)/protocol_members_tests
+TOOLS_TESTBIN = $(BUILD)/metal_tools_tests
 VIDEO_TESTBIN = $(BUILD)/video_h264_tests
 VIDEO_H265_TESTBIN = $(BUILD)/video_h265_tests
 VIDEO_DRIVER_TESTBIN = $(BUILD)/video_driver_tests
@@ -436,6 +439,17 @@ $(MEMBERS_TESTBIN): tests/protocol_members_tests.mm Makefile
 	$(CXX) -arch $(ARCH) $(CXXFLAGS) $(OBJCXXFLAGS) tests/protocol_members_tests.mm \
 		-framework Foundation -o $@
 
+# --- the device inside Metal's developer tools (x86_64, Rosetta) --------------
+# Loads the bundle, has this Mac's Metal make its device in place of the Mac's own, over a stand-in
+# for the kext and the host, and runs an app's workload with Metal's API validation layer on
+# (tests/metal_tools_tests.mm): a member the layer needs that the bundle's objects lack, or answer
+# otherwise than Metal's, fails here. It needs a Mac with a Metal device, and runs no GPU work.
+
+$(TOOLS_TESTBIN): $(CORE_OBJ_ARCH) tests/metal_tools_tests.mm $(HEADERS) $(TESTHEADERS) Makefile
+	@mkdir -p $(@D)
+	$(CXX) -arch $(ARCH) $(CXXFLAGS) $(OBJCXXFLAGS) -I tests $(CORE_OBJ_ARCH) \
+		tests/metal_tools_tests.mm $(FRAMEWORKS) -o $@
+
 # --- the video driver's H.264 parameter-set check (x86_64, Rosetta) ----------
 
 $(VIDEO_TESTBIN): $(BUILD)/obj/$(ARCH)/core/RgfxVideoH264.o tests/video_h264_tests.cpp \
@@ -467,7 +481,8 @@ test: $(SER_TESTBIN) $(AIR_TESTBIN) $(AIR_LIB) $(AIR_OLD_LIB) $(AIR_11_LIB) $(AI
 	$(UNDECIDED_LOCATIONS_LIB) \
 	$(SHELL_TESTBIN) $(CI_KERNEL) $(STITCHABLE) $(STITCH_CONSTANTS) $(PATCH_LIB) $(STAGE_IN_ORACLE_LIB) \
 	$(INHERIT_TESTBIN) \
-	$(MEMBERS_TESTBIN) $(VIDEO_TESTBIN) $(VIDEO_H265_TESTBIN) $(VIDEO_DRIVER_TESTBIN) $(BUNDLEBIN) \
+	$(MEMBERS_TESTBIN) $(TOOLS_TESTBIN) $(VIDEO_TESTBIN) $(VIDEO_H265_TESTBIN) $(VIDEO_DRIVER_TESTBIN) \
+	$(BUNDLEBIN) \
 	$(WRAP_OBJ_NAT) $(CORE_OBJ_NAT)
 	bash tests/bundle_exit_check.sh $(BUNDLEBIN) $(CORE_OBJ_ARCH) $(SHELL_OBJ_ARCH) $(VIDEO_OBJ_ARCH)
 	arch -$(ARCH) $(SER_TESTBIN)
@@ -485,6 +500,7 @@ test: $(SER_TESTBIN) $(AIR_TESTBIN) $(AIR_LIB) $(AIR_OLD_LIB) $(AIR_11_LIB) $(AI
 	arch -$(ARCH) $(INHERIT_TESTBIN) $(BUNDLEBIN)
 	arch -$(ARCH) $(MEMBERS_TESTBIN) $(BUNDLEBIN) tests/protocol_members.txt \
 		tests/protocol_members_releases.txt src
+	arch -$(ARCH) $(TOOLS_TESTBIN) $(BUNDLEBIN) ../../tests/shaders
 	arch -$(ARCH) $(VIDEO_TESTBIN)
 	arch -$(ARCH) $(VIDEO_H265_TESTBIN)
 	arch -$(ARCH) $(VIDEO_DRIVER_TESTBIN)

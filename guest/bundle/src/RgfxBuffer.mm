@@ -1409,6 +1409,24 @@ RGFX_RESOURCE_SPI
 	return nil;
 }
 
+// The buffer as Metal's buffers describe theirs: its label, length, modes and purgeable state.
+// Metal's validation layer sends it to the buffer it describes, in a debugger or a report of the
+// layer's (observed under macOS 27.0.1), with no respondsToSelector: first.
+- (NSString *)formattedDescription:(NSUInteger)indent
+{
+	NSMutableArray<NSString *> *fields = [NSMutableArray
+	    arrayWithObjects:RgfxLabelText(self),
+	                     [NSString stringWithFormat:@"length = %lu", (unsigned long)self.length], nil];
+	[fields addObjectsFromArray:RgfxResourceModeTexts(self)];
+	[fields addObject:RgfxPurgeableText(self)];
+	return RgfxDescriptionOf(self, fields, indent);
+}
+
+- (NSString *)description
+{
+	return [self formattedDescription:0];
+}
+
 // Inside the class's implementation, for its _contents, which -contents answers: no message, so
 // ARC neither retains nor autoreleases the buffer (RgfxBuffer.h). Another object's -contents is
 // sent through a variable of precise lifetime, which ARC does not extend either.

@@ -1922,6 +1922,7 @@ didModifyData implemented
 doesAliasAllResources:count: implemented
 doesAliasAnyResources:count: implemented
 doesAliasResource: implemented
+formattedDescription: implemented
 generateMipmapLevel:slice: absent %spi-neither
 gpuAddress implemented
 gpuHandle implemented

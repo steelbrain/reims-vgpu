@@ -1,0 +1,512 @@
+// The bundle's device inside Metal's own API validation layer, whose classes (MTLDebug*,
+// MTLTools*) wrap the device's objects. It answers an app's calls, checks them, and sends the
+// device's objects what it needs, members of Metal's base classes that no protocol names among
+// them. A member they lack, or answer otherwise than Metal's own objects, ends the app at a correct
+// call; the guest's apps meet it as soon as Xcode's scheme turns the layer on.
+//   metal_tools_tests BUNDLE SHADERS
+//     BUNDLE is the bundle of the test's own architecture, SHADERS the directory of the
+//     repository's test metallibs (tests/shaders).
+// Metal makes and wraps the device itself, as in a guest. The test finds this Mac's GPU driver and
+// runs itself again, a process a case (`--case NAME DRIVER CLASS BUNDLE SHADERS`), with the
+// variables that turn the tools on. The case answers the driver's initWithAcceleratorPort: with a
+// device of the bundle's over a stand-in for the kext and the host: a region in plain memory, a
+// create taken at once, and a thread that completes each command buffer and signals its shared
+// events. No GPU work runs.
+//   plain       the workload with no tool on, so a failure below is the tool's
+//   validation  a correct workload, and a description of each object. The layer ends the process
+//               at anything it takes for a mistake, so the case passes where it reports none.
+// A case that ends otherwise than it should, or not within kSeconds, fails, with its output.
+// Where this Mac has no Metal device, or its Metal wraps none for a tool, the test says so and
+// fails: it checked nothing.
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+
+#include <dlfcn.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "RgfxCaps.hpp"
+#include "RgfxObjectModel.hpp"
+#include "RgfxRegion.hpp"
+#include "RgfxReplyReader.hpp"
+#include "RgfxRingWriter.hpp"
+#include "RgfxSerializer.hpp"
+#include "RgfxSlabs.hpp"
+#include "reims_graphics_wire.h"
+#include "rgfx_test_ring.hpp" // CHECK
+
+extern char **environ;
+
+namespace {
+
+constexpr unsigned kSeconds = 30;
+constexpr uint64_t kRegionSize = 1ull << 30;
+
+// --- the stand-in for the kext and the host ------------------------------------------------
+
+uint8_t *g_region;
+uint64_t g_nextBlock = RGFX_ALLOCATIONS_OFFSET;
+std::mutex g_lock; // the blocks and the queues
+RgfxReplyReader *g_replies;
+
+bool allocBlock(void *, uint64_t size, uint64_t align, uint64_t *offset)
+{
+	std::lock_guard<std::mutex> hold(g_lock);
+	const uint64_t to = align > 0x4000 ? align : 0x4000;
+	const uint64_t at = (g_nextBlock + to - 1) / to * to;
+	if (at + size > kRegionSize)
+		return false;
+	g_nextBlock = at + size;
+	*offset = at;
+	return true;
+}
+
+void releaseBlock(void *, uint64_t)
+{
+}
+
+// A queue's rings, as its QUEUE_CREATE placed them, and the host's counts in them.
+struct HostQueue {
+	uint64_t submit, complete;
+	uint32_t submitSize, completeSize;
+	uint64_t consumed = 0, produced = 0;
+
+	static uint64_t *count(uint64_t ring, size_t field)
+	{
+		return reinterpret_cast<uint64_t *>(g_region + ring + field);
+	}
+
+	void post(const void *message, uint32_t size)
+	{
+		uint8_t *data = g_region + complete + RGFX_RING_HEADER_SIZE;
+		uint32_t at = static_cast<uint32_t>(produced) & (completeSize - 1);
+		if (completeSize - at < size) {
+			const uint32_t pad[2] = {RGFX_MSG_PAD, completeSize - at};
+			std::memcpy(data + at, pad, sizeof(pad));
+			produced += completeSize - at;
+			at = 0;
+		}
+		std::memcpy(data + at, message, size);
+		produced += size;
+		__atomic_store_n(count(complete, offsetof(RgfxRingHeader, producer)), produced, __ATOMIC_RELEASE);
+	}
+
+	// Signals the shared events `message`, a COMMAND_BUFFER of `size` bytes, signals, then
+	// completes it.
+	void run(const uint8_t *message, uint32_t size)
+	{
+		RgfxCommandBuffer cb;
+		std::memcpy(&cb, message, sizeof(cb));
+		RgfxOpHeader op;
+		for (uint32_t at = RGFX_COMMAND_BUFFER_OPS_OFFSET; at + sizeof(op) <= size; at += op.len) {
+			std::memcpy(&op, message + at, sizeof(op));
+			CHECK(op.len >= RGFX_OP_BODY_OFFSET && op.len <= size - at);
+			if (op.tag != RGFX_OP_SIGNAL_EVENT)
+				continue;
+			RgfxOpEvent event;
+			std::memcpy(&event, message + at + RGFX_OP_BODY_OFFSET, sizeof(event));
+			RgfxEventSignalled signalled = {};
+			signalled.header.type = RGFX_EVT_EVENT_SIGNALLED;
+			signalled.header.size = sizeof(signalled);
+			signalled.obj_id = event.event_obj_id;
+			signalled.value = event.value;
+			post(&signalled, sizeof(signalled));
+		}
+		RgfxCbComplete done = {};
+		done.header.type = RGFX_EVT_CB_COMPLETE;
+		done.header.size = sizeof(done);
+		done.header.seqno = cb.header.seqno;
+		done.cb_obj_id = cb.cb_obj_id;
+		done.status = RGFX_CB_OK;
+		post(&done, sizeof(done));
+	}
+
+	void take()
+	{
+		const uint64_t posted =
+		    __atomic_load_n(count(submit, offsetof(RgfxRingHeader, producer)), __ATOMIC_ACQUIRE);
+		while (consumed < posted) {
+			const uint8_t *message =
+			    g_region + submit + RGFX_RING_HEADER_SIZE + (consumed & (submitSize - 1));
+			RgfxMsgHeader header;
+			std::memcpy(&header, message, sizeof(header));
+			if (header.type == RGFX_CMD_COMMAND_BUFFER)
+				run(message, header.size);
+			else
+				CHECK(header.type == RGFX_MSG_PAD);
+			consumed += header.size;
+			__atomic_store_n(count(submit, offsetof(RgfxRingHeader, consumer)), consumed, __ATOMIC_RELEASE);
+		}
+	}
+};
+
+std::vector<HostQueue> &g_queues = *new std::vector<HostQueue>();
+
+void runHost()
+{
+	for (;;) {
+		{
+			std::lock_guard<std::mutex> hold(g_lock);
+			for (HostQueue &q : g_queues)
+				q.take();
+		}
+		usleep(200);
+	}
+}
+
+// The control ring's messages: a queue's rings are kept, a pipeline's create answered, and every
+// other create taken.
+bool takeControl(void *, const void *message, uint32_t, uint64_t *seqno, uint32_t *status)
+{
+	static std::atomic<uint64_t> last{0};
+	*seqno = ++last;
+	if (status != nullptr)
+		*status = RGFX_STATUS_OK;
+	RgfxMsgHeader header;
+	std::memcpy(&header, message, sizeof(header));
+	const bool compute = header.type == RGFX_CMD_COMPUTE_PIPELINE_CREATE;
+	if (header.type == RGFX_CMD_QUEUE_CREATE) {
+		RgfxQueueCreate create;
+		std::memcpy(&create, message, sizeof(create));
+		std::lock_guard<std::mutex> hold(g_lock);
+		g_queues.push_back({create.submit_offset, create.complete_offset, create.submit_data_size,
+		                    create.complete_data_size});
+	} else if (compute || header.type == RGFX_CMD_RENDER_PIPELINE_CREATE) {
+		RgfxPipelineReflection made = {};
+		made.header.type = RGFX_EVT_PIPELINE_REFLECTION;
+		made.header.size = sizeof(made);
+		made.header.seqno = *seqno;
+		// Both creates name the pipeline first.
+		std::memcpy(&made.obj_id, static_cast<const uint8_t *>(message) + sizeof(header),
+		            sizeof(made.obj_id));
+		made.max_total_threads_per_threadgroup = 1024;
+		made.thread_execution_width = 32;
+		made.kind = compute ? RGFX_PIPELINE_KIND_COMPUTE : RGFX_PIPELINE_KIND_RENDER;
+		g_replies->deliver(reinterpret_cast<const uint8_t *>(&made), sizeof(made));
+	}
+	return true;
+}
+
+// The caps of a plain desktop GPU: what the workload and the layers' checks read of them.
+RgfxDeviceInfo deviceInfo()
+{
+	RgfxDeviceInfo info = {};
+	info.version = RGFX_DEVICE_INFO_VERSION;
+	info.name_len = 4;
+	std::memcpy(info.name, "test", 4);
+	for (int64_t family : {2002, 3001, 3002, 3003}) { // Mac2, Common1 to Common3
+		info.family_values[info.family_count] = family;
+		info.family_answers[info.family_count++] = 1;
+	}
+	for (uint64_t &size : info.sizes)
+		size = 1; // the argument buffers' tier 2 among them
+	info.sizes[kRgfxSizeRecommendedMaxWorkingSetSize] = 8ull << 30;
+	info.sizes[kRgfxSizeMaxBufferLength] = 1ull << 30;
+	for (uint64_t &limit : info.limits)
+		limit = 1024;
+	for (uint64_t &threads : info.max_threads_per_threadgroup)
+		threads = 1024;
+	for (uint8_t &answer : info.sample_counts)
+		answer = 1;
+	for (uint8_t &answer : info.primitive_types)
+		answer = 1;
+	info.linear_row_alignment = 256;
+	info.min_linear_alignment_bgra8 = 256;
+	return info;
+}
+
+// The instance variable `name` of `device`, one of the bundle's class.
+template <typename T> T &ivar(id device, const char *name)
+{
+	Ivar found = class_getInstanceVariable(object_getClass(device), name);
+	if (found == nullptr) {
+		std::fprintf(stderr, "metal_tools_tests: RgfxMetalDevice has no %s\n", name);
+		std::abort();
+	}
+	return *reinterpret_cast<T *>(static_cast<uint8_t *>((__bridge void *)device) + ivar_getOffset(found));
+}
+
+// A device of the bundle's class over the stand-in: what its initWithAcceleratorPort: sets up over
+// the kext, as far as the workload needs it, and Metal's base device set up as its own does.
+id makeDevice()
+{
+	void *mapped = mmap(nullptr, kRegionSize, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+	CHECK(mapped != MAP_FAILED);
+	g_region = static_cast<uint8_t *>(mapped);
+	id device = class_createInstance(objc_getClass("RgfxMetalDevice"), 0);
+	struct objc_super base = {device, objc_getClass("_MTLDevice")};
+	((id(*)(struct objc_super *, SEL))objc_msgSendSuper)(&base, @selector(init));
+
+	CHECK(ivar<RgfxCaps>(device, "_caps").load(deviceInfo()));
+	RgfxIdSpace &ids = ivar<RgfxIdSpace>(device, "_ids");
+	ids.setBases(1ull << RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_CONTEXT_VA_BASE, RGFX_CONTEXT_VA_UNIT);
+	auto *region = new RgfxRegion(g_region, kRegionSize);
+	region->setBlockSource(&allocBlock, &releaseBlock, nullptr);
+	g_replies = new RgfxReplyReader();
+	auto *control = new RgfxRingWriter(&takeControl, nullptr, 0x10000);
+	auto *serializer = new RgfxSerializer(*control, ids);
+	auto *source = new RgfxRegionSlabSource(*region, *serializer, false, true);
+	ivar<RgfxRegion *>(device, "_region") = region;
+	ivar<RgfxReplyReader *>(device, "_replyReader") = g_replies;
+	ivar<RgfxSerializer *>(device, "_serializer") = serializer;
+	ivar<std::unique_ptr<RgfxSlabs>>(device, "_slabs").reset(new RgfxSlabs(*source));
+	id cache = ((id(*)(id, SEL, id, RgfxSerializer *))objc_msgSend)(
+	    [objc_getClass("RgfxStateCache") alloc], sel_registerName("initWithDevice:serializer:"), device,
+	    serializer);
+	object_setIvar(device, class_getInstanceVariable(object_getClass(device), "_stateCache"), cache);
+	CFRetain((__bridge CFTypeRef)cache); // object_setIvar keeps none
+	CFRetain((__bridge CFTypeRef)device);
+
+	for (const char *set : {"initGPUFamilySupport", "initFeatureQueries", "initLimits"}) {
+		if ([device respondsToSelector:sel_registerName(set)])
+			((void (*)(id, SEL))objc_msgSend)(device, sel_registerName(set));
+	}
+	std::thread(runHost).detach();
+	return device;
+}
+
+// --- the workload --------------------------------------------------------------------------
+
+id<MTLFunction> function(id<MTLDevice> device, NSString *shaders, NSString *file, NSString *name)
+{
+	NSString *path = [shaders stringByAppendingPathComponent:file];
+	NSError *error = nil;
+	id<MTLLibrary> library = [device newLibraryWithURL:[NSURL fileURLWithPath:path] error:&error];
+	id<MTLFunction> made = [library newFunctionWithName:name];
+	if (made == nil)
+		std::fprintf(stderr, "no function %s of %s: %s\n", name.UTF8String, path.UTF8String,
+		             error.description.UTF8String ?: "");
+	CHECK(made != nil);
+	return made;
+}
+
+// Three command buffers, one of each of the queue's makers, that blit, compute and draw, wait on
+// and signal events, and are labelled and grouped as an app's are. Every use is a correct one.
+void runWorkload(id<MTLDevice> device, NSString *shaders, bool describe)
+{
+	NSError *error = nil;
+	id<MTLCommandQueue> queue = [device newCommandQueue];
+	CHECK(queue != nil);
+	queue.label = @"queue";
+	id<MTLBuffer> buffer = [device newBufferWithLength:0x4000 options:MTLResourceStorageModeShared];
+	id<MTLBuffer> gpu = [device newBufferWithLength:0x4000 options:MTLResourceStorageModePrivate];
+	buffer.label = @"shared buffer";
+	std::memset(buffer.contents, 1, 0x4000);
+
+	MTLTextureDescriptor *shape =
+	    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+	                                                       width:32
+	                                                      height:32
+	                                                   mipmapped:NO];
+	shape.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+	shape.storageMode = MTLStorageModePrivate;
+	id<MTLTexture> target = [device newTextureWithDescriptor:shape];
+	target.label = @"target";
+	id<MTLTexture> view = [target newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm];
+	id<MTLSamplerState> sampler = [device newSamplerStateWithDescriptor:[MTLSamplerDescriptor new]];
+	id<MTLDepthStencilState> depth =
+	    [device newDepthStencilStateWithDescriptor:[MTLDepthStencilDescriptor new]];
+	id<MTLFence> fence = [device newFence];
+	id<MTLEvent> event = [device newEvent];
+	id<MTLSharedEvent> shared = [device newSharedEvent];
+
+	id<MTLFunction> kernel = function(device, shaders, @"compute_add.metallib", @"add_one");
+	id<MTLComputePipelineState> compute = [device newComputePipelineStateWithFunction:kernel error:&error];
+	CHECK(compute != nil);
+	MTLRenderPipelineDescriptor *pipeline = [MTLRenderPipelineDescriptor new];
+	pipeline.vertexFunction = function(device, shaders, @"vert.metallib", @"tri_vert");
+	pipeline.fragmentFunction = function(device, shaders, @"frag.metallib", @"tri_frag");
+	pipeline.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+	id<MTLRenderPipelineState> render = [device newRenderPipelineStateWithDescriptor:pipeline error:&error];
+	CHECK(render != nil);
+
+	for (uint64_t frame = 1; frame <= 3; frame++) {
+		@autoreleasepool {
+			id<MTLCommandBuffer> cb = frame == 1   ? [queue commandBuffer]
+			                          : frame == 2 ? [queue commandBufferWithUnretainedReferences]
+			                                       : [queue commandBufferWithDescriptor:
+			                                                    [MTLCommandBufferDescriptor new]];
+			CHECK(cb != nil);
+			cb.label = @"frame";
+
+			id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+			[blit pushDebugGroup:@"copies"];
+			[blit fillBuffer:buffer range:NSMakeRange(0, 0x1000) value:7];
+			[blit copyFromBuffer:buffer sourceOffset:0 toBuffer:gpu destinationOffset:0 size:0x4000];
+			[blit updateFence:fence];
+			[blit popDebugGroup];
+			[blit endEncoding];
+
+			id<MTLComputeCommandEncoder> dispatch = [cb computeCommandEncoder];
+			[dispatch waitForFence:fence];
+			[dispatch setComputePipelineState:compute];
+			[dispatch setBuffer:buffer offset:0 atIndex:0];
+			[dispatch setBuffer:gpu offset:0 atIndex:1];
+			[dispatch dispatchThreadgroups:MTLSizeMake(4, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+			[dispatch endEncoding];
+
+			[cb encodeSignalEvent:event value:frame];
+			[cb encodeWaitForEvent:event value:frame];
+
+			MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+			pass.colorAttachments[0].texture = target;
+			pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+			pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+			id<MTLRenderCommandEncoder> draw = [cb renderCommandEncoderWithDescriptor:pass];
+			[draw setRenderPipelineState:render];
+			[draw setDepthStencilState:depth];
+			[draw drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+			[draw endEncoding];
+
+			id<MTLParallelRenderCommandEncoder> parallel =
+			    [cb parallelRenderCommandEncoderWithDescriptor:pass];
+			draw = [parallel renderCommandEncoder];
+			[draw setRenderPipelineState:render];
+			[draw drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+			[draw endEncoding];
+			[parallel endEncoding];
+			[cb encodeSignalEvent:shared value:frame];
+
+			dispatch_semaphore_t ran = dispatch_semaphore_create(0);
+			[cb addScheduledHandler:^(id<MTLCommandBuffer>) {}];
+			[cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+				CHECK(done.status == MTLCommandBufferStatusCompleted);
+				dispatch_semaphore_signal(ran);
+			}];
+			[cb commit];
+			[cb waitUntilCompleted];
+			CHECK(cb.status == MTLCommandBufferStatusCompleted && cb.error == nil);
+			CHECK(dispatch_semaphore_wait(ran, DISPATCH_TIME_NOW) == 0);
+		}
+	}
+	CHECK(shared.signaledValue == 3);
+	if (!describe)
+		return;
+
+	// What a debugger prints of each object, and the layer in its reports: the buffer's and the
+	// texture's own words, asked of them through the layer's.
+	for (id object in @[ queue, sampler, depth, fence, event, shared, compute, render, kernel ])
+		CHECK([object description].length != 0);
+	CHECK([buffer.description containsString:@"label = shared buffer"]);
+	CHECK([buffer.description containsString:@"\n    length = 16384"]);
+	CHECK([buffer.description containsString:@"\n    storageMode = MTLStorageModeShared"]);
+	for (NSString *field in @[
+		     @"label = target", @"textureType = MTLTextureType2D", @"pixelFormat = MTLPixelFormatRGBA8Unorm",
+		     @"width = 32", @"storageMode = MTLStorageModePrivate", @"parentTexture = <null>"
+	     ])
+		CHECK([target.description containsString:[@"\n    " stringByAppendingString:field]]);
+	CHECK([view.description containsString:@"\n        label = target"]); // its parent's, further in
+}
+
+// One case, in its own process: main's `--case NAME DRIVER CLASS BUNDLE SHADERS`.
+int runCase(const std::string &name, const char *driver, const char *driverClass, const char *bundle,
+            NSString *shaders)
+{
+	alarm(kSeconds);
+	if (dlopen(driver, RTLD_NOW) == nullptr || dlopen(bundle, RTLD_NOW) == nullptr) {
+		std::fprintf(stderr, "metal_tools_tests: %s\n", dlerror());
+		return 1;
+	}
+	__block int made = 0;
+	id (^create)(id, mach_port_t) = ^id(id, mach_port_t) {
+		made++;
+		return makeDevice();
+	};
+	class_replaceMethod(objc_getClass(driverClass), sel_registerName("initWithAcceleratorPort:"),
+	                    imp_implementationWithBlock(create), "@@:I");
+	id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+	const bool wrapped = [(id)device class] != objc_getClass("RgfxMetalDevice");
+	std::printf("  the device: %s\n", object_getClassName(device));
+	CHECK(made == 1);
+	CHECK(wrapped == (name != "plain"));
+
+	runWorkload(device, shaders, name == "validation");
+	std::fflush(nullptr);
+	_exit(0); // the host's thread still runs
+}
+
+struct Case {
+	const char *name;
+	std::vector<std::string> variables;
+};
+
+// Runs `c` in a process of its own, with none of this process's Metal variables; whether it passed.
+bool passes(const char *self, const Case &c, const std::string &driver, const std::string &driverClass,
+            const char *bundle, const char *shaders)
+{
+	std::vector<std::string> variables = c.variables;
+	for (char **e = environ; *e != nullptr; e++) {
+		if (std::strncmp(*e, "MTL_", 4) != 0 && std::strncmp(*e, "METAL_", 6) != 0)
+			variables.push_back(*e);
+	}
+	std::vector<std::string> arguments = {self, "--case", c.name, driver, driverClass, bundle, shaders};
+	std::vector<char *> env, args;
+	for (std::string &v : variables)
+		env.push_back(v.data());
+	env.push_back(nullptr);
+	for (std::string &a : arguments)
+		args.push_back(a.data());
+	args.push_back(nullptr);
+	std::printf("metal_tools_tests: %s\n", c.name);
+	std::fflush(nullptr);
+	pid_t pid = 0;
+	CHECK(posix_spawn(&pid, self, nullptr, nullptr, args.data(), env.data()) == 0);
+	int status = 0;
+	CHECK(waitpid(pid, &status, 0) == pid);
+	if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+		return true;
+	if (WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM)
+		std::printf("FAIL: %s did not end in %u s\n", c.name, kSeconds);
+	else
+		std::printf("FAIL: %s ended with status 0x%x\n", c.name, status);
+	return false;
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+	@autoreleasepool {
+		if (argc == 7 && std::strcmp(argv[1], "--case") == 0)
+			return runCase(argv[2], argv[3], argv[4], argv[5], @(argv[6]));
+		if (argc != 3) {
+			std::fprintf(stderr, "usage: metal_tools_tests BUNDLE SHADERS\n");
+			return 2;
+		}
+		id<MTLDevice> native = MTLCreateSystemDefaultDevice();
+		if (native == nil) {
+			std::printf("FAIL: this Mac has no Metal device to put the bundle's in place of\n");
+			return 1;
+		}
+		Class driverClass = object_getClass(native);
+		const std::string driver = class_getImageName(driverClass);
+		const Case cases[] = {
+		    {"plain", {}},
+		    {"validation", {"MTL_DEBUG_LAYER=1"}},
+		};
+		int failures = 0;
+		for (const Case &c : cases)
+			failures += !passes(argv[0], c, driver, class_getName(driverClass), argv[1], argv[2]);
+		if (failures != 0) {
+			std::printf("metal_tools_tests: %d of %zu cases failed\n", failures, std::size(cases));
+			return 1;
+		}
+		std::printf("metal_tools_tests: the bundle's device works inside Metal's "
+		            "validation layer\n");
+	}
+	return 0;
+}

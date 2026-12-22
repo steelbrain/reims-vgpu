@@ -88,7 +88,15 @@ const RgfxTextureShareLink *_Nullable rgfxOfferedTextureShare(uint64_t kextFeatu
                                                               const RgfxTextureShareLink *kext);
 #endif
 
-@interface RgfxTexture : RgfxResource <MTLTexture>
+/// Metal's protocol of the textures a GPU driver makes (Metal's own, declared here by its name:
+/// MTLTextureSPI's members and one more, `@24@0:8Q16`; measured under macOS 27.0.1). With Metal's
+/// validation layer on, a render pass takes only such a texture, and ends the process at any
+/// other: "texture is not a MTLTextureImplementation."
+@protocol MTLTextureImplementation <MTLTexture>
+- (NSString *)formattedDescription:(NSUInteger)indent;
+@end
+
+@interface RgfxTexture : RgfxResource <MTLTextureImplementation>
 
 /// MTLTextureSPI's `swizzleKey`, which the system's GL renderer asks of every texture it samples
 /// or draws to: the four channels of `swizzle`, one byte each, red lowest, as Metal's x86 devices

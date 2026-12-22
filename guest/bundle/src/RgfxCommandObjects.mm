@@ -3900,6 +3900,23 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 }
 #endif
 
+// Whether the buffer has been committed, whatever became of it since: a member of Metal's base
+// command buffer that no protocol names, which Metal's validation layer asks as the app waits for
+// the buffer (measured on the M3 Max under macOS 27.0.1: NO for a fresh buffer and an enqueued
+// one, YES once committed).
+- (BOOL)isCommitted
+{
+	return _status.load() >= MTLCommandBufferStatusCommitted;
+}
+
+// Whether the buffer gathers statistics: NO, as the device gathers none. A member of Metal's base
+// command buffer too, which the validation layer's command queue asks of each buffer the device's
+// queue makes (measured on the M3 Max under macOS 27.0.1: NO for a fresh buffer).
+- (BOOL)isStatEnabled
+{
+	return NO;
+}
+
 // Statistics, as the queue's.
 - (void)setStatEnabled:(BOOL)enabled
 {
@@ -4317,7 +4334,7 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	__weak id<MTLDevice> _device;
 	// Its command buffer, held from the encoder's making until its endEncoding, as Metal's encoders
 	// hold theirs (measured on the M3 Max, an AMD 5300M and an Intel 630): `_enc` is the buffer's.
-	// `_commandBuffer` answers commandBuffer, nil once an ended encoder's buffer is gone.
+	// `_commandBuffer` answers commandBuffer, nil from the encoder's end.
 	__weak id<MTLCommandBuffer> _commandBuffer;
 	id<MTLCommandBuffer> _commandBufferHold;
 	uint64_t _traceId;
@@ -4413,9 +4430,12 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	return _segment.get();
 }
 
-// The command buffer that made the encoder, as Metal's encoders answer it (SPI, sent by MPS and
-// SkyLight). A parallel pass's sub-encoder answers its pass's buffer: Metal's answers a buffer of
-// its own on the same queue (measured on the M3 Max), which the bundle does not make.
+// The command buffer that made the encoder, until its endEncoding, then nil, as Metal's encoders
+// answer it (SPI, sent by MPS and SkyLight; measured on the M3 Max under macOS 27.0.1, each kind of
+// encoder). Metal's validation layer asks it of the last encoder a buffer made as the buffer makes
+// the next, and ends the process where it is not nil: "encoding in progress". A parallel pass's
+// sub-encoder answers its pass's buffer: Metal's answers a buffer of its own on the same queue
+// (measured on the M3 Max), which the bundle does not make.
 - (id<MTLCommandBuffer>)commandBuffer
 {
 	return _commandBuffer;
@@ -4468,6 +4488,7 @@ RGFX_LOG_UNRECOGNIZED
 	if (_uploads != nullptr)
 		_uploads->release(_uploadCursor);
 	// Last: the buffer may go with it, and its RgfxEncoder with it.
+	_commandBuffer = nil;
 	_commandBufferHold = nil;
 }
 
@@ -5987,7 +6008,7 @@ RGFX_LOG_UNRECOGNIZED
 	__weak id<MTLDevice> _device;
 	// Its command buffer, held from the encoder's making until its endEncoding, as Metal's encoders
 	// hold theirs (measured on the M3 Max, an AMD 5300M and an Intel 630): `_enc` is the buffer's.
-	// `_commandBuffer` answers commandBuffer, nil once an ended encoder's buffer is gone.
+	// `_commandBuffer` answers commandBuffer, nil from the encoder's end.
 	__weak id<MTLCommandBuffer> _commandBuffer;
 	id<MTLCommandBuffer> _commandBufferHold;
 	uint64_t _traceId;
@@ -6050,9 +6071,10 @@ RGFX_LOG_UNRECOGNIZED
 		                         @"Command encoder released without endEncoding");
 }
 
-// The command buffer that made the encoder, as Metal's encoders answer it (SPI, sent by MPS and
-// SkyLight). A parallel pass's sub-encoder answers its pass's buffer: Metal's answers a buffer of
-// its own on the same queue (measured on the M3 Max), which the bundle does not make.
+// The command buffer that made the encoder, nil from its endEncoding (RgfxRenderCommandEncoder's
+// says why; SPI, sent by MPS and SkyLight). A parallel pass's sub-encoder answers its pass's
+// buffer: Metal's answers a buffer of its own on the same queue (measured on the M3 Max), which the
+// bundle does not make.
 - (id<MTLCommandBuffer>)commandBuffer
 {
 	return _commandBuffer;
@@ -6099,6 +6121,7 @@ RGFX_LOG_UNRECOGNIZED
 	if (_uploads != nullptr)
 		_uploads->release(_uploadCursor);
 	// Last: the buffer may go with it, and its RgfxEncoder with it.
+	_commandBuffer = nil;
 	_commandBufferHold = nil;
 }
 
@@ -6592,7 +6615,7 @@ struct RgfxTensorSlice {
 	__weak id<MTLDevice> _device;
 	// Its command buffer, held from the encoder's making until its endEncoding, as Metal's encoders
 	// hold theirs (measured on the M3 Max, an AMD 5300M and an Intel 630): `_enc` is the buffer's.
-	// `_commandBuffer` answers commandBuffer, nil once an ended encoder's buffer is gone.
+	// `_commandBuffer` answers commandBuffer, nil from the encoder's end.
 	__weak id<MTLCommandBuffer> _commandBuffer;
 	id<MTLCommandBuffer> _commandBufferHold;
 	uint64_t _traceId;
@@ -6634,9 +6657,10 @@ struct RgfxTensorSlice {
 		                         @"Command encoder released without endEncoding");
 }
 
-// The command buffer that made the encoder, as Metal's encoders answer it (SPI, sent by MPS and
-// SkyLight). A parallel pass's sub-encoder answers its pass's buffer: Metal's answers a buffer of
-// its own on the same queue (measured on the M3 Max), which the bundle does not make.
+// The command buffer that made the encoder, nil from its endEncoding (RgfxRenderCommandEncoder's
+// says why; SPI, sent by MPS and SkyLight). A parallel pass's sub-encoder answers its pass's
+// buffer: Metal's answers a buffer of its own on the same queue (measured on the M3 Max), which the
+// bundle does not make.
 - (id<MTLCommandBuffer>)commandBuffer
 {
 	return _commandBuffer;
@@ -6679,6 +6703,7 @@ RGFX_LOG_UNRECOGNIZED
 		_enc->blitUpdateFence(_barrier.fences[_barrier.slot]);
 	_enc->endEncoder();
 	// Last: the buffer may go with it, and its RgfxEncoder with it.
+	_commandBuffer = nil;
 	_commandBufferHold = nil;
 }
 
@@ -7065,7 +7090,7 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 	__weak id<MTLDevice> _device;
 	// Its command buffer, held from the encoder's making until its endEncoding, as Metal's encoders
 	// hold theirs (measured on the M3 Max, an AMD 5300M and an Intel 630): `_enc` is the buffer's.
-	// `_commandBuffer` answers commandBuffer, nil once an ended encoder's buffer is gone.
+	// `_commandBuffer` answers commandBuffer, nil from the encoder's end.
 	__weak id<MTLCommandBuffer> _commandBuffer;
 	id<MTLCommandBuffer> _commandBufferHold;
 	uint64_t _traceId;
@@ -7124,9 +7149,10 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 	_commandBufferHold = commandBuffer;
 }
 
-// The command buffer that made the encoder, as Metal's encoders answer it (SPI, sent by MPS and
-// SkyLight). A parallel pass's sub-encoder answers its pass's buffer: Metal's answers a buffer of
-// its own on the same queue (measured on the M3 Max), which the bundle does not make.
+// The command buffer that made the encoder, nil from its endEncoding (RgfxRenderCommandEncoder's
+// says why; SPI, sent by MPS and SkyLight). A parallel pass's sub-encoder answers its pass's
+// buffer: Metal's answers a buffer of its own on the same queue (measured on the M3 Max), which the
+// bundle does not make.
 - (id<MTLCommandBuffer>)commandBuffer
 {
 	return _commandBuffer;
@@ -7214,6 +7240,7 @@ RGFX_LOG_UNRECOGNIZED
 		_enc->endEncoder();
 	}
 	// Last: the buffer may go with it, and its RgfxEncoder with it.
+	_commandBuffer = nil;
 	_commandBufferHold = nil;
 }
 
