@@ -8,10 +8,11 @@
 //!   call per entry, in its order; the shorter draw forms are the longest one with one instance and
 //!   bases of 0.
 //! - **A run of vertex draws** (`RenderEncoder::encode_draws`: a vertex buffer's bind, then a
-//!   draw of primitives, for each) is rt's calls in their order under one hold of the encoder, as
-//!   the commands one at a time would make them, each buffer's copy noted as it binds, as a bind
-//!   alone notes it (`super::copied`); where the recorder records, or the encoder ended or has no
-//!   pipeline state set, the commands go one at a time.
+//!   draw of primitives or of indexed primitives, for each) is rt's calls in their order under one
+//!   hold of the encoder, as the commands one at a time would make them, each buffer's copy noted
+//!   as it binds and each index buffer's as its draw reads it, as those commands alone note them
+//!   (`super::copied`); where the recorder records, or the encoder ended or has no pipeline state
+//!   set, the commands go one at a time.
 //! - **A pipeline state the encoder sets is kept by its command buffer** until the command buffer
 //!   completes ([`Kept`]), as the compute encoder's are (`super::compute`).
 //! - **Indirect draws** of primitives, indexed primitives and patches are rt's: the GPU reads the
@@ -140,7 +141,7 @@ use metal2vulkan::metal::{
 use metal2vulkan_runtime as rt;
 
 use crate::core::num::{ToUsize as _, bit32};
-use crate::core::platform::render::{RenderCmd, RenderEncoder, VertexDraw, encode_each};
+use crate::core::platform::render::{RenderCmd, RenderEncoder, VertexDraw, Vertices, encode_each};
 use crate::core::platform::types::{MtlScissorRect, MtlViewport};
 use crate::core::platform::{Encoded, Handle, ObjId};
 use crate::core::raise::{OnFault, RaiseResult};
@@ -470,9 +471,8 @@ impl RtRenderEncoder {
                 index_buffer_offset,
             } => {
                 set(*pipeline)?;
-                let indices = indices(index_buffer, index_buffer_offset, index_type)?;
-                let (kind, count) = (primitive(primitive_type)?, small(index_count)?);
-                e.draw_indexed_primitives(kind, count, indices, 1, 0, 0)?;
+                let indices = (index_buffer, index_buffer_offset, index_type);
+                draw_indexed_primitives(e, primitive_type, index_count, indices)?;
             }
             RenderCmd::DrawIndexedPrimitivesInstances {
                 primitive_type,
@@ -947,6 +947,23 @@ fn draw_primitives(
     Ok(())
 }
 
+/// `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:` into rt's open
+/// `encoder`: rt's longest indexed draw form with one instance and bases of 0, of `indices`, the
+/// index buffer, the offset there and the `MTLIndexType`. What stops it is an index type or a
+/// primitive type Metal has none of, or a count past rt's 32 bits; whether a pipeline state is set
+/// is the caller's to check ([`set`]).
+fn draw_indexed_primitives(
+    encoder: &mut rt::RenderCommandEncoder,
+    primitive_type: u64,
+    index_count: u64,
+    (buffer, offset, index_type): (&RtObj<RtBuffer>, u64, u64),
+) -> Result<(), Stop> {
+    let indices = indices(buffer, offset, index_type)?;
+    let (kind, count) = (primitive(primitive_type)?, small(index_count)?);
+    encoder.draw_indexed_primitives(kind, count, indices, 1, 0, 0)?;
+    Ok(())
+}
+
 /// `Ok` where a setting rt has none of is at Metal's default (`at_default`); unbuilt otherwise.
 fn unbuilt_unless(at_default: bool) -> Result<(), Stop> {
     match at_default {
@@ -1413,12 +1430,28 @@ impl RtObj<RtRenderEncoder> {
                 // The bind was refused: so is the run, whatever the rest answer.
                 return Some(encode_each(self, on, &draws[i + 1..]).map(|_| Encoded::REFUSED));
             }
-            if let Err(stop) = draw_primitives(
-                encoder,
-                draw.primitive_type,
-                draw.vertex_start,
-                draw.vertex_count,
-            ) {
+            let drawn = match draw.vertices {
+                Vertices::Run { start, count } => {
+                    draw_primitives(encoder, draw.primitive_type, start, count)
+                }
+                Vertices::Indexed {
+                    count,
+                    index_type,
+                    buffer,
+                    offset,
+                } => {
+                    if has_copies {
+                        used.buffer_read(buffer);
+                    }
+                    draw_indexed_primitives(
+                        encoder,
+                        draw.primitive_type,
+                        count,
+                        (buffer, offset, index_type),
+                    )
+                }
+            };
+            if let Err(stop) = drawn {
                 let sel = draw.primitives().selector();
                 let functions =
                     self.refusal_functions(seen, sel, &stop, true, Some(draw.primitive_type), None);
@@ -2029,6 +2062,14 @@ mod tests {
         check_draw_batch(DrawBatchCase::Names)
     }
 
+    /// Indexed draws among draws of primitives, one of an index type Metal has none of among them:
+    /// each reads the indices it names, the refused one is counted once as Metal's refusal, and the
+    /// draws after it go on, as the commands one at a time do.
+    #[test]
+    fn draw_batches_draw_indexed_primitives_on_vulkan() -> Result<(), &'static str> {
+        check_draw_batch(DrawBatchCase::Indexed)
+    }
+
     /// What [`check_draw_batch`] checks of a batch against the same draws one at a time.
     #[derive(PartialEq, Eq)]
     enum DrawBatchCase {
@@ -2041,6 +2082,8 @@ mod tests {
         Gap,
         /// The names of the buffers the draws bind.
         Names,
+        /// Indexed draws and a draw of primitives, one of a bad index type among them.
+        Indexed,
     }
 
     /// On the GPU the test holds: `case`'s draws into a 4x4 target, encoded as a batch and one
@@ -2087,8 +2130,7 @@ mod tests {
             offset: 0,
             index: 0,
             primitive_type: TRIANGLE,
-            vertex_start: 0,
-            vertex_count: 3,
+            vertices: Vertices::Run { start: 0, count: 3 },
         };
         let next_a = VertexDraw {
             offset: 36,
@@ -2096,6 +2138,18 @@ mod tests {
         };
         let draw_b = VertexDraw {
             buffer: Some(&b),
+            ..draw_a
+        };
+        // Indices 0 to 5: the first three name `a`'s first triangle, the rest its second.
+        let indices: Vec<u8> = (0u16..6).flat_map(u16::to_le_bytes).collect();
+        let indices = shared(&device, &indices);
+        let indexed = |index_type, offset| VertexDraw {
+            vertices: Vertices::Indexed {
+                count: 3,
+                index_type,
+                buffer: &indices,
+                offset,
+            },
             ..draw_a
         };
         let bad_bind = VertexDraw {
@@ -2211,7 +2265,7 @@ mod tests {
                         draw_a,
                         VertexDraw {
                             primitive_type: 1,
-                            vertex_count: 2,
+                            vertices: Vertices::Run { start: 0, count: 2 },
                             ..draw_b
                         },
                         next_a,
@@ -2221,6 +2275,12 @@ mod tests {
                     [0, 0, 1],
                 ),
                 DrawBatchCase::Names => (vec![draw_a, next_a, draw_b, draw_b], blue, 64, [0, 0, 0]),
+                DrawBatchCase::Indexed => (
+                    vec![draw_a, indexed(0, 0), indexed(9, 0), indexed(0, 6)],
+                    cyan,
+                    48,
+                    [1, 0, 0],
+                ),
                 DrawBatchCase::Existing => unreachable!("handled by the cases below"),
             };
             let batch = render(&draws, true, true, false, false)?;
@@ -2399,8 +2459,7 @@ mod tests {
             offset: 0,
             index: 0,
             primitive_type: TRIANGLE,
-            vertex_start: 0,
-            vertex_count: 3,
+            vertices: Vertices::Run { start: 0, count: 3 },
         }];
         assert_eq!(
             encoder.batch_draws(on, &draws),

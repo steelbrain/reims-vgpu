@@ -438,7 +438,7 @@ mod tests {
     #[test]
     fn a_render_command_the_script_answers_nil_is_refused() {
         use crate::core::platform::Encoded;
-        use crate::core::platform::render::{RenderCmd, RenderEncoder, VertexDraw};
+        use crate::core::platform::render::{RenderCmd, RenderEncoder, VertexDraw, Vertices};
         const DRAW: &str = "drawPrimitives:vertexStart:vertexCount:";
         let p = FakePlatform::new();
         let q = p.device().new_command_queue().unwrap();
@@ -456,8 +456,7 @@ mod tests {
             offset: 0,
             index: 0,
             primitive_type: 3,
-            vertex_start: 0,
-            vertex_count: 3,
+            vertices: Vertices::Run { start: 0, count: 3 },
         };
         p.script().push(DRAW, Step::Nil);
         assert_eq!(

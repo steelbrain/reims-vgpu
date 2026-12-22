@@ -741,8 +741,7 @@ impl<P: Platform> RenderCmd<'_, P> {
 }
 
 /// One draw of [`RenderEncoder::encode_draws`]: [`RenderCmd::SetVertexBuffer`] of `buffer`,
-/// `offset` and `index`, then [`RenderCmd::DrawPrimitives`] of `primitive_type`, `vertex_start`
-/// and `vertex_count`.
+/// `offset` and `index`, then the draw of `primitive_type` that `vertices` says.
 #[derive(Debug)]
 #[allow(missing_docs)] // the fields are the two commands' arguments
 pub struct VertexDraw<'a, P: Platform> {
@@ -750,9 +749,31 @@ pub struct VertexDraw<'a, P: Platform> {
     pub offset: u64,
     pub index: u64,
     pub primitive_type: u64,
-    pub vertex_start: u64,
-    pub vertex_count: u64,
+    pub vertices: Vertices<'a, P>,
 }
+
+/// The vertices a [`VertexDraw`] draws, by the draw that names them.
+#[derive(Debug)]
+#[allow(missing_docs)] // the fields are the draw's arguments
+pub enum Vertices<'a, P: Platform> {
+    /// [`RenderCmd::DrawPrimitives`]'s: `count` vertices from `start`.
+    Run { start: u64, count: u64 },
+    /// [`RenderCmd::DrawIndexedPrimitives`]'s: those `count` indices of `buffer` at `offset` name.
+    Indexed {
+        count: u64,
+        index_type: u64,
+        buffer: &'a P::Buffer,
+        offset: u64,
+    },
+}
+
+impl<P: Platform> Clone for Vertices<'_, P> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<P: Platform> Copy for Vertices<'_, P> {}
 
 impl<P: Platform> Clone for VertexDraw<'_, P> {
     fn clone(&self) -> Self {
@@ -772,12 +793,28 @@ impl<'a, P: Platform> VertexDraw<'a, P> {
         }
     }
 
-    /// Its `drawPrimitives:vertexStart:vertexCount:`.
+    /// Its `drawPrimitives:vertexStart:vertexCount:`, or its
+    /// `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:`.
     pub fn primitives(&self) -> RenderCmd<'a, P> {
-        RenderCmd::DrawPrimitives {
-            primitive_type: self.primitive_type,
-            vertex_start: self.vertex_start,
-            vertex_count: self.vertex_count,
+        let primitive_type = self.primitive_type;
+        match self.vertices {
+            Vertices::Run { start, count } => RenderCmd::DrawPrimitives {
+                primitive_type,
+                vertex_start: start,
+                vertex_count: count,
+            },
+            Vertices::Indexed {
+                count,
+                index_type,
+                buffer,
+                offset,
+            } => RenderCmd::DrawIndexedPrimitives {
+                primitive_type,
+                index_count: count,
+                index_type,
+                index_buffer: buffer,
+                index_buffer_offset: offset,
+            },
         }
     }
 }

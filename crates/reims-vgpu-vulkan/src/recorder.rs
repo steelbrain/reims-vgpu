@@ -4720,7 +4720,7 @@ mod tests {
         use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _, WorkNames};
         use crate::core::platform::descriptor::RenderPassDescriptor as _;
         use crate::core::platform::device::GpuDevice as _;
-        use crate::core::platform::render::{RenderCmd, RenderEncoder as _, VertexDraw};
+        use crate::core::platform::render::{RenderCmd, RenderEncoder as _, VertexDraw, Vertices};
         use crate::core::platform::resource::Library as _;
         use crate::core::platform::values::{
             ColorAttachmentDesc, ColorAttachmentSet, FullRenderPipelineDesc, TextureDesc,
@@ -4813,8 +4813,7 @@ mod tests {
                         offset: 0,
                         index: 0,
                         primitive_type: 3,
-                        vertex_start: 0,
-                        vertex_count: 3,
+                        vertices: Vertices::Run { start: 0, count: 3 },
                     };
                     let draws = [draw, VertexDraw { offset: 16, ..draw }];
                     assert_eq!(

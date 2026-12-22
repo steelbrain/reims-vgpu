@@ -123,10 +123,11 @@ use reims_vgpu_graphics::ops::compute::{
     RGFX_OP_COMPUTE_UPDATE_FENCE, RGFX_OP_COMPUTE_WAIT_FOR_FENCE,
 };
 use reims_vgpu_graphics::ops::render::{
-    RGFX_OP_RENDER_DRAW_PRIMITIVES, RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER,
-    RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT, RGFX_OP_RENDER_SET_VERTEX_BUFFER,
-    RGFX_OP_RENDER_UPDATE_FENCE, RGFX_OP_RENDER_USE_RESOURCES, RGFX_OP_RENDER_USE_RESOURCES_STAGES,
-    RGFX_OP_RENDER_WAIT_FOR_FENCE, RgfxOpDrawPrimitives, RgfxOpSetVertexBuffer,
+    RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES, RGFX_OP_RENDER_DRAW_PRIMITIVES,
+    RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER, RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT,
+    RGFX_OP_RENDER_SET_VERTEX_BUFFER, RGFX_OP_RENDER_UPDATE_FENCE, RGFX_OP_RENDER_USE_RESOURCES,
+    RGFX_OP_RENDER_USE_RESOURCES_STAGES, RGFX_OP_RENDER_WAIT_FOR_FENCE,
+    RgfxOpDrawIndexedPrimitives, RgfxOpDrawPrimitives, RgfxOpSetVertexBuffer,
 };
 use reims_vgpu_graphics::ops::{
     RGFX_COMMAND_BUFFER_OPS_OFFSET, RGFX_COMPUTE_PASS_FLAG_DISPATCH_TYPE, RGFX_OP_BODY_OFFSET,
@@ -162,7 +163,7 @@ use reims_vgpu_vulkan::core::platform::descriptor::RenderPassDescriptor;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice;
 use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent as _};
 use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, MonoTime};
-use reims_vgpu_vulkan::core::platform::render::{RenderCmd, RenderEncoder, VertexDraw};
+use reims_vgpu_vulkan::core::platform::render::{RenderCmd, RenderEncoder, VertexDraw, Vertices};
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::platform::types::{ClearColor, MtlSamplePosition};
 use reims_vgpu_vulkan::core::platform::values::{
@@ -4509,11 +4510,13 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// The draw at the start of `ops`, and the bytes of its two ops: a `SET_VERTEX_BUFFER` whose
-    /// body reads and whose buffer resolves, then a `DRAW_PRIMITIVES` whose body reads, as
+    /// body reads and whose buffer resolves, then a `DRAW_PRIMITIVES` whose body reads, or a
+    /// `DRAW_INDEXED_PRIMITIVES` whose body reads and whose index buffer resolves, as
     /// [`render::decode_op`] reads each. `None` for anything else, which the walk then carries out
     /// an op at a time, faulting where each op does. The lookup notes what the op's own notes, the
-    /// buffer handed to a draw ([`Self::slot_buffer`]), and a miss is looked up again by the op. Inlined at both of the render walk's loops: out
-    /// of line, each op's look went through a call, and its answer through memory.
+    /// buffer handed to a draw ([`Self::slot_buffer`]), and a miss is looked up again by the op.
+    /// Inlined at both of the render walk's loops: out of line, each op's look went through a
+    /// call, and its answer through memory.
     #[inline(always)]
     pub(super) fn vertex_draw<'s>(&'s self, ops: &[u8]) -> Option<(VertexDraw<'s, P>, usize)> {
         #[cfg(test)]
@@ -4524,18 +4527,36 @@ impl<P: Platform> GraphicsDecoder<P> {
             return None;
         };
         let (bind, _) = RgfxOpSetVertexBuffer::read_from_prefix(body).ok()?;
-        let (RGFX_OP_RENDER_DRAW_PRIMITIVES, body, draw_len) = next_op(&ops[len..])? else {
-            return None;
+        let (tag, body, draw_len) = next_op(&ops[len..])?;
+        let (buffer, primitive_type, vertices) = match tag {
+            RGFX_OP_RENDER_DRAW_PRIMITIVES => {
+                let (draw, _) = RgfxOpDrawPrimitives::read_from_prefix(body).ok()?;
+                let vertices = Vertices::Run {
+                    start: draw.vertex_start,
+                    count: draw.vertex_count,
+                };
+                let buffer = (self.slot_buffer(refused::Stage::Vertex, bind.buffer_obj_id)).ok()?;
+                (buffer, draw.primitive_type, vertices)
+            }
+            RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES => {
+                let (draw, _) = RgfxOpDrawIndexedPrimitives::read_from_prefix(body).ok()?;
+                let buffer = (self.slot_buffer(refused::Stage::Vertex, bind.buffer_obj_id)).ok()?;
+                let vertices = Vertices::Indexed {
+                    count: draw.index_count,
+                    index_type: draw.index_type,
+                    buffer: self.require_buffer(draw.index_buffer_obj_id).ok()?,
+                    offset: draw.index_buffer_offset,
+                };
+                (buffer, draw.primitive_type, vertices)
+            }
+            _ => return None,
         };
-        let (draw, _) = RgfxOpDrawPrimitives::read_from_prefix(body).ok()?;
-        let buffer = (self.slot_buffer(refused::Stage::Vertex, bind.buffer_obj_id)).ok()?;
         let draw = VertexDraw {
             buffer,
             offset: bind.offset,
             index: bind.index,
-            primitive_type: draw.primitive_type,
-            vertex_start: draw.vertex_start,
-            vertex_count: draw.vertex_count,
+            primitive_type,
+            vertices,
         };
         Some((draw, len + draw_len))
     }
@@ -5611,6 +5632,24 @@ mod tests {
         ops
     }
 
+    /// [`draw_ops`], its draw a `DRAW_INDEXED_PRIMITIVES` of 3 16-bit indices of `indices` at `at`.
+    fn indexed_draw_ops(buffer: u64, offset: u64, indices: u64, at: u64) -> Vec<u8> {
+        let mut ops = draw_ops(buffer, offset, 0);
+        ops.truncate(8 + size_of::<RgfxOpSetVertexBuffer>());
+        ops.extend(op(
+            RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES,
+            RgfxOpDrawIndexedPrimitives {
+                primitive_type: 3,
+                index_count: 3,
+                index_type: 0,
+                index_buffer_obj_id: indices,
+                index_buffer_offset: at,
+            }
+            .as_bytes(),
+        ));
+        ops
+    }
+
     /// A render pass of `draws`, the ops between `ENCODER_BEGIN_RENDER` and `ENCODER_END`.
     fn pass_of(draws: &[u8]) -> Vec<u8> {
         let mut ops = op(RGFX_OP_ENCODER_BEGIN_RENDER, &begin_render_body());
@@ -5652,11 +5691,14 @@ mod tests {
     /// after the first two; so do five whose third `setVertexBuffer:offset:atIndex:` the
     /// platform raises at, after its call; and so do a draw whose `DRAW_PRIMITIVES` is too short,
     /// one whose length runs past the stream, a run of draws past what the walk holds, broken by
-    /// another op, and a vertex buffer set with no draw after it
+    /// another op, and a vertex buffer set with no draw after it. So do indexed draws among them:
+    /// one whose index buffer the context does not hold faults at its draw, after its bind
     #[test]
     fn draws_sent_together_reach_the_platform_as_they_do_an_op_at_a_time() {
         const SET: &str = "setVertexBuffer:offset:atIndex:";
         const DRAW: &str = "drawPrimitives:vertexStart:vertexCount:";
+        const INDEXED: &str =
+            "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:";
         let five = |third: Vec<u8>| {
             let mut draws = Vec::new();
             for k in 0..5 {
@@ -5700,6 +5742,16 @@ mod tests {
             }
             pass_of(&draws)
         };
+        let indexed_run = {
+            let mut draws = Vec::new();
+            for k in 0..(DRAWS_HELD as u64 + 9) {
+                draws.extend(match k % 5 {
+                    4 => draw_ops(2, 256 * k, 3 * k),
+                    _ => indexed_draw_ops(2, 256 * k, 3, 6 * (k / 7)),
+                });
+            }
+            pass_of(&draws)
+        };
         /// What a case sets on its platform first.
         type Scripted<'s> = &'s dyn Fn(&FakePlatform);
         let raises_at_third: Scripted<'_> = &|p| {
@@ -5710,7 +5762,7 @@ mod tests {
             )
         };
         let none: Scripted<'_> = &|_| {};
-        let cases: [(&str, Vec<u8>, Scripted<'_>, usize); 6] = [
+        let cases: [(&str, Vec<u8>, Scripted<'_>, usize); 9] = [
             (
                 "a bad reference at the third",
                 five(draw_ops(99, 32, 6)),
@@ -5727,14 +5779,62 @@ mod tests {
             ("a third past the stream", past_the_stream, none, 2),
             ("a long run", long_run, none, 2 * DRAWS_HELD + 7),
             ("the reference ops", render_ops(), none, 1),
+            ("an indexed run", indexed_run, none, DRAWS_HELD + 9),
+            (
+                "a bad index buffer at the third",
+                five(indexed_draw_ops(2, 32, 99, 0)),
+                none,
+                2,
+            ),
+            (
+                "a raise at an indexed third",
+                five(indexed_draw_ops(2, 32, 3, 0)),
+                raises_at_third,
+                2,
+            ),
         ];
         for (case, ops, script, draws) in cases {
             let together = walked(&ops, true, script);
             let alone = walked(&ops, false, script);
             assert_eq!(together, alone, "{case}");
-            let drawn = (together.1.iter()).filter(|(sel, _)| *sel == DRAW).count();
+            let drawn = (together.1.iter())
+                .filter(|(sel, _)| [DRAW, INDEXED].contains(sel))
+                .count();
             assert_eq!(drawn, draws, "{case}: {together:?}");
         }
+    }
+
+    /// The walk takes a vertex buffer's bind and the draw after it together, of primitives or of
+    /// indexed primitives, with the draw's own arguments, over the bytes of both ops; not one
+    /// whose index buffer the context does not hold, nor a bind with another op after it.
+    #[test]
+    fn a_draw_of_either_kind_is_taken_with_its_bind() {
+        let (_, dec) = setup();
+        let ops = draw_ops(2, 256, 6);
+        let (draw, len) = dec.vertex_draw(&ops).expect("a draw of primitives");
+        assert_eq!((draw.offset, draw.index, len), (256, 0, ops.len()));
+        assert!(matches!(
+            draw.vertices,
+            Vertices::Run { start: 6, count: 3 }
+        ));
+        let mut ops = indexed_draw_ops(2, 512, 3, 12);
+        let both = ops.len();
+        ops.extend(draw_ops(2, 0, 0));
+        let (draw, len) = dec.vertex_draw(&ops).expect("an indexed draw");
+        assert_eq!((draw.offset, draw.primitive_type, len), (512, 3, both));
+        let Vertices::Indexed {
+            count: 3,
+            index_type: 0,
+            buffer,
+            offset: 12,
+        } = draw.vertices
+        else {
+            panic!("the draw's own indices: {:?}", draw.vertices);
+        };
+        assert!(std::ptr::eq(buffer, dec.require_buffer(3).unwrap()));
+        assert!(dec.vertex_draw(&indexed_draw_ops(2, 0, 99, 0)).is_none());
+        let bind = &draw_ops(2, 0, 0)[..8 + size_of::<RgfxOpSetVertexBuffer>()];
+        assert!(dec.vertex_draw(&[bind, bind].concat()).is_none());
     }
 
     /// A draw sent together with those beside it binds its vertex buffer as its
