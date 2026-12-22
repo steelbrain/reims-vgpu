@@ -109,9 +109,9 @@ const PASSING: Duration = Duration::from_secs(10);
 /// The pause between two of its tries, while the guest runs on.
 const PASSING_LOOK: Duration = Duration::from_millis(500);
 
-/// What the device's refusals that can pass by themselves say: an app's graphics memory, which the
-/// guest may be about to let go, and a library still being sent.
-const CAN_PASS: [&str; 2] = ["an app uses graphics memory", "again in a moment"];
+/// What the device's refusals that pass by themselves say: an app's textures over a surface it is
+/// letting go of, and a library still being sent.
+const CAN_PASS: &str = "again in a moment";
 
 /// How long a suspend that a forced stop gave up waits to see the stop end QEMU: longer than the
 /// stop's own waits ([`runtime::stop`]).
@@ -663,7 +663,7 @@ fn while_it_passes(
             return Ok(());
         };
         let why = format!("{e:#}");
-        if !CAN_PASS.iter().any(|words| why.contains(words)) || cancel.load(Ordering::SeqCst) {
+        if !why.contains(CAN_PASS) || cancel.load(Ordering::SeqCst) {
             return Err(e);
         }
         let first = until.is_none();

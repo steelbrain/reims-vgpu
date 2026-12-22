@@ -14,6 +14,13 @@ use super::unkept::Kind;
 /// The kind of a video session.
 const VIDEO_SESSION: &str = "video session";
 
+/// The rule ([`Census::why`]) of an object over an IOSurface's block whose device cache went, or is
+/// not one a load gives again. It passes by itself: over 420 s in which a macOS 15.8.2 guest's
+/// windows were resized and apps opened and ended, 5 of 2,099 asks, five a second, were refused,
+/// each by this rule alone, and never two in a row (**measured**, on a Radeon 780M host).
+pub(super) const OVER_NO_CACHE: &str =
+    "over an IOSurface's block with no device cache a load gives again";
+
 /// How many objects of each kind the guest holds. Its `Display` is the kinds and their counts, in
 /// the kinds' order: `2 event, 1 texture`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -87,6 +94,25 @@ impl Census {
     /// Whether every object it counted is a video session, which ends with the app's video.
     pub(crate) fn all_video(&self) -> bool {
         self.objects > 0 && self.kinds.get(VIDEO_SESSION) == Some(&self.objects)
+    }
+
+    /// What a user can do about a refusal over the objects it counted and `others`, the other
+    /// things the guest holds that no load makes again; over neither, a library is still being
+    /// sent. `reims-ctl suspend` asks again for a while where it reads "again in a moment" (its
+    /// `CAN_PASS`): only what was seen to pass by itself says so.
+    pub(crate) fn advice(&self, others: usize) -> &'static str {
+        if self.objects == 0 && others == 0 {
+            "an app is still loading its graphics: suspend the VM again in a moment"
+        } else if self.all_video() && others == 0 {
+            "an app is recording or playing a video that a suspend can't save: end it or quit \
+             the app, and suspend the VM again, or shut it down instead"
+        } else if others == 0 && self.whys.keys().all(|&why| why == OVER_NO_CACHE) {
+            "an app is changing its graphics: suspend the VM again in a moment, or quit some of \
+             your apps first"
+        } else {
+            "an app uses graphics memory that a suspend can't save: quit some of your apps and \
+             suspend the VM again, or shut it down instead"
+        }
     }
 
     fn count(&mut self, kind: &'static str) {
@@ -166,5 +192,34 @@ mod tests {
         assert!(!of(&[]).all_video());
         assert!(of(&[VIDEO_SESSION, VIDEO_SESSION]).all_video());
         assert!(!of(&[VIDEO_SESSION, "event"]).all_video());
+    }
+
+    /// A user is told to suspend again in a moment, which `reims-ctl` does itself, over a library
+    /// being sent and over objects of the one rule seen to pass, with nothing else held beside them
+    #[test]
+    fn only_what_passes_by_itself_is_asked_again() {
+        let over = |kind: &'static str, whys: &[&'static str]| {
+            let mut census = Census::default();
+            for why in whys {
+                census.objects += 1;
+                census.count(kind);
+                census.why(why);
+            }
+            census
+        };
+        let passes = |census: &Census, others| census.advice(others).contains("again in a moment");
+        assert!(passes(&over("buffer", &[]), 0));
+        assert!(!passes(&over("buffer", &[]), 1));
+        let cacheless = over("buffer", &[OVER_NO_CACHE, OVER_NO_CACHE]);
+        assert!(passes(&cacheless, 0));
+        assert!(!passes(&cacheless, 1));
+        let mixed = over(
+            "buffer",
+            &[OVER_NO_CACHE, "in memory of the platform's own"],
+        );
+        assert!(!passes(&mixed, 0));
+        let video = over(VIDEO_SESSION, &["in memory of the platform's own"]);
+        assert!(!passes(&video, 0));
+        assert!(video.advice(0).contains("playing a video"));
     }
 }

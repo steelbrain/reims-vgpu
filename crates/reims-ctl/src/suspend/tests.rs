@@ -230,12 +230,12 @@ fn a_refusal_known_before_the_save_changes_nothing() {
     assert_eq!(asked("sus-now-old", json!({}), old), Ok(()));
 }
 
-/// A refusal over an app's graphics memory, which can pass, is asked again until it does or the
+/// A refusal over what an app is changing or loading, which can pass, is asked again until it does or the
 /// suspend's time for it is over, and told once; any other refusal, and one of a suspend the user
 /// gave up, is told at once
 #[test]
 fn a_refusal_that_can_pass_is_asked_again() {
-    let memory = "an app uses graphics memory that a suspend can't save: quit some of your apps";
+    let memory = "an app is changing its graphics: suspend t again in a moment";
     let library = "an app is still loading its graphics: suspend t again in a moment";
     let tried = |mut until: Option<Instant>, cancelled: bool, refusals: &[&str]| {
         let (mut asks, mut told) = (0, Vec::new());
@@ -264,6 +264,8 @@ fn a_refusal_that_can_pass_is_asked_again() {
         tried(None, false, &["a video is playing", memory]),
         (1, 0, false)
     );
+    let held = "an app uses graphics memory that a suspend can't save: quit some of your apps";
+    assert_eq!(tried(None, false, &[held, memory]), (1, 0, false));
 }
 
 /// Every file below `dir` with its bytes and its time of last change.

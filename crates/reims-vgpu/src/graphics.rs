@@ -2516,18 +2516,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             return Ok(());
         }
         // What the VM's user can do about it comes first, and what the guest holds after it.
-        // `reims-ctl suspend` asks again for a while where it reads the first or the last of these
-        // (its `CAN_PASS`): what an app holds may be about to go.
-        let held = objects > 0 || lost > 0 || surfaces > 0;
-        let user = if !held {
-            "an app is still loading its graphics: suspend the VM again in a moment"
-        } else if census.all_video() && lost == 0 && surfaces == 0 {
-            "an app is recording or playing a video that a suspend can't save: end it or quit \
-             the app, and suspend the VM again, or shut it down instead"
-        } else {
-            "an app uses graphics memory that a suspend can't save: quit some of your apps and \
-             suspend the VM again, or shut it down instead"
-        };
+        let user = census.advice(lost + surfaces);
         let kinds = if objects > 0 {
             format!(" ({census})")
         } else {

@@ -89,7 +89,7 @@ use reims_vgpu_vulkan::core::platform::texture_contents::{Contents, ContentsInfo
 use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};
 use zerocopy::IntoBytes as _;
 
-use super::census::Census;
+use super::census::{Census, OVER_NO_CACHE};
 use super::imports::Imports;
 use super::library::LibraryKey;
 use super::shared_textures::SavedStorage;
@@ -389,7 +389,7 @@ fn why_not<P: Platform>(entry: &Entry<P>, imports: &Imports) -> &'static str {
         return if named {
             "over an IOSurface's block that was given another surface since"
         } else {
-            "over an IOSurface's block with no device cache a load gives again"
+            OVER_NO_CACHE
         };
     }
     match &entry.handle {
