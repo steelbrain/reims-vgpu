@@ -416,10 +416,53 @@ fn a_stop_waits_for_the_suspend_under_way() {
     assert!(!under_way(&vm));
     assert!(said[0].starts_with("it is being suspended, and turns off by itself once it is saved"));
     assert_eq!(said[1..], ["suspended"]);
+
+    // One whose VM ended with nothing saved, as a forced stop from elsewhere ends it.
+    std::fs::remove_dir(vm.dir.join(DIR)).unwrap();
+    said.clear();
+    end_with(&vm, &mut |s| said.push(s.to_string())).unwrap();
+    assert_eq!(
+        said[1..],
+        ["it is off, but was not saved: what was unsaved in its open apps is lost"]
+    );
 }
 
-/// A forced stop has the suspend under way give its save up, and removes what is left of it; a
-/// save that was whole by then is kept, and it says so
+/// A forced stop goes on to end QEMU as soon as the suspend has given its save up, though that
+/// holds its lock until QEMU has ended; one stuck in its save is waited for no longer than
+/// [`GIVE_UP_WAIT`]
+#[cfg(unix)]
+#[test]
+fn a_forced_stop_waits_for_the_save_alone() {
+    let env = Env::new("suspend-give-up");
+    let vm = vm(&env);
+    let part = vm.dir.join(PART);
+    let lock = Lock::new(&vm).unwrap();
+    std::fs::create_dir(&part).unwrap();
+    let gives_up = std::thread::spawn({
+        let part = part.clone();
+        move || {
+            while !part.join(GIVE_UP).exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::fs::remove_dir_all(&part).unwrap();
+        }
+    });
+    assert!(give_up(&vm, &mut |_| {}));
+    gives_up.join().unwrap();
+    assert!(under_way(&vm));
+
+    std::fs::create_dir(&part).unwrap();
+    let begun = Instant::now();
+    assert!(!give_up(&vm, &mut |_| {}));
+    assert!(begun.elapsed() >= GIVE_UP_WAIT);
+    drop(lock);
+    assert!(give_up(&vm, &mut |_| {}));
+}
+
+/// A forced stop has the suspend under way give its save up, whose guest does not run on, as the
+/// stop ends it: the suspend then says that the VM is off, and that it runs on only where the stop
+/// did not end it. The stop removes what is left of the save; one that was whole by then is kept,
+/// and it says so
 #[test]
 fn a_forced_stop_gives_the_save_up() {
     let env = Env::new("suspend-given-up");
@@ -453,10 +496,25 @@ fn a_forced_stop_gives_the_save_up() {
         &AtomicBool::new(false),
         &|| false,
     );
+    assert!(answer.unwrap_err().is::<GivenUp>());
+    assert!(!vm.dir.join(PART).exists());
     assert_eq!(
-        format!("{:#}", answer.unwrap_err()),
-        "t was not suspended, and runs on: it was interrupted"
+        fake.said().last().map(String::as_str),
+        Some("query-migrate")
     );
+
+    let stopped = Fake::new("sus-not-ended", |_, _| None);
+    let socket = stopped.dir.0.join("qmp.sock");
+    assert_eq!(
+        turned_off(&vm, &socket, &|| true).to_string(),
+        "t is off: a forced stop gave its save up. What was unsaved in its open apps is lost; \
+         reims-ctl start t boots it"
+    );
+    assert_eq!(
+        turned_off(&vm, &socket, &|| false).to_string(),
+        "t was not suspended, and runs on: a forced stop gave its save up, but did not turn it off"
+    );
+    assert_eq!(stopped.said(), ["cont"]);
 
     std::fs::create_dir(vm.dir.join(PART)).unwrap();
     std::fs::write(vm.dir.join(PART).join(STATE), "half of it").unwrap();

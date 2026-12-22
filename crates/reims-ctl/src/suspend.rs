@@ -33,7 +33,8 @@
 //! can't be. QEMU holds a shutdown asked for meanwhile (its window's close, a signal, as when the
 //! person logs out) until the save has ended, and the suspend itself finishes though its terminal
 //! closes or it is sent SIGTERM. Ctrl-C gives the save up, and the guest runs on; a forced stop
-//! gives it up and ends the VM, the way out where something is stuck.
+//! gives it up and ends the VM, the way out where something is stuck. The suspend lets go of its
+//! lock only once the VM is off or runs on, so whoever waits for it can say which.
 
 use crate::host::{Host, Profile};
 use crate::qmp::Qmp;
@@ -100,6 +101,12 @@ const GIVE_UP_WAIT: Duration = Duration::from_secs(5);
 
 /// How long a suspend that lost its QEMU waits to see it ended.
 const END_WAIT: Duration = Duration::from_secs(20);
+
+/// How long a suspend that a forced stop gave up waits to see the stop end QEMU: longer than the
+/// stop's own waits ([`runtime::stop`]).
+fn turn_off_wait() -> Duration {
+    crate::os::QUIT_WAIT * 2 + END_WAIT
+}
 
 /// How often a save says how far it is.
 const TELL: Duration = Duration::from_secs(3);
@@ -323,20 +330,35 @@ pub fn end_with(vm: &Vm, progress: &mut dyn FnMut(&str)) -> Result<()> {
     if runtime::running(vm) {
         bail!("{name} was not suspended, and runs on: stop it again to shut it down");
     }
-    progress(if saved(vm) { "suspended" } else { "shut down" });
+    progress(if saved(vm) {
+        "suspended"
+    } else {
+        "it is off, but was not saved: what was unsaved in its open apps is lost"
+    });
     Ok(())
 }
 
 /// A forced stop of `vm` while a suspend of it is under way: the suspend is asked to give its save
-/// up, and has [`GIVE_UP_WAIT`] to, before the stop ends QEMU, whatever holds the save up.
-pub fn give_up(vm: &Vm, progress: &mut dyn FnMut(&str)) {
+/// up, and has [`GIVE_UP_WAIT`] to. Whether QEMU is free of the save, and takes a `quit`: the save
+/// has ended, or [`PART`] is gone, by which the suspend says that it gave the save up and waits for
+/// QEMU's end, or that the save was whole.
+pub fn give_up(vm: &Vm, progress: &mut dyn FnMut(&str)) -> bool {
     progress("it is being suspended: giving the save up");
-    // Where the suspend has written nothing yet there is no directory to leave it in.
+    let part = vm.dir.join(PART);
     let end = Instant::now() + GIVE_UP_WAIT;
-    while under_way(vm) && Instant::now() < end {
-        let _ = std::fs::write(vm.dir.join(PART).join(GIVE_UP), "");
+    let mut asked = false;
+    while under_way(vm) {
+        if asked && !part.exists() {
+            return true;
+        }
+        if Instant::now() >= end {
+            return false;
+        }
+        // Where the suspend has written nothing yet there is no directory to leave it in.
+        asked = asked || std::fs::write(part.join(GIVE_UP), "").is_ok();
         std::thread::sleep(LOOK);
     }
+    true
 }
 
 /// Once a forced stop has ended `vm`, whose save it gave up: what is left of the save goes, and
@@ -404,8 +426,14 @@ pub fn suspend(
 
     let taken = crate::usb::take_out(&mut q);
     let gone = || runtime::wait_gone(pid, END_WAIT);
-    if let Err(e) = taken.and_then(|()| save(&mut q, vm, record, progress, cancel, &gone)) {
-        if runtime::running(vm) {
+    if let Err(mut e) = taken.and_then(|()| save(&mut q, vm, record, progress, cancel, &gone)) {
+        if e.is::<GivenUp>() {
+            progress("a forced stop gave its save up: waiting for it to turn off");
+            // QMP serves one client, and the stop asks QEMU to quit there.
+            drop(q);
+            let gone = || runtime::wait_gone(pid, turn_off_wait());
+            e = turned_off(vm, &vm.qmp_socket(), &gone);
+        } else if runtime::running(vm) {
             crate::usb::put_back(vm, &mut q);
         }
         // The one it runs on, where it was brought back before, stays.
@@ -581,9 +609,52 @@ fn ended(status: &str) -> bool {
     matches!(status, "completed" | "failed" | "cancelled")
 }
 
+/// The error of a [`save`] that a forced stop gave up: the guest stands still, for the stop to
+/// end.
+#[derive(Debug)]
+struct GivenUp;
+
+impl std::fmt::Display for GivenUp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a forced stop gave its save up")
+    }
+}
+
+impl std::error::Error for GivenUp {}
+
+/// What the suspend of `vm` says once a forced stop gave its save up: that it is off, once the
+/// stop has ended QEMU, which `gone` waits for. Where the stop did not, as one that was itself
+/// interrupted, the guest runs on, asked at QMP's `socket`.
+fn turned_off(vm: &Vm, socket: &Path, gone: &dyn Fn() -> bool) -> anyhow::Error {
+    let name = vm.name();
+    if gone() {
+        return anyhow!(
+            "{name} is off: a forced stop gave its save up. What was unsaved in its open apps is \
+             lost; reims-ctl start {name} boots it"
+        );
+    }
+    let runs_on = || -> Result<()> {
+        let mut q = Qmp::connect(socket, END_WAIT)?;
+        q.execute("cont", None)?;
+        crate::usb::put_back(vm, &mut q);
+        Ok(())
+    };
+    match runs_on() {
+        Ok(()) => runs_on_for(
+            name,
+            "a forced stop gave its save up, but did not turn it off",
+        ),
+        Err(e) => anyhow!(
+            "{name} was not suspended: a forced stop gave its save up, but did not turn it off, \
+             and it did not run on ({e:#}): reims-ctl stop {name} --force tries again"
+        ),
+    }
+}
+
 /// Pauses `vm`, has QEMU write its state and `record` into [`DIR`], and leaves QEMU standing
 /// still, its state no longer its own. On any failure the part is removed and the guest runs on,
-/// or, where QEMU ended, is off: `gone` waits for that, and says it.
+/// or, where QEMU ended, is off: `gone` waits for that, and says it. A save that a forced stop
+/// gave up is [`GivenUp`], and its guest stays as it stands.
 fn save(
     q: &mut Qmp,
     vm: &Vm,
@@ -598,7 +669,11 @@ fn save(
     let Err(why) = save_stopped(q, vm, &part, record, progress, cancel) else {
         return Ok(());
     };
+    let given_up = part.join(GIVE_UP).exists();
     let _ = std::fs::remove_dir_all(&part);
+    if given_up {
+        return Err(GivenUp.into());
+    }
     match q.execute("cont", None) {
         Ok(_) => Err(runs_on_for(name, &format!("{why:#}"))),
         Err(_) if gone() => Err(anyhow!(

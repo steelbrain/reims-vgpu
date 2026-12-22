@@ -2722,11 +2722,10 @@ pub fn stop(
         return crate::suspend::end_with(vm, &mut progress);
     }
     if saving {
-        crate::suspend::give_up(vm, &mut progress);
         // One stuck in its save, on a disk that takes nothing, answers no quit and holds a SIGTERM
         // until the save ends.
-        if let Some(p) = pid(vm)
-            && crate::suspend::under_way(vm)
+        if !crate::suspend::give_up(vm, &mut progress)
+            && let Some(p) = pid(vm)
             && let Some(end) = crate::os::ENDS.last()
         {
             (end.send)(p);
