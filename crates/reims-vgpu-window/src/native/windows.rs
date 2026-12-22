@@ -115,14 +115,14 @@ use windows_sys::Win32::UI::Input::Ime::{ImmAssociateContextEx, ImmGetContext, I
 use windows_sys::Win32::UI::Shell::TaskbarList;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetWindowInfo, HCBT_ACTIVATE, HCBT_DESTROYWND, IDCANCEL, IDOK, MB_DEFBUTTON2,
-    MB_ICONWARNING, MB_OKCANCEL, MB_SETFOREGROUND, MSG as WinMsg, MessageBoxW, PostMessageW,
+    MB_ICONWARNING, MB_OK, MB_OKCANCEL, MB_SETFOREGROUND, MSG as WinMsg, MessageBoxW, PostMessageW,
     SetDlgItemTextW, SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT, WINDOWINFO, WM_COMMAND,
     WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_SIZING,
 };
 use windows_sys::core::{BOOL, GUID, HRESULT};
 
 use super::sdl_thread::dialog::{self, Ender};
-use crate::close::{self, Answer};
+use crate::close::{self, Answer, Topic};
 use crate::geometry::Shape;
 use crate::grab::HostOs;
 use crate::sdl::units::{self, Edge, Units};
@@ -380,10 +380,11 @@ fn starts_modal_loop(message: u32) -> bool {
 }
 
 /// The message box the question thread shows, while it shows one: the window whose close asks,
-/// and the box's window once it activates.
+/// what it asks, and the box's window once it activates.
 #[derive(Clone, Copy)]
 struct Asking {
     window: u64,
+    topic: Topic,
     shown: Option<usize>,
 }
 
@@ -396,8 +397,10 @@ thread_local! {
 /// box (the module doc), owned by the window whose handle is `owner`, another thread's, on this
 /// thread, and waits for its answer ([`message_box_answer`]): `None` where it did not show. Its OK
 /// is named Turn Off as it activates ([`cbt`]), and the question thread is told it shows
-/// (`dialog::shown`) and goes (`dialog::gone`).
+/// (`dialog::shown`) and goes (`dialog::gone`). While the VM is being saved it says so, with OK
+/// alone (`close::Topic`).
 pub(super) fn ask_in_a_message_box(owner: usize, window: u64) -> Option<Answer> {
+    let topic = close::topic();
     // SAFETY: a hook of this thread's own, a function with no data of its own.
     let hook = unsafe { SetWindowsHookExW(WH_CBT, Some(cbt), null_mut(), GetCurrentThreadId()) };
     if hook.is_null() {
@@ -406,32 +409,38 @@ pub(super) fn ask_in_a_message_box(owner: usize, window: u64) -> Option<Answer> 
     ASKING.with(|a| {
         a.set(Some(Asking {
             window,
+            topic,
             shown: None,
         }))
     });
-    let text = wide(close::DETAIL);
-    let caption = wide(close::QUESTION);
+    let text = wide(topic.detail());
+    let caption = wide(topic.title());
+    let buttons = if topic.turns_off() {
+        MB_OKCANCEL | MB_DEFBUTTON2
+    } else {
+        MB_OK
+    };
     // SAFETY: NUL-terminated strings that outlive the call; the owner a window of this process's.
     let chosen = unsafe {
         MessageBoxW(
             owner as HWND,
             text.as_ptr(),
             caption.as_ptr(),
-            MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+            buttons | MB_ICONWARNING | MB_SETFOREGROUND,
         )
     };
     ASKING.with(|a| a.set(None));
     // SAFETY: the hook set above, on this thread.
     unsafe { UnhookWindowsHookEx(hook) };
-    message_box_answer(chosen)
+    message_box_answer(chosen, topic)
 }
 
-/// The answer of the message box, which returned `chosen`: Turn Off by its OK alone; Cancel, by
-/// its button, Return, Escape or its close, is Cancel; `None` where it did not show (0).
-fn message_box_answer(chosen: i32) -> Option<Answer> {
+/// The answer of the message box, which returned `chosen`: Turn Off by its OK alone, and only where
+/// `topic` asks for it; Cancel, by its button, Return, Escape or its close, is Cancel; `None` where it did not show (0).
+fn message_box_answer(chosen: i32, topic: Topic) -> Option<Answer> {
     match chosen {
         0 => None,
-        IDOK => Some(Answer::TurnOff),
+        IDOK if topic.turns_off() => Some(Answer::TurnOff),
         _ => Some(Answer::Cancel),
     }
 }
@@ -460,9 +469,11 @@ fn box_activated(hwnd: HWND) {
     }
     asking.shown = Some(hwnd as usize);
     ASKING.with(|a| a.set(Some(asking)));
-    let turn_off = wide(close::TURN_OFF);
-    // SAFETY: the box's window, on this thread, which shows it; a NUL-terminated name it copies.
-    unsafe { SetDlgItemTextW(hwnd, IDOK, turn_off.as_ptr()) };
+    if asking.topic.turns_off() {
+        let turn_off = wide(close::TURN_OFF);
+        // SAFETY: the box's window, on this thread, which shows it; a NUL-terminated name it copies.
+        unsafe { SetDlgItemTextW(hwnd, IDOK, turn_off.as_ptr()) };
+    }
     dialog::shown(asking.window, Ender::Window(hwnd as usize));
 }
 
@@ -709,9 +720,19 @@ mod tests {
     /// where it did not show
     #[test]
     fn a_message_box_s_answer_is_turn_off_only_by_its_ok() {
-        assert_eq!(message_box_answer(IDOK), Some(Answer::TurnOff));
-        assert_eq!(message_box_answer(IDCANCEL), Some(Answer::Cancel));
-        assert_eq!(message_box_answer(0), None);
+        assert_eq!(
+            message_box_answer(IDOK, Topic::TurnOff),
+            Some(Answer::TurnOff)
+        );
+        assert_eq!(
+            message_box_answer(IDOK, Topic::Saving),
+            Some(Answer::Cancel)
+        );
+        assert_eq!(
+            message_box_answer(IDCANCEL, Topic::TurnOff),
+            Some(Answer::Cancel)
+        );
+        assert_eq!(message_box_answer(0, Topic::TurnOff), None);
     }
 
     /// Moving or sizing the window and its system menu start a modal loop (the module doc); the

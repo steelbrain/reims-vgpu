@@ -12,7 +12,8 @@
 //! word to at most [`MAX_COLUMNS`] characters a line, then the buttons at the right, Cancel left
 //! of Turn Off as GNOME's and KDE's dialogs place them, on a dark panel centred in the drawable.
 //! Cancel, the default, is filled with the accent colour, and the button with the focus has a
-//! ring, Cancel's at first.
+//! ring, Cancel's at first. While the VM is being saved it says that instead, with OK alone in
+//! Turn Off's place, which answers Cancel ([`Topic::Saving`]).
 //!
 //! **The font** ([`FONT`]) is the 8 by 8 one SDL draws its debug text with, its glyphs `!` to `~`
 //! copied from SDL 3.4.22's `src/render/SDL_render_debug_font.h`: Marcel Sondaar's `font8_8`, of
@@ -28,7 +29,7 @@
 
 use std::sync::Arc;
 
-use crate::close::{self, Answer};
+use crate::close::{self, Answer, Topic};
 use crate::geometry::Layout;
 use crate::handle::{DrawnOverlay, Glyph};
 
@@ -194,8 +195,13 @@ pub(super) enum Button {
     TurnOff,
 }
 
-/// The buttons, left to right.
-const BUTTONS: [Button; 2] = [Button::Cancel, Button::TurnOff];
+/// `topic`'s buttons, left to right.
+fn buttons(topic: Topic) -> &'static [Button] {
+    match topic {
+        Topic::TurnOff => &[Button::Cancel, Button::TurnOff],
+        Topic::Saving => &[Button::Cancel],
+    }
+}
 
 impl Button {
     /// What choosing it answers.
@@ -206,10 +212,10 @@ impl Button {
         }
     }
 
-    /// Its label.
-    fn label(self) -> &'static str {
+    /// Its label in `topic`.
+    fn label(self, topic: Topic) -> &'static str {
         match self {
-            Button::Cancel => close::CANCEL,
+            Button::Cancel => topic.keep(),
             Button::TurnOff => close::TURN_OFF,
         }
     }
@@ -219,6 +225,8 @@ impl Button {
 /// drawable pixels on a side.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Shape {
+    /// What it asks or says.
+    topic: Topic,
     /// The drawable's pixels on a side of a font pixel.
     pub(super) scale: u32,
     /// The detail's lines.
@@ -239,9 +247,10 @@ impl Shape {
     fn button(&self, button: Button) -> (u32, u32, u32, u32) {
         let top = self.size.1 - PAD - BUTTON.0;
         let right = self.size.0 - PAD;
-        let left = match button {
-            Button::TurnOff => right - BUTTON.1,
-            Button::Cancel => right - 2 * BUTTON.1 - BUTTON_GAP,
+        let left = if button == Button::Cancel && self.topic.turns_off() {
+            right - 2 * BUTTON.1 - BUTTON_GAP
+        } else {
+            right - BUTTON.1
         };
         (left, top, BUTTON.1, BUTTON.0)
     }
@@ -258,7 +267,7 @@ impl Shape {
             (point.0 - self.at.0 as f64) / scale,
             (point.1 - self.at.1 as f64) / scale,
         );
-        BUTTONS.into_iter().find(|&button| {
+        buttons(self.topic).iter().copied().find(|&button| {
             let (left, top, width, height) = self.button(button);
             let (left, top) = (f64::from(left), f64::from(top));
             (left..left + f64::from(width)).contains(&x)
@@ -306,18 +315,18 @@ fn width_of(text: &str) -> u32 {
         .saturating_mul(CELL)
 }
 
-/// The question laid out for a drawable of `drawable` pixels at `density` pixels a point: at
+/// `topic`'s question laid out for a drawable of `drawable` pixels at `density` pixels a point: at
 /// [`scale_for`]'s scale, or the largest below it at which the panel fits the drawable, its
 /// detail as wide as the drawable takes, from [`MIN_COLUMNS`] to [`MAX_COLUMNS`] characters a
 /// line, centred in the drawable.
-pub(super) fn shape(drawable: (u64, u64), density: f64) -> Shape {
+pub(super) fn shape(drawable: (u64, u64), density: f64, topic: Topic) -> Shape {
     let mut scale = scale_for(density);
     loop {
         let across = u32::try_from(drawable.0 / u64::from(scale)).unwrap_or(u32::MAX);
         let columns = (across.saturating_sub(2 * PAD) / CELL).clamp(MIN_COLUMNS, MAX_COLUMNS);
-        let lines = wrap(close::DETAIL, columns);
+        let lines = wrap(topic.detail(), columns);
         let text = (lines.iter().map(|l| width_of(l)))
-            .chain([width_of(close::QUESTION), 2 * BUTTON.1 + BUTTON_GAP])
+            .chain([width_of(topic.title()), 2 * BUTTON.1 + BUTTON_GAP])
             .max()
             .unwrap_or(0);
         let rows = u32::try_from(lines.len()).unwrap_or(u32::MAX);
@@ -333,6 +342,7 @@ pub(super) fn shape(drawable: (u64, u64), density: f64) -> Shape {
                 drawable.1.saturating_sub(height) / 2,
             );
             return Shape {
+                topic,
                 scale,
                 lines,
                 size,
@@ -408,7 +418,7 @@ pub(super) fn draw(shape: &Shape, focus: Button) -> Glyph {
     let (w, h) = shape.size;
     canvas.fill((0, 0, w, h), EDGE);
     canvas.fill((1, 1, w - 2, h - 2), PANEL);
-    canvas.text(PAD, PAD, close::QUESTION, BRIGHT);
+    canvas.text(PAD, PAD, shape.topic.title(), BRIGHT);
     for (row, line) in (0u32..).zip(&shape.lines) {
         canvas.text(
             PAD,
@@ -417,7 +427,7 @@ pub(super) fn draw(shape: &Shape, focus: Button) -> Glyph {
             TEXT,
         );
     }
-    for button in BUTTONS {
+    for &button in buttons(shape.topic) {
         let (left, top, bw, bh) = shape.button(button);
         if button == focus {
             canvas.fill((left - 2, top - 2, bw + 4, bh + 4), RING);
@@ -429,7 +439,7 @@ pub(super) fn draw(shape: &Shape, focus: Button) -> Glyph {
             PLAIN
         };
         canvas.fill((left, top, bw, bh), fill);
-        let label = button.label();
+        let label = button.label(shape.topic);
         let x = left + (bw - width_of(label)) / 2;
         canvas.text(x, top + (bh - CELL) / 2, label, BRIGHT);
     }
@@ -467,10 +477,10 @@ pub(super) struct Question {
 }
 
 impl Question {
-    /// The question for windows `ids`, laid out for the window's `layout`: its drawable, at the
-    /// pixels a point of the screen the window is on (the module doc), the focus on Cancel.
-    pub(super) fn new(ids: Vec<u64>, layout: &Layout) -> Question {
-        let shape = shape(layout.drawable, layout.screen_scale);
+    /// `topic`'s question for windows `ids`, laid out for the window's `layout`: its drawable, at
+    /// the pixels a point of the screen the window is on (the module doc), the focus on Cancel.
+    pub(super) fn new(ids: Vec<u64>, layout: &Layout, topic: Topic) -> Question {
+        let shape = shape(layout.drawable, layout.screen_scale, topic);
         let image = Arc::new(draw(&shape, Button::Cancel));
         Question {
             ids,
@@ -492,7 +502,7 @@ impl Question {
     /// The window was laid out again, to `layout` ([`Question::new`]): whether the question
     /// changed, and is drawn again.
     pub(super) fn relayout(&mut self, layout: &Layout) -> bool {
-        let shape = shape(layout.drawable, layout.screen_scale);
+        let shape = shape(layout.drawable, layout.screen_scale, self.shape.topic);
         if shape == self.shape {
             return false;
         }
@@ -501,9 +511,9 @@ impl Question {
         true
     }
 
-    /// Moves the focus to `button`.
+    /// Moves the focus to `button`, where the question has it.
     fn focus(&mut self, button: Button) -> Step {
-        if button == self.focus {
+        if button == self.focus || !buttons(self.shape.topic).contains(&button) {
             return Step::Nothing;
         }
         self.focus = button;
@@ -562,7 +572,7 @@ mod tests {
 
     /// A question for window 1 in a 1920 x 1080 drawable at 1 pixel a point.
     fn question() -> Question {
-        Question::new(vec![1], &wayland((1920, 1080), 1.0))
+        Question::new(vec![1], &wayland((1920, 1080), 1.0), Topic::TurnOff)
     }
 
     /// The centre of `button` in the drawable's pixels.
@@ -583,6 +593,9 @@ mod tests {
             close::DETAIL,
             close::TURN_OFF,
             close::CANCEL,
+            close::SAVING,
+            close::SAVING_DETAIL,
+            close::OK,
         ] {
             for c in text.chars().filter(|&c| c != ' ' && c != '\n') {
                 assert!(c.is_ascii() && glyph_of(c).is_some(), "{c:?} in {text:?}");
@@ -594,7 +607,7 @@ mod tests {
             Some([0x0c, 0x1e, 0x33, 0x33, 0x3f, 0x33, 0x33, 0x00])
         );
         assert_eq!(glyph_of('~').map(|g| g[0]), Some(0x6e));
-        let shape = shape((1920, 1080), 1.0);
+        let shape = shape((1920, 1080), 1.0, Topic::TurnOff);
         assert_eq!(
             shape.lines,
             [
@@ -624,7 +637,7 @@ mod tests {
         ] {
             assert_eq!(scale_for(density), scale, "{density}");
         }
-        let wide = shape((3840, 2160), 2.0);
+        let wide = shape((3840, 2160), 2.0, Topic::TurnOff);
         assert_eq!(wide.scale, 3);
         let (width, height) = wide.pixels();
         assert_eq!(
@@ -636,7 +649,7 @@ mod tests {
         );
         // A window of 320 x 200 points at 1 pixel a point: one pixel a font pixel, the detail
         // wrapped narrower, and the whole question inside the drawable.
-        let small = shape((320, 200), 1.0);
+        let small = shape((320, 200), 1.0, Topic::TurnOff);
         assert_eq!(small.scale, 1);
         let (width, height) = small.pixels();
         assert!(width <= 320 && height <= 200, "{width} x {height}");
@@ -651,7 +664,7 @@ mod tests {
     /// filled with the accent and the focus's ring around it
     #[test]
     fn the_question_is_drawn_in_squares_of_the_scale() {
-        let q = Question::new(vec![1], &wayland((3840, 2160), 2.0));
+        let q = Question::new(vec![1], &wayland((3840, 2160), 2.0), Topic::TurnOff);
         let image = &q.image;
         let s = q.shape.scale;
         assert_eq!((image.width, image.height), q.shape.pixels());
@@ -732,6 +745,33 @@ mod tests {
         assert_eq!(q.click(false, edge), Step::Nothing, "just left of Turn Off");
     }
 
+    /// While the VM is being saved the question says so, with OK alone at the right: no key moves
+    /// the focus to a Turn Off, nothing is there to click but OK, and each answer is Cancel
+    #[test]
+    fn a_save_under_way_shows_no_turn_off() {
+        let shown = || Question::new(vec![1], &wayland((1920, 1080), 1.0), Topic::Saving);
+        let mut q = shown();
+        assert_eq!(
+            q.shape.lines,
+            [
+                "It turns off by itself once it is saved.",
+                "What is open in it is kept."
+            ]
+        );
+        for key in [TAB, RIGHT, LEFT] {
+            assert_eq!(q.key(key, true, false), Step::Nothing);
+        }
+        for key in [RETURN, KEYPAD_ENTER, ESCAPE, SPACE] {
+            assert_eq!(shown().key(key, true, false), Step::Answer(Answer::Cancel));
+        }
+        let ok = centre(&q, Button::Cancel);
+        assert_eq!(ok, centre(&q, Button::TurnOff), "in Turn Off's place");
+        assert_eq!(q.click(true, ok), Step::Nothing);
+        assert_eq!(q.click(false, ok), Step::Answer(Answer::Cancel));
+        assert!(q.relayout(&wayland((1280, 720), 1.0)));
+        assert_eq!(q.shape.topic, Topic::Saving);
+    }
+
     /// The question laid out again for the drawable it has changes nothing; for a new drawable or
     /// density it is placed and drawn again
     #[test]
@@ -756,14 +796,17 @@ mod tests {
         let x11 = |scale: f64| {
             geometry::layout((2560.0, 1440.0), 1.0, Insets::default(), None).on_screen_of(scale)
         };
-        let at_2 = Question::new(vec![1], &x11(2.0));
-        assert_eq!(at_2.shape, shape((2560, 1440), 2.0));
+        let at_2 = Question::new(vec![1], &x11(2.0), Topic::TurnOff);
+        assert_eq!(at_2.shape, shape((2560, 1440), 2.0, Topic::TurnOff));
         assert_eq!(CELL * at_2.shape.scale, 24);
         let on_wayland = geometry::layout((1280.0, 720.0), 2.0, Insets::default(), None);
         assert_eq!(on_wayland.drawable, (2560, 1440));
         assert_eq!(Question::new(vec![1], &on_wayland).shape, at_2.shape);
-        assert_eq!(CELL * Question::new(vec![1], &x11(1.5)).shape.scale, 16);
-        let mut q = Question::new(vec![1], &x11(1.0));
+        assert_eq!(
+            CELL * Question::new(vec![1], &x11(1.5), Topic::TurnOff).shape.scale,
+            16
+        );
+        let mut q = Question::new(vec![1], &x11(1.0), Topic::TurnOff);
         assert_eq!(q.shape.scale, 2);
         assert!(q.relayout(&x11(2.0)));
         assert_eq!(q.shape, at_2.shape);

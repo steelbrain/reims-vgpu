@@ -30,7 +30,7 @@ use sdl3_sys::everything::SDL_Window;
 
 use crate::close::Answer;
 #[cfg(target_os = "linux")]
-use crate::close::{CANCEL, DETAIL, QUESTION, TURN_OFF};
+use crate::close::{self, TURN_OFF, Topic};
 
 /// The question thread's stack.
 const STACK: usize = 1024 * 1024;
@@ -224,7 +224,7 @@ fn zenity(program: &OsStr, window: u64) -> Option<Answer> {
         .ok()?;
     let icon = zenity_icon_flag(&String::from_utf8_lossy(&version.stdout))?;
     let mut child = Command::new(program)
-        .args(zenity_args(icon))
+        .args(zenity_args(icon, close::topic()))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()
@@ -261,10 +261,11 @@ fn zenity_icon_flag(version: &str) -> Option<&'static str> {
 }
 
 /// zenity's arguments for the question, SDL's for its message box: a question with the buttons
-/// given (`--switch`), Cancel, then Turn Off, unwrapped and unmarked, under a warning's icon.
+/// given (`--switch`), Cancel, then Turn Off, or OK alone for the notice of a save (`topic`),
+/// unwrapped and unmarked, under a warning's icon.
 #[cfg(target_os = "linux")]
-fn zenity_args(icon: &'static str) -> [&'static str; 14] {
-    [
+fn zenity_args(icon: &'static str, topic: Topic) -> Vec<&'static str> {
+    let mut args = vec![
         "--question",
         "--switch",
         "--no-wrap",
@@ -272,14 +273,16 @@ fn zenity_args(icon: &'static str) -> [&'static str; 14] {
         icon,
         "dialog-warning",
         "--title",
-        QUESTION,
+        topic.title(),
         "--text",
-        DETAIL,
+        topic.detail(),
         "--extra-button",
-        CANCEL,
-        "--extra-button",
-        TURN_OFF,
-    ]
+        topic.keep(),
+    ];
+    if topic.turns_off() {
+        args.extend(["--extra-button", TURN_OFF]);
+    }
+    args
 }
 
 /// The answer of zenity's question, which exited with `code` (`None`: ended by a signal) and wrote
@@ -446,12 +449,23 @@ mod tests {
         );
         assert!(!DIALOGS.lock().done(1));
         let args: Vec<String> = turn_off.args().lines().map(str::to_owned).collect();
-        let expected: Vec<String> = zenity_args("--icon")
+        let expected: Vec<String> = zenity_args("--icon", Topic::TurnOff)
             .iter()
             .flat_map(|a| a.split('\n'))
             .map(str::to_owned)
             .collect();
         assert_eq!(args, expected);
+        assert_eq!(
+            zenity_args("--icon", Topic::Saving)[6..],
+            [
+                "--title",
+                close::SAVING,
+                "--text",
+                close::SAVING_DETAIL,
+                "--extra-button",
+                close::OK
+            ]
+        );
 
         let dismissed = FakeZenity::new("dismissed", "exit 1");
         DIALOGS.lock().opened(2);

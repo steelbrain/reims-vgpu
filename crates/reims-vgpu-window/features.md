@@ -781,8 +781,15 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   nothing (the host gave no close callback) or where the VM is already
   ending (the guest shut down, QEMU quitting, reims-ctl stop): the display's
   release closes the window, and takes an open question's sheet off first.
+  While the VM is being saved (`reims-ctl suspend`), where its end would
+  lose the save and the VM, a close asks nothing and says instead "The VM
+  is being saved", "It turns off by itself once it is saved. What is open in
+  it is kept.", with OK alone; a Turn Off chosen in a question already open
+  says that too, and ends nothing.
   `test: close::a_close_asks_only_where_the_host_would_hear_of_it`,
   `test: close::only_turn_off_tells_the_host`,
+  `test: close::a_save_under_way_is_never_ended`,
+  `test: close::a_close_says_the_vm_is_being_saved`,
   `test: native::macos::input::a_cancelled_close_leaves_nothing_held_and_the_input_goes_on`,
   `manual` (the sheet, its words and buttons; Cancel, then Turn Off)
 - The VM keeps full speed with its windows hidden or minimised (no App Nap).
@@ -1376,6 +1383,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::sdl_thread::question::the_question_is_laid_out_at_the_screen_s_scale`,
   `test: native::sdl_thread::question::return_and_escape_cancel_and_space_answers_the_focus`,
   `test: native::sdl_thread::question::a_click_answers_the_button_it_went_down_and_up_on`,
+  `test: native::sdl_thread::question::a_save_under_way_shows_no_turn_off`,
   `test: native::sdl_thread::render::an_overlay_is_drawn_and_told_unshown_once`,
   `test: reims-vgpu::graphics::sink::the_window_s_overlay_is_drawn_over_everything_in_a_pass_of_its_own`,
   `test: native::sdl_thread::sdl::the_question_s_default_is_cancel`,

@@ -94,6 +94,7 @@ pub mod shape_checks {
     pub use crate::native::shape_checks::*;
 }
 
+pub use close::vm_saving;
 pub use config::{
     BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, CloseFn, KeyFn, Landed,
     MomentumPhase, PointerBeyond, PointerFn, PointerMotion, ScrollEvent, ScrollFn, ScrollPhase,

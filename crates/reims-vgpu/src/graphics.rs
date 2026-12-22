@@ -2242,12 +2242,16 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// pool's takes are still busy after 5 s, the platform refused a surface's flush, the GPU's
     /// work has not ended after 5 s, or the guest still waits for an answer or a completion a
     /// second after that ([`Self::answers_given`]), leaving the device's quiesce as it found it.
+    /// From here to [`Self::unquiesce`] the windows end no VM: a close says that it is being saved
+    /// ([`reims_vgpu_window::vm_saving`]).
     pub fn quiesce(&self) -> Result<(), Refused> {
         entry::run(|_| {
             let was_quiesced = self.device.is_quiesced();
+            reims_vgpu_window::vm_saving(true);
             let quiesced = self.quiesce_device(self.ending.upgrade().as_deref());
             if quiesced.is_err() && !was_quiesced {
                 self.device.unquiesce();
+                reims_vgpu_window::vm_saving(false);
             }
             quiesced
         })
@@ -2257,6 +2261,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     pub fn unquiesce(&self) {
         entry::run(|_| {
             self.device.unquiesce();
+            reims_vgpu_window::vm_saving(false);
         });
     }
 

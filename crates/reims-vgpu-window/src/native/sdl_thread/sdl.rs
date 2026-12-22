@@ -1265,7 +1265,7 @@ fn ask_in_the_window(shell: &mut Shell, ids: Vec<u64>) -> Result<(), Vec<u64>> {
     if layout.drawable.0 == 0 || layout.drawable.1 == 0 {
         return Err(ids);
     }
-    let question = super::question::Question::new(ids, &layout);
+    let question = super::question::Question::new(ids, &layout, close::topic());
     shell.window.surface().set_overlay(Some(question.overlay()));
     shell.os.question = Some(question);
     // SAFETY: the window is SDL's, on this thread.
@@ -1278,8 +1278,9 @@ fn ask_in_the_window(shell: &mut Shell, ids: Vec<u64>) -> Result<(), Vec<u64>> {
     shell.refresh_cursor();
     log::info!(
         target: "reims_vgpu_window",
-        "window {:?}: the question before turning the VM off shows in the window",
-        shell.window.title()
+        "window {:?}: {:?} shows in the window",
+        shell.window.title(),
+        close::topic().title()
     );
     Ok(())
 }
@@ -1428,21 +1429,28 @@ pub(super) fn ask_in_sdls_box(id: u64, ids: Vec<u64>) {
     finish(id, &ids, answer);
 }
 
-/// Shows the question over `parent`, and waits for its answer ([`answer_of`]): whether SDL showed
-/// it (none on Linux with no zenity on Wayland, or no X server, where the VM runs on), and the
-/// answer.
+/// Shows the question over `parent`, OK alone while the VM is being saved ([`close::Topic`]), and
+/// waits for its answer ([`answer_of`]): whether SDL showed it (none on Linux with no zenity on
+/// Wayland, or no X server, where the VM runs on), and the answer.
 fn question(parent: *mut SDL_Window) -> (bool, Answer) {
-    let title = c_string(close::QUESTION);
-    let message = c_string(close::DETAIL);
+    let topic = close::topic();
+    let title = c_string(topic.title());
+    let message = c_string(topic.detail());
     let turn_off = c_string(close::TURN_OFF);
-    let cancel = c_string(close::CANCEL);
-    let buttons = question_buttons(&turn_off, &cancel);
+    let cancel = c_string(topic.keep());
+    let both = question_buttons(&turn_off, &cancel);
+    let cancel_alone = [both[usize::from(cfg!(target_os = "windows"))]];
+    let buttons: &[_] = if topic.turns_off() {
+        &both
+    } else {
+        &cancel_alone
+    };
     let data = SDL_MessageBoxData {
         flags: SDL_MESSAGEBOX_WARNING | SDL_MESSAGEBOX_BUTTONS_LEFT_TO_RIGHT,
         window: parent,
         title: title.as_ptr(),
         message: message.as_ptr(),
-        numbuttons: 2,
+        numbuttons: if topic.turns_off() { 2 } else { 1 },
         buttons: buttons.as_ptr(),
         colorScheme: std::ptr::null(),
     };

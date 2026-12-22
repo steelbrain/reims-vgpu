@@ -9,7 +9,8 @@
 //!
 //! The alert: the question as its message and what the close does as its informative text, a
 //! warning; Cancel first, so the default (Return) and the trailing button, and Turn Off beside it,
-//! marked destructive where AppKit has the mark (macOS 11).
+//! marked destructive where AppKit has the mark (macOS 11). While the VM is being saved it says
+//! that instead, with OK alone (`close::Topic`).
 
 use std::cell::Cell;
 
@@ -31,26 +32,29 @@ pub(crate) type Answered = fn(&[u64], Answer, MainThreadMarker);
 /// `window` (the module doc): the answer is posted to the main thread, to `answered`. Where
 /// AppKit refuses the sheet, that is logged, and the answer is Unshown: the VM runs on.
 pub(crate) fn ask(window: &NSWindow, ids: Vec<u64>, answered: Answered, mtm: MainThreadMarker) {
+    let topic = close::topic();
     let alert = msg::get("new", || NSAlert::new(mtm));
     msg::get("setAlertStyle:", || {
         alert.setAlertStyle(NSAlertStyle::Warning)
     });
     msg::get("setMessageText:", || {
-        alert.setMessageText(&ns_text(close::QUESTION));
+        alert.setMessageText(&ns_text(topic.title()));
     });
     msg::get("setInformativeText:", || {
-        alert.setInformativeText(&ns_text(close::DETAIL));
+        alert.setInformativeText(&ns_text(topic.detail()));
     });
     msg::get("addButtonWithTitle:", || {
-        alert.addButtonWithTitle(&ns_text(close::CANCEL))
+        alert.addButtonWithTitle(&ns_text(topic.keep()))
     });
-    let turn_off = msg::get("addButtonWithTitle:", || {
-        alert.addButtonWithTitle(&ns_text(close::TURN_OFF))
-    });
-    if responds(&*turn_off, sel!(setHasDestructiveAction:)) {
-        msg::get("setHasDestructiveAction:", || {
-            turn_off.setHasDestructiveAction(true);
+    if topic.turns_off() {
+        let turn_off = msg::get("addButtonWithTitle:", || {
+            alert.addButtonWithTitle(&ns_text(close::TURN_OFF))
         });
+        if responds(&*turn_off, sel!(setHasDestructiveAction:)) {
+            msg::get("setHasDestructiveAction:", || {
+                turn_off.setHasDestructiveAction(true);
+            });
+        }
     }
     activate(&shared_app(mtm));
     if msg::get("isMiniaturized", || window.isMiniaturized()) {

@@ -358,13 +358,21 @@ fn view_of(id: u64, mtm: MainThreadMarker) -> Option<Retained<DisplayView>> {
 }
 
 /// The person answered the question a close asked (`super::alert`) for windows `ids`: Turn Off
-/// tells each one's host, which ends the VM; Cancel, or a question AppKit could not show, tells
+/// tells each one's host, which ends the VM, or says over the first one that the VM is being saved;
+/// Cancel, or a question AppKit could not show, tells
 /// none, and the VM runs on (`crate::close::answered`). A window closed meanwhile tells nothing.
 pub(crate) fn answered(ids: &[u64], answer: Answer, mtm: MainThreadMarker) {
-    if close::answered(answer) {
-        for &id in ids {
-            if let Some(view) = view_of(id, mtm) {
-                view.tell_host();
+    match close::answered(answer) {
+        Step::Nothing => {}
+        Step::Ask => match ids.first().and_then(|&id| view_of(id, mtm)) {
+            Some(view) => view.ask(ids.to_vec()),
+            None => answered(ids, Answer::Cancel, mtm),
+        },
+        Step::Tell => {
+            for &id in ids {
+                if let Some(view) = view_of(id, mtm) {
+                    view.tell_host();
+                }
             }
         }
     }

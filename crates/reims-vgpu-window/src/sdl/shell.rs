@@ -860,9 +860,26 @@ fn let_go_for_close(c: &mut impl Closing) {
 /// none, and the VM runs on (`crate::close::answered`). A window whose display has ended tells
 /// nothing: its host's callbacks are gone.
 pub(crate) fn answered(ids: &[u64], answer: Answer) {
-    if close::answered(answer) {
-        for &id in ids {
-            with_shell(id, |shell| shell.tell_host());
+    follow(close::answered(answer), ids);
+}
+
+/// Does `step` for windows `ids`: Ask over the first window for them all, cancelled where it is
+/// gone; Tell tells each one's host.
+fn follow(step: Step, ids: &[u64]) {
+    match step {
+        Step::Nothing => {}
+        Step::Ask => {
+            let asked = ids
+                .first()
+                .and_then(|&first| with_shell(first, |shell| os::ask(shell, ids.to_vec())));
+            if asked.is_none() {
+                answered(ids, Answer::Cancel);
+            }
+        }
+        Step::Tell => {
+            for &id in ids {
+                with_shell(id, |shell| shell.tell_host());
+            }
         }
     }
 }
@@ -882,22 +899,7 @@ pub(crate) fn quit_asked(ids: &[u64]) {
             hears |= shell.host_hears();
         });
     }
-    match close::request(hears) {
-        Step::Nothing => {}
-        Step::Ask => {
-            let asked = ids
-                .first()
-                .and_then(|&first| with_shell(first, |shell| os::ask(shell, ids.to_vec())));
-            if asked.is_none() {
-                answered(ids, Answer::Cancel);
-            }
-        }
-        Step::Tell => {
-            for &id in ids {
-                with_shell(id, |shell| shell.tell_host());
-            }
-        }
-    }
+    follow(close::request(hears), ids);
 }
 
 /// The display's end, in order, as AppKit's window closes (`DisplayView::window_closing`): the
@@ -944,6 +946,7 @@ pub(crate) fn keyboard_taken() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::close::Topic;
 
     /// Only the window the pointer is in sets SDL's cursor, which is the process's: another
     /// window's refresh leaves it as it is, whatever it shows
@@ -1018,7 +1021,7 @@ mod tests {
     fn a_close_sends_the_key_ups_before_it_asks_and_keeps_the_grab() {
         let mut asks = close::Asks::default();
         let mut window = Recorded::new();
-        close_asked(&mut window, |hears| asks.request(hears));
+        close_asked(&mut window, |hears| asks.request(hears, Topic::TurnOff));
         assert_eq!(window.steps, ["let go", "flush", "ask"]);
     }
 
@@ -1030,19 +1033,19 @@ mod tests {
         let mut asks = close::Asks::default();
         let mut unheard = Recorded::new();
         unheard.hears = false;
-        close_asked(&mut unheard, |hears| asks.request(hears));
+        close_asked(&mut unheard, |hears| asks.request(hears, Topic::TurnOff));
         assert_eq!(unheard.steps, ["let go", "flush"]);
 
         let mut first = Recorded::new();
-        close_asked(&mut first, |hears| asks.request(hears));
+        close_asked(&mut first, |hears| asks.request(hears, Topic::TurnOff));
         assert_eq!(first.steps, ["let go", "flush", "ask"]);
-        assert!(!asks.answered(Answer::Cancel));
+        assert_eq!(asks.answered(Answer::Cancel, Topic::TurnOff), Step::Nothing);
         let mut again = Recorded::new();
-        close_asked(&mut again, |hears| asks.request(hears));
+        close_asked(&mut again, |hears| asks.request(hears, Topic::TurnOff));
         assert_eq!(again.steps, ["let go", "flush", "ask"]);
-        assert!(asks.answered(Answer::TurnOff));
+        assert_eq!(asks.answered(Answer::TurnOff, Topic::TurnOff), Step::Tell);
         let mut later = Recorded::new();
-        close_asked(&mut later, |hears| asks.request(hears));
+        close_asked(&mut later, |hears| asks.request(hears, Topic::TurnOff));
         assert_eq!(later.steps, ["let go", "flush", "tell host"]);
     }
 
