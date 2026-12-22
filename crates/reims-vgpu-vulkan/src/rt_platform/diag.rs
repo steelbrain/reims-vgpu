@@ -179,8 +179,8 @@
 //! The bytes of each library refused at its create (`newLibraryWithData:error:`), which may be no
 //! metallib, are written there the same way, once, with a line naming their file, their length and
 //! the refusal ([`keep_refused_library`]).
-//! The AIR, those bytes and the records are the guest's: they stay on the host that made them, are never
-//! written to stderr or the log, and nothing commits them or copies them off.
+//! The AIR, those bytes and the records are the guest's: they stay on the host that made them, are
+//! never written to stderr or the log, and nothing commits them or copies them off.
 //!
 //! One count is not a diagnostic but a degradation code on the counts line: each use, by a
 //! committed command buffer, of a guest surface texture over a buffer in an imported block,
