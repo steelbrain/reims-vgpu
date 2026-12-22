@@ -177,6 +177,9 @@ pub struct Facts {
     pub vendor_id: u32,
     /// `deviceID`.
     pub device_id: u32,
+    /// The driver's name and version for its user: `driverInfo`, or `driverName` where it gives
+    /// none.
+    pub driver: String,
     /// `pipelineCacheUUID`.
     pub pipeline_cache_uuid: [u8; vk::UUID_SIZE],
     /// The device's limits.
@@ -456,6 +459,7 @@ pub(crate) mod tests {
             registry_id: 7,
             vendor_id: 0x1002,
             device_id: 0x15bf,
+            driver: "a driver 1.0".to_owned(),
             pipeline_cache_uuid: [0xab; vk::UUID_SIZE],
             limits: vk::PhysicalDeviceLimits {
                 max_image_dimension2_d: 32768,

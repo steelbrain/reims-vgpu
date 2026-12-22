@@ -133,7 +133,7 @@
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Weak};
+use std::sync::{Arc, LazyLock, OnceLock, Weak};
 
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE,
@@ -422,8 +422,15 @@ struct VaapiVideo<P: Platform> {
     /// What makes each session's GPU copies of its pictures (the module doc's second way).
     copies: Option<Arc<dyn GpuCopies<P>>>,
     /// What writes pictures into device caches through their memory, where the platform makes
-    /// caches of dma-bufs and the driver's checks passed anything (`cache_writes`, on Unix).
-    targets: Option<Arc<CacheTargets<P>>>,
+    /// caches of dma-bufs and the driver's checks passed anything (`cache_writes`, on Unix): made
+    /// at its first ask ([`Self::targets`]), as it takes GPU memory, which a graphics device made
+    /// to load a snapshot does only after the load took its guest's.
+    targets: OnceLock<Option<Arc<CacheTargets<P>>>>,
+    /// Where the answers of the driver's check of decodes into device caches are kept, if
+    /// anywhere.
+    checks: Option<PathBuf>,
+    /// Whether a reference picture is decoded into its cache.
+    references: CachedReferences,
     /// The driver's H.264 and HEVC decoders it lists: what VideoToolbox's sessions decode on,
     /// checked at each one's start ([`declines`]).
     decoders: Vec<ConfigCapabilities>,
@@ -518,15 +525,6 @@ impl<P: Platform> VaapiVideo<P> {
             );
         }
         let imports = Arc::new(GuestWrites::new(&display));
-        let targets = CacheTargets::new(
-            device,
-            &display,
-            &runtime,
-            checks,
-            &writes_imports,
-            rules.references,
-        )
-        .map(Arc::new);
         Ok(Self {
             #[cfg(windows)]
             _decoder_cache: display.cache_decoders(),
@@ -537,12 +535,30 @@ impl<P: Platform> VaapiVideo<P> {
             writes_imports,
             imports,
             copies,
-            targets,
+            targets: OnceLock::new(),
+            checks: checks.map(Path::to_path_buf),
+            references: rules.references,
             decoders,
             av1,
             #[cfg(unix)]
             gathers: Arc::new(GatherPipeline::new(device)),
         })
+    }
+
+    /// What writes pictures into device caches, made now where nothing asked yet.
+    fn targets(&self) -> Option<Arc<CacheTargets<P>>> {
+        let targets = self.targets.get_or_init(|| {
+            CacheTargets::new(
+                &self.device,
+                &self.display,
+                self.display.runtime(),
+                self.checks.as_deref(),
+                &self.writes_imports,
+                self.references,
+            )
+            .map(Arc::new)
+        });
+        targets.clone()
     }
 
     /// A session's GPU copier; `Err` with why where the video makes none or the device refuses
@@ -577,7 +593,7 @@ impl<P: Platform> GraphicsVideo<P> for VaapiVideo<P> {
     /// (`cache_writes`, on Unix): a picture is decoded into its cache, or written there by the
     /// driver's video processing (module doc).
     fn writes_into_device_caches(&self) -> bool {
-        self.targets.is_some()
+        self.targets().is_some()
     }
 
     /// The draws the platform's GPU copies make (`GpuCopies::plane_draws`).
@@ -619,7 +635,7 @@ impl<P: Platform> GraphicsVideo<P> for VaapiVideo<P> {
             imports: Arc::clone(&self.imports),
             copier: self.copier(),
             said: Arc::new(Mutex::new(Vec::new())),
-            targets: self.targets.clone(),
+            targets: self.targets(),
             roles: Arc::new(RoleCounts::default()),
         };
         let clock = Arc::clone(self.display.runtime());

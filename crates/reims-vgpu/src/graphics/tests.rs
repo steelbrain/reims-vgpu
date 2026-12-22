@@ -477,6 +477,25 @@ fn on_vulkan_guest_texture_ids_are_kept_from_the_host_s() {
     }
 }
 
+/// On the Vulkan platform, a device made to load a snapshot has no buffer, no texture and no block
+/// of GPU memory in use before its load, the host's video among what it opened, and a reset takes
+/// none
+#[test]
+fn on_vulkan_rt_blocks_none_are_taken_before_a_load() {
+    let platform = crate::singleton::platform();
+    let config = GraphicsConfig {
+        loads_snapshot: true,
+        ..GraphicsConfig::default()
+    };
+    let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
+    device.reset();
+    let gauges = (platform.metal_device(None).unwrap().rt().counters()).gauges();
+    assert_eq!(
+        (gauges.buffers, gauges.textures, gauges.allocations_in_use),
+        (0, 0, 0)
+    );
+}
+
 /// The variable that makes [`on_vulkan_a_cold_device_takes_no_guest_texture_id`]'s process the
 /// child, which runs in the new empty `HOME` its parent made, its user cache directory in it.
 const COLD_HOME_CHILD: &str = "RVG_COLD_HOME_CHILD";
@@ -19013,19 +19032,20 @@ fn a_snapshot_load_is_refused_where_another_gpu_driver_or_build_saved_it() {
     let (saver, _platform) = headless_on(&raised);
     saver.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
     let mut snap = header_of(&saved(&saver).unwrap());
-    assert!(snap.replay_identity.is_empty());
-    snap.replay_identity = b"another GPU's".to_vec();
+    assert!(snap.replay_identity.bytes.is_empty());
+    snap.replay_identity.bytes = b"another GPU's".to_vec();
+    snap.replay_identity.card = "Card A".to_owned();
     let (loader, _platform) = headless_on(&raised);
     let (refused, lines) = with_error_lines(|| kind(loaded(&loader, &bytes_of(&snap))));
     assert_eq!(refused, Err(Error::InvalidArgument));
     assert!(!loader.device.is_quiesced());
-    let said = "snapshot load refused: the VM was saved on another GPU";
+    let said = "snapshot load refused: the VM was suspended on another graphics card (Card A;";
     assert_eq!(
         lines.iter().filter(|line| line.starts_with(said)).count(),
         1,
         "{lines:?}"
     );
-    snap.replay_identity.clear();
+    snap.replay_identity = crate::pool::ReplayIdentity::default();
     assert_eq!(loaded(&loader, &bytes_of(&snap)), Ok(()));
 }
 

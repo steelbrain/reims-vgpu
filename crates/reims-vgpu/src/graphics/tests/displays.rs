@@ -1152,3 +1152,138 @@ fn a_load_plugs_a_display_in_with_its_picture_and_its_window() {
     assert_eq!(loader.device.connected(1), Some(false));
     assert!(loader.window_of(1).is_none());
 }
+
+/// Blocks a load takes again at their addresses, each take in the platform's call log.
+struct Replays {
+    log: reims_vgpu_vulkan::core::testkit::CallLog,
+}
+
+/// The name a [`Replays`]' take has in the log.
+const REPLAYED: &str = "takeBlockReplayed";
+
+impl crate::pool::BlockSource for Replays {
+    fn take_block(
+        &self,
+        _class: crate::pool::MemoryClass,
+        _len: u64,
+    ) -> Result<crate::pool::BlockInfo, crate::pool::BlockError> {
+        (self.log).push(ObjId(0), "BlockSource", "takeBlock", Vec::new());
+        Err(crate::pool::BlockError::OutOfMemory)
+    }
+
+    fn release_block(&self, _block: crate::pool::BlockId) -> Result<(), crate::pool::BlockError> {
+        Ok(())
+    }
+
+    fn replay_identity(&self) -> Result<crate::pool::ReplayIdentity, String> {
+        Ok(crate::pool::ReplayIdentity::default())
+    }
+
+    fn take_block_replayed(
+        &self,
+        cap: crate::pool::BlockCapture,
+        _identity: &[u8],
+    ) -> Result<crate::pool::BlockInfo, crate::pool::BlockError> {
+        (self.log).push(ObjId(0), "BlockSource", REPLAYED, Vec::new());
+        Ok(crate::pool::BlockInfo {
+            id: crate::pool::BlockId(cap.gpu_address),
+            class: cap.class,
+            len: cap.len,
+            gpu_address: cap.gpu_address,
+            contents: None,
+        })
+    }
+
+    fn write_private_block(
+        &self,
+        _block: crate::pool::BlockId,
+        from: &mut dyn FnMut(&mut [u8]) -> Result<(), Refused>,
+    ) -> Result<(), Refused> {
+        from(&mut [0; REPLAYED_LEN])
+    }
+}
+
+/// The length of each block [`Replays`] takes again.
+const REPLAYED_LEN: usize = 0x1_0000;
+
+/// A device made to load a snapshot takes nothing of the GPU before the load has every block of
+/// the guest's again at its address: no window opens at its start or at the host's reset, a read
+/// of a display is black and asks for no draw, and the pool takes no ask; the windows open at the
+/// load. A device not made to refuses a snapshot that has blocks, and takes none
+#[test]
+fn a_load_takes_the_guest_s_blocks_before_the_device_takes_anything() {
+    use crate::pool::{BlockCapture, MemoryClass, PrivateBlockSnapshot};
+
+    let on = |loads_snapshot: bool| {
+        let platform = Arc::new(FakePlatform::new());
+        let log = platform.call_log().clone();
+        crate::platform::fake_block_source(&platform, Arc::new(Replays { log }));
+        let config = GraphicsConfig {
+            display_count: 2,
+            window: Some(WindowConfig::default()),
+            display_windows: vec![WindowConfig::default()],
+            loads_snapshot,
+            ..GraphicsConfig::default()
+        };
+        let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
+        (device, platform)
+    };
+    let (saver, _platform) = on(false);
+    assert!(saver.window_of(0).is_some());
+    saver.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut snap = header_of(&saved(&saver).unwrap());
+    snap.private_blocks.blocks = (1..3)
+        .map(|n| {
+            let gpu_address = (1 << 44) + n * (1 << 20);
+            PrivateBlockSnapshot {
+                gpu_address,
+                context: 1,
+                len: REPLAYED_LEN as u64,
+                serial: n,
+                capture: Some(BlockCapture {
+                    class: MemoryClass::Private,
+                    alloc_len: REPLAYED_LEN as u64,
+                    offset: 0,
+                    len: REPLAYED_LEN as u64,
+                    gpu_address,
+                    opaque_buffer_address: gpu_address,
+                    opaque_memory_address: 0,
+                }),
+            }
+        })
+        .collect();
+    let mut bytes = Vec::new();
+    let mut to = |next: &[u8]| {
+        bytes.extend_from_slice(next);
+        true
+    };
+    let mut writer = Writer::new(&mut to);
+    writer.header(&snap.encode()).unwrap();
+    for _ in &snap.private_blocks.blocks {
+        writer.memory(&[0; REPLAYED_LEN]).unwrap();
+    }
+    writer.raw(&snapshot::SNAPSHOT_END).unwrap();
+
+    let (loader, platform) = on(true);
+    loader.reset();
+    let mut pixels = Vec::new();
+    let ((width, height), _) = loader.read_display_at(1, &mut pixels);
+    pixels.resize(width as usize * height as usize * 4, 7);
+    assert_eq!(loader.read_display_at(1, &mut pixels).1, Ok(()));
+    assert!(pixels.chunks(4).all(|pixel| pixel == [0, 0, 0, 0xff]));
+    assert_eq!(loader.pool_grow(1), Err(Error::InvalidArgument));
+    assert!(loader.window_of(0).is_none() && loader.window_of(1).is_none());
+    assert_eq!(loaded(&loader, &bytes), Ok(()));
+    assert!(loader.window_of(0).is_some() && loader.window_of(1).is_some());
+    let calls = platform.call_log().sels();
+    let last = calls.iter().rposition(|sel| *sel == REPLAYED).unwrap();
+    let before: Vec<&str> = (calls[..last].iter().copied())
+        .filter(|sel| sel.starts_with("new") || sel.starts_with("commit") || *sel == "takeBlock")
+        .collect();
+    assert!(before.is_empty(), "taken before the guest's blocks: {before:?}");
+    assert_eq!(platform.call_log().count(REPLAYED), 2);
+
+    let (other, platform) = on(false);
+    assert_eq!(kind(loaded(&other, &bytes)), Err(Error::InvalidArgument));
+    assert_eq!(platform.call_log().count(REPLAYED), 0);
+}

@@ -138,6 +138,21 @@ impl<P: ApiPlatform> DisplayRead<P> {
         (size, self.read_at(size, dst))
     }
 
+    /// [`Self::read`] of a display that shows nothing: black, with no use of the GPU.
+    pub(crate) fn black(&self, dst: &mut [u8]) -> ((u32, u32), Result<(), Error>) {
+        let mode = offered_in(self.screen.mode(), self.room);
+        let pixels = u64::from(mode.width) * u64::from(mode.height);
+        let shown = usize::try_from(pixels.saturating_mul(4))
+            .ok()
+            .and_then(|length| dst.get_mut(..length))
+            .map(|dst| {
+                for pixel in dst.chunks_exact_mut(4) {
+                    pixel.copy_from_slice(&[0, 0, 0, 0xff]);
+                }
+            });
+        ((mode.width, mode.height), shown.ok_or(Error::InvalidArgument))
+    }
+
     /// [`Self::read`] at the mode's size `(width, height)`.
     fn read_at(&self, (width, height): (u32, u32), dst: &mut [u8]) -> Result<(), Error> {
         let row = usize::try_from(width)

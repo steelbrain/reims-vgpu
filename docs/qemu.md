@@ -648,7 +648,8 @@ is its transport:
   carries which displays are plugged in and BAR 5's scanout rooms, which QEMU
   migrates itself no more than the pool's memory, and loads into a VM with as
   many displays ([graphics-kext/design.md](graphics-kext/design.md),
-  "Snapshots"). The
+  "Snapshots"). QEMU makes the device of a VM started with `-incoming` one that
+  loads a snapshot (`loads_snapshot`), whose windows open at the load. The
   device's migration notifier asks the library for these refusals at the
   migration's setup (`rvg_graphics_device_snapshot_check`), before it
   quiesces the device and before QEMU writes any of the guest's RAM, so the

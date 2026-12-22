@@ -42,7 +42,10 @@ use parking_lot::Mutex;
 use reims_vgpu_vulkan::core::trace;
 use reims_vgpu_vulkan::rt_platform::{RtDevice, RtObj};
 
-use super::{BlockCapture, BlockError, BlockId, BlockInfo, BlockSource, MemoryClass};
+use super::replay_identity::no_replay;
+use super::{
+    BlockCapture, BlockError, BlockId, BlockInfo, BlockSource, MemoryClass, ReplayIdentity,
+};
 use crate::Error;
 use crate::refused::Refused;
 use crate::snapshot_bytes::CHUNK;
@@ -153,14 +156,22 @@ impl BlockSource for RtBlocks {
     }
 
     /// rt's identity (`Device::replay_identity`: its build, the GPU and the driver), then this
-    /// library's commit, as a snapshot holds more than rt's blocks; `None` on a device rt takes no
+    /// library's commit, as a snapshot holds more than rt's blocks; refused on a device rt takes no
     /// block again on (`Device::buffer_device_address_capture_replay`).
-    fn replay_identity(&self) -> Option<Vec<u8>> {
-        let rt = self.device.rt();
-        rt.buffer_device_address_capture_replay().then(|| {
-            let mut identity = rt.replay_identity();
-            identity.extend_from_slice(reims_vgpu_vulkan::stamp::commit().as_bytes());
-            identity
+    fn replay_identity(&self) -> Result<ReplayIdentity, String> {
+        let (rt, facts) = (self.device.rt(), self.device.facts());
+        if !rt.buffer_device_address_capture_replay() {
+            return Err(no_replay(facts.vendor_id));
+        }
+        let build = reims_vgpu_vulkan::stamp::commit();
+        let mut bytes = rt.replay_identity();
+        bytes.extend_from_slice(build.as_bytes());
+        Ok(ReplayIdentity {
+            bytes,
+            build: build.to_owned(),
+            card: facts.name.clone(),
+            registry_id: facts.registry_id,
+            driver: facts.driver.clone(),
         })
     }
 
@@ -195,7 +206,7 @@ impl BlockSource for RtBlocks {
         cap: BlockCapture,
         identity: &[u8],
     ) -> Result<BlockInfo, BlockError> {
-        if self.replay_identity().as_deref() != Some(identity) {
+        if !(self.replay_identity()).is_ok_and(|own| own.bytes == identity) {
             return Err(BlockError::Replay);
         }
         let rt = self.device.rt();
@@ -531,7 +542,7 @@ mod tests {
         let taken: Vec<BlockInfo> = (asks.iter())
             .map(|&(class, len)| first.take_block(class, len).unwrap())
             .collect();
-        let Some(identity) = first.replay_identity() else {
+        let Ok(identity) = first.replay_identity() else {
             println!("{}: rt takes no block again here", device.facts().name);
             assert_eq!(first.capture_block(taken[0].id), None);
             let capture = BlockCapture {
@@ -550,7 +561,7 @@ mod tests {
         println!(
             "{}: {} bytes of identity",
             device.facts().name,
-            identity.len()
+            identity.bytes.len()
         );
         let captures: Vec<BlockCapture> = (taken.iter())
             .map(|block| first.capture_block(block.id).expect("a capture"))
@@ -570,13 +581,13 @@ mod tests {
         assert_eq!(device.facts().registry_id, registry_id);
         let known = Known::default();
         let next = RtBlocks::new(device.clone_ref(), Box::new(known.clone()));
-        assert_eq!(next.replay_identity().as_ref(), Some(&identity));
-        let mut other = identity.clone();
+        assert_eq!(next.replay_identity().as_ref(), Ok(&identity));
+        let mut other = identity.bytes.clone();
         other.push(b'x');
         let refused = next.take_block_replayed(captures[0], &other);
         assert_eq!(refused.err(), Some(BlockError::Replay));
         let again: Vec<BlockInfo> = (captures.iter())
-            .map(|&capture| next.take_block_replayed(capture, &identity).unwrap())
+            .map(|&capture| next.take_block_replayed(capture, &identity.bytes).unwrap())
             .collect();
         for (n, (block, old)) in again.iter().zip(&taken).enumerate() {
             assert_eq!(

@@ -491,12 +491,44 @@ mod fake {
         held.push((Arc::downgrade(platform), imports));
     }
 
+    /// The fake processes that give blocks, each with their source (`fake_block_source`, in tests).
+    static BLOCK_SOURCES: Mutex<
+        Vec<(
+            std::sync::Weak<FakePlatform>,
+            Arc<dyn crate::pool::BlockSource>,
+        )>,
+    > = parking_lot::const_mutex(Vec::new());
+
+    /// Has `platform` give the blocks of `source`, as metal2vulkan-runtime's gives its own
+    /// ([`ApiPlatform::block_source`]), to a graphics device made on it from now on. The entries
+    /// of processes gone are dropped here.
+    #[cfg(test)]
+    pub(crate) fn fake_block_source(
+        platform: &Arc<FakePlatform>,
+        source: Arc<dyn crate::pool::BlockSource>,
+    ) {
+        let mut held = BLOCK_SOURCES.lock();
+        held.retain(|(p, _)| p.strong_count() > 0);
+        held.push((Arc::downgrade(platform), source));
+    }
+
     /// The testkit's platform: a process per test thread, its one device (registry ID
     /// [`FAKE_REGISTRY_ID`]), and pixels that read as zero. A process a test gave view imports
-    /// (`fake_view_imports`, in tests) answers them.
+    /// (`fake_view_imports`, in tests) answers them, and one it gave a block source
+    /// (`fake_block_source`) gives its blocks.
     impl ApiPlatform for FakePlatform {
         fn process() -> Arc<FakePlatform> {
             PLATFORM.with(Arc::clone)
+        }
+
+        fn block_source(
+            &self,
+            _device: &<Self as Platform>::Device,
+        ) -> Option<Arc<dyn crate::pool::BlockSource>> {
+            let held = BLOCK_SOURCES.lock();
+            let mine =
+                (held.iter()).find(|(p, _)| p.strong_count() > 0 && std::ptr::eq(p.as_ptr(), self));
+            mine.map(|(_, source)| Arc::clone(source))
         }
 
         fn view_imports(&self) -> Option<ViewImports<Self>> {

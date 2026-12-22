@@ -49,6 +49,7 @@ fn config(callbacks: &RvgGraphicsCallbacks) -> RvgGraphicsDeviceConfig {
         headless_mode_height: 0,
         headless_modes: std::ptr::null(),
         connected_displays: 0,
+        loads_snapshot: 0,
     }
 }
 

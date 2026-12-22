@@ -2768,7 +2768,7 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
     follow(device.counters());
     // Its gauges in the log, where the log asks for them (`super::gauge_log`).
     super::gauge_log::start();
-    let facts = facts(&device, floor, &uuid, page_size);
+    let mut facts = facts(&device, floor, &uuid, page_size);
     let driver = {
         let mut driver = vk::PhysicalDeviceDriverProperties::default();
         let mut asked = vk::PhysicalDeviceProperties2::default().push_next(&mut driver);
@@ -2779,11 +2779,11 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
             name.map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default()
         };
-        format!(
-            "{} {}",
-            text(driver.driver_name_as_c_str()),
-            text(driver.driver_info_as_c_str())
-        )
+        let name = text(driver.driver_name_as_c_str());
+        let info = text(driver.driver_info_as_c_str());
+        let both = format!("{name} {info}");
+        facts.driver = if info.is_empty() { name } else { info };
+        both
     };
     // The alignment of rt's buffers on the device, as Vulkan's memory requirements answered it
     // (rt's `Device::buffer_alignment`), so a user's log shows it.
@@ -3141,6 +3141,8 @@ fn facts(
         registry_id: answers::registry_id(uuid),
         vendor_id: properties.vendor_id,
         device_id: properties.device_id,
+        // Read by the caller.
+        driver: String::new(),
         pipeline_cache_uuid: properties.pipeline_cache_uuid,
         limits: properties.limits,
         float16: floor.float16,

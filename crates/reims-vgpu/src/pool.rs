@@ -95,6 +95,7 @@ mod host_blocks;
 #[cfg(target_os = "linux")]
 mod host_memory_blocks;
 mod private_blocks;
+mod replay_identity;
 pub(crate) use private_blocks::{PrivateBlockSnapshot, PrivateBlocksSnapshot};
 mod rt_blocks;
 mod takes;
@@ -125,6 +126,7 @@ pub(crate) use host_memory_blocks::HostMemoryBlocks;
 pub(crate) use private_blocks::{
     PrivateBlocks, PrivateGive, TakeAnswer as PrivateTakeAnswer, TakeError as PrivateTakeError,
 };
+pub use replay_identity::ReplayIdentity;
 pub(crate) use rt_blocks::RtBlocks;
 pub(crate) use takes::{Give, PoolLedger, TAKE_MAX};
 #[cfg(test)]
@@ -384,7 +386,7 @@ pub struct PoolSnapshot {
 /// [`Self::keep`], a load that failed part way.
 struct Replayed<'a> {
     source: Arc<dyn BlockSource>,
-    /// The saving source's ([`BlockSource::replay_identity`]).
+    /// The saving source's ([`ReplayIdentity::bytes`]).
     identity: &'a [u8],
     blocks: Vec<BlockId>,
 }
@@ -441,12 +443,12 @@ pub trait BlockSource: Send + Sync {
     /// freed.
     fn release_block(&self, block: BlockId) -> Result<(), BlockError>;
 
-    /// The bytes that name what this source's captures ([`Self::capture_block`]) mean something
-    /// to, the GPU, its driver and this build: a source whose bytes are the same can take a
-    /// captured block again at its GPU address. `None` where this source takes no block again
-    /// (the GPU's driver cannot, or is not trusted to), whose captures are all `None`.
-    fn replay_identity(&self) -> Option<Vec<u8>> {
-        None
+    /// What this source's captures ([`Self::capture_block`]) mean something to, the GPU, its
+    /// driver and this build: a source whose [`ReplayIdentity::bytes`] are the same can take a
+    /// captured block again at its GPU address. Err: why, for a user, where this source takes no
+    /// block again (the GPU's driver cannot, or is not trusted to), whose captures are all `None`.
+    fn replay_identity(&self) -> Result<ReplayIdentity, String> {
+        Err(replay_identity::no_replay(0))
     }
 
     /// Returns capture/replay metadata for a live block, if supported.
@@ -454,7 +456,7 @@ pub trait BlockSource: Send + Sync {
         None
     }
 
-    /// Replays a block captured by a source of `identity` ([`Self::replay_identity`]) at its exact
+    /// Replays a block captured by a source of `identity` ([`ReplayIdentity::bytes`]) at its exact
     /// Vulkan device address, its bytes undefined.
     fn take_block_replayed(
         &self,
@@ -465,8 +467,8 @@ pub trait BlockSource: Send + Sync {
     }
 
     /// Gives `to` the bytes of a Private block from its first to its last, a piece at a time, each
-    /// but the last a multiple of [`crate::snapshot_bytes::CHUNK`] long, waiting for the GPU's copy of each. Refused where
-    /// a copy is, or as `to` refuses.
+    /// but the last a multiple of [`crate::snapshot_bytes::CHUNK`] long, waiting for the GPU's copy
+    /// of each. Refused where a copy is, or as `to` refuses.
     fn read_private_block(
         &self,
         _block: BlockId,
@@ -1399,7 +1401,7 @@ impl Pool {
 
     /// Restores Shared Pool pieces at their exact GPAs and Vulkan BDAs, and asks host to map them;
     /// [`Self::read_bytes`] gives them their bytes.
-    /// `identity` is the saving source's ([`BlockSource::replay_identity`]).
+    /// `identity` is the saving source's ([`ReplayIdentity::bytes`]).
     pub(crate) fn import_snapshot(
         &self,
         snap: &PoolSnapshot,

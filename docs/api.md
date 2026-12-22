@@ -83,7 +83,7 @@ Every struct the host fills in, and every struct the library hands out, starts w
     struct, has windows that resize freely. A ratio whose step is more than
     `RVG_WINDOW_RATIO_STEP_MAX` (256) pixels either way is `RVG_ERR_INVALID_ARGUMENT` at
     `rvg_graphics_device_create`.
-    `RvgGraphicsDeviceConfig` is at its ninth: the second added `guest_arch`, and a host built
+    `RvgGraphicsDeviceConfig` is at its tenth: the second added `guest_arch`, and a host built
     before it, whose `struct_size` ends before that field, serves an x86-64 guest; the third added
     `doorbell_pages`, and a host built before it maps no doorbell pages; the fourth added
     `display_count` and `display_windows`, and a host built before it makes a device of one
@@ -93,7 +93,10 @@ Every struct the host fills in, and every struct the library hands out, starts w
     `headless_mode_height`, and a device without a window from a host built before it offers
     1920 x 1080; the eighth added `headless_modes`, and a device without a window from a host
     built before it offers every display the same mode; the ninth added `connected_displays`,
-    and a host built before it makes a device whose displays are plugged in throughout. `RvgGraphicsCallbacks` is at its fifth: the second added
+    and a host built before it makes a device whose displays are plugged in throughout; the tenth
+    added `loads_snapshot`, in the ninth's padding after `connected_displays`, so its size is
+    unchanged, and a host built before it, which zeroes the struct, makes a device that loads no
+    snapshot with GPU memory in it. `RvgGraphicsCallbacks` is at its fifth: the second added
     `route_doorbell`, and a host built before it routes no doorbell; the third added
     `route_doorbell_page`, and a host built before it routes none on a doorbell page; the fourth
     added `cursor_glyph_at`, `cursor_show_at` and `cursor_move_at`, and a host built before it is
@@ -116,7 +119,7 @@ unknown status as a failure.
 | value | name | when |
 |---|---|---|
 | 0 | `RVG_OK` | |
-| 1 | `RVG_ERR_INVALID_ARGUMENT` | a NULL handle, config or out-pointer where one is needed; a `struct_size` too small; a memory map whose ranges are NULL but counted, overlap, or run past the address space; a refused memory file; a `guest_arch` that is none of `RVG_GUEST_ARCH_*`; a `doorbell_pages` other than 0 or 1; a `display_count` past `RVG_GRAPHICS_DISPLAYS_MAX`, or `display_windows` not given exactly where `window` is (one for each display from 1), or holding NULL; a pool range not in whole 2 MiB, past the address space, overlapping the memory map, or given without `pool_add` and `pool_remove`; a `pool_host_memory` other than 0 or 1, or 1 with a pool on a platform that makes no pool blocks of host memory (macOS, Windows); a doorbell that is not open, or a second one; `read_display`'s destination missing or too short; `read_display_at`'s display at or past the device's count; a pool call on a device without a pool, an address the device asked no add at, a second `pool_added` of one piece, or a `pool_grow` of 0 bytes; a `connected_displays` without bit 0, with a bit at or past the count, on a device of one display or an arm64 guest's; a window config whose ratio steps by more than `RVG_WINDOW_RATIO_STEP_MAX` pixels either way; `set_display_connected` on a device without a connected state, of a display at or past the count, of display 0 out, with a `connected` other than 0 or 1, or plugging a display in while the guest has not taken `DISPLAY_CONNECT` |
+| 1 | `RVG_ERR_INVALID_ARGUMENT` | a NULL handle, config or out-pointer where one is needed; a `struct_size` too small; a memory map whose ranges are NULL but counted, overlap, or run past the address space; a refused memory file; a `guest_arch` that is none of `RVG_GUEST_ARCH_*`; a `doorbell_pages` other than 0 or 1; a `display_count` past `RVG_GRAPHICS_DISPLAYS_MAX`, or `display_windows` not given exactly where `window` is (one for each display from 1), or holding NULL; a pool range not in whole 2 MiB, past the address space, overlapping the memory map, or given without `pool_add` and `pool_remove`; a `pool_host_memory` other than 0 or 1, or 1 with a pool on a platform that makes no pool blocks of host memory (macOS, Windows); a doorbell that is not open, or a second one; `read_display`'s destination missing or too short; `read_display_at`'s display at or past the device's count; a pool call on a device without a pool, an address the device asked no add at, a second `pool_added` of one piece, or a `pool_grow` of 0 bytes; a `loads_snapshot` other than 0 or 1; a `connected_displays` without bit 0, with a bit at or past the count, on a device of one display or an arm64 guest's; a window config whose ratio steps by more than `RVG_WINDOW_RATIO_STEP_MAX` pixels either way; `set_display_connected` on a device without a connected state, of a display at or past the count, of display 0 out, with a `connected` other than 0 or 1, or plugging a display in while the guest has not taken `DISPLAY_CONNECT` |
 | 2 | `RVG_ERR_UNSUPPORTED` | a larger `struct_size` with non-zero bytes the library does not know |
 | 3 | `RVG_ERR_METAL` | the platform refused the display's texture or its draw (`rvg_graphics_device_read_display`) |
 | 4 | `RVG_ERR_GPU` | the call's GPU work ended with an error |

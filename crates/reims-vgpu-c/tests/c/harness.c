@@ -140,7 +140,7 @@ static void check_graphics(void) {
                                NULL,
                                NULL};
     RvgGraphicsDeviceConfig c = {
-        sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 2, 0, NULL, 0, 0, 0, 0, 0, NULL, 0};
+        sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 2, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0};
     RvgGraphicsDevice *d = NULL;
     graphics_destroyed = 0;
     graphics_raised = 0;
@@ -271,7 +271,7 @@ static void check_displays(void) {
     cb.ctx = &displays_destroyed;
     cb.destroy = on_graphics_destroy;
     RvgGraphicsDeviceConfig c = {
-        sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, 2, NULL, 0, 0, 0, 0, 0, NULL, 0};
+        sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, 2, NULL, 0, 0, 0, 0, 0, NULL, 0, 0};
     RvgGraphicsDevice *d = NULL;
     displays_destroyed = 0;
     CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);
@@ -396,7 +396,7 @@ static void check_snapshot(void) {
     cb.ctx = &snapshot_destroyed;
     cb.destroy = on_graphics_destroy;
     RvgGraphicsDeviceConfig c = {
-        sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, 0, NULL, 0, 0, 0, 0, 0, NULL, 0};
+        sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0};
     RvgGraphicsDevice *d = NULL;
     snapshot_destroyed = 0;
     CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);
@@ -436,6 +436,9 @@ static void check_snapshot(void) {
     CHECK(wait_for(&snapshot_destroyed, 1));
 
     d = NULL;
+    c.loads_snapshot = 2;
+    CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_ERR_INVALID_ARGUMENT);
+    c.loads_snapshot = 1;
     CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);
     CHECK(d != NULL);
     if (d && replays) {
@@ -460,7 +463,7 @@ static void check_snapshot(void) {
     free(file.bytes);
     if (d) {
         rvg_graphics_device_release(d);
-        CHECK(wait_for(&snapshot_destroyed, 2));
+        CHECK(wait_for(&snapshot_destroyed, 3));
     }
 }
 
@@ -557,7 +560,7 @@ static void check_memory_files(void) {
     cb.ctx = &files_destroyed;
     cb.destroy = on_graphics_destroy;
     RvgGraphicsDeviceConfig c = {
-        sizeof c, &cb, NULL, &map, &file, RVG_GUEST_ARCH_X86_64, 0, 0, NULL, 0, 0, 0, 0, 0, NULL, 0};
+        sizeof c, &cb, NULL, &map, &file, RVG_GUEST_ARCH_X86_64, 0, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0};
     files_destroyed = 0;
     RvgGraphicsDevice *d = NULL;
     CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);

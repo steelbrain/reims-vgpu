@@ -564,21 +564,18 @@ impl PrivateBlocks {
     }
 
     /// The source's identity ([`BlockSource::replay_identity`]) for a snapshot of its blocks and of
-    /// the pool's: empty on a ledger with no source, whose blocks are addresses alone. Refused,
-    /// with an error line, where the source takes no block again: a load could not give the guest
-    /// its GPU memory at the addresses it holds.
-    pub(crate) fn replay_identity(&self) -> Result<Vec<u8>, Refused> {
-        let Some(source) = &self.inner.source else {
-            return Ok(Vec::new());
-        };
-        source.replay_identity().ok_or_else(|| {
-            Refused::save(
-                super::Error::HostResources,
-                "this host's GPU, or its driver, cannot give a resumed VM its GPU memory again \
-                 at the addresses its guest holds"
-                    .to_owned(),
-            )
-        })
+    /// the pool's: empty on a ledger with no source, whose blocks are addresses alone. Refused as
+    /// `refuse` says, a save's or a load's, where the source takes no block again: a load could
+    /// not give the guest its GPU memory at the addresses it holds.
+    pub(crate) fn replay_identity(
+        &self,
+        refuse: fn(super::Error, String) -> Refused,
+    ) -> Result<super::ReplayIdentity, Refused> {
+        match &self.inner.source {
+            None => Ok(super::ReplayIdentity::default()),
+            Some(source) => (source.replay_identity())
+                .map_err(|why| refuse(super::Error::HostResources, why)),
+        }
     }
 
     /// Whether a context holds a block.
@@ -587,7 +584,7 @@ impl PrivateBlocks {
     }
 
     /// Restores Private blocks at their exact Vulkan BDAs; [`Self::read_bytes`] gives them their
-    /// bytes. `identity` is the saving source's ([`BlockSource::replay_identity`]).
+    /// bytes. `identity` is the saving source's ([`super::ReplayIdentity::bytes`]).
     pub(crate) fn import_snapshot(
         &self,
         snap: &PrivateBlocksSnapshot,
@@ -1218,15 +1215,18 @@ mod tests {
             Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
         ));
         let blocks = ledger(Some(Arc::new(Source::default())));
-        let refused = kind(blocks.replay_identity());
+        let refused = kind(blocks.replay_identity(Refused::save));
         logging::clear_hook();
         assert_eq!(refused, Err(super::super::Error::HostResources));
         let lines = lines.lock().clone();
         assert!(
-            (lines.iter()).any(|line| line.starts_with("snapshot refused: this host's GPU")),
+            (lines.iter()).any(|line| line.starts_with("snapshot refused: the VM can't be suspended")),
             "{lines:?}"
         );
-        assert_eq!(ledger(None).replay_identity(), Ok(Vec::new()));
+        assert_eq!(
+            ledger(None).replay_identity(Refused::save),
+            Ok(super::super::ReplayIdentity::default())
+        );
     }
 
     /// A load of a block with no capture is refused before any block is taken from the source;

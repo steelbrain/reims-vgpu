@@ -943,6 +943,14 @@ typedef struct {
   // (RVG_ERR_INVALID_ARGUMENT): a mask without bit 0 (display 0 is always plugged in), with a bit
   // at or past `display_count`, on a device of one display, or for an arm64 guest.
   uint32_t connected_displays;
+  // Whether the host loads a snapshot into the device
+  // (rvg_graphics_device_snapshot_load) before its guest runs: 0 or 1. The load takes the guest's
+  // GPU memory again at the addresses it holds, one of which the GPU's driver may have given to
+  // anything the device took before, so a device made with 1 takes none until the load has it all:
+  // its windows open at the load, a read of a display is black until then, and
+  // rvg_graphics_device_pool_grow is refused. A device made with 0 refuses a snapshot whose
+  // guest holds GPU memory. Refused (RVG_ERR_INVALID_ARGUMENT): any other value.
+  uint32_t loads_snapshot;
 } RvgGraphicsDeviceConfig;
 
 // `write(ctx, data, length)`: take the next `length` bytes of a snapshot, at `data`, which the

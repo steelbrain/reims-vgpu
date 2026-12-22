@@ -59,6 +59,7 @@ fn the_c_api_s_create_starts_the_counts_rewrite_and_the_release_ends_it() {
         headless_mode_height: 0,
         headless_modes: std::ptr::null(),
         connected_displays: 0,
+        loads_snapshot: 0,
     };
     assert_eq!(reims_vgpu::counts_rewrite_threads(), 0);
     let mut device = std::ptr::null_mut();

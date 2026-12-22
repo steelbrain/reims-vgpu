@@ -452,6 +452,13 @@ pub struct GraphicsConfig {
     /// (display 0 is always plugged in), with a bit at or past the count, on a device of fewer
     /// than two displays, or for an arm64 guest, whose processes count their displays once.
     pub connected_displays: Option<u32>,
+    /// Whether the device is made to load a snapshot ([`GraphicsDevice::snapshot_load`]) before
+    /// its guest runs. The load takes the guest's blocks again at the GPU addresses it holds, and
+    /// a driver may have given one of them to anything the device took before. Such a device
+    /// takes nothing of the GPU until the load has them all: display 0's window, and each
+    /// display's on a device without a connected state, opens at the load, and a host's read of a
+    /// display is black until then. A device made without it refuses a snapshot that has blocks.
+    pub loads_snapshot: bool,
     /// For the tests: the refresh rate of each display where the device has no window, in
     /// thousandths of a hertz, in place of the headless modes' 60 Hz; `None` is 60 Hz. Each
     /// display's refresh thread paces its refreshes by it from its start.
@@ -729,9 +736,23 @@ pub struct GraphicsDevice<P: ApiPlatform = DefaultPlatform> {
     pool: Option<Pool>,
     /// The platform the decoder runs on.
     platform: PhantomData<fn() -> P>,
+    /// What a device made to load a snapshot puts off until its load.
+    awaits: Awaits<P>,
     /// The rewrite of the process's degradation counts this device holds, where its platform is
     /// the process's ([`CountsRewrite`]); dropped last.
     _counts: Option<CountsRewrite>,
+}
+
+/// What a device made to load a snapshot ([`GraphicsConfig::loads_snapshot`]) puts off until the
+/// load has taken the guest's blocks again, as it would take GPU memory before them.
+struct Awaits<P: ApiPlatform> {
+    /// Whether the device was made to load one.
+    made_to: bool,
+    /// Whether the load is still to take the blocks.
+    blocks: AtomicBool,
+    /// The host's video whose way with the device caches of two planes is still to be chosen
+    /// ([`choose_video_caches`]), which asks the GPU for a cache's memory.
+    video: Mutex<Option<Arc<dyn crate::GraphicsVideo<P>>>>,
 }
 
 /// How many graphics devices live in the process, of every platform: made and not dropped
@@ -987,7 +1008,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // before it makes any queue. A host with no GPU device cannot run the lane.
             let gpu_device = platform.metal_device(None).ok_or(Error::HostResources)?;
             // Before anything else of this device makes a queue or a texture on it.
-            reserve_guest_texture_ids(platform.as_ref(), &gpu_device);
+            reserve_guest_texture_ids(platform.as_ref(), &gpu_device, !config.loads_snapshot);
             let clock = Arc::clone(&platform);
             let pool = CompilePool::new(Box::new(move || clock.clock().now_mono()));
             let identity = gpu_device.identity_caps();
@@ -1385,6 +1406,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // for the guest's video driver, and whose decoders and encoders VideoToolbox's
             // paravirtual path lists, as `vt_lists` keeps them for the guest's architecture.
             let mut vt = paravirt::Host::default();
+            let mut awaited_video = None;
             let video_runtime = crate::video::runtime::PlatformRuntime::of(&platform);
             if let Some(video) = platform.graphics_video(&gpu_device, video_runtime) {
                 let caps = video_caps(features, P::SURFACE_SHAPES, &*video);
@@ -1421,21 +1443,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                         );
                     }
                 }
-                // How caches of two planes are made for the video is chosen here, once, from its
-                // arm's answers: exportable where it imports them (NVIDIA's, where CUDA imported
-                // the exportable buffer its open made, on Linux and Windows hosts alike), dma-bufs
-                // where it writes into them (VA-API's on Linux), and on Windows, drawn over
-                // Direct3D 11 textures where it draws its pictures (VA-API's there, which answers
-                // neither of the others, so a Windows cache off an NVIDIA GPU never asks for an
-                // exported surface).
-                if cached && video.imports_device_caches() {
-                    decoder.set_exportable_caches();
-                } else if cached && video.writes_into_device_caches() {
-                    decoder.set_dma_buf_caches();
-                }
-                #[cfg(windows)]
-                if cached && let Some(draw) = video.plane_draws() {
-                    decoder.set_drawn_caches(draw, Arc::clone(&reset_gate));
+                if cached && config.loads_snapshot {
+                    awaited_video = Some(Arc::clone(&video));
+                } else if cached {
+                    choose_video_caches(&decoder, &*video, &reset_gate);
                 }
                 decoder.set_video(video);
             }
@@ -1565,7 +1576,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // (`open_taken_windows`), so a guest that never takes it shows no window for a display
             // it does not see.
             let opens_at_start =
-                |display: usize| display == 0 || config.connected_displays.is_none();
+                |display: usize| opens_first(display, config.connected_displays.is_some());
             // Where each window's pointer tells the guest it moved the tablet, several displays'
             // windows tell the guest which one the pointer is over and carry a drag's pointer
             // past their edges, and each window's pointer drives the guest's mouse: the
@@ -1599,7 +1610,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     window_config
                 });
                 let screen: Arc<dyn Screen> = match &window_config {
-                    Some(window_config) if opens_at_start(display) => {
+                    Some(window_config) if opens_at_start(display) && !config.loads_snapshot => {
                         let (link, screen) = WindowScreen::open(
                             &platform,
                             &region,
@@ -1616,8 +1627,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                         windows.push(Some(link));
                         Arc::new(screen)
                     }
-                    // A display whose window waits for the guest's take, or a plug, offers the
-                    // mode its window would open for until then.
+                    // A display whose window waits for the guest's take, a plug or a snapshot's
+                    // load offers the mode its window would open for until then.
                     Some(window_config) => {
                         by_display.push(None);
                         windows.push(None);
@@ -1698,6 +1709,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 reads,
                 pool: shared_pool,
                 platform: PhantomData,
+                awaits: Awaits {
+                    made_to: config.loads_snapshot,
+                    blocks: AtomicBool::new(config.loads_snapshot),
+                    video: Mutex::new(awaited_video),
+                },
                 _counts: P::is_process(&platform).then(CountsRewrite::hold),
             })
         })
@@ -1735,9 +1751,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// Asks for at least `length` more bytes of the guest's Shared pool now, as the guest's own
     /// ask does: the pool's taker takes a block, and the pool's thread asks the host to map it
     /// ([`GraphicsCallbacks::pool_add`]). Waits for nothing and calls back never.
-    /// [`Error::InvalidArgument`] without a pool, or for a `length` of 0.
+    /// [`Error::InvalidArgument`] without a pool, for a `length` of 0, or before the load of a
+    /// device made to load a snapshot ([`GraphicsConfig::loads_snapshot`]).
     pub fn pool_grow(&self, length: u64) -> Result<(), Error> {
         let pool = self.pool.as_ref().ok_or(Error::InvalidArgument)?;
+        if self.awaits.blocks.load(Ordering::SeqCst) {
+            return Err(Error::InvalidArgument);
+        }
         if length == 0 {
             return Err(Error::InvalidArgument);
         }
@@ -1860,6 +1880,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// for a display at or past the device's count.
     pub fn read_display_at(&self, display: u32, dst: &mut [u8]) -> ((u32, u32), Result<(), Error>) {
         entry::run(|_| match self.reads.get(display as usize) {
+            Some(read) if self.awaits.blocks.load(Ordering::SeqCst) => read.black(dst),
             Some(read) => read.read(dst),
             None => ((0, 0), Err(Error::InvalidArgument)),
         })
@@ -2034,6 +2055,22 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     target: "reims_vgpu::graphics",
                     "display {at}'s window opens at {when}"
                 );
+                self.open_window(at);
+            }
+        }
+    }
+
+    /// Opens the windows a device made to load a snapshot did not open at its start
+    /// ([`GraphicsConfig::loads_snapshot`]).
+    fn open_awaited_windows(&self) {
+        if !self.awaits.made_to {
+            return;
+        }
+        let _one_at_a_time = self.plugs.lock.lock();
+        let connectable = self.device.scanouts().is_some();
+        for at in 0..self.reads.len() {
+            let open = self.windows.lock().get(at).is_some_and(Option::is_some);
+            if opens_first(at, connectable) && !open {
                 self.open_window(at);
             }
         }
@@ -2223,7 +2260,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             self.quiesce_rings()?;
             let decoder = control.decoder();
 
-            let replay_identity = control.private_blocks.replay_identity()?;
+            let replay_identity = control.private_blocks.replay_identity(Refused::save)?;
             let mut device_snapshot = Vec::new();
             let device_state = self.device.export_snapshot();
             let scanouts_used = device_state.scanouts_used;
@@ -2327,9 +2364,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// The refusals of a save the device's state answers without stopping it
     /// ([`Self::snapshot_check`]), in the save's order, each with its error line.
     fn snapshot_refusals(&self, control: &GraphicsControl<P>) -> Result<(), Refused> {
+        // First, as it holds whatever the guest does, and is the reason of the blocks' own.
+        control.private_blocks.replay_identity(Refused::save)?;
         Self::refuse_held(control)?;
-        // Ahead of the blocks' own refusals, which it is the reason of.
-        control.private_blocks.replay_identity()?;
         if let Some(pool) = &self.pool {
             pool.snapshot_check()?;
         }
@@ -2418,10 +2455,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// guest's driver took a feature this device does not offer
     /// ([`reims_vgpu_graphics::Device::snapshot_unoffered`], with one error line naming the
     /// bits), one of a device with other displays
-    /// ([`reims_vgpu_graphics::Device::snapshot_other_displays`]), a device that already holds a
+    /// ([`reims_vgpu_graphics::Device::snapshot_other_displays`]), one that has blocks into a
+    /// device not made to load it ([`GraphicsConfig::loads_snapshot`]), a device that already holds a
     /// guest's objects or blocks (`refuse_used`), a snapshot saved on another GPU, driver or build
-    /// of the library, with one error line, and a quiesce refused ([`Self::quiesce`]), are refused with the device as it was;
-    /// any later refusal leaves it quiesced, and a load that succeeds leaves it running.
+    /// of the library, with one error line naming the one that differs, and a quiesce refused
+    /// ([`Self::quiesce`]), are refused with the device as it was; any later refusal leaves it quiesced, and a load that succeeds leaves it running.
     pub fn snapshot_load(&self, from: SnapshotRead<'_>) -> Result<(), Refused> {
         entry::run(|_| {
             let mut from = Reader::new(from);
@@ -2450,14 +2488,17 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             self.refuse_used(&control)?;
             // The captures of the saved blocks mean something on the same GPU, driver and build
             // alone.
-            if control.private_blocks.replay_identity()? != snap.replay_identity {
+            let blocks = !snap.private_blocks.blocks.is_empty()
+                || (snap.shared_pool.as_ref()).is_some_and(|pool| !pool.pieces.is_empty());
+            if blocks && !self.awaits.blocks.load(Ordering::SeqCst) {
                 return Err(Refused::load(
                     Error::InvalidArgument,
-                    "the VM was saved on another GPU, another version of its driver or another \
-                     build of reims-vgpu, so its GPU memory cannot be made again here at the \
-                     addresses its guest holds"
-                        .to_owned(),
+                    "the VM's graphics device was not made to load a suspended VM".to_owned(),
                 ));
+            }
+            let here = control.private_blocks.replay_identity(Refused::load)?;
+            if let Some(why) = snap.replay_identity.differs(&here) {
+                return Err(Refused::load(Error::InvalidArgument, why));
             }
 
             // Keep device rings and VBLANK paused until full object table replay finishes.
@@ -2472,8 +2513,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 from.memory(unsafe { std::slice::from_raw_parts_mut(scanouts, length) })?;
             }
 
+            // The guest's blocks first, before the device takes anything else of the GPU, which
+            // could lie at the address of one ([`GraphicsConfig::loads_snapshot`]).
             match (&self.pool, &snap.shared_pool) {
-                (Some(pool), Some(ps)) => pool.import_snapshot(ps, &snap.replay_identity)?,
+                (Some(pool), Some(ps)) => pool.import_snapshot(ps, &snap.replay_identity.bytes)?,
                 (None, Some(ps)) if !ps.pieces.is_empty() => {
                     return Err(Refused::load(
                         Error::HostResources,
@@ -2485,13 +2528,19 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             }
             control
                 .private_blocks
-                .import_snapshot(&snap.private_blocks, &snap.replay_identity)?;
+                .import_snapshot(&snap.private_blocks, &snap.replay_identity.bytes)?;
+            self.awaits.blocks.store(false, Ordering::SeqCst);
+            let video = self.awaits.video.lock().take();
+            if let Some(video) = video {
+                choose_video_caches(&control.decoder(), &*video, &control.reset_gate);
+            }
 
             self.device
                 .import_snapshot(&dev_snap)
                 .map_err(|_| Error::InvalidArgument)?;
-            // A display's window opens at the guest's take or a later plug, each of which uses
-            // BAR 5, and stays open across a reset.
+            self.open_awaited_windows();
+            // A window of a display after display 0 opens at the guest's take or a later plug, each
+            // of which uses BAR 5, and stays open across a reset.
             if dev_snap.scanouts_used {
                 self.open_plugged_windows("the VM's load");
             }
@@ -8144,6 +8193,36 @@ impl WindowScreen {
     }
 }
 
+/// Whether display `display`'s window opens with the device's first windows: display 0's does, and
+/// every display's where none has a connected state (`connectable`).
+fn opens_first(display: usize, connectable: bool) -> bool {
+    display == 0 || !connectable
+}
+
+/// Chooses, once, how `decoder`'s caches of two planes are made for the host's `video`, from its
+/// arm's answers: exportable where it imports them (NVIDIA's, where CUDA imported the exportable
+/// buffer its open made, on Linux and Windows hosts alike), dma-bufs where it writes into them
+/// (VA-API's on Linux), and on Windows, drawn over Direct3D 11 textures where it draws its
+/// pictures (VA-API's there, which answers neither of the others, so a Windows cache off an NVIDIA
+/// GPU never asks for an exported surface).
+fn choose_video_caches<P: Platform>(
+    decoder: &GraphicsDecoder<P>,
+    video: &dyn crate::GraphicsVideo<P>,
+    reset_gate: &Arc<RwLock<()>>,
+) {
+    if video.imports_device_caches() {
+        decoder.set_exportable_caches();
+    } else if video.writes_into_device_caches() {
+        decoder.set_dma_buf_caches();
+    }
+    #[cfg(windows)]
+    if let Some(draw) = video.plane_draws() {
+        decoder.set_drawn_caches(draw, Arc::clone(reset_gate));
+    }
+    #[cfg(not(windows))]
+    let _ = reset_gate;
+}
+
 /// The texture resource ids the kext hands the guest's processes in chunks: 1 to
 /// `RGFX_RESOURCE_ID_CHUNKS * RGFX_RESOURCE_ID_CHUNK` (docs/graphics-kext/design.md, "Texture
 /// resource ids").
@@ -8167,8 +8246,9 @@ const RESERVATION_CHECKS: usize = 16;
 /// beside the ids it leaves, which it hands out twice. So this is the first call on the device,
 /// and a few plain textures check it took: one whose index lies inside the guest's ids is logged
 /// as an error. The index is a resource id's low word: rt's ids carry its word for the texture's
-/// descriptor in the high one (metal2vulkan-runtime's `ResourceId`).
-fn reserve_guest_texture_ids<P: Platform>(platform: &P, device: &P::Device) {
+/// descriptor in the high one (metal2vulkan-runtime's `ResourceId`). `check` is false on a device
+/// that is to take nothing of the GPU yet ([`GraphicsConfig::loads_snapshot`]).
+fn reserve_guest_texture_ids<P: Platform>(platform: &P, device: &P::Device, check: bool) {
     let ids: Vec<u64> = guest_texture_ids().collect();
     if let Err(raise) = refusing(|| device.reserve_resource_indices(0, &ids)) {
         log::error!(
@@ -8176,6 +8256,9 @@ fn reserve_guest_texture_ids<P: Platform>(platform: &P, device: &P::Device) {
             "the guest's texture resource ids are not reserved ({raise}): its textures may \
              share ids with the host's"
         );
+        return;
+    }
+    if !check {
         return;
     }
     let descriptor = platform.texture_descriptor(&TextureDesc {

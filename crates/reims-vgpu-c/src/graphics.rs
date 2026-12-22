@@ -528,6 +528,14 @@ pub struct RvgGraphicsDeviceConfig {
     /// (RVG_ERR_INVALID_ARGUMENT): a mask without bit 0 (display 0 is always plugged in), with a bit
     /// at or past `display_count`, on a device of one display, or for an arm64 guest.
     pub connected_displays: u32,
+    /// Whether the host loads a snapshot into the device
+    /// (rvg_graphics_device_snapshot_load) before its guest runs: 0 or 1. The load takes the guest's
+    /// GPU memory again at the addresses it holds, one of which the GPU's driver may have given to
+    /// anything the device took before, so a device made with 1 takes none until the load has it all:
+    /// its windows open at the load, a read of a display is black until then, and
+    /// rvg_graphics_device_pool_grow is refused. A device made with 0 refuses a snapshot whose
+    /// guest holds GPU memory. Refused (RVG_ERR_INVALID_ARGUMENT): any other value.
+    pub loads_snapshot: u32,
 }
 
 // SAFETY: repr(C), a u32 first; pointers and u32s.
@@ -672,6 +680,11 @@ unsafe fn create(
         RVG_GUEST_ARCH_ARM64 => GuestArch::Arm64,
         _ => return refuse(RVG_ERR_INVALID_ARGUMENT),
     };
+    let loads_snapshot = match c.loads_snapshot {
+        0 => false,
+        1 => true,
+        _ => return refuse(RVG_ERR_INVALID_ARGUMENT),
+    };
     let doorbell_pages = match c.doorbell_pages {
         0 => false,
         1 => true,
@@ -770,6 +783,7 @@ unsafe fn create(
         headless_mode: Some((c.headless_mode_width, c.headless_mode_height)),
         headless_modes,
         connected_displays: (c.connected_displays != 0).then_some(c.connected_displays),
+        loads_snapshot,
     };
     match GraphicsDevice::with_platform(<Plat as reims_vgpu::ApiPlatform>::process(), config) {
         Ok(d) => {

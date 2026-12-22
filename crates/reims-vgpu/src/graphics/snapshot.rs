@@ -17,13 +17,13 @@ use zerocopy::{FromBytes, IntoBytes};
 
 use crate::pool::{
     BlockCapture, MemoryClass, PoolCarveSnapshot, PoolPieceSnapshot, PoolSnapshot,
-    PrivateBlockSnapshot, PrivateBlocksSnapshot,
+    PrivateBlockSnapshot, PrivateBlocksSnapshot, ReplayIdentity,
 };
 
 use super::decode::LiveValues;
 
 pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"RVGSNAP1";
-pub(crate) const SNAPSHOT_VERSION: u32 = 2;
+pub(crate) const SNAPSHOT_VERSION: u32 = 3;
 
 /// The snapshot's last bytes, behind its blocks'.
 pub(crate) const SNAPSHOT_END: [u8; 8] = *b"RVGSNEND";
@@ -60,7 +60,7 @@ pub(crate) struct VgpuSnapshot {
     /// The identity of the source of the pool's pieces and the Private blocks
     /// ([`crate::pool::BlockSource::replay_identity`]), whose captures mean something to a source
     /// of the same bytes alone; empty where the platform gives no blocks.
-    pub(crate) replay_identity: Vec<u8>,
+    pub(crate) replay_identity: ReplayIdentity,
     pub(crate) shared_pool: Option<PoolSnapshot>,
     pub(crate) private_blocks: PrivateBlocksSnapshot,
     pub(crate) id_chunks: Vec<u32>,
@@ -155,6 +155,9 @@ impl<'a> Dec<'a> {
         let n = usize::try_from(self.u64()?).ok()?;
         Some(self.take(n)?.to_vec())
     }
+    fn text(&mut self) -> Option<String> {
+        String::from_utf8(self.bytes()?).ok()
+    }
     fn capture(&mut self) -> Option<Option<BlockCapture>> {
         match self.u8()? {
             0 => Some(None),
@@ -185,7 +188,12 @@ impl VgpuSnapshot {
         e.0.extend_from_slice(SNAPSHOT_MAGIC);
         e.u32(SNAPSHOT_VERSION);
         e.bytes(&self.device_snapshot);
-        e.bytes(&self.replay_identity);
+        let identity = &self.replay_identity;
+        e.bytes(&identity.bytes);
+        e.bytes(identity.build.as_bytes());
+        e.bytes(identity.card.as_bytes());
+        e.u64(identity.registry_id);
+        e.bytes(identity.driver.as_bytes());
 
         match &self.shared_pool {
             None => e.u8(0),
@@ -300,7 +308,13 @@ impl VgpuSnapshot {
             return None;
         }
         let device_snapshot = d.bytes()?;
-        let replay_identity = d.bytes()?;
+        let replay_identity = ReplayIdentity {
+            bytes: d.bytes()?,
+            build: d.text()?,
+            card: d.text()?,
+            registry_id: d.u64()?,
+            driver: d.text()?,
+        };
 
         let shared_pool = match d.u8()? {
             0 => None,
@@ -423,7 +437,7 @@ mod tests {
     fn empty_snapshot() -> VgpuSnapshot {
         VgpuSnapshot {
             device_snapshot: Vec::new(),
-            replay_identity: Vec::new(),
+            replay_identity: ReplayIdentity::default(),
             shared_pool: Some(PoolSnapshot {
                 serial: 1,
                 pieces: Vec::new(),
@@ -451,9 +465,9 @@ mod tests {
         with_tail.push(0xAA);
         assert!(VgpuSnapshot::decode(&with_tail).is_none());
 
-        assert_eq!(encoded.len(), 97);
+        assert_eq!(encoded.len(), 129);
         for offset in [
-            12usize, 20, 37, 41, 53, 57, 61, 65, 69, 73, 77, 81, 85, 89, 93,
+            12usize, 20, 28, 36, 52, 69, 73, 85, 89, 93, 97, 101, 105, 109, 113, 117, 121, 125,
         ] {
             let mut bad = encoded.clone();
             bad[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());

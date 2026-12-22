@@ -4642,7 +4642,10 @@ plugged in.
   started with, opens BAR 5 where the guest held it and opens the windows of
   the displays plugged in. It refuses a snapshot of a device with another
   count of displays, or whose displays have a connected state where this one's
-  have none.
+  have none. A device made to load one (`loads_snapshot`) takes no GPU memory,
+  opens no window and draws no read before the load has taken every block of
+  the guest's again: some drivers (Intel's) pick the addresses of all of them
+  from one range, so anything taken first may lie at one the guest holds.
 - **The controllers.** IOGraphics makes one controller of the framebuffers that
   publish one `IOFBDependentID`. Without the bit, every display's framebuffer is
   the device's controller's, at its display's index. A kext that took the bit
