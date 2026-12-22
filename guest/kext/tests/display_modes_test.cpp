@@ -246,6 +246,58 @@ void aModeTheDeviceNoLongerShowsIsNeverShown()
 	check(p.take(&kResized, 1, 0) && p.stale(kProgrammed), "after the resize it is");
 }
 
+// A display's modes as the host lists them: each size at each rate, the first the preferred one.
+using Listed = RgfxDisplayModes<Timing, 8>;
+template <uint32_t N> Listed listed(const RgfxMode (&modes)[N])
+{
+	static_assert(N <= 8, "the list holds them");
+	Listed m;
+	m.reset();
+	check(m.take(modes, N, 0), "the list is taken");
+	return m;
+}
+template <uint32_t N> bool only(const RgfxMode (&modes)[N], uint32_t startable)
+{
+	const Listed m = listed(modes);
+	for (uint32_t i = 0; i < N; i++) {
+		if (m.starts(m.modes[i]) != ((startable >> i) & 1))
+			return false;
+	}
+	return true;
+}
+
+// Of a display 3840 pixels or more either way and faster than 60 Hz, the guest may start only on
+// the modes at the screen's rate, at the screen's size or the larger one above 1x; of any other
+// display, on every mode.
+void aLargeFastDisplayStartsAtItsScreensRateAndSize()
+{
+	const RgfxMode fast[] = {{0, 3840, 2160, 180000}, {0, 3360, 1890, 180000},
+	                         {0, 3840, 2160, 60000},  {0, 3360, 1890, 60000},
+	                         {0, 5120, 2880, 180000}, {0, 5120, 2880, 60000}};
+	check(only(fast, 0x11), "180 and 60 Hz: the two at 180 Hz");
+	const RgfxMode close[] = {{0, 3840, 2400, 180000}, {0, 1920, 1200, 180000},
+	                          {0, 3840, 2400, 144000}, {0, 3840, 2400, 120000}};
+	check(only(close, 0x1), "180, 144 and 120 Hz: the one at 180 Hz");
+	const RgfxMode alone[] = {{0, 3840, 2400, 119880}, {0, 3360, 2100, 119880}};
+	check(only(alone, 0x1), "119.88 Hz alone: the screen's size");
+	const RgfxMode hundred[] = {{0, 3840, 2160, 100000}, {0, 3840, 2160, 60000}};
+	check(only(hundred, 0x1), "100 and 60 Hz: the one at 100 Hz");
+	const RgfxMode tall[] = {{0, 2160, 3840, 144000}, {0, 2160, 3840, 60000}};
+	check(only(tall, 0x1), "a screen on its side counts by its height");
+	const RgfxMode larger[] = {{0, 2880, 1800, 120000}, {0, 1440, 900, 120000},
+	                           {0, 2880, 1800, 60000},  {0, 3840, 2400, 120000}};
+	check(only(larger, 0x9), "the larger size alone 3840 wide");
+
+	const RgfxMode slow[] = {{0, 3840, 2160, 60000}, {0, 3360, 1890, 60000},
+	                         {0, 3840, 2160, 50000}};
+	check(only(slow, 0x7), "60 Hz: every mode");
+	const RgfxMode small[] = {{0, 2560, 1440, 180000}, {0, 1920, 1080, 180000},
+	                          {0, 2560, 1440, 60000}};
+	check(only(small, 0x7), "2560 x 1440 at 180 Hz: every mode");
+	const RgfxMode slower[] = {{0, 3840, 2160, 60000}, {0, 3840, 2160, 120000}};
+	check(only(slower, 0x3), "a faster rate the screen is not at: every mode");
+}
+
 // A mode or depth the framebuffer does not hold is answered as Apple's paravirtual framebuffer
 // answers it: kIOReturnUnsupportedMode for the pixel information, kIOReturnError elsewhere.
 void anUnknownModeIsAnsweredAsApplesFramebufferDoes()
@@ -274,6 +326,7 @@ int main()
 	idsStayWithTheirModes();
 	hiDpiModesHalveExactly();
 	aModeTheDeviceNoLongerShowsIsNeverShown();
+	aLargeFastDisplayStartsAtItsScreensRateAndSize();
 	anUnknownModeIsAnsweredAsApplesFramebufferDoes();
 	std::printf("display_modes_test: OK (%d checks)\n", checks);
 	return 0;

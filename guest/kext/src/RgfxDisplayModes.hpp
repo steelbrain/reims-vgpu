@@ -166,6 +166,32 @@ template <typename Timing, uint32_t Max> struct RgfxDisplayModes {
 		       host.id == preferredId;
 	}
 
+	// Whether a mode is one the guest may start on by itself: those alone are answered safe
+	// (kDisplayModeSafeFlag, ReimsGraphics::modeFlags); the others stay listed, to be chosen.
+	// Every mode is, but where the display is large and fast: a mode at the preferred one's rate is
+	// 3840 pixels or more either way, faster than 60 Hz. x86-64 macOS starts a display it has not
+	// seen on no such mode while it may start on another (measured at 120 and 180 Hz, macOS
+	// 26.7.2): with every mode safe, a 3840 x 2160 display on a host screen at 1.5x started at
+	// 60 Hz where it listed 180 and 60 Hz, and on 3360 x 1890 at 1x where it listed 180, 144 and
+	// 120 Hz. There the guest may start on the modes at the preferred one's rate and at least its
+	// size alone, and macOS picks among them: the display above started at 180 Hz on the size it
+	// had taken at 60, and listed every mode it had listed before. Marking the other modes valid
+	// for mirroring or for AirPlay instead started it at 180 too, but took them off macOS's list.
+	bool starts(const RgfxMode &m) const
+	{
+		RgfxMode own;
+		if (!modeFor(preferredId, &own))
+			return true;
+		bool largeAndFast = false;
+		for (uint32_t i = 0; i < modeCount; i++) {
+			largeAndFast = largeAndFast || (near(modes[i].refreshMhz, own.refreshMhz) &&
+			                                (modes[i].width >= 3840 || modes[i].height >= 3840) &&
+			                                modes[i].refreshMhz > 61000);
+		}
+		return !largeAndFast || (near(m.refreshMhz, own.refreshMhz) && m.width >= own.width &&
+		                         m.height >= own.height);
+	}
+
 	// Whether the framebuffer lists the mode of an ID only as the mode set, which the device no
 	// longer shows (rgfxListedModeFlags): false before the device's first list.
 	bool stale(int32_t id) const { return modeCount && !shows(id); }

@@ -1717,20 +1717,22 @@ void ReimsGraphics::imageSize(const Mode &m, UInt16 *width, UInt16 *height) cons
 	*height = static_cast<UInt16>(rgfxDisplayMillimetres(native.height, displayScale));
 }
 
-// A mode's information flags: valid and safe; the preferred mode is the default and the display's
-// native one; and a mode RgfxMode::hiDpi takes on the display's host screen, `scale120ths`, is
-// valid for HiDPI (kDisplayModeValidForHiResFlag). WindowServer then lists the mode at half its
-// points each way as well, drawn at all its pixels, and starts on that one where the display's
-// density says so (kRgfxDisplayConnectionFlags, RgfxDisplayIdentity.hpp). Measured on the x86-64
-// guest, macOS 26.7.2: a 1600x900 HiDPI mode, once chosen, kept to the next boot. A mode whose
-// pixels do not halve exactly has no HiDPI one; the host offers this
-// framebuffer even modes, since with a native 3841x2161 the guest never brought its display up,
-// with the flag or without it (CoreGraphics listed no mode, and the framebuffer's mode was set
-// again every 10 seconds). A mode the device no longer shows is answered never shown
-// (rgfxListedModeFlags).
-UInt32 ReimsGraphics::modeFlags(const Mode &m, bool preferred, UInt32 scale120ths)
+// A mode's information flags: valid, and safe where the guest may start on it by itself
+// (RgfxDisplayModes::starts); the preferred mode is the default and the display's native one; and
+// a mode RgfxMode::hiDpi takes on the display's host screen, `scale120ths`, is valid for HiDPI
+// (kDisplayModeValidForHiResFlag). WindowServer then lists the mode at half its points each way as
+// well, drawn at all its pixels, and starts on that one where the display's density says so
+// (kRgfxDisplayConnectionFlags, RgfxDisplayIdentity.hpp). Measured on the x86-64 guest, macOS
+// 26.7.2: a 1600x900 HiDPI mode, once chosen, kept to the next boot. A mode whose pixels do not
+// halve exactly has no HiDPI one; the host offers this framebuffer even modes, since with a native
+// 3841x2161 the guest never brought its display up, with the flag or without it (CoreGraphics
+// listed no mode, and the framebuffer's mode was set again every 10 seconds). A mode the device no
+// longer shows is answered never shown (rgfxListedModeFlags).
+UInt32 ReimsGraphics::modeFlags(const Mode &m, bool preferred, bool starts, UInt32 scale120ths)
 {
-	UInt32 flags = kDisplayModeValidFlag | kDisplayModeSafeFlag;
+	UInt32 flags = kDisplayModeValidFlag;
+	if (starts)
+		flags |= kDisplayModeSafeFlag;
 	if (preferred)
 		flags |= kDisplayModeDefaultFlag | kDisplayModeNativeFlag;
 	if (m.hiDpi(scale120ths))
@@ -3059,6 +3061,7 @@ IOReturn ReimsGraphics::getInformationForDisplayMode(IODisplayModeID displayMode
 	IOLockLock(stateLock);
 	bool ok = modeSet.modeFor(displayMode, &m);
 	bool preferred = ok && modeSet.isPreferred(m);
+	const bool starts = ok && modeSet.starts(m);
 	const bool stale = ok && modeSet.stale(m.id);
 	const UInt32 scale = displayScale;
 	UInt16 mmWide = 0, mmHigh = 0;
@@ -3076,7 +3079,7 @@ IOReturn ReimsGraphics::getInformationForDisplayMode(IODisplayModeID displayMode
 	info->nominalHeight = m.height;
 	info->refreshRate = static_cast<IOFixed1616>((static_cast<UInt64>(m.refreshMhz) << 16) / 1000);
 	info->maxDepthIndex = 0;
-	info->flags = rgfxListedModeFlags(modeFlags(m, preferred, scale), stale);
+	info->flags = rgfxListedModeFlags(modeFlags(m, preferred, starts, scale), stale);
 	info->imageWidth = mmWide;
 	info->imageHeight = mmHigh;
 	return kIOReturnSuccess;
@@ -3234,6 +3237,7 @@ IOReturn ReimsGraphics::connectFlags(IOIndex connectIndex, IODisplayModeID displ
 	IOLockLock(stateLock);
 	bool ok = modeSet.modeFor(displayMode, &m);
 	bool preferred = ok && modeSet.isPreferred(m);
+	const bool starts = ok && modeSet.starts(m);
 	const bool stale = ok && modeSet.stale(m.id);
 	const UInt32 scale = displayScale;
 	IOLockUnlock(stateLock);
@@ -3241,7 +3245,7 @@ IOReturn ReimsGraphics::connectFlags(IOIndex connectIndex, IODisplayModeID displ
 	if (connectIndex != 0 || !flags)
 		r = kIOReturnBadArgument;
 	else if (ok) {
-		*flags = rgfxListedModeFlags(modeFlags(m, preferred, scale), stale) &
+		*flags = rgfxListedModeFlags(modeFlags(m, preferred, starts, scale), stale) &
 		         kDisplayModeSafetyFlags;
 		r = kIOReturnSuccess;
 	}
@@ -3276,6 +3280,7 @@ IOReturn ReimsGraphics::validateDetailedTiming(void *description, IOByteCount de
 	bool ok = !scaled && !(t->signalConfig & kIOInterlacedCEATiming) &&
 	          modeSet.deviceMode(t->horizontalActive, t->verticalActive, refresh, &host);
 	bool preferred = ok && host.id == modeSet.preferredId;
+	const bool starts = ok && modeSet.starts(host);
 	const UInt32 scale = displayScale;
 	UInt16 mmWide = 0, mmHigh = 0;
 	if (ok)
@@ -3293,7 +3298,7 @@ IOReturn ReimsGraphics::validateDetailedTiming(void *description, IOByteCount de
 		info.nominalHeight = t->verticalActive;
 		info.refreshRate = static_cast<IOFixed1616>((static_cast<UInt64>(refresh) << 16) / 1000);
 		info.maxDepthIndex = 0;
-		info.flags = modeFlags(host, preferred, scale);
+		info.flags = modeFlags(host, preferred, starts, scale);
 		info.imageWidth = mmWide;
 		info.imageHeight = mmHigh;
 	}

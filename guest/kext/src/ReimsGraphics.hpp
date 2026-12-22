@@ -487,8 +487,9 @@ private:
 	// The physical size of a mode's display, in millimetres: its native mode's at the display's
 	// density (RgfxDisplayIdentity.hpp).
 	void imageSize(const Mode &mode, UInt16 *width, UInt16 *height) const;
-	// The IODisplayModeInformation flags of a mode, the preferred one or not.
-	static UInt32 modeFlags(const Mode &mode, bool preferred, UInt32 scale120ths);
+	// The IODisplayModeInformation flags of a mode: the preferred one or not, and one the guest
+	// may start on (RgfxDisplayModes::starts) or not.
+	static UInt32 modeFlags(const Mode &mode, bool preferred, bool starts, UInt32 scale120ths);
 
 	// One of IOFramebuffer's interrupt registrations.
 	struct Interrupt {
