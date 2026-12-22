@@ -5853,13 +5853,18 @@ mod tests {
         assert_eq!(counted(unbuilt), before + 2, "503 twice, 542 never");
     }
 
-    /// On Linux, on the GPU the test holds, where rt takes an import again at its GPU address: the
-    /// no-copy buffer of a make a guest holds addresses in, over a page and over a view of pages in
-    /// more runs than one dma-buf takes, and one over a copy, each says what takes its memory
-    /// again. The GPU's next device, as a later process's, makes each at the address it had, its
+    /// On Linux, on the GPU the test holds: the no-copy buffer of a make a guest holds addresses
+    /// in, over a page, over a view of pages in more runs than one dma-buf takes, and over pages
+    /// with no file behind them, which go to a copy, says what takes its memory again. The GPU's
+    /// next device, as a later process's, makes each that does at the address it had, its
     /// `contents` the pages, whose bytes a blit there reads; and one made there anew lies in none
-    /// of them. A buffer of no such make says nothing. Where rt takes none again, no buffer says
-    /// anything, and one asked for at an address is refused.
+    /// of them. A buffer of no such make says nothing.
+    ///
+    /// Where rt takes an import again at its GPU address, the first two are imports and all three
+    /// say so. Where it takes none (Mesa's Intel driver), an import says nothing, and one asked for
+    /// at an address is refused: the page's says nothing where the device imports its dma-buf. A
+    /// copy, a block of rt's own, still says what takes it where rt takes a block again: the
+    /// view's, which goes to one where the device binds no several dma-bufs, and the third.
     #[cfg(target_os = "linux")]
     #[test]
     fn imports_are_taken_again_at_their_addresses_on_the_next_device_on_vulkan() {
@@ -5920,8 +5925,17 @@ mod tests {
         let made = ranges.map(|range| make(&device, range, None).expect("a buffer"));
         let captures: Vec<_> = made.iter().map(Buffer::import_capture).collect();
         eprintln!("{}: {captures:x?}", device.facts().name);
-        if device.rt().dma_buf_replay_granule().is_none() {
-            assert_eq!(captures[..2], [None, None]);
+        let imported = captures.iter().map(|c| c.map(|c| c.imported));
+        let imported = imported.collect::<Vec<_>>();
+        if device.rt().dma_buf_replay_granule().is_some() {
+            assert_eq!(imported, [Some(true), Some(true), Some(false)]);
+        } else {
+            assert!(made[2].copied.is_some(), "no file is behind the third's");
+            let blocks = device.rt().buffer_device_address_capture_replay();
+            let copies = made
+                .iter()
+                .map(|b| (blocks && b.copied.is_some()).then_some(false));
+            assert_eq!(imported, copies.collect::<Vec<_>>());
             let at = ImportCapture {
                 imported: true,
                 alloc_len: 0x1_0000,
@@ -5932,22 +5946,25 @@ mod tests {
                 opaque_memory_address: 0,
             };
             assert!(make(&device, ranges[0], Some(at)).is_none());
-            return;
         }
         // SAFETY: as above.
         let bytes = unsafe { HostRange::new(first, page) };
         let plain = device.new_buffer_over_host_memory(on, bytes, 0, None);
         let plain = plain.expect("never a raise").expect("a buffer");
         assert_eq!(plain.import_capture(), None);
-        let captures: Vec<_> = (captures.into_iter())
-            .map(|capture| capture.expect("a capture"))
+        // Each taken again: its byte, its pages, its capture and its address.
+        let taken: Vec<_> = (0x11u8..)
+            .zip(ranges)
+            .zip(captures.iter().zip(&made))
+            .filter_map(|((n, range), (capture, buffer))| {
+                Some((n, range, (*capture)?, buffer.gpu_address()))
+            })
             .collect();
-        assert_eq!(
-            captures.iter().map(|c| c.imported).collect::<Vec<_>>(),
-            [true, true, false]
-        );
-        let addresses = made.iter().map(Buffer::gpu_address).collect::<Vec<_>>();
-        for ((capture, &at), &(_, len)) in captures.iter().zip(&addresses).zip(&ranges) {
+        if taken.is_empty() {
+            eprintln!("nothing is taken again here");
+            return;
+        }
+        for &(_, (_, len), capture, at) in &taken {
             assert!(
                 capture.holds(at, len),
                 "{capture:x?}: {len} bytes at {at:#x}"
@@ -5962,14 +5979,12 @@ mod tests {
         let device = platform
             .system_default_device()
             .expect("the GPU's next device");
-        let again: Vec<_> = (ranges.into_iter().zip(&captures))
-            .map(|(range, &capture)| make(&device, range, Some(capture)).expect("made again"))
+        let again: Vec<_> = (taken.iter())
+            .map(|&(_, range, at, _)| make(&device, range, Some(at)).expect("made again"))
             .collect();
         let new = make(&device, ranges[0], None).expect("a buffer");
         let queue = device.new_command_queue().expect("a queue");
-        for ((buffer, &at), (n, (pages, len))) in
-            again.iter().zip(&addresses).zip((0x11..).zip(ranges))
-        {
+        for (buffer, &(n, (pages, len), _, at)) in again.iter().zip(&taken) {
             assert_eq!((buffer.gpu_address(), buffer.length()), (at, len));
             assert_eq!(buffer.contents(), pages);
             let to = device.new_buffer_of_length(on, 64, 0);
