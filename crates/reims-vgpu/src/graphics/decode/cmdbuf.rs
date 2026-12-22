@@ -4412,8 +4412,11 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         let mut draws = Draws::new();
         while !ops.is_empty() {
-            // Draws one after another go to the encoder together; each other op, after them.
-            if let Some((draw, len)) = self.vertex_draw(ops) {
+            // Draws one after another go to the encoder together; each other op, after them. While
+            // a slot holds a refused object, each op goes alone, as a bind ends its slot's mark.
+            if !pass.refused.any()
+                && let Some((draw, len)) = self.vertex_draw(ops)
+            {
                 draws.push(draw, enc)?;
                 ops = &ops[len..];
                 continue;
@@ -4457,9 +4460,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         let mut refused = pass.refused.drops_draws();
         while !ops.is_empty() {
             // Draws one after another go to the encoder together; each other op, after them. While
-            // a slot of the encoder's state holds a refused object, each op goes alone, and a draw
-            // is dropped.
-            if !refused && let Some((draw, len)) = self.vertex_draw(ops) {
+            // a slot holds a refused object, each op goes alone, as a bind ends its slot's mark, and
+            // while one of the encoder's state does, a draw is dropped.
+            if !refused
+                && !pass.refused.any()
+                && let Some((draw, len)) = self.vertex_draw(ops)
+            {
                 draws.push(draw, enc)?;
                 ops = &ops[len..];
                 continue;
@@ -4488,11 +4494,11 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// The draw at the start of `ops`, and the bytes of its two ops: a `SET_VERTEX_BUFFER` whose
     /// body reads and whose buffer resolves, then a `DRAW_PRIMITIVES` whose body reads, as
     /// [`render::decode_op`] reads each. `None` for anything else, which the walk then carries out
-    /// an op at a time, faulting where each op does. The lookup has no effect on what the message
-    /// names: a miss is looked up again by the op. Inlined at both of the render walk's loops: out
+    /// an op at a time, faulting where each op does. The lookup notes what the op's own notes, the
+    /// buffer handed to a draw ([`Self::slot_buffer`]), and a miss is looked up again by the op. Inlined at both of the render walk's loops: out
     /// of line, each op's look went through a call, and its answer through memory.
     #[inline(always)]
-    fn vertex_draw<'s>(&'s self, ops: &[u8]) -> Option<(VertexDraw<'s, P>, usize)> {
+    pub(super) fn vertex_draw<'s>(&'s self, ops: &[u8]) -> Option<(VertexDraw<'s, P>, usize)> {
         #[cfg(test)]
         if !tests::GATHERS.get() {
             return None;
@@ -4505,7 +4511,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             return None;
         };
         let (draw, _) = RgfxOpDrawPrimitives::read_from_prefix(body).ok()?;
-        let buffer = self.get_buffer(bind.buffer_obj_id).ok()?;
+        let buffer = (self.slot_buffer(refused::Stage::Vertex, bind.buffer_obj_id)).ok()?;
         let draw = VertexDraw {
             buffer,
             offset: bind.offset,
@@ -5325,9 +5331,10 @@ mod tests {
         RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES, RGFX_OP_RENDER_DRAW_PRIMITIVES,
         RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE, RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
         RGFX_OP_RENDER_SET_SCISSOR_RECT, RGFX_OP_RENDER_SET_VERTEX_BUFFER,
-        RGFX_OP_RENDER_SET_VIEWPORT, RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE,
-        RgfxOpDrawIndexedPrimitives, RgfxOpDrawPrimitives, RgfxOpSetFragmentTexture,
-        RgfxOpSetRenderPipelineState, RgfxOpSetScissorRect, RgfxOpSetVertexBuffer,
+        RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET, RGFX_OP_RENDER_SET_VIEWPORT,
+        RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE, RgfxOpDrawIndexedPrimitives,
+        RgfxOpDrawPrimitives, RgfxOpSetFragmentTexture, RgfxOpSetRenderPipelineState,
+        RgfxOpSetScissorRect, RgfxOpSetVertexBuffer, RgfxOpSetVertexBufferOffset,
         RgfxOpSetViewport, RgfxOpSetVisibilityResultMode,
     };
     use reims_vgpu_graphics::ops::video::{
@@ -5710,6 +5717,42 @@ mod tests {
             assert_eq!(together, alone, "{case}");
             let drawn = (together.1.iter()).filter(|(sel, _)| *sel == DRAW).count();
             assert_eq!(drawn, draws, "{case}: {together:?}");
+        }
+    }
+
+    /// A draw sent together with those beside it binds its vertex buffer as its
+    /// `SET_VERTEX_BUFFER` alone does: it ends the mark a refused buffer left on the slot, so a
+    /// `setVertexBufferOffset:atIndex:` after it reaches the platform.
+    #[test]
+    fn a_draw_sent_together_ends_its_slots_refused_mark() {
+        const OFFSET: &str = "setVertexBufferOffset:atIndex:";
+        let mut ops = op(
+            RGFX_OP_RENDER_SET_VERTEX_BUFFER,
+            RgfxOpSetVertexBuffer {
+                buffer_obj_id: 99,
+                offset: 0,
+                index: 0,
+            }
+            .as_bytes(),
+        );
+        ops.extend(draw_ops(2, 16, 0));
+        let offset = RgfxOpSetVertexBufferOffset {
+            offset: 64,
+            index: 0,
+        };
+        ops.extend(op(
+            RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET,
+            offset.as_bytes(),
+        ));
+        for gathers in [true, false] {
+            GATHERS.set(gathers);
+            let (p, mut dec) = setup();
+            let device = p.device();
+            dec.refuse(99, RGFX_CMD_BUFFER_CREATE, refused::Cause::Memory);
+            let message = command_buffer_message(100, 1, &pass_of(&ops));
+            assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+            GATHERS.set(true);
+            assert_eq!(p.call_log().count(OFFSET), 1, "gathers {gathers}");
         }
     }
 

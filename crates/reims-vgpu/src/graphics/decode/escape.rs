@@ -541,6 +541,52 @@ mod tests {
         );
     }
 
+    /// A draw the walk sends together with those beside it hands its vertex buffer to a draw, as
+    /// the draw's `SET_VERTEX_BUFFER` alone does
+    #[test]
+    fn a_draw_sent_together_hands_its_buffer_to_a_draw() {
+        use reims_vgpu_graphics::ops::RgfxOpHeader;
+        use reims_vgpu_graphics::ops::render::{
+            RGFX_OP_RENDER_DRAW_PRIMITIVES, RGFX_OP_RENDER_SET_VERTEX_BUFFER, RgfxOpDrawPrimitives,
+            RgfxOpSetVertexBuffer,
+        };
+
+        let mut r = rig(16);
+        let page = r.page;
+        assert_eq!(
+            r.pages_flagged(BLOCK, 0, &[(0, 4)], 4 * page, RGFX_SURFACE_PAGES_PRIVATE),
+            RGFX_STATUS_OK
+        );
+        assert_eq!(r.pages_buffer_of(10, 0, BLOCK, 0, page, 0), Ok(()));
+        let op = |tag, body: &[u8]| {
+            let header = RgfxOpHeader {
+                tag,
+                flags: 0,
+                len: 8 + body.len() as u32,
+            };
+            [header.as_bytes(), body].concat()
+        };
+        let bind = RgfxOpSetVertexBuffer {
+            buffer_obj_id: 10,
+            offset: 0,
+            index: 0,
+        };
+        let draw = RgfxOpDrawPrimitives {
+            primitive_type: 3,
+            vertex_start: 0,
+            vertex_count: 3,
+        };
+        let ops = [
+            op(RGFX_OP_RENDER_SET_VERTEX_BUFFER, bind.as_bytes()),
+            op(RGFX_OP_RENDER_DRAW_PRIMITIVES, draw.as_bytes()),
+        ]
+        .concat();
+        assert!(r.dec.vertex_draw(&ops).is_some());
+        let handed = |to| r.dec.escape_of(10).is_some_and(|e| e.handed(to));
+        assert!(handed(HandedTo::Draw));
+        assert!(!handed(HandedTo::Kernel));
+    }
+
     /// A note for an id the sender holds no object under, or for an object that is no no-copy
     /// buffer (a device buffer, a `Managed` one over host memory), is a bad reference; one too
     /// short, or of an act the host does not know, is malformed; none marks or counts anything,
