@@ -1,0 +1,494 @@
+use super::*;
+use crate::testenv::{Env, SocketDir};
+use crate::vm::UsbDevice;
+use serde_json::Value;
+use std::io::{BufRead, BufReader, Write};
+use std::sync::{Arc, Mutex};
+
+/// A VM of its own directory with a disk, an OpenCore image and its firmware's files.
+fn vm(env: &Env) -> Vm {
+    let dir = env.root.join("vms").join("t");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut c = crate::vm::tests::x86_64_config();
+    c.disk = "disk.img".into();
+    c.disk_format = crate::vm::ImageFormat::Raw;
+    let q = c.q35.as_mut().unwrap();
+    q.installer = None;
+    q.firmware_code = "OVMF_CODE.fd".into();
+    q.firmware_vars = "OVMF_VARS.fd".into();
+    q.opencore = "opencore.qcow2".into();
+    for file in ["disk.img", "OVMF_CODE.fd", "OVMF_VARS.fd", "opencore.qcow2"] {
+        std::fs::write(dir.join(file), file).unwrap();
+    }
+    let vm = Vm { dir, config: c };
+    vm.save().unwrap();
+    vm
+}
+
+fn record(vm: &Vm) -> Record {
+    Record {
+        version: RECORD_VERSION,
+        suspended: "2026-12-22 03:00:00".into(),
+        program: vm.dir.join("disk.img"),
+        args: ["-cpu", "Skylake,+invtsc", "-nographic"].map(String::from).to_vec(),
+        tsc_frequency: 3_800_000_000,
+        headless: true,
+        state_bytes: 0,
+        files: Vec::new(),
+    }
+}
+
+/// QEMU's QMP at a socket, each command answered by `answer`, in place of `{}` where it gives
+/// one; an `Err` is QMP's error. The commands' names, in order.
+struct Fake {
+    dir: SocketDir,
+    said: Arc<Mutex<Vec<String>>>,
+}
+
+impl Fake {
+    fn new(
+        tag: &str,
+        mut answer: impl FnMut(&str, &Value) -> Option<Result<Value, String>> + Send + 'static,
+    ) -> Fake {
+        let dir = SocketDir::new(tag);
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let listener = crate::os::UnixListener::bind(dir.0.join("qmp.sock")).unwrap();
+        let log = Arc::clone(&said);
+        std::thread::spawn(move || {
+            let Some(Ok(mut conn)) = listener.incoming().next() else {
+                return;
+            };
+            let _ = conn.write_all(b"{\"QMP\": {}}\n");
+            let reader = BufReader::new(conn.try_clone().unwrap());
+            for line in reader.lines().map_while(Result::ok) {
+                let v: Value = serde_json::from_str(&line).unwrap();
+                let command = v["execute"].as_str().unwrap();
+                log.lock().unwrap().push(command.to_string());
+                let answer = answer(command, &v["arguments"]).unwrap_or(Ok(json!({})));
+                let answer = match answer {
+                    Ok(v) => json!({ "return": v }),
+                    Err(e) => json!({ "error": { "desc": e } }),
+                };
+                let _ = conn.write_all(format!("{answer}\n").as_bytes());
+            }
+        });
+        Fake { dir, said }
+    }
+
+    fn connect(&self) -> Qmp {
+        Qmp::connect(&self.dir.0.join("qmp.sock"), Duration::from_secs(20)).unwrap()
+    }
+
+    /// The commands since the client's `qmp_capabilities`, a poll said again left out.
+    fn said(&self) -> Vec<String> {
+        let mut said = self.said.lock().unwrap().split_off(1);
+        said.dedup();
+        said
+    }
+}
+
+/// The file a `file:` URI of `args` names.
+fn file_of(args: &Value) -> PathBuf {
+    PathBuf::from(args["uri"].as_str().unwrap().strip_prefix("file:").unwrap())
+}
+
+/// Suspends the VM of `env` on a QEMU that writes `state` and answers `status` for it.
+fn suspended(env: &Env, tag: &str, status: Value) -> (Vm, Fake, Result<()>) {
+    let vm = vm(env);
+    let fake = Fake::new(tag, move |command, args| match command {
+        "migrate" => {
+            let file = file_of(args);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode(&file), 0o600);
+                assert_eq!(mode(file.parent().unwrap()), 0o700);
+            }
+            std::fs::write(file, "the guest's memory").unwrap();
+            None
+        }
+        "query-migrate" => Some(Ok(status.clone())),
+        _ => None,
+    });
+    let saved = save(
+        &mut fake.connect(),
+        &vm,
+        record(&vm),
+        &mut |_| {},
+        &AtomicBool::new(false),
+    );
+    (vm, fake, saved)
+}
+
+/// A suspend pauses the VM, has QEMU write its state into a file its user alone may read, from
+/// before its first byte, and puts it in place whole with its record; what it left is what a start
+/// takes, on the guest's own TSC frequency and standing still.
+#[test]
+fn a_suspend_leaves_a_whole_state_that_a_start_takes() {
+    let env = Env::new("suspend-whole");
+    let (vm, fake, answer) = suspended(&env, "sus-whole", json!({ "status": "completed" }));
+    answer.unwrap();
+    assert_eq!(
+        fake.said(),
+        ["stop", "migrate-set-parameters", "migrate", "query-migrate"]
+    );
+    assert!(saved(&vm));
+    assert!(!vm.dir.join(PART).exists());
+    assert_eq!(since(&vm).as_deref(), Some("2026-12-22 03:00:00"));
+    let s = open(&vm).unwrap();
+    assert!(s.headless());
+    assert_eq!(s.record.state_bytes, "the guest's memory".len() as u64);
+    assert_eq!(s.record.files.len(), 4);
+    assert_eq!(
+        s.args(),
+        [
+            "-cpu",
+            "Skylake,+invtsc,tsc-frequency=3800000000",
+            "-nographic",
+            "-S",
+            "-incoming",
+            "defer"
+        ]
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let m = std::fs::metadata(vm.dir.join(DIR).join(RECORD)).unwrap();
+        assert_eq!(m.permissions().mode() & 0o777, 0o600);
+    }
+}
+
+/// A save QEMU refuses or that fails says why, the graphics device's reason as a sentence of its
+/// own with the VM's name in it, removes what it wrote and lets the guest run on
+#[test]
+fn a_suspend_that_fails_lets_the_guest_run_on() {
+    let answers = [
+        ("No space", "t was not suspended, and runs on: No space"),
+        (
+            "Save failed: reims-graphics-pci: the VM can't be suspended on an NVIDIA graphics \
+             card: its driver can't restore the graphics memory",
+            "t can't be suspended on an NVIDIA graphics card: its driver can't restore the \
+             graphics memory. t runs on",
+        ),
+        (
+            "reims-graphics-pci: the device was not saved: No space left on device",
+            "t was not suspended, and runs on: the device was not saved: No space left on device",
+        ),
+    ];
+    for (why, said) in answers {
+        let env = Env::new("suspend-fails");
+        let status = json!({ "status": "failed", "error-desc": why });
+        let (vm, fake, answer) = suspended(&env, "sus-fails", status);
+        assert_eq!(format!("{:#}", answer.unwrap_err()), said);
+        assert_eq!(fake.said().last().map(String::as_str), Some("cont"));
+        assert!(!saved(&vm));
+        assert!(!vm.dir.join(PART).exists());
+    }
+}
+
+/// Every file below `dir` with its bytes and its time of last change.
+fn files_of(dir: &Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
+    let mut out = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).unwrap() {
+            let at = e.unwrap().path();
+            if at.is_dir() {
+                dirs.push(at);
+            } else {
+                let changed = at.metadata().unwrap().modified().unwrap();
+                out.push((at.clone(), std::fs::read(&at).unwrap(), changed));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// A load that fails at any of its steps leaves the VM's disk, its other files and its suspended
+/// state byte for byte as they were, and never lets the guest run
+#[test]
+fn a_load_that_fails_at_any_step_leaves_every_file_as_it_was() {
+    let env = Env::new("suspend-untouched");
+    let (vm, _, answer) = suspended(&env, "sus-untouched", json!({ "status": "completed" }));
+    answer.unwrap();
+    let was = files_of(&vm.dir);
+    assert!(was.iter().any(|(at, ..)| *at == vm.disk()));
+    for step in ["migrate-incoming", "query-migrate", "failed", "cont"] {
+        let fake = Fake::new("sus-untouched-load", move |command, _| match command {
+            c if c == step => Some(Err("no".to_string())),
+            "query-migrate" if step == "failed" => Some(Ok(json!({ "status": "failed" }))),
+            "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
+            _ => None,
+        });
+        let s = open(&vm).unwrap();
+        s.load_on(&mut fake.connect(), &vm).unwrap_err();
+        let ran = fake.said().contains(&"cont".to_string());
+        assert_eq!(ran, step == "cont", "{step}: asked to run");
+        assert!(files_of(&vm.dir) == was, "{step}");
+    }
+}
+
+/// Ctrl-C while QEMU writes the state cancels the save, once, and the guest runs on
+#[test]
+fn an_interrupted_suspend_lets_the_guest_run_on() {
+    let env = Env::new("suspend-interrupted");
+    let vm = vm(&env);
+    let mut asked = 0;
+    let mut cancelled = false;
+    let fake = Fake::new("sus-interrupted", move |command, _| match command {
+        "migrate_cancel" => {
+            cancelled = true;
+            None
+        }
+        "query-migrate" if cancelled => {
+            asked += 1;
+            let status = if asked > 2 { "cancelled" } else { "cancelling" };
+            Some(Ok(json!({ "status": status })))
+        }
+        "query-migrate" => Some(Ok(json!({ "status": "active" }))),
+        _ => None,
+    });
+    let answer = save(
+        &mut fake.connect(),
+        &vm,
+        record(&vm),
+        &mut |_| {},
+        &AtomicBool::new(true),
+    );
+    assert_eq!(
+        format!("{:#}", answer.unwrap_err()),
+        "t was not suspended, and runs on: it was interrupted"
+    );
+    let said = fake.said();
+    assert_eq!(said.iter().filter(|c| *c == "migrate_cancel").count(), 1);
+    assert_eq!(said.last().map(String::as_str), Some("cont"));
+    assert!(!vm.dir.join(PART).exists());
+}
+
+/// A load puts the state out of reach of a second one before the guest runs, and a load that
+/// fails, or whose guest does not run, keeps it
+#[test]
+fn a_state_is_loaded_once_and_a_failed_load_keeps_it() {
+    let env = Env::new("suspend-load");
+    let (vm, _, answer) = suspended(&env, "sus-load", json!({ "status": "completed" }));
+    answer.unwrap();
+    let s = open(&vm).unwrap();
+
+    let why = "the VM was suspended on another graphics card (A; this one is B)";
+    let desc = format!("error while loading state: reims-graphics-pci: {why}");
+    let why = why.replace("the VM", "t");
+    let status = json!({ "status": "failed", "error-desc": desc });
+    let fake = Fake::new("sus-load-fails", move |command, args| match command {
+        "migrate-incoming" => {
+            assert_eq!(args["exit-on-error"], false);
+            assert!(file_of(args).is_file());
+            None
+        }
+        "query-migrate" => Some(Ok(status.clone())),
+        _ => None,
+    });
+    let e = s.load_on(&mut fake.connect(), &vm).unwrap_err();
+    assert_eq!(format!("{e:#}"), why);
+    assert_eq!(fake.said(), ["migrate-incoming", "query-migrate"]);
+    assert!(open(&vm).is_ok(), "kept whole");
+    let told = kept(&vm, &e);
+    assert!(told.contains(&why) && told.contains("--discard-suspended"), "{told}");
+
+    let loads = |tag: &str, runs: bool| {
+        let dir = vm.dir.clone();
+        Fake::new(tag, move |command, _| match command {
+            "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
+            "cont" => {
+                assert!(!dir.join(DIR).exists(), "out of reach before the guest runs");
+                (!runs).then(|| Err("no".to_string()))
+            }
+            _ => None,
+        })
+    };
+    let fake = loads("sus-load-no", false);
+    s.load_on(&mut fake.connect(), &vm).unwrap_err();
+    assert!(open(&vm).is_ok(), "the guest never ran from it");
+    let fake = loads("sus-load-yes", true);
+    s.load_on(&mut fake.connect(), &vm).unwrap();
+    assert!(!saved(&vm));
+    tidy(&vm);
+    for left in [PART, USED, QEMU] {
+        assert!(!vm.dir.join(left).exists(), "{left}");
+    }
+}
+
+/// A state whose VM's disk changed since, or that is not as long as it was written, is refused,
+/// and kept
+#[test]
+fn a_state_that_no_longer_fits_its_files_is_refused() {
+    let env = Env::new("suspend-changed");
+    let (vm, _, answer) = suspended(&env, "sus-changed", json!({ "status": "completed" }));
+    answer.unwrap();
+    std::fs::write(vm.disk(), "another system's writes").unwrap();
+    let e = format!("{:#}", open(&vm).err().unwrap());
+    assert!(e.contains("disk.img changed since t was suspended"), "{e}");
+    std::fs::write(vm.dir.join(DIR).join(STATE), "half").unwrap();
+    let e = format!("{:#}", open(&vm).err().unwrap());
+    assert!(e.contains("has 4 bytes, not the 18"), "{e}");
+    assert!(saved(&vm));
+    assert!(discard(&vm).unwrap());
+    assert!(!saved(&vm));
+    assert!(!discard(&vm).unwrap(), "nothing left to discard");
+}
+
+/// While a VM is suspended, its settings can't be saved, its snapshots wait and no script of
+/// `command` starts it, each saying so with both ways on; once its state is given up, they go on
+#[test]
+fn what_would_change_a_suspended_vm_is_refused() {
+    let env = Env::new("suspend-guards");
+    let (vm, _, answer) = suspended(&env, "sus-guards", json!({ "status": "completed" }));
+    answer.unwrap();
+    let settings = std::fs::read(vm.dir.join(crate::vm::CONFIG_FILE)).unwrap();
+    let mut changed = vm.clone();
+    changed.config.cpus += 1;
+    let cancel = AtomicBool::new(false);
+    let refusals = [
+        changed.save().unwrap_err(),
+        crate::snapshot::take(&vm, None, &mut |_| {}, &cancel).unwrap_err(),
+        crate::snapshot::restore(&vm, "one", &mut |_| {}, &cancel).unwrap_err(),
+        crate::snapshot::refuse_waiting(&vm).unwrap_err(),
+    ];
+    for e in refusals {
+        let e = format!("{e:#}");
+        assert!(e.starts_with("t is suspended, and "), "{e}");
+        assert!(e.contains("reims-ctl start t brings it back"), "{e}");
+        assert!(e.contains("--discard-suspended"), "{e}");
+    }
+    let now = std::fs::read(vm.dir.join(crate::vm::CONFIG_FILE)).unwrap();
+    assert!(now == settings);
+    assert!(discard(&vm).unwrap());
+    changed.save().unwrap();
+}
+
+/// The command a VM comes back with is the one it ran on, but for the host's USB devices, and for
+/// what the start that brought it back once had added to it
+#[test]
+fn a_vm_comes_back_on_the_command_it_ran_on() {
+    let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let ran = [
+        "-cpu",
+        "Skylake,+invtsc,tsc-frequency=3800000000,model-id=X",
+        "-device",
+        "usb-host,id=usb-1,bus=xhci.0",
+        "-device",
+        "usb-kbd,bus=xhci.0",
+        "-S",
+        "-incoming",
+        "defer",
+        "-m",
+        "8192",
+    ];
+    let kept = [
+        "-cpu",
+        "Skylake,+invtsc,model-id=X",
+        "-device",
+        "usb-kbd,bus=xhci.0",
+        "-m",
+        "8192",
+    ];
+    assert_eq!(cleaned(args(&ran)), args(&kept));
+    assert_eq!(cleaned(args(&kept)), args(&kept), "as a boot runs it");
+    assert!(refuse_command("t", &args(&kept)).is_ok());
+    for lost in ["-snapshot", "if=none,file=/d.img,snapshot=on"] {
+        assert!(refuse_command("t", &args(&["-m", "1", lost])).is_err());
+    }
+}
+
+/// The QEMU a VM ran on is kept beside its state, its whole build's directory and its device's
+/// option ROM, and the command names them there, by whichever name it named them; one kept
+/// already, as a VM that was brought back runs on, stays
+#[test]
+#[cfg(unix)]
+fn the_qemu_a_vm_ran_on_is_kept() {
+    let env = Env::new("suspend-qemu");
+    let vm = vm(&env);
+    let root = std::fs::canonicalize(&env.root).unwrap();
+    let build = root.join("qemu").join("1,2");
+    std::fs::create_dir_all(build.join("bin")).unwrap();
+    std::fs::create_dir_all(build.join("share")).unwrap();
+    std::fs::write(build.join("bin/qemu"), "qemu").unwrap();
+    std::fs::write(build.join("share/code.fd"), "code").unwrap();
+    std::os::unix::fs::symlink("code.fd", build.join("share/link.fd")).unwrap();
+    std::os::unix::fs::symlink(&build, root.join("qemu/current")).unwrap();
+    let rom = root.join("ReimsGraphics-1.rom");
+    std::fs::write(&rom, "rom").unwrap();
+    let args = vec![
+        "-drive".to_string(),
+        format!("if=pflash,file={}/share/code.fd,readonly=on", root.join("qemu/current").display()),
+        "-device".to_string(),
+        format!("reims-graphics-pci,id=gfx,romfile={},connected=1", rom.display()),
+        "-pidfile".to_string(),
+        format!("{}/qemu.pid", vm.dir.display()),
+    ];
+    let exe = build.join("bin/qemu");
+    let dir = std::fs::canonicalize(&vm.dir).unwrap();
+    let (program, now) = keep_qemu(&dir, &exe, args.clone()).unwrap();
+    let kept = dir.join(QEMU);
+    assert_eq!(program, kept.join("build/bin/qemu"));
+    assert_eq!(
+        now[1],
+        format!("if=pflash,file={}/build/share/code.fd,readonly=on", kept.display())
+    );
+    assert_eq!(
+        now[3],
+        format!(
+            "reims-graphics-pci,id=gfx,romfile={}/ReimsGraphics-1.rom,connected=1",
+            kept.display()
+        )
+    );
+    assert_eq!(now[5], args[5]);
+    std::fs::remove_dir_all(root.join("qemu")).unwrap();
+    std::fs::remove_file(&rom).unwrap();
+    assert_eq!(std::fs::read(&program).unwrap(), b"qemu");
+    assert_eq!(std::fs::read(kept.join("build/share/link.fd")).unwrap(), b"code");
+    assert_eq!(std::fs::read(kept.join("ReimsGraphics-1.rom")).unwrap(), b"rom");
+    let again = keep_qemu(&dir, &program, now.clone()).unwrap();
+    assert_eq!(again, (program, now));
+}
+
+/// A suspend asks for the guest's RAM and 2 GiB beside it, naming both figures where the disk
+/// has less, and refuses a USB disk, which it would pull out of the guest
+#[test]
+fn a_suspend_is_refused_without_room_or_with_a_usb_disk() {
+    let env = Env::new("suspend-room");
+    let mut vm = vm(&env);
+    vm.config.memory_mib = 8192;
+    assert!(room(&vm, 10 << 30).is_ok());
+    let e = format!("{:#}", room(&vm, (10 << 30) - 1).unwrap_err());
+    assert!(e.contains(&crate::vm::format_mib(10 << 10)), "{e}");
+    assert!(e.contains(&crate::vm::format_mib((10 << 10) - 1)), "{e}");
+
+    #[cfg(not(windows))]
+    {
+        let mut stick = crate::usb::HostDevice {
+            vendor: 0x781,
+            product: 0x5581,
+            port: "1-2".into(),
+            bus: 1,
+            address: 3,
+            name: "Stick".into(),
+            kinds: vec!["storage"],
+            held: false,
+            serial: None,
+        };
+        let devices = |d: &crate::usb::HostDevice| [d.clone()];
+        assert!(refuse_usb_storage(&vm, &devices(&stick)).is_ok(), "the host's");
+        vm.config.usb = vec![UsbDevice {
+            id: "0781:5581".into(),
+            port: None,
+            name: String::new(),
+            serial: None,
+        }];
+        let e = format!("{:#}", refuse_usb_storage(&vm, &devices(&stick)).unwrap_err());
+        assert!(e.contains("Stick") && e.contains("--remove 0781:5581"), "{e}");
+        stick.kinds = vec!["keyboard"];
+        assert!(refuse_usb_storage(&vm, &devices(&stick)).is_ok());
+    }
+}

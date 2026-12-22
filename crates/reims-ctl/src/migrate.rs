@@ -385,7 +385,9 @@ pub fn run(say: &mut dyn FnMut(&str)) {
         let first = if waited { 1 } else { state.done + 1 };
         // A VM whose restore was cut off part way waits too, as one that runs: its files change
         // only as that restore, run again, finishes.
-        let running = runtime::running(&vm) || crate::snapshot::cut_off(&vm).is_some();
+        let running = runtime::running(&vm)
+            || crate::snapshot::cut_off(&vm).is_some()
+            || crate::suspend::saved(&vm);
         let mut defer = false;
         for n in first..=CURRENT {
             let p = plan_of(n, &vm, running);

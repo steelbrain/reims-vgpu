@@ -728,6 +728,47 @@ fn running_usb(q: &mut qmp::Qmp) -> Result<Vec<usize>> {
     Ok(used)
 }
 
+/// The host's USB devices the VM of QMP's `q` has now, by their ids there.
+fn given(q: &mut qmp::Qmp) -> Result<Vec<String>> {
+    let listed = q.execute("qom-list", Some(json!({ "path": "/machine/peripheral" })))?;
+    let entries = listed.as_array().cloned().unwrap_or_default();
+    Ok(entries
+        .iter()
+        .filter(|e| e["type"] == "child<usb-host>")
+        .filter_map(|e| e["name"].as_str().map(String::from))
+        .collect())
+}
+
+/// Takes every one of the host's USB devices out of the running VM of QMP's `q`, as a pull of
+/// each does, for a suspend, whose state holds none of the host's hardware.
+pub fn take_out(q: &mut qmp::Qmp) -> Result<()> {
+    for id in &given(q)? {
+        q.execute("device_del", Some(json!({ "id": id })))?;
+    }
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while !given(q)?.is_empty() {
+        if std::time::Instant::now() > until {
+            bail!("its USB devices were not taken out of it within 5 s");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+/// Gives the running VM of QMP's `q` the USB devices of `vm`'s settings again, those a free port
+/// is there for: the guest sees each plugged in. One it has already stays, and one QEMU does not
+/// take is the guest's at the VM's next boot.
+pub fn put_back(vm: &Vm, q: &mut qmp::Qmp) {
+    for u in &vm.config.usb {
+        let bus = running_usb(q).map(|used| live_bus(&used));
+        if let Ok(Some(bus)) = bus
+            && let Ok(add) = device_add(u, &bus)
+        {
+            let _ = q.execute("device_add", Some(add));
+        }
+    }
+}
+
 /// Whether QEMU never resets the device with IDs `v` and `p`: neither at the guest's port resets
 /// (`usb-host`'s `guest-reset=off`) nor as it lets go of it, at a `device_del`, an unplug or
 /// QEMU's exit (`reset-on-close=off`, vendor/qemu's own). Apple's iOS devices, the IDs usbmuxd's

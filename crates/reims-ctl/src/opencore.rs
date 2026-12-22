@@ -723,7 +723,7 @@ fn renewal(
     if let Some(other) = runtime::running_on_image(vm)? {
         bail!("{other} is running on {name}'s OpenCore image: stop it first");
     }
-    crate::snapshot::refuse_cut_off(vm)?;
+    crate::snapshot::refuse_waiting(vm)?;
     let q = vm
         .config
         .q35

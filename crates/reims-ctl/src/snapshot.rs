@@ -720,7 +720,7 @@ pub fn take(
     cancel: &AtomicBool,
 ) -> Result<Snapshot> {
     let _busy = Busy::new();
-    refuse_cut_off(vm)?;
+    refuse_waiting(vm)?;
     stopped(vm, "take the snapshot")?;
     take_parts(vm, &parts(vm), name, progress, cancel)
 }
@@ -1013,7 +1013,7 @@ fn sync_file(p: &Path) -> Result<()> {
 
 /// Syncs a directory's entries, its renames among them, to the disk where the OS lets a program
 /// ask (on Windows, NTFS logs its renames itself).
-fn sync_dir(d: &Path) {
+pub(crate) fn sync_dir(d: &Path) {
     #[cfg(unix)]
     if let Ok(h) = std::fs::File::open(d) {
         let _ = h.sync_all();
@@ -1045,6 +1045,13 @@ pub fn refuse_cut_off(vm: &Vm) -> Result<()> {
         Some(m) => bail!("{}: {m}", vm.name()),
         None => Ok(()),
     }
+}
+
+/// Refuses what would write `vm`'s disks or its other files while a restore of it was cut off
+/// ([`refuse_cut_off`]) or it is suspended ([`crate::suspend::refuse_saved`]).
+pub fn refuse_waiting(vm: &Vm) -> Result<()> {
+    refuse_cut_off(vm)?;
+    crate::suspend::refuse_saved(vm, "its disk and its other files must stay as they are")
 }
 
 /// Where a test cuts a restore off, as a host that dies there would (`tests::CUT`, a test-only
@@ -1141,6 +1148,7 @@ pub fn restore(
     cancel: &AtomicBool,
 ) -> Result<String> {
     let _busy = Busy::new();
+    crate::suspend::refuse_saved(vm, "its snapshots wait")?;
     stopped(vm, "restore the snapshot")?;
     let journal = read_journal(vm)?;
     let s = match &journal {
@@ -1480,7 +1488,7 @@ pub fn rename(vm: &Vm, name: &str, new: &str) -> Result<String> {
 /// Deletes the stopped `vm`'s snapshot `name`, freeing the space it held: its qcow2 disks'
 /// internal snapshots and its directory. What it did, to say.
 pub fn delete(vm: &Vm, name: &str, progress: &mut dyn FnMut(&str)) -> Result<String> {
-    refuse_cut_off(vm)?;
+    refuse_waiting(vm)?;
     stopped(vm, "delete the snapshot")?;
     let s = find(vm, name)?;
     let held = held(vm, &s);

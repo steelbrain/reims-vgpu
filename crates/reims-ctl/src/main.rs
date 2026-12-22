@@ -35,6 +35,7 @@ mod reims_util;
 mod restore;
 mod runtime;
 mod snapshot;
+mod suspend;
 #[cfg(test)]
 mod testenv;
 mod tui;

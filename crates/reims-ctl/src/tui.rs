@@ -560,6 +560,7 @@ impl App {
             }
             None => {
                 let s = match runtime::stop_reason(&text) {
+                    _ if crate::suspend::saved(vm) => format!("{name}: suspended"),
                     Some(why) => format!("{name}: stopped: {why}"),
                     None => format!("{name}: stopped"),
                 };
@@ -2996,6 +2997,9 @@ impl App {
                         Style::new().fg(Color::Yellow),
                     ),
                     (None, Some(_), _) => ("running".into(), Style::new().fg(Color::Green)),
+                    (None, None, Ok(vm)) if crate::suspend::saved(vm) => {
+                        ("suspended".into(), Style::new().fg(Color::Cyan))
+                    }
                     (None, None, _) => ("stopped".into(), Style::new().dim()),
                 };
                 let (cpus, mem) = match &r.vm {
@@ -5657,6 +5661,14 @@ mod tests {
         app.reload().unwrap();
         assert!(app.rows[0].reset.is_none());
         assert!(!shows(&mut app, "reset: waits for GPU"));
+
+        // Suspended, its row and its details say so, and the way back.
+        assert!(!shows(&mut app, "suspended"));
+        std::fs::create_dir(t.dir.join("suspended")).unwrap();
+        assert!(shows(&mut app, "suspended since"));
+        assert!(shows(&mut app, "reims-ctl start t brings it back"));
+        std::fs::remove_dir(t.dir.join("suspended")).unwrap();
+        assert!(!shows(&mut app, "suspended"));
 
         let mut qemu = crate::runtime::test_qemu(&t.pidfile(), 30);
         app.refresh_state();

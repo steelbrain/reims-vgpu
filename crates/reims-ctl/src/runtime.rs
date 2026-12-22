@@ -35,7 +35,7 @@ use crate::host::{Host, Os, Profile};
 use crate::qemu::{self, Ctx, Invocation};
 use crate::qmp;
 use crate::vm::{DEFAULT_STOP_TIMEOUT, DiskController, Graphics, ImageFormat, Q35, Vm};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde_json::json;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -205,6 +205,9 @@ const RESUME_WATCH: Duration = Duration::from_secs(2);
 pub fn resume(vm: &Vm) -> Result<String> {
     let name = vm.name();
     if !running(vm) {
+        if crate::suspend::saved(vm) {
+            bail!("{name} is suspended: reims-ctl start {name} brings it back where it was");
+        }
         bail!("{name} is not running");
     }
     let mut q = qmp::Qmp::connect(&vm.qmp_socket(), Duration::from_secs(10))?;
@@ -323,7 +326,8 @@ fn displays_line(name: &str, mask: u32) -> String {
 /// A VM's state, as its summary states it: running, with QEMU's pid `pid`, headless where its
 /// start was ([`started_headless`]), with the command that shows its screen; or paused because
 /// the host's disk is full (`full`); or stopped, with why where its QEMU log tells
-/// ([`stopped_why`]), or, for an arm64 VM whose first boot is left, that its start finishes it.
+/// ([`stopped_why`]), or, for an arm64 VM whose first boot is left, that its start finishes it; or
+/// suspended ([`crate::suspend`]).
 pub fn state_line(vm: &Vm, pid: Option<i32>, full: Option<&DiskFull>) -> String {
     match (pid, full) {
         (Some(p), Some(f)) => format!("paused (pid {p}): {}", f.explain(vm)),
@@ -332,6 +336,12 @@ pub fn state_line(vm: &Vm, pid: Option<i32>, full: Option<&DiskFull>) -> String 
             vm.name()
         ),
         (Some(p), None) => format!("running (pid {p})"),
+        (None, _) if crate::suspend::saved(vm) => format!(
+            "suspended{}: reims-ctl start {} brings it back where it was. {}",
+            crate::suspend::since(vm).map_or(String::new(), |s| format!(" since {s}")),
+            vm.name(),
+            crate::suspend::BEFORE_AN_UPDATE
+        ),
         // Its first boot ends at the guest's reset, which QEMU does not trace, so its log alone
         // would say QEMU ended without shutting it down.
         (None, _) if crate::first_boot::left(vm) => format!(
@@ -1368,12 +1378,37 @@ pub fn now_stamp(fmt: &str) -> String {
 /// second's start on its lock of the image; on macOS QEMU locks no image, and both would write
 /// the disk. An error where that can't be told ([`other_using`]).
 fn running_on_disk(vm: &Vm) -> Result<Option<String>> {
+    let whether = format!("another VM runs on {}'s disk", vm.name());
+    on_its_disk(vm, &whether, |other| pid(other).is_some())
+}
+
+/// The first other VM on `vm`'s disk for which `uses` holds ([`other_using`]).
+fn on_its_disk(vm: &Vm, whether: &str, uses: impl Fn(&Vm) -> bool) -> Result<Option<String>> {
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let disk = real(&vm.disk());
-    let whether = format!("another VM runs on {}'s disk", vm.name());
-    other_using(Some(vm.name()), &whether, |other| {
-        real(&other.disk()) == disk && pid(other).is_some()
+    other_using(Some(vm.name()), whether, |other| {
+        real(&other.disk()) == disk && uses(other)
     })
+}
+
+/// Refuses a start of `vm` where another VM runs on its disk, or is suspended with the disk in
+/// use, which its guest goes on from.
+fn refuse_shared_disk(vm: &Vm) -> Result<()> {
+    let (name, disk) = (vm.name(), crate::paths::tilde(&vm.disk()));
+    if let Some(other) = running_on_disk(vm)? {
+        bail!(
+            "{other} is running on {name}'s disk, {disk}: stop it first. Two VMs on one disk \
+             corrupt it"
+        );
+    }
+    let whether = format!("another VM is suspended on {name}'s disk");
+    if let Some(other) = on_its_disk(vm, &whether, crate::suspend::saved)? {
+        bail!(
+            "{other} is suspended on {name}'s disk, {disk}, and would destroy it as it comes back: \
+             start and stop {other} first"
+        );
+    }
+    Ok(())
 }
 
 /// Another VM that runs on `vm`'s OpenCore image, which a VM's settings name by hand: a new image
@@ -1485,10 +1520,11 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
     // A reims-ctl updated since it started would make the image again with its own build's
     // kexts, which don't match the installed QEMU: it leaves the VM as it is, and the start
     // after this refuses (start). So does a restore cut off part way, which changes nothing more
-    // until it is finished.
+    // until it is finished, and so does a suspended VM, which comes back as it was.
     if running(vm)
         || crate::update::binary_replaced().is_some()
         || crate::snapshot::cut_off(vm).is_some()
+        || crate::suspend::saved(vm)
     {
         return w;
     }
@@ -2061,6 +2097,11 @@ impl StartExtras {
         Ok(Self { args, env: entries })
     }
 
+    /// Whether there is nothing to add.
+    fn is_none(&self) -> bool {
+        self.args.is_empty() && self.env.is_empty()
+    }
+
     /// Adds the arguments and environment to `c` in memory.
     pub fn apply(&self, c: &mut crate::vm::VmConfig) {
         c.extra_args.extend(self.args.iter().cloned());
@@ -2102,6 +2143,9 @@ pub fn start_after(
     go: &mut crate::first_boot::Go,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Started> {
+    if crate::suspend::saved(vm) {
+        return bring_back(vm, host, headless, extras, progress);
+    }
     let ready = ready_to_run(vm, host, extras, go, progress)?;
     let (vm, left_copy) = (&ready.vm, ready.left_copy);
     let first_boot = vm.config.profile == Profile::VmappleArm64 && crate::first_boot::left(vm);
@@ -2115,6 +2159,74 @@ pub fn start_after(
         progress(&format!("the VM {note}"));
     }
     let inv = qemu::invocation(vm, &ctx)?;
+    let (pid, note) = run_qemu(vm, host, &ctx, &inv, left_copy, progress)?;
+    Ok(Started {
+        pid,
+        note,
+        window: start_window(vm, &ctx, progress),
+        first_boot,
+    })
+}
+
+/// [`start_after`] of a suspended VM ([`crate::suspend`]): its QEMU runs again on the command it ran
+/// on, loads the VM's state and lets the guest run on. A state that does not load is kept, and the
+/// QEMU, which never ran the guest, is ended. `headless` and `extras`, which are for a boot, are
+/// not taken: the VM comes back as it ran.
+fn bring_back(
+    vm: &Vm,
+    host: Host,
+    headless: bool,
+    extras: &StartExtras,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Started> {
+    let name = vm.name();
+    if let Some(p) = pid(vm) {
+        bail!("{name} already runs (pid {p})");
+    }
+    let saved = crate::suspend::open(vm)?;
+    if !extras.is_none() || (headless && !saved.headless()) {
+        bail!(
+            "{name} is suspended, and comes back as it ran: --headless, --extra-args and --env are \
+             for a boot: start it without them, or add --discard-suspended to boot it fresh, \
+             which loses what was unsaved in its open apps"
+        );
+    }
+    refuse_shared_disk(vm)?;
+    preflight(vm, host)?;
+    let ctx = Ctx {
+        headless: saved.headless(),
+        ..context(vm, host)?
+    };
+    let inv = Invocation {
+        program: saved.program(),
+        args: saved.args(),
+        ..qemu::invocation(vm, &ctx)?
+    };
+    let (pid, note) = run_qemu(vm, host, &ctx, &inv, false, progress)
+        .map_err(|e| anyhow!("{}", crate::suspend::kept(vm, &e)))?;
+    if let Err(e) = saved.load(vm, progress) {
+        let _ = power_off(vm, pid, &mut |_: &str| {});
+        bail!("{}", crate::suspend::kept(vm, &e));
+    }
+    Ok(Started {
+        pid,
+        note,
+        window: start_window(vm, &ctx, progress),
+        first_boot: false,
+    })
+}
+
+/// Runs `inv`, a QEMU command of `vm`'s, and waits until it answers QMP: its pid, and what the
+/// start says of how it was launched ([`launch_note`]). A start Windows refused the VM's RAM runs
+/// once more after a wait ([`retry_after`]). `left_copy` is [`Ready::left_copy`].
+fn run_qemu(
+    vm: &Vm,
+    host: Host,
+    ctx: &Ctx,
+    inv: &Invocation,
+    left_copy: bool,
+    progress: &mut dyn FnMut(&str),
+) -> Result<(i32, Option<String>)> {
     let manager = UserManager::current();
     let launch = launch(vm.name(), manager);
     if let Launch::Scope(unit) = &launch {
@@ -2130,12 +2242,6 @@ pub fn start_after(
     let sock = prepare_run(vm)?;
     // The markers that keep the host's usbmuxd off the VM's iOS devices, before QEMU takes them.
     crate::usb::hold_ios(Some(vm), &[]);
-    let started = |pid, progress: &mut dyn FnMut(&str)| Started {
-        pid,
-        note: note.clone(),
-        window: start_window(vm, &ctx, progress),
-        first_boot,
-    };
 
     let mut tries = 0;
     'start: loop {
@@ -2145,7 +2251,7 @@ pub fn start_after(
             .append(true)
             .open(vm.qemu_log())?;
         writeln!(log, "{}", start_line(vm))?;
-        if qemu::headless(vm, &ctx) {
+        if qemu::headless(vm, ctx) {
             writeln!(log, "{HEADLESS_START}")?;
         }
         match (&launch, &note) {
@@ -2186,7 +2292,7 @@ pub fn start_after(
                         let _ = writeln!(log, "{line}");
                     }
                 }
-                return Ok(started(p, progress));
+                return Ok((p, note));
             }
             CameUp::NotStarted => bail!("QEMU did not start:\n{}", tail(&vm.qemu_log(), 15)),
             CameUp::Exited => {
@@ -2239,15 +2345,11 @@ fn ready_to_run(
         }
         bail!("{} already runs (pid {p})", vm.name());
     }
-    crate::snapshot::refuse_cut_off(vm)?;
-    if let Some(other) = running_on_disk(vm)? {
-        bail!(
-            "{other} is running on {}'s disk, {}: stop it first. Two VMs on one disk corrupt it",
-            vm.name(),
-            crate::paths::tilde(&vm.disk())
-        );
-    }
+    crate::snapshot::refuse_waiting(vm)?;
+    refuse_shared_disk(vm)?;
     preflight(vm, host)?;
+    // What a suspend cut off, or one it came back from, left.
+    crate::suspend::tidy(vm);
     // Before QEMU opens the disk: give back the space its image holds that the guest no longer
     // uses, where that frees at least what the copy writes.
     let left_copy = crate::compact::at_start(vm, progress)?;
@@ -2785,6 +2887,19 @@ pub const NO_SHUTDOWN: &str = "the guest did not shut down in time (a question a
 /// nothing in the guest held a shutdown up, as [`NO_SHUTDOWN`] has it, since none was asked for.
 pub const UNASKED: &str = "neither the keys nor the power button reached the guest, so nothing \
      asked it to shut down: powering off";
+
+/// Ends the QEMU `p` of `vm` once a suspend has written the VM's state: its guest stands still, so
+/// nothing is lost however QEMU ends ([`power_off`]).
+pub fn end_saved(vm: &Vm, p: i32) -> Result<()> {
+    let ended = power_off(vm, p, &mut |_: &str| {});
+    crate::usb::hold_ios(None, &vm.config.usb);
+    ended.with_context(|| {
+        format!(
+            "{} is suspended, but its QEMU did not end: end it before the next start",
+            vm.name()
+        )
+    })
+}
 
 /// Powers the VM off: QMP's `quit`, then, where QEMU has not ended [`crate::os::QUIT_WAIT`] on,
 /// each of [`crate::os::ENDS`] in turn, each followed by its wait ([`end_wait`]).

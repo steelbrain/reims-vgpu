@@ -88,7 +88,20 @@ pub enum Cmd {
         /// sets or inherits (repeatable)
         #[arg(long = "env")]
         env: Vec<String>,
+        /// Boot a suspended VM fresh, which loses what was unsaved in its open apps
+        #[arg(long, hide = true)]
+        discard_suspended: bool,
+        /// Do not ask before --discard-suspended
+        #[arg(long, short, hide = true, requires = "discard_suspended")]
+        yes: bool,
     },
+    /// Save a running VM to disk as it is, its open apps with it, and end it: `reims-ctl start`
+    /// brings it back where it was
+    ///
+    /// Bring it back before you update this computer's graphics driver: after an update it can
+    /// only be booted fresh, and what was unsaved in its open apps is lost.
+    #[command(hide = true)]
+    Suspend { name: String },
     /// Shut a VM down; if the guest has not shut down when the timeout ends, power it off
     #[command(after_help = STOP_HELP)]
     Stop {
@@ -1113,11 +1126,36 @@ pub fn main(cli: Cli) -> Result<i32> {
             headless,
             extra_args,
             env,
+            discard_suspended,
+            yes,
         } => {
             let extras = runtime::StartExtras::parse(extra_args.as_deref(), &env)?;
             let mut vm = Registry::load()?.open(&name)?;
+            if discard_suspended && crate::suspend::saved(&vm) {
+                if !yes
+                    && !confirm(&format!(
+                        "Boot {name} fresh, and lose what was unsaved in its open apps when it was \
+                         suspended?"
+                    ))
+                {
+                    println!("nothing discarded: {name} is still suspended");
+                    return Ok(());
+                }
+                crate::suspend::discard(&vm)?;
+            }
             prepare_and_warn(&mut vm, host);
             start_and_wait(&vm, host, headless, &extras)?;
+        }
+        Cmd::Suspend { name } => {
+            let vm = Registry::load()?.open(&name)?;
+            crate::snapshot::stop_at_interrupt();
+            let said = crate::suspend::suspend(
+                &vm,
+                host,
+                &mut |s| println!("{name}: {s}"),
+                crate::snapshot::cancel_flag(),
+            )?;
+            println!("{said}");
         }
         Cmd::Stop {
             name,
@@ -1478,6 +1516,7 @@ fn list(json: bool) -> Result<()> {
                         Some(f) => ("paused", Some(p), Some(f.explain(&vm)), false),
                         None => ("running", Some(p), None, runtime::started_headless(&vm)),
                     },
+                    None if crate::suspend::saved(&vm) => ("suspended", None, None, false),
                     None => ("stopped", None, runtime::stopped_why(&vm), false),
                 },
                 Err(_) => ("broken", None, None, false),
@@ -1510,7 +1549,11 @@ fn list(json: bool) -> Result<()> {
             Ok(vm) => {
                 let c = &vm.config;
                 let state = if !runtime::running(&vm) {
-                    "stopped"
+                    if crate::suspend::saved(&vm) {
+                        "suspended"
+                    } else {
+                        "stopped"
+                    }
                 } else if let Some(f) = disk_full(&vm) {
                     notes.push(format!("{} is paused: {}", e.name, f.explain(&vm)));
                     "paused"
@@ -2176,6 +2219,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 fn set(a: SetArgs, host: Host) -> Result<()> {
     let mut vm = Registry::load()?.open(&a.name)?;
+    crate::suspend::refuse_saved(&vm, "its settings can't change")?;
     let c = &mut vm.config;
     if let Some(n) = a.cpus {
         c.cpus = n;

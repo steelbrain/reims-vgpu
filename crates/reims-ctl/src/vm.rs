@@ -1528,8 +1528,10 @@ impl Vm {
     /// reims-ctl wrote there and this one does not know stays in its place and form, and the
     /// keys an older build wrote that this one retired ([`RETIRED`]) go
     /// ([`crate::record::text_over`]). Refused, with the file left as it is, where this build
-    /// can't read it, or can't keep what it holds through the save ([`crate::record::Refused`]).
+    /// can't read it, or can't keep what it holds through the save ([`crate::record::Refused`]);
+    /// and while the VM is suspended ([`crate::suspend`]), as it comes back with those it had.
     pub fn save(&self) -> Result<()> {
+        crate::suspend::refuse_saved(self, "its settings can't change")?;
         self.config.check()?;
         let file = self.dir.join(CONFIG_FILE);
         let old = crate::record::old_text(&file)?;
