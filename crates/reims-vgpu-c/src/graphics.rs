@@ -1471,8 +1471,8 @@ unsafe fn read_display(
 /// What a display showed at one moment, in memory the host shows and reads as it is
 /// (rvg_graphics_device_display_frame_at).
 pub struct RvgDisplayFrame {
-    /// Its pixels, given back at the release.
-    frame: DisplayFrame<Plat>,
+    /// Its pixels, given back at the release, which drops it.
+    _frame: DisplayFrame<Plat>,
 }
 
 /// What display `display` of the device shows now, as rvg_graphics_device_read_display_at reads
@@ -1536,7 +1536,7 @@ pub unsafe extern "C" fn rvg_graphics_device_display_frame_at(
         let (at, now) = (shown.pixels().as_ptr().cast_mut(), shown.count());
         // SAFETY: the caller's contract.
         unsafe {
-            handle::write_out(frame, handle::new(RvgDisplayFrame { frame: shown }));
+            handle::write_out(frame, handle::new(RvgDisplayFrame { _frame: shown }));
             handle::write_out(pixels, at);
             handle::write_out(width, w);
             handle::write_out(height, h);

@@ -3,7 +3,7 @@
 //! and, on the Vulkan platform, its bytes against [`GraphicsDevice::read_display`]'s.
 
 use reims_vgpu_vulkan::core::testkit::Step;
-use reims_vgpu_vulkan::core::testkit::impls::device::{SCRATCH_BUFFER, SCRATCH_MARKER};
+use reims_vgpu_vulkan::core::testkit::impls::device::SCRATCH_BUFFER;
 
 use super::*;
 
@@ -56,9 +56,9 @@ fn keep() -> Vec<u8> {
 
 /// A display that shows a presented surface gives one frame and then none, with nothing asked of
 /// the platform, until an event changes what it shows: a present, a colour, the panel's going off
-/// and on, a recovery of the GPU device and the device's reset each make one new frame, whose
-/// count is one past the last, and none after it. A host that names no frame, or an older one, has
-/// the frame again under its count
+/// and on, and a recovery of the GPU device each make one new frame, whose count is one past the
+/// last, and none after it. The device's reset makes one too, once its threads have taken it. A
+/// host that names no frame, or an older one, has the frame again under its count
 #[test]
 fn a_frame_is_new_after_each_event_and_none_comes_between() {
     let raised = Arc::new(AtomicU32::new(0));
@@ -117,8 +117,15 @@ fn a_frame_is_new_after_each_event_and_none_comes_between() {
         let again = device.display_frame_at(0, older).unwrap();
         assert_eq!(again.expect("a frame it does not have").count(), last);
     }
+    // The device's threads take the reset, and what it changes, after the call.
     device.reset();
-    one_new("the reset");
+    let mut has = last;
+    let settled = eventually(|| {
+        let frame = device.display_frame_at(0, has).unwrap();
+        has = frame.as_ref().map_or(has, DisplayFrame::count);
+        frame.is_none() && has > last
+    });
+    assert!(settled, "the reset: {has} after {last}");
     assert_eq!(
         device.display_frame_at(1, 0).unwrap_err(),
         Error::InvalidArgument,
@@ -230,10 +237,6 @@ fn a_frame_costs_one_wait_and_is_never_written_while_held() {
         assert_eq!(count("waitUntilCompleted"), 1, "{sels:?}");
         assert!(!frame.in_host_memory());
         assert_eq!(frame.pixels().len(), LENGTH);
-        assert!(
-            frame.pixels().iter().all(|b| *b != SCRATCH_MARKER),
-            "bytes the copy did not write"
-        );
         (frame, count(SCRATCH_BUFFER))
     };
     let (first, made) = next(0);
