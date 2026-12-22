@@ -19,7 +19,9 @@
 //! on an Iris Xe (Mesa ANV 26.2.6), an x86-64 macOS 26.7.2 guest with a WebGL page, Photos, Maps,
 //! Chess and QuickTime Player open: 84 to 203 such buffers live, none escaped, none given to a
 //! kernel, a draw or an indirect command buffer, and one texture over each of those over an app's
-//! pages, which the load makes again at the index the guest holds.
+//! pages, which the load makes again at the index the guest holds. There too, a desktop with a WebGL
+//! page held 137 and 139 of them at two suspends in a row, 24 of them copy reserves: neither save
+//! was refused, and both came back drawn as they were.
 //!
 //! An IOSurface's pages take no such import: the guest is told no GPU address in them, and its
 //! block's device cache is given again beside the objects (`super::surface_cache::saved`).

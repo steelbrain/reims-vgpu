@@ -647,15 +647,15 @@ is its transport:
   the guest's may hold, each named with its count); and on a GPU whose driver
   gives no block of memory again at the GPU address the guest holds (NVIDIA's,
   Mesa's KosmicKrisp and lavapipe). Mesa's driver for Intel gives a block again
-  and no import of the guest's RAM, so there a buffer over an import comes back
-  at another address, and a save is refused while something may hold the old
-  one. A save loads on the same GPU, driver version and build of the library
-  alone. It refuses the save, too, where the guest still waits for an answer or
-  a command buffer's completion a second after the device's work ended, since a
-  snapshot records none. An IOSurface's bytes are its pages', which the save
-  brings up to date first. A save carries which displays are plugged in and
-  BAR 5's scanout rooms, which QEMU migrates itself no more than the pool's
-  memory, and loads into a VM with as many displays
+  and no import of the guest's RAM (measured on Mesa 26.2.6 with an Iris Xe),
+  so there a buffer over an import comes back at another address, and a save is
+  refused while something may hold the old one. A save loads on the same GPU,
+  driver version and build of the library alone. It refuses the save, too, where
+  the guest still waits for an answer or a command buffer's completion a second
+  after the device's work ended, since a snapshot records none. An IOSurface's
+  bytes are its pages', which the save brings up to date first. A save carries
+  which displays are plugged in and BAR 5's scanout rooms, which QEMU migrates
+  itself no more than the pool's memory, and loads into a VM with as many displays
   ([graphics-kext/design.md](graphics-kext/design.md), "Snapshots"). QEMU
   makes the device of a VM started with `-incoming` one that loads a snapshot
   (`loads_snapshot`), whose windows open at the load. The device's migration
