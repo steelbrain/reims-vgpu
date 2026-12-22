@@ -17481,6 +17481,154 @@ void test_managed_texture_reads_on_unified_memory()
 	drainRing(fx.ring);
 }
 
+// Where the host picks which Managed textures are two copies (RgfxSerializer::asksManagedPlace), on
+// a GPU that shares the CPU's memory: a create asks for none, and the first CPU read of one the
+// host may have laid over its CPU copy, a getBytes: or a virtualAddress, of a view of it too, asks
+// the host (MANAGED_TEXTURE_PLACE, naming the texture), whose answer every later read keeps. Over
+// its copy, both reads are the CPU copy; two copies, a getBytes: is the GPU's copy, on the device,
+// and virtualAddress NULL; with no answer they are as for two copies, and the next read asks
+// again. The create and replaceRegion: ask nothing, and neither does any read of a texture of
+// another shape or on a GPU of its own memory.
+void test_managed_texture_asks_the_host_its_place()
+{
+	Fixture fx;
+	std::vector<uint8_t> mem(0x800000, 0xff);
+	RgfxRegion region(mem.data(), mem.size());
+	struct Host {
+		uint32_t status = RGFX_STATUS_OK;
+		bool answers = true;
+		std::vector<RgfxObjId> asked;
+		static bool ask(void *c, const void *message, uint32_t size, void *reply,
+		                uint32_t capacity, uint32_t *replySize)
+		{
+			Host *h = static_cast<Host *>(c);
+			RgfxManagedTexturePlace m = {};
+			CHECK(size == sizeof(m));
+			std::memcpy(&m, message, sizeof(m));
+			CHECK(m.header.type == RGFX_CMD_MANAGED_TEXTURE_PLACE && m.header.size == sizeof(m));
+			h->asked.push_back(m.obj_id);
+			if (!h->answers)
+				return false;
+			RgfxComplete answer = {};
+			answer.header = {RGFX_EVT_COMPLETE, sizeof(answer), 7};
+			answer.status = h->status;
+			CHECK(capacity >= sizeof(answer));
+			std::memcpy(reply, &answer, sizeof(answer));
+			*replySize = sizeof(answer);
+			return true;
+		}
+	} host;
+	fx.ser.setAsker(&Host::ask, &host);
+	CHECK(!fx.ser.asksManagedPlace());
+	fx.ser.setAsksManagedPlace(true);
+	const uint8_t pixel[4] = {1, 2, 3, 4};
+	enum Answer { Over, Two, None };
+	struct Case {
+		BOOL unified;
+		NSUInteger levels;
+		NSUInteger arrayLength;
+		Answer answer;
+		bool asks;
+	};
+	const Case cases[] = {
+	    {YES, 1, 1, Over, true}, {YES, 1, 1, Two, true},   {YES, 1, 1, None, true},
+	    {YES, 1, 2, Over, true}, {YES, 1, 2, Two, true},   {YES, 3, 1, Over, false},
+	    {NO, 1, 1, Two, false},  {NO, 3, 1, Over, false},
+	};
+	for (const Case &c : cases) {
+		for (bool addressFirst : {false, true}) {
+			@autoreleasepool {
+				RgfxUnifiedAnswerDevice *device = [RgfxUnifiedAnswerDevice new];
+				device.unified = c.unified;
+				MTLTextureDescriptor *desc = [MTLTextureDescriptor
+				    texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+				                                 width:100
+				                                height:16
+				                             mipmapped:c.levels > 1];
+				desc.mipmapLevelCount = c.levels;
+				if (c.arrayLength > 1) {
+					desc.textureType = MTLTextureType2DArray;
+					desc.arrayLength = c.arrayLength;
+				}
+				desc.storageMode = MTLStorageModeManaged;
+				host.asked.clear();
+				host.answers = c.answer != None;
+				host.status = c.answer == Over ? RGFX_STATUS_OK : RGFX_STATUS_NOT_FOUND;
+				RgfxTexture *tex = [RgfxTexture managedTextureWithDescriptor:desc
+				                                                      region:&region
+				                                                       slabs:nullptr
+				                                                      device:(id<MTLDevice>)device
+				                                                  serializer:&fx.ser];
+				CHECK(tex != nil);
+				auto cpu = expectMessage<RgfxBufferOverHostMemory>(
+				    fx.ring, RGFX_CMD_BUFFER_OVER_HOST_MEMORY);
+				auto create = expectMessage<RgfxManagedTextureCreate>(
+				    fx.ring, RGFX_CMD_MANAGED_TEXTURE_CREATE);
+				CHECK(create.flags == RGFX_MANAGED_TEXTURE_LINEAR);
+				uint8_t *copy = mem.data() + cpu.region_offset;
+				[tex replaceRegion:MTLRegionMake2D(0, 0, 1, 1)
+				       mipmapLevel:0
+				         withBytes:pixel
+				       bytesPerRow:4];
+				CHECK(std::memcmp(copy, pixel, 4) == 0);
+				drainRing(fx.ring);
+				CHECK(host.asked.empty());
+
+				const bool readsGpuCopy =
+				    c.asks ? c.answer != Over : c.unified && (c.levels > 1 || c.arrayLength > 1);
+				uint8_t back[4] = {};
+				auto bytes = [&](id<MTLTexture> of) {
+					std::memset(back, 0, sizeof(back));
+					const NSUInteger queues = device.queuesAsked;
+					[of getBytes:back
+					    bytesPerRow:4
+					     fromRegion:MTLRegionMake2D(0, 0, 1, 1)
+					    mipmapLevel:0];
+					// The device's copy copies nothing here.
+					CHECK(device.queuesAsked == queues + (readsGpuCopy ? 1 : 0));
+					if (readsGpuCopy)
+						CHECK(back[0] == 0 && back[3] == 0);
+					else
+						CHECK(std::memcmp(back, pixel, 4) == 0);
+				};
+				auto address = [&](id of) {
+					CHECK([(id<RgfxMetalTextureInternals>)of virtualAddress] ==
+					      (readsGpuCopy ? nullptr : copy));
+				};
+				// Of a view first, which asks for its texture.
+				id<MTLTexture> view = [tex newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm];
+				CHECK(view != nil);
+				drainRing(fx.ring);
+				addressFirst ? address(view) : bytes(view);
+				CHECK(host.asked.size() == (c.asks ? 1 : 0));
+				addressFirst ? bytes(tex) : address(tex);
+				CHECK(host.asked.size() == (!c.asks ? 0 : c.answer == None ? 2 : 1));
+				if (c.answer == None) {
+					// Answered at last, over its copy: every read from then on.
+					host.answers = true;
+					host.status = RGFX_STATUS_OK;
+					CHECK([(id<RgfxMetalTextureInternals>)tex virtualAddress] == copy);
+					host.status = RGFX_STATUS_NOT_FOUND;
+					[tex getBytes:back
+					    bytesPerRow:4
+					     fromRegion:MTLRegionMake2D(0, 0, 1, 1)
+					    mipmapLevel:0];
+					CHECK(std::memcmp(back, pixel, 4) == 0 && host.asked.size() == 3);
+				}
+				for (RgfxObjId asked : host.asked)
+					CHECK(asked == tex.rgfxObjId);
+				RgfxMsgHeader extra = {};
+				std::vector<uint8_t> extraBytes;
+				CHECK(!fx.ring.next(&extra, &extraBytes)); // the asks go by the kext's call
+			}
+			drainRing(fx.ring); // the destroys
+		}
+	}
+	fx.ser.setAsksManagedPlace(false);
+	fx.ser.setAsker(nullptr, nullptr);
+	drainRing(fx.ring);
+}
+
 // Where the device took RGFX_FEATURE_MANAGED_TEXTURE_SLABS, a Managed texture's CPU copy is a
 // Shared buffer of the slabs, as a device buffer of its size is: two copies share one slab's block
 // of the region, not a block each, each names its own buffer in its MANAGED_TEXTURE_CREATE, reads
@@ -26502,6 +26650,7 @@ int main(int argc, char **argv)
 		test_buffer_texture_linear_alignment();
 		test_managed_texture_cpu_copy();
 		test_managed_texture_reads_on_unified_memory();
+		test_managed_texture_asks_the_host_its_place();
 		test_managed_texture_cpu_copy_in_slabs();
 		test_objects_destroyed_as_let_go();
 		test_function_keeps_its_library();

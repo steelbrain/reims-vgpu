@@ -162,7 +162,8 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
     /// lies in place over them, reading and writing them as they lie: `Some(false)` where the
     /// platform makes it an image of its own, which it copies the bytes into and back. It makes
     /// nothing. `None` where the platform cannot tell, as by default. Asked after such a make, for
-    /// the counts of textures over buffers (reims-vgpu's `graphics::decode::creator`).
+    /// the counts of textures over buffers (reims-vgpu's `graphics::decode::creator`), and before
+    /// one, for a `Managed` texture whose copies the host picks (`graphics::decode::managed`).
     fn texture_lies_in_place(
         &self,
         descriptor: &P::TextureDescriptor,

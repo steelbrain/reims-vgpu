@@ -8079,6 +8079,55 @@ fn a_managed_range_behind_an_answered_walk_holds_up_nothing_on_ring_0() {
     );
 }
 
+/// The ask of a `Managed` texture's place waits for no command buffer: it is answered while one of
+/// its process is still walked, whose commit a range message sent before the ask waits for
+#[test]
+fn a_managed_texture_s_place_is_answered_behind_a_walk() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, platform) = headless_on(&raised);
+    let take = RGFX_FEATURE_EXT_MANAGED_PLACE;
+    device.mmio_write(RGFX_REG_DRIVER_FEATURES_EXT.into(), take);
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    const SUBMIT: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET;
+    const COMPLETE: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x2_0000;
+    const BLOCK: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x10_0000;
+    const RING_DATA: u32 = 0x1_0000;
+    let mut guest = Guest::new(&device);
+    assert_eq!(
+        create_queue(&device, &mut guest, 1, 1, (SUBMIT, COMPLETE), RING_DATA, 0),
+        RGFX_STATUS_OK
+    );
+    guest.send(&device, block_grant(1, BLOCK, 0x1_0000));
+    guest.send(&device, resource_id_chunk(1, 0));
+    guest.send(&device, buffer_over_host_memory(obj(1, 2), BLOCK, 0x1000));
+    platform.world().answer_in_place(Some(false));
+    guest.send(&device, records::managed_texture(obj(1, 3), 1, obj(1, 2)));
+    let mut ring = QueueRing::new(&device, SUBMIT, COMPLETE, u64::from(RING_DATA));
+    let gate = WalkGate::on(&device);
+    ring.send(&device, asking(obj(1, 1), 100));
+    assert!(gate.reached(), "the walk did not start");
+    let bytes = ring.event().expect("a CB_SUBMITTED");
+    assert_eq!(
+        RgfxCbSubmitted::read_from_bytes(&bytes).unwrap().cb_obj_id,
+        100
+    );
+    let mut replace = RgfxTextureReplaceRegion::default();
+    replace.header.r#type = RGFX_CMD_TEXTURE_REPLACE_REGION;
+    (replace.obj_id, replace.size) = (obj(1, 3), [16, 16, 1]);
+    guest.send(&device, replace.as_bytes().to_vec());
+    let mut ask = RgfxManagedTexturePlace::default();
+    (ask.header.r#type, ask.obj_id) = (RGFX_CMD_MANAGED_TEXTURE_PLACE, obj(1, 3));
+    let status = answered(&device, &mut guest, ask.as_bytes().to_vec());
+    assert_eq!(status, RGFX_STATUS_NOT_FOUND);
+    let uploads = |platform: &FakePlatform| {
+        let sel = "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:";
+        platform.call_log().calls_to(sel).len()
+    };
+    assert_eq!(uploads(&platform), 0, "the walk still holds the range");
+    gate.open();
+    committed(&platform, 1);
+}
+
 /// The bytes a command buffer's `UPLOADS_WRITTEN` names in a `Managed` buffer reach the platform
 /// as its `didModifyRange:` from the buffer's start and of no other byte
 /// (`did_modify_range_only`), as the buffer begins, before its commit, with no message on ring 0;
@@ -18287,21 +18336,24 @@ fn managed_at_copy_is_offered_only_on_a_unified_gpu_of_rt_with_the_pool() {
     assert_eq!(offered & RGFX_FEATURE_MANAGED_AT_COPY, 0);
 }
 
-/// `MANAGED_TWO_COPIES` is offered where the GPU shares the CPU's memory, where a `Managed` texture
-/// may lie over its CPU copy, and not on a GPU of its own memory, where each is two copies with no
-/// create asking it
+/// `MANAGED_PLACE` and `MANAGED_TWO_COPIES` are offered where the GPU shares the CPU's memory, where
+/// a `Managed` texture may lie over its CPU copy, and not on a GPU of its own memory, where each is
+/// two copies with nothing to pick or ask; a guest built before the first takes the second alone
 #[test]
-fn managed_two_copies_are_offered_only_where_the_gpu_shares_the_cpu_s_memory() {
+fn managed_places_are_offered_only_where_the_gpu_shares_the_cpu_s_memory() {
     for unified in [true, false] {
         let platform = Arc::new(FakePlatform::new());
         platform.device().set_unified_memory(unified);
         let (device, _platform) = headless_over(&Arc::new(AtomicU32::new(0)), platform);
         let offered = device.mmio_read(RGFX_REG_FEATURES_EXT.into());
-        let want = u32::from(unified) * RGFX_FEATURE_EXT_MANAGED_TWO_COPIES;
-        assert_eq!(offered & RGFX_FEATURE_EXT_MANAGED_TWO_COPIES, want);
-        let take = RGFX_FEATURE_EXT_MANAGED_TWO_COPIES;
-        device.mmio_write(RGFX_REG_DRIVER_FEATURES_EXT.into(), take);
-        assert_eq!(device.mmio_read(RGFX_REG_DRIVER_FEATURES_EXT.into()), want);
+        let older = RGFX_FEATURE_EXT_MANAGED_TWO_COPIES;
+        let both = older | RGFX_FEATURE_EXT_MANAGED_PLACE;
+        assert_eq!(offered & both, u32::from(unified) * both);
+        for take in [both, older] {
+            device.mmio_write(RGFX_REG_DRIVER_FEATURES_EXT.into(), take);
+            let taken = device.mmio_read(RGFX_REG_DRIVER_FEATURES_EXT.into());
+            assert_eq!(taken, u32::from(unified) * take);
+        }
     }
 }
 

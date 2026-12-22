@@ -432,6 +432,9 @@ impl Machine {
     fn resumed(&self) -> Machine {
         let bytes = saved(&self.device).unwrap();
         let mut next = Machine::made(true, self.unified, self.takes_imports);
+        // What it would pick itself is the other way about: what the guest was told is kept.
+        let answer = self.platform.world().in_place_answer();
+        next.platform.world().answer_in_place(answer.map(|a| !a));
         // The guest's RAM and the region are the VM's memory, which its host moves.
         for range in self.ram.ranges() {
             let mut bytes = vec![0; usize::try_from(range.physical().physical_length).unwrap()];
@@ -1059,7 +1062,7 @@ pub(super) fn managed_buffer(obj_id: u64, cpu: u64, gpu_address: u64) -> Vec<u8>
 }
 
 /// A 16x16 RGBA8 `Managed` texture over the bytes of the Shared buffer `cpu`.
-fn managed_texture(obj_id: u64, resource_id: u64, cpu: u64) -> Vec<u8> {
+pub(super) fn managed_texture(obj_id: u64, resource_id: u64, cpu: u64) -> Vec<u8> {
     let (texture, _) = RgfxTextureCreate::read_from_prefix(&texture_create(0, 0)).unwrap();
     let mut create = RgfxManagedTextureCreate::default();
     create.header.r#type = RGFX_CMD_MANAGED_TEXTURE_CREATE;
@@ -1181,6 +1184,56 @@ fn a_managed_texture_comes_back_as_its_create_asked() {
     let snap = header_of(&saved(&vm.device).unwrap());
     let held: Vec<Holds> = snap.texture_contents.iter().map(|(of, _)| *of).collect();
     assert_eq!(held, [Holds::Texture(two)]);
+}
+
+/// Where the host picks how a `Managed` texture is kept (`MANAGED_PLACE`), each comes back as it was
+/// picked, on a host that would now pick the other way: one of two copies with what its GPU copy
+/// held, and one over its CPU copy over it, as the guest that asks again is told. One the guest
+/// makes after the load is the new host's pick. A texture whose create the host refused, and an id
+/// that names nothing, are answered as two copies
+#[test]
+fn a_managed_texture_comes_back_as_the_host_picked_it() {
+    let mut vm = Machine::booted_taking(RGFX_FEATURE_EXT_MANAGED_PLACE);
+    vm.send(resource_id_chunk(1, 7));
+    let resource = |n| n + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let [cpu, two, over, refused, later] = [10, 11, 12, 13, 14].map(|n| obj(1, n));
+    vm.pages_block(1, REGION_BLOCKS[0], &[(1, 2)], 0);
+    vm.send(buffer_over_block(&vm, cpu, REGION_BLOCKS[0], 0));
+    let place = |vm: &mut Machine, obj_id| {
+        let mut ask = RgfxManagedTexturePlace::default();
+        (ask.header.r#type, ask.obj_id) = (RGFX_CMD_MANAGED_TEXTURE_PLACE, obj_id);
+        vm.answered(ask.as_bytes().to_vec())
+    };
+    vm.platform.world().answer_in_place(Some(false));
+    vm.send(managed_texture(two, resource(1), cpu));
+    assert_eq!(place(&mut vm, two), RGFX_STATUS_NOT_FOUND);
+    vm.platform.world().answer_in_place(Some(true));
+    vm.send(managed_texture(over, resource(2), cpu));
+    assert_eq!(place(&mut vm, over), RGFX_STATUS_OK);
+    let bytes = managed_texture(refused, resource(3), cpu);
+    let (mut create, _) = RgfxManagedTextureCreate::read_from_prefix(&bytes).unwrap();
+    create.desc.pixel_format = u32::MAX;
+    vm.send(create.as_bytes().to_vec());
+    assert_eq!(place(&mut vm, refused), RGFX_STATUS_NOT_FOUND);
+    assert_eq!(place(&mut vm, obj(1, 99)), RGFX_STATUS_NOT_FOUND);
+    vm.send(object_destroy(refused));
+    vm.settled(1);
+
+    let texture = |vm: &Machine| {
+        let decoder = vm.device.control.decoder();
+        decoder.texture_made_again(two).unwrap()
+    };
+    texture(&vm).set_texels(vec![6; 1024]);
+    for _ in 0..2 {
+        vm = vm.resumed();
+        assert_eq!(place(&mut vm, two), RGFX_STATUS_NOT_FOUND);
+        assert_eq!(place(&mut vm, over), RGFX_STATUS_OK);
+        assert_eq!(texture(&vm).texels(), Some(vec![6; 1024]));
+    }
+    vm.platform.world().answer_in_place(Some(false));
+    vm.send(managed_texture(later, resource(4), cpu));
+    assert_eq!(place(&mut vm, later), RGFX_STATUS_NOT_FOUND);
+    assert_eq!(place(&mut vm, over), RGFX_STATUS_OK);
 }
 
 /// On a GPU that shares the CPU's memory a `Managed` buffer comes back at its CPU copy's address,

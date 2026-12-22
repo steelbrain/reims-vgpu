@@ -517,7 +517,8 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		kext = rgfxHoldKextWord(rgfxShtexKextWord(kext, owner->featureExt()),
 		                        owner->surfaceHold() ? RGFX_FEATURE_EXT_SURFACE_HOLD : 0);
 		const uint32_t taken = owner->featureExtTaken();
-		out[1] = rgfxManagedTwoCopiesKextWord(rgfxCreatorKextWord(kext, taken), taken);
+		out[1] = rgfxManagedPlaceKextWord(
+		    rgfxManagedTwoCopiesKextWord(rgfxCreatorKextWord(kext, taken), taken), taken);
 		out[2] = kRgfxSelectorMap;
 		return kIOReturnSuccess;
 	}
@@ -794,7 +795,8 @@ IOReturn RgfxAcceleratorUserClient::submitMethod(IOExternalMethodArguments *a)
 	// COMPLETE of a library create or lookup (a library's last region chunk is its create), of a
 	// dynamic library create, of an argument layout, whose layout the device writes into the
 	// client's block before it, or of a pages buffer's address query, an RgfxPagesAnswer
-	// (IMPORT_ADDRESSES_LATER), which makes nothing, so none is destroyed behind it; and the
+	// (IMPORT_ADDRESSES_LATER), or of the ask of a Managed texture's place (MANAGED_PLACE), which
+	// make nothing, so none is destroyed behind them; and the
 	// COMPLETE of a texture over a pages buffer posted answered (kRgfxSubmitAnswered), which the
 	// device gives once the texture is made, so the process writes the buffer only after the make
 	// (RgfxSurfaceHold.hpp).
@@ -815,7 +817,7 @@ IOReturn RgfxAcceleratorUserClient::submitMethod(IOExternalMethodArguments *a)
 		replyType = RGFX_EVT_FUNCTION_POINTER_STATE;
 	else if (type == RGFX_CMD_LIBRARY_CREATE || type == RGFX_CMD_LIBRARY_LOOKUP ||
 	         type == RGFX_CMD_ARGUMENT_LAYOUT || type == RGFX_CMD_DYNAMIC_LIBRARY_CREATE ||
-	         type == RGFX_CMD_PAGES_BUFFER_ADDRESS ||
+	         type == RGFX_CMD_PAGES_BUFFER_ADDRESS || type == RGFX_CMD_MANAGED_TEXTURE_PLACE ||
 	         (type == RGFX_CMD_LIBRARY_FROM_REGION && lastLibraryChunk(message, size)) ||
 	         answeredAsked)
 		replyType = RGFX_EVT_COMPLETE;

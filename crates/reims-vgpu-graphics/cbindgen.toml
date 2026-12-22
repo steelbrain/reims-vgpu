@@ -285,6 +285,7 @@ include = [
     "RgfxPageRun",
     "RgfxPagesAnswer",
     "RgfxPagesBufferAddress",
+    "RgfxManagedTexturePlace",
     "RgfxPipelineAnswersQuery",
     "RgfxPipelineLibrary",
     "RgfxPipelineReflection",

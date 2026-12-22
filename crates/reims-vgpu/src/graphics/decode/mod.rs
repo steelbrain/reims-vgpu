@@ -1174,6 +1174,9 @@ pub(crate) struct Shared<P: Platform> {
     /// CPU copy's address, which the platform keeps, or the buffer is kept where it made it
     /// ([`GraphicsDecoder::set_managed_at_copy`]).
     managed_at_copy: AtomicBool,
+    /// Whether the guest's driver took `MANAGED_PLACE`, where the host picks how each `Managed`
+    /// texture is kept ([`GraphicsDecoder::set_managed_place`]).
+    managed_place: AtomicBool,
     /// The views of the IOSurfaces whose blocks name their own guest pages ([`surface_pages`]),
     /// under their lock, whose long holds are logged ([`surface_pages::ViewsLock`]).
     surface_views: surface_pages::ViewsLock<P>,
@@ -1939,6 +1942,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             pins_in_blocks: AtomicBool::new(false),
             refuses_shared_heaps: AtomicBool::new(false),
             managed_at_copy: AtomicBool::new(false),
+            managed_place: AtomicBool::new(false),
             surface_views: surface_pages::ViewsLock::new(
                 surface_pages::SurfaceViews::new(
                     None,
@@ -2320,6 +2324,15 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// as without the bit, and counted (`managed::MANAGED_AT_COPY_UNKEPT`).
     pub(crate) fn set_managed_at_copy(&self, taken: bool) {
         (self.shared.managed_at_copy).store(taken, Ordering::Release);
+    }
+
+    /// Tells the decoder whether the guest's driver took `MANAGED_PLACE`
+    /// (`RGFX_FEATURE_EXT_MANAGED_PLACE`), as [`Self::set_managed_at_copy`]: where it did, a
+    /// `Managed` texture that could lie over its CPU copy does where the platform lays it in place
+    /// there, and is two copies elsewhere, and the guest asks which
+    /// ([`Self::managed_texture_place`]).
+    pub(crate) fn set_managed_place(&self, taken: bool) {
+        (self.shared.managed_place).store(taken, Ordering::Release);
     }
 
     /// Counts an object of `kind` the guest pinned at `pin`, made at `made` ([`unkept::made`]):

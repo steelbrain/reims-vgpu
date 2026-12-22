@@ -21,10 +21,14 @@
 //!   shares the CPU's memory these are what a texture asked to be two copies costs, where one over
 //!   its CPU copy costs rt's over-copies. Then the textures made and those that live, with the
 //!   bytes their CPU copies take ([`two_copies`]).
+//! - **The asks of a `Managed` texture's place** (`MANAGED_TEXTURE_PLACE`): how many the guest
+//!   sent, and the longest from the host's take of one from ring 0 to its answer
+//!   ([`place_asked`]). The guest's own wait is longer by its ring's way to the host and back, and
+//!   by the messages before it on the ring.
 //! - **A line** is `copies so far: rt <code> <n>, ...; IOSurface device caches: M made, F fills of
 //!   B bytes, D downloads of E bytes; Managed textures of two copies: U uploads of V bytes, R
-//!   read-backs of W bytes, N made of X bytes, L live of Y bytes` ([`line()`]), `rt none` where rt
-//!   counted none.
+//!   read-backs of W bytes, N made of X bytes, L live of Y bytes; Managed textures' places: A
+//!   asked, the longest answered in Z us` ([`line()`]), `rt none` where rt counted none.
 //! - **Asked for by name**: [`start`] starts the line's thread only where `REIMS_VGPU_LOG` names
 //!   the target itself at debug as the first decoder is made
 //!   (`reims_vgpu_vulkan::core::logging::names`), as `decode::work` does. Off, nothing runs and
@@ -65,7 +69,7 @@ impl CacheFigures {
     }
 }
 
-/// The figures of the `Managed` textures of two copies a line carries.
+/// The figures of the `Managed` textures a line carries: those of two copies, and the asks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ManagedFigures {
     pub(crate) uploads: u64,
@@ -76,6 +80,9 @@ pub(crate) struct ManagedFigures {
     pub(crate) made_bytes: u64,
     pub(crate) live: u64,
     pub(crate) live_bytes: u64,
+    /// The asks of a `Managed` texture's place, and the longest answer's microseconds.
+    pub(crate) places_asked: u64,
+    pub(crate) place_wait_us: u64,
 }
 
 /// Copies of the `Managed` textures of two copies, one way, or the textures themselves, made or
@@ -155,6 +162,21 @@ pub(crate) fn two_copies(bytes: u64) -> Option<TwoCopies> {
     })
 }
 
+/// The asks of a `Managed` texture's place answered ([`place_asked`]), and the longest of their
+/// waits in microseconds, of the process's devices.
+static PLACES_ASKED: AtomicU64 = AtomicU64::new(0);
+static PLACE_WAIT_US: AtomicU64 = AtomicU64::new(0);
+
+/// Counts an ask of a `Managed` texture's place, answered `waited` after its take, where the line
+/// is on; `waited` is not asked where it is not.
+pub(crate) fn place_asked(waited: impl FnOnce() -> Duration) {
+    if ON.load(Ordering::Relaxed) {
+        let us = u64::try_from(waited().as_micros()).unwrap_or(u64::MAX);
+        PLACE_WAIT_US.fetch_max(us, Ordering::Relaxed);
+        PLACES_ASKED.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// A decoder's device caches, read for the line.
 pub(crate) trait Source: Send + Sync {
     /// Its caches' figures so far.
@@ -183,7 +205,8 @@ pub(crate) fn line(figures: &Figures) -> String {
     format!(
         "copies so far: rt {rt}; IOSurface device caches: {} made, {} fills of {} bytes, {} \
          downloads of {} bytes; Managed textures of two copies: {} uploads of {} bytes, {} \
-         read-backs of {} bytes, {} made of {} bytes, {} live of {} bytes",
+         read-backs of {} bytes, {} made of {} bytes, {} live of {} bytes; Managed textures' \
+         places: {} asked, the longest answered in {} us",
         c.made,
         c.fills,
         c.filled_bytes,
@@ -196,7 +219,9 @@ pub(crate) fn line(figures: &Figures) -> String {
         m.made,
         m.made_bytes,
         m.live,
-        m.live_bytes
+        m.live_bytes,
+        m.places_asked,
+        m.place_wait_us
     )
 }
 
@@ -262,6 +287,8 @@ fn figures() -> Figures {
         made_bytes,
         live: made.saturating_sub(gone),
         live_bytes: made_bytes.saturating_sub(gone_bytes),
+        places_asked: PLACES_ASKED.load(Ordering::Relaxed),
+        place_wait_us: PLACE_WAIT_US.load(Ordering::Relaxed),
     };
     Figures {
         rt,
@@ -337,7 +364,8 @@ mod tests {
             Some(
                 "copies so far: rt none; IOSurface device caches: 3 made, 10 fills of 40960 \
                  bytes, 2 downloads of 8192 bytes; Managed textures of two copies: 0 uploads of \
-                 0 bytes, 0 read-backs of 0 bytes, 0 made of 0 bytes, 0 live of 0 bytes"
+                 0 bytes, 0 read-backs of 0 bytes, 0 made of 0 bytes, 0 live of 0 bytes; \
+                 Managed textures' places: 0 asked, the longest answered in 0 us"
             )
         );
         let managed = ManagedFigures {
@@ -349,6 +377,8 @@ mod tests {
             made_bytes: 4096,
             live: 3,
             live_bytes: 3072,
+            places_asked: 9,
+            place_wait_us: 12,
         };
         let now = Figures {
             rt: vec![
@@ -366,7 +396,7 @@ mod tests {
                  rt-over-copies-host-memory 5; IOSurface device caches: 3 made, 10 fills of \
                  40960 bytes, 2 downloads of 8192 bytes; Managed textures of two copies: 7 \
                  uploads of 700 bytes, 1 read-backs of 64 bytes, 4 made of 4096 bytes, 3 live \
-                 of 3072 bytes"
+                 of 3072 bytes; Managed textures' places: 9 asked, the longest answered in 12 us"
             )
         );
         assert_eq!(lines.take(now), None, "nothing changed: no line");
@@ -405,5 +435,6 @@ mod tests {
         managed_upload(|| panic!("no bytes asked"));
         managed_read_back(|| panic!("no bytes asked"));
         assert!(two_copies(64).is_none(), "no texture counted");
+        place_asked(|| panic!("no wait asked"));
     }
 }

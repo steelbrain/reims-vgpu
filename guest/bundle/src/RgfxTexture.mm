@@ -1226,6 +1226,19 @@ bool rgfxTexturePastLength(MTLTextureDescriptor *d, uint64_t maxLength)
 	return maxLength != 0 && rgfxTextureBytes(rgfxTextureDescriptorFromMTL(d)) > maxLength;
 }
 
+namespace {
+/// Which copy a Managed texture's CPU reads take.
+enum RgfxManagedReads : uint8_t {
+	/// Its CPU copy: the host's texture lies over it, or the GPU has memory of its own.
+	kRgfxManagedReadsCpuCopy,
+	/// The GPU's, on the device: two copies on a GPU that shares the CPU's memory, by the
+	/// texture's shape or as its create asked (rgfxManagedAsksTwoCopies).
+	kRgfxManagedReadsGpuCopy,
+	/// As the host answers at the first read that needs it (RgfxSerializer::managedTexturePlace).
+	kRgfxManagedReadsAsked,
+};
+} // namespace
+
 @implementation RgfxTexture {
 	RgfxTextureDescriptor _desc; // the mapped shape the getters answer from
 	uint64_t _gpuAddress;        // the picked GPU address (0 when heap-placed)
@@ -1235,10 +1248,9 @@ bool rgfxTexturePastLength(MTLTextureDescriptor *d, uint64_t maxLength)
 	RgfxBuffer *_managedCpu;
 	uint8_t *_managedBytes;
 	std::unique_ptr<RgfxManagedLayout> _managedLayout;
-	// A Managed texture the host keeps in two copies on a GPU that shares the CPU's memory, by its
-	// shape or as its create asked (rgfxManagedAsksTwoCopies): its getBytes: reads the GPU's copy
-	// on the device (rgfxManagedGetBytes:).
-	BOOL _managedReadsGpuCopy;
+	// Which of its two copies a Managed texture's CPU reads take, a RgfxManagedReads
+	// (rgfxManagedReadsGpuCopy); read and written with relaxed atomics.
+	uint8_t _managedReads;
 	// The buffer a texture made over one lies in (kept), its offset and bytes per row, and the
 	// guest's creator that made it (an RGFX_TEXTURE_CREATOR_*; 0 for a texture over no buffer).
 	id<MTLBuffer> _buffer;
@@ -1328,8 +1340,10 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 			return nil;
 		}
 	}
-	// Two copies where the host's GPU could not use the copy's rows in place. The create says so,
-	// and the texture goes by what its create said.
+	// Two copies where the host's GPU could not use the copy's rows in place: the host's pick,
+	// asked of it at the first CPU read, where it takes the ask (asksManagedPlace), as only it
+	// knows what the GPU asks of a linear image. With a host from before the ask, the create says
+	// so, by the rows alone, and the texture goes by what its create said.
 	const bool asksTwoCopies =
 	    rgfxManagedAsksTwoCopies(desc, block, serializer->managedRowAnswer(desc.pixel_format));
 	const uint32_t flags = (block.linear ? RGFX_MANAGED_TEXTURE_LINEAR : 0) |
@@ -1352,8 +1366,11 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 		t->_managedCpu = cpu;
 		t->_managedBytes = bytes;
 		t->_managedLayout = std::move(layout);
-		t->_managedReadsGpuCopy =
-		    asksTwoCopies || ([device hasUnifiedMemory] && !rgfxManagedLiesOverCopy(desc, block));
+		const bool shares = [device hasUnifiedMemory];
+		const bool mayLieOver = rgfxManagedLiesOverCopy(desc, block);
+		t->_managedReads = asksTwoCopies || (shares && !mayLieOver) ? kRgfxManagedReadsGpuCopy
+		                   : shares && serializer->asksManagedPlace() ? kRgfxManagedReadsAsked
+		                                                              : kRgfxManagedReadsCpuCopy;
 		[t rgfxTakeDescriptor:descriptor];
 	}
 	return t;
@@ -2307,9 +2324,29 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 	return YES;
 }
 
+/// Whether a Managed texture's CPU reads take the GPU's copy, on the device (RgfxManagedReads),
+/// asked of the host where it picks and the texture has not asked yet: the first read asks, and the
+/// answer is the texture's for its life, a guest resumed from its disk included, as the host keeps
+/// its pick. A read on another thread meanwhile asks too, and is answered the same. No answer reads
+/// the GPU's copy, which holds the texels either way, and the next read asks again.
+- (BOOL)rgfxManagedReadsGpuCopy
+{
+	const uint8_t reads = __atomic_load_n(&_managedReads, __ATOMIC_RELAXED);
+	if (reads != kRgfxManagedReadsAsked) {
+		return reads == kRgfxManagedReadsGpuCopy;
+	}
+	bool over = false;
+	if (_serializer != nullptr && _serializer->managedTexturePlace([self rgfxObjId], &over)) {
+		__atomic_store_n(&_managedReads,
+		                 over ? kRgfxManagedReadsCpuCopy : kRgfxManagedReadsGpuCopy,
+		                 __ATOMIC_RELAXED);
+	}
+	return !over;
+}
+
 /// getBytes: of a Managed texture: the CPU copy read, as the GPU left it at the last
 /// synchronize the process waited for. False for a texture with no CPU copy, and for one the host
-/// keeps in two copies on a GPU that shares the CPU's memory (_managedReadsGpuCopy), whose read
+/// keeps in two copies on a GPU that shares the CPU's memory (rgfxManagedReadsGpuCopy), whose read
 /// goes to the GPU's copy on the device: there Metal's CPU reads of a Managed texture see the
 /// GPU's writes with no synchronize (the Intel 630 and the M3, docs/graphics-kext/dgpu-oracle.md
 /// Q2), and its replaceRegion: reaches that copy before any later command buffer.
@@ -2320,7 +2357,7 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
                       level:(NSUInteger)level
                       slice:(NSUInteger)slice
 {
-	if (_managedReadsGpuCopy) {
+	if (_managedBytes == nullptr || [self rgfxManagedReadsGpuCopy]) {
 		return NO;
 	}
 	uint64_t at = 0;
@@ -2961,7 +2998,7 @@ RGFX_RESOURCE_SPI
 		return [_parent virtualAddress];
 	}
 	if (_managedBytes != nullptr) {
-		return _managedReadsGpuCopy ? nullptr : _managedBytes;
+		return [self rgfxManagedReadsGpuCopy] ? nullptr : _managedBytes;
 	}
 	uintptr_t base = 0, offset = 0;
 	if (_buffer != nil) {

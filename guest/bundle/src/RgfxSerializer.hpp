@@ -482,6 +482,12 @@ public:
 	/// RGFX_FEATURE_DYNAMIC_LIBRARIES. Set once, before the first library; off by default.
 	void setCarriesDynamicLibraries(bool carries) { m_dynamicLibraries = carries; }
 	bool carriesDynamicLibraries() const { return m_dynamicLibraries; }
+	/// Whether the host picks which Managed textures are two copies on a GPU that shares the CPU's
+	/// memory, and says which one is (managedTexturePlace): the kext took
+	/// RGFX_FEATURE_EXT_MANAGED_PLACE. No create then asks for two copies (setManagedTwoCopies is
+	/// left null). Set once, before the first texture; off by default.
+	void setAsksManagedPlace(bool asks) { m_asksManagedPlace = asks; }
+	bool asksManagedPlace() const { return m_asksManagedPlace; }
 	/// Whether a Managed buffer lies at its CPU copy's GPU address (createManagedBuffer): the
 	/// host took RGFX_FEATURE_MANAGED_AT_COPY, on a GPU that shares the CPU's memory, where a
 	/// Managed buffer is its bytes. Set once, before the first buffer; off by default.
@@ -616,6 +622,13 @@ public:
 	/// no answer came, the host refused the buffer's create, or it knows no such buffer of the
 	/// process's.
 	uint64_t pagesBufferAddress(RgfxObjId buffer);
+
+	/// Whether the host laid the Managed texture `texture` over its CPU copy (`*over`), or keeps it
+	/// in two copies, asked of the host (MANAGED_TEXTURE_PLACE), which answers once it has made the
+	/// texture and waits for none of the GPU's work. What the control ring holds is posted first,
+	/// the texture's create among it. False, `*over` false, where nothing was answered: no asker is
+	/// set, a held message did not go, or no answer came; a later ask may be answered.
+	bool managedTexturePlace(RgfxObjId texture, bool *over);
 
 	/// A buffer at `offset` in the heap `heap`. No one waits for it: where the control ring
 	/// batches (RgfxRingWriter::postLater), it is held to go with the messages around it, before
@@ -1076,6 +1089,7 @@ private:
 	bool m_textureDidModifyData = false;
 	bool m_textureCreator = false;
 	const RgfxCaps *m_managedTwoCopies = nullptr;
+	bool m_asksManagedPlace = false;
 	bool m_bufferEscaped = false;
 	bool m_rateMaps = false;
 	bool m_functionPointers = false;

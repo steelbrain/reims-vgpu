@@ -1128,6 +1128,9 @@ pub struct World {
     /// Whether the memory over host pages can be taken again at its address
     /// ([`World::give_import_captures`]).
     captures_imports: AtomicBool,
+    /// What a buffer answers of whether a texture lies in place over it
+    /// ([`World::answer_in_place`]).
+    in_place: Mutex<Option<bool>>,
     /// How many pins the devices dropped ([`World::dropped_pins`]).
     pins_dropped: AtomicU64,
     /// Each dispatch made ahead, in the order the calls came ([`World::prepared`]).
@@ -1265,6 +1268,7 @@ impl World {
             fresh_never_in_place: Mutex::new((None, Vec::new())),
             pins_drop: AtomicBool::new(false),
             captures_imports: AtomicBool::new(false),
+            in_place: Mutex::new(None),
             pins_dropped: AtomicU64::new(0),
             prepared: Mutex::new(Vec::new()),
             prepare_holds: Mutex::new(std::collections::VecDeque::new()),
@@ -1365,6 +1369,19 @@ impl World {
     /// [`Buffer::import_capture`]: crate::core::platform::resource::Buffer::import_capture
     pub fn give_import_captures(&self, on: bool) {
         self.captures_imports.store(on, Ordering::SeqCst);
+    }
+
+    /// Has the buffers answer `answer` from now on where they are asked whether a texture would
+    /// lie in place over them ([`Buffer::texture_lies_in_place`]), and `None` at first.
+    ///
+    /// [`Buffer::texture_lies_in_place`]: crate::core::platform::resource::Buffer::texture_lies_in_place
+    pub fn answer_in_place(&self, answer: Option<bool>) {
+        *self.in_place.lock() = answer;
+    }
+
+    /// What the buffers answer ([`World::answer_in_place`]).
+    pub fn in_place_answer(&self) -> Option<bool> {
+        *self.in_place.lock()
     }
 
     /// What takes `length` bytes over host memory at GPU address `gpu_address` again, where the

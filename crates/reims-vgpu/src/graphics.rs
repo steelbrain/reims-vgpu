@@ -79,21 +79,22 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN, RGFX_CMD_ICB_CREATE, RGFX_CMD_ICB_SLOTS,
     RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_ICB_WRITE, RGFX_CMD_LIBRARY_CREATE,
     RGFX_CMD_LIBRARY_FROM_REGION, RGFX_CMD_LIBRARY_LOOKUP, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
-    RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_PAGES_BUFFER_ADDRESS,
-    RGFX_CMD_PIPELINE_ANSWERS, RGFX_CMD_RATE_MAP_CREATE, RGFX_CMD_RATE_MAP_QUERY,
-    RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE,
-    RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_UNNAME,
-    RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CMD_SHARED_TEXTURE_NAME, RGFX_CMD_SHARED_TEXTURE_UNNAME,
-    RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH,
-    RGFX_DEVICE_INFO_OFFSET, RGFX_DISPLAYS_MAX, RGFX_EVT_COMPLETE, RGFX_EVT_FUNCTION_POINTER_STATE,
-    RGFX_EVT_ICB_STATE, RGFX_EVT_RATE_MAP_ANSWER, RGFX_EVT_RATE_MAP_STATE, RGFX_EVT_SAMPLER_STATE,
+    RGFX_CMD_MANAGED_TEXTURE_PLACE, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_OBJECT_DESTROY,
+    RGFX_CMD_PAGES_BUFFER_ADDRESS, RGFX_CMD_PIPELINE_ANSWERS, RGFX_CMD_RATE_MAP_CREATE,
+    RGFX_CMD_RATE_MAP_QUERY, RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_RENDER_PIPELINE_CREATE,
+    RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME,
+    RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CMD_SHARED_TEXTURE_NAME,
+    RGFX_CMD_SHARED_TEXTURE_UNNAME, RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CONTEXT_OBJ_ID_SHIFT,
+    RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH, RGFX_DEVICE_INFO_OFFSET, RGFX_DISPLAYS_MAX,
+    RGFX_EVT_COMPLETE, RGFX_EVT_FUNCTION_POINTER_STATE, RGFX_EVT_ICB_STATE,
+    RGFX_EVT_RATE_MAP_ANSWER, RGFX_EVT_RATE_MAP_STATE, RGFX_EVT_SAMPLER_STATE,
     RGFX_EVT_SHARED_TEXTURE, RGFX_FEATURE_BUFFER_ESCAPED, RGFX_FEATURE_CB_SUBMITTED,
     RGFX_FEATURE_COMMIT_ORDER, RGFX_FEATURE_CURSOR_COLOR, RGFX_FEATURE_DISPLAY_COLOR,
     RGFX_FEATURE_DISPLAY_POWER, RGFX_FEATURE_DISPLAY_SCALE, RGFX_FEATURE_DOORBELL_ASKS,
     RGFX_FEATURE_DOORBELL_PAGES, RGFX_FEATURE_DYNAMIC_LIBRARIES, RGFX_FEATURE_EXT_DISPLAY_RATE,
-    RGFX_FEATURE_EXT_MANAGED_TWO_COPIES, RGFX_FEATURE_EXT_QUEUE_COUNT, RGFX_FEATURE_EXT_RESUMED,
-    RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES, RGFX_FEATURE_EXT_STOP_REQUEST,
-    RGFX_FEATURE_EXT_SURFACE_HOLD, RGFX_FEATURE_EXT_TEXTURE_CREATOR,
+    RGFX_FEATURE_EXT_MANAGED_PLACE, RGFX_FEATURE_EXT_MANAGED_TWO_COPIES,
+    RGFX_FEATURE_EXT_QUEUE_COUNT, RGFX_FEATURE_EXT_RESUMED, RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES,
+    RGFX_FEATURE_EXT_STOP_REQUEST, RGFX_FEATURE_EXT_SURFACE_HOLD, RGFX_FEATURE_EXT_TEXTURE_CREATOR,
     RGFX_FEATURE_FUNCTION_POINTERS, RGFX_FEATURE_GUEST_TIMES, RGFX_FEATURE_HEAP_OVER_PAGES,
     RGFX_FEATURE_HOST_TIME, RGFX_FEATURE_ICB_SLOTS, RGFX_FEATURE_ICB_SLOTS_IN_PAGES,
     RGFX_FEATURE_IMPORT_ADDRESSES, RGFX_FEATURE_IMPORT_ADDRESSES_LATER,
@@ -141,7 +142,7 @@ use reims_vgpu_vulkan::core::platform::command::{
 use reims_vgpu_vulkan::core::platform::device::{GpuDevice, SettleBounds};
 use reims_vgpu_vulkan::core::platform::event::SharedEvent as _;
 use reims_vgpu_vulkan::core::platform::made_again::{self, Number};
-use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, Deadline};
+use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, Deadline, MonoTime};
 use reims_vgpu_vulkan::core::platform::resource::Texture;
 use reims_vgpu_vulkan::core::platform::stage::{self, FillEnd};
 use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlOrigin, MtlSize};
@@ -1539,14 +1540,16 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // the guest names (`TEXTURE_CREATOR`, `decode::creator`), and tells the guest that its
             // VM came back from a suspend (`RESUMED`). One whose GPU shares the CPU's memory lays
             // a `Managed` texture over its CPU copy where it can, and makes it two copies where
-            // the guest's create asks it (`MANAGED_TWO_COPIES`, `decode::managed`).
+            // its GPU could not use the copy's bytes in place, and answers the guest which it is
+            // (`MANAGED_PLACE`, `decode::managed`), or, for a guest that takes only the bit before
+            // it, where the guest's create asks two (`MANAGED_TWO_COPIES`).
             let features_ext = RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES
                 | RGFX_FEATURE_EXT_DISPLAY_RATE
                 | RGFX_FEATURE_EXT_STOP_REQUEST
                 | RGFX_FEATURE_EXT_QUEUE_COUNT
                 | RGFX_FEATURE_EXT_TEXTURE_CREATOR
                 | RGFX_FEATURE_EXT_RESUMED
-                | managed_two_copies(unified_memory)
+                | managed_features(unified_memory)
                 | if unified_memory && decoder.surface_pages_available() {
                     RGFX_FEATURE_EXT_SURFACE_HOLD
                 } else {
@@ -5215,11 +5218,13 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     ) {
         let message: &[u8] = &bytes;
         let r#type = RgfxMsgHeader::read_from_prefix(message).map_or(0, |(h, _)| h.r#type);
-        // A texture over a buffer, which may be answered once made (`answers_create`): its wait
-        // counted from here.
+        // A texture over a buffer, which may be answered once made (`answers_create`), and the ask
+        // of a Managed texture's place: its wait counted from here.
         let taken_at = matches!(
             r#type,
-            RGFX_CMD_TEXTURE_FROM_BUFFER | RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER
+            RGFX_CMD_TEXTURE_FROM_BUFFER
+                | RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER
+                | RGFX_CMD_MANAGED_TEXTURE_PLACE
         )
         .then(|| self.pool.now());
         // A queue's command buffer taken from its ring: the presents' late-show lines keep when
@@ -5274,6 +5279,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             }
             RGFX_CMD_PAGES_BUFFER_ADDRESS => {
                 self.pages_buffer_address(poster, message);
+                return;
+            }
+            RGFX_CMD_MANAGED_TEXTURE_PLACE => {
+                self.managed_texture_place(poster, message, taken_at);
                 return;
             }
             RGFX_CMD_RATE_MAP_CREATE | RGFX_CMD_RATE_MAP_RESET => {
@@ -6238,6 +6247,32 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         if let Some(answer) = answer {
             poster.post(answer.as_bytes());
         }
+    }
+
+    /// A `MANAGED_TEXTURE_PLACE` from ring 0, answered at once through `poster`: whether the
+    /// sender's `Managed` texture lies over its CPU copy
+    /// ([`GraphicsDecoder::managed_texture_place`]). It is carried out after the sender's messages
+    /// before it, the texture's create among them, and waits for no command buffer. Counted, with
+    /// its wait since `taken_at`, on the copies' line (`copy_counts`).
+    fn managed_texture_place(
+        &self,
+        poster: &CompletionPoster,
+        message: &[u8],
+        taken_at: Option<MonoTime>,
+    ) {
+        let answer = entry::run(|_| {
+            (self.decoders)
+                .sender(Some(sender_context(poster, message)), Sinks::default())
+                .managed_texture_place(message)
+        });
+        if let Some((seqno, status)) = answer {
+            poster.post(complete(seqno, status).as_bytes());
+        }
+        copy_counts::place_asked(|| {
+            taken_at.map_or(std::time::Duration::ZERO, |at| {
+                self.pool.now().saturating_duration_since(at)
+            })
+        });
     }
 
     /// A heap texture size query from ring 0, answered at once through `poster`: the device's
@@ -7205,6 +7240,7 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
         let decoder = self.control.decoder();
         decoder.set_managed_at_copy(taken & RGFX_FEATURE_MANAGED_AT_COPY != 0);
         decoder.set_surface_hold(taken_ext & RGFX_FEATURE_EXT_SURFACE_HOLD != 0);
+        decoder.set_managed_place(taken_ext & RGFX_FEATURE_EXT_MANAGED_PLACE != 0);
     }
 
     fn pool_take(&self, take: &RgfxPoolTake, answer: PoolAnswer) {
@@ -8717,14 +8753,14 @@ fn managed_at_copy(unified: bool, pins_in_blocks: bool, pool: bool) -> u64 {
     }
 }
 
-/// `MANAGED_TWO_COPIES` where the GPU shares the CPU's memory (`unified`): a one-level 2D `Managed`
-/// texture there lies over its CPU copy, in place only where the copy's rows are at the pitch of
-/// the GPU's linear images, so the guest's create asks for two copies where they are not
-/// (`decode::managed`). On a GPU of its own memory every `Managed` texture is two copies, and
-/// there is nothing to ask.
-fn managed_two_copies(unified: bool) -> u32 {
+/// `MANAGED_PLACE` and `MANAGED_TWO_COPIES` where the GPU shares the CPU's memory (`unified`): a
+/// one-level 2D `Managed` texture there lies over its CPU copy only where the GPU uses the copy's
+/// bytes in place, which the host picks as it makes the texture, or, for a guest built before
+/// `MANAGED_PLACE`, the guest's create asks (`decode::managed`). On a GPU of its own memory every
+/// `Managed` texture is two copies, and there is nothing to pick.
+fn managed_features(unified: bool) -> u32 {
     if unified {
-        RGFX_FEATURE_EXT_MANAGED_TWO_COPIES
+        RGFX_FEATURE_EXT_MANAGED_PLACE | RGFX_FEATURE_EXT_MANAGED_TWO_COPIES
     } else {
         0
     }

@@ -3703,6 +3703,88 @@ void test_held_buffers()
 	CHECK(pser.postHeldCreates());
 }
 
+// Whether the host laid a Managed texture over its CPU copy (managedTexturePlace,
+// MANAGED_TEXTURE_PLACE naming the texture): over it where the answer is OK, two copies at any other
+// status, and not answered, which is no answer to keep, where there is no asker, no answer, a short
+// one or another event. What the control ring holds goes before the ask, the texture's create among
+// it; where it does not, nothing is asked.
+void test_managed_texture_place()
+{
+	KextLog log;
+	RgfxRingWriter writer(&kextSubmit, &log, 4096);
+	writer.setBatch(&kextSubmitBatch, 4096, 600ull * 1000000000);
+	RgfxIdSpace ids;
+	RgfxSerializer ser(writer, ids);
+	CHECK(!ser.asksManagedPlace());
+	ser.setAsksManagedPlace(true);
+	CHECK(ser.asksManagedPlace());
+	RgfxTextureDescriptor desc = {};
+	desc.texture_type = 2;
+	desc.pixel_format = 70;
+	desc.width = desc.height = 4;
+	desc.depth = desc.mipmap_level_count = desc.sample_count = desc.array_length = 1;
+	const RgfxObjId made = ser.createManagedTexture(desc, 0x78, 4, 1, 1, 0, 256, 1024).obj_id;
+	CHECK(made != 0 && log.calls.empty()); // held
+
+	struct Asker {
+		KextLog *log = nullptr;
+		uint32_t status = RGFX_STATUS_OK;
+		bool answers = true;
+		uint32_t short_by = 0;
+		uint32_t type = RGFX_EVT_COMPLETE;
+		std::vector<RgfxObjId> asked;
+		size_t posted = 0; // the calls the kext had taken at the last ask
+		static bool ask(void *context, const void *message, uint32_t size, void *reply,
+		                uint32_t capacity, uint32_t *reply_size)
+		{
+			auto *self = static_cast<Asker *>(context);
+			RgfxManagedTexturePlace m = {};
+			CHECK(size == sizeof(m));
+			std::memcpy(&m, message, sizeof(m));
+			CHECK(m.header.type == RGFX_CMD_MANAGED_TEXTURE_PLACE && m.header.size == sizeof(m));
+			self->asked.push_back(m.obj_id);
+			self->posted = self->log->calls.size();
+			if (!self->answers)
+				return false;
+			RgfxComplete answer = {};
+			answer.header = {self->type, sizeof(answer), 9};
+			answer.status = self->status;
+			CHECK(capacity >= sizeof(answer));
+			std::memcpy(reply, &answer, sizeof(answer));
+			*reply_size = sizeof(answer) - self->short_by;
+			return true;
+		}
+	};
+	Asker asker;
+	asker.log = &log;
+	bool over = true;
+	CHECK(!ser.managedTexturePlace(made, &over) && !over); // no asker
+	ser.setAsker(&Asker::ask, &asker);
+	log.batchTakes = 0; // the kext takes nothing held: the host has no such texture yet
+	over = true;
+	CHECK(!ser.managedTexturePlace(made, &over) && !over && asker.asked.empty());
+	log.batchTakes = UINT32_MAX;
+	CHECK(ser.managedTexturePlace(made, &over) && over);
+	CHECK(asker.asked == std::vector<RgfxObjId>({made}) && asker.posted == 1);
+	CHECK(log.ring() == std::vector<RgfxObjId>({made}));
+	for (uint32_t status : {RGFX_STATUS_NOT_FOUND, RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_REFUSED}) {
+		asker.status = status;
+		over = true;
+		CHECK(ser.managedTexturePlace(made, &over) && !over);
+	}
+	asker.status = RGFX_STATUS_OK;
+	asker.short_by = 4;
+	over = true;
+	CHECK(!ser.managedTexturePlace(made, &over) && !over);
+	asker.short_by = 0;
+	asker.type = RGFX_EVT_SIZE_AND_ALIGN;
+	CHECK(!ser.managedTexturePlace(made, &over) && !over);
+	asker.type = RGFX_EVT_COMPLETE;
+	asker.answers = false;
+	CHECK(!ser.managedTexturePlace(made, &over) && !over && asker.asked.size() == 7);
+	CHECK(log.calls.size() == 1); // the asks go by the kext's own call
+}
+
 // The other creates no one waits for that name no block (a device buffer, a texture, a view, a
 // Managed texture and buffer), a Managed buffer's modified range, and a no-copy buffer's escape
 // note (posted only where the device takes it), held as a heap-placed buffer is
@@ -6114,6 +6196,7 @@ int main(int argc, char **argv)
 	test_host_resource_options();
 	test_buffer_over_pages_at_the_host_s_address();
 	test_buffer_over_pages_at_the_host_s_address_later();
+	test_managed_texture_place();
 	test_caps_features();
 	test_feature_profile_for_guest();
 	test_archive_file();

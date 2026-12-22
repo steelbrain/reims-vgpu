@@ -2368,8 +2368,8 @@ sit in BAR0 from 0x800.
 | 0x03c | `HOST_TIME_HI` | RO | its high 32 bits |
 | 0x040 | `DOORBELL_PAGE_BIND` | WO | under `DOORBELL_PAGES`, binds doorbell page `value & 0xff` of BAR4 to context `value >> 8`, or unbinds it for context 0 ("BAR4: the doorbell pages", below); a reset unbinds every page; reads 0 |
 | 0x054 | `GUEST_BUNDLE` | WO | what the accelerator found of its Metal bundle as WindowServer opened the display, once a boot ("The guest's bundle, told to the host", below); reads 0, and a host that does not know it ignores the write |
-| 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below): bit 0, `SHARED_TEXTURE_NAMES` ("Shared textures across processes"), used with no take; bit 2, `SURFACE_HOLD` ("The surface hold"), taken in `DRIVER_FEATURES_EXT`; bit 3, `DISPLAY_RATE` ("Display"), taken in `DRIVER_FEATURES_EXT`; bit 5, `STOP_REQUEST` ("The stop request"), taken in `DRIVER_FEATURES_EXT`; bit 6, `QUEUE_COUNT` ("Command buffers in flight"), taken in `DRIVER_FEATURES_EXT`; bit 7, `TEXTURE_CREATOR` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 9, `MANAGED_TWO_COPIES` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 1 is never offered nor reused (the hold with its word in the block's header, which hosts and kexts built before the word moved offer and take); a write is ignored |
-| 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken (bit 2, `SURFACE_HOLD`; bit 3, `DISPLAY_RATE`; bit 5, `STOP_REQUEST`; bit 6, `QUEUE_COUNT`; bit 7, `TEXTURE_CREATOR`; bit 8, `RESUMED`; bit 9, `MANAGED_TWO_COPIES`); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
+| 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below): bit 0, `SHARED_TEXTURE_NAMES` ("Shared textures across processes"), used with no take; bit 2, `SURFACE_HOLD` ("The surface hold"), taken in `DRIVER_FEATURES_EXT`; bit 3, `DISPLAY_RATE` ("Display"), taken in `DRIVER_FEATURES_EXT`; bit 5, `STOP_REQUEST` ("The stop request"), taken in `DRIVER_FEATURES_EXT`; bit 6, `QUEUE_COUNT` ("Command buffers in flight"), taken in `DRIVER_FEATURES_EXT`; bit 7, `TEXTURE_CREATOR` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 9, `MANAGED_TWO_COPIES` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 10, `MANAGED_PLACE` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 1 is never offered nor reused (the hold with its word in the block's header, which hosts and kexts built before the word moved offer and take); a write is ignored |
+| 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken (bit 2, `SURFACE_HOLD`; bit 3, `DISPLAY_RATE`; bit 5, `STOP_REQUEST`; bit 6, `QUEUE_COUNT`; bit 7, `TEXTURE_CREATOR`; bit 8, `RESUMED`; bit 9, `MANAGED_TWO_COPIES`; bit 10, `MANAGED_PLACE`); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
 
 **The wire's version.** `VERSION` reads `RGFX_VERSION`
 (`crates/reims-vgpu-graphics/src/wire.rs`), the version of the wire the host
@@ -2586,9 +2586,18 @@ only where no negotiation can carry it.
   offers it where its GPU shares the CPU's memory, and the x86-64 and arm64e
   kexts take it and pass it to the bundle as their feature bit 1 << 27
   `ManagedTwoCopies`. A kext built before it, or one on a host that does not
-  offer it, takes nothing, and its bundle's creates are as before the bit. The
-  words at bits 0 to 63 are full; of `FEATURES_EXT`'s 32 bits, 10 to 31 are
-  free (bit 1 is not to be used again).
+  offer it, takes nothing, and its bundle's creates are as before the bit. Bit
+  74, `FEATURES_EXT`'s bit 10, is `MANAGED_PLACE`, taken: the host picks which
+  of the textures that could lie over their CPU copies are two copies, and
+  answers a `MANAGED_TEXTURE_PLACE` which one is ("Managed storage", below). A
+  host offers it beside bit 9, where its GPU shares the CPU's memory, and the
+  x86-64 and arm64e kexts take it and pass it to the bundle as their feature
+  bit 1 << 28 `ManagedPlace`. A bundle told of it sets the two copies' flag in
+  no create. A host that does not offer it is asked by the create, as bit 9
+  says, and a kext built before it takes bit 9 alone, whose asks the host takes
+  as before: either pair works as it did. The words at bits 0 to 63 are full;
+  of `FEATURES_EXT`'s 32 bits, 11 to 31 are free (bit 1 is not to be used
+  again).
 - **The surface hold.** A host whose GPU shares the CPU's memory may make an
   image in place over guest pages it imports by their pointer (metal2vulkan's
   runtime does, over a host-memory import on a device of one memory) by
@@ -7128,16 +7137,16 @@ lies in the region.
   - **Shared memory:** one copy. A one-level 2D texture or 2D array of a
     linear format is a texture over its block's Shared buffer (an array by the
     linear SPI, whose slices lie as the layout's); the range messages are
-    checked and do nothing more. A one-slice 2D texture whose rows the GPU
-    could not use there is two copies, as its create asks ("Which textures lie
-    in place", below). A texture of any other shape (more levels, a
-    cube, a 3D texture, a block-compressed format) is two copies, as below: no
-    texture over a buffer has its shape, and without the CPU copy an upload
-    would be a staging blit the call waits for, hundreds of times a Managed
-    one's (dgpu-oracle.md Q17). The guest's `getBytes:` of it reads its GPU
-    copy, copied on the device: on a GPU that shares the CPU's memory Metal's
-    CPU reads of a Managed texture see the GPU's writes with no synchronize
-    (the Intel UHD 630 and the M3, dgpu-oracle.md Q2).
+    checked and do nothing more. A one-slice 2D texture the GPU could not use
+    there is two copies, by the host's pick or as an older pair's create asks
+    ("Which textures lie in place", below). A texture of any other shape (more
+    levels, a cube, a 3D texture, a block-compressed format) is two copies, as
+    below: no texture over a buffer has its shape, and without the CPU copy an
+    upload would be a staging blit the call waits for, hundreds of times a
+    Managed one's (dgpu-oracle.md Q17). The guest's `getBytes:` of it reads its
+    GPU copy, copied on the device: on a GPU that shares the CPU's memory
+    Metal's CPU reads of a Managed texture see the GPU's writes with no
+    synchronize (the Intel UHD 630 and the M3, dgpu-oracle.md Q2).
   - **Otherwise:** two copies. The object the command buffers name is the
     platform's own Managed texture, and the block sits beside it as a Shared
     buffer. `TEXTURE_REPLACE_REGION` is the platform's `replaceRegion:` from
@@ -7163,35 +7172,63 @@ lies in the region.
   `guest/bundle/src/RgfxManagedLayout.hpp`): levels in order, then slices,
   images and rows of blocks, each row rounded up to 256 bytes.
 - **Which textures lie in place.** On shared memory a texture over its CPU
-  copy lies in the copy's own bytes only where the rows are at the pitch the
-  GPU gives a linear image of the format. Anywhere else the platform's runtime
-  keeps an image of its own over them, copied whole from the bytes at every
-  submission that uses the texture, changed or not, and back after each that
-  writes it. RADV's integrated GPUs lay a linear row at a multiple of 256
-  bytes, as the copy does, so every one is in place there. ANV lays one at the
-  texels' own bytes, so on an Intel GPU only widths whose texels fill whole
-  256s are: a BGRA8 texture 1024 texels wide, and not one 258 wide. So where
-  the guest took `MANAGED_TWO_COPIES`, the create of a one-level, one-sample 2D
-  texture of one slice and a linear format asks for two copies
-  (`RGFX_MANAGED_TEXTURE_TWO_COPIES` in its flags,
-  `rgfxManagedAsksTwoCopies`) where its row rounded up to 256 is not its row
-  rounded up to the format's `linear_alignment` of the device info
-  (`minimumLinearTextureAlignmentForPixelFormat:`). It is then what a Managed
-  texture is on a discrete GPU, an image of the GPU's own that a
-  `replaceRegion:` and a synchronize copy to and from: an upload is copied once
-  and not at each use, and a GPU write is copied back only where a synchronize
-  asks. Its `getBytes:` reads the GPU's copy on the device, and its
-  `virtualAddress` answers NULL, as a mipmapped one's do. An answer of 256, or
-  none, asks for nothing, and the create is as it was before the bit. The
-  create alone says which a texture is: the host never decides it by its own
-  answer, so the two sides agree whatever the host answers later, and a
-  suspended VM's textures, made again from their creates, are what they were.
-  The host takes the flag only where a guest sets it: on such a texture, where
-  the GPU shares the CPU's memory; any other create with it is malformed. The
-  copy's rows are not laid at the GPU's own pitch instead, where that is below
-  a CPU cache line: a GPU that writes the image through the CPU's caches writes
-  back whole lines, 64 bytes, so a store to the end of one row could undo a CPU
-  write to the start of the next.
+  copy lies in the copy's own bytes only where the GPU can use a linear image
+  there. Anywhere else the platform's runtime keeps an image of its own over
+  them, copied whole from the bytes at every submission that uses the texture,
+  changed or not, and back after each that writes it. What decides it is the
+  driver's:
+  - The rows' pitch. The copy's rows are at multiples of 256 bytes. RADV's
+    integrated GPUs lay a linear row at such a multiple too. ANV lays one at
+    the texels' own bytes, so on an Intel GPU only widths whose texels fill
+    whole 256s are in place: a BGRA8 texture 1024 texels wide, and not one 258
+    wide.
+  - The image's memory. A driver may ask for more than the rows' bytes: ANV on
+    Windows and lavapipe count the rows in fours, so a copy of 9 rows is short
+    of its image, or a render target's memory reaches past the copy.
+  - The usage, the format and the kind of memory, each of which a driver may
+    refuse for a linear image over imported pages.
+
+  So the host picks. Where the guest took `MANAGED_PLACE`, the host asks the
+  platform, as it makes a one-level, one-sample 2D texture of one slice and a
+  linear format, whether the texture would lie in place, and makes two copies
+  of one that would not. It is then what a Managed texture is on a discrete
+  GPU, an image of the GPU's own that a `replaceRegion:` and a synchronize copy
+  to and from: an upload is copied once and not at each use, and a GPU write is
+  copied back only where a synchronize asks. Its `getBytes:` reads the GPU's
+  copy on the device, and its `virtualAddress` answers NULL, as a mipmapped
+  one's do.
+  - The guest predicts nothing. The first `getBytes:` or `virtualAddress` of a
+    texture that could lie over its copy (a one-level 2D array among them,
+    which is two copies where the platform refuses it) posts what its control
+    ring holds, then a `MANAGED_TEXTURE_PLACE` (ring 0, `0x242`) naming the
+    texture, and keeps the answer for the texture's life. The host answers
+    with a `COMPLETE`: `OK` for a texture over its CPU copy, and `NOT_FOUND`
+    for one of two copies, one the host refused and an id that names no Managed
+    texture. It answers once the messages before the ask are carried out, the
+    texture's create among them, and waits for no GPU work. With no answer the
+    read goes as for two copies, which is right either way, and the next one
+    asks again. The process's other CPU writes and its creates ask nothing.
+  - The texture's record in a suspended VM's file holds the host's pick, as
+    the two copies' flag, so the texture made again, on this GPU or another,
+    is what the guest was told.
+  - The host's copy counts line gives the asks answered and the longest one's
+    time from its message's taking to its answer.
+
+  **Without `MANAGED_PLACE`**, a host or a guest from before it, the create
+  asks where the guest took `MANAGED_TWO_COPIES`: for two copies
+  (`RGFX_MANAGED_TEXTURE_TWO_COPIES` in its flags, `rgfxManagedAsksTwoCopies`)
+  where the texture's row rounded up to 256 is not its row rounded up to the
+  format's `linear_alignment` of the device info
+  (`minimumLinearTextureAlignmentForPixelFormat:`). An answer of 256, or none,
+  asks for nothing. The create alone then says which a texture is, the pitch
+  the one cause it knows; a texture of another cause lies over its copy and is
+  copied at each use. The host takes the flag only on such a texture, where the
+  GPU shares the CPU's memory; any other create with it is malformed.
+
+  The copy's rows are not laid at the GPU's own pitch instead, where that is
+  below a CPU cache line: a GPU that writes the image through the CPU's caches
+  writes back whole lines, 64 bytes, so a store to the end of one row could
+  undo a CPU write to the start of the next.
 - In the guest, `replaceRegion:` and `getBytes:` are memcpys of the block, and
   `replaceRegion:` posts its region; neither waits for the host, but for the
   `getBytes:` of a two-copy texture on shared memory, above. A format the
@@ -9294,7 +9331,7 @@ Map 1:
 | 0x102 | `Free` | | frees a block |
 | 0x103 | `QueueCreate` | 1 << 24 `QueueCount` (its eighth input) | a command queue; 6 inputs, 7 with the flags wanted, or 8 with the queue's `maxCommandBufferCount` after them ("Command buffers in flight") |
 | 0x104 | `QueueDestroy` | | closes a queue |
-| 0x105 | `Submit` | 1 << 4 `DeferredAnswers` (its deferred flag), 1 << 9 `SharedPipelines` (its shared flag: the pipeline key in four more inputs, and a second output), 1 << 25 `TextureCreator` (a `TEXTURE_FROM_BUFFER` with its creator, and a `TEXTURE_DID_MODIFY_DATA` with its cause for every tiled texture, set where the kext took `TEXTURE_CREATOR`: "Negotiated features"), 1 << 27 `ManagedTwoCopies` (a `MANAGED_TEXTURE_CREATE` that may ask for two copies in its flags, set where the kext took `MANAGED_TWO_COPIES`: "Negotiated features") | one lifecycle message onto ring 0 |
+| 0x105 | `Submit` | 1 << 4 `DeferredAnswers` (its deferred flag), 1 << 9 `SharedPipelines` (its shared flag: the pipeline key in four more inputs, and a second output), 1 << 25 `TextureCreator` (a `TEXTURE_FROM_BUFFER` with its creator, and a `TEXTURE_DID_MODIFY_DATA` with its cause for every tiled texture, set where the kext took `TEXTURE_CREATOR`: "Negotiated features"), 1 << 27 `ManagedTwoCopies` (a `MANAGED_TEXTURE_CREATE` that may ask for two copies in its flags, set where the kext took `MANAGED_TWO_COPIES`: "Negotiated features"), 1 << 28 `ManagedPlace` (a `MANAGED_TEXTURE_PLACE`, answered with its `COMPLETE`, set where the kext took `MANAGED_PLACE`: "Managed storage") | one lifecycle message onto ring 0 |
 | 0x106 | `ResourceIds` | | a chunk of texture resource ids, and with a second output its size |
 | 0x107 | `WaitCompletions` | | waits for the client's completions |
 | 0x108 | `SurfaceScanout` | | the scanout an IOAccel surface is drawn into |
@@ -9308,7 +9345,7 @@ bundle opens for each event it hands out: 10 and 11 are its own selectors,
 numbered apart from the accelerator's own so that a call on a connection of
 another kind finds none of that number there.
 
-The kext sets 1 << 0 `PagesBlock`, 1 << 1 `SubmitBatch`, 1 << 4 `DeferredAnswers`, 1 << 5 `ContextSpan`, 1 << 6 `SharedEvents`, 1 << 7 `WriteCombined`, 1 << 8 `PagesChunked`, 1 << 9 `SharedPipelines`, 1 << 10 `SurfaceSeeds`, 1 << 11 `QueuePublish`, 1 << 12 `DoorbellPage`, 1 << 13 `CpuPats`, 1 << 14 `ZeroedBlocks`, 1 << 15 `Pool`, 1 << 16 `PoolAddresses`, 1 << 17 `PrivateBlocks`, 1 << 18 `ImportAddresses`, 1 << 19 `UnchangingPages`, 1 << 20 `SoleHolderPages`, 1 << 21 `SharedTextures`, 1 << 22 `AnsweredCreates` (Submit's `kRgfxSubmitAnswered`, 1 << 2), 1 << 23 `GpuTime`, 1 << 24 `QueueCount`, 1 << 25 `TextureCreator`, 1 << 26 `SharedEventTokens` and 1 << 27 `ManagedTwoCopies`, `SurfaceSeeds` only where the release's IOSurface exports its unlock seed, `CpuPats` only on x86-64, `Pool` and `PoolAddresses` only where the device has a pool, `SharedTextures` only where `FEATURES_EXT` offers `SHARED_TEXTURE_NAMES`, `AnsweredCreates` only where the framebuffer took `SURFACE_HOLD` in `DRIVER_FEATURES_EXT` ("The surface hold"), `GpuTime` only on macOS 26 and later, `TextureCreator` only where `DRIVER_FEATURES_EXT` holds `TEXTURE_CREATOR`, and `ManagedTwoCopies` only where it holds `MANAGED_TWO_COPIES`; no other bit yet.
+The kext sets 1 << 0 `PagesBlock`, 1 << 1 `SubmitBatch`, 1 << 4 `DeferredAnswers`, 1 << 5 `ContextSpan`, 1 << 6 `SharedEvents`, 1 << 7 `WriteCombined`, 1 << 8 `PagesChunked`, 1 << 9 `SharedPipelines`, 1 << 10 `SurfaceSeeds`, 1 << 11 `QueuePublish`, 1 << 12 `DoorbellPage`, 1 << 13 `CpuPats`, 1 << 14 `ZeroedBlocks`, 1 << 15 `Pool`, 1 << 16 `PoolAddresses`, 1 << 17 `PrivateBlocks`, 1 << 18 `ImportAddresses`, 1 << 19 `UnchangingPages`, 1 << 20 `SoleHolderPages`, 1 << 21 `SharedTextures`, 1 << 22 `AnsweredCreates` (Submit's `kRgfxSubmitAnswered`, 1 << 2), 1 << 23 `GpuTime`, 1 << 24 `QueueCount`, 1 << 25 `TextureCreator`, 1 << 26 `SharedEventTokens`, 1 << 27 `ManagedTwoCopies` and 1 << 28 `ManagedPlace`, `SurfaceSeeds` only where the release's IOSurface exports its unlock seed, `CpuPats` only on x86-64, `Pool` and `PoolAddresses` only where the device has a pool, `SharedTextures` only where `FEATURES_EXT` offers `SHARED_TEXTURE_NAMES`, `AnsweredCreates` only where the framebuffer took `SURFACE_HOLD` in `DRIVER_FEATURES_EXT` ("The surface hold"), `GpuTime` only on macOS 26 and later, `TextureCreator` only where `DRIVER_FEATURES_EXT` holds `TEXTURE_CREATOR`, `ManagedTwoCopies` only where it holds `MANAGED_TWO_COPIES`, and `ManagedPlace` only where it holds `MANAGED_PLACE`; no other bit yet.
 
 Where the device offers no `POOL` (an arm64 guest on a Windows host), the kext sets no `Pool`
 bit, selector 16 answers `kIOReturnUnsupported`, and its processes keep the

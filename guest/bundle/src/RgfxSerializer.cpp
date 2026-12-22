@@ -648,6 +648,25 @@ uint64_t RgfxSerializer::pagesBufferAddress(RgfxObjId buffer)
 	return answer.gpu_address;
 }
 
+bool RgfxSerializer::managedTexturePlace(RgfxObjId texture, bool *over)
+{
+	*over = false;
+	// The ask does not go through the control ring's writer: the create it asks about may be held.
+	if (m_ask == nullptr || !m_control.flushLater())
+		return false;
+	RgfxManagedTexturePlace msg = {};
+	msg.header.type = RGFX_CMD_MANAGED_TEXTURE_PLACE;
+	msg.header.size = sizeof(msg);
+	msg.obj_id = texture;
+	RgfxComplete answer = {};
+	uint32_t length = 0;
+	if (!m_ask(m_askContext, &msg, sizeof(msg), &answer, sizeof(answer), &length) ||
+	    length < sizeof(answer) || answer.header.type != RGFX_EVT_COMPLETE)
+		return false;
+	*over = answer.status == RGFX_STATUS_OK;
+	return true;
+}
+
 void RgfxSerializer::postBufferOverPages(RgfxCreated &out, uint64_t length, uint32_t options,
                                          uint64_t block_offset, uint64_t block_size,
                                          uint64_t offset)

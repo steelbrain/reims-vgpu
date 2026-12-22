@@ -605,6 +605,12 @@ enum {
 	// DRIVER_FEATURES_EXT (rgfxManagedTwoCopiesKextWord, RgfxSurfaceHold.hpp); the x86-64 and
 	// arm64e kexts.
 	kRgfxKextFeatureManagedTwoCopies = 1 << 27,
+	// Submit's MANAGED_TEXTURE_PLACE, the ask whether the host laid a Managed texture over its CPU
+	// copy or keeps it in two copies, which the host picks where the word holds it: the bundle then
+	// asks for no texture of two copies in its create; set only where the kext took
+	// RGFX_FEATURE_EXT_MANAGED_PLACE in DRIVER_FEATURES_EXT (rgfxManagedPlaceKextWord,
+	// RgfxSurfaceHold.hpp); the x86-64 and arm64e kexts.
+	kRgfxKextFeatureManagedPlace = 1 << 28,
 };
 
 // Where a cached block's header holds its surface's CPU generation, a 64-bit count the kext

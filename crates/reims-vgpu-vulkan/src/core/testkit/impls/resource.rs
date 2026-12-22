@@ -429,6 +429,18 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
         )
     }
 
+    /// The world's answer ([`World::answer_in_place`]), unlogged.
+    ///
+    /// [`World::answer_in_place`]: crate::core::testkit::objects::World::answer_in_place
+    fn texture_lies_in_place(
+        &self,
+        _descriptor: &<FakePlatform as Platform>::TextureDescriptor,
+        _offset: u64,
+        _bytes_per_row: u64,
+    ) -> Option<bool> {
+        self.world().in_place_answer()
+    }
+
     fn new_tiled_texture(
         &self,
         descriptor: &<FakePlatform as Platform>::TextureDescriptor,

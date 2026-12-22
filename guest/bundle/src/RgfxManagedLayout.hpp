@@ -9,7 +9,7 @@
  *   no CPU copy.
  * - rgfxManagedLiesOverCopy() and rgfxManagedAsksTwoCopies(): whether the host may lay a texture
  *   over its CPU copy where the GPU shares the CPU's memory, and whether its create asks for two
- *   copies there after all.
+ *   copies there after all, for a host that does not pick them itself.
  * - RgfxManagedLayout: where each level and slice lies in the copy. The host computes the same
  *   layout from the create's fields (crates/reims-vgpu-graphics/src/managed.rs, whose test holds the
  *   cases tests/shell_tests.mm does): every level in order; each level its slices (the array's
@@ -109,7 +109,8 @@ inline bool rgfxPixelFormatBlock(uint32_t format, RgfxFormatBlock *out)
 /// copy on a GPU that shares the CPU's memory: a one-level, one-sample 2D texture or 2D array of a
 /// format a texture over a buffer can have, the shapes a texture over a buffer takes, as the
 /// host's in_place_shape asks (crates/reims-vgpu/src/graphics/decode/managed.rs), but for one whose
-/// create asks for two copies (rgfxManagedAsksTwoCopies). Any other shape is two copies there too.
+/// create asks for two copies (rgfxManagedAsksTwoCopies) or that the host picks to keep in two (it
+/// is asked: RgfxSerializer::managedTexturePlace). Any other shape is two copies there too.
 inline bool rgfxManagedLiesOverCopy(const RgfxTextureDescriptor &desc,
                                     const RgfxFormatBlock &block)
 {
@@ -125,8 +126,9 @@ inline bool rgfxManagedLiesOverCopy(const RgfxTextureDescriptor &desc,
 /// pitch the GPU gives a linear image of the width, the row rounded up to `answer`. Over such rows
 /// the host keeps an image of its own anyway, and copies the whole texture into it at every
 /// submission that uses it; asked for two copies, it copies what replaceRegion: wrote, once. Not
-/// asked where `answer` is 0 (the kext took no MANAGED_TWO_COPIES, or the host has no answer) or no
-/// power of two, nor ever where it is RGFX_MANAGED_ROW_ALIGN.
+/// asked where `answer` is 0 (the kext took no MANAGED_TWO_COPIES, or took MANAGED_PLACE, with which
+/// the host picks, or the host has no answer) or no power of two, nor ever where it is
+/// RGFX_MANAGED_ROW_ALIGN.
 inline bool rgfxManagedAsksTwoCopies(const RgfxTextureDescriptor &desc,
                                      const RgfxFormatBlock &block, uint64_t answer)
 {
