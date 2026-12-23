@@ -179,6 +179,8 @@ fn systemd_takes_the_units() {
     let env = crate::testenv::Env::new("bluetooth-units");
     let files = Files {
         program: "/bin/true".into(),
+        // A socket's path has at most 107 bytes, which a test's folder can pass.
+        socket: SOCKET.into(),
         ..files(&env.root)
     };
     fs::write(&files.socket_unit, files.socket_text(crate::os::uid())).unwrap();
