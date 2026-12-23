@@ -6319,11 +6319,11 @@ fn an_unshared_block_s_release_waits_for_no_other_context() {
     seen.release();
 }
 
-/// A grant of the scanout's span waits for every other context's messages published before it: a
-/// grant takes the span from whoever held it, so the last one published holds it, as WindowServer's
-/// contexts are granted it in turn.
+/// A grant of the scanout's span waits for the messages published before it of the context it takes
+/// the span from, so the last one published holds it, as WindowServer's contexts are granted it in
+/// turn.
 #[test]
-fn a_scanout_grant_waits_for_every_context_s_messages_before_it() {
+fn a_scanout_grant_waits_for_the_context_it_takes_the_span_from() {
     const A: u32 = 6;
     const B: u32 = 5;
     const SCANOUT: u64 = RGFX_ALLOCATIONS_OFFSET;
@@ -6341,6 +6341,27 @@ fn a_scanout_grant_waits_for_every_context_s_messages_before_it() {
     rig.lanes_done();
     assert!(rig.region().held_by(B, SCANOUT, 0x1000));
     assert!(!rig.region().held_by(A, SCANOUT, 0x1000));
+}
+
+/// A grant of the scanout's span is carried out while a context that held none of it is behind a
+/// slow message: a new WindowServer draws while an app is stuck in a pipeline's compile.
+#[test]
+fn a_scanout_grant_waits_for_no_context_that_held_none_of_it() {
+    const APP: u32 = 7;
+    const A: u32 = 6;
+    const B: u32 = 5;
+    const SCANOUT: u64 = RGFX_ALLOCATIONS_OFFSET;
+    let seen = OrderSeen::new();
+    let mut rig = seen.rig();
+    seen.hold(&mut rig, APP);
+    rig.send(block_message(RGFX_CMD_BLOCK_GRANT, A, SCANOUT, 0x1000));
+    rig.send(block_message(RGFX_CMD_BLOCK_GRANT, B, SCANOUT, 0x1000));
+    assert!(
+        eventually(|| rig.region().held_by(B, SCANOUT, 0x1000)),
+        "the grant waited for a context that held none of the span"
+    );
+    seen.release();
+    rig.lanes_done();
 }
 
 /// A resource id chunk granted to a context after another held it waits for that context's close

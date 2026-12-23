@@ -38,8 +38,9 @@
 //!   `CONTEXT_CLOSE` ([`State::lane_for`]): an earlier holder's lane may wait for a pipeline's
 //!   compile, and the last holder of an app's surface is often WindowServer, whose every later
 //!   message, and with it the display, would wait for that compile;
-//! - a `BLOCK_GRANT` in the scanout's span, for every lane: a grant takes the span from whoever
-//!   held it, and WindowServer's contexts are granted it in turn;
+//! - a `BLOCK_GRANT` in the scanout's span, for the lane of each context granted what it takes: a
+//!   grant takes the span from whoever held it, and WindowServer's contexts are granted it in
+//!   turn. It waits for no other context's lane, which may wait for a pipeline's compile;
 //! - a `RESOURCE_ID_CHUNK` or `RESOURCE_ID_SMALL_CHUNK` of ids another context held, for that
 //!   context's `CONTEXT_CLOSE`: until it is carried out, the host may still hold textures at the
 //!   chunk's ids. The kext grants a closed context's chunk again only once the close is answered;
@@ -143,6 +144,7 @@
 //! control thread tells the host of the reset only once it has ended ([`Lanes::wait_begun`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -308,6 +310,9 @@ struct State {
     /// `SURFACE_PAGES` leaves them: one the kext posts for a block it has handed out, from a CPU
     /// lock or before the block's release, finds the block held.
     holders: HashMap<u64, HashSet<u32>>,
+    /// The contexts granted the scanout's span and what of it each was, until another grant takes
+    /// it.
+    scanout: Vec<(u32, Range<u64>)>,
     /// The context each small chunk of the texture resource ids ([`RGFX_RESOURCE_ID_SMALL_CHUNK`]
     /// ids) was last granted to, by a `RESOURCE_ID_SMALL_CHUNK` or its chunk's
     /// `RESOURCE_ID_CHUNK`.
@@ -427,18 +432,18 @@ impl State {
             .collect()
     }
 
-    /// Every context's lane but `own` with a job not yet carried out, through its last job
-    /// handed.
-    fn every_lane_but(&self, own: Key) -> Vec<(Key, u64)> {
-        let epoch = self.epoch;
-        self.lanes
-            .iter()
-            .filter(|(key, lane)| {
-                matches!(key, Key::Context(_))
-                    && **key != own
-                    && lane.unfinished(epoch).next().is_some()
+    /// Context `context` is granted `span` of the scanout's: the lanes of the contexts it takes
+    /// some of it from with a job not yet carried out, each through its last job handed.
+    fn take_scanout(&mut self, context: u32, span: Range<u64>) -> Vec<(Key, u64)> {
+        let lanes: Vec<Key> = (self.scanout)
+            .extract_if(.., |(_, held)| {
+                held.start < span.end && span.start < held.end
             })
-            .map(|(key, lane)| (*key, lane.handed))
+            .map(|(holder, _)| Key::Context(holder))
+            .collect();
+        self.scanout.push((context, span));
+        (lanes.into_iter())
+            .filter_map(|lane| Some((lane, self.busy_through(lane)?)))
             .collect()
     }
 
@@ -497,7 +502,8 @@ impl State {
                 if let Some(grant) = read::<RgfxBlockGrant>(message) {
                     self.holders.remove(&grant.offset);
                     if grant.offset < RGFX_CONTEXT_ALLOCATIONS_OFFSET {
-                        edges.extend(self.every_lane_but(key));
+                        let end = grant.offset.saturating_add(grant.size);
+                        edges.extend(self.take_scanout(context, grant.offset..end));
                     }
                 }
             }
@@ -1054,8 +1060,8 @@ impl Lanes {
     }
 
     /// The device's reset, to reset count `epoch`: every job not yet begun is dropped, and what
-    /// the lanes keep of the guest's contexts, blocks, their pages and chunks is forgotten. A job begun goes
-    /// on ([`Self::wait_begun`]).
+    /// the lanes keep of the guest's contexts, blocks, their pages and chunks is forgotten. A job
+    /// begun goes on ([`Self::wait_begun`]).
     pub(super) fn reset(&self, epoch: u64) {
         let mut state = self.state.lock();
         state.epoch = epoch;
@@ -1064,6 +1070,7 @@ impl Lanes {
             lane.handed = 0;
         }
         state.holders.clear();
+        state.scanout.clear();
         state.chunks.clear();
         state.pending.clear();
         state.cached.clear();
@@ -1076,11 +1083,22 @@ impl Lanes {
     }
 
     /// A load's: the shared blocks among `blocks` have their holders again, as their
-    /// `BLOCK_SHARE`s before the save left them, so a block's release waits for the messages its
-    /// other holders post from here on.
+    /// `BLOCK_SHARE`s before the save left them, and the scanout's span its holder, so a block's
+    /// release and the span's next grant wait for the messages those post from here on.
     pub(super) fn loaded(&self, blocks: &[RegionBlockSnapshot]) {
-        self.state.lock().holders = (blocks.iter().filter(|block| block.shared))
+        let mut state = self.state.lock();
+        state.holders = (blocks.iter().filter(|block| block.shared))
             .map(|block| (block.offset, block.holders.iter().copied().collect()))
+            .collect();
+        state.scanout = (blocks.iter())
+            .filter(|block| block.offset < RGFX_CONTEXT_ALLOCATIONS_OFFSET)
+            .flat_map(|block| {
+                let span = block.offset..block.offset.saturating_add(block.size);
+                block
+                    .holders
+                    .iter()
+                    .map(move |&holder| (holder, span.clone()))
+            })
             .collect();
     }
 
