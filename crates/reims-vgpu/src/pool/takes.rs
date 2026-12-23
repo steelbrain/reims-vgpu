@@ -1106,7 +1106,7 @@ impl Shared {
                 let taken = Taken {
                     offset: at.saturating_sub(self.range.physical_address),
                     length: job.len,
-                    gpu_address: c.gpu_address.get(),
+                    gpu_address: c.gpu_address,
                 };
                 MutexGuard::unlocked(&mut st, || {
                     let whole = (self.now)().saturating_duration_since(job.asked);
