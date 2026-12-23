@@ -308,7 +308,7 @@ $(VIDEO_DRIVER_TESTBIN): $(VIDEO_DRIVER_TESTOBJS) tests/video_driver_tests.cpp $
 TEST_LIBS = $(CI_KERNEL) $(AIR_REFLECTED) $(patsubst %,$(BUILD)/%.metallib,air_arguments \
 	air_arguments_old air_arguments_11 oracle_reflection oracle_overlap oracle_fnreflect \
 	stage_attributes predicated_arguments undecided_locations stitchable stitch_constants patch \
-	stage_in_oracle)
+	stage_in_oracle oracle_bundle_ds)
 
 test: $(SER_TESTBIN) $(AIR_TESTBIN) $(SHELL_TESTBIN) $(TEST_LIBS) $(INHERIT_TESTBIN) \
 	$(MEMBERS_TESTBIN) $(TOOLS_TESTBIN) $(VIDEO_TESTBIN) $(VIDEO_H265_TESTBIN) $(VIDEO_DRIVER_TESTBIN) \
@@ -333,6 +333,7 @@ test: $(SER_TESTBIN) $(AIR_TESTBIN) $(SHELL_TESTBIN) $(TEST_LIBS) $(INHERIT_TEST
 		RGFX_STAGE_ATTRIBUTES_SRC=tests/stage_attributes.metal \
 		RGFX_PREDICATED_ARGUMENTS=$(BUILD)/predicated_arguments.metallib \
 		RGFX_UNDECIDED_LOCATIONS=$(BUILD)/undecided_locations.metallib \
+		RGFX_ORACLE_BUNDLE_DS=$(ORACLE_BUNDLE_DS_LIB) \
 		RGFX_ORACLE_FNREFLECT_SRC=tools/oracle/oracle_fnreflect.metal \
 		arch -$(ARCH) $(SHELL_TESTBIN)
 	arch -$(ARCH) $(INHERIT_TESTBIN) $(BUNDLEBIN)

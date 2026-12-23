@@ -11277,6 +11277,50 @@ void test_overlapping_arguments_refused_as_metal()
 	CHECK(refused > 0);
 }
 
+// An argument buffer's depth/stencil state (tools/oracle/oracle_bundle_ds.metal, whose language is
+// the first to have one) is reflected as a plain binding of its own type, 36, and a member of its
+// data type, as the M3 Max answers (pipeline_reflection_check's c_ab_depth, macOS 27.0.1). Before,
+// the kernel's pipeline had no reflection.
+void test_depth_stencil_member_reflected()
+{
+	auto ask = [](id object, NSString *member) -> id {
+		return ((id (*)(id, SEL))objc_msgSend)(object, NSSelectorFromString(member));
+	};
+	auto number = [](id object, NSString *member) {
+		return ((NSUInteger(*)(id, SEL))objc_msgSend)(object, NSSelectorFromString(member));
+	};
+	Fixture fx(0x20000); // the library's bytes fit
+	const char *path = getenv("RGFX_ORACLE_BUNDLE_DS");
+	CHECK(path != nullptr);
+	if (path == nullptr)
+		return;
+	NSData *bytes = [NSData dataWithContentsOfFile:@(path)];
+	CHECK(bytes.length > 0);
+	uint32_t status = 0;
+	RgfxLibrary *lib = [RgfxLibrary libraryWithData:bytes.bytes
+	                                         length:bytes.length
+	                                            key:nullptr
+	                                         device:nil
+	                                     serializer:&fx.ser
+	                                         status:&status];
+	CHECK(lib != nil);
+	[lib rgfxSetSource:dispatch_data_create(bytes.bytes, bytes.length, nil, ^{
+		     (void)bytes;
+	     })
+	       shadowMaker:^id<MTLLibrary>(dispatch_data_t) {
+		       return nil;
+	       }];
+	id reflection = RgfxComputePipelineReflectionOf([lib newFunctionWithName:@"div_ds"], nil,
+	                                                MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo);
+	NSArray *held = [ask([ask(reflection, @"bindings") firstObject], @"bufferStructType") members];
+	CHECK(held.count == 2);
+	if (held.count != 2)
+		return;
+	CHECK([held[0] dataType] == MTLDataTypeDepthStencilState && [held[1] dataType] == MTLDataTypePointer);
+	id state = ask(held[0], @"indirectArgumentType");
+	CHECK(number(state, @"type") == 36 && number(state, @"index") == 0);
+}
+
 // What making a function of tests/undecided_locations.metal answers, for each of the oracle probe's
 // takings: values that lack the constants its arguments' binding indices read, set them, put two
 // arguments at one location, or mix those; values set by name, by index and in a descriptor. Each
@@ -26918,6 +26962,7 @@ int main(int argc, char **argv)
 		test_function_stage_attributes_from_the_shadow();
 		test_imageblock_sample_length_on_apple_gpus_alone();
 		test_overlapping_arguments_refused_as_metal();
+		test_depth_stencil_member_reflected();
 		test_undecided_locations_refused_as_metal();
 		test_function_constants_make_follows_no_body();
 		test_stitched_library_over_shadows();

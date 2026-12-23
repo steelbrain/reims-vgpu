@@ -501,11 +501,12 @@ bool textureType(const std::string &name, NSUInteger &type, NSUInteger &dataType
 	        dataType == MTLDataTypeULong);
 }
 
-// The binding type of a function table, an acceleration structure, an indirect command buffer or a
-// pipeline state the AIR names `kind`, and an argument buffer member's data type of one; false for
-// another kind (measured: k_tables, f_tables and k_ab_tables, both x86 Macs; the AMD Radeon Pro
-// 5300M makes no render pipeline of a fragment function of either; k_ab_render_commands and
-// k_ab_compute_commands, the M3 Max, whose binding types have no name in Metal's headers).
+// The binding type of a function table, an acceleration structure, an indirect command buffer, a
+// pipeline state or a depth/stencil state the AIR names `kind`, and an argument buffer member's data
+// type of one; false for another kind (measured: k_tables, f_tables and k_ab_tables, both x86 Macs;
+// the AMD Radeon Pro 5300M makes no render pipeline of a fragment function of either;
+// k_ab_render_commands, k_ab_compute_commands and oracle_bundle_ds.metal's div_ds, the M3 Max, whose
+// binding types have no name in Metal's headers).
 bool tableType(const std::string &kind, NSUInteger *binding = nullptr, NSUInteger *dataType = nullptr)
 {
 	static const struct {
@@ -523,6 +524,7 @@ bool tableType(const std::string &kind, NSUInteger *binding = nullptr, NSUIntege
 	    {"air.render_pipeline_state", static_cast<MTLBindingType>(19), MTLDataTypeRenderPipeline},
 	    {"air.compute_pipeline_state", static_cast<MTLBindingType>(20), MTLDataTypeComputePipeline},
 	    {"air.command_buffer", static_cast<MTLBindingType>(21), MTLDataTypeIndirectCommandBuffer},
+	    {"air.depth_stencil_state", static_cast<MTLBindingType>(36), MTLDataTypeDepthStencilState},
 	};
 	for (const auto &t : kTables) {
 		if (kind == t.kind) {
