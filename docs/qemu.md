@@ -448,7 +448,8 @@ is its transport:
   and loads its state through `rvg_graphics_device_snapshot_save` and
   `rvg_graphics_device_snapshot_load`, and quiesces the device from a
   migration's setup to its end or failure; a quiesce whose device work under
-  way has not ended after 5 s fails the migration there. A save carries what
+  way has not ended after 5 s, or whose compiles have not after 10 s, fails
+  the migration there, and the VM goes on. A save carries what
   makes the guest's GPU objects again: the create message of each, kept with
   the object, each library's bytes once, each texture's contents, and the
   bytes of the blocks that hold the rest. The library refuses the save while

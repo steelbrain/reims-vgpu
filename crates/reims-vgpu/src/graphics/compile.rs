@@ -255,6 +255,10 @@ const RENDER_MOST: u64 = 320 << 20;
 /// How long a read of the host's free memory answers for: a read walks the guest's RAM's pages.
 const ROOM_FOR: Duration = Duration::from_secs(1);
 
+/// How often a bounded wait for the pool to empty ([`CompilePool::wait_idle_within`]) reads the
+/// clock, which is the platform's and not the one its condition waits on.
+const IDLE_LOOK: Duration = Duration::from_millis(10);
+
 /// The counts line's code for the times the compute creates waiting were held back for the host's
 /// free memory. No degradation.
 const HELD_FOR_ROOM: &str = "compute-creates-held-for-memory";
@@ -607,6 +611,11 @@ impl PoolState {
     /// The compiles waiting.
     fn waiting(&self) -> usize {
         self.queues.values().map(ContextQueue::len).sum()
+    }
+
+    /// The compiles the threads run.
+    fn jobs_running(&self) -> usize {
+        self.running.values().map(|of| of.compiles).sum::<usize>() + self.prepasses_running
     }
 
     /// No queue has a job left and the last job taken has ended.
@@ -1063,12 +1072,27 @@ impl CompilePool {
         self.close();
     }
 
-    /// Waits until all queued and running compile jobs have finished.
+    /// Waits until all queued and running compile jobs have finished (tests only).
+    #[cfg(test)]
     pub(crate) fn wait_idle(&self) {
         let mut state = self.shared.state.lock();
         while !state.idle() {
             self.shared.idle.wait(&mut state);
         }
+    }
+
+    /// Waits until every compile queued or running has ended, `within` at most on the platform's
+    /// clock. Err: how many had not.
+    pub(crate) fn wait_idle_within(&self, within: Duration) -> Result<(), usize> {
+        let from = self.now();
+        let mut state = self.shared.state.lock();
+        while !state.idle() {
+            if self.now().saturating_duration_since(from) >= within {
+                return Err(state.waiting() + state.jobs_running());
+            }
+            self.shared.idle.wait_for(&mut state, IDLE_LOOK);
+        }
+        Ok(())
     }
 
     /// Ends the threads once nothing waits; later compiles run where they are handed over.
@@ -1147,7 +1171,7 @@ fn in_flight_text(of: CompileOf, what: &str) -> String {
 
 /// A compile a thread took ([`run`]), running until this drops, its job returned or unwound: it
 /// counts as ended then, so the threads take what either limit held back, and a wait for the
-/// pool's idle ([`CompilePool::wait_idle`]) ends.
+/// pool's idle ([`CompilePool::wait_idle_within`]) ends.
 struct Taken<'a> {
     shared: &'a Shared,
     of: CompileOf,

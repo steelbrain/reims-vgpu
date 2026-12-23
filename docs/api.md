@@ -140,8 +140,9 @@ hot-unplug, and their RAM is a shared mapping, which KSM does not merge.
   `rvg_graphics_device_quiesce` and `rvg_graphics_device_snapshot_save` waits for the
   device's threads: the release waits for them at most 5 s, the quiesce at most its bound ("The
   process's exit"), a reset for its queue walks within 30 s, and the device's quiesce and save
-  for the guest's work under way to end, at most 5 s, then refused (section 4). A STATUS write of 0
-  and `rvg_graphics_device_reset` wait for the command the device's control thread is taking, and for a
+  for the guest's work under way to end, at most 5 s, and its compiles, at most 10 s, then refused
+  (section 4). A STATUS write of 0 and `rvg_graphics_device_reset` wait for the command the device's
+  control thread is taking, and for a
   take of a queue's ring or a post onto one under way, none of which waits for anything of the
   host's. Then they wait, within 30 s, for each walk of a queue's command buffer begun before them
   to end, its work committed, on the device's threads, which call back nothing but
@@ -673,7 +674,7 @@ its own, so what Metal autoreleased on the host's thread goes before it returns.
 | `rvg_graphics_device_scanouts_open` | never | nothing |
 | `rvg_graphics_device_set_display_connected` | never | nothing: a window it opens or closes does so on the windows' own thread |
 | `rvg_graphics_device_snapshot_check` | never | the locks of the state it reads: the guest's contexts' object tables, the surface views', the Shared pool's and the Private blocks' |
-| `rvg_graphics_device_quiesce` | `raise_interrupt`, on the calling thread, for an answer it posts as it takes what the guest has published | the guest's work under way on the device's threads, and room on the completion rings for what it posts, 5 s at most, then refused; the Shared pool's takes, 5 s at most, then refused; the compiles and the device's workers, until they end; the GPU's work, 5 s at most, then refused; the answers and completions the device still owes the guest, 1 s at most, then refused; the surface caches' writes into the guest's memory, until they end, then the GPU's work and the rings' room again |
+| `rvg_graphics_device_quiesce` | `raise_interrupt`, on the calling thread, for an answer it posts as it takes what the guest has published | the guest's work under way on the device's threads, and room on the completion rings for what it posts, 5 s at most, then refused; the Shared pool's takes, 5 s at most, then refused; the compiles, 10 s at most, then refused; the device's workers, until they end; the GPU's work, 5 s at most, then refused; the answers and completions the device still owes the guest, 1 s at most, then refused; the surface caches' writes into the guest's memory, until they end, then the GPU's work and the rings' room again |
 | `rvg_graphics_device_unquiesce` | never | nothing |
 | `rvg_graphics_device_snapshot_save` | as `rvg_graphics_device_quiesce`, then `write` for the snapshot's bytes, on the calling thread | as `rvg_graphics_device_quiesce`, then the Private blocks' takes, 5 s at most, then refused, and the GPU's reads of the blocks' bytes and values |
 | `rvg_graphics_device_snapshot_load` | `read` for the snapshot's bytes, `pool_add`, on the calling thread, for each pool piece it takes again, and `route_doorbell` and `route_doorbell_page` there, routing the command queues it makes again | the GPU's work, 5 s at most, then refused |

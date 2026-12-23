@@ -1445,15 +1445,15 @@ RvgStatus rvg_graphics_device_snapshot_check(const RvgGraphicsDevice *device,
 // displays raise no VBLANK; what the guest has published by then is taken and carried out,
 // on the calling thread and the device's, so the call may call `raise_interrupt` on the
 // calling thread for an answer it posts there. It then waits for the device's work under way
-// (5 s at most), the guest's Shared pool's takes (5 s at most), its compiles and workers, and
-// the GPU's work, and writes the surface caches the GPU holds back into the guest's memory. The
-// device stays stopped until [`rvg_graphics_device_unquiesce`]. Refusals:
+// (5 s at most), the guest's Shared pool's takes (5 s at most), its compiles (10 s at most) and
+// workers, and the GPU's work, and writes the surface caches the GPU holds back into the guest's
+// memory. The device stays stopped until [`rvg_graphics_device_unquiesce`]. Refusals:
 // RVG_ERR_HOST_RESOURCES, the device left running if it was, where the device's work under way
 // has not ended after 5 s (a callback of the device's may wait for a lock the host holds around
 // this call, as QEMU's `route_doorbell` waits for the BQL), a completion ring of the guest's has
 // had no room for the device's answers by then, the pool's takes or the GPU's work are still busy
-// after 5 s, the guest still waits for an answer or a completion of the device's 1 s after that, or
-// a surface cache could not be written back.
+// after 5 s, a pipeline is still being compiled after 10 s, the guest still waits for an answer or
+// a completion of the device's 1 s after that, or a surface cache could not be written back.
 //
 // `why`, where it is not NULL, takes the reason of a refusal in words, for the host to show its
 // user: UTF-8 with a NUL, as much of it as fits `why_length` bytes and RVG_WHY_LENGTH. It is for
@@ -1484,13 +1484,13 @@ RvgStatus rvg_graphics_device_unquiesce(RvgGraphicsDevice *device);
 // the guest holds a GPU object or an IOSurface a load could not make again as the guest holds it,
 // or a library it has not sent whole; where the GPU or its driver gives no block of memory again
 // at its GPU address, or a pool piece or Private block has no capture of its block, which a load
-// could not take again there; where the device's work under way has not ended, or the pool's or the
-// Private blocks' takes are still busy, after 5 s, or the guest still waits for an answer or a
-// completion of the device's 1 s after that, which no snapshot carries; where a read of the GPU's
-// memory or values is refused; and where `write` returns false; RVG_ERR_GPU where a read of the
-// GPU's memory ends in an error. [`rvg_graphics_device_snapshot_check`] gives the refusals of the
-// guest's state without stopping the device. A refusal's reason is written to `why`, as
-// [`rvg_graphics_device_quiesce`] says.
+// could not take again there; where the device's work under way has not ended, or the pool's or
+// the Private blocks' takes are still busy, after 5 s, or a pipeline is still being compiled after
+// 10 s, or the guest still waits for an answer or a completion of the device's 1 s after that,
+// which no snapshot carries; where a read of the GPU's memory or values is refused; and where
+// `write` returns false; RVG_ERR_GPU where a read of the GPU's memory ends in an error.
+// [`rvg_graphics_device_snapshot_check`] gives the refusals of the guest's state without stopping
+// the device. A refusal's reason is written to `why`, as [`rvg_graphics_device_quiesce`] says.
 //
 // # Safety
 // `device` is NULL or a live graphics device handle; `write` is NULL or a function that takes

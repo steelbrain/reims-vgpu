@@ -377,6 +377,52 @@ fn a_quiesce_is_refused_while_a_make_is_held_for_its_stage() {
     device.unquiesce();
 }
 
+/// A quiesce while a pipeline is being compiled on the compile pool waits 10 s for it on the
+/// platform's clock, then is refused, with an error line that says how many are, and leaves the
+/// device running: the user saves again later. Once the compile has ended the device quiesces
+#[test]
+fn a_quiesce_is_refused_while_a_compile_outlasts_its_bound() {
+    use reims_vgpu_vulkan::core::testkit::impls::resource::FINISH;
+
+    let (device, platform, mut guest, _ring) = with_states(&[]);
+    let world = platform.world();
+    let held = HeldCall::new();
+    world.script.push(FINISH, Step::Hold(held.clone()));
+    guest.send(
+        &device,
+        compute_pipeline_create(obj(CONTEXT, 11), obj(CONTEXT, 10)),
+    );
+    guest.event_unstored().expect("the create's reply");
+    assert!(
+        held.reached(Duration::from_secs(60)),
+        "the make was never finished"
+    );
+    let ended = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            // The quiesce reads its clock from where it begins, a moment not told here.
+            while !ended.load(Ordering::SeqCst) {
+                platform.virtual_clock().advance(Duration::from_secs(1));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let (refused, lines) = with_error_lines(|| kind(device.quiesce()));
+        ended.store(true, Ordering::SeqCst);
+        assert_eq!(refused, Err(Error::HostResources));
+        let said = "1 pipeline(s) of the VM's apps are still being compiled after 10 s; try again";
+        assert_eq!(
+            lines.iter().filter(|line| line.contains(said)).count(),
+            1,
+            "{lines:?}"
+        );
+    });
+    assert!(!device.device.is_quiesced());
+    held.open();
+    assert_eq!(kind(device.quiesce()), Ok(()));
+    assert!(!state_11_pending(&device), "the state is stored");
+    device.unquiesce();
+}
+
 /// A compute state's make whose stage's fill ends `end`, failed or breached, is answered its
 /// first refusal at the fill's end, and made no more; a command buffer that names the state
 /// meanwhile then runs with it refused, its dispatch dropped, and fails with Metal's

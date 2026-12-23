@@ -743,6 +743,10 @@ pub const LET_GO_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 /// while the VM is stopped.
 pub(crate) const GPU_IDLE_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long a snapshot's save, and a quiesce for one, waits for the pipelines being compiled before
+/// it is refused. A cold compile can take a minute, and the VM's picture stands still meanwhile.
+const COMPILES_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// How long a save waits, once the GPU's work has ended, for what the device still owes the guest
 /// ([`GraphicsDevice::answers_given`]): the work of the threads that give it, and no more.
 const ANSWERS_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
@@ -2036,7 +2040,16 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         let Some(control) = control else {
             return Ok(());
         };
-        control.pool.wait_idle();
+        (control.pool.wait_idle_within(COMPILES_WITHIN)).map_err(|compiles| {
+            Refused::save(
+                Error::HostResources,
+                format!(
+                    "{compiles} pipeline(s) of the VM's apps are still being compiled after {} s; \
+                     try again",
+                    COMPILES_WITHIN.as_secs()
+                ),
+            )
+        })?;
         control.icb_worker.flush();
         let decoder = control.decoder();
         decoder.flush_workers();
@@ -2127,9 +2140,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// drains pending compiles and workers, flushes dirty device-cached IOSurfaces back to Guest
     /// RAM, and waits for GPU idle. Fails (HostResources), with an error line, where the
     /// device's work under way, ring 0's take and its lanes' jobs, has not ended after 5 s, the
-    /// pool's takes are still busy after 5 s, the platform refused a surface's flush, the GPU's
-    /// work has not ended after 5 s, or the guest still waits for an answer or a completion a
-    /// second after that ([`Self::answers_given`]), leaving the device's quiesce as it found it.
+    /// pool's takes are still busy after 5 s, a pipeline is still being compiled after 10 s
+    /// ([`COMPILES_WITHIN`]), the platform refused a surface's flush, the GPU's work has not ended
+    /// after 5 s, or the guest still waits for an answer or a completion a second after that
+    /// ([`Self::answers_given`]), leaving the device's quiesce as it found it.
     /// From here to [`Self::unquiesce`] the windows end no VM: a close says that it is being saved
     /// ([`reims_vgpu_window::vm_saving`]).
     pub fn quiesce(&self) -> Result<(), Refused> {
