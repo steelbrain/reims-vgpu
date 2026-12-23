@@ -4553,7 +4553,15 @@ waits for one is not held. A buffer with a pass the
 platform makes no encoder of (on the Vulkan platform, a pass its runtime
 refuses, as a resolve it builds none of, which it counts): the pass is skipped
 whole, its ops dropped up to its end, as a Metal app's sends to a nil encoder
-do nothing and fail no command buffer. Where there is no stand-in (a message
+do nothing and fail no command buffer. A blit or compute command the platform
+refuses for a reason that is not Metal's (on the Vulkan platform, what its
+runtime does not build, a rule or limit of the runtime's, the device's, or a
+failed Vulkan call, as `generateMipmapsForTexture:` of an sRGB view of a texture
+of another format) records nothing, and the buffer completes with
+`RGFX_CB_INTERNAL` (`MTLCommandBufferErrorInternal`), as an app that waits for it
+would else take what the command was to write for written; the commands after it
+run. A command Metal itself refuses, a buffer offset set on an empty slot and a
+refused draw are counted alone, and fail nothing. Where there is no stand-in (a message
 too short to name its queue, a queue the process does not hold), the error
 status is posted at once. Nothing in
 this lane ends the offending context or its process on malformed input. The

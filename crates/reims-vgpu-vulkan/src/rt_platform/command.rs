@@ -93,11 +93,10 @@
 //!   One its caller failed for a deferred buffer's memory rt refused
 //!   (`CommandBuffer::fail_out_of_memory`, `super::buffer`'s "Deferred memory") ends with
 //!   `OutOfMemory` (8) where rt gave it no error of its own: its status, once rt's is completed,
-//!   is an error, and its error, then, that one. One a dispatch of which its stage's fill skipped
-//!   or whose kernel does not compile (`super::compute`, [`Kept::fail_internal`]), or that its
-//!   caller failed for a command it added for itself that rt refused
-//!   (`CommandBuffer::fail_internal`), ends so with `Internal` (1). The first set is the one it
-//!   ends with.
+//!   is an error, and its error, then, that one. One its caller failed for a blit or compute
+//!   command answered as dropped (`super::blit`, [`Stop::answer`]), or for a command it added for
+//!   itself that rt refused (`CommandBuffer::fail_internal`), ends so with `Internal` (1). The
+//!   first set is the one it ends with.
 //! - **Encoders**: blit encoders ([`super::blit`]), compute encoders ([`super::compute`]), of
 //!   the serial dispatch type or the descriptor's (another value is Metal's refusal, nil), and
 //!   render encoders ([`super::render`]) of the pass the descriptor keeps
@@ -1111,10 +1110,9 @@ type KeptObjects = HashMap<ObjId, Box<dyn Send>, KeyBuild>;
 
 /// The code of Metal's error a command buffer was failed with, 0 for none, the first set kept: by
 /// its caller for a deferred buffer's memory rt refused (`CommandBuffer::fail_out_of_memory`) or
-/// for a command it added for itself that rt refused (`CommandBuffer::fail_internal`), by a
-/// dispatch of it that its stage's fill skipped or whose kernel does not compile
-/// ([`Kept::fail_internal`]), or by an encoder or a command of it rt refused for want of memory
-/// ([`Kept::refused`]) (the module's docs, "What a completed handler learns").
+/// for a command dropped or refused (`CommandBuffer::fail_internal`), or by an encoder or a command
+/// of it rt refused for want of memory ([`Kept::refused`]) (the module's docs, "What a completed
+/// handler learns").
 #[derive(Clone, Default)]
 struct Failed(Arc<AtomicI64>);
 
@@ -1174,23 +1172,13 @@ impl Kept {
         self.4.texture(texture, writes);
     }
 
-    /// Fails the command buffer with `Internal` (1), unless it was failed already: a dispatch of
-    /// it that its stage's fill skipped, or whose kernel does not compile (`super::compute`; the
-    /// module's docs, "What a completed handler learns").
-    pub fn fail_internal(&self) {
-        self.3.fail(ERROR_INTERNAL);
-    }
-
-    /// The code of Metal's error the command buffer was failed with; `None` where it was not.
-    #[cfg(test)]
-    pub(super) fn failed(&self) -> Option<i64> {
-        self.3.code()
-    }
-
     /// Fails the command buffer with `OutOfMemory` (8), unless it was failed already, where rt
     /// refused an encoder or a command of it with `error` for want of the device's or the host's
     /// memory ([`nil_cause`]): the work is not in it, which Metal's guest learns by that error.
-    /// Any other refusal is counted alone, where it is met.
+    /// Any other refusal is counted where it is met; one of a guest's blit or compute command that
+    /// is not Metal's fails its command buffer by the command's answer (`Encoded::DROPPED`), and
+    /// not here, as a command buffer of the host's own may hold the copies of many surfaces, whose
+    /// callers each answer their own refusal.
     pub fn refused(&self, error: &rt::Error) {
         if nil_cause(error) == NilCause::Memory {
             self.3.fail(ERROR_OUT_OF_MEMORY);
@@ -1322,8 +1310,8 @@ fn error_of(made: &rt::CommandBuffer, failure: &Failure, failed: &Failed) -> Opt
              was refused for want of memory"
         }
         _ => {
-            "a dispatch of the command buffer was not made, its kernel's compile having failed, \
-             or a command its caller added for itself was refused"
+            "a blit or compute command of the command buffer, or a command its caller added for \
+             itself, was refused, and its work was not done"
         }
     };
     Some(NsErrorText {
@@ -2918,19 +2906,19 @@ mod tests {
         assert_eq!(past.signaled_value(), 9);
     }
 
-    /// On the GPU the test holds: a command buffer a dispatch of which its stage's fill skipped
-    /// ends with Metal's `MTLCommandBufferErrorInternal` (1) once rt completes it, its status an
-    /// error; the first failure set is the one it ends with, though its caller fails it for a
-    /// deferred buffer's memory after
+    /// On the GPU the test holds: a command buffer its caller failed for a dropped command ends
+    /// with Metal's `MTLCommandBufferErrorInternal` (1) once rt completes it, its status an error;
+    /// the first failure set is the one it ends with, though its caller fails it for a deferred
+    /// buffer's memory after
     #[test]
-    fn a_command_buffer_a_skipped_dispatch_failed_ends_with_internal_on_vulkan() {
+    fn a_command_buffer_a_dropped_command_failed_ends_with_internal_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let on = OnFault::Return;
         let queue = device.new_command_queue().expect("a command queue");
         let made = queue.command_buffer(on).expect("never a raise");
         let made = made.expect("a command buffer");
-        made.kept.fail_internal();
+        made.fail_internal();
         made.fail_out_of_memory();
         assert_eq!(made.commit(on), Ok(()));
         assert_eq!(made.wait_until_completed(on), Ok(()));

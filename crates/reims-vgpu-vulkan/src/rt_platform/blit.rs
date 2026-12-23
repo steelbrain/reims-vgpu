@@ -235,8 +235,36 @@ pub(super) enum Stop {
     Unbuilt(Unbuilt),
     /// rt refused it.
     Rt(rt::Error),
-    /// Counted where it stopped: a dispatch its stage's fill skipped (`super::compute`).
-    Counted,
+    /// A dispatch its stage's fill skipped (`super::compute`), counted where it was skipped.
+    Skipped,
+}
+
+impl Stop {
+    /// What the encode of a blit or compute command it stopped answers: [`Encoded::DROPPED`] where
+    /// the platform has not built the command, its stage's fill skipped it, or rt refused it with
+    /// an error whose basis is not Metal's (`Error::basis`), as `generateMipmapsForTexture:` of a
+    /// format rt makes no levels of (`Gap::MipmapFilter`): the guest's command buffer then fails
+    /// (`Encoded`'s callers), rather than completing without the work. [`Encoded::REFUSED`]
+    /// otherwise: for Metal's refusals; on a device quiesced, whose command buffers end so; and for
+    /// a buffer offset set on an empty slot, where there is no buffer whose offset to change, and
+    /// so no work left out.
+    pub(super) fn answer(&self) -> Encoded {
+        use rt::{Error, Refusal, RefusalBasis};
+        let dropped = match self {
+            Stop::Metal(_) => false,
+            Stop::Unbuilt(_) | Stop::Skipped => true,
+            Stop::Rt(Error::Quiesced | Error::Refused(Refusal::NoBufferAtIndex { .. })) => false,
+            Stop::Rt(error) => !matches!(
+                error.basis(),
+                Some(RefusalBasis::MetalDocumented | RefusalBasis::MetalMeasured)
+            ),
+        };
+        if dropped {
+            Encoded::DROPPED
+        } else {
+            Encoded::REFUSED
+        }
+    }
 }
 
 impl From<rt::Error> for Stop {
@@ -892,7 +920,7 @@ pub(super) fn report(sel: &'static str, stopped: Stop) {
             Stop::Metal(what) => (*what).to_owned(),
             Stop::Unbuilt(_) => "unbuilt".to_owned(),
             Stop::Rt(error) => format!("{error:?}"),
-            Stop::Counted => "counted".to_owned(),
+            Stop::Skipped => "skipped".to_owned(),
         };
         reported.push((sel, why));
     });
@@ -902,14 +930,15 @@ pub(super) fn report(sel: &'static str, stopped: Stop) {
         Stop::Rt(error) => {
             rt_refused(sel, &error);
         }
-        Stop::Counted => {}
+        Stop::Skipped => {}
     }
 }
 
 impl BlitEncoder<RtPlatform> for RtObj<RtBlitEncoder> {
     /// rt's command (the module's docs); `endEncoding` ends rt's encoder. A command after it is
     /// Metal's refusal, counted. Answers whether rt recorded it: refused where it stopped, at
-    /// Metal's refusal, an unbuilt piece or rt's own, each counted ([`report`]).
+    /// Metal's refusal, an unbuilt piece or rt's own, each counted ([`report`]), as its stop
+    /// answers ([`Stop::answer`]).
     fn encode(&self, on: OnFault, cmd: BlitCmd<'_, RtPlatform>) -> RaiseResult<Encoded> {
         recorded!(
             crate::recorder::rec_call!(@cmd self, cmd),
@@ -936,8 +965,9 @@ impl BlitEncoder<RtPlatform> for RtObj<RtBlitEncoder> {
                     return Ok(Encoded::RECORDED);
                 };
                 self.kept.stopped(&stop);
+                let answer = stop.answer();
                 report(sel, stop);
-                Ok(Encoded::REFUSED)
+                Ok(answer)
             }
         )
     }
@@ -1007,6 +1037,38 @@ mod tests {
         };
         let ranges = buffer_image_ranges(&desc, size, layout, option)?;
         Some(ranges.map(|bytes| (bytes.start, bytes.end)).collect())
+    }
+
+    /// A command the platform or rt stops for a reason that is not Metal's is answered as dropped,
+    /// which fails a guest's command buffer: a piece not built, a dispatch its stage's fill
+    /// skipped, a gap, a rule or a limit of rt's, the device's, a failed Vulkan call. Metal's own
+    /// refusals are not, nor is a quiesced device's, or an offset set on an empty slot.
+    #[test]
+    fn a_command_stopped_for_no_reason_of_metal_s_is_dropped() {
+        use rt::{Error, Gap, Limit, Refusal};
+        let pixel_format = rt::PixelFormat::BGRA8UnormSRGB;
+        for stop in [
+            Stop::Unbuilt(Unbuilt::Blit),
+            Stop::Skipped,
+            Stop::Rt(Error::Unsupported(Gap::MipmapFilter { pixel_format })),
+            Stop::Rt(Error::Refused(Refusal::TextureBufferNotOverBuffer)),
+            Stop::Rt(Error::Limit(Limit::NoSyncFile)),
+            Stop::Rt(Error::Vulkan {
+                call: "vkCreateImageView",
+                result: ash::vk::Result::ERROR_UNKNOWN,
+            }),
+        ] {
+            assert_eq!(stop.answer(), Encoded::DROPPED);
+        }
+        for stop in [
+            NIL,
+            Stop::Rt(Error::Refused(Refusal::MipmapFormat { pixel_format })),
+            Stop::Rt(Error::Refused(Refusal::EmptyBuffer)),
+            Stop::Rt(Error::Refused(Refusal::NoBufferAtIndex { index: 0 })),
+            Stop::Rt(Error::Quiesced),
+        ] {
+            assert_eq!(stop.answer(), Encoded::REFUSED);
+        }
     }
 
     /// A 1D copy of height 0 is one row, as Metal reads a 1D texture's height of 0 as 1; a 2D

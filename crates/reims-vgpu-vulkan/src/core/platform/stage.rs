@@ -456,9 +456,9 @@ pub struct Refused<E> {
 /// whose compile is not in the store (`stage_of` names the stage), the wait for that stage's fill
 /// ([`StageFills::fill`]), then, where the fill filled the store, `attempt` once more, whose
 /// answer stands: where that refuses for the stage too, the store never answers its compile, and
-/// the stage is not filled again ([`StageFills::fill_since`]). Otherwise the first refusal stands: after a breach, a failed or a cancelled
-/// fill, and at once for a stage whose fill's end is kept. A refusal says how the fill ended
-/// ([`Refused`]).
+/// the stage is not filled again ([`StageFills::fill_since`]). Otherwise the first refusal stands:
+/// after a breach, a failed or a cancelled fill, and at once for a stage whose fill's end is kept.
+/// A refusal says how the fill ended ([`Refused`]).
 pub fn held<K, T, E>(
     fills: &StageFills<K>,
     mut attempt: impl FnMut() -> Result<T, E>,

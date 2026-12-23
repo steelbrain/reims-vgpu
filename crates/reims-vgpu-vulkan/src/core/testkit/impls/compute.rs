@@ -7,7 +7,7 @@ use super::super::calllog::Arg;
 use super::super::objects::{Fk, Model, kind};
 use super::super::platform::FakePlatform;
 use super::super::stand_in::Change;
-use super::encoders::{Sent, answered};
+use super::encoders::{Sent, answered, scripted};
 use super::res_ids;
 use crate::core::platform::compute::*;
 use crate::core::platform::stage::{FillEnd, held};
@@ -22,7 +22,8 @@ const SKIPPED: &str = "a dispatch of it was skipped: its stage's fill failed or 
 impl Fk<kind::ComputeEncoder> {
     /// A compute command: logged, with the script's death or raise answered as [`Fk::act`]
     /// answers them; refused, recording nothing, where the script answers nil for it
-    /// ([`Step::Nil`], the platform's refusal of the command), else recorded.
+    /// ([`Step::Nil`], the platform's refusal of the command), as an [`Encoded`] the script
+    /// answers with says, else recorded.
     fn compute_act(
         &self,
         policy: Policy,
@@ -31,17 +32,13 @@ impl Fk<kind::ComputeEncoder> {
     ) -> RaiseResult<Encoded> {
         let step = self.call(sel, args);
         step.throws(policy, sel)?;
-        Ok(if step.is_nil() {
-            Encoded::REFUSED
-        } else {
-            Encoded::RECORDED
-        })
+        Ok(scripted(&step))
     }
 
     /// A dispatch, logged: the script's outcome, as [`Self::compute_act`]'s. One refused for a
     /// stage ([`Step::Stage`]) waits for the stage's fill and is made once more after the fill
     /// filled the store, as the rt platform's dispatch ([`held`]); otherwise it is answered as
-    /// refused, encoding nothing
+    /// dropped, encoding nothing
     /// ([`FakeStages::refused`](crate::core::testkit::stages::FakeStages::refused)), and after a
     /// fill that failed or breached its command buffer fails, as the rt platform's
     /// ([`Self::fail_its_command_buffer`]). One the encoder refuses (`refused`,
@@ -51,11 +48,7 @@ impl Fk<kind::ComputeEncoder> {
             Step::Stage(stage) if !refused => stage,
             step => {
                 step.throws(Policy::Caught, sel)?;
-                return Ok(if step.is_nil() {
-                    Encoded::REFUSED
-                } else {
-                    Encoded::RECORDED
-                });
+                return Ok(scripted(&step));
             }
         };
         let stages = self.world().stages();
@@ -70,7 +63,7 @@ impl Fk<kind::ComputeEncoder> {
             if let Some(FillEnd::Failed | FillEnd::Breached) = refused.fill {
                 self.fail_its_command_buffer();
             }
-            return Ok(Encoded::REFUSED);
+            return Ok(Encoded::DROPPED);
         }
         Ok(Encoded::RECORDED)
     }

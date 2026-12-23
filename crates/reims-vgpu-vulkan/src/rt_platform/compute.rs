@@ -60,14 +60,14 @@
 //!   not in its store, counted (`super::stage`, `UNFILLED_AT_DISPATCH`), the dispatch waits for
 //!   that stage's fill ([`held`]) and is made once more after the fill filled the store. After a
 //!   fill that failed or breached it is skipped, encoding nothing, counted under its end's code
-//!   (`super::stage::skipped`), and its command buffer fails with Metal's `Internal` (1)
-//!   ([`Kept::fail_internal`]); after a cancelled fill it is rt's refusal.
-//! - **A dispatch whose kernel does not compile fails its command buffer** the same way, with
-//!   `Internal` (1), beside rt's refusal, which counts it ([`uncompiled`]): one of a stage whose
-//!   breach rt keeps, which it refuses with no fill asked, one refused again after its stage's fill
-//!   filled the store, and one the driver failed a call of, its pipeline's compile among them.
-//!   Metal compiles any kernel it made a state of, so the guest expects such work done unless its
-//!   command buffer says otherwise.
+//!   (`super::stage::skipped`); after a cancelled fill it is rt's refusal.
+//! - **A command refused for a reason that is not Metal's fails its command buffer** with Metal's
+//!   `Internal` (1): it is answered as dropped ([`Stop::answer`]), on which its caller fails the
+//!   guest's command buffer. A dispatch whose kernel does not compile is one, each time: Metal
+//!   compiles any kernel it made a state of, so the guest expects such work done unless its
+//!   command buffer says otherwise. It is skipped where its stage's fill breached, refused at once
+//!   with no fill asked where rt keeps the breach, or refused by the driver, its pipeline's
+//!   compile among the calls it may fail.
 //!
 //! A command rt refuses encodes nothing, counted under the refusal's kind; in a list, the entries
 //! before the refused one are bound. The first line of each kind of rt's refusals of a dispatch,
@@ -82,9 +82,8 @@ use metal2vulkan_runtime as rt;
 
 use crate::core::platform::blit::ResourceRef;
 use crate::core::platform::compute::{ComputeCmd, ComputeEncoder};
-use crate::core::platform::stage::{FillEnd, Refused, StageFills, held};
+use crate::core::platform::stage::{Refused, StageFills, held};
 use crate::core::platform::types::{MtlSize, NsRange};
-use crate::core::platform::values::NilCause;
 use crate::core::platform::{Encoded, Handle, ObjId, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::sync::Mutex;
@@ -96,7 +95,7 @@ use super::copied::Used;
 use super::diag::{FunctionName, Use};
 use super::fault::{EncoderKind, EncoderNames, Naming};
 use super::stage::{StageKey, skipped, unfilled_at_dispatch};
-use super::unbuilt::{naming_functions, nil_cause};
+use super::unbuilt::naming_functions;
 use super::{RtObj, RtPlatform};
 
 /// An index, a length or a size past rt's 32 bits.
@@ -128,35 +127,16 @@ pub(super) fn fold_dispatches() {
     crate::answer::count_measure_by(DISPATCHES_INDIRECT_CODE, indirect);
 }
 
-/// A dispatch at `sel` that [`held`] did not make, `refused`, of the command buffer `kept` is of:
-/// skipped where its stage's fill failed or breached ([`skipped`]), otherwise rt's refusal. Its
-/// command buffer fails with `Internal` (1) ([`Kept::fail_internal`]) where it is skipped, and
-/// where rt's refusal is of a kernel that does not compile ([`uncompiled`]).
-fn unmade(kept: &Kept, sel: &'static str, refused: Refused<rt::Error>) -> Stop {
+/// A dispatch at `sel` that [`held`] did not make, `refused`: skipped where its stage's fill failed
+/// or breached ([`skipped`]), otherwise rt's refusal. [`Stop::answer`] says which fail its command
+/// buffer.
+fn unmade(sel: &'static str, refused: Refused<rt::Error>) -> Stop {
     if let Some(end) = refused.fill
         && skipped(sel, end)
     {
-        kept.fail_internal();
-        return Stop::Counted;
-    }
-    if uncompiled(&refused) {
-        kept.fail_internal();
+        return Stop::Skipped;
     }
     Stop::Rt(refused.error)
-}
-
-/// Whether rt refused a dispatch, `refused`, for a kernel that does not compile, or the driver
-/// failed a call of it: a stage past rt's bound that rt keeps a breach of, or no helper can fill
-/// (`Gap::StageSize`); any refusal left after the stage's fill filled the store; or a Vulkan call
-/// that failed (`Error::Vulkan`). Not where memory ran out ([`nil_cause`]), which fails the
-/// command buffer with `OutOfMemory` (8) ([`Kept::refused`]).
-fn uncompiled(refused: &Refused<rt::Error>) -> bool {
-    nil_cause(&refused.error) != NilCause::Memory
-        && (refused.fill == Some(FillEnd::Filled)
-            || matches!(
-                refused.error,
-                rt::Error::Unsupported(rt::Gap::StageSize { .. }) | rt::Error::Vulkan { .. }
-            ))
 }
 
 /// `id<MTLComputeCommandEncoder>` on metal2vulkan-runtime.
@@ -235,7 +215,7 @@ impl RtComputeEncoder {
                 let threads = size(threads_per_threadgroup)?;
                 let dispatch = || e.dispatch_threadgroups(groups, threads);
                 held(&self.fills, dispatch, unfilled_at_dispatch)
-                    .map_err(|refused| unmade(&self.kept, sel, refused))?;
+                    .map_err(|refused| unmade(sel, refused))?;
                 DIRECT_DISPATCHES.fetch_add(1, Ordering::Relaxed);
             }
             ComputeCmd::DispatchThreadgroupsIndirect {
@@ -250,7 +230,7 @@ impl RtComputeEncoder {
                 let dispatch =
                     || e.dispatch_threadgroups_with_indirect_buffer(buffer.rt(), offset, threads);
                 held(&self.fills, dispatch, unfilled_at_dispatch)
-                    .map_err(|refused| unmade(&self.kept, sel, refused))?;
+                    .map_err(|refused| unmade(sel, refused))?;
                 INDIRECT_DISPATCHES.fetch_add(1, Ordering::Relaxed);
             }
             ComputeCmd::DispatchThreads {
@@ -262,7 +242,7 @@ impl RtComputeEncoder {
                 let threads = size(threads_per_threadgroup)?;
                 let dispatch = || e.dispatch_threads(grid, threads);
                 held(&self.fills, dispatch, unfilled_at_dispatch)
-                    .map_err(|refused| unmade(&self.kept, sel, refused))?;
+                    .map_err(|refused| unmade(sel, refused))?;
                 DIRECT_DISPATCHES.fetch_add(1, Ordering::Relaxed);
             }
             ComputeCmd::EndEncoding => {}
@@ -571,7 +551,7 @@ pub(super) fn note_declared(
 impl RtObj<RtComputeEncoder> {
     /// `cmd` on rt's encoder (the module's docs); `endEncoding` ends rt's encoder. Whether rt
     /// recorded it: refused where it stopped, at Metal's refusal, an unbuilt piece or rt's own,
-    /// each counted ([`report`]).
+    /// each counted ([`report`]), as its stop answers ([`Stop::answer`]).
     fn send(&self, cmd: ComputeCmd<'_, RtPlatform>) -> Encoded {
         let sel = cmd.selector();
         let ending = matches!(cmd, ComputeCmd::EndEncoding);
@@ -598,8 +578,9 @@ impl RtObj<RtComputeEncoder> {
             return Encoded::RECORDED;
         };
         self.kept.stopped(&stop);
+        let answer = stop.answer();
         naming_functions(functions, || report(sel, stop));
-        Encoded::REFUSED
+        answer
     }
 }
 
@@ -662,39 +643,34 @@ mod tests {
         include_bytes!("../../../../tests/shaders/mutdec_imageblock.metallib");
     const NUMBERED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/numbered_samplers.metallib"));
 
-    /// A stage's breach that rt keeps fails the command buffer of every dispatch of the stage: the
-    /// one whose fill breached, skipped, and one of a later command buffer, which rt refuses with
-    /// no fill asked. So do a refusal left after a fill that filled the store and a compile the
-    /// driver failed; a cancelled fill's refusal, Metal's and one of memory do not fail it so.
+    /// A stage's breach that rt keeps drops every dispatch of the stage, which fails its command
+    /// buffer: the one whose fill breached, skipped, and one of a later command buffer, which rt
+    /// refuses with no fill asked. So do a refusal left after a fill that filled the store and a
+    /// compile the driver failed; Metal's own refusal does not.
     #[test]
-    fn a_dispatch_whose_kernel_does_not_compile_fails_its_command_buffer() {
+    fn a_dispatch_whose_kernel_does_not_compile_is_dropped() {
+        use crate::core::platform::stage::FillEnd;
         let sel = "dispatchThreads:threadsPerThreadgroup:";
         let breach = || {
             let cause = rt::StageGap::Breach(rt::StageBreach::Memory);
             rt::Error::Unsupported(rt::Gap::StageSize { weight: 1, cause })
         };
-        let vulkan = |result| rt::Error::Vulkan {
+        let compile = || rt::Error::Vulkan {
             call: "vkCreateComputePipelines",
-            result,
+            result: ash::vk::Result::ERROR_UNKNOWN,
         };
         let metal = || rt::Error::Refused(rt::Refusal::NoPipeline);
-        let unknown = ash::vk::Result::ERROR_UNKNOWN;
-        let memory = ash::vk::Result::ERROR_OUT_OF_HOST_MEMORY;
-        let internal = Some(1);
-        for (error, fill, fails) in [
-            (breach(), Some(FillEnd::Breached), internal),
-            (breach(), None, internal),
-            (breach(), Some(FillEnd::Filled), internal),
-            (metal(), Some(FillEnd::Filled), internal),
-            (vulkan(unknown), None, internal),
-            (metal(), Some(FillEnd::Cancelled), None),
-            (metal(), None, None),
-            (vulkan(memory), None, None),
+        for (error, fill, answer) in [
+            (breach(), Some(FillEnd::Breached), Encoded::DROPPED),
+            (breach(), Some(FillEnd::Failed), Encoded::DROPPED),
+            (breach(), None, Encoded::DROPPED),
+            (breach(), Some(FillEnd::Filled), Encoded::DROPPED),
+            (compile(), None, Encoded::DROPPED),
+            (metal(), None, Encoded::REFUSED),
         ] {
-            let kept = Kept::default();
             let said = format!("{error:?} after {fill:?}");
-            unmade(&kept, sel, Refused { error, fill });
-            assert_eq!(kept.failed(), fails, "{said}");
+            let stop = unmade(sel, Refused { error, fill });
+            assert_eq!(stop.answer(), answer, "{said}");
         }
     }
 
@@ -1009,9 +985,12 @@ mod tests {
         assert_eq!(refused, 1 + 6 + 1, "{answers:?}");
         assert_eq!(
             (answers[0], answers[2], answers[answers.len() - 1]),
-            (Encoded::REFUSED, Encoded::RECORDED, Encoded::RECORDED),
+            (Encoded::DROPPED, Encoded::RECORDED, Encoded::RECORDED),
             "the indirect stage-in region, a pipeline state, the stage-in region"
         );
+        // Only the gap leaves out work Metal runs: not Metal's refusals, nor the offset set on an
+        // empty slot.
+        assert_eq!(answers.iter().filter(|a| a.dropped()).count(), 1);
         assert_eq!(
             encoder.encode(on, ComputeCmd::EndEncoding),
             Ok(Encoded::RECORDED)

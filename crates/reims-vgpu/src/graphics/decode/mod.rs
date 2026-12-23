@@ -184,7 +184,7 @@ use reims_vgpu_vulkan::core::platform::values::{
     StageInputDesc, StencilDesc, SurfaceFacts, SurfaceMatrix, SurfacePlane, TessellationDesc,
     TextureDesc, VertexDesc,
 };
-use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
+use reims_vgpu_vulkan::core::platform::{Encoded, Handle, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult, refusals};
 use reims_vgpu_vulkan::core::sync::Mutex;
 use zerocopy::{FromBytes, IntoBytes};
@@ -1853,7 +1853,8 @@ pub struct GraphicsDecoder<P: Platform> {
     /// it dropped, as Metal's fails where a resource it uses could not be made resident; with
     /// `MTLCommandBufferErrorInternal` where it refused a command the host added for itself, a
     /// copy between the caches or a writers' fence update (the cache's module doc, "Refused
-    /// copies"). For one not carried out, how its stand-in fails it ([`Self::stand_in_or_wait`]).
+    /// copies"), or dropped a blit or compute command of the guest's ([`Self::sent`]). For one not
+    /// carried out, how its stand-in fails it ([`Self::stand_in_or_wait`]).
     failed: Cell<Failure>,
     /// What the command buffer's walk so far named of objects whose posted create the host
     /// refused ([`refused`]): the cause its completion tells the guest
@@ -8414,6 +8415,17 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// already where that is the greater ([`Self::failed`]).
     pub(crate) fn fail(&self, failure: Failure) {
         self.failed.set(self.failed.get().max(failure));
+    }
+
+    /// The platform's answer, `encoded`, to a blit or compute command of the guest's: its command
+    /// buffer fails with Metal's internal error where the platform dropped the command for a
+    /// reason of its own ([`Encoded::dropped`]), so an app that waits for the buffer does not take
+    /// what the command was to write for written. The ops after it run. The platform's own refusal
+    /// for want of memory stands over it.
+    pub(crate) fn sent(&self, encoded: Encoded) {
+        if encoded.dropped() {
+            self.fail(Failure::Internal);
+        }
     }
 
     /// Notes that the command buffer being walked named an object whose posted create the host

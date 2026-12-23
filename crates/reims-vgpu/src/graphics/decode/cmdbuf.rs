@@ -10069,6 +10069,76 @@ mod tests {
         assert_eq!(answered, [(160, RGFX_CB_OK)], "completed as it would have");
     }
 
+    /// A blit or compute command of the guest's that the platform refuses for a reason of its own,
+    /// not Metal's, fails its command buffer with Metal's internal error, once, before its commit,
+    /// as the work it was to do is missing: the commands after it run. One refused as Metal
+    /// refuses it fails nothing, and neither does the command buffer after.
+    #[test]
+    fn a_blit_or_compute_command_dropped_fails_its_command_buffer() {
+        use reims_vgpu_graphics::ops::blit::{RGFX_OP_BLIT_FILL_BUFFER, RgfxBlitOpFillBuffer};
+        use reims_vgpu_graphics::ops::compute::{
+            RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH, RgfxComputeOpSetThreadgroupMemoryLength,
+        };
+        use reims_vgpu_vulkan::core::testkit::impls::command::{FAIL_INTERNAL, FAIL_OUT_OF_MEMORY};
+        const FILL: &str = "fillBuffer:range:value:";
+        const LENGTH: &str = "setThreadgroupMemoryLength:atIndex:";
+        let (p, mut dec) = setup();
+        let device = p.device();
+        let fill = RgfxBlitOpFillBuffer {
+            buffer_obj_id: 2,
+            range_location: 0,
+            range_length: 256,
+            value: 7,
+            ..RgfxBlitOpFillBuffer::default()
+        };
+        let length = RgfxComputeOpSetThreadgroupMemoryLength {
+            length: 16,
+            index: 0,
+        };
+        let pass = RgfxComputePassDesc::default();
+        let ops = [
+            op(RGFX_OP_ENCODER_BEGIN_COMPUTE, pass.as_bytes()),
+            op(
+                RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH,
+                length.as_bytes(),
+            ),
+            op(
+                RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH,
+                length.as_bytes(),
+            ),
+            op(RGFX_OP_ENCODER_END, &[]),
+            op(RGFX_OP_ENCODER_BEGIN_BLIT, &[]),
+            op(RGFX_OP_BLIT_FILL_BUFFER, fill.as_bytes()),
+            op(RGFX_OP_BLIT_FILL_BUFFER, fill.as_bytes()),
+            op(RGFX_OP_ENCODER_END, &[]),
+        ]
+        .concat();
+        let rows: [(&[&str], Encoded, usize); 5] = [
+            (&[FILL], Encoded::DROPPED, 1),
+            (&[LENGTH], Encoded::DROPPED, 1),
+            (&[LENGTH, FILL], Encoded::DROPPED, 1),
+            (&[LENGTH, FILL], Encoded::REFUSED, 0),
+            (&[], Encoded::RECORDED, 0),
+        ];
+        for (at, (refused, answer, fails)) in (100u64..).zip(rows) {
+            for sel in refused {
+                p.script().push(sel, Step::value(answer));
+            }
+            let mark = p.call_log().mark();
+            let message = command_buffer_message(at, at, &ops);
+            assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+            let sels = p.call_log().sels_since(mark);
+            let sent = |sel: &str| sels.iter().filter(|s| **s == sel).count();
+            let what = format!("{refused:?} {answer:?}");
+            assert_eq!([sent(LENGTH), sent(FILL)], [2, 2], "{what}: all sent");
+            assert_eq!(sent(FAIL_INTERNAL), fails, "{what}");
+            assert_eq!(sent(FAIL_OUT_OF_MEMORY), 0, "{what}");
+            let place = |sel: &str| sels.iter().position(|s| *s == sel);
+            assert!(place(FAIL_INTERNAL) < place("commit"), "{what}");
+            p.world().complete_all(CompleteOn::Caller);
+        }
+    }
+
     /// A `QUEUE_BARRIER` op whose stages are `after_stages` and `before_stages`.
     fn queue_barrier_op(after_stages: u64, before_stages: u64) -> Vec<u8> {
         let body = RgfxOpQueueBarrier {

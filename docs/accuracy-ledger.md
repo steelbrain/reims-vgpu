@@ -115,12 +115,15 @@ buffer's alignment, 256, or the texture-buffer alignment, the larger
 nothing encoded: a blit copy to or from a texture buffer (`Gap::TextureCopy`), and a copy
 between regions of two textures over one buffer whose bytes meet where rt cannot cut the copy
 into ordered slabs, or between two textures whose memory meets where one is placed in a heap
-(`Gap::OverlappingCopy`). rt makes no texture over a buffer but a 2D texture of one level,
-sample and slice, or a texture buffer (`Gap::TextureOverBuffer`), so a linear texture
-(`newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:`) of any other shape, a 2D
-array among them, answers nil without asking rt, counted nowhere (`rt_platform/buffer.rs`,
-"Textures over a buffer"), and a `Managed` 2D array on unified memory is two copies
-(`graphics/decode/managed.rs`). A tiled texture
+(`Gap::OverlappingCopy`). A guest's blit or compute command refused so, for any reason that is
+not Metal's (`Error::basis`) but a buffer offset set on an empty slot, fails its command buffer
+with `MTLCommandBufferErrorInternal` (`rt_platform/blit.rs`, `Stop::answer`). rt makes no texture
+over a buffer but a 2D texture of one level, sample and slice, or a texture buffer
+(`Gap::TextureOverBuffer`), so a linear texture
+(`newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:`) of any other shape, a 2D array
+among them, answers nil without asking rt, counted nowhere (`rt_platform/buffer.rs`, "Textures over
+a buffer"), and a `Managed` 2D array on unified memory is two copies (`graphics/decode/managed.rs`).
+A tiled texture
 (`newTiledTextureWithDescriptor:offset:bytesPerRow:`, rt's `Buffer::new_tiled_texture`) of more than
 one level is rt's tiled form, its levels past the first made at each take: a filterable format's by
 rt's linear blits, an integer format's each the bottom-right texel of the 2x2 above it and

@@ -10,6 +10,7 @@ use std::ops::Range;
 use super::super::calllog::Arg;
 use super::super::objects::{AnyHandle, Fk, Model, TexDesc, TextureLies, kind};
 use super::super::platform::FakePlatform;
+use super::encoders::scripted;
 use super::res_id;
 use super::resource::{level_extent, slice_count, texel_unit};
 use crate::core::platform::blit::*;
@@ -42,17 +43,14 @@ fn runs_arg(runs: &[Range<u64>]) -> Arg {
 impl Fk<kind::BlitEncoder> {
     /// A blit command: logged, with the script's death or raise answered as [`Fk::act`] answers
     /// them; refused, recording nothing, where the script answers nil for it ([`Step::Nil`], the
-    /// platform's refusal of the command), else recorded.
+    /// platform's refusal of the command), as an [`Encoded`] the script answers with says, else
+    /// recorded.
     ///
     /// [`Step::Nil`]: crate::core::testkit::Step::Nil
     fn blit_act(&self, policy: Policy, sel: &'static str, args: Vec<Arg>) -> RaiseResult<Encoded> {
         let step = self.call(sel, args);
         step.throws(policy, sel)?;
-        Ok(if step.is_nil() {
-            Encoded::REFUSED
-        } else {
-            Encoded::RECORDED
-        })
+        Ok(scripted(&step))
     }
 }
 

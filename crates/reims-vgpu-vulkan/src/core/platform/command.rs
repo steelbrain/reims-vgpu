@@ -420,8 +420,9 @@ pub trait CommandBuffer<P: Platform>: Handle {
     /// The platform's own, no Metal call, before the commit: the command buffer ends with
     /// Metal's `MTLCommandBufferErrorInternal` (1) in `MTLCommandBufferErrorDomain`, its status
     /// an error, whatever its work does, unless it ends with an error of its own, or was failed
-    /// already ([`Self::fail_out_of_memory`]), the first kept: a command the caller added to it
-    /// for itself, which its work relies on, was refused by the platform (`reims-vgpu`'s surface
+    /// already ([`Self::fail_out_of_memory`]), the first kept: the platform dropped a blit or
+    /// compute command of the guest's ([`Encoded::DROPPED`](super::Encoded::DROPPED)), or refused
+    /// one the caller added to it for itself, which its work relies on (`reims-vgpu`'s surface
     /// caches, "Refused copies"). Nothing by default.
     fn fail_internal(&self) {}
     /// The platform's own, no Metal call: before any encoder, the caller's word that the buffer

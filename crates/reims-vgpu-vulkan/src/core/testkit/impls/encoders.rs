@@ -15,6 +15,7 @@ use super::super::platform::FakePlatform;
 use crate::core::platform::compute::ComputeCmd;
 use crate::core::platform::render::RenderCmd;
 use crate::core::platform::{Encoded, ObjId};
+use crate::core::testkit::script::Step;
 
 /// What a fake encoder keeps (the module's docs).
 #[derive(Debug, Default)]
@@ -108,9 +109,16 @@ pub(super) fn with_encoder<K: Kind, T>(
     }
 }
 
+/// The answer a script's `step` gives a command: refused where it is nil, an [`Encoded`] it holds,
+/// else recorded.
+pub(super) fn scripted(step: &Step) -> Encoded {
+    let nil = step.is_nil().then_some(Encoded::REFUSED);
+    nil.or_else(|| step.get()).unwrap_or(Encoded::RECORDED)
+}
+
 /// The answer to the command `sent` of `encoder`, which the script answered `encoded` and the
-/// encoder refuses where `refused` says so: refused where either refuses it, else recorded, a
-/// pipeline state it sets kept.
+/// encoder refuses where `refused` says so: refused where the encoder refuses it, else as the
+/// script answered it, a pipeline state it sets kept where it is recorded.
 pub(super) fn answered<K: Kind>(
     encoder: &Fk<K>,
     sent: Sent,
@@ -123,8 +131,8 @@ pub(super) fn answered<K: Kind>(
         Sent::Pipeline(set) if recorded => m.pipeline = set,
         _ => {}
     });
-    match recorded {
-        true => Encoded::RECORDED,
-        false => Encoded::REFUSED,
+    match refused {
+        true => Encoded::REFUSED,
+        false => encoded,
     }
 }

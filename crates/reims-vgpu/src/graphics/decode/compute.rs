@@ -180,10 +180,11 @@ pub(crate) fn decode_op<P: Platform>(
     marks: &Marks,
     on: OnFault,
 ) -> RaiseResult<bool> {
-    // Sends the op's command: its refusal is the platform's to count, and the ops after it run.
+    // Sends the op's command: its refusal is the platform's to count, the ops after it run, and
+    // work dropped fails the command buffer ([`GraphicsDecoder::sent`]).
     macro_rules! send {
         ($command:expr) => {
-            enc.encode(on, $command)?.go_on()
+            objs.sent(enc.encode(on, $command)?)
         };
     }
     match tag {

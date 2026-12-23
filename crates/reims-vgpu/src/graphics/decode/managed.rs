@@ -1044,7 +1044,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             let Some(l) = layout.level(level).filter(|_| slice < layout.slices()) else {
                 return Err(past_the_texture(slice, level));
             };
-            enc.encode(
+            let copied = enc.encode(
                 on,
                 BlitCmd::CopyTextureToBuffer {
                     source_texture: Some(texture),
@@ -1062,8 +1062,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                     destination_bytes_per_image: if three_d { l.bytes_per_image } else { 0 },
                     options: None,
                 },
-            )?
-            .go_on();
+            )?;
+            self.sent(copied);
             copy_counts::managed_read_back(|| layout.texel_bytes(l.size));
         }
         Ok(true)

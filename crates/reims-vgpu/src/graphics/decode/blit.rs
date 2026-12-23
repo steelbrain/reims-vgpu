@@ -37,10 +37,11 @@ pub(crate) fn decode_op<P: Platform>(
     enc: &P::BlitEncoder,
     on: OnFault,
 ) -> RaiseResult<bool> {
-    // Sends the op's command: its refusal is the platform's to count, and the ops after it run.
+    // Sends the op's command: its refusal is the platform's to count, the ops after it run, and
+    // work dropped fails the command buffer ([`GraphicsDecoder::sent`]).
     macro_rules! send {
         ($command:expr) => {
-            enc.encode(on, $command)?.go_on()
+            objs.sent(enc.encode(on, $command)?)
         };
     }
     match tag {
@@ -191,6 +192,7 @@ pub(crate) fn decode_op<P: Platform>(
                     destination_index: m.destination_index,
                 },
             )?;
+            objs.sent(copied);
             // The commands' dropped draws follow them where the platform copies them; a copy it
             // refuses leaves the destination's as they were.
             if copied.recorded() {
@@ -240,6 +242,7 @@ pub(crate) fn decode_op<P: Platform>(
                     range: NsRange::new(m.range_location, m.range_length),
                 },
             )?;
+            objs.sent(reset);
             // A reset the platform refuses resets no command, so its dropped ones stay dropped.
             if reset.recorded() {
                 objs.icb_commands_reset(m.icb_obj_id, m.range_location, m.range_length);
