@@ -1580,49 +1580,7 @@ pub(super) const OVER_COPY_METRICS: usize = 4 + 2 * 16;
 /// ([`unkept_kind_counts`]): the 16 causes' each.
 const UNKEPT_KIND_METRICS: usize = 16;
 
-/// The metrics the counts line carries ([`folded_counts`]): the over-copy metrics and the
-/// over-copies of a kind rt kept none of by their cause ([`unkept_kind_counts`]), then the
-/// command buffers held for room, the cache writes dropped, the cache bytes written, the
-/// translations, the translations loaded, the translator's nanoseconds, the `VkPipeline`s made
-/// and the driver's nanoseconds making them, its pipeline cache hits and misses, the render
-/// records read and stale, the render pipelines made with a stage past the kernels' bound, the
-/// compute dispatches' first-use waits
-/// and their nanoseconds, the exported blocks whose address went out, the pipeline caches
-/// replaced, the cache's writes skipped past its bound, the reaper's looks at it skipped and the
-/// creations made before its seed, the dispatches that ran an emulated-SIMD-group module, the
-/// compiled contents a state's make dropped, the resolves of multisample attachments, the copies
-/// out of resolve images and their bytes, the copies into plane stand-ins and out of them and
-/// their bytes, the draws into and out of `RGB8_444_2P` textures' images of floats, the whole
-/// grids and the ragged grids that ran a partial-threadgroups variant, the dispatches that wrote a
-/// view through its image's extended storage usage, the submissions that handed Direct3D 11
-/// planes over, the dispatches and draws that pushed a storage texture's level fields, the heap
-/// textures moved out of the undefined
-/// layout, the draws that read an attachment of their own pass through the feedback loop, those
-/// that read one in place on a device without it and the in-pass barriers before such reads, the
-/// declared reads of textures made without the usage to be read, the sparse binds of imported
-/// dma-bufs, the copies into attachments'
-/// shadows on a device without the loop, their bytes and those bytes by read and by moment, the
-/// draws of stencil
-/// output by bits, the executions of indirect command buffers and the commands their ranges
-/// named, the main pipelines the states' finishes made and their nanoseconds, the
-/// first-use waits for an unfinished main pipeline and their nanoseconds, the over-copies of a
-/// kind rt kept none of, the flushes and invalidates of Shared memory, their bytes and the calls
-/// that failed, the restoring makes, their two waits' nanoseconds, the submissions their
-/// waits began behind, and those of them whose restore rode uploads of shared memory and their
-/// waits' nanoseconds, the allocations made once more after a free of idle memory and those
-/// of them that the second call made, the idle allocations freed by their idle age and the
-/// Private allocations made again within a second of such a free, the idle allocations freed by
-/// their cause, the submit thread's barriers, the Managed overs' releases that owed a copy
-/// back and the copies back taken for them, the images' moves out of their home layout, the
-/// over-copies' batches, the textures copied over made and gone by their copies, the exported
-/// surfaces' release waits and merged release points, the `VkPipeline`s linked from graphics
-/// pipeline libraries and the libraries made, the over-copies' bytes over Shared memory and over
-/// Private memory, the render makes' parts, and the command buffers by their wait to their
-/// scheduling, the waits' sum and the segments held for an event by their hold, the submissions
-/// during frees and their time, the tiled textures' fills and their bytes, the over-copies of the
-/// copy-ins and those draws took for rows, the rows' contents, their time, those no dispatch
-/// runs and the dispatches that reached rows, the imports held and rt's submissions that
-/// settled them, and the bytes copied for Managed buffers and for calls.
+/// The metrics the counts line carries ([`folded_counts`]).
 const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 146;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
@@ -1647,35 +1605,13 @@ static COUNTERS: crate::core::sync::Mutex<Folding> = crate::core::sync::Mutex::n
 static OVER_COPY_KINDS_LOGGED: crate::core::sync::Mutex<Vec<rt::OverCopyKind>> =
     crate::core::sync::Mutex::new(Vec::new());
 
-/// Counts by code (`crate::answer::count_measure_by`) what rt's over-copy metrics of the process's
-/// device, its command buffers held for room, its cache writes, its translations, its looks in the
-/// cache directory, its pipelines'
-/// makes and their time, its render makes past the kernels' bound, its compute dispatches'
-/// first-use waits, its exported blocks addressed, its pipeline caches replaced and cache writes
-/// skipped past their bound, its reaper's looks at the cache skipped, its creations before the
-/// seed, its emulated-SIMD-group dispatches, its dropped makes, its resolves, its resolve copies,
-/// its copies into and out of plane stand-ins, its whole and ragged grids on a partial-threadgroups
-/// variant, its dispatches that wrote views through an extended usage, its submissions that handed
-/// Direct3D 11 planes over, its dispatches and draws that pushed level fields, its heap textures'
-/// moves out of the undefined layout, its draws' reads of their own attachments through the
-/// feedback loop, its draws' reads of them in place on a device without it and its in-pass barriers
-/// before those, and its copies into the attachments' shadows on a device without it, its draws of
-/// stencil output by bits, its executions of indirect command buffers and the commands they named,
-/// its draws and dispatches that may need to test texture buffers for a declared heap alone and
-/// those that did, its states' finishes and their waits, its over-copies of a kind rt kept none of,
-/// its flushes and invalidates of Shared memory, its restoring makes and their waits,
-/// its allocations' retries and those that made the allocation, its idle frees by their idle
-/// age, its Private allocations made again after them, its idle frees by their cause, its submit
-/// thread's barriers, its Managed overs' releases owing a copy back and the copies back taken for
-/// them, its tiled textures' fills and their bytes, its over-copies of the copy-ins and those its
-/// draws took for rows, its rows' contents, their time, those no dispatch runs and its
-/// dispatches that reached rows, and its bytes copied for Managed buffers and for calls rose by
-/// since the last fold
-/// ([`folded_counts`]), so the counts line carries their totals, then its maxima
-/// ([`note_highest_metrics`]) and its gauges ([`note_gauges`]) at their highest, and logs its
-/// over-copies' kinds the process had not logged ([`note_over_copy_kinds`]) (the module's docs).
-/// Nothing of rt's before the device is made. First it counts the dispatches the rt platform's
-/// compute encoders encoded since the last fold (`super::compute::fold_dispatches`).
+/// Counts by code (`crate::answer::count_kind_by`) what each of rt's metrics of the process's
+/// device rose by since the last fold ([`folded_counts`]), so the counts line carries their
+/// totals, then its maxima ([`note_highest_metrics`]) and its gauges ([`note_gauges`]) at their
+/// highest, and logs its over-copies' kinds the process had not logged ([`note_over_copy_kinds`])
+/// (the module's docs). Nothing of rt's before the device is made. First it counts the dispatches
+/// the rt platform's compute encoders encoded since the last fold
+/// (`super::compute::fold_dispatches`).
 pub fn fold_metrics() {
     super::compute::fold_dispatches();
     let (metrics, gauges, kinds) = {
@@ -1699,18 +1635,8 @@ fn note_highest_metrics(m: &rt::Metrics) {
     raise_to(&mut METRICS_HIGHEST.lock(), highest_metrics(m));
 }
 
-/// The metrics of `m` the counts line carries at their highest, each with its code: the heaviest
-/// stage's weight of the render makes past the kernels' bound
-/// ([`RENDER_WEIGHT_PAST_KERNEL_BOUND_MOST_CODE`]), the longest first-use wait of a compute
-/// dispatch ([`FIRST_USE_WAIT_MAX_NS_CODE`]), the longest wait for an unfinished main
-/// pipeline ([`UNFINISHED_WAIT_MAX_NS_CODE`]), the longest a command buffer stayed committed
-/// and not yet scheduled ([`UNSUBMITTED_NS_MOST_CODE`]), the longest render content make
-/// ([`RENDER_CONTENT_MAKE_MAX_NS_CODE`]), front ([`FRONT_LIBRARY_MAX_NS_CODE`]), back
-/// ([`BACK_LIBRARY_MAX_NS_CODE`]) and link ([`PIPELINE_LINK_MAX_NS_CODE`]), the longest
-/// content lowered for rows ([`ROWS_CONTENT_NS_MOST_CODE`]), the driver's longest pipeline
-/// creation ([`PIPELINE_CREATION_MAX_NS_CODE`]), the longest look in the cache directory
-/// ([`CACHE_LOOKUP_MAX_NS_CODE`]), and the most imports held at once ([`IMPORTS_HELD_MOST_CODE`])
-/// and their most bytes ([`IMPORTS_HELD_BYTES_MOST_CODE`]).
+/// The metrics of `m` the counts line carries at their highest, each with its code, whose doc says
+/// what it is.
 fn highest_metrics(m: &rt::Metrics) -> [(&'static str, u64); HIGHEST_METRICS] {
     let weight = m.render_weight_past_kernel_bound_max;
     let wait = m.first_use_variant_wait_max_nanos;
@@ -1960,29 +1886,8 @@ pub(super) fn private_peak() -> PrivatePeak {
     *PRIVATE_PEAK.lock()
 }
 
-/// The gauges of `g` the counts line carries at their highest, each with its code: the preprocess
-/// regions used ([`PREPROCESS_USED_MOST_CODE`]) and idle ([`PREPROCESS_IDLE_MOST_CODE`]), the
-/// texture blocks held ([`TEXTURE_BLOCK_HELD_MOST_CODE`]), the Private blocks taken
-/// ([`PRIVATE_TAKE_MOST_CODE`]), the pipeline cache's data ([`PIPELINE_CACHE_MOST_CODE`]), the
-/// resolve images ([`RESOLVE_IMAGES_MOST_CODE`]) and their memory
-/// ([`RESOLVE_IMAGE_BYTES_MOST_CODE`]), the plane stand-ins ([`PLANE_STAND_INS_MOST_CODE`]) and
-/// their memory ([`PLANE_STAND_IN_BYTES_MOST_CODE`]), the `RGB8_444_2P` textures' images of
-/// floats ([`YCBCR_FLOAT_IMAGES_MOST_CODE`]) and their memory
-/// ([`YCBCR_FLOAT_IMAGE_BYTES_MOST_CODE`]), the compiled kernels alive
-/// ([`KERNELS_MOST_CODE`]) and the entries of the map of compiled contents
-/// ([`KERNEL_ENTRIES_MOST_CODE`]), the kernels' `VkPipeline`s ([`KERNEL_VARIANTS_MOST_CODE`]), the
-/// sampler states' LOD clamp variants ([`LOD_CLAMP_VARIANTS_MOST_CODE`]), the runs of level
-/// elements textures hold ([`LEVEL_ELEMENTS_MOST_CODE`]), the released textures over a Managed
-/// buffer's device copy kept for a copy back ([`MANAGED_OVERS_RELEASED_MOST_CODE`]), the bytes
-/// handed to rt's block-maker thread and not yet freed ([`UNFREED_BYTES_MOST_CODE`]), the command
-/// buffers committed and not yet scheduled ([`UNSUBMITTED_COMMAND_BUFFERS_MOST_CODE`]), the
-/// releases waiting behind one ([`RELEASES_BEHIND_UNSUBMITTED_MOST_CODE`]), and, on a device
-/// without the attachment feedback loop, the render pass objects ([`RENDER_PASSES_MOST_CODE`]) and
-/// the framebuffers ([`FRAMEBUFFERS_MOST_CODE`]); the bytes rt holds in host memory against the
-/// guest's limit ([`HOST_BYTES_MOST_CODE`]); the textures ([`TEXTURES_MOST_CODE`]) and those
-/// copied over ([`TEXTURES_COPIED_OVER_MOST_CODE`]); the textures' own imports of a dma-buf
-/// ([`OVER_IMPORTS_MOST_CODE`]) and the graphics pipeline libraries ([`LIBRARIES_MOST_CODE`]); and
-/// the textures that may be reached as rows of their buffer ([`ROWS_VIEWS_MOST_CODE`]).
+/// The gauges of `g` the counts line carries at their highest, each with its code, whose doc says
+/// what it is.
 fn highest_gauges(g: &rt::Gauges) -> [(&'static str, u64); HIGHEST_GAUGES] {
     [
         (PREPROCESS_USED_MOST_CODE, g.preprocess_used_bytes),
@@ -2119,89 +2024,9 @@ fn over_copy_kind_line(
     )
 }
 
-/// The metrics of `m` the counts line carries, each with its code: the over-copy metrics
-/// ([`over_copy_counts`]) and the over-copies of a kind rt kept none of by their cause
-/// ([`unkept_kind_counts`]), then the command buffers held for room ([`HELD_FOR_ROOM_CODE`]), the
-/// cache writes dropped ([`CACHE_WRITES_DROPPED_CODE`]), the cache bytes written
-/// ([`CACHE_BYTES_WRITTEN_CODE`]), the translations ([`TRANSLATIONS_CODE`]), the translations
-/// loaded ([`TRANSLATIONS_LOADED_CODE`]), the translator's nanoseconds ([`TRANSLATION_NS_CODE`]),
-/// the `VkPipeline`s made ([`PIPELINES_CREATED_CODE`]) and the driver's nanoseconds making them
-/// ([`PIPELINE_CREATION_NS_CODE`]), its pipeline cache hits ([`PIPELINE_CACHE_HITS_CODE`]) and
-/// misses ([`PIPELINE_CACHE_MISSES_CODE`]), the render records read ([`RENDER_RECORDS_READ_CODE`])
-/// and stale ([`RENDER_RECORDS_STALE_CODE`]), the render pipelines made with a stage past the
-/// kernels' bound ([`RENDER_MAKES_PAST_KERNEL_BOUND_CODE`]), the compute dispatches' first-use
-/// waits ([`FIRST_USE_WAITS_CODE`]) and their nanoseconds ([`FIRST_USE_WAIT_NS_CODE`]), the
-/// exported blocks whose address went out ([`EXPORTED_BLOCKS_ADDRESSED_CODE`]), the pipeline caches
-/// replaced ([`PIPELINE_CACHES_REPLACED_CODE`]) and the cache's writes skipped
-/// ([`PIPELINE_CACHE_WRITES_SKIPPED_CODE`]) past its bound, the reaper's looks at the cache skipped
-/// ([`PIPELINE_CACHE_LOOKS_SKIPPED_CODE`]), the creations made before the cache's seed
-/// ([`CREATIONS_BEFORE_SEED_CODE`]), the dispatches that ran an emulated-SIMD-group module
-/// ([`EMULATED_SIMDGROUP_DISPATCHES_CODE`]), the compiled contents a state's make dropped
-/// ([`KERNEL_MAKES_DROPPED_CODE`]), the resolves of multisample attachments ([`RESOLVES_CODE`]),
-/// the copies out of resolve images ([`RESOLVE_COPIES_CODE`]) and their bytes
-/// ([`RESOLVE_COPY_BYTES_CODE`]), the copies into plane stand-ins ([`PLANE_COPIES_IN_CODE`]) and
-/// their bytes ([`PLANE_COPY_IN_BYTES_CODE`]) and out of them ([`PLANE_COPIES_OUT_CODE`]) and their
-/// bytes ([`PLANE_COPY_OUT_BYTES_CODE`]), the draws into `RGB8_444_2P` textures' images of floats
-/// ([`YCBCR_LOAD_DRAWS_CODE`]) and out of them ([`YCBCR_STORE_DRAWS_CODE`]), the whole grids
-/// ([`PARTIAL_VARIANT_WHOLE_GRIDS_CODE`]) and the ragged grids
-/// ([`PARTIAL_VARIANT_RAGGED_GRIDS_CODE`]) that ran a partial-threadgroups variant, the dispatches
-/// that wrote a view through its image's extended storage usage
-/// ([`EXTENDED_VIEW_DISPATCHES_CODE`]), the submissions that handed Direct3D 11 planes over
-/// ([`D3D11_PLANE_SUBMISSIONS_CODE`]) and those of them that were parts of a group sent member by
-/// member ([`D3D11_PLANE_PARTS_CODE`]), the dispatches and draws that pushed a storage texture's
-/// level fields ([`LEVEL_FIELD_COMMANDS_CODE`]), the heap textures moved out of the undefined
-/// layout ([`HEAP_MOVES_CODE`]), the draws that read an attachment of their own pass through the
-/// feedback loop ([`ATTACHMENT_LOOP_READS_CODE`]), those that read one in place on a device without
-/// it ([`ATTACHMENT_IN_PLACE_READS_CODE`]) and the in-pass barriers before such reads
-/// ([`IN_PASS_BARRIERS_CODE`]), the declared reads of textures made without the usage to be read
-/// ([`UNREAD_TEXTURE_DECLARATIONS_CODE`]), the sparse binds of imported dma-bufs
-/// ([`SPARSE_BINDS_CODE`]), the copies into attachments' shadows on a device without the loop
-/// ([`ATTACHMENT_READ_COPIES_CODE`]) and their bytes
-/// ([`ATTACHMENT_READ_COPY_BYTES_CODE`]), the draws of stencil output by bits
-/// ([`STENCIL_BIT_DRAWS_CODE`]), the executions of indirect command buffers
-/// ([`INDIRECT_EXECUTIONS_CODE`]) and the commands their ranges named
-/// ([`INDIRECT_EXECUTION_COMMANDS_CODE`]), the draws and dispatches that may need to test
-/// texture buffers for a declared heap alone ([`HEAP_WORD_RUNS_CODE`]) and those that did
-/// ([`TESTED_WORD_RUNS_CODE`]), the main pipelines the states' finishes made
-/// ([`FINISHED_PIPELINES_CODE`]) and their nanoseconds ([`FINISHED_PIPELINE_NS_CODE`]), the
-/// first-use waits for an unfinished main pipeline ([`UNFINISHED_WAITS_CODE`]) and their
-/// nanoseconds ([`UNFINISHED_WAIT_NS_CODE`]), the over-copies of a kind rt kept none of
-/// ([`OVER_COPIES_UNKEPT_KIND_CODE`]), and the flushes of Shared memory ([`SHARED_FLUSHES_CODE`])
-/// and their bytes ([`SHARED_FLUSHED_BYTES_CODE`]), its invalidates ([`SHARED_INVALIDATES_CODE`])
-/// and their bytes ([`SHARED_INVALIDATED_BYTES_CODE`]), and those calls that failed
-/// ([`SHARED_COHERENCE_FAILURES_CODE`]), and the restoring makes ([`RESTORING_MAKES_CODE`]), their
-/// waits for the GPU work already submitted ([`RESTORING_MAKE_DRAIN_NS_CODE`]) and for their
-/// restore ([`RESTORING_MAKE_WAIT_NS_CODE`]) in nanoseconds, the submissions those waits began
-/// behind ([`RESTORING_MAKE_WAIT_SUBMISSIONS_CODE`]), and the makes whose restore rode uploads of
-/// memory another API shares ([`RESTORING_MAKES_SHARED_CODE`]) and their waits' nanoseconds
-/// ([`RESTORING_MAKE_SHARED_WAIT_NS_CODE`]), and the allocations made once more after a free of
-/// idle memory ([`ALLOCATION_RETRIES_CODE`]) and those of them that the second call made
-/// ([`ALLOCATION_RETRIES_MADE_CODE`]), the idle allocations freed by their idle age
-/// ([`IDLE_FREES_BY_AGE_CODES`]) and the Private allocations made again within a second of such a
-/// free ([`PRIVATE_REMADE_AFTER_FREES_CODE`]), the idle allocations freed by their cause
-/// ([`IDLE_FREES_BY_CAUSE_CODES`]), the submit thread's barriers ([`SUBMIT_BARRIERS_CODE`]), the
-/// Managed overs' releases that owed a copy back ([`MANAGED_OVER_RELEASES_CODE`]) and the copies
-/// back taken for them ([`MANAGED_OVER_RELEASE_COPIES_CODE`]), the images' moves out of their home
-/// layout ([`HOME_MOVES_CODE`]), the over-copies' batches ([`OVER_COPY_BATCHES_CODE`]), the
-/// textures copied over made ([`TEXTURES_COPIED_OVER_MADE_CODE`]) and gone, by their copies
-/// ([`TEXTURES_COPIED_OVER_GONE_CODES`]), the exported surfaces' release waits
-/// ([`SURFACE_RELEASE_WAITS_CODE`]) and merged release points ([`SURFACE_RELEASE_MERGES_CODE`]),
-/// the `VkPipeline`s linked from graphics pipeline libraries ([`PIPELINES_LINKED_CODE`]) and the
-/// libraries made ([`LIBRARIES_MADE_CODE`]), the over-copies' bytes over Shared memory
-/// ([`OVER_COPY_BYTES_SHARED_CODE`]) and over Private memory ([`OVER_COPY_BYTES_PRIVATE_CODE`]),
-/// the render makes' parts (the module's docs, "Its render makes' parts"), and the command buffers
-/// by their wait from commit to scheduling ([`COMMIT_TO_SCHEDULED_CODES`]), the waits' sum
-/// ([`COMMIT_TO_SCHEDULED_NS_CODE`]) and the segments held for an event by their hold
-/// ([`EVENT_HOLDS_CODES`]), the submissions during frees ([`SUBMISSIONS_DURING_FREES_CODE`]) and
-/// their nanoseconds ([`SUBMIT_CALL_NS_DURING_FREES_CODE`]), the tiled textures' fills
-/// ([`TILED_FILLS_CODE`]) and their bytes ([`TILED_FILL_BYTES_CODE`]), the over-copies of the
-/// copy-ins ([`OVER_COPIES_CAPTURED_CODE`]) and those draws took for rows
-/// ([`OVER_COPIES_DRAW_ROWS_CODE`]), the contents lowered for rows ([`ROWS_CONTENTS_CODE`]),
-/// their nanoseconds ([`ROWS_CONTENT_NS_CODE`]), those no dispatch runs
-/// ([`ROWS_CONTENTS_UNRUN_CODE`]) and the dispatches that reached rows ([`ROWS_DISPATCHES_CODE`])
-/// (the module's docs, "Its rows"), the imports held ([`IMPORTS_HELD_CODE`]) and rt's own
-/// submissions that settled them ([`IMPORT_SETTLES_CODE`]), and the bytes copied for Managed
-/// buffers ([`MANAGED_COPY_BYTES_CODE`]) and for calls ([`BYTES_COPIED_CODE`]).
+/// The metrics of `m` the counts line carries, each with its code, whose doc says what it counts:
+/// the over-copy metrics ([`over_copy_counts`]) and the over-copies of a kind rt kept none of by
+/// their cause ([`unkept_kind_counts`]), then the rest.
 fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
     let over = over_copy_counts(m);
     let unkept = unkept_kind_counts(m);
