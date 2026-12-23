@@ -3199,7 +3199,7 @@ fn vulkan_line(
     let labels = labels.join("; ");
     let why = checked.and_then(|devices| gpu::no_usable_gpu(&devices).map(|(why, _)| why));
     if gpus.iter().all(|g| g.kind == "cpu") {
-        let why = why.unwrap_or_else(|| format!("no GPU found: {none}"));
+        let why = why.unwrap_or_else(|| format!("no GPU was found: {none}"));
         return (
             false,
             format!("{labels}: VMs are drawn on the CPU, which is very slow, as {why}"),
@@ -4739,7 +4739,7 @@ mod tests {
         assert_eq!(
             said,
             "llvmpipe (cpu, a.json): VMs are drawn on the CPU, which is very slow, as no GPU \
-             found: install it"
+             was found: install it"
         );
         let both = [listed("Old card", "discrete"), cpu];
         let old = checked("Old card", false, &["Vulkan 1.3; it has 1.1.7"]);
