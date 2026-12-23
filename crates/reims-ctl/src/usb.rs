@@ -422,6 +422,17 @@ pub struct Row {
 }
 
 impl Row {
+    /// Whether `o`, a row of another read of the devices, is the same device's: the one at its
+    /// port with its IDs, plugged in or, where the VM has it, since pulled out.
+    pub fn same(&self, o: &Row) -> bool {
+        match (&self.device, &o.device) {
+            (Some(a), Some(b)) => a.port == b.port && a.id() == b.id(),
+            (Some(d), None) => o.chosen.as_ref().is_some_and(|u| d.is(u)),
+            (None, Some(d)) => self.chosen.as_ref().is_some_and(|u| d.is(u)),
+            (None, None) => self.chosen == o.chosen,
+        }
+    }
+
     pub fn name(&self) -> &str {
         match (&self.device, &self.chosen) {
             (Some(d), _) => &d.name,

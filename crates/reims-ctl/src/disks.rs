@@ -482,6 +482,15 @@ pub struct Row {
 }
 
 impl Row {
+    /// Whether `o`, a row of another read of the disks, is the same disk's: the one its file
+    /// leads to, which for a name of the kernel's may by then be another disk.
+    pub fn same(&self, o: &Row) -> bool {
+        match (&self.disk, &o.disk) {
+            (Some(a), Some(b)) => (&a.path, &a.name, a.bytes) == (&b.path, &b.name, b.bytes),
+            _ => self.path() == o.path(),
+        }
+    }
+
     pub fn name(&self) -> String {
         match (&self.disk, &self.chosen) {
             (Some(d), _) => d.label(),

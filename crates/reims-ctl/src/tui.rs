@@ -234,21 +234,23 @@ enum Overlay {
         items: Vec<crate::downloads::Item>,
         choice: usize,
     },
-    /// The host's USB devices, to give the VM `vm` or take back (usb.rs): `choice` is the
-    /// selected row of [`usb::rows`].
+    /// The host's USB devices, to give the VM `vm` or take back (usb.rs): `at` is the selected
+    /// row of [`usb::rows`], as it was when selected. The devices are read again each second, so
+    /// it is the device that stays selected, wherever its row is by then; none is while it is
+    /// gone.
     Usb {
         vm: String,
         devices: Vec<usb::HostDevice>,
-        choice: usize,
+        at: Option<usb::Row>,
     },
     /// The host's disks, to give the VM `vm` or take back (disks.rs): `found` as last read,
-    /// `own` the devices that hold the VM's images, and `choice` the selected row of
-    /// [`disks::rows`].
+    /// `own` the devices that hold the VM's images, and `at` the selected row of
+    /// [`disks::rows`], as the USB devices' is.
     Disks {
         vm: String,
         found: Vec<disks::HostDisk>,
         own: Vec<disks::Dev>,
-        choice: usize,
+        at: Option<disks::Row>,
     },
     /// A VM's snapshots (snapshot.rs), each with the space it takes, as last read: `choice` is
     /// the selected row.
@@ -308,12 +310,11 @@ enum Action {
     ToggleUsb {
         vm: String,
         row: Box<usb::Row>,
-        choice: usize,
     },
-    /// Shows the VM's USB devices again, `choice` selected.
+    /// Shows the VM's USB devices again, that of the row selected.
     Usb {
         vm: String,
-        choice: usize,
+        row: Box<usb::Row>,
     },
     /// Opens the form of a new VM of the profile.
     Create(Profile),
@@ -1206,17 +1207,8 @@ impl App {
                 at,
                 all,
             }) => self.menu_key(k, vm, choice, at, all),
-            Some(Overlay::Usb {
-                vm,
-                devices,
-                choice,
-            }) => self.usb_key(k, vm, devices, choice),
-            Some(Overlay::Disks {
-                vm,
-                found,
-                own,
-                choice,
-            }) => self.disks_key(k, vm, found, own, choice),
+            Some(Overlay::Usb { vm, devices, at }) => self.usb_key(k, vm, devices, at),
+            Some(Overlay::Disks { vm, found, own, at }) => self.disks_key(k, vm, found, own, at),
             Some(Overlay::Downloads { items, choice }) => self.downloads_key(k, items, choice),
             Some(Overlay::Snapshots { vm, items, choice }) => {
                 self.snapshots_key(k, vm, items, choice)
@@ -1596,15 +1588,15 @@ impl App {
                 }
                 self.open_downloads();
             }
-            Action::ToggleUsb { vm, row, choice } => {
+            Action::ToggleUsb { vm, row } => {
                 self.toggle_usb(&vm, &usb::host_devices(), &row);
-                self.act(Action::Usb { vm, choice });
+                self.act(Action::Usb { vm, row });
             }
-            Action::Usb { vm, choice } => {
+            Action::Usb { vm, row } => {
                 self.overlay = Some(Overlay::Usb {
                     vm,
                     devices: usb::host_devices(),
-                    choice,
+                    at: Some(*row),
                 })
             }
             Action::Quit => self.quit = true,
@@ -2003,10 +1995,11 @@ impl App {
         if let Err(why) = usb_available(self.host, &vm) {
             return self.say(&why, Level::Warn);
         }
+        let devices = usb::host_devices();
         self.overlay = Some(Overlay::Usb {
             vm: vm.config.name.clone(),
-            devices: usb::host_devices(),
-            choice: 0,
+            at: self.usb_rows(vm.name(), &devices).into_iter().next(),
+            devices,
         });
     }
 
@@ -2059,10 +2052,11 @@ impl App {
         k: KeyEvent,
         vm: String,
         mut devices: Vec<usb::HostDevice>,
-        choice: usize,
+        at: Option<usb::Row>,
     ) {
         let rows = self.usb_rows(&vm, &devices);
-        let choice = moved(k.code, choice, rows.len());
+        let i = row_of(&rows, &at, usb::Row::same);
+        let now = moved_from(k.code, i, rows.len()).and_then(|i| rows.get(i));
         match k.code {
             KeyCode::Esc | KeyCode::Char('q') => return,
             KeyCode::Char('r') => {
@@ -2070,11 +2064,11 @@ impl App {
                 self.say("rescanned this host's USB devices", Level::Info);
             }
             KeyCode::Char(' ') | KeyCode::Enter => {
-                if let Some(row) = rows.get(choice) {
+                if let Some(row) = now {
                     if self.runs(&vm)
                         && let Some(ask) = usb::eject_first(&vm, row)
                     {
-                        self.overlay = Some(ask_eject(vm, row.clone(), choice, ask));
+                        self.overlay = Some(ask_eject(vm, row.clone(), ask));
                         return;
                     }
                     self.toggle_usb(&vm, &devices, row);
@@ -2082,11 +2076,9 @@ impl App {
             }
             _ => {}
         }
-        self.overlay = Some(Overlay::Usb {
-            vm,
-            devices,
-            choice,
-        });
+        // One that is gone for now is selected again once it is back.
+        let at = now.cloned().or(at);
+        self.overlay = Some(Overlay::Usb { vm, devices, at });
     }
 
     /// Gives the VM named `name` the device of `row`, or takes it back: at once while it runs
@@ -2117,11 +2109,12 @@ impl App {
             return self.say(&why, Level::Warn);
         }
         let own = disks::own_devs(&vm, &disks::HostUse::current());
+        let found = disks::host_disks();
         self.overlay = Some(Overlay::Disks {
             vm: vm.config.name.clone(),
-            found: disks::host_disks(),
+            at: self.disks_rows(vm.name(), &found).into_iter().next(),
+            found,
             own,
-            choice: 0,
         });
     }
 
@@ -2140,10 +2133,11 @@ impl App {
         vm: String,
         mut found: Vec<disks::HostDisk>,
         own: Vec<disks::Dev>,
-        choice: usize,
+        at: Option<disks::Row>,
     ) {
         let rows = self.disks_rows(&vm, &found);
-        let choice = moved(k.code, choice, rows.len());
+        let i = row_of(&rows, &at, disks::Row::same);
+        let now = moved_from(k.code, i, rows.len()).and_then(|i| rows.get(i));
         match k.code {
             KeyCode::Esc | KeyCode::Char('q') => return,
             KeyCode::Char('r') => {
@@ -2151,18 +2145,14 @@ impl App {
                 self.say("rescanned this host's disks", Level::Info);
             }
             KeyCode::Char(' ') | KeyCode::Enter => {
-                if let Some(row) = rows.get(choice) {
+                if let Some(row) = now {
                     self.toggle_disk(&vm, row, &own);
                 }
             }
             _ => {}
         }
-        self.overlay = Some(Overlay::Disks {
-            vm,
-            found,
-            own,
-            choice,
-        });
+        let at = now.cloned().or(at);
+        self.overlay = Some(Overlay::Disks { vm, found, own, at });
     }
 
     /// Gives the VM named `name` the disk of `row`, or takes it back, from its next start
@@ -3004,35 +2994,28 @@ impl App {
                 options,
                 choice,
             }) => draw_confirm(f, area, title, body, options, *choice),
-            Some(Overlay::Usb {
-                vm,
-                devices,
-                choice,
-            }) => {
+            Some(Overlay::Usb { vm, devices, at }) => {
                 let rows = self.usb_rows(vm, devices);
+                let i = row_of(&rows, at, usb::Row::same);
                 let row = self.rows.iter().find(|r| &r.name == vm);
                 let running = row.is_some_and(|r| r.pid.is_some());
                 let profile = row
                     .and_then(|r| r.vm.as_ref().ok())
                     .map_or(Profile::Q35X86_64, |v| v.config.profile);
                 let max = usb::devices_max(profile);
-                draw_given(f, area, usb_view(vm, max, running, &rows, devices), *choice);
+                draw_given(f, area, usb_view(vm, max, running, &rows, devices), i);
             }
-            Some(Overlay::Disks {
-                vm,
-                found,
-                own,
-                choice,
-            }) => {
+            Some(Overlay::Disks { vm, found, own, at }) => {
                 let rows = self.disks_rows(vm, found);
+                let i = row_of(&rows, at, disks::Row::same);
                 let of = self.rows.iter().find(|r| &r.name == vm);
                 let running = of.is_some_and(|r| r.pid.is_some());
                 let most = of
                     .and_then(|r| r.vm.as_ref().ok())
                     .and_then(|vm| vm.config.q35.as_ref())
                     .map_or(0, |q| q.host_disk_ports().len());
-                let view = disks_view(vm, running, &rows, own, most, *choice);
-                draw_given(f, area, view, *choice);
+                let view = disks_view(vm, running, &rows, own, most, i);
+                draw_given(f, area, view, i);
             }
             Some(Overlay::Downloads { items, choice }) => draw_downloads(f, area, items, *choice),
             Some(Overlay::Snapshots { vm, items, choice }) => {
@@ -3454,25 +3437,18 @@ const REFRESH_RATE_HELP: &str = "The one refresh rate, in Hz, such as 60 or 59.9
      the screen's is lowered to the screen's, which the VM's logs/qemu.log says. On a headless \
      start (reims-ctl start NAME --headless) it is 60 Hz.";
 
-/// The question before `row`'s drive, the row `choice` of the running VM `vm`'s USB devices, is
-/// taken back: `ask` says why ([`usb::eject_first`]). Either answer shows the devices again.
-fn ask_eject(vm: String, row: usb::Row, choice: usize, ask: String) -> Overlay {
+/// The question before `row`'s drive, one of the running VM `vm`'s USB devices, is taken back: `ask` says why ([`usb::eject_first`]). Either answer shows the devices again.
+fn ask_eject(vm: String, row: usb::Row, ask: String) -> Overlay {
+    let row = Box::new(row);
     let keep = Action::Usb {
         vm: vm.clone(),
-        choice,
+        row: row.clone(),
     };
     Overlay::Confirm {
         title: "Take back a drive".into(),
         body: ask,
         options: vec![
-            (
-                "Take back",
-                Action::ToggleUsb {
-                    vm,
-                    row: Box::new(row),
-                    choice,
-                },
-            ),
+            ("Take back", Action::ToggleUsb { vm, row }),
             ("Keep", keep),
         ],
         choice: 1,
@@ -4060,6 +4036,25 @@ fn moved(k: KeyCode, choice: usize, len: usize) -> usize {
     }
 }
 
+/// Where in `rows` the row `at` is, of an earlier read of them, by what tells that two rows are the
+/// same thing's; None where it is gone.
+fn row_of<R>(rows: &[R], at: &Option<R>, same: fn(&R, &R) -> bool) -> Option<usize> {
+    let at = at.as_ref()?;
+    rows.iter().position(|r| same(r, at))
+}
+
+/// [`moved`], in a list whose choice may have left it: a key that moves takes one of its ends then,
+/// and any other chooses nothing.
+fn moved_from(k: KeyCode, choice: Option<usize>, len: usize) -> Option<usize> {
+    match (choice, k) {
+        _ if len == 0 => None,
+        (Some(i), _) => Some(moved(k, i, len)),
+        (None, KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab | KeyCode::Home) => Some(0),
+        (None, KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab | KeyCode::End) => Some(len - 1),
+        (None, _) => None,
+    }
+}
+
 /// `text` in `width` characters: whole where it fits, else its start and a `…`.
 fn cut(text: &str, width: usize) -> String {
     if text.chars().count() <= width {
@@ -4180,15 +4175,15 @@ fn usb_view(
     }
 }
 
-/// The disks' view of the VM `vm`, `choice` the selected one of `rows`. `own` are the devices that
-/// hold the VM's images, and `most` the disks it takes.
+/// The disks' view of the VM `vm`, `choice` the selected one of `rows`, where one is. `own` are the
+/// devices that hold the VM's images, and `most` the disks it takes.
 fn disks_view(
     vm: &str,
     running: bool,
     rows: &[disks::Row],
     own: &[disks::Dev],
     most: usize,
-    choice: usize,
+    choice: Option<usize>,
 ) -> GivenView {
     let when = if running {
         "from its next start (until it stops, it keeps the ones it started with)"
@@ -4196,7 +4191,7 @@ fn disks_view(
         "from its next start"
     };
     // What lets QEMU open the selected disk, where this user can't and the host leaves it be.
-    let closed = (rows.get(choice))
+    let closed = (choice.and_then(|i| rows.get(i)))
         .and_then(|r| r.disk.as_ref())
         .filter(|d| !d.usable() && disks::refusal(d, own).is_none())
         .map(|d| format!("QEMU can't open what you can't: {}", disks::fix(d)));
@@ -4223,8 +4218,9 @@ fn disks_view(
     }
 }
 
-/// Draws `v`: a box before each row, checked where the VM has it, and `choice` highlighted.
-fn draw_given(f: &mut Frame, area: Rect, v: GivenView, choice: usize) {
+/// Draws `v`: a box before each row, checked where the VM has it, and `choice`, where there is one,
+/// highlighted.
+fn draw_given(f: &mut Frame, area: Rect, v: GivenView, choice: Option<usize>) {
     let width = area.width.saturating_sub(4).min(100);
     let inner_w = width.saturating_sub(4) as usize;
     let mut lines = vec![Line::from(v.intro).dim(), Line::from("")];
@@ -4239,7 +4235,7 @@ fn draw_given(f: &mut Frame, area: Rect, v: GivenView, choice: usize) {
         let name = cut(&r.name, name_w);
         let text = format!(
             "{} [{}] {name:<name_w$}  {}{}",
-            if i == choice { "›" } else { " " },
+            if Some(i) == choice { "›" } else { " " },
             if r.given { "x" } else { " " },
             r.what,
             if r.notes.is_empty() {
@@ -4248,13 +4244,13 @@ fn draw_given(f: &mut Frame, area: Rect, v: GivenView, choice: usize) {
                 format!("  {}", r.notes.join(", "))
             }
         );
-        lines.push(row_line(text, i == choice, !r.here));
+        lines.push(row_line(text, Some(i) == choice, !r.here));
     }
     lines.push(Line::from(""));
     let yellow = Style::new().fg(Color::Yellow);
     lines.extend(v.hints.into_iter().map(|h| Line::from(h).style(yellow)));
     lines.push(Line::from(v.keys).dim());
-    let chosen = first_row + choice.min(v.rows.len().saturating_sub(1));
+    let chosen = first_row + choice.unwrap_or(0);
     list_popup(f, area, width, inner_w, &v.title, lines, chosen);
 }
 
@@ -5444,6 +5440,122 @@ mod tests {
         assert!(app.overlay.is_none());
     }
 
+    /// The view reads the host's devices again each second: the device highlighted stays so where
+    /// another is plugged in or pulled out above it, and Space gives the VM that one. While it is
+    /// pulled out itself, none is highlighted and Space gives none; back in, it is highlighted
+    /// again. An arrow key takes another meanwhile.
+    #[cfg(unix)]
+    #[test]
+    fn the_usb_view_s_highlight_stays_on_its_device() {
+        let env = crate::testenv::Env::new("tui-usb-highlight");
+        let dir = env.root.join("vms/t");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut vm = vm_row("t").vm.unwrap();
+        vm.dir = dir.clone();
+        vm.save().unwrap();
+        let mut reg = Registry::default();
+        reg.add("t", &dir).unwrap();
+        reg.save().unwrap();
+        let plugged = |product: u16, port: &str, name: &str| usb::HostDevice {
+            vendor: 0xfffe,
+            product,
+            port: port.into(),
+            bus: 9,
+            address: product.into(),
+            name: name.into(),
+            kinds: Vec::new(),
+            held: false,
+            serial: None,
+        };
+        let mouse = plugged(1, "9-1", "Mouse");
+        let keyboard = plugged(2, "9-2", "Keyboard");
+        let gadget = plugged(3, "9-3", "Gadget");
+        let mut app = App::with(LINUX);
+        app.reload().unwrap();
+        app.overlay = Some(Overlay::Usb {
+            vm: "t".into(),
+            devices: vec![keyboard.clone(), gadget.clone()],
+            at: None,
+        });
+        press(&mut app, [KeyCode::Down, KeyCode::Down]);
+        // What the read of each second does, and which device is then marked.
+        let read = |app: &mut App, now: &[&usb::HostDevice]| -> Vec<&'static str> {
+            let Some(Overlay::Usb { devices, .. }) = &mut app.overlay else {
+                panic!("no USB view");
+            };
+            *devices = now.iter().map(|d| (*d).clone()).collect();
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+            terminal.draw(|f| app.draw(f)).unwrap();
+            let buf = terminal.backend().buffer();
+            (["Mouse", "Keyboard", "Gadget"].into_iter())
+                .filter(|n| find(buf, buf.area, &format!("› [ ] {n}")).is_some())
+                .collect()
+        };
+        let given = || -> Vec<String> {
+            let usb = Vm::load(&dir).unwrap().config.usb;
+            usb.into_iter().map(|u| u.name).collect()
+        };
+        assert_eq!(read(&mut app, &[&keyboard, &gadget]), ["Gadget"]);
+        assert_eq!(read(&mut app, &[&mouse, &keyboard, &gadget]), ["Gadget"]);
+        assert!(read(&mut app, &[&mouse, &keyboard]).is_empty());
+        press(&mut app, [KeyCode::Char(' ')]);
+        assert!(given().is_empty(), "{:?}", given());
+        // Another device at its port is not it.
+        let other = plugged(4, "9-3", "Other");
+        assert!(read(&mut app, &[&keyboard, &other]).is_empty());
+        assert_eq!(read(&mut app, &[&keyboard, &gadget]), ["Gadget"]);
+        assert_eq!(read(&mut app, &[&gadget]), ["Gadget"]);
+        press(&mut app, [KeyCode::Char(' ')]);
+        assert_eq!(given(), ["Gadget"]);
+        assert!(read(&mut app, &[&mouse, &keyboard]).is_empty());
+        press(&mut app, [KeyCode::Home]);
+        assert_eq!(read(&mut app, &[&mouse, &keyboard]), ["Mouse"]);
+    }
+
+    /// The disks' view keeps its highlight on a disk as the USB devices' does: one attached above
+    /// it moves its row, not the highlight, and a disk that took a name of the kernel's from
+    /// another is not that one.
+    #[test]
+    fn the_disks_view_s_highlight_stays_on_its_disk() {
+        let mut app = App::with(LINUX);
+        app.rows = vec![vm_row("t")];
+        app.table.select(Some(0));
+        let disk = |kernel: &str, name: &str| disks::HostDisk {
+            kernel: kernel.into(),
+            path: format!("/dev/{kernel}").into(),
+            bytes: 1 << 40,
+            name: name.into(),
+            loop_file: None,
+            devs: Vec::new(),
+            uses: Vec::new(),
+        };
+        app.overlay = Some(Overlay::Disks {
+            vm: "t".into(),
+            found: vec![disk("rvga", "First"), disk("rvgb", "Second")],
+            own: Vec::new(),
+            at: None,
+        });
+        press(&mut app, [KeyCode::End]);
+        let mut read = |now: Vec<disks::HostDisk>| -> Vec<&'static str> {
+            let Some(Overlay::Disks { found, .. }) = &mut app.overlay else {
+                panic!("no disks view");
+            };
+            *found = now;
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+            terminal.draw(|f| app.draw(f)).unwrap();
+            let buf = terminal.backend().buffer();
+            (["New", "First", "Second"].into_iter())
+                .filter(|n| find(buf, buf.area, &format!("› [ ] {n}")).is_some())
+                .collect()
+        };
+        let (first, second) = (disk("rvga", "First"), disk("rvgb", "Second"));
+        let new = disk("rvg0", "New");
+        assert_eq!(read(vec![new.clone(), first, second]), ["Second"]);
+        assert!(read(vec![new, disk("rvgb", "First")]).is_empty());
+    }
+
     /// Space on a drive that a running VM has asks first, with Keep selected, which leaves the
     /// drive with the VM and shows the devices again.
     #[cfg(unix)]
@@ -5475,8 +5587,8 @@ mod tests {
         app.reload().unwrap();
         app.overlay = Some(Overlay::Usb {
             vm: "t".into(),
+            at: app.usb_rows("t", std::slice::from_ref(&stick)).pop(),
             devices: vec![stick],
-            choice: 0,
         });
         press(&mut app, [KeyCode::Char(' ')]);
         let asked = matches!(
