@@ -33,11 +33,11 @@
 #   3. builds the library (cargo xtask dist) on Vulkan and QEMU on it, in
 #      ~/.cache/reims-ctl, and installs QEMU, with the library's stage helper
 #      beside its binaries, into
-#      ~/.local/share/reims-ctl/qemu/<build>, linking qemu/current to it. A
-#      build never replaces another: a running VM keeps the binary it started
-#      with;
+#      ~/.local/share/reims-ctl/qemu/<build>. A build never replaces another: a
+#      running VM keeps the binary it started with;
 #   4. installs reims-ctl with cargo install (into ~/.cargo/bin, or
-#      CARGO_INSTALL_ROOT's bin), and where arm64 VMs run reims-restore beside
+#      CARGO_INSTALL_ROOT's bin), links qemu/current to the QEMU just built,
+#      which matches it, and where arm64 VMs run reims-restore beside
 #      it, the restore's own command line;
 #   5. installs reims-util beside it, which makes a new x86-64 VM's OpenCore
 #      image and downloads its macOS installer from Apple, where x86-64 VMs
@@ -849,6 +849,19 @@ prune_qemu() {
   done
 }
 
+# link_qemu DIR ID: makes DIR/current, through which reims-ctl runs QEMU, DIR's build ID.
+link_qemu() {
+  if [[ $WINDOWS == 1 ]]; then
+    # A junction, which needs no administrator, where MSYS2's ln -s copies.
+    local current
+    current="$(cygpath -w "$1/current")"
+    [[ -e "$1/current" || -L "$1/current" ]] && cmd //c rmdir "$current"
+    cmd //c mklink //J "$current" "$(cygpath -w "$1/$2")" >/dev/null
+  else
+    ln -sfn "$2" "$1/current"
+  fi
+}
+
 # kept_qemu DIR: why the QEMU build DIR, which --skip-qemu keeps, is not the
 # one this checkout builds, a line each. DIR's name ends in the commit it was
 # built at. The build is QEMU's source and the library and option ROM it links
@@ -1012,15 +1025,6 @@ if [[ $SKIP_QEMU == 0 ]]; then
     mv "$STAGE$PREFIX" "$DATA/qemu/$ID"
   fi
   rm -rf "$STAGE"
-  if [[ $WINDOWS == 1 ]]; then
-    # A junction, which needs no administrator, where MSYS2's ln -s copies.
-    current="$(cygpath -w "$DATA/qemu/current")"
-    [[ -e "$DATA/qemu/current" || -L "$DATA/qemu/current" ]] && cmd //c rmdir "$current"
-    cmd //c mklink //J "$current" "$(cygpath -w "$DATA/qemu/$ID")" >/dev/null
-  else
-    ln -sfn "$ID" "$DATA/qemu/current"
-  fi
-  prune_qemu "$DATA/qemu"
   QEMU_DIR="$DATA/qemu/$ID"
 else
   QEMU_DIR="$(cd "$DATA/qemu/current" && pwd -P)"
@@ -1080,6 +1084,13 @@ fi
 }
 [[ -z $OLD_BIN ]] || put_back "$BIN" "$OLD_BIN"
 [[ -x "$BIN" ]] || die "cargo install left no $(shown "$BIN")"
+# The QEMU built above is linked only now, a moment after the reims-ctl whose macOS drivers and
+# option ROM match it: a VM started while that one compiled, for minutes, or after its build
+# failed, runs the QEMU of the reims-ctl that starts it.
+if [[ $SKIP_QEMU != 1 ]]; then
+  link_qemu "$DATA/qemu" "$ID"
+  prune_qemu "$DATA/qemu"
+fi
 # reims-restore beside it, where arm64 VMs run: the restore's own command line, which inspects
 # and downloads IPSWs and restores one by hand. A step of its own, as QEMU's aarch64-softmmu
 # target is one entry of QEMU_TARGETS: neither needs the other, nor anything of an x86-64 VM's.
