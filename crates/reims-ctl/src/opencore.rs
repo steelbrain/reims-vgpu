@@ -30,22 +30,26 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
-/// Lilu, the old graphics loader and its two shims, which the guest's set loaded through before
-/// Graft: an image reims-ctl makes lists none of them (migrate.rs, Migration 4).
-pub(crate) const LEGACY_KEXTS: [&str; 4] = [
-    "Lilu.kext",
+/// The kexts of reims-vgpu's own that images held before today's set, by bundle name: only
+/// reims-util put them in one, so an image that lists any is one an older reims-ctl made. Lilu,
+/// which they loaded through, is not among them: an image of the user's own may load it for kexts
+/// of its own.
+const OWN_LEGACY_KEXTS: [&str; 11] = [
+    // Before Graft (11-08), beside ReimsGraphics and RgfxGate.
     "ReimsGraphicsLoader.kext",
     "RgfxIOGraphicsFamilyBridge.kext",
     "RgfxAppleGraphicsDeviceControlBridge.kext",
-];
-
-/// The kexts of [`LEGACY_KEXTS`] that were reims-vgpu's own, the guest's set before Graft
-/// (11-08) beside ReimsGraphics and RgfxGate: only reims-util put them in an image. Lilu is not
-/// among them: an image of the user's own may load it for kexts of its own.
-const OWN_LEGACY_KEXTS: [&str; 3] = [
-    "ReimsGraphicsLoader.kext",
-    "RgfxIOGraphicsFamilyBridge.kext",
-    "RgfxAppleGraphicsDeviceControlBridge.kext",
+    // For apple-gfx, Apple's paravirtualized GPU, which reims-vgpu had until 11-07: in every
+    // image from 10-13.
+    "ReimsVgpu.kext",
+    // For apple-gfx too, from 10-17 to 11-05: Apple's arm64 GPU driver ported to x86-64.
+    "AppleParavirtGPULoader.kext",
+    "IOGPUFamilyBridge.kext",
+    "IOGraphicsFamilyBridge.kext",
+    "AppleGraphicsDeviceControlBridge.kext",
+    "AppleParavirtIOSurface.kext",
+    "AppleParavirtGPUIOGPUFamily.kext",
+    "APVDisplayPort.kext",
 ];
 
 /// Apple's NVRAM GUID: the section of NVRAM > Add and Delete whose variables are the Mac's,
@@ -379,12 +383,12 @@ enum GuestKexts {
     /// Each, in the set's order, with the executable reims-ctl carries.
     Held,
     /// Not these, which it does not load, and it lists none of reims-vgpu's own kexts, of this
-    /// set or of the one before Graft ([`OWN_LEGACY_KEXTS`]): an image of the user's own may be
-    /// so, whose other contents a new image would not carry over.
+    /// set or of an older one ([`OWN_LEGACY_KEXTS`]): an image of the user's own may be so, whose
+    /// other contents a new image would not carry over.
     Lacks(Vec<&'static str>),
     /// Not these, which it does not load, but it lists others of reims-vgpu's own kexts, of this
-    /// set or of the one before Graft, which only reims-util put in an image: an image an older
-    /// reims-util made with an older set, as one made before 11-08 lacks Graft.
+    /// set or of an older one, which only reims-util put in an image: an image an older reims-util
+    /// made with an older set, as one made before 11-08 lacks Graft.
     Older(Vec<&'static str>),
     /// Each, but these are other builds than reims-ctl's, or out of the set's order.
     Other(Vec<&'static str>),
@@ -638,8 +642,9 @@ pub enum OlderKexts {
     Set(Vec<&'static str>),
 }
 
-/// Whether a VM's OpenCore image has OpenCore load any of the guest's kexts for reims-vgpu's own
-/// device; None where the image can't be read, or reims-ctl carries no set.
+/// Whether a VM's OpenCore image has OpenCore load any of reims-vgpu's own kexts, of this set or
+/// of an older one ([`OWN_LEGACY_KEXTS`]); None where the image can't be read, or reims-ctl
+/// carries no set.
 fn loads_guest_kexts(vm: &Vm) -> Option<bool> {
     let q = vm.config.q35.as_ref()?;
     let config = Config::read(&vm.path(&q.opencore), q.opencore_format).ok()?;
@@ -647,7 +652,9 @@ fn loads_guest_kexts(vm: &Vm) -> Option<bool> {
     let set = prebuilt::set().ok()?;
     Some(
         set.iter()
-            .any(|k| loaded.iter().any(|b| b.eq_ignore_ascii_case(k.bundle))),
+            .map(|k| k.bundle)
+            .chain(OWN_LEGACY_KEXTS)
+            .any(|own| loaded.iter().any(|b| b.eq_ignore_ascii_case(own))),
     )
 }
 
@@ -774,7 +781,10 @@ fn renewal(
             !config
                 .configured_kexts()
                 .iter()
-                .any(|k| LEGACY_KEXTS.iter().any(|old| k.eq_ignore_ascii_case(old))),
+                .any(|k| ["Lilu.kext"]
+                    .into_iter()
+                    .chain(OWN_LEGACY_KEXTS)
+                    .any(|old| k.eq_ignore_ascii_case(old))),
             "the installed reims-util still includes obsolete guest kexts: {}, which installs the \
              reims-util it needs",
             crate::install::run_install_again()
@@ -4757,6 +4767,82 @@ pub(crate) mod tests {
         (on_reims_vgpu(dir, image, ImageFormat::Raw), args)
     }
 
+    /// The kexts an image reims-util made before today's set lists, by when it did, all but Lilu
+    /// reims-vgpu's own.
+    const OLDER_IMAGES: [(&str, &[&str]); 3] = [
+        ("from 10-13", &["Lilu.kext", "ReimsVgpu.kext"]),
+        (
+            "from 10-17",
+            &[
+                "Lilu.kext",
+                "ReimsVgpu.kext",
+                "AppleParavirtGPULoader.kext",
+                "IOGPUFamilyBridge.kext",
+                "IOGraphicsFamilyBridge.kext",
+                "AppleGraphicsDeviceControlBridge.kext",
+                "AppleParavirtIOSurface.kext",
+                "AppleParavirtGPUIOGPUFamily.kext",
+                "APVDisplayPort.kext",
+            ],
+        ),
+        (
+            "from 11-05",
+            &[
+                "Lilu.kext",
+                "ReimsGraphicsLoader.kext",
+                "RgfxIOGraphicsFamilyBridge.kext",
+                "RgfxAppleGraphicsDeviceControlBridge.kext",
+            ],
+        ),
+    ];
+
+    /// A VM of each age of reims-ctl's before today's kexts starts with its image made again, the
+    /// old one kept, whatever its settings say of its graphics: nothing, as those from before
+    /// 11-05 do, apple-gfx, which reims-vgpu no longer has, or reims-vgpu. On VMware SVGA the new
+    /// image has none of them, and an old one's names are compared case aside.
+    #[test]
+    fn a_vm_of_every_age_starts_with_its_image_made_again() {
+        let env = crate::testenv::Env::new("start-every-age");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("opencore.old.img");
+        for (age, kexts) in OLDER_IMAGES {
+            let listed: String = kexts.iter().map(|k| enabled(k)).collect();
+            let shouted: String = (kexts.iter())
+                .map(|k| enabled(&k.to_ascii_uppercase()))
+                .collect();
+            for (graphics, listed) in [
+                ("", &listed),
+                ("graphics = \"apple-gfx\"", &listed),
+                ("graphics = \"reims-vgpu\"", &shouted),
+                ("graphics = \"vmware-svga\"", &listed),
+            ] {
+                let case = format!("an image {age}, {graphics:?}");
+                let image = image_of(&[("EFI/OC/config.plist", plist(listed).as_bytes())]);
+                let (_, args) = older_set_vm(&env, &dir, &image);
+                let file = dir.join(crate::vm::CONFIG_FILE);
+                let settings = std::fs::read_to_string(&file).unwrap();
+                let settings = settings.replace("graphics = \"reims-vgpu\"", graphics);
+                std::fs::write(&file, settings).unwrap();
+                let mut v = Vm::load(&dir).unwrap();
+                assert!(made_for_other_graphics(&v), "{case}");
+                let warned = crate::runtime::prepare(&mut v, &mut |_| {});
+                assert!(warned.is_empty(), "{case}: {warned:?}");
+                assert_eq!(std::fs::read(&old).unwrap(), image, "{case}");
+                let v = Vm::load(&dir).unwrap();
+                let q = v.config.q35.as_ref().unwrap();
+                assert_eq!(q.opencore, Path::new("opencore.qcow2"), "{case}");
+                let given = std::fs::read_to_string(&args).unwrap();
+                let ours = !graphics.contains("vmware");
+                assert_eq!(given.contains("--add-kext"), ours, "{case}: {given}");
+                assert_eq!(holds_guest_kexts(&v), ours, "{case}");
+                for f in [&args, &old, &dir.join("opencore.qcow2")] {
+                    std::fs::remove_file(f).unwrap();
+                }
+            }
+        }
+    }
+
     /// A start of a VM on reims-vgpu whose image lacks some of the guest's kexts but lists
     /// others of reims-vgpu's own, of this set or of the one before Graft, as an image an older
     /// reims-util made with an older set does (one made before 11-08 lists ReimsGraphicsLoader,
@@ -5249,9 +5335,8 @@ pub(crate) mod tests {
 
     /// An image holds the guest's kexts where OpenCore loads each, in the set's order, with
     /// the executable reims-ctl carries; one it does not load is lacking, from an older set where
-    /// the image lists another of reims-vgpu's own kexts (this set's, or the loader and shims of
-    /// the set before Graft, enabled or not) and else from none, and one out of order or of
-    /// another build is another.
+    /// the image lists another of reims-vgpu's own kexts (this set's, or an older one's, enabled or
+    /// not) and else from none, and one out of order or of another build is another.
     #[test]
     fn an_image_holds_the_guest_kexts_loaded_in_order_as_carried() {
         let set = crate::prebuilt::set().unwrap();
