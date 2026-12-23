@@ -4,8 +4,18 @@
 # /opt/reims-vgpu/qemu, whose QEMU reims-ctl runs (crates/reims-ctl/src/install.rs,
 # packed_qemu). /usr/bin/reims-ctl links to it.
 #
-# /opt/reims-vgpu/packaged.toml names the command that updates the system: reims-ctl's own
-# `update` builds nothing there and names it (install.rs, packaged).
+# /opt/reims-vgpu/packaged.toml names the command that updates the system, and reimsos-settings'
+# reimsos-channel, by which `reims-ctl update` updates the system to the newest release
+# (crates/reims-ctl/src/release/system.rs).
+#
+# pacman replaces /opt/reims-vgpu/qemu while a VM may run on it, so reims-vgpu.install links its
+# files to /opt/reims-vgpu/qemu-<version> too, which reims-ctl runs, and which stays until no
+# process runs from it.
+#
+# The programs are built against Arch Linux's libraries of the build's day, and a system updates
+# its own on other days. So the package depends on each library its programs load by its soname,
+# libslirp.so=0-64, where the library's package gives it, and on the glibc whose symbols they
+# take: pacman then refuses an update that would leave reims-ctl or its QEMU without one of them.
 #
 # It also owns the host's settings that scripts/install-ctl.sh offers to write by hand: the udev
 # rule that gives USB devices other than hubs to the kvm group and to the user at the screen, at
@@ -46,6 +56,7 @@ depends=(
 makedepends=(base-devel git curl python ninja pkgconf flex bison cmake clang rustup)
 backup=(etc/udev/rules.d/70-reims-ctl-usb.rules)
 options=(!debug !lto)
+install=reims-vgpu.install
 
 build() {
     local src=${REIMS_SRC:?os/build-pkgs.sh sets REIMS_SRC to the checkout}
@@ -71,9 +82,25 @@ package() {
     install -dm755 "$pkgdir/opt" "$pkgdir/usr/bin"
     cp -a "$tree" "$pkgdir/opt/reims-vgpu"
     printf '%s\n' "# Reims OS's reims-vgpu package: the system's updates replace reims-ctl and its QEMU." \
-        'update = "sudo pacman -Syu"' > "$pkgdir/opt/reims-vgpu/packaged.toml"
+        'update = "sudo pacman -Syu"' '# Has pacman follow the weekly or the nightly releases (reimsos-settings).' \
+        'channels = "/usr/lib/reimsos/reimsos-channel"' > "$pkgdir/opt/reims-vgpu/packaged.toml"
     chmod 644 "$pkgdir/opt/reims-vgpu/packaged.toml"
     ln -s /opt/reims-vgpu/bin/reims-ctl "$pkgdir/usr/bin/reims-ctl"
+    local programs lib glibc needs=()
+    programs=$(find "$tree/bin" "$tree/qemu/bin" -type f -exec sh -c 'head -c 4 "$1" | grep -q ELF' _ {} \; -print)
+    while read -r lib; do
+        [[ $lib =~ ^(.+\.so)\.([0-9.]+)$ ]] || continue
+        lib=${BASH_REMATCH[1]}=${BASH_REMATCH[2]}-64
+        # Whether an installed package, one of those the build installed, provides it.
+        if pacman -T "$lib" > /dev/null; then needs+=("$lib"); fi
+    done < <(while read -r lib; do objdump -p "$lib"; done <<< "$programs" | awk '$1 == "NEEDED" { print $2 }' | sort -u)
+    glibc=$(while read -r lib; do objdump -T "$lib"; done <<< "$programs" | grep -o 'GLIBC_[0-9][0-9.]*' |
+        sed 's/^GLIBC_//' | sort -uV | tail -n 1)
+    [[ $glibc == 2.* ]] || { echo "the programs name no glibc" >&2; return 1; }
+    needs+=("glibc>=$glibc")
+    # makepkg reads this line by itself too, before any build, and refuses an empty name there.
+    depends+=("${needs[@]}")
+    echo "depends on ${depends[*]}"
     install -dm755 "$pkgdir/usr/share/licenses/$pkgname"
     ln -s /opt/reims-vgpu/LICENSE /opt/reims-vgpu/LICENSES /opt/reims-vgpu/THIRD-PARTY.txt \
         "$pkgdir/usr/share/licenses/$pkgname/"

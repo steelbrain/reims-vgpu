@@ -1,0 +1,39 @@
+# shellcheck shell=bash
+#
+# The package's QEMU under a name of its version, /opt/reims-vgpu/qemu-<version>, which reims-ctl
+# runs before /opt/reims-vgpu/qemu (crates/reims-ctl/src/install.rs, packed_qemu): an upgrade
+# replaces the package's own files, and a VM that runs starts programs from beside its QEMU. The
+# files are hard links to the package's, so they take no space until an upgrade replaces those.
+# Those of an earlier version go once no process runs from them, which the next upgrade looks at.
+keep_qemu() {
+    local root=/opt/reims-vgpu version own old run
+    read -r _ version < "$root/VERSION" || return 1
+    own=$root/qemu-$version
+    if [[ ! -d $own ]]; then
+        rm -rf "$own.new"
+        cp -al "$root/qemu" "$own.new" 2> /dev/null || {
+            # A file system with no hard links.
+            rm -rf "$own.new"
+            cp -a "$root/qemu" "$own.new" || return 1
+        }
+        mv "$own.new" "$own" || return 1
+    fi
+    run=$(for old in /proc/[0-9]*/exe; do readlink "$old"; done 2> /dev/null)
+    for old in "$root"/qemu-*; do
+        [[ $old == "$own" ]] || grep -qF "$old/" <<< "$run" || rm -rf "$old"
+    done
+    return 0
+}
+
+post_install() {
+    keep_qemu
+}
+
+post_upgrade() {
+    keep_qemu
+}
+
+post_remove() {
+    rm -rf /opt/reims-vgpu/qemu-*
+    rmdir /opt/reims-vgpu 2> /dev/null || true
+}
