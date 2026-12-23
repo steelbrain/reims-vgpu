@@ -281,6 +281,18 @@ fn take(dir: &Path, doing: &str) -> std::result::Result<Hold, Refused> {
     Ok(hold)
 }
 
+/// Whether a command holds `vm`, of this process or another, asked without taking it. False where the
+/// directory's file system takes no lock and the command is another process's.
+pub fn held(vm: &Vm) -> bool {
+    let dir = crate::paths::real(&vm.dir);
+    let ours = {
+        let held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        held.iter().any(|h| h.dir == dir)
+    };
+    ours || File::open(dir.join(LOCK))
+        .is_ok_and(|f| matches!(f.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock)))
+}
+
 /// Whether `file` is still the one at `path`. On Windows, whose metadata of an open file does not
 /// tell the file, whether one is there.
 fn is_at(file: &File, path: &Path) -> bool {

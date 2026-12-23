@@ -233,9 +233,11 @@ const PAUSE_LOOK: Duration = Duration::from_secs(2);
 /// within `wait`: an error where it does not answer, as while another program's client is
 /// connected to it (qmp.rs), a suspend's or a start's among them. QEMU's own state is `paused` for
 /// a VM stopped over QMP, as a suspend stops it, `postmigrate` once a suspend's state is written,
-/// and `inmigrate` until a start that brings the VM back has given it all of that state; a Mac that
-/// sleeps, and one still starting, are in others, and not paused. Nor is a VM that is being
-/// suspended, whose QEMU answers the suspend alone.
+/// and `inmigrate` until a start that brings the VM back has given it all of that state, which is no
+/// pause while that start goes on: it holds the VM ([`crate::hold`]), and lets go of QEMU's socket
+/// once, between its QEMU's first answer and the load. A Mac that sleeps, and one still starting,
+/// are in others, and not paused. Nor is a VM that is being suspended, whose QEMU answers the
+/// suspend alone.
 pub fn paused(vm: &Vm, wait: Duration) -> Result<Option<Paused>> {
     if crate::suspend::under_way(vm) {
         return Ok(None);
@@ -243,6 +245,7 @@ pub fn paused(vm: &Vm, wait: Duration) -> Result<Option<Paused>> {
     let mut q = qmp::Qmp::connect(&vm.qmp_socket(), wait)?;
     let status = q.execute("query-status", None)?;
     Ok(match status["status"].as_str() {
+        Some("inmigrate") if crate::hold::held(vm) => None,
         Some("io-error") => full_disk(&q.execute("query-block", None)?).map(Paused::DiskFull),
         Some("paused" | "inmigrate" | "finish-migrate" | "postmigrate")
             if crate::suspend::cut_off(vm) =>
@@ -7192,12 +7195,19 @@ mod tests {
 
     /// A VM whose start was cut off as it brought it back, before QEMU had all of its state, stands
     /// still and is said to, and a stop of it ends its QEMU at once, its state kept. A QEMU that
-    /// waits for a state where the VM has none saved is not said to be paused.
+    /// waits for a state where the VM has none saved is not said to be paused, nor one whose start
+    /// still brings the VM back, in this process or another.
     #[test]
     fn a_vm_whose_start_was_cut_off_before_its_state_was_in_stands_still() {
         let f = FakeQemu::new("cut-off-load", "inmigrate", false);
         assert_eq!(paused(&f.vm, PAUSE_WAIT).unwrap(), None);
         crate::suspend::tests::leave_suspended(&f.vm);
+        let starts = crate::hold::tests::by_another(&f.vm, STARTING);
+        assert_eq!(paused(&f.vm, PAUSE_WAIT).unwrap(), None);
+        drop(starts);
+        let starts = crate::hold::of(&f.vm, STARTING).unwrap();
+        assert_eq!(paused(&f.vm, PAUSE_WAIT).unwrap(), None);
+        drop(starts);
         assert_eq!(paused(&f.vm, PAUSE_WAIT).unwrap(), Some(Paused::CutOff));
         stop(&f.vm, false, Some(Duration::from_millis(400)), |_| {}).unwrap();
         let commands = f.commands();
