@@ -6459,7 +6459,10 @@ mod tests {
         complete_one(&r, second);
         r.dec.caches().lands_out().flush();
         let answered = [&done, &refused, &done_too, &refused_too];
-        assert!(answered.iter().all(|a| !a.load(Ordering::SeqCst)), "none yet");
+        assert!(
+            answered.iter().all(|a| !a.load(Ordering::SeqCst)),
+            "none yet"
+        );
         fail_one(&r, first, 1);
         r.dec.caches().lands_out().flush();
         assert!(refused.load(Ordering::SeqCst) && !done.load(Ordering::SeqCst));
