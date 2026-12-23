@@ -134,9 +134,8 @@ use std::sync::{Arc, OnceLock};
 
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE,
-    RGFX_VIDEO_ENCODE, RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010, RGFX_VIDEO_H264_BASELINE,
-    RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10,
-    RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
+    RGFX_VIDEO_ENCODE, RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010, RgfxVideoCodecCaps,
+    RgfxVideoEncodeCaps,
 };
 #[cfg(unix)]
 use reims_vgpu_video::codec::PictureRole;
@@ -192,9 +191,9 @@ use super::video_blit::Unblitted;
 #[cfg(unix)]
 use super::video_host::Failed;
 use super::video_host::{
-    BackendError, CONVERTED_CODE, DecodeOutput, Extent, H264_TOP_LEVEL, HEVC_TOP_LEVEL,
-    HostDecoder, HostEncodeSession, HostPicture, HostPlane, HostVideoSession, Landing, OutputPlane,
-    PassedPicture, once_a_device, picture_error, vp9_entry,
+    BackendError, CONVERTED_CODE, DecodeOutput, Extent, HostDecoder, HostEncodeSession, HostPicture,
+    HostPlane, HostVideoSession, Landing, OutputPlane, PassedPicture, h264_entry, hevc_entry,
+    once_a_device, picture_error, vp9_entry,
 };
 #[cfg(unix)]
 use super::video_pass::{Pipeline, exportable};
@@ -462,19 +461,7 @@ impl<P: Platform> VaapiVideo<P> {
             min_width: av1_surfaces.and_then(|s| s.min_width).unwrap_or(0),
             min_height: av1_surfaces.and_then(|s| s.min_height).unwrap_or(0),
         });
-        if let Some(av1) = av1 {
-            log::info!(
-                "hardware video: {NAME} at {at}: AV1 for VideoToolbox's decoders, Main at {} up \
-                 to {}x{}",
-                if av1.ten_bit {
-                    "8 and 10 bits"
-                } else {
-                    "8 bits"
-                },
-                av1.max_width,
-                av1.max_height,
-            );
-        }
+        super::av1::said(NAME, at, av1);
         let imports = Arc::new(GuestWrites::new(&display));
         Ok(Self {
             #[cfg(windows)]
@@ -902,12 +889,12 @@ fn decode_caps(codec: u32, configs: &[&ConfigCapabilities]) -> Option<RgfxVideoC
     sized.then_some(caps)
 }
 
-/// H.264 decode: Baseline where a config of ConstrainedBaseline, Main or High decodes 4:2:0, as
-/// the decoder runs a Baseline stream on the first of those the driver has; Main on Main or High;
-/// High on High. NV12 out. The largest size is the driver's, but where it holds a picture of more
-/// than `H264_MAX_MACROBLOCKS`, which the decoder refuses, it is at most `H264_WIDEST` wide and as
-/// tall as the bound leaves at that width: radeonsi's 4096x4096 and iHD's 8192x8192 are answered
-/// as 4096x4080, which holds 3840x2160 and 4096x2160.
+/// H.264 decode ([`h264_entry`]): Baseline where a config of ConstrainedBaseline, Main or High
+/// decodes 4:2:0, as the decoder runs a Baseline stream on the first of those the driver has; Main
+/// on Main or High; High on High. NV12 out. The largest size is the driver's, but where it holds a
+/// picture of more than `H264_MAX_MACROBLOCKS`, which the decoder refuses, it is at most
+/// `H264_WIDEST` wide and as tall as the bound leaves at that width: radeonsi's 4096x4096 and
+/// iHD's 8192x8192 are answered as 4096x4080, which holds 3840x2160 and 4096x2160.
 fn h264_caps(caps: &Capabilities) -> Option<RgfxVideoCodecCaps> {
     let of = |profile| vld(caps, profile, RT_YUV420);
     let (baseline, main, high) = (
@@ -924,43 +911,18 @@ fn h264_caps(caps: &Capabilities) -> Option<RgfxVideoCodecCaps> {
         let height = height.min(H264_MAX_MACROBLOCKS / width.div_ceil(16) * 16);
         entry.max_size = [width, height];
     }
-    for (bit, on) in [
-        (RGFX_VIDEO_H264_BASELINE, !configs.is_empty()),
-        (RGFX_VIDEO_H264_MAIN, main.is_some() || high.is_some()),
-        (RGFX_VIDEO_H264_HIGH, high.is_some()),
-    ] {
-        if on {
-            entry.profiles |= bit;
-        }
-    }
-    entry.formats = RGFX_VIDEO_FORMAT_NV12;
-    entry.max_level = H264_TOP_LEVEL;
-    entry.max_dpb_pictures = 17;
-    entry.max_references = 16;
-    Some(entry)
+    let main = main.is_some() || high.is_some();
+    Some(h264_entry(entry, main, high.is_some()))
 }
 
-/// HEVC decode: Main where its config decodes 8-bit 4:2:0, into NV12, and Main 10 where its config
-/// decodes 10-bit 4:2:0, into P010.
+/// HEVC decode ([`hevc_entry`]): Main where its config decodes 8-bit 4:2:0, into NV12, and Main 10
+/// where its config decodes 10-bit 4:2:0, into P010.
 fn hevc_caps(caps: &Capabilities) -> Option<RgfxVideoCodecCaps> {
     let main = vld(caps, Profile::HEVC_MAIN, RT_YUV420);
     let main10 = vld(caps, Profile::HEVC_MAIN10, RT_YUV420_10);
     let configs: Vec<&ConfigCapabilities> = [main, main10].into_iter().flatten().collect();
-    let mut entry = decode_caps(RGFX_VIDEO_CODEC_HEVC, &configs)?;
-    if main.is_some() {
-        entry.profiles |= RGFX_VIDEO_HEVC_MAIN;
-        entry.formats |= RGFX_VIDEO_FORMAT_NV12;
-    }
-    if main10.is_some() {
-        entry.profiles |= RGFX_VIDEO_HEVC_MAIN_10;
-        entry.formats |= RGFX_VIDEO_FORMAT_P010;
-    }
-    entry.max_level = HEVC_TOP_LEVEL;
-    entry.max_dpb_pictures = 16;
-    // The current reference sets' pictures together (the module doc): a picture of more is
-    // refused, and radeonsi decodes one wrongly.
-    entry.max_references = 8;
-    Some(entry)
+    let entry = decode_caps(RGFX_VIDEO_CODEC_HEVC, &configs)?;
+    Some(hevc_entry(entry, main.is_some(), main10.is_some()))
 }
 
 /// VP9 decode ([`vp9_entry`]): profile 0 where its config decodes 8-bit 4:2:0, and profile 2 where

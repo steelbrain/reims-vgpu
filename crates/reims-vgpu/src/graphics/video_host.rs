@@ -128,7 +128,9 @@ use std::time::Duration;
 
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010,
-    RGFX_VIDEO_VP9_PROFILE_0, RGFX_VIDEO_VP9_PROFILE_2, RgfxVideoCodecCaps,
+    RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN,
+    RGFX_VIDEO_HEVC_MAIN_10, RGFX_VIDEO_VP9_PROFILE_0, RGFX_VIDEO_VP9_PROFILE_2,
+    RgfxVideoCodecCaps,
 };
 use reims_vgpu_video::codec::kept::{KeptCodec, KeptStream, KeptUnit};
 use reims_vgpu_video::codec::{PictureStart, vp9};
@@ -966,6 +968,51 @@ pub(crate) fn once_a_device<T: Any + Send + Sync>(
     let any: Arc<dyn Any + Send + Sync> = Arc::<T>::clone(&video);
     made.push((id, Arc::downgrade(&any)));
     Some(video)
+}
+
+/// `entry`, H.264's decode by an arm's hardware into NV12: Baseline, and Main (`main`) and High
+/// (`high`) where it decodes them, at the codec's top level. A picture references the 16 frames
+/// H.264's lists name at most, which with the picture itself the DPB holds.
+pub(crate) fn h264_entry(
+    mut entry: RgfxVideoCodecCaps,
+    main: bool,
+    high: bool,
+) -> RgfxVideoCodecCaps {
+    entry.profiles |= RGFX_VIDEO_H264_BASELINE;
+    if main {
+        entry.profiles |= RGFX_VIDEO_H264_MAIN;
+    }
+    if high {
+        entry.profiles |= RGFX_VIDEO_H264_HIGH;
+    }
+    entry.formats = RGFX_VIDEO_FORMAT_NV12;
+    entry.max_level = H264_TOP_LEVEL;
+    entry.max_dpb_pictures = 17;
+    entry.max_references = 16;
+    entry
+}
+
+/// `entry`, HEVC's decode by an arm's hardware, with Main into NV12 where the hardware decodes it
+/// at 8 bits (`eight`), and Main 10 into P010 where it does at 10 (`ten`), at the codec's top
+/// level. A picture references the 8 its current reference sets hold together at most: one of more
+/// is refused, and radeonsi decodes one wrongly.
+pub(crate) fn hevc_entry(
+    mut entry: RgfxVideoCodecCaps,
+    eight: bool,
+    ten: bool,
+) -> RgfxVideoCodecCaps {
+    if eight {
+        entry.profiles |= RGFX_VIDEO_HEVC_MAIN;
+        entry.formats |= RGFX_VIDEO_FORMAT_NV12;
+    }
+    if ten {
+        entry.profiles |= RGFX_VIDEO_HEVC_MAIN_10;
+        entry.formats |= RGFX_VIDEO_FORMAT_P010;
+    }
+    entry.max_level = HEVC_TOP_LEVEL;
+    entry.max_dpb_pictures = 16;
+    entry.max_references = 8;
+    entry
 }
 
 /// `entry`, VP9's decode by an arm's hardware, for VideoToolbox's paravirtual decoders alone, with

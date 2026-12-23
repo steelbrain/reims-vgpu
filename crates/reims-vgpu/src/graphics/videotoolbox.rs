@@ -63,7 +63,7 @@ use reims_vgpu_vulkan::core::raise::OnFault;
 
 use super::decode::{GraphicsVideo, GraphicsVideoSession, GuestDecoder, GuestEncoder, GuestOutput};
 use super::video_blit::{Unblitted, encode_blits};
-use super::video_host::{begin, ended, queue_in};
+use super::video_host::{H264_TOP_LEVEL, HEVC_TOP_LEVEL, begin, ended, queue_in};
 use super::vt::surface_view;
 use super::vt_encode::encoders_of;
 
@@ -142,8 +142,8 @@ fn codec_of(codec: u32) -> Option<Codec> {
 /// codec's top level (H.264's 6.2, HEVC's 6.2), the host answering none.
 pub(crate) fn decoder_list(offers: &[Offer]) -> Vec<paravirt::Decoder> {
     [
-        (Codec::H264, paravirt::Codec::H264, 62),
-        (Codec::Hevc, paravirt::Codec::Hevc, 186),
+        (Codec::H264, paravirt::Codec::H264, H264_TOP_LEVEL),
+        (Codec::Hevc, paravirt::Codec::Hevc, HEVC_TOP_LEVEL),
     ]
     .into_iter()
     .filter_map(|(codec, listed, max_level)| {
@@ -196,7 +196,7 @@ pub(crate) fn caps_of(offers: &[Offer]) -> Vec<RgfxVideoCodecCaps> {
         (
             Codec::H264,
             RGFX_VIDEO_CODEC_H264,
-            62,
+            H264_TOP_LEVEL,
             &[
                 (66, RGFX_VIDEO_H264_BASELINE),
                 (77, RGFX_VIDEO_H264_MAIN),
@@ -206,7 +206,7 @@ pub(crate) fn caps_of(offers: &[Offer]) -> Vec<RgfxVideoCodecCaps> {
         (
             Codec::Hevc,
             RGFX_VIDEO_CODEC_HEVC,
-            186,
+            HEVC_TOP_LEVEL,
             &[(1, RGFX_VIDEO_HEVC_MAIN), (2, RGFX_VIDEO_HEVC_MAIN_10)],
         ),
     ];

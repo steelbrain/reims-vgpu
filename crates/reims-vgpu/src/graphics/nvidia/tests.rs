@@ -7,6 +7,9 @@
 use std::panic::Location;
 use std::sync::Arc;
 
+use reims_vgpu_graphics::wire::{
+    RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_HEVC_MAIN,
+};
 use reims_vgpu_video::codec::encode::{FrameRate, Profile, RateControl};
 use reims_vgpu_video::core::backend::{Chroma, PixelFormat};
 use reims_vgpu_video::core::device_memory::MemoryLife;
@@ -1413,6 +1416,7 @@ fn vp9_answer(bit_depth: u32, max: (u32, u32), min: (u32, u32)) -> DecodeCapabil
 /// profile 2 stream at 12 bits by NVDEC's caps of VP9 at 12 bits, asked at its start
 #[test]
 fn vp9_s_caps_are_nvdec_s_answers_and_decline_what_they_lack() {
+    let vp9_caps = |eight, ten| depths_caps(RGFX_VIDEO_CODEC_VP9, eight, ten, vp9_entry);
     assert_eq!(vp9_caps(None, None), None);
     let both = vp9_caps(
         Some(vp9_answer(8, (8192, 8192), (128, 128))),

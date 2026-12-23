@@ -60,7 +60,7 @@
 //!   `nMaxWidth` by `nMaxHeight` and `nMaxMBCount`, as the decoder's make checks them) is refused
 //!   at its start ([`declines`]), and the guest decodes the stream in software.
 //!   - **VP9** decodes there alone, profile 0 where NVDEC decodes VP9 at 8 bits and profile 2
-//!     where it does at 10 ([`vp9_caps`]), and profile 2 at 12 bits where NVDEC's caps of VP9 at
+//!     where it does at 10 ([`vp9_entry`]), and profile 2 at 12 bits where NVDEC's caps of VP9 at
 //!     12 bits say it decodes the stream at its size, as HEVC's range extensions are checked
 //!     ([`declines_vp9`]). Each sample, a frame or a superframe whole, decodes and lands as H.264's
 //!     and HEVC's 4:2:0 pictures do, a 12-bit one as P016 into `tv20`/`tf20`. Its caps entry,
@@ -102,9 +102,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE,
-    RGFX_VIDEO_ENCODE, RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010, RGFX_VIDEO_H264_BASELINE,
-    RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10,
-    RGFX_VIDEO_VP9_PROFILE_0, RGFX_VIDEO_VP9_PROFILE_2, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
+    RGFX_VIDEO_ENCODE, RGFX_VIDEO_HEVC_MAIN_10, RGFX_VIDEO_VP9_PROFILE_0, RGFX_VIDEO_VP9_PROFILE_2,
+    RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
 };
 use reims_vgpu_video::codec::PictureStart;
 use reims_vgpu_video::core::backend::BackendError as VideoError;
@@ -134,9 +133,9 @@ use super::decode_sizes::DecodeSizes;
 use super::gather::{Gatherer, Planar, Ungathered, gather_pipeline, gathers};
 use super::video_blit::Unblitted;
 use super::video_host::{
-    BackendError, CONVERTED_CODE, DecodeOutput, Extent, Failed, H264_TOP_LEVEL, HEVC_TOP_LEVEL,
-    HostDecoder, HostEncodeSession, HostPicture, HostVideoSession, Landing, OutputPlane,
-    SourcePlane, once_a_device, picture_error, vp9_entry,
+    BackendError, CONVERTED_CODE, DecodeOutput, Extent, Failed, HostDecoder, HostEncodeSession,
+    HostPicture, HostVideoSession, Landing, OutputPlane, SourcePlane, h264_entry, hevc_entry,
+    once_a_device, picture_error, vp9_entry,
 };
 use super::video_pass::{Pipeline, STORAGE_PRIVATE, exportable};
 use super::vt::surface_view;
@@ -289,46 +288,14 @@ impl<P: Platform> NvidiaVideo<P> {
             }
         };
         let asked = |codec, bit_depth| supported(&gpu, codec, bit_depth);
-        let h264 = asked(NvdecCodec::H264, 8).map(|caps| RgfxVideoCodecCaps {
-            profiles: RGFX_VIDEO_H264_BASELINE | RGFX_VIDEO_H264_MAIN | RGFX_VIDEO_H264_HIGH,
-            formats: RGFX_VIDEO_FORMAT_NV12,
-            max_level: H264_TOP_LEVEL,
-            max_dpb_pictures: 17,
-            max_references: 16,
-            ..decode_caps(RGFX_VIDEO_CODEC_H264, &[caps])
-        });
-        let hevc = {
-            let profiles = [
-                (
-                    asked(NvdecCodec::Hevc, 8),
-                    RGFX_VIDEO_HEVC_MAIN,
-                    RGFX_VIDEO_FORMAT_NV12,
-                ),
-                (
-                    asked(NvdecCodec::Hevc, 10),
-                    RGFX_VIDEO_HEVC_MAIN_10,
-                    RGFX_VIDEO_FORMAT_P010,
-                ),
-            ];
-            let answered: Vec<DecodeCapabilities> = (profiles.iter())
-                .filter_map(|(caps, ..)| caps.clone())
-                .collect();
-            (!answered.is_empty()).then(|| {
-                let (mut profile_bits, mut formats) = (0, 0);
-                for (_, profile, format) in profiles.iter().filter(|(caps, ..)| caps.is_some()) {
-                    profile_bits |= profile;
-                    formats |= format;
-                }
-                RgfxVideoCodecCaps {
-                    profiles: profile_bits,
-                    formats,
-                    max_level: HEVC_TOP_LEVEL,
-                    max_dpb_pictures: 16,
-                    max_references: 8,
-                    ..decode_caps(RGFX_VIDEO_CODEC_HEVC, &answered)
-                }
-            })
-        };
+        let h264 = asked(NvdecCodec::H264, 8)
+            .map(|caps| h264_entry(decode_caps(RGFX_VIDEO_CODEC_H264, &[caps]), true, true));
+        let hevc = depths_caps(
+            RGFX_VIDEO_CODEC_HEVC,
+            asked(NvdecCodec::Hevc, 8),
+            asked(NvdecCodec::Hevc, 10),
+            hevc_entry,
+        );
         // NVDEC decodes AV1 from its caps' smallest frame (128x128 on the RTX 3090: **measured**,
         // 2026-11-27, job 77421): a smaller stream is declined at its session's start
         // (`super::av1::declines`). A picture
@@ -342,7 +309,12 @@ impl<P: Platform> NvidiaVideo<P> {
             min_width: caps.min_width,
             min_height: caps.min_height,
         });
-        let vp9 = vp9_caps(asked(NvdecCodec::Vp9, 8), asked(NvdecCodec::Vp9, 10));
+        let vp9 = depths_caps(
+            RGFX_VIDEO_CODEC_VP9,
+            asked(NvdecCodec::Vp9, 8),
+            asked(NvdecCodec::Vp9, 10),
+            vp9_entry,
+        );
         let encoders = match encode_profiles(Arc::clone(&gpu)) {
             Ok(encoders) => encode::checked_in_place(&gpu, encoders),
             Err(error) => {
@@ -390,19 +362,7 @@ impl<P: Platform> NvidiaVideo<P> {
             encodes(RGFX_VIDEO_CODEC_H264),
             encodes(RGFX_VIDEO_CODEC_HEVC),
         );
-        if let Some(av1) = av1 {
-            log::info!(
-                "hardware video: {NAME} at {address}: AV1 for VideoToolbox's decoders, Main at \
-                 {} up to {}x{}",
-                if av1.ten_bit {
-                    "8 and 10 bits"
-                } else {
-                    "8 bits"
-                },
-                av1.max_width,
-                av1.max_height,
-            );
-        }
+        super::av1::said(NAME, &address, av1);
         let imports = imports_caches::<P>(device, &gpu, runtime);
         Some(Self {
             gpu,
@@ -614,22 +574,24 @@ fn declines_by(
     }
 }
 
-/// VP9's decode ([`vp9_entry`]): profile 0 where NVDEC decodes VP9 at 8 bits (`eight`), and
-/// profile 2 where it does at 10 (`ten`), at the least of their sizes.
-fn vp9_caps(
+/// `codec`'s decode, HEVC's ([`hevc_entry`]) or VP9's ([`vp9_entry`]), as `entry` says what NVDEC
+/// decodes of it: whether at 8 bits (`eight`), and at 10 (`ten`), at the least of their sizes.
+fn depths_caps(
+    codec: u32,
     eight: Option<DecodeCapabilities>,
     ten: Option<DecodeCapabilities>,
+    entry: fn(RgfxVideoCodecCaps, bool, bool) -> RgfxVideoCodecCaps,
 ) -> Option<RgfxVideoCodecCaps> {
     let answered: Vec<DecodeCapabilities> = [&eight, &ten].into_iter().flatten().cloned().collect();
     if answered.is_empty() {
         return None;
     }
-    let entry = decode_caps(RGFX_VIDEO_CODEC_VP9, &answered);
-    Some(vp9_entry(entry, eight.is_some(), ten.is_some()))
+    let caps = decode_caps(codec, &answered);
+    Some(entry(caps, eight.is_some(), ten.is_some()))
 }
 
 /// Why NVDEC's decoders take none of `stream`'s pictures, a VP9 stream: where the arm lists a VP9
-/// decoder (`caps`, [`vp9_caps`], which list profile 0 and profile 2 at 10 bits, 4:2:0), a profile
+/// decoder (`caps`, [`vp9_entry`], which list profile 0 and profile 2 at 10 bits, 4:2:0), a profile
 /// 2 stream at 12 bits, 4:2:0, by `nvdec`, NVDEC's caps of VP9 at 12 bits, which are to say it
 /// decodes it into P016 at its size ([`declines_by`]); any other by `caps`: a profile, depth or
 /// chroma format they lack, as profiles 1 and 3 are, or a size outside theirs; `None` where they

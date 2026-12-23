@@ -52,6 +52,23 @@ impl GuestAv1 {
     }
 }
 
+/// Logs what `name`'s arm on the GPU at `at` decodes of AV1, where it does.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn said(name: &str, at: &dyn std::fmt::Display, av1: Option<GuestAv1>) {
+    let Some(av1) = av1 else { return };
+    let depths = if av1.ten_bit {
+        "8 and 10 bits"
+    } else {
+        "8 bits"
+    };
+    log::info!(
+        "hardware video: {name} at {at}: AV1 for VideoToolbox's decoders, Main at {depths} up to \
+         {}x{}",
+        av1.max_width,
+        av1.max_height,
+    );
+}
+
 /// The decoder list's entry of AV1: `av01`, profile 0, at [`AV1_TOP_LEVEL`].
 pub(crate) fn vt_decoder() -> paravirt::Decoder {
     paravirt::Decoder {
