@@ -232,6 +232,27 @@ int main()
 		check(rgfxLockDeviceDone(b, kOther), "a surface with nothing pending waits for nothing");
 	}
 
+	// A process is killed while a thread of it names its buffer's writes: the note comes behind
+	// the forget of its queue. The lock's look finds no such queue, and the lock goes on.
+	for (const bool inPlace : {kInPlace, kCopy}) {
+		RgfxLockUse lateUses[2] = {};
+		RgfxLockQueue lateQueues[2] = {};
+		RgfxLockTable l = {lateUses, 0, 2, lateQueues, 0, 2};
+		rgfxLockForgetQueue(l, kQueue);
+		check(rgfxLockNote(l, kSurface, kQueue, 8, kId, inPlace, kBlock) &&
+		          rgfxLockNote(l, kSurface, kQueue2, 2, kId, kInPlace, kBlock),
+		      "a write noted behind its queue's end, and one of a queue that lives");
+		check(!rgfxLockLook(l, kQueue2, true, 1) && rgfxLockWaits(l, kSurface),
+		      "a look at the living queue waits for its buffer");
+		check(rgfxLockLook(l, kQueue, false, 0) && rgfxLockWaits(l, kSurface),
+		      "the one that is gone holds the lock no more, the other still does");
+		check(rgfxLockLook(l, kQueue2, true, 2) && !rgfxLockWaits(l, kSurface),
+		      "its buffer done, the lock goes on");
+		check(rgfxLockNote(l, kSurface, kQueue, 1, kId, kInPlace, kBlock) &&
+		          rgfxLockWaits(l, kSurface),
+		      "a later process's queue of the same id holds a lock from its first buffer");
+	}
+
 	std::printf("surface_locks_test: OK (%d checks)\n", checks);
 	return 0;
 }

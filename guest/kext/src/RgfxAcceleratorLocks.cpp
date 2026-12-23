@@ -533,13 +533,14 @@ void surfaceControl(void *accelerator, RgfxDeviceCache *cache, uint32_t op, uint
 		uint32_t n = rgfxLockPendingQueues(state.table, key, false, queues, kMaxLookedAt,
 		                                   &surfaceId);
 		IOLockUnlock(state.lock);
-		uint64_t done[kMaxLookedAt];
+		UInt64 done[kMaxLookedAt];
+		bool lives[kMaxLookedAt];
 		for (uint32_t i = 0; i < n; i++)
-			done[i] = accel->queueCompleted(queues[i]);
+			lives[i] = accel->queueCompleted(queues[i], &done[i]);
 		const bool up = accel->deviceAnswers();
 		IOLockLock(state.lock);
 		for (uint32_t i = 0; i < n; i++)
-			rgfxLockCompleted(state.table, queues[i], done[i]);
+			rgfxLockLook(state.table, queues[i], lives[i], done[i]);
 		if (!rgfxLockWaits(state.table, key))
 			break;
 		if (!up) {

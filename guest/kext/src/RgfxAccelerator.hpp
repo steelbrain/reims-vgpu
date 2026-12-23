@@ -715,9 +715,11 @@ public:
 	// The vector's counts as the registry property RgfxVectorCounts, at most once a second
 	// (RgfxVectorCounts.hpp). Thread context.
 	void publishVectorCounts();
-	// The seqno the device last completed on queue `objId` (RgfxRingHeader::completed_seqno, 0
-	// where it writes none), read from its watched completion ring; 0 where it is not watched.
-	UInt64 queueCompleted(UInt64 objId);
+	// Into *completed the seqno the device last completed on queue `objId`
+	// (RgfxRingHeader::completed_seqno, 0 where it writes none), read from its watched completion
+	// ring. False, and 0, where the queue is not watched: it is gone, as each is watched from
+	// before its process has it.
+	bool queueCompleted(UInt64 objId, UInt64 *completed);
 
 	// CPU locks of the surfaces the GPU writes (RgfxAcceleratorLocks.cpp, RgfxSurfaceLocks.hpp):
 	// queue `queue`'s buffer at `seqno`, of client `client` (context `context`, in `task`),

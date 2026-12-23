@@ -168,6 +168,15 @@ inline bool rgfxLockForgetQueue(RgfxLockTable &t, uint64_t queue)
 	return any;
 }
 
+// What a waiting lock found of queue `queue`: the seqno the device completed up to, or, where not
+// `lives`, that the queue is gone. A thread may note a write as its process is killed, behind the
+// forget of the process's queues, so nothing would ever retire it. Its marks go too: a later
+// process's queue may have the id. True where any use went.
+inline bool rgfxLockLook(RgfxLockTable &t, uint64_t queue, bool lives, uint64_t completed)
+{
+	return lives ? rgfxLockCompleted(t, queue, completed) : rgfxLockForgetQueue(t, queue);
+}
+
 // The block at `block` of surface `key` goes (its device cache's reference is no longer the
 // block's): the writes named through it go, and the writes named through the surface's other
 // blocks, which hold the same key, stay pending, their locks waiting for them. True where any

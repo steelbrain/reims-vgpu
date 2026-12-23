@@ -4082,20 +4082,20 @@ void RgfxAccelerator::publishVectorCounts()
 	dict->release();
 }
 
-UInt64 RgfxAccelerator::queueCompleted(UInt64 objId)
+bool RgfxAccelerator::queueCompleted(UInt64 objId, UInt64 *completed)
 {
+	*completed = 0;
 	if (!watchLock)
-		return 0;
-	UInt64 completed = 0;
+		return false;
+	bool found = false;
 	IOLockLock(watchLock);
-	for (UInt32 i = 0; i < watchedCount; i++) {
-		if (watched[i].objId == objId) {
-			completed = loadHeader64(watched[i].header, kRingCompletedSeqno);
-			break;
-		}
+	for (UInt32 i = 0; i < watchedCount && !found; i++) {
+		found = watched[i].objId == objId;
+		if (found)
+			*completed = loadHeader64(watched[i].header, kRingCompletedSeqno);
 	}
 	IOLockUnlock(watchLock);
-	return completed;
+	return found;
 }
 
 // MARK: - The object lifecycle
