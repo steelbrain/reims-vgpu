@@ -13,6 +13,7 @@ use std::sync::{Arc, Once, OnceLock};
 
 use reims_vgpu_vulkan::RtPlatform;
 use reims_vgpu_vulkan::core::rt::is_our_thread;
+use reims_vgpu_vulkan::rt_platform::device::RUNTIME_THREADS;
 
 static PLATFORM: OnceLock<Arc<RtPlatform>> = OnceLock::new();
 static HOOK: Once = Once::new();
@@ -57,12 +58,6 @@ fn device_thread_started() {
     reims_vgpu_vulkan::pacing::name_this_thread();
     reims_vgpu_vulkan::os::ask_wake_slice();
 }
-
-/// The threads metal2vulkan's runtime serves a device with, which it starts itself: the one that
-/// submits, the one that hears of each completion, the one that destroys and the one that makes
-/// memory. Without any one of them the device is of no more use. Its other threads end with a call
-/// that waits for them, which their panic goes on in, or do nothing a caller waits for.
-const RUNTIME_THREADS: [&str; 4] = ["m2v-submit", "m2v-complete", "m2v-reaper", "m2v-blocks"];
 
 /// Whether a panic on the current thread is the library's ([`install_panic_hook`]).
 fn panics_here_are_ours() -> bool {

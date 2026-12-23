@@ -721,6 +721,13 @@ use super::{RtObj, RtPlatform};
 /// The log target of the device's lines.
 const TARGET: &str = "reims_vgpu_vulkan::rt_platform";
 
+/// The threads the runtime serves a device with, which it starts itself with the device: the one
+/// that submits, the one that hears of each completion, the one that destroys and the one that
+/// makes memory. Without any one of them the device is of no more use, so a panic there ends the
+/// process (architecture 6.5). The runtime's other threads end with a call that waits for them,
+/// which their panic goes on in, or do nothing a caller waits for.
+pub const RUNTIME_THREADS: [&str; 4] = ["m2v-submit", "m2v-complete", "m2v-reaper", "m2v-blocks"];
+
 /// The code of rt's copies between a texture over a buffer and its image of its own (rt's
 /// `Metrics::over_copies`), an amount on the counts line ([`fold_metrics`]).
 pub const OVER_COPIES_CODE: &str = "rt-over-copies";
@@ -6139,6 +6146,23 @@ mod tests {
         assert!(device.write_standalone_buffer(&private, &bytes));
         assert_eq!(device.read_standalone_buffer(&private), Ok(Some(bytes)));
         assert!(!device.write_standalone_buffer(&private, &[0; 16]));
+    }
+
+    /// The threads the runtime starts with a device are those whose panic ends the process
+    /// ([`RUNTIME_THREADS`]): one it renames or adds is to be named there too, or left out with its
+    /// reason, as the one that empties a removed store's directory is, which nothing waits for
+    #[test]
+    fn the_runtime_s_threads_are_the_ones_named_on_vulkan() {
+        let platform = RtPlatform::new();
+        let _device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let mut named: Vec<String> = (crate::os::thread_times().into_iter())
+            .map(|thread| thread.name)
+            .filter(|name| name.starts_with("m2v-") && !name.starts_with("m2v-store-"))
+            .collect();
+        named.sort_unstable();
+        let mut known = RUNTIME_THREADS;
+        known.sort_unstable();
+        assert_eq!(named, known);
     }
 
     /// The rt platform's device on the GPU the test holds: made once and answered at every ask,
