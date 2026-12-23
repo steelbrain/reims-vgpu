@@ -130,6 +130,9 @@ pub(crate) use host_blocks::ADDRESSES as HOST_BLOCK_ADDRESSES;
 pub(crate) use host_blocks::HostBlocks;
 #[cfg(target_os = "linux")]
 pub(crate) use host_memory_blocks::HostMemoryBlocks;
+/// A block's storage mode as the guest's buffers in it see it, and what taking a block again at its
+/// GPU address needs, whose `imported` is false for each block a source hands out.
+pub use metal2vulkan_runtime::{BlockCaptureInfo as BlockCapture, MemoryClass};
 pub(crate) use private_blocks::{
     PrivateBlocks, PrivateGive, TakeAnswer as PrivateTakeAnswer, TakeError as PrivateTakeError,
 };
@@ -281,17 +284,6 @@ pub const PIECE_ALIGN: u64 = 2 << 20;
 /// source (the module doc's "Headroom and giving blocks back").
 pub const RELEASE_DELAY: Duration = Duration::from_secs(5);
 
-/// A block's storage mode as the guest's buffers in it see it (metal2vulkan-runtime's
-/// `MemoryClass`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum MemoryClass {
-    /// Device-local, never mapped, no host pointer.
-    Private,
-    /// Host-visible and host-cached, host-coherent where the device has such a type: the only
-    /// class mapped into the guest.
-    Shared,
-}
-
 /// A block's number, never reused while its source lives (metal2vulkan-runtime's `BlockId`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BlockId(pub u64);
@@ -341,18 +333,6 @@ pub enum BlockError {
     /// The device cannot give a captured block again at its GPU address
     /// ([`BlockSource::take_block_replayed`]).
     Replay,
-}
-
-/// Capture/replay address metadata for a pool or private block.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BlockCapture {
-    pub class: MemoryClass,
-    pub alloc_len: u64,
-    pub offset: u64,
-    pub len: u64,
-    pub gpu_address: u64,
-    pub opaque_buffer_address: u64,
-    pub opaque_memory_address: u64,
 }
 
 /// Snapshot of a single live Shared Pool piece mapped into Guest GPA.

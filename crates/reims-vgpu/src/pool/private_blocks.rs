@@ -1116,6 +1116,7 @@ mod tests {
                 gpu_address: (1 << 40) + (n << 30),
                 opaque_buffer_address: 0,
                 opaque_memory_address: 0,
+                imported: false,
             }),
         };
         let snap = PrivateBlocksSnapshot {

@@ -2476,6 +2476,7 @@ fn a_snapshot_load_that_fails_part_way_gives_its_blocks_back() {
             gpu_address: ADDRESSED + n * BLOCK_LEN,
             opaque_buffer_address: 0,
             opaque_memory_address: 0,
+            imported: false,
         }),
     };
     let snap = PoolSnapshot {
@@ -2525,6 +2526,7 @@ fn a_loads_pieces_are_zeroed_ahead_once_their_bytes_are_read() {
                 gpu_address: ADDRESSED,
                 opaque_buffer_address: 0,
                 opaque_memory_address: 0,
+                imported: false,
             }),
         }],
         carves: Vec::new(),
@@ -2568,6 +2570,7 @@ fn loaded_past_the_headroom() -> (Pool, Arc<Replays>, Arc<Host>, Hand, PoolSnaps
             gpu_address: ADDRESSED + n * BLOCK_LEN,
             opaque_buffer_address: 0,
             opaque_memory_address: 0,
+            imported: false,
         }),
     });
     let snap = PoolSnapshot {

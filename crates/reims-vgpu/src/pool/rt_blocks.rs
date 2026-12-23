@@ -138,13 +138,9 @@ impl BlockSource for RtBlocks {
     /// the platform's creates count it, under rt's refused limits, the process's first with a line
     /// (`reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused`).
     fn take_block(&self, class: MemoryClass, len: u64) -> Result<BlockInfo, BlockError> {
-        let rt_class = match class {
-            MemoryClass::Private => rt::MemoryClass::Private,
-            MemoryClass::Shared => rt::MemoryClass::Shared,
-        };
         let started = trace::on().then(trace::now);
         let began = reims_vgpu_vulkan::core::long_waits::begin();
-        let taken = self.device.rt().take_block(rt_class, len);
+        let taken = self.device.rt().take_block(class, len);
         began.end("pool-take");
         if let Some(started) = started {
             // rttake: the class (0 Private, 1 Shared), the length asked, the nanoseconds rt's
@@ -189,19 +185,18 @@ impl BlockSource for RtBlocks {
     /// a block not handed out.
     fn capture_block(&self, block: BlockId) -> Option<BlockCapture> {
         let handle = self.held.lock().get(&block).cloned()?;
-        let capture = (handle.capture_info())
+        (handle.capture_info())
             .map_err(|error| {
                 reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused("Block::capture_info", &error)
             })
-            .ok()?;
-        Some(captured(capture))
+            .ok()
     }
 
     /// rt's zeros of its indirect command buffers (`Device::indirect_command_zeros`), one block of
     /// the device's.
     fn command_zeros(&self) -> Result<Option<BlockCapture>, String> {
         let zeros = self.device.rt().indirect_command_zeros();
-        zeros.map(|zeros| zeros.map(captured)).map_err(|error| {
+        zeros.map_err(|error| {
             reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused(
                 "Device::indirect_command_zeros",
                 &error,
@@ -216,15 +211,13 @@ impl BlockSource for RtBlocks {
             return Err(BlockError::Replay);
         }
         let rt = self.device.rt();
-        (rt.replay_indirect_command_zeros(capture_of(cap), &rt.replay_identity())).map_err(
-            |error| {
-                reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused(
-                    "Device::replay_indirect_command_zeros",
-                    &error,
-                );
-                not_again(&error)
-            },
-        )
+        (rt.replay_indirect_command_zeros(cap, &rt.replay_identity())).map_err(|error| {
+            reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused(
+                "Device::replay_indirect_command_zeros",
+                &error,
+            );
+            not_again(&error)
+        })
     }
 
     /// rt's block at `cap`'s GPU address (`Device::take_block_replayed`), known from now. Err:
@@ -240,14 +233,13 @@ impl BlockSource for RtBlocks {
             return Err(BlockError::Replay);
         }
         let rt = self.device.rt();
-        let block =
-            (rt.take_block_replayed(capture_of(cap), &rt.replay_identity())).map_err(|error| {
-                reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused(
-                    "Device::take_block_replayed",
-                    &error,
-                );
-                not_again(&error)
-            })?;
+        let block = (rt.take_block_replayed(cap, &rt.replay_identity())).map_err(|error| {
+            reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused(
+                "Device::take_block_replayed",
+                &error,
+            );
+            not_again(&error)
+        })?;
         if block.gpu_address != Some(cap.gpu_address) || block.len != cap.len {
             log::error!(
                 "pool: rt's replayed block is {} bytes at {:x?}, not {} at {:#x}: refused",
@@ -293,39 +285,6 @@ impl BlockSource for RtBlocks {
             from(stage)?;
             copies.copy((&copies.staging, 0), (&copies.block, at), stage.len())
         })
-    }
-}
-
-/// rt's capture of a block of its own as the pool carries it.
-fn captured(capture: rt::BlockCaptureInfo) -> BlockCapture {
-    BlockCapture {
-        class: match capture.class {
-            rt::MemoryClass::Private => MemoryClass::Private,
-            rt::MemoryClass::Shared => MemoryClass::Shared,
-        },
-        alloc_len: capture.alloc_len,
-        offset: capture.offset,
-        len: capture.len,
-        gpu_address: capture.gpu_address,
-        opaque_buffer_address: capture.opaque_buffer_address,
-        opaque_memory_address: capture.opaque_memory_address,
-    }
-}
-
-/// [`captured`] back.
-fn capture_of(cap: BlockCapture) -> rt::BlockCaptureInfo {
-    rt::BlockCaptureInfo {
-        class: match cap.class {
-            MemoryClass::Private => rt::MemoryClass::Private,
-            MemoryClass::Shared => rt::MemoryClass::Shared,
-        },
-        alloc_len: cap.alloc_len,
-        offset: cap.offset,
-        len: cap.len,
-        gpu_address: cap.gpu_address,
-        opaque_buffer_address: cap.opaque_buffer_address,
-        opaque_memory_address: cap.opaque_memory_address,
-        imported: false,
     }
 }
 
@@ -608,6 +567,7 @@ mod tests {
                 gpu_address: taken[0].gpu_address,
                 opaque_buffer_address: 1,
                 opaque_memory_address: 1,
+                imported: false,
             };
             let replayed = first.take_block_replayed(capture, &[]);
             assert_eq!(replayed.err(), Some(BlockError::Replay));

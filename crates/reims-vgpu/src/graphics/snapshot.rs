@@ -372,6 +372,7 @@ impl<'a> Dec<'a> {
                     gpu_address: self.u64()?,
                     opaque_buffer_address: self.u64()?,
                     opaque_memory_address: self.u64()?,
+                    imported: false,
                 }))
             }
             _ => None,
@@ -1294,6 +1295,7 @@ mod tests {
             gpu_address: 1 << 41,
             opaque_buffer_address: 5,
             opaque_memory_address: 6,
+            imported: false,
         };
         let class = MemoryClass::Shared;
         snap.object_blocks = [capture, BlockCapture { class, ..capture }]

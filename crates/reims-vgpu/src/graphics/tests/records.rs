@@ -85,6 +85,7 @@ impl BlockSource for Blocks {
             gpu_address: block.0,
             opaque_buffer_address: block.0,
             opaque_memory_address: 0,
+            imported: false,
         })
     }
 
@@ -108,6 +109,7 @@ impl BlockSource for Blocks {
             gpu_address,
             opaque_buffer_address: 0,
             opaque_memory_address: 0,
+            imported: false,
         }))
     }
 
