@@ -77,8 +77,8 @@ use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::sync::Mutex;
 
 use super::super::video_host::{
-    BackendError, EncodeFrame, Encoded, FrameSource, HostEncodedFrame, HostEncoder, OutputPlane,
-    SourcePlane, new_sequence, rate_bits, variable_rates,
+    BackendError, EncodeFrame, Encoded, FrameSource, HostEncodedFrame, HostEncoder, Limits,
+    OutputPlane, new_sequence, rate_bits, variable_rates,
 };
 use super::{ENCODE_NAME, H264_TOP_LEVEL, HEVC_TOP_LEVEL};
 use fill::Filled;
@@ -529,11 +529,8 @@ pub(super) struct NvencHostEncoder<P: Platform> {
     /// The profiles NVENC encodes of the codec, which [`HostEncoder::check`] holds settings to.
     /// They code frames in place where `encode` says so.
     profiles: Vec<EncodeProfile>,
-    /// The sizes the codec's entry gives.
-    min_size: [u32; 2],
-    max_size: [u32; 2],
-    /// The rate controls the entry lists, `1 << RGFX_VIDEO_RATE_*` bits.
-    rate_controls: u32,
+    /// What the codec's entry says it takes.
+    limits: Limits,
 }
 
 impl<P: Platform> NvencHostEncoder<P> {
@@ -569,9 +566,7 @@ impl<P: Platform> NvencHostEncoder<P> {
                 .map(|s| s.profile)
                 .filter(|p| wire_profile(*p).0 == codec)
                 .collect(),
-            min_size: entry.min_size,
-            max_size: entry.max_size,
-            rate_controls: encode.rate_controls,
+            limits: Limits::of(entry, encode),
         }
     }
 }
@@ -595,27 +590,7 @@ impl<P: Platform> HostEncoder<P> for NvencHostEncoder<P> {
                     settings.profile
                 )
             })?;
-        let (width, height) = (settings.width, settings.height);
-        let fits = (self.min_size[0]..=self.max_size[0]).contains(&width)
-            && (self.min_size[1]..=self.max_size[1]).contains(&height);
-        if !fits {
-            return Err(format!(
-                "{width}x{height} of {profile:?}, outside {}x{} to {}x{}",
-                self.min_size[0], self.min_size[1], self.max_size[0], self.max_size[1]
-            )
-            .into());
-        }
-        if settings.b_frames > 0 {
-            return Err(format!("{} B-frames: the encoder has none", settings.b_frames).into());
-        }
-        if self.rate_controls & (1 << settings.rate_control) == 0 {
-            return Err(format!(
-                "rate control {}, which NVENC does not list",
-                settings.rate_control
-            )
-            .into());
-        }
-        Ok(())
+        self.limits.take(settings, profile, "NVENC")
     }
 
     fn encode(&mut self, frame: EncodeFrame) -> Result<Box<dyn HostEncodedFrame<P>>, BackendError> {
@@ -692,8 +667,8 @@ impl<P: Platform> NvencFrame<P> {
         let source = source.host()?;
         let encoder = state.encoder.as_mut().ok_or("an encode with no settings")?;
         let raw = RawFrame {
-            luma: (plane(&source.luma)?, source.luma.bytes_per_row),
-            chroma: (plane(&source.chroma)?, source.chroma.bytes_per_row),
+            luma: (source.luma.bytes()?, source.luma.bytes_per_row),
+            chroma: (source.chroma.bytes()?, source.chroma.bytes_per_row),
             index: self.frame.frame_index,
             force_idr,
         };
@@ -764,19 +739,6 @@ fn finish_packets(
         None => encoded.overflow = true,
     }
     Ok(encoded)
-}
-
-/// The rows of `p` as NVENC's upload reads a plane: from its first row's first byte to its last
-/// row's last.
-fn plane(p: &SourcePlane) -> Result<&[u8], BackendError> {
-    let len = (p.rows.checked_sub(1))
-        .and_then(|rows| rows.checked_mul(p.bytes_per_row))
-        .and_then(|before| before.checked_add(p.row_bytes))
-        .ok_or("an empty source plane")?;
-    // SAFETY: the plane's rows lie in host bytes the session holds until the frame's signal,
-    // which nothing writes before it (`video_host::encode`'s module doc), for as long as `p`,
-    // the encode thread's, lives.
-    Ok(unsafe { std::slice::from_raw_parts(p.at, len) })
 }
 
 #[cfg(test)]

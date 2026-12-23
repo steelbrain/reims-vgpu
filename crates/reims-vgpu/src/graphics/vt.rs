@@ -48,6 +48,7 @@ use reims_vgpu_graphics::wire::{
 };
 use reims_vgpu_video::codec::encode::{Coded, FailedSample};
 use reims_vgpu_video::core::backend::{BackendError as VideoError, Chroma, PixelFormat};
+use reims_vgpu_video::core::device_memory::{DeviceMemory, HostView};
 use reims_vgpu_video::core::device_wait::KeptMark;
 use reims_vgpu_video::core::fourcc::FourCc;
 use reims_vgpu_video::core::runtime::Runtime;
@@ -120,6 +121,19 @@ const IN_SURFACE: &str = "a VideoToolbox picture's landing in the surface the gu
 /// reference pictures. A kept view holds a mapping of guest RAM and the arm's import of it, and
 /// no copy of its bytes.
 const VIEWS_KEPT: usize = 32;
+
+/// The host's view of the pages of a surface the guest lent, whose memory is `memory`, for the
+/// CPU to reach them: from its offset, the view holds the surface's length whole.
+pub(super) fn surface_view(memory: &dyn DeviceMemory) -> Result<HostView, VideoError> {
+    let view =
+        (memory.host_view()).map_err(|error| VideoError::Malfunction(error.to_string()))?;
+    if (view.offset.checked_add(memory.length())).is_none_or(|end| end > view.size) {
+        return Err(VideoError::Malfunction(
+            "the host's view is shorter than the surface".to_owned(),
+        ));
+    }
+    Ok(view)
+}
 
 /// The host's hardware video as VideoToolbox's decoder sessions take it.
 pub(super) struct VtBackend<P: Platform> {

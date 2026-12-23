@@ -464,6 +464,20 @@ pub(crate) struct SourcePlane {
     pub(crate) rows: usize,
 }
 
+impl SourcePlane {
+    /// The plane's rows, from its first row's first byte to its last row's last.
+    pub(crate) fn bytes(&self) -> Result<&[u8], BackendError> {
+        let len = (self.rows.checked_sub(1))
+            .and_then(|rows| rows.checked_mul(self.bytes_per_row))
+            .and_then(|before| before.checked_add(self.row_bytes))
+            .ok_or("an empty source plane")?;
+        // SAFETY: the plane's rows lie in host bytes the session holds until the frame's signal,
+        // which nothing writes before it (`video_host::encode`'s module doc), for as long as
+        // `self`, the encode thread's, lives.
+        Ok(unsafe { std::slice::from_raw_parts(self.at, len) })
+    }
+}
+
 /// What a picture's write covers of one plane, from its first byte ([`Landing::writes_only`]):
 /// the bytes of each row from its first, and the rows from its first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2334,7 +2348,7 @@ mod encode;
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) use encode::{
     EncodeFrame, EncodeSource, Encoded, FrameSource, HostEncodeSession, HostEncodedFrame,
-    HostEncoder, new_sequence, rate_bits, variable_rates,
+    HostEncoder, Limits, new_sequence, rate_bits, variable_rates,
 };
 
 #[cfg(test)]

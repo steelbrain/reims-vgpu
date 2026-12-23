@@ -40,7 +40,7 @@ use reims_vgpu_graphics::ops::video::{
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010,
     RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN,
-    RGFX_VIDEO_HEVC_MAIN_10,
+    RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
 };
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::Handle as _;
@@ -292,6 +292,59 @@ pub(crate) fn rate_bits(rate: u64) -> u32 {
 /// Ours: a VBR's peak where the guest sets none, as a share of its average: 1.05.
 const PEAK_NUMERATOR: u64 = 21;
 const PEAK_DENOMINATOR: u64 = 20;
+
+/// What a codec's entry and its encode caps say its sessions take, which [`HostEncoder::check`]
+/// holds settings to.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Limits {
+    /// The sizes the codec's entry gives.
+    min_size: [u32; 2],
+    max_size: [u32; 2],
+    /// The rate controls the entry lists, `1 << RGFX_VIDEO_RATE_*` bits.
+    rate_controls: u32,
+}
+
+impl Limits {
+    /// The limits of a codec's `entry` and its `encode`.
+    pub(crate) fn of(entry: &RgfxVideoCodecCaps, encode: &RgfxVideoEncodeCaps) -> Limits {
+        Limits {
+            min_size: entry.min_size,
+            max_size: entry.max_size,
+            rate_controls: encode.rate_controls,
+        }
+    }
+
+    /// Whether `settings`, of `profile`, lie in them: their size, no B-frame, and a rate control
+    /// `lister`, the encoder's API as the refusal names it, lists.
+    pub(crate) fn take(
+        &self,
+        settings: &RgfxVideoEncodeSettings,
+        profile: impl std::fmt::Debug,
+        lister: &str,
+    ) -> Result<(), BackendError> {
+        let (width, height) = (settings.width, settings.height);
+        let fits = (self.min_size[0]..=self.max_size[0]).contains(&width)
+            && (self.min_size[1]..=self.max_size[1]).contains(&height);
+        if !fits {
+            return Err(format!(
+                "{width}x{height} of {profile:?}, outside {}x{} to {}x{}",
+                self.min_size[0], self.min_size[1], self.max_size[0], self.max_size[1]
+            )
+            .into());
+        }
+        if settings.b_frames > 0 {
+            return Err(format!("{} B-frames: the encoder has none", settings.b_frames).into());
+        }
+        if self.rate_controls & (1 << settings.rate_control) == 0 {
+            return Err(format!(
+                "rate control {}, which {lister} does not list",
+                settings.rate_control
+            )
+            .into());
+        }
+        Ok(())
+    }
+}
 
 /// The average and the peak of `settings`' VBR, in bits a second, the peak no less than the
 /// average.

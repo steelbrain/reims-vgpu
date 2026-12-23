@@ -65,6 +65,7 @@ use reims_vgpu_vulkan::core::platform::{Handle as _, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::OnFault;
 
 use super::decode::{GraphicsVideo, GraphicsVideoSession, GuestDecoder, GuestEncoder, GuestOutput};
+use super::vt::surface_view;
 use super::vt_encode::encoders_of;
 
 mod encode;
@@ -738,19 +739,12 @@ fn cpu_copy<P: Platform>(
 ) -> Result<(), VideoError> {
     let base = (surface.base_address())
         .ok_or_else(|| VideoError::Malfunction("an IOSurface with no base address".to_owned()))?;
-    let view =
-        (output.memory.host_view()).map_err(|error| VideoError::Malfunction(error.to_string()))?;
-    let length = output.memory.length();
-    if (view.offset.checked_add(length)).is_none_or(|end| end > view.size) {
-        return Err(VideoError::Malfunction(
-            "the host's view is shorter than the surface".to_owned(),
-        ));
-    }
+    let view = surface_view(output.memory)?;
     for copy in copies {
         for (from, to, size) in copy.runs() {
             // SAFETY: `from..from + size` lies inside the surface's allocation and `to..to +
             // size` inside the guest surface's `length` bytes (`plane_copies`' checks), which
-            // lie inside the view (checked above), which `view.hold` keeps mapped; the surface
+            // lie inside the view ([`surface_view`]), which `view.hold` keeps mapped; the surface
             // is locked for reading, and the guest's kext holds its surface lent, its pages
             // wired, until the host's `rels`, sent once this returns.
             unsafe {

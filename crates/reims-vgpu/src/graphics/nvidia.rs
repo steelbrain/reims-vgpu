@@ -144,6 +144,7 @@ use super::video_host::{
     BackendError, CONVERTED_CODE, DecodeOutput, Extent, Failed, HostDecoder, HostEncodeSession,
     HostPicture, HostVideoSession, Landing, OutOfUse, OutputPlane, SourcePlane, picture_error,
 };
+use super::vt::surface_view;
 
 mod encode;
 
@@ -1439,17 +1440,11 @@ impl<P: Platform> NvGuestDecoder<P> {
             Err(why) => self.copied_because(why),
         }
         let read = picture.read_back(size).map_err(video_error)?;
-        let view = (output.memory.host_view())
-            .map_err(|error| VideoError::Malfunction(error.to_string()))?;
+        let view = surface_view(output.memory)?;
         let length = output.memory.length();
-        if (view.offset.checked_add(length)).is_none_or(|end| end > view.size) {
-            return Err(VideoError::Malfunction(
-                "the host's view is shorter than the surface".to_owned(),
-            ));
-        }
         // SAFETY: the view's `size` bytes from `first` are the host's mapping of the surface's
         // pages, which `view.hold` keeps mapped until it drops after the copy, and the surface's
-        // `length` bytes from `offset` lie inside them (checked above); the guest's kext holds
+        // `length` bytes from `offset` lie inside them ([`surface_view`]); the guest's kext holds
         // the surface lent, its pages wired, until the host's `rels`, sent once this returns.
         let surface =
             unsafe { std::slice::from_raw_parts_mut(view.first.as_ptr().add(view.offset), length) };

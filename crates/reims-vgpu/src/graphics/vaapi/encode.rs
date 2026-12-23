@@ -85,7 +85,7 @@ use reims_vgpu_vulkan::core::sync::Mutex;
 use super::super::decode::{GuestEncoder, GuestSource, rate_past_first_frame, same_rate_mode};
 use super::super::video_host::{
     BackendError, EncodeFrame, EncodeSource, Encoded, FrameSource, HostEncodedFrame, HostEncoder,
-    OutputPlane, QUALITY_ADJUSTED_CODE, SourcePlane, new_sequence, rate_bits, variable_rates,
+    Limits, OutputPlane, QUALITY_ADJUSTED_CODE, SourcePlane, new_sequence, rate_bits, variable_rates,
 };
 use super::super::vt_encode::{
     buffer_planes, encoders_of, host_planes, quality_percent, source_planes,
@@ -496,11 +496,8 @@ pub(super) struct VaEncoder<P: Platform> {
     fills: Arc<Mutex<Fills<P>>>,
     /// The profiles the driver encodes, which [`HostEncoder::check`] holds settings to.
     supports: Arc<[EncoderSupport]>,
-    /// The sizes the codec's entry gives.
-    min_size: [u32; 2],
-    max_size: [u32; 2],
-    /// The rate controls the entry lists, `1 << RGFX_VIDEO_RATE_*` bits.
-    rate_controls: u32,
+    /// What the codec's entry says it takes.
+    limits: Limits,
 }
 
 impl<P: Platform> VaEncoder<P> {
@@ -535,9 +532,7 @@ impl<P: Platform> VaEncoder<P> {
             })),
             fills: Arc::new(Mutex::new(Fills::new(filler))),
             supports,
-            min_size: entry.min_size,
-            max_size: entry.max_size,
-            rate_controls: encode.rate_controls,
+            limits: Limits::of(entry, encode),
         }
     }
 }
@@ -553,26 +548,7 @@ impl<P: Platform> HostEncoder<P> for VaEncoder<P> {
                     settings.profile
                 )
             })?;
-        let (width, height) = (settings.width, settings.height);
-        let fits = (self.min_size[0]..=self.max_size[0]).contains(&width)
-            && (self.min_size[1]..=self.max_size[1]).contains(&height);
-        if !fits {
-            return Err(format!(
-                "{width}x{height} of {profile:?}, outside {}x{} to {}x{}",
-                self.min_size[0], self.min_size[1], self.max_size[0], self.max_size[1]
-            )
-            .into());
-        }
-        if settings.b_frames > 0 {
-            return Err(format!("{} B-frames: the encoder has none", settings.b_frames).into());
-        }
-        if self.rate_controls & (1 << settings.rate_control) == 0 {
-            return Err(format!(
-                "rate control {}, which the driver does not list",
-                settings.rate_control
-            )
-            .into());
-        }
+        self.limits.take(settings, profile, "the driver")?;
         profile_takes_rate(&self.supports, profile, settings)?;
         Ok(())
     }
@@ -777,19 +753,10 @@ fn finish_coded(
     Ok(encoded)
 }
 
-/// The rows of `p` as the VA crate's encoder reads a plane: from its first row's first byte to
-/// its last row's last.
+/// The rows of `p` as the VA crate's encoder reads a plane.
 fn plane(p: &SourcePlane) -> Result<Plane<'_>, BackendError> {
-    let len = (p.rows.checked_sub(1))
-        .and_then(|rows| rows.checked_mul(p.bytes_per_row))
-        .and_then(|before| before.checked_add(p.row_bytes))
-        .ok_or("an empty source plane")?;
-    // SAFETY: the plane's rows lie in host bytes the session holds until the frame's signal,
-    // which nothing writes before it (`video_host::encode`'s module doc), for as long as `p`,
-    // the encode thread's, lives.
-    let data = unsafe { std::slice::from_raw_parts(p.at, len) };
     Ok(Plane {
-        data,
+        data: p.bytes()?,
         bytes_per_row: p.bytes_per_row,
     })
 }
