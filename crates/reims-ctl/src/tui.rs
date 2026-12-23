@@ -3992,8 +3992,9 @@ fn draw_text(f: &mut Frame, area: Rect, title: &str, lines: &[String], scroll: u
     f.render_widget(Paragraph::new(shown), body);
 }
 
-/// Draws a question, its answers in a row below it, the chosen one marked `›`: its colours alone
-/// would not tell it where the terminal shows none (`NO_COLOR`).
+/// Draws a question, its answers in a row below it, or one a row where the terminal is too narrow
+/// for that, the chosen one marked `›`: its colours alone would not tell it where the terminal
+/// shows none (`NO_COLOR`).
 fn draw_confirm(
     f: &mut Frame,
     area: Rect,
@@ -4011,9 +4012,26 @@ fn draw_confirm(
                 .max(1)
         })
         .sum::<u16>();
+    let answer = |(i, (label, _)): (usize, &(&str, Action))| {
+        if i == choice {
+            let chosen = Style::new().fg(Color::Black).bg(Color::Yellow).bold();
+            Span::styled(format!("› {label} "), chosen)
+        } else {
+            Span::raw(format!("  {label} "))
+        }
+    };
+    let answers: Vec<Span> = options.iter().enumerate().map(answer).collect();
+    let row = Line::from_iter(answers.iter().cloned().flat_map(|a| [a, Span::raw(" ")]));
+    // Its last space may go.
+    let answers: Vec<Line> = if row.width() <= usize::from(width.saturating_sub(2)) + 1 {
+        vec![row]
+    } else {
+        answers.into_iter().map(Line::from).collect()
+    };
+    let answer_rows = answers.len() as u16;
     let popup = area.centered(
         Constraint::Length(width),
-        Constraint::Length((body_lines + 5).min(area.height)),
+        Constraint::Length((body_lines + 4 + answer_rows).min(area.height)),
     );
     f.render_widget(Clear, popup);
     let block = Block::bordered()
@@ -4021,20 +4039,10 @@ fn draw_confirm(
         .border_style(Style::new().fg(Color::Yellow));
     let inner = block.inner(popup);
     f.render_widget(block, popup);
-    let [b, o] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+    let [b, o] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(answer_rows)]).areas(inner);
     f.render_widget(Paragraph::new(body).wrap(Wrap { trim: false }), b);
-    let mut spans = Vec::new();
-    for (i, (label, _)) in options.iter().enumerate() {
-        let style = if i == choice {
-            Style::new().fg(Color::Black).bg(Color::Yellow).bold()
-        } else {
-            Style::new()
-        };
-        let mark = if i == choice { "›" } else { " " };
-        spans.push(Span::styled(format!("{mark} {label} "), style));
-        spans.push(Span::raw(" "));
-    }
-    f.render_widget(Paragraph::new(Line::from(spans)), o);
+    f.render_widget(Paragraph::new(answers), o);
 }
 
 /// Where the key `k` takes the choice in a list of `len` rows: a row down or up, or to an end of it;
@@ -6274,6 +6282,30 @@ mod tests {
         assert_eq!(marked(&mut app, &labels), labels[..1]);
         press(&mut app, [KeyCode::Down]);
         assert_eq!(marked(&mut app, &labels), labels[1..2]);
+    }
+
+    /// A question's answers show whole in a narrow terminal too, each on a row of its own where one
+    /// row does not hold them, and so does what the question says.
+    #[test]
+    fn a_question_shows_all_its_answers_in_a_narrow_terminal() {
+        let mut app = test_app(vec![vm_row("alpha")]);
+        press(&mut app, [KeyCode::Delete, KeyCode::Down]);
+        for (width, height, rows) in [(80, 24, 1), (45, 20, 3), (36, 24, 3)] {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+            terminal.draw(|f| app.draw(f)).unwrap();
+            let buf = terminal.backend().buffer();
+            let at = |s: &str| find(buf, buf.area, s).unwrap_or_else(|| panic!("{width}: no {s}"));
+            let answers = [
+                at("  Cancel "),
+                at("› Delete it and its files "),
+                at("  Delete it, keep its files "),
+            ];
+            let on: BTreeSet<u16> = answers.iter().map(|p| p.y).collect();
+            assert_eq!(on.len(), rows, "{width}: {answers:?}");
+            // The end of what it says.
+            at("way.");
+        }
     }
 
     /// The logs toggle saves the VM's settings as they are saved now, not as the list last read
