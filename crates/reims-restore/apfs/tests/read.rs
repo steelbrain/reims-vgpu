@@ -266,13 +266,57 @@ impl Source for Listing {
     }
 }
 
-/// A sealed set reads its files in the order their content lies in the source, those whose
-/// content is a compressed file's resource fork among the others: an IPSW's archive decodes a
-/// whole segment for a read of any part of it and keeps few, so a file read out of that order
-/// costs a segment's decode again.
+/// `image` with the resource forks of two compressed files, of one length, in each other's place:
+/// their pages, and in the volume's file-system tree the block of each one's extent.
+fn forks_swapped(mut image: Sparse, a: &str, b: &str) -> Sparse {
+    let c = open(source(image.clone())).unwrap();
+    let v = c.system_volume().unwrap();
+    let [(from, len), (to, other)] = [a, b].map(|p| {
+        let e = v.lookup(p).unwrap();
+        let fork = v.xattr(&e, reims_apfs::decmpfs::RESOURCE_FORK);
+        (
+            fork_at(&image, &v, &e) / PAGE,
+            fork.unwrap().unwrap().len() as u64,
+        )
+    });
+    assert_eq!(len, other);
+    let blocks = len.div_ceil(PAGE);
+    for i in 0..blocks {
+        let at = std::mem::take(image.page((from + i) * PAGE));
+        let at = std::mem::replace(image.page((to + i) * PAGE), at);
+        *image.page((from + i) * PAGE) = at;
+    }
+    // An extent record's value: its length, its first block and no encryption.
+    let extent = |block: u64| [blocks * PAGE, block, 0].map(u64::to_le_bytes).concat();
+    let moves = [(from, to), (to, from)].map(|(old, new)| (extent(old), extent(new)));
+    let mut moved = 0;
+    for page in image.pages.values_mut() {
+        let subtype = u32::from_le_bytes(page[28..32].try_into().unwrap());
+        if subtype != 0x0e {
+            continue;
+        }
+        let before = moved;
+        for at in 0..page.len() - 24 {
+            if let Some((_, new)) = moves.iter().find(|(old, _)| page[at..at + 24] == old[..]) {
+                page[at..at + 24].copy_from_slice(new);
+                moved += 1;
+            }
+        }
+        if moved != before {
+            reims_apfs::fletcher::seal(page);
+        }
+    }
+    assert_eq!(moved, 2, "the extents of the two forks");
+    image
+}
+
+/// A sealed set reads its files in the order their content lies in the source, a compressed
+/// file's, its resource fork, too: an IPSW's archive decodes a whole segment for a read of any
+/// part of it and keeps few, so a file read out of that order costs a segment's decode again. The
+/// container is formatted with the forks in the order of the files' inodes, so two are swapped.
 #[test]
-fn a_sealed_set_reads_every_file_where_its_content_lies_compressed_ones_too() {
-    let image = container();
+fn a_sealed_set_reads_compressed_files_where_their_content_lies() {
+    let image = forks_swapped(container(), "/c/stored-fork", "/c/lzvn-raw-fork");
     let reads = Arc::new(std::sync::Mutex::new(Vec::new()));
     let c = open(Arc::new(Listing {
         inner: source(image.clone()),
@@ -280,30 +324,18 @@ fn a_sealed_set_reads_every_file_where_its_content_lies_compressed_ones_too() {
     }))
     .unwrap();
     let v = c.system_volume().unwrap();
-    let forks: Vec<u64> = ["/c/stored-fork", "/c/lzvn-raw-fork"]
-        .iter()
-        .map(|p| fork_at(&image, &v, &v.lookup(p).unwrap()))
-        .collect();
-    let mut content: Vec<u64> = (0..MANY)
-        .step_by(100)
-        .map(|i| format!("/many/f{i:05}"))
-        .chain([BOOTER.to_owned()])
-        .map(|p| {
-            v.extents(&v.lookup(&p).unwrap()).unwrap()[0]
-                .offset
-                .unwrap()
-        })
-        .chain(forks.iter().copied())
-        .collect();
-    content.sort_unstable();
-    assert!(
-        forks.iter().any(|at| at < content.last().unwrap()),
-        "every fork lies after every plain file: any order passes"
-    );
+    let [stored, lzvn] = ["/c/stored-fork", "/c/lzvn-raw-fork"].map(|p| v.lookup(p).unwrap());
+    for (path, content, _) in compressed() {
+        assert_eq!(v.read_file(path).unwrap(), content, "{path}");
+    }
+    let [stored_at, lzvn_at] = [&stored, &lzvn].map(|e| fork_at(&image, &v, e));
+    assert!(stored.id < lzvn.id && stored_at > lzvn_at);
+    let booter = v.extents(&v.lookup(BOOTER).unwrap()).unwrap()[0].offset;
+    let content = [booter.unwrap(), lzvn_at, stored_at];
     reads.lock().unwrap().clear();
     reims_apfs::canon::sealed_set_on(&v, 0, &|| false, 1).unwrap();
     let mut seen: Vec<u64> = (reads.lock().unwrap().iter().copied())
-        .filter(|at| content.binary_search(at).is_ok())
+        .filter(|at| content.contains(at))
         .collect();
     seen.dedup();
     assert_eq!(seen, content);
