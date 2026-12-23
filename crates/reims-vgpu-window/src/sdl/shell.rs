@@ -237,11 +237,14 @@ pub(crate) fn keep(window: &Arc<Window>, borderless: bool, opened: Opened) {
         });
     });
     with_shell(window.id(), |shell| {
-        shell.relayout();
-        shell.held_changed();
+        // Before the layout, which lets the render thread draw: once the window has drawn, the
+        // display tells a resumed VM's guest the modes it offers (`Screen::settled`), and without
+        // the screen's rates it would tell a list cut short, then the whole one.
         if borderless {
             shell.tell_screen();
         }
+        shell.relayout();
+        shell.held_changed();
     });
     log::info!(
         target: "reims_vgpu_window",
