@@ -496,7 +496,12 @@ impl RtRenderEncoder {
                     start: vertex_start,
                     count: vertex_count,
                 };
-                draw(e, primitive_type, vertices, Instances::Count(instance_count))?;
+                draw(
+                    e,
+                    primitive_type,
+                    vertices,
+                    Instances::Count(instance_count),
+                )?;
             }
             RenderCmd::DrawPrimitivesBase {
                 primitive_type,
@@ -548,7 +553,12 @@ impl RtRenderEncoder {
                     buffer: index_buffer,
                     offset: index_buffer_offset,
                 };
-                draw(e, primitive_type, vertices, Instances::Count(instance_count))?;
+                draw(
+                    e,
+                    primitive_type,
+                    vertices,
+                    Instances::Count(instance_count),
+                )?;
             }
             RenderCmd::DrawIndexedPrimitivesBase {
                 primitive_type,
@@ -1517,11 +1527,7 @@ impl RtObj<RtRenderEncoder> {
     /// one at a time answer. `None`, taking none of them, where the recorder records (its tool
     /// path, off by default, records each call as sent alone), or the encoder ended or its names
     /// joined the list: the caller then sends them one at a time ([`encode_each`]).
-    fn at_once(
-        &self,
-        on: OnFault,
-        run: &[RunCmd<'_, RtPlatform>],
-    ) -> Option<RaiseResult<Encoded>> {
+    fn at_once(&self, on: OnFault, run: &[RunCmd<'_, RtPlatform>]) -> Option<RaiseResult<Encoded>> {
         if run.is_empty() {
             return Some(Ok(Encoded::RECORDED));
         }
@@ -1591,8 +1597,7 @@ impl RtObj<RtRenderEncoder> {
                         copied_buffers.draw(used);
                         index_read(vertices, used);
                     }
-                    set(*pipeline)
-                        .and_then(|()| draw(encoder, primitive_type, vertices, instances))
+                    set(*pipeline).and_then(|()| draw(encoder, primitive_type, vertices, instances))
                 }
                 RunCmd::Pipeline(state) => {
                     self.set_pipeline(encoder, pipeline, copied_buffers, seen, state)
@@ -2659,7 +2664,9 @@ mod tests {
         let indices: Vec<u8> = (0u16..3).flat_map(u16::to_le_bytes).collect();
         let indices = shared(&device, &indices);
         let sampler = device.new_sampler_state(&SamplerDesc::default());
-        let sampler = sampler.map_err(|_| "a sampler raised")?.ok_or("no sampler")?;
+        let sampler = sampler
+            .map_err(|_| "a sampler raised")?
+            .ok_or("no sampler")?;
         let texture = |usage| {
             let desc = platform.texture_descriptor(&TextureDesc {
                 width: 4,
