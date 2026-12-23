@@ -443,7 +443,10 @@ impl Form {
                     ..
                 } => {
                     let w = vw.saturating_sub(1) as usize;
-                    let at = text.char_indices().nth(*cursor).map_or(text.len(), |(i, _)| i);
+                    let at = text
+                        .char_indices()
+                        .nth(*cursor)
+                        .map_or(text.len(), |(i, _)| i);
                     // From the first letter that leaves the cursor in the field.
                     let from = (text.char_indices().map(|(i, _)| i))
                         .find(|&i| cells::width(&text[i..at]) <= w)

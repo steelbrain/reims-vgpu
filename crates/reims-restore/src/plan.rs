@@ -313,9 +313,11 @@ impl Inputs<'_> {
         (dir_mode, mode): (u16, u16),
     ) -> Result<()> {
         let ticket = Data::Bytes(manifest.clone());
-        t.at(dir)
-            .dirs("System/Library/Caches", dir_mode)
-            .file("System/Library/Caches/apticket.der", ticket, mode);
+        t.at(dir).dirs("System/Library/Caches", dir_mode).file(
+            "System/Library/Caches/apticket.der",
+            ticket,
+            mode,
+        );
         for (component, at) in BOOT_OBJECTS {
             let member = self.path(id, component)?;
             let path = format!("{dir}/{at}");
@@ -561,9 +563,11 @@ pub fn plan(i: &Inputs<'_>) -> Result<Plan> {
         ROOT,
     );
     let plain = Data::Plain(base_system);
-    rec.at(&g)
-        .dirs("usr/standalone/firmware", 0o777)
-        .file(arm64e_base_system, plain.clone(), 0o666);
+    rec.at(&g).dirs("usr/standalone/firmware", 0o777).file(
+        arm64e_base_system,
+        plain.clone(),
+        0o666,
+    );
     rec.dirs(&staging, 0o755);
 
     let mut update = Tree::default();

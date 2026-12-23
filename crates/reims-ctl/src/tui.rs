@@ -3462,10 +3462,7 @@ fn ask_eject(vm: String, row: usb::Row, ask: String) -> Overlay {
     Overlay::Confirm {
         title: "Take back a drive".into(),
         body: ask,
-        options: vec![
-            ("Take back", Action::ToggleUsb { vm, row }),
-            ("Keep", keep),
-        ],
+        options: vec![("Take back", Action::ToggleUsb { vm, row }), ("Keep", keep)],
         choice: 1,
     }
 }
