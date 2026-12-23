@@ -489,6 +489,9 @@
 //!   next use ([`SurfaceCaches::take_lost_fills`]), unless it holds a write they lack: a
 //!   command buffer's begun after the fill, or, for a fill of its shapes alone, one before it.
 //!   Counted and logged the same.
+//!   A deferred fill refused as it is made, in the finish of the last command buffer it follows,
+//!   fails each command buffer that waited for it the same ([`DeferredFill::set`]), and a first
+//!   fill it took is owed again ([`SurfaceCaches::owe_again`]).
 //!   A fill, or a copy into a wide home, refused at a command buffer's begin, a fill there that
 //!   the platform makes no transfer queue or command buffer for
 //!   ([`SurfaceCaches::fill_not_made`]), and a write's copy into another shape or a copy
@@ -4152,9 +4155,21 @@ enum Asked<P: Platform> {
         /// buffer it follows wrote the cache by the time it is made, which its walk may tell only
         /// at its finish, it is not made and the cache is kept, as [`Refill::Kept`] keeps it.
         refill: bool,
+        /// The first fill the cache owed as this was asked, which it owes again where this one
+        /// is refused ([`SurfaceCaches::owe_again`]).
+        first: Option<FirstFill>,
     },
     /// A copy out of the cache.
     Out(CopyOut<P>),
+}
+
+/// A cache's first fill owed ([`SurfaceCache::first_fill`]), taken by a fill asked of it
+/// ([`SurfaceCaches::owes_none`]).
+#[derive(Clone, Copy)]
+struct FirstFill {
+    generation: u64,
+    /// [`SurfaceCache::owner`].
+    owner: Option<Option<u32>>,
 }
 
 /// The uses of a cache counted after a deferred copy was asked, while it waits: the queues whose
@@ -4200,8 +4215,9 @@ enum Refill {
 /// A fill made: its transfer queue's fills, and the value at which it is done.
 type FillMade = (Arc<Fills>, u64);
 
-/// Hands a command buffer that waits for a deferred fill to it as it is made ([`FailWaiter`]).
-type FillWaiter = Box<dyn FnOnce(&FillMade) + Send>;
+/// Hands a command buffer that waits for a deferred fill to it as it is made ([`FailWaiter`]), or
+/// fails it as the fill was refused.
+type FillWaiter = Box<dyn FnOnce(Result<&FillMade, Failure>) + Send>;
 
 /// A deferred fill ([`Asked::Fill`]) until it is made: the transfer value its fill signals, a
 /// present's wait for it ([`FillWait`]) and a decode's ([`Caches::wait_filled`]).
@@ -4210,7 +4226,7 @@ pub(crate) struct DeferredFill {
     made: Mutex<Option<Option<FillMade>>>,
     moved: Condvar,
     /// What fails each command buffer that waits for it where its fill ends in error, handed to
-    /// the fill as it is made ([`Fills::fail_with`]).
+    /// the fill as it is made ([`Fills::fail_with`]), or where the fill is refused.
     waiting: Mutex<Vec<FillWaiter>>,
 }
 
@@ -4224,19 +4240,29 @@ impl DeferredFill {
     }
 
     /// Has `cb`, which waits on the GPU for this fill, not yet made, fail with it
-    /// ([`Fills::fail_with`]).
+    /// ([`Fills::fail_with`]), or where it is refused ([`Self::set`]).
     fn fail_with<P: Platform>(&self, cb: &P::CommandBuffer) {
         let cb = cb.clone_ref();
-        let hand = move |(fills, value): &FillMade| fills.fail_with::<P>(*value, &cb);
+        let hand = move |made: Result<&FillMade, Failure>| match made {
+            Ok((fills, value)) => fills.fail_with::<P>(*value, &cb),
+            Err(failure) => failure.fail::<P>(&cb),
+        };
         self.waiting.lock().push(Box::new(hand));
     }
 
     /// It was made: `fill` is the wait for the fill it committed, `None` where it committed
-    /// none.
-    fn set(&self, fill: Option<FillMade>) {
+    /// none, with nothing left to fill or as the platform refused it. Where it refused any of
+    /// it, `failure` is how what waited for it fails, which reads what the fill did not write:
+    /// told before the caches' lock is let go of, so before the fill's value or its number is
+    /// signalled to what waits.
+    fn set(&self, fill: Option<FillMade>, failure: Failure) {
         let waiting = std::mem::take(&mut *self.waiting.lock());
-        if let Some(made) = &fill {
-            waiting.into_iter().for_each(|hand| hand(made));
+        for hand in waiting {
+            match (failure, &fill) {
+                (Failure::None, Some(made)) => hand(Ok(made)),
+                (Failure::None, None) => {}
+                (failure, _) => hand(Err(failure)),
+            }
         }
         *self.made.lock() = Some(fill);
         self.moved.notify_all();
@@ -4752,16 +4778,33 @@ impl<P: Platform> SurfaceCaches<P> {
 
     /// A fill of the block at `block`'s cache asked ([`Self::fill`], [`Self::defer_fill`]): it
     /// copies the whole surface before anything later reads the cache, so no first fill is owed
-    /// any more; one that was is counted made ([`CacheCounts::made_fills`]).
-    fn owes_none(&mut self, block: u64) {
-        if let Some(cache) = self.by_block.get_mut(&block) {
-            if cache.first_fill.take().is_some() {
-                self.counts.made_fills += 1;
-            }
-            cache.owner = None;
-            cache.zeros = false;
-        }
+    /// any more; one that was is counted made ([`CacheCounts::made_fills`]), and answered.
+    fn owes_none(&mut self, block: u64) -> Option<FirstFill> {
         self.owed.remove(&block);
+        let cache = self.by_block.get_mut(&block)?;
+        let owner = cache.owner.take();
+        cache.zeros = false;
+        let generation = cache.first_fill.take()?;
+        self.counts.made_fills += 1;
+        Some(FirstFill { generation, owner })
+    }
+
+    /// The deferred fill of the block at `block`'s cache that took the first fill `first` as it
+    /// was asked ([`Self::owes_none`]) was refused: the cache owes it again, so what reaches the
+    /// cache with no use named makes it ([`Self::fill_reached`]), as a use does. Not where the
+    /// cache was filled since, or another fill of it is asked.
+    fn owe_again(&mut self, block: u64, first: FirstFill) {
+        if self.fill_deferred(block) {
+            return;
+        }
+        let cache = self.by_block.get_mut(&block);
+        let Some(cache) = cache.filter(|c| c.generation.is_none() && c.first_fill.is_none()) else {
+            return;
+        };
+        cache.first_fill = Some(first.generation);
+        cache.owner = first.owner;
+        self.counts.made_fills = self.counts.made_fills.saturating_sub(1);
+        self.owed.insert(block);
     }
 
     /// The first fills owed of the caches whose first buffer context `context` made
@@ -7549,9 +7592,9 @@ impl<P: Platform> SurfaceCaches<P> {
             filled: Arc::clone(&filled),
             shapes: false,
             refill,
+            first: self.owes_none(block),
         };
         self.defer(device, block, false, fill);
-        self.owes_none(block);
         self.counts.fills_deferred += 1;
         filled
     }
@@ -7569,6 +7612,7 @@ impl<P: Platform> SurfaceCaches<P> {
             filled: Arc::clone(&filled),
             shapes: true,
             refill: false,
+            first: None,
         };
         self.defer(device, block, false, fill);
         self.counts.shapes.fills_deferred += 1;
@@ -7624,7 +7668,9 @@ impl<P: Platform> SurfaceCaches<P> {
     /// signals its event to its number in the command buffer it commits, where it has an event
     /// ([`Self::signal_with`]), or else in one of its own ([`Self::signal_alone`]); then what the
     /// uses counted after it did becomes the cache's own ([`Since`]). A fill the platform raises
-    /// at is logged and left unmade, as are the uses that read it then.
+    /// at is logged and left unmade. One it raised at or refused fails each command buffer that
+    /// waits for it, which reads what the fill did not write (the module doc, "Refused copies"),
+    /// and the first fill it took is owed again ([`Self::owe_again`]).
     fn carry_out(&mut self, block: u64, deferred: Deferred<P>) {
         let Deferred {
             copy,
@@ -7644,6 +7690,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 filled,
                 shapes,
                 refill,
+                first,
             } => {
                 // A refill alone, where a command buffer it follows wrote the cache by now: the
                 // cache is kept, as a refill asked then would have kept it ([`Refill::Kept`]), and
@@ -7657,6 +7704,8 @@ impl<P: Platform> SurfaceCaches<P> {
                         cache.changed = Changed::All;
                     }
                 }
+                // What this fill finds refused, alone.
+                let others = std::mem::take(&mut self.failed);
                 let made = match refusing(|| match shapes || kept {
                     true => self.fill_shapes(&device, block),
                     false => self.fill(&device, block, generation),
@@ -7669,11 +7718,19 @@ impl<P: Platform> SurfaceCaches<P> {
                              its device cache made behind the command buffers it waited for \
                              ({raise:?}); it is not made"
                         );
+                        self.failed = self.failed.max(Failure::Internal);
                         None
                     }
                 };
+                let failure = std::mem::replace(&mut self.failed, others);
+                if failure != Failure::None
+                    && let Some(first) = first
+                {
+                    self.owe_again(block, first);
+                }
                 let fills = self.transfer.as_ref().map(|t| Arc::clone(&t.fills));
-                filled.set(made.zip(fills).map(|(value, fills)| (fills, value)));
+                let made_fill = made.zip(fills).map(|(value, fills)| (fills, value));
+                filled.set(made_fill, failure);
                 // A present waiting for it is told as for a fill that finished.
                 self.tell |= made.is_none();
             }
@@ -9578,7 +9635,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 let _ = event.set_signaled_value(d.number);
             }
             if let Asked::Fill { filled, .. } = &d.copy {
-                filled.set(None);
+                filled.set(None, Failure::None);
                 self.tell = true;
             }
         }
@@ -17441,6 +17498,72 @@ pub(super) mod tests {
             let again = copies(&r.p.call_log().since(mark)).len();
             assert_eq!(again, usize::from(!writes), "behind it a write: {writes}");
         }
+    }
+
+    /// A command buffer that waits for a fill deferred to the finish of one that uses the cache
+    /// fails, with Metal's internal error, where the platform refuses the fill as it is made: no
+    /// command buffer for it, a raise, or a copy of it refused. It completed as a success over
+    /// the cache's older bytes before. The next use of the same generation fills the cache, and
+    /// fails nothing
+    #[test]
+    fn a_deferred_fill_that_is_refused_fails_what_waited_for_it() {
+        use reims_vgpu_vulkan::core::testkit::Step;
+        for (sel, step) in [
+            ("commandBuffer", Step::Nil),
+            ("commandBuffer", Step::raise("NSGenericException", "refused")),
+            (COPY, Step::Nil),
+        ] {
+            let mut r = cached();
+            use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
+            r.p.world().complete_all(CompleteOn::Caller);
+            let queue = r.device.new_command_queue().unwrap();
+            let reader = queue.command_buffer(ON).unwrap().unwrap();
+            let (_, uses) = (r.dec.surface_caches)
+                .before(&r.device, &reader, &reading(BLOCK, 1), &NO_REACH)
+                .unwrap();
+            let mark = r.p.call_log().mark();
+            use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 2, false)]);
+            assert!(copies(&r.p.call_log().since(mark)).is_empty(), "deferred");
+            r.p.script().push(sel, step);
+            drop(uses);
+            assert_eq!(failed(&r.p.call_log().since(mark)), (1, 0), "{sel}");
+            r.p.world().complete_all(CompleteOn::Caller);
+            let mark = r.p.call_log().mark();
+            use_surfaces(&mut r, 1, 0x102, &[(BLOCK, 2, false)]);
+            let calls = r.p.call_log().since(mark);
+            assert_eq!(copies(&calls).len(), 1, "filled at the next use");
+            assert_eq!(failed(&calls), (0, 0));
+        }
+    }
+
+    /// A cache's first fill deferred to the finish of a command buffer that uses the cache, and
+    /// refused there, is owed again: it is made before what reaches the cache next, a use of its
+    /// block named or not, once
+    #[test]
+    fn a_first_fill_refused_as_it_is_made_is_owed_again() {
+        use reims_vgpu_vulkan::core::testkit::Step;
+        let r = cached();
+        let caches = &r.dec.surface_caches;
+        assert!(caches.lock().by_block[&BLOCK].first_fill.is_some(), "owed");
+        let count = caches.lock().hold(BLOCK, false);
+        caches.lock().fill_owed(&r.device, BLOCK).unwrap();
+        assert!(caches.lock().by_block[&BLOCK].first_fill.is_none(), "asked");
+        assert!(!caches.lock().owed.contains(&BLOCK));
+        r.p.script().push("commandBuffer", Step::Nil);
+        caches.lock().unhold(&[count]);
+        let state = caches.lock();
+        assert!(
+            state.by_block[&BLOCK].first_fill.is_some(),
+            "refused: owed again"
+        );
+        assert!(state.owed.contains(&BLOCK));
+        assert_eq!(state.counts.made_fills, 0);
+        drop(state);
+        let mark = r.p.call_log().mark();
+        caches.lock().fill_owed(&r.device, BLOCK).unwrap();
+        caches.lock().fill_owed(&r.device, BLOCK).unwrap();
+        assert_eq!(copies(&r.p.call_log().since(mark)).len(), 1, "made, once");
+        assert_eq!(r.dec.caches().counts().made_fills, 1);
     }
 
     /// A buffer that asks for its `CB_SUBMITTED` and needs a fill of a cache that a buffer begun
