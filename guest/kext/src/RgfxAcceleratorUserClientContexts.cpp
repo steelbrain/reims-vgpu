@@ -464,6 +464,28 @@ namespace {
 // (ReimsGraphics::kLifecycleUntilAnswered), which it does on the caller's context's lane, behind
 // what the context posted before it, a pipeline's compile among them.
 constexpr UInt32 kShareWait = ReimsGraphics::kLifecycleUntilAnswered;
+
+// Posts `m` of `type` for `owner` and takes the device's answer to it, a `replyType`, into
+// `*answer`. *posted, where asked for: posted, answered or not, unanswered where the wait ended at
+// the thread's abort (kIOReturnAborted).
+template <class M, class Answer>
+IOReturn exchange(RgfxAccelerator *owner, UInt32 type, const M &m, UInt32 replyType, Answer *answer,
+                  bool *posted = nullptr)
+{
+	UInt8 reply[ReimsGraphics::kLifecycleReplyMax];
+	UInt32 length = 0;
+	UInt64 seqno = 0;
+	IOReturn r = owner->postLifecycle(type, &m, sizeof(m), replyType, reply, sizeof(reply), &length,
+	                                  &seqno, kShareWait);
+	if (posted)
+		*posted = r == kIOReturnSuccess || r == kIOReturnAborted;
+	if (r != kIOReturnSuccess)
+		return r;
+	if (length < sizeof(*answer))
+		return kIOReturnInternalError;
+	memcpy(answer, reply, sizeof(*answer));
+	return kIOReturnSuccess;
+}
 } // namespace
 
 IOReturn RgfxAcceleratorUserClient::exportSharedEvent(UInt64 ctx, UInt64 eventId, UInt64 listen,
@@ -476,21 +498,12 @@ IOReturn RgfxAcceleratorUserClient::exportSharedEvent(UInt64 ctx, UInt64 eventId
 	if (!ask.begun || asked != ctx || !ownsQueue(listen))
 		return kIOReturnBadArgument;
 	RgfxSharedEventName m = rgfxSharedEventNameMessage(eventId, name, listen);
-	UInt8 reply[ReimsGraphics::kLifecycleReplyMax];
-	UInt32 length = 0;
-	UInt64 seqno = 0;
-	IOReturn r = owner->postLifecycle(RGFX_CMD_SHARED_EVENT_NAME, &m, sizeof(m), RGFX_EVT_COMPLETE,
-	                                  reply, sizeof(reply), &length, &seqno, kShareWait);
-	// Posted, answered or not: unanswered where the wait ended at the thread's abort.
-	*posted = r == kIOReturnSuccess || r == kIOReturnAborted;
-	if (r != kIOReturnSuccess)
-		return r;
 	RgfxComplete complete = {};
-	if (length < sizeof(complete))
-		return kIOReturnInternalError;
-	memcpy(&complete, reply, sizeof(complete));
-	*status = complete.status;
-	return kIOReturnSuccess;
+	const IOReturn r = exchange(owner, RGFX_CMD_SHARED_EVENT_NAME, m, RGFX_EVT_COMPLETE, &complete,
+	                            posted);
+	if (r == kIOReturnSuccess)
+		*status = complete.status;
+	return r;
 }
 
 IOReturn RgfxAcceleratorUserClient::importSharedEvent(UInt64 ctx, UInt64 eventId, UInt64 listen,
@@ -502,27 +515,16 @@ IOReturn RgfxAcceleratorUserClient::importSharedEvent(UInt64 ctx, UInt64 eventId
 	if (!ask.begun || asked != ctx || !ownsQueue(listen))
 		return kIOReturnBadArgument;
 	RgfxSharedEventImport m = rgfxSharedEventImportMessage(eventId, name, listen);
-	UInt8 reply[ReimsGraphics::kLifecycleReplyMax];
-	UInt32 length = 0;
-	UInt64 seqno = 0;
-	IOReturn r = owner->postLifecycle(RGFX_CMD_SHARED_EVENT_IMPORT, &m, sizeof(m),
-	                                  RGFX_EVT_SHARED_EVENT_VALUE, reply, sizeof(reply), &length,
-	                                  &seqno, kShareWait);
+	RgfxSharedEventValue answer = {};
+	const IOReturn r = exchange(owner, RGFX_CMD_SHARED_EVENT_IMPORT, m, RGFX_EVT_SHARED_EVENT_VALUE,
+	                            &answer);
 	if (r == kIOReturnAborted) {
 		// Posted and not answered, its thread aborted: the process takes the import as failed,
 		// and the device keeps nothing of it, the destroy following the import on the ring.
-		RgfxObjectDestroy destroy = {};
-		destroy.header.type = RGFX_CMD_OBJECT_DESTROY;
-		destroy.obj_id = eventId;
-		owner->postLifecycle(RGFX_CMD_OBJECT_DESTROY, &destroy, sizeof(destroy), 0, nullptr, 0,
-		                     nullptr, nullptr, 0);
+		owner->destroyObject(eventId);
 	}
 	if (r != kIOReturnSuccess)
 		return r;
-	RgfxSharedEventValue answer = {};
-	if (length < sizeof(answer))
-		return kIOReturnInternalError;
-	memcpy(&answer, reply, sizeof(answer));
 	*status = answer.status;
 	*value = answer.value;
 	return kIOReturnSuccess;
@@ -538,22 +540,12 @@ IOReturn RgfxAcceleratorUserClient::exportSharedTexture(UInt64 ctx, UInt64 objId
 	if (!ask.begun || asked != ctx)
 		return kIOReturnBadArgument;
 	RgfxSharedTextureName m = rgfxSharedTextureNameMessage(objId, name);
-	UInt8 reply[ReimsGraphics::kLifecycleReplyMax];
-	UInt32 length = 0;
-	UInt64 seqno = 0;
-	IOReturn r = owner->postLifecycle(RGFX_CMD_SHARED_TEXTURE_NAME, &m, sizeof(m),
-	                                  RGFX_EVT_COMPLETE, reply, sizeof(reply), &length, &seqno,
-	                                  kShareWait);
-	// Posted, answered or not: unanswered where the wait ended at the thread's abort.
-	*posted = r == kIOReturnSuccess || r == kIOReturnAborted;
-	if (r != kIOReturnSuccess)
-		return r;
 	RgfxComplete complete = {};
-	if (length < sizeof(complete))
-		return kIOReturnInternalError;
-	memcpy(&complete, reply, sizeof(complete));
-	*status = complete.status;
-	return kIOReturnSuccess;
+	const IOReturn r = exchange(owner, RGFX_CMD_SHARED_TEXTURE_NAME, m, RGFX_EVT_COMPLETE,
+	                            &complete, posted);
+	if (r == kIOReturnSuccess)
+		*status = complete.status;
+	return r;
 }
 
 IOReturn RgfxAcceleratorUserClient::importSharedTexture(UInt64 ctx, UInt64 objId,
@@ -567,27 +559,16 @@ IOReturn RgfxAcceleratorUserClient::importSharedTexture(UInt64 ctx, UInt64 objId
 	if (!ask.begun || asked != ctx)
 		return kIOReturnBadArgument;
 	RgfxSharedTextureImport m = rgfxSharedTextureImportMessage(objId, name, resourceId);
-	UInt8 reply[ReimsGraphics::kLifecycleReplyMax];
-	UInt32 length = 0;
-	UInt64 seqno = 0;
-	IOReturn r = owner->postLifecycle(RGFX_CMD_SHARED_TEXTURE_IMPORT, &m, sizeof(m),
-	                                  RGFX_EVT_SHARED_TEXTURE, reply, sizeof(reply), &length,
-	                                  &seqno, kShareWait);
+	RgfxSharedTexture answer = {};
+	const IOReturn r = exchange(owner, RGFX_CMD_SHARED_TEXTURE_IMPORT, m, RGFX_EVT_SHARED_TEXTURE,
+	                            &answer);
 	if (r == kIOReturnAborted) {
 		// Posted and not answered, its thread aborted: the process takes the import as failed,
 		// and the device keeps nothing of it, the destroy following the import on the ring.
-		RgfxObjectDestroy destroy = {};
-		destroy.header.type = RGFX_CMD_OBJECT_DESTROY;
-		destroy.obj_id = objId;
-		owner->postLifecycle(RGFX_CMD_OBJECT_DESTROY, &destroy, sizeof(destroy), 0, nullptr, 0,
-		                     nullptr, nullptr, 0);
+		owner->destroyObject(objId);
 	}
 	if (r != kIOReturnSuccess)
 		return r;
-	RgfxSharedTexture answer = {};
-	if (length < sizeof(answer))
-		return kIOReturnInternalError;
-	memcpy(&answer, reply, sizeof(answer));
 	*status = answer.status;
 	*desc = answer.desc;
 	return kIOReturnSuccess;
@@ -779,11 +760,7 @@ IOReturn RgfxAcceleratorUserClient::submitMethod(IOExternalMethodArguments *a)
 		// context that has closed: destroy it, so the device keeps nothing of it. The destroy
 		// follows the create on the ring, and cancels it where it is still being made. A query or
 		// a write into an object makes nothing, so nothing follows.
-		RgfxObjectDestroy destroy = {};
-		destroy.header.type = RGFX_CMD_OBJECT_DESTROY;
-		destroy.obj_id = objId;
-		owner->postLifecycle(RGFX_CMD_OBJECT_DESTROY, &destroy, sizeof(destroy), 0, nullptr, 0,
-		                     nullptr, nullptr, 0);
+		owner->destroyObject(objId);
 	}
 	// A deferred create's slot, taken after its context's close dropped the context's: freed
 	// too, as no one takes it now. Its own slot alone, by its seqno: a new context may have the
@@ -897,11 +874,7 @@ IOReturn RgfxAcceleratorUserClient::submitBatchMethod(IOExternalMethodArguments 
 	at = 0;
 	for (UInt32 i = 0; i < done && closedSince; i++) {
 		if (rgfxSubmitDestroysBehind(typeAt(at), true, false, true)) {
-			RgfxObjectDestroy destroy = {};
-			destroy.header.type = RGFX_CMD_OBJECT_DESTROY;
-			destroy.obj_id = objIdAt(at);
-			owner->postLifecycle(RGFX_CMD_OBJECT_DESTROY, &destroy, sizeof(destroy), 0, nullptr,
-			                     0, nullptr, nullptr, 0);
+			owner->destroyObject(objIdAt(at));
 		}
 		at += sizeAt(at);
 	}
@@ -997,7 +970,7 @@ bool RgfxAcceleratorUserClient::destroyQueueIfTracked(UInt64 objId)
 	if (found) {
 		dropQueueHeaders(kDropQueue, objId);
 		owner->unwatchQueue(this, objId);
-		owner->closeQueue(objId);
+		owner->destroyObject(objId);
 	}
 	IOLockUnlock(queueLock);
 	return found;
@@ -1275,7 +1248,7 @@ void RgfxAcceleratorUserClient::releaseContext()
 		return;
 	}
 	for (UInt32 i = 0; i < listed; i++)
-		accel->closeQueue(queues[i]);
+		accel->destroyObject(queues[i]);
 	// What the context held goes only once the device has answered the close: it then holds
 	// nothing of it, maps none of its resource ids or GPU addresses to an object, and the
 	// context's command buffers have finished. A close answered late lets go of it then.

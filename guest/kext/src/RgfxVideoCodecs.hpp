@@ -65,22 +65,28 @@ struct RgfxHevcDecode {
 	uint32_t maxLevel;
 };
 
+// Which entry of `caps` is `codec` in `direction`, each of which the host lists once: -1 for none,
+// as in an older host's caps, those of a host with no video arm, which writes none, and on an
+// arm64 guest.
+static inline int32_t rgfxCodecAt(const RgfxVideoCaps &caps, uint32_t codec, uint32_t direction)
+{
+	if (!kRgfxGuestVideoDriver || caps.version < RGFX_VIDEO_CAPS_VERSION)
+		return -1;
+	for (uint32_t i = 0; i < caps.codec_count && i < RGFX_VIDEO_CAPS_CODECS; i++)
+		if (caps.codecs[i].codec == codec && caps.codecs[i].direction == direction)
+			return static_cast<int32_t>(i);
+	return -1;
+}
+
 // Whether `caps` lists a decoder: a decode entry of H.264 or HEVC with a profile, for its
 // accelerator to name AppleGVA its video driver. False for an older host's caps, for a host
 // with no video arm, which writes none, and on an arm64 guest.
 static inline bool rgfxDecodesVideo(const RgfxVideoCaps &caps)
 {
-	if (!kRgfxGuestVideoDriver || caps.version < RGFX_VIDEO_CAPS_VERSION)
-		return false;
-	const uint32_t n = caps.codec_count < RGFX_VIDEO_CAPS_CODECS ? caps.codec_count
-	                                                             : RGFX_VIDEO_CAPS_CODECS;
-	for (uint32_t i = 0; i < n; i++) {
-		const RgfxVideoCodecCaps &c = caps.codecs[i];
-		if (c.direction == RGFX_VIDEO_DECODE && c.profiles != 0 &&
-		    (c.codec == RGFX_VIDEO_CODEC_H264 || c.codec == RGFX_VIDEO_CODEC_HEVC))
-			return true;
-	}
-	return false;
+	const int32_t h264 = rgfxCodecAt(caps, RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_DECODE);
+	const int32_t hevc = rgfxCodecAt(caps, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_DECODE);
+	return (h264 >= 0 && caps.codecs[h264].profiles != 0) ||
+	       (hevc >= 0 && caps.codecs[hevc].profiles != 0);
 }
 
 // The HEVC decode `caps` answers, for its accelerator to publish: false where the host's caps
@@ -88,28 +94,22 @@ static inline bool rgfxDecodesVideo(const RgfxVideoCaps &caps)
 // guest.
 static inline bool rgfxHevcDecode(const RgfxVideoCaps &caps, RgfxHevcDecode *out)
 {
-	if (!kRgfxGuestVideoDriver || caps.version < RGFX_VIDEO_CAPS_VERSION)
+	const int32_t i = rgfxCodecAt(caps, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_DECODE);
+	if (i < 0)
 		return false;
-	const uint32_t n = caps.codec_count < RGFX_VIDEO_CAPS_CODECS ? caps.codec_count
-	                                                             : RGFX_VIDEO_CAPS_CODECS;
-	for (uint32_t i = 0; i < n; i++) {
-		const RgfxVideoCodecCaps &c = caps.codecs[i];
-		if (c.codec != RGFX_VIDEO_CODEC_HEVC || c.direction != RGFX_VIDEO_DECODE)
-			continue;
-		RgfxHevcDecode d = {};
-		if (c.profiles & RGFX_VIDEO_HEVC_MAIN)
-			d.profiles[d.count++] = 1;
-		if (c.profiles & RGFX_VIDEO_HEVC_MAIN_10)
-			d.profiles[d.count++] = 2;
-		if (c.profiles & RGFX_VIDEO_HEVC_MAIN)
-			d.profiles[d.count++] = 3;
-		if (d.count == 0)
-			return false;
-		d.maxLevel = c.max_level;
-		*out = d;
-		return true;
-	}
-	return false;
+	const RgfxVideoCodecCaps &c = caps.codecs[i];
+	RgfxHevcDecode d = {};
+	if (c.profiles & RGFX_VIDEO_HEVC_MAIN)
+		d.profiles[d.count++] = 1;
+	if (c.profiles & RGFX_VIDEO_HEVC_MAIN_10)
+		d.profiles[d.count++] = 2;
+	if (c.profiles & RGFX_VIDEO_HEVC_MAIN)
+		d.profiles[d.count++] = 3;
+	if (d.count == 0)
+		return false;
+	d.maxLevel = c.max_level;
+	*out = d;
+	return true;
 }
 
 // The ratings the accelerator publishes for H.264 encode: an AMD Mac's (IOGVAH264EncodeCapabilities).
@@ -122,16 +122,8 @@ constexpr uint32_t kRgfxH264EncodeQualityRating = 50;
 // guest.
 static inline bool rgfxH264Encode(const RgfxVideoCaps &caps)
 {
-	if (!kRgfxGuestVideoDriver || caps.version < RGFX_VIDEO_CAPS_VERSION)
-		return false;
-	const uint32_t n = caps.codec_count < RGFX_VIDEO_CAPS_CODECS ? caps.codec_count
-	                                                             : RGFX_VIDEO_CAPS_CODECS;
-	for (uint32_t i = 0; i < n; i++) {
-		const RgfxVideoCodecCaps &c = caps.codecs[i];
-		if (c.codec == RGFX_VIDEO_CODEC_H264 && c.direction == RGFX_VIDEO_ENCODE)
-			return c.profiles != 0 && caps.encode[i].rate_controls != 0;
-	}
-	return false;
+	const int32_t i = rgfxCodecAt(caps, RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_ENCODE);
+	return i >= 0 && caps.codecs[i].profiles != 0 && caps.encode[i].rate_controls != 0;
 }
 
 // The ratings the accelerator's HEVC encoder publishes (IOGVAHEVCEncodeCapabilities): as for
@@ -154,24 +146,18 @@ struct RgfxHevcEncode {
 // older host's caps, for a host with no video arm or no such encoder, and on an arm64 guest.
 static inline bool rgfxHevcEncode(const RgfxVideoCaps &caps, RgfxHevcEncode *out)
 {
-	if (!kRgfxGuestVideoDriver || caps.version < RGFX_VIDEO_CAPS_VERSION)
+	const int32_t i = rgfxCodecAt(caps, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_ENCODE);
+	if (i < 0)
 		return false;
-	const uint32_t n = caps.codec_count < RGFX_VIDEO_CAPS_CODECS ? caps.codec_count
-	                                                             : RGFX_VIDEO_CAPS_CODECS;
-	for (uint32_t i = 0; i < n; i++) {
-		const RgfxVideoCodecCaps &c = caps.codecs[i];
-		if (c.codec != RGFX_VIDEO_CODEC_HEVC || c.direction != RGFX_VIDEO_ENCODE)
-			continue;
-		const uint32_t profiles = RGFX_VIDEO_HEVC_MAIN | RGFX_VIDEO_HEVC_MAIN_10;
-		const uint32_t formats = RGFX_VIDEO_FORMAT_NV12 | RGFX_VIDEO_FORMAT_P010;
-		if ((c.profiles & profiles) != profiles || (c.formats & formats) != formats ||
-		    !(caps.encode[i].rate_controls & (1u << RGFX_VIDEO_RATE_CQP)) ||
-		    !(caps.encode[i].flags & RGFX_VIDEO_ENCODE_CAP_IN_PLACE))
-			return false;
-		out->maxLevel = c.max_level;
-		return true;
-	}
-	return false;
+	const RgfxVideoCodecCaps &c = caps.codecs[i];
+	const uint32_t profiles = RGFX_VIDEO_HEVC_MAIN | RGFX_VIDEO_HEVC_MAIN_10;
+	const uint32_t formats = RGFX_VIDEO_FORMAT_NV12 | RGFX_VIDEO_FORMAT_P010;
+	if ((c.profiles & profiles) != profiles || (c.formats & formats) != formats ||
+	    !(caps.encode[i].rate_controls & (1u << RGFX_VIDEO_RATE_CQP)) ||
+	    !(caps.encode[i].flags & RGFX_VIDEO_ENCODE_CAP_IN_PLACE))
+		return false;
+	out->maxLevel = c.max_level;
+	return true;
 }
 
 #endif

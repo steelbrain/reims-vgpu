@@ -143,17 +143,16 @@ bool rgfxSurfaceLocksForget(void *cache, void *surface, UInt64 offset, bool rele
 // The surface `surface` of device cache `cache` (rgfxSurfaceLocksAttach), IOSurfaceID
 // `surfaceId`, has its block at `offset` cached (RgfxSurfaceCaches.hpp), the block's header span
 // and hold page mapped at `header`, which the kext keeps (and releases once the surface is cached
-// no more) to write its CPU generation at `genOffset`, 0 from here, its hold word at
-// `holdOffset` (rgfxSurfaceHoldFrom), 0 from here, and its clients at kRgfxSurfaceClientsOffset,
-// its count now from here (rgfxCacheNoteClients). The surface's
+// no more) to write its CPU generation at kRgfxSurfaceCpuGenOffset, 0 from here, its hold word at
+// rgfxSurfaceHoldFrom of the block's `size`, 0 from here, and its clients at
+// kRgfxSurfaceClientsOffset, its count now from here (rgfxCacheNoteClients). The surface's
 // memory is wired until then. Where the surface's previous block is cached still, a let-go's
 // attach of its pages in flight, waits for the answer first, as a lock does, with no deadline,
 // ending at `accel`'s device's stop or the thread's abort; a previous block's release
 // unanswered is the ask's to wait for (rgfxSurfaceCacheAwaitWriteBack), and goes on at once.
 // False, `header` the caller's and the table as it was, where it cannot be.
 bool rgfxSurfaceCacheAdd(RgfxAccelerator *accel, void *cache, void *surface, UInt64 offset,
-                         uint32_t surfaceId, IOMemoryMap *header, UInt32 genOffset,
-                         UInt64 holdOffset);
+                         uint32_t surfaceId, IOMemoryMap *header, UInt64 size);
 // Whether the pages of IOSurface `surface` are still to take a write-back: a cached block of it
 // went, and the host copies its cache into them before it answers the block's release
 // (rgfxCacheWritingBack). Takes the locks' lock alone, which may be under the contexts' lock.
@@ -671,6 +670,14 @@ public:
 	IOReturn postLifecycle(UInt32 type, const void *message, UInt32 size, UInt32 replyType,
 	                       void *reply, UInt32 replyCapacity, UInt32 *replyLength, UInt64 *seqno,
 	                       UInt32 timeoutMs);
+	// postLifecycle of the message `m` of `type`, whose answer, if it has one, no thread waits for.
+	template <class M> IOReturn tell(UInt32 type, const M &m)
+	{
+		return postLifecycle(type, &m, sizeof(m), 0, nullptr, 0, nullptr, nullptr, 0);
+	}
+	// tell of a BLOCK_GRANT, BLOCK_SHARE or BLOCK_UNSHARE (`type`) of `context`'s for the block of
+	// `size` bytes at `offset`.
+	IOReturn tellBlock(UInt32 type, UInt32 context, UInt64 offset, UInt64 size);
 	// `count` lifecycle messages of `type` no thread waits for, `size` bytes each (with `type` 0,
 	// each its own header's type and size), in one hold of the control ring
 	// (ReimsGraphics::postRun): *posted those posted.
@@ -695,7 +702,8 @@ public:
 	uint64_t featureWord() const;
 	// Feature bits 64 to 95 the framebuffer took (DRIVER_FEATURES_EXT), read from the register.
 	uint32_t featureExtTaken() const;
-	void closeQueue(UInt64 objId);
+	// tell of object `objId`'s OBJECT_DESTROY, a queue's among them.
+	void destroyObject(UInt64 objId);
 	// The completion rings of the clients' queues: watchQueue maps queue `objId`'s ring header
 	// at region offset `completeOffset`, and from then on each interrupt of the device's vector
 	// that finds records the client has not taken there wakes the client's completion waiters

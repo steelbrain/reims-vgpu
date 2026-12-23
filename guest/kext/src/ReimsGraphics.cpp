@@ -35,6 +35,7 @@
 #include <libkern/OSKextLib.h>
 
 #include "RgfxAccelTypes.hpp"
+#include "RgfxDeviceBars.hpp"
 #include "RgfxDisplayIdentity.hpp"
 #include "RgfxTrace.hpp"
 
@@ -2147,25 +2148,8 @@ bool ReimsGraphics::start(IOService *provider)
 	UInt32 count = 0;
 	RgfxGetDisplays getDisplays = {};
 
-	registerMap = pci->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0);
-	if (!registerMap) {
-		IOLog("ReimsGraphics: BAR0 not mapped\n");
+	if (!rgfxMapRegisters(pci, "ReimsGraphics", &registerMap, &registers))
 		goto fail;
-	}
-	registers = reinterpret_cast<volatile UInt8 *>(registerMap->getVirtualAddress());
-	if (readRegister(RGFX_REG_MAGIC) != RGFX_MAGIC) {
-		IOLog("ReimsGraphics: not the device: magic 0x%x\n", readRegister(RGFX_REG_MAGIC));
-		goto fail;
-	}
-	// The wire's version names the region's layout and the messages (design.md, "The wire's
-	// version"): a kext of another version misreads them, so it leaves the device, writing
-	// nothing to it.
-	if (readRegister(RGFX_REG_VERSION) != RGFX_VERSION) {
-		IOLog("ReimsGraphics: the device speaks wire version %u, this kext version %u: not starting. "
-		      "The kext and the host must come from one build.\n",
-		      readRegister(RGFX_REG_VERSION), RGFX_VERSION);
-		goto fail;
-	}
 #if defined(__x86_64__)
 	// Before the region's first mapping: the guest PAT's entry 2 to write-back on every CPU, so
 	// that the region's write-back asks are write-back on AMD and Windows hosts, and again at each
@@ -2174,20 +2158,9 @@ bool ReimsGraphics::start(IOService *provider)
 	rgfxPatWatchWakes();
 #endif
 
-	region = pci->getDeviceMemoryWithRegister(kIOPCIConfigBaseAddress2);
-	if (!region) {
-		IOLog("ReimsGraphics: no BAR2\n");
+	if (!rgfxFindRegion(pci, "ReimsGraphics", registers, RGFX_ALLOCATIONS_OFFSET + kCursorSlot,
+	                    &region, &regionSize))
 		goto fail;
-	}
-	region->retain();
-	regionSize = (static_cast<UInt64>(readRegister(RGFX_REG_REGION_SIZE_HI)) << 32) |
-	             readRegister(RGFX_REG_REGION_SIZE_LO);
-	if (regionSize > region->getLength())
-		regionSize = region->getLength();
-	if (regionSize <= RGFX_ALLOCATIONS_OFFSET + kCursorSlot) {
-		IOLog("ReimsGraphics: the region is too small: 0x%llx bytes\n", regionSize);
-		goto fail;
-	}
 	ringMap = region->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapCopybackCache, 0,
 	                                      RGFX_ALLOCATIONS_OFFSET);
 	cursorMap = region->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapCopybackCache,

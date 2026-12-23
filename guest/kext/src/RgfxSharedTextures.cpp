@@ -319,8 +319,7 @@ uint32_t RgfxAccelerator::featureExt() const
 void RgfxAccelerator::unnameSharedTexture(UInt64 name)
 {
 	RgfxSharedTextureUnname m = rgfxSharedTextureUnnameMessage(name);
-	IOReturn r = postLifecycle(RGFX_CMD_SHARED_TEXTURE_UNNAME, &m, sizeof(m), 0, nullptr, 0,
-	                           nullptr, nullptr, 0);
+	IOReturn r = tell(RGFX_CMD_SHARED_TEXTURE_UNNAME, m);
 	// Once a boot per status (docs/conventions.md).
 	static char site;
 	if (r != kIOReturnSuccess && rgfxFirstCalls(&site, static_cast<UInt32>(r), 1))
@@ -368,8 +367,7 @@ IOReturn RgfxAccelerator::importSharedTexture(RgfxAcceleratorUserClient *client,
 void RgfxAccelerator::unnameSharedEvent(UInt64 name)
 {
 	RgfxSharedEventUnname m = rgfxSharedEventUnnameMessage(name);
-	IOReturn r = postLifecycle(RGFX_CMD_SHARED_EVENT_UNNAME, &m, sizeof(m), 0, nullptr, 0, nullptr,
-	                           nullptr, 0);
+	IOReturn r = tell(RGFX_CMD_SHARED_EVENT_UNNAME, m);
 	// Once a boot per status (docs/conventions.md).
 	static char site;
 	if (r != kIOReturnSuccess && rgfxFirstCalls(&site, static_cast<UInt32>(r), 1))
