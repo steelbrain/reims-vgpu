@@ -7,7 +7,8 @@
 //! reconnect beside a guest's pending create), hole 3(a) (the hop's latency under a guest's
 //! flood), item 5 (the host's audio beside the flood, and the split of R's buffers), then R8 (A
 //! dies). The uart phase, S1: R is the 16550 behind QEMU's second serial port, attached as an
-//! H4 controller, its radio on the host; the arbiter's own binary takes it, then R8 again.
+//! H4 controller, its radio on the host; the arbiter's own binary takes it, then R8 again, then
+//! SWITCH: the host's Bluetooth switched off and on, and SIGTERM.
 //!
 //! The environment names the guest kernel's release it must run (`T2_RELEASE`) and a smoke run
 //! (`T2_SMOKE=1`), whose rounds are cut to prove the harness only. Every peer's address is made
@@ -1059,10 +1060,16 @@ fn s1(b: &mut Base, results: &mut Results) {
             results.put("S1", Verdict::Pass, s.figures.clone());
             let (verdict, figures) = r8(b, &mut s.arbiter, &mut s.guest, None, s.u, s.m);
             results.put("R8-uart", verdict, figures);
+            let (verdict, figures) = match switch(b, s.u) {
+                Ok(figures) => (Verdict::Pass, figures),
+                Err(why) => (Verdict::Fail, why),
+            };
+            results.put("SWITCH", verdict, figures);
         }
         Err((verdict, why)) => {
             results.put("S1", verdict, why);
             results.put("R8-uart", Verdict::NotRun, "S1 did not pass");
+            results.put("SWITCH", Verdict::NotRun, "S1 did not pass");
         }
     }
 }
@@ -1077,6 +1084,132 @@ struct Uart {
     u: u16,
     m: u16,
     figures: String,
+}
+
+/// The arbiter's own binary, started with no index, and its lines, each also printed.
+fn shipped() -> Result<(Child, mpsc::Receiver<String>), String> {
+    let mut arbiter = Command::new(SHIPPED)
+        .args(["--guests", GUESTS_S1])
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("the arbiter's binary: {e}"))?;
+    let (tx, rx) = mpsc::channel();
+    if let Some(err) = arbiter.stderr.take() {
+        #[expect(clippy::disallowed_types, reason = "the harness calls no driver")]
+        let _ = std::thread::Builder::new()
+            .name("t2-a1-lines".into())
+            .spawn(move || {
+                for line in BufReader::new(err).lines().map_while(Result::ok) {
+                    println!("T2-A1: {line}");
+                    let _ = tx.send(line);
+                }
+            });
+    }
+    Ok((arbiter, rx))
+}
+
+/// Whether `arbiter` ended well, within 10 s.
+fn exits(arbiter: &mut Child) -> Result<bool, String> {
+    for _ in 0..200 {
+        if let Some(status) = arbiter.try_wait().map_err(|e| e.to_string())? {
+            return Ok(status.success());
+        }
+        sleep_ms(50);
+    }
+    let _ = arbiter.kill();
+    Err("the arbiter's binary did not end within 10 s".into())
+}
+
+/// Whether controller `index`'s own switch is blocked by software.
+fn blocked(index: u16) -> Result<bool, String> {
+    let dir = format!("/sys/class/bluetooth/hci{index}");
+    let own = fs::read_dir(dir).map_err(|e| e.to_string())?;
+    let switch = own
+        .filter_map(Result::ok)
+        .find(|e| e.file_name().to_string_lossy().starts_with("rfkill"))
+        .ok_or("no switch")?;
+    let soft = fs::read_to_string(switch.path().join("soft")).map_err(|e| e.to_string())?;
+    Ok(soft.trim() == "1")
+}
+
+/// Switches every Bluetooth controller off or on, as airplane mode does: RFKILL_OP_CHANGE_ALL
+/// for RFKILL_TYPE_BLUETOOTH.
+fn airplane(on: bool) -> Result<(), String> {
+    fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/rfkill")
+        .and_then(|mut f| f.write_all(&[0, 0, 0, 0, 2, 3, u8::from(on), 0]))
+        .map_err(|e| format!("/dev/rfkill: {e}"))
+}
+
+/// SWITCH, on the 16550's controller `r` once R8 gave it back: the binary ends as the host's
+/// Bluetooth is switched off, and R comes back switched off; started then, it is refused with a
+/// line that says so; and with R alone switched on again, it takes R, H is on too, and SIGTERM
+/// has it give R back.
+fn switch(b: &mut Base, r: u16) -> Result<String, String> {
+    let from = b.control.mark();
+    let (mut arbiter, _lines) = shipped()?;
+    let at = b
+        .control
+        .wait(from, 30_000, |i, e| i != r && *e == Event::IndexAdded)
+        .ok_or("H's Index Added: none within 30 s")?;
+    let h = index_at(&b.control, at).ok_or("H's index")?;
+    b.control.call(Op::SetPowered, h, &[1], 60_000)?;
+    let from = b.control.mark();
+    let began = sys::now();
+    airplane(true)?;
+    if !exits(&mut arbiter)? {
+        return Err("switched off: the binary ended with an error".into());
+    }
+    let ended = us(sys::now().saturating_sub(began));
+    for (what, i, event) in [
+        ("H's Index Removed", h, Event::IndexRemoved),
+        ("R's Index Added", r, Event::IndexAdded),
+    ] {
+        b.control
+            .wait(from, 5_000, |on, e| on == i && *e == event)
+            .ok_or_else(|| format!("switched off: {what}: none within 5 s"))?;
+    }
+    if !blocked(r)? {
+        return Err("switched off: R came back on".into());
+    }
+    let (mut arbiter, lines) = shipped()?;
+    let refused = !exits(&mut arbiter)?;
+    let said = lines
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap_or_default();
+    if !refused || !said.contains("the host's Bluetooth is switched off") {
+        return Err(format!("started while off: refused {refused}, \"{said}\""));
+    }
+    // R's own switch alone: a new controller's still starts blocked.
+    ends::switch_of(r)
+        .and_then(|own| ends::set_switch(own, false))
+        .map_err(|e| format!("R's switch: {e}"))?;
+    if blocked(r)? {
+        return Err("switched on: R stayed off".into());
+    }
+    let from = b.control.mark();
+    let (mut arbiter, _lines) = shipped()?;
+    let at = b
+        .control
+        .wait(from, 30_000, |i, e| i != r && *e == Event::IndexAdded)
+        .ok_or("switched on: H's Index Added: none within 30 s")?;
+    let h = index_at(&b.control, at).ok_or("H's index")?;
+    b.control.call(Op::SetPowered, h, &[1], 60_000)?;
+    let pid = libc::pid_t::try_from(arbiter.id()).map_err(|e| e.to_string())?;
+    let began = sys::now();
+    // SAFETY: kill takes two ints; `pid` is this process's child, not yet waited for.
+    let told = unsafe { libc::kill(pid, libc::SIGTERM) } == 0;
+    if !told || !exits(&mut arbiter)? {
+        return Err("SIGTERM: the binary ended with an error".into());
+    }
+    let gone = us(sys::now().saturating_sub(began));
+    airplane(false)?;
+    Ok(format!(
+        "switched off: the binary ended well {ended}us after, H gone, R back and switched off; \
+         started then, refused: \"{said}\"; R alone switched on: taken again, H on too, given \
+         back {gone}us after SIGTERM"
+    ))
 }
 
 /// S1's steps: NOT RUN where the 16550 or the kernel's init over it fails, FAIL where the
@@ -1106,23 +1239,7 @@ fn s1_setup(b: &mut Base) -> Result<Uart, (Verdict, String)> {
         .call(Op::SetPowered, u, &[1], 60_000)
         .map_err(not_run)?;
     let from = b.control.mark();
-    let mut arbiter = Command::new(SHIPPED)
-        .args(["--guests", GUESTS_S1])
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| fail(format!("the arbiter's binary: {e}")))?;
-    let (tx, rx) = mpsc::channel();
-    if let Some(err) = arbiter.stderr.take() {
-        #[expect(clippy::disallowed_types, reason = "the harness calls no driver")]
-        let _ = std::thread::Builder::new()
-            .name("t2-a1-lines".into())
-            .spawn(move || {
-                for line in BufReader::new(err).lines().map_while(Result::ok) {
-                    println!("T2-A1: {line}");
-                    let _ = tx.send(line);
-                }
-            });
-    }
+    let (arbiter, rx) = shipped().map_err(fail)?;
     let want = format!("R is hci{u}, H is hci");
     let line = rx
         .recv_timeout(Duration::from_secs(10))

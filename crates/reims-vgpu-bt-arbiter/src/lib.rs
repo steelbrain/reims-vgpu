@@ -96,6 +96,8 @@ pub mod scan;
 pub mod sco;
 #[cfg(unix)]
 pub mod service;
+#[cfg(unix)]
+pub mod switch;
 #[cfg(any(test, feature = "testkit"))]
 pub mod tier2;
 #[cfg(any(test, feature = "testkit"))]

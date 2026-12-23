@@ -48,6 +48,9 @@
 //!   link on R ([`Death::Idle`]): the host's own stack can have R back without losing a device.
 //!   A's end is then as where it is told to stop. A guest that connects meanwhile waits in the
 //!   guests' socket, for the next A;
+//! - the host switched its Bluetooth off ([`Death::SwitchedOff`], [`crate::switch`]): A's end is
+//!   then as where it is told to stop, and the caller blocks R's own switch. Where H's switch can
+//!   no longer be read, counted ([`SWITCH_UNREAD`]), A goes on without it;
 //! - R's end closes or fails ([`Death::RealGone`]): R is gone;
 //! - the arbiter's init finds R cannot be shared ([`Death::Refused`]).
 //!
@@ -77,6 +80,7 @@ use std::time::Instant;
 
 use crate::arbiter::{Arbiter, End};
 use crate::records::Records;
+use crate::switch::Switch;
 
 /// The most bytes one read takes from an end: one of the longest H4 packets (an ACL packet's
 /// kind byte, 4-byte header and 65535-byte payload: volume 4, part E, 5.4.2).
@@ -107,6 +111,10 @@ pub const END_MS: u64 = 2000;
 /// The kind counted where A's end did not see every link of R's closed in time.
 pub const LINKS_LEFT: &str = "R's links not all ended in time: left to R's close";
 
+/// The kind counted where H's switch could not be read: the host's Bluetooth going off is no
+/// longer seen.
+pub const SWITCH_UNREAD: &str = "H's switch could not be read: not watched any more";
+
 /// The kernel's random source, which the runner reads the arbiter's random bytes from.
 pub const RANDOM_SOURCE: &str = "/dev/urandom";
 
@@ -132,6 +140,9 @@ pub enum Death {
     Stopped,
     /// No guest was attached for as long as [`Ends::idle_ms`] says, and the host had no link.
     Idle,
+    /// The host switched its Bluetooth off, H's switch among them: the caller, once R is back
+    /// with the kernel, blocks R's.
+    SwitchedOff,
     /// R's end closed or failed.
     RealGone,
     /// The arbiter's init found R could not be shared, for this reason ([`Arbiter::refused`]):
@@ -157,6 +168,8 @@ pub struct Ends {
     /// How long A goes on with no guest attached before it ends, in milliseconds, where it is to;
     /// it goes on past that while the host has a link.
     pub idle_ms: Option<u64>,
+    /// H's switch, where the host has one.
+    pub switch: Option<Switch>,
 }
 
 /// One end: its file while it is open, and the packet being written to it, with how much of it
@@ -258,6 +271,7 @@ fn turns(
     let start = origin();
     let owner = ends.guest_uid;
     let idle = ends.idle_ms;
+    let mut switch = ends.switch;
     // Since when no guest is attached, while none is.
     let mut alone: Option<u64> = None;
     let guests = ends.guests;
@@ -323,13 +337,30 @@ fn turns(
             poll_fd(r),
             poll_fd(h),
             poll_fd(g),
+            switch
+                .as_ref()
+                .map_or(readable(-1, false), |s| readable(s.as_raw_fd(), true)),
             readable(guests.as_raw_fd(), taking),
         ];
         wait(&mut fds, timeout)?;
-        let [stopped, ready @ .., arrived] = fds.map(|f| f.revents != 0);
+        let [stopped, ready @ .., switched, arrived] = fds.map(|f| f.revents != 0);
         if stopped {
             a.end();
             ending = Some((Death::Stopped, millis(start).saturating_add(END_MS)));
+        }
+        if switched && let Some(s) = switch.as_mut() {
+            match s.blocked() {
+                Ok(true) => {
+                    a.end();
+                    let by = ending.map_or(millis(start).saturating_add(END_MS), |(_, by)| by);
+                    ending = Some((Death::SwitchedOff, by));
+                }
+                Ok(false) => {}
+                Err(_) => {
+                    a.note(SWITCH_UNREAD);
+                    switch = None;
+                }
+            }
         }
         for (port, ready) in ports.iter_mut().zip(ready) {
             if !ready {

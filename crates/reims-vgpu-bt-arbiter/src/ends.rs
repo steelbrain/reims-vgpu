@@ -21,8 +21,11 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use crate::switch::{self, Switch};
 
 /// BTPROTO_HCI (include/net/bluetooth/bluetooth.h).
 const BTPROTO_HCI: libc::c_int = 1;
@@ -242,6 +245,40 @@ fn socket() -> io::Result<OwnedFd> {
     }
     // SAFETY: `raw` is the descriptor socket just made, which nothing else owns or closes.
     Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
+/// The host's switches (rfkill), where it has them.
+const SWITCHES: &str = "/dev/rfkill";
+
+/// The index of controller `index`'s switch: the directory rfkillN beside its links.
+pub(crate) fn switch_of(index: u16) -> io::Result<u32> {
+    for entry in fs::read_dir(Path::new(CONTROLLERS).join(format!("hci{index}")))? {
+        let name = entry?.file_name();
+        let number = name.to_str().and_then(|n| n.strip_prefix("rfkill"));
+        if let Some(n) = number.and_then(|n| n.parse().ok()) {
+            return Ok(n);
+        }
+    }
+    Err(ErrorKind::NotFound.into())
+}
+
+/// H's switch, `host` its controller, unblocked and watched, and the index of R's, `real` its
+/// controller. The kernel sets a new switch's first state no later than the next open of
+/// [`SWITCHES`] (rfkill_fop_open), so the unblock stays.
+pub fn switches(real: u16, host: u16) -> io::Result<(Switch, u32)> {
+    let (real, host) = (switch_of(real)?, switch_of(host)?);
+    set_switch(host, false)?;
+    let events = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(SWITCHES)?;
+    Ok((Switch::new(events.into(), host), real))
+}
+
+/// Blocks or unblocks the switch of index `index`.
+pub fn set_switch(index: u32, blocked: bool) -> io::Result<()> {
+    let mut switches = OpenOptions::new().write(true).open(SWITCHES)?;
+    switch::set(&mut switches, index, blocked)
 }
 
 /// H: a new primary controller on /dev/vhci, with its index.

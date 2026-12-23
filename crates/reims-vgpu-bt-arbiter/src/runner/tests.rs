@@ -21,13 +21,14 @@ use reims_vgpu_wireless::bluetooth::sharing;
 
 use super::{
     Death, Ends, GUEST_CLOSED, GUEST_NOT_OWNER, GUEST_REFUSED, HOST_DOWN, LINKS_LEFT,
-    RANDOM_UNREAD, RECORDS_REPLACED, RECORDS_UNSAVED, load_records, run, save_records,
-    socket_owner, write_out,
+    RANDOM_UNREAD, RECORDS_REPLACED, RECORDS_UNSAVED, SWITCH_UNREAD, load_records, run,
+    save_records, socket_owner, write_out,
 };
 use crate::arbiter::{Arbiter, Config, End, Stack};
 use crate::hci::{self, Command, Event};
 use crate::records::{LinkKey, Records, Shared};
 use crate::rig::Rig;
+use crate::switch::{self, Switch};
 use crate::virt::{Caps, Peer, Virt};
 
 /// How long a test waits for what it waits on before it fails.
@@ -269,6 +270,8 @@ struct How {
     deaf: Option<u16>,
     /// How long A goes on with no guest.
     idle_ms: Option<u64>,
+    /// H's switch.
+    switch: Option<Switch>,
 }
 
 /// A over R, `virt`, running, its records kept in the file at `records` where one is given, and
@@ -310,6 +313,7 @@ fn start_how(virt: Virt, how: How) -> Running {
                 guest_uid: how.guest_uid,
                 records: how.records,
                 idle_ms: how.idle_ms,
+                switch: how.switch,
             };
             let death = run(&mut a, ends, a_stop.into());
             (death, a)
@@ -442,6 +446,53 @@ fn a_with_no_guest_goes_on_while_the_host_has_a_link() {
     t.host.send(0x0406, &[lo, hi, 0x13]);
     let (death, _) = t.runner.join().unwrap();
     assert_eq!(death.unwrap(), Death::Idle);
+}
+
+/// A over R with the keyboard on its air, H's switch of index 7, and the switches' end.
+fn start_switched() -> (Running, UnixStream) {
+    let (switches, events) = UnixStream::pair().unwrap();
+    events.set_nonblocking(true).unwrap();
+    let mut virt = r();
+    virt.air.peers.push(Peer::connectable(0, KEYBOARD));
+    let how = How {
+        switch: Some(Switch::new(events.into(), 7)),
+        ..How::default()
+    };
+    (start_how(virt, how), switches)
+}
+
+/// The host switching its Bluetooth off ends A as a stop does, every link of R's first, whether a
+/// guest is attached or not; another controller's switch does not.
+#[test]
+fn a_ends_as_the_hosts_bluetooth_is_switched_off() {
+    let (mut t, mut switches) = start_switched();
+    host_links(&mut t);
+    let mut guest = t.attached();
+    switch::set(&mut switches, 6, true).unwrap();
+    guest.send(0x1001, &[]);
+    guest.answer(0x1001);
+    assert!(!t.runner.is_finished());
+    switch::set(&mut switches, 7, true).unwrap();
+    let (death, a) = t.runner.join().unwrap();
+    assert_eq!(death.unwrap(), Death::SwitchedOff);
+    assert_eq!(a.count(LINKS_LEFT), 0);
+    guest.closes("G's end");
+    let links = t.r_ended.recv_timeout(PATIENCE);
+    assert_eq!(links, Ok((0, 0)), "the link ended before R's end closed");
+}
+
+/// Where the switches can no longer be read, A goes on without them, counted once.
+#[test]
+fn a_goes_on_where_the_switch_cannot_be_read() {
+    let (t, switches) = start_switched();
+    drop(switches);
+    let mut guest = t.attached();
+    guest.send(0x1001, &[]);
+    guest.answer(0x1001);
+    drop(t.stop);
+    let (death, a) = t.runner.join().unwrap();
+    assert_eq!(death.unwrap(), Death::Stopped);
+    assert_eq!(a.count(SWITCH_UNREAD), 1);
 }
 
 /// R's end closing ends A, R being gone: H's and G's ends close.

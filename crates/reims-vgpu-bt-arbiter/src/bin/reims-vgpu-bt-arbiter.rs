@@ -14,8 +14,10 @@
 //! to take, it lets the guests that wait go and ends, with one line that says why. Either
 //! way it takes only the guests of the user that owns the socket's file. It then runs until A
 //! dies (R8): R gone or refused, or SIGTERM or SIGINT, on which it ends every link first; any
-//! other signal ends the process, and so closes its ends. It needs CAP_NET_ADMIN, for R's bind,
-//! and read and write on /dev/vhci. It keeps the records of whose each classic peer's key is in
+//! other signal ends the process, and so closes its ends. Where the host's Bluetooth is switched
+//! off (airplane mode), it ends so too, and R goes back switched off
+//! (`reims_vgpu_bt_arbiter::switch`). It needs CAP_NET_ADMIN, for R's bind, and read and write
+//! on /dev/vhci and /dev/rfkill. It keeps the records of whose each classic peer's key is in
 //! the file `classic-keys` in its state directory, the first that STATE_DIRECTORY names
 //! (systemd's StateDirectory=), and where it is given none, for the run alone
 //! (`reims_vgpu_bt_arbiter::runner`). Its lines go to stderr: what it took, the first of each
@@ -101,7 +103,7 @@ mod linux {
             return ExitCode::from(2);
         };
         match serve(&args) {
-            Ok(Death::Stopped | Death::Idle) => ExitCode::SUCCESS,
+            Ok(Death::Stopped | Death::Idle | Death::SwitchedOff) => ExitCode::SUCCESS,
             Ok(Death::RealGone) => {
                 log::error!("R's end closed: R is gone");
                 ExitCode::FAILURE
@@ -162,6 +164,13 @@ mod linux {
         };
         log::info!("R is hci{index}, H is hci{h}, guests connect at {at}");
         let stop = service::stop_signals()?;
+        let (switch, real_switch) = match ends::switches(index, h) {
+            Ok((host, real)) => (Some(host), Some(real)),
+            Err(e) => {
+                log::warn!("the host's Bluetooth switch is not watched: {e}");
+                (None, None)
+            }
+        };
         let records = records_file();
         if records.is_none() {
             log::info!("no state directory: key records kept for this run alone");
@@ -174,9 +183,18 @@ mod linux {
             guests: listener,
             records,
             idle_ms: bound.is_none().then_some(service::IDLE_MS),
+            switch,
         };
         ready();
         let death = runner::run(&mut a, ends, stop);
+        if matches!(death, Ok(Death::SwitchedOff)) {
+            log::info!("the host's Bluetooth was switched off: hci{index} goes back switched off");
+            if let Some(real) = real_switch
+                && let Err(e) = ends::set_switch(real, true)
+            {
+                log::error!("hci{index} could not be switched off: {e}");
+            }
+        }
         if let Some(path) = bound {
             let _ = fs::remove_file(path);
         }
