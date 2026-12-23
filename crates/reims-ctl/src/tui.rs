@@ -65,6 +65,9 @@ pub fn run() -> Result<()> {
     // The console may be left writing escape sequences as text by what ran on it before, as the
     // update's install script, which this reims-ctl follows, left it on Windows.
     crate::os::console_for_drawing();
+    // A terminal that closes ends the interface as a quit does, with what runs in it finished or
+    // undone.
+    let at_close = crate::os::at_close_while().context("watch for the terminal's close")?;
     let mut terminal = match ratatui::try_init() {
         Ok(t) => t,
         Err(e) => {
@@ -87,11 +90,16 @@ pub fn run() -> Result<()> {
     }));
     let result = app.run(&mut terminal);
     let _ = app.hand_over();
-    ratatui::restore();
+    crate::os::restore_terminal();
     crate::suspend::finish_all();
     stop_restores();
     stop_snapshots();
     stop_compactions();
+    if crate::os::closed() {
+        // What the closed terminal failed is no error, and nothing starts again without it.
+        return Ok(());
+    }
+    drop(at_close);
     result?;
     if app.update_requested {
         return run_update(app.update_channel);
@@ -109,15 +117,15 @@ fn stop_restores() {
     if crate::restore::RUNNING.now() == 0 {
         return;
     }
-    println!(
+    crate::os::say(
         "Stopping the restore, disk copy or conversion of each VM being made, which removes its \
-         files…"
+         files…",
     );
     crate::restore::cancel();
     if !crate::restore::RUNNING.wait(Duration::from_secs(120)) {
-        eprintln!(
+        crate::os::warn(
             "warning: a restore, copy or conversion did not stop within 2 minutes: its VM's \
-             directory may be left, which the next create of the VM removes"
+             directory may be left, which the next create of the VM removes",
         );
     }
 }
@@ -126,9 +134,9 @@ fn stop_restores() {
 /// its VM back as it was.
 fn stop_snapshots() {
     if !crate::snapshot::stop_all(Duration::from_secs(120)) {
-        eprintln!(
+        crate::os::warn(
             "warning: a snapshot being taken or restored did not stop within 2 minutes: check its \
-             VM with reims-ctl snapshot list before you start it"
+             VM with reims-ctl snapshot list before you start it",
         );
     }
 }
@@ -137,9 +145,9 @@ fn stop_snapshots() {
 /// each removes its copy, which leaves its disk as it was.
 fn stop_compactions() {
     if !crate::compact::stop_all(Duration::from_secs(120)) {
-        eprintln!(
+        crate::os::warn(
             "warning: a compaction of a VM's disk did not stop within 2 minutes: its unfinished \
-             copy beside the disk is removed at the VM's next start"
+             copy beside the disk is removed at the VM's next start",
         );
     }
 }
@@ -1020,7 +1028,7 @@ impl App {
     }
 
     fn run(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
-        while !self.quit {
+        while !self.quit && !crate::os::closed() {
             // The main screen and the VM menu take the mouse. The views and forms leave it to
             // the terminal, whose selection copies their text.
             let mouse = matches!(self.overlay, None | Some(Overlay::Menu { .. }));
@@ -1062,7 +1070,7 @@ impl App {
     /// text, a long line whole. Without less, the QEMU log shows in a view of reims-ctl's own.
     fn page(&mut self, terminal: &mut DefaultTerminal, vm: &str, files: &[PathBuf]) -> Result<()> {
         self.hand_over()?;
-        ratatui::restore();
+        crate::os::restore_terminal();
         let status = run_less(files);
         enable_raw_mode()?;
         execute!(std::io::stdout(), EnterAlternateScreen)?;
@@ -1078,7 +1086,7 @@ impl App {
     /// Shows a running VM's screen in the terminal (view.rs) until its Control-].
     fn show_screen(&mut self, terminal: &mut DefaultTerminal, vm: &Vm) -> Result<()> {
         self.hand_over()?;
-        ratatui::restore();
+        crate::os::restore_terminal();
         let result = crate::view::run(vm, &crate::view::Options::default());
         enable_raw_mode()?;
         execute!(std::io::stdout(), EnterAlternateScreen)?;
@@ -4562,6 +4570,99 @@ mod tests {
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(said.contains(&format!("ended: {NO_TERMINAL}\n")), "{said}");
         assert!(out.status.success(), "{said}");
+    }
+
+    /// The interface whose terminal closes ends as at a quit, its work undone first, and neither
+    /// dies of the signal nor reads the dead terminal for ever. The test runs itself again on a
+    /// terminal of its own, with a restore that waits to be stopped.
+    #[cfg(unix)]
+    #[test]
+    fn a_closed_terminal_ends_the_interface_as_a_quit_does() {
+        use std::io::Read;
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::unix::process::CommandExt;
+        const CHILD: &str = "REIMS_CTL_TEST_CLOSED_TERMINAL";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let dir = PathBuf::from(dir);
+            let restore = crate::restore::RUNNING.one();
+            let undone = dir.join("undone");
+            std::thread::spawn(move || {
+                while !crate::restore::cancel_flag().load(std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                // The word of the terminal's close is printed first, and must not end the process.
+                std::thread::sleep(Duration::from_millis(200));
+                std::fs::write(undone, "").unwrap();
+                drop(restore);
+            });
+            std::fs::write(dir.join("ended"), format!("{:?}", run())).unwrap();
+            return;
+        }
+        let env = crate::testenv::Env::new("tui-closed");
+        let (mut ours, mut theirs) = (-1, -1);
+        // SAFETY: openpty fills the two descriptors, which these then own; the names, modes and
+        // size are optional.
+        let (ours, theirs) = unsafe {
+            let null = std::ptr::null_mut;
+            let made = libc::openpty(&mut ours, &mut theirs, null(), null(), null());
+            assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+            // The child's copy of ours would keep the terminal open.
+            libc::fcntl(ours, libc::F_SETFD, libc::FD_CLOEXEC);
+            libc::fcntl(theirs, libc::F_SETFD, libc::FD_CLOEXEC);
+            let size = libc::winsize {
+                ws_row: 30,
+                ws_col: 100,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            assert_eq!(libc::ioctl(theirs, libc::TIOCSWINSZ, &size), 0);
+            (OwnedFd::from_raw_fd(ours), OwnedFd::from_raw_fd(theirs))
+        };
+        let name = "tui::tests::a_closed_terminal_ends_the_interface_as_a_quit_does";
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([name, "--exact", "--nocapture", "--test-threads=1"])
+            .env(CHILD, &env.root)
+            .env("TERM", "xterm-256color");
+        let fd = theirs.as_raw_fd();
+        // SAFETY: login_tty makes the terminal the new process's own and its stdin, stdout and
+        // stderr, with system calls alone.
+        unsafe {
+            child.pre_exec(move || match libc::login_tty(fd) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            });
+        }
+        let mut child = child.spawn().unwrap();
+        drop(theirs);
+        let mut screen = std::fs::File::from(ours);
+        let mut said = Vec::new();
+        let mut some = [0; 4096];
+        // Drawn: "No VMs yet. Press n to create one."
+        while !String::from_utf8_lossy(&said).contains("Press") {
+            match screen.read(&mut some) {
+                Ok(n) if n > 0 => said.extend_from_slice(&some[..n]),
+                _ => break,
+            }
+        }
+        drop(screen);
+        let end = Instant::now() + Duration::from_secs(30);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() > end {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("it still runs");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let said = String::from_utf8_lossy(&said);
+        let ended = std::fs::read_to_string(env.root.join("ended"));
+        assert_eq!(ended.ok().as_deref(), Some("Ok(())"), "{status}: {said}");
+        assert!(env.root.join("undone").is_file(), "{said}");
+        assert!(status.success(), "{status}: {said}");
     }
 
     /// D shows the downloads; d asks, and Delete deletes the selected one, and the view shows

@@ -1389,6 +1389,24 @@ impl Drop for AtInterrupt {
     }
 }
 
+/// Nothing here: Windows ends a process whose console closes within seconds, whatever it does with
+/// them, and no VM on Windows is suspended.
+pub fn at_close_while() -> io::Result<AtClose> {
+    Ok(AtClose(()))
+}
+
+/// False: see [`at_close_while`].
+pub fn closed() -> bool {
+    false
+}
+
+/// What [`at_close_while`] gives.
+pub struct AtClose(());
+
+impl Drop for AtClose {
+    fn drop(&mut self) {}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

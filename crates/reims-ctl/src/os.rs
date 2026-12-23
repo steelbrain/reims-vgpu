@@ -30,6 +30,20 @@ pub fn say(line: &str) {
     let _ = writeln!(std::io::stdout(), "{line}");
 }
 
+/// [`say`], to stderr, where `eprintln!` would end the process.
+pub fn warn(line: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{line}");
+}
+
+/// Leaves ratatui's screen for the plain terminal, as `ratatui::restore` does, whose word on a
+/// terminal that closed would end the process.
+pub fn restore_terminal() {
+    if let Err(e) = ratatui::try_restore() {
+        warn(&format!("Failed to restore terminal: {e}"));
+    }
+}
+
 /// The flag [`first_interrupt_while`] gave, while its guard lives.
 static FIRST_INTERRUPT: std::sync::atomic::AtomicPtr<std::sync::atomic::AtomicBool> =
     std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());

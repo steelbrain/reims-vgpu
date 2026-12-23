@@ -353,7 +353,7 @@ impl Drop for TermGuard {
         let _ = out.flush();
         // Reports that came in before the terminal stopped sending them go unread.
         crate::os::flush_input();
-        ratatui::restore();
+        crate::os::restore_terminal();
     }
 }
 
@@ -442,6 +442,10 @@ fn main_loop(
     let mut pending: Option<Vec<u8>> = None;
     let mut tick = Instant::now();
     loop {
+        // The interface that shows it ends, as its terminal closed.
+        if crate::os::closed() {
+            return Ok(None);
+        }
         if dirty {
             let s = sh.screen();
             terminal.draw(|f| draw(f, v, &s))?;

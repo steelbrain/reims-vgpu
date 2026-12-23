@@ -918,31 +918,119 @@ static INTERRUPT_FLAG: std::sync::atomic::AtomicPtr<std::sync::atomic::AtomicBoo
 /// as under nohup) set `flag`, and end the process no more. What it says from then on goes through
 /// [`super::say`], as `println!` ends the process once the terminal is gone.
 pub fn set_at_interrupt(flag: &'static std::sync::atomic::AtomicBool) {
-    use std::sync::atomic::Ordering;
-    extern "C" fn stop(signal: libc::c_int) {
-        // Atomic loads, stores and swaps are all a signal handler may do here.
-        if signal == libc::SIGINT && super::take_first_interrupt() {
-            return;
-        }
-        let flag = INTERRUPT_FLAG.load(Ordering::SeqCst);
-        // SAFETY: a null pointer, or the &'static flag set_at_interrupt stored.
-        if let Some(flag) = unsafe { flag.as_ref() } {
-            flag.store(true, Ordering::SeqCst);
-        }
-    }
-    INTERRUPT_FLAG.store(std::ptr::from_ref(flag).cast_mut(), Ordering::SeqCst);
-    let handler = stop as extern "C" fn(libc::c_int) as libc::sighandler_t;
-    // SAFETY: the handler only loads and stores atomics.
+    INTERRUPT_FLAG.store(
+        std::ptr::from_ref(flag).cast_mut(),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    // SAFETY: stop does only what a signal handler may.
     unsafe {
-        libc::signal(libc::SIGINT, handler);
-        libc::signal(libc::SIGTERM, handler);
+        libc::signal(libc::SIGINT, handler());
+        libc::signal(libc::SIGTERM, handler());
     }
-    at_hangup(handler);
+    at_hangup(handler());
+}
+
+/// The signal handler of [`set_at_interrupt`] and [`at_close_while`]. It loads, stores and swaps
+/// atomics and calls dup2, all of which a signal handler may do.
+extern "C" fn stop(signal: libc::c_int) {
+    use std::sync::atomic::Ordering;
+    if signal == libc::SIGINT && super::take_first_interrupt() {
+        return;
+    }
+    let flag = INTERRUPT_FLAG.load(Ordering::SeqCst);
+    // SAFETY: a null pointer, or the &'static flag set_at_interrupt stored.
+    if let Some(flag) = unsafe { flag.as_ref() } {
+        flag.store(true, Ordering::SeqCst);
+    }
+    if signal == libc::SIGINT || !CLOSE_WATCHED.load(Ordering::SeqCst) {
+        return;
+    }
+    if signal == libc::SIGHUP {
+        for (fd, stand_in) in (0..).zip(&STAND_INS) {
+            let stand_in = stand_in.load(Ordering::SeqCst);
+            if stand_in >= 0 {
+                // SAFETY: at_close_while opened stand_in, for the process's life.
+                unsafe { libc::dup2(stand_in, fd) };
+            }
+        }
+    }
+    CLOSED.store(true, Ordering::SeqCst);
+}
+
+/// [`stop`], as signal(2) takes it.
+fn handler() -> libc::sighandler_t {
+    stop as extern "C" fn(libc::c_int) as libc::sighandler_t
+}
+
+/// Whether an [`at_close_while`] guard lives.
+static CLOSE_WATCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What [`closed`] gives.
+static CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What [`stop`] puts in the place of stdin, stdout and stderr as the terminal closes; -1 for one
+/// that is no terminal, which stays.
+static STAND_INS: [std::sync::atomic::AtomicI32; 3] =
+    [const { std::sync::atomic::AtomicI32::new(-1) }; 3];
+
+/// While the guard lives, the terminal's close (SIGHUP, but where it is ignored, as under nohup)
+/// and SIGTERM have [`closed`] say so in place of ending the process, which then ends what it does
+/// as it would at its own quit. A closed terminal's stdin, stdout and stderr are replaced: stdin by
+/// a pipe nothing is written to, as crossterm reads a stdin that has ended again and again and
+/// never returns, and the other two by /dev/null, as `println!` and `eprintln!` end the process
+/// where they can't write. Ctrl-C does what it did.
+pub fn at_close_while() -> io::Result<AtClose> {
+    use std::io::IsTerminal;
+    use std::os::fd::{AsRawFd, IntoRawFd};
+    use std::sync::atomic::Ordering;
+    let null = std::fs::OpenOptions::new().write(true).open("/dev/null")?;
+    let (empty, never_written) = io::pipe()?;
+    // SAFETY: sets a flag of the pipe just made.
+    if unsafe { libc::fcntl(empty.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // All three stay open for the process's life, as the handler may run while the guard drops.
+    let _ = never_written.into_raw_fd();
+    let (empty, null) = (empty.into_raw_fd(), null.into_raw_fd());
+    let terminals = [
+        (io::stdin().is_terminal(), empty),
+        (io::stdout().is_terminal(), null),
+        (io::stderr().is_terminal(), null),
+    ];
+    for (stand_in, (terminal, fd)) in STAND_INS.iter().zip(terminals) {
+        stand_in.store(if terminal { fd } else { -1 }, Ordering::SeqCst);
+    }
+    CLOSED.store(false, Ordering::SeqCst);
+    CLOSE_WATCHED.store(true, Ordering::SeqCst);
+    // SAFETY: stop does only what a signal handler may.
+    unsafe { libc::signal(libc::SIGTERM, handler()) };
+    at_hangup(handler());
+    Ok(AtClose(()))
+}
+
+/// Whether the terminal closed, or SIGTERM came, while an [`at_close_while`] guard lived.
+pub fn closed() -> bool {
+    CLOSED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// What [`at_close_while`] gives, which ends it as it drops.
+pub struct AtClose(());
+
+impl Drop for AtClose {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering;
+        CLOSE_WATCHED.store(false, Ordering::SeqCst);
+        if INTERRUPT_FLAG.load(Ordering::SeqCst).is_null() {
+            // SAFETY: SIG_DFL is always a valid disposition.
+            unsafe { libc::signal(libc::SIGTERM, libc::SIG_DFL) };
+            at_hangup(libc::SIG_DFL);
+        }
+    }
 }
 
 /// Has the terminal's close (SIGHUP) do `action`, but where it is ignored.
 fn at_hangup(action: libc::sighandler_t) {
-    // SAFETY: action is SIG_DFL or set_at_interrupt's handler, which only loads and stores atomics.
+    // SAFETY: action is SIG_DFL or stop, which does only what a signal handler may.
     unsafe {
         if libc::signal(libc::SIGHUP, action) == libc::SIG_IGN {
             libc::signal(libc::SIGHUP, libc::SIG_IGN);
@@ -962,7 +1050,8 @@ pub fn outlive_the_session() {
 
 /// Ctrl-C (SIGINT), SIGTERM and the terminal's close set `flag` while the guard lives
 /// ([`set_at_interrupt`]), and then do what they did before: set the flag an earlier
-/// [`set_at_interrupt`] gave, or end the process.
+/// [`set_at_interrupt`] gave, or end the process; under [`at_close_while`], SIGTERM and the
+/// terminal's close do that too, throughout.
 pub fn at_interrupt_while(flag: &'static std::sync::atomic::AtomicBool) -> AtInterrupt {
     let before = INTERRUPT_FLAG.load(std::sync::atomic::Ordering::SeqCst);
     set_at_interrupt(flag);
@@ -978,12 +1067,18 @@ impl Drop for AtInterrupt {
     fn drop(&mut self) {
         INTERRUPT_FLAG.store(self.before, std::sync::atomic::Ordering::SeqCst);
         if self.before.is_null() {
-            // SAFETY: SIG_DFL is always a valid disposition.
+            let at_close = if CLOSE_WATCHED.load(std::sync::atomic::Ordering::SeqCst) {
+                handler()
+            } else {
+                libc::SIG_DFL
+            };
+            // SAFETY: SIG_DFL is always a valid disposition, and stop does only what a signal
+            // handler may.
             unsafe {
                 libc::signal(libc::SIGINT, libc::SIG_DFL);
-                libc::signal(libc::SIGTERM, libc::SIG_DFL);
+                libc::signal(libc::SIGTERM, at_close);
             }
-            at_hangup(libc::SIG_DFL);
+            at_hangup(at_close);
         }
     }
 }
@@ -1053,6 +1148,47 @@ mod tests {
         assert_eq!(hangup(), libc::SIG_IGN);
         drop(guard);
         assert_eq!(hangup(), libc::SIG_IGN);
+        // SAFETY: the disposition the test found.
+        unsafe { libc::signal(libc::SIGHUP, before) };
+    }
+
+    /// Under [`at_close_while`], SIGTERM says the interface is closed, during a start's compaction
+    /// too, which it stops, and after one; without either it ends the process again.
+    #[test]
+    fn a_compactions_interrupts_leave_the_interfaces_close_watched() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        // Held against the other tests that take the signals.
+        let _env = crate::testenv::Env::new("closed");
+        let does = |signal| {
+            // SAFETY: a null action only reads the signal's, into a structure of its own.
+            unsafe {
+                let mut now: libc::sigaction = std::mem::zeroed();
+                assert_eq!(libc::sigaction(signal, std::ptr::null(), &mut now), 0);
+                now.sa_sigaction
+            }
+        };
+        // SAFETY: SIG_DFL is always a valid disposition.
+        let before = unsafe { libc::signal(libc::SIGHUP, libc::SIG_DFL) };
+        // SAFETY: the handler takes it; its default would end the test, which then failed.
+        let terminate = || unsafe { libc::raise(libc::SIGTERM) };
+        let at_close = at_close_while().unwrap();
+        assert!(!closed());
+        let compaction = at_interrupt_while(&FLAG);
+        terminate();
+        assert!(closed() && FLAG.swap(false, Ordering::SeqCst));
+        drop(compaction);
+        CLOSED.store(false, Ordering::SeqCst);
+        terminate();
+        assert!(closed() && !FLAG.load(Ordering::SeqCst));
+        assert_eq!(does(libc::SIGHUP), handler());
+        assert_eq!(does(libc::SIGINT), libc::SIG_DFL);
+        drop(at_close);
+        CLOSED.store(false, Ordering::SeqCst);
+        assert_eq!(
+            [libc::SIGTERM, libc::SIGHUP].map(does),
+            [libc::SIG_DFL, libc::SIG_DFL]
+        );
         // SAFETY: the disposition the test found.
         unsafe { libc::signal(libc::SIGHUP, before) };
     }
