@@ -512,6 +512,18 @@ On any host, swiping sideways scrolls sideways, but doesn't go back or forward i
 Both ask macOS how far a swipe has come, and for the guest's scrolling device macOS doesn't follow
 the fingers as it does on a real trackpad. Use the browser's buttons, or Command-[ and Command-].
 
+## Boot arguments and `csrutil` changes don't last on an Intel Mac guest
+
+`sudo nvram boot-args=...` in macOS and `csrutil disable` in Recovery are undone at the next
+start. The VM's boot loader, OpenCore, sets both values again each time: boot arguments of its
+own, and System Integrity Protection on. No `reims-ctl` setting changes them.
+
+OpenCore reads them from `EFI/OC/config.plist` on its own small disk, which macOS in the VM can
+mount and write: `boot-args`, where yours go after the ones there, and `csr-active-config`, under
+`NVRAM` > `Add`. From the code, an edit there lasts until `reims-ctl` makes that disk again, as it
+does when an update brings new macOS drivers. We haven't tried it. A mistake in that file can keep
+the VM from starting, so take a snapshot first (`reims-ctl snapshot take`).
+
 ## Text your host composes doesn't reach the guest
 
 The VM's window works like a keyboard plugged into the guest. Each key you press reaches the guest
