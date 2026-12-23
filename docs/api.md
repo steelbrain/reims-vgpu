@@ -232,6 +232,12 @@ type Vulkan reports, it warns once:
 `drawing on the CPU, which is very slow: the VM runs on <name>`. reims-ctl's start, `show` and the
 interface's details read both in QEMU's log and say which GPU the VM is on, or that it is on none.
 
+Where the helper process that compiles a large kernel finds another graphics driver than the one the
+library has loaded, as after an update of the driver under a running VM, the compile fails and the
+library warns, once a boot: `the graphics driver on this computer seems to have been updated while
+the VM ran, so heavy GPU work in it fails: shut the VM down and start it again`. reims-ctl's `show`,
+interface and report tell it while the VM runs.
+
 ### The window's lines
 
 Each display's window writes one line on stderr, in one write, once it is known whether it shows,

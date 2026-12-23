@@ -1345,8 +1345,12 @@ const RUNS_ON: &str = " was not found, so the VM runs on ";
 const DRAWS_ON_CPU: &str = "drawing on the CPU, which is very slow: ";
 const CPU_RUNS_ON: &str = "the VM runs on ";
 
+/// How the library's warning starts that the host's graphics driver was updated under the VM, so its
+/// compile helper finds another than QEMU's (docs/api.md, "The GPU's line").
+const DRIVER_UPDATED: &str = "the graphics driver on this computer seems ";
+
 /// What the library's guest drivers' lines in QEMU's log say of a run, whether a window of its
-/// stopped, and whether it runs on another GPU than it asks for, or on none ([`guest_drivers_in`]).
+/// stopped, whether the host's graphics driver was updated under it, and whether it runs on another GPU than it asks for, or on none ([`guest_drivers_in`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuestDrivers {
     /// The guest's graphics driver left the device: its kexts are of another build.
@@ -1359,6 +1363,8 @@ pub struct GuestDrivers {
     pub other_gpu: Option<(String, String)>,
     /// The CPU implementation the VM is drawn by.
     pub on_cpu: Option<String>,
+    /// The host's graphics driver was updated while the VM ran, and its heavy GPU work fails.
+    pub driver_updated: bool,
 }
 
 impl GuestDrivers {
@@ -1370,6 +1376,8 @@ impl GuestDrivers {
             self.left = true;
         } else if line.contains(WINDOW_STOPPED) || line.contains(DESKTOP_ENDED) {
             self.window_stopped = true;
+        } else if line.contains(DRIVER_UPDATED) {
+            self.driver_updated = true;
         } else if let Some((_, said)) = line.split_once(NOT_ASKED_FOR) {
             let gpus = said.trim_end().split_once(RUNS_ON);
             self.other_gpu = gpus.map(|(asked, on)| (asked.into(), on.into()));
@@ -1512,6 +1520,12 @@ fn guest_drivers_advice(
         w.push(format!(
             "{name}'s window no longer shows macOS, which runs on. To get the picture back, run \
              reims-ctl stop {name}, then start it again."
+        ));
+    }
+    if said.driver_updated && running {
+        w.push(format!(
+            "The graphics driver on this computer seems to have been updated while {name} ran, so \
+             heavy GPU work in its apps fails. Shut {name} down and start it again."
         ));
     }
     if said.left && kexts_old {
@@ -3425,9 +3439,9 @@ pub const COMMIT_RETRY: Duration = Duration::from_secs(10);
 /// ([`STOOD_STILL`]) or, on a full disk, what that loses.
 ///
 /// A VM whose control socket is gone, as after a cleaner of temporary files took it, can be asked
-/// nothing: a stop of it, with a `timeout` or none, ends within
-/// [`SOCKET_WAIT`] with an error ([`unreachable`]) and leaves it running, as waiting the `timeout` out would power off a guest that nothing asked
-/// to shut down. The first boot's stop, which asks the guest nothing, is as ever.
+/// nothing: a stop of it, with a `timeout` or none, ends within [`SOCKET_WAIT`] with an error
+/// ([`unreachable`]) and leaves it running, as waiting the `timeout` out would power off a guest
+/// that nothing asked to shut down. The first boot's stop, which asks the guest nothing, is as ever.
 ///
 /// A stop of a VM that is being suspended waits for the suspend, which ends the VM once it is saved,
 /// whatever its `timeout` ([`crate::suspend::end_with`]); with `force` it gives the save up and ends
@@ -4852,6 +4866,28 @@ mod tests {
             let next = guest_drivers_said(&format!("{log}{head}"));
             assert_eq!(next, GuestDrivers::default());
         }
+    }
+
+    /// A VM whose host's graphics driver was updated is told of while it runs, once the library
+    /// says so, and not of its next run.
+    #[test]
+    fn a_driver_updated_under_a_vm_is_told_while_it_runs() {
+        let head = "reims-ctl 0.1.0 started t at now\nqemu-system-x86_64\n----\n";
+        let log = format!(
+            "{head}2026-12-23T10:00:00.1Z reims-vgpu WARN reims_vgpu::platform: the graphics \
+             driver on this computer seems to have been updated while the VM ran, so heavy GPU \
+             work in it fails: shut the VM down and start it again\n"
+        );
+        let said = guest_drivers_said(&log);
+        let told = guest_drivers_advice("t", &said, true, false);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(
+            told[0].ends_with("Shut t down and start it again."),
+            "{told:?}"
+        );
+        assert!(guest_drivers_advice("t", &said, false, false).is_empty());
+        let next = guest_drivers_said(&format!("{log}{head}"));
+        assert_eq!(next, GuestDrivers::default());
     }
 
     /// A VM that runs on another GPU than the one it asks for is told of, the one asked for by its

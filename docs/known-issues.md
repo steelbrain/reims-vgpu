@@ -679,6 +679,12 @@ The drivers we test stop hung work well before that (AMD's after 2 seconds, Inte
 so this only happens on a GPU no driver recovered. Start the VM again. If it happens again, send
 us QEMU's log.
 
+## Updating your graphics driver while a VM runs can make heavy GPU work in it fail
+
+A running VM keeps the graphics driver it started with. If you update the driver on your host in the
+meantime, heavy GPU work that a program in the VM asks for the first time can fail. Once that has
+happened, `reims-ctl show` usually tells you: shut the VM down and start it again.
+
 ## A write to a texture's memory can be lost in a rare case
 
 On some hosts, making a texture over the guest's own memory copies that memory out and back: the

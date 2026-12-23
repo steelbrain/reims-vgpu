@@ -341,6 +341,9 @@ where
         if let Some(breach) = breach {
             record(key, breach);
         }
+        if let Some(why) = driver_updated(said.as_ref()) {
+            log::warn!(target: super::TARGET, "{why}");
+        }
         if fill != FillEnd::Filled {
             let said = match said {
                 Some(Err(refused)) => format!("; its fill: {refused}"),
@@ -353,6 +356,16 @@ where
         }
         fill
     })
+}
+
+/// What a fill whose talk answered `said` tells the host's user (docs/api.md, "The GPU's line"):
+/// that the graphics driver seems updated, where the helper, a new process, found another driver
+/// than the one this process has loaded. Every fill fails so until the VM's next start.
+fn driver_updated<S>(said: Option<&Result<S, rt::StageFill>>) -> Option<&'static str> {
+    matches!(said, Some(Err(rt::StageFill::NoDevice))).then_some(
+        "the graphics driver on this computer seems to have been updated while the VM ran, so \
+         heavy GPU work in it fails: shut the VM down and start it again",
+    )
 }
 
 /// The end of a stage's fill whose helper ended as `end`, and whose talk answered `said` (none
@@ -776,6 +789,23 @@ mod tests {
         assert_eq!(fill_end(&over_room, Some(&ended)), failed);
         assert_eq!(fill_end::<()>(&over_room, None), failed);
         assert_eq!(fill_end(&over_room, Some(&ok)), (FillEnd::Filled, None));
+    }
+
+    /// The host's user is told of an updated driver where the helper found no device of the
+    /// request's, in the words reims-ctl looks for in QEMU's log, and at no other end.
+    #[test]
+    fn a_helper_on_another_driver_tells_of_the_update() {
+        use rt::StageFill;
+        let said = driver_updated(Some(&Err::<(), _>(StageFill::NoDevice)));
+        assert!(
+            said.unwrap()
+                .starts_with("the graphics driver on this computer seems ")
+        );
+        for other in [StageFill::Ended, StageFill::Version, StageFill::Enables] {
+            assert_eq!(driver_updated(Some(&Err::<(), _>(other))), None);
+        }
+        assert_eq!(driver_updated(Some(&Ok(()))), None);
+        assert_eq!(driver_updated::<()>(None), None);
     }
 
     /// A helper that died of a fault or a panic (exit code 101) before its whole reply, which
