@@ -1636,9 +1636,11 @@ impl App {
         let tx = self.tx.clone();
         self.spawn(&vm.config.name.clone(), "starting", move |p| {
             // What the start did to its settings first, and why, follows the start's line.
-            let mut vm = vm;
             let mut said = Vec::new();
             let held = runtime::hold_to_start(&vm, p)?;
+            // Its settings as they are now: the list's may be seconds old, and what the start
+            // changes in them is saved.
+            let mut vm = Vm::load(&vm.dir)?;
             let warned = runtime::prepare(&mut vm, &mut |s| said.push(s.to_string()));
             drop(held);
             // A start that fails still tells what was done to the VM first, as the move of its
@@ -5143,6 +5145,39 @@ mod tests {
             assert!(shown.contains("state stopped"), "{shown}");
             assert!(shown.contains(&steps), "{steps}\nis not in\n{shown}");
         }
+    }
+
+    /// A start uses the VM's settings as they are saved, not as the list read them seconds ago:
+    /// one changed meanwhile, as by reims-ctl set, is kept where the start saves the settings,
+    /// as it does to move a disk to NVMe. (The VM has no disk, so the start then fails.)
+    #[test]
+    fn a_start_keeps_what_was_saved_since_the_list_was_read() {
+        let env = crate::testenv::Env::new("tui-start-settings");
+        let dir = env.root.join("vms/t");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut vm = vm_row("t").vm.unwrap();
+        vm.dir = dir.clone();
+        vm.save().unwrap();
+        let mut reg = Registry::default();
+        reg.add("t", &dir).unwrap();
+        reg.save().unwrap();
+        let mut app = App::with(LINUX);
+        app.reload().unwrap();
+        app.table.select(Some(0));
+        vm.config.memory_mib = 6144;
+        vm.save().unwrap();
+        press(&mut app, [KeyCode::Char('s')]);
+        loop {
+            let m = app.rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            if let Msg::Done(_, _, r) = m {
+                assert!(r.is_err());
+                break;
+            }
+        }
+        let saved = Vm::load(&dir).unwrap().config;
+        assert_eq!(saved.memory_mib, 6144);
+        let controller = saved.q35.unwrap().disk_controller;
+        assert_eq!(controller, Some(DiskController::Nvme));
     }
 
     /// A start's error ends in what to do about it, past what the status line shows: it opens
