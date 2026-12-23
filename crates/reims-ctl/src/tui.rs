@@ -161,6 +161,10 @@ struct VmRow {
     /// What the running VM's device's reset waits for, as reims-vgpu's line in its QEMU log
     /// says, while it waits ([`reset_waiting`]): QEMU holds the guest meanwhile.
     reset: Option<String>,
+    /// What is known to be wrong with it on this host ([`runtime::problems`]), as last read
+    /// ([`App::read_problems`]); None until it was first selected, or where its settings do not
+    /// read.
+    problems: Option<Vec<String>>,
 }
 
 /// A VM's state as a status line states it: the VM, and its QEMU's pid, or None where it is
@@ -604,12 +608,12 @@ impl App {
             .map(|e| {
                 let vm = Vm::load(&e.dir).map_err(|err| format!("{err:#}"));
                 let pid = vm.as_ref().ok().and_then(runtime::pid);
+                let before = self.rows.iter().find(|r| r.name == e.name);
                 // As the last answer had it, while the same QEMU runs.
-                let paused = self
-                    .rows
-                    .iter()
-                    .find(|r| r.name == e.name && pid.is_some() && r.pid == pid)
+                let paused = before
+                    .filter(|r| pid.is_some() && r.pid == pid)
                     .and_then(|r| r.paused.clone());
+                let problems = before.and_then(|r| r.problems.clone());
                 let reset = (vm.as_ref().ok())
                     .filter(|_| pid.is_some())
                     .and_then(|vm| reset_waiting(&vm.qemu_log()));
@@ -620,6 +624,7 @@ impl App {
                     pid,
                     paused,
                     reset,
+                    problems,
                 }
             })
             .collect();
@@ -631,6 +636,7 @@ impl App {
             (Some(i), _) => Some(i),
             (None, _) => Some(self.table.selected().unwrap_or(0).min(self.rows.len() - 1)),
         });
+        self.read_problems();
         self.last_registry = Instant::now();
         self.last_state = Instant::now();
         self.restate();
@@ -649,6 +655,7 @@ impl App {
                 .and_then(|vm| reset_waiting(&vm.qemu_log()));
         }
         self.probe_paused();
+        self.read_problems();
         self.restate();
         // Devices plugged in or out show as they are.
         if let Some(Overlay::Usb { devices, .. }) = &mut self.overlay {
@@ -658,6 +665,17 @@ impl App {
             *found = disks::host_disks();
         }
         self.last_state = Instant::now();
+    }
+
+    /// Reads what is known to be wrong with the selected VM, which its pane shows: at each read of
+    /// the VMs or of their states, and as a VM is first selected. Not at each draw, of which there
+    /// are four a second and one for each key: it lists the host's USB devices for a VM that is
+    /// given some, through libusb on Windows, and its disks for one given a whole disk.
+    fn read_problems(&mut self) {
+        let host = self.host;
+        if let Some(r) = self.table.selected().and_then(|i| self.rows.get_mut(i)) {
+            r.problems = (r.vm.as_ref().ok()).map(|vm| runtime::problems(vm, host));
+        }
     }
 
     /// Asks each running VM's QMP socket, on a thread of its own, whether QEMU has paused it
@@ -2923,6 +2941,9 @@ impl App {
             self.table.select(Some(i));
             self.pending_select = None;
         }
+        if (self.selected()).is_some_and(|r| r.vm.is_ok() && r.problems.is_none()) {
+            self.read_problems();
+        }
         let area = f.area();
         let width = area.width as usize;
         // A row each, unless the status or the hints are wider than the terminal.
@@ -3173,9 +3194,12 @@ impl App {
                         lines.push(Line::from(""));
                         lines.push(Line::from(steps));
                     }
-                    for w in runtime::problems(vm, self.host) {
+                    for w in r.problems.iter().flatten() {
                         lines.push(Line::from(""));
-                        lines.push(Line::from(Span::styled(w, Style::new().fg(Color::Yellow))));
+                        lines.push(Line::from(Span::styled(
+                            w.as_str(),
+                            Style::new().fg(Color::Yellow),
+                        )));
                     }
                     if lines.len() > 1 {
                         lines.push(Line::from(""));
@@ -5069,6 +5093,7 @@ mod tests {
             pid: None,
             paused: None,
             reset: None,
+            problems: None,
         }
     }
 
@@ -5436,13 +5461,18 @@ mod tests {
         assert!(app.overlay.is_none());
     }
 
-    /// A draw of `app`: whether its VM pane tells that the VM's OpenCore image lacks reims-vgpu's
-    /// macOS drivers, and the reads of the image the draw made, and the bytes they read.
+    /// A draw of `app`, after a refresh of the VMs' states where `refresh`: whether its VM pane
+    /// tells that the VM's OpenCore image lacks reims-vgpu's macOS drivers, and the reads of the
+    /// image the two made, and the bytes they read.
     fn draw_lacks(
         terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
         app: &mut App,
+        refresh: bool,
     ) -> (bool, (u64, u64)) {
         let (reads, bytes) = opencore::tests::READS.get();
+        if refresh {
+            app.refresh_state();
+        }
         terminal.draw(|f| app.draw(f)).unwrap();
         let (now_reads, now_bytes) = opencore::tests::READS.get();
         let buf = terminal.backend().buffer();
@@ -5450,10 +5480,12 @@ mod tests {
         (lacks, (now_reads - reads, now_bytes - bytes))
     }
 
-    /// The VM pane, drawn a few times a second, reads a VM's OpenCore image again only once it
-    /// may have changed: unchanged, a draw reads none of it, and the next draw after a rewrite
-    /// tells what the image then holds, whether another program rewrote it in place or reims-ctl
-    /// made it a new one (U), of the same length and time of last write.
+    /// The VM pane tells what a VM's OpenCore image lacks as the last refresh of the VMs' states
+    /// read it: a draw, of which there are a few a second and one for each key, reads none of it,
+    /// changed or not. A refresh reads the image again only once it may have changed: unchanged,
+    /// it reads none of it, and the first after a rewrite tells what the image then holds, whether
+    /// another program rewrote it in place or reims-ctl made it a new one (U), of the same length
+    /// and time of last write.
     #[test]
     fn the_vm_pane_reads_the_opencore_image_again_only_once_it_changes() {
         use opencore::tests::{carried_a, enabled, image_loading, on_reims_vgpu, qcow2};
@@ -5483,28 +5515,36 @@ mod tests {
             os: Os::Mac,
             arch: Arch::X86_64,
         });
+        let (reads, bytes) = opencore::tests::READS.get();
         app.reload().unwrap();
+        let (now_reads, now_bytes) = opencore::tests::READS.get();
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(200, 50)).unwrap();
-        let read_lacking = draw_lacks(&mut terminal, &mut app);
+        let read_lacking = (
+            draw_lacks(&mut terminal, &mut app, false).0,
+            (now_reads - reads, now_bytes - bytes),
+        );
         assert!(read_lacking.0 && read_lacking.1.0 > 0, "{read_lacking:?}");
-        // Unchanged, the next draw reads none of it, and tells the same.
-        let kept = draw_lacks(&mut terminal, &mut app);
+        // Unchanged, the next refresh reads none of it, and tells the same.
+        let kept = draw_lacks(&mut terminal, &mut app, true);
         assert_eq!(kept, (true, (0, 0)));
 
         // Rewritten in place by another program, holding the drivers, of the same length.
         std::fs::write(&image, &holding).unwrap();
-        let read_holding = draw_lacks(&mut terminal, &mut app);
+        press(&mut app, [KeyCode::Down]);
+        assert_eq!(draw_lacks(&mut terminal, &mut app, false), (true, (0, 0)));
+        let read_holding = draw_lacks(&mut terminal, &mut app, true);
         assert!(!read_holding.0 && read_holding.1.0 > 0, "{read_holding:?}");
         eprintln!(
-            "a draw's reads of the image, and bytes read: {:?} lacking the kexts and {:?} holding \
+            "a refresh's reads of the image, and bytes read: {:?} lacking the kexts and {:?} holding \
              the set where it may have changed, {:?} where it has not",
             read_lacking.1, read_holding.1, kept.1
         );
         // Its time of last write set back to the hour before: read again, then kept.
         written_long_ago(&image);
-        assert!(!draw_lacks(&mut terminal, &mut app).0);
-        assert_eq!(draw_lacks(&mut terminal, &mut app), (false, (0, 0)));
+        assert!(!draw_lacks(&mut terminal, &mut app, true).0);
+        let kept = draw_lacks(&mut terminal, &mut app, true);
+        assert_eq!(kept, (false, (0, 0)));
 
         // reims-ctl makes it a new image (U), here one lacking the kexts, of the same length and
         // time of last write as the image it replaces.
@@ -5522,7 +5562,7 @@ mod tests {
         env.set("REIMS_CTL_UTIL", &util);
         let mut vm = Registry::load().unwrap().open("t").unwrap();
         opencore::renew(&mut vm, None, &mut |_| {}).unwrap();
-        assert!(draw_lacks(&mut terminal, &mut app).0);
+        assert!(draw_lacks(&mut terminal, &mut app, true).0);
     }
 
     /// The edit form's extra QEMU args and extra environment refuse a backslash typed outside
