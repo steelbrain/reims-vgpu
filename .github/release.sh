@@ -558,10 +558,14 @@ user_install() {
 }
 
 routes() { # ARCHIVE PLATFORM VERSION STAGE
-  local platform=$2 version=$3 stage dir exe='' root archive install update label line v log
+  local platform=$2 version=$3 stage dir folder exe='' root archive install update label line v log
   stage=$(unix "$4")
-  [[ $platform == windows-* ]] && exe=.exe
-  dir=$(mktemp -d "$(unix "${RUNNER_TEMP:-/tmp}")/routes José's.XXXXXX")
+  # A user's folder can hold a space, a letter outside ASCII and an apostrophe. On Windows it has
+  # no apostrophe here: rustc gives the linker its arguments in a file there, and escapes no
+  # apostrophe in it, so no Rust program links where a path of the build holds one.
+  folder="routes José's"
+  if [[ $platform == windows-* ]]; then exe=.exe folder="routes José"; fi
+  dir=$(mktemp -d "$(unix "${RUNNER_TEMP:-/tmp}")/$folder.XXXXXX")
   log=$dir/sudo-log
   mkdir -p "$dir/unpacked"
   root=$(unpack "$1" "$platform" "$version" "$dir/unpacked")
