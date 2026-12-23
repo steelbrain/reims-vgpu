@@ -134,7 +134,8 @@ use reims_vgpu_graphics::ops::blit::{
     RGFX_OP_BLIT_WAIT_FOR_FENCE, RgfxBlitOpSynchronizeResource, RgfxBlitOpSynchronizeTexture,
 };
 use reims_vgpu_graphics::ops::compute::{
-    RGFX_OP_COMPUTE_UPDATE_FENCE, RGFX_OP_COMPUTE_WAIT_FOR_FENCE,
+    RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RGFX_OP_COMPUTE_UPDATE_FENCE,
+    RGFX_OP_COMPUTE_WAIT_FOR_FENCE,
 };
 use reims_vgpu_graphics::ops::render::{
     RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES, RGFX_OP_RENDER_DRAW_PRIMITIVES,
@@ -205,6 +206,7 @@ use super::completions::{CompletionTurn, Completions, Post};
 use super::early_copy::EarlyCopy;
 use super::helpers::{Hand, Slots};
 use super::lane::{Lane, Turn};
+use super::prepass::{Ahead, state_named, states_named};
 use super::sequencer::Ticket;
 use super::shares::FanOut;
 use super::split::{Estimate, PACE_WAIT_MOST, Parts, Progress, QueueRate, SplitHold};
@@ -1016,6 +1018,11 @@ pub(crate) struct Begun<P: Platform> {
     ahead: Option<Vec<u64>>,
     /// It holds a compute encoder ([`Take::computes`]).
     computes: bool,
+    /// Its dispatches, read before it was answered ([`super::prepass`], "Before the buffer is
+    /// answered"), and its count among its queue's buffers that wait for a compile, where one of
+    /// them waits for a make: for the caller, which hands over the one and keeps the other until
+    /// its work ends.
+    read: Option<(Ahead<P>, Option<Arc<()>>)>,
     /// Its stream may be cut into chunks dealt to two threads ([`Take::may_deal`]).
     may_deal: bool,
     /// The names of its work, which the platform keeps for the line of a lost device that loses
@@ -1101,6 +1108,12 @@ impl<P: Platform> Begun<P> {
     /// It holds a compute encoder, whose dispatches its pre-pass reads ([`super::prepass`]).
     pub(crate) fn computes(&self) -> bool {
         self.computes
+    }
+
+    /// Its dispatches, where they were read before it was answered, and its count among its queue's
+    /// buffers that wait for a compile, where one waits for a make.
+    pub(crate) fn take_read(&mut self) -> Option<(Ahead<P>, Option<Arc<()>>)> {
+        self.read.take()
     }
 
     /// Its `CB_SUBMITTED` at its take, where it asks for one, has no pending event wait,
@@ -1341,6 +1354,9 @@ struct Take {
     /// The stream holds a compute encoder, whose dispatches its pre-pass reads
     /// ([`super::prepass`]).
     computes: bool,
+    /// It holds a `SURFACE_ORDER`, and sets a compute state that never ran with nothing to make
+    /// ([`super::prepass`], "Before the buffer is answered").
+    unrun: bool,
     /// The luma and chroma textures of each of its decodes, in stream order.
     decodes: Vec<(u64, u64)>,
     /// The source luma and chroma textures of each of its encodes, in stream order.
@@ -1377,8 +1393,10 @@ fn ends_in_ask(ops: &[u8]) -> bool {
 }
 
 /// What the host takes of the op stream `ops` ([`Take`]). The scan stops at an op it cannot step
-/// past, as the walk does. `reached` sees the waits until the first one still outstanding.
-fn take(ops: &[u8], reached: impl Fn(RgfxOpEvent) -> bool) -> Take {
+/// past, as the walk does. `reached` sees the waits until the first one still outstanding, and
+/// `ran`, where the stream uses an IOSurface, the compute states it sets until the first that never
+/// ran.
+fn take(ops: &[u8], reached: impl Fn(RgfxOpEvent) -> bool, ran: impl Fn(u64) -> bool) -> Take {
     let mut out = Take::default();
     for (tag, body) in op_bodies(ops) {
         match tag {
@@ -1413,6 +1431,11 @@ fn take(ops: &[u8], reached: impl Fn(RgfxOpEvent) -> bool) -> Take {
                 out.work = true;
                 out.passes += 1;
             }
+            RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE => {
+                out.work = true;
+                out.unrun |=
+                    out.order.is_some() && !out.unrun && !state_named(body).is_none_or(&ran);
+            }
             // The device's diagnostic, read as it took the buffer: no work, and nothing taken.
             RGFX_OP_GUEST_TIMES => {}
             tag => match op_group(tag) {
@@ -1433,7 +1456,7 @@ fn take(ops: &[u8], reached: impl Fn(RgfxOpEvent) -> bool) -> Take {
 
 /// Whether the op stream `ops` holds a `SURFACE_ORDER`, as [`take`] finds it.
 fn names_order(ops: &[u8]) -> bool {
-    take(ops, |_| false).order.is_some()
+    take(ops, |_| false, |_| true).order.is_some()
 }
 
 /// Each op of the op stream `ops`, in stream order: its tag and its body, read in place. It stops
@@ -1456,6 +1479,8 @@ struct Glance<'o> {
     /// [`Take::wanted`].
     wanted: bool,
     waits: bool,
+    /// [`Take::computes`].
+    computes: bool,
     order: Option<&'o [u8]>,
     commit: Option<&'o [u8]>,
 }
@@ -1468,6 +1493,7 @@ impl<'o> Glance<'o> {
             asks: false,
             wanted: false,
             waits: false,
+            computes: false,
             order: None,
             commit: None,
         };
@@ -1476,6 +1502,7 @@ impl<'o> Glance<'o> {
                 RGFX_OP_WAIT_EVENT => glance.waits = true,
                 RGFX_OP_SUBMITTED => glance.asks = true,
                 RGFX_OP_SCHEDULED_WANTED => glance.wanted = true,
+                RGFX_OP_ENCODER_BEGIN_COMPUTE => glance.computes = true,
                 RGFX_OP_SURFACE_ORDER if glance.order.is_none() => glance.order = Some(body),
                 RGFX_OP_COMMIT_ORDER if glance.commit.is_none() => glance.commit = Some(body),
                 _ => {}
@@ -1641,7 +1668,8 @@ impl<P: Platform> Decoders<P> {
         // is left to its take, which reads whether a dispatch waits for a make
         // ([`super::prepass`], "Before the buffer is answered").
         if glance.order.is_some()
-            && state.try_all_dispatched(super::prepass::states_named(ops)) != Some(true)
+            && glance.computes
+            && state.try_all_dispatched(states_named(ops)) != Some(true)
         {
             return false;
         }
@@ -2202,9 +2230,21 @@ impl<P: Platform> GraphicsDecoder<P> {
             Some(ObjHandle::SharedEvent(event)) => event.signaled_value() >= op.value,
             _ => false,
         };
+        // Asked of the table as it is, no view of it taken for the look, and only where the
+        // buffer's answer may wait for a make; a table another thread holds counts as never ran,
+        // and its dispatches are then read.
+        let hold = self.hold_for_makes.get();
+        let context = std::cell::OnceCell::new();
+        let ran = |state: u64| {
+            let of = || self.context.and_then(|context| self.context_state(context));
+            !hold
+                || (context.get_or_init(of).as_ref()).is_some_and(|context| {
+                    context.try_all_dispatched(std::iter::once(state)) == Some(true)
+                })
+        };
         // The op stream follows the fixed part. `op_bytes` must count all of it.
         let parsed = read::<RgfxCommandBuffer>(message)
-            .and_then(|m| ops_of(message, &m).map(|ops| (m, ops, take(ops, reached))));
+            .and_then(|m| ops_of(message, &m).map(|ops| (m, ops, take(ops, reached, ran))));
         // Whether its queue's prepared mark waits for its commit ([`Self::note_prepared`]).
         self.walks_video
             .set(parsed.as_ref().is_some_and(|(_, _, take)| take.video));
@@ -2347,6 +2387,13 @@ impl<P: Platform> GraphicsDecoder<P> {
         // One that uses an IOSurface and waits for a pipeline's compile, its own or that of a
         // buffer before it on its queue, waits as one does for an event (the module doc,
         // "Submission").
+        // Where it sets a compute state that never ran, its dispatches are read for one whose
+        // pipeline is not made: it is counted among those buffers here, before they are asked for.
+        let dispatches = take.unrun.then(|| {
+            let read = self.prepass(message);
+            let compiling = read.unmade.then(|| Arc::clone(&counts.compiling));
+            (read, compiling)
+        });
         let waits = take.pending_wait || (take.order.is_some() && counts.compiles());
         let early = submitted.is_some() && !waits && counts.held.load(Ordering::Acquire) == 0;
         let mut answer = || {
@@ -2424,6 +2471,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             completions: Arc::clone(&counts.completions),
             ahead,
             computes: take.computes,
+            read: dispatches,
             may_deal: take.may_deal(),
             work_names,
             early_copy,
@@ -10732,10 +10780,48 @@ mod tests {
     /// A short wait keeps the queue held until the walk reports the malformed op.
     #[test]
     fn the_take_keeps_reached_and_unreadable_waits_distinct() {
-        let reached = take(&event_op(RGFX_OP_WAIT_EVENT, 7, 3), |_| true);
+        let reached = take(&event_op(RGFX_OP_WAIT_EVENT, 7, 3), |_| true, |_| true);
         assert!(reached.waits && !reached.pending_wait);
-        let short = take(&op(RGFX_OP_WAIT_EVENT, &[]), |_| true);
+        let short = take(&op(RGFX_OP_WAIT_EVENT, &[]), |_| true, |_| true);
         assert!(short.waits && short.pending_wait);
+    }
+
+    /// The take asks of the compute states a stream sets only where it uses an IOSurface, until
+    /// the first that never ran: a stream that renders, or uses no surface, asks of none
+    #[test]
+    fn the_take_asks_of_a_surface_stream_s_compute_states_alone() {
+        use reims_vgpu_graphics::ops::compute::RgfxComputeOpSetComputePipelineState;
+
+        let set = |state: u64| {
+            let of = RgfxComputeOpSetComputePipelineState {
+                pipeline_obj_id: state,
+            };
+            op(RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, of.as_bytes())
+        };
+        let begin = || op(RGFX_OP_ENCODER_BEGIN_COMPUTE, &[]);
+        let order = || op(RGFX_OP_SURFACE_ORDER, &[]);
+        let look = |ops: &[Vec<u8>]| {
+            let asked = std::cell::RefCell::new(Vec::new());
+            let found = take(
+                &ops.concat(),
+                |_| true,
+                |state| {
+                    asked.borrow_mut().push(state);
+                    state != 9
+                },
+            );
+            assert!(found.work);
+            (found.unrun, asked.into_inner())
+        };
+        assert_eq!(look(&[begin(), set(9)]), (false, vec![]));
+        assert_eq!(
+            look(&[order(), op(RGFX_OP_ENCODER_BEGIN_RENDER, &[])]),
+            (false, vec![])
+        );
+        let ran = [order(), begin(), set(7), set(8), set(0)];
+        assert_eq!(look(&ran), (false, vec![7, 8]));
+        let first = [order(), begin(), set(7), set(9), set(8)];
+        assert_eq!(look(&first), (true, vec![7, 9]));
     }
 
     /// A compositor waits for the surface to leave the display. Where its shared event already
@@ -16368,10 +16454,10 @@ mod tests {
     fn deal_cuts_only_streams_of_render_and_blit_encoders() {
         let deal = |ops: &[u8], min_bytes, chunk_bytes, most| {
             let cuts = deal(ops, min_bytes, [chunk_bytes; 2], most);
-            assert!(cuts.is_none() || take(ops, |_| true).may_deal());
+            assert!(cuts.is_none() || take(ops, |_| true, |_| true).may_deal());
             cuts
         };
-        let may_deal = |ops: &[u8]| take(ops, |_| true).may_deal();
+        let may_deal = |ops: &[u8]| take(ops, |_| true, |_| true).may_deal();
         let pass = render_ops().len();
         let eight = passes(8);
         let at = |passes: &[usize]| Some(passes.iter().map(|n| n * pass).collect::<Vec<_>>());

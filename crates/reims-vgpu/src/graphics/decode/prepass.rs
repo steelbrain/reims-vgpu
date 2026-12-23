@@ -97,14 +97,15 @@
 //!   queue's service thread, which takes the queue's next messages once it is done
 //!   (`graphics.rs`'s `carry_out`); any other goes to its queue's lane, whose thread steps out of
 //!   the lane's walks while it waits (`decode::lane`).
-//! - **Before the buffer is answered.** A buffer that uses an IOSurface is read before its begin
-//!   where a compute state it names never ran with nothing to make ([`Entry::dispatched`],
-//!   [`GraphicsDecoder::read_before_answer`]). Where a dispatch's pipeline is not made, it is
-//!   answered as one that names a pipeline still compiling: once the make has ended
-//!   (`super::cmdbuf`, "Submission"). A state is noted once a read of a buffer that names it finds
-//!   nothing to make, so a process whose states all ran pays a look at a flag a state set, and
-//!   none of the read. A later new shape of a noted state is not looked for: its buffer is
-//!   answered as it is taken, as before.
+//! - **Before the buffer is answered.** A buffer that uses an IOSurface is read as it is begun,
+//!   before its answer, where a compute state it sets never ran with nothing to make
+//!   ([`Entry::dispatched`]). Where a dispatch's pipeline is not made, it is answered as one that
+//!   names a pipeline still compiling: once the make has ended (`super::cmdbuf`, "Submission"). A
+//!   state is noted once a read of a buffer that names it finds nothing to make, so a process
+//!   whose states all ran pays none of the read: the begin's own pass over the ops looks at each
+//!   state's flag as it meets its set (`super::cmdbuf`'s `take`), and a buffer that computes
+//!   nothing, or uses no surface, pays not that. A later new shape of a noted state is not looked
+//!   for: its buffer is answered as it is taken, as before.
 //! - **What a make ahead made**, in the compile's end line where that line is on
 //!   (`graphics::compile`, "The compile in flight"): the platform's key of the pipeline
 //!   ([`ComputePipeline::dispatch_variant`], as the platform's `Debug` writes it) and the shape it
@@ -128,7 +129,7 @@ use reims_vgpu_graphics::ops::compute::{
     RgfxComputeOpSetImageblockWidth, RgfxComputeOpSetThreadgroupMemoryLength,
 };
 use reims_vgpu_graphics::ops::{
-    RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END, RGFX_OP_SURFACE_ORDER, RgfxCommandBuffer,
+    RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END, RgfxCommandBuffer,
 };
 use reims_vgpu_vulkan::core::platform::compute::{Dispatch, IMAGEBLOCK_UNSET};
 use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
@@ -141,21 +142,18 @@ use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
 use super::super::compile::{NotedJob, made_line_on};
 use super::cmdbuf::{op_bodies, ops_of};
 use super::tables::Entry;
-use super::{DecodeError, GraphicsDecoder, ObjHandle, context_of, read};
-
-/// Whether the op stream `ops` uses an IOSurface: a `SURFACE_ORDER`, which comes before its first
-/// encoder. So does one that follows an upload of its process's, which names the upload there.
-pub(crate) fn orders_surfaces(ops: &[u8]) -> bool {
-    (op_bodies(ops))
-        .take_while(|(tag, _)| *tag != RGFX_OP_ENCODER_BEGIN_COMPUTE)
-        .any(|(tag, _)| tag == RGFX_OP_SURFACE_ORDER)
-}
+use super::{DecodeError, GraphicsDecoder, ObjHandle, read};
 
 /// The compute states the op stream `ops` sets, in stream order.
 pub(crate) fn states_named(ops: &[u8]) -> impl Iterator<Item = u64> + '_ {
     (op_bodies(ops))
         .filter(|(tag, _)| *tag == RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE)
-        .filter_map(|(_, body)| read::<RgfxComputeOpSetComputePipelineState>(body))
+        .filter_map(|(_, body)| state_named(body))
+}
+
+/// The compute state the body `body` of a `SET_COMPUTE_PIPELINE_STATE` names.
+pub(crate) fn state_named(body: &[u8]) -> Option<u64> {
+    read::<RgfxComputeOpSetComputePipelineState>(body)
         .map(|op| op.pipeline_obj_id)
         .filter(|&id| id != 0)
 }
@@ -801,22 +799,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             made,
             unmade,
         }
-    }
-
-    /// [`Self::prepass`] of the command buffer `message` before its begin, where its answer may
-    /// have to wait for a dispatch's make: it uses an IOSurface and names a compute state that
-    /// never ran with nothing to make (the module doc, "Before the buffer is answered"). `None`
-    /// for any other, which is read after its begin or on its lane as before.
-    pub(crate) fn read_before_answer(&self, message: &[u8]) -> Option<Ahead<P>> {
-        let m = read::<RgfxCommandBuffer>(message)?;
-        let ops = ops_of(message, &m)?;
-        let mut states = states_named(ops).peekable();
-        if !orders_surfaces(ops) || states.peek().is_none() {
-            return None;
-        }
-        // No view of the table is taken for the look alone.
-        let context = self.context_state(context_of(m.queue_obj_id))?;
-        (context.try_all_dispatched(states) != Some(true)).then(|| self.prepass(message))
     }
 }
 

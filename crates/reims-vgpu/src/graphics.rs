@@ -5521,17 +5521,22 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             let awaited = self.pending.named_by(&message);
             // One that uses an IOSurface, of a process that does not draw the display, waits for
             // its compiles before it is answered: a pipeline's it names, or one a dispatch of it
-            // waits for, read here.
+            // waits for, which its begin reads.
             let holds = self.pool.favoured() != Some(sender_context(poster, &message));
-            let ahead = (holds && awaited.is_empty())
-                .then(|| decoder.read_before_answer(&message))
-                .flatten();
-            let waits = !awaited.is_empty() || ahead.as_ref().is_some_and(|a| a.unmade);
+            (decoder.hold_for_makes).set(holds && awaited.is_empty());
             // From before its begin, which reads it, until that wait ends.
-            let compiling = (queue.filter(|_| holds && waits)).and_then(|q| decoder.compiling(q));
-            let begun = refusing(|| decoder.begin_taken(&self.device, &message, queue, to_lane));
+            let compiling = (queue.filter(|_| holds && !awaited.is_empty()))
+                .and_then(|queue| decoder.compiling(queue));
+            let mut begun =
+                refusing(|| decoder.begin_taken(&self.device, &message, queue, to_lane));
+            let read = match &mut begun {
+                Ok(Ok(b)) => b.take_read(),
+                _ => None,
+            };
+            let (ahead, waits) = read.map_or((None, None), |(ahead, waits)| (Some(ahead), waits));
+            let compiling = compiling.or(waits);
             let (prepass, made, read_on_lane) = match &begun {
-                Ok(Ok(b)) if b.computes() && ahead.is_some() => {
+                Ok(Ok(_)) if ahead.is_some() => {
                     let (prepass, made) = self.hand_read(ahead);
                     (prepass, made, false)
                 }
@@ -5578,8 +5583,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         self.hand_read(Some(decoder.prepass(message)))
     }
 
-    /// Hands the pool what a pre-pass read ([`Self::hand_prepass`]), read before the buffer's begin
-    /// where its answer could wait for it ([`GraphicsDecoder::read_before_answer`]).
+    /// Hands the pool what a pre-pass read ([`Self::hand_prepass`]), read in the buffer's begin
+    /// where its answer could wait for it ([`Begun::take_read`]).
     fn hand_read(&self, ahead: Option<Ahead<P>>) -> (Option<Prepass<P>>, bool) {
         let Some(Ahead { prepass, made, .. }) = ahead else {
             return (None, false);
