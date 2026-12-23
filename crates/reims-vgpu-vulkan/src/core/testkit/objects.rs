@@ -474,6 +474,9 @@ impl QueueRoom {
                     "commandBuffer waited {PLACE_WAIT_MOST:?} while its queue holds {held} made \
                      and not completed, its most"
                 );
+                // Not `raise::death::fatal`, which unwinds where a test captures deaths or in a
+                // refusal scope.
+                #[allow(clippy::disallowed_methods)] // the test process's own end
                 std::process::abort();
             }
         }
