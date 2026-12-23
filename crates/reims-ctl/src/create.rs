@@ -383,6 +383,8 @@ pub fn create_with(
     if let (Some(f), Some(DiskSource::Existing { path, .. })) = (&foreign, &spec.disk) {
         check_room(f, path, &dir)?;
     }
+    // Asked before a download, and again as the disk is copied, after it.
+    drop(hold_source(&spec)?);
     // Asked before the copy: where the list of VMs can't tell, the create stops here.
     let copy_of = copy_of_a_vm(&spec)?;
     let mut spec = spec;
@@ -454,7 +456,9 @@ pub fn create_with(
         foreign: foreign.as_ref(),
         cancel,
     };
-    let result = make_q35(&spec, graphics, &dir, &made, progress).map_err(|e| {
+    let result =
+        hold_source(&spec).and_then(|_held| make_q35(&spec, graphics, &dir, &made, progress));
+    let result = result.map_err(|e| {
         // Stopped, it is no failure to report.
         if foreign.is_some() && cancel.load(std::sync::atomic::Ordering::SeqCst) {
             anyhow::anyhow!(
@@ -1418,6 +1422,44 @@ fn copy_of_a_vm(spec: &Spec) -> Result<Option<String>> {
         }) if spec.opencore.is_none() && image_beside(path).is_some() => vm_with_disk(path),
         _ => Ok(None),
     }
+}
+
+/// Holds the VM whose disk the spec's copied disk is ([`crate::hold`]), so that it does not start
+/// while its disk is copied; none for any other disk. Refused while a VM runs on the disk: QEMU
+/// holds a part of the image's tables, and the guest of its files, in memory, and a full copy
+/// takes minutes over what they write meanwhile, so the copy would be of no one moment.
+fn hold_source(spec: &Spec) -> Result<Option<crate::hold::Hold>> {
+    let Some(DiskSource::Existing {
+        path,
+        mode: ImportMode::Copy,
+    }) = &spec.disk
+    else {
+        return Ok(None);
+    };
+    let disk = std::fs::canonicalize(path).with_context(|| format!("read {}", path.display()))?;
+    let whether = format!("a VM runs on {}", paths::tilde(&disk));
+    let on_it = |vm: &Vm| std::fs::canonicalize(vm.disk()).is_ok_and(|theirs| theirs == disk);
+    let running = || {
+        crate::runtime::other_using(None, &whether, |vm| {
+            on_it(vm) && crate::runtime::running(vm)
+        })
+    };
+    let refuse = |runs: Option<String>| match runs {
+        Some(name) => Err(anyhow::anyhow!(
+            "{name} is running on {}, and a copy of a disk in use can be corrupt: stop {name} \
+             first",
+            paths::tilde(&disk)
+        )),
+        None => Ok(()),
+    };
+    refuse(running()?)?;
+    let Some(name) = vm_with_disk(path)? else {
+        return Ok(None);
+    };
+    let held = crate::hold::of(&Registry::load()?.open(&name)?, "copying its disk")?;
+    // One started since it was looked at, before it was held.
+    refuse(running()?)?;
+    Ok(Some(held))
 }
 
 /// The VM of those reims-ctl has whose disk `disk` is, by name: an error where that can't be
@@ -3152,6 +3194,68 @@ esac
             said.contains("an iMac20,1, which runs macOS 10.15.6 to 26"),
             "{said}"
         );
+    }
+
+    /// A create does not copy the disk of a VM that runs, nor of one another command holds, and
+    /// makes nothing then; stopped, the VM is held while its disk is copied, and is free after.
+    #[test]
+    fn a_disk_in_use_is_not_copied() {
+        let env = crate::testenv::Env::new("create-in-use");
+        let dir = env.root.join("mac");
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        let mut config = crate::vm::tests::x86_64_config();
+        config.name = "mac".into();
+        let mac = Vm { dir, config };
+        std::fs::write(mac.disk(), b"a disk").unwrap();
+        mac.save().unwrap();
+        let mut reg = Registry::load().unwrap();
+        reg.add("mac", &mac.dir).unwrap();
+        reg.save().unwrap();
+        let made = env.root.join("vms").join("t");
+        let spec = || Spec {
+            dir: Some(made.clone()),
+            disk: Some(DiskSource::Existing {
+                path: mac.disk(),
+                mode: ImportMode::Copy,
+            }),
+            opencore: Some(env.root.join("none.qcow2")),
+            ..Spec::new("t")
+        };
+        let linux = Host {
+            os: crate::host::Os::Linux,
+            arch: crate::host::Arch::X86_64,
+        };
+        std::fs::create_dir_all(mac.pidfile().parent().unwrap()).unwrap();
+        let mut qemu = crate::runtime::test_qemu(&mac.pidfile(), 30);
+        let e = create(spec(), linux, &mut |_| {}).unwrap_err().to_string();
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+        assert!(
+            e.starts_with("mac is running on ") && e.ends_with(": stop mac first"),
+            "{e}"
+        );
+        assert!(!made.exists());
+        let other = crate::hold::tests::by_another(&mac, "starting it");
+        let e = create(spec(), linux, &mut |_| {}).unwrap_err().to_string();
+        assert!(e.starts_with("mac is busy: another reims-ctl"), "{e}");
+        drop(other);
+        let held = hold_source(&spec()).unwrap();
+        assert!(held.is_some());
+        std::thread::scope(|s| {
+            let e = s.spawn(|| crate::hold::of(&mac, "starting it").map(drop));
+            let e = e.join().unwrap().unwrap_err().to_string();
+            assert!(e.contains("this reims-ctl is copying its disk"), "{e}");
+        });
+        // A disk of no VM's, and one used in place, hold none.
+        std::fs::write(env.root.join("own.img"), b"a disk").unwrap();
+        for (path, mode) in [
+            (env.root.join("own.img"), ImportMode::Copy),
+            (mac.disk(), ImportMode::InPlace),
+        ] {
+            let mut spec = spec();
+            spec.disk = Some(DiskSource::Existing { path, mode });
+            assert!(hold_source(&spec).unwrap().is_none());
+        }
     }
 
     #[test]
