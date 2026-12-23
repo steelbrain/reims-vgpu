@@ -327,7 +327,7 @@ bool RgfxReplyReader::failExpected(std::vector<std::function<void()>> *calls)
 		msg.status = RGFX_CB_INTERNAL;
 		msg.error_code = kStoppedError;
 		CompletionHandler handler = std::move(entry.second);
-		calls->emplace_back([handler, msg]() { handler(msg); });
+		calls->emplace_back([handler = std::move(handler), msg]() { handler(msg); });
 	}
 	return true;
 }
@@ -408,7 +408,7 @@ uint32_t RgfxReplyReader::pump()
 					if (it != m_submitted.end()) {
 						SubmittedHandler handler = std::move(it->second);
 						m_submitted.erase(it);
-						calls.emplace_back([handler, msg]() { handler(msg); });
+						calls.emplace_back([handler = std::move(handler), msg]() { handler(msg); });
 					}
 				}
 				break;
@@ -423,7 +423,7 @@ uint32_t RgfxReplyReader::pump()
 					if (it != m_scheduled.end()) {
 						ScheduledHandler handler = std::move(it->second);
 						m_scheduled.erase(it);
-						calls.emplace_back([handler, msg]() { handler(msg); });
+						calls.emplace_back([handler = std::move(handler), msg]() { handler(msg); });
 					}
 				}
 				break;
@@ -440,7 +440,7 @@ uint32_t RgfxReplyReader::pump()
 					if (it != m_completions.end()) {
 						CompletionHandler handler = std::move(it->second);
 						m_completions.erase(it);
-						calls.emplace_back([handler, msg]() { handler(msg); });
+						calls.emplace_back([handler = std::move(handler), msg]() { handler(msg); });
 					}
 				}
 				break;
@@ -455,7 +455,7 @@ uint32_t RgfxReplyReader::pump()
 					if (it != m_reflections.end()) {
 						ReflectionHandler handler = std::move(it->second);
 						m_reflections.erase(it);
-						calls.emplace_back([handler, msg]() { handler(msg); });
+						calls.emplace_back([handler = std::move(handler), msg]() { handler(msg); });
 					}
 				}
 				break;
@@ -476,7 +476,7 @@ uint32_t RgfxReplyReader::pump()
 						calls.emplace_back([to, msg]() { to->signalled(msg); });
 					} else {
 						for (EventHandler &handler : listenersOf(msg.obj_id))
-							calls.emplace_back([handler, msg]() { handler(msg); });
+							calls.emplace_back([handler = std::move(handler), msg]() { handler(msg); });
 					}
 				}
 				break;

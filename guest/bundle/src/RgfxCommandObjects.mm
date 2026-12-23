@@ -2123,7 +2123,7 @@ enum RgfxStage : unsigned {
 	id _logs;
 	// The blocks __waitUntilScheduledAsync: and __waitUntilCompletedAsync: were given, run once
 	// the scheduled or the completed handlers have; each `*Done` says they have, so a block
-	// given later runs at once. Under `_handlersLock`.
+	// given later runs at once. Nil until one is given. Under `_handlersLock`.
 	NSMutableArray *_scheduledWaiters;
 	NSMutableArray *_completedWaiters;
 	bool _scheduledWaitersDone;
@@ -2149,8 +2149,6 @@ enum RgfxStage : unsigned {
 		cb->_retained = retained;
 		cb->_ring = ring;
 		cb->_status.store(MTLCommandBufferStatusNotEnqueued);
-		cb->_completedWaiters = [NSMutableArray array];
-		cb->_scheduledWaiters = [NSMutableArray array];
 		cb->_stageTimes[kRgfxStageCreation].store(mach_absolute_time());
 		// It profiles from its start where its queue does, as Metal's buffer takes the switch.
 		cb->_profilingEnabled.store([queue isProfilingEnabled]);
@@ -3242,7 +3240,7 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	RgfxRingLaterArms arms;
 	_kept.clear();
 	[self rgfxLetResidencySetsGo];
-	[self rgfxRunWaiters:_completedWaiters done:&_completedWaitersDone];
+	[self rgfxRunWaiters:&_completedWaiters done:&_completedWaitersDone];
 	if (_done != nil && !_left.exchange(true)) {
 		dispatch_group_leave(_done);
 		dispatch_group_leave(_queueCommitted);
@@ -3275,7 +3273,7 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	_status.compare_exchange_strong(committed, MTLCommandBufferStatusScheduled);
 	[self rgfxNoteStage:kRgfxStageSubmitToHW];
 	_scheduledHandlers.run(self);
-	[self rgfxRunWaiters:_scheduledWaiters done:&_scheduledWaitersDone];
+	[self rgfxRunWaiters:&_scheduledWaiters done:&_scheduledWaitersDone];
 	_scheduledRan.store(true);
 	if (_scheduled != nil && !_scheduledLeft.exchange(true))
 		dispatch_group_leave(_scheduled);
@@ -3993,16 +3991,16 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 // a block given later runs at once (__waitUntilScheduledAsync:, __waitUntilCompletedAsync:). A record runs on the
 // completion thread only where it runs nothing of the app's (rgfxDeliver:here:), so there the
 // blocks go to the queue's completion queue instead.
-- (void)rgfxRunWaiters:(NSMutableArray *)waiters done:(bool *)done
+- (void)rgfxRunWaiters:(NSMutableArray *__strong *)waiters done:(bool *)done
 {
 	NSArray *blocks = nil;
 	{
 		std::lock_guard<std::mutex> hold(_handlersLock);
 		*done = true;
-		if (waiters.count == 0)
+		if (*waiters == nil)
 			return;
-		blocks = [waiters copy];
-		[waiters removeAllObjects];
+		blocks = *waiters;
+		*waiters = nil;
 	}
 	RgfxCmdBuffer *buffer = self;
 	dispatch_block_t run = ^{
@@ -4026,6 +4024,8 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	{
 		std::lock_guard<std::mutex> hold(_handlersLock);
 		if (!_scheduledWaitersDone) {
+			if (_scheduledWaiters == nil)
+				_scheduledWaiters = [NSMutableArray array];
 			[_scheduledWaiters addObject:[block copy]];
 			waits = true;
 			committed = _committed;
@@ -4049,6 +4049,8 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	{
 		std::lock_guard<std::mutex> hold(_handlersLock);
 		if (!_completedWaitersDone) {
+			if (_completedWaiters == nil)
+				_completedWaiters = [NSMutableArray array];
 			[_completedWaiters addObject:[block copy]];
 			return;
 		}
