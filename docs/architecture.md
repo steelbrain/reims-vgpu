@@ -569,9 +569,9 @@ messages an adapter's firmware causes.
 - **A kext for each release.** macOS 15's Wi-Fi classes have other sizes and slots than 26's, and 15
   has 190 requests for 26's 199, which a class derived from them has compiled in. `RWLN_MACOS`
   chooses the release at the build: `ReimsWlan.kext` is for macOS 26 (from Darwin 25.0.0) and
-  `ReimsWlan15.kext`, with a bundle ID of its own, for macOS 15.8 (Darwin 24.6.0 to 24.99.99); no
-  older release has a kext. macOS 15's has not run in a guest yet, and guest/prebuilt does not hold
-  it.
+  `ReimsWlan15.kext`, with a bundle ID of its own, for macOS 15 (Darwin 24.6.0, 15.7's and
+  15.8's, to 24.99.99); no older release has a kext. macOS 15's has not run in a guest yet, and
+  guest/prebuilt does not hold it.
 - **It loads dormant**, for Graft to bind to the guest's Wi-Fi family with SIP on, and starts on the
   builds `src/RwlnBuild.hpp` lists. A build is listed once a guest has run on it: macOS 26.6.1,
   26.7.2 and 26.7.5, each through a login, joins, a person's disconnect, Wi-Fi off and on, and a

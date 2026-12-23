@@ -40,9 +40,9 @@ FORMAT = 1
 # not ready, and a release joins in its own commit once its row passes.
 MIN_KERNEL, MAX_KERNEL = "20.0.0", ""
 EVERY = (MIN_KERNEL, MAX_KERNEL)
-# The Wi-Fi kexts declare macOS 26's Wi-Fi classes (Darwin 25) and macOS 15's (24.6.0, 15.8's), and
-# import a name macOS 11's kernel lacks, so each release is given its own and an older one none. Of
-# their releases they take the builds they know and leave any other as it is
+# The Wi-Fi kexts declare macOS 26's Wi-Fi classes (Darwin 25) and macOS 15's (24.6.0, that of 15.7
+# and 15.8), and import a name macOS 11's kernel lacks, so each release is given its own and an
+# older one none. Of their releases they take the builds they know and leave any other as it is
 # (guest/wlan/src/RwlnBuild.hpp).
 WLAN_26, WLAN_15 = ("25.0.0", MAX_KERNEL), ("24.6.0", "24.99.99")
 # Each kext below the work directory, its comment, and the releases it is given to.
