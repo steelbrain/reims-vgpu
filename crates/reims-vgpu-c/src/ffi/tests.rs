@@ -87,53 +87,23 @@ fn a_panic_under_an_export_aborts_before_unwinding() {
     );
 }
 
-/// A destroy that panics.
-unsafe extern "C-unwind" fn panicking_destroy(_ctx: *mut std::ffi::c_void) {
-    panic!("in the host's destroy");
+/// A host callback that panics.
+unsafe extern "C-unwind" fn panicking(_ctx: *mut std::ffi::c_void) {
+    panic!("in the host's callback");
 }
 
-/// A panic in a host callback that the first export of the process runs (a refused create's
-/// destroy, before any platform exists) ends in the library's hook: the export installed it
+/// A panic in a host callback that the first export of the process runs, with no platform made
+/// (as a Wi-Fi or Bluetooth device's can), ends in the library's hook: the export installed it
 /// and marked the thread. In a child, since the hook is the process's.
 #[test]
 fn a_panic_in_a_callback_of_the_first_export_ends_in_the_hook() {
     if std::env::var_os("RVG_FFI_CALLBACK_CHILD").is_some() {
-        let callbacks = crate::graphics::RvgGraphicsCallbacks {
-            struct_size: crate::sized::size_u32::<crate::graphics::RvgGraphicsCallbacks>(),
-            ctx: std::ptr::null_mut(),
-            destroy: Some(panicking_destroy),
-            raise_interrupt: None,
-            cursor_glyph: None,
-            cursor_show: None,
-            cursor_move: None,
-            route_doorbell: None,
-            route_doorbell_page: None,
-            pool_add: None,
-            pool_remove: None,
-            scanout_written: None,
-        };
-        let config = crate::graphics::RvgGraphicsDeviceConfig {
-            struct_size: crate::sized::size_u32::<crate::graphics::RvgGraphicsDeviceConfig>(),
-            callbacks: &callbacks,
-            window: std::ptr::null(),
-            memory_map: std::ptr::null(),
-            memory_files: std::ptr::null(),
-            guest_arch: crate::graphics::RVG_GUEST_ARCH_X86_64,
-            doorbell_pages: 0,
-            display_count: 0,
-            display_windows: std::ptr::null(),
-            pool_physical_address: 0,
-            pool_physical_length: 0,
-            pool_host_memory: 0,
-            headless_mode_width: 0,
-            headless_mode_height: 0,
-            headless_modes: std::ptr::null(),
-            connected_displays: 0,
-            loads_snapshot: 0,
-        };
-        // SAFETY: a live config; a NULL out-pointer, which the create refuses.
-        let _ =
-            unsafe { crate::graphics::rvg_graphics_device_create(&config, std::ptr::null_mut()) };
+        // SAFETY: the callback reads nothing through its ctx.
+        export(|| {
+            host_call("bytes_waiting", || unsafe {
+                panicking(std::ptr::null_mut())
+            })
+        });
         return;
     }
     let out = child(
@@ -143,7 +113,7 @@ fn a_panic_in_a_callback_of_the_first_export_ends_in_the_hook() {
     assert_eq!(exit_signal(out.status), Some(6), "{out:?}");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("reims-vgpu: panic: ") && stderr.contains("in the host's destroy"),
+        stderr.contains("reims-vgpu: panic: ") && stderr.contains("in the host's callback"),
         "{stderr}"
     );
 }

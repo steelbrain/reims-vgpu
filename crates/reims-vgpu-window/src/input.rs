@@ -57,7 +57,7 @@ impl At {
 pub(crate) enum ToHost {
     /// `pointer(x, y, width, height, buttons)`.
     Pointer(PointerAt),
-    /// `scroll(event)` where the host takes it, else its notches to `wheel(dy, dx)`.
+    /// `scroll(event)`.
     Scroll(ScrollEvent),
     /// `key(usage, down)`.
     Key(KeyEvent),
@@ -85,10 +85,6 @@ pub(crate) fn send(callbacks: &WindowCallbacks, event: ToHost) {
         ToHost::Scroll(event) => {
             if let Some(scroll) = &callbacks.scroll {
                 scroll(event);
-            } else if let Some(wheel) = &callbacks.wheel
-                && event.notches != (0, 0)
-            {
-                wheel(event.notches.0, event.notches.1);
             }
         }
         ToHost::Key(KeyEvent { usage, down }) => {
@@ -615,20 +611,15 @@ pub(crate) mod tests {
         assert!(!input.is_away() && input.game.is_on());
     }
 
-    /// Each event goes to its callback, a scroll as notches where the host takes no scrolling, and
-    /// a callback the host did not give takes nothing
+    /// Each event goes to its callback, and a callback the host did not give takes nothing
     #[test]
     fn each_event_goes_to_its_callback() {
         let log = Arc::new(Mutex::new(Vec::new()));
-        let (p, w, k) = (Arc::clone(&log), Arc::clone(&log), Arc::clone(&log));
-        let s = Arc::clone(&log);
+        let (p, k, s) = (Arc::clone(&log), Arc::clone(&log), Arc::clone(&log));
         let callbacks = WindowCallbacks {
             pointer: Some(Arc::new(move |x, y, width, height, buttons| {
                 p.lock()
                     .push(format!("pointer {x} {y} {width} {height} {buttons}"));
-            })),
-            wheel: Some(Arc::new(move |dy, dx| {
-                w.lock().push(format!("wheel {dy} {dx}"))
             })),
             key: Some(Arc::new(move |usage, down| {
                 k.lock().push(format!("key {usage:#x} {down}"));
@@ -641,37 +632,28 @@ pub(crate) mod tests {
             })),
             ..WindowCallbacks::default()
         };
-        let scrolled = |notches| {
-            ToHost::Scroll(ScrollEvent {
-                dy: 256,
-                dx: -3,
-                phase: ScrollPhase::Changed,
-                momentum: MomentumPhase::None,
-                notches,
-            })
-        };
+        let scrolled = ToHost::Scroll(ScrollEvent {
+            dy: 256,
+            dx: -3,
+            phase: ScrollPhase::Changed,
+            momentum: MomentumPhase::None,
+            notches: (1, 0),
+        });
         let events = [
             pointer(3, 4, BUTTON_RIGHT),
-            scrolled((1, 0)),
+            scrolled,
             ToHost::Key(KeyEvent::down(0x04)),
         ];
         for event in events {
             send(&callbacks, event);
             send(&WindowCallbacks::default(), event);
         }
-        let notched = WindowCallbacks {
-            scroll: None,
-            ..callbacks
-        };
-        send(&notched, scrolled((-1, 2)));
-        send(&notched, scrolled((0, 0)));
         assert_eq!(
             *log.lock(),
             [
                 "pointer 3 4 200 100 2",
                 "scroll 256 -3 Changed None (1, 0)",
                 "key 0x4 true",
-                "wheel -1 2",
             ]
         );
     }

@@ -49,14 +49,14 @@ pub use cursor::{CursorGlyph, CursorGlyphFn, CursorMoveFn, CursorShowFn};
 pub use error::Error;
 pub use graphics::{
     DisplayFrame, GraphicsCallbacks, GraphicsConfig, GraphicsDevice, GraphicsRaiseFn,
-    GraphicsRouteDoorbellFn, GraphicsRouteDoorbellPageFn, GraphicsVideo, GraphicsVideoSession,
-    GuestArch, LET_GO_BOUND, PlanePages, ScanoutWrittenFn, VideoDecode, VideoPlane,
+    GraphicsRouteDoorbellFn, GraphicsVideo, GraphicsVideoSession, GuestArch, LET_GO_BOUND,
+    PlanePages, ScanoutWrittenFn, VideoDecode, VideoPlane,
 };
 pub use memory::{HostFile, MemoryFile, MemoryMap};
 pub use platform::ApiPlatform;
 pub use pool::{BLOCK_LEN, PIECE_ALIGN, PoolAddFn, PoolConfig, PoolRemoveFn, RELEASE_DELAY};
 pub use refused::Refused;
-pub use reims_vgpu_graphics::RawDoorbell;
+pub use reims_vgpu_graphics::{DoorbellAt, RawDoorbell};
 pub use reims_vgpu_vulkan::RtPlatform;
 pub use snapshot_bytes::{SnapshotRead, SnapshotWrite};
 
@@ -67,6 +67,6 @@ pub type DefaultPlatform = RtPlatform;
 pub use reims_vgpu_window::geometry::{SHAPE_STEP_MAX, Shape, ShapeRefused};
 pub use reims_vgpu_window::{
     BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, CloseFn, KeyFn,
-    MomentumPhase, PointerFn, ResumeFn, ScrollEvent, ScrollFn, ScrollPhase, WheelFn,
-    WindowCallbacks, WindowConfig,
+    MomentumPhase, PointerFn, ResumeFn, ScrollEvent, ScrollFn, ScrollPhase, WindowCallbacks,
+    WindowConfig,
 };

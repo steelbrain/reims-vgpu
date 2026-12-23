@@ -158,12 +158,12 @@
 //! through [`Device::mmio_write_taking`] for a ring of the bound context's queues, and is dropped
 //! and counted for any other (ring 0's, another context's, an unbound page's): the device trusts
 //! the page's address for the context, never the value written. A queue whose context has a
-//! page is routed there ([`DoorbellAt::Page`]), where the host routes pages; otherwise on
+//! page is routed there ([`DoorbellAt::Page`]); any other on
 //! `DOORBELL`, as before. A page bound to another context reaches that context's rings from the
 //! bind on, and the routes on it of its old context's queues go, their doorbells left to
 //! `DOORBELL`: the host wakes no ring at a page but its context's. A reset unbinds every page.
 //!
-//! The host's route functions may wait for the host's own lock (QEMU's BQL), so the device calls
+//! The host's route function may wait for the host's own lock (QEMU's BQL), so the device calls
 //! them holding no lock of its own but a queue's `routing` (below), and no function a host calls
 //! under that lock waits for a thread inside one. The calls, and what their thread holds:
 //! - a queue's service thread routes its queue once it has handed the host the queue's create,
@@ -852,7 +852,7 @@ pub trait Host: Send + Sync + 'static {
     /// [`Device::doorbell_write`] would (QEMU: a KVM `ioeventfd` that matches the value at the
     /// address). `at` is `DOORBELL` ([`DoorbellAt::Register`]), or, for a queue whose context has a
     /// doorbell page ([`RGFX_FEATURE_DOORBELL_PAGES`]), that page's first byte in BAR 4
-    /// ([`DoorbellAt::Page`]), which only the host's [`Host::routes_doorbell_pages`] is asked for.
+    /// ([`DoorbellAt::Page`]).
     /// A write of `ring_id` with [`RGFX_DOORBELL_ASKS`], for a buffer the host may answer at its
     /// doorbell, matches no route and reaches the device's write as every write did. `route`
     /// names the route, a number the device gives no other: [`Host::unroute_doorbell`] drops it,
@@ -880,13 +880,6 @@ pub trait Host: Send + Sync + 'static {
     /// diagnostic; the default does nothing.
     fn queue_routed(&self, routed: bool, bells_before: u64) {
         let _ = (routed, bells_before);
-    }
-
-    /// Whether the host routes doorbells on the doorbell pages ([`Host::route_doorbell`] with
-    /// [`DoorbellAt::Page`]): where it does not, a queue whose context has a page gets no route,
-    /// and its plain doorbells reach [`Device::doorbell_write`]. The default is false.
-    fn routes_doorbell_pages(&self) -> bool {
-        false
     }
 
     /// Drops the route [`Host::route_doorbell`] took as `route`, of ring `ring_id` at `at`, once
@@ -6401,13 +6394,8 @@ impl Shared {
         let Ok(ring_id) = u32::try_from(queue.ring_id) else {
             return;
         };
-        // On its context's doorbell page where it has one, which its process writes: a host that
-        // routes no page leaves the queue's writes to the page's write.
-        let at = match self.page_of(queue.context) {
-            Some(page) if self.host.routes_doorbell_pages() => DoorbellAt::Page(page),
-            Some(_) => return,
-            None => DoorbellAt::Register,
-        };
+        // On its context's doorbell page where it has one, which its process writes.
+        let at = (self.page_of(queue.context)).map_or(DoorbellAt::Register, DoorbellAt::Page);
         if self
             .routes
             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {

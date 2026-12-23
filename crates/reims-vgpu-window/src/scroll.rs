@@ -1,5 +1,5 @@
-//! Wheel and trackpad deltas to the guest's scrolling: wheel notches, or smooth scrolling where
-//! the host takes it (a [`ScrollFn`](crate::config::ScrollFn)).
+//! Wheel and trackpad deltas to the guest's scrolling, each event both ways
+//! ([`ScrollEvent`](crate::config::ScrollEvent)): as wheel notches and smoothly.
 //!
 //! As notches ([`Scroll`]): a notched mouse wheel gives the guest one notch per notch, and a
 //! precise device (a trackpad, a Magic Mouse) one notch per [`POINTS_PER_NOTCH`] points of

@@ -13,7 +13,7 @@
 //!   does nothing, and any other NULL handle is `RVG_ERR_INVALID_ARGUMENT` where the function
 //!   answers an [`RvgStatus`] and ends the process where it does not;
 //! - every struct the host writes starts with `struct_size` ([`sized`]);
-//! - every callback table has one `ctx` and one `destroy` ([`table`]).
+//! - every callback table has one `ctx` ([`table`]).
 //!
 //! The exports are made over [`Plat`]: `RtPlatform`, over metal2vulkan-runtime, on the host's
 //! Vulkan driver on Linux and Windows and on Mesa's KosmicKrisp on macOS; and core's testkit

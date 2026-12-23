@@ -2,25 +2,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 
-static DESTROYS: AtomicUsize = AtomicUsize::new(0);
-
-unsafe extern "C-unwind" fn destroy(_ctx: *mut c_void) {
-    DESTROYS.fetch_add(1, Ordering::SeqCst);
-}
-
 unsafe extern "C-unwind" fn raise(_ctx: *mut c_void, _vector: u32) {}
 
 fn callbacks() -> RvgGraphicsCallbacks {
     RvgGraphicsCallbacks {
         struct_size: size_of::<RvgGraphicsCallbacks>() as u32,
         ctx: std::ptr::null_mut(),
-        destroy: Some(destroy),
         raise_interrupt: Some(raise),
         cursor_glyph: None,
         cursor_show: None,
         cursor_move: None,
         route_doorbell: None,
-        route_doorbell_page: None,
         pool_add: None,
         pool_remove: None,
         scanout_written: None,
@@ -35,7 +27,6 @@ fn config(callbacks: &RvgGraphicsCallbacks) -> RvgGraphicsDeviceConfig {
         memory_map: std::ptr::null(),
         memory_files: std::ptr::null(),
         guest_arch: RVG_GUEST_ARCH_X86_64,
-        doorbell_pages: 0,
         display_count: 0,
         display_windows: std::ptr::null(),
         pool_physical_address: 0,
@@ -71,8 +62,8 @@ fn doorbells() -> (*mut c_void, *mut c_void, std::os::windows::io::OwnedHandle) 
     (std::ptr::null_mut(), event.as_raw_handle(), event)
 }
 
-/// A headless device: its region is mapped, its registers answer, a second doorbell or a closed
-/// one is refused, and its table's destroy runs once its threads end after the release
+/// A headless device: its region is mapped, its registers answer, and a second doorbell or a closed
+/// one is refused
 #[test]
 fn a_headless_graphics_device_lives_and_ends() {
     let cb = callbacks();
@@ -109,20 +100,10 @@ fn a_headless_graphics_device_lives_and_ends() {
             RVG_ERR_INVALID_ARGUMENT
         );
     }
-    let before = DESTROYS.load(Ordering::SeqCst);
     // SAFETY: the device, not used again.
     unsafe { rvg_graphics_device_release(device) };
-    for _ in 0..2000 {
-        if DESTROYS.load(Ordering::SeqCst) > before {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    assert_eq!(DESTROYS.load(Ordering::SeqCst), before + 1);
 }
 
-/// A config the library refuses for its size runs no destroy; NULL config and out-pointer are
-/// refused
 /// A NULL device is RVG_ERR_INVALID_ARGUMENT from every function that answers a status, as the
 /// header's preamble says (a function without a status ends the process instead,
 /// `c_harness_null_handle_aborts`): the pool's functions, the doorbell's, and the display's frame,
@@ -252,6 +233,8 @@ fn a_refusal_s_reason_is_cut_to_the_host_s_room() {
     write_why("abc", std::ptr::null_mut(), 8);
 }
 
+/// A NULL config or out-pointer, a config of another size than the library's, files without a map
+/// and a guest architecture the library does not know are refused
 #[test]
 fn refused_graphics_configs() {
     let cb = callbacks();
@@ -263,17 +246,11 @@ fn refused_graphics_configs() {
             rvg_graphics_device_create(std::ptr::null(), &mut device),
             RVG_ERR_INVALID_ARGUMENT
         );
-        let before = DESTROYS.load(Ordering::SeqCst);
         assert_eq!(
             rvg_graphics_device_create(&c, std::ptr::null_mut()),
             RVG_ERR_INVALID_ARGUMENT
         );
-        assert_eq!(
-            DESTROYS.load(Ordering::SeqCst),
-            before + 1,
-            "a refusal's destroy"
-        );
-        // A size that is not the library's, short or long: refused, the table not read.
+        // A size that is not the library's, short or long.
         let ours = c.struct_size;
         for size in [4, ours - 8, ours + 8] {
             c.struct_size = size;
@@ -283,12 +260,6 @@ fn refused_graphics_configs() {
                 "{size}"
             );
         }
-        assert_eq!(
-            DESTROYS.load(Ordering::SeqCst),
-            before + 1,
-            "no destroy for a size"
-        );
-        // Files without a map are refused, after the tables are the library's.
         let file = RvgMemoryRangeFile {
             #[cfg(not(windows))]
             fd: -1,
@@ -303,23 +274,11 @@ fn refused_graphics_configs() {
             rvg_graphics_device_create(&c, &mut device),
             RVG_ERR_INVALID_ARGUMENT
         );
-        assert_eq!(
-            DESTROYS.load(Ordering::SeqCst),
-            before + 2,
-            "a refusal's destroy"
-        );
-        // A guest architecture the library does not know is refused, after the tables are the
-        // library's.
         let mut c = config(&cb);
         c.guest_arch = RVG_GUEST_ARCH_ARM64 + 1;
         assert_eq!(
             rvg_graphics_device_create(&c, &mut device),
             RVG_ERR_INVALID_ARGUMENT
-        );
-        assert_eq!(
-            DESTROYS.load(Ordering::SeqCst),
-            before + 3,
-            "a refusal's destroy"
         );
     }
     assert!(device.is_null());
@@ -349,10 +308,7 @@ fn framebuffer_read(c: &RvgGraphicsDeviceConfig) -> u8 {
 /// is the platform's (the fake's yes), an x86-64 guest's no
 #[test]
 fn the_guest_s_architecture_decides_framebuffer_read() {
-    let cb = RvgGraphicsCallbacks {
-        destroy: None,
-        ..callbacks()
-    };
+    let cb = callbacks();
     let mut c = config(&cb);
     assert_eq!(framebuffer_read(&c), 0);
     c.guest_arch = RVG_GUEST_ARCH_ARM64;
@@ -377,40 +333,6 @@ fn scanout_written_names_each_span_by_its_bar() {
         (RVG_GRAPHICS_PCI_BAR_SCANOUTS, 0x1000, 64)
     );
     assert_eq!(scanout_bar(None), (0, 0, 0));
-}
-
-/// The doorbell pages the host maps decide the wire's `DOORBELL_PAGES` (`FEATURES_HI` bit 14): a
-/// config with `doorbell_pages` 1 offers it, one with 0 does not; any other value is refused. A
-/// write of BAR 4 that names no bound page is dropped.
-#[test]
-fn the_doorbell_pages_the_host_maps_decide_the_feature() {
-    const PAGES: u32 = 1 << 14;
-    let offered = |c: &RvgGraphicsDeviceConfig| {
-        let mut device = std::ptr::null_mut();
-        // SAFETY: a live config and out-pointer; then a live device, released.
-        unsafe {
-            assert_eq!(rvg_graphics_device_create(c, &mut device), RVG_OK);
-            let hi = rvg_graphics_device_mmio_read(device, 0x00c);
-            rvg_graphics_device_doorbell_write(device, 0, 0x1000);
-            rvg_graphics_device_release(device);
-            hi & PAGES != 0
-        }
-    };
-    let cb = RvgGraphicsCallbacks {
-        destroy: None,
-        ..callbacks()
-    };
-    let mut c = config(&cb);
-    assert!(!offered(&c));
-    c.doorbell_pages = 1;
-    assert!(offered(&c));
-    c.doorbell_pages = 2;
-    let mut device = std::ptr::null_mut();
-    // SAFETY: a live config and out-pointer.
-    assert_eq!(
-        unsafe { rvg_graphics_device_create(&c, &mut device) },
-        RVG_ERR_INVALID_ARGUMENT
-    );
 }
 
 /// `MULTI_DISPLAY`, `FEATURES_HI` bit 16, read from a device made from `c`, with what reading
@@ -451,10 +373,7 @@ fn displays_of(c: &RvgGraphicsDeviceConfig) -> (bool, Vec<(RvgStatus, u32, u32)>
 /// display past them is refused with a size of 0 x 0 and its cursor at (0, 0)
 #[test]
 fn the_display_count_makes_the_displays() {
-    let cb = RvgGraphicsCallbacks {
-        destroy: None,
-        ..callbacks()
-    };
+    let cb = callbacks();
     let shown = (RVG_OK, 1920, 1080);
     let past = (RVG_ERR_INVALID_ARGUMENT, 0, 0);
     let mut c = config(&cb);
@@ -480,10 +399,7 @@ fn the_display_count_makes_the_displays() {
 /// scanout's room on a device of several; 0 in either is 1920 x 1080
 #[test]
 fn a_headless_device_offers_the_configs_headless_mode() {
-    let cb = RvgGraphicsCallbacks {
-        destroy: None,
-        ..callbacks()
-    };
+    let cb = callbacks();
     let mut c = config(&cb);
     let read = |c: &RvgGraphicsDeviceConfig| displays_of(c).1[0];
     for ((w, h), size) in [
@@ -506,10 +422,7 @@ fn a_headless_device_offers_the_configs_headless_mode() {
 /// place of `headless_mode_width` x `headless_mode_height` for every display
 #[test]
 fn each_headless_display_offers_its_own_of_the_configs_modes() {
-    let cb = RvgGraphicsCallbacks {
-        destroy: None,
-        ..callbacks()
-    };
+    let cb = callbacks();
     let mut c = config(&cb);
     (c.headless_mode_width, c.headless_mode_height) = (2560, 1440);
     c.display_count = 2;
@@ -524,8 +437,7 @@ fn each_headless_display_offers_its_own_of_the_configs_modes() {
 }
 
 /// A display count past `RVG_GRAPHICS_DISPLAYS_MAX`, display windows not given exactly where
-/// display 0's window is, and a window whose ratio steps by more than 256 pixels, are refused once
-/// the tables are the library's, running their destroys
+/// display 0's window is, and a window whose ratio steps by more than 256 pixels, are refused
 #[test]
 fn refused_display_configs() {
     let cb = callbacks();
@@ -541,29 +453,28 @@ fn refused_display_configs() {
     let none: [*const RvgWindowConfig; 1] = [std::ptr::null()];
     let refused = |c: &RvgGraphicsDeviceConfig| {
         let mut device = std::ptr::null_mut();
-        let before = DESTROYS.load(Ordering::SeqCst);
         // SAFETY: a live config and out-pointer.
         let status = unsafe { rvg_graphics_device_create(c, &mut device) };
         assert!(device.is_null());
-        (status, DESTROYS.load(Ordering::SeqCst) - before)
+        status
     };
     let mut c = config(&cb);
     c.display_count = RVG_GRAPHICS_DISPLAYS_MAX + 1;
-    assert_eq!(refused(&c), (RVG_ERR_INVALID_ARGUMENT, 1));
+    assert_eq!(refused(&c), RVG_ERR_INVALID_ARGUMENT);
     // Windows of displays 1 and up with no window of display 0's.
     c.display_count = 2;
     c.display_windows = one.as_ptr();
-    assert_eq!(refused(&c), (RVG_ERR_INVALID_ARGUMENT, 1));
+    assert_eq!(refused(&c), RVG_ERR_INVALID_ARGUMENT);
     // Display 0's window with none of display 1's, or a NULL one.
     c.window = &window;
     c.display_windows = std::ptr::null();
-    assert_eq!(refused(&c), (RVG_ERR_INVALID_ARGUMENT, 1));
+    assert_eq!(refused(&c), RVG_ERR_INVALID_ARGUMENT);
     c.display_windows = none.as_ptr();
-    assert_eq!(refused(&c), (RVG_ERR_INVALID_ARGUMENT, 1));
+    assert_eq!(refused(&c), RVG_ERR_INVALID_ARGUMENT);
     // Windows given for a device of one display.
     c.display_count = 1;
     c.display_windows = one.as_ptr();
-    assert_eq!(refused(&c), (RVG_ERR_INVALID_ARGUMENT, 1));
+    assert_eq!(refused(&c), RVG_ERR_INVALID_ARGUMENT);
     // A window whose ratio, 43:18, steps by 688 x 288 pixels: display 0's, and display 1's.
     let wide = RvgWindowConfig {
         ratio_width: 43,
@@ -572,12 +483,12 @@ fn refused_display_configs() {
     };
     c.display_windows = std::ptr::null();
     c.window = &wide;
-    assert_eq!(refused(&c), (RVG_ERR_INVALID_ARGUMENT, 1));
+    assert_eq!(refused(&c), RVG_ERR_INVALID_ARGUMENT);
     let wide_second: [*const RvgWindowConfig; 1] = [&wide];
     c.display_count = 2;
     c.window = &window;
     c.display_windows = wide_second.as_ptr();
-    assert_eq!(refused(&c), (RVG_ERR_INVALID_ARGUMENT, 1));
+    assert_eq!(refused(&c), RVG_ERR_INVALID_ARGUMENT);
 }
 
 /// A config's `connected_displays` gives an x86-64 guest's device of several displays a
@@ -593,10 +504,7 @@ fn the_connected_displays_make_a_connected_state() {
     const FEATURES_EXT: u64 = wire::RGFX_REG_FEATURES_EXT as u64;
     const STATUS: u64 = wire::RGFX_REG_STATUS as u64;
     let bit = wire::RGFX_FEATURE_EXT_DISPLAY_CONNECT;
-    let cb = RvgGraphicsCallbacks {
-        destroy: None,
-        ..callbacks()
-    };
+    let cb = callbacks();
     let made = |c: &RvgGraphicsDeviceConfig| {
         let mut device = std::ptr::null_mut();
         // SAFETY: a live config and out-pointer.
@@ -705,7 +613,6 @@ unsafe extern "C-unwind" fn cursor_moved(_ctx: *mut c_void, display: u32) {
 fn the_host_is_told_of_the_cursor_s_moves() {
     let moves = || {
         let cb = RvgGraphicsCallbacks {
-            destroy: None,
             cursor_move: Some(cursor_moved),
             ..callbacks()
         };
@@ -738,10 +645,7 @@ fn the_host_is_told_of_the_cursor_s_moves() {
 /// has no scanout; the size pointers may be NULL, as the frame's and the pixels' may not
 #[test]
 fn a_graphics_device_s_display_reads_back() {
-    let cb = RvgGraphicsCallbacks {
-        destroy: None,
-        ..callbacks()
-    };
+    let cb = callbacks();
     let c = config(&cb);
     let mut device = std::ptr::null_mut();
     // SAFETY: a live config and out-pointer; then a live device, the out-pointers writable or
@@ -811,7 +715,6 @@ fn a_pool_s_host_memory_blocks_are_the_host_s_ask() {
     let with_pool = RvgGraphicsCallbacks {
         pool_add: Some(pool_add),
         pool_remove: Some(pool_remove),
-        destroy: None,
         ..callbacks()
     };
     let config = |host_memory: u32| RvgGraphicsDeviceConfig {
@@ -847,10 +750,7 @@ fn a_pool_s_host_memory_blocks_are_the_host_s_ask() {
 #[test]
 fn a_pool_s_pieces_reach_the_host_and_back() {
     const BASE: u64 = 52 << 30;
-    let plain = RvgGraphicsCallbacks {
-        destroy: None,
-        ..callbacks()
-    };
+    let plain = callbacks();
     let with_pool = RvgGraphicsCallbacks {
         pool_add: Some(pool_add),
         pool_remove: Some(pool_remove),

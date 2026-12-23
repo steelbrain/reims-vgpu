@@ -69,7 +69,7 @@ table is retired and not reused.
 | D19 | Integer widths and wrap points are visible: std's `wrapping_*`, `overflowing_*`, `checked_*`, `From`/`TryFrom`, and `num::` for the few with odd semantics (17.4). | Widths and wrap points are behaviour. |
 | D22 | Values drop where Rust's scoping puts them. Each unit of work (a command, an API entry) pushes a real pool (`rt::Pool`) for what Metal autoreleases (7.4). | Metal's autoreleased returns must be drained (the 65th command buffer); the host's callbacks and IOSurface counts are observable, the lifetime of the library's own values is not. |
 | D24 | The display's present shaders are the library's own, in Metal Shading Language (`reims-vgpu-vulkan/src/gpu/shaders.metal`), which the Vulkan platform loads as the metallib its build makes of that source, once per device (4.7). | No shader of Apple's is read at run time or committed. |
-| D27 | The C API: prefix `rvg_`; an opaque handle; one config struct per object, headed by `struct_size`; one callback table per object, with one `ctx` and one `destroy` (the window's from its own config); a status from every call that can fail; no Objective-C types, dispatch queues or blocks; a cbindgen header (11). | A C host calls it with nothing of Objective-C, as QEMU's `reims-graphics-pci` does. |
+| D27 | The C API: prefix `rvg_`; an opaque handle; one config struct per object, headed by `struct_size`; one callback table per object, with one `ctx` (the window's from its own config); a status from every call that can fail; no Objective-C types, dispatch queues or blocks; a cbindgen header (11). | A C host calls it with nothing of Objective-C, as QEMU's `reims-graphics-pci` does. |
 | D29 | QEMU's `reims-graphics-pci` is C on the C API, and links the library statically through pkg-config (12). | |
 | D32 | arm64 only, for every Rust binary built for macOS (`aarch64-apple-darwin`); on Linux, `x86_64-unknown-linux-gnu`; on Windows, `x86_64-pc-windows-gnullvm`. | rustc's arm64e target has no pointer authentication, and its binaries crash before `main` (`rust-toolchain.toml` has the measurement). |
 | D33 | A path no guest or host input reaches stays unreached: it is not brought to life. | |
@@ -131,7 +131,7 @@ reims-vgpu-graphics, reims-vgpu-video  <-  reims-vgpu  <-  reims-vgpu-c  <-  QEM
   USB usages, by position), `keys` (modifiers and held keys), `grab` (when the window holds the
   keyboard's grab, the release and full-screen chords, the title that names the first, and where
   the pointer is sent), `game` and `beyond` (when the host's pointer is held, for a game or a
-  drag past the image's edge), `scroll` (wheel and trackpad deltas to notches, or smooth with
+  drag past the image's edge), `scroll` (wheel and trackpad deltas to notches, and smooth with
   their gestures' phases), `policy` (the modes and density offered for a host screen) and `env` (the
   `REIMS_VGPU_WINDOW_*` variables). `handle.rs` is the `Window` the device holds, `Send` and `Sync`
   with no AppKit object in it; `present.rs` is `FrameSink`, the trait it draws through, and the
@@ -414,7 +414,7 @@ block still held or imported.
 Every call into the host's own code runs inside the OS's catch (`ffi::host_call`,
 `reims-vgpu-c/src/ffi.rs`, over `ffi/catch/{macos,linux}.rs`): objc2's `exception::catch` on macOS,
 std's `catch_unwind` on Linux and Windows. It surrounds each function of `RvgGraphicsCallbacks`
-and of `RvgWindowCallbacks`, and each table's `destroy`. Anything the host throws ends the process
+and of `RvgWindowCallbacks`. Anything the host throws ends the process
 at the call: on macOS an Objective-C throw is `DeathId::HostRaised`; on Linux and Windows a Rust
 unwind that reaches the catch is `HostRaised`, and a foreign one (a C++ throw) cannot be caught, so
 std ends the process where it reaches the catch's frame. The callback types stay
@@ -610,10 +610,8 @@ The header's comments are the C API's specification; docs/api.md holds the rules
   `RVG_ERR_INVALID_ARGUMENT` where the function answers a status, and a death where it does not.
 - Every struct the host writes starts with `uint32_t struct_size` (`sized.rs`): a size that is not
   the library's is refused.
-- Each object's callbacks are one table with one `ctx` and one `destroy` (`table.rs`). `destroy`
-  runs once, when the last closure built from the table goes. The window's table (`window.rs`) is
-  held beside the device's and let go of first: its `destroy` runs when the release closes the
-  window.
+- Each object's callbacks are one table with one `ctx` (`table.rs`), and each window's another
+  (`window.rs`).
 - The release of the process's last device lets go of the GPU devices the platform keeps
   (`GraphicsDevice::let_go_of_gpu`, `RtPlatform::let_go_of_device`), after a wait of at most 5 s
   for that device's threads, objects and GPU work, so that no runtime device is live as the
@@ -939,8 +937,8 @@ teardown), so the pool asks it nothing then.
 ### 15.3 Drop order is explicit
 
 A type whose fields' drops have effects in an order the API shows has an explicit `Drop` that takes
-them in that order: the device's handle lets go of its window, and with it the window table, before
-the device, so the window table's `destroy` runs first (`reims-vgpu-c/src/graphics.rs`). Field
+them in that order: the graphics device closes its pool, then its windows, before the device ends
+(`reims-vgpu/src/graphics.rs`). Field
 declaration order is never relied on. The same holds for locals whose drop reaches the host or the
 guest (7.4): each is a named `drop` or a binding that outlives the call, never a temporary's end.
 
@@ -1017,7 +1015,7 @@ crosses the API, or the platform under it, forces them.
 | every Objective-C call inside a catch: the message layer around AppKit, `host_call` around every host call | `reims-vgpu-vulkan/src/os/macos/msg.rs`, `reims-vgpu-c/src/ffi.rs` | an exception out of Metal, Foundation or host code ends the process at the call (D35, 6.7) |
 | one typed call per Metal method, each ordered call where its caller makes it, with raw guest values; descriptor values applied to real descriptors in a stated order | `platform/`, `reims-vgpu-vulkan/src/rt_platform/` | Metal's results, aborts and numbering (resource indices, GPU addresses) follow the calls a process makes (D4, D5) |
 | one display thread per process for the cursor callbacks | `reims-vgpu/src/platform.rs` | the order of the cursor callbacks across devices (D49) |
-| a window that closes at the device's release first, and waits for nothing, the main thread included | `reims-vgpu/src/window.rs`, `reims-vgpu-window/src/handle.rs` | where the tables' `destroy`s land, and a host whose main thread creates the device before it runs its run loop (D51) |
+| a window that closes at the device's release first, and waits for nothing, the main thread included | `reims-vgpu/src/window.rs`, `reims-vgpu-window/src/handle.rs` | a host whose main thread creates the device before it runs its run loop (D51) |
 | `extern "C"` exports, each inside `ffi::export`, and the library's panic hook | `reims-vgpu-c/src/ffi.rs`, `singleton.rs` | the header: nothing unwinds into the caller, and a panic of the library's ends the process before any drop (6.5) |
 
 ---

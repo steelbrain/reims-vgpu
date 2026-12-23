@@ -763,9 +763,8 @@ guest's pointing device takes it (vmapple's `usb-vmapple-tablet`):
 - The guest gets the physical direction here too.
   `test: scroll::smooth_scrolling_is_in_256ths_of_a_point`
 
-Otherwise, as wheel notches (a host built without smooth scrolling, or
-QEMU's `usb-tablet`, for which the host gets each event's notches too,
-`test: native::macos::input::smooth_scrolling_sends_the_gesture_to_its_end`):
+As wheel notches, which the host gets with each event for QEMU's `usb-tablet`
+(`test: native::macos::input::smooth_scrolling_sends_the_gesture_to_its_end`):
 
 - A mouse wheel scrolls one guest notch per wheel notch.
   `test: scroll::a_notched_wheel_gives_a_notch_per_line`
@@ -1427,10 +1426,9 @@ runtime's own device. The switches above apply, and `resolution=` too.
   GNOME asks once whether the window may take its shortcuts, the answer
   kept for the installed app's entry, and Super+Escape gives GNOME its
   shortcuts until the window is focused again)
-- Scrolling: the wheel's notches, or, where the host takes smooth
-  scrolling, its lines at 10 points each, in no gesture; the guest gets the
-  device's own direction. An x86-64 guest's own devices get more, a touchpad's
-  gesture under Wayland among it ("Scrolling").
+- Scrolling: the wheel's lines at 10 points each, with its notches, in no
+  gesture; the guest gets the device's own direction. An x86-64 guest's own
+  devices get more, a touchpad's gesture under Wayland among it ("Scrolling").
   `test: native::sdl_thread::input::the_wheel_sends_the_devices_own_direction`
 - Cursor: over the image the guest's glyph at the image's scale, the size
   the guest draws it: on Wayland with an image at the screen's own scale

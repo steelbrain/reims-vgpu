@@ -9,7 +9,7 @@ use reims_vgpu::{CursorGlyph, CursorGlyphFn, CursorMoveFn, CursorShowFn};
 
 use crate::ffi;
 use crate::sized;
-use crate::table::Table;
+use crate::table::Ctx;
 
 /// A position or size in pixels.
 #[repr(C)]
@@ -69,11 +69,10 @@ pub type RvgCursorShowFn =
 /// Thread, and what it may call: as RvgCursorGlyphFn.
 pub type RvgCursorMoveFn = Option<unsafe extern "C-unwind" fn(ctx: *mut c_void, display: u32)>;
 
-/// The Rust API's closure over a table's `cursor_glyph`: it holds the table, and lends the host
+/// The Rust API's closure over a table's `cursor_glyph`: it holds its `ctx`, and lends the host
 /// the glyph for the call.
-pub(crate) fn cursor_glyph(t: &Arc<Table>, f: RvgCursorGlyphFn) -> Option<CursorGlyphFn> {
+pub(crate) fn cursor_glyph(t: Ctx, f: RvgCursorGlyphFn) -> Option<CursorGlyphFn> {
     f.map(|f| {
-        let t = t.clone();
         let c: CursorGlyphFn = Arc::new(move |display, g: &CursorGlyph<'_>| {
             let glyph = RvgCursorGlyph {
                 struct_size: sized::size_u32::<RvgCursorGlyph>(),
@@ -89,7 +88,7 @@ pub(crate) fn cursor_glyph(t: &Arc<Table>, f: RvgCursorGlyphFn) -> Option<Cursor
             // SAFETY: the host's function over its ctx; the glyph and its pixels are live for the
             // call.
             ffi::host_call("cursor_glyph", || unsafe {
-                f(t.ctx(), display, &raw const glyph)
+                f(t.get(), display, &raw const glyph)
             });
         });
         c
@@ -97,24 +96,22 @@ pub(crate) fn cursor_glyph(t: &Arc<Table>, f: RvgCursorGlyphFn) -> Option<Cursor
 }
 
 /// The Rust API's closure over a table's `cursor_show`, as [`cursor_glyph`]'s.
-pub(crate) fn cursor_show(t: &Arc<Table>, f: RvgCursorShowFn) -> Option<CursorShowFn> {
+pub(crate) fn cursor_show(t: Ctx, f: RvgCursorShowFn) -> Option<CursorShowFn> {
     f.map(|f| {
-        let t = t.clone();
         let c: CursorShowFn = Arc::new(move |display, show| {
             // SAFETY: the host's function over its ctx.
-            ffi::host_call("cursor_show", || unsafe { f(t.ctx(), display, show) });
+            ffi::host_call("cursor_show", || unsafe { f(t.get(), display, show) });
         });
         c
     })
 }
 
 /// The Rust API's closure over a table's `cursor_move`, as [`cursor_glyph`]'s.
-pub(crate) fn cursor_move(t: &Arc<Table>, f: RvgCursorMoveFn) -> Option<CursorMoveFn> {
+pub(crate) fn cursor_move(t: Ctx, f: RvgCursorMoveFn) -> Option<CursorMoveFn> {
     f.map(|f| {
-        let t = t.clone();
         let c: CursorMoveFn = Arc::new(move |display| {
             // SAFETY: the host's function over its ctx.
-            ffi::host_call("cursor_move", || unsafe { f(t.ctx(), display) });
+            ffi::host_call("cursor_move", || unsafe { f(t.get(), display) });
         });
         c
     })

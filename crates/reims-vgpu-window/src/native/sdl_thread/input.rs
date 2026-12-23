@@ -19,15 +19,14 @@
 //!   each have their bit. Nothing holds the host's pointer but a game's lock, a drag gone on
 //!   onto another display and, where no warp moves the host's pointer, the pointer such a drag
 //!   left there, below.
-//! - **The wheel** over the image, once the guest has a mode: SDL's whole notches as wheel
-//!   notches, or, where the host takes smooth scrolling, each event's distance at
-//!   [`crate::scroll::POINTS_PER_LINE`] points a line, with its notches, in no gesture (SDL gives
-//!   no phases). The guest gets the device's own direction: SDL's "flipped" (natural scrolling)
-//!   deltas are flipped back, so the guest's own setting applies; left is above 0, as the host's
-//!   callbacks take it. Where the guest's own devices take scrolling
-//!   ([`crate::PointerMotion::scrolled`]), it goes to them instead: an event in whole lines as
-//!   its notches, one in parts of a line (a touchpad's) as its distance, at the same
-//!   [`crate::scroll::POINTS_PER_LINE`], and so one in whole lines right after it
+//! - **The wheel** over the image, once the guest has a mode: each event's distance at
+//!   [`crate::scroll::POINTS_PER_LINE`] points a line, with SDL's whole notches as its wheel
+//!   notches, in no gesture (SDL gives no phases). The guest gets the device's own direction:
+//!   SDL's "flipped" (natural scrolling) deltas are flipped back, so the guest's own setting
+//!   applies; left is above 0, as the host's callbacks take it. Where the guest's own devices
+//!   take scrolling ([`crate::PointerMotion::scrolled`]), it goes to them instead: an event in
+//!   whole lines as its notches, one in parts of a line (a touchpad's) as its distance, at the
+//!   same [`crate::scroll::POINTS_PER_LINE`], and so one in whole lines right after it
 //!   ([`PRECISE_NS`]). Its notches glide there while no modifier is held; a key or a button down
 //!   ends the glide. Where the host says which scrolls are a touchpad's fingers' and when they
 //!   lift (a Wayland session, `super::super::fingers_scrolled`), the guest gets them as one

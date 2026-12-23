@@ -2268,8 +2268,7 @@ only where no negotiation can carry it.
   of a GPU's writes is accuracy-ledger.md's `read-only-pages-written`.
 - Bit 46, `DOORBELL_PAGES`: "BAR4: the doorbell pages". QEMU's
   `reims-graphics-pci` maps BAR4 and hands the device its writes through the C
-  API's `doorbell_pages` and `rvg_graphics_device_doorbell_write`
-  (`doorbell_pages_is_offered_only_where_the_host_maps_bar_4`). Without the
+  API's `rvg_graphics_device_doorbell_write`. Every host offers it. Without the
   take, every doorbell is on `DOORBELL` as before the bit: the device ignores
   `DOORBELL_PAGE_BIND` and drops every write to BAR4
   (`without_doorbell_pages_the_doorbells_are_the_register_s`).
@@ -2378,7 +2377,7 @@ Metal.
 **BAR4: the doorbell pages.** A 32-bit, non-prefetchable memory BAR of 4 MiB:
 256 pages of 16 KiB, the largest page a guest maps (an arm64 guest's), so a
 process's mapping of one page reaches no other. QEMU's `reims-graphics-pci`
-always has it, and offers `DOORBELL_PAGES` with it. Every read answers 0, and
+always has it. Every read answers 0, and
 a page holds no register: a process that writes its page can wake its own
 queues and nothing else, never reset or reconfigure the device.
 
@@ -2404,18 +2403,17 @@ queues and nothing else, never reset or reconfigure the device.
   reset unbinds every page (`a_reset_unbinds_every_doorbell_page`).
 - **Routes.** Where the guest took `DOORBELL_PAGES`, a queue whose context has
   a page is routed on the page's doorbell, not `DOORBELL` (the C API's
-  `route_doorbell_page`): QEMU registers its ioeventfd at the page's first
-  byte, matching the ring's id ("Routed doorbells", below). A queue whose
-  context has none is routed on `DOORBELL` as before, and a host that routes
-  no page leaves a queue of a context with one unrouted, its writes taken by
-  the page's write (`a_queue_is_routed_on_its_context_s_doorbell_page`). The
-  kext's own publish of a queue's ring ("A commit behind held messages is one
-  call") rings at the context's page too, so its write meets the route. A
-  page bound to another context drops every route on it of its old context's
-  queues, so the host wakes no ring at a page but its context's
-  (`a_page_bound_again_drops_the_routes_of_its_old_context`); the kext
-  unbinds a page only once its process's mapping is gone, and its context's
-  queues are closed with it.
+  `route_doorbell`, which names the page): QEMU registers its ioeventfd at the
+  page's first byte, matching the ring's id ("Routed doorbells", below). A
+  queue whose context has none is routed on `DOORBELL` as before
+  (`a_queue_is_routed_on_its_context_s_doorbell_page`). The kext's own publish
+  of a queue's ring ("A commit behind held messages is one call") rings at the
+  context's page too, so its write meets the route. A page bound to another
+  context drops every route on it of its old context's queues, so the host
+  wakes no ring at a page but its context's
+  (`a_page_bound_again_drops_the_routes_of_its_old_context`); the kext unbinds
+  a page only once its process's mapping is gone, and its context's queues are
+  closed with it.
 - **Security.** The host trusts nothing a process writes but the ring's id:
   the context is the page's, bound by the kext. A process maps only its own
   page, and wakes, and asks the answer of, only its own context's queues, as
@@ -4342,7 +4340,7 @@ instead:
   rest counted on and counted afresh where the scrolling turns back.
 - **The window.** Where the guest's devices take scrolling
   (`PointerMotion::scrolled`), every scroll over the image goes to them, and
-  the host's `wheel` and `scroll` callbacks hear none of it: a wheel's whole
+  the host's `scroll` callback hears none of it: a wheel's whole
   notches, and a precise device's distance (SDL's events in parts of a line,
   and whole lines within 100 ms of one, at 10 points a line, on Linux and
   Windows; AppKit's precise events, momentum included, in points). A notch

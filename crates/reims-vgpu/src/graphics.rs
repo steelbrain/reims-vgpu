@@ -248,15 +248,17 @@ pub use decode::{GraphicsVideo, GraphicsVideoSession, PlanePages, VideoDecode, V
 /// Raises MSI-X vector `vector`: the device's interrupt.
 pub type GraphicsRaiseFn = Arc<dyn Fn(u32) + Send + Sync>;
 
-/// `(route, ring_id, bell)`: with `Some(bell)`, routes a command queue's plain doorbell, a
-/// `DOORBELL` write of `ring_id`, into the file `bell` (an eventfd the queue's thread sleeps on)
+/// `(route, at, ring_id, bell)`: with `Some(bell)`, routes a command queue's plain doorbell, a
+/// write of `ring_id` at `at`, into the file `bell` (an eventfd the queue's thread sleeps on)
 /// where the host takes such a write with no thread of its running it (QEMU: a KVM
 /// `ioeventfd`), as route number `route`, and answers whether it took it; with `None`, drops
-/// route `route` (of `ring_id`), whose queue ended, and its answer is not read: once the call
-/// returns no write reaches `bell`, as the ring may be a later queue's. A route of a `ring_id`
-/// another route holds replaces that one. The host takes a copy of `bell` and may take the
-/// route after the call; until then, and where it refuses it, the writes come through
-/// [`GraphicsDevice::mmio_write_taking`]. The device offers `RGFX_FEATURE_DOORBELL_ASKS` only
+/// route `route` (of `ring_id` at `at`), whose queue ended, and its answer is not read: once the
+/// call returns no write reaches `bell`, as the ring may be a later queue's. `at` is `DOORBELL`,
+/// or the first byte of a doorbell page in BAR 4 for a queue whose context has that page. A route
+/// of a `ring_id` at the `at` another route holds replaces that one. The host takes a copy of
+/// `bell` and may take the route after the call; until then, and where it refuses it, the writes
+/// come through [`GraphicsDevice::mmio_write_taking`], or for a page through
+/// [`GraphicsDevice::doorbell_write`]. The device offers `RGFX_FEATURE_DOORBELL_ASKS` only
 /// where the host gives this function, on Linux, and routes only where the guest's driver took
 /// it, at most `reims_vgpu_graphics::device::MAX_DOORBELL_ROUTES` at once, and drops none at its
 /// end: those it holds then are the host's to drop. Called with no lock held that a function of
@@ -269,16 +271,8 @@ pub type GraphicsRaiseFn = Arc<dyn Fn(u32) + Send + Sync>;
 /// holds while it calls the device (QEMU's BQL). With `None` also on the host's own inside a
 /// `STATUS` 0 write or [`GraphicsDevice::reset`], where it must not wait for a lock the host holds
 /// around that call.
-pub type GraphicsRouteDoorbellFn = Arc<dyn Fn(u64, u32, Option<RawDoorbell>) -> bool + Send + Sync>;
-
-/// `(route, page, ring_id, bell)`: [`GraphicsRouteDoorbellFn`], for a write of `ring_id` at the
-/// first byte of doorbell page `page` in BAR 4 (`page * RGFX_DOORBELL_PAGE_SIZE`) in place of
-/// `DOORBELL`: the route of a queue whose context has that page, which only a host that maps BAR 4
-/// ([`GraphicsConfig::doorbell_pages`]) is asked for. Until it takes the route, and where it
-/// refuses it, the writes come through [`GraphicsDevice::doorbell_write`]. A route of a `ring_id`
-/// at `page` another route holds replaces that one. Called as [`GraphicsRouteDoorbellFn`] is.
-pub type GraphicsRouteDoorbellPageFn =
-    Arc<dyn Fn(u64, u32, u32, Option<RawDoorbell>) -> bool + Send + Sync>;
+pub type GraphicsRouteDoorbellFn =
+    Arc<dyn Fn(u64, DoorbellAt, u32, Option<RawDoorbell>) -> bool + Send + Sync>;
 
 /// `(display, span)`: with `Some((offset, length))`, whether the guest may have written any of the
 /// `length` bytes at region offset `offset` (display `display`'s scanout: in BAR 2, or in BAR 5
@@ -352,12 +346,9 @@ pub struct GraphicsCallbacks {
     /// where.
     pub cursor_move: Option<CursorMoveFn>,
     /// Routes a command queue's plain doorbell into its bell, or drops the route. Without it every
-    /// doorbell write comes through [`GraphicsDevice::mmio_write_taking`].
+    /// doorbell write comes through [`GraphicsDevice::mmio_write_taking`] or
+    /// [`GraphicsDevice::doorbell_write`].
     pub route_doorbell: Option<GraphicsRouteDoorbellFn>,
-    /// Routes the plain doorbell of a command queue whose context has a doorbell page into its
-    /// bell, at the page, or drops the route. Without it such a queue is not routed, and its
-    /// writes come through [`GraphicsDevice::doorbell_write`].
-    pub route_doorbell_page: Option<GraphicsRouteDoorbellPageFn>,
     /// Maps a piece of the guest's Shared pool into the guest ([`PoolAddFn`]); needed with
     /// [`GraphicsConfig::pool`], on the pool's thread.
     pub pool_add: Option<PoolAddFn>,
@@ -401,12 +392,6 @@ pub struct GraphicsConfig {
     /// The guest's architecture, which the device's answer of `isFramebufferReadSupported` follows
     /// (`device_info`'s `lane_flags`).
     pub guest_arch: GuestArch,
-    /// The host maps BAR 4, the doorbell pages (`RGFX_PCI_BAR_DOORBELLS`, 32-bit and not
-    /// prefetchable, `RGFX_DOORBELLS_SIZE` bytes), and hands each of its writes to
-    /// [`GraphicsDevice::doorbell_write`], reading 0 for every read: the device then offers
-    /// `RGFX_FEATURE_DOORBELL_PAGES`, on which the kext maps each process's own page, which it
-    /// rings its queues' doorbells on with no call into the kext.
-    pub doorbell_pages: bool,
     /// The guest physical addresses the host can give the guest's Shared pool, with no RAM
     /// under them, which the device fills with blocks as the pool grows (`crate::pool`); `None`
     /// is no pool. The device takes from their start as many as its GPU's memory heaps hold,
@@ -1052,8 +1037,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 // for its `CB_SUBMITTED` apart from the rest, so it may take the rest where it
                 // runs nothing of the device's.
                 | when(offers_doorbell_asks(&config.callbacks), RGFX_FEATURE_DOORBELL_ASKS)
-                // One that maps BAR 4 has each process ring its queues on a page of its own.
-                | when(config.doorbell_pages, RGFX_FEATURE_DOORBELL_PAGES)
+                | RGFX_FEATURE_DOORBELL_PAGES
                 | when(
                     gpu_device.makes_opencl_mode_pipelines(),
                     u64::from(RGFX_FEATURE_OPENCL_MODE),
@@ -1974,8 +1958,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         });
     }
 
-    /// A 32-bit write of BAR 4, the doorbell pages, at `offset`, where the host maps it
-    /// ([`GraphicsConfig::doorbell_pages`]) and no route took it: a write of a ring's id at a
+    /// A 32-bit write of BAR 4, the doorbell pages (`RGFX_PCI_BAR_DOORBELLS`), at `offset`, that no
+    /// route took: a write of a ring's id at a
     /// page's first byte is that `DOORBELL` write through [`Self::mmio_write_taking`] for a ring of
     /// the context the page is bound to, and may answer its next command buffer and call
     /// `raise_interrupt` inside this call; every other is dropped and counted
@@ -6997,18 +6981,7 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
     }
 
     fn route_doorbell(&self, route: u64, at: DoorbellAt, ring_id: u32, bell: RawDoorbell) -> bool {
-        match at {
-            DoorbellAt::Register => (self.callbacks.route_doorbell)
-                .as_ref()
-                .is_some_and(|f| f(route, ring_id, Some(bell))),
-            DoorbellAt::Page(page) => (self.callbacks.route_doorbell_page)
-                .as_ref()
-                .is_some_and(|f| f(route, page, ring_id, Some(bell))),
-        }
-    }
-
-    fn routes_doorbell_pages(&self) -> bool {
-        self.callbacks.route_doorbell_page.is_some()
+        (self.callbacks.route_doorbell.as_ref()).is_some_and(|f| f(route, at, ring_id, Some(bell)))
     }
 
     fn scanout_written(&self, display: u32, span: Option<(u64, u64)>) -> bool {
@@ -7019,17 +6992,8 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
     }
 
     fn unroute_doorbell(&self, route: u64, at: DoorbellAt, ring_id: u32) {
-        match at {
-            DoorbellAt::Register => {
-                if let Some(f) = &self.callbacks.route_doorbell {
-                    f(route, ring_id, None);
-                }
-            }
-            DoorbellAt::Page(page) => {
-                if let Some(f) = &self.callbacks.route_doorbell_page {
-                    f(route, page, ring_id, None);
-                }
-            }
+        if let Some(f) = &self.callbacks.route_doorbell {
+            f(route, at, ring_id, None);
         }
     }
 

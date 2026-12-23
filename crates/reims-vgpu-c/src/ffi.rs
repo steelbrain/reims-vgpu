@@ -7,7 +7,7 @@
 //! thread as the library's for the call, so a panic anywhere under an export ends
 //! the process in the hook, before any frame unwinds and before any drop runs (architecture 6.5).
 //! The `extern "C"` frame is only the backstop: an unwind that reached it would end the process
-//! too, but only after the frames in between had run their drops, a table's `destroy(ctx)` among
+//! too, but only after the frames in between had run their drops, the device's locks among
 //! them. `tests/exports.rs` checks that every export has this shape.
 //!
 //! **Out to the host.** Every call of a host function runs inside [`host_call`], the innermost

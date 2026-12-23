@@ -26,15 +26,11 @@ header = """/*
  * is RVG_ERR_INVALID_ARGUMENT. Zero is each field's default. Configs and everything they point
  * to are borrowed for the call: the library copies what it keeps.
  *
- * Callbacks. A callback table carries one `ctx` for its functions and one optional
- * `destroy(ctx)`. A NULL function is a callback the host does not give; the library then does
- * what the function's comment says it does without it. `destroy` runs exactly once, on any
- * thread, when no function of the table will run again: at the end of the object the table was
- * given to (for a table with no function, at the host's release of the object), or before a
- * create that refuses returns. A create given no config, or a config or table it refuses for
- * its `struct_size`, has not read the table, and runs no destroy. Each callback type says the
- * thread it arrives on, what it is serialized with, and which functions of this header it may
- * call. The library never waits for the display thread.
+ * Callbacks. A callback table carries one `ctx` for its functions. A NULL function is a callback
+ * the host does not give; the library then does what the function's comment says it does without
+ * it. A create that refuses calls none. Each table's `ctx` says how long the host keeps it usable,
+ * and each callback type the thread it arrives on, what it is serialized with, and which functions
+ * of this header it may call. The library never waits for the display thread.
  *
  * Deaths. Where the host breaks a rule this header says ends the process, the process ends at
  * that operation: a line on stderr, then abort(). No function unwinds into its caller: an

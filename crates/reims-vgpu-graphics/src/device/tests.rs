@@ -4338,8 +4338,6 @@ struct Taking {
     refuses_routes: AtomicBool,
     /// Offer `DOORBELL_PAGES`, the host mapping BAR 4.
     pages: AtomicBool,
-    /// Route doorbells on the doorbell pages ([`Host::routes_doorbell_pages`]).
-    routes_pages: AtomicBool,
     /// Where each route taken is, in the order of `routes`.
     routed_at: Mutex<Vec<DoorbellAt>>,
     /// Each doorbell route taken: its number, its ring's id, and a copy of its bell, which the
@@ -4458,9 +4456,6 @@ impl Host for TakingHost {
         drop(live);
         self.0.routed_at.lock().push(at);
         true
-    }
-    fn routes_doorbell_pages(&self) -> bool {
-        self.0.routes_pages.load(Ordering::SeqCst)
     }
     fn unroute_doorbell(&self, route: u64, _at: DoorbellAt, ring_id: u32) {
         self.0.unroutes_held.fetch_add(1, Ordering::SeqCst);

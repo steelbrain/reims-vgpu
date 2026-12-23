@@ -47,7 +47,6 @@ fn headless(raised: &Arc<AtomicU32>) -> GraphicsDevice<FakePlatform> {
         window: None,
         memory_map: None,
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         ..GraphicsConfig::default()
     };
     GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config).unwrap()
@@ -236,7 +235,6 @@ fn on_vulkan_the_let_go_waits_for_a_callback_blocked_on_the_releasers_lock_only_
         window: None,
         memory_map: None,
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         ..GraphicsConfig::default()
     };
     let platform = <DefaultPlatform as ApiPlatform>::process();
@@ -270,7 +268,6 @@ fn on_vulkan_the_first_device_on_the_process_s_platform_starts_the_counts_thread
         window: None,
         memory_map: None,
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         ..GraphicsConfig::default()
     };
     let _tests = GraphicsDevice::with_platform(crate::rt_test_end::platform(), config()).unwrap();
@@ -336,7 +333,6 @@ fn headless_paced(
         window: None,
         memory_map: None,
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         headless_refresh_mhz: refresh_mhz,
         ..GraphicsConfig::default()
     };
@@ -402,7 +398,6 @@ fn on_vulkan_guest_texture_ids_are_kept_from_the_host_s() {
         window: None,
         memory_map: None,
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         ..GraphicsConfig::default()
     };
     let _device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
@@ -1580,7 +1575,6 @@ fn a_per_queue_ring_decodes_and_completes_a_command_buffer() {
         window: None,
         memory_map: None,
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         ..GraphicsConfig::default()
     };
     let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
@@ -1660,7 +1654,6 @@ fn a_queue_s_buffers_share_the_sinks_its_first_was_begun_with() {
         window: None,
         memory_map: None,
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         ..GraphicsConfig::default()
     };
     let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
@@ -1736,7 +1729,6 @@ fn an_out_of_line_command_buffer_is_carried_out_from_one_copy() {
         window: None,
         memory_map: None,
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         ..GraphicsConfig::default()
     };
     let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
@@ -1834,7 +1826,6 @@ fn a_doorbell_write_answers_a_command_buffer_on_its_thread() {
         window: None,
         memory_map: None,
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         ..GraphicsConfig::default()
     };
     let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
@@ -1948,7 +1939,6 @@ fn a_doorbell_s_answer_allocates_nothing() {
         window: None,
         memory_map: None,
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         ..GraphicsConfig::default()
     };
     let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
@@ -2065,7 +2055,6 @@ fn a_landed_download_s_answer_at_its_doorbell_allocates_nothing() {
         window: None,
         memory_map: None,
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         ..GraphicsConfig::default()
     };
     let device = GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config).unwrap();
@@ -2188,7 +2177,6 @@ fn calling_back(ring: u64) -> (Arc<GraphicsDevice<FakePlatform>>, Returned) {
         window: None,
         memory_map: None,
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         ..GraphicsConfig::default()
     };
     let device = GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config).unwrap();
@@ -2369,7 +2357,6 @@ fn the_guest_s_cursor_reaches_the_host() {
         window: None,
         memory_map: None,
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         ..GraphicsConfig::default()
     };
     let device = GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config).unwrap();
@@ -2455,7 +2442,6 @@ fn the_host_is_told_no_cursor_while_the_display_s_panel_is_off() {
         window: None,
         memory_map: None,
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         ..GraphicsConfig::default()
     };
     let device = GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config).unwrap();
@@ -2661,7 +2647,6 @@ fn windowed() -> (GraphicsDevice<FakePlatform>, Arc<FakePlatform>) {
         window: Some(WindowConfig::default()),
         memory_map: None,
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         ..GraphicsConfig::default()
     };
     let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
@@ -2932,7 +2917,6 @@ fn a_refresh_draws_the_scanout_only_after_its_pages_were_written() {
         window: Some(WindowConfig::default()),
         memory_map: None,
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         ..GraphicsConfig::default()
     };
     let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
@@ -11303,7 +11287,6 @@ fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it
         window: None,
         memory_map: Some(ram.map.clone()),
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         ..GraphicsConfig::default()
     };
     let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
@@ -12179,7 +12162,6 @@ fn a_memory_map_gives_the_surface_pages_feature_on_a_guest_sized_page() {
         window: None,
         memory_map: Some(map),
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         ..GraphicsConfig::default()
     };
     let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
@@ -12240,6 +12222,7 @@ fn a_memory_map_gives_the_surface_pages_feature_on_a_guest_sized_page() {
     assert_eq!(
         u64::from(device.mmio_read(RGFX_REG_FEATURES_HI.into())) << 32,
         RGFX_FEATURE_SCHEDULED_ASK
+            | RGFX_FEATURE_DOORBELL_PAGES
             | RGFX_FEATURE_DISPLAY_SCALE
             | RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA
             | RGFX_FEATURE_DISPLAY_POWER
@@ -12301,6 +12284,7 @@ fn a_memory_map_gives_the_surface_pages_feature_on_a_guest_sized_page() {
         assert_eq!(
             u64::from(device.mmio_read(RGFX_REG_FEATURES_HI.into())) << 32,
             RGFX_FEATURE_SCHEDULED_ASK
+                | RGFX_FEATURE_DOORBELL_PAGES
                 | RGFX_FEATURE_DISPLAY_SCALE
                 | RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA
                 | RGFX_FEATURE_DISPLAY_POWER
@@ -12352,6 +12336,7 @@ fn a_memory_map_gives_the_surface_pages_feature_on_a_guest_sized_page() {
     assert_eq!(
         u64::from(device.mmio_read(RGFX_REG_FEATURES_HI.into())) << 32,
         RGFX_FEATURE_SCHEDULED_ASK
+            | RGFX_FEATURE_DOORBELL_PAGES
             | RGFX_FEATURE_DISPLAY_SCALE
             | RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA
             | RGFX_FEATURE_DISPLAY_POWER
@@ -12386,7 +12371,6 @@ fn doorbell_asks_is_offered_only_where_the_host_routes_doorbells_on_linux() {
             window: None,
             memory_map: None,
             guest_arch: GuestArch::X86_64,
-            doorbell_pages: false,
             ..GraphicsConfig::default()
         };
         let device = GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config).unwrap();
@@ -12394,29 +12378,12 @@ fn doorbell_asks_is_offered_only_where_the_host_routes_doorbells_on_linux() {
         word & RGFX_FEATURE_DOORBELL_ASKS != 0
     };
     assert!(!offered(None), "offered to a host with no route function");
-    let routes: GraphicsRouteDoorbellFn = Arc::new(|_, _, _| false);
+    let routes: GraphicsRouteDoorbellFn = Arc::new(|_, _, _, _| false);
     assert_eq!(
         offered(Some(routes)),
         cfg!(target_os = "linux"),
         "offered to a host that routes, on Linux alone"
     );
-}
-
-/// The device offers `DOORBELL_PAGES` where the host maps BAR 4 and hands it its writes, on every
-/// OS, and not otherwise: a guest without it rings every doorbell as before the bit.
-#[test]
-fn doorbell_pages_is_offered_only_where_the_host_maps_bar_4() {
-    let offered = |doorbell_pages: bool| {
-        let config = GraphicsConfig {
-            doorbell_pages,
-            ..GraphicsConfig::default()
-        };
-        let device = GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config).unwrap();
-        let word = u64::from(device.mmio_read(RGFX_REG_FEATURES_HI.into())) << 32;
-        word & RGFX_FEATURE_DOORBELL_PAGES != 0
-    };
-    assert!(!offered(false), "offered to a host that maps no BAR 4");
-    assert!(offered(true), "not offered to a host that maps BAR 4");
 }
 
 /// A device on a GPU of its own memory with a memory map on a guest-sized page offers the
@@ -14231,7 +14198,6 @@ fn surface_device_paced(
         window: None,
         memory_map: Some(map),
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         headless_refresh_mhz: refresh_mhz,
         ..GraphicsConfig::default()
     };
@@ -15904,7 +15870,6 @@ fn on_vulkan_an_identity_colour_matrix_reads_as_no_colour() {
         window: None,
         memory_map: None,
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         ..GraphicsConfig::default()
     };
     let device = GraphicsDevice::with_platform(platform, config).unwrap();
@@ -16216,7 +16181,6 @@ fn on_vulkan_a_read_of_the_display_gives_the_scanout_s_pixels() {
         window: None,
         memory_map: None,
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         ..GraphicsConfig::default()
     };
     let device = GraphicsDevice::with_platform(platform, config).unwrap();
@@ -16331,7 +16295,6 @@ fn on_vulkan_a_read_at_an_odd_width_gives_the_scanout_row_for_row() {
         window: None,
         memory_map: None,
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         ..GraphicsConfig::default()
     };
     let device = GraphicsDevice::with_platform(platform, config).unwrap();
@@ -16436,7 +16399,6 @@ fn on_vulkan_a_presented_surface_at_an_odd_width_reads_row_for_row() {
         window: None,
         memory_map: None,
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         ..GraphicsConfig::default()
     };
     let device = GraphicsDevice::with_platform(platform, config).unwrap();
@@ -16574,7 +16536,6 @@ fn one_queue_raising(
         window: None,
         memory_map: None,
         guest_arch: GuestArch::X86_64,
-        doorbell_pages: false,
         ..GraphicsConfig::default()
     };
     let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();

@@ -27,9 +27,6 @@ pub const BUTTON_EXTRA: u32 = 1 << 4;
 /// mode `width` by `height`, with the `BUTTON_*` bits of the buttons held. `x` is below `width`
 /// and `y` below `height`: a pointer outside the image holds at its nearest edge.
 pub type PointerFn = Arc<dyn Fn(u16, u16, u16, u16, u32) + Send + Sync>;
-/// `(dy, dx)`: wheel notches. `dy` above 0 is the wheel turned away from the person (up), `dx`
-/// above 0 is to the left: the device's own direction, so the guest's scrolling setting applies.
-pub type WheelFn = Arc<dyn Fn(i32, i32) + Send + Sync>;
 /// Where a scroll event is in the gesture it belongs to, in a [`ScrollFn`]: `NSEvent.phase`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ScrollPhase {
@@ -77,8 +74,7 @@ pub struct ScrollEvent {
     pub phase: ScrollPhase,
     /// Where the event is in the momentum scrolling after its gesture.
     pub momentum: MomentumPhase,
-    /// `(dy, dx)`: the event as the wheel notches a [`WheelFn`] would have had, for a guest that
-    /// takes no smooth scrolling.
+    /// `(dy, dx)`: the event as wheel notches, for a guest that takes no smooth scrolling.
     pub notches: (i32, i32),
 }
 
@@ -207,15 +203,12 @@ pub enum Landed {
 pub struct WindowCallbacks {
     /// The pointer moved, or a button went down or up.
     pub pointer: Option<PointerFn>,
-    /// The wheel turned. Neither it nor `scroll` hears what the guest's own devices take
-    /// ([`PointerMotion::scrolled`]).
-    pub wheel: Option<WheelFn>,
     /// A key went down or up.
     pub key: Option<KeyFn>,
     /// The window was closed.
     pub close: Option<CloseFn>,
-    /// The wheel or a trackpad scrolled, smoothly and as notches. With it, scrolling comes here
-    /// and not to `wheel`.
+    /// The wheel or a trackpad scrolled, smoothly and as notches. It hears nothing of what the
+    /// guest's own devices take ([`PointerMotion::scrolled`]).
     pub scroll: Option<ScrollFn>,
     /// Where a drag goes past the image's edges, onto the guest's other displays. Without it, the
     /// drag is held at the image's edges. Taken by the SDL window on Linux and Windows and by the
@@ -233,7 +226,6 @@ impl std::fmt::Debug for WindowCallbacks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WindowCallbacks")
             .field("pointer", &self.pointer.is_some())
-            .field("wheel", &self.wheel.is_some())
             .field("key", &self.key.is_some())
             .field("close", &self.close.is_some())
             .field("scroll", &self.scroll.is_some())

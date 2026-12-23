@@ -150,8 +150,7 @@ is its transport:
   goes to the library (`rvg_graphics_device_doorbell_write`), on the vCPU
   with no BQL, but a write the library routes: a command queue whose context
   has a page has its plain doorbell's ioeventfd at the page's first byte
-  (`route_doorbell_page`), matching the ring's id, in place of DOORBELL's.
-  The device always has it and offers the pages (`doorbell_pages`), and the
+  (`route_doorbell`), matching the ring's id, in place of DOORBELL's. The
   routes on the pages count among the 128.
 - **BAR 2**, 64-bit and prefetchable: the library's region
   (`rvg_graphics_device_region`), 1 GiB of memory of QEMU's process (on

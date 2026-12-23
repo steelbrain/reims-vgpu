@@ -54,8 +54,8 @@ every call to the host are the device's, and a window's are the window's.
 |---|---|---|---|
 | `RvgGraphicsDevice` | `rvg_graphics_device_create` | `rvg_graphics_device_release` | its windows close and its threads end at its release, waited for by nothing but the release of the process's last device ("The process's exit"); its region stays mapped until both threads and the window's GPU work have let it go |
 | `RvgDisplayFrame` | `rvg_graphics_device_display_frame_at` | `rvg_display_frame_release` | its pixels' memory goes to the display's next frame, or is freed where the device is gone. It may outlive its device, but it holds the GPU device, so the host releases it before the release of the process's last graphics device, which waits for it as for that device's objects |
-| `RvgWirelessDevice` | `rvg_wireless_device_create` | `rvg_wireless_device_release` | it has no threads: the release ends it, and its table's `destroy` runs on the releasing thread before the release returns |
-| `RvgBluetoothDevice` | `rvg_bluetooth_device_create` | `rvg_bluetooth_device_release` | the release lets its link to the arbiter go and waits for the link's thread, which ends at once, then runs its table's `destroy` on the releasing thread before it returns |
+| `RvgWirelessDevice` | `rvg_wireless_device_create` | `rvg_wireless_device_release` | it has no threads: the release ends it |
+| `RvgBluetoothDevice` | `rvg_bluetooth_device_create` | `rvg_bluetooth_device_release` | the release lets its link to the arbiter go and waits for the link's thread, which ends at once |
 
 - **One reference.** The host owns exactly one reference to a device; there is no retain.
 - **NULL.** A release of NULL does nothing. Elsewhere a NULL handle is `RVG_ERR_INVALID_ARGUMENT`
@@ -144,10 +144,9 @@ hot-unplug, and their RAM is a shared mapping, which KSM does not merge.
 | inside | may call |
 |---|---|
 | `raise_interrupt` | `rvg_status_message` and the `rvg_graphics_device_*` functions, except the release of its own device |
-| `route_doorbell`, `route_doorbell_page` | nothing |
+| `route_doorbell` | nothing |
 | `cursor_glyph`, `cursor_show`, `cursor_move` | every function: the library never waits for the display thread |
-| a window callback (`pointer`, `wheel`, `key`, `close`, `scroll`, `resume`) | every function; it must not block (section 5) |
-| a `destroy` | nothing |
+| a window callback (`pointer`, `key`, `close`, `scroll`, `resume`) | every function; it must not block (section 5) |
 
 ### Deaths
 
@@ -360,9 +359,8 @@ Two items take the host's OS handles, and Windows has its own form of each, unde
   file's size with `fstat`. It then duplicates the handle (`DuplicateHandle`).
 - **`rvg_graphics_device_set_doorbell(device, void *event)`** takes an event's handle where Linux
   and macOS take a file.
-- **The route functions** (`route_doorbell`, `route_doorbell_page`) keep their form. A device on
-  Windows calls neither: with no kernel `ioeventfd` on the host, it makes no bell to route a
-  queue's doorbell into.
+- **The route function** (`route_doorbell`) keeps its form. A device on Windows never calls it: with
+  no kernel `ioeventfd` on the host, it makes no bell to route a queue's doorbell into.
 
 ### Settings and the environment
 
@@ -435,8 +433,7 @@ for.
 Each callback type's comment in the header names the threads it arrives on, what it is serialized
 with and what it may call. Across the callbacks:
 - the cursor's callbacks of every device come one at a time, on the display thread, and every
-  window's one at a time, on the window's thread; the others may come at once;
-- a table's `destroy` comes after every other call of its table.
+  window's one at a time, on the window's thread; the others may come at once.
 
 Threads are named `reims-vgpu.<role>`: those the header names, `reims-vgpu.display` (the display
 thread), `reims-vgpu.window` (a window's drawing thread), `reims-vgpu.ui` (on Linux and Windows, the
@@ -519,17 +516,16 @@ run loop and the application is macOS's.
   (`crates/reims-vgpu-window/src/native/macos/main_thread.rs`).
 - **A main thread that never runs its run loop** opens no window. What was posted to it stays
   queued, never run and never released; it holds the window at most weakly, so the release still
-  ends the window and runs its table's `destroy`.
+  ends the window.
 
-### Callback tables and their destroys
+### A table's `ctx`
 
-Each table has one `destroy`, which runs when the last closure built from it goes
-(`crates/reims-vgpu-c/src/table.rs`): for a table with functions, at the end of the object, where
-the device drops the last of its closures; for one with none, at the host's release. The create
-reads the config, its callbacks, the window config and the window's callbacks before either table
-is the library's: a `struct_size` refusal of any of the four runs neither `destroy`, and every later
-refusal runs both before it returns, the window's first. The release closes the window before it
-lets the device go, so the window table's `destroy` runs first.
+Nothing tells the host that a table's last callback has run. The graphics device's threads end
+after its release has returned, but for the process's last device, whose release waits for them at
+most 5 s, and a window's callback already running as the release closes the window goes on after
+it. So the host keeps the `ctx` of both tables usable to the process's exit, as QEMU does, whose
+device is not hotpluggable. The Wi-Fi device's callbacks and the Bluetooth device's end before
+their release returns.
 
 ### Blocking and re-entry
 

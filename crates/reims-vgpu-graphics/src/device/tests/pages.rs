@@ -212,92 +212,68 @@ fn a_reset_unbinds_every_doorbell_page() {
     assert_eq!(bound(&rig), vec![0; RGFX_DOORBELL_PAGES as usize]);
 }
 
-/// A host that does not map BAR 4 offers no `DOORBELL_PAGES`, so a driver's write of it takes
-/// nothing, a bind is ignored, and the queues' doorbells are the register's as before the bit,
-/// routes among them; and so for a guest that does not take what the host offers.
+/// For a guest whose driver does not take `DOORBELL_PAGES`, a bind is ignored, and the queues'
+/// doorbells are the register's as before the bit, routes among them.
 #[test]
 fn without_doorbell_pages_the_doorbells_are_the_register_s() {
-    for offered in [false, true] {
-        let taking = Arc::new(Taking::default());
-        taking.pages.store(offered, Ordering::SeqCst);
-        taking.routes_pages.store(offered, Ordering::SeqCst);
-        taking.asks.store(true, Ordering::SeqCst);
-        // Where the host offers the bit, the guest takes only DOORBELL_ASKS.
-        let taken = if offered {
-            RGFX_FEATURE_DOORBELL_ASKS
-        } else {
-            RGFX_FEATURE_DOORBELL_ASKS | RGFX_FEATURE_DOORBELL_PAGES
-        };
-        let mut rig = rig_taking(&taking, taken);
-        let offer = u64::from(rig.device.mmio_read(RGFX_REG_FEATURES_HI.into())) << 32;
-        assert_eq!(offer & RGFX_FEATURE_DOORBELL_PAGES != 0, offered);
-        let took = u64::from(rig.device.mmio_read(RGFX_REG_DRIVER_FEATURES_HI.into())) << 32;
-        assert_eq!(took, RGFX_FEATURE_DOORBELL_ASKS);
-        bind(&rig, 3, 5);
-        assert_eq!(bound(&rig), vec![0; RGFX_DOORBELL_PAGES as usize]);
-        make_queue(&mut rig, QUEUE);
-        #[cfg(target_os = "linux")]
-        assert_eq!(*taking.routed_at.lock(), vec![DoorbellAt::Register]);
+    let taking = Arc::new(Taking::default());
+    taking.pages.store(true, Ordering::SeqCst);
+    taking.asks.store(true, Ordering::SeqCst);
+    let mut rig = rig_taking(&taking, RGFX_FEATURE_DOORBELL_ASKS);
+    let offer = u64::from(rig.device.mmio_read(RGFX_REG_FEATURES_HI.into())) << 32;
+    assert_ne!(offer & RGFX_FEATURE_DOORBELL_PAGES, 0);
+    let took = u64::from(rig.device.mmio_read(RGFX_REG_DRIVER_FEATURES_HI.into())) << 32;
+    assert_eq!(took, RGFX_FEATURE_DOORBELL_ASKS);
+    bind(&rig, 3, 5);
+    assert_eq!(bound(&rig), vec![0; RGFX_DOORBELL_PAGES as usize]);
+    make_queue(&mut rig, QUEUE);
+    #[cfg(target_os = "linux")]
+    assert_eq!(*taking.routed_at.lock(), vec![DoorbellAt::Register]);
 
-        wait_parked(&rig);
-        publish_unrung(&rig, 0, &[command_buffer(QUEUE, 100, 1)]);
-        rig.device.mmio_write_taking(
-            RGFX_REG_DOORBELL.into(),
-            QUEUE_SUBMIT as u32 | RGFX_DOORBELL_ASKS,
-        );
-        assert_eq!(taking.answered.lock().get(&1), Some(&true));
-        assert_eq!(dropped(&rig), 0);
-    }
+    wait_parked(&rig);
+    publish_unrung(&rig, 0, &[command_buffer(QUEUE, 100, 1)]);
+    rig.device.mmio_write_taking(
+        RGFX_REG_DOORBELL.into(),
+        QUEUE_SUBMIT as u32 | RGFX_DOORBELL_ASKS,
+    );
+    assert_eq!(taking.answered.lock().get(&1), Some(&true));
+    assert_eq!(dropped(&rig), 0);
 }
 
 /// Where the guest took `DOORBELL_ASKS`, a queue whose context has a page is routed on that page,
-/// where the host routes pages, and one whose context has none on `DOORBELL`; a host that routes
-/// no page routes no queue of a context with one, whose writes come to the page's write. Its
-/// destroy drops the route.
+/// and one whose context has none on `DOORBELL`. Its destroy drops the route.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_queue_is_routed_on_its_context_s_doorbell_page() {
-    for routes_pages in [true, false] {
-        let taking = Arc::new(Taking::default());
-        taking.pages.store(true, Ordering::SeqCst);
-        taking.routes_pages.store(routes_pages, Ordering::SeqCst);
-        taking.asks.store(true, Ordering::SeqCst);
-        let mut rig = rig_taking(
-            &taking,
-            RGFX_FEATURE_DOORBELL_ASKS | RGFX_FEATURE_DOORBELL_PAGES,
-        );
-        bind(&rig, 7, 5);
-        make_queue(&mut rig, QUEUE);
-        make_other_queue(&mut rig, OTHER);
-        let expected = if routes_pages {
-            vec![DoorbellAt::Page(7), DoorbellAt::Register]
-        } else {
-            vec![DoorbellAt::Register]
-        };
-        assert_eq!(*taking.routed_at.lock(), expected);
-        let rings: Vec<u32> = taking.routes.lock().iter().map(|r| r.1).collect();
-        let expected_rings = if routes_pages {
-            vec![QUEUE_SUBMIT as u32, OTHER_SUBMIT as u32]
-        } else {
-            vec![OTHER_SUBMIT as u32]
-        };
-        assert_eq!(rings, expected_rings);
+    let taking = Arc::new(Taking::default());
+    taking.pages.store(true, Ordering::SeqCst);
+    taking.asks.store(true, Ordering::SeqCst);
+    let mut rig = rig_taking(
+        &taking,
+        RGFX_FEATURE_DOORBELL_ASKS | RGFX_FEATURE_DOORBELL_PAGES,
+    );
+    bind(&rig, 7, 5);
+    make_queue(&mut rig, QUEUE);
+    make_other_queue(&mut rig, OTHER);
+    assert_eq!(
+        *taking.routed_at.lock(),
+        [DoorbellAt::Page(7), DoorbellAt::Register]
+    );
+    let rings: Vec<u32> = taking.routes.lock().iter().map(|r| r.1).collect();
+    assert_eq!(rings, [QUEUE_SUBMIT as u32, OTHER_SUBMIT as u32]);
 
-        // A plain write at the page wakes the queue, as the route's file would.
-        publish_unrung(&rig, 0, &[command_buffer(QUEUE, 100, 1)]);
-        rig.device.doorbell_write(page_at(7), QUEUE_SUBMIT as u32);
-        assert!(
-            taking.answered.lock().is_empty(),
-            "a plain write was answered"
-        );
-        assert_eq!(queue_events(&rig, 2).len(), 2);
+    // A plain write at the page wakes the queue, as the route's file would.
+    publish_unrung(&rig, 0, &[command_buffer(QUEUE, 100, 1)]);
+    rig.device.doorbell_write(page_at(7), QUEUE_SUBMIT as u32);
+    assert!(
+        taking.answered.lock().is_empty(),
+        "a plain write was answered"
+    );
+    assert_eq!(queue_events(&rig, 2).len(), 2);
 
-        rig.send(object_message(RGFX_CMD_OBJECT_DESTROY, QUEUE));
-        if routes_pages {
-            let route = taking.routes.lock()[0].0;
-            assert!(eventually(|| taking.unrouted.lock().contains(&route)));
-        }
-    }
+    rig.send(object_message(RGFX_CMD_OBJECT_DESTROY, QUEUE));
+    let route = taking.routes.lock()[0].0;
+    assert!(eventually(|| taking.unrouted.lock().contains(&route)));
 }
 
 /// A page bound to another context while a queue of its old context is routed on it drops that
@@ -309,7 +285,6 @@ fn a_queue_is_routed_on_its_context_s_doorbell_page() {
 fn a_page_bound_again_drops_the_routes_of_its_old_context() {
     let taking = Arc::new(Taking::default());
     taking.pages.store(true, Ordering::SeqCst);
-    taking.routes_pages.store(true, Ordering::SeqCst);
     taking.asks.store(true, Ordering::SeqCst);
     let mut rig = rig_taking(
         &taking,

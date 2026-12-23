@@ -35,11 +35,10 @@
 //!   it was held. Neither call asks the person for a permission.
 //! - **The wheel** over the image, once the guest has a mode, after the pointer's position where
 //!   it moved: a window that is not key gets no moves, and the guest scrolls where the host's
-//!   pointer is. Where the host takes smooth scrolling, each event goes with its phases, and a
-//!   gesture that began over the image goes to its end, momentum included ([`crate::scroll`]);
-//!   else the guest gets wheel notches. Where the guest's own devices take scrolling
-//!   ([`crate::PointerMotion::scrolled`]), each event goes to them instead, a precise device's
-//!   (a trackpad's, momentum included) with its distance in points.
+//!   pointer is. Each event goes with its phases and its notches, and a gesture that began over
+//!   the image goes to its end, momentum included ([`crate::scroll`]). Where the guest's own
+//!   devices take scrolling ([`crate::PointerMotion::scrolled`]), each event goes to them
+//!   instead, a precise device's (a trackpad's, momentum included) with its distance in points.
 //! - **Keys** by position ([`crate::keymap`]), one down and one up each: the host's repeats are
 //!   dropped, since the guest repeats a held key itself. A key, or a click sent to the guest,
 //!   that AppKit reports with a modifier the window did not see change (one pressed before the
@@ -74,7 +73,7 @@ use reims_vgpu_vulkan::os::msg;
 
 use crate::beyond::Hold;
 use crate::config::{GuestScroll, MomentumPhase, ScrollEvent, ScrollPhase};
-use crate::geometry::{self, Rect};
+use crate::geometry;
 use crate::grab::{self, Grab, HostOs};
 use crate::handle::Window;
 use crate::input::{self, At, Guest, ToHost};
@@ -232,9 +231,10 @@ impl InputLogic {
         }
     }
 
-    /// The wheel or a trackpad scrolled: as smooth scrolling when `smooth` (the host takes
-    /// it), else as notches.
-    fn scrolled(&mut self, input: ScrollInput, smooth: bool, cx: &ViewContext) {
+    /// The wheel or a trackpad scrolled: the event goes where [`Gesture::route`] sends it, after
+    /// the pointer's position where the pointer is over the image, with its notches. An event of
+    /// no phase, no distance and no notch is not sent.
+    fn scrolled(&mut self, input: ScrollInput, cx: &ViewContext) {
         if self.guest.game.is_on() && !input.precise {
             // A mouse's wheel, while the pointer drives the guest's mouse: its notches go there.
             let (dy, _dx) = self.scroll.feed(input);
@@ -244,28 +244,28 @@ impl InputLogic {
             }
         }
         let over = cx.at.over_image();
-        if smooth {
-            self.scrolled_smoothly(input, cx.at.point, over, cx.at.image);
+        if !(self.gesture).route(input.phase, input.momentum, cx.at.point, over.is_some()) {
             return;
         }
-        let Some((point, mode)) = over else {
-            return;
+        let (dy, dx) = scroll::smooth(input);
+        let event = ScrollEvent {
+            dy,
+            dx,
+            phase: input.phase,
+            momentum: input.momentum,
+            notches: self.scroll.feed(input),
         };
-        let (dy, dx) = self.scroll.feed(input);
+        if event == ScrollEvent::default() {
+            return;
+        }
         // Gone past the edge, the guest's cursor is where the desktop has it: the pointer stays.
-        let away = self.guest.is_away();
-        if self.guest_scrolls((dy, dx), input) {
-            if !away {
-                self.guest.place(point, cx.at.image, mode);
-            }
-        } else if dy != 0 || dx != 0 {
-            if !away {
-                self.guest.place(point, cx.at.image, mode);
-            }
-            self.guest.out.push(ToHost::Scroll(ScrollEvent {
-                notches: (dy, dx),
-                ..ScrollEvent::default()
-            }));
+        if let Some((point, mode)) = over
+            && !self.guest.is_away()
+        {
+            self.guest.place(point, cx.at.image, mode);
+        }
+        if !self.guest_scrolls(event.notches, input) {
+            self.guest.out.push(ToHost::Scroll(event));
         }
     }
 
@@ -296,43 +296,6 @@ impl InputLogic {
     fn end_glide(&self) {
         if let Some(motion) = &self.guest.motion {
             motion.end_glide();
-        }
-    }
-
-    /// Smooth scrolling: the event goes where [`Gesture::route`] sends it, the pointer at `at`,
-    /// after the pointer's position where the pointer is over the image (`over`: where, in which
-    /// mode), with its notches. An event of no phase, no distance and no notch is not sent.
-    fn scrolled_smoothly(
-        &mut self,
-        input: ScrollInput,
-        at: Option<(f64, f64)>,
-        over: Option<((f64, f64), (u16, u16))>,
-        image: Rect,
-    ) {
-        if !self
-            .gesture
-            .route(input.phase, input.momentum, at, over.is_some())
-        {
-            return;
-        }
-        let (dy, dx) = scroll::smooth(input);
-        let event = ScrollEvent {
-            dy,
-            dx,
-            phase: input.phase,
-            momentum: input.momentum,
-            notches: self.scroll.feed(input),
-        };
-        if event == ScrollEvent::default() {
-            return;
-        }
-        if let Some((point, mode)) = over
-            && !self.guest.is_away()
-        {
-            self.guest.place(point, image, mode);
-        }
-        if !self.guest_scrolls(event.notches, input) {
-            self.guest.out.push(ToHost::Scroll(event));
         }
     }
 
@@ -661,14 +624,9 @@ impl InputState {
         }
     }
 
-    /// The wheel or a trackpad scrolled (`scrollWheel:`): smoothly where the host's callbacks
-    /// take it.
+    /// The wheel or a trackpad scrolled (`scrollWheel:`).
     pub(crate) fn scroll_wheel(&mut self, event: &NSEvent, cx: &ViewContext) {
-        let smooth = self
-            .window
-            .callbacks()
-            .is_some_and(|callbacks| callbacks.scroll.is_some());
-        self.logic.scrolled(scroll_input(event), smooth, cx);
+        self.logic.scrolled(scroll_input(event), cx);
         self.finish();
     }
 
@@ -760,6 +718,7 @@ mod tests {
     };
     use crate::game::SETTLE_NS;
     use crate::game::tests::Mouse;
+    use crate::geometry::Rect;
     use crate::input::PointerAt;
     use crate::input::tests::RightOfIt;
 
@@ -824,7 +783,7 @@ mod tests {
         })
     }
 
-    /// A wheel's notches, up and left, for a host that takes no smooth scrolling.
+    /// A wheel's notches, up and left, of an event that gives no distance.
     fn notched(dy: i32, dx: i32) -> ToHost {
         ToHost::Scroll(ScrollEvent {
             notches: (dy, dx),
@@ -971,10 +930,10 @@ mod tests {
             ..ScrollInput::default()
         };
         let mut logic = InputLogic::new(false);
-        logic.scrolled(wheel, false, &at((580.0, 350.0)));
-        logic.scrolled(wheel, false, &at((580.0, 350.0)));
-        logic.scrolled(wheel, false, &at((20.0, 350.0)));
-        logic.scrolled(ScrollInput::default(), false, &at((600.0, 350.0)));
+        logic.scrolled(wheel, &at((580.0, 350.0)));
+        logic.scrolled(wheel, &at((580.0, 350.0)));
+        logic.scrolled(wheel, &at((20.0, 350.0)));
+        logic.scrolled(ScrollInput::default(), &at((600.0, 350.0)));
         assert_eq!(
             sent(&mut logic),
             vec![pointer(960, 600, 0), notched(2, 0), notched(2, 0),]
@@ -1037,16 +996,15 @@ mod tests {
             lines: (0, -1),
             ..ScrollInput::default()
         };
-        logic.scrolled(wheel, false, &at((600.0, 350.0)));
+        logic.scrolled(wheel, &at((600.0, 350.0)));
         assert_eq!(mouse.take(), vec![((0, 0), -1, 0)]);
         assert_eq!(sent(&mut logic), vec![]);
     }
 
     /// Where the guest's own devices take scrolling, each event goes to them and the host hears
-    /// none of it, after the pointer's position, with the host's smooth scrolling and without: a
-    /// notched wheel's as its notches, which glide, a precise device's with its points and its
-    /// phases, the momentum after a gesture (a Mac's coasting) included, up and left in the
-    /// device's own direction
+    /// none of it, after the pointer's position: a notched wheel's as its notches, which glide, a
+    /// precise device's with its points and its phases, the momentum after a gesture (a Mac's
+    /// coasting) included, up and left in the device's own direction
     #[test]
     fn the_guest_s_own_devices_take_scrolling_where_they_scroll() {
         use MomentumPhase as M;
@@ -1055,45 +1013,37 @@ mod tests {
             lines: (-1, 2),
             ..ScrollInput::default()
         };
-        for smooth in [false, true] {
-            let mouse = Arc::new(Mouse::scrolling());
-            let mut logic = InputLogic::new(false);
-            logic.guest =
-                Guest::with_links(None, Some(Arc::clone(&mouse) as Arc<dyn PointerMotion>));
-            let over = at((580.0, 350.0));
-            logic.scrolled(wheel, smooth, &over);
-            logic.scrolled(swipe(6.0, P::Began, M::None), smooth, &over);
-            logic.scrolled(swipe(0.0, P::Ended, M::None), smooth, &over);
-            logic.scrolled(swipe(-2.5, P::None, M::Began), smooth, &over);
-            assert_eq!(
-                sent(&mut logic),
-                vec![pointer(960, 600, 0)],
-                "smooth {smooth}"
-            );
-            let fine = |up, phase, momentum| GuestScroll {
-                delta: (up, 0),
-                precise: true,
-                glide: false,
-                phase,
-                momentum,
-                coast: false,
-            };
-            let turned = GuestScroll {
-                delta: (2, -1),
-                glide: true,
-                ..GuestScroll::default()
-            };
-            assert_eq!(
-                mouse.take_scrolled(),
-                vec![
-                    turned,
-                    fine(1536, P::Began, M::None),
-                    fine(0, P::Ended, M::None),
-                    fine(-640, P::None, M::Began),
-                ],
-                "smooth {smooth}"
-            );
-        }
+        let mouse = Arc::new(Mouse::scrolling());
+        let mut logic = InputLogic::new(false);
+        logic.guest = Guest::with_links(None, Some(Arc::clone(&mouse) as Arc<dyn PointerMotion>));
+        let over = at((580.0, 350.0));
+        logic.scrolled(wheel, &over);
+        logic.scrolled(swipe(6.0, P::Began, M::None), &over);
+        logic.scrolled(swipe(0.0, P::Ended, M::None), &over);
+        logic.scrolled(swipe(-2.5, P::None, M::Began), &over);
+        assert_eq!(sent(&mut logic), vec![pointer(960, 600, 0)]);
+        let fine = |up, phase, momentum| GuestScroll {
+            delta: (up, 0),
+            precise: true,
+            glide: false,
+            phase,
+            momentum,
+            coast: false,
+        };
+        let turned = GuestScroll {
+            delta: (2, -1),
+            glide: true,
+            ..GuestScroll::default()
+        };
+        assert_eq!(
+            mouse.take_scrolled(),
+            vec![
+                turned,
+                fine(1536, P::Began, M::None),
+                fine(0, P::Ended, M::None),
+                fine(-640, P::None, M::Began),
+            ]
+        );
     }
 
     /// Smooth scrolling sends each event of a gesture begun over the image with its phases,
@@ -1105,12 +1055,12 @@ mod tests {
         let mut logic = InputLogic::new(false);
         let over = at((580.0, 350.0));
         let off = at((20.0, 350.0));
-        logic.scrolled(swipe(0.0, P::MayBegin, M::None), true, &over);
-        logic.scrolled(swipe(6.0, P::Began, M::None), true, &over);
-        logic.scrolled(swipe(2.5, P::Changed, M::None), true, &off);
-        logic.scrolled(swipe(0.0, P::Ended, M::None), true, &off);
-        logic.scrolled(swipe(4.0, P::None, M::Began), true, &off);
-        logic.scrolled(swipe(0.0, P::None, M::Ended), true, &over);
+        logic.scrolled(swipe(0.0, P::MayBegin, M::None), &over);
+        logic.scrolled(swipe(6.0, P::Began, M::None), &over);
+        logic.scrolled(swipe(2.5, P::Changed, M::None), &off);
+        logic.scrolled(swipe(0.0, P::Ended, M::None), &off);
+        logic.scrolled(swipe(4.0, P::None, M::Began), &off);
+        logic.scrolled(swipe(0.0, P::None, M::Ended), &over);
         let scroll = |dy, phase, momentum, notches| {
             ToHost::Scroll(ScrollEvent {
                 dy,
@@ -1134,9 +1084,9 @@ mod tests {
         );
         // Its notches count as the wheel's do: one per 40 points, afresh at each Began.
         for (dy, phase) in [(30.0, P::Began), (30.0, P::Changed), (90.0, P::Changed)] {
-            logic.scrolled(swipe(dy, phase, M::None), true, &over);
+            logic.scrolled(swipe(dy, phase, M::None), &over);
         }
-        logic.scrolled(swipe(0.0, P::Ended, M::None), true, &over);
+        logic.scrolled(swipe(0.0, P::Ended, M::None), &over);
         assert_eq!(
             sent(&mut logic),
             vec![
@@ -1148,18 +1098,18 @@ mod tests {
         );
         // A gesture begun off the image is not sent, wherever it goes; a wheel's lines over the
         // image are, at 10 points each, and one of no distance is not.
-        logic.scrolled(swipe(0.0, P::MayBegin, M::None), true, &off);
-        logic.scrolled(swipe(6.0, P::Began, M::None), true, &off);
-        logic.scrolled(swipe(2.0, P::Changed, M::None), true, &over);
-        logic.scrolled(swipe(0.0, P::Ended, M::None), true, &over);
+        logic.scrolled(swipe(0.0, P::MayBegin, M::None), &off);
+        logic.scrolled(swipe(6.0, P::Began, M::None), &off);
+        logic.scrolled(swipe(2.0, P::Changed, M::None), &over);
+        logic.scrolled(swipe(0.0, P::Ended, M::None), &over);
         let wheel = ScrollInput {
             delta: (0.0, 1.5),
             lines: (0, 1),
             ..ScrollInput::default()
         };
-        logic.scrolled(wheel, true, &over);
-        logic.scrolled(ScrollInput::default(), true, &over);
-        logic.scrolled(wheel, true, &off);
+        logic.scrolled(wheel, &over);
+        logic.scrolled(ScrollInput::default(), &over);
+        logic.scrolled(wheel, &off);
         assert_eq!(sent(&mut logic), vec![scroll(3840, P::None, M::None, 1)]);
     }
 

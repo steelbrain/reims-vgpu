@@ -99,7 +99,7 @@ pub use close::{title_note, vm_disk_full, vm_failed, vm_resetting, vm_saving};
 pub use config::{
     BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, CloseFn, GuestScroll,
     KeyFn, Landed, MomentumPhase, PointerBeyond, PointerFn, PointerMotion, ResumeFn, ScrollEvent,
-    ScrollFn, ScrollPhase, WheelFn, WindowCallbacks, WindowConfig,
+    ScrollFn, ScrollPhase, WindowCallbacks, WindowConfig,
 };
 pub use handle::{DrawnCursor, DrawnOverlay, FrameSink, Glyph, ImagePlace, PixelRect, Window};
 pub use keys::{guest_resumed, guest_started};

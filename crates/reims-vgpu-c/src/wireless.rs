@@ -10,7 +10,7 @@ use reims_vgpu_wireless::identity::{self, Identity};
 use reims_vgpu_wireless::{Bar, Config, Device, Host};
 
 use crate::status::{RVG_ERR_INVALID_ARGUMENT, RVG_OK, RvgStatus};
-use crate::table::{RvgDestroyFn, Table, WithTable};
+use crate::table::Ctx;
 use crate::{ffi, handle, null_handle, sized};
 
 /// The PCI vendor ID the Wi-Fi device presents; the host gives its device ID
@@ -112,10 +112,9 @@ pub type RvgWirelessSetInterruptFn =
 pub struct RvgWirelessCallbacks {
     /// sizeof(RvgWirelessCallbacks) as the host was compiled.
     pub struct_size: u32,
-    /// The host's own pointer, which every callback, destroy's included, gets as its `ctx`.
+    /// The host's own pointer, which every callback gets as its `ctx`: none comes once the
+    /// device's release has returned.
     pub ctx: *mut c_void,
-    /// Runs once at the device's release, after its last callback.
-    pub destroy: RvgDestroyFn,
     /// Reads guest memory as the device's DMA (RvgWirelessDmaReadFn); required.
     pub dma_read: RvgWirelessDmaReadFn,
     /// Writes guest memory as the device's DMA (RvgWirelessDmaWriteFn); required.
@@ -156,12 +155,12 @@ unsafe impl sized::HostStruct for RvgWirelessDeviceConfig {}
 
 /// The Wi-Fi device.
 pub struct RvgWirelessDevice {
-    device: WithTable<Device>,
+    device: Device,
 }
 
 /// The host's callbacks, as the device's [`Host`].
 struct Callbacks {
-    table: std::sync::Arc<Table>,
+    ctx: Ctx,
     dma_read: RvgWirelessDmaReadFn,
     dma_write: RvgWirelessDmaWriteFn,
     set_interrupt: RvgWirelessSetInterruptFn,
@@ -170,7 +169,7 @@ struct Callbacks {
 impl Host for Callbacks {
     fn dma_read(&self, address: u64, buf: &mut [u8]) -> bool {
         let Some(f) = self.dma_read else { return false };
-        let (ctx, p, n) = (self.table.ctx(), buf.as_mut_ptr(), buf.len());
+        let (ctx, p, n) = (self.ctx.get(), buf.as_mut_ptr(), buf.len());
         // SAFETY: the host's function over its ctx, given `n` writable bytes at `p`.
         ffi::host_call("dma_read", || unsafe { f(ctx, address, p, n) })
     }
@@ -179,14 +178,14 @@ impl Host for Callbacks {
         let Some(f) = self.dma_write else {
             return false;
         };
-        let (ctx, p, n) = (self.table.ctx(), data.as_ptr(), data.len());
+        let (ctx, p, n) = (self.ctx.get(), data.as_ptr(), data.len());
         // SAFETY: the host's function over its ctx, given `n` readable bytes at `p`.
         ffi::host_call("dma_write", || unsafe { f(ctx, address, p, n) })
     }
 
     fn set_interrupt(&self, asserted: bool) {
         if let Some(f) = self.set_interrupt {
-            let ctx = self.table.ctx();
+            let ctx = self.ctx.get();
             // SAFETY: the host's function over its ctx.
             ffi::host_call("set_interrupt", || unsafe { f(ctx, asserted) });
         }
@@ -212,11 +211,9 @@ fn bar(bar: u32) -> Option<Bar> {
     }
 }
 
-/// A new Wi-Fi device, as the chip comes out of reset. Its config and table are read before the
-/// table is the library's: a struct_size refusal runs no destroy, and a later refusal runs it.
-/// Refusals: RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, no dma_read or dma_write, a
-/// PCI device ID or chip number of 0, a chip revision past 15, a multicast MAC or one of all
-/// zeros). Calls back: never, but a refusal's destroy.
+/// A new Wi-Fi device, as the chip comes out of reset. Refusals: RVG_ERR_INVALID_ARGUMENT (no
+/// config or out-pointer, no dma_read or dma_write, a PCI device ID or chip number of 0, a chip
+/// revision past 15, a multicast MAC or one of all zeros). Calls back: never.
 ///
 /// # Safety
 /// `config` is NULL or a live config; `device` is NULL or writable.
@@ -250,7 +247,6 @@ unsafe fn create(
         Ok(t) => t,
         Err(s) => return s,
     };
-    let table = Table::new(callbacks.ctx, callbacks.destroy);
     if device.is_null()
         || callbacks.dma_read.is_none()
         || callbacks.dma_write.is_none()
@@ -260,7 +256,6 @@ unsafe fn create(
         || c.mac == [0; 6]
         || c.mac[0] & 1 != 0
     {
-        table.end();
         return RVG_ERR_INVALID_ARGUMENT;
     }
     reims_vgpu_vulkan::core::logging::init();
@@ -275,21 +270,20 @@ unsafe fn create(
         mac: c.mac,
     };
     let host = Callbacks {
-        table: table.clone(),
+        ctx: Ctx::new(callbacks.ctx),
         dma_read: callbacks.dma_read,
         dma_write: callbacks.dma_write,
         set_interrupt: callbacks.set_interrupt,
     };
     let made = RvgWirelessDevice {
-        device: WithTable::new(Device::new(config, Box::new(host)), table),
+        device: Device::new(config, Box::new(host)),
     };
     // SAFETY: the caller's contract: `device` is writable.
     unsafe { device.write(handle::new(made)) };
     RVG_OK
 }
 
-/// Releases the device; its table's destroy runs on the calling thread. NULL does nothing.
-/// Calls back: destroy alone.
+/// Releases the device. NULL does nothing. Calls back: never.
 ///
 /// # Safety
 /// `device` is NULL or a live Wi-Fi device handle, not used again.
@@ -397,15 +391,7 @@ pub unsafe extern "C" fn rvg_wireless_device_write_counts(device: *mut RvgWirele
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     use super::*;
-
-    static DESTROYS: AtomicUsize = AtomicUsize::new(0);
-
-    unsafe extern "C-unwind" fn destroy(_ctx: *mut c_void) {
-        DESTROYS.fetch_add(1, Ordering::SeqCst);
-    }
 
     unsafe extern "C-unwind" fn read(_: *mut c_void, _: u64, _: *mut u8, _: usize) -> bool {
         false
@@ -419,7 +405,6 @@ mod tests {
         RvgWirelessCallbacks {
             struct_size: sized::size_u32::<RvgWirelessCallbacks>(),
             ctx: std::ptr::null_mut(),
-            destroy: Some(destroy),
             dma_read: Some(read),
             dma_write: Some(write),
             set_interrupt: None,
@@ -439,13 +424,12 @@ mod tests {
         }
     }
 
-    /// A device answers its chip's number through BAR 0, and its release runs the destroy once
+    /// A device answers its chip's number through BAR 0, and a release of NULL does nothing
     #[test]
     fn create_read_release() {
         let cb = callbacks();
         let c = config(&cb);
         let mut d = std::ptr::null_mut();
-        let before = DESTROYS.load(Ordering::SeqCst);
         // SAFETY: a live config and a writable out-pointer.
         assert_eq!(unsafe { rvg_wireless_device_create(&c, &mut d) }, RVG_OK);
         // SAFETY: `d` is live until its release.
@@ -460,24 +444,20 @@ mod tests {
             rvg_wireless_device_release(d);
             rvg_wireless_device_release(std::ptr::null_mut());
         }
-        assert_eq!(DESTROYS.load(Ordering::SeqCst), before + 1);
     }
 
-    /// A config without DMA, or with an ID of 0, is refused and its table's destroy runs; a
-    /// struct size past the library's with non-zero bytes is unsupported
+    /// A config without DMA, with an ID of 0 or of another size than the library's is refused
     #[test]
     fn refusals() {
         let mut cb = callbacks();
         cb.dma_write = None;
         let c = config(&cb);
         let mut d = std::ptr::null_mut();
-        let before = DESTROYS.load(Ordering::SeqCst);
         // SAFETY: a live config and a writable out-pointer.
         assert_eq!(
             unsafe { rvg_wireless_device_create(&c, &mut d) },
             RVG_ERR_INVALID_ARGUMENT
         );
-        assert_eq!(DESTROYS.load(Ordering::SeqCst), before + 1);
         let cb = callbacks();
         let mut c = config(&cb);
         c.chip_id = 0;
