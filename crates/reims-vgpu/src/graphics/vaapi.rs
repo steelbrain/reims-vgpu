@@ -149,7 +149,7 @@ use reims_vgpu_video::core::backend::{
 use reims_vgpu_video::core::device_memory::{
     DeviceImports, DmaBufError, MemoryIdentity, MemoryLife, SurfaceDmaBuf,
 };
-use reims_vgpu_video::core::device_memory::{DeviceMemory, GuestTarget};
+use reims_vgpu_video::core::device_memory::{self, DeviceMemory, GuestTarget};
 #[cfg(unix)]
 use reims_vgpu_video::core::device_wait::KeptMark;
 use reims_vgpu_video::core::fourcc::FourCc;
@@ -198,6 +198,7 @@ use super::video_host::{
 };
 #[cfg(unix)]
 use super::video_pass::{Pipeline, exportable};
+use super::vt::surface_view;
 
 mod encode;
 #[cfg(unix)]
@@ -1750,60 +1751,27 @@ impl<P: Platform> VaGuestDecoder<P> {
             }
         };
         Self::copied_by_cpu(&declined);
+        let [luma, chroma] = (GuestTarget::of_copies(&output.layout, output.memory))
+            .map_err(VideoError::Unsupported)?
+            .planes();
         let back = frame.read_back().map_err(video_error)?;
-        let view = (output.memory.host_view())
-            .map_err(|error| VideoError::Malfunction(error.to_string()))?;
-        let sample = match frame.bit_depth() {
-            8 => 1,
-            _ => 2,
-        };
-        let [luma, chroma] = output.layout.planes[..] else {
-            return Err(VideoError::Unsupported(format!(
-                "a surface of {} planes",
-                output.layout.planes.len()
-            )));
-        };
-        // Each plane's bytes from its first row's first to its last row's last: luma's samples,
-        // chroma's pairs of them.
-        let extent = |plane: &PlaneLayout, per_column: usize| -> Option<(usize, usize, usize)> {
-            let row_bytes = usize::try_from(plane.width).ok()?.checked_mul(per_column)?;
-            let rows = usize::try_from(plane.height).ok()?;
-            let len =
-                (plane.bytes_per_row.checked_mul(rows.checked_sub(1)?))?.checked_add(row_bytes)?;
-            Some((view.offset.checked_add(plane.offset)?, len, row_bytes))
-        };
-        let (Some((y_at, y_len, y_row)), Some((uv_at, uv_len, uv_row))) =
-            (extent(&luma, sample), extent(&chroma, 2 * sample))
-        else {
-            return Err(VideoError::Unsupported("a plane of no rows".to_owned()));
-        };
-        let in_order = (y_at.checked_add(y_len)).is_some_and(|end| end <= uv_at)
-            && (uv_at.checked_add(uv_len)).is_some_and(|end| end <= view.size);
-        if !in_order {
-            return Err(VideoError::Unsupported(
-                "planes out of order or past the surface".to_owned(),
-            ));
-        }
+        let view = surface_view(output.memory)?;
+        let length = output.memory.length();
         // SAFETY: the view's `size` bytes from `first` are the host's mapping of the surface's
-        // pages, which `view.hold` keeps mapped until it drops after the copy; the guest's kext
-        // holds the surface lent, its pages wired, until the host's `rels`, sent once this
-        // returns. Luma's bytes end before chroma's begin, both inside the view (checked above).
-        let all = unsafe { std::slice::from_raw_parts_mut(view.first.as_ptr(), view.size) };
-        let (before, rest) = all.split_at_mut(uv_at);
-        let y = &mut before[y_at..y_at + y_len];
-        let uv = &mut rest[..uv_len];
-        let y = PlaneRows {
-            bytes: y,
-            bytes_per_row: luma.bytes_per_row,
-            rows: luma.height.to_usize(),
-            row_bytes: y_row,
+        // pages, which `view.hold` keeps mapped until it drops after the copy, and the surface's
+        // `length` bytes from `offset` lie inside them ([`surface_view`]); the guest's kext holds
+        // the surface lent, its pages wired, until the host's `rels`, sent once this returns.
+        let surface =
+            unsafe { std::slice::from_raw_parts_mut(view.first.as_ptr().add(view.offset), length) };
+        // Luma's rows end before chroma's begin, and chroma's inside the surface (`of_copies`).
+        let (before, uv) = surface.split_at_mut(chroma.offset);
+        let rows = |bytes, plane: device_memory::TargetPlane| PlaneRows {
+            bytes,
+            bytes_per_row: plane.bytes_per_row,
+            rows: plane.rows.to_usize(),
+            row_bytes: plane.row_bytes,
         };
-        let uv = PlaneRows {
-            bytes: uv,
-            bytes_per_row: chroma.bytes_per_row,
-            rows: chroma.height.to_usize(),
-            row_bytes: uv_row,
-        };
+        let (y, uv) = (rows(&mut before[luma.offset..], luma), rows(uv, chroma));
         if frame.is_packed() {
             back.copy_packed_into(y, uv).map_err(video_error)?;
             reims_vgpu_vulkan::answer::count_kind(CONVERTED_CODE);

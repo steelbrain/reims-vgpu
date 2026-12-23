@@ -1493,6 +1493,141 @@ fn a_picture_written_into_a_dma_buf_caches_surface_by_video_processing_is_the_cp
     });
 }
 
+/// A VideoToolbox decoder's 4:2:0 picture that the driver writes no surface with, its memory making
+/// no dma-buf, and the GPU copies none of, is copied by the CPU: each stream's pictures at 8 and 10
+/// bits lie in the guest's surface as their read back does in planes laid by hand, whole, and every
+/// second one narrowed to a region of an odd width and height, and every byte outside the rows'
+/// samples is left as it was. The planes are laid as tight as they go: chroma soon after luma's
+/// last sample, and the surface ending with chroma's, before the last row's pitch does. Run on the
+/// VA-API host over the conformance suite's streams (`RVG_VA_STREAMS`).
+#[test]
+#[ignore = "needs a VA-API GPU and the conformance suite's streams: run on the VA-API host"]
+fn a_guest_decoders_picture_copied_by_the_cpu_lies_in_its_planes() {
+    use reims_vgpu_video::codec::{h264, hevc};
+    use reims_vgpu_video::core::device_memory::MemoryLife;
+    use reims_vgpu_video::core::test_memory::{Pages, PagesMemory};
+    use reims_vgpu_vulkan::RtPlatform;
+
+    let (streams, marks) = (va_streams(), va_marks());
+    let platform = crate::rt_test_end::platform();
+    crate::entry::run(|| {
+        let device = platform.system_default_device().expect("an rt device");
+        crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::VaApi);
+        let gpu = device.host_gpu();
+        let node = reims_vgpu_vulkan::host_gpus::render_node_at(gpu.render, gpu.pci);
+        let node = node.expect("a render node");
+        let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
+        let display = Display::open(&node, runtime).expect("a VA display on the device's GPU");
+        // Whole pictures and regions landed, by depth.
+        let mut landed = std::collections::BTreeMap::<(u32, bool), usize>::new();
+        for stream in &streams {
+            let name = stream.file_name().expect("a name").to_string_lossy();
+            if marks.is_range_extensions(&name) {
+                continue;
+            }
+            let file = std::fs::read(stream).expect("a stream");
+            let is_hevc = name.ends_with(".265");
+            let units = if is_hevc {
+                hevc::nal::access_units(&file)
+            } else {
+                h264::nal::access_units(&file)
+            };
+            let decoder = || {
+                VaStream::new(if is_hevc {
+                    Codec::Hevc(HevcDecoder::new_annex_b(&display))
+                } else {
+                    Codec::H264(H264Decoder::new_annex_b(&display))
+                })
+            };
+            let mut reference = decoder();
+            let mut guest = VaGuestDecoder::<RtPlatform> {
+                stream: decoder(),
+                imports: Arc::new(GuestWrites::new(&display)),
+                copier: Err("none in this test".to_owned()),
+                gathers: Err("none in this test".to_owned()),
+            };
+            let mut pictures = 0;
+            for unit in &units {
+                if pictures == PICTURES {
+                    break;
+                }
+                // A unit of no picture, or one the decoder refuses, lands nothing.
+                let frames = reference.frames(unit, None).unwrap_or_default();
+                let Some(mut frame) = one_picture(frames).expect("one picture") else {
+                    let _ = guest.stream.frames(unit, None);
+                    continue;
+                };
+                let (format, sample) = match frame.bit_depth() {
+                    8 => (*b"420v", 1),
+                    _ => (*b"x420", 2),
+                };
+                let region = (pictures % 2 == 1).then(|| {
+                    let region = [0, 0, frame.width() - 1, frame.height() - 1];
+                    (frame.crop_within(0, 0, region[2], region[3])).expect("a region");
+                    region
+                });
+                let (width, height) = (u64::from(frame.width()), u64::from(frame.height()));
+                let (pairs, chroma_rows) = (width.div_ceil(2), height.div_ceil(2));
+                let (luma_row, chroma_row) = (width * sample, 2 * pairs * sample);
+                let pitch = chroma_row.next_multiple_of(64) + 64;
+                let luma_at = 32;
+                let chroma_at =
+                    (luma_at + pitch * (height - 1) + luma_row).next_multiple_of(2 * sample);
+                let len = usize_of(chroma_at + pitch * (chroma_rows - 1) + chroma_row);
+                let plane = |at: u64, width: u64, height: u64| PlaneLayout {
+                    offset: usize_of(at),
+                    bytes_per_row: usize_of(pitch),
+                    width: u32::try_from(width).expect("columns"),
+                    height: u32::try_from(height).expect("rows"),
+                };
+                let memory = PagesMemory {
+                    life: MemoryLife::new(),
+                    pages: Pages::new(len),
+                };
+                memory.pages.fill(UNTOUCHED);
+                let output = GuestOutput {
+                    layout: SurfaceLayout {
+                        pixel_format: FourCc::new(format),
+                        width: frame.width(),
+                        height: frame.height(),
+                        planes: vec![
+                            plane(luma_at, width, height),
+                            plane(chroma_at, pairs, chroma_rows),
+                        ],
+                        bytes_per_row: 0,
+                    },
+                    memory: &memory,
+                    buffer: None,
+                    buffer_on_ask: None,
+                };
+                let at = format!("{name}: picture {pictures}, {width}x{height}");
+                let decoded = guest.land(&[], unit, &output, region);
+                assert!(
+                    matches!(decoded, Ok(Decoded::Landed(LandedBy::Cpu))),
+                    "{at}: {decoded:?}"
+                );
+                let mut expected = vec![UNTOUCHED; len];
+                let (y, uv) = expected.split_at_mut(usize_of(chroma_at));
+                (frame.read_back().expect("the read back"))
+                    .copy_into(
+                        plane_rows(&mut y[usize_of(luma_at)..], pitch, height, luma_row),
+                        plane_rows(uv, pitch, chroma_rows, chroma_row),
+                    )
+                    .expect("the CPU's copy");
+                let bytes = memory.pages.bytes();
+                let first = bytes.iter().zip(&expected).position(|(a, b)| a != b);
+                assert_eq!(first, None, "{at}: the first byte off");
+                *(landed.entry((frame.bit_depth(), region.is_some())).or_default()) += 1;
+                pictures += 1;
+            }
+        }
+        eprintln!("landed by the CPU, by depth and whether a region: {landed:?}");
+        for kind in [(8, false), (8, true), (10, false), (10, true)] {
+            assert!(landed.contains_key(&kind), "none of {kind:?}: {landed:?}");
+        }
+    });
+}
+
 /// The pictures of each stream the tests of writes into caches write.
 pub(super) const PICTURES: usize = 4;
 
