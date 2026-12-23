@@ -88,8 +88,7 @@
 //! - nothing its queue committed is incomplete but one part of the buffer's own at the most
 //!   (`work_holds_pass`): behind other work the GPU has work already, and a cut would only add to
 //!   it; behind one part the next waits ready for the GPU, which else goes idle from that part's
-//!   end until the walk sees its completion and cuts again. Such a part is committed unmarked, as
-//!   one cut behind work at an encoder's end;
+//!   end until the walk sees its completion and cuts again;
 //! - the part was walked [`PASS_CUT_LEAST`] at least, and [`PASS_CUT_TIMES`] times what the cut's
 //!   store and load of the attachments, and its resolve of them, cost ([`pass_cut_least`]);
 //! - the ops left in the buffer, at the pass's own rate of time to bytes so far ([`walk_left`]),
@@ -108,7 +107,7 @@
 //! its bindings and state, its fences (a fence the pass updates is updated in the last piece alone,
 //! and one it waited for is waited for in each) and its visibility results. Each cut is counted
 //! ([`PASS_CUTS`](super::cmdbuf::PASS_CUTS)), and each pass a cut was due in and not made, once,
-//! by its reason (`pass-cut-kept-*`, docs/degradation-codes.md).
+//! by its reason (`pass-cut-kept-*`).
 //!
 //! **How far ahead of the GPU.** Every command queue of the guest's may share one `VkQueue`
 //! (metal2vulkan's `queue_share.rs`: RADV's single graphics queue, any device with fewer queues

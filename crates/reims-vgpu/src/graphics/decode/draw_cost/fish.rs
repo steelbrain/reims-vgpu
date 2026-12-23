@@ -69,7 +69,7 @@ const LESS: u64 = 1;
 const ALWAYS: u64 = 7;
 const ONE_MINUS_SOURCE_COLOR: u64 = 3;
 /// `MTLStoreActionStoreAndMultisampleResolve`, and `MTLTextureType2DMultisample`.
-const STORE_AND_RESOLVE: u64 = 3;
+const STORE_AND_RESOLVE: u32 = 3;
 const MULTISAMPLE: u64 = 4;
 
 /// The ids: the canvas, the depth attachment, the pipeline, then the `Managed` buffers over the chunks and the meshes'
@@ -290,8 +290,8 @@ fn pass_ops(
     ops.extend(op(RGFX_OP_UPLOADS_WRITTEN, &written));
     let depth = RgfxRenderPassDepthAttachment {
         texture_obj_id: DEPTH_ID,
-        load_action: CLEAR as u32,
-        store_action: STORE as u32,
+        load_action: CLEAR,
+        store_action: STORE,
         clear_depth_bits: 1.0f64.to_bits(),
         ..RgfxRenderPassDepthAttachment::default()
     };
@@ -308,8 +308,8 @@ fn pass_ops(
         let resolved = resolved.filter(|_| n == 0);
         let color = RgfxRenderPassColorAttachment {
             texture_obj_id: texture,
-            load_action: if clear.is_some() { CLEAR } else { LOAD } as u32,
-            store_action: resolved.map_or(STORE, |_| STORE_AND_RESOLVE) as u32,
+            load_action: if clear.is_some() { CLEAR } else { LOAD },
+            store_action: resolved.map_or(STORE, |_| STORE_AND_RESOLVE),
             resolve_texture_obj_id: resolved.unwrap_or(0),
             clear_color_bits: clear.unwrap_or_default().map(f64::to_bits),
             ..RgfxRenderPassColorAttachment::default()
@@ -359,11 +359,11 @@ fn pass_ops(
 /// The `COMMAND_BUFFER` of `ops`, command buffer `cb_obj_id`.
 fn message(ops: &[u8], cb_obj_id: u64) -> Vec<u8> {
     let m = RgfxCommandBuffer {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_COMMAND_BUFFER,
-            size: u32::try_from(RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len()).unwrap(),
-            seqno: cb_obj_id,
-        },
+        header: RgfxMsgHeader::of(
+            RGFX_CMD_COMMAND_BUFFER,
+            RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len(),
+            cb_obj_id,
+        ),
         queue_obj_id: QUEUE_ID,
         cb_obj_id,
         op_bytes: ops.len() as u64,
@@ -464,11 +464,7 @@ impl<P: ApiPlatform> Fish<P> {
             let _ = tx.lock().send((m, Instant::now()));
         }));
         let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: QUEUE_ID,
             ..RgfxQueueCreate::default()
         };
@@ -491,11 +487,11 @@ impl<P: ApiPlatform> Fish<P> {
             .collect();
         for n in 0..shape.chunks() {
             let managed = RgfxManagedBufferCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_MANAGED_BUFFER_CREATE,
-                    size: size_of::<RgfxManagedBufferCreate>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_MANAGED_BUFFER_CREATE,
+                    size_of::<RgfxManagedBufferCreate>(),
+                    0,
+                ),
                 obj_id: MANAGED_CHUNK_ID + n,
                 gpu_address: 0,
                 cpu_buffer_obj_id: CHUNK_ID + n,
