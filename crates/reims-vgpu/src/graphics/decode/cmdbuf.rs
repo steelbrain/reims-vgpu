@@ -961,6 +961,10 @@ pub(super) fn ops_of<'m>(message: &'m [u8], m: &RgfxCommandBuffer) -> Option<&'m
     (u64::try_from(ops.len()).ok()? == m.op_bytes).then_some(ops)
 }
 
+/// What a buffer's begin read of its dispatches, and its count among its queue's buffers that wait
+/// for a compile ([`Begun::take_read`]).
+type ReadAhead<P> = (Option<Ahead<P>>, Option<Arc<()>>);
+
 /// A `COMMAND_BUFFER` begun ([`GraphicsDecoder::begin_command_buffer`]): its command buffer made on
 /// its queue and the device caches it uses readied, before its walk
 /// ([`GraphicsDecoder::finish_command_buffer`]).
@@ -1024,7 +1028,7 @@ pub(crate) struct Begun<P: Platform> {
     /// buffer is answered"), and its count among its queue's buffers that wait for a compile, where
     /// one of them waits for a make, or may, unread: for the caller, which hands over the one and
     /// keeps the other until its work ends.
-    read: Option<(Option<Ahead<P>>, Option<Arc<()>>)>,
+    read: Option<ReadAhead<P>>,
     /// Its stream may be cut into chunks dealt to two threads ([`Take::may_deal`]).
     may_deal: bool,
     /// The names of its work, which the platform keeps for the line of a lost device that loses
@@ -1114,7 +1118,7 @@ impl<P: Platform> Begun<P> {
 
     /// Its dispatches, where they were read before it was answered, and its count among its queue's
     /// buffers that wait for a compile, where one waits for a make, or may, unread.
-    pub(crate) fn take_read(&mut self) -> Option<(Option<Ahead<P>>, Option<Arc<()>>)> {
+    pub(crate) fn take_read(&mut self) -> Option<ReadAhead<P>> {
         self.read.take()
     }
 
