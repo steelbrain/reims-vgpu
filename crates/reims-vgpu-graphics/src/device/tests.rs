@@ -2132,7 +2132,9 @@ fn a_full_completion_ring_holds_the_commands_back() {
 
 /// The control completion ring's full spell is told to the host once, at its first post that
 /// found no room, a `VBLANK` it has no room for is dropped and told, and the post that waited is
-/// told once it goes on; a ring with room tells nothing, and each later spell is told again
+/// told once it goes on; a ring with room tells nothing, and each later spell is told again. The
+/// spell keeps when it began and how many `VBLANK`s it dropped for the log's line of its end, and
+/// is over once a post found room
 #[test]
 fn a_full_control_ring_tells_its_spell_its_waited_posts_and_its_dropped_vblanks() {
     use RingDegradation::{ControlPostWaited, ControlRingFull, VblankDropped};
@@ -2143,6 +2145,11 @@ fn a_full_control_ring_tells_its_spell_its_waited_posts_and_its_dropped_vblanks(
     rig.refresh();
     assert!(rig.event().is_some(), "a VBLANK");
     assert_eq!(*rig.degraded.lock(), []);
+    let full_since = |rig: &Rig| {
+        let shared = &rig.device.shared;
+        shared.control_full_since.load(Ordering::Relaxed)
+    };
+    assert_eq!(full_since(&rig), 0);
 
     // 24-byte answers: the 32 KiB ring holds 1365 of them.
     let count = 1400u64;
@@ -2156,8 +2163,13 @@ fn a_full_control_ring_tells_its_spell_its_waited_posts_and_its_dropped_vblanks(
     // The control thread waits for room for its answer: the spell is told, no waited post yet.
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(*rig.degraded.lock(), [ControlRingFull]);
+    let since = full_since(&rig);
+    assert!(since != 0 && since <= now_ns(), "the spell's beginning");
     rig.refresh();
     rig.refresh();
+    let dropped = &rig.device.shared.control_full_dropped;
+    assert_eq!(dropped.load(Ordering::Relaxed), 2);
+    assert_eq!(full_since(&rig), since, "one spell");
     assert_eq!(
         *rig.degraded.lock(),
         [ControlRingFull, VblankDropped, VblankDropped]
@@ -2183,6 +2195,7 @@ fn a_full_control_ring_tells_its_spell_its_waited_posts_and_its_dropped_vblanks(
     let v = RgfxVblank::read_from_bytes(&rig.event().unwrap()).unwrap();
     assert_eq!((v.header.r#type, v.count), (RGFX_EVT_VBLANK, 4));
     assert_eq!(rig.degraded.lock().len(), told.len());
+    assert_eq!(full_since(&rig), 0, "the spell is over");
 }
 
 /// A post waiting for room on ring 0's full completion ring, driven as the guest's kext drives
@@ -2227,6 +2240,8 @@ fn a_post_waiting_for_room_looks_again_at_its_poll_and_stops_at_a_reset() {
     assert!(eventually(|| full(&rig)), "the ring never filled again");
     rig.device
         .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+    let full_since = &rig.device.shared.control_full_since;
+    assert_eq!(full_since.load(Ordering::Relaxed), 0, "the reset ends it");
     (rig.produced, rig.consumed, rig.seqno) = (0, 0, 0);
     rig.start();
     let seqno = rig.send(vblank(0));

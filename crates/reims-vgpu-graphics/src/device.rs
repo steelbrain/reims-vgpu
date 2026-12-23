@@ -1337,6 +1337,11 @@ pub(crate) struct Shared {
     /// the ring held, so a full spell is told once, at its first post that found no room
     /// ([`RingDegradation::ControlRingFull`]).
     control_full: AtomicBool,
+    /// When the control completion ring's full spell began ([`now_ns`]) whose end the log has not
+    /// told yet, 0 with none: set and cleared with the ring held ([`Self::control_ring_goes_on`]).
+    control_full_since: AtomicU64,
+    /// The `VBLANK`s dropped in that spell.
+    control_full_dropped: AtomicU64,
     /// The VideoToolbox ring ([`RGFX_FEATURE_VT_RING`]), held while a host message is written
     /// into it and its `VT_RING` posted, so the `VT_RING`s go out in the order of their counts.
     /// Taken before the control completion ring's locks, never while one is held.
@@ -2709,6 +2714,8 @@ impl Device {
             room: Room::default(),
             room_poll_ns: AtomicU64::new(u64::try_from(ROOM_POLL.as_nanos()).unwrap_or(u64::MAX)),
             control_full: AtomicBool::new(false),
+            control_full_since: AtomicU64::new(0),
+            control_full_dropped: AtomicU64::new(0),
             vt_ring: Mutex::new(vt_ring),
             vt_full: AtomicBool::new(false),
             control_handed: Mutex::new(Handed::default()),
@@ -4300,6 +4307,9 @@ impl Shared {
         submit.backlog.clear();
         self.control_done.store(0, Ordering::Release);
         completion.reset(&self.region);
+        // A full spell ends here with no line of its end: the guest took nothing more.
+        self.control_full.store(false, Ordering::Relaxed);
+        self.control_full_since.store(0, Ordering::Relaxed);
         // Each display's scanout stays (the module doc): its screen is told nothing of it. Its
         // panel is on.
         let woken: Vec<bool> = (states.iter_mut())
@@ -5576,6 +5586,19 @@ impl Shared {
         self.host.ring_degraded(RingDegradation::ControlRingFull);
     }
 
+    /// A post onto the control completion ring found room again after a full spell of `full_ns`,
+    /// in which `dropped` `VBLANK`s were dropped. A guest whose kernel stood still for a while
+    /// has this line in its host's log, and one whose kernel stopped for good only the spell's
+    /// first ([`Self::control_ring_filled`]).
+    fn control_ring_goes_on(full_ns: u64, dropped: u64) {
+        log::warn!(
+            target: "reims_vgpu_graphics",
+            "the control completion ring has room again: it was full for {:.1} ms, with {dropped} \
+             VBLANKs dropped",
+            full_ns as f64 / 1e6
+        );
+    }
+
     /// How long a post waits for room before it looks again ([`ROOM_POLL`]).
     fn room_poll(&self) -> Duration {
         Duration::from_nanos(self.room_poll_ns.load(Ordering::Relaxed))
@@ -5610,9 +5633,9 @@ impl Shared {
     }
 
     /// [`Self::post`] onto the ring held as `completion`, let go of before the raise, which tells
-    /// a full spell that begins at this post only where `tells`: an answer that waits for nothing
-    /// leaves it to the control thread's post of it, so the spell's line is never written on the
-    /// platform's threads.
+    /// a full spell that begins at this post, or one that ended, only where `tells`: an answer
+    /// that waits for nothing leaves the beginning to the control thread's post of it and the end
+    /// to the next post that tells, so neither line is written on the platform's threads.
     fn post_held(
         &self,
         mut completion: MutexGuard<'_, Producer>,
@@ -5623,13 +5646,27 @@ impl Shared {
         if self.epoch.load(Ordering::Acquire) != epoch || !self.started() {
             return Post::Dropped;
         }
+        let mut full_ended = None;
         let raise = match completion.post(&self.region, message) {
             Posted::Yes { raise } => {
                 self.control_full.store(false, Ordering::Relaxed);
+                let since = self.control_full_since.load(Ordering::Relaxed);
+                if tells && since != 0 {
+                    self.control_full_since.store(0, Ordering::Relaxed);
+                    full_ended = Some((
+                        now_ns().saturating_sub(since),
+                        self.control_full_dropped.load(Ordering::Relaxed),
+                    ));
+                }
                 raise
             }
             Posted::NoRoom => {
                 let began = tells && !self.control_full.swap(true, Ordering::Relaxed);
+                // One whose end is not told yet goes on as the same.
+                if began && self.control_full_since.load(Ordering::Relaxed) == 0 {
+                    self.control_full_dropped.store(0, Ordering::Relaxed);
+                    self.control_full_since.store(now_ns(), Ordering::Relaxed);
+                }
                 drop(completion);
                 if began {
                     self.control_ring_filled(message);
@@ -5651,6 +5688,9 @@ impl Shared {
         }
         if raise {
             raise_through(&*self.host, RGFX_CONTROL_VECTOR);
+        }
+        if let Some((full_ns, dropped)) = full_ended {
+            Self::control_ring_goes_on(full_ns, dropped);
         }
         Post::Done
     }
@@ -7603,6 +7643,7 @@ impl Shared {
                 self.post_event(&sized(&event), epoch, true)
             };
             if posted == Post::NoRoom {
+                self.control_full_dropped.fetch_add(1, Ordering::Relaxed);
                 log::warn!(
                     target: "reims_vgpu_graphics",
                     "the VBLANK of refresh {count} found the control completion ring full and \
