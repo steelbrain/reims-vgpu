@@ -74,6 +74,7 @@ class RgfxTextureUploads;
 NS_ASSUME_NONNULL_BEGIN
 
 @class RgfxCmdBuffer;
+@class RgfxEncoderInfo;
 
 // --- the command queue -------------------------------------------------------
 
@@ -299,11 +300,40 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)rgfxMakesMeshPipelines;
 @end
 
+/// What the four command encoders share: the stream they write, the command buffer that made them,
+/// and the members every encoder of Metal's has (MTLCommandEncoder and its SPI).
+@interface RgfxCommandEncoder : NSObject {
+@protected
+	RgfxEncoder *_enc; // borrowed: the command buffer's encoder, or a sub-encoder's segment
+	__weak id<MTLDevice> _device;
+	// Its command buffer, held from the encoder's making until its endEncoding, as Metal's encoders
+	// hold theirs (measured on the M3 Max, an AMD 5300M and an Intel 630): `_enc` is the buffer's.
+	// `_commandBuffer` answers commandBuffer, nil from the encoder's end.
+	__weak id<MTLCommandBuffer> _commandBuffer;
+	id<MTLCommandBuffer> _Nullable _commandBufferHold;
+	uint64_t _traceId;
+	NSString *_Nullable _encLabel;
+	// Nil unless its command buffer was asked for its encoders' status.
+	RgfxEncoderInfo *_Nullable _info;
+}
+/// `enc` is the command buffer's RgfxEncoder (borrowed).
+- (instancetype)initWithEncoder:(RgfxEncoder *)enc
+                         device:(nullable id<MTLDevice>)device NS_DESIGNATED_INITIALIZER;
+- (instancetype)init NS_UNAVAILABLE;
+@property(nonatomic, readonly, nullable) id<MTLDevice> device;
+@property(nonatomic, copy, nullable) NSString *label;
+- (void)insertDebugSignpost:(NSString *)string;
+- (void)pushDebugGroup:(NSString *)string;
+- (void)popDebugGroup;
+- (void)barrierAfterQueueStages:(MTLStages)afterQueueStages beforeStages:(MTLStages)beforeStages;
+- (void)endEncoding;
+@end
+
 /// A render command encoder: each selector forwards to the matching RgfxEncoder
 /// render op. The pass framing (RGFX_OP_ENCODER_BEGIN_RENDER) is written by the
 /// command buffer when it vends the encoder; `endEncoding` writes RGFX_OP_ENCODER_END
 /// — unless this encoder belongs to a parallel render encoder, which owns the framing.
-@interface RgfxRenderCommandEncoder : NSObject <MTLRenderCommandEncoder>
+@interface RgfxRenderCommandEncoder : RgfxCommandEncoder <MTLRenderCommandEncoder>
 /// The render encoder SPI the system's GL renderer sends after it clears the depth or the stencil
 /// attachment with a draw, which Metal's x86 encoders answer (measured: macOS 26.7.1, an AMD 5300M
 /// and an Intel 630, with no change to the pass): marks for the driver's own clear state, which the
@@ -317,7 +347,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)initWithEncoder:(RgfxEncoder *)enc
                         emitEnd:(BOOL)emitEnd
                          device:(nullable id<MTLDevice>)device NS_DESIGNATED_INITIALIZER;
-- (instancetype)init NS_UNAVAILABLE;
+- (instancetype)initWithEncoder:(RgfxEncoder *)enc
+                         device:(nullable id<MTLDevice>)device NS_UNAVAILABLE;
 /// Whether the object and mesh stages' commands are sent, as the device answers at the encoder's
 /// making (a unit test's encoder has no device).
 - (void)rgfxSetMeshPipelines:(BOOL)meshes;
@@ -325,27 +356,18 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// A compute command encoder: each selector forwards to the matching RgfxEncoder
 /// compute op.
-@interface RgfxComputeCommandEncoder : NSObject <MTLComputeCommandEncoder>
-- (instancetype)initWithEncoder:(RgfxEncoder *)enc
-                         device:(nullable id<MTLDevice>)device NS_DESIGNATED_INITIALIZER;
-- (instancetype)init NS_UNAVAILABLE;
+@interface RgfxComputeCommandEncoder : RgfxCommandEncoder <MTLComputeCommandEncoder>
 @end
 
 /// A blit command encoder: each selector forwards to the matching RgfxEncoder blit op.
-@interface RgfxBlitCommandEncoder : NSObject <MTLBlitCommandEncoder>
-- (instancetype)initWithEncoder:(RgfxEncoder *)enc
-                         device:(nullable id<MTLDevice>)device NS_DESIGNATED_INITIALIZER;
-- (instancetype)init NS_UNAVAILABLE;
+@interface RgfxBlitCommandEncoder : RgfxCommandEncoder <MTLBlitCommandEncoder>
 @end
 
 /// A parallel render command encoder: one render pass whose sub-encoders encode into
 /// the same RgfxEncoder. It writes the pass framing; each `renderCommandEncoder` it
 /// vends forwards ops to the shared RgfxEncoder without its own begin/end, and this
 /// encoder's `endEncoding` writes the single RGFX_OP_ENCODER_END.
-@interface RgfxParallelRenderCommandEncoder : NSObject <MTLParallelRenderCommandEncoder>
-- (instancetype)initWithEncoder:(RgfxEncoder *)enc
-                         device:(nullable id<MTLDevice>)device NS_DESIGNATED_INITIALIZER;
-- (instancetype)init NS_UNAVAILABLE;
+@interface RgfxParallelRenderCommandEncoder : RgfxCommandEncoder <MTLParallelRenderCommandEncoder>
 @end
 
 NS_ASSUME_NONNULL_END

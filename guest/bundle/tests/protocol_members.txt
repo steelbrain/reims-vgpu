@@ -94,7 +94,6 @@ serializeToURL:error: implemented
 setLabel: implemented
 
 [RgfxBlitCommandEncoder]
-barrierAfterQueueStages:beforeStages: implemented
 copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin: implemented
 copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:options: implemented
 copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size: implemented
@@ -106,25 +105,19 @@ copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destin
 copyFromTexture:sourceSlice:sourceLevel:toTexture:destinationSlice:destinationLevel:sliceCount:levelCount: implemented
 copyFromTexture:toTexture: implemented
 copyIndirectCommandBuffer:sourceRange:destination:destinationIndex: implemented
-device implemented
 endEncoding implemented
 fillBuffer:range:value: implemented
 generateMipmapsForTexture: implemented
 getTextureAccessCounters:region:mipLevel:slice:resetCounters:countersBuffer:countersBufferOffset: absent the access counters of a sparse texture's tiles: the device makes no sparse textures
-insertDebugSignpost: metal %debug
-label implemented
 optimizeContentsForCPUAccess: implemented
 optimizeContentsForCPUAccess:slice:level: implemented
 optimizeContentsForGPUAccess: implemented
 optimizeContentsForGPUAccess:slice:level: implemented
 optimizeIndirectCommandBuffer:withRange: implemented
-popDebugGroup metal %debug
-pushDebugGroup: metal %debug
 resetCommandsInBuffer:withRange: implemented
 resetTextureAccessCounters:region:mipLevel:slice: absent the access counters of a sparse texture's tiles: the device makes no sparse textures
 resolveCounters:inRange:destinationBuffer:destinationOffset: unsupported counter sampling
 sampleCountersInBuffer:atSampleIndex:withBarrier: unsupported counter sampling
-setLabel: implemented
 synchronizeResource: implemented
 synchronizeTexture:slice:level: implemented
 updateFence: implemented
@@ -201,9 +194,16 @@ removeResidencySet: partial %x86-residency
 removeResidencySets:count: partial %x86-residency
 setLabel: implemented
 
-[RgfxComputeCommandEncoder]
+[RgfxCommandEncoder]
 barrierAfterQueueStages:beforeStages: implemented
 device implemented
+insertDebugSignpost: metal %debug
+label implemented
+popDebugGroup metal %debug
+pushDebugGroup: metal %debug
+setLabel: implemented
+
+[RgfxComputeCommandEncoder]
 dispatchThreadgroups:threadsPerThreadgroup: implemented
 dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup: implemented
 dispatchThreads:threadsPerThreadgroup: implemented
@@ -211,12 +211,8 @@ dispatchType implemented
 endEncoding implemented
 executeCommandsInBuffer:indirectBuffer:indirectBufferOffset: implemented
 executeCommandsInBuffer:withRange: implemented
-insertDebugSignpost: metal %debug
-label implemented
 memoryBarrierWithResources:count: implemented
 memoryBarrierWithScope: implemented
-popDebugGroup metal %debug
-pushDebugGroup: metal %debug
 sampleCountersInBuffer:atSampleIndex:withBarrier: unsupported counter sampling
 setAccelerationStructure:atBufferIndex: partial ray tracing
 setBuffer:offset:atIndex: implemented
@@ -231,7 +227,6 @@ setComputePipelineState: implemented
 setImageblockWidth:height: implemented
 setIntersectionFunctionTable:atBufferIndex: partial ray tracing
 setIntersectionFunctionTables:withBufferRange: partial ray tracing
-setLabel: implemented
 setSamplerState:atIndex: implemented
 setSamplerState:lodMinClamp:lodMaxClamp:atIndex: implemented
 setSamplerStates:lodMinClamps:lodMaxClamps:withRange: implemented
@@ -1054,19 +1049,12 @@ vendorName implemented class 2 (the Macs diverge): the host GPU's vendor, from t
 writeMeshShaderEmulatorDataStructureHeader:meshShaderPSO:scalingFactor: base %base-spi
 
 [RgfxParallelRenderCommandEncoder]
-barrierAfterQueueStages:beforeStages: implemented
-device implemented
 endEncoding implemented
-insertDebugSignpost: metal %debug
-label implemented
-popDebugGroup metal %debug
-pushDebugGroup: metal %debug
 renderCommandEncoder implemented
 setColorStoreAction:atIndex: implemented
 setColorStoreActionOptions:atIndex: implemented
 setDepthStoreAction: implemented
 setDepthStoreActionOptions: implemented
-setLabel: implemented
 setStencilStoreAction: implemented
 setStencilStoreActionOptions: implemented
 
@@ -1090,8 +1078,6 @@ physicalSizeForLayer: implemented
 screenSize implemented
 
 [RgfxRenderCommandEncoder]
-barrierAfterQueueStages:beforeStages: implemented
-device implemented
 dispatchThreadsPerTile: implemented
 drawIndexedPatches:patchIndexBuffer:patchIndexBufferOffset:controlPointIndexBuffer:controlPointIndexBufferOffset:indirectBuffer:indirectBufferOffset: implemented
 drawIndexedPatches:patchStart:patchCount:patchIndexBuffer:patchIndexBufferOffset:controlPointIndexBuffer:controlPointIndexBufferOffset:instanceCount:baseInstance: implemented
@@ -1111,12 +1097,8 @@ drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance: implemented
 endEncoding implemented
 executeCommandsInBuffer:indirectBuffer:indirectBufferOffset: implemented
 executeCommandsInBuffer:withRange: implemented
-insertDebugSignpost: metal %debug
-label implemented
 memoryBarrierWithResources:count:afterStages:beforeStages: implemented
 memoryBarrierWithScope:afterStages:beforeStages: implemented
-popDebugGroup metal %debug
-pushDebugGroup: metal %debug
 sampleCountersInBuffer:atSampleIndex:withBarrier: unsupported counter sampling
 setBlendColorRed:green:blue:alpha: implemented
 setColorAttachmentMap: partial color attachment mapping (no op on the wire)
@@ -1145,7 +1127,6 @@ setFragmentTextures:withRange: implemented
 setFragmentVisibleFunctionTable:atBufferIndex: partial function pointers
 setFragmentVisibleFunctionTables:withBufferRange: partial function pointers
 setFrontFacingWinding: implemented
-setLabel: implemented
 setMeshBuffer:offset:atIndex: partial mesh shading (the host makes no mesh pipeline)
 setMeshBufferOffset:atIndex: partial mesh shading (the host makes no mesh pipeline)
 setMeshBuffers:offsets:withRange: partial mesh shading (the host makes no mesh pipeline)
@@ -1378,12 +1359,10 @@ storeTileRenderPipelineDescriptor: unsupported Metal's archive pipeline collecti
 [RgfxBlitCommandEncoder]
 copyFromTensor:sourceSlice:toTensor:destinationSlice: unsupported tensors
 copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:options: absent %spi-differ (the Intel 630 answers it)
-endEncodingAndRetrieveProgramAddressTable implemented
 fillBuffer:range:pattern4: metal raises an unrecognized selector, as Metal's IOAccel blit encoder does: it sends itself doesNotRecognizeSelector: (unmeasured: MTLIOAccelBlitCommandEncoder, macOS 27.0.1)
 fillTexture:level:slice:region:bytes:length: metal raises an unrecognized selector, as Metal's IOAccel blit encoder does: it sends itself doesNotRecognizeSelector: (unmeasured: MTLIOAccelBlitCommandEncoder, macOS 27.0.1)
 fillTexture:level:slice:region:color: metal fills from the color in the texture's own format, as Metal's IOAccel blit encoder does (unmeasured: MTLIOAccelBlitCommandEncoder, macOS 27.0.1), which raises, as the fill from bytes does
 fillTexture:level:slice:region:color:pixelFormat: metal fills from the color packed as bytes, as Metal's IOAccel blit encoder does (unmeasured: MTLIOAccelBlitCommandEncoder, macOS 27.0.1), which raises, as the fill from bytes does
-insertSplit metal raises an unrecognized selector, as Metal's base encoder does: it sends itself doesNotRecognizeSelector: (unmeasured, %enc-base)
 invalidateCompressedTexture: metal raises an unrecognized selector, as Metal's base encoder does: it sends itself doesNotRecognizeSelector: (unmeasured, %enc-base)
 invalidateCompressedTexture:slice:level: metal raises an unrecognized selector, as Metal's base encoder does: it sends itself doesNotRecognizeSelector: (unmeasured, %enc-base)
 optimizeContentsForTexture:readAccessPattern:readAccessor: metal raises an unrecognized selector, as Metal's base encoder does: it sends itself doesNotRecognizeSelector: (unmeasured, %enc-base)
@@ -1515,6 +1494,9 @@ setStatOptions: implemented
 setSubmissionQueue: implemented
 skipRender implemented
 subdivideCounterList: implemented
+[RgfxCommandEncoder]
+endEncodingAndRetrieveProgramAddressTable implemented
+insertSplit metal raises an unrecognized selector, as Metal's base encoders do: they send themselves doesNotRecognizeSelector: (unmeasured, %enc-base)
 [RgfxComputeCommandEncoder]
 beginVirtualSubstream absent %spi-neither
 dispatchThreadsWithIndirectBuffer:indirectBufferOffset: absent %spi-neither
@@ -1526,10 +1508,8 @@ encodeStartDoWhile unsupported GPU-side loops (the host's runtime has no command
 encodeStartElse unsupported GPU-side conditionals (the host's runtime has no command predication)
 encodeStartIf:offset:comparison:referenceValue: unsupported GPU-side conditionals (the host's runtime has no command predication)
 encodeStartWhile:offset:comparison:referenceValue: unsupported GPU-side loops (the host's runtime has no command predication)
-endEncodingAndRetrieveProgramAddressTable implemented
 endVirtualSubstream absent %spi-neither
 insertCompressedTextureReinterpretationFlush absent %spi-neither
-insertSplit metal raises an unrecognized selector, as Metal's base encoder does: it sends itself doesNotRecognizeSelector: (unmeasured, %enc-base)
 insertUncompressedToCompressedFlush absent %spi-neither
 newKernelDebugInfo unsupported a shader's debug info
 nextVirtualSubstream absent %spi-neither
@@ -1749,8 +1729,6 @@ setOverrideTriple: implemented
 setShaderValidationEnabled: implemented
 shaderValidationEnabled implemented
 [RgfxParallelRenderCommandEncoder]
-endEncodingAndRetrieveProgramAddressTable implemented
-insertSplit metal raises an unrecognized selector, as Metal's base parallel encoder does: it sends itself doesNotRecognizeSelector: (unmeasured, %enc-base)
 sampledRenderCommandEncoderWithProgramInfoBuffer:capacity: metal nil, as the buffer's sampledRenderCommandEncoderWithDescriptor:programInfoBuffer:capacity: answers: Metal's base parallel encoder makes its sampled sub-encoder with that (unmeasured, %enc-base); the device samples no counters
 separateCommits metal NO, as Metal's IOAccel parallel encoder answers (unmeasured: MTLIOAccelParallelRenderCommandEncoder, macOS 27.0.1)
 setSeparateCommits: metal does nothing, as Metal's IOAccel parallel encoder does (unmeasured: MTLIOAccelParallelRenderCommandEncoder, macOS 27.0.1)
@@ -1775,8 +1753,6 @@ dispatchThreadsPerTile:inRegion:withRenderTargetArrayIndex: absent %spi-neither
 dispatchThreadsPerTile:inRegion:withRenderTargetArrayIndex:withCondition: absent %spi-neither
 dispatchThreadsPerTile:withCondition: absent %spi-neither
 enableNullBufferBinds: absent %spi-neither
-endEncodingAndRetrieveProgramAddressTable implemented
-insertSplit metal raises an unrecognized selector, as Metal's base encoder does: it sends itself doesNotRecognizeSelector: (unmeasured, %enc-base)
 isMemorylessRender metal NO, as Metal's IOAccel render encoder, MTLIOAccelRenderCommandEncoder, answers (unmeasured: macOS 27.0.1's Metal on the M3 Max)
 resetTileCondition absent %spi-neither
 setAlphaTestReferenceValue: absent %spi-neither

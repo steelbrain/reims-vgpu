@@ -1947,6 +1947,11 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 - (RgfxEncoderInfo *)rgfxNewEncoderInfo;
 @end
 
+@interface RgfxCommandEncoder ()
+// The command buffer that made it (commandBuffer), which it holds until its end, and what the
+// buffer tells of it.
+- (void)rgfxSetCommandBuffer:(id<MTLCommandBuffer>)commandBuffer;
+@end
 // The encoders' inline bytes go to their command buffer's upload arena, handed over as the
 // command buffer vends them.
 @interface RgfxRenderCommandEncoder ()
@@ -1956,8 +1961,6 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 // At an execute of an indirect command buffer: what its commands may write
 // (RgfxSurfaceBindings::noteIndirectWrites).
 - (void)rgfxNoteIndirectWrites __attribute__((objc_direct));
-// The command buffer that made it (commandBuffer).
-- (void)rgfxSetCommandBuffer:(id<MTLCommandBuffer>)commandBuffer;
 - (void)rgfxSetUploads:(std::shared_ptr<RgfxUploadArena>)uploads;
 // The tile size its pass descriptor asked for (0: the device's choice).
 - (void)rgfxSetTileWidth:(NSUInteger)width height:(NSUInteger)height;
@@ -1967,19 +1970,11 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 - (RgfxEncoder *)rgfxSegment;
 @end
 @interface RgfxComputeCommandEncoder ()
-// The command buffer that made it (commandBuffer).
-- (void)rgfxSetCommandBuffer:(id<MTLCommandBuffer>)commandBuffer;
 - (void)rgfxSetUploads:(std::shared_ptr<RgfxUploadArena>)uploads;
 // The dispatch type its pass was opened with.
 - (void)rgfxSetDispatchType:(MTLDispatchType)dispatchType;
 @end
-@interface RgfxBlitCommandEncoder ()
-// The command buffer that made it (commandBuffer).
-- (void)rgfxSetCommandBuffer:(id<MTLCommandBuffer>)commandBuffer;
-@end
 @interface RgfxParallelRenderCommandEncoder ()
-// The command buffer that made it (commandBuffer).
-- (void)rgfxSetCommandBuffer:(id<MTLCommandBuffer>)commandBuffer;
 - (void)rgfxSetUploads:(std::shared_ptr<RgfxUploadArena>)uploads;
 - (void)rgfxSetTileWidth:(NSUInteger)width height:(NSUInteger)height;
 // The pass's descriptor, a copy of which gives the size of its target, the default viewport and
@@ -4578,7 +4573,7 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 @end
 
 // =============================================================================
-// RgfxRenderCommandEncoder
+// RgfxCommandEncoder
 // =============================================================================
 
 // The encoders' methods take the objects they are given unretained, as Metal's do: the caller
@@ -4586,47 +4581,122 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 // retain and release of each argument is spent on every call.
 #pragma clang attribute push(__attribute__((objc_externally_retained)), apply_to = objc_method)
 
-// What the four encoders answer alike. commandBuffer is the buffer that made the encoder, until its
-// endEncoding, then nil, as Metal's encoders answer it (SPI, sent by MPS and SkyLight; measured on
-// the M3 Max under macOS 27.0.1, each kind of encoder). Metal's validation layer asks it of the
-// last encoder a buffer made as the buffer makes the next, and ends the process where it is not
-// nil: "encoding in progress". A parallel pass's sub-encoder answers its pass's buffer: Metal's
-// answers a buffer of its own on the same queue (measured on the M3 Max), which the bundle does not
-// make. globalTraceObjectID is the encoder's trace id (RgfxInterop.h).
-#define RGFX_ENCODER_COMMON                                                                        \
-- (id<MTLCommandBuffer>)commandBuffer                                                              \
-{                                                                                                  \
-	return _commandBuffer;                                                                         \
-}                                                                                                  \
-- (uint64_t)globalTraceObjectID                                                                    \
-{                                                                                                  \
-	return _traceId;                                                                               \
-}                                                                                                  \
-RGFX_LOG_UNRECOGNIZED                                                                              \
-- (id<MTLDevice>)device                                                                            \
-{                                                                                                  \
-	return _device;                                                                                \
-}                                                                                                  \
-- (NSString *)label                                                                                \
-{                                                                                                  \
-	return _encLabel;                                                                              \
-}                                                                                                  \
-- (void)setLabel:(NSString *)label                                                                 \
-{                                                                                                  \
-	_encLabel = [label copy];                                                                      \
-	_info.label = _encLabel;                                                                       \
-}                                                                                                  \
-- (void)insertDebugSignpost:(NSString *)string                                                     \
-{                                                                                                  \
-	[_info rgfxAddSignpost:string];                                                                \
-}                                                                                                  \
-- (void)pushDebugGroup:(NSString *)string                                                          \
-{                                                                                                  \
-	(void)string;                                                                                  \
-}                                                                                                  \
-- (void)popDebugGroup                                                                              \
-{                                                                                                  \
+@implementation RgfxCommandEncoder
+
+RGFX_LOG_UNRECOGNIZED
+
+- (instancetype)initWithEncoder:(RgfxEncoder *)enc device:(id<MTLDevice>)device
+{
+	self = [super init];
+	if (self) {
+		_enc = enc;
+		_device = device;
+		_traceId = RgfxNextTraceObjectId();
+	}
+	return self;
 }
+
+- (void)rgfxSetCommandBuffer:(id<MTLCommandBuffer>)commandBuffer
+{
+	_commandBuffer = commandBuffer;
+	_commandBufferHold = commandBuffer;
+	_info = [(RgfxCmdBuffer *)commandBuffer rgfxNewEncoderInfo];
+}
+
+// An encoder let go without its end ends the process with Metal's words, as Metal does on the M3
+// Max, the AMD 5300M and the Intel 630 for a blit, compute and render encoder (measured:
+// oracle_cmdbuf open_release_*; docs/graphics-kext/dgpu-oracle.md, Q53): the hold of its command
+// buffer, taken as the buffer makes it, goes only at its end. A parallel pass's sub-encoder is held
+// by its pass to the pass's end, so one let go without its end ends the process there, as on the
+// M3 (open_release_sub; the x86 Macs end it at its release).
+- (void)dealloc
+{
+	if (_commandBufferHold != nil)
+		RgfxMetalAssertionFailed("-[_MTLCommandEncoder dealloc]",
+		                         @"Command encoder released without endEncoding");
+}
+
+// The buffer that made the encoder, until its endEncoding, then nil, as Metal's encoders answer it
+// (SPI, sent by MPS and SkyLight; measured on the M3 Max under macOS 27.0.1, each kind of encoder).
+// Metal's validation layer asks it of the last encoder a buffer made as the buffer makes the next,
+// and ends the process where it is not nil: "encoding in progress". A parallel pass's sub-encoder
+// answers its pass's buffer: Metal's answers a buffer of its own on the same queue (measured on the
+// M3 Max), which the bundle does not make.
+- (id<MTLCommandBuffer>)commandBuffer
+{
+	return _commandBuffer;
+}
+
+// The encoder's trace id (RgfxInterop.h).
+- (uint64_t)globalTraceObjectID
+{
+	return _traceId;
+}
+
+- (id<MTLDevice>)device
+{
+	return _device;
+}
+
+- (NSString *)label
+{
+	return _encLabel;
+}
+
+- (void)setLabel:(NSString *)label
+{
+	_encLabel = [label copy];
+	_info.label = _encLabel;
+}
+
+- (void)insertDebugSignpost:(NSString *)string
+{
+	[_info rgfxAddSignpost:string];
+}
+
+- (void)pushDebugGroup:(NSString *)string
+{
+	(void)string;
+}
+
+- (void)popDebugGroup
+{
+}
+
+// The op at each call (QUEUE BARRIERS). A parallel pass writes it into its own stream, before every
+// sub-encoder's commands, and a sub-encoder of one into its segment, at its place among its
+// commands.
+- (void)barrierAfterQueueStages:(MTLStages)afterQueueStages beforeStages:(MTLStages)beforeStages
+{
+	_enc->queueBarrier(static_cast<uint64_t>(afterQueueStages), static_cast<uint64_t>(beforeStages));
+}
+
+// Each kind of encoder ends its own pass.
+- (void)endEncoding
+{
+}
+
+// Ends the encoding and answers no program address table, as Metal's base encoders do (read
+// from code, _MTLCommandEncoder and _MTLParallelRenderCommandEncoder, macOS 27.0.1).
+- (nullable id)endEncodingAndRetrieveProgramAddressTable
+{
+	[self endEncoding];
+	return nil;
+}
+
+// Metal's base encoders raise an unrecognized selector for this (they send themselves
+// doesNotRecognizeSelector:; _MTLCommandEncoder and _MTLParallelRenderCommandEncoder, macOS
+// 27.0.1), and so does this.
+- (void)insertSplit
+{
+	[self doesNotRecognizeSelector:_cmd];
+}
+
+@end
+
+// =============================================================================
+// RgfxRenderCommandEncoder
+// =============================================================================
 
 // Ends a member of the object or mesh stage where the host makes no mesh pipeline (`_meshes`):
 // it does nothing, and logs that it is unsupported where `asks`.
@@ -4639,32 +4709,12 @@ RGFX_LOG_UNRECOGNIZED                                                           
 		}                                                                                          \
 	} while (0)
 
-// The buffer an encoder of the buffer's own is made for, which it holds until its end, and what the
-// buffer tells of it.
-#define RGFX_ENCODER_OF_BUFFER                                                                     \
-- (void)rgfxSetCommandBuffer:(id<MTLCommandBuffer>)commandBuffer                                   \
-{                                                                                                  \
-	_commandBuffer = commandBuffer;                                                                \
-	_commandBufferHold = commandBuffer;                                                            \
-	_info = [(RgfxCmdBuffer *)commandBuffer rgfxNewEncoderInfo];                                   \
-}
-
 @implementation RgfxRenderCommandEncoder {
-	RgfxEncoder *_enc; // borrowed: the command buffer's encoder, or the segment below
 	// A parallel pass's sub-encoder's own stream, which the pass joins into its command buffer's
 	// at its end (RgfxEncoder::SegmentOf); null for an encoder of its own pass.
 	std::unique_ptr<RgfxEncoder> _segment;
 	BOOL _emitEnd;
 	id _pipeline; // the last pipeline set, whose functions' arguments are below
-	__weak id<MTLDevice> _device;
-	// Its command buffer, held from the encoder's making until its endEncoding, as Metal's encoders
-	// hold theirs (measured on the M3 Max, an AMD 5300M and an Intel 630): `_enc` is the buffer's.
-	// `_commandBuffer` answers commandBuffer, nil from the encoder's end.
-	__weak id<MTLCommandBuffer> _commandBuffer;
-	id<MTLCommandBuffer> _commandBufferHold;
-	uint64_t _traceId;
-	NSString *_encLabel;
-	RgfxEncoderInfo *_info; // nil unless its command buffer was asked for its encoders' status
 	std::shared_ptr<RgfxUploadArena> _uploads; // the command buffer's, for inline bytes
 	RgfxUploadCursor _uploadCursor;              // the run of it this encoder fills
 	NSUInteger _tileWidth, _tileHeight;          // the pass descriptor's tile size
@@ -4713,12 +4763,9 @@ RGFX_LOG_UNRECOGNIZED                                                           
                         emitEnd:(BOOL)emitEnd
                          device:(id<MTLDevice>)device
 {
-	self = [super init];
+	self = [super initWithEncoder:enc device:device];
 	if (self) {
-		_enc = enc;
 		_emitEnd = emitEnd;
-		_device = device;
-		_traceId = RgfxNextTraceObjectId();
 		_meshes = [(id)device respondsToSelector:@selector(rgfxMakesMeshPipelines)] &&
 		          [(id<RgfxMeshPipelineDevice>)device rgfxMakesMeshPipelines];
 	}
@@ -4734,19 +4781,6 @@ RGFX_LOG_UNRECOGNIZED                                                           
 		_info = [(RgfxCmdBuffer *)commandBuffer rgfxNewEncoderInfo];
 }
 
-// An encoder let go without its end ends the process with Metal's words, as Metal does on the M3
-// Max, the AMD 5300M and the Intel 630 for a blit, compute and render encoder (measured:
-// oracle_cmdbuf open_release_*; docs/graphics-kext/dgpu-oracle.md, Q53): the hold of its command
-// buffer, taken as the buffer makes it, goes only at its end. A parallel pass's sub-encoder is held
-// by its pass to the pass's end, so one let go without its end ends the process there, as on the
-// M3 (open_release_sub; the x86 Macs end it at its release).
-- (void)dealloc
-{
-	if (_commandBufferHold != nil)
-		RgfxMetalAssertionFailed("-[_MTLCommandEncoder dealloc]",
-		                         @"Command encoder released without endEncoding");
-}
-
 - (void)rgfxAdoptSegment:(std::unique_ptr<RgfxEncoder>)segment
 {
 	_segment = std::move(segment);
@@ -4757,8 +4791,6 @@ RGFX_LOG_UNRECOGNIZED                                                           
 {
 	return _segment.get();
 }
-
-RGFX_ENCODER_COMMON
 
 - (void)endEncoding
 {
@@ -5492,12 +5524,6 @@ RGFX_ENCODER_COMMON
 	if (mapping != nil)
 		RGFX_UNSUPPORTED("color attachment mapping (no op on the wire)");
 }
-// The op at each call (QUEUE BARRIERS). A parallel pass's sub-encoder writes it into its segment,
-// at its place among its commands.
-- (void)barrierAfterQueueStages:(MTLStages)afterQueueStages beforeStages:(MTLStages)beforeStages
-{
-	_enc->queueBarrier(static_cast<uint64_t>(afterQueueStages), static_cast<uint64_t>(beforeStages));
-}
 - (void)sampleCountersInBuffer:(id<MTLCounterSampleBuffer>)sampleBuffer
                  atSampleIndex:(NSUInteger)sampleIndex
                    withBarrier:(BOOL)barrier
@@ -5882,15 +5908,7 @@ RGFX_ENCODER_COMMON
 	return NO;
 }
 
-// Ends the encoding and answers no program address table, as Metal's base encoder does (read
-// from code, _MTLCommandEncoder, macOS 27.0.1).
-- (nullable id)endEncodingAndRetrieveProgramAddressTable
-{
-	[self endEncoding];
-	return nil;
-}
-
-// Metal's base encoder raises an unrecognized selector for these (it sends itself
+// Metal's base encoder raises an unrecognized selector for this (it sends itself
 // doesNotRecognizeSelector:; _MTLCommandEncoder and MTLIOAccelRenderCommandEncoder,
 // macOS 27.0.1), and so does this.
 - (void)setToolsDispatchBufferSPI:(NSUInteger)buffer
@@ -5900,10 +5918,6 @@ RGFX_ENCODER_COMMON
 	(void)buffer;
 	(void)index;
 	(void)stages;
-	[self doesNotRecognizeSelector:_cmd];
-}
-- (void)insertSplit
-{
 	[self doesNotRecognizeSelector:_cmd];
 }
 
@@ -6023,16 +6037,6 @@ RGFX_ENCODER_COMMON
 // =============================================================================
 
 @implementation RgfxComputeCommandEncoder {
-	RgfxEncoder *_enc;
-	__weak id<MTLDevice> _device;
-	// Its command buffer, held from the encoder's making until its endEncoding, as Metal's encoders
-	// hold theirs (measured on the M3 Max, an AMD 5300M and an Intel 630): `_enc` is the buffer's.
-	// `_commandBuffer` answers commandBuffer, nil from the encoder's end.
-	__weak id<MTLCommandBuffer> _commandBuffer;
-	id<MTLCommandBuffer> _commandBufferHold;
-	uint64_t _traceId;
-	NSString *_encLabel;
-	RgfxEncoderInfo *_info; // nil unless its command buffer was asked for its encoders' status
 	std::shared_ptr<RgfxUploadArena> _uploads; // the command buffer's, for inline bytes
 	RgfxUploadCursor _uploadCursor;             // the run of it this encoder fills
 	MTLDispatchType _dispatchType;              // the pass's; Serial, Metal's default, unless set
@@ -6056,29 +6060,6 @@ RGFX_ENCODER_COMMON
 	return _dispatchType;
 }
 
-- (instancetype)initWithEncoder:(RgfxEncoder *)enc device:(id<MTLDevice>)device
-{
-	self = [super init];
-	if (self) {
-		_enc = enc;
-		_device = device;
-		_traceId = RgfxNextTraceObjectId();
-	}
-	return self;
-}
-
-RGFX_ENCODER_OF_BUFFER
-
-// An encoder let go without its end ends the process with Metal's words, as the render encoder's
-// dealloc says.
-- (void)dealloc
-{
-	if (_commandBufferHold != nil)
-		RgfxMetalAssertionFailed("-[_MTLCommandEncoder dealloc]",
-		                         @"Command encoder released without endEncoding");
-}
-
-RGFX_ENCODER_COMMON
 - (void)endEncoding
 {
 	_enc->endEncoder();
@@ -6377,11 +6358,6 @@ RGFX_ENCODER_COMMON
 {
 	RGFX_UNSUPPORTED("counter sampling");
 }
-// The op at each call (QUEUE BARRIERS).
-- (void)barrierAfterQueueStages:(MTLStages)afterQueueStages beforeStages:(MTLStages)beforeStages
-{
-	_enc->queueBarrier(static_cast<uint64_t>(afterQueueStages), static_cast<uint64_t>(beforeStages));
-}
 
 // --- what MPS sends a compute encoder beyond its protocol ----------------------------
 
@@ -6505,23 +6481,11 @@ RGFX_ENCODER_COMMON
 	(void)index;
 	[self doesNotRecognizeSelector:_cmd];
 }
-- (void)insertSplit
-{
-	[self doesNotRecognizeSelector:_cmd];
-}
 
 // The debug info of the encoder's kernels: the device keeps none, so it answers nil.
 - (nullable id)newKernelDebugInfo
 {
 	RGFX_UNSUPPORTED("a shader's debug info");
-	return nil;
-}
-
-// Ends the encoding and answers no program address table, as Metal's base encoder does (read
-// from code, _MTLCommandEncoder, macOS 27.0.1).
-- (nullable id)endEncodingAndRetrieveProgramAddressTable
-{
-	[self endEncoding];
 	return nil;
 }
 
@@ -6538,42 +6502,8 @@ struct RgfxTensorSlice {
 	__unsafe_unretained id field_08;
 };
 
-@implementation RgfxBlitCommandEncoder {
-	RgfxEncoder *_enc;
-	__weak id<MTLDevice> _device;
-	// Its command buffer, held from the encoder's making until its endEncoding, as Metal's encoders
-	// hold theirs (measured on the M3 Max, an AMD 5300M and an Intel 630): `_enc` is the buffer's.
-	// `_commandBuffer` answers commandBuffer, nil from the encoder's end.
-	__weak id<MTLCommandBuffer> _commandBuffer;
-	id<MTLCommandBuffer> _commandBufferHold;
-	uint64_t _traceId;
-	NSString *_encLabel;
-	RgfxEncoderInfo *_info; // nil unless its command buffer was asked for its encoders' status
-}
+@implementation RgfxBlitCommandEncoder
 
-- (instancetype)initWithEncoder:(RgfxEncoder *)enc device:(id<MTLDevice>)device
-{
-	self = [super init];
-	if (self) {
-		_enc = enc;
-		_device = device;
-		_traceId = RgfxNextTraceObjectId();
-	}
-	return self;
-}
-
-RGFX_ENCODER_OF_BUFFER
-
-// An encoder let go without its end ends the process with Metal's words, as the render encoder's
-// dealloc says.
-- (void)dealloc
-{
-	if (_commandBufferHold != nil)
-		RgfxMetalAssertionFailed("-[_MTLCommandEncoder dealloc]",
-		                         @"Command encoder released without endEncoding");
-}
-
-RGFX_ENCODER_COMMON
 - (void)endEncoding
 {
 	_enc->endEncoder();
@@ -6819,11 +6749,6 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 {
 	RGFX_UNSUPPORTED("tensors");
 }
-// The op at each call (QUEUE BARRIERS).
-- (void)barrierAfterQueueStages:(MTLStages)afterQueueStages beforeStages:(MTLStages)beforeStages
-{
-	_enc->queueBarrier(static_cast<uint64_t>(afterQueueStages), static_cast<uint64_t>(beforeStages));
-}
 
 // --- MTLBlitCommandEncoderSPI -------------------------------------------------------------
 // The members of Metal's blit-encoder SPI that the AMD 5300M's and the Intel 630's encoders both
@@ -6932,18 +6857,6 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 	const uint8_t packed[16] = {};
 	[self fillTexture:texture level:level slice:slice region:region bytes:packed length:sizeof packed];
 }
-- (void)insertSplit
-{
-	[self doesNotRecognizeSelector:_cmd];
-}
-
-// Ends the encoding and answers no program address table, as Metal's base encoder does (read
-// from code, _MTLCommandEncoder, macOS 27.0.1).
-- (nullable id)endEncodingAndRetrieveProgramAddressTable
-{
-	[self endEncoding];
-	return nil;
-}
 
 @end
 
@@ -6952,16 +6865,6 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 // =============================================================================
 
 @implementation RgfxParallelRenderCommandEncoder {
-	RgfxEncoder *_enc;
-	__weak id<MTLDevice> _device;
-	// Its command buffer, held from the encoder's making until its endEncoding, as Metal's encoders
-	// hold theirs (measured on the M3 Max, an AMD 5300M and an Intel 630): `_enc` is the buffer's.
-	// `_commandBuffer` answers commandBuffer, nil from the encoder's end.
-	__weak id<MTLCommandBuffer> _commandBuffer;
-	id<MTLCommandBuffer> _commandBufferHold;
-	uint64_t _traceId;
-	NSString *_encLabel;
-	RgfxEncoderInfo *_info; // nil unless its command buffer was asked for its encoders' status
 	BOOL _ended;
 	std::shared_ptr<RgfxUploadArena> _uploads; // the command buffer's, for its sub-encoders
 	NSUInteger _tileWidth, _tileHeight;
@@ -6990,20 +6893,20 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 
 - (instancetype)initWithEncoder:(RgfxEncoder *)enc device:(id<MTLDevice>)device
 {
-	self = [super init];
+	self = [super initWithEncoder:enc device:device];
 	if (self) {
-		_enc = enc;
-		_device = device;
-		_traceId = RgfxNextTraceObjectId();
 		_subsLock = OS_UNFAIR_LOCK_INIT;
 		_subs = [NSMutableArray array];
 	}
 	return self;
 }
 
-RGFX_ENCODER_OF_BUFFER
-
-RGFX_ENCODER_COMMON
+// A pass let go without its end ends no process, unlike the other encoders (what Metal does there
+// is not measured).
+- (void)dealloc
+{
+	_commandBufferHold = nil;
+}
 
 // Sub-encoders of a parallel pass share the one open render pass, and write no framing of their
 // own: the pass writes the one RGFX_OP_ENCODER_END. Each writes a stream of its own (a segment
@@ -7082,12 +6985,6 @@ RGFX_ENCODER_COMMON
 {
 	_enc->renderSetDepthStoreActionOptions(static_cast<uint64_t>(storeActionOptions));
 }
-// The op at each call, in the pass's own stream, before every sub-encoder's commands (QUEUE
-// BARRIERS).
-- (void)barrierAfterQueueStages:(MTLStages)afterQueueStages beforeStages:(MTLStages)beforeStages
-{
-	_enc->queueBarrier(static_cast<uint64_t>(afterQueueStages), static_cast<uint64_t>(beforeStages));
-}
 
 // --- MTLParallelRenderCommandEncoderSPI ---------------------------------------------------
 // The members of Metal's parallel-encoder SPI that the AMD 5300M's and the Intel 630's encoders
@@ -7115,22 +7012,6 @@ RGFX_ENCODER_COMMON
 - (void)setSeparateCommits:(BOOL)separateCommits
 {
 	(void)separateCommits;
-}
-
-// Metal's base parallel encoder raises an unrecognized selector for this (it sends itself
-// doesNotRecognizeSelector:; _MTLParallelRenderCommandEncoder, macOS 27.0.1), and
-// so does this.
-- (void)insertSplit
-{
-	[self doesNotRecognizeSelector:_cmd];
-}
-
-// Ends the encoding and answers no program address table, as Metal's base parallel encoder does
-// (_MTLParallelRenderCommandEncoder, macOS 27.0.1).
-- (nullable id)endEncodingAndRetrieveProgramAddressTable
-{
-	[self endEncoding];
-	return nil;
 }
 
 @end
