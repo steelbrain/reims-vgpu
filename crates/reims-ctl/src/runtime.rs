@@ -982,8 +982,9 @@ static LOG_READS: std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 /// What the library's guest drivers' lines in the QEMU log at `path` say since its start's `----`,
-/// read whole once and then from where the last read ended, as QEMU writes on: the lines come early in a boot, and the log may grow long
-/// after them. A log rotated since (another first line, or shorter) is read again from its start.
+/// read whole once and then from where the last read ended, as QEMU writes on: the lines come early
+/// in a boot, and the log may grow long after them. A log rotated since (another first line, or
+/// shorter) is read again from its start.
 fn guest_drivers_in(path: &Path) -> GuestDrivers {
     let Ok(mut f) = std::fs::File::open(path) else {
         return GuestDrivers::default();

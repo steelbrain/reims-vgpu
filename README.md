@@ -138,9 +138,8 @@ but building from source with `scripts/install-ctl.sh` is still the supported wa
 
    The VM boots into macOS Recovery, which first asks which language to use, as a Mac does
    (`--prev-lang en-US:0` at create picks one for it). Open Disk Utility, erase the VM's disk
-   (the largest QEMU
-   HARDDISK Media, about 137 GB on a new VM; the others are the installer and OpenCore's) as APFS,
-   and pick Reinstall macOS; with the offline installer, run
+   (the largest QEMU HARDDISK Media, about 137 GB on a new VM; the others are the installer and
+   OpenCore's) as APFS, and pick Reinstall macOS; with the offline installer, run
    `sh /Volumes/Installer/install-macos.sh` in Terminal instead. Once macOS is installed,
    `reims-ctl eject mac` takes the installer out at the VM's next start, so there's no need to stop
    the VM first. Downloads are kept for your next VM, in `~/.local/share/reims-ctl/installers`
