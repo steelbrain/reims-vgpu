@@ -183,11 +183,7 @@ fn planes(source: &FakeBuffer, width: u64, height: u64) -> (VideoPlane<'_, P>, V
 
 /// An encode of frame `index` from `source` into `out`: the access unit at 256, 512 bytes at
 /// most, the result at 1024.
-fn encode<'a>(
-    source: &'a FakeBuffer,
-    out: &'a FakeBuffer,
-    index: u64,
-) -> VideoEncode<'a, P> {
+fn encode<'a>(source: &'a FakeBuffer, out: &'a FakeBuffer, index: u64) -> VideoEncode<'a, P> {
     let (luma, chroma) = planes(source, 64, 32);
     VideoEncode {
         luma,
@@ -257,8 +253,7 @@ fn an_encode_writes_its_access_unit_then_its_result_then_signals() {
     let src = source(&p);
     let (first, second) = (buffer(&p, 4096, SHARED), buffer(&p, 4096, SHARED));
     assert_eq!(
-        with_settings(&s, settings(), &encode(&src, &first, 0))
-            .unwrap(),
+        with_settings(&s, settings(), &encode(&src, &first, 0)).unwrap(),
         1
     );
     assert_eq!(s.encode(&encode(&src, &second, 1)).unwrap(), 2);
@@ -377,8 +372,7 @@ fn an_overflow_and_a_failure_are_results_and_are_signalled() {
     let src = source(&p);
     let (first, second) = (buffer(&p, 4096, SHARED), buffer(&p, 4096, SHARED));
     assert_eq!(
-        with_settings(&s, settings(), &encode(&src, &first, 0))
-            .unwrap(),
+        with_settings(&s, settings(), &encode(&src, &first, 0)).unwrap(),
         1
     );
     assert_eq!(s.encode(&encode(&src, &second, 1)).unwrap(), 2);
@@ -422,10 +416,7 @@ fn an_encode_the_session_cannot_take_faults_and_spends_no_value() {
         entropy: RGFX_VIDEO_ENTROPY_CABAC,
         ..settings()
     };
-    assert!(
-        with_settings(&s, cabac_baseline, &encode(&src, &out, 0))
-            .is_err()
-    );
+    assert!(with_settings(&s, cabac_baseline, &encode(&src, &out, 0)).is_err());
     let ten_bits = RgfxVideoEncodeSettings {
         format: RGFX_VIDEO_FORMAT_P010,
         ..settings()
@@ -496,10 +487,7 @@ fn the_settings_of_a_refused_encode_go_with_the_next_frame() {
 #[test]
 fn settings_an_encoder_refuses_make_the_next_one() {
     let mut made = MadeEncoder::<u32>::default();
-    let settings = |qp_p| RgfxVideoEncodeSettings {
-        qp_p,
-        ..settings()
-    };
+    let settings = |qp_p| RgfxVideoEncodeSettings { qp_p, ..settings() };
     // The fake encoder is the QP it codes at.
     let make = |s: &RgfxVideoEncodeSettings| -> Result<u32, BackendError> { Ok(s.qp_p) };
     let change = |encoder: &mut u32,
@@ -513,8 +501,14 @@ fn settings_an_encoder_refuses_make_the_next_one() {
                   _: &RgfxVideoEncodeSettings,
                   _: &RgfxVideoEncodeSettings|
      -> Result<(), BackendError> { Err("the driver takes no change now".into()) };
-    assert_eq!(made.take(Some(&settings(28)), make, change).ok(), Some(&mut 28));
-    assert_eq!(made.take(Some(&settings(30)), make, change).ok(), Some(&mut 30));
+    assert_eq!(
+        made.take(Some(&settings(28)), make, change).ok(),
+        Some(&mut 28)
+    );
+    assert_eq!(
+        made.take(Some(&settings(30)), make, change).ok(),
+        Some(&mut 30)
+    );
     assert!(made.take(Some(&settings(40)), make, refuse).is_err());
     let next = made.take(None, make, change);
     assert_eq!(next.ok(), Some(&mut 40), "the settings sent last");
