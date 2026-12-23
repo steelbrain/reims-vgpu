@@ -1,0 +1,205 @@
+// What the kext writes for macOS's Wi-Fi family and reads from it (RwlnPayloads.hpp), at the
+// offsets the family has them.
+#include <cstring>
+#include <vector>
+
+#include "RwlnPayloads.hpp"
+#include "check.hpp"
+
+namespace {
+
+RwlNetwork network(uint8_t band, uint8_t channel, uint8_t center, uint16_t width)
+{
+	RwlNetwork n = {};
+	std::memcpy(n.ssid, "made up", 7);
+	n.ssid_length = 7;
+	const uint8_t bssid[6] = {2, 0, 0, 0, 0, 9};
+	std::memcpy(n.bssid, bssid, 6);
+	n.band = band;
+	n.channel = channel;
+	n.center = center;
+	n.width = width;
+	n.signal = -52;
+	n.noise = -95;
+	n.beacon_interval = 100;
+	n.capability = 0x0411;
+	return n;
+}
+
+void channels()
+{
+	check(rwlnChannelSpec(RWL_BAND_2, 6, 6, 20) == 0x1006, "channel 6");
+	check(rwlnChannelSpec(RWL_BAND_5, 36, 36, 20) == 0xd024, "channel 36");
+	check(rwlnChannelSpec(RWL_BAND_5, 36, 38, 40) == 0xd826, "36 below, 40 MHz");
+	check(rwlnChannelSpec(RWL_BAND_5, 40, 38, 40) == 0xd926, "40 above, 40 MHz");
+	check(rwlnChannelSpec(RWL_BAND_5, 44, 42, 80) == 0xe22a, "44, 80 MHz, the third of four");
+	check(rwlnChannelSpec(RWL_BAND_5, 64, 50, 160) == 0xef32, "64, 160 MHz, the last of eight");
+	check(rwlnChannelSpec(RWL_BAND_5, 100, 42, 80) == 0xd064, "a width the numbers do not bear out");
+	check(rwlnChannelFlags(RWL_BAND_2, 1, 3, 40) == (0x8 | 0x4 | 0x200), "1, 40 MHz upwards");
+	check(rwlnChannelFlags(RWL_BAND_5, 52, 58, 80) == (0x10 | 0x100 | 0x400), "52, radar, 80 MHz");
+	check(rwlnChannelFlags(RWL_BAND_5, 149, 149, 20) == (0x10 | 0x2), "149");
+	std::vector<uint8_t> list(8 + 12 * 64);
+	const uint32_t n = rwlnPutChannels(list.data());
+	check(n == 38 && rwlnGet<uint32_t>(list.data(), 4) == n, "the channels offered");
+	check(rwlnGet<uint32_t>(list.data(), 8 + 12 * 13 + 4) == 36 &&
+	          rwlnGet<uint32_t>(list.data(), 8 + 12 * 13 + 8) == 0x92,
+	      "36 follows 13");
+}
+
+void networks()
+{
+	RwlNetwork n = network(RWL_BAND_5, 44, 42, 80);
+	n.elements_length = 4;
+	check(rwlnNetworkGood(n, 4), "a network");
+	check(!rwlnNetworkGood(n, 3), "elements past the record's end");
+	n.elements_length = RWL_ELEMENTS_MAX + 1;
+	check(!rwlnNetworkGood(n, 1u << 20), "elements past their most");
+	n = network(RWL_BAND_6, 5, 7, 80);
+	check(!rwlnNetworkGood(n, 0), "a 6 GHz network");
+	n = network(RWL_BAND_2, 1, 1, 20);
+	n.ssid_length = 33;
+	check(!rwlnNetworkGood(n, 0), "a name too long");
+	n = network(RWL_BAND_2, 1, 1, 20);
+	n.bssid[0] = 1;
+	check(!rwlnNetworkGood(n, 0), "a group's address");
+
+	n = network(RWL_BAND_5, 44, 42, 80);
+	const uint8_t elements[] = {0, 1, 'x'};
+	n.elements_length = sizeof(elements);
+	std::vector<uint8_t> m(kRwlnBeaconMax, 0xee);
+	check(rwlnPutBeacon(m.data(), n, elements) == 0x47, "a beacon's length");
+	check(rwlnGet<uint32_t>(m.data(), 0) == 3 && rwlnGet<uint16_t>(m.data(), 4) == 0xe22a &&
+	          std::memcmp(&m[6], "made up\0", 8) == 0 && m[0x26] == 7 && m[0x27] == 44 &&
+	          std::memcmp(&m[0x29], n.bssid, 6) == 0,
+	      "its network");
+	check(rwlnGet<int32_t>(m.data(), 0x30) == -52 && rwlnGet<int16_t>(m.data(), 0x34) == -95 &&
+	          rwlnGet<uint16_t>(m.data(), 0x38) == 100 && rwlnGet<uint16_t>(m.data(), 0x3a) == 0x411 &&
+	          rwlnGet<uint32_t>(m.data(), 0x40) == 0x4082,
+	      "its signal and flags");
+	check(m[0x44] == 0 && m[0x46] == 'x' && m[0x47] == 0xee, "its elements, and nothing past them");
+}
+
+void extended()
+{
+	std::vector<uint8_t> d(kRwlnExtendedSize + 1, 0xee);
+	for (size_t at : {0x00, 0xbc, 0xcc, 0xd4})
+		rwlnPut<uint32_t>(d.data(), at, static_cast<uint32_t>(at + 1));
+	RwlNetwork n = network(RWL_BAND_5, 44, 42, 80);
+	std::vector<uint8_t> e = {1, 3, 0x8c, 0x12, 0xe0};
+	e.insert(e.end(), {45, 26, 0, 0, 0, 0xff, 0xff});
+	e.resize(e.size() + 21);
+	e.insert(e.end(), {191, 12, 0, 0, 0, 0, 0xfa, 0xff, 0, 0, 0, 0, 0, 0});
+	const std::vector<uint8_t> rsn = {48, 20, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0,
+	                                  0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 2, 0, 0};
+	e.insert(e.end(), rsn.begin(), rsn.end());
+	e.push_back(7); // an element cut short
+	n.elements_length = static_cast<uint32_t>(e.size());
+	rwlnPutExtended(d.data(), &n, e.data());
+	check(rwlnGet<uint32_t>(d.data(), 0) == 1 && rwlnGet<uint32_t>(d.data(), 0xd4) == 0xd5,
+	      "the versions stay");
+	check(rwlnGet<uint16_t>(d.data(), 4) == 3 && rwlnGet<uint32_t>(d.data(), 12) == 6 &&
+	          rwlnGet<uint32_t>(d.data(), 16) == 1 && rwlnGet<uint32_t>(d.data(), 24) == 9 &&
+	          rwlnGet<uint32_t>(d.data(), 28) == 0 && rwlnGet<uint32_t>(d.data(), 36) == 48,
+	      "the rates");
+	check(d[0xc0] == 0xff && d[0xc1] == 0xff && d[0xc2] == 0, "802.11n's sets");
+	check(rwlnGet<uint16_t>(d.data(), 0xd0) == 0xfffa && rwlnGet<uint16_t>(d.data(), 0xd8) == 0xffff,
+	      "802.11ac's, and none of 802.11ax's");
+	check(std::memcmp(&d[0x113], rsn.data(), rsn.size()) == 0, "the security element, whole");
+	check(d[kRwlnExtendedSize] == 0xee, "nothing past the block");
+	rwlnPutExtended(d.data(), nullptr, nullptr);
+	check(rwlnGet<uint16_t>(d.data(), 4) == 0 && rwlnGet<uint16_t>(d.data(), 0xd0) == 0xffff,
+	      "no network, no rates");
+}
+
+struct Request {
+	std::vector<uint8_t> bytes = std::vector<uint8_t>(0x2d8);
+
+	Request(uint32_t upper, uint32_t cipher, uint32_t keyLength)
+	{
+		rwlnPut<uint32_t>(bytes.data(), 0x14, upper);
+		rwlnPut<uint32_t>(bytes.data(), 0x1c, 7);
+		std::memcpy(&bytes[0x20], "made up", 7);
+		rwlnPut<uint32_t>(bytes.data(), 0x44, keyLength);
+		rwlnPut<uint32_t>(bytes.data(), 0x48, cipher);
+		std::memset(&bytes[0x50], 0x5a, keyLength < 0x80 ? keyLength : 0x80);
+		rwlnPut<uint32_t>(bytes.data(), 0x214, 1);
+		bytes[0x21c] = 2;
+		bytes[0x221] = 9;
+	}
+	bool read(RwlJoin &join) const { return rwlnReadJoin(bytes.data(), join); }
+};
+
+void joins()
+{
+	RwlJoin j;
+	check(Request(0, 0, 0).read(j) && j.security == RWL_SECURITY_OPEN && j.key_kind == RWL_KEY_NONE &&
+	          j.ssid_length == 7 && std::memcmp(j.ssid, "made up", 7) == 0 && j.bssid[0] == 2 &&
+	          j.bssid[5] == 9,
+	      "an open network");
+	check(Request(1u << 3, 8, 32).read(j) && j.security == RWL_SECURITY_WPA2 &&
+	          j.key_kind == RWL_KEY_PMK && j.key_length == 32 && j.key[31] == 0x5a && j.key[32] == 0,
+	      "WPA2's key");
+	check(Request(1u << 12, 10, 9).read(j) && j.security == RWL_SECURITY_WPA3 &&
+	          j.key_kind == RWL_KEY_PASSWORD && j.key_length == 9,
+	      "WPA3's password");
+	check(!Request(1u << 0, 8, 32).read(j), "a company's login");
+	check(!Request(1u << 3, 8, 16).read(j), "a key of another length");
+	check(!Request(1u << 3, 1, 5).read(j), "WEP");
+	check(!Request(1u << 12, 10, 65).read(j), "a key longer than the record's");
+	check(!Request(1u << 3, 0, 0).read(j), "a secured network without a key");
+	Request named(0, 0, 0);
+	rwlnPut<uint32_t>(named.bytes.data(), 0x1c, 33);
+	check(!named.read(j), "a name too long");
+	rwlnPut<uint32_t>(named.bytes.data(), 0x1c, 0);
+	check(!named.read(j), "no name");
+	rwlnPut<uint32_t>(named.bytes.data(), 0x1c, 7);
+	rwlnPut<uint32_t>(named.bytes.data(), 0x214, 0);
+	check(named.read(j) && j.bssid[0] == 0 && j.bssid[5] == 0, "no access point named");
+	rwlnClear(&j, sizeof(j));
+	check(j.ssid_length == 0 && j.ssid[0] == 0, "a secret is cleared");
+}
+
+void link()
+{
+	const uint8_t bssid[6] = {2, 3, 4, 5, 6, 7};
+	uint8_t d[kRwlnLinkQualitySize];
+	rwlnPutLinkStatus(d, bssid, true);
+	check(std::memcmp(d, bssid, 6) == 0 && d[6] == 1 && rwlnGet<uint32_t>(d, 8) == 0, "a link up");
+	rwlnPutLinkStatus(d, bssid, false);
+	check(d[6] == 0 && rwlnGet<uint32_t>(d, 8) == 1, "a link down");
+	rwlnPutJoinDone(d, bssid, 1);
+	check(rwlnGet<uint16_t>(d, 0) == 1 && d[5] == 2 && d[10] == 7 && rwlnGet<uint32_t>(d, 0x14) == 1,
+	      "a join that failed");
+	rwlnPutFirstBeacon(d, bssid);
+	check(d[4] == 2 && d[9] == 7, "a first beacon");
+	rwlnPutConnected(d, bssid, 0);
+	check(rwlnGet<uint16_t>(d, 0) == 0 && d[4] == 2 && d[9] == 7, "a finished join");
+	rwlnPutLinkQuality(d, -60, 48, 7, 1000);
+	check(d[0] == 1 && rwlnGet<int32_t>(d, 4) == -60 && rwlnGet<uint32_t>(d, 0x14) == 7 &&
+	          rwlnGet<uint32_t>(d, 0x1c) == 8 && rwlnGet<uint32_t>(d, 0x24) == 1000 &&
+	          rwlnGet<uint32_t>(d, 0x28) == 48 && d[0x30] == 1 && d[0x54] == 1 && d[0x1d8] == 1 &&
+	          d[0x1d9] == 1,
+	      "the link's quality");
+	rwlnPutBeacons(d, 48);
+	check(rwlnGet<uint32_t>(d, 0x54) == 48, "the beacons");
+	check(rwlnBeaconsIn(5000, 100) == 48 && rwlnBeaconsIn(5000, 0) == 48 && rwlnBeaconsIn(0, 100) == 1,
+	      "beacons in a time");
+	uint8_t a[kRwlnAvailableSize];
+	rwlnPutAvailable(a);
+	check(a[0] == 3 && a[8] == 1 && rwlnGet<uint32_t>(a, 0x10) == 0xe0821803, "the adapter is there");
+	check(rwlnLinkMeasure(-60) == 100 && rwlnLinkMeasure(-80) == 50 && rwlnLinkMeasure(-90) == 20,
+	      "the network stack's measure");
+}
+
+} // namespace
+
+int main()
+{
+	channels();
+	networks();
+	extended();
+	joins();
+	link();
+	std::printf("payloads_test: OK (%d checks)\n", checks);
+	return 0;
+}

@@ -1,0 +1,935 @@
+#include "ReimsWlanInterface.hpp"
+
+#include "ReimsWlan.hpp"
+
+#include <IOKit/IOLib.h>
+#include <net/ethernet.h>
+#include <net/if.h>
+#include <net/kpi_interface.h>
+#include <string.h>
+#include <sys/sockio.h>
+
+#define super IO80211InfraProtocol
+OSDefineMetaClassAndStructors(ReimsWlanInterface, IO80211InfraProtocol)
+
+namespace {
+
+template <typename T> void drop(T *&object)
+{
+	if (object)
+		object->release();
+	object = nullptr;
+}
+
+// The block the network stack takes an Ethernet interface by, whose layout no header gives.
+constexpr size_t kRegistrationSize = 0x130;
+
+uint64_t uptimeMs()
+{
+	uint64_t now = 0, ns = 0;
+	clock_get_uptime(&now);
+	absolutetime_to_nanoseconds(now, &ns);
+	return ns / 1000000;
+}
+
+bool stationAddress(const uint8_t address[6])
+{
+	return !(address[0] & 1) &&
+	       (address[0] | address[1] | address[2] | address[3] | address[4] | address[5]);
+}
+
+} // namespace
+
+// --- Making it ----------------------------------------------------------------------------------
+
+ReimsWlanInterface *ReimsWlanInterface::withController(ReimsWlan *controller, RwlnDevice *device)
+{
+	auto *made = OSTypeAlloc(ReimsWlanInterface);
+	if (!made)
+		return nullptr;
+	ether_addr address;
+	memcpy(&address, device->address(), 6);
+	if (!made->init() || !made->IO80211SkywalkInterface::init(controller, &address)) {
+		made->release();
+		return nullptr;
+	}
+	made->setInterfaceRole(1); // the adapter's station
+	made->setInterfaceId(0);
+	made->controller = controller;
+	made->device = device;
+	memcpy(made->station, device->address(), 6);
+	if (!made->attach(controller)) {
+		made->release();
+		return nullptr;
+	}
+	return made;
+}
+
+bool ReimsWlanInterface::makeQueues()
+{
+	IOSkywalkPacketBufferPool::PoolOptions options = {};
+	options.packets = options.field_04 = kPoolPackets;
+	options.bufferSize = kPoolBuffer;
+	options.field_0c = options.field_14 = 1;
+	pool = IOSkywalkPacketBufferPool::withName("ReimsWlanPool", this, 1, &options);
+	if (!pool)
+		return false;
+	unusedQueue = IOSkywalkRxSubmissionQueue::withPool(
+	    pool, kReceiveDepth, 0, 0, this,
+	    [](OSObject *, IOSkywalkRxSubmissionQueue *, IOSkywalkPacket *const *, uint32_t, void *)
+	        -> uint32_t { return 0; },
+	    this, 0);
+	bool made = unusedQueue != nullptr;
+	for (uint32_t i = 0; i < kSubmissions; i++) {
+		submissions[i] = IOSkywalkTxSubmissionQueue::withPool(
+		    pool, kTransmitDepth, i, this,
+		    [](OSObject *owner, IOSkywalkTxSubmissionQueue *, IOSkywalkPacket *const *packets,
+		       uint32_t count, void *) -> uint32_t {
+			    return static_cast<ReimsWlanInterface *>(owner)->submit(packets, count);
+		    },
+		    this, 0);
+		made = made && submissions[i];
+	}
+	sentQueue = IOSkywalkTxCompletionQueue::withPool(
+	    pool, kTransmitDepth, kSubmissions, this,
+	    [](OSObject *, IOSkywalkTxCompletionQueue *, IOSkywalkPacket **, uint32_t, void *)
+	        -> uint32_t { return 0; },
+	    this, 0);
+	receivedQueue = IOSkywalkRxCompletionQueue::withPool(
+	    pool, kReceiveDepth, kSubmissions + 1, this,
+	    [](OSObject *, IOSkywalkRxCompletionQueue *, IOSkywalkPacket **, uint32_t, void *)
+	        -> uint32_t { return 0; },
+	    this, 0);
+	return made && sentQueue && receivedQueue;
+}
+
+bool ReimsWlanInterface::makeSources()
+{
+	const auto serve = [](OSObject *owner, IOInterruptEventSource *source, int) {
+		auto *self = static_cast<ReimsWlanInterface *>(owner);
+		self->counters.interrupts += source == self->interrupt;
+		self->service();
+	};
+	interrupt = IOInterruptEventSource::interruptEventSource(this, serve, device->pci(),
+	                                                         device->interrupt());
+	kick = IOInterruptEventSource::interruptEventSource(this, serve);
+	scanTimer = IOTimerEventSource::timerEventSource(this, [](OSObject *owner, IOTimerEventSource *) {
+		auto *self = static_cast<ReimsWlanInterface *>(owner);
+		if (self->scanId == 0)
+			return;
+		IOLog("ReimsWlan: the device left a scan unanswered (its state is %u)\n",
+		      self->device->status());
+		self->scanId = 0;
+		self->onScanDone(RWL_SCAN_FAILED);
+	});
+	joinTimer = IOTimerEventSource::timerEventSource(this, [](OSObject *owner, IOTimerEventSource *) {
+		auto *self = static_cast<ReimsWlanInterface *>(owner);
+		if (self->joinId == 0)
+			return;
+		IOLog("ReimsWlan: the device left a join unanswered (its state is %u)\n",
+		      self->device->status());
+		self->postBare(RWL_REQUEST_LEAVE);
+		self->onJoinFailed();
+	});
+	retryTimer = IOTimerEventSource::timerEventSource(this, [](OSObject *owner, IOTimerEventSource *) {
+		static_cast<ReimsWlanInterface *>(owner)->service();
+	});
+	reportTimer = IOTimerEventSource::timerEventSource(this, [](OSObject *owner, IOTimerEventSource *) {
+		static_cast<ReimsWlanInterface *>(owner)->report();
+	});
+	IOEventSource *all[] = {interrupt, kick, scanTimer, joinTimer, retryTimer, reportTimer};
+	for (IOEventSource *source : all)
+		if (!source || queue->addEventSource(source) != kIOReturnSuccess)
+			return false;
+	return true;
+}
+
+bool ReimsWlanInterface::publish()
+{
+	uint8_t block[kRegistrationSize] = {};
+	auto *info = reinterpret_cast<RegistrationInfo *>(block);
+	initRegistrationInfo(info, 1, sizeof(block));
+	rwlnPut<uint32_t>(block, 0x0c, 3);
+	rwlnPut<uint32_t>(block, 0x10, 1); // the adapter's station
+	rwlnPut<uint32_t>(block, 0x14, 2);
+	rwlnPut<uint32_t>(block, 0x24, 0x80);
+	rwlnPut<uint32_t>(block, 0x28, 0x80);
+	rwlnPut<uint16_t>(block, 0x3c, kHeadroom);
+	memcpy(block + 0x108, station, 6);
+
+	// The network stack attaches the interface once all of it is there (deferBSDAttach(false),
+	// the controller's).
+	deferBSDAttach(true);
+	const char *what = nullptr;
+	if (!super::start(controller)) {
+		IOLog("ReimsWlan: no Wi-Fi interface: macOS's Wi-Fi family refused it\n");
+		return false;
+	}
+	queue = getWorkQueue();
+	if (queue)
+		queue->retain();
+	if (!queue || !makeQueues() || !makeSources()) {
+		what = "there is no pool, queue or timer for it";
+	} else {
+		IOSkywalkPacketQueue *queues[kSubmissions + 2];
+		for (uint32_t i = 0; i < kSubmissions; i++)
+			queues[i] = submissions[i];
+		queues[kSubmissions] = sentQueue;
+		queues[kSubmissions + 1] = receivedQueue;
+		for (IOSkywalkPacketQueue *each : queues)
+			if (queue->addEventSource(each) != kIOReturnSuccess)
+				what = "a packet queue was not added";
+		// Both buffer sizes are told without the headroom.
+		rwlnPut<uint32_t>(block, 0x48, rwlnGet<uint32_t>(block, 0x48) - kHeadroom);
+		rwlnPut<uint32_t>(block, 0x4c, rwlnGet<uint32_t>(block, 0x4c) - kHeadroom);
+		if (!what && registerInfraEthernetInterface(info, queues, kSubmissions + 2, pool, pool) !=
+		                 kIOReturnSuccess)
+			what = "the network stack refused it";
+	}
+	if (!what) {
+		registerService(kIOServiceAsynchronous);
+		setRunningState(false);
+		// From here on the guest has Wi-Fi, and the device's state says so to the host. One that
+		// does not start leaves macOS an interface that finds no network: the network stack
+		// holds it by now, and the host leaves the guest its wired card.
+		gated([this] {
+			published = true;
+			interrupt->enable();
+			startDevice();
+			return kIOReturnSuccess;
+		});
+	}
+	if (what) {
+		IOLog("ReimsWlan: no Wi-Fi interface: %s\n", what);
+		unpublish();
+		return false;
+	}
+	return true;
+}
+
+bool ReimsWlanInterface::startDevice()
+{
+	scanId = joinId = 0;
+	secretKept = false;
+	linkUp = false;
+	if (const char *what = device->start()) {
+		IOLog("ReimsWlan: the device did not start: %s\n", what);
+		return false;
+	}
+	if (memcmp(station, device->address(), 6) != 0)
+		postAddress();
+	if (powered)
+		postPower();
+	kick->interruptOccurred(nullptr, nullptr, 0);
+	return true;
+}
+
+// The reverse of publish(), from wherever it got to.
+void ReimsWlanInterface::unpublish()
+{
+	if (!queue)
+		return;
+	gated([this] {
+		published = enabled = false;
+		device->stop();
+		while (sentCount && sentQueue && sentQueue->enqueuePackets(&sent[sentCount - 1], 1, 0) ==
+		                                     kIOReturnSuccess)
+			sentCount--;
+		sentCount = 0;
+		return kIOReturnSuccess;
+	});
+	if (interrupt)
+		interrupt->disable();
+	IOTimerEventSource *timers[] = {scanTimer, joinTimer, retryTimer, reportTimer};
+	for (IOTimerEventSource *timer : timers)
+		if (timer)
+			timer->cancelTimeout();
+	IOSkywalkPacketQueue *queues[kSubmissions + 2];
+	for (uint32_t i = 0; i < kSubmissions; i++)
+		queues[i] = submissions[i];
+	queues[kSubmissions] = sentQueue;
+	queues[kSubmissions + 1] = receivedQueue;
+	for (IOSkywalkPacketQueue *each : queues)
+		if (each)
+			each->disable();
+	IOEventSource *sources[] = {interrupt, kick, scanTimer, joinTimer, retryTimer, reportTimer};
+	for (IOEventSource *source : sources)
+		if (source && source->getWorkLoop())
+			queue->removeEventSource(source);
+	for (IOSkywalkPacketQueue *each : queues)
+		if (each && each->getWorkLoop())
+			queue->removeEventSource(each);
+	drop(interrupt);
+	drop(kick);
+	drop(scanTimer);
+	drop(joinTimer);
+	drop(retryTimer);
+	drop(reportTimer);
+	for (IOSkywalkTxSubmissionQueue *&each : submissions)
+		drop(each);
+	drop(sentQueue);
+	drop(receivedQueue);
+	drop(unusedQueue);
+	drop(pool);
+	drop(queue);
+}
+
+void ReimsWlanInterface::stop(IOService *provider)
+{
+	unpublish();
+	super::stop(provider);
+}
+
+void ReimsWlanInterface::free()
+{
+	unpublish();
+	super::free();
+}
+
+// --- What the family looks up -------------------------------------------------------------------
+
+CCLogStream *ReimsWlanInterface::getLogger() const
+{
+	return controller ? controller->getLogger() : nullptr;
+}
+IO80211Controller *ReimsWlanInterface::getController() { return controller; }
+uint32_t ReimsWlanInterface::getTxQueueDepth() { return kTransmitDepth; }
+uint32_t ReimsWlanInterface::getRxQueueCapacity() { return kReceiveDepth; }
+IOSkywalkPacketQueue *ReimsWlanInterface::getMultiCastQueue() { return nullptr; }
+uint16_t ReimsWlanInterface::getTxHeadroom() { return kHeadroom; }
+IOSkywalkRxCompletionQueue *ReimsWlanInterface::getRxCompQueue() { return receivedQueue; }
+IOSkywalkTxCompletionQueue *ReimsWlanInterface::getTxCompQueue() { return sentQueue; }
+IOSkywalkTxSubmissionQueue *ReimsWlanInterface::getTxSubQueue(apple80211_wme_ac category)
+{
+	const auto i = static_cast<uint32_t>(category);
+	return i < kSubmissions ? submissions[i] : nullptr;
+}
+IOSkywalkPacketBufferPool *ReimsWlanInterface::getTxPacketPool() { return pool; }
+IOSkywalkPacketBufferPool *ReimsWlanInterface::getRxPacketPool() { return pool; }
+uint8_t ReimsWlanInterface::getNumTxQueues() { return kSubmissions; }
+// The device takes whole frames, with their checksums.
+uint32_t ReimsWlanInterface::getHardwareAssists() { return 0; }
+
+// --- The data path ------------------------------------------------------------------------------
+
+IOReturn ReimsWlanInterface::enable(uint32_t options)
+{
+	const IOReturn result = super::enable(options);
+	return result == kIOReturnSuccess ? enableDatapath() : result;
+}
+
+IOReturn ReimsWlanInterface::disable(uint32_t options)
+{
+	disableDatapath();
+	return super::disable(options);
+}
+
+IOReturn ReimsWlanInterface::enableDatapath()
+{
+	return gated([this]() -> IOReturn {
+		if (!published)
+			return kIOReturnNotReady;
+		if (enabled)
+			return kIOReturnSuccess;
+		sentQueue->enable();
+		receivedQueue->enable();
+		for (IOSkywalkTxSubmissionQueue *each : submissions)
+			each->enable();
+		enabled = true;
+		setRunningState(true);
+		// A link the host already has is told of now.
+		kick->interruptOccurred(nullptr, nullptr, 0);
+		reportSoon();
+		return kIOReturnSuccess;
+	});
+}
+
+IOReturn ReimsWlanInterface::disableDatapath()
+{
+	return gated([this]() -> IOReturn {
+		if (!enabled)
+			return kIOReturnSuccess;
+		enabled = false;
+		setRunningState(false);
+		// The completion queues stay, for the packets still to give back.
+		for (IOSkywalkTxSubmissionQueue *each : submissions)
+			each->disable();
+		reportSoon();
+		return kIOReturnSuccess;
+	});
+}
+
+// A submission queue's packets: each frame is copied to the device's ring, and its packet given
+// back once this action has returned, as the queue counts it as taken only then.
+uint32_t ReimsWlanInterface::submit(IOSkywalkPacket *const *packets, uint32_t count)
+{
+	if (!enabled || !packets)
+		return 0;
+	RwlnProducer &ring = device->transmit;
+	const bool carries = told && device->running();
+	uint32_t n = 0;
+	for (; n < count && sentCount < kTransmitDepth; n++) {
+		IOSkywalkPacket *packet = packets[n];
+		if (!packet)
+			continue;
+		// Without a link there is nowhere to send to: the packet is given back unsent.
+		if (carries) {
+			if (ring.room() == 0)
+				break;
+			const uint32_t length = packet->getDataLength();
+			const uint32_t size = packet->getBufferSize();
+			const uint32_t offset = packet->getDataOffset();
+			const auto *base = packet->getPacketBufferCount() == 1
+			                       ? static_cast<const uint8_t *>(packet->getDataVirtualAddress())
+			                       : nullptr;
+			if (base && length >= RWL_FRAME_MIN && length <= RWL_FRAME_MAX && offset <= size &&
+			    length <= size - offset) {
+				memcpy(device->transmitBuffer(ring.slot()), base + offset, length);
+				ring.filled(length);
+				counters.sent++;
+			} else {
+				counters.dropped++;
+			}
+		} else {
+			counters.dropped++;
+		}
+		sent[sentCount++] = packet;
+	}
+	if (ring.publish())
+		device->ring(1u << RWL_RING_TRANSMIT);
+	bool again = sentCount != 0;
+	if (n < count) {
+		// The queues start again once packets are given back, or on the device's interrupt.
+		stalled = true;
+		if (carries && ring.waitForRoom())
+			again = true;
+	}
+	if (again)
+		kick->interruptOccurred(nullptr, nullptr, 0);
+	return n;
+}
+
+void ReimsWlanInterface::completeSent()
+{
+	uint32_t done = 0;
+	while (done < sentCount && sentQueue->enqueuePackets(&sent[done], 1, 0) == kIOReturnSuccess)
+		done++;
+	sentCount -= done;
+	if (sentCount) {
+		if (done)
+			memmove(sent, sent + done, sentCount * sizeof(sent[0]));
+		retryTimer->setTimeoutMS(1);
+	}
+}
+
+void ReimsWlanInterface::restartTransmit()
+{
+	if (!stalled || !enabled || sentCount == kTransmitDepth)
+		return;
+	if (told && device->running() && device->transmit.room() == 0 &&
+	    !device->transmit.waitForRoom())
+		return;
+	stalled = false;
+	for (IOSkywalkTxSubmissionQueue *each : submissions)
+		each->requestDequeue(nullptr, 1);
+}
+
+ReimsWlanInterface::Frames ReimsWlanInterface::takeFrames()
+{
+	RwlnConsumer &ring = device->receive;
+	Frames result = Frames::Done;
+	for (uint32_t n = 0; ring.ready() != 0; n++) {
+		if (n == kReceiveBudget) {
+			result = Frames::More;
+			break;
+		}
+		const uint32_t length = ring.length();
+		if (!enabled || !told || length < RWL_FRAME_MIN || length > RWL_FRAME_MAX) {
+			counters.refusedFrames++;
+		} else if (!deliver(device->receiveBuffer(ring.slot()), length)) {
+			counters.dry++;
+			result = Frames::Dry;
+			break;
+		}
+		ring.taken();
+	}
+	if (ring.giveBack())
+		device->ring(1u << RWL_RING_RECEIVE);
+	return result;
+}
+
+// Gives macOS one frame; false where it has no packet or no room for it now.
+bool ReimsWlanInterface::deliver(const uint8_t *frame, uint32_t length)
+{
+	IOSkywalkPacket *packet = nullptr;
+	if (pool->allocatePacket(1, &packet, 1) != kIOReturnSuccess || !packet)
+		return false;
+	auto *made = static_cast<IOSkywalkNetworkPacket *>(packet);
+	IOReturn r = packet->prepareWithQueue(nullptr, 0, 0);
+	void *bytes = r == kIOReturnSuccess && packet->getPacketBufferCount() == 1
+	                  ? packet->getDataVirtualAddress()
+	                  : nullptr;
+	if (r == kIOReturnSuccess && (!bytes || packet->getBufferSize() < length))
+		r = kIOReturnNoSpace;
+	if (r == kIOReturnSuccess) {
+		memcpy(bytes, frame, length);
+		const auto *head = static_cast<const uint8_t *>(bytes);
+		uint8_t link = 14;
+		for (int tags = 0; tags < 2; tags++) {
+			const uint8_t *type = head + link - 2;
+			const bool tag = (type[0] == 0x81 && type[1] == 0x00) || (type[0] == 0x88 && type[1] == 0xa8);
+			if (!tag || length < link + 4u)
+				break;
+			link += 4;
+		}
+		r = packet->setDataOffsetAndLength(0, length);
+		if (r == kIOReturnSuccess)
+			r = made->setHeadroom(0);
+		if (r == kIOReturnSuccess)
+			r = made->setLinkHeaderLength(link);
+		static const uint8_t kEveryone[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+		if (r == kIOReturnSuccess && (head[0] & 1))
+			r = memcmp(head, kEveryone, 6) == 0 ? made->setIsLinkBroadcast(true)
+			                                    : made->setIsLinkMulticast(true);
+		if (r == kIOReturnSuccess)
+			r = made->setRxChecksumInfo(0, 0); // macOS checks the sums itself
+	}
+	if (r == kIOReturnSuccess)
+		r = receivedQueue->enqueuePackets(&packet, 1, 0);
+	if (r != kIOReturnSuccess) {
+		pool->deallocatePacket(packet);
+		return false;
+	}
+	counters.received++;
+	return true;
+}
+
+// --- The device's side --------------------------------------------------------------------------
+
+void ReimsWlanInterface::service()
+{
+	if (!published)
+		return;
+	completeSent();
+	if (!device->running()) {
+		restartTransmit();
+		return;
+	}
+	clearSecret();
+	const bool events = takeEvents();
+	if (linkUp && enabled && !told)
+		announce();
+	const Frames frames = takeFrames();
+	restartTransmit();
+	if (device->transmit.broken || device->request.broken || device->receive.broken ||
+	    device->event.broken) {
+		deviceFailed("the device wrote an index no ring can hold");
+		return;
+	}
+	if (frames == Frames::Dry)
+		retryTimer->setTimeoutMS(2);
+	// The device interrupts for what comes after these looks at its rings; what is there already
+	// is the next pass's.
+	if (events || frames == Frames::More || device->event.waitForMore() ||
+	    (frames != Frames::Dry && device->receive.waitForMore()))
+		kick->interruptOccurred(nullptr, nullptr, 0);
+}
+
+void ReimsWlanInterface::deviceFailed(const char *what)
+{
+	IOLog("ReimsWlan: Wi-Fi stops: %s\n", what);
+	device->stop();
+	linkUp = false;
+	if (told)
+		withdraw();
+	if (joinId != 0)
+		onJoinFailed();
+	if (scanId != 0) {
+		scanId = 0;
+		onScanDone(RWL_SCAN_FAILED);
+	}
+}
+
+// True: it left events for the next pass.
+bool ReimsWlanInterface::takeEvents()
+{
+	RwlnConsumer &ring = device->event;
+	uint32_t n = 0;
+	for (; n < 64 && ring.ready() != 0; n++) {
+		uint32_t length = ring.length();
+		if (length > sizeof(record))
+			length = sizeof(record);
+		memcpy(record, device->eventBuffer(ring.slot()), length);
+		ring.taken();
+		RwlHeader header = {};
+		if (length >= sizeof(header))
+			memcpy(&header, record, sizeof(header));
+		if (header.length < sizeof(header) || header.length > length) {
+			counters.badEvents++;
+			continue;
+		}
+		length = header.length;
+		if (header.kind == RWL_EVENT_NETWORK) {
+			onNetwork(header, length);
+		} else if (header.kind == RWL_EVENT_SCAN_DONE && length >= sizeof(RwlScanDone)) {
+			if (header.id != 0 && header.id == scanId) {
+				scanId = 0;
+				onScanDone(rwlnGet<uint32_t>(record, offsetof(RwlScanDone, status)));
+			}
+		} else if (header.kind == RWL_EVENT_JOIN_FAILED && length >= sizeof(RwlJoinFailed)) {
+			if (header.id != 0 && header.id == joinId)
+				onJoinFailed();
+		} else if (header.kind == RWL_EVENT_LINK) {
+			onLink(header, length);
+		} else if (header.kind == RWL_EVENT_QUALITY && length >= sizeof(RwlQualityEvent)) {
+			onQuality(rwlnGet<RwlQuality>(record, offsetof(RwlQualityEvent, quality)));
+		} else if (header.kind == RWL_EVENT_READY) {
+			onReady();
+		} else {
+			counters.badEvents++;
+		}
+	}
+	if (ring.giveBack())
+		device->ring(1u << RWL_RING_EVENT);
+	if (n)
+		reportSoon();
+	return n == 64;
+}
+
+void ReimsWlanInterface::tell(uint32_t code, void *data, size_t length)
+{
+	if (code < sizeof(messageCounts) / sizeof(messageCounts[0]))
+		messageCounts[code]++;
+	controller->postMessage(this, code, data, length, true);
+}
+
+void ReimsWlanInterface::onNetwork(const RwlHeader &header, uint32_t length)
+{
+	if (length < sizeof(RwlNetworkEvent)) {
+		counters.badEvents++;
+		return;
+	}
+	const auto found = rwlnGet<RwlNetwork>(record, offsetof(RwlNetworkEvent, network));
+	if (header.id == 0 || header.id != scanId)
+		return; // a scan that ended
+	if (!rwlnNetworkGood(found, length - static_cast<uint32_t>(sizeof(RwlNetworkEvent)))) {
+		counters.badEvents++;
+		return;
+	}
+	counters.networks++;
+	tell(kRwlnScanResult, message, rwlnPutBeacon(message, found, record + sizeof(RwlNetworkEvent)));
+}
+
+void ReimsWlanInterface::onScanDone(uint32_t status)
+{
+	scanTimer->cancelTimeout();
+	uint32_t failed = status == RWL_SCAN_OK ? 0 : 1;
+	tell(kRwlnScanDone, &failed, sizeof(failed));
+	reportSoon();
+}
+
+void ReimsWlanInterface::onJoinFailed()
+{
+	joinId = 0;
+	joinTimer->cancelTimeout();
+	counters.joinsFailed++;
+	uint32_t associated[2] = {1, 0};
+	tell(kRwlnAssociated, associated, sizeof(associated));
+	uint8_t done[kRwlnJoinDoneSize];
+	rwlnPutJoinDone(done, joinAt, 1);
+	tell(kRwlnJoinDone, done, sizeof(done));
+	reportSoon();
+}
+
+void ReimsWlanInterface::onLink(const RwlHeader &header, uint32_t length)
+{
+	if (length < sizeof(RwlLink)) {
+		counters.badEvents++;
+		return;
+	}
+	if (rwlnGet<uint32_t>(record, offsetof(RwlLink, up)) == 0) {
+		linkUp = false;
+		if (told)
+			withdraw();
+		return;
+	}
+	const auto now = rwlnGet<RwlNetwork>(record, offsetof(RwlLink, network));
+	if (!rwlnNetworkGood(now, length - static_cast<uint32_t>(sizeof(RwlLink))) ||
+	    now.ssid_length == 0) {
+		counters.badEvents++;
+		return;
+	}
+	if (header.id != 0 && header.id == joinId) {
+		joinId = 0;
+		joinTimer->cancelTimeout();
+		counters.joined++;
+	} else {
+		counters.unasked++;
+	}
+	if (told && (memcmp(now.bssid, network.bssid, 6) != 0 || now.ssid_length != network.ssid_length ||
+	             memcmp(now.ssid, network.ssid, now.ssid_length) != 0))
+		withdraw();
+	network = now;
+	quality = rwlnGet<RwlQuality>(record, offsetof(RwlLink, quality));
+	memcpy(elements, record + sizeof(RwlLink), now.elements_length);
+	linkUp = true; // service() tells macOS, once the data path is up
+	if (enabled && !told)
+		announce();
+}
+
+// The messages a join of the network leaves macOS with, whoever joined it: the network as a scan
+// finds it, the link up, and the join's steps done. macOS then asks for the network joined.
+void ReimsWlanInterface::announce()
+{
+	told = true;
+	counters.linkUps++;
+	qualityAt = uptimeMs();
+	controller->setLinkStatus(kIONetworkLinkValid | kIONetworkLinkActive,
+	                          controller->getSelectedMedium(), quality.transmit_kbps * 1000ull);
+	setLinkState(static_cast<IO80211LinkState>(2), 0, false, 0, 0);
+	tell(kRwlnScanResult, message, rwlnPutBeacon(message, network, elements));
+	uint8_t data[kRwlnConnectedSize];
+	rwlnPutLinkStatus(data, network.bssid, true);
+	tell(kRwlnLinkStatus, data, kRwlnLinkStatusSize);
+	memset(data, 0, 8);
+	tell(kRwlnAssociated, data, 8);
+	rwlnPutJoinDone(data, network.bssid, 0);
+	tell(kRwlnJoinDone, data, kRwlnJoinDoneSize);
+	rwlnPutFirstBeacon(data, network.bssid);
+	tell(kRwlnFirstBeacon, data, kRwlnFirstBeaconSize);
+	rwlnPutConnected(data, network.bssid, 0);
+	tell(kRwlnConnected, data, kRwlnConnectedSize);
+	setMeasure(rwlnLinkMeasure(quality.signal));
+	reportSoon();
+}
+
+void ReimsWlanInterface::withdraw()
+{
+	told = false;
+	counters.linkDowns++;
+	controller->setLinkStatus(kIONetworkLinkValid, nullptr, 0);
+	setLinkState(static_cast<IO80211LinkState>(1), 0, false, 0, 0);
+	uint8_t data[kRwlnLinkStatusSize];
+	rwlnPutLinkStatus(data, network.bssid, false);
+	tell(kRwlnLinkStatus, data, sizeof(data));
+	setMeasure(-1);
+	reportSoon();
+}
+
+void ReimsWlanInterface::onQuality(const RwlQuality &now)
+{
+	if (!linkUp)
+		return;
+	quality = now;
+	network.signal = now.signal;
+	if (!told)
+		return;
+	const uint64_t at = uptimeMs();
+	const uint32_t beacons = rwlnBeaconsIn(at - qualityAt, network.beacon_interval);
+	qualityAt = at;
+	rwlnPutBeacons(message, beacons);
+	tell(kRwlnBeacons, message, kRwlnBeaconsSize);
+	rwlnPutLinkQuality(message, now.signal, beacons, qualityCount++, counters.received);
+	tell(kRwlnLinkQuality, message, kRwlnLinkQualitySize);
+	setMeasure(rwlnLinkMeasure(now.signal));
+}
+
+// The network stack's measure, without which macOS's push service takes the link for a bad one.
+void ReimsWlanInterface::setMeasure(int now)
+{
+	if (now == lastMeasure)
+		return;
+	lastMeasure = now;
+	setLQM(static_cast<uint64_t>(static_cast<int64_t>(now)));
+}
+
+void ReimsWlanInterface::onReady()
+{
+	counters.readies++;
+	uint8_t available[kRwlnAvailableSize];
+	rwlnPutAvailable(available);
+	tell(kRwlnDriverAvailable, available, sizeof(available));
+	uint32_t ready = 1;
+	tell(kRwlnInterfacesReady, &ready, sizeof(ready));
+}
+
+// --- The requests' way to the device ------------------------------------------------------------
+
+uint32_t ReimsWlanInterface::nextId()
+{
+	if (++lastId == 0)
+		lastId = 1;
+	return lastId;
+}
+
+bool ReimsWlanInterface::post(void *request, uint32_t kind, uint32_t length, uint32_t id)
+{
+	RwlnProducer &ring = device->request;
+	if (!published || !device->running() || ring.room() == 0)
+		return false;
+	const RwlHeader header = {kind, length, id, 0};
+	memcpy(request, &header, sizeof(header));
+	memcpy(device->requestBuffer(ring.slot()), request, length);
+	ring.filled(length);
+	if (ring.publish())
+		device->ring(1u << RWL_RING_REQUEST);
+	reportSoon();
+	return true;
+}
+
+bool ReimsWlanInterface::postBare(uint32_t kind)
+{
+	RwlHeader request = {};
+	return post(&request, kind, sizeof(request), 0);
+}
+
+void ReimsWlanInterface::postPower()
+{
+	RwlPower request = {};
+	request.on = powered ? 1 : 0;
+	post(&request, RWL_REQUEST_POWER, sizeof(request), 0);
+}
+
+bool ReimsWlanInterface::postAddress()
+{
+	RwlAddress request = {};
+	memcpy(request.address, station, 6);
+	return post(&request, RWL_REQUEST_ADDRESS, sizeof(request), 0);
+}
+
+// A join, whose key stays in memory no longer than it must: the caller's copy goes at once, and
+// the ring's once the device took it.
+bool ReimsWlanInterface::postJoin(RwlJoin &join)
+{
+	clearSecret();
+	const uint32_t slot = device->request.next;
+	const uint32_t id = nextId();
+	const bool posted = !secretKept && post(&join, RWL_REQUEST_JOIN, sizeof(join), id);
+	memcpy(joinAt, join.bssid, 6);
+	rwlnClear(&join, sizeof(join));
+	if (!posted)
+		return false;
+	secretSlot = slot;
+	secretKept = true;
+	joinId = id;
+	joinTimer->setTimeoutMS(kJoinMs);
+	counters.joins++;
+	if (device->request.waitUntilPast(slot))
+		clearSecret();
+	return true;
+}
+
+void ReimsWlanInterface::clearSecret()
+{
+	if (!secretKept || !device->request.isPast(secretSlot))
+		return;
+	rwlnClear(device->requestBuffer(secretSlot % device->request.count), sizeof(RwlJoin));
+	secretKept = false;
+}
+
+void ReimsWlanInterface::setPower(bool on)
+{
+	powered = on; // also for a device not started yet, which is told as it starts
+	gated([this, on] {
+		if (!published)
+			return kIOReturnSuccess;
+		if (on && !device->running())
+			startDevice(); // which passes the power on
+		else
+			postPower();
+		return kIOReturnSuccess;
+	});
+}
+
+// The address macOS gives the station: before a join, one of its own for that network.
+IOReturn ReimsWlanInterface::setMacAddress(mloAddrArray &addresses)
+{
+	uint8_t address[6];
+	memcpy(address, &addresses, 6);
+	if (!stationAddress(address))
+		return kIOReturnBadArgument;
+	return gated([this, &address]() -> IOReturn {
+		memcpy(station, address, 6);
+		// Not permitted is the one refusal a join goes on from.
+		return postAddress() ? kIOReturnSuccess : kIOReturnNotPermitted;
+	});
+}
+
+// macOS also sets the interface's address past setMacAddress.
+IOReturn ReimsWlanInterface::processBSDCommand(__ifnet *netif, uint32_t command, void *data)
+{
+	const IOReturn result = super::processBSDCommand(netif, command, data);
+	if (command == SIOCSIFLLADDR && netif)
+		followAddress(netif);
+	return result;
+}
+
+void ReimsWlanInterface::followAddress(__ifnet *netif)
+{
+	uint8_t address[6];
+	if (ifnet_lladdr_copy_bytes(reinterpret_cast<ifnet_t>(netif), address, sizeof(address)) != 0 ||
+	    !stationAddress(address))
+		return;
+	gated([this, &address] {
+		if (memcmp(station, address, 6) != 0) {
+			memcpy(station, address, 6);
+			postAddress();
+		}
+		return kIOReturnSuccess;
+	});
+}
+
+// --- The registry's counters --------------------------------------------------------------------
+
+void ReimsWlanInterface::reportSoon()
+{
+	if (reportTimer && !__atomic_exchange_n(&reporting, true, __ATOMIC_RELAXED))
+		reportTimer->setTimeoutMS(1000);
+}
+
+void ReimsWlanInterface::counted(uint32_t request)
+{
+	requestCounts[request]++;
+	reportSoon();
+}
+
+// What a harness reads with ioreg: counts and states, never a name, an address or a key.
+void ReimsWlanInterface::report()
+{
+	__atomic_store_n(&reporting, false, __ATOMIC_RELAXED);
+	controller->reportRefused();
+	constexpr size_t kSize = 4096;
+	auto *text = static_cast<char *>(IOMallocZero(kSize));
+	if (!text)
+		return;
+	const Counters &c = counters;
+	snprintf(text, kSize, "published %u enabled %u powered %u device %u host-link %u told %u",
+	         published, enabled, powered, device->running(), linkUp, told);
+	setProperty("State", text);
+	snprintf(text, kSize,
+	         "scans %u networks %u joins %u joined %u failed %u leaves %u unasked %u ups %u downs %u "
+	         "family-ups %u family-downs %u readies %u bad %u",
+	         c.scans, c.networks, c.joins, c.joined, c.joinsFailed, c.leaves, c.unasked, c.linkUps,
+	         c.linkDowns, c.familyLinkUp, c.familyLinkDown, c.readies, c.badEvents);
+	setProperty("Station", text);
+	snprintf(text, kSize, "sent %u dropped %u received %u refused %u dry %u interrupts %u", c.sent,
+	         c.dropped, c.received, c.refusedFrames, c.dry, c.interrupts);
+	setProperty("Frames", text);
+	size_t at = 0;
+	text[0] = 0;
+	for (uint32_t i = 0; i < 0x100 && at + 24 < kSize; i++)
+		if (messageCounts[i])
+			at += static_cast<size_t>(snprintf(text + at, kSize - at, "0x%x:%u ", i, messageCounts[i]));
+	setProperty("Messages", text);
+#define RWLN_NAME(kind, method, argument) #method,
+	static const char *const kNames[] = {RWLN_REQUESTS(RWLN_NAME)};
+#undef RWLN_NAME
+	at = 0;
+	text[0] = 0;
+	for (uint32_t i = 0; i < kRwlnRequests && at + 64 < kSize; i++)
+		if (requestCounts[i])
+			at += static_cast<size_t>(
+			    snprintf(text + at, kSize - at, "%s:%u ", kNames[i], requestCounts[i]));
+	setProperty("Requests", text);
+	IOFree(text, kSize);
+}

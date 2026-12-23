@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: ISC AND BSD-3-Clause-Clear
+// Copyright (C) 2026 watchthelight. Portions Copyright (c) 2026 thanhnndev and contributors. The
+// notices and licence texts are in abi/NOTICE.
+/*
+ * What macOS 26's Wi-Fi family and the reims-wlan device say to each other, in the family's
+ * layouts: each request's and event's fields by their offsets, written from and read into the
+ * device's records (reims_wlan_wire.h). Only offsets, sizes and values are the family's; the code
+ * is ours. Nothing here needs the kernel, so the native tests run it (tests/payloads_test.cpp).
+ */
+
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "reims_wlan_wire.h"
+
+template <typename T> inline void rwlnPut(void *block, size_t at, T value)
+{
+	memcpy(static_cast<uint8_t *>(block) + at, &value, sizeof(value));
+}
+template <typename T> inline T rwlnGet(const void *block, size_t at)
+{
+	T value;
+	memcpy(&value, static_cast<const uint8_t *>(block) + at, sizeof(value));
+	return value;
+}
+
+// Clears a secret, where a compiler could tell that nothing reads the memory again.
+inline void rwlnClear(void *secret, size_t size)
+{
+	auto *bytes = static_cast<volatile uint8_t *>(secret);
+	for (size_t i = 0; i < size; i++)
+		bytes[i] = 0;
+}
+
+// --- The events the kext posts ------------------------------------------------------------------
+
+enum RwlnMessage : uint32_t {
+	kRwlnInterfacesReady = 0x31,  // u32, 1
+	kRwlnDriverAvailable = 0x37,  // kRwlnAvailableSize
+	kRwlnLinkQuality = 0x27,      // kRwlnLinkQualitySize
+	kRwlnAssociated = 0x4e,       // u32 status, u32 0
+	kRwlnBeacons = 0xaf,          // kRwlnBeaconsSize
+	kRwlnScanResult = 0xc9,       // a beacon message
+	kRwlnJoinDone = 0xd3,         // kRwlnJoinDoneSize
+	kRwlnFirstBeacon = 0xd4,      // kRwlnFirstBeaconSize
+	kRwlnConnected = 0xd5,        // kRwlnConnectedSize
+	kRwlnLinkStatus = 0xd8,       // kRwlnLinkStatusSize
+	kRwlnScanDone = 0xed,         // u32 status
+};
+
+// The family takes each of these at exactly this size.
+static constexpr size_t kRwlnAvailableSize = 0xf8;
+static constexpr size_t kRwlnLinkQualitySize = 0x1dc;
+static constexpr size_t kRwlnBeaconsSize = 0x58;
+static constexpr size_t kRwlnJoinDoneSize = 0x1c;
+static constexpr size_t kRwlnFirstBeaconSize = 0x14;
+static constexpr size_t kRwlnConnectedSize = 0xa4;
+static constexpr size_t kRwlnLinkStatusSize = 0x10;
+
+// A beacon message: a scan's result, and the answer about the network joined.
+static constexpr size_t kRwlnBeaconHeader = 0x44;
+static constexpr size_t kRwlnBeaconMax = kRwlnBeaconHeader + RWL_ELEMENTS_MAX;
+
+// --- Channels -----------------------------------------------------------------------------------
+
+// Whether macOS is told of a network on this band. How it marks a 6 GHz channel is not known here,
+// and marked as 5 GHz it would name another channel, so those networks are left out.
+inline bool rwlnBandKnown(uint8_t band) { return band == RWL_BAND_2 || band == RWL_BAND_5; }
+
+// The channel in a beacon message: the middle of the whole width in the low byte, the primary's
+// place among the 20 MHz channels, lowest first, from bit 8, the width from bit 11 and the band.
+inline uint16_t rwlnChannelSpec(uint8_t band, uint8_t channel, uint8_t center, uint16_t width)
+{
+	const uint16_t on = band == RWL_BAND_5 ? 0xc000 : 0;
+	const unsigned parts = width >= 160 ? 8 : width >= 80 ? 4 : width >= 40 ? 2 : 1;
+	const uint16_t wide = parts == 8 ? 0x2800 : parts == 4 ? 0x2000 : parts == 2 ? 0x1800 : 0x1000;
+	const int lowest = center - 2 * static_cast<int>(parts - 1);
+	const int place = channel - lowest;
+	// A width the numbers do not bear out is told as the primary channel alone.
+	if (parts == 1 || place < 0 || place % 4 != 0 || place / 4 >= static_cast<int>(parts))
+		return static_cast<uint16_t>(channel | 0x1000 | on);
+	return static_cast<uint16_t>(center | (place / 4) << 8 | wide | on);
+}
+
+// A channel's flags in the requests about channels: the band and the width. 160 MHz is told as
+// 80, as its own flag is not known here.
+inline uint32_t rwlnChannelFlags(uint8_t band, uint8_t channel, uint8_t center, uint16_t width)
+{
+	uint32_t flags = band == RWL_BAND_5 ? 0x10 : 0x8;
+	if (band == RWL_BAND_5 && channel >= 52 && channel <= 144)
+		flags |= 0x100; // shared with radar
+	if (width >= 80)
+		flags |= 0x400;
+	else if (width == 40)
+		flags |= 0x4 | (center > channel ? 0x200 : 0);
+	else
+		flags |= 0x2;
+	return flags;
+}
+
+// The channels the adapter offers, 20 MHz each: the host's radio decides what it really uses, so
+// these are what macOS may show and ask for.
+inline uint32_t rwlnPutChannels(void *data)
+{
+	uint32_t n = 0;
+	auto put = [&](uint32_t channel, uint32_t band) {
+		rwlnPut<uint32_t>(data, 8 + 12 * n, 1);
+		rwlnPut<uint32_t>(data, 12 + 12 * n, channel);
+		rwlnPut<uint32_t>(data, 16 + 12 * n, band | 0x2 | 0x80); // 20 MHz, scanned actively
+		n++;
+	};
+	for (uint32_t c = 1; c <= 13; c++)
+		put(c, 0x8);
+	for (uint32_t c = 36; c <= 64; c += 4)
+		put(c, 0x10);
+	for (uint32_t c = 100; c <= 144; c += 4)
+		put(c, 0x10);
+	for (uint32_t c = 149; c <= 165; c += 4)
+		put(c, 0x10);
+	rwlnPut<uint32_t>(data, 0, 1);
+	rwlnPut<uint32_t>(data, 4, n);
+	return n;
+}
+
+// --- Networks -----------------------------------------------------------------------------------
+
+// Whether a network the device names is one the kext may go by: a name and elements no longer
+// than their fields, a station's address, a channel and a band macOS is told of. `behind` is how
+// many bytes follow the record's struct.
+inline bool rwlnNetworkGood(const RwlNetwork &network, uint32_t behind)
+{
+	return network.ssid_length <= RWL_SSID_MAX && network.elements_length <= RWL_ELEMENTS_MAX &&
+	       network.elements_length <= behind && !(network.bssid[0] & 1) && network.channel != 0 &&
+	       rwlnBandKnown(network.band);
+}
+
+// The beacon message of a good network; its length.
+inline size_t rwlnPutBeacon(void *message, const RwlNetwork &network, const void *elements)
+{
+	memset(message, 0, kRwlnBeaconHeader);
+	rwlnPut<uint32_t>(message, 0x00, network.elements_length);
+	rwlnPut<uint16_t>(message, 0x04, rwlnChannelSpec(network.band, network.channel, network.center,
+	                                                 network.width));
+	memcpy(static_cast<uint8_t *>(message) + 0x06, network.ssid, network.ssid_length);
+	rwlnPut<uint8_t>(message, 0x26, network.ssid_length);
+	rwlnPut<uint8_t>(message, 0x27, network.channel);
+	memcpy(static_cast<uint8_t *>(message) + 0x29, network.bssid, 6);
+	rwlnPut<int32_t>(message, 0x30, network.signal);
+	rwlnPut<int16_t>(message, 0x34, network.noise);
+	rwlnPut<uint16_t>(message, 0x38, network.beacon_interval);
+	rwlnPut<uint16_t>(message, 0x3a, network.capability);
+	// 0x80: heard in a beacon; 0x4000: the signal is given; 2: the name is.
+	rwlnPut<uint32_t>(message, 0x40, 0x4080u | (network.ssid_length ? 2u : 0u));
+	memcpy(static_cast<uint8_t *>(message) + kRwlnBeaconHeader, elements, network.elements_length);
+	return kRwlnBeaconHeader + network.elements_length;
+}
+
+// Calls `each(id, body, length)` for every whole information element.
+template <typename Each>
+inline void rwlnElements(const uint8_t *elements, uint32_t length, Each each)
+{
+	for (uint32_t at = 0; at + 2 <= length && at + 2 + elements[at + 1] <= length;
+	     at += 2 + elements[at + 1])
+		each(elements[at], elements + at + 2, elements[at + 1]);
+}
+
+// What the family asks about the network joined once the link is up (WCL_EXTENDED_BSS_INFO): its
+// rates, its HT and VHT coding sets and its security element, whole. The four versions the caller
+// wrote stay.
+static constexpr size_t kRwlnExtendedSize = 0x214;
+inline void rwlnPutExtended(void *data, const RwlNetwork *network, const uint8_t *elements)
+{
+	static constexpr size_t kRates = 0x00, kHt = 0xbc, kVht = 0xcc, kHe = 0xd4, kSecurity = 0x113;
+	static constexpr size_t kSecuritySize = kRwlnExtendedSize - kSecurity;
+	static constexpr uint32_t kRatesMax = 15;
+	uint32_t versions[4];
+	const size_t at[4] = {kRates, kHt, kVht, kHe};
+	for (int i = 0; i < 4; i++)
+		versions[i] = rwlnGet<uint32_t>(data, at[i]);
+	memset(data, 0, kRwlnExtendedSize);
+	for (int i = 0; i < 4; i++)
+		rwlnPut<uint32_t>(data, at[i], versions[i]);
+	rwlnPut<uint16_t>(data, kVht + 4, 0xffff); // no stream takes any
+	rwlnPut<uint16_t>(data, kHe + 4, 0xffff);
+	if (!network)
+		return;
+	uint32_t rates = 0;
+	bool rsn = false;
+	auto *bytes = static_cast<uint8_t *>(data);
+	rwlnElements(elements, network->elements_length, [&](uint8_t id, const uint8_t *body,
+	                                                     uint8_t length) {
+		if (id == 1 || id == 50) { // the rates, in half megabits
+			for (uint8_t i = 0; i < length && rates < kRatesMax; i++, rates++) {
+				rwlnPut<uint32_t>(data, 8 + 12 * rates + 4, (body[i] & 0x7fu) / 2);
+				rwlnPut<uint32_t>(data, 8 + 12 * rates + 8, body[i] >> 7);
+			}
+		} else if (id == 45 && length >= 13) { // HT capabilities
+			memcpy(bytes + kHt + 4, body + 3, 10);
+		} else if (id == 191 && length >= 12) { // VHT capabilities
+			rwlnPut<uint16_t>(data, kVht + 4, rwlnGet<uint16_t>(body, 4));
+		} else if (id == 48 && !rsn && length + 2u <= kSecuritySize) { // RSN
+			memcpy(bytes + kSecurity, body - 2, length + 2u);
+			rsn = true;
+		}
+	});
+	rwlnPut<uint16_t>(data, kRates + 4, static_cast<uint16_t>(rates));
+}
+
+// --- Requests -----------------------------------------------------------------------------------
+
+// What the family asks to join (apple80211AssocCandidates), as the device's record; false for
+// what the device has no word for. The family names one access point at a time, the first
+// candidate.
+inline bool rwlnReadJoin(const void *candidates, RwlJoin &join)
+{
+	const uint32_t nameLength = rwlnGet<uint32_t>(candidates, 0x1c);
+	const uint32_t upper = rwlnGet<uint32_t>(candidates, 0x14); // the kinds of security, a bit each
+	const uint32_t keyLength = rwlnGet<uint32_t>(candidates, 0x44);
+	const uint32_t cipher = rwlnGet<uint32_t>(candidates, 0x48);
+	const uint32_t count = rwlnGet<uint32_t>(candidates, 0x214);
+	const auto *bytes = static_cast<const uint8_t *>(candidates);
+	// WPA3's password alone, and WPA's and WPA2's shared keys.
+	static constexpr uint32_t kSae = 1u << 12, kShared = 1u << 1 | 1u << 3 | 1u << 10;
+	static constexpr uint32_t kPassword = 10; // the cipher of a password's own bytes
+	memset(&join, 0, sizeof(join));
+	if (nameLength == 0 || nameLength > RWL_SSID_MAX || keyLength > RWL_KEY_MAX)
+		return false;
+	memcpy(join.ssid, bytes + 0x20, nameLength);
+	join.ssid_length = static_cast<uint8_t>(nameLength);
+	if (count != 0 && !(bytes[0x21c] & 1))
+		memcpy(join.bssid, bytes + 0x21c, 6);
+	if (keyLength == 0) {
+		if (upper != 0)
+			return false;
+		join.security = RWL_SECURITY_OPEN;
+		join.key_kind = RWL_KEY_NONE;
+		return true;
+	}
+	if (cipher == kPassword && (upper & (kSae | kShared)) != 0) {
+		join.security = (upper & kSae) != 0 ? RWL_SECURITY_WPA3 : RWL_SECURITY_WPA2;
+		join.key_kind = RWL_KEY_PASSWORD;
+	} else if (cipher >= 6 && cipher <= 9 && keyLength == 32 && (upper & ~kShared) == 0) {
+		join.security = RWL_SECURITY_WPA2;
+		join.key_kind = RWL_KEY_PMK;
+	} else {
+		return false;
+	}
+	join.key_length = static_cast<uint8_t>(keyLength);
+	memcpy(join.key, bytes + 0x50, keyLength);
+	return true;
+}
+
+// --- The link -----------------------------------------------------------------------------------
+
+inline void rwlnPutLinkStatus(void *data, const uint8_t bssid[6], bool up)
+{
+	memset(data, 0, kRwlnLinkStatusSize);
+	memcpy(data, bssid, 6);
+	rwlnPut<uint8_t>(data, 6, up ? 1 : 0);
+	rwlnPut<uint32_t>(data, 8, up ? 0 : 1);
+}
+
+// The join's three later messages. `status` is 0 for a join that worked.
+inline void rwlnPutJoinDone(void *data, const uint8_t bssid[6], uint16_t status)
+{
+	memset(data, 0, kRwlnJoinDoneSize);
+	rwlnPut<uint16_t>(data, 0, status);
+	memcpy(static_cast<uint8_t *>(data) + 5, bssid, 6);
+	rwlnPut<uint32_t>(data, 0x14, status);
+}
+inline void rwlnPutFirstBeacon(void *data, const uint8_t bssid[6])
+{
+	memset(data, 0, kRwlnFirstBeaconSize);
+	memcpy(static_cast<uint8_t *>(data) + 4, bssid, 6);
+}
+inline void rwlnPutConnected(void *data, const uint8_t bssid[6], uint16_t status)
+{
+	memset(data, 0, kRwlnConnectedSize);
+	rwlnPut<uint16_t>(data, 0, status);
+	memcpy(static_cast<uint8_t *>(data) + 4, bssid, 6);
+}
+
+// The link's quality. The family ends a link whose beacons and traffic have both been silent for
+// 60 s by this message's account: `beacons` counts those since the last one, `count` the messages
+// so far, so that the second of its two counters is past the first, and `frames` those received.
+inline void rwlnPutLinkQuality(void *data, int16_t signal, uint32_t beacons, uint32_t count,
+                               uint32_t frames)
+{
+	memset(data, 0, kRwlnLinkQualitySize);
+	rwlnPut<uint8_t>(data, 0x00, 1); // the signal is given
+	rwlnPut<int32_t>(data, 0x04, signal);
+	rwlnPut<uint32_t>(data, 0x14, count);
+	rwlnPut<uint32_t>(data, 0x1c, count + 1);
+	rwlnPut<uint32_t>(data, 0x24, frames);
+	rwlnPut<uint32_t>(data, 0x28, beacons);
+	rwlnPut<uint32_t>(data, 0x2c, beacons);
+	rwlnPut<uint8_t>(data, 0x30, 1);
+	rwlnPut<uint8_t>(data, 0x54, 1);
+	rwlnPut<uint8_t>(data, 0x1d8, 1);
+	rwlnPut<uint8_t>(data, 0x1d9, 1);
+}
+inline void rwlnPutBeacons(void *data, uint32_t beacons)
+{
+	memset(data, 0, kRwlnBeaconsSize);
+	rwlnPut<uint32_t>(data, 0x54, beacons);
+}
+
+// How many beacons a network sends in `ms` milliseconds, at least one.
+inline uint32_t rwlnBeaconsIn(uint64_t ms, uint16_t interval)
+{
+	const uint64_t beacons = ms * 1000 / (1024ull * (interval ? interval : 100));
+	return beacons == 0 ? 1 : beacons > 10000 ? 10000 : static_cast<uint32_t>(beacons);
+}
+
+// The adapter is there and on.
+inline void rwlnPutAvailable(void *data)
+{
+	memset(data, 0, kRwlnAvailableSize);
+	rwlnPut<uint32_t>(data, 0x00, 3);
+	rwlnPut<uint32_t>(data, 0x08, 1);
+	rwlnPut<uint32_t>(data, 0x10, 0xe0821803);
+}
+
+// The network stack's own measure of a link: 100 good, 50 poor, 20 barely there.
+inline int rwlnLinkMeasure(int16_t signal) { return signal >= -75 ? 100 : signal >= -85 ? 50 : 20; }

@@ -1,0 +1,184 @@
+/*
+ * ReimsWlanInterface: the station interface macOS joins networks and sends frames through
+ * (ReimsWlan.hpp). Its requests go to the device and the device's events come back as the
+ * messages an adapter's firmware causes, in the family's layouts (RwlnPayloads.hpp).
+ *
+ * Everything runs on the controller's work queue: the device's interrupt, the packet queues'
+ * actions and, through gated(), the family's requests, whichever thread they come on. service()
+ * is the one place the device's side is worked off. Between passes nothing polls; the timers are
+ * for a scan or a join the device leaves unanswered, for a packet pool that ran dry, and for the
+ * counters in the registry.
+ *
+ * The link. The host's radio is the truth: a LINK event says whether the host is connected and to
+ * what. The interface tells macOS once its data path is up, by the messages a finished join
+ * causes, whether or not macOS asked for the join: a host that is already connected when the
+ * guest starts, or changes its network by itself, is a link macOS learns of the same way.
+ */
+
+#pragma once
+
+#include <IOKit/IOInterruptEventSource.h>
+#include <IOKit/IOTimerEventSource.h>
+
+#include "RwlnDevice.hpp"
+#include "RwlnPayloads.hpp"
+#include "abi/IO80211InfraProtocol.h"
+#include "abi/IO80211WorkQueue.h"
+#include "abi/IOSkywalkPackets.h"
+
+class ReimsWlan;
+
+class ReimsWlanInterface : public IO80211InfraProtocol {
+	OSDeclareDefaultStructors(ReimsWlanInterface)
+
+public:
+	// Made and attached to its controller, not registered yet.
+	static ReimsWlanInterface *withController(ReimsWlan *controller, RwlnDevice *device);
+	// Registers it with macOS, its packet pool and queues, and then starts the device.
+	bool publish();
+
+	// The controller's: macOS turned Wi-Fi on or off; the registry's counters changed.
+	void setPower(bool on);
+	void reportSoon();
+
+	void stop(IOService *provider) override;
+	void free() override;
+	IOReturn enable(uint32_t options) override;
+	IOReturn disable(uint32_t options) override;
+	IOReturn enableDatapath() override;
+	IOReturn disableDatapath() override;
+	uint32_t getHardwareAssists() override;
+	IOReturn processBSDCommand(__ifnet *netif, uint32_t command, void *data) override;
+
+	CCLogStream *getLogger() const override;
+	IO80211Controller *getController() override;
+	uint32_t getTxQueueDepth() override;
+	uint32_t getRxQueueCapacity() override;
+	IOSkywalkPacketQueue *getMultiCastQueue() override;
+	uint16_t getTxHeadroom() override;
+	IOSkywalkRxCompletionQueue *getRxCompQueue() override;
+	IOSkywalkTxCompletionQueue *getTxCompQueue() override;
+	IOSkywalkTxSubmissionQueue *getTxSubQueue(apple80211_wme_ac category) override;
+	IOSkywalkPacketBufferPool *getTxPacketPool() override;
+	IOSkywalkPacketBufferPool *getRxPacketPool() override;
+	uint8_t getNumTxQueues() override;
+
+	IOReturn setMacAddress(mloAddrArray &addresses) override;
+	IOReturn setWCL_LINK_STATE_UPDATE(apple80211_wcl_update_link_state *data) override;
+	// Every request of the protocol, in ReimsWlanRequests.cpp.
+#define RWLN_OVERRIDE(kind, method, argument) IOReturn method(argument data) override;
+	RWLN_REQUESTS(RWLN_OVERRIDE)
+#undef RWLN_OVERRIDE
+
+private:
+	// The family fixes four submission queues, one an access category.
+	static constexpr uint32_t kSubmissions = 4;
+	static constexpr uint32_t kTransmitDepth = 0x200, kReceiveDepth = 0x400;
+	static constexpr uint32_t kPoolPackets = 0x1300, kPoolBuffer = 0x800;
+	static constexpr uint32_t kHeadroom = 0x40;
+	// The frames one pass takes before it lets the queue's other work run.
+	static constexpr uint32_t kReceiveBudget = 256;
+	// How long a scan and a join may stay unanswered.
+	static constexpr uint32_t kScanMs = 25000, kJoinMs = 30000;
+
+	template <typename Work> IOReturn gated(Work work)
+	{
+		if (!queue)
+			return kIOReturnNotReady;
+		return queue->runAction(
+		    [](OSObject *, void *context, void *, void *, void *) -> IOReturn {
+			    return (*static_cast<Work *>(context))();
+		    },
+		    this, &work, nullptr, nullptr, nullptr);
+	}
+
+	bool makeQueues();
+	bool makeSources();
+	void unpublish();
+
+	// The device's side, under the gate.
+	enum class Frames { Done, More, Dry };
+	bool startDevice();
+	void service();
+	bool takeEvents();
+	Frames takeFrames();
+	bool deliver(const uint8_t *frame, uint32_t length);
+	uint32_t submit(IOSkywalkPacket *const *packets, uint32_t count);
+	void completeSent();
+	void restartTransmit();
+	void deviceFailed(const char *what);
+
+	// The requests, under the gate. False: there is no room for one more.
+	bool post(void *record, uint32_t kind, uint32_t length, uint32_t id);
+	bool postBare(uint32_t kind);
+	void postPower();
+	bool postAddress();
+	bool postJoin(RwlJoin &join);
+	void clearSecret();
+	uint32_t nextId();
+	void followAddress(__ifnet *netif);
+
+	// The events.
+	void onNetwork(const RwlHeader &header, uint32_t length);
+	void onScanDone(uint32_t status);
+	void onJoinFailed();
+	void onLink(const RwlHeader &header, uint32_t length);
+	void onQuality(const RwlQuality &quality);
+	void onReady();
+	// Tells macOS of the link the host has, once the data path is up.
+	void announce();
+	void withdraw();
+	void tell(uint32_t code, void *data, size_t length);
+	void setMeasure(int measure);
+
+	// The registry's counters, at most once a second.
+	void counted(uint32_t request);
+	void report();
+
+	ReimsWlan *controller; // not held: the controller owns the interface
+	RwlnDevice *device;
+	IO80211WorkQueue *queue;
+
+	IOSkywalkPacketBufferPool *pool;
+	IOSkywalkTxSubmissionQueue *submissions[kSubmissions];
+	IOSkywalkTxCompletionQueue *sentQueue;
+	IOSkywalkRxCompletionQueue *receivedQueue;
+	IOSkywalkRxSubmissionQueue *unusedQueue; // made, as the family's own adapters make it
+	IOInterruptEventSource *interrupt, *kick;
+	IOTimerEventSource *scanTimer, *joinTimer, *retryTimer, *reportTimer;
+
+	// Packets copied to the device and not yet given back to macOS.
+	IOSkywalkPacket *sent[kTransmitDepth];
+	uint32_t sentCount;
+	bool stalled; // the submission queues wait for room
+
+	bool published; // registered, and the device started
+	bool enabled;   // the data path is up
+	bool powered;   // as macOS last asked
+	uint8_t station[6];
+	uint32_t lastId, scanId, joinId; // 0: none runs
+	uint8_t joinAt[6];               // the access point the join asked for
+	uint32_t secretSlot; // the slot index of a join the device has not taken yet
+	bool secretKept;
+
+	// The host's link, and what macOS knows of it.
+	bool linkUp, told;
+	RwlNetwork network;
+	RwlQuality quality;
+	uint8_t elements[RWL_ELEMENTS_MAX];
+	int lastMeasure; // the link measure macOS was last given
+	uint64_t qualityAt;
+	uint32_t qualityCount;
+
+	uint8_t record[RWL_EVENT_MAX];  // the event being read
+	uint8_t message[kRwlnBeaconMax]; // the message being made
+
+	struct Counters {
+		uint32_t interrupts, sent, dropped, received, refusedFrames, dry;
+		uint32_t scans, networks, joins, joined, joinsFailed, leaves, linkUps, linkDowns, unasked;
+		uint32_t readies, badEvents, familyLinkUp, familyLinkDown;
+	} counters;
+	uint32_t messageCounts[0x100];
+	uint32_t requestCounts[kRwlnRequests];
+	bool reporting;
+};

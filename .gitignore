@@ -9,6 +9,9 @@
 # The guest display kext's build.
 /guest/kext/build/
 
+# The guest Wi-Fi kext's build.
+/guest/wlan/build/
+
 # Python's bytecode caches.
 __pycache__/
 
