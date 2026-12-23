@@ -4,7 +4,8 @@ use super::{
 };
 use crate::arbiter::Stack;
 use crate::bits;
-use crate::hci;
+use crate::hci::{self, Command};
+use reims_vgpu_wireless::bluetooth::sharing;
 
 /// A version answer: HCI version, revision, LMP version (the HCI one again), company and LMP
 /// subversion.
@@ -289,4 +290,105 @@ fn each_stack_is_told_its_own_sco_share() {
             assert_eq!(bits::has(&told, op), guest > 0, "{n} {op:#06x}");
         }
     }
+}
+
+/// The LE features by bit, each with the commands the specification ties to it (volume 6, part
+/// B, 4.6; volume 4, part E, 3.1), but for the reads of the controller's own figures.
+const LE_FEATURES: [(u8, &[u16]); 36] = [
+    (0, &[0x2019, 0x201a, 0x201b]),
+    (1, &[0x2020, 0x2021]),
+    (2, &[]),
+    (3, &[0x2016]),
+    (4, &[0x0c7b, 0x0c7c]),
+    (5, &[0x2022, 0x2023, 0x2024, 0x202f]),
+    (6, &[0x2027, 0x2028, 0x2029, 0x202a, 0x202d, 0x202e, 0x204e]),
+    (7, &[]),
+    (8, &[0x2030, 0x2031, 0x2032]),
+    (9, &[]),
+    (10, &[]),
+    (11, &[0x2030, 0x2031, 0x2032]),
+    (12, &[0x2036, 0x2037, 0x2038, 0x2039, 0x203a, 0x203b, 0x203c, 0x203d, 0x2041, 0x2042, 0x2043]),
+    (13, &[0x203e, 0x203f, 0x2040, 0x2044, 0x2045, 0x2046]),
+    (14, &[]),
+    (15, &[]),
+    (16, &[]),
+    (17, &[0x2054, 0x2056]),
+    (18, &[0x2055, 0x2057, 0x2058]),
+    (19, &[0x2051, 0x2052, 0x2058]),
+    (20, &[0x2053, 0x2058]),
+    (21, &[0x2058]),
+    (22, &[0x2058]),
+    (23, &[0x2058]),
+    (24, &[0x205a, 0x205b]),
+    (25, &[0x205c, 0x205d]),
+    (26, &[0x206d]),
+    (27, &[]),
+    (28, &[0x2060, 0x2062, 0x2064, 0x2065, 0x206e, 0x206f]),
+    (29, &[0x2060, 0x2066, 0x2067, 0x206e, 0x206f]),
+    (30, &[0x2060, 0x2068, 0x206a, 0x206e, 0x206f]),
+    (31, &[0x206b, 0x206c, 0x206e, 0x206f]),
+    (32, &[0x2074]),
+    (33, &[0x2076, 0x2077, 0x207a]),
+    (34, &[0x2076, 0x2077, 0x207a]),
+    (35, &[0x2078, 0x2079]),
+];
+
+/// The guest is told no LE feature without the commands the specification ties to it, whatever
+/// R has: a controller with every feature and command there is, one with every feature and the
+/// commands a Bluetooth 5.2 adapter for laptops named, and that adapter's own features, with
+/// which macOS asked for LE Read Buffer Size [v2] and, not told of it, left the adapter off. The
+/// host is told R's own.
+#[test]
+fn the_guest_is_told_an_le_feature_with_its_commands_alone() {
+    let laptop = [0xfd, 0xfd, 0xff, 0xff, 0x0e, 0, 0, 0];
+    let mut named = [0; 64];
+    named[..40].copy_from_slice(&[
+        0xbf, 0xff, 0xfb, 0x01, 0xcc, 0xff, 0xaf, 0xff, 0x3f, 0x3f, 0x78, 0x1b, 0xf2, 0x0f, 0xe8,
+        0xde, 0x38, 0x77, 0x8d, 0xdf, 0x1c, 0x00, 0x04, 0x00, 0x60, 0xf7, 0xff, 0xf7, 0x0f, 0x10,
+        0x00, 0x00, 0x0e, 0xc0, 0xf9, 0x7b, 0xfe, 0xe3, 0x80, 0x04,
+    ]);
+    let read = Command {
+        opcode: 0x2003,
+        params: Vec::new(),
+    };
+    for (le_features, commands, sets) in [
+        ([0xff; 8], [0xff; 64], 4),
+        ([0xff; 8], [0xff; 64], 1),
+        ([0xff; 8], named, 4),
+        ([0xff; 8], [0; 64], 4),
+        (laptop, named, 4),
+        (laptop, [0xff; 64], 4),
+    ] {
+        let claims = Claims {
+            le_features,
+            commands,
+            sets,
+            ..Claims::default()
+        };
+        let host = claims.answer(Stack::Host, &read).unwrap();
+        assert_eq!(host[1..], le_features);
+        let told = claims.answer(Stack::Guest, &read).unwrap();
+        let told = u64::from_le_bytes(told[1..].try_into().unwrap());
+        assert_eq!(told & !u64::from_le_bytes(le_features), 0);
+        let has = claims.commands_for(Stack::Guest);
+        for bit in (0..64).filter(|bit| told & (1_u64 << bit) != 0) {
+            let (_, needs) = LE_FEATURES
+                .iter()
+                .find(|(b, _)| u32::from(*b) == bit)
+                .unwrap_or_else(|| panic!("feature {bit} is told and has no row"));
+            for &op in *needs {
+                // The arbiter's alone, as the constant's own comment says.
+                let known = op == 0x202e || !sharing::shared(op);
+                assert!(known || bits::has(&has, op), "feature {bit}: {op:#06x}");
+            }
+        }
+    }
+    let whole = Claims {
+        le_features: laptop,
+        commands: [0xff; 64],
+        sets: 4,
+        ..Claims::default()
+    };
+    let told = whole.answer(Stack::Guest, &read).unwrap();
+    assert_eq!(told, [0, 0xed, 0xdd, 0x01, 0x08, 0, 0, 0, 0]);
 }

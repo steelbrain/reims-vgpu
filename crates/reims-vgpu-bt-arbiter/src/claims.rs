@@ -354,6 +354,39 @@ const GUEST_ADVERTISING: [u16; 13] = [
     0x203d,
 ];
 
+/// The LE features the guest is told where R has them, each by its bit (volume 6, part B, 4.6)
+/// with the commands it is told with: it is told a feature only where it is told every one of
+/// them, and no other feature at all. A stack goes by the features to choose its commands, and
+/// macOS leaves the adapter off where one it chose so is not named: it reads the LE buffers with
+/// LE Read Buffer Size [v2] where the isochronous channels are there, which the guest has not.
+const GUEST_LE_FEATURES: [(u8, &[u16]); 16] = [
+    (0, &[0x2019, 0x201a, 0x201b]), // LE Encryption
+    (1, &[0x2020, 0x2021]),         // Connection Parameters Request Procedure
+    (2, &[]),                       // Extended Reject Indication
+    (3, &[0x2016]),                 // Peripheral-initiated Features Exchange
+    (5, &[0x2022, 0x202f]),         // LE Data Packet Length Extension
+    // LL Privacy. The timeout of R's own resolvable addresses (0x202e) is the arbiter's alone.
+    (6, &[0x2027, 0x2028, 0x2029, 0x202a, 0x202d, 0x204e]),
+    (7, &[]),                       // Extended Scanning Filter Policies
+    (8, &[0x2030, 0x2031, 0x2032]), // LE 2M PHY
+    (9, &[]),                       // Stable Modulation Index, transmitter
+    (10, &[]),                      // Stable Modulation Index, receiver
+    // LE Coded PHY
+    (11, &[0x2030, 0x2031, 0x2032, 0x2041, 0x2042]),
+    // LE Extended Advertising
+    (
+        12,
+        &[
+            0x2035, 0x2036, 0x2037, 0x2038, 0x2039, 0x203a, 0x203b, 0x203c, 0x203d, 0x2041, 0x2042,
+            0x2043,
+        ],
+    ),
+    (14, &[]), // Channel Selection Algorithm #2
+    (15, &[]), // LE Power Class 1
+    (16, &[]), // Minimum Number of Used Channels Procedure
+    (27, &[]), // Remote Public Key Validation
+];
+
 /// LE Coded's bit (bit 11) in the second octet of the LE features.
 const CODED: u8 = 0x08;
 
@@ -638,6 +671,24 @@ impl Claims {
         }
     }
 
+    /// The LE features `stack` is told: the guest's are those of [`GUEST_LE_FEATURES`] whose
+    /// commands it is told.
+    fn le_features_for(&self, stack: Stack) -> [u8; 8] {
+        if stack == Stack::Host {
+            return self.le_features;
+        }
+        let has = u64::from_le_bytes(self.le_features);
+        let commands = self.commands_for(stack);
+        let mut out = 0u64;
+        for (bit, needs) in GUEST_LE_FEATURES {
+            let mask = 1u64.checked_shl(u32::from(bit)).unwrap_or(0);
+            if needs.iter().all(|op| bits::has(&commands, *op)) {
+                out |= has & mask;
+            }
+        }
+        out.to_le_bytes()
+    }
+
     /// Whether the arbiter answers a stack's `opcode` itself, from its claims, once it has them.
     pub fn reads(opcode: u16) -> bool {
         READS.contains(&opcode)
@@ -684,7 +735,7 @@ impl Claims {
             0x1005 => with(&self.buffers_for(stack)),
             0x1009 => with(&self.address),
             0x2002 => with(&self.le_buffers_for(stack)),
-            0x2003 => with(&self.le_features),
+            0x2003 => with(&self.le_features_for(stack)),
             0x200f => self.accept_list.and_then(|n| with(&[n])),
             0x202a => self.resolving_list.and_then(|n| with(&[n])),
             0x203a if self.extended_advertising() => with(&self.max_advertising_data),
