@@ -181,6 +181,37 @@ fn cargo_with(args: &[&str], env: &[(&str, &std::path::Path)]) -> Res<bool> {
     Ok(status.success())
 }
 
+/// Clippy over every crate and target kind for `target`, another OS than the host's: every file of
+/// that OS, type-checked with no host of it, as build scripts run here and nothing links. Adds the
+/// target to the toolchain first, which lists none (rust-toolchain.toml); rustup downloads one it
+/// has not once. `env` is added to Cargo's environment.
+fn cross_clippy(target: &str, env: &[(&str, &std::path::Path)]) -> Res<bool> {
+    println!("$ rustup target add {target}");
+    let status = std::process::Command::new("rustup")
+        .args(["target", "add", target])
+        .current_dir(repo_root())
+        .status();
+    if !status.as_ref().is_ok_and(|s| s.success()) {
+        // A toolchain from elsewhere than rustup may have the target: clippy says where not.
+        println!("check: rustup did not add {target}: {status:?}");
+    }
+    cargo_with(
+        &[
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--target",
+            target,
+            "--features",
+            CROSS_CHECK_FEATURES,
+            "--",
+            "-D",
+            "warnings",
+        ],
+        env,
+    )
+}
+
 /// Runs `make` with `args` from the repository's root: one of the check's steps that are not
 /// cargo's.
 fn make(args: &[&str]) -> Res<bool> {
@@ -202,8 +233,7 @@ const TESTED_FEATURES: &str =
 /// The Linux the library ships for, which a Mac type-checks.
 const LINUX_TARGET: &str = "x86_64-unknown-linux-gnu";
 
-/// The Windows the library is being brought up on (AGENTS.md), which every other OS
-/// type-checks.
+/// The Windows the library ships for, which every other OS type-checks.
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-gnullvm";
 
 /// The features another OS's target is type-checked with ([`LINUX_TARGET`] on a Mac,
@@ -367,38 +397,24 @@ fn cmd_check(args: &[String]) -> Res<bool> {
     if !flag(args, "--no-cargo") && lints {
         let features = TESTED_FEATURES;
         ok &= cargo(&["fmt", "--all", "--check"])?;
-        let clippy = |more: &[&str], env: &[(&str, &std::path::Path)]| {
+        let clippy = |more: &[&str]| {
             let mut args = vec!["clippy", "--workspace", "--all-targets"];
             args.extend_from_slice(more);
             args.extend(["--", "-D", "warnings"]);
-            cargo_with(&args, env)
+            cargo(&args)
         };
         // Every feature, SDL3's macOS window among them; then the tested features without the
         // default ones, so the macOS library without SDL (`macos-sdl` off,
         // `native/macos/sdl_off.rs`) is checked too.
-        ok &= clippy(&["--all-features"], &[])?;
-        ok &= clippy(&["--no-default-features", "--features", features], &[])?;
+        ok &= clippy(&["--all-features"])?;
+        ok &= clippy(&["--no-default-features", "--features", features])?;
         if cfg!(target_os = "macos") {
-            // Every Linux file, type-checked with no Linux host: build scripts run on the Mac,
-            // and nothing links.
             let jemalloc = empty_archive()?;
-            ok &= clippy(
-                &["--target", LINUX_TARGET, "--features", CROSS_CHECK_FEATURES],
-                &[(LINUX_JEMALLOC_OVERRIDE, &jemalloc)],
-            )?;
+            ok &= cross_clippy(LINUX_TARGET, &[(LINUX_JEMALLOC_OVERRIDE, &jemalloc)])?;
         }
         if !cfg!(target_os = "windows") {
-            // Every Windows file, type-checked from the Mac or Linux as Linux's are from the
-            // Mac: nothing else here builds for Windows, which links no jemalloc.
-            ok &= clippy(
-                &[
-                    "--target",
-                    WINDOWS_TARGET,
-                    "--features",
-                    CROSS_CHECK_FEATURES,
-                ],
-                &[],
-            )?;
+            // Nothing else here builds for Windows, which links no jemalloc.
+            ok &= cross_clippy(WINDOWS_TARGET, &[])?;
         }
         // No build but the tests' has the video crate's test-only delays.
         ok &= hooks::cmd_hooks(&[])?;
@@ -439,24 +455,6 @@ mod tests {
         assert_eq!(halves(&["--tests"]), Ok((false, true)));
         assert_eq!(halves(&["--no-cargo", "--lints"]), Ok((true, false)));
         assert!(halves(&["--lints", "--tests"]).is_err());
-    }
-
-    /// A target the check type-checks that the toolchain file does not install fails the check
-    /// on a host that never added it by hand.
-    #[test]
-    fn the_cross_checked_targets_are_in_the_toolchain_file() {
-        let toolchain = read(&repo_root().join("rust-toolchain.toml")).unwrap();
-        let targets = toolchain
-            .split_once("targets = [")
-            .and_then(|(_, rest)| rest.split_once(']'))
-            .map(|(list, _)| list)
-            .expect("rust-toolchain.toml lists its targets");
-        for target in [LINUX_TARGET, WINDOWS_TARGET] {
-            assert!(
-                targets.contains(&format!("\"{target}\"")),
-                "{target} in {targets}"
-            );
-        }
     }
 
     /// Text is checked out with LF line ends whatever core.autocrlf says (5fdd3c05f): Git for

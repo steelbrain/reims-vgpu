@@ -183,7 +183,10 @@ jobs:
         run: cargo doc --workspace --no-deps --document-private-items --keep-going --features "$DOC_FEATURES"
       - name: rustdoc for x86_64-pc-windows-gnullvm
         if: ${{ !cancelled() }}
-        run: cargo doc --workspace --no-deps --document-private-items --keep-going --target x86_64-pc-windows-gnullvm --features "$DOC_FEATURES"
+        run: |
+          . .github/retry.sh
+          retry rustup target add x86_64-pc-windows-gnullvm
+          cargo doc --workspace --no-deps --document-private-items --keep-going --target x86_64-pc-windows-gnullvm --features "$DOC_FEATURES"
       - name: Bound the cache
         if: ${{ !cancelled() }}
         run: *bound

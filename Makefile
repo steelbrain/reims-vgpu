@@ -143,7 +143,8 @@ vulkan-links:
 # Linux that sees a break of it (docs/lessons.md): its build scripts compile
 # C for Windows (ring's, under ureq's rustls) with MinGW's gcc and ar, which
 # a Mac has from Homebrew's mingw-w64. Where they are missing it says so and
-# stops, before any step runs. On Windows, where reims-ctl builds for that
+# stops, before any step runs. It adds the target to the toolchain, which
+# lists none (rust-toolchain.toml). On Windows, where reims-ctl builds for that
 # target natively (MSYS2's CLANG64), the host's clippy is that check, and it
 # says so in place of a second run.
 CTL_WORKSPACES := crates/reims-ctl crates/reims-restore
@@ -167,6 +168,7 @@ endif
 ifeq ($(OS),Windows_NT)
 	@echo "check-ctl: clippy for $(CTL_WINDOWS): the clippy above, this host's"
 else
+	rustup target add $(CTL_WINDOWS)
 	@for w in $(CTL_WORKSPACES); do \
 		echo "check-ctl: clippy for $(CTL_WINDOWS) in $$w"; \
 		CC_x86_64_pc_windows_gnullvm=$(CTL_MINGW)-gcc AR_x86_64_pc_windows_gnullvm=$(CTL_MINGW)-ar \

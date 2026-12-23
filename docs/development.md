@@ -510,7 +510,9 @@ cargo xtask metallibs      # on a Mac: the Vulkan platform's metallibs and their
 
 `cargo xtask check` tests with every feature but `reims-vgpu-c/vulkan`, which puts the C API on the
 Vulkan platform, and lints with every feature too. On a Mac it also clippy-checks the Linux target,
-and on the Mac and on Linux the Windows target, `x86_64-pc-windows-gnullvm`. Its cargo steps run in the environment it was started in,
+and on the Mac and on Linux the Windows target, `x86_64-pc-windows-gnullvm`; it adds both to the
+toolchain itself (`rustup target add`), as `rust-toolchain.toml` lists none, so that an install from
+source downloads its own host's standard library alone. Its cargo steps run in the environment it was started in,
 incremental as cargo's dev and test profiles are, so a check run again after a fix rebuilds what
 the fix changed.
 

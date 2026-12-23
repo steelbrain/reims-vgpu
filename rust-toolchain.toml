@@ -2,10 +2,11 @@
 # Cargo's profile rustflags), the toolchain metal2vulkan's builds use too. The date is fixed so
 # every host runs one rustc, clippy and rustfmt; moving it is a deliberate step, with a full check.
 # The crates' `rust-version` (Cargo.toml) stays the stable floor clippy's `incompatible_msrv` checks
-# the standard library's items against. x86_64-unknown-linux-gnu is what ships on Linux (built
-# there, type-checked from the Mac by `cargo xtask check`),
-# x86_64-pc-windows-gnullvm what ships on Windows (built there under MSYS2 CLANG64, type-checked
-# from the Mac and Linux by `cargo xtask check`), and aarch64-apple-darwin what runs on a Mac.
+# the standard library's items against. No target is listed, so an install from source downloads
+# its own host's standard library alone: x86_64-unknown-linux-gnu, what ships on Linux,
+# x86_64-pc-windows-gnullvm, what ships on Windows (built there under MSYS2 CLANG64), or
+# aarch64-apple-darwin, what runs on a Mac. The checks that type-check Linux's and Windows' code on
+# another host (`cargo xtask check`, `make check-ctl`) add the target they need.
 # No Rust binary is arm64e: rustc's arm64e-apple-darwin target has no pointer authentication, and
 # its binaries, a hello world among them, crash in dyld's `_tlv_get_addr` before `main` (measured
 # 2026-09-25 with nightly-2026-09-24 on macOS 26.7). An arm64 binary still links and calls arm64e
@@ -13,8 +14,3 @@
 [toolchain]
 channel = "nightly-2026-11-03"
 components = ["rustfmt", "clippy"]
-targets = [
-    "aarch64-apple-darwin",
-    "x86_64-unknown-linux-gnu",
-    "x86_64-pc-windows-gnullvm",
-]
