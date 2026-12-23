@@ -397,7 +397,10 @@
 //!   fill ended with that, else with `Internal`. The cache is filled from its pages again at its
 //!   next use ([`SurfaceCaches::take_lost_fills`]), unless it holds a write they lack: a
 //!   command buffer's begun after the fill, or, for a fill of its shapes alone, one before it.
-//!   Counted and logged the same.
+//!   Counted and logged the same. A command buffer of the transfer queue whose commit the
+//!   platform refuses ends in error too ([`Commits::commit_owed`]), its fill or its copy out as
+//!   above, but without waiting for what it was to wait for: so the copy made again after one
+//!   that ended in error waits for the cache's users once more ([`SurfaceCache::wait_again`]).
 //!   A deferred fill refused as it is made, in the finish of the last command buffer it follows,
 //!   fails each command buffer that waited for it the same ([`DeferredFill::set`]), and a first
 //!   fill it took is owed again ([`SurfaceCaches::owe_again`]).
@@ -1128,11 +1131,22 @@ impl<P: Platform> SurfaceCache<P> {
     /// for it.
     fn take_refused_out(&mut self) {
         if let Some(out) = self.out.take_if(|out| out.landing.refused()) {
+            self.wait_again();
             self.written = true;
             self.changed.join(out.moved);
             for shape in out.landing.shapes() {
                 self.shapes.mark_dirty(shape.id());
             }
+        }
+    }
+
+    /// Has the cache's next copy wait on the GPU for each command buffer that used the cache and
+    /// has not ended ([`Self::ended`]), as its last one, which ended in error, was to: one whose
+    /// commit the platform refused ended with no wait, and [`Self::users`] was emptied at it.
+    fn wait_again(&mut self) {
+        for (&queue, marks) in &self.ended {
+            let latest = self.users.entry(queue).or_default();
+            *latest = marks.last().max(*latest);
         }
     }
 
@@ -4152,7 +4166,11 @@ impl<P: Platform> SurfaceCaches<P> {
             // Another cache's, of a block named again, whose fills signal later values and which
             // no use wrote either, is filled once more for nothing.
             let written = cache.writers != fill.writers || (cache.written && !fill.whole);
-            if cache.filled_at < fill.value || written {
+            if cache.filled_at < fill.value {
+                continue;
+            }
+            cache.wait_again();
+            if written {
                 continue;
             }
             cache.generation = None;
@@ -9966,7 +9984,9 @@ impl<P: Platform> Commits<P> {
     /// long as the front is ready. A handler run by a commit here makes its reads before it
     /// returns, so this loop takes its work too. Where a later read still holds the front,
     /// the thread making it has yet to call here and takes up the queue then.
-    /// A refusal is logged where it was returned.
+    /// One the platform refuses ends in error behind the queue's earlier work, its signals made
+    /// and its handlers run, so what waits for its copy is told (the module doc, "Refused
+    /// copies"); logged here.
     fn commit_owed(&self, through: Option<u64>) {
         let Some(through) = through else {
             return;
@@ -9999,11 +10019,11 @@ impl<P: Platform> Commits<P> {
             };
             owed.taken += 1;
             drop(owed);
-            if let Err(raise) = cb.commit(ON) {
+            if let Some(raise) = cb.commit_or_end() {
                 log::warn!(
                     target: "reims_vgpu::graphics", kind:% = raise;
-                    "a copy of the IOSurface device caches on the transfer queue was not \
-                     committed: the platform raised at its commit ({raise:?})"
+                    "a copy of the IOSurface device caches on the transfer queue ends in error: \
+                     the platform raised at its commit ({raise:?})"
                 );
             }
         }
@@ -16098,6 +16118,147 @@ pub(super) mod tests {
         assert_eq!(failed(&r.p.call_log().since(mark)), (0, 0));
     }
 
+    /// A fill whose commit the platform refuses, for want of memory or for anything else, ends as
+    /// one that ends in error does, behind the transfer queue's earlier work: both command buffers
+    /// that waited for it fail, and the next use of the same generation fills the cache, once.
+    /// None of its handlers ran before, so they completed over a cache never filled, and nothing
+    /// filled it until the CPU next wrote the surface
+    #[test]
+    fn a_fill_whose_commit_is_refused_fails_what_waited_for_it_and_is_made_again() {
+        use reims_vgpu_vulkan::core::testkit::Step;
+        let other = Step::raise("NSInternalInconsistencyException", "refused");
+        for (step, fails) in [(Step::RaiseMemory, (0, 2)), (other, (2, 0))] {
+            let mut r = cached();
+            let before = counted("surface-copy-refused");
+            let mark = r.p.call_log().mark();
+            r.p.script().push("commit", step);
+            use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
+            use_surfaces(&mut r, 2, 0x200, &[(BLOCK, 1, false)]);
+            let filled = copies(&r.p.call_log().since(mark));
+            assert_eq!(filled.len(), 1, "one fill, which both wait for");
+            complete_staged(&r);
+            assert_eq!(failed(&r.p.call_log().since(mark)), fails);
+            assert_eq!(counted("surface-copy-refused"), before + 1);
+
+            let mark = r.p.call_log().mark();
+            use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 1, false)]);
+            assert_eq!(copies(&r.p.call_log().since(mark)), filled, "filled again");
+            complete_staged(&r);
+            use_surfaces(&mut r, 1, 0x102, &[(BLOCK, 1, false)]);
+            complete_staged(&r);
+            let calls = r.p.call_log().since(mark);
+            assert_eq!(copies(&calls).len(), 1, "and once");
+            assert_eq!(failed(&calls), (0, 0));
+        }
+    }
+
+    /// The fills of two caches that share a command buffer whose commit the platform refuses are
+    /// both undone: the command buffer that waited for them fails, and each cache is filled at its
+    /// next use
+    #[test]
+    fn the_fills_that_share_a_refused_commit_are_all_made_again() {
+        use reims_vgpu_vulkan::core::testkit::Step;
+        let mut r = cached();
+        let other = BLOCK + 0x10000;
+        let length = 2 * r.page;
+        assert_eq!(
+            r.pages_cached(other, &[(4, 2)], length, true),
+            RGFX_STATUS_OK
+        );
+        let both = [(BLOCK, 1, false), (other, 1, false)];
+        let mark = r.p.call_log().mark();
+        r.p.script().push("commit", Step::RaiseMemory);
+        use_surfaces(&mut r, 1, 0x100, &both);
+        let calls = r.p.call_log().since(mark);
+        let filled = copies(&calls);
+        assert_eq!(filled.len(), 2);
+        let commits = calls.iter().filter(|c| c.sel == "commit").count();
+        assert_eq!(
+            commits, 2,
+            "one command buffer of both fills, and the guest's"
+        );
+        complete_staged(&r);
+        assert_eq!(failed(&r.p.call_log().since(mark)).0, 0);
+        assert!(failed(&r.p.call_log().since(mark)).1 > 0);
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x101, &both);
+        assert_eq!(copies(&r.p.call_log().since(mark)), filled, "both again");
+    }
+
+    /// A download whose copy's commit the platform refuses is answered refused, where it was
+    /// never answered before and the guest's lock hung; the next download copies the cache again,
+    /// after the command buffer that wrote it, still in flight, and is answered done
+    #[test]
+    fn a_download_whose_commit_is_refused_is_answered_and_copied_again() {
+        use reims_vgpu_vulkan::core::testkit::Step;
+        let mut r = cached();
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, true)]);
+        let [writer] = r.p.world().committed()[..] else {
+            panic!("the writer alone is in flight");
+        };
+        let writes = signals_of(&r.p.call_log().since(mark), writer);
+        let copy_of = |r: &Rig, mark| {
+            let calls = r.p.call_log().since(mark);
+            let committed = r.p.world().committed();
+            let cb = *(committed.iter().find(|&&id| id != writer)).expect("the copy");
+            (cb, waits_of(&calls, cb))
+        };
+        let mark = r.p.call_log().mark();
+        r.p.script().push("commit", Step::RaiseMemory);
+        let (done, refused) = download_answered(&r, BLOCK);
+        let (copy, waited) = copy_of(&r, mark);
+        assert!(!refused.load(Ordering::SeqCst), "in its queue's turn");
+        assert!(waited.iter().any(|w| writes.contains(w)), "{waited:?}");
+        complete_one(&r, copy);
+        r.dec.caches().lands_out().flush();
+        assert!(refused.load(Ordering::SeqCst), "refused");
+        assert!(!done.load(Ordering::SeqCst), "never done");
+
+        let mark = r.p.call_log().mark();
+        let (done, refused) = download_answered(&r, BLOCK);
+        assert_eq!(copies(&r.p.call_log().since(mark)).len(), 1, "copied again");
+        let (_, waits) = copy_of(&r, mark);
+        assert!(
+            waits.iter().any(|w| writes.contains(w)),
+            "after the writer: {waits:?}"
+        );
+        complete_staged(&r);
+        assert!(done.load(Ordering::SeqCst) && !refused.load(Ordering::SeqCst));
+    }
+
+    /// A fill made again after one whose commit the platform refused waits for the command buffer
+    /// that uses the cache and is still in flight, as the refused one was to
+    #[test]
+    fn a_fill_made_again_waits_for_the_cache_s_users() {
+        use reims_vgpu_vulkan::core::testkit::Step;
+        let mut r = cached();
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
+        complete_staged(&r);
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 1, false)]);
+        let [reader] = r.p.world().committed()[..] else {
+            panic!("the reader alone is in flight");
+        };
+        let ends = signals_of(&r.p.call_log().since(mark), reader);
+        r.p.script().push("commit", Step::RaiseMemory);
+        use_surfaces(&mut r, 2, 0x200, &[(BLOCK, 2, false)]);
+        for id in r.p.world().committed() {
+            if id != reader {
+                complete_one(&r, id);
+            }
+        }
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 2, 0x201, &[(BLOCK, 2, false)]);
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(copies(&calls).len(), 1, "filled again");
+        let fill = calls.iter().find(|c| c.sel == "commit").unwrap().obj;
+        let waits = waits_of(&calls, fill);
+        assert!(waits.iter().any(|w| ends.contains(w)), "{waits:?}");
+    }
+
     /// A command buffer that writes a cache whose fill ends in error fails with it, and the cache
     /// keeps its write, which its pages lack: no use of that generation fills over it
     #[test]
@@ -21779,8 +21940,8 @@ pub(super) mod tests {
                 (returned, before)
             });
             assert!(returned, "the outer commit waited for the later read");
-            let successful = [order[0], order[2], order[3]];
-            assert_eq!(before, successful[..if held { 1 } else { 3 }]);
+            // The refused one with them, which ends in error in its turn.
+            assert_eq!(before, order[..if held { 2 } else { 4 }]);
             commits.commit_owed(two);
             let calls = r.p.call_log().since(mark);
             let made: Vec<_> = calls
@@ -21789,7 +21950,7 @@ pub(super) mod tests {
                 .map(|c| c.obj)
                 .collect();
             assert_eq!(made, order, "one attempt apiece, in order");
-            assert_eq!(r.p.world().committed(), successful);
+            assert_eq!(r.p.world().committed(), order);
             complete_staged(&r);
         }
     }
