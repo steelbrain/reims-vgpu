@@ -46,6 +46,24 @@
 //! a guest. What a create does before its reply, its calls into the driver included, is outside
 //! the limit, and nothing here interrupts a compile that is stuck.
 //!
+//! **Held to the host's free memory.** A driver create can take hundreds of MiB while it runs:
+//! three at once of one framework's kernels, as a guest opened a picture, took QEMU's private
+//! memory from 508 to 2,597 MiB within 4 s (**measured** on a Radeon 780M, RADV), and what one
+//! will take is not known before it runs. On a host short of memory its OOM killer would take the
+//! largest process, the VM. So a thread takes a finish or a pre-pass beside others running only
+//! where the host's free memory holds [`CREATE_MOST`] for each of them and for it
+//! ([`PoolState::crowd`]); else it stays queued, with no thread and no lock held for it, until one
+//! of them ends. With none running one is always taken, so the pool never stops, and where there
+//! is room, or the OS says none, nothing changes. The room is the one the compile helper's
+//! processes are admitted by ([`reims_vgpu_vulkan::os::free_memory_beside_guest`]), read by the
+//! thread that needs it, outside the pool's lock, at most once every [`ROOM_FOR`].
+//!
+//! What the guest waits for is never held: a finish a command buffer asked for
+//! ([`CompilePool::prioritize`]) is taken as before, and a walk makes the pre-pass's shapes no
+//! thread took itself, at its first dispatch. So a create the driver's cache answers at once waits
+//! behind a slow one only while nothing needs its pipeline, and on a short host a slow create can
+//! run beside a walk's own and beside those asked for: fewer at once, not one alone.
+//!
 //! **The compile in flight.** As a thread starts a compile it logs a begin line at debug: the
 //! context, the kind and the object id its end line names, and the description it was handed with
 //! ([`CompilePool::submit_described`]): a pipeline's pixel formats, vertex layout and functions,
@@ -201,6 +219,17 @@ fn prepass_limit(started: usize) -> usize {
     started.saturating_sub(reserved).max(1)
 }
 
+/// What the pool counts on one driver create to take of the host's memory while it runs: a little
+/// over what each of three ML kernels took on RADV (about 700 MiB, the module docs).
+const CREATE_MOST: u64 = 768 << 20;
+
+/// How long a read of the host's free memory answers for: a read walks the guest's RAM's pages.
+const ROOM_FOR: Duration = Duration::from_secs(1);
+
+/// The counts line's code for the times the driver creates waiting were held back for the host's
+/// free memory. No degradation.
+const HELD_FOR_ROOM: &str = "driver-creates-held-for-memory";
+
 /// The target of each compile's line.
 const LOG_TARGET: &str = "reims_vgpu::graphics::compile";
 
@@ -227,6 +256,9 @@ pub(crate) fn made_line_on() -> bool {
 
 /// The platform's monotonic clock, which times each compile's wait and run.
 pub(crate) type Now = Box<dyn Fn() -> MonoTime + Send + Sync>;
+
+/// The host's free memory beside the guest's RAM, in bytes; `None` where the OS does not say.
+type Room = fn() -> Option<u64>;
 
 /// What a compile makes: a library, a pipeline create's reply, a deferred pipeline driver finish,
 /// or what a command buffer's dispatch makes at its first use.
@@ -449,6 +481,14 @@ struct PoolState {
     /// more, one at the least.
     prepasses_running: usize,
     prepasses_most: usize,
+    /// The finishes and pre-passes running, and the last read of the host's free memory with its
+    /// time ("Held to the host's free memory").
+    creating: usize,
+    room: Option<(MonoTime, Option<u64>)>,
+    /// A thread reads the host's free memory now.
+    reading: bool,
+    /// Driver creates are being held back, counted once until one is taken.
+    held: bool,
     /// The context that owns the scanout, whose compiles go first.
     favoured: Option<u32>,
     /// The pipeline compiles running, by object id, each with whether a waiting command buffer
@@ -464,7 +504,44 @@ struct PoolState {
     taken: Vec<u32>,
 }
 
+/// Whether a driver create may begin beside those running ("Held to the host's free memory").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Crowd {
+    /// It may.
+    Free,
+    /// The host's free memory does not hold it.
+    Held,
+    /// The host's free memory is to be read first.
+    Unread,
+}
+
 impl PoolState {
+    /// Whether one more driver create may begin at `now`: beside none, once the pool closed, or
+    /// where the room last read, [`ROOM_FOR`] old at most, holds [`CREATE_MOST`] for each. What
+    /// the running ones took already is out of the room and counted again, as it is not known.
+    fn crowd(&self, now: MonoTime) -> Crowd {
+        if self.creating == 0 || self.closed {
+            return Crowd::Free;
+        }
+        match self.room {
+            Some((at, room)) if now.saturating_duration_since(at) < ROOM_FOR => {
+                let need = CREATE_MOST.saturating_mul(self.creating as u64 + 1);
+                match room.is_none_or(|room| room >= need) {
+                    true => Crowd::Free,
+                    false => Crowd::Held,
+                }
+            }
+            _ => Crowd::Unread,
+        }
+    }
+
+    /// Whether a driver create nothing asked for waits that a thread could take but for the room.
+    fn holds_back(&self) -> bool {
+        [CompileKind::Finish, CompileKind::Prepass]
+            .into_iter()
+            .any(|kind| self.next_of(kind, false).is_some())
+    }
+
     /// The compiles waiting.
     fn waiting(&self) -> usize {
         self.queues.values().map(ContextQueue::len).sum()
@@ -503,11 +580,14 @@ impl PoolState {
         })
     }
 
-    /// Takes the next compile (the module doc, "Turns"), and counts it running.
-    fn take(&mut self) -> Option<Queued> {
+    /// Takes the next compile at `now` (the module doc, "Turns"), and counts it running: no
+    /// driver create but one asked for, where the host's free memory is short or not read yet
+    /// ([`Self::crowd`]).
+    fn take(&mut self, now: MonoTime) -> Option<Queued> {
         if self.queues.is_empty() {
             return None;
         }
+        let held = self.crowd(now) != Crowd::Free;
         let (kind, context) = [
             (CompileKind::Library, false),
             (CompileKind::Finish, true),
@@ -516,6 +596,7 @@ impl PoolState {
             (CompileKind::Prepass, false),
         ]
         .into_iter()
+        .filter(|&(kind, promoted)| promoted || !held || !kind.limited())
         .find_map(|(kind, promoted)| Some((kind, self.next_of(kind, promoted)?)))?;
         let queue = self.queues.get_mut(&context)?;
         let queued = queue.of(kind).pop_front()?;
@@ -537,6 +618,8 @@ impl PoolState {
         }
         if kind.limited() {
             n.limited += 1;
+            self.creating += 1;
+            self.held = false;
         }
         #[cfg(test)]
         self.taken.push(context);
@@ -560,6 +643,7 @@ impl PoolState {
             }
             if kind.limited() {
                 n.limited -= 1;
+                self.creating -= 1;
             }
             if n.compiles == 0 && n.limited == 0 {
                 self.running.remove(&context);
@@ -582,6 +666,7 @@ struct Shared {
     /// left for another context's compile.
     idle: Condvar,
     now: Now,
+    room: Room,
     pipelines: Overlap,
 }
 
@@ -635,7 +720,8 @@ impl CompilePool {
     /// clock.
     pub(crate) fn new(now: Now) -> CompilePool {
         let cores = std::thread::available_parallelism().map_or(MIN_THREADS, |n| n.get());
-        CompilePool::with_threads(compile_pool_threads(cores), now)
+        let room = reims_vgpu_vulkan::os::free_memory_beside_guest;
+        CompilePool::with_threads(compile_pool_threads(cores), now, room)
     }
 
     /// The platform's monotonic clock, as the pool reads it.
@@ -646,13 +732,14 @@ impl CompilePool {
     /// A pool of `threads` threads, those the host starts, with the exit gate's hook registered
     /// first, the device's driver loaded: the process's exit waits for a compile in progress,
     /// and no thread starts one once it began (the module doc, "At the exit").
-    fn with_threads(threads: usize, now: Now) -> CompilePool {
+    fn with_threads(threads: usize, now: Now, room: Room) -> CompilePool {
         exit_gate::arm();
         let shared = Arc::new(Shared {
             state: Mutex::new(PoolState::default()),
             waiting: Condvar::new(),
             idle: Condvar::new(),
             now,
+            room,
             pipelines: Overlap::default(),
         });
         #[cfg(test)]
@@ -823,6 +910,12 @@ impl CompilePool {
         for (id, asked) in &mut state.compiling {
             *asked |= ids.contains(id);
         }
+        // One held back for the host's memory may go now.
+        let creating = state.creating > 0;
+        drop(state);
+        if creating {
+            self.shared.waiting.notify_all();
+        }
     }
 
     /// The context that owns the scanout, whose compiles go first ([`Self::favour`]); `None`
@@ -885,18 +978,51 @@ impl Drop for CompilePool {
 }
 
 /// The next compile for a thread, waiting for one; `None` once the pool is closed and nothing
-/// waits.
+/// waits. Where a driver create waits for the host's free memory to be read, this thread reads it,
+/// the pool's lock let go of meanwhile; where the memory is short, the end of a create running
+/// wakes the threads.
 fn next_compile(shared: &Shared) -> Option<Queued> {
     let mut state = shared.state.lock();
     loop {
-        if let Some(queued) = state.take() {
+        let now = (shared.now)();
+        if let Some(queued) = state.take(now) {
             return Some(queued);
         }
         if state.closed {
             return None;
         }
+        match state.crowd(now) {
+            Crowd::Unread if !state.reading && state.holds_back() => {
+                state.reading = true;
+                drop(state);
+                let room = (shared.room)();
+                state = shared.state.lock();
+                state.reading = false;
+                state.room = Some(((shared.now)(), room));
+                // Those that found it being read ask again.
+                shared.waiting.notify_all();
+                continue;
+            }
+            Crowd::Held if !state.held && state.holds_back() => {
+                state.held = true;
+                held_line(state.creating, state.room);
+            }
+            _ => {}
+        }
         shared.waiting.wait(&mut state);
     }
+}
+
+/// Counts a time driver creates were held back beside `running` others for the host's free memory,
+/// as last read, and logs it, the first of the process at info.
+fn held_line(running: usize, room: Option<(MonoTime, Option<u64>)>) {
+    reims_vgpu_vulkan::answer::count_kind(HELD_FOR_ROOM);
+    let free = room.and_then(|(_, room)| room).unwrap_or(0) >> 20;
+    log::info!(
+        target: LOG_TARGET, kind:% = HELD_FOR_ROOM;
+        "the host has {free} MiB free: pipelines nothing waits for yet are made after the \
+         {running} the driver compiles now"
+    );
 }
 
 /// What a compile of `kind` is called in its lines.
@@ -1370,9 +1496,113 @@ mod tests {
 
     use super::*;
 
-    /// A pool of `threads` threads on the host's monotonic time.
+    /// A pool of `threads` threads on the host's monotonic time, on a host with ample memory.
     fn pool(threads: usize) -> CompilePool {
-        CompilePool::with_threads(threads, Box::new(|| MonoTime::from_nanos(since_start())))
+        pool_in(threads, || Some(u64::MAX))
+    }
+
+    /// A pool of `threads` threads on a host whose free memory `room` answers.
+    fn pool_in(threads: usize, room: Room) -> CompilePool {
+        let now: Now = Box::new(|| MonoTime::from_nanos(since_start()));
+        CompilePool::with_threads(threads, now, room)
+    }
+
+    /// The most of `kinds`' compiles, each 40 ms and of a context of its own, that ran at once on
+    /// eight threads of a host whose free memory `room` answers. Each ran.
+    fn most_at_once(kinds: &[CompileKind], room: Room) -> usize {
+        let pool = pool_in(8, room);
+        let counts = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)));
+        // None runs before all are queued.
+        pool.hold();
+        for (n, &kind) in kinds.iter().enumerate() {
+            let counts = Arc::clone(&counts);
+            let job: CompileJob = Box::new(move || {
+                let (running, most, ran) = &*counts;
+                most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(40));
+                running.fetch_sub(1, Ordering::SeqCst);
+                ran.fetch_add(1, Ordering::SeqCst);
+            });
+            let context = u32::try_from(n + 1).unwrap();
+            assert!(pool.submit(CompileOf::new(kind, obj(context, 1)), job).is_ok());
+        }
+        pool.release();
+        pool.wait_idle();
+        assert_eq!(counts.2.load(Ordering::SeqCst), kinds.len(), "each ran");
+        counts.1.load(Ordering::SeqCst)
+    }
+
+    /// Driver creates run side by side only as the host's free memory holds them: one at a time
+    /// with room for one or none, two with room for two, and all of them, as the pool's own limits
+    /// let them, with ample room and where the OS answers none, as a pool that never looked (the
+    /// module doc, "Held to the host's free memory")
+    #[test]
+    fn driver_creates_run_side_by_side_as_the_host_s_memory_holds_them() {
+        for kind in [CompileKind::Finish, CompileKind::Prepass] {
+            let six = [kind; 6];
+            assert_eq!(most_at_once(&six, || Some(0)), 1, "{kind:?}");
+            assert_eq!(most_at_once(&six, || Some(2 * CREATE_MOST - 1)), 1);
+            assert_eq!(most_at_once(&six, || Some(2 * CREATE_MOST)), 2);
+            assert_eq!(most_at_once(&six, || Some(u64::MAX)), 6);
+            assert_eq!(most_at_once(&six, || None), 6);
+        }
+    }
+
+    /// Library makes and pipeline replies run side by side however short the host's memory is, and
+    /// their room is not read
+    #[test]
+    fn replies_and_libraries_are_held_for_no_memory() {
+        let unread: Room = || panic!("the room was read");
+        assert_eq!(most_at_once(&[CompileKind::Pipeline; 6], unread), 6);
+        assert_eq!(most_at_once(&[CompileKind::Library; 6], unread), 6);
+    }
+
+    /// With no memory free, a finish waits behind a slow one, and goes at once where a command
+    /// buffer asks for it; a pipeline's reply goes beside the slow one unasked
+    #[test]
+    fn a_finish_asked_for_is_held_for_no_memory() {
+        let (pool, starts) = (pool_in(4, || Some(0)), Starts::default());
+        let slow = hold_compile(
+            &pool,
+            &starts,
+            CompileOf::new(CompileKind::Finish, obj(1, 7)),
+        );
+        compile(
+            &pool,
+            &starts,
+            CompileKind::Finish,
+            2,
+            "finish",
+            Duration::ZERO,
+        );
+        compile(
+            &pool,
+            &starts,
+            CompileKind::Pipeline,
+            3,
+            "reply",
+            Duration::ZERO,
+        );
+        assert_eq!(started(&starts, 2), ["held", "reply"]);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(*starts.lock(), ["held", "reply"], "the finish was not held");
+        pool.prioritize(&[obj(2, 1)]);
+        assert_eq!(started(&starts, 3), ["held", "reply", "finish"]);
+        drop(slow);
+    }
+
+    /// The host's memory is read by no create that runs alone, and once for a burst of them
+    #[test]
+    fn a_burst_reads_the_host_s_memory_once() {
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        let room: Room = || {
+            READS.fetch_add(1, Ordering::SeqCst);
+            Some(u64::MAX)
+        };
+        assert_eq!(most_at_once(&[CompileKind::Finish], room), 1);
+        assert_eq!(READS.load(Ordering::SeqCst), 0);
+        assert_eq!(most_at_once(&[CompileKind::Finish; 6], room), 6);
+        assert_eq!(READS.load(Ordering::SeqCst), 1);
     }
 
     /// Nanoseconds since the tests' first reading.

@@ -21,9 +21,12 @@
 /// Pipeline compiles in a helper process, capped and ended with the library's process
 /// (`os/compile_helper.rs`).
 pub(crate) mod compile_helper;
-/// The driver's compiles in the VM's process, held to the host's free memory (`os/heavy_makes.rs`).
-#[expect(dead_code, reason = "a make's bytes come with rt's next pin")]
-pub(crate) mod heavy_makes;
+/// The host's free memory beside the guest's RAM, in bytes, less what of that RAM is not resident
+/// yet; `None` where the OS does not say. The compile helpers' processes are admitted by it, and
+/// the compile pool's driver creates in the VM's process (`reims-vgpu`'s `graphics::compile`).
+pub fn free_memory_beside_guest() -> Option<u64> {
+    compile_helper::room_of_host()
+}
 /// The longest a pipeline compile's helper process may run, its time cap: also the most the
 /// device's reset waits for the GPU work committed before it (`reims-vgpu`'s graphics device's
 /// settle).
