@@ -8,7 +8,8 @@
 #   Vulkan driver and no VA-API driver, and the reims-graphics device's video decodes on an Intel
 #   GPU run on it;
 # - openssh, whose SSH server is installed and not enabled: nothing here enables sshd.service;
-# - networkmanager, the host's network.
+# - networkmanager, the host's network;
+# - brightnessctl, which a laptop's brightness keys run in the session.
 # The session, sway with its login and terminal, the installer installs from the repositories
 # (packages@reimsos, os/profile/airootfs/etc/calamares/modules/reimsos-packages-online.conf).
 #
@@ -26,6 +27,7 @@ depends=(
     intel-media-driver
     openssh
     networkmanager
+    brightnessctl
 )
 
 package() {
