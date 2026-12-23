@@ -5,7 +5,10 @@ use crate::arbiter::bredr_state::ASLEEP;
 use crate::arbiter::{Arbiter, Config, End, GUEST_GONE, HELD_LINK_ENDED, NO_IDENTITY, Stack};
 use crate::conn::DEFAULT_MASK;
 use crate::hci::{self, Command};
-use crate::rig::{Rig, acl, answer_r, audio, command, connection_complete, create_connection, drain, entry, event, ext_create, opcodes, reset_done};
+use crate::rig::{
+    Rig, acl, answer_r, audio, command, connection_complete, create_connection, drain, entry,
+    event, ext_create, opcodes, reset_done,
+};
 use crate::virt::{Caps, Peer};
 
 /// The guest's identity: a static random address.

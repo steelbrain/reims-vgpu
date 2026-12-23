@@ -130,10 +130,7 @@ fn virt_refuses_list_writes_while_in_use() {
     let disallowed = vec![hci::COMMAND_DISALLOWED];
     assert_eq!(direct(&mut r, 0x2011, &[0, 1, 2, 3, 4, 5, 6]), vec![0]);
     assert_eq!(direct(&mut r, 0x2011, &[0, 6, 5, 4, 3, 2, 1]), vec![0x07]);
-    assert_eq!(
-        direct(&mut r, 0x2041, &ext_scan(0, 1, false)),
-        vec![0]
-    );
+    assert_eq!(direct(&mut r, 0x2041, &ext_scan(0, 1, false)), vec![0]);
     assert_eq!(direct(&mut r, 0x2042, &[1, 0, 0, 0, 0, 0]), vec![0]);
     assert_eq!(direct(&mut r, 0x2012, &[0, 1, 2, 3, 4, 5, 6]), disallowed);
     assert_eq!(direct(&mut r, 0x2042, &[0, 0, 0, 0, 0, 0]), vec![0]);
@@ -175,16 +172,10 @@ fn virt_never_mixes_legacy_and_extended() {
     let legacy_scan = [0, 0x60, 0, 0x30, 0, 0, 0];
     assert_eq!(direct(&mut r, 0x203b, &[]), vec![0, 4]);
     assert_eq!(direct(&mut r, 0x200b, &legacy_scan), disallowed);
-    assert_eq!(
-        direct(&mut r, 0x2041, &ext_scan(0, 0, false)),
-        vec![0]
-    );
+    assert_eq!(direct(&mut r, 0x2041, &ext_scan(0, 0, false)), vec![0]);
     assert_eq!(direct(&mut r, hci::RESET, &[]), vec![0]);
     assert_eq!(direct(&mut r, 0x200b, &legacy_scan), vec![0]);
-    assert_eq!(
-        direct(&mut r, 0x2041, &ext_scan(0, 0, false)),
-        disallowed
-    );
+    assert_eq!(direct(&mut r, 0x2041, &ext_scan(0, 0, false)), disallowed);
     assert_eq!(direct(&mut r, 0x203b, &[]), disallowed);
     let mut quirky = Virt::new(Caps {
         legacy_in_extended: true,

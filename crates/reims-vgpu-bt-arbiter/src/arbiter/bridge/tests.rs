@@ -3,7 +3,10 @@ use crate::arbiter::pairing::{PAIRING_REFUSED, PROBE_MS};
 use crate::arbiter::{Arbiter, Config, End, Stack};
 use crate::hci;
 use crate::records::{LinkKey, Records};
-use crate::rig::{Rig, about, answer_r, claimed, command, connection_complete, connection_request, disconnected, event, key_reply, key_request, naming, negative, r_answered, replied};
+use crate::rig::{
+    Rig, about, answer_r, claimed, command, connection_complete, connection_request, disconnected,
+    event, key_reply, key_request, naming, negative, r_answered, replied,
+};
 #[cfg(unix)]
 use crate::runner::feed_random;
 use crate::virt::Caps;

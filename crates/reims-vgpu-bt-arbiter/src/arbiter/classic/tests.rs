@@ -4,7 +4,10 @@ use super::{
 };
 use crate::arbiter::{Arbiter, Config, End, PREEMPTED, Stack};
 use crate::hci;
-use crate::rig::{Rig, about, answer_r, command, connection_complete, connection_request, create_connection, drain, event, naming, opcodes, status};
+use crate::rig::{
+    Rig, about, answer_r, command, connection_complete, connection_request, create_connection,
+    drain, event, naming, opcodes, status,
+};
 use crate::virt::Caps;
 
 /// How long the host's create waits behind the guest's.

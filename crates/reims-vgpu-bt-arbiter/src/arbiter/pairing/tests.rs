@@ -2,7 +2,10 @@ use super::{GUEST_AWAY, MAX_PROBES, NOWHERE, PAIRING_REFUSED, PROBE_MS, PROBES_F
 use crate::arbiter::{Arbiter, Config, End, Stack};
 use crate::hci;
 use crate::records::Records;
-use crate::rig::{Rig, about, answer_r, claimed, command, connection_complete, connection_request, disconnected, drain, event, key_reply, key_request, naming, negative, replied, reset_done, status};
+use crate::rig::{
+    Rig, about, answer_r, claimed, command, connection_complete, connection_request, disconnected,
+    drain, event, key_reply, key_request, naming, negative, replied, reset_done, status,
+};
 use crate::virt::Caps;
 
 /// The guest's identity: a static random address.

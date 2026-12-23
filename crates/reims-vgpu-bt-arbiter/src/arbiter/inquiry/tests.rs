@@ -2,7 +2,9 @@ use super::{CANCEL_REFUSED, INQUIRY_REFUSED, NAMES_MOST, guest_may};
 use crate::arbiter::{Arbiter, End};
 use crate::claims::GUEST_INQUIRY;
 use crate::hci;
-use crate::rig::{Rig, answer_r, command, complete, connection_complete, create_connection, drain, event, status};
+use crate::rig::{
+    Rig, answer_r, command, complete, connection_complete, create_connection, drain, event, status,
+};
 use crate::virt::Caps;
 
 /// Inquiry, Inquiry Cancel, Periodic Inquiry Mode and Exit Periodic Inquiry Mode.

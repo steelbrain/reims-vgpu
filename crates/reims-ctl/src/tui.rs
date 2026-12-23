@@ -1646,7 +1646,9 @@ impl App {
                 });
             }
             Action::ForceStop(name) => {
-                let Some(vm) = self.vm_named(&name) else { return };
+                let Some(vm) = self.vm_named(&name) else {
+                    return;
+                };
                 self.activity.remove(&name);
                 self.spawn(&name, "powering off", move |p| {
                     runtime::stop(&vm, true, None, |s| p(s))?;
@@ -2084,7 +2086,9 @@ impl App {
     /// Gives the VM named `name` the device of `row`, or takes it back: at once while it runs
     /// (usb::apply).
     fn toggle_usb(&mut self, name: &str, devices: &[usb::HostDevice], row: &usb::Row) {
-        let Some(vm) = self.vm_named(name) else { return };
+        let Some(vm) = self.vm_named(name) else {
+            return;
+        };
         match usb::apply(&vm, |cur| usb::toggle(cur, devices, row)) {
             Ok((_, said)) => {
                 let failed = said
@@ -2159,7 +2163,9 @@ impl App {
     /// (disks::apply): a disk the host uses is refused, saying why. `own` are the devices that
     /// hold the VM's images.
     fn toggle_disk(&mut self, name: &str, row: &disks::Row, own: &[disks::Dev]) {
-        let Some(vm) = self.vm_named(name) else { return };
+        let Some(vm) = self.vm_named(name) else {
+            return;
+        };
         match disks::apply(&vm, |cur| disks::toggle(cur, row, own)) {
             Ok((_, said)) => self.say(&said.join("; "), Level::Ok),
             Err(e) => self.say(&format!("{e:#}"), Level::Error),
@@ -2278,7 +2284,9 @@ impl App {
     }
 
     fn open_log(&mut self, name: &str, serial: bool) {
-        let Some(vm) = self.vm_named(name) else { return };
+        let Some(vm) = self.vm_named(name) else {
+            return;
+        };
         let file = if serial {
             vm.serial_log()
         } else {
@@ -4182,7 +4190,15 @@ fn draw_usb(
         .dim(),
     );
     let chosen = first_row + choice.min(rows.len().saturating_sub(1));
-    list_popup(f, area, width, inner_w, &format!("{vm}: USB devices"), lines, chosen);
+    list_popup(
+        f,
+        area,
+        width,
+        inner_w,
+        &format!("{vm}: USB devices"),
+        lines,
+        chosen,
+    );
 }
 
 /// Draws the disks' view of the VM `vm`: each of `rows` with a box checked where the VM has
@@ -4261,7 +4277,15 @@ fn draw_disks(
         .dim(),
     );
     let chosen = first_row + choice.min(rows.len().saturating_sub(1));
-    list_popup(f, area, width, inner_w, &format!("{vm}: host disks"), lines, chosen);
+    list_popup(
+        f,
+        area,
+        width,
+        inner_w,
+        &format!("{vm}: host disks"),
+        lines,
+        chosen,
+    );
 }
 
 /// A profile's choice in the new VM's question (open_create).
@@ -4421,7 +4445,15 @@ fn draw_snapshots(
         Line::from("t take · Enter restore · n rename · d delete · r reload · Esc close").dim(),
     );
     let chosen = first_row + choice.min(items.len().saturating_sub(1));
-    list_popup(f, area, width, inner_w, &format!("{vm}'s snapshots"), lines, chosen);
+    list_popup(
+        f,
+        area,
+        width,
+        inner_w,
+        &format!("{vm}'s snapshots"),
+        lines,
+        chosen,
+    );
 }
 
 /// Draws a VM's menu below the cell `at`, or above it where the screen has no room below,
