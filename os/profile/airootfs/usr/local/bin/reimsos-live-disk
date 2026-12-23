@@ -1,0 +1,22 @@
+#!/bin/bash
+# Tells the person in the live session, in a bar over the installer, that no disk of this computer
+# has room for a macOS VM beside Reims OS. The installer's welcome page refuses a computer whose
+# disks are too small for the system (reimsos-welcome.conf), and knows nothing of VMs. The disk
+# the live system runs from is left out, which that page counts.
+set -u
+medium=$(findmnt -nro SOURCE /run/archiso/bootmnt)
+parent=$(lsblk -nro PKNAME "$medium" 2> /dev/null | head -n 1)
+[[ -z $parent ]] || medium=/dev/$parent
+largest=$(lsblk -bdnro PATH,TYPE,RO,SIZE | awk -v medium="$medium" '
+    $1 != medium && $2 == "disk" && $3 == 0 && $1 !~ /^\/dev\/(zram|fd)/ && $4 > max { max = $4 }
+    END { printf "%d", max / 1024 ^ 3 }')
+if ((largest == 0)); then
+    text='No disk to install Reims OS on is connected.'
+elif ((largest < 32)); then
+    text="The largest disk has $largest GiB, and Reims OS needs 32 GiB, without a VM."
+elif ((largest < 100)); then
+    text="The largest disk has $largest GiB. Reims OS fits, but a macOS VM needs 40 GiB more, and grows as you use it."
+else
+    exit 0
+fi
+exec swaynag -t warning -m "$text"
