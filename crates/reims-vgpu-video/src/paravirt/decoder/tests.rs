@@ -14,7 +14,7 @@ use crate::paravirt::image_description::tests::hand_written;
 use crate::paravirt::message::read_header;
 use crate::paravirt::sample_buffer::tests::one_sample;
 use crate::paravirt::session::surface_release;
-use crate::paravirt::{Answer, Host, plist};
+use crate::paravirt::{Answer, Host, MESSAGE_UNREAD, plist};
 
 /// A 64x48 baseline SPS (`profile_idc` 66, level 3.0): `frame_mbs_only_flag` 1, no VUI.
 const SPS: [u8; 7] = [0x67, 66, 0, 30, 0xf4, 0x23, 0xc8];

@@ -14,7 +14,7 @@ use crate::core::runtime::StdRuntime;
 use crate::core::sync::Mutex;
 use crate::paravirt::image_description::tests::hand_written;
 use crate::paravirt::message::{MessageHeader, read_header};
-use crate::paravirt::{Answer, Host, plist};
+use crate::paravirt::{Answer, Host, MESSAGE_UNREAD, plist};
 
 /// An `avcC` header of High profile, level 1.1, 4-byte lengths, and no parameter sets.
 const RECORD: [u8; 7] = [1, 0x64, 0, 0x0b, 0xff, 0xe0, 0];

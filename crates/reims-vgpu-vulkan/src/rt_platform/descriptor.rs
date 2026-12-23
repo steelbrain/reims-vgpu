@@ -125,13 +125,13 @@ pub fn storage_number(mode: rt::StorageMode) -> u32 {
 impl<P: Platform> TextureDescriptor<P> for RtObj<TextureFields> {
     /// Bits 4 to 7 of the resource options, as Metal's descriptor reads them: 0 where none were given.
     fn storage_mode(&self) -> u64 {
-        (self.0.resource_options.unwrap_or(0) >> 4) & 0xf
+        (self.0.desc().resource_options.unwrap_or(0) >> 4) & 0xf
     }
     fn pixel_format(&self) -> u64 {
-        self.0.pixel_format
+        self.0.desc().pixel_format
     }
     fn texture_type(&self) -> u64 {
-        self.0.texture_type
+        self.0.desc().texture_type
     }
 }
 
