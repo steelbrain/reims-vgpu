@@ -109,10 +109,10 @@ const AUX_SIZE: u64 = aux::SIZE as u64;
 /// (Virtualization.framework) **\[measured\]**; below 32 GiB the system has little room to run in.
 pub const MIN_DISK: u64 = 32 << 30;
 
-/// The largest disk a restore makes, in whole GiB. A larger one's main container needs a second
-/// bitmap block for its space manager's internal pool, and reims-apfs writes one
+/// The largest disk a restore makes, in whole GiB. A larger one's main container has more
+/// chunk-info blocks than a space manager of one block lists, and reims-apfs writes one
 /// (`write/space.rs`).
-pub const MAX_DISK: u64 = 1359 << 30;
+pub const MAX_DISK: u64 = 2840 << 30;
 
 /// Refuses a disk of `size` bytes below [`MIN_DISK`] or above [`MAX_DISK`]: for a restore, and for
 /// a caller to ask before it downloads an IPSW.
@@ -1951,20 +1951,19 @@ mod tests {
     #[test]
     fn a_disk_larger_than_the_writer_forms_is_refused() {
         use reims_apfs::write::geometry::{BLOCK_SIZE, Geometry};
-        let bitmaps = |disk: u64| {
+        let formed = |disk: u64| {
             let t = Table::layout(disk).unwrap();
             t.parts
-                .iter()
-                .map(|p| Geometry::of(p.len() / BLOCK_SIZE).pool_bitmaps)
-                .collect::<Vec<_>>()
+                .each_ref()
+                .map(|p| Geometry::of(p.len() / BLOCK_SIZE).second_address_offset < BLOCK_SIZE)
         };
-        assert_eq!(bitmaps(MAX_DISK), [1, 1, 1]);
-        assert_eq!(bitmaps(MAX_DISK + (1 << 30)), [1, 2, 1]);
+        assert_eq!(formed(MAX_DISK), [true, true, true]);
+        assert_eq!(formed(MAX_DISK + (1 << 30)), [true, false, true]);
         check_disk(MAX_DISK).unwrap();
         assert_eq!(
-            check_disk(2 << 40).unwrap_err().to_string(),
-            "a 2048.0 GiB disk is too large: the largest disk an arm64 VM can be made with is \
-             1359.0 GiB"
+            check_disk(3 << 40).unwrap_err().to_string(),
+            "a 3072.0 GiB disk is too large: the largest disk an arm64 VM can be made with is \
+             2840.0 GiB"
         );
     }
 

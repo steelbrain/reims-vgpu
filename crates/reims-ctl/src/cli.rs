@@ -1449,7 +1449,7 @@ pub struct CreateArgs {
     /// Its directory (default ~/.local/share/reims-ctl/vms/NAME)
     #[arg(long)]
     pub dir: Option<PathBuf>,
-    /// A new disk of this size, such as 128G (at most 1359G for an arm64 VM)
+    /// A new disk of this size, such as 128G (at most 2840G for an arm64 VM)
     #[arg(long)]
     pub disk_size: Option<String>,
     /// An existing disk image: qcow2 or raw, or another format qemu-img reads (VDI, VMDK, VHD),

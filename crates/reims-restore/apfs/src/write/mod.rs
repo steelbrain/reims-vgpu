@@ -414,6 +414,18 @@ mod tests {
         }
     }
 
+    // And past 1354.5 GiB, where the internal pool needs a second bitmap block, and then a third:
+    // 2 TiB, and the most chunk-info blocks one block's space manager lists.
+    #[test]
+    fn a_container_of_several_pool_bitmaps_accounts_for_its_space() {
+        for (block_count, bitmaps) in [(1u64 << 29, 2), (22_680 << 15, 3)] {
+            let g = super::geometry::Geometry::of(block_count);
+            assert_eq!(g.pool_bitmaps, bitmaps);
+            let blocks = bare_container(block_count);
+            check_space(block_count, &blocks.into_iter().collect());
+        }
+    }
+
     // A container with two empty volumes opens, lists them by name, and reads each one's
     // file-system records (its root and private directories) back through the reader.
     #[test]

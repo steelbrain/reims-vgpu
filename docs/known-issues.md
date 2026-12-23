@@ -969,9 +969,9 @@ keeps the kernel from running Rosetta, so the guest stays up. Letting Intel apps
 register would give them wrong results without a word. We checked this with macOS 27.0.1 in the
 guest, on an M3 Max.
 
-## An Apple silicon VM's disk can't be larger than 1359 GiB
+## An Apple silicon VM's disk can't be larger than 2840 GiB
 
-When you make an Apple silicon (arm64) VM, its disk can be at most 1359 GiB, about 1.3 TiB. If you
+When you make an Apple silicon (arm64) VM, its disk can be at most 2840 GiB, about 2.8 TiB. If you
 ask for more, `reims-ctl create` refuses before it downloads anything. The part of reims-vgpu that
 writes macOS onto a new disk doesn't yet lay out a larger one the way macOS expects. The disk file
 takes only what macOS has written to it, whatever size you pick. Intel Mac VMs don't have this

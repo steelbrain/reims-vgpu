@@ -207,18 +207,18 @@ pub fn scaffold(
     out
 }
 
-/// The space manager object, its chunk-info block, the main device's one chunk bitmap and the
-/// internal pool's bitmap — the blocks that record which of the container's blocks are used.
+/// The space manager object, its chunk-info blocks, the main device's chunk bitmaps and the
+/// internal pool's bitmaps — the blocks that record which of the container's blocks are used.
 fn space_manager(g: &Geometry, block_count: u64, used: u64) -> Vec<(u64, Vec<u8>)> {
     let mut out = Vec::new();
     let bpc = super::geometry::BLOCKS_PER_CHUNK;
     let per_cib = super::geometry::CHUNKS_PER_CIB;
-    // The internal pool's one bitmap block, in ring slot 0, is all that is written below, which
-    // covers a container of 10836 chunks (1354.5 GiB).
+    // The space manager is written as one block, whose arrays end in the chunk-info blocks'
+    // addresses: room for 180 of them, a container of 22680 chunks (2835 GiB).
     assert!(
-        g.pool_bitmaps == 1,
-        "a container whose internal pool needs {} bitmap blocks",
-        g.pool_bitmaps
+        g.second_address_offset < BLOCK_SIZE,
+        "a container of {} chunk-info blocks, whose space manager fits no one block",
+        g.cib_count
     );
 
     // The blocks of each chunk that are used: the used blocks are the prefix [0, used).
@@ -272,24 +272,26 @@ fn space_manager(g: &Geometry, block_count: u64, used: u64) -> Vec<(u64, Vec<u8>
         // Three free queues (offsets 200/240/280), empty, with their node limits.
         b.u16(200 + 24, g.fq_pool_limit as u16);
         b.u16(240 + 24, g.fq_main_limit as u16);
-        // The internal-pool bitmap ring: slot 0 is the live bitmap, slots 1..n a free list.
+        // The internal-pool bitmap ring: each of the n live bitmaps in a slot of its own, 0 to
+        // n - 1, and the slots after them a free list.
         let ring = g.pool_bitmap_slots();
-        b.u16(320, 1); // sm_ip_bm_free_head
+        b.u16(320, g.pool_bitmaps as u16); // sm_ip_bm_free_head
         b.u16(322, (ring - 1) as u16); // sm_ip_bm_free_tail
         b.u32(324, g.xid_array_offset as u32);
         b.u32(328, g.slot_array_offset as u32);
         b.u32(332, g.free_list_offset as u32);
         b.u32(336, 1); // sm_version
         b.u32(340, super::geometry::SPACEMAN_STRUCT_SIZE as u32);
-        // Trailing arrays. The current internal-pool bitmap (one block) is in ring slot 0,
-        // written in this transaction.
-        b.u64(g.xid_array_offset as usize, XID);
-        b.u16(g.slot_array_offset as usize, 0);
-        // The free list threads slots 1..ring-1, each to the next, the last to none; slot 0,
-        // in use, points nowhere.
+        // Trailing arrays. Each internal-pool bitmap's transaction, this one, and its slot.
+        for i in 0..g.pool_bitmaps as usize {
+            b.u64(g.xid_array_offset as usize + i * 8, XID);
+            b.u16(g.slot_array_offset as usize + i * 2, i as u16);
+        }
+        // The free list threads slots n..ring-1, each to the next, the last to none; the slots
+        // in use point nowhere.
         let fl = g.free_list_offset as usize;
         for slot in 0..ring as usize {
-            let next = if slot == 0 || slot == ring as usize - 1 {
+            let next = if slot < g.pool_bitmaps as usize || slot == ring as usize - 1 {
                 0xffff
             } else {
                 (slot + 1) as u16
@@ -335,11 +337,12 @@ fn space_manager(g: &Geometry, block_count: u64, used: u64) -> Vec<(u64, Vec<u8>
         }
     }
 
-    // --- The internal pool's bitmap (ring slot 0): its chunk-info and bitmap blocks used ---
-    {
+    // --- The internal pool's bitmaps (ring slots 0 to n - 1): its chunk-info and bitmap blocks,
+    // which come first in it, used ---
+    for i in 0..g.pool_bitmaps {
         let mut bm = vec![0u8; BLOCK];
-        set_bits(&mut bm, pool_used as usize);
-        out.push((g.pool_bitmap_base, bm));
+        set_bits(&mut bm, pool_used.saturating_sub(i * bpc).min(bpc) as usize);
+        out.push((g.pool_bitmap_base + i, bm));
     }
 
     out
