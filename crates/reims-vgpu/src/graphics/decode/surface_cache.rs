@@ -2865,16 +2865,38 @@ unsafe fn copy_direct_chunk(entries: &[DirectCopy]) {
 
 /// Splits direct `(src, dst, len)` entries (`total` bytes) into up to `workers` disjoint chunks.
 fn split_direct_chunks(entries: &[DirectCopy], total: u64, workers: usize) -> Vec<Vec<DirectCopy>> {
+    let part = |entry: &DirectCopy, off: u64, bytes: u64| {
+        let at = off.to_usize();
+        // SAFETY: the part lies in the entry's `len` bytes, within both `src` and `dst` bounds.
+        let (src, dst) = unsafe { (entry.src.0.add(at), entry.dst.0.add(at)) };
+        DirectCopy {
+            src: SendPtr(src),
+            dst: SendPtr(dst),
+            len: bytes.to_usize(),
+        }
+    };
+    split_chunks(entries, total, workers, |entry| entry.len as u64, part)
+}
+
+/// Splits `entries`, of `total` bytes in all, each `len` of it, into up to `workers` disjoint
+/// chunks of about as many bytes each, in order: `part` gives the part of an entry from its byte
+/// `off`, of so many bytes, all of them its own.
+fn split_chunks<T>(
+    entries: &[T],
+    total: u64,
+    workers: usize,
+    len: impl Fn(&T) -> u64,
+    part: impl Fn(&T, u64, u64) -> T,
+) -> Vec<Vec<T>> {
     let target = total.div_ceil(workers as u64).max(1);
     let mut chunks = Vec::with_capacity(workers);
-    let mut current: Vec<DirectCopy> = Vec::new();
+    let mut current: Vec<T> = Vec::new();
     let mut current_bytes = 0u64;
     for entry in entries {
-        let len = entry.len as u64;
+        let len = len(entry);
         let mut off = 0u64;
         while off < len {
-            let last_chunk = chunks.len() + 1 >= workers;
-            if !last_chunk && current_bytes >= target {
+            if chunks.len() + 1 < workers && current_bytes >= target {
                 chunks.push(std::mem::take(&mut current));
                 current_bytes = 0;
             }
@@ -2883,18 +2905,7 @@ fn split_direct_chunks(entries: &[DirectCopy], total: u64, workers: usize) -> Ve
             } else {
                 (len - off).min(target - current_bytes)
             };
-            // SAFETY: `off < len`, staying within both `src` and `dst` bounds.
-            let (src, dst) = unsafe {
-                (
-                    SendPtr(entry.src.0.add(off.to_usize())),
-                    SendPtr(entry.dst.0.add(off.to_usize())),
-                )
-            };
-            current.push(DirectCopy {
-                src,
-                dst,
-                len: take.to_usize(),
-            });
+            current.push(part(entry, off, take));
             off += take;
             current_bytes += take;
         }
@@ -3145,35 +3156,13 @@ fn split_copy_chunks(
     total: u64,
     workers: usize,
 ) -> Vec<Vec<(Range<u64>, *mut u8)>> {
-    let target = total.div_ceil(workers as u64).max(1);
-    let mut chunks = Vec::with_capacity(workers);
-    let mut current: Vec<(Range<u64>, *mut u8)> = Vec::new();
-    let mut current_bytes = 0u64;
-    for (range, ptr) in spans {
-        let len = range.end.saturating_sub(range.start);
-        let mut off = 0u64;
-        while off < len {
-            let last_chunk = chunks.len() + 1 >= workers;
-            if !last_chunk && current_bytes >= target {
-                chunks.push(std::mem::take(&mut current));
-                current_bytes = 0;
-            }
-            let take = if chunks.len() + 1 >= workers {
-                len - off
-            } else {
-                (len - off).min(target - current_bytes)
-            };
-            // SAFETY: `off < len`, staying within the span's backing buffer allocation.
-            let chunk_ptr = unsafe { ptr.add(off.to_usize()) };
-            current.push((range.start + off..range.start + off + take, chunk_ptr));
-            off += take;
-            current_bytes += take;
-        }
-    }
-    if !current.is_empty() {
-        chunks.push(current);
-    }
-    chunks
+    let part = |(range, ptr): &(Range<u64>, *mut u8), off: u64, bytes: u64| {
+        let from = range.start + off;
+        // SAFETY: the part lies in the span, within its backing buffer allocation.
+        (from..from + bytes, unsafe { ptr.add(off.to_usize()) })
+    };
+    let len = |(range, _): &(Range<u64>, *mut u8)| range.end.saturating_sub(range.start);
+    split_chunks(spans, total, workers, len, part)
 }
 
 /// The tests' panics of direct copies ([`copy_direct_chunk`]), each over a range of source
