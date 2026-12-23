@@ -1515,9 +1515,6 @@ bool encodeSettings(Context *context, const uint8_t *P, IOSurfaceRef source,
 	return true;
 }
 
-// Whether AppleGVA's H.264 stream of SPS record `record`, of `context`'s layout, codes frames out
-// of display order (kVuiBitstreamRestriction): POC type 0, which the driver reads places from, and
-// a VUI that does not say none.
 // Where the VUI follows the SPS in an SPS record of `context`'s layout.
 size_t h264VuiAt(const Context *context)
 {
@@ -1527,6 +1524,9 @@ size_t h264VuiAt(const Context *context)
 	           : sizeof(rgfx::video::h264::Sps);
 }
 
+// Whether AppleGVA's H.264 stream of SPS record `record`, of `context`'s layout, codes frames out
+// of display order (kVuiBitstreamRestriction): POC type 0, which the driver reads places from, and
+// a VUI that does not say none.
 bool h264Reorders(const Context *context, const uint8_t *record,
                   const rgfx::video::h264::Sps &sps)
 {
