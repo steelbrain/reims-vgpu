@@ -182,10 +182,9 @@ Stages:
      storage"), and its indirect command buffers' slots in the process's own
      pages (`ICB_SLOTS_IN_PAGES`);
      and what the process only writes takes a write-combined part of its
-     block, which the kext maps so (a submission ring's data and a library's
-     staging chunks; the bundle's `RgfxRegion.hpp`), as did a large command
-     buffer's message before entry 2 was write-back ("A command buffer too
-     large", below): measured on the 780M host, draws.10k's encode took
+     block, which the kext maps so (a submission ring's data, command
+     buffers' bodies and a library's staging chunks; the bundle's
+     `RgfxRegion.hpp`): measured on the 780M host, draws.10k's encode took
      9.2-9.5 ms with everything in the region, 7.7 ms with the slabs and
      chunks in the process's pages, and 1.05-1.3 ms with those parts
      write-combined as well. The kext maps those parts from a descriptor of
@@ -7544,12 +7543,16 @@ from its queue's pool, and the ring carries a `COMMAND_BUFFER_IN_REGION`
 - The bundle builds the message on its own heap. When it outgrows half the
   ring, its buffer grows at once to the queue's recent largest message, and
   doubles after that. Up to 512 KiB the whole message is copied once, at the
-  commit, into a block of the pool, from the block's start.
-- When a message grows past 512 KiB, what there is of it is copied to a block
-  of the pool, of the queue's recent largest message at once, and to one of
-  twice the size after that. The rest of it is still built on the heap, in a
-  piece of 16 KiB: a full piece is copied to its place in the block, and the
-  commit copies the last one alone.
+  commit, into a block of the pool, from the block's start. The block is
+  write-combined where the kext maps it so, and is never read back.
+- When a message grows past 512 KiB, what there is of it is copied to a
+  write-back block of the pool, of the queue's recent largest message at once,
+  and to one of twice the size after that, the message read back out of the
+  smaller one. The rest of it is still built on the heap, in a piece of
+  16 KiB: a full piece is copied to its place in the block with streaming
+  stores, and the commit copies the last one alone.
+- The pool keeps the two kinds apart. A message copied at the commit takes a
+  write-back block only where no other is to be had.
 - The header and the commit's `SURFACE_USE` ops go into room kept before the
   ops, so they move nothing.
 - No op is built in the block itself. In a write-combined block, on an AMD
@@ -7559,8 +7562,6 @@ from its queue's pool, and the ring carries a `COMMAND_BUFFER_IN_REGION`
   last, an op cost 2 to 8 ns more. A whole message built on the heap and
   copied at the commit took 1.1 ms for the 2.4 MB of a WebGL page's 30,000
   draws (`RgfxEncoder.hpp`).
-- The block is write-back, as a message that outgrows its block is read back
-  out of it.
 - Where the region has no block to give, the message is built on the heap and
   copied into one at the commit; where there is none then either, the buffer
   fails with `MTLCommandBufferErrorOutOfMemory`.

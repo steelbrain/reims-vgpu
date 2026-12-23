@@ -129,8 +129,10 @@ using RgfxBodyBlock = RgfxMessageBlock;
 /// completion comes for goes, and reused by a later such buffer, so the block stays
 /// the process's, and in its window, with no kext call per buffer. A block is a power of two of
 /// at least kGranule bytes. The pool keeps every block given back, as the upload pool keeps its
-/// chunks, and a take reuses the smallest free one that holds the message: so of each size it
-/// makes blocks only up to the most of its buffers encoded and in flight at once (the queue's
+/// chunks, and a take reuses the smallest free one of its kind that holds the message
+/// (RgfxMessageBlock: write-back for a message built there a piece at a time, write-combined where
+/// the kext maps parts so for one copied whole at the commit): so of each size and kind it makes
+/// blocks only up to the most of its buffers encoded and in flight at once (the queue's
 /// maxCommandBufferCount at most), and a stream of large buffers calls the kext for none past
 /// them, where a block given back to the region beyond a few kept cost a later buffer a block's
 /// allocation and release in the kext, a mapping into the process and the device's grant and
@@ -148,9 +150,9 @@ public:
 	RgfxBodyPool(const RgfxBodyPool &) = delete;
 	RgfxBodyPool &operator=(const RgfxBodyPool &) = delete;
 
-	/// The smallest free block of at least `size` bytes, made where none is free. False where
-	/// the region has no room.
-	bool take(uint64_t size, RgfxBodyBlock *block) override;
+	/// The smallest free block of at least `size` bytes, write-back or not, made where none is
+	/// free. False where the region has no room.
+	bool take(uint64_t size, bool writeBack, RgfxBodyBlock *block) override;
 	/// Takes back a block a command buffer is done with.
 	void giveBack(const RgfxBodyBlock &block) override;
 	/// How many blocks the pool has made (diagnostics and tests).

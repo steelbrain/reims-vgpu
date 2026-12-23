@@ -141,7 +141,7 @@ RgfxBodyPool::~RgfxBodyPool()
 	}
 }
 
-bool RgfxBodyPool::take(uint64_t size, RgfxBodyBlock *block)
+bool RgfxBodyPool::take(uint64_t size, bool writeBack, RgfxBodyBlock *block)
 {
 	uint64_t bytes = kGranule;
 	while (bytes < size && bytes <= (UINT64_MAX >> 1)) {
@@ -154,7 +154,7 @@ bool RgfxBodyPool::take(uint64_t size, RgfxBodyBlock *block)
 		std::lock_guard<std::mutex> hold(m_lock);
 		size_t best = m_free.size();
 		for (size_t i = 0; i < m_free.size(); i++) {
-			const bool fits = m_free[i].size >= bytes;
+			const bool fits = m_free[i].writeBack == writeBack && m_free[i].size >= bytes;
 			if (fits && (best == m_free.size() || m_free[i].size < m_free[best].size))
 				best = i;
 		}
@@ -167,8 +167,11 @@ bool RgfxBodyPool::take(uint64_t size, RgfxBodyBlock *block)
 	if (m_region == nullptr) {
 		return false;
 	}
-	// Write-back: a message that outgrows it is read back out of it (RgfxEncoder's class comment).
-	RgfxRegion::Block made = m_region->allocate(bytes, RgfxRegion::kDefaultBlockAlign);
+	// One that is only written, never read back here, is write-combined where the kext maps parts
+	// so.
+	constexpr uint64_t align = RgfxRegion::kDefaultBlockAlign;
+	RgfxRegion::Block made =
+	    writeBack ? m_region->allocate(bytes, align) : m_region->allocate(bytes, align, 0);
 	if (!made.ok) {
 		return false;
 	}
@@ -176,7 +179,7 @@ bool RgfxBodyPool::take(uint64_t size, RgfxBodyBlock *block)
 		std::lock_guard<std::mutex> hold(m_lock);
 		m_made++;
 	}
-	*block = {made.offset, made.ptr, bytes};
+	*block = {made.offset, made.ptr, bytes, writeBack};
 	return true;
 }
 

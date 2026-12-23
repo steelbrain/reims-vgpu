@@ -1786,10 +1786,11 @@ IOReturn RgfxAccelerator::allocBlock(RgfxAcceleratorUserClient *owner, UInt32 co
 		// process does: the grant is on the control ring before any message naming it, on that
 		// ring or a queue's. The block is pinned until then, so no free overtakes either. Its
 		// bytes from `writeCombinedFrom` are the ones the process only writes (a submission
-		// ring's data, a library's staging chunks), mapped write-combined, the rest write-back:
-		// on x86-64 through the guest PAT's entry 2, which xnu's pmap gives every page it does
-		// not manage (PCD) for any other ask, and which the kext sets to write-back
-		// (RgfxPat.hpp). The process fences its stores before it publishes them.
+		// ring's data, command buffers' bodies, a library's staging chunks), mapped
+		// write-combined, the rest write-back: on x86-64 through the guest PAT's entry 2, which
+		// xnu's pmap gives every page it does not manage (PCD) for any other ask, and which the
+		// kext sets to write-back (RgfxPat.hpp). The process fences its stores before it
+		// publishes them.
 		// Each span is zeroed before the window maps it, in the mode the window maps it with:
 		// the block's bytes are whatever its last holder, of any context, left in them
 		// (RgfxBlockZero.hpp). A span the kernel would not map for the zeros fails the grant.

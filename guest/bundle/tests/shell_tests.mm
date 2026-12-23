@@ -16310,7 +16310,7 @@ void test_body_pool_keeps_every_block()
 		for (int pass = 0; pass < 2; pass++) {
 			std::vector<RgfxBodyBlock> out(kDeep);
 			for (RgfxBodyBlock &b : out)
-				CHECK(pool.take(RgfxBodyPool::kGranule, &b) && b.size == RgfxBodyPool::kGranule);
+				CHECK(pool.take(RgfxBodyPool::kGranule, true, &b) && b.size == RgfxBodyPool::kGranule);
 			for (const RgfxBodyBlock &b : out)
 				pool.giveBack(b);
 			CHECK(pool.made() == kDeep);
@@ -16318,19 +16318,80 @@ void test_body_pool_keeps_every_block()
 		}
 		// A larger block, then a take of the granule: the smallest that holds it is reused.
 		RgfxBodyBlock big = {};
-		CHECK(pool.take(2 * RgfxBodyPool::kGranule, &big) && big.size == 2 * RgfxBodyPool::kGranule);
+		CHECK(pool.take(2 * RgfxBodyPool::kGranule, true, &big) && big.size == 2 * RgfxBodyPool::kGranule);
 		CHECK(pool.made() == kDeep + 1);
 		pool.giveBack(big);
 		RgfxBodyBlock small = {};
-		CHECK(pool.take(RgfxBodyPool::kGranule, &small) && small.size == RgfxBodyPool::kGranule);
+		CHECK(pool.take(RgfxBodyPool::kGranule, true, &small) && small.size == RgfxBodyPool::kGranule);
 		pool.giveBack(small);
 		// With only the large one free of its size, a large take finds it.
 		RgfxBodyBlock again = {};
-		CHECK(pool.take(2 * RgfxBodyPool::kGranule, &again) && again.offset == big.offset);
+		CHECK(pool.take(2 * RgfxBodyPool::kGranule, true, &again) && again.offset == big.offset);
 		pool.giveBack(again);
 		CHECK(pool.made() == kDeep + 1 && blocks.released.empty());
 	}
 	CHECK(blocks.released.size() == kDeep + 1);
+}
+
+// The pool keeps its two kinds of block apart: one for a message copied whole at the commit is
+// asked of the region write-combined from its first byte, one for a message built there a piece at
+// a time write-back, and each goes back to its own kind: a take never answers a free block of the
+// other, however well it fits. The pool gives back both as it goes.
+void test_body_pool_keeps_two_kinds()
+{
+	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x1000000, 0);
+	RgfxRegion region(mem.data(), mem.size());
+	struct Source : BlockLog {
+		std::vector<uint64_t> combined; // the blocks asked write-combined from their first byte
+		static bool allocCombined(void *c, uint64_t size, uint64_t align, uint64_t from,
+		                          uint64_t *offset)
+		{
+			Source *s = static_cast<Source *>(static_cast<BlockLog *>(c));
+			CHECK(from == 0);
+			if (!BlockLog::alloc(c, size, align, offset))
+				return false;
+			s->combined.push_back(*offset);
+			return true;
+		}
+	};
+	Source source;
+	region.setBlockSource(&BlockLog::alloc, &BlockLog::release, static_cast<BlockLog *>(&source));
+	region.setWriteCombinedSource(&Source::allocCombined);
+	constexpr uint64_t kSize = RgfxBodyPool::kGranule;
+	{
+		RgfxBodyPool pool(&region);
+		RgfxBodyBlock written = {}, back = {};
+		CHECK(pool.take(kSize, false, &written) && !written.writeBack);
+		CHECK(source.combined == std::vector<uint64_t>({written.offset}));
+		CHECK(pool.take(4 * kSize, true, &back) && back.writeBack);
+		CHECK(source.combined.size() == 1 && source.allocated.size() == 2);
+		// Only the write-back one is free: a message to be copied whole takes a new one.
+		pool.giveBack(back);
+		RgfxBodyBlock other = {};
+		CHECK(pool.take(kSize, false, &other) && !other.writeBack && other.offset != back.offset);
+		CHECK(source.combined == std::vector<uint64_t>({written.offset, other.offset}));
+		// Only write-combined ones are free: one to be built in pieces takes a new one.
+		RgfxBodyBlock again = {};
+		CHECK(pool.take(4 * kSize, true, &again) && again.offset == back.offset);
+		pool.giveBack(written);
+		pool.giveBack(other);
+		RgfxBodyBlock more = {};
+		CHECK(pool.take(kSize, true, &more) && more.writeBack && more.offset != written.offset &&
+		      more.offset != other.offset);
+		CHECK(pool.made() == 4 && source.combined.size() == 2);
+		pool.giveBack(again);
+		pool.giveBack(more);
+		// Each kind is reused, and nothing more is made.
+		RgfxBodyBlock a = {}, b = {}, c = {};
+		CHECK(pool.take(kSize, false, &a) && pool.take(kSize, false, &b) && !a.writeBack &&
+		      !b.writeBack);
+		CHECK(pool.take(kSize, true, &c) && c.offset == more.offset);
+		CHECK(pool.made() == 4 && source.released.empty());
+		pool.giveBack(a);
+		pool.giveBack(b);
+		pool.giveBack(c);
+	}
+	CHECK(source.released.size() == 4);
 }
 
 void test_command_buffer_out_of_line()
@@ -27039,6 +27100,7 @@ int main(int argc, char **argv)
 		test_uncompleted_buffer_releases();
 		test_command_buffer_out_of_line();
 		test_body_pool_keeps_every_block();
+		test_body_pool_keeps_two_kinds();
 		test_completion_expected_before_publish();
 		test_command_buffer_back_pressure();
 		test_queue_count_goes_with_its_create_and_only_command_buffer_waits();

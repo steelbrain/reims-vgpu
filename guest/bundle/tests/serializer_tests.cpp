@@ -2504,14 +2504,15 @@ struct TestBlocks final : RgfxMessageBlocks {
 	uint64_t next = 0;
 	std::vector<RgfxMessageBlock> taken, given;
 	bool refuse = false;
-	bool take(uint64_t size, RgfxMessageBlock *block) override
+	bool refuseOnlyWritten = false; // no block but write-back ones
+	bool take(uint64_t size, bool writeBack, RgfxMessageBlock *block) override
 	{
 		uint64_t bytes = 0x10000;
 		while (bytes < size)
 			bytes <<= 1;
-		if (refuse || next + bytes > mem.size())
+		if (refuse || (refuseOnlyWritten && !writeBack) || next + bytes > mem.size())
 			return false;
-		*block = {next, mem.data() + next, bytes};
+		*block = {next, mem.data() + next, bytes, writeBack};
 		next += bytes;
 		taken.push_back(*block);
 		return true;
@@ -2929,6 +2930,123 @@ void test_command_buffer_pieces()
 		std::memcpy(&start, message + RGFX_COMMAND_BUFFER_OPS_OFFSET, sizeof(start));
 		CHECK(start.tag == RGFX_OP_SURFACE_USE);
 		CHECK(blocks->taken.size() == 1 && blocks->given.empty());
+	}
+}
+
+// Which kind of block a message takes (RgfxMessageBlock): up to 512 KiB one that is only written, at
+// the commit, whatever the queue's guess; past that write-back ones, as it grows, the larger one it
+// outgrows its first into among them, since it is read back out of them. A message built whole in
+// the builder's buffer takes one only written, however large, and a write-back one where there is no
+// other. The kind says how the bytes are copied there (test_copy_to_block).
+void test_command_buffer_block_kinds()
+{
+	constexpr size_t kLimit = 512 * 1024;
+	TestRing ring(0x1000); // up to 2 KiB a message on the ring
+	ring.setConsumerIdle(1);
+	RgfxRingWriter writer(ring.base(), ring.dataSize, 1, TestRing::doorbell, nullptr);
+	auto fillTo = [](RgfxEncoder &enc, size_t bytes) {
+		enc.beginBlitPass();
+		while (enc.messageSize() + 40 <= bytes)
+			enc.blitFillBuffer(9, 0, 4, 1);
+		while (enc.messageSize() < bytes)
+			enc.appendSubmitted(); // 8 bytes
+	};
+	auto kinds = [](const TestBlocks &blocks) {
+		std::vector<bool> k;
+		for (const RgfxMessageBlock &b : blocks.taken)
+			k.push_back(b.writeBack);
+		return k;
+	};
+	struct Case {
+		const char *what;
+		size_t bytes;     // the message's, before the commit
+		uint64_t hint;    // the queue's guess
+		size_t encoding;  // the blocks taken before the commit
+		std::vector<bool> writeBack; // of each block taken by the commit's end
+	};
+	const Case cases[] = {
+		{"just past the ring", 2056, 0, 0, {false}},
+		{"a small one of a queue of large ones", 4096, 4 * kLimit, 0, {false}},
+		{"at the limit", kLimit, 0, 0, {false}},
+		{"past the limit", kLimit + 8, 0, 1, {true}},
+		{"past it, the guess holding it", 2 * kLimit, 4 * kLimit, 1, {true}},
+		{"past its first block", 3 * kLimit, 0, 2, {true, true}},
+	};
+	for (const Case &c : cases) {
+		auto blocks = std::make_shared<TestBlocks>();
+		RgfxEncoder enc(writer, 1, 9);
+		enc.setMessageBlocks(blocks, c.hint);
+		fillTo(enc, c.bytes);
+		const bool sized = enc.messageSize() == c.bytes && blocks->taken.size() == c.encoding;
+		RgfxMessageBlock held = {};
+		CHECK(enc.finish(nullptr, {}, {}, &held));
+		const bool as = sized && kinds(*blocks) == c.writeBack && !blocks->taken.empty() &&
+		                held.ptr == blocks->taken.back().ptr &&
+		                held.writeBack == c.writeBack.back();
+		if (!as)
+			std::fprintf(stderr, "block kinds: %s: not the blocks it takes\n", c.what);
+		CHECK(as);
+		// Each block it left went back as the kind it was.
+		CHECK(blocks->given.size() + 1 == blocks->taken.size());
+		for (size_t i = 0; i < blocks->given.size(); i++)
+			CHECK(blocks->given[i].ptr == blocks->taken[i].ptr &&
+			      blocks->given[i].writeBack == blocks->taken[i].writeBack);
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		CHECK(ring.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER_IN_REGION);
+	}
+	// None to be had as it grows past the limit: one only written, at the commit. And none of those
+	// to be had there: a write-back one.
+	for (const bool onlyWriteBack : {false, true}) {
+		auto blocks = std::make_shared<TestBlocks>();
+		RgfxEncoder enc(writer, 1, 9);
+		enc.setMessageBlocks(blocks, 0);
+		blocks->refuse = true;
+		fillTo(enc, onlyWriteBack ? 4096 : 2 * kLimit);
+		CHECK(!enc.inBlock() && blocks->taken.empty());
+		blocks->refuse = false;
+		blocks->refuseOnlyWritten = onlyWriteBack;
+		RgfxMessageBlock held = {};
+		CHECK(enc.finish(nullptr, {}, {}, &held) && held.writeBack == onlyWriteBack);
+		CHECK(kinds(*blocks) == std::vector<bool>{onlyWriteBack});
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		CHECK(ring.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER_IN_REGION);
+	}
+}
+
+// Bytes go into a write-back block with streaming stores on x86-64, and into any other with a plain
+// copy, on every host: the same bytes at their place either way, from wherever they start, and none
+// beside them.
+void test_copy_to_block()
+{
+#if defined(__x86_64__)
+	constexpr bool kStreams = true;
+#else
+	constexpr bool kStreams = false;
+#endif
+	std::vector<uint8_t> from(1024);
+	for (size_t i = 0; i < from.size(); i++)
+		from[i] = static_cast<uint8_t>(i * 7 + 1);
+	std::vector<uint8_t> mem(1024 + 64);
+	uint8_t *base = mem.data() + (64 - reinterpret_cast<uintptr_t>(mem.data()) % 64) % 64;
+	for (const bool writeBack : {false, true}) {
+		const RgfxMessageBlock block = {0, base, 1024, writeBack};
+		bool kind = true, same = true;
+		for (size_t at = 0; at < 128; at += 8) {
+			for (size_t skip = 0; skip < 16; skip += 4) {
+				for (const size_t n : {size_t{0}, size_t{8}, size_t{56}, size_t{64}, size_t{72},
+				                       size_t{200}, size_t{516}, size_t{808}}) {
+					std::fill(mem.begin(), mem.end(), 0xee);
+					kind = kind && rgfxCopyToBlock(block, at, from.data() + skip, n) ==
+					                   (writeBack && kStreams);
+					same = same && std::memcmp(base + at, from.data() + skip, n) == 0;
+					for (size_t i = 0; i < 1024; i++)
+						same = same && ((i >= at && i < at + n) || base[i] == 0xee);
+				}
+			}
+		}
+		CHECK(kind && same);
 	}
 }
 
@@ -6535,6 +6653,8 @@ int main(int argc, char **argv)
 	test_command_buffer_encoder();
 	test_command_buffer_storage();
 	test_command_buffer_pieces();
+	test_command_buffer_block_kinds();
+	test_copy_to_block();
 	test_ring_stamps_the_posted_time_before_the_publish();
 	test_guest_times_go_first();
 	test_video_command_buffer();

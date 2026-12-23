@@ -51,20 +51,29 @@
 #include "reims_graphics_wire.h"
 
 /// A block of the device region a command buffer's message lies in, from its queue's pool
-/// (RgfxMessageBlocks): its region offset, its CPU address and its size.
+/// (RgfxMessageBlocks): its region offset, its CPU address, its size and its kind. A write-back
+/// one can be read back, as a message built there a piece at a time is (RgfxEncoder); one that is
+/// not is write-combined where the kext maps parts so, and is only written.
 struct RgfxMessageBlock {
 	uint64_t offset;
 	volatile uint8_t *ptr;
 	uint64_t size;
+	bool writeBack;
 };
+
+/// Copies the `n` bytes of a message at `from` to `at` bytes into `block`: into a write-back one, on
+/// x86-64, with streaming stores (SSE2), which write whole lines without first fetching them, as the
+/// host's CPU read these last; into any other with a plain copy. Whether they were streaming stores,
+/// for tests.
+bool rgfxCopyToBlock(const RgfxMessageBlock &block, uint64_t at, const uint8_t *from, size_t n);
 
 /// Where a command buffer's message goes once it is too large for its queue's ring: blocks of
 /// the device region, which the host reads it from (COMMAND_BUFFER_IN_REGION). In the bundle,
 /// the queue's RgfxBodyPool (RgfxUploads.h). Locked: any thread's encoder takes and gives back.
 class RgfxMessageBlocks {
 public:
-	/// A block of at least `size` bytes; false where the region has no room.
-	virtual bool take(uint64_t size, RgfxMessageBlock *block) = 0;
+	/// A block of at least `size` bytes, write-back or not; false where the region has no room.
+	virtual bool take(uint64_t size, bool writeBack, RgfxMessageBlock *block) = 0;
 	/// Takes back a block no message posted is in, or whose command buffer is done.
 	virtual void giveBack(const RgfxMessageBlock &block) = 0;
 
@@ -121,8 +130,9 @@ struct RgfxRenderTargetSize {
 /// No op is changed once it is made: the header and the ops a commit puts first lie at the
 /// message's start, in the block's room for them. No op is built in the block itself: the host
 /// read the block's lines last, and an op written there cost 2 to 8 ns more than in the builder's
-/// buffer (encode_probe, 10,000 calls a buffer, a 26.7.2 guest of a Ryzen host). The blocks are
-/// write-back memory, as the message is read back out of one it outgrows (roomInBlock). Each op
+/// buffer (encode_probe, 10,000 calls a buffer, a 26.7.2 guest of a Ryzen host). A block pieces go
+/// to is write-back memory, as the message is read back out of one it outgrows (roomInBlock); one a
+/// whole message is copied to at the commit is write-combined where the kext maps parts so. Each op
 /// takes its whole length at once (a pointer bump) and is stored with fixed-size copies. Room
 /// before the header takes the SURFACE_USE ops a commit puts first (prependSurfaceUses), so they
 /// move nothing.
@@ -155,8 +165,8 @@ public:
 	RgfxEncoder(const RgfxEncoder &) = delete;
 	RgfxEncoder &operator=(const RgfxEncoder &) = delete;
 
-	/// Where a message too large for the ring goes: a block of `blocks`, taken at the commit, or
-	/// from the op on that takes the message past kPiecesFrom. `hint` is the queue's guess of the
+	/// Where a message too large for the ring goes: a block of `blocks`, taken at the commit, or a
+	/// write-back one from the op on that takes the message past kPiecesFrom. `hint` is the queue's guess of the
 	/// message's size: as the message outgrows the ring the builder's own buffer grows to it at
 	/// once, up to kPiecesFrom, and a block taken past that holds as much, so a large message is not
 	/// moved at each doubling. The builder's own buffer starts no larger than the ring's half
