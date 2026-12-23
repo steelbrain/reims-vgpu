@@ -119,6 +119,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::hash::Hash;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use reims_vgpu_graphics::ops::compute::{
