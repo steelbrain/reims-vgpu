@@ -147,7 +147,7 @@ fn open(path: &OsStr) -> Option<Writer> {
 fn start(writer: &'static Writer) {
     // The trace's thread runs no Objective-C and none of the platform's work: it sleeps and
     // writes a file, for a static the platform never sees.
-    #[allow(clippy::disallowed_methods)]
+    #[allow(clippy::disallowed_methods, clippy::disallowed_types)]
     let spawned = std::thread::Builder::new()
         .name("reims-vgpu.trace".into())
         .spawn(move || {

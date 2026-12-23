@@ -16,13 +16,24 @@ pub fn on_start(f: fn()) {
     let _ = ON_START.set(f);
 }
 
-/// The stack of each thread the device starts: 8 MiB, as every thread of reims-vgpu's that may
-/// call a driver has (its `DRIVER_STACK`), since the host's side of a message runs on them.
-pub const DRIVER_STACK: usize = 8 << 20;
-
-/// The calling thread, one the device started, calls the host's function, where it set one.
-pub(crate) fn started() {
-    if let Some(f) = ON_START.get() {
-        f();
-    }
+/// Starts a thread of the device's, named `name`, that calls the host's function, where it set
+/// one, then `body`. It has 8 MiB of stack, as every thread of reims-vgpu's that may call a
+/// driver has (its `DRIVER_STACK`), since the host's side of a message runs on it.
+#[expect(
+    clippy::disallowed_types,
+    reason = "every thread of the device's starts here"
+)]
+pub(crate) fn spawn(
+    name: impl Into<String>,
+    body: impl FnOnce() + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name(name.into())
+        .stack_size(8 << 20)
+        .spawn(move || {
+            if let Some(f) = ON_START.get() {
+                f();
+            }
+            body();
+        })
 }

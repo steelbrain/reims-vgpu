@@ -159,6 +159,10 @@ impl<P: Platform> WaitWatch<P> {
         state.queue.push_back((deadline, Arc::clone(&buffer)));
         if !state.started {
             let shared = Arc::clone(&self.shared);
+            #[expect(
+                clippy::disallowed_types,
+                reason = "no driver runs on it: it logs long waits"
+            )]
             let spawned = std::thread::Builder::new()
                 .name("reims-vgpu.graphics-event-waits".into())
                 .spawn(move || {

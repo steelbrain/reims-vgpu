@@ -862,6 +862,10 @@ static COUNTS_THREAD: std::sync::Once = std::sync::Once::new();
 /// and a warning says so.
 fn start_counts_thread() {
     COUNTS_THREAD.call_once(|| {
+        #[expect(
+            clippy::disallowed_types,
+            reason = "no driver runs on it: it writes the counts' lines"
+        )]
         let made = std::thread::Builder::new()
             .name("reims-vgpu.counts".into())
             .spawn(rewrite_counts);

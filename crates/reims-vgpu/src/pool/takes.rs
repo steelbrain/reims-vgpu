@@ -579,10 +579,8 @@ impl PoolLedger {
         // The carve may have asked the pool's thread for a block, as headroom.
         self.shared.wake();
         let hold = ThreadHold::of(&self.shared);
-        let spawned = std::thread::Builder::new()
-            .name("reims-vgpu.graphics-pool-take".into())
-            .stack_size(reims_vgpu_vulkan::core::rt::DRIVER_STACK)
-            .spawn(move || {
+        let spawned =
+            reims_vgpu_vulkan::core::rt::spawn_driver("reims-vgpu.graphics-pool-take", move || {
                 // Off the guest's wake path, maybe started from a thread on it.
                 reims_vgpu_vulkan::os::keep_kernel_slice();
                 hold.work(context);
@@ -1487,10 +1485,8 @@ impl ThreadHold {
 /// no thread is made, the bytes waiting wait for the next, and a take over them zeroes them.
 pub(super) fn spawn_zeroer(shared: &Arc<Shared>) {
     let hold = ThreadHold::of(shared);
-    let spawned = std::thread::Builder::new()
-        .name("reims-vgpu.graphics-pool-zero".into())
-        .stack_size(reims_vgpu_vulkan::core::rt::DRIVER_STACK)
-        .spawn(move || {
+    let spawned =
+        reims_vgpu_vulkan::core::rt::spawn_driver("reims-vgpu.graphics-pool-zero", move || {
             // Off the guest's wake path, maybe started from a thread on it.
             reims_vgpu_vulkan::os::keep_kernel_slice();
             hold.zero();
@@ -1560,6 +1556,10 @@ pub(super) unsafe fn write_zeros(host: NonNull<u8>, zero: &[Range<u64>]) -> usiz
     std::thread::scope(|scope| {
         let mut made = 1;
         while made < hands {
+            #[expect(
+                clippy::disallowed_types,
+                reason = "no driver runs on it: it zeroes a take's bytes"
+            )]
             let spawned = std::thread::Builder::new()
                 .name("reims-vgpu.graphics-pool-zero-hand".into())
                 .spawn_scoped(scope, write);

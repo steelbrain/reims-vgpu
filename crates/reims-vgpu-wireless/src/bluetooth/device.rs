@@ -329,6 +329,10 @@ impl Device {
         let generation = shared.generation;
         let host = Arc::clone(&shared.sharing.host);
         let device = Arc::clone(&self.inner);
+        #[expect(
+            clippy::disallowed_types,
+            reason = "no driver runs on it: it reads the arbiter's socket"
+        )]
         let spawned = thread::Builder::new()
             .name("reims-vgpu.bluetooth-arbiter".into())
             .spawn(move || read_link(&device, reading, generation, &*host));

@@ -12,6 +12,7 @@
 
 // The testkit is outside core's production lint set.
 #![allow(clippy::integer_division_remainder_used, clippy::mod_module_files)]
+#![allow(clippy::disallowed_types)] // its threads are the fakes' (`clippy.toml`)
 
 pub mod calllog;
 pub mod capture;

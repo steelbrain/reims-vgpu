@@ -16,13 +16,13 @@
     clippy::expect_used,
     clippy::panic,
     clippy::unreachable,
-    clippy::disallowed_types,
     clippy::disallowed_methods,
     clippy::mod_module_files
 )]
 #![cfg_attr(
     not(test),
     deny(
+        clippy::disallowed_types,
         clippy::as_conversions,
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,

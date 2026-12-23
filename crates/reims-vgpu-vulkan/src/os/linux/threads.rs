@@ -29,6 +29,7 @@ fn kept_name(name: &str) -> &str {
 
 /// A detached thread named `name` with `stack_size` bytes of stack that runs `body`, or the error
 /// the system refuses it with.
+#[expect(clippy::disallowed_types, reason = "its caller gives the stack")]
 pub(super) fn try_spawn_thread(
     name: &'static str,
     stack_size: usize,

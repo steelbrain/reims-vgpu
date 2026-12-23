@@ -46,6 +46,10 @@ pub(super) fn prepare(_command: &mut Command) {}
 /// Ends the helper at once when its parent, the library's process, exits: a thread of the
 /// helper's waits for the parent's `NOTE_EXIT` on a kqueue. A parent that has already exited ends
 /// the helper here.
+#[expect(
+    clippy::disallowed_types,
+    reason = "no driver runs on it: it waits for the helper's parent to exit"
+)]
 pub(super) fn watch_parent() -> io::Result<()> {
     // SAFETY: getppid takes nothing.
     let parent = unsafe { libc::getppid() };

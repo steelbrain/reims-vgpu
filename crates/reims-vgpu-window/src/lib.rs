@@ -51,6 +51,9 @@
 //!   cursor, and AppKit's application, render thread and input, with its own side in
 //!   `native/macos/sdl.rs`.
 
+// Tests start threads of their own (`clippy.toml`).
+#![cfg_attr(test, allow(clippy::disallowed_types))]
+
 pub mod beyond;
 mod close;
 pub mod config;

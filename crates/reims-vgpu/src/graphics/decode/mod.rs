@@ -2363,16 +2363,13 @@ impl<P: Platform> GraphicsDecoder<P> {
             let shared = Arc::downgrade(&self.shared);
             let platform = Arc::clone(&self.platform);
             let timer = Arc::clone(&timer);
-            std::thread::Builder::new()
-                .name(VIEWS_AGE_THREAD.into())
-                .stack_size(reims_vgpu_vulkan::core::rt::DRIVER_STACK)
-                .spawn(move || {
-                    timer.run(platform.as_ref(), |now| {
-                        let shared = shared.upgrade()?;
-                        let views = &shared.surface_views;
-                        Some(surface_pages::SurfaceViews::age(views, now))
-                    });
-                })
+            reims_vgpu_vulkan::core::rt::spawn_driver(VIEWS_AGE_THREAD, move || {
+                timer.run(platform.as_ref(), |now| {
+                    let shared = shared.upgrade()?;
+                    let views = &shared.surface_views;
+                    Some(surface_pages::SurfaceViews::age(views, now))
+                });
+            })
         };
         if let Err(error) = spawned {
             log::warn!(

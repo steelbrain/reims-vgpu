@@ -2135,6 +2135,10 @@ impl State {
     }
 
     /// Makes the directories and starts the writer's thread; false where either is refused.
+    #[expect(
+        clippy::disallowed_types,
+        reason = "no driver runs on it: it writes the recorder's files"
+    )]
     fn open(&'static self) -> bool {
         let made = self
             .base

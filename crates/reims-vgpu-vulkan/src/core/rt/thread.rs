@@ -66,6 +66,24 @@ impl Drop for OursGuard {
 /// it, a video session's threads among them.
 pub const DRIVER_STACK: usize = 8 << 20;
 
+/// Starts a std thread named `name` that may call a driver, with [`DRIVER_STACK`]: the
+/// device's and its decoder's threads, their pools' and the compiles'. `clippy.toml` refuses
+/// `std::thread::Builder` elsewhere, so a thread with less says at its start why no driver runs
+/// on it.
+#[expect(
+    clippy::disallowed_types,
+    reason = "the one start of a std thread for a driver"
+)]
+pub fn spawn_driver<T: Send + 'static>(
+    name: impl Into<String>,
+    body: impl FnOnce() -> T + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<T>> {
+    std::thread::Builder::new()
+        .name(name.into())
+        .stack_size(DRIVER_STACK)
+        .spawn(body)
+}
+
 /// A detached thread named `name` with `stack_size` bytes of stack, from the platform's
 /// [`Threads::spawn`], whose body runs marked as ours, with the thread's
 /// last-resort holder and real pool. The thread ends in this order: `body` returns, the

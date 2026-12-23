@@ -269,6 +269,10 @@ impl Looks {
 pub(super) fn start() {
     static STARTED: Once = Once::new();
     STARTED.call_once(|| {
+        #[expect(
+            clippy::disallowed_types,
+            reason = "no driver runs on it: it reads the runtime's counters"
+        )]
         let spawned = std::thread::Builder::new()
             .name("reims-vgpu-gauges".into())
             .spawn(|| {

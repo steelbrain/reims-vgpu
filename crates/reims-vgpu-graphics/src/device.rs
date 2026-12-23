@@ -2777,27 +2777,19 @@ impl Device {
             });
         }
         let control = Arc::clone(&shared);
-        std::thread::Builder::new()
-            .name("reims-vgpu.graphics-control".to_owned())
-            .stack_size(crate::threads::DRIVER_STACK)
-            .spawn(move || {
-                crate::threads::started();
-                control.control_thread();
-            })
-            .ok()?;
+        crate::threads::spawn("reims-vgpu.graphics-control", move || {
+            control.control_thread();
+        })
+        .ok()?;
         for display in 0..shared.display_count() {
             let refresh = Arc::clone(&shared);
             let name = match display {
                 0 => "reims-vgpu.graphics-refresh".to_owned(),
                 _ => format!("reims-vgpu.graphics-refresh-{display}"),
             };
-            let started = std::thread::Builder::new()
-                .name(name)
-                .stack_size(crate::threads::DRIVER_STACK)
-                .spawn(move || {
-                    crate::threads::started();
-                    refresh.refresh_thread(display);
-                });
+            let started = crate::threads::spawn(name, move || {
+                refresh.refresh_thread(display);
+            });
             if started.is_err() {
                 shared.end();
                 return None;
@@ -4306,13 +4298,12 @@ impl Shared {
                 queues.serving.push(Arc::clone(&queue));
             }
             let service = Arc::clone(&queue);
-            let started = std::thread::Builder::new()
-                .name(format!("reims-vgpu.graphics-queue-{:#x}", q.obj_id))
-                .stack_size(crate::threads::DRIVER_STACK)
-                .spawn(move || {
-                    crate::threads::started();
+            let started = crate::threads::spawn(
+                format!("reims-vgpu.graphics-queue-{:#x}", q.obj_id),
+                move || {
                     me.queue_served(&service, &me.queue_poster(&service));
-                });
+                },
+            );
             if started.is_err() {
                 let mut queues = self.queues.lock();
                 queues.remove(&queue);
@@ -5557,13 +5548,9 @@ impl Shared {
         };
         let lanes = Arc::clone(&self.lanes);
         let shared = self.weak_self.get().cloned().unwrap_or_default();
-        let started = std::thread::Builder::new()
-            .name(lanes::thread_name(index))
-            .stack_size(crate::threads::DRIVER_STACK)
-            .spawn(move || {
-                crate::threads::started();
-                serve_ring0(&lanes, &shared, index, key);
-            });
+        let started = crate::threads::spawn(lanes::thread_name(index), move || {
+            serve_ring0(&lanes, &shared, index, key);
+        });
         if let Err(e) = started {
             log::warn!(
                 target: "reims_vgpu_graphics",
@@ -6424,13 +6411,12 @@ impl Shared {
             self.gate.every();
         }
         let service = Arc::clone(&queue);
-        let started = std::thread::Builder::new()
-            .name(format!("reims-vgpu.graphics-queue-{:#x}", q.obj_id))
-            .stack_size(crate::threads::DRIVER_STACK)
-            .spawn(move || {
-                crate::threads::started();
+        let started = crate::threads::spawn(
+            format!("reims-vgpu.graphics-queue-{:#x}", q.obj_id),
+            move || {
                 me.queue_service(&service);
-            });
+            },
+        );
         if started.is_err() {
             {
                 let mut queues = self.queues.lock();

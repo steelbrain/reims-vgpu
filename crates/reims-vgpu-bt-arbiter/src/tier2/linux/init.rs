@@ -1102,6 +1102,7 @@ fn s1_setup(b: &mut Base) -> Result<Uart, (Verdict, String)> {
         .map_err(|e| fail(format!("the arbiter's binary: {e}")))?;
     let (tx, rx) = mpsc::channel();
     if let Some(err) = arbiter.stderr.take() {
+        #[expect(clippy::disallowed_types, reason = "the harness calls no driver")]
         let _ = std::thread::Builder::new()
             .name("t2-a1-lines".into())
             .spawn(move || {

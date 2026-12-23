@@ -36,6 +36,7 @@ impl Watch {
     pub fn start() -> std::io::Result<Watch> {
         let fd = sys::hci_socket(sys::MONITOR)?;
         let (tx, rx) = mpsc::channel();
+        #[expect(clippy::disallowed_types, reason = "the harness calls no driver")]
         std::thread::Builder::new()
             .name("t2-monitor".into())
             .spawn(move || run(&fd, &tx))?;

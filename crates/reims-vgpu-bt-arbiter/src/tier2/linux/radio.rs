@@ -109,6 +109,7 @@ impl Drop for Radio {
 pub fn start(end: OwnedFd, say: &'static str) -> io::Result<Radio> {
     let (tx, rx) = mpsc::channel();
     let file = File::from(end);
+    #[expect(clippy::disallowed_types, reason = "the harness calls no driver")]
     let thread = std::thread::Builder::new()
         .name("t2-radio".into())
         .spawn(move || run(file, &rx, say))?;

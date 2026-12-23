@@ -18,6 +18,7 @@ use crate::core::rt::DRIVER_STACK;
 /// A detached thread named `name` with `stack_size` bytes of stack that runs `body`. A refused
 /// thread ends the process.
 fn spawn_thread(name: &'static str, stack_size: usize, body: Box<dyn FnOnce() + Send>) {
+    #[expect(clippy::disallowed_types, reason = "its caller gives the stack")]
     let made = std::thread::Builder::new()
         .name(name.to_owned())
         .stack_size(stack_size)

@@ -29,6 +29,7 @@ pub fn hold() -> std::io::Result<Holder> {
     let listener = sys::att_listen()?;
     let taken = Arc::new(AtomicU32::new(0));
     let counted = Arc::clone(&taken);
+    #[expect(clippy::disallowed_types, reason = "the harness calls no driver")]
     std::thread::Builder::new()
         .name("t2-att".into())
         .spawn(move || run(&listener, &counted))?;

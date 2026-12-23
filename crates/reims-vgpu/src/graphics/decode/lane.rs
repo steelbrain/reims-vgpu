@@ -463,15 +463,15 @@ impl Lane {
             }
             drop(state);
             let lane = Arc::clone(self);
-            let spawned = std::thread::Builder::new()
-                .name(format!("reims-vgpu.graphics-lane-{:#x}", self.queue))
-                .stack_size(reims_vgpu_vulkan::core::rt::DRIVER_STACK)
-                .spawn(move || {
+            let spawned = reims_vgpu_vulkan::core::rt::spawn_driver(
+                format!("reims-vgpu.graphics-lane-{:#x}", self.queue),
+                move || {
                     reims_vgpu_vulkan::pacing::name_this_thread();
                     // Long work, off the guest's wake path, started from a thread on it.
                     reims_vgpu_vulkan::os::keep_kernel_slice();
                     lane.serve()
-                });
+                },
+            );
             state = self.state.lock();
             if spawned.is_ok() {
                 continue;

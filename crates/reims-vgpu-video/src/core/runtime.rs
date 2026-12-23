@@ -351,6 +351,10 @@ impl StdRuntime {
 
     /// A std thread named `name` that runs `body`, which the caller may join: the stand-ins'
     /// own threads, which play the host's and the guest's.
+    #[expect(
+        clippy::disallowed_types,
+        reason = "std's threads, with the library's stack for a driver"
+    )]
     pub fn thread<T: Send + 'static>(
         name: &str,
         body: impl FnOnce() -> T + Send + 'static,

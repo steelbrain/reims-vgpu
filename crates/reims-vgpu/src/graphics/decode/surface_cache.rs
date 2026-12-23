@@ -2467,15 +2467,12 @@ impl<P: Platform> ReleasePace<P> {
         drop(state);
         let spawned = {
             let caches = Arc::clone(caches);
-            std::thread::Builder::new()
-                .name(RELEASE_PACE_THREAD.into())
-                .stack_size(reims_vgpu_vulkan::core::rt::DRIVER_STACK)
-                .spawn(move || {
-                    reims_vgpu_vulkan::pacing::name_this_thread();
-                    // Off the guest's wake path, maybe started from a thread on it.
-                    reims_vgpu_vulkan::os::keep_kernel_slice();
-                    ReleasePace::drain(&caches)
-                })
+            reims_vgpu_vulkan::core::rt::spawn_driver(RELEASE_PACE_THREAD, move || {
+                reims_vgpu_vulkan::pacing::name_this_thread();
+                // Off the guest's wake path, maybe started from a thread on it.
+                reims_vgpu_vulkan::os::keep_kernel_slice();
+                ReleasePace::drain(&caches)
+            })
         };
         let Err(error) = spawned else {
             return;
@@ -2803,6 +2800,10 @@ impl CopyPool {
             let mut spawned = 0usize;
             for idx in 0..PARALLEL_COPY_MAX_THREADS.saturating_sub(1) {
                 let worker_shared = Arc::clone(&shared);
+                #[expect(
+                    clippy::disallowed_types,
+                    reason = "no driver runs on it: it copies pages"
+                )]
                 let ok = std::thread::Builder::new()
                     .name(format!("reims-vgpu.page-copy.{idx}"))
                     .spawn(move || copy_worker_loop(worker_shared))
@@ -11463,13 +11464,10 @@ impl<P: Platform> Caches<P> {
         let spawned = {
             let caches = Arc::downgrade(self);
             let timer = Arc::clone(&timer);
-            std::thread::Builder::new()
-                .name(SHAPE_AGE_THREAD.into())
-                .stack_size(reims_vgpu_vulkan::core::rt::DRIVER_STACK)
-                .spawn(move || {
-                    reims_vgpu_vulkan::pacing::name_this_thread();
-                    timer.run(&caches, &platform)
-                })
+            reims_vgpu_vulkan::core::rt::spawn_driver(SHAPE_AGE_THREAD, move || {
+                reims_vgpu_vulkan::pacing::name_this_thread();
+                timer.run(&caches, &platform)
+            })
         };
         if let Err(error) = spawned {
             log::warn!(

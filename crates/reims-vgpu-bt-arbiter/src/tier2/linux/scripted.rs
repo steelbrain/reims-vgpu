@@ -44,6 +44,7 @@ impl Guest {
         let (tx, rx) = mpsc::channel();
         let completed = Arc::new(AtomicU32::new(0));
         let counted = Arc::clone(&completed);
+        #[expect(clippy::disallowed_types, reason = "the harness calls no driver")]
         std::thread::Builder::new()
             .name("t2-guest".into())
             .spawn(move || read(&mut reading, &tx, &counted))?;
@@ -155,6 +156,7 @@ impl Guest {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let completed = Arc::clone(&self.completed);
+        #[expect(clippy::disallowed_types, reason = "the harness calls no driver")]
         let thread = std::thread::Builder::new()
             .name("t2-flood".into())
             .spawn(move || flood(stream, handle, credits, &completed, &stopped))?;

@@ -488,6 +488,10 @@ pub(crate) fn make_library<P: Platform>(
     let bytes = job.bytes.as_slice();
     let (key, made) = match job.guest_key {
         Some(guest) if bytes.len() >= KEY_BESIDE_MIN => std::thread::scope(|scope| {
+            #[expect(
+                clippy::disallowed_types,
+                reason = "no driver runs on it: it hashes the library's bytes"
+            )]
             let hashing = std::thread::Builder::new()
                 .name("reims-vgpu.graphics-key".into())
                 .spawn_scoped(scope, move || {

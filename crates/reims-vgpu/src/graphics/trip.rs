@@ -61,6 +61,10 @@ pub(crate) fn start<P: Platform>(platform: &Arc<P>) {
             return;
         }
         let platform = Arc::clone(platform);
+        #[expect(
+            clippy::disallowed_types,
+            reason = "no driver runs on it: it logs counters"
+        )]
         let made = std::thread::Builder::new()
             .name("reims-vgpu-trip".into())
             .spawn(move || {

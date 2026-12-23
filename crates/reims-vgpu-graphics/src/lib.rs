@@ -23,6 +23,9 @@
 //! - [`trip`] times a command buffer's completion's trip down to the guest and the guest's next
 //!   buffer's up, by stage: a diagnostic, off unless reims-vgpu turns it on.
 
+// Tests start threads of their own (`clippy.toml`).
+#![cfg_attr(test, allow(clippy::disallowed_types))]
+
 pub mod clock;
 mod control;
 pub mod device;

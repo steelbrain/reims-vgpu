@@ -14,6 +14,8 @@
 // swapchains it retired, and the runtime's types under them) nests deeper than rustc's default
 // limit of 128 (E0275), as the C crate's does.
 #![recursion_limit = "256"]
+// Tests start threads of their own (`clippy.toml`).
+#![cfg_attr(test, allow(clippy::disallowed_types))]
 
 /// The unit tests' allocator, which counts a thread's allocations where a test asks.
 #[cfg(test)]
@@ -38,8 +40,6 @@ mod refused;
 mod rt_test_end;
 pub mod singleton;
 mod snapshot_bytes;
-#[cfg(test)]
-mod thread_stacks;
 mod trail;
 mod video;
 mod window;
