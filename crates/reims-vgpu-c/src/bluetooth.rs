@@ -63,8 +63,8 @@ pub struct RvgBluetoothDeviceConfig {
     /// The callbacks, or NULL. With bytes_waiting, the device shares the host's own adapter
     /// where the Bluetooth sharing arbiter runs: at its create and at each power-on
     /// (rvg_bluetooth_device_reset) it links to the arbiter's socket for guests, and the
-    /// guest's LE goes to the host's adapter through it; where none runs, or it takes another
-    /// guest, the device answers alone, as without bytes_waiting.
+    /// guest's Bluetooth goes to the host's adapter through it; where none runs, or it takes
+    /// another guest, the device answers alone, as without bytes_waiting.
     pub callbacks: *const RvgBluetoothCallbacks,
     /// The guest's LE identity, which the device names to the arbiter at each link: a static
     /// random address (the top two bits of its last byte set, and its other 46 bits neither all
@@ -170,11 +170,11 @@ pub unsafe extern "C" fn rvg_bluetooth_device_release(device: *mut RvgBluetoothD
     })
 }
 
-/// The `len` bytes at `data` that the guest's driver sent on the line, in order. The
-/// controller's answers to the packets they end wait for rvg_bluetooth_device_read. On any thread;
-/// the calls on one device take its lock in turn, and while it is linked this one waits, 1 s at
-/// most, for the arbiter to take the guest's packets, past which the link is let go and the device
-/// answers alone. Calls back: never.
+/// The `len` bytes at `data`, of the H4 packets the guest's stack sent, in order. The controller's
+/// answers to the packets they end wait for rvg_bluetooth_device_read. On any thread; the calls on
+/// one device take its lock in turn, and while it is linked this one waits, 1 s at most, for the
+/// arbiter to take the guest's packets, past which the link is let go and the device answers alone.
+/// Calls back: never.
 ///
 /// # Safety
 /// `device` is a live Bluetooth device handle; `data` is readable for `len` bytes, or `len` is 0.
@@ -231,7 +231,7 @@ pub unsafe extern "C" fn rvg_bluetooth_device_pending(device: *mut RvgBluetoothD
     })
 }
 
-/// The machine's reset: the controller back to its state at power-on, the bytes waiting for the
+/// The adapter's reset: the controller back to its state at power-on, the bytes waiting for the
 /// guest dropped, its counts kept. It lets the link to the arbiter go, waits for its thread, and
 /// links again, as the create does. Calls back: never.
 ///

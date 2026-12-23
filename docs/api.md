@@ -17,7 +17,7 @@ Its objects are three devices:
   adapter that the guest's own Bluetooth stack drives, with the controller's answers given by the
   library (`crates/reims-vgpu-wireless`'s `bluetooth` module). Where the host gives
   `bytes_waiting` and the Bluetooth sharing arbiter runs (`crates/reims-vgpu-bt-arbiter`), the
-  model links to it, and the guest's LE reaches the host's own adapter through it. QEMU's
+  model links to it, and the guest's Bluetooth reaches the host's own adapter through it. QEMU's
   `usb-reims-bt` (`vendor/qemu/hw/usb/dev-reims-bt.c`), the adapter's USB side, is its host.
 
 The header, `crates/reims-vgpu-c/include/reims_vgpu.h`, is the C API's specification: each
@@ -38,7 +38,7 @@ types, dispatch queues or blocks, and takes no Metal object from the host.
 | window | `reims-vgpu-window` | a display's own window (AppKit's on macOS, SDL3's on Linux and Windows), its input and the host's screens; it knows nothing of devices |
 | device | `reims-vgpu-graphics` | the wire: the records, rings and registers the guest and the host share, and the C header the guest's kexts and the option ROM compile |
 | Wi-Fi device | `reims-vgpu-wireless` | the Wi-Fi chip model: its registers, its RAM, the rings it shares with the guest's driver and its firmware side's answers; it has no threads and no Rust API layer, and the C API wraps it directly |
-| Bluetooth device | `reims-vgpu-wireless`'s `bluetooth` | the Bluetooth controller model: the H4 line's framing and the controller's answers to the commands on it, and its link to the Bluetooth sharing arbiter, whose thread is its one thread and calls its one callback, `bytes_waiting`; it has no Rust API layer, and the C API wraps it directly |
+| Bluetooth device | `reims-vgpu-wireless`'s `bluetooth` | the Bluetooth controller model: the framing of the guest's H4 packets and the controller's answers to the commands among them, and its link to the Bluetooth sharing arbiter, whose thread is its one thread and calls its one callback, `bytes_waiting`; it has no Rust API layer, and the C API wraps it directly |
 | Rust API | `reims-vgpu` | the graphics device over the platform: its rings, decoder, display and window, and owned Rust types for its config and callbacks |
 | C API | `reims-vgpu-c` | a thin FFI layer over the Rust API; cbindgen writes `include/reims_vgpu.h` from it |
 

@@ -1,7 +1,8 @@
 //! The Bluetooth sharing arbiter: one host Bluetooth adapter shared between the host's own
 //! Bluetooth stack and a guest's, each seeing a controller of its own, so the host keeps every
 //! link it has (its keyboard and mouse among them) while a guest scans, advertises and connects
-//! over LE under an identity of its own.
+//! over LE under an identity of its own, and pairs and connects over BR/EDR at the adapter's
+//! address.
 //!
 //! The arbiter holds three ends, each an HCI packet stream in H4 framing (volume 4, part A):
 //! - R ([`End::Real`]), the real controller, whose every command and data packet goes through
@@ -17,7 +18,10 @@
 //! - every connection handle has one owner ([`owners`]): a stack's command or data naming
 //!   another stack's handle never reaches R, and R's events and data for a handle go to its
 //!   owner alone;
-//! - the host owns R's single-valued state and all of BR/EDR; the guest gets LE alone;
+//! - BR/EDR is shared too: each classic link is the stack's whose create or accept made it, an
+//!   inbound one going by who holds the peer's link key, and R's single-valued state (its scans,
+//!   name and class among it) is made from both stacks' writes, or is the host's
+//!   ([`arbiter`]);
 //! - each stack's Reset resets that stack's view alone, and R never sees one: the stack's links
 //!   end, and what else it has on R is undone, while the other stack's stays as it was; a
 //!   guest that goes has its view reset so, with no one to hear it, before the next attaches;
