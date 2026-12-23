@@ -4001,6 +4001,8 @@ fn draw_text(f: &mut Frame, area: Rect, title: &str, lines: &[String], scroll: u
     f.render_widget(Paragraph::new(shown), body);
 }
 
+/// Draws a question, its answers in a row below it, the chosen one marked `›`: its colours alone
+/// would not tell it where the terminal shows none (`NO_COLOR`).
 fn draw_confirm(
     f: &mut Frame,
     area: Rect,
@@ -4037,8 +4039,9 @@ fn draw_confirm(
         } else {
             Style::new()
         };
-        spans.push(Span::styled(format!(" {label} "), style));
-        spans.push(Span::raw("  "));
+        let mark = if i == choice { "›" } else { " " };
+        spans.push(Span::styled(format!("{mark} {label} "), style));
+        spans.push(Span::raw(" "));
     }
     f.render_widget(Paragraph::new(Line::from(spans)), o);
 }
@@ -4434,7 +4437,7 @@ fn draw_snapshots(
 
 /// Draws a VM's menu below the cell `at`, or above it where the screen has no room below,
 /// and as far left or up as the screen needs; returns where. Each item shows its key at its
-/// right.
+/// right, and the chosen one is marked `›`, as an answer is ([`draw_confirm`]).
 fn draw_menu(
     f: &mut Frame,
     area: Rect,
@@ -4448,7 +4451,7 @@ fn draw_menu(
         .map(|it| it.1.chars().count())
         .max()
         .unwrap_or(0);
-    // A space, the label, three spaces, the key and a space; or the title, in its border.
+    // The mark, a space, the label, two spaces, the key and a space; or the title, in its border.
     let inner_w = (label_w + 6).max(vm.chars().count() + 4);
     let width = (inner_w as u16 + 2).min(area.width);
     let height = (items.len() as u16 + 2).min(area.height);
@@ -4470,12 +4473,13 @@ fn draw_menu(
         .title(Line::from(format!(" {vm} ")).bold())
         .border_style(Style::new().fg(Color::Cyan));
     let chosen = menu_index(items, choice);
-    let key_w = inner_w - 2 - label_w;
+    let key_w = inner_w - 3 - label_w;
     let lines: Vec<Line> = items
         .iter()
         .enumerate()
         .map(|(i, &(c, label))| {
-            let label = format!(" {label:<label_w$}");
+            let mark = if i == chosen { "›" } else { " " };
+            let label = format!("{mark} {label:<label_w$}");
             let key = format!("{:>key_w$} ", c.key());
             if i == chosen {
                 Line::from(label + &key).style(Style::new().fg(Color::Black).bg(Color::Cyan))
@@ -6087,6 +6091,40 @@ mod tests {
         assert_eq!(at(Position::new(35, 10)), Rect::new(18, 5, 22, 5));
         // Up where the cell is below the screen, as when the terminal shrinks.
         assert_eq!(at(Position::new(35, 20)), Rect::new(18, 7, 22, 5));
+    }
+
+    /// The chosen answer of a question and the chosen item of a menu show in their text, which a
+    /// terminal without colours (NO_COLOR) shows too: one `›`, before the chosen one.
+    #[test]
+    fn the_chosen_answer_and_menu_item_are_marked_without_colours() {
+        let mut app = test_app(vec![vm_row("alpha")]);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+        let mut marked = |app: &mut App, all: &[&str]| -> Vec<String> {
+            terminal.draw(|f| app.draw(f)).unwrap();
+            let buf = terminal.backend().buffer();
+            (all.iter())
+                .filter(|s| find(buf, buf.area, &format!("› {s} ")).is_some())
+                .map(|s| s.to_string())
+                .collect()
+        };
+        let answers = [
+            "Cancel",
+            "Delete it and its files",
+            "Delete it, keep its files",
+        ];
+        press(&mut app, [KeyCode::Char('d')]);
+        assert_eq!(marked(&mut app, &answers), answers[..1]);
+        press(&mut app, [KeyCode::Right]);
+        assert_eq!(marked(&mut app, &answers), answers[1..2]);
+        press(&mut app, [KeyCode::Right]);
+        assert_eq!(marked(&mut app, &answers), answers[2..]);
+        press(&mut app, [KeyCode::Esc, KeyCode::Enter]);
+        let items = app.menu_items("alpha", false);
+        let labels: Vec<&str> = items.iter().map(|it| it.1).collect();
+        assert_eq!(marked(&mut app, &labels), labels[..1]);
+        press(&mut app, [KeyCode::Down]);
+        assert_eq!(marked(&mut app, &labels), labels[1..2]);
     }
 
     /// The logs toggle saves the VM's settings as they are saved now, not as the list last read
