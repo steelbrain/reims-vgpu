@@ -2,8 +2,7 @@
 //! `Libs.private` is what rustc prints for linking the archive (`--print native-static-libs`).
 //!
 //! The library's shaders are metallibs that only a Mac compiles: the build copies those the
-//! repository holds (`crates/reims-vgpu-vulkan/metallibs`), or those in the directory
-//! `RVG_METALLIB_DIR` names, which `cargo xtask metallibs <dir>` wrote on a Mac.
+//! repository holds (`crates/reims-vgpu-vulkan/metallibs`).
 //!
 //! **The archive's symbols.** The archive bundles what the library links statically: Rust's
 //! standard library and SDL3, which draws a display's window. A host that links the archive

@@ -22,19 +22,17 @@
 //! every metallib the directory holds (`RGFX_COMMITTED_METALLIBS`, `make -C guest test`). So a
 //! Mac's build compiles them only where it writes that directory, `cargo xtask metallibs`' build.
 //!
-//! A build takes the metallibs a Mac compiled before: those committed in `metallibs/` beside this
-//! file ([`COMMITTED`]), or, on any host but a Mac, those in the directory `RVG_METALLIB_DIR`
-//! names. So a Mac needs no Metal toolchain to build the library, which Apple's Command Line Tools
-//! lack and most people's Macs with it; it compiles them itself, with its Xcode, only where the
-//! committed ones are not of this tree's sources, as after an edit of one. Each file is copied once
-//! the directory's `metallibs.toml` names it with the sha256 of the commands and sources this tree
-//! would compile it from ([`digest`]); a file it names with another fails the build off a Mac,
-//! which `cargo xtask metallibs` on a Mac mends. That command builds with
-//! `RVG_METALLIB_EXPORT=<dir>` (`metallibs/` unless it is given one), which compiles every file and
-//! then copies them and the record into `<dir>`. Every build writes the record of this tree's
-//! sources into `$OUT_DIR/metallibs.toml` too, which a test holds `metallibs/`'s equal to
-//! (`gpu::shaders`), so a source changed without its metallib fails `cargo xtask check` on a Mac. A
-//! Mac ignores `RVG_METALLIB_DIR`, with a warning.
+//! A build takes the metallibs a Mac compiled before, those committed in `metallibs/` beside this
+//! file ([`COMMITTED`]). So a Mac needs no Metal toolchain to build the library, which Apple's
+//! Command Line Tools lack and most people's Macs with it; it compiles them itself, with its Xcode,
+//! only where the committed ones are not of this tree's sources, as after an edit of one. Each file
+//! is copied once the directory's `metallibs.toml` names it with the sha256 of the commands and
+//! sources this tree would compile it from ([`digest`]); a file it names with another fails the
+//! build off a Mac, which `cargo xtask metallibs` on a Mac mends. That command builds with
+//! `RVG_METALLIB_EXPORT` set, which compiles every file and then copies them and the record into
+//! `metallibs/`. Every build writes the record of this tree's sources into
+//! `$OUT_DIR/metallibs.toml` too, which a test holds `metallibs/`'s equal to (`gpu::shaders`), so a
+//! source changed without its metallib fails `cargo xtask check` on a Mac.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -178,33 +176,23 @@ const COMMITTED: &str = "metallibs";
 fn main() -> Result<(), String> {
     let manifest = PathBuf::from(var("CARGO_MANIFEST_DIR")?);
     let out = PathBuf::from(var("OUT_DIR")?);
-    println!("cargo:rerun-if-env-changed=RVG_METALLIB_DIR");
     println!("cargo:rerun-if-env-changed=RVG_METALLIB_EXPORT");
     let steps = steps(&manifest);
     for source in steps.iter().flat_map(|s| &s.sources) {
         println!("cargo:rerun-if-changed={}", source.display());
     }
     write_record(&steps, &out.join(RECORD))?;
-    let dir = std::env::var_os("RVG_METALLIB_DIR");
-    if !cfg!(target_os = "macos") {
-        let dir = dir.map_or_else(|| manifest.join(COMMITTED), PathBuf::from);
-        return copy_checked(&steps, &dir, &out);
-    }
-    if dir.is_some() {
-        println!(
-            "cargo:warning=RVG_METALLIB_DIR is ignored on a Mac, which takes the committed \
-             metallibs, or compiles its own where a source changed"
-        );
-    }
-    if let Some(dir) = std::env::var_os("RVG_METALLIB_EXPORT") {
+    let committed = manifest.join(COMMITTED);
+    if std::env::var_os("RVG_METALLIB_EXPORT").is_some() {
         compile(&manifest, &out, true)?;
-        return export(&steps, &out, Path::new(&dir));
+        return export(&steps, &out, &committed);
     }
-    match copy_checked(&steps, &manifest.join(COMMITTED), &out) {
-        Ok(()) => Ok(()),
+    let copied = copy_checked(&steps, &committed, &out);
+    if copied.is_err() && cfg!(target_os = "macos") {
         // A source changed since they were compiled: this Mac compiles its own.
-        Err(_) => compile(&manifest, &out, false),
+        return compile(&manifest, &out, false);
     }
+    copied
 }
 
 /// Compiles the metallibs into `out` with Apple's tools (module docs), those the guest's test alone
@@ -277,9 +265,8 @@ fn copy_checked(steps: &[Step], dir: &Path, out: &Path) -> Result<(), String> {
     println!("cargo:rerun-if-changed={}", record_path.display());
     let text = std::fs::read_to_string(&record_path).map_err(|e| {
         format!(
-            "{}: {e} (run `cargo xtask metallibs {}` on a Mac)",
-            record_path.display(),
-            dir.display()
+            "{}: {e} (run `cargo xtask metallibs` on a Mac)",
+            record_path.display()
         )
     })?;
     let record: BTreeMap<String, String> = text
@@ -298,8 +285,7 @@ fn copy_checked(steps: &[Step], dir: &Path, out: &Path) -> Result<(), String> {
             if record.get(file) != Some(&hash) {
                 return Err(format!(
                     "{file} in {} was not built from this tree's sources: re-run `cargo xtask \
-                     metallibs {}` on a Mac",
-                    dir.display(),
+                     metallibs` on a Mac",
                     dir.display()
                 ));
             }

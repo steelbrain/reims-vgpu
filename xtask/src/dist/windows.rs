@@ -10,8 +10,7 @@
 //! as `libreims_vgpu.a` comes first among its static names.
 //!
 //! The library's shaders are metallibs that only a Mac compiles: the build copies those the
-//! repository holds (`crates/reims-vgpu-vulkan/metallibs`), or those in the directory
-//! `RVG_METALLIB_DIR` names.
+//! repository holds (`crates/reims-vgpu-vulkan/metallibs`).
 //!
 //! **The archive's symbols.** As on Linux (`linux.rs`), the archive bundles Rust's standard
 //! library and SDL3, and a host that links it beside its own SDL (QEMU's `-display sdl`, SDL 2)

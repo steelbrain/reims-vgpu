@@ -417,11 +417,9 @@ The Vulkan platform's shaders are metallibs, which only Apple's compiler makes. 
 own as it builds; any other host copies those a Mac compiled, committed in
 `crates/reims-vgpu-vulkan/metallibs`, once their `metallibs.toml` names each with the sha256 of the
 commands and sources this tree compiles it from (`crates/reims-vgpu-vulkan/build.rs`).
-`RVG_METALLIB_DIR=<dir>` takes them from `<dir>` instead.
 
 ```sh
-cargo xtask metallibs         # on a Mac: compile them into crates/reims-vgpu-vulkan/metallibs
-cargo xtask metallibs <dir>   # the same into <dir>, for RVG_METALLIB_DIR
+cargo xtask metallibs   # on a Mac: compile them into crates/reims-vgpu-vulkan/metallibs
 ```
 
 A change to a `.metal` source of the Vulkan crate, `shaders.metal` among them, commits
