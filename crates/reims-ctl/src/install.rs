@@ -347,6 +347,12 @@ pub fn has_device(qemu: &Path, name: &str) -> Option<bool> {
     asked(qemu, &["-device", &format!("{name},help")]).map(|(ok, _)| ok)
 }
 
+/// Whether `qemu` has the device `typename` with the property `name`; None where QEMU does not run
+/// or has no such device.
+pub fn device_has_property(qemu: &Path, typename: &str, name: &str) -> Option<bool> {
+    help_lists(qemu, "-device", typename, name)
+}
+
 /// Whether `qemu`'s x86-64 CPUs have the property `name`, which `-device qemu64-x86_64-cpu,help`
 /// lists (every x86-64 CPU model has the same properties); None where QEMU does not run. A QEMU
 /// ends at its start on a `-cpu` property it does not know.

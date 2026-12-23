@@ -1073,6 +1073,12 @@ fn a_vm_comes_back_on_the_command_it_ran_on() {
     for lost in ["-snapshot", "if=none,file=/d.img,snapshot=on"] {
         assert!(refuse_command("t", &args(&["-m", "1", lost])).is_err());
     }
+    // With the host's Wi-Fi or Bluetooth, and what to do instead.
+    for device in ["reims-wlan,id=wlan,netdev=wifi0", "usb-reims-bt,id=bt"] {
+        let refused = refuse_command("t", &args(&["-device", device])).unwrap_err();
+        let said = refused.to_string();
+        assert!(said.contains("reims-ctl set t --wireless false"), "{said}");
+    }
 }
 
 /// The QEMU a VM ran on is kept beside its state, its whole build's directory and its device's

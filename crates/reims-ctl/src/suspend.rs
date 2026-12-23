@@ -691,6 +691,17 @@ fn refuse_command(name: &str, args: &[String]) -> Result<()> {
              QEMU ends: it can't be suspended"
         );
     }
+    let host_radio = |a: &String| {
+        let device = a.split(',').next().unwrap_or_default();
+        device == crate::wireless::WIFI_DEVICE || device == crate::wireless::BLUETOOTH_DEVICE
+    };
+    if args.iter().any(host_radio) {
+        bail!(
+            "{name} runs with this host's Wi-Fi or Bluetooth, whose connections can't be saved, so \
+             it can't be suspended: shut it down (reims-ctl stop {name}), or turn wireless off \
+             (reims-ctl set {name} --wireless false) and suspend it once it was started again"
+        );
+    }
     Ok(())
 }
 

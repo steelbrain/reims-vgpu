@@ -5,6 +5,7 @@
 
 mod ambrosia;
 mod awake;
+mod bluetooth_sharing;
 #[cfg(test)]
 mod build_stamp;
 #[cfg_attr(not(test), allow(dead_code))]
@@ -49,6 +50,7 @@ mod update;
 mod usb;
 mod view;
 mod vm;
+mod wireless;
 mod work;
 
 fn main() {

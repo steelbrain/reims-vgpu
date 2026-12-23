@@ -17,6 +17,9 @@
 //!   `-nic none`, without which QEMU gives the machine its default NIC on user networking (on
 //!   q35 an e1000e in the first free slot, 1, where the root port's address is), and on
 //!   vmapple the VM's card still, on no backend ([`nic`]);
+//! - on an x86-64 VM with wireless on, the host's Wi-Fi and Bluetooth, each where the host has it
+//!   ([`crate::wireless`]): a Wi-Fi card at slot 28, on the network card's user networking, and a
+//!   USB Bluetooth adapter on a controller of its own at slot 29;
 //! - two virtio sound devices on the host's audio backend, which x86-64 macOS's AppleVirtIOSound
 //!   drives (docs/qemu.md, "x86-64 macOS guests: audio"): one with an output stream alone, since
 //!   the Media Source players of Apple's browser fail without an output device, and one with an
@@ -249,6 +252,9 @@ pub struct Ctx {
     /// Whether the VM's system disk counts its clusters lazily, qcow2's `lazy-refcounts=on`
     /// ([`crate::snapshot::counts_lazily`]).
     pub disk_counts_lazily: bool,
+    /// The host's Wi-Fi and Bluetooth an x86-64 VM with wireless on is given at this start
+    /// ([`crate::wireless::given`]).
+    pub wireless: crate::wireless::Given,
 }
 
 /// Whether the system disk keeps each cluster the guest TRIMs, QEMU's qcow2 `discard-no-unref=on`
@@ -666,13 +672,24 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     host_disks(vm, ctx, &mut push)?;
     if c.network.enabled {
         push(&["-netdev", &netdev(vm)]);
+        // With the host's Wi-Fi, both cards are on the one user networking, by a hub: the
+        // forwards then reach the guest by whichever card it uses.
+        let card = if ctx.wireless.wifi {
+            push(&["-netdev", "hubport,id=lan0,hubid=0,netdev=net0"]);
+            push(&["-netdev", &format!("hubport,id={WIRED},hubid=0")]);
+            push(&["-netdev", "hubport,id=wifi0,hubid=0"]);
+            WIRED
+        } else {
+            "net0"
+        };
+        let mac = &c.network.mac;
         push(&[
             "-device",
-            &format!(
-                "virtio-net-pci,netdev=net0,id=net0,mac={},addr=0x3",
-                c.network.mac
-            ),
+            &format!("virtio-net-pci,netdev={card},id=net0,mac={mac},addr=0x3"),
         ]);
+        if ctx.wireless.wifi {
+            push(&["-device", &wifi_arg(mac)]);
+        }
     }
     push(&["-vga", "none"]);
     let gfx = match graphics {
@@ -709,6 +726,10 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     let buses = crate::usb::start_buses(c.profile, c.usb.len());
     for (u, bus) in c.usb.iter().zip(&buses) {
         push(&["-device", &crate::usb::device_arg(u, bus)?]);
+    }
+    if ctx.wireless.bluetooth {
+        push(&["-device", BLUETOOTH_CONTROLLER]);
+        push(&["-device", &bluetooth_arg(&c.network.mac)]);
     }
     if c.audio.enabled {
         let sound = virtio_sound(vm, ctx, Some(("0x7", "0x8")));
@@ -887,6 +908,38 @@ fn nic(vm: &Vm) -> Vec<String> {
     a.push("-device".to_string());
     a.push(format!("virtio-net-pci,{peer}id=net0,mac={mac},romfile="));
     a
+}
+
+/// The network card's netdev beside a Wi-Fi card ([`wifi_arg`]), which names it: QEMU refuses one
+/// that names none.
+const WIRED: &str = "wired0";
+
+/// The guest's Wi-Fi card on the host's radio ([`crate::wireless`]), beside the network card of MAC
+/// `mac`, whose link it takes down while the guest's Wi-Fi interface runs (`wired`). Its slot, 28,
+/// is that of ICH9's root ports, which QEMU's q35 leaves out: every slot below ICH9's own is
+/// another device's, or a USB controller's ([`crate::usb::MORE_XHCI_SLOTS`]).
+fn wifi_arg(mac: &str) -> String {
+    format!(
+        "{},id=wlan,netdev=wifi0,wired={WIRED},radio=network-manager,mac={},addr=0x1c",
+        crate::wireless::WIFI_DEVICE,
+        crate::wireless::address(mac, 1)
+    )
+}
+
+/// The USB controller the guest's Bluetooth adapter is on, alone, so that the VM's other
+/// controllers keep every port for the devices it is given ([`crate::usb::controllers`]). Its
+/// slot, 29, is that of ICH9's USB controllers, which the machine is made without.
+const BLUETOOTH_CONTROLLER: &str =
+    "qemu-xhci,id=btusb,addr=0x1d,conditional-intr-mapping=on,p2=7,p3=7";
+
+/// The guest's Bluetooth adapter on the host's ([`crate::wireless`]), in a VM whose network card
+/// has MAC `mac`.
+fn bluetooth_arg(mac: &str) -> String {
+    format!(
+        "{},id=bt,bus=btusb.0,address={}",
+        crate::wireless::BLUETOOTH_DEVICE,
+        crate::wireless::address(mac, 2)
+    )
 }
 
 fn netdev(vm: &Vm) -> String {
@@ -1237,6 +1290,7 @@ pub(crate) mod tests {
                 disk_format: ImageFormat::Qcow2,
                 stop_timeout_secs: 90,
                 extra_args: vec![],
+                wireless: false,
                 graphics: None,
                 display: Display::default(),
                 gpu: Gpu::default(),
@@ -1295,6 +1349,7 @@ pub(crate) mod tests {
             arm64: None,
             disk_qcow2_version: Some(3),
             disk_counts_lazily: false,
+            wireless: Default::default(),
         }
     }
 
@@ -2354,6 +2409,54 @@ pub(crate) mod tests {
         assert!(!a.iter().any(|x| x == "-netdev" || x.contains("net-pci")));
         let a = invocation(&q35_vm(), &ctx(linux())).unwrap().args;
         assert!(!a.iter().any(|x| x == "-nic"));
+    }
+
+    /// Each half of wireless adds its own devices to a VM's command line and changes no other: the
+    /// Wi-Fi card shares the network card's user networking, whose slot, MAC and forwards stay,
+    /// through a hub, and names the network card's netdev; the Bluetooth adapter has a USB
+    /// controller of its own. An arm64 VM is given neither.
+    #[test]
+    fn wireless_adds_a_wifi_card_and_a_bluetooth_adapter() {
+        let args = |vm: &Vm, wifi, bluetooth| {
+            let ctx = Ctx {
+                wireless: crate::wireless::Given { wifi, bluetooth },
+                ..ctx(linux())
+            };
+            invocation(vm, &ctx).unwrap().args
+        };
+        let vm = q35_vm();
+        let wired = args(&vm, false, false);
+        let of = |a: &[String]| -> Vec<String> {
+            let new = a.iter().filter(|x| !wired.contains(x));
+            new.cloned().collect()
+        };
+        let wifi = [
+            "hubport,id=lan0,hubid=0,netdev=net0",
+            "hubport,id=wired0,hubid=0",
+            "hubport,id=wifi0,hubid=0",
+            "virtio-net-pci,netdev=wired0,id=net0,mac=52:54:00:aa:bb:cc,addr=0x3",
+            "reims-wlan,id=wlan,netdev=wifi0,wired=wired0,radio=network-manager,\
+             mac=52:54:00:aa:bb:cd,addr=0x1c",
+        ];
+        let bluetooth = [
+            "qemu-xhci,id=btusb,addr=0x1d,conditional-intr-mapping=on,p2=7,p3=7",
+            "usb-reims-bt,id=bt,bus=btusb.0,address=52:54:00:aa:bb:ce",
+        ];
+        assert_eq!(of(&args(&vm, true, false)), wifi);
+        assert_eq!(of(&args(&vm, false, true)), bluetooth);
+        assert_eq!(of(&args(&vm, true, true)), [&wifi[..], &bluetooth[..]].concat());
+        let gone: Vec<String> = (wired.iter())
+            .filter(|x| !args(&vm, true, true).contains(x))
+            .cloned()
+            .collect();
+        let card = "virtio-net-pci,netdev=net0,id=net0,mac=52:54:00:aa:bb:cc,addr=0x3";
+        assert_eq!(gone, [card]);
+        // No slot of theirs is another device's.
+        for slot in ["0x1c", "0x1d"] {
+            assert!(!wired.iter().any(|x| x.contains(&format!("addr={slot}"))));
+            let slot = u8::from_str_radix(&slot[2..], 16).unwrap();
+            assert!(!crate::usb::MORE_XHCI_SLOTS.contains(&slot));
+        }
     }
 
     /// With networking off nothing in a VM's command line reaches the host or its network,

@@ -1312,10 +1312,13 @@ pub fn problems(vm: &Vm, host: Host) -> Vec<String> {
 /// Warnings about the host, or the guest's last boot, for a start that would still work, which a
 /// start prints before it runs QEMU, the interface shows in the VM's view and a report lists
 /// (`reims-ctl report` prints the AES one in the terminal too):
-/// that this host gives VMs no AES instructions ([`aes_note`]), the sound's, and the rest, which
-/// are about the library, which a VM on VMware SVGA does not run.
+/// that this host gives VMs no AES instructions ([`aes_note`]), the sound's, what of the host's
+/// Wi-Fi and Bluetooth a VM with wireless on does without ([`crate::wireless::left_out`]), and the
+/// rest, which are about the library, which a VM on VMware SVGA does not run.
 pub fn warnings(vm: &Vm, host: Host) -> Vec<String> {
-    warnings_on(vm, host, crate::host::host_aes())
+    let mut w = warnings_on(vm, host, crate::host::host_aes());
+    w.extend(crate::wireless::left_out(vm, host));
+    w
 }
 
 /// What an x86-64 VM is told where this host gives VMs no AES instructions ([`aes_note`]):
@@ -1784,6 +1787,7 @@ fn context_of(
         }),
         disk_qcow2_version: crate::vm::qcow2_version(&vm.disk()),
         disk_counts_lazily: crate::snapshot::counts_lazily(&vm.disk()),
+        wireless: crate::wireless::given(vm, host),
         qemu,
     }
 }
@@ -2306,6 +2310,23 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
             Err(e) => w.push(format!(
                 "{name}'s OpenCore image couldn't be given this host's processor family ({e:#}): \
                  About This Mac names the processor as before"
+            )),
+        }
+        // The names by which macOS takes the VM's Bluetooth adapter for its own, where this start
+        // gives it one.
+        let given = crate::wireless::given(vm, Host::current()).bluetooth;
+        match crate::opencore::match_bluetooth(vm, given) {
+            Ok(true) if given => {
+                progress("its OpenCore image now has macOS use the VM's Bluetooth adapter")
+            }
+            Ok(true) => progress("its OpenCore image no longer names a Bluetooth adapter"),
+            Ok(false) => {}
+            Err(e) if given => w.push(format!(
+                "{name}'s OpenCore image couldn't be given the names of the VM's Bluetooth adapter \
+                 ({e:#}): macOS may not use it"
+            )),
+            Err(e) => w.push(format!(
+                "{name}'s OpenCore image still names a Bluetooth adapter the VM doesn't have ({e:#})"
             )),
         }
     }

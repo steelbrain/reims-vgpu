@@ -4,7 +4,10 @@ use crate::create::{self, DiskSource, ImportMode, Spec};
 use crate::host::{Host, Profile};
 use crate::runtime::State;
 use crate::vm::{self, Registry, Vm, format_mib, parse_size_mib};
-use crate::{cells, gpu, install, logs, opencore, paths, qemu, reims_util, runtime, update, view};
+use crate::{
+    bluetooth_sharing, cells, gpu, install, logs, opencore, paths, qemu, reims_util, runtime,
+    update, view,
+};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand};
@@ -242,6 +245,17 @@ pub enum Cmd {
         #[arg(long, short, requires = "remove")]
         yes: bool,
     },
+    /// Show, install or remove the service that shares this host's Bluetooth with VMs (Linux)
+    ///
+    /// Show, install or remove the service that shares this host's Bluetooth with the VMs that
+    /// have --wireless on, while this host goes on using it. An install or a removal asks for
+    /// sudo, and an install says first what it installs.
+    #[command(name = "bluetooth-sharing")]
+    BluetoothSharing {
+        /// What to do; how the service stands without it
+        #[arg(value_enum)]
+        action: Option<SharingAction>,
+    },
     /// List this host's disks, and give a VM whole ones or take them back (Linux)
     #[command(after_help = DISKS_HELP)]
     Disks {
@@ -340,6 +354,14 @@ pub enum Cmd {
         #[arg(long)]
         shell: Option<PathBuf>,
     },
+}
+
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub enum SharingAction {
+    /// Install it, or renew it after an update
+    Install,
+    /// Take it out again
+    Remove,
 }
 
 const START_HELP: &str = "\
@@ -1036,6 +1058,11 @@ pub struct CreateArgs {
     /// connected to nothing: macOS needs one to start its display
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub network: Option<bool>,
+    /// This host's Wi-Fi and Bluetooth, which the host goes on using (default off). x86-64 VMs on
+    /// Linux hosts: Wi-Fi where NetworkManager runs it, Bluetooth once the sharing service is
+    /// installed (reims-ctl bluetooth-sharing install)
+    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+    pub wireless: Option<bool>,
     /// Forward this port on 127.0.0.1 to the guest's SSH port; 0 for none
     #[arg(long)]
     pub ssh_port: Option<u16>,
@@ -1120,6 +1147,11 @@ pub struct SetArgs {
     pub audio_backend: Option<String>,
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub network: Option<bool>,
+    /// This host's Wi-Fi and Bluetooth, which the host goes on using (default off). x86-64 VMs on
+    /// Linux hosts: Wi-Fi where NetworkManager runs it, Bluetooth once the sharing service is
+    /// installed (reims-ctl bluetooth-sharing install)
+    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+    pub wireless: Option<bool>,
     /// 0 for none
     #[arg(long)]
     pub ssh_port: Option<u16>,
@@ -1327,6 +1359,14 @@ pub fn main(cli: Cli) -> Result<i32> {
             remove,
             yes,
         } => usb(host, name.as_deref(), &add, &remove, yes)?,
+        Cmd::BluetoothSharing { action } => println!(
+            "{}",
+            match action {
+                None => bluetooth_sharing::status(host),
+                Some(SharingAction::Install) => bluetooth_sharing::install(host, &confirm)?,
+                Some(SharingAction::Remove) => bluetooth_sharing::remove(host)?,
+            }
+        ),
         Cmd::Disks { name, add, remove } => disks(host, name.as_deref(), &add, &remove)?,
         Cmd::Logs {
             name,
@@ -1790,6 +1830,7 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
     s.logs = a.logs.unwrap_or(false);
     s.audio = a.audio.unwrap_or(true);
     s.network = a.network.unwrap_or(true);
+    s.wireless = a.wireless.unwrap_or(false);
     s.ssh_port = a.ssh_port;
     s.forwards = a
         .forwards
@@ -1815,6 +1856,9 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
         && let Some(why) = crate::qemu::silent(vm.config.profile, host)
     {
         println!("{name} has no sound: {why}");
+    }
+    if vm.config.wireless {
+        set_up_wireless(&vm, host);
     }
     if let Some(steps) = runtime::install_steps(&vm) {
         println!("{steps}");
@@ -1904,6 +1948,22 @@ fn emulated_line(name: &str) -> String {
         "{name}: this computer has to emulate the VM's CPU, which is slow: macOS can take several \
          minutes to show its first screen"
     )
+}
+
+/// What follows wireless turned on for `vm`: on a terminal, where its Bluetooth lacks the host's
+/// sharing service alone, the offer to install it; then what the VM still does without.
+fn set_up_wireless(vm: &Vm, host: Host) {
+    use std::io::IsTerminal;
+    let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if terminal && crate::wireless::lacks_the_service(vm, host) {
+        match bluetooth_sharing::install(host, &confirm) {
+            Ok(said) => println!("{said}"),
+            Err(e) => eprintln!("warning: {e:#}"),
+        }
+    }
+    for w in crate::wireless::left_out(vm, host) {
+        println!("{}: {w}", vm.name());
+    }
 }
 
 fn confirm(question: &str) -> bool {
@@ -2263,6 +2323,10 @@ pub fn describe(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(S
             line
         },
     );
+    // What of it the host lacks is among the VM's warnings (runtime::warnings).
+    if c.wireless {
+        add("wireless", "this host's Wi-Fi and Bluetooth".into());
+    }
     if !c.host_disks.is_empty() {
         add(
             "host disks",
@@ -2487,6 +2551,9 @@ fn apply_set(vm: &mut Vm, a: &SetArgs, gpu: Option<vm::Gpu>, backends: &[String]
     if let Some(m) = &a.mac {
         c.network.mac = m.clone();
     }
+    if let Some(b) = a.wireless {
+        c.wireless = b;
+    }
     if let Some(t) = a.stop_timeout {
         c.stop_timeout_secs = t;
     }
@@ -2525,7 +2592,13 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
             .unwrap_or_default(),
         None => Vec::new(),
     };
-    let (mut vm, ()) = Vm::change(&vm.dir, |vm| apply_set(vm, &a, gpu, &backends))?;
+    let (mut vm, ()) = Vm::change(&vm.dir, |vm| {
+        apply_set(vm, &a, gpu, &backends)?;
+        if a.wireless == Some(true) {
+            crate::wireless::check_vm(vm, host)?;
+        }
+        Ok(())
+    })?;
     let note = if runtime::running(&vm) {
         " (at its next start)"
     } else {
@@ -2537,6 +2610,9 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
         && let Some(n) = firewall_note(&vm.config.network.forwards, windows)
     {
         println!("{}: {n}", vm.name());
+    }
+    if a.wireless == Some(true) {
+        set_up_wireless(&vm, host);
     }
     // A graphics given makes the OpenCore image for it, where the VM is stopped; while it runs,
     // its next start makes one without reims-vgpu's kexts on another device, and one with this
@@ -4746,6 +4822,44 @@ mod tests {
         );
         let file = std::fs::read_to_string(dir.join(vm::CONFIG_FILE)).unwrap();
         assert!(!file.contains("forwards"), "{file}");
+    }
+
+    /// `set --wireless` is refused on a host that can't have it, saving nothing, and may always be
+    /// turned off. A VM that has it on there, as one brought from a Linux host, says so on its
+    /// summary, and its warnings say why it has none: it is not kept from starting.
+    #[test]
+    fn set_wireless_is_refused_where_it_cannot_be_had() {
+        use crate::host::{Arch, Os};
+        use crate::wireless::Refusal;
+        let env = Env::new("set-wireless");
+        let dir = env.root.join("vms/t");
+        register("t", &dir, &config(""));
+        let mac = Host {
+            os: Os::Mac,
+            arch: Arch::Aarch64,
+        };
+        let set_t = |given: &str| set(set_args(&["reims-ctl", "set", "t", given]), mac);
+        let saved = || std::fs::read_to_string(dir.join(vm::CONFIG_FILE)).unwrap();
+        let before = saved();
+        let refused = set_t("--wireless").unwrap_err();
+        assert_eq!(refused.downcast_ref(), Some(&Refusal::NotLinux));
+        assert_eq!(saved(), before);
+
+        std::fs::write(dir.join(vm::CONFIG_FILE), config("wireless = true")).unwrap();
+        let vm = Vm::load(&dir).unwrap();
+        let summary = describe(&vm, mac, None);
+        let line = ("wireless".to_string(), "this host's Wi-Fi and Bluetooth".to_string());
+        assert!(summary.contains(&line), "{summary:?}");
+        assert_eq!(
+            crate::wireless::left_out(&vm, mac),
+            ["No Wi-Fi or Bluetooth of this host's: wireless gives a VM this host's Wi-Fi and \
+              Bluetooth, and only Linux hosts have it"]
+        );
+        assert_eq!(crate::wireless::given(&vm, mac), Default::default());
+        set_t("--wireless=false").unwrap();
+        let vm = Vm::load(&dir).unwrap();
+        assert!(!vm.config.wireless && !saved().contains("wireless"));
+        assert!(crate::wireless::left_out(&vm, mac).is_empty());
     }
 
     /// On Windows, `create` and `set` given a forward on every interface say, once, that other

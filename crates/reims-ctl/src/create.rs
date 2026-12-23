@@ -97,6 +97,8 @@ pub struct Spec {
     /// Its network card: on unless said off (an offline installer installs best without one). Off,
     /// an arm64 VM keeps its card, on no backend (`qemu::nic`).
     pub network: bool,
+    /// The host's Wi-Fi and Bluetooth ([`crate::wireless`]): off unless said on.
+    pub wireless: bool,
     pub ssh_port: Option<u16>,
     /// The host ports forwarded into the guest over user networking ([`Forward`]).
     pub forwards: Vec<Forward>,
@@ -130,6 +132,7 @@ impl Spec {
             logs: false,
             audio: true,
             network: true,
+            wireless: false,
             ssh_port: None,
             forwards: Vec::new(),
             mac: None,
@@ -422,6 +425,9 @@ fn create_until(
     };
     if !Profile::supported_on(host).contains(&profile) {
         bail!("{}", crate::host::UNSUPPORTED);
+    }
+    if spec.wireless {
+        crate::wireless::check(profile, spec.network, host)?;
     }
     if let Some(n) = old_kernel_note(&spec.name, host, graphics, crate::runtime::host_kernel()) {
         progress(&n);
@@ -1537,6 +1543,7 @@ fn base_config(spec: &Spec, profile: Profile, disk: PathBuf, disk_format: ImageF
         disk_format,
         stop_timeout_secs: 90,
         extra_args: vec![],
+        wireless: spec.wireless,
         graphics: Some(spec.graphics.unwrap_or_default()),
         display: spec.display.clone(),
         gpu: spec.gpu.clone(),

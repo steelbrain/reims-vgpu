@@ -69,6 +69,10 @@ pub struct VmConfig {
     pub stop_timeout_secs: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_args: Vec<String>,
+    /// Whether the guest is given the host's Wi-Fi and Bluetooth ([`crate::wireless`]); saved
+    /// only when on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wireless: bool,
     /// The guest's graphics device ([`VmConfig::graphics`]): None, as settings an older
     /// reims-ctl saved may have it, is reims-vgpu's own device, the default. A create saves it
     /// by name.
@@ -2691,6 +2695,7 @@ pub(crate) mod tests {
             disk_format: ImageFormat::Qcow2,
             stop_timeout_secs: 90,
             extra_args: vec!["-boot".into(), "menu=on".into()],
+            wireless: false,
             graphics: None,
             display: Display::default(),
             gpu: Gpu {
@@ -3891,6 +3896,20 @@ pub(crate) mod tests {
         c.gpu.select = None;
         assert_eq!(c.gpu.selected().unwrap(), None);
         assert!(c.check().is_ok());
+    }
+
+    /// Wireless is saved only when on, and read back so; settings without it, as every VM made
+    /// before it, read with it off.
+    #[test]
+    fn wireless_is_saved_only_when_on() {
+        let mut c = x86_64_config();
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(!text.contains("wireless"), "{text}");
+        assert_eq!(toml::from_str::<VmConfig>(&text).unwrap(), c);
+        c.wireless = true;
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(text.contains("\nwireless = true\n"), "{text}");
+        assert_eq!(toml::from_str::<VmConfig>(&text).unwrap(), c);
     }
 
     #[test]

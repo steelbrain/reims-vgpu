@@ -2509,6 +2509,9 @@ impl App {
             .placeholder("optional")
             .show_if("network", &["yes"]),
         ]);
+        if self.host.os == Os::Linux {
+            fields.push(wireless_field(false));
+        }
         let form = Form::new("New VM", "create", fields);
         self.overlay = Some(Overlay::Form(FormKind::Create(profile), form));
     }
@@ -2628,6 +2631,9 @@ impl App {
             );
         }
         if let Some(q) = &c.q35 {
+            if self.host.os == Os::Linux || c.wireless {
+                fields.push(wireless_field(c.wireless));
+            }
             let options =
                 DiskController::ALL.map(|d| (d.id().to_string(), d.describe().to_string()));
             fields.push(Field::choice(
@@ -2768,7 +2774,11 @@ impl App {
                     let installer = installer_change(vm, f)?;
                     let picker = picker_change(vm, f)?;
                     let graphics = vm.config.graphics();
+                    let wireless = vm.config.wireless;
                     apply_edit(vm, f, self.gpus.as_deref())?;
+                    if vm.config.wireless && !wireless {
+                        crate::wireless::check_vm(vm, self.host)?;
+                    }
                     // A change of graphics makes the OpenCore image for them, where the VM is
                     // stopped; while it runs, its next start makes one without reims-vgpu's kexts
                     // on another device, and warns of an image that lacks them on reims-vgpu.
@@ -2906,6 +2916,9 @@ impl App {
             if s.network {
                 s.ssh_port = ssh_port_field(f)?;
             }
+        }
+        if f.is_shown("wireless") {
+            s.wireless = f.toggle("wireless");
         }
         Ok(s)
     }
@@ -3467,6 +3480,18 @@ const RESOLUTION_HELP: &str = "The size each window opens at, WIDTHxHEIGHT in th
      pixels either way is refused. On a headless start (reims-ctl start NAME --headless) it is \
      each display's mode.";
 
+/// Whether the VM has the host's Wi-Fi and Bluetooth ([`crate::wireless`]).
+fn wireless_field(on: bool) -> Field {
+    Field::toggle(
+        "wireless",
+        "Wireless",
+        on,
+        "This host's Wi-Fi and Bluetooth, which the host goes on using: Wi-Fi where \
+         NetworkManager runs it, Bluetooth once reims-ctl bluetooth-sharing install, run in a \
+         terminal, has installed the sharing service.",
+    )
+}
+
 const REFRESH_RATE_HELP: &str = "The one refresh rate, in Hz, such as 60 or 59.94, that each \
      display offers the guest every size at, titled or borderless; auto, the rate of the screen a \
      titled window opens on, and the rates of the screen a borderless window fills. A rate above \
@@ -3658,6 +3683,9 @@ fn apply_edit(vm: &mut Vm, f: &Form, gpus: Option<&[GpuInfo]>) -> Result<()> {
     c.network.enabled = f.toggle("network");
     if f.is_shown("ssh_port") {
         c.network.ssh_port = ssh_port_field(f)?;
+    }
+    if f.is_shown("wireless") {
+        c.wireless = f.toggle("wireless");
     }
     c.stop_timeout_secs = f
         .text("stop_timeout")
@@ -5933,6 +5961,35 @@ mod tests {
         let mut vm = Registry::load().unwrap().open("t").unwrap();
         opencore::renew(&mut vm, None, &mut |_| {}).unwrap();
         assert!(draw_lacks(&mut terminal, &mut app, true).0);
+    }
+
+    /// The forms offer wireless on a Linux host alone, but for a VM that has it on, as one brought
+    /// from there: its edit form can turn it off.
+    #[test]
+    fn the_forms_offer_wireless_on_linux() {
+        for (os, on) in [(Os::Linux, false), (Os::Windows, false), (Os::Windows, true)] {
+            let mut row = vm_row("t");
+            row.vm.as_mut().unwrap().config.wireless = on;
+            let mut app = test_app(vec![row]);
+            app.host.os = os;
+            app.open_edit();
+            let shown = os == Os::Linux || on;
+            assert_eq!(form(&app).is_shown("wireless"), shown, "{os:?}, {on}");
+            if !shown {
+                continue;
+            }
+            assert_eq!(form(&app).toggle("wireless"), on);
+            for _ in 0..form(&app).fields.len() {
+                if form(&app).focused_key() == "wireless" {
+                    break;
+                }
+                press(&mut app, [KeyCode::Down]);
+            }
+            press(&mut app, [KeyCode::Char(' ')]);
+            let mut vm = vm_row("t").vm.unwrap();
+            apply_edit(&mut vm, form(&app), None).unwrap();
+            assert_eq!(vm.config.wireless, !on);
+        }
     }
 
     /// The edit form's extra QEMU args and extra environment refuse a backslash typed outside
