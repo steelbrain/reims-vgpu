@@ -53,6 +53,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The choice of the nightlies to delete, on a listing of weeklies and nightlies of every
+      # kind, against its answer: here, so that a mistake shows before anything is built.
+      - name: The prune's choice, tested
+        run: .github/release.sh prune-selftest
       # A release is due where its tag is not on GitHub yet: the nightly each day, the weekly on
       # Mondays, and on any day once the newest weekly is more than 7 days old (release.sh
       # weekly-due), so a week whose Monday run failed still gets one. A scheduled run with none
@@ -371,10 +375,6 @@ jobs:
         with:
           ref: ${{ needs.version.outputs.commit }}
           persist-credentials: false
-      # The choice of the nightlies to delete, on a listing of weeklies and nightlies of every
-      # kind, against its answer.
-      - name: The prune's choice, tested
-        run: .github/release.sh prune-selftest
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.build.result == 'success'
         with:
