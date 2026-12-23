@@ -247,8 +247,11 @@ for title, call, want, want_rc in READINGS:
 total += len(READINGS)
 
 # The port the guest's SSH takes: free after a boot whose connections were closed at the host's end
-# just before, which hold the port a while yet, and taken while something listens on it.
+# just before, which hold the port a while yet, and taken while something listens on it. It listens
+# with SO_REUSEADDR as QEMU's forward does: Linux lets a new listener past the connections only of one
+# that had it too.
 listener = socket.socket()
+listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 listener.bind(("127.0.0.1", 0))
 listener.listen(1)
 port = listener.getsockname()[1]
