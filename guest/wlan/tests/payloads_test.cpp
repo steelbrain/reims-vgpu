@@ -147,6 +147,13 @@ void joins()
 	check(!Request(1u << 3, 1, 5).read(j), "WEP");
 	check(!Request(1u << 12, 10, 65).read(j), "a key longer than the record's");
 	check(!Request(1u << 3, 0, 0).read(j), "a secured network without a key");
+	check(Request(1u << 3, 6, 32).read(j) && !rwlnKeyIsNone(j), "a key that is one");
+	std::memset(j.key, '0', 32);
+	check(rwlnKeyIsNone(j), "the key that is none");
+	check(rwlnSameName(j.ssid, 7, reinterpret_cast<const uint8_t *>("made up"), 7) &&
+	          !rwlnSameName(j.ssid, 7, reinterpret_cast<const uint8_t *>("made us"), 7) &&
+	          !rwlnSameName(j.ssid, 7, reinterpret_cast<const uint8_t *>("made up"), 6),
+	      "names");
 	uint32_t security = 0, cipher = 0;
 	rwlnJoinKind(Request(1u << 0, 8, 32).bytes.data(), security, cipher);
 	check(security == 1u << 0 && cipher == 8, "what kind of join it was");
@@ -160,6 +167,65 @@ void joins()
 	check(named.read(j) && j.bssid[0] == 0 && j.bssid[5] == 0, "no access point named");
 	rwlnClear(&j, sizeof(j));
 	check(j.ssid_length == 0 && j.ssid[0] == 0, "a secret is cleared");
+}
+
+void association()
+{
+	const uint8_t station[6] = {2, 9, 8, 7, 6, 5};
+	RwlNetwork n = network(RWL_BAND_5, 44, 42, 80);
+	std::memcpy(n.ssid, "made up", 7);
+	n.ssid_length = 7;
+	std::vector<uint8_t> d(kRwlnAssociateSize + 1, 0xee);
+	const auto put = [&](const std::vector<uint8_t> &e) {
+		n.elements_length = static_cast<uint32_t>(e.size());
+		rwlnPutAssociate(d.data(), n, e.data(), station, true);
+	};
+	put({0, 7, 'm', 'a', 'd', 'e', ' ', 'u', 'p'});
+	check(rwlnGet<uint16_t>(d.data(), 4) == 2 && rwlnGet<uint32_t>(d.data(), 0xc) == 0 &&
+	          rwlnGet<uint32_t>(d.data(), 0x10) == 7 && std::memcmp(&d[0x14], "made up", 7) == 0 &&
+	          std::memcmp(&d[0x34], n.bssid, 6) == 0 && rwlnGet<uint32_t>(d.data(), 0x40) == 0 &&
+	          rwlnGet<uint16_t>(d.data(), 0xd0) == 0 && d[0x200] == 2 && d[0x205] == 5,
+	      "asking for an open network");
+	std::vector<uint8_t> rsn = {48, 24, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac,
+	                            4,  2,  0, 0, 0x0f, 0xac, 2, 0, 0x0f, 0xac, 8, 0, 0};
+	put(rsn);
+	check(rwlnGet<uint32_t>(d.data(), 0xc) == 1u << 3 && rwlnGet<uint32_t>(d.data(), 0x40) == 32 &&
+	          rwlnGet<uint32_t>(d.data(), 0x44) == 6 && d[0x4c] != 0 && d[0x4c + 32] == 0 &&
+	          rwlnGet<uint16_t>(d.data(), 0xd0) == 26 &&
+	          std::memcmp(&d[0xd2], rsn.data(), rsn.size()) == 0 && d[0xd2 + 26] == 0,
+	      "asking for a network of WPA2 and WPA3");
+	rsn[19] = 8;
+	put(rsn);
+	check(rwlnGet<uint32_t>(d.data(), 0xc) == 1u << 12 && rwlnGet<uint32_t>(d.data(), 0x44) == 10,
+	      "asking for one of WPA3 alone");
+	check(d[0x1d3] == 0x20, "through this access point alone");
+	rwlnPutAssociate(d.data(), n, rsn.data(), station, false);
+	check(d[0x1d3] == 0, "through any of the network's");
+	check(d[kRwlnAssociateSize] == 0xee, "nothing past the request");
+	rsn[8] = 0xff; // more ciphers than the element holds
+	check(rwlnSecurityOf(rsn.data(), static_cast<uint32_t>(rsn.size())) == RWL_SECURITY_WPA2,
+	      "a security element that says too much");
+}
+
+void order()
+{
+	const RwlNetwork n = network(RWL_BAND_5, 44, 42, 80);
+	std::vector<uint8_t> room(kRwlnBeaconMax);
+	std::vector<uint32_t> codes;
+	std::vector<size_t> sizes;
+	const auto tell = [&](uint32_t code, void *, size_t length) {
+		codes.push_back(code);
+		sizes.push_back(length);
+	};
+	rwlnTellJoined(room.data(), n, nullptr, tell);
+	check(codes == std::vector<uint32_t>({0xc9, 0xd8, 0x4e, 0xd3, 0xd4, 0xd5}),
+	      "the link comes up before its join's last word");
+	check(sizes == std::vector<size_t>({kRwlnBeaconHeader, 0x10, 8, 0x1c, 0x14, 0xa4}),
+	      "each at the size the family takes");
+	codes.clear();
+	rwlnTellJoinFailed(n.bssid, RWL_JOIN_FAILED_KEY, tell);
+	check(codes == std::vector<uint32_t>({0x4e, 0xd3, 0xd5}),
+	      "a join that failed has its last word, and no link");
 }
 
 void link()
@@ -210,6 +276,8 @@ int main()
 	networks();
 	extended();
 	joins();
+	order();
+	association();
 	link();
 	std::printf("payloads_test: OK (%d checks)\n", checks);
 	return 0;

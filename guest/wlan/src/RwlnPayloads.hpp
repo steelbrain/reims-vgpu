@@ -212,6 +212,77 @@ inline void rwlnPutExtended(void *data, const RwlNetwork *network, const uint8_t
 
 // --- Requests -----------------------------------------------------------------------------------
 
+// How the network joins a station by its security element: with a shared key, or, where it takes no
+// other, with WPA3's password; open where it has none.
+inline uint8_t rwlnSecurityOf(const uint8_t *elements, uint32_t length)
+{
+	uint8_t security = RWL_SECURITY_OPEN;
+	rwlnElements(elements, length, [&](uint8_t id, const uint8_t *body, uint32_t size) {
+		if (id != 48 || security != RWL_SECURITY_OPEN)
+			return;
+		security = RWL_SECURITY_WPA2;
+		// A version and the group's cipher, then the ciphers and the ways to prove the key, each a
+		// count of four bytes each.
+		if (size < 8)
+			return;
+		const uint32_t ways = 8 + 4u * rwlnGet<uint16_t>(body, 6);
+		if (size < ways + 2)
+			return;
+		const uint32_t count = rwlnGet<uint16_t>(body, ways);
+		bool password = false, shared = false;
+		for (uint32_t i = 0; i < count && size >= ways + 2 + 4 * (i + 1); i++) {
+			const uint8_t kind = body[ways + 2 + 4 * i + 3];
+			password = password || kind == 8;
+			shared = shared || kind == 2 || kind == 6;
+		}
+		if (password && !shared)
+			security = RWL_SECURITY_WPA3;
+	});
+	return security;
+}
+
+// The driver's own request that macOS join a network (apple80211_assoc_data), as airportd makes
+// it for one a person picks. Its key is no key: the host is on the network already, and the
+// driver answers this join by itself. `exact`: only through this access point.
+static constexpr size_t kRwlnAssociateSize = 0x38c;
+static constexpr uint8_t kRwlnNoKey = '0';
+static constexpr uint32_t kRwlnNoKeyLength = 32;
+inline void rwlnPutAssociate(void *data, const RwlNetwork &network, const uint8_t *elements,
+                             const uint8_t station[6], bool exact)
+{
+	static constexpr uint32_t kSae = 1u << 12, kSharedKey = 1u << 3, kMasterKey = 6, kPassword = 10;
+	static constexpr size_t kSecurityMax = 257;
+	const uint8_t security = rwlnSecurityOf(elements, network.elements_length);
+	const uint32_t upper = security == RWL_SECURITY_OPEN   ? 0
+	                       : security == RWL_SECURITY_WPA3 ? kSae
+	                                                       : kSharedKey;
+	auto *bytes = static_cast<uint8_t *>(data);
+	memset(data, 0, kRwlnAssociateSize);
+	rwlnPut<uint32_t>(data, 0x00, 1);
+	rwlnPut<uint16_t>(data, 0x04, 2); // an access point's network
+	rwlnPut<uint32_t>(data, 0x08, 1); // open authentication, as all but WEP's
+	rwlnPut<uint32_t>(data, 0x0c, upper);
+	rwlnPut<uint32_t>(data, 0x10, network.ssid_length);
+	memcpy(bytes + 0x14, network.ssid, network.ssid_length);
+	memcpy(bytes + 0x34, network.bssid, 6);
+	rwlnPut<uint32_t>(data, 0x3c, 1);
+	if (security != RWL_SECURITY_OPEN) {
+		rwlnPut<uint32_t>(data, 0x40, kRwlnNoKeyLength);
+		rwlnPut<uint32_t>(data, 0x44, security == RWL_SECURITY_WPA3 ? kPassword : kMasterKey);
+		memset(bytes + 0x4c, kRwlnNoKey, kRwlnNoKeyLength);
+	}
+	rwlnElements(elements, network.elements_length,
+	             [&](uint8_t id, const uint8_t *body, uint32_t size) {
+		             if (id != 48 || size + 2 > kSecurityMax)
+			             return;
+		             rwlnPut<uint16_t>(data, 0xd0, static_cast<uint16_t>(size + 2));
+		             memcpy(bytes + 0xd2, body - 2, size + 2);
+	             });
+	bytes[0x1d3] = exact ? 0x20 : 0;
+	rwlnPut<uint32_t>(data, 0x1fc, upper);
+	memcpy(bytes + 0x200, station, 6);
+}
+
 // Of a request to join, the kinds of security and the key's cipher: numbers of the family's, for
 // the registry's counters.
 inline void rwlnJoinKind(const void *candidates, uint32_t &security, uint32_t &cipher)
@@ -260,6 +331,23 @@ inline bool rwlnReadJoin(const void *candidates, RwlJoin &join)
 	join.key_length = static_cast<uint8_t>(keyLength);
 	memcpy(join.key, bytes + 0x50, keyLength);
 	return true;
+}
+
+// Whether a join came of rwlnPutAssociate(), by its key that is none: no such join may reach the
+// device, which would try that key on a network the host has just left.
+inline bool rwlnKeyIsNone(const RwlJoin &join)
+{
+	if (join.key_length != kRwlnNoKeyLength)
+		return false;
+	for (uint32_t i = 0; i < kRwlnNoKeyLength; i++)
+		if (join.key[i] != kRwlnNoKey)
+			return false;
+	return true;
+}
+
+inline bool rwlnSameName(const uint8_t *a, uint32_t aLength, const uint8_t *b, uint32_t bLength)
+{
+	return aLength == bLength && aLength <= RWL_SSID_MAX && memcmp(a, b, aLength) == 0;
 }
 
 // --- The link -----------------------------------------------------------------------------------
@@ -318,6 +406,41 @@ inline void rwlnPutConnected(void *data, const uint8_t bssid[6], const RwlnOutco
 	rwlnPut<uint16_t>(data, 2, outcome.reason);
 	memcpy(static_cast<uint8_t *>(data) + 4, bssid, 6);
 	rwlnPut<uint32_t>(data, 0xc, outcome.driver);
+}
+
+// All that a join which worked is told by, in the one order the family takes: the network as a scan
+// finds it, then the link up while the join still runs, as the family leaves a link that comes up
+// after its join ended, then the join's steps. `room` holds kRwlnBeaconMax bytes.
+template <typename Tell>
+inline void rwlnTellJoined(void *room, const RwlNetwork &network, const void *elements, Tell tell)
+{
+	tell(kRwlnScanResult, room, rwlnPutBeacon(room, network, elements));
+	uint8_t data[kRwlnConnectedSize];
+	rwlnPutLinkStatus(data, network.bssid, true);
+	tell(kRwlnLinkStatus, data, kRwlnLinkStatusSize);
+	uint32_t associated[2] = {0, 0};
+	tell(kRwlnAssociated, associated, sizeof(associated));
+	rwlnPutJoinDone(data, network.bssid, kRwlnJoined);
+	tell(kRwlnJoinDone, data, kRwlnJoinDoneSize);
+	rwlnPutFirstBeacon(data, network.bssid);
+	tell(kRwlnFirstBeacon, data, kRwlnFirstBeaconSize);
+	rwlnPutConnected(data, network.bssid, kRwlnJoined);
+	tell(kRwlnConnected, data, kRwlnConnectedSize);
+}
+
+// And one that failed, at the access point it asked for: no link, and the join's last word all the
+// same.
+template <typename Tell>
+inline void rwlnTellJoinFailed(const uint8_t bssid[6], uint32_t reason, Tell tell)
+{
+	const RwlnOutcome outcome = rwlnJoinFailure(reason);
+	uint32_t associated[2] = {1, 0};
+	tell(kRwlnAssociated, associated, sizeof(associated));
+	uint8_t data[kRwlnConnectedSize];
+	rwlnPutJoinDone(data, bssid, outcome);
+	tell(kRwlnJoinDone, data, kRwlnJoinDoneSize);
+	rwlnPutConnected(data, bssid, outcome);
+	tell(kRwlnConnected, data, kRwlnConnectedSize);
 }
 
 // The link's quality. The family ends a link whose beacons and traffic have both been silent for

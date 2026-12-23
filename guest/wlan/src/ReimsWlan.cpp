@@ -43,6 +43,7 @@ bool taken(int command)
 	case 0x0f: // OP_MODE
 	case 0x10: // RSSI
 	case 0x13: // POWER
+	case 0x14: // ASSOCIATE, which the driver asks for itself, for the host's own link
 	case 0x1b: // SUPPORTED_CHANNELS
 	case 0x2b: // DRIVER_VERSION
 	case 0x2c: // HARDWARE_VERSION

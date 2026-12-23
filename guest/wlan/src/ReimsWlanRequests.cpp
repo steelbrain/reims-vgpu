@@ -272,6 +272,20 @@ IOReturn ReimsWlanInterface::setWCL_ASSOCIATE(apple80211AssocCandidates *data)
 		});
 	}
 	const IOReturn result = gated([this, &join] {
+		// The join this driver had macOS ask for, of the network the host is on: the device is not
+		// asked, and the next pass answers it.
+		if (rwlnKeyIsNone(join) ||
+		    (taking && rwlnSameName(join.ssid, join.ssid_length, network.ssid, network.ssid_length))) {
+			taking = false;
+			taken = true;
+			joinAborted = false;
+			memcpy(joinAt, join.bssid, 6);
+			memcpy(takenName, join.ssid, sizeof(takenName));
+			takenLength = join.ssid_length;
+			counters.takesAsked++;
+			serviceSoon();
+			return kIOReturnSuccess;
+		}
 		counters.keys[join.key_kind & 3]++;
 		return postJoin(join) ? kIOReturnSuccess : kIOReturnNotReady;
 	});
@@ -285,6 +299,7 @@ IOReturn ReimsWlanInterface::setWCL_LEAVE_NETWORK(apple80211_leave_network *)
 	return gated([this] {
 		const bool wished = hostLink.leave(joinId != 0);
 		joinId = 0;
+		taking = taken = false;
 		joinTimer->cancelTimeout();
 		counters.leaves++;
 		serviceSoon(); // which ends the link
@@ -303,6 +318,7 @@ IOReturn ReimsWlanInterface::setWCL_JOIN_ABORT(apple80211_wcl_abort_join *)
 			joinTimer->cancelTimeout();
 			postBare(RWL_REQUEST_LEAVE, id); // that join alone, not a link from before it
 		}
+		taking = taken = false;
 		joinAborted = true; // the family joins nothing more until it is told
 		serviceSoon();
 		return kIOReturnSuccess;

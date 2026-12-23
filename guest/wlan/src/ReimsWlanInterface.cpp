@@ -3,6 +3,7 @@
 #include "ReimsWlan.hpp"
 
 #include <IOKit/IOLib.h>
+#include <libkern/OSKextLib.h>
 #include <net/ethernet.h>
 #include <net/if.h>
 #include <net/kpi_interface.h>
@@ -12,7 +13,19 @@
 #define super IO80211InfraProtocol
 OSDefineMetaClassAndStructors(ReimsWlanInterface, IO80211InfraProtocol)
 
+// The family's own way for a request to its Wi-Fi core, a member of the interface that no header
+// declares (IO80211SkywalkInterface::routeIoctlToWcl). A release may be without it: the kext
+// binds all the same, and only the host's own connection does not show by itself.
+extern "C" IOReturn rwlnRouteToFamily(IO80211SkywalkInterface *interface, uint32_t command,
+                                      uint32_t type, void *data, unsigned long size)
+    __asm("__ZN23IO80211SkywalkInterface15routeIoctlToWclEjjPvm") __attribute__((weak_import));
+
 namespace {
+
+bool hasWayToFamily()
+{
+	return reinterpret_cast<const void *>(&rwlnRouteToFamily) != gOSKextUnresolved;
+}
 
 template <typename T> void drop(T *&object)
 {
@@ -31,6 +44,18 @@ uint64_t uptimeMs()
 	absolutetime_to_nanoseconds(now, &ns);
 	return ns / 1000000;
 }
+
+// The family's request to join a network (APPLE80211_IOC_ASSOCIATE), as a set.
+constexpr uint32_t kSetRequest = 0x802869c8, kAssociate = 20;
+// That nobody in the family took a request, as the family says it.
+constexpr IOReturn kNobodyTook = static_cast<IOReturn>(0xe082280f);
+
+// How long after each try for the host's link the next one comes, in ms.
+constexpr uint32_t kTakeAfter[] = {500, 1500, 3000, 6000, 12000, 20000, 30000, 60000};
+static_assert(sizeof(kTakeAfter) / sizeof(kTakeAfter[0]) == RwlnLink::kAsks, "a wait for each");
+// How long macOS has to ask once the family took the request. It drops one without a word that
+// comes too soon after a start, a sleep or a power-on, and ignores one while a join runs.
+constexpr uint32_t kTakenMs = 4000;
 
 bool stationAddress(const uint8_t address[6])
 {
@@ -142,6 +167,13 @@ bool ReimsWlanInterface::makeSources()
 	reportTimer = IOTimerEventSource::timerEventSource(this, [](OSObject *owner, IOTimerEventSource *) {
 		static_cast<ReimsWlanInterface *>(owner)->report();
 	});
+	takeCall = thread_call_allocate(
+	    [](thread_call_param_t self, thread_call_param_t) {
+		    static_cast<ReimsWlanInterface *>(self)->takeLink();
+	    },
+	    this);
+	if (!takeCall)
+		return false;
 	IOEventSource *all[] = {interrupt, passTimer, scanTimer, joinTimer, retryTimer, reportTimer};
 	for (IOEventSource *source : all)
 		if (!source || queue->addEventSource(source) != kIOReturnSuccess)
@@ -216,7 +248,7 @@ bool ReimsWlanInterface::startDevice()
 {
 	scanId = joinId = 0;
 	secretKept = false;
-	hostLink.up = false;
+	hostLink.up = taking = taken = false;
 	readyDue = true;
 	if (const char *what = device->start()) {
 		IOLog("ReimsWlan: the device did not start: %s\n", what);
@@ -244,6 +276,12 @@ void ReimsWlanInterface::unpublish()
 		sentCount = 0;
 		return kIOReturnSuccess;
 	});
+	// It waits for the gate at times, which is free here, and starts nothing once unpublished.
+	if (takeCall) {
+		thread_call_cancel_wait(takeCall);
+		thread_call_free(takeCall);
+		takeCall = nullptr;
+	}
 	if (interrupt)
 		interrupt->disable();
 	IOTimerEventSource *timers[] = {passTimer, scanTimer, joinTimer, retryTimer, reportTimer};
@@ -539,8 +577,19 @@ void ReimsWlanInterface::service()
 		onReady();
 	}
 	const bool events = takeEvents();
+	if (taken) {
+		taken = false;
+		if (hostLink.up && enabled &&
+		    rwlnSameName(takenName, takenLength, network.ssid, network.ssid_length)) {
+			if (hostLink.told)
+				withdraw();
+			announce();
+		} else {
+			onJoinFailed(RWL_JOIN_FAILED_OTHER); // the host's link went meanwhile
+		}
+	}
 	if (enabled && hostLink.due())
-		announce();
+		takeSoon();
 	const Frames frames = takeFrames();
 	restartTransmit();
 	if (device->transmit.broken || device->request.broken || device->receive.broken ||
@@ -564,8 +613,10 @@ void ReimsWlanInterface::deviceFailed(const char *what)
 	hostLink.up = false;
 	if (hostLink.told)
 		withdraw();
-	if (joinId != 0)
+	if (joinId != 0 || taken) {
+		taken = false;
 		onJoinFailed(RWL_JOIN_FAILED_OTHER);
+	}
 	if (scanId != 0) {
 		scanId = 0;
 		onScanDone(RWL_SCAN_FAILED);
@@ -655,14 +706,9 @@ void ReimsWlanInterface::onJoinFailed(uint32_t reason)
 	joinId = 0;
 	joinTimer->cancelTimeout();
 	counters.joinsFailed++;
-	const RwlnOutcome outcome = rwlnJoinFailure(reason);
-	uint32_t associated[2] = {1, 0};
-	tell(kRwlnAssociated, associated, sizeof(associated));
-	uint8_t data[kRwlnConnectedSize];
-	rwlnPutJoinDone(data, joinAt, outcome);
-	tell(kRwlnJoinDone, data, kRwlnJoinDoneSize);
-	rwlnPutConnected(data, joinAt, outcome);
-	tell(kRwlnConnected, data, kRwlnConnectedSize);
+	rwlnTellJoinFailed(joinAt, reason, [this](uint32_t code, void *data, size_t length) {
+		tell(code, data, length);
+	});
 	reportSoon();
 }
 
@@ -702,9 +748,79 @@ void ReimsWlanInterface::onLink(const RwlHeader &header, uint32_t length)
 	memcpy(elements, record + sizeof(RwlLink), now.elements_length);
 	IOLockUnlock(linkLock);
 	quality = rwlnGet<RwlQuality>(record, offsetof(RwlLink, quality));
-	hostLink.came(answers); // service() tells macOS, once the data path is up
-	if (enabled && hostLink.due())
+	hostLink.came(answers);
+	takeDue = false; // a try that is far off gives way to one that comes soon
+	if (answers && enabled && hostLink.due())
 		announce();
+	// Else service() has macOS ask for it, once the data path is up.
+}
+
+void ReimsWlanInterface::takeSoon()
+{
+	if (hasWayToFamily() && !takeDue && !taking && published && powered && joinId == 0 &&
+	    hostLink.ask())
+		takeIn(kTakeAfter[hostLink.asked - 1]);
+}
+
+void ReimsWlanInterface::takeIn(uint32_t ms)
+{
+	takeDue = true;
+	uint64_t at = 0;
+	clock_interval_to_deadline(ms, kMillisecondScale, &at);
+	thread_call_enter_delayed(takeCall, at);
+}
+
+// The family takes the request under the queue's gate alone, and never on the queue's own thread,
+// so this runs on one of its own. It hands the request to its join manager and waits for that, 50 s
+// at the most, with the gate let go: what macOS makes of it, setWCL_ASSOCIATE(), comes meanwhile on
+// another thread, or after it. So nothing read before the request holds after it.
+void ReimsWlanInterface::takeLink()
+{
+	gated([this] {
+		takeDue = false;
+		if (routing) {
+			takeIn(kTakenMs); // the family still has the last request, on another thread
+			return kIOReturnSuccess;
+		}
+		if (taking) {
+			// macOS took the last request and never asked.
+			taking = false;
+			if (!hostLink.ask())
+				return kIOReturnSuccess;
+		}
+		if (!published || !hostLink.due() || !enabled || !powered || taken || joinId != 0)
+			return kIOReturnSuccess;
+		// The join manager looks the network up among those the family has heard. It may know it by
+		// another access point alone, so every other try goes by the name.
+		tell(kRwlnScanResult, heard, rwlnPutBeacon(heard, network, elements));
+		rwlnPutAssociate(associate, network, elements, station, (hostLink.asked & 1) != 0);
+		taking = true;
+		counters.takes++;
+		routing = true;
+		const uint64_t since = uptimeMs();
+		const IOReturn result =
+		    hasWayToFamily()
+		        ? rwlnRouteToFamily(this, kSetRequest, kAssociate, associate, sizeof(associate))
+		        : kNobodyTook;
+		routing = false;
+		const uint64_t waited = uptimeMs() - since;
+		if (waited > counters.takeWaited)
+			counters.takeWaited = static_cast<uint32_t>(waited);
+		counters.takeResult = static_cast<uint32_t>(result);
+		if (result != kIOReturnSuccess)
+			counters.takesRefused++;
+		reportSoon();
+		// A 0 does not say that macOS will ask: only its asking does.
+		if (!published || hostLink.told || taken || !taking)
+			return kIOReturnSuccess;
+		if (result == kIOReturnSuccess) {
+			takeIn(kTakenMs); // looks again whether macOS asked
+		} else {
+			taking = false;
+			takeSoon();
+		}
+		return kIOReturnSuccess;
+	});
 }
 
 // The messages a join of the network leaves macOS with, whoever joined it: the network as a scan
@@ -712,23 +828,15 @@ void ReimsWlanInterface::onLink(const RwlHeader &header, uint32_t length)
 void ReimsWlanInterface::announce()
 {
 	hostLink.told = true;
+	taking = false;
 	counters.linkUps++;
 	qualityAt = uptimeMs();
 	controller->setLinkStatus(kIONetworkLinkValid | kIONetworkLinkActive,
 	                          controller->getSelectedMedium(), quality.transmit_kbps * 1000ull);
 	setLinkState(static_cast<IO80211LinkState>(2), 0, false, 0, 0);
-	tell(kRwlnScanResult, message, rwlnPutBeacon(message, network, elements));
-	uint8_t data[kRwlnConnectedSize];
-	rwlnPutLinkStatus(data, network.bssid, true);
-	tell(kRwlnLinkStatus, data, kRwlnLinkStatusSize);
-	memset(data, 0, 8);
-	tell(kRwlnAssociated, data, 8);
-	rwlnPutJoinDone(data, network.bssid, kRwlnJoined);
-	tell(kRwlnJoinDone, data, kRwlnJoinDoneSize);
-	rwlnPutFirstBeacon(data, network.bssid);
-	tell(kRwlnFirstBeacon, data, kRwlnFirstBeaconSize);
-	rwlnPutConnected(data, network.bssid, kRwlnJoined);
-	tell(kRwlnConnected, data, kRwlnConnectedSize);
+	rwlnTellJoined(message, network, elements, [this](uint32_t code, void *data, size_t length) {
+		tell(code, data, length);
+	});
 	setMeasure(rwlnLinkMeasure(quality.signal));
 	reportSoon();
 }
@@ -962,6 +1070,11 @@ void ReimsWlanInterface::report()
 	         c.keys[RWL_KEY_NONE], c.keys[RWL_KEY_PMK], c.keys[RWL_KEY_PASSWORD], c.unreadJoins,
 	         c.unreadSecurity, c.unreadCipher);
 	setProperty("Keys", text);
+	snprintf(text, kSize,
+	         "way-in %u tries %u refused %u last 0x%x waited-ms %u asked-by-macOS %u due %u waiting %u",
+	         hasWayToFamily(), c.takes, c.takesRefused, c.takeResult,
+	         c.takeWaited, c.takesAsked, takeDue, taking);
+	setProperty("Host link", text);
 	size_t at = 0;
 	text[0] = 0;
 	for (uint32_t i = 0; i < 0x100 && at + 24 < kSize; i++)

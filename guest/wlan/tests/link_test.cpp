@@ -5,23 +5,30 @@
 namespace {
 
 // The driver's part, as ReimsWlanInterface has it: a pass ends what macOS left, takes the
-// device's links and tells of the one that is due.
+// device's links, tells of the answer to a join and has macOS ask for another that is due.
 struct Driver {
 	RwlnLink link = {};
-	int ups = 0, downs = 0, leaves = 0;
+	int ups = 0, downs = 0, leaves = 0, asks = 0;
+	bool takes = false; // whether macOS asks, where it is made to
 
 	void withdraw()
 	{
 		link.ended();
 		downs++;
 	}
+	void tell()
+	{
+		link.told = true;
+		ups++;
+	}
 	void pass()
 	{
 		if (link.ends())
 			withdraw();
-		if (link.due()) {
-			link.told = true;
-			ups++;
+		if (link.due() && link.ask()) {
+			asks++;
+			if (takes)
+				tell();
 		}
 	}
 	// A new link from the device.
@@ -30,6 +37,8 @@ struct Driver {
 		if (link.told)
 			withdraw();
 		link.came(joined);
+		if (joined && link.due())
+			tell();
 		pass();
 	}
 	void leave(bool joining = false)
@@ -39,36 +48,54 @@ struct Driver {
 	}
 };
 
-void the_familys_own_leave_ends_in_the_driver()
+void macos_is_made_to_ask_a_few_times()
 {
 	Driver d;
 	d.comes(false);
-	check(d.ups == 1 && d.link.told, "a link of the host's is told");
-	d.leave();
-	check(d.leaves == 0, "the station does not hear of a leave nobody wished for");
-	check(d.link.told, "the end is the next pass's");
 	for (int i = 0; i < 1000; i++)
 		d.pass();
-	check(d.ups == 1 && d.downs == 1, "the link left is ended once, and never told again by itself");
-	d.leave();
+	check(d.ups == 0 && d.asks == RwlnLink::kAsks, "a link that macOS never asks for is not told");
+	d.comes(false);
+	for (int i = 0; i < 1000; i++)
+		d.pass();
+	check(d.asks == 2 * RwlnLink::kAsks, "a new link is asked for anew");
+	d.takes = true;
+	d.comes(false);
+	check(d.ups == 1 && d.link.told && d.link.taken(), "one it asks for is told, and taken");
 	d.pass();
-	check(d.ups == 1 && d.downs == 1 && d.leaves == 0, "nor after a leave of nothing");
+	check(d.asks == 2 * RwlnLink::kAsks + 1, "and not asked for again");
+}
+
+void the_familys_own_leave_ends_in_the_driver()
+{
+	Driver d;
+	d.takes = true;
 	d.comes(false);
-	check(d.ups == 2, "a new link of the host's is told");
+	for (int i = 0; i < 1000; i++) {
+		d.leave(); // each time before macOS says that it has the link
+		d.pass();
+	}
+	check(d.leaves == 0, "the station does not hear of a leave nobody wished for");
+	check(d.ups == RwlnLink::kAsks && d.downs == d.ups, "up, leave and up again come to an end");
+	d.comes(false);
+	check(d.ups == RwlnLink::kAsks + 1, "a new link of the host's is told");
 	d.leave();
 	d.comes(false);
-	check(d.ups == 3 && d.downs == 2 && !d.link.leaving, "one that comes with the end still owed too, after it");
+	check(d.ups == d.downs + 1 && !d.link.leaving, "one that comes with the end still owed too, after it");
 }
 
 void a_persons_leave_goes_to_the_device()
 {
 	Driver d;
+	d.takes = true;
 	d.comes(false);
 	check(d.link.taken() && !d.link.taken(), "macOS took the host's link, counted once");
 	d.leave();
 	check(d.leaves == 1, "a leave of a link macOS shows");
 	d.pass();
 	check(d.downs == 1 && !d.link.shown, "which ends");
+	d.pass();
+	check(d.ups == 1, "and is not asked for again");
 	d.comes(true);
 	d.leave();
 	check(d.leaves == 2, "a leave of a link the guest joined, shown or not");
@@ -87,6 +114,7 @@ void a_persons_leave_goes_to_the_device()
 
 int main()
 {
+	macos_is_made_to_ask_a_few_times();
 	the_familys_own_leave_ends_in_the_driver();
 	a_persons_leave_goes_to_the_device();
 	std::printf("link_test: OK (%d checks)\n", checks);

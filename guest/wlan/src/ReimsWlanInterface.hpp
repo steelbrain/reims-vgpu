@@ -17,9 +17,12 @@
  *
  * The link. The host's radio is the truth: a LINK event says whether the host is connected and to
  * what. The interface tells macOS once its data path is up, by the messages a finished join
- * causes, whether or not macOS asked for the join: a host that is already connected when the
- * guest starts, or changes its network by itself, is a link macOS learns of the same way. What
- * becomes of a link that macOS leaves is in RwlnLink.hpp.
+ * causes. macOS leaves a link at once that it did not ask for, so for a host that is already
+ * connected when the guest starts, or changes its network by itself, the interface has macOS ask:
+ * takeLink() gives the family the request to join that airportd gives it for a person's, and the
+ * join is answered here, from the link the host has. It never reaches the device, so nothing of it
+ * can touch the host's connection, and no password is asked or known. What becomes of a link that
+ * macOS leaves is in RwlnLink.hpp.
  */
 
 #pragma once
@@ -27,6 +30,7 @@
 #include <IOKit/IOInterruptEventSource.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOTimerEventSource.h>
+#include <kern/thread_call.h>
 
 #include "RwlnDevice.hpp"
 #include "RwlnLink.hpp"
@@ -138,6 +142,10 @@ private:
 	// Tells macOS of the link the host has, once the data path is up.
 	void announce();
 	void withdraw();
+	// Has macOS ask for the link the host has: soon, and then on a thread of its own.
+	void takeSoon();
+	void takeIn(uint32_t ms);
+	void takeLink();
 	void tell(uint32_t code, void *data, size_t length);
 	void setMeasure(int measure);
 
@@ -175,6 +183,14 @@ private:
 
 	// The host's link, and what macOS knows of it.
 	RwlnLink hostLink;
+	// The join macOS is to ask for, for a link it does not know of: takeLink() is to run, the family
+	// has the request, and macOS asked.
+	thread_call_t takeCall;
+	bool takeDue, taking, taken;
+	bool routing; // the family is still inside the request
+	uint8_t takenName[RWL_SSID_MAX], takenLength; // what macOS asked for
+	uint8_t associate[kRwlnAssociateSize]; // takeLink()'s request, and its network as heard: a
+	uint8_t heard[kRwlnBeaconMax];         // pass may be in the middle of a message of its own
 	IOLock *linkLock; // of network and elements, for the family's reads; service() alone writes them
 	RwlNetwork network;
 	uint8_t elements[RWL_ELEMENTS_MAX];
@@ -193,6 +209,7 @@ private:
 		uint32_t hosts; // the links of the host's own that macOS took
 		uint32_t keys[4]; // the joins by RWL_KEY_*
 		uint32_t unreadJoins, unreadSecurity, unreadCipher;
+		uint32_t takes, takesRefused, takesAsked, takeResult, takeWaited;
 	} counters;
 	uint32_t messageCounts[0x100];
 	uint32_t requestCounts[kRwlnRequests];

@@ -3,29 +3,46 @@
  * tests run it (tests/link_test.cpp).
  *
  * The family by itself leaves a link that came up without a join of its own, within a millisecond.
- * So a link that macOS left is not told again by itself, or the two would go round for good: only
- * a new one from the device is. And the family panics on a link that comes up between its leave
- * and that link's end, so the end is told first, and at once.
+ * So one of the host's own is told only once macOS has asked to join it, which the driver has it
+ * do: a few times for each link and never more, or the two would go round for good. And the family
+ * panics on a link that comes up between its leave and that link's end, so the end is told first,
+ * and at once.
  */
 
 #pragma once
 
+#include <stdint.h>
+
 struct RwlnLink {
-	bool up;       // the host has a link that macOS has or is to be told of
+	// How often macOS is made to ask for one link.
+	static constexpr uint32_t kAsks = 8;
+
+	bool up;       // the host has a link that macOS has, or is to be told of
 	bool told;     // macOS was told of it, and not of its end
 	bool fromHost; // it is the host's own, not the answer to a join
 	bool shown;    // macOS took it, by its own account
 	bool leaving;  // macOS left it, and is owed its end
+	bool wished;   // by somebody's wish, so the device's link is over for the guest
+	uint32_t asked; // how often macOS was made to ask for this link
 
 	// The device has a link, the answer to a join or not. One told again is as it was.
 	void came(bool joined)
 	{
 		up = true;
+		asked = 0;
 		if (!told)
 			fromHost = !joined;
 	}
 	// Whether macOS is to be told of it.
 	bool due() const { return up && !told; }
+	// Whether macOS is to be made to ask for it once more, which this counts.
+	bool ask()
+	{
+		if (!due() || asked == kAsks)
+			return false;
+		asked++;
+		return true;
+	}
 	// macOS was told of its end.
 	void ended() { told = shown = leaving = false; }
 
@@ -35,14 +52,17 @@ struct RwlnLink {
 	bool leave(bool joining)
 	{
 		leaving = told;
-		return joining || (told && (shown || !fromHost));
+		wished = joining || (told && (shown || !fromHost));
+		return wished;
 	}
 	// The driver's next pass: whether macOS is owed the end of what it left.
 	bool ends()
 	{
 		if (!leaving)
 			return false;
-		leaving = up = false;
+		leaving = false;
+		if (wished)
+			up = false; // else the host has it still
 		return told;
 	}
 
