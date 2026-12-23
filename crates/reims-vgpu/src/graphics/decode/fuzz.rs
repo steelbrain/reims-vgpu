@@ -62,15 +62,15 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_LIBRARY_FROM_REGION, RGFX_CMD_LIBRARY_LOOKUP, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
     RGFX_CMD_MANAGED_BUFFER_CREATE, RGFX_CMD_MANAGED_TEXTURE_CREATE,
     RGFX_CMD_MANAGED_TEXTURE_PLACE, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
-    RGFX_CMD_PAGES_BUFFER_ADDRESS, RGFX_CMD_PIPELINE_ANSWERS, RGFX_CMD_QUEUE_CREATE,
-    RGFX_CMD_RATE_MAP_CREATE, RGFX_CMD_RATE_MAP_QUERY, RGFX_CMD_RATE_MAP_RESET,
-    RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE,
-    RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_SET_VALUE,
-    RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CMD_SHARED_TEXTURE_NAME,
-    RGFX_CMD_SHARED_TEXTURE_UNNAME, RGFX_CMD_SURFACE_PAGES, RGFX_CMD_TEXTURE_CREATE,
-    RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_REPLACE_REGION,
-    RGFX_CMD_TEXTURE_VIEW, RGFX_CMD_VIDEO_SESSION_CREATE, RGFX_CONTEXT_ALLOCATIONS_OFFSET,
-    RGFX_CURSOR_SPAN, RGFX_EVT_CB_SCHEDULED, RGFX_LIBRARY_FLAG_KEYED, RGFX_LINKED_FUNCTIONS,
+    RGFX_CMD_PAGES_BUFFER_ADDRESS, RGFX_CMD_QUEUE_CREATE, RGFX_CMD_RATE_MAP_CREATE,
+    RGFX_CMD_RATE_MAP_QUERY, RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_RENDER_PIPELINE_CREATE,
+    RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_EVENT_IMPORT,
+    RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_SET_VALUE, RGFX_CMD_SHARED_EVENT_UNNAME,
+    RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CMD_SHARED_TEXTURE_NAME, RGFX_CMD_SHARED_TEXTURE_UNNAME,
+    RGFX_CMD_SURFACE_PAGES, RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_FROM_BUFFER,
+    RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_REPLACE_REGION, RGFX_CMD_TEXTURE_VIEW,
+    RGFX_CMD_VIDEO_SESSION_CREATE, RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN,
+    RGFX_EVT_CB_SCHEDULED, RGFX_LIBRARY_FLAG_KEYED, RGFX_LINKED_FUNCTIONS,
     RGFX_MANAGED_TEXTURE_LINEAR, RGFX_RATE_MAP_QUERY_COPY_PARAMETER_DATA,
     RGFX_RATE_MAP_QUERY_PHYSICAL_SIZE, RGFX_RATE_MAP_QUERY_PHYSICAL_TO_SCREEN,
     RGFX_RATE_MAP_QUERY_SCREEN_TO_PHYSICAL, RGFX_STATUS_OK, RGFX_SURFACE_NO_WRITERS,
@@ -1755,10 +1755,6 @@ const ANSWERED: [u32; 19] = [
     RGFX_CMD_SHARED_TEXTURE_IMPORT,
     RGFX_CMD_SHARED_TEXTURE_UNNAME,
 ];
-
-/// The type `GraphicsControl::handle_stage3` routes to no decoder: a `PIPELINE_ANSWERS`, which
-/// the control thread answers itself.
-const NO_DECODER_S: [u32; 1] = [RGFX_CMD_PIPELINE_ANSWERS];
 
 /// The types the fuzz's messages take: every one `decode` carries out ([`DECODE_SOURCE`]) and
 /// every one ring 0 carries out through the decoder outside it ([`ANSWERED`]), read from the
@@ -4320,9 +4316,8 @@ fn the_known_tags_are_the_wire_s() {
 }
 
 /// The fuzz's messages reach every type ring 0 carries out through the decoder: each type
-/// `decode`'s arms take and each `GraphicsControl::handle_stage3` routes ([`CONTROL_SOURCE`]),
-/// but [`NO_DECODER_S`], is one [`fuzzed_types`] picks, and each of [`ANSWERED`] and
-/// [`NO_DECODER_S`] is one `handle_stage3` routes.
+/// `decode`'s arms take and each `GraphicsControl::handle_stage3` routes ([`CONTROL_SOURCE`])
+/// is one [`fuzzed_types`] picks, and each of [`ANSWERED`] is one `handle_stage3` routes.
 #[test]
 fn the_fuzz_s_types_are_every_one_ring_0_carries_out() {
     let fuzzed = fuzzed_types();
@@ -4333,14 +4328,14 @@ fn the_fuzz_s_types_are_every_one_ring_0_carries_out() {
         "the arms were not read: decode {decoded:#x?}, handle_stage3 {routed:#x?}"
     );
     let unfuzzed: Vec<String> = (decoded.iter().chain(&routed))
-        .filter(|t| !fuzzed.contains(t) && !NO_DECODER_S.contains(t))
+        .filter(|t| !fuzzed.contains(t))
         .map(|t| format!("{t:#x}"))
         .collect();
     assert!(
         unfuzzed.is_empty(),
         "types ring 0 carries out that the fuzz never picks: {unfuzzed:?}"
     );
-    for t in ANSWERED.into_iter().chain(NO_DECODER_S) {
+    for t in ANSWERED {
         assert!(
             routed.contains(&t),
             "{t:#x} is no type handle_stage3 routes"

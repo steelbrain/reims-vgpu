@@ -7133,25 +7133,6 @@ fn a_keyed_pipeline_create_answers_its_pipeline_key() {
     );
 }
 
-/// The kext's `PIPELINE_ANSWERS` is answered that the device kept none, by a `COMPLETE` of 0
-#[test]
-fn the_kext_s_ask_for_kept_pipeline_answers_gets_none() {
-    let raised = Arc::new(AtomicU32::new(0));
-    let (device, _platform) = headless_on(&raised);
-    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
-    let mut guest = Guest::new(&device);
-    let query = RgfxPipelineAnswersQuery {
-        header: RgfxMsgHeader::of(
-            RGFX_CMD_PIPELINE_ANSWERS,
-            size_of::<RgfxPipelineAnswersQuery>(),
-            0,
-        ),
-        first: 0,
-        most: 64,
-    };
-    assert_eq!(answered(&device, &mut guest, query.as_bytes().to_vec()), 0);
-}
-
 /// A create whose key is not the one the host computes from its bytes makes the library for its
 /// request, and keeps it under no key: neither key finds it
 #[test]
@@ -12519,25 +12500,22 @@ fn a_release_the_platform_dies_at_is_refused() {
     assert_eq!(device.decoder_object_count(), 1);
 }
 
-/// With a memory map the device carries out `SURFACE_PAGES`, and `PAGES_BUFFERS`
-/// and `ICB_SLOTS_IN_PAGES` (`FEATURES_HI` bit 10) over it, and says so in
-/// `FEATURES_LO` and `_HI`: to every guest where the host's page is
-/// the guest's 4 KiB, and on a host of 16 KiB pages only to a guest that takes `PAGES_16K`
-/// (`FEATURES_HI` bit 2), every other reading the features and the device info of a device with
-/// no map; without one it never does.
-/// Every device answers a command buffer's ask for its submission (`CB_SUBMITTED`), orders command
-/// buffers over the IOSurfaces they share (`SURFACE_ORDER`), makes indirect command buffers
-/// (`INDIRECT_COMMAND_BUFFERS`), takes the kext's ask for unshared queues
-/// (`UNSHARED_QUEUES`), tells a producer waiting for room on a full submission
-/// ring of the device's takes (`SUBMIT_ROOM`), reads indirect command buffers' CPU encodes from
-/// slots in the region (`ICB_SLOTS`), lets the guest read the clock its VBLANKs are stamped on
-/// (`HOST_TIME`), shows the display pipe's colour (`DISPLAY_COLOR`), posts a waited-for buffer's
-/// `CB_SCHEDULED` at a thread's ask (`SCHEDULED_ASK`, `FEATURES_HI` bit 1), takes the guest's
-/// stamps of its command buffers (`GUEST_TIMES`, `FEATURES_HI` bit 12), and answers the
-/// kext's ask for kept pipeline answers (`PIPELINE_ANSWERS`, `FEATURES_HI` bit 15). The fake's GPU shares the
-/// CPU's memory, and a device with `SURFACE_PAGES` keeps a device cache of each surface the kext
-/// caches all the same (`SURFACE_CACHE`), as a Mac on an Intel GPU keeps its own copy of each
-/// surface, never answering which need one (no `SURFACE_CACHE_REFUSED`); defers fresh ones
+/// With a memory map the device carries out `SURFACE_PAGES`, and `PAGES_BUFFERS` and
+/// `ICB_SLOTS_IN_PAGES` (`FEATURES_HI` bit 10) over it, and says so in `FEATURES_LO` and `_HI`: to
+/// every guest where the host's page is the guest's 4 KiB, and on a host of 16 KiB pages only to a
+/// guest that takes `PAGES_16K` (`FEATURES_HI` bit 2), every other reading the features and the
+/// device info of a device with no map; without one it never does. Every device answers a command
+/// buffer's ask for its submission (`CB_SUBMITTED`), orders command buffers over the IOSurfaces
+/// they share (`SURFACE_ORDER`), makes indirect command buffers (`INDIRECT_COMMAND_BUFFERS`), takes
+/// the kext's ask for unshared queues (`UNSHARED_QUEUES`), tells a producer waiting for room on a
+/// full submission ring of the device's takes (`SUBMIT_ROOM`), reads indirect command buffers' CPU
+/// encodes from slots in the region (`ICB_SLOTS`), lets the guest read the clock its VBLANKs are
+/// stamped on (`HOST_TIME`), shows the display pipe's colour (`DISPLAY_COLOR`), posts a waited-for
+/// buffer's `CB_SCHEDULED` at a thread's ask (`SCHEDULED_ASK`, `FEATURES_HI` bit 1), and takes the
+/// guest's stamps of its command buffers (`GUEST_TIMES`, `FEATURES_HI` bit 12). The fake's GPU
+/// shares the CPU's memory, and a device with `SURFACE_PAGES` keeps a device cache of each surface
+/// the kext caches all the same (`SURFACE_CACHE`), as a Mac on an Intel GPU keeps its own copy of
+/// each surface, never answering which need one (no `SURFACE_CACHE_REFUSED`); defers fresh ones
 /// (`SURFACE_DEFERRED`, never `SURFACE_DEFERRED_ASK`) within a quarter of its GPU's own memory's
 /// budget, the few pages a process wrote of one without a lock carried in
 /// (`SURFACE_DEFERRED_CARRY`, `FEATURES_HI` bit 0); and has the guest align the surfaces' rows as
@@ -12634,7 +12612,6 @@ fn a_memory_map_gives_the_surface_pages_feature_on_a_guest_sized_page() {
             | RGFX_FEATURE_FUNCTION_POINTERS
             | RGFX_FEATURE_DYNAMIC_LIBRARIES
             | RGFX_FEATURE_PIPELINE_KEYS
-            | RGFX_FEATURE_PIPELINE_ANSWERS
             | RGFX_FEATURE_GUEST_TIMES
             | RGFX_FEATURE_UPLOADS_WRITTEN
             | RGFX_FEATURE_CURSOR_COLOR
@@ -12696,7 +12673,6 @@ fn a_memory_map_gives_the_surface_pages_feature_on_a_guest_sized_page() {
                 | RGFX_FEATURE_FUNCTION_POINTERS
                 | RGFX_FEATURE_DYNAMIC_LIBRARIES
                 | RGFX_FEATURE_PIPELINE_KEYS
-                | RGFX_FEATURE_PIPELINE_ANSWERS
                 | RGFX_FEATURE_GUEST_TIMES
                 | RGFX_FEATURE_UPLOADS_WRITTEN
                 | RGFX_FEATURE_CURSOR_COLOR
@@ -12748,7 +12724,6 @@ fn a_memory_map_gives_the_surface_pages_feature_on_a_guest_sized_page() {
             | RGFX_FEATURE_FUNCTION_POINTERS
             | RGFX_FEATURE_DYNAMIC_LIBRARIES
             | RGFX_FEATURE_PIPELINE_KEYS
-            | RGFX_FEATURE_PIPELINE_ANSWERS
             | RGFX_FEATURE_GUEST_TIMES
             | RGFX_FEATURE_UPLOADS_WRITTEN
             | RGFX_FEATURE_CURSOR_COLOR
@@ -19077,12 +19052,13 @@ fn a_snapshot_load_is_refused_where_its_guest_took_a_feature_the_device_does_not
     assert_eq!(taken(&loader), all_taken);
 
     // `MANAGED_TWO_COPIES` was `FEATURES_EXT`'s bit 9, `MANAGED_AT_OFFSET` bit 14 and
-    // `HEAP_OVER_PAGES` bit 15.
+    // `HEAP_OVER_PAGES` bit 15, and `PIPELINE_ANSWERS` bit 47.
     for (lo_hi, ext) in [
         (RGFX_FEATURE_MULTI_DISPLAY, 0),
         (0, 1 << 9),
         (1 << 14, 0),
         (1 << 15, 0),
+        (1 << 47, 0),
     ] {
         let mut snap = header_of(&all);
         let mut dev_slice: &[u8] = &snap.device_snapshot;

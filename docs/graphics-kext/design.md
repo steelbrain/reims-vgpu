@@ -2349,9 +2349,7 @@ only where no negotiation can carry it.
   take, every doorbell is on `DOORBELL` as before the bit: the device ignores
   `DOORBELL_PAGE_BIND` and drops every write to BAR4
   (`without_doorbell_pages_the_doorbells_are_the_register_s`).
-- Bit 47, `PIPELINE_ANSWERS`: the device keeps no answers from earlier runs, so
-  a query of them gets none. The bit is offered for a guest suspended with it
-  taken.
+- Bit 47 is reserved: a version 3 host once offered it.
 - Bit 48, `MULTI_DISPLAY`: "Multiple displays", below.
 - Bit 49, `POINTER_OVER`: "The pointer across displays", below. Both kexts take
   it, the arm64e kext with `MULTI_DISPLAY` alone (where the firmware placed a
@@ -2585,8 +2583,8 @@ follows it; the process that makes an event of another's posts its own
 `SHARED_EVENT_IMPORT`, an object message of its context's, which its buffers
 that name the event wait for; and the kext's `SHARED_TEXTURE_UNNAME` and
 `SHARED_EVENT_UNNAME` are context 0's, which no buffer is. A
-display command (`GET_DISPLAYS` to `SET_DISPLAY_POWER`, and `SET_DISPLAY_RATE`), a `SURFACE_DOWNLOAD`
-or a `PIPELINE_ANSWERS` holds up no buffer: none reads what they make. A
+display command (`GET_DISPLAYS` to `SET_DISPLAY_POWER`, and `SET_DISPLAY_RATE`) or a `SURFACE_DOWNLOAD`
+holds up no buffer: none reads what they make. A
 present waits for the writers
 the guest's record of its surface names, whatever the host has taken, those of
 a queue created just before among them: the device tells the host of a queue
@@ -2607,7 +2605,7 @@ Tested by `a_command_buffer_waits_for_no_other_process_s_creates`,
 and `a_doorbell_write_answers_a_command_buffer_behind_another_process_s_create`.
 
 **Ring 0's lanes.** The control thread takes ring 0 in ring order and carries
-out only the display commands and the kext's `PIPELINE_ANSWERS` itself. It
+out only the display commands itself. It
 hands each context's messages, in ring
 order, to that context's lane, every `PRESENT_SURFACE` and `DISPLAY_COLOR` to
 the presents' lane, in ring order, and every `SURFACE_PAGES` and
@@ -3236,7 +3234,7 @@ the host's copy. A pool or Private block's take
 waits with no deadline too, `THREAD_UNINT`, as its context's close waits for
 it. The asks that keep a deadline wait on no compile: the control ring's room
 (5 s: the host's reader takes messages off the ring behind no compile), the
-display's commands (5 s), the kept pipeline answers read at the start (5 s), a
+display's commands (5 s), a
 context's close (10 s, after which it is parked, not dropped), the display
 pipe's (5 s, WindowServer's, a transaction not sent being sent again with its
 next frame), an arm64 guest's video sends (10 s), and a new block's wait for
@@ -3248,7 +3246,7 @@ asks need: 32 for the creates and queries the processes submit and their
 shared events' names and imports; 16 for the surfaces' `SURFACE_PAGES` and
 `SURFACE_DOWNLOAD`, any process's, WindowServer's for its own surfaces and at
 its CPU locks among them; and 16 for the device's own asks, a queue's create,
-a context's close, a pool or Private take, the kept pipeline answers and an
+a context's close, a pool or Private take and an
 arm64 guest's video sends (`rgfxWaiterKind`). A thread that finds its kind's
 waiters taken waits for one in its ask's mode. The display's commands have 8
 waiters of their own. Tested by the kext's `answer_wait_test`, which takes

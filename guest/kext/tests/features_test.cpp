@@ -35,11 +35,6 @@ static_assert(RGFX_FEATURE_DOORBELL_ASKS == (1ull << 43), "DOORBELL_ASKS is bit 
 static_assert(RGFX_FEATURE_GUEST_TIMES == (1ull << 44), "GUEST_TIMES is bit 44");
 static_assert(RGFX_FEATURE_READ_ONLY_PAGES == (1ull << 45), "READ_ONLY_PAGES is bit 45");
 static_assert(RGFX_FEATURE_DOORBELL_PAGES == (1ull << 46), "DOORBELL_PAGES is bit 46");
-static_assert(RGFX_FEATURE_PIPELINE_ANSWERS == (1ull << 47), "PIPELINE_ANSWERS is bit 47");
-static_assert(RGFX_CMD_PIPELINE_ANSWERS == 0x2f9, "PIPELINE_ANSWERS");
-static_assert(sizeof(RgfxPipelineAnswersQuery) == 24, "PIPELINE_ANSWERS' query");
-static_assert(offsetof(RgfxPipelineAnswersQuery, first) == 16, "the query's first");
-static_assert(offsetof(RgfxPipelineAnswersQuery, most) == 20, "the query's most");
 static_assert(RGFX_DOORBELL_ASKS == 1, "an asking doorbell sets bit 0 of the ring's id");
 static_assert(sizeof(RgfxDisplayScale) == 8, "the display's scale record");
 static_assert(RGFX_STATUS_CACHE == 7, "STATUS_CACHE");
@@ -125,12 +120,13 @@ constexpr uint64_t kCacheEvery = RGFX_FEATURE_SURFACE_CACHE_EVERY;
 // MANAGED_AT_COPY, which both kexts carry, their bundles making each Managed buffer at its CPU
 // copy's address.
 constexpr uint64_t kManagedAtCopy = RGFX_FEATURE_MANAGED_AT_COPY;
-// A bit the wire does not name: FEATURES_LO bit 10, which it keeps reserved.
-constexpr uint64_t kUnnamed = 1ull << 10;
+// Bits the wire does not name: FEATURES_LO bit 10, which it keeps reserved, and bit 47, which
+// hosts once offered.
+constexpr uint64_t kUnnamed = 1ull << 10 | 1ull << 47;
 // Every bit the wire names from bit 3 that the kext does not carry out yet.
 constexpr uint64_t kNotCarried = RGFX_FEATURE_CONSUMED_DOORBELL |
                                  RGFX_FEATURE_CB_PARTS |
-                                 RGFX_FEATURE_QUEUE_VECTORS | RGFX_FEATURE_PIPELINE_ANSWERS |
+                                 RGFX_FEATURE_QUEUE_VECTORS |
                                  RGFX_FEATURE_SURFACE_CACHE_REFUSED |
                                  RGFX_FEATURE_SURFACE_DEFERRED_ASK |
                                  (k16K & ~k16KCarried) |
