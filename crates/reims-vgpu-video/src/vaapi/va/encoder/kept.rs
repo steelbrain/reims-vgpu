@@ -164,8 +164,7 @@ mod tests {
             }
             kept.keep("node", bytes, session);
         }
-        let seen = std::mem::take(&mut *vcn.lock());
-        seen
+        std::mem::take(&mut *vcn.lock())
     }
 
     /// An app that codes one picture a session, 200 times over, piles up no sessions, and hangs
