@@ -3622,7 +3622,11 @@ lacks the patch.
   and `firmware/ambrosia/check-boot-test.py` tests the wait against a QMP
   server of its own. `screen`: QMP's screendump at the end (`screen.png`, else
   `screen.ppm`) is not one colour or nearly so: its commonest colour covers
-  at most 90% of it, and it has 1024 distinct colours or more. A desktop
+  at most 50% of it, and it has 1024 distinct colours or more. The check waits
+  up to 180 s (900 s under TCG) for such a picture to stand, the same one 5 s
+  apart, and prints how long that took: macOS 26.6.2 on a host with every
+  pipeline to compile shows the menu bar and the widgets on one grey first, and
+  the Dock and the wallpaper later. A desktop
   that WindowServer composites empty is one colour while it still presents,
   which `metal-app` passes, as it measures presentation and not pixels. The
   screendumps of 69 passing boots had the commonest colour on at most 21% of
