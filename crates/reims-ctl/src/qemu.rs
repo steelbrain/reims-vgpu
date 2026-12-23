@@ -246,6 +246,10 @@ pub struct Ctx {
     /// The option ROM of reims-vgpu's own device, which its `romfile` names
     /// ([`crate::prebuilt::graphics_rom`]).
     pub graphics_rom: PathBuf,
+    /// The Vulkan driver manifest QEMU's loader is limited to for a VM's GPU named by its IDs
+    /// ([`crate::gpu::driver_at_start`]); None where it loads every driver, and for a GPU named by
+    /// its manifest alone, which its settings name.
+    pub gpu_driver: Option<PathBuf>,
     /// What an arm64 VM boots on; None for an x86-64 VM.
     pub arm64: Option<Arm64Boot>,
     /// The version in the header of the VM's system disk, where it is a qcow2 image
@@ -354,7 +358,7 @@ pub fn invocation(vm: &Vm, ctx: &Ctx) -> Result<Invocation> {
     if library && c.profile.gpu_choice(ctx.host) {
         let dri_prime = c.gpu.dri_prime()?;
         if let Some((vendor, device)) = c.gpu.selected()? {
-            // The GPU first, every other GPU and driver kept: Mesa's device-select layer reads
+            // The GPU first, its driver's other GPUs kept: Mesa's device-select layer reads
             // MESA_VK_DEVICE_SELECT, the loader VK_LOADER_DEVICE_SELECT (crate::gpu). A GPU
             // whose IDs another GPU of the host has is named by its address instead, below:
             // the library reads MESA_VK_DEVICE_SELECT before DRI_PRIME, and its IDs would name
@@ -369,6 +373,12 @@ pub fn invocation(vm: &Vm, ctx: &Ctx) -> Result<Invocation> {
                 "VK_LOADER_DEVICE_SELECT".into(),
                 format!("{vendor:#06x}:{device:#06x}"),
             ));
+            // Its driver alone, where the start found that manifest to reach it.
+            if let Some(f) = &ctx.gpu_driver {
+                let f = f.to_string_lossy().into_owned();
+                env.push(("VK_DRIVER_FILES".into(), f.clone()));
+                env.push(("VK_ICD_FILENAMES".into(), f));
+            }
         } else if let Some(f) = &c.gpu.driver_file {
             // The loader reads VK_DRIVER_FILES; loaders before 1.3.207 read VK_ICD_FILENAMES.
             let f = f.to_string_lossy().into_owned();
@@ -1277,6 +1287,7 @@ pub(crate) mod tests {
             screen: true,
             headless: false,
             graphics_rom: "/d/firmware/ReimsGraphics-0123456789abcdef.rom".into(),
+            gpu_driver: None,
             arm64: None,
             disk_qcow2_version: Some(3),
             disk_holds_macos: false,
@@ -3304,7 +3315,7 @@ pub(crate) mod tests {
             let env: BTreeMap<_, _> = inv.env.iter().cloned().collect();
             assert_eq!(env["REIMS_VGPU_WINDOW_REFRESH_RATE"], given);
         }
-        // The GPU first, by its IDs, the loader limited to no driver.
+        // The GPU first, by its IDs; the loader limited to no driver where the start found none.
         assert_eq!(env["MESA_VK_DEVICE_SELECT"], "10de:2204");
         assert_eq!(env["VK_LOADER_DEVICE_SELECT"], "0x10de:0x2204");
         for limit in [
@@ -3314,6 +3325,21 @@ pub(crate) mod tests {
         ] {
             assert!(!env.contains_key(limit), "{limit} in {env:?}");
         }
+        // Where it found the GPU's own, the loader loads that one alone, and the IDs still pick
+        // among the driver's GPUs, no other of them hidden.
+        let found = Ctx {
+            gpu_driver: Some("/icd/nvidia.json".into()),
+            ..ctx(linux())
+        };
+        let alone: BTreeMap<_, _> = (invocation(&vm, &found).unwrap().env.into_iter()).collect();
+        assert_eq!(alone["VK_DRIVER_FILES"], "/icd/nvidia.json");
+        assert_eq!(alone["VK_ICD_FILENAMES"], "/icd/nvidia.json");
+        assert_eq!(alone["MESA_VK_DEVICE_SELECT"], "10de:2204");
+        assert_eq!(alone["VK_LOADER_DEVICE_SELECT"], "0x10de:0x2204");
+        assert!(
+            !alone.contains_key("VK_LOADER_DEVICE_ID_FILTER"),
+            "{alone:?}"
+        );
         assert!(has(&inv.args, &["-serial", "file:/vms/t/logs/serial.log"]));
         assert!(has(&inv.args, &["-msg", "timestamp=on"]));
         assert!(!inv.unset.contains(&"REIMS_VGPU_LOG".to_string()));

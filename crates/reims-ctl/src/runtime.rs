@@ -1140,7 +1140,21 @@ pub fn refuse_no_backend(vm: &Vm, backends: &[String]) -> Result<()> {
     }
 }
 
+/// What QEMU's command reads of the host for `vm`, with its GPU's driver found while the rest asks
+/// QEMU what it takes, as each runs processes of its own.
 pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
+    std::thread::scope(|s| {
+        let gpu_driver = s.spawn(|| crate::gpu::driver_at_start(vm, host));
+        let ctx = context_but_gpu(vm, host)?;
+        Ok(Ctx {
+            gpu_driver: gpu_driver.join().unwrap_or_default(),
+            ..ctx
+        })
+    })
+}
+
+/// [`context`] with no GPU driver found ([`Ctx::gpu_driver`]).
+fn context_but_gpu(vm: &Vm, host: Host) -> Result<Ctx> {
     let qemu = crate::install::qemu_binary(vm.config.profile)?;
     let backends = crate::install::audio_backends(&qemu);
     let audio_backend = default_audio_backend(vm, &backends);
@@ -1202,6 +1216,7 @@ pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
         screen,
         headless: false,
         graphics_rom: graphics_rom(vm)?,
+        gpu_driver: None,
         arm64,
         disk_qcow2_version: crate::vm::qcow2_version(&vm.disk()),
         disk_holds_macos: disk_holds_macos(vm),
@@ -1398,6 +1413,7 @@ pub fn started_for_print(vm: &Vm, host: Host, headless: bool) -> Result<(Invocat
             screen: crate::host::has_screen(&vm.config.extra_env),
             headless: false,
             graphics_rom: graphics_rom(vm).unwrap_or_else(|_| crate::prebuilt::graphics_rom_path()),
+            gpu_driver: crate::gpu::driver_at_start(vm, host),
             arm64: (vm.config.profile == Profile::VmappleArm64).then(|| qemu::Arm64Boot {
                 ambrosia: crate::ambrosia::path(),
                 bundle: crate::prebuilt::ambrosia_bundle_path(
