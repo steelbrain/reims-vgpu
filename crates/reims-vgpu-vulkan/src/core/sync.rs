@@ -71,9 +71,6 @@ pub(crate) mod test_clock {
             let _ = cv.wait_for(g, Duration::from_millis(1));
             TimedOut(self.reached(deadline))
         }
-        fn wait<T>(&self, cv: &Condvar, g: &mut MutexGuard<'_, T>) {
-            cv.wait(g)
-        }
         fn sleep_until(&self, deadline: Deadline) {
             let mut n = self.now.lock();
             while !match deadline {
@@ -138,9 +135,6 @@ pub(crate) mod test_clock {
             let until = self.awake().saturating_add(rem);
             while self.awake() < until && cv.wait_for(g, Duration::from_millis(1)).timed_out() {}
             TimedOut(deadline.reached(self))
-        }
-        fn wait<T>(&self, cv: &Condvar, g: &mut MutexGuard<'_, T>) {
-            cv.wait(g);
         }
         fn sleep_until(&self, deadline: Deadline) {
             while !deadline.reached(self) {

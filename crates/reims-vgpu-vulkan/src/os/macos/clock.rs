@@ -11,10 +11,7 @@
 //! as libc++'s does: after the wait, `now < deadline ? no_timeout : timeout`, read on the
 //! deadline's own clock, where a host sleep counts.
 
-use std::time::Duration;
-
-use crate::core::platform::os::{Clock, Deadline, MonoTime, TimedOut, WallTime};
-use crate::core::sync::{Condvar, MutexGuard};
+use crate::core::platform::os::{Clock, MonoTime, WallTime};
 
 /// `clockid_t` of `CLOCK_MONOTONIC_RAW` (`<time.h>`): libc++'s `steady_clock` on Apple.
 const CLOCK_MONOTONIC_RAW: libc::clockid_t = 4;
@@ -35,14 +32,6 @@ impl MacClock {
     pub fn new() -> MacClock {
         MacClock
     }
-
-    /// How long until `deadline`, on its own clock; zero once reached.
-    fn remaining(&self, deadline: Deadline) -> Duration {
-        match deadline {
-            Deadline::Mono(t) => t.saturating_duration_since(self.now_mono()),
-            Deadline::Wall(t) => t.saturating_duration_since(self.now_wall()),
-        }
-    }
 }
 
 impl Clock for MacClock {
@@ -57,50 +46,15 @@ impl Clock for MacClock {
         // SAFETY: as above.
         WallTime::from_nanos(unsafe { clock_gettime_nsec_np(CLOCK_REALTIME) })
     }
-
-    /// `std::condition_variable::wait_for` and `wait_until` on `system_clock`. One wait, as
-    /// libc++'s is: a notify or a spurious wakeup ends it; the answer is whether the deadline has
-    /// passed afterwards. A deadline already reached answers timeout without releasing the lock:
-    /// libc++'s `wait_until` returns `timeout` when `__t <= _Clock::now()` and `wait_for` when
-    /// `__d <= 0`, before any `pthread_cond_timedwait`
-    /// (`<__condition_variable/condition_variable.h>:120-123` Xcode 26.6 SDK).
-    fn wait_until<T>(
-        &self,
-        cv: &Condvar,
-        g: &mut MutexGuard<'_, T>,
-        deadline: Deadline,
-    ) -> TimedOut {
-        let d = self.remaining(deadline);
-        if d.is_zero() {
-            return TimedOut(true);
-        }
-        let _ = cv.wait_for(g, d);
-        TimedOut(deadline.reached(self))
-    }
-
-    /// `std::condition_variable::wait` (one wait; the caller loops).
-    fn wait<T>(&self, cv: &Condvar, g: &mut MutexGuard<'_, T>) {
-        cv.wait(g);
-    }
-
-    /// Sleeps until `deadline` is reached on its own clock.
-    fn sleep_until(&self, deadline: Deadline) {
-        loop {
-            let d = self.remaining(deadline);
-            if d.is_zero() {
-                return;
-            }
-            std::thread::sleep(d);
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
-
     use super::*;
-    use crate::core::sync::Mutex;
+    use crate::core::platform::os::{Deadline, TimedOut};
+    use crate::core::sync::{Condvar, Mutex};
     use std::sync::Arc;
+    use std::time::Duration;
 
     const MS: Duration = Duration::from_millis(1);
 

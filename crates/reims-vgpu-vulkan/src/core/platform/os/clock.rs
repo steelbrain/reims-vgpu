@@ -80,6 +80,14 @@ impl Deadline {
         }
     }
 
+    /// How long until `clock` reaches this deadline; zero once reached.
+    fn remaining<C: Clock + ?Sized>(self, clock: &C) -> Duration {
+        match self {
+            Deadline::Mono(t) => t.saturating_duration_since(clock.now_mono()),
+            Deadline::Wall(t) => t.saturating_duration_since(clock.now_wall()),
+        }
+    }
+
     /// The same clock, `d` later (saturating).
     pub fn saturating_add(self, d: Duration) -> Deadline {
         match self {
@@ -122,16 +130,42 @@ pub trait Clock: Send + Sync + 'static {
     /// read on the deadline's own clock (`steady_clock::now() - start < d` for `wait_for`,
     /// `Clock::now() < t` for `wait_until`), where the sleep does count: a wait a notify ends after
     /// a host sleep past the deadline answers timeout.
+    ///
+    /// One wait, as libc++'s is: a notify or a spurious wakeup ends it, and the caller loops. A
+    /// deadline already reached answers timeout without releasing the lock: libc++'s `wait_until`
+    /// returns `timeout` when `__t <= _Clock::now()` and `wait_for` when `__d <= 0`, before any
+    /// `pthread_cond_timedwait` (`<__condition_variable/condition_variable.h>:120-123`, Xcode 26.6
+    /// SDK).
     fn wait_until<T>(
         &self,
         cv: &Condvar,
         g: &mut MutexGuard<'_, T>,
         deadline: Deadline,
-    ) -> TimedOut;
-    /// An untimed condvar wait (so a virtual clock can see the waiter).
-    fn wait<T>(&self, cv: &Condvar, g: &mut MutexGuard<'_, T>);
-    /// Sleeps until `deadline`.
-    fn sleep_until(&self, deadline: Deadline);
+    ) -> TimedOut {
+        let d = deadline.remaining(self);
+        if d.is_zero() {
+            return TimedOut(true);
+        }
+        let _ = cv.wait_for(g, d);
+        TimedOut(deadline.reached(self))
+    }
+    /// An untimed condvar wait (so a virtual clock can see the waiter): one wait; the caller
+    /// loops.
+    fn wait<T>(&self, cv: &Condvar, g: &mut MutexGuard<'_, T>) {
+        cv.wait(g);
+    }
+    /// Sleeps until `deadline` is reached on its own clock, through `std::thread::sleep`, which on
+    /// Windows waits on a high-resolution waitable timer of its own (std's Windows `sleep`, read at
+    /// the pinned toolchain), so a short sleep is not held to the system timer's tick.
+    fn sleep_until(&self, deadline: Deadline) {
+        loop {
+            let d = deadline.remaining(self);
+            if d.is_zero() {
+                return;
+            }
+            std::thread::sleep(d);
+        }
+    }
 }
 
 #[cfg(test)]

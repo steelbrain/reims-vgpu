@@ -10,14 +10,11 @@
 //! wait, `now < deadline ? no_timeout : timeout`, read on the deadline's own clock, where a host
 //! sleep counts.
 
-use std::time::Duration;
-
 use windows_sys::Win32::Foundation::FILETIME;
 use windows_sys::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
 use windows_sys::Win32::System::WindowsProgramming::QueryInterruptTimePrecise;
 
-use crate::core::platform::os::{Clock, Deadline, MonoTime, TimedOut, WallTime};
-use crate::core::sync::{Condvar, MutexGuard};
+use crate::core::platform::os::{Clock, MonoTime, WallTime};
 
 /// 100 ns units from 1601-01-01 to the Unix epoch, 1970-01-01.
 const UNIX_EPOCH_IN_FILETIME: u64 = 116_444_736_000_000_000;
@@ -53,14 +50,6 @@ impl WindowsClock {
     pub fn new() -> WindowsClock {
         WindowsClock
     }
-
-    /// How long until `deadline`, on its own clock; zero once reached.
-    fn remaining(&self, deadline: Deadline) -> Duration {
-        match deadline {
-            Deadline::Mono(t) => t.saturating_duration_since(self.now_mono()),
-            Deadline::Wall(t) => t.saturating_duration_since(self.now_wall()),
-        }
-    }
 }
 
 impl Clock for WindowsClock {
@@ -73,47 +62,15 @@ impl Clock for WindowsClock {
     fn now_wall(&self) -> WallTime {
         WallTime::from_nanos(system_nanos())
     }
-
-    /// One wait, as libc++'s is on macOS: a notify or a spurious wakeup ends it; the answer is
-    /// whether the deadline has passed afterwards. A deadline already reached answers timeout
-    /// without releasing the lock.
-    fn wait_until<T>(
-        &self,
-        cv: &Condvar,
-        g: &mut MutexGuard<'_, T>,
-        deadline: Deadline,
-    ) -> TimedOut {
-        let d = self.remaining(deadline);
-        if d.is_zero() {
-            return TimedOut(true);
-        }
-        let _ = cv.wait_for(g, d);
-        TimedOut(deadline.reached(self))
-    }
-
-    /// One untimed wait; the caller loops.
-    fn wait<T>(&self, cv: &Condvar, g: &mut MutexGuard<'_, T>) {
-        cv.wait(g);
-    }
-
-    /// Sleeps until `deadline` is reached on its own clock, through `std::thread::sleep`, which on
-    /// Windows waits on a high-resolution waitable timer of its own (std's Windows `sleep`, read at
-    /// the pinned toolchain), so a short sleep is not held to the system timer's tick.
-    fn sleep_until(&self, deadline: Deadline) {
-        loop {
-            let d = self.remaining(deadline);
-            if d.is_zero() {
-                return;
-            }
-            std::thread::sleep(d);
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
-    use crate::core::sync::Mutex;
+    use crate::core::platform::os::{Deadline, TimedOut};
+    use crate::core::sync::{Condvar, Mutex};
 
     const MS: Duration = Duration::from_millis(1);
 
