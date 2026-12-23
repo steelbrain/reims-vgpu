@@ -2288,10 +2288,11 @@ only where no negotiation can carry it.
   (`RGFX_VT_STATUS_MALFORMED`). For one it cannot read from a guest that took
   it, it first sends a `rels` of the nonzero lends the message's struct names,
   so the kext, which holds each lend of a message it posted until a `rels`
-  names it, gets them back. The arm64e kext publishes the service only where
-  the caps list a decoder; the x86-64 kext and the firmware drivers do not take
-  the bit. The host offers it where its video arm lands VideoToolbox's decodes
-  in the guest's surfaces.
+  names it, gets them back. The host offers it where it lists the guest a
+  decoder: to an arm64 guest where its video arm lands VideoToolbox's decodes in
+  the guest's surfaces, to an x86-64 guest never (`vt_lists`). Both kexts take
+  it where it is offered, and publish the service only then; the firmware
+  drivers do not take it.
 - Bit 53, `UPLOADS_WRITTEN`: the buffer waits at the gate for no range message
   on ring 0. A record of an object that is no Managed buffer, or of bytes past
   one, is dropped (logged once), as a range message the host refuses is, and
