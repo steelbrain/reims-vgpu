@@ -1567,7 +1567,19 @@ fn support(profile: Profile, max_width: u32, max_height: u32) -> EncoderSupport 
 fn hevc_main_422_10_is_listed_where_the_gpu_repacks_its_frames() {
     use reims_vgpu_vulkan::core::testkit::FakePlatform;
 
-    use super::super::{DisplayAt, GpuCopies, fill, repacked_profiles};
+    use super::super::{DisplayAt, GpuCopier, GpuCopies, GpuFiller, fill, repacked_profiles};
+
+    /// The copies of a device that makes no filler.
+    struct NoFiller;
+    impl GpuCopies<FakePlatform> for NoFiller {
+        fn copier(&self) -> Result<Box<dyn GpuCopier<FakePlatform>>, String> {
+            Err("no copier".to_owned())
+        }
+
+        fn filler(&self) -> Result<Box<dyn GpuFiller<FakePlatform>>, String> {
+            Err("no filler".to_owned())
+        }
+    }
 
     let platform = FakePlatform::new();
     let runtime: Arc<dyn reims_vgpu_video::core::runtime::Runtime> = Arc::new(StdRuntime);
@@ -1582,9 +1594,8 @@ fn hevc_main_422_10_is_listed_where_the_gpu_repacks_its_frames() {
     let at = DisplayAt::Node(std::path::Path::new("/dev/dri/renderD128"));
     let profiles =
         |listed: Arc<[EncoderSupport]>| -> Vec<_> { listed.iter().map(|s| s.profile).collect() };
-    let copies: &dyn GpuCopies<FakePlatform> = &fills;
     assert_eq!(
-        profiles(repacked_profiles(Arc::clone(&encoders), Some(copies), &at)),
+        profiles(repacked_profiles(Arc::clone(&encoders), &fills, &at)),
         [
             Profile::HevcMain,
             Profile::HevcMain42210,
@@ -1592,7 +1603,7 @@ fn hevc_main_422_10_is_listed_where_the_gpu_repacks_its_frames() {
         ]
     );
     assert_eq!(
-        profiles(repacked_profiles::<FakePlatform>(encoders, None, &at)),
+        profiles(repacked_profiles(encoders, &NoFiller, &at)),
         [Profile::HevcMain, Profile::HevcMain10]
     );
 }

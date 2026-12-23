@@ -296,7 +296,7 @@ pub(crate) fn open_on_rt(
         device.facts().registry_id,
         DisplayAt::Node(&node),
         runtime,
-        Some(copies),
+        copies,
         checks,
         true,
     )
@@ -323,7 +323,7 @@ pub(crate) fn open_on_rt(
         device.facts().registry_id,
         DisplayAt::Adapter(luid, std::marker::PhantomData),
         runtime,
-        Some(copies),
+        copies,
         None,
         false,
     )
@@ -333,9 +333,9 @@ pub(crate) fn open_on_rt(
 type RtDevice = reims_vgpu_vulkan::rt_platform::RtObj<reims_vgpu_vulkan::rt_platform::RtDevice>;
 
 /// The VA-API video of `device`'s GPU, on its render node `at` (on Windows its adapter), its
-/// decoders' threads and waits on `runtime`, its pictures copied by the GPU through `copies` where
-/// given, the driver's check of decodes into device caches kept in `checks` where given, and the
-/// driver's encoders answered where `encodes`, as where the platform reads their sources for them
+/// decoders' threads and waits on `runtime`, its pictures copied by the GPU through `copies`, the
+/// driver's check of decodes into device caches kept in `checks` where given, and the driver's
+/// encoders answered where `encodes`, as where the platform reads their sources for them
 /// (`encode`'s module doc); one per device while it lives, by `registry_id`. `None`, logged at
 /// `info` with why, where libva does not load, the node opens no display, or the driver decodes
 /// neither H.264 nor HEVC (and, where `encodes`, encodes neither).
@@ -344,7 +344,7 @@ pub(crate) fn open<P: Platform>(
     registry_id: u64,
     at: DisplayAt<'_>,
     runtime: Arc<dyn Runtime>,
-    copies: Option<Arc<dyn GpuCopies<P>>>,
+    copies: Arc<dyn GpuCopies<P>>,
     checks: Option<PathBuf>,
     encodes: bool,
 ) -> Option<Arc<dyn GraphicsVideo<P>>> {
@@ -372,7 +372,7 @@ struct VaapiVideo<P: Platform> {
     /// The imports of the outputs' memory, which the sessions share.
     imports: Arc<GuestWrites>,
     /// What makes each session's GPU copies of its pictures (the module doc's second way).
-    copies: Option<Arc<dyn GpuCopies<P>>>,
+    copies: Arc<dyn GpuCopies<P>>,
     /// What writes pictures into device caches through their memory, where the platform makes
     /// caches of dma-bufs and the driver's checks passed anything (`cache_writes`, on Unix): made
     /// at its first ask ([`Self::targets`]), as it takes GPU memory, which a graphics device made
@@ -399,7 +399,7 @@ impl<P: Platform> VaapiVideo<P> {
         device: &P::Device,
         at: &DisplayAt<'_>,
         runtime: Arc<dyn Runtime>,
-        copies: Option<Arc<dyn GpuCopies<P>>>,
+        copies: Arc<dyn GpuCopies<P>>,
         checks: Option<&Path>,
         encodes: bool,
     ) -> Result<Self, String> {
@@ -415,7 +415,7 @@ impl<P: Platform> VaapiVideo<P> {
             );
             Arc::new([])
         };
-        let encoders = repacked_profiles(encoders, copies.as_deref(), at);
+        let encoders = repacked_profiles(encoders, &*copies, at);
         let mut caps = caps_of(&capabilities);
         caps.extend(encode::encode_caps_of(&encoders, &capabilities));
         let decoders = [
@@ -510,12 +510,10 @@ impl<P: Platform> VaapiVideo<P> {
         targets.clone()
     }
 
-    /// A session's GPU copier; `Err` with why where the video makes none or the device refuses
-    /// it, which the session's CPU copies log.
+    /// A session's GPU copier; `Err` with why where the device refuses it, which the session's CPU
+    /// copies log.
     fn copier(&self) -> SessionCopier<P> {
-        let copies = (self.copies.as_ref()).ok_or("the platform makes no GPU copies")?;
-        let copier = copies.copier()?;
-        Ok(Arc::new(Mutex::new(copier)))
+        Ok(Arc::new(Mutex::new(self.copies.copier()?)))
     }
 }
 
@@ -538,24 +536,20 @@ impl<P: Platform> GraphicsVideo<P> for VaapiVideo<P> {
     /// The draws the platform's GPU copies make (`GpuCopies::plane_draws`).
     #[cfg(windows)]
     fn plane_draws(&self) -> Option<Arc<reims_vgpu_video::vaapi::PlaneDraw>> {
-        self.copies.as_ref()?.plane_draws()
+        self.copies.plane_draws()
     }
 
     fn session(&self, codec: u32, direction: u32) -> Option<Arc<dyn GraphicsVideoSession<P>>> {
         let entry = (self.caps.iter()).find(|c| c.codec == codec && c.direction == direction)?;
         if direction == RGFX_VIDEO_ENCODE {
             let caps = encode::encode_caps(entry, &self.encoders);
-            let filler = match self.copies.as_ref() {
-                Some(copies) => copies.filler(),
-                None => Err("the platform makes no GPU copies".to_owned()),
-            };
             let encoder = encode::VaEncoder::new(
                 &self.display,
                 codec,
                 Arc::clone(&self.encoders),
                 entry,
                 &caps,
-                filler,
+                self.copies.filler(),
             );
             let clock = Arc::clone(self.display.runtime());
             let session =
@@ -612,10 +606,7 @@ impl<P: Platform> GraphicsVideo<P> for VaapiVideo<P> {
         &self,
         config: &EncoderConfig,
     ) -> Result<Box<dyn GuestEncoder<P>>, VideoError> {
-        let filler = match self.copies.as_ref() {
-            Some(copies) => copies.filler(),
-            None => Err("the platform makes no GPU copies".to_owned()),
-        };
+        let filler = self.copies.filler();
         let encoder = encode::VaGuestEncoder::new(&self.display, &self.encoders, config, filler)?;
         Ok(Box::new(encoder))
     }
@@ -655,9 +646,7 @@ impl<P: Platform> GraphicsVideo<P> for VaapiVideo<P> {
             next_id: 0,
             imports: Arc::clone(&self.imports),
             #[cfg(unix)]
-            copier: (self.copies.as_ref())
-                .ok_or_else(|| "the platform makes no GPU copies".to_owned())
-                .and_then(|copies| copies.copier()),
+            copier: self.copies.copier(),
             #[cfg(unix)]
             gathers: xyuv::route(&self.writes_imports, &self.gathers, self.display.runtime()),
             #[cfg(windows)]
@@ -2150,17 +2139,16 @@ impl<P: Platform> HostPicture<P> for VaPicture<P> {
 /// encoder's Y210 input alone (`fill`), and never by the CPU.
 fn repacked_profiles<P: Platform>(
     encoders: Arc<[EncoderSupport]>,
-    copies: Option<&dyn GpuCopies<P>>,
+    copies: &dyn GpuCopies<P>,
     at: &DisplayAt<'_>,
 ) -> Arc<[EncoderSupport]> {
     let repacked = |s: &EncoderSupport| s.profile.input_format() == InputFormat::P210;
     if !encoders.iter().any(repacked) {
         return encoders;
     }
-    let why = match copies.map(|c| c.filler()) {
-        Some(Ok(_)) => return encoders,
-        Some(Err(why)) => why,
-        None => "the platform writes no encoder's inputs".to_owned(),
+    let why = match copies.filler() {
+        Ok(_) => return encoders,
+        Err(why) => why,
     };
     log::info!(
         "hardware video: {NAME} at {at}: HEVC Main 4:2:2 10 encode not answered: its frames reach \
