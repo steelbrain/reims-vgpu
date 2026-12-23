@@ -362,16 +362,16 @@ fn cap_apple_families(identity: &mut IdentityCaps, wired: &[Piece]) {
 /// by the same answer (docs/graphics-kext/design.md, Decided 4).
 ///
 /// `minimumLinearTextureAlignmentForPixelFormat:` and the SPI `linearTextureAlignmentBytes` and
-/// `deviceLinearTextureAlignmentBytes` are the platform's too, but for an x86-64 guest at least
-/// the line the host's GPU writes back ([`lane_linear_alignment`]), as each Mac answers its own
-/// GPU's (256 bytes on an AMD Radeon Pro 5300M and an Intel UHD 630, 16 on an Apple M3 Max, macOS
-/// 26.7.1). The platform's is the alignment of a texture's offset and rows in a buffer at which the host GPU's linear
-/// images hold it in place (`Device::minimum_linear_texture_alignment` of the runtime, which reads
-/// the rows of the driver's own linear images of the format, made to be read, rendered to and
-/// written by shaders: the smallest power of two, from the texel's bytes on, that rounds a row to
-/// the image's: 256 on RADV and 128 on NVIDIA's driver, read from its records on the hosts,
-/// 2026-11-12; the texel's own bytes, 1 to 16, on ANV, which rounds a row to nothing more). The
-/// selector answers each format's own, as the format answers carry it
+/// `deviceLinearTextureAlignmentBytes` are the platform's too, but for an x86-64 guest at least the
+/// line the host's GPU writes back ([`lane_linear_alignment`]), as each Mac answers its own GPU's
+/// (256 bytes on an AMD Radeon Pro 5300M and an Intel UHD 630, 16 on an Apple M3 Max, macOS
+/// 26.7.1). The platform's is the alignment of a texture's offset and rows in a buffer at which the
+/// host GPU's linear images hold it in place (`Device::minimum_linear_texture_alignment` of the
+/// runtime, which reads the rows of the driver's own linear images of the format, made to be read,
+/// rendered to and written by shaders: the smallest power of two, from the texel's bytes on, that
+/// rounds a row to the image's: 256 on RADV and 128 on NVIDIA's driver, read from its records on
+/// the hosts, 2026-11-12; the texel's own bytes, 1 to 16, on ANV, which rounds a row to nothing
+/// more). The selector answers each format's own, as the format answers carry it
 /// ([`RgfxFormatAnswers::linear_alignment`]), and the SPI ones the largest of the formats a buffer
 /// backs. The Macs measured answer one value for every format, but a host GPU may ask more of
 /// larger texels: a Radeon RX 550 answers 256 bytes for texels of 1 to 4 bytes, 512 for 8 and 1024
@@ -1313,11 +1313,10 @@ mod tests {
             let spi = [info.limits[0], info.limits[3]];
             (formats, spi, info.min_linear_alignment_bgra8)
         };
-        assert_eq!(
-            answers(GuestArch::X86_64),
-            ([64, 64, 256, 0], [64, 64], 16)
-        );
-        assert_eq!(answers(GuestArch::Arm64), ([1, 16, 256, 0], [16, 16], 16));
+        let whole_lines = ([64, 64, 256, 0], [64, 64], 16);
+        assert_eq!(answers(GuestArch::X86_64), whole_lines);
+        let drivers_own = ([1, 16, 256, 0], [16, 16], 16);
+        assert_eq!(answers(GuestArch::Arm64), drivers_own);
     }
 
     /// On a GPU that shares the CPU's memory the working set is three quarters of the guest's RAM
