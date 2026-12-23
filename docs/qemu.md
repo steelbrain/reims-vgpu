@@ -4828,13 +4828,16 @@ lacks the patch.
   no count that counted is printed under the verdict as a `check-boot:
   finding:` line, not a failure. Where the host's log has no count of its
   caches, which it logs only once one is made, no count line is not
-  applicable, and the line says so. `ax-matrix`: the boot's log has no `not able to set accessibility
-  matrix` line from WindowServer. `icc`: the boot's log has no `Failed to
+  applicable, and the line says so. A count of the host's or the kext's in a
+  form the script does not know fails, as does a host's log that names neither
+  the caches' budget nor a count of them. `ax-matrix`: the boot's log has no
+  `not able to set accessibility matrix` line from WindowServer. `icc`: the boot's log has no `Failed to
   set ICC curve` line and at most one `Failed to set ICC matrix`, a layer's
   `XYZ2Blend` that came a swap before its `Src2XYZ` (14.6.1's login, not at
   every boot; ReimsGraphics' `set_block`, RgfxMobileICC.hpp). The cursor's
-  layer 1 logs none where the host converts the cursor (`CURSOR_COLOR`); the
-  read counts only where the log printed its header. `amfi-refuse`: last of
+  layer 1 logs none where the host converts the cursor (`CURSOR_COLOR`); this
+  read, `ax-matrix`'s and `amfi-map`'s count only where the log printed its
+  header. `amfi-refuse`: last of
   the guest's checks before the power-off, a copy of `/usr/bin/true` signed
   ad hoc with `com.apple.rootless.install`
   is killed by AMFI (exit 137), its refusal passing through RgfxGate's
@@ -4857,7 +4860,9 @@ lacks the patch.
   on 2026-11-11 (14.6.1, 15.6.1, 26.6.2, 27.0.1 and 27.2.1): the commonest
   colour on 3.7% to 21.0% of the screen, and 240,414 to 404,446 distinct
   colours.
-  `no-fatal`: no `reims-vgpu: fatal` line in QEMU's log or the serial log. A reading in the guest that printed nothing fails its check as
+  `no-fatal`: no `reims-vgpu: fatal` line in QEMU's log or the serial log and
+  no `(rt-device-lost)`, the host GPU's loss, in a QEMU's log that has lines of
+  the library's. A reading in the guest that printed nothing fails its check as
   unread (a desktop poll that never answered is no desktop), and under TCG
   each command in the guest, each SSH login the boot waits on, and the wait
   for the desktop have 5 times their HVF limits.

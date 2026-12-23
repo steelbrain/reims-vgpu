@@ -64,7 +64,7 @@
 #              shown: it waits up to 60 s for that (-v 60), as under TCG the guest's post-login
 #              launches can hold a new window back for seconds (docs/lessons.md), and visible_s on
 #              its line is the wait. It passes on OK, frames presented, and at most a tenth dropped
-#              or unanswered. Under TCG it passes on OK,
+#              or unanswered; a line without one of those counts fails. Under TCG it passes on OK,
 #              frames presented and at most 3 unanswered; its drops and rates are printed but not
 #              judged, as the emulated CPU sets the rate WindowServer composites at, and pacing is
 #              judged under HVF and KVM only. Beside the probe's line, the host's count of display flips
@@ -95,7 +95,8 @@
 #              reads the mappings without task_for_pid, so SIP allows it), by the bundle's path
 #              or, where RgfxGate placed the tree under /System and linked it from GPUBundles,
 #              by the placed path, which is the one Metal maps; and this boot's log has no AMFI
-#              or library-validation denial naming reims-graphics.
+#              or library-validation denial naming reims-graphics. A log whose header line did not
+#              come back was not read, here and in ax-matrix and icc, and fails as unread.
 #   page-count the kext's count of a surface's pages (mach_vm_region over kernel_map, and
 #              inside IOKit's pageable maps by IOIteratePageableMaps) did not take the guest
 #              down: read after the Metal work, its kern.bootsessionuuid is the one it had at
@@ -107,7 +108,10 @@
 #              line while caches were made, or no count that counted is printed as a finding
 #              under the verdict, not a failure. Where the host's log has no count of its
 #              caches, which it logs only once one is made, the kext's lack of a count line is
-#              not applicable, and the detail says so.
+#              not applicable, and the detail says so. A count of the host's or the kext's in a
+#              form the script does not know fails, and so does a host's log that names neither
+#              the caches' budget, which it logs as the device starts, nor a count of them, and a
+#              kernel's message buffer with no line of our kexts.
 #   ax-matrix  WindowServer set the display's accessibility matrix: this boot's log has no "not able
 #              to set accessibility matrix" line (ReimsGraphics' colour filter, its set_parameter).
 #   icc        WindowServer's ICC chain took (ReimsGraphics' set_block, RgfxMobileICC.hpp): this
@@ -141,7 +145,9 @@
 #              them): the commonest colour on 3.7% to 21.0% of the screen and 240414 to 404446
 #              distinct colours; the 48 of 27.0.1, 3.7% to 5.0% and 395116 to 404446. An
 #              all-black frame has one colour on all of it.
-#   no-fatal   no `reims-vgpu: fatal` line in QEMU's log or the serial log.
+#   no-fatal   no `reims-vgpu: fatal` line in QEMU's log or the serial log, and no line in QEMU's log
+#              that the host's GPU was lost (rt-device-lost), after which every command buffer fails
+#              and the guest runs on; a QEMU's log with no line of the library's fails as unread.
 #
 # OUT keeps serial.log, qemu.log, screen.png (QMP's screendump of the display at the end, before
 # the guest's power-off), guest.log (what the guest's commands printed, Graft's state on the
@@ -436,6 +442,62 @@ G() {
   return "$rc"
 }
 
+# The guest's log of this boot that holds TEXT, as lines grep's PATTERN matches (-i -E), then
+# "check-boot-read N": N is the log's header lines, 1 where the log was read and 0 where it was not.
+# /usr/bin/log is named by its path: the guest user's shell is zsh, whose `log` builtin takes the
+# name over ssh and fails on these arguments, so a bare `log show` reads no line.
+#   guest_log SECONDS TEXT PATTERN
+guest_log() {
+  G "$1" "/usr/bin/log show --last boot --style compact --predicate 'eventMessage CONTAINS \"$2\"' 2>/dev/null > /tmp/check-boot-log; grep -i -E '$3' /tmp/check-boot-log; echo \"check-boot-read \$(grep -c '^Timestamp' /tmp/check-boot-log)\""
+}
+# The lines of guest_log's answer; fails where it does not say that the log was read.
+log_lines() {
+  [[ ${1##*$'\n'} =~ ^check-boot-read\ [1-9][0-9]*$ ]] || return 1
+  grep -v '^check-boot-read ' <<< "$1"
+  return 0
+}
+
+# What LOG, QEMU's log, says of the host's IOSurface device caches: its last count of them, "MADE
+# DEFERRED CARRYING REFUSED"; "none" where it gives their budget alone, as a host that made no
+# cache does; else "unknown: LINE", its first line on them in a form not known here, or "unknown:
+# no line on them". The debug lines of copies so far name the caches too, and are passed over.
+caches_count() {
+  perl -ne '
+    next if /copies so far: / || !/IOSurface device caches: (.*)/;
+    my $l = $1;
+    if ($l =~ /^\d+ MiB at most, /) { $budget = 1 }
+    elsif ($l =~ /^(\d+) made; .*; (\d+) deferred \((\d+) carrying pages\), (\d+) refused[,;]/) { $c = "$1 $2 $3 $4" }
+    else { $u //= substr $l, 0, 160 }
+    END { print defined $u ? "unknown: $u" : $c // ($budget ? "none" : "unknown: no line on them"), "\n" }' "$1"
+}
+# The kext's count lines among LINES: "COUNTED NOT_COUNTED UNKNOWN", the last those of its counts
+# that say neither.
+kext_counts() {
+  perl -e 'my ($c, $n, $u) = (0, 0, 0);
+    for (split /\n/, $ARGV[0]) {
+      next unless /counting an IOSurface/;
+      if (/: counted,/) { $c++ } elsif (/: not counted,/) { $n++ } else { $u++ }
+    }
+    print "$c $n $u\n"' "$1"
+}
+# Whether LINE, present_probe's, passes metal-app (TCG 1 or 0, the accelerator): its three counts
+# there, frames presented, and at most a tenth lost, a loss being a drop or an answer still missing
+# beyond the last 3. Under TCG: frames presented and at most 3 answers missing; drops are not judged.
+probe_passes() {
+  [[ $1 == "present_probe: OK "* ]] && perl -e '
+    my ($line, $tcg) = @ARGV;
+    my %k = map { /^(\w+)=([-0-9.]+)$/ ? ($1, $2) : () } split " ", $line;
+    my ($p, $u, $d) = @k{qw(presented unanswered dropped)};
+    exit 1 if grep { !defined } $p, $u, $d;
+    exit !($p > 0 && $u <= 3) if $tcg;
+    my $l = $d + ($u > 3 ? $u - 3 : 0);
+    exit !($p > 0 && $l <= 0.1 * ($p + $l))' "$1" "$2"
+}
+# How many lines of the library's LOG, QEMU's log, has: `<time> reims-vgpu <LEVEL> <target>: ...`.
+library_lines() {
+  grep -a -c -E '(^| )reims-vgpu [A-Z]+ reims_vgpu' "$1"
+}
+
 qpid=
 stop_qemu() {
   [[ -n $qpid ]] || return 0
@@ -599,10 +661,13 @@ if [[ -n $ssh_s ]]; then
   if shown=$(G 120 kmutil showloaded); then
     loaded=$(echo "$shown" | grep -o -E 'ai\.aneesiqbal\.[A-Za-z.]+' | sort -u | tr '\n' ' ')
     missing=
-    for id in $(python3 -I -B "$here/tools/stage-config.py" --identifiers); do
+    ids=$(python3 -I -B "$here/tools/stage-config.py" --identifiers) || ids=
+    for id in $ids; do
       [[ " $loaded " == *" $id "* ]] || missing+="$id "
     done
-    if [[ -z $missing ]]; then
+    if [[ -z $ids ]]; then
+      verdict kexts FAIL "unread: stage-config.py named no kext to look for; loaded of ours: ${loaded:-none}"
+    elif [[ -z $missing ]]; then
       verdict kexts PASS "loaded: ${loaded% }"
     else
       added=$(serial | grep -a -m1 -E '^ambrosia: configuration: ' | grep -o -E '[0-9]+ kexts')
@@ -675,16 +740,7 @@ if [[ -n $ssh_s ]]; then
     flips=$(tail -n +"$((q0 + 1))" "$out/qemu.log" | grep -c -E 'the display shows IOSurface [1-9]') secs=$((SECONDS - probe_t0))
     ws_say="WindowServer: $flips display flips in the probe's ${secs} s call ($(perl -e 'printf "%.1f", $ARGV[0] / ($ARGV[1] || 1)' "$flips" "$secs")/s)"
     [[ -n $p0 ]] && ws_say="$ws_say; host over it: $(host_pressure_say "$p0" "$(host_pressure)" "$secs")"
-    # Frames presented, and at most a tenth lost, a
-    # loss being a drop or an answer still missing beyond the last 3. Under TCG: frames
-    # presented and at most 3 answers missing; drops are not judged.
-    if [[ $probe == "present_probe: OK "* ]] && perl -e '
-        my ($line, $tcg) = @ARGV;
-        my %k = map { /^(\w+)=([-0-9.]+)$/ ? ($1, $2) : () } split " ", $line;
-        my ($p, $u) = ($k{presented} // 0, $k{unanswered} // 0);
-        exit !($p > 0 && $u <= 3) if $tcg;
-        my $l = ($k{dropped} // 0) + ($u > 3 ? $u - 3 : 0);
-        exit !($p > 0 && $l <= 0.1 * ($p + $l))' "$probe" "$tcg"; then
+    if probe_passes "$probe" "$tcg"; then
       verdict metal-app PASS "${probe#present_probe: }; $ws_say"
     elif [[ -n $cover_say ]]; then
       verdict metal-app FAIL "unread: $cover_say; ${probe:-present_probe printed no result line}; $ws_say"
@@ -738,18 +794,13 @@ if [[ -n $ssh_s ]]; then
   fi
   ws_was=
   [[ -n $ws_pid && -n $ws_now && $ws_now != "$ws_pid" ]] && ws_was=", the desktop's was $ws_pid"
-  # The guest's log is read with /usr/bin/log by its path: the guest user's shell is zsh, whose
-  # `log` builtin takes the name over ssh and fails on these arguments, so a bare `log show`
-  # read no line and the checks below counted 0 of everything.
   # A denial, not AMFI's notes on the bundle's signature: every boot logs that the bundle is ad hoc
   # signed and amfid's "not valid" for it, and WindowServer maps it all the same (measured on
-  # arm64 27.0.1). The lines themselves come back, into guest.log, then a line that says the
-  # log was read.
-  denied=$(G 120 "/usr/bin/log show --last boot --style compact --predicate 'eventMessage CONTAINS \"reims-graphics\"' 2>/dev/null | grep -i -E 'library validation failed|rejecting|denying|denied'; echo check-boot-read")
+  # arm64 27.0.1).
   denied_first=
-  if [[ $denied == *check-boot-read ]]; then
-    denied_first=$(echo "$denied" | grep -v '^check-boot-read$' | head -1)
-    denied=$(echo "$denied" | grep -c -v '^check-boot-read$')
+  if denials=$(log_lines "$(guest_log 120 reims-graphics 'library validation failed|rejecting|denying|denied')"); then
+    denied_first=$(head -1 <<< "$denials")
+    denied=$(grep -c . <<< "$denials")
   else
     denied=
   fi
@@ -782,15 +833,16 @@ if [[ -n $ssh_s ]]; then
   ws_end=$(G 20 'pgrep -x WindowServer | head -1') || ws_end="unread: $(echo "$ws_end" | tail -1)"
 
   # The accessibility matrix, read while this boot is still the last one: WindowServer logs each
-  # time it cannot set it. Then a line that says the log was read: grep's status is 1 for none.
-  ax=$(G 120 "/usr/bin/log show --last boot --style compact --predicate 'eventMessage CONTAINS \"accessibility matrix\"' 2>/dev/null | grep -c 'not able to set accessibility matrix'; echo check-boot-read")
-  ax_n=$(echo "$ax" | head -1)
-  if [[ $ax != *check-boot-read || ! $ax_n =~ ^[0-9]+$ ]]; then
-    verdict ax-matrix FAIL "unread: this boot's log not read in time"
-  elif ((ax_n == 0)); then
-    verdict ax-matrix PASS "no \"not able to set accessibility matrix\" line this boot"
+  # time it cannot set it.
+  if ax=$(log_lines "$(guest_log 120 'accessibility matrix' 'not able to set accessibility matrix')"); then
+    ax_n=$(grep -c . <<< "$ax")
+    if ((ax_n == 0)); then
+      verdict ax-matrix PASS "no \"not able to set accessibility matrix\" line this boot"
+    else
+      verdict ax-matrix FAIL "$ax_n \"not able to set accessibility matrix\" lines this boot"
+    fi
   else
-    verdict ax-matrix FAIL "$ax_n \"not able to set accessibility matrix\" lines this boot"
+    verdict ax-matrix FAIL "unread: this boot's log not read in time"
   fi
 
   # The ICC chain, read so too: WindowServer logs each block of its colour spaces it cannot set.
@@ -936,6 +988,7 @@ presents=$(grep -c -E 'the display shows IOSurface [1-9]' "$out/qemu.log")
 fatal_q=$(grep -c 'reims-vgpu: fatal' "$out/qemu.log")
 fatal_s=$(grep -a -c 'reims-vgpu: fatal' "$out/serial.log" 2> /dev/null)
 fatal_s=${fatal_s:-0}
+lost=$(grep -a -c -F '(rt-device-lost)' "$out/qemu.log")
 if [[ -n $ssh_s ]]; then
   ws=() ok=1
   ws+=("$desk_say"); ((desk_ok)) || ok=0
@@ -951,14 +1004,12 @@ if [[ -n $ssh_s ]]; then
   # lines, read in the guest after its Metal work. The count is told from the caches' budget,
   # which the host logs as the device starts, by its "made;". With no count, or one of none made,
   # no cache was made, and the kext's count lines are not applicable.
-  caches=$(grep -o 'IOSurface device caches: [0-9]* made;.*' "$out/qemu.log" | tail -1)
-  cc=($(echo "$caches" | perl -ne 'my ($m) = /device caches: (\d+) made;/;
-    print "$m $1 $2 $3 $4\n" if defined $m && /; (\d+) deferred \((\d+) carrying pages\), (\d+) refused, (\d+) refused as they might lie in place/'))
-  made=${cc[0]:-0} deferred=${cc[1]:-0}
+  caches=$(caches_count "$out/qemu.log")
+  read -r made deferred carrying refused <<< "$caches"
   none_made=0
-  [[ -z $caches || ${cc[0]:-} == 0 ]] && none_made=1
-  n_counted=$(echo "$kc" | grep -c ': counted,')
-  n_not=$(echo "$kc" | grep -c ': not counted,')
+  [[ $made =~ ^[0-9]+$ ]] || { [[ $made != none ]] || none_made=1; made=0 deferred=0; }
+  [[ $caches != "0 "* ]] || none_made=1
+  read -r n_counted n_not n_other <<< "$(kext_counts "$kc")"
   notes=$(echo "$kc" | grep -o -E 'an IOSurface.s memory (is a [A-Za-z0-9_]+, not a buffer the kernel allocated|could not be mapped to count its pages)' | sort -u | tr '\n' ';' | sed 's/;$//; s/;/; /g')
   pc=() pok=1
   if [[ -z $boot1 ]]; then pc+=("the guest did not answer after its Metal work") pok=0
@@ -968,22 +1019,29 @@ if [[ -n $ssh_s ]]; then
   if ((!panics_read)); then pc+=("the panic reports unread: ${panics:-no answer}") pok=0
   elif [[ -n $panics ]]; then pc+=("panic reports written in this run: $(echo "$panics" | tr '\n' ';' | sed 's/;$//; s/;/, /g')") pok=0
   else pc+=("no panic report in this run"); fi
-  if [[ -n $caches && -n ${cc[0]:-} ]]; then
-    pc+=("host: ${cc[0]} device caches made, ${cc[1]} deferred (${cc[2]} carrying pages), ${cc[3]} refused (${cc[4]} as they might lie in place)")
-  elif [[ -n $caches ]]; then pc+=("host: a device caches line in an unknown form: ${caches:0:160}")
-  else pc+=("host: no device cache made"); fi
-  if ((kc_read && none_made && n_counted + n_not == 0)); then
+  case $caches in
+  [0-9]*) pc+=("host: $made device caches made, $deferred deferred ($carrying carrying pages), $refused refused") ;;
+  none) pc+=("host: no device cache made") ;;
+  *) pc+=("host: its log's count of the device caches is in a form this script does not know: ${caches#unknown: }") pok=0 ;;
+  esac
+  if ((n_other > 0)); then
+    pc+=("kext: $n_other count lines in a form this script does not know: $(grep -m1 'counting an IOSurface' <<< "$kc" | cut -c1-160)") pok=0
+  elif ((kc_read && none_made && n_counted + n_not == 0)); then
     pc+=("kext: no count line, not applicable: the host made no IOSurface device cache ($kc_ours lines of our kexts in dmesg)")
   elif ((kc_read)); then pc+=("kext: $n_counted counts counted, $n_not not counted${notes:+; $notes} ($kc_ours lines of our kexts in dmesg)")
-  else pc+=("kext: its count lines unread, the kernel's message buffer gave no line of our kexts"); fi
+  else pc+=("kext: its count lines unread, the kernel's message buffer gave no line of our kexts") pok=0; fi
   verdict page-count "$( ((pok)) && echo PASS || echo FAIL)" "$(IFS='|'; echo "${pc[*]}" | sed 's/|/; /g')"
   ((made > 0 && deferred == 0)) && findings+=("page-count: zero deferred while the host made $made device caches")
-  ((kc_read && !none_made && n_counted + n_not == 0)) && findings+=("page-count: the kext logged no count of an IOSurface's pages this boot: the count's path did not run")
+  ((kc_read && made > 0 && n_counted + n_not + n_other == 0)) && findings+=("page-count: the kext logged no count of an IOSurface's pages this boot: the count's path did not run")
   ((n_counted == 0 && n_not > 0)) && findings+=("page-count: every count the kext logged was refused ($n_not not counted)")
   [[ -n $notes ]] && findings+=("page-count: the kext refused counts: $notes")
 fi
-if ((fatal_q + fatal_s == 0)); then
-  verdict no-fatal PASS "no 'reims-vgpu: fatal' line in QEMU's log or the serial log"
+lib_lines=$(library_lines "$out/qemu.log")
+if ((${lib_lines:-0} == 0)); then
+  verdict no-fatal FAIL "unread: QEMU's log has no line of the library's: $(tail -1 "$out/qemu.log")"
+elif ((fatal_q + fatal_s == 0)); then
+  if ((lost == 0)); then verdict no-fatal PASS "no 'reims-vgpu: fatal' line in QEMU's log or the serial log, and no lost GPU"
+  else verdict no-fatal FAIL "the host's GPU was lost: $(grep -a -m1 -F '(rt-device-lost)' "$out/qemu.log")"; fi
 else
   verdict no-fatal FAIL "$fatal_q 'reims-vgpu: fatal' lines in QEMU's log, $fatal_s in the serial log: $(grep -m1 'reims-vgpu: fatal' "$out/qemu.log")"
 fi
