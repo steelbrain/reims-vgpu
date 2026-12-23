@@ -106,7 +106,7 @@ impl Fake {
                 let at = v["arguments"]["uri"].as_str();
                 match (at.and_then(|u| u.strip_prefix("unix:")), command) {
                     (Some(at), "migrate") if answer.is_ok() => {
-                        let mut to = crate::os::UnixStream::connect(at).unwrap();
+                        let mut to = crate::os::UnixStream::connect(Path::new(at)).unwrap();
                         to.write_all(MEMORY.as_bytes()).unwrap();
                     }
                     (Some(at), "migrate-incoming") if answer.is_ok() => {
@@ -846,7 +846,7 @@ fn a_full_disk_is_why_a_save_fails() {
     let vm = vm(&env);
     let state = env.root.join("state");
     let mut packing = Packing::start(&vm, &state).unwrap();
-    drop(crate::os::UnixStream::connect(vm.state_socket()).unwrap());
+    drop(crate::os::UnixStream::connect(&vm.state_socket()).unwrap());
     packing.joined().unwrap();
     let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
     packing.thread = Some(std::thread::spawn(|| Err(packed::Unwritten(full).into())));
