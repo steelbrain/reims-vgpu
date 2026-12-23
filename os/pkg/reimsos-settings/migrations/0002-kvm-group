@@ -1,6 +1,6 @@
 #!/bin/bash
 # Migration 2: every person's account in the kvm group, as the installer puts the account it
-# makes since this migration (defaultGroups, reimsos-users.conf). The group owns /dev/udmabuf,
+# makes since this migration (its module reimsos-user). The group owns /dev/udmabuf,
 # through which a VM's memory reaches the GPU without a copy; systemd's rules give that node to
 # the kvm group and to the user at the screen's seat alone, so a VM started over SSH, or once the
 # seat moved, had no access to it. A person's accounts are those useradd makes for people: the

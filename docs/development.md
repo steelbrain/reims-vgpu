@@ -314,10 +314,11 @@ Arch Linux's configuration, `/etc/sway/config`, which reads reimsos-settings'
   at the machine all three without a password (its polkit rules for an active session).
 
 Anyone at the keyboard has the whole machine: an installed Reims OS starts into the user's session
-and asks for no password there, and no password logs in from the network. The installer's users
-page asks for the user's and the computer's names alone, and its step
-`shellprocess@reimsos-no-password` runs reimsos-settings' `/usr/lib/reimsos/reimsos-no-password`
-in the installed system, which sets up:
+and asks for no password there, and no password logs in from the network. The installer asks for
+no name and no password. Its module `reimsos-user`, in place of Calamares's users page, makes the
+user `reims` and names the computer `reims-os`, and its step `shellprocess@reimsos-no-password`
+runs reimsos-settings' `/usr/lib/reimsos/reimsos-no-password` in the installed system, which sets
+up:
 
 - ly, which logs the user in to sway once as it starts (`auto_login_user` and
   `auto_login_session` in `/etc/ly/config.ini`). After a logout it shows its login, which takes

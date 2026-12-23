@@ -1,0 +1,7 @@
+# The installer's step that makes the installed system's user and names the computer (main.py).
+---
+type:       "job"
+name:       "reimsos-user"
+interface:  "python"
+script:     "main.py"
+noconfig:   true

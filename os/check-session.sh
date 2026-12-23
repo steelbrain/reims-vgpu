@@ -3,7 +3,8 @@
 # Checks the session that a login to an installed Reims OS starts: sway with Arch Linux's
 # configuration and reimsos-settings' (/etc/sway/config.d/60-reimsos.conf), on sway's headless
 # backend, drawn on the CPU, with keys typed through a virtual keyboard (wtype); and the
-# system without passwords that the installer makes (reimsos-no-password).
+# user and the system without passwords that the installer makes (its module reimsos-user, and
+# reimsos-no-password).
 #
 #   os/check-session.sh OUT REPO
 #
@@ -22,6 +23,7 @@ mkdir -p "$1"
 [[ -z $(ls -A "$1") ]] || die "$1 is not empty"
 out=$(cd "$1" && pwd -P)
 repo=$(cd "$2" && pwd -P)
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 [[ -f $repo/reimsos.db ]] || die "$repo has no reimsos.db"
 
 pacman-key --init > /dev/null 2>&1
@@ -29,7 +31,7 @@ pacman-key --populate archlinux > /dev/null 2>&1
 printf '%s\n' '[reimsos]' 'SigLevel = Never' "Server = file://$repo" >> /etc/pacman.conf
 # The session's own, as the installer has them (packages@reimsos), then the check's.
 pacman -Syu --noconfirm --needed reimsos-settings reims-vgpu sway swaybg foot wmenu ly openssh sudo ttf-dejavu \
-    grim wtype jq sshpass > "$out/install.log" 2>&1 || { tail -n 20 "$out/install.log"; die "pacman failed"; }
+    grim wtype jq python sshpass > "$out/install.log" 2>&1 || { tail -n 20 "$out/install.log"; die "pacman failed"; }
 
 useradd --create-home --shell /bin/bash check
 run=/run/check-session
@@ -134,7 +136,7 @@ check "Windows+Enter opens a terminal" soon in_front foot
 
 
 as wtype -M logo -k d -m logo
-check "Windows+D opens the list of apps" soon pgrep -u check -x wmenu
+check "Windows+D opens the list of apps" soon pgrep -u check -x wmenu-run
 picture 5-apps
 as wtype -k Escape
 
@@ -156,29 +158,51 @@ done
 
 as swaymsg exit > /dev/null 2>&1 || true
 
+# The user the installer makes (os/profile's module reimsos-user), with its commands run in this
+# container and its files written under $root.
+root=$run/root
+mkdir "$root"
+python3 -I - "$here/profile/airootfs/usr/lib/calamares/modules/reimsos-user/main.py" "$root" << 'EOF'
+import runpy, subprocess, sys, types
+
+stored = {"rootMountPoint": sys.argv[2]}
+lib = types.ModuleType("libcalamares")
+lib.globalstorage = types.SimpleNamespace(value=stored.get, insert=stored.__setitem__)
+lib.utils = types.SimpleNamespace(target_env_call=subprocess.call)
+sys.modules["libcalamares"] = lib
+failed = runpy.run_path(sys.argv[1])["run"]()
+if failed or (stored["username"], stored["hostname"]) != ("reims", "reims-os"):
+    sys.exit("check-session: reimsos-user: {} {}".format(failed, stored))
+EOF
+sudo_asks() { ! runuser -u reims -- sudo -n true 2> /dev/null; }
+check "the installer's user is reims, 1000, and in the kvm and wheel groups" \
+    test "$(id -u reims) $(id -nG reims | tr ' ' '\n' | grep -cxE 'kvm|wheel')" == '1000 2'
+check "root's account is locked" test "$(passwd --status root | cut -d ' ' -f 2)" == L
+check "the computer is reims-os" grep -qx reims-os "$root/etc/hostname"
+check "sudo takes the user's rule" visudo -cqf "$root/etc/sudoers.d/10-installer"
+
 # A system without passwords, as the installer's shellprocess@reimsos-no-password makes one, on
 # ly's and the SSH server's own configurations. The package's install alone made none.
-no_sudo() { ! as sudo -n true 2> /dev/null; }
-check "installed, the package leaves sudo asking" no_sudo
+check "installed, the package leaves sudo asking" sudo_asks
 sed -e 's/^auto_login_session = null$/auto_login_session = sway/' \
-    -e 's/^auto_login_user = null$/auto_login_user = check/' /etc/ly/config.ini > "$run/expected"
+    -e 's/^auto_login_user = null$/auto_login_user = reims/' /etc/ly/config.ini > "$run/expected"
 check "ly's configuration has its two settings, unset" \
     test "$(diff /etc/ly/config.ini "$run/expected" | grep -c '^>')" == 2
 rc=0
-/usr/lib/reimsos/reimsos-no-password check || rc=$?
+/usr/lib/reimsos/reimsos-no-password reims || rc=$?
 check "reimsos-no-password runs" test "$rc" == 0
 check "ly logs the user in to sway, and nothing else of it changes" \
     cmp /etc/ly/config.ini "$run/expected"
 check "the user's password is empty, not locked" \
-    test "$(passwd --status check | cut -d ' ' -f 2)" == NP
-check "sudo asks for none" as sudo -n true
+    test "$(passwd --status reims | cut -d ' ' -f 2)" == NP
+check "sudo asks for none" runuser -u reims -- sudo -n true
 check "sudo takes its configuration" visudo -cq
 ssh-keygen -A > /dev/null
 /usr/bin/sshd -p 2222
 # Whether the SSH server refuses the user with the password $1.
 refused() {
     ! SSHPASS=$1 sshpass -e ssh -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-        -o PreferredAuthentications=none,password,keyboard-interactive check@127.0.0.1 true \
+        -o PreferredAuthentications=none,password,keyboard-interactive reims@127.0.0.1 true \
         2> "$run/ssh.log" && grep -q 'Permission denied' "$run/ssh.log"
 }
 check "the SSH server refuses an empty password" refused ''
