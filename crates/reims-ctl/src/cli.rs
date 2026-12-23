@@ -2348,10 +2348,8 @@ pub fn set_installer(
         .q35
         .as_ref()
         .context("only x86-64 VMs take installer media")?;
-    if let Some(p) = &path
-        && !p.is_file()
-    {
-        bail!("{} does not exist", p.display());
+    if let Some(p) = &path {
+        create::check_installer(p)?;
     }
     // The VM's copy, named again by its path (the TUI shows it so), stays as it is. Any other
     // installer is the user's, though written relative to the VM's directory by hand.

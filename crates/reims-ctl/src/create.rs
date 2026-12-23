@@ -458,9 +458,7 @@ fn create_until(
     // What was given is checked before the slow steps: a download, a disk's copy.
     let mut foreign = None;
     if let Some(DiskSource::Existing { path, mode }) = &spec.disk {
-        if !path.is_file() {
-            bail!("the disk {} does not exist", path.display());
-        }
+        check_disk_file(path)?;
         foreign = foreign_disk(path, *mode, profile)?;
     }
     check_disk_fits(&spec, &dir, foreign.as_ref())?;
@@ -477,10 +475,8 @@ fn create_until(
     if spec.macos.is_some() && spec.installer.is_some() {
         bail!("give macOS to download or an installer, not both");
     }
-    if let Some(i) = &spec.installer
-        && !i.exists()
-    {
-        bail!("the installer {} does not exist", i.display());
+    if let Some(i) = &spec.installer {
+        check_installer(i)?;
     }
     match &spec.opencore {
         Some(oc) => {
@@ -1932,9 +1928,7 @@ fn import_disk(
     progress: &mut dyn FnMut(&str),
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<(PathBuf, ImageFormat)> {
-    if !src.is_file() {
-        bail!("the disk {} does not exist", src.display());
-    }
+    check_disk_file(src)?;
     let src = std::fs::canonicalize(src)?;
     let format = ImageFormat::detect(&src)?;
     Ok(match mode {
@@ -1969,6 +1963,56 @@ fn import_disk(
             (PathBuf::from(name), format)
         }
     })
+}
+
+/// Refuses a disk to give a VM that is no file: a folder, as another program's VM is, or nothing.
+fn check_disk_file(path: &Path) -> Result<()> {
+    if path.is_dir() {
+        bail!(
+            "the disk {} is a folder: give the disk image in it",
+            path.display()
+        );
+    }
+    if !path.is_file() {
+        bail!("the disk {} does not exist", path.display());
+    }
+    Ok(())
+}
+
+/// Refuses an installer to give a VM that no Mac starts from, which the VM would show nothing of:
+/// a folder, as an app is; a package or a zip archive, by its first bytes; and a qcow2 image,
+/// which QEMU reads as the raw image an installer is.
+pub fn check_installer(path: &Path) -> Result<()> {
+    use std::io::Read;
+    let p = path.display();
+    if !path.exists() {
+        bail!("the installer {p} does not exist");
+    }
+    let mut magic = Vec::new();
+    if !path.is_dir() {
+        std::fs::File::open(path)
+            .and_then(|f| f.take(4).read_to_end(&mut magic))
+            .with_context(|| format!("open {p}"))?;
+    }
+    let what = match magic.as_slice() {
+        b"QFI\xfb" => {
+            let img = install::qemu_img(Profile::Q35X86_64).unwrap_or_else(|_| "qemu-img".into());
+            let [img, from] = [&img, path].map(|p| crate::qemu::quote(&p.to_string_lossy()));
+            bail!(
+                "the installer {p} is a qcow2 image, and a VM reads its installer as a raw one: \
+                 `{img} convert -O raw {from} installer.img` makes a raw copy to give instead"
+            );
+        }
+        b"xar!" => "a package",
+        b"PK\x03\x04" => "a zip archive",
+        _ if !path.is_dir() => return Ok(()),
+        _ if path.extension().is_some_and(|e| e == "app") => "an app",
+        _ => "a folder",
+    };
+    bail!(
+        "the installer {p} is {what}, and a VM's is a disk image, such as BaseSystem.dmg: \
+         reims-ctl create NAME --macos tahoe downloads one"
+    );
 }
 
 /// The VM's raw copy of an installer DMG, in its directory.
@@ -3733,6 +3777,67 @@ esac
             d.join("udrw.dmg")
         );
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// What people have in place of an installer's disk image is refused by what it is, with what
+    /// to give instead: the app, a folder, a package, an archive and a qcow2 image. A create does
+    /// so before its download or the making of anything, and calls a folder given as a disk one.
+    #[test]
+    fn an_installer_that_is_no_disk_image_is_refused_by_what_it_is() {
+        let env = crate::testenv::Env::new("create-installer");
+        env.set("REIMS_CTL_UTIL", env.root.join("none").join("reims-util"));
+        let file = |name: &str, bytes: &[u8]| {
+            let p = env.root.join(name);
+            std::fs::write(&p, bytes).unwrap();
+            p
+        };
+        let folder = |name: &str| {
+            let p = env.root.join(name);
+            std::fs::create_dir(&p).unwrap();
+            p
+        };
+        let made = env.root.join("vms/t");
+        let created = |disk, installer| {
+            let mut spec = Spec::new("t");
+            spec.profile = Some(Profile::Q35X86_64);
+            spec.dir = Some(made.clone());
+            spec.disk = Some(disk);
+            spec.installer = installer;
+            let e = create(spec, linux_x86_64(), &mut |_| {}).unwrap_err();
+            assert!(!made.exists());
+            e.to_string()
+        };
+        for (path, what) in [
+            (folder("Install macOS Tahoe.app"), "an app"),
+            (folder("Tahoe"), "a folder"),
+            (file("InstallAssistant.pkg", b"xar!\0\x1c"), "a package"),
+            (file("macOS.zip", b"PK\x03\x04\x14"), "a zip archive"),
+            (file("tahoe.qcow2", b"QFI\xfb\0\0\0\x03"), "a qcow2 image"),
+        ] {
+            let e = created(DiskSource::New { size_mib: 1024 }, Some(path.clone()));
+            let begins = format!("the installer {} is {what}, and a VM", path.display());
+            assert!(e.starts_with(&begins), "{e}");
+            let way = match what {
+                "a qcow2 image" => " convert -O raw ",
+                _ => "--macos tahoe downloads one",
+            };
+            assert!(e.contains(way), "{e}");
+        }
+        for (name, bytes) in [("raw.img", vec![0u8; 4096]), ("short.img", vec![1u8])] {
+            check_installer(&file(name, &bytes)).unwrap();
+        }
+        let bundle = folder("mac.utm");
+        let disk = DiskSource::Existing {
+            path: bundle.clone(),
+            mode: ImportMode::Copy,
+        };
+        assert_eq!(
+            created(disk, None),
+            format!(
+                "the disk {} is a folder: give the disk image in it",
+                bundle.display()
+            )
+        );
     }
 
     #[test]

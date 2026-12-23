@@ -3564,10 +3564,8 @@ fn installer_change(vm: &Vm, f: &Form) -> Result<Option<Option<PathBuf>>> {
         return Ok(None);
     }
     let path = (!t.is_empty()).then(|| paths::absolute(&t));
-    if let Some(p) = &path
-        && !p.is_file()
-    {
-        bail!("installer image: {} does not exist", p.display());
+    if let Some(p) = &path {
+        create::check_installer(p)?;
     }
     Ok(Some(path))
 }
