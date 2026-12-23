@@ -167,8 +167,6 @@ pub enum PartCut {
 pub enum KeptWhole {
     /// An encoder is open.
     OpenEncoder,
-    /// Protection options are set, or an encoder was made under them (`setProtectionOptions:`).
-    ProtectionOptions,
     /// An indirect command buffer's execution, whose commands its commit reads
     /// (`executeCommandsInBuffer:…`, render or compute).
     Execution,
@@ -179,21 +177,17 @@ pub enum KeptWhole {
     /// A block of command predication is open, or a unit's record emptied it (compute
     /// encoders).
     Predication,
-    /// An event is signalled as it is scheduled (`encodeSignalEventScheduled:value:`).
-    ScheduledSignal,
     /// It was committed.
     Committed,
 }
 
 impl KeptWhole {
     /// Every reason, in the order the Vulkan platform asks them.
-    pub const ALL: [KeptWhole; 7] = [
+    pub const ALL: [KeptWhole; 5] = [
         KeptWhole::OpenEncoder,
-        KeptWhole::ProtectionOptions,
         KeptWhole::Execution,
         KeptWhole::Progress,
         KeptWhole::Predication,
-        KeptWhole::ScheduledSignal,
         KeptWhole::Committed,
     ];
 
@@ -201,11 +195,9 @@ impl KeptWhole {
     pub fn code(self) -> &'static str {
         match self {
             KeptWhole::OpenEncoder => "open-encoder",
-            KeptWhole::ProtectionOptions => "protection-options",
             KeptWhole::Execution => "execution",
             KeptWhole::Progress => "progress",
             KeptWhole::Predication => "predication",
-            KeptWhole::ScheduledSignal => "scheduled-signal",
             KeptWhole::Committed => "committed",
         }
     }
@@ -381,14 +373,6 @@ pub trait CommandBuffer<P: Platform>: Handle {
     /// sel: encodeSignalEvent:value:
     /// Signals `value` when the buffer completes.
     fn encode_signal(&self, event: Option<EventRef<'_, P>>, value: u64) -> RaiseResult<()>;
-    /// sel: encodeSignalEventScheduled:value: SPI
-    /// Undeclared anywhere; runtime encoding `v32@0:8@16Q24`, so `value` is `u64`
-    /// (`metal/tests/spi_encodings.rs`). Signals `value` when the buffer is scheduled.
-    fn encode_signal_when_scheduled(
-        &self,
-        signal_event_scheduled: Option<&P::SharedEvent>,
-        value: u64,
-    ) -> RaiseResult<()>;
     /// sel: encodeWaitForEvent:value:
     fn encode_wait(&self, event: Option<EventRef<'_, P>>, value: u64) -> RaiseResult<()>;
     /// sel: error — `None` for nil.
@@ -402,10 +386,6 @@ pub trait CommandBuffer<P: Platform>: Handle {
         on: OnFault,
         pass: &RenderPassDesc<'_, P>,
     ) -> RaiseResult<Option<P::RenderEncoder>>;
-    /// sel: setProtectionOptions: SPI — (the type-5 envelope),
-    /// Declared on `MTLCommandBufferSPI` (`uint64_t`).
-    /// Reached both under a handler and with none: `on` says which this call is.
-    fn set_protection_options(&self, on: OnFault, options: u64) -> RaiseResult<()>;
     /// sel: status — Raw `MTLCommandBufferStatus`.
     fn status(&self) -> CommandBufferStatus;
     /// sel: waitUntilCompleted

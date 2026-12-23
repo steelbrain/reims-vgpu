@@ -129,19 +129,15 @@
 //! - **Tiled textures the platform takes itself** (`super::tiled`): its encoders note each such
 //!   texture they use whose bytes are to take, and its commit takes them first, in a command
 //!   buffer committed ahead of it.
-//! - **A signal as it is scheduled** (`encodeSignalEventScheduled:value:`) sets the shared
-//!   event's value in the scheduled handler, as Metal signals it once the command buffer is
-//!   scheduled, in its order among the scheduled handlers.
 //! - **Parts.** A part is an ordinary rt command buffer of the same queue, committed on it: `split`
 //!   commits the work so far and answers the next part, `part` makes one uncommitted, and
 //!   `commit_part` commits the command buffer as a part. rt's submit thread groups the queue's
 //!   submissions itself.
-//!   A command buffer is kept whole ([`KeptWhole`], in its order) while an encoder is open, under
-//!   protection options or once an encoder was made under them, once it signals an event as it
-//!   is scheduled, and once committed. rt's indirect command buffers are read by the GPU as an
-//!   execution runs, whichever part holds it (`super::icb`), and rt builds no rate map, residency
-//!   or command predication, so no other reason holds; and it notes no way Metal's GPU fails a
-//!   command buffer from an encoder on, so `commit_part` never answers [`PartCut::Fails`] and
+//!   A command buffer is kept whole ([`KeptWhole`], in its order) while an encoder is open, and
+//!   once committed. rt's indirect command buffers are read by the GPU as an execution runs,
+//!   whichever part holds it (`super::icb`), and rt builds no rate map, residency or command
+//!   predication, so no other reason holds; and it notes no way Metal's GPU fails a command
+//!   buffer from an encoder on, so `commit_part` never answers [`PartCut::Fails`] and
 //!   `fold`, the Vulkan platform's with nothing noted, lets the later part go. The guest buffer's
 //!   status, error, GPU times and handlers are core's, from its parts. Each part's entry in its
 //!   device's command buffers in flight says which part it is, by its number among the parts
@@ -151,13 +147,11 @@
 //!   as its tag, by which rt's record of its queue's last command buffers names it
 //!   (`super::fault`'s docs, "rt's record of the last command buffers"); one of the host's own
 //!   keeps rt's 0.
-//! - **Protection options** other than 0 are unbuilt ([`Unbuilt::Protection`]): rt protects no
-//!   work, and the command buffer runs as one without them.
 //! - **The trace** (`core::trace`), where it is on: each command buffer's completion writes the
 //!   Vulkan platform's `cbdone`, with its commit's time and rt's submission and GPU times
 //!   ([`trace_commit`]), so a traced walk splits a command buffer's wait at its submission's end
 //!   and its GPU's start and end; each signal and wait of an event it encodes, as rt takes it,
-//!   writes `evsignal` or `evwait`, and a shared event's signal at its scheduling `evsched`, with
+//!   writes `evsignal` or `evwait`, with
 //!   the command buffer, as its `cbdone` names it, the event and the value
 //!   ([`trace_event_op`]), so a traced walk finds the command buffer that signals the value
 //!   another waits for; and commits and completions write rt's metrics, first-use waits and
@@ -206,7 +200,7 @@ use super::diag::{Use, Uses};
 use super::render::RtRenderEncoder;
 use super::texture::{RtTexture, refused_metal};
 use super::tiled::Takes;
-use super::unbuilt::{RtRefusal, Unbuilt, nil_cause, refuse, refused_as, rt_raise, rt_refused};
+use super::unbuilt::{RtRefusal, nil_cause, refused_as, rt_raise, rt_refused};
 use super::{RtObj, RtPlatform};
 
 /// `MTLCommandBufferErrorDomain`, the domain of a failed command buffer's error.
@@ -909,23 +903,17 @@ fn say_lost(line: &str) {
 }
 
 /// A command buffer's handlers until its commit hands them to rt, each kind in the order added,
-/// and what keeps it whole but an open encoder.
+/// and whether that commit was made.
 #[derive(Default)]
 struct Held {
     /// Whether the command buffer was committed: a handler added since is refused.
     committed: bool,
-    /// Its protection options (`setProtectionOptions:`).
-    protection: u64,
-    /// Whether an encoder was made under protection options other than 0.
-    protected_encoder: bool,
-    /// Whether it signals an event as it is scheduled.
-    scheduled_signal: bool,
     /// The event signals rt took for it, each with its value, for where rt never runs it
     /// ([`signal_unrun`]).
     signals: Vec<(rt::Event, u64)>,
     /// Core's submission handlers.
     submission: Vec<Handler>,
-    /// Core's scheduled handlers, and the scheduled signals.
+    /// Core's scheduled handlers.
     scheduled: Vec<Handler>,
     /// Core's completion-seen handlers.
     seen: Vec<Handler>,
@@ -1018,14 +1006,8 @@ impl RtCommandBuffer {
         true
     }
 
-    /// The mark of an encoder made now, open until it ends ([`OpenMark`]); and an encoder made
-    /// under protection options other than 0 keeps the command buffer whole.
+    /// The mark of an encoder made now, open until it ends ([`OpenMark`]).
     fn opened(&self) -> OpenMark {
-        let mut held = self.held.lock();
-        if held.protection != 0 {
-            held.protected_encoder = true;
-        }
-        drop(held);
         OpenMark::new(&self.open)
     }
 
@@ -1062,18 +1044,10 @@ impl RtCommandBuffer {
 
     /// Why it may not be cut now: the first of [`KeptWhole::ALL`] that holds (the module's docs).
     fn kept_whole_by(&self) -> Option<KeptWhole> {
-        let held = self.held.lock();
-        let (protection, scheduled_signal, committed) = (
-            held.protection != 0 || held.protected_encoder,
-            held.scheduled_signal,
-            held.committed,
-        );
-        drop(held);
+        let committed = self.held.lock().committed;
         let open = self.open.load(Ordering::SeqCst) != 0;
         let holds = |reason: KeptWhole| match reason {
             KeptWhole::OpenEncoder => open,
-            KeptWhole::ProtectionOptions => protection,
-            KeptWhole::ScheduledSignal => scheduled_signal,
             KeptWhole::Committed => committed,
             // The GPU reads rt's indirect command buffers as an execution runs, and rt builds no
             // rate map, residency or command predication.
@@ -1716,39 +1690,6 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         recorded_answer
     }
 
-    /// The event's value set in the scheduled handler (the module's docs); nothing, counted, for
-    /// nil.
-    fn encode_signal_when_scheduled(
-        &self,
-        signal_event_scheduled: Option<&<RtPlatform as Platform>::SharedEvent>,
-        value: u64,
-    ) -> RaiseResult<()> {
-        let recorded_call = crate::recorder::rec_call!(
-            "encodeSignalEventScheduled:value:",
-            self,
-            signal_event_scheduled,
-            value
-        );
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<()> {
-            let sel = "encodeSignalEventScheduled:value:";
-            let Some(event) = signal_event_scheduled else {
-                refused_as(sel, RtRefusal::Refused, &"a nil event");
-                return Ok(());
-            };
-            let traced = address(event.as_event());
-            let event = rt::SharedEvent::clone(event);
-            let signal = move |_made: &rt::CommandBuffer| event.set_signaled_value(value);
-            if self.hold(sel, |h| &mut h.scheduled, Box::new(signal)) {
-                self.held.lock().scheduled_signal = true;
-                // evsched: command buffer, event, value (as evsignal's, [`trace_event_op`])
-                trace::event("evsched", &[address(&self.rt), traced, value]);
-            }
-            Ok(())
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
-    }
-
     /// rt's wait; nothing, counted, for a nil event or one rt refuses (an encoder open, the
     /// command buffer committed); the platform's raise, counted, where a Vulkan call of its own
     /// failed (the end of the commands before the wait, for want of memory).
@@ -1841,22 +1782,6 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                 })
             },
         );
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
-    }
-
-    /// Nothing for 0; other options are unbuilt ([`Unbuilt::Protection`]), counted, and change
-    /// nothing the GPU runs. They keep the command buffer whole ([`KeptWhole::ProtectionOptions`]).
-    fn set_protection_options(&self, on: OnFault, options: u64) -> RaiseResult<()> {
-        let recorded_call = crate::recorder::rec_call!("setProtectionOptions:", self, options);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<()> {
-            let _ = on;
-            if options != 0 {
-                refuse(Unbuilt::Protection, "setProtectionOptions:");
-            }
-            self.held.lock().protection = options;
-            Ok(())
-        });
         crate::recorder::rec_done!(recorded_call, recorded_answer);
         recorded_answer
     }
@@ -3135,41 +3060,19 @@ mod tests {
         assert_eq!(waits.wait_until_completed(on), Ok(()));
         assert_eq!(waits.status(), CommandBufferStatus::COMPLETED);
 
-        // A signal as scheduled, before the scheduled handler added after it.
-        let at_scheduled = device.new_shared_event().expect("a shared event");
-        let scheduled = made(&queue);
-        assert_eq!(
-            scheduled.encode_signal_when_scheduled(Some(&at_scheduled), 9),
-            Ok(())
-        );
-        let saw = Arc::new(AtomicU64::new(0));
-        let (seen, read) = (Arc::clone(&saw), at_scheduled.clone_ref());
-        let look = move || seen.store(read.signaled_value(), Ordering::Release);
-        assert_eq!(scheduled.add_scheduled_handler(on, Box::new(look)), Ok(()));
-        assert_eq!(scheduled.commit_part(on), whole(KeptWhole::ScheduledSignal));
-        assert_eq!(scheduled.commit(on), Ok(()));
-        assert_eq!(scheduled.wait_until_completed(on), Ok(()));
-        assert_eq!(saw.load(Ordering::Acquire), 9);
-
         // Nil events.
         let before = counted(metal);
         let nil = made(&queue);
         assert_eq!(nil.encode_signal(None, 1), Ok(()));
         assert_eq!(nil.encode_wait(None, 1), Ok(()));
-        assert_eq!(nil.encode_signal_when_scheduled(None, 1), Ok(()));
-        assert_eq!(counted(metal), before + 3);
+        assert_eq!(counted(metal), before + 2);
 
-        // A pass of no attachment at Metal's default sample count of 0, which Metal refuses, and
-        // unbuilt protection options; the command buffer still runs.
+        // A pass of no attachment at Metal's default sample count of 0, which Metal refuses; the
+        // command buffer still runs.
         let refused = counted(metal);
-        let protection = counted(Unbuilt::Protection.code());
         let pass = RenderPassDesc::default();
         assert!(matches!(nil.render_encoder(on, &pass), Ok(None)));
         assert_eq!(counted(metal), refused + 1);
-        assert_eq!(nil.set_protection_options(on, 0), Ok(()));
-        assert_eq!(counted(Unbuilt::Protection.code()), protection);
-        assert_eq!(nil.set_protection_options(on, 1), Ok(()));
-        assert_eq!(counted(Unbuilt::Protection.code()), protection + 1);
         assert_eq!(nil.commit(on), Ok(()));
         assert_eq!(nil.wait_until_completed(on), Ok(()));
         assert_eq!(nil.status(), CommandBufferStatus::COMPLETED);
@@ -3195,8 +3098,7 @@ mod tests {
     /// Parts on the GPU the test holds: kept whole while an encoder is open; cut once it ended,
     /// each part an rt command buffer of the same queue, run in their order (a fill, a copy of it
     /// in the part made before the fill's commit, and a copy of that in the part `split`
-    /// answered); never marked to join the next; an encoder let go of unended no longer open;
-    /// kept whole under protection options, and once an encoder was made under them.
+    /// answered); never marked to join the next; an encoder let go of unended no longer open.
     #[test]
     fn parts_on_vulkan() {
         let platform = RtPlatform::new();
@@ -3282,30 +3184,6 @@ mod tests {
         assert_eq!(let_go.status(), completed);
         // A part cut and none after it: one committed, its last to come.
         assert_eq!(let_go.parts.read(), (1, false));
-
-        // Protection options.
-        let protected = made();
-        assert_eq!(protected.set_protection_options(on, 1), Ok(()));
-        assert_eq!(
-            protected.commit_part(on),
-            whole(KeptWhole::ProtectionOptions)
-        );
-        assert_eq!(protected.set_protection_options(on, 0), Ok(()));
-        assert!(matches!(protected.part(on), Ok(Some(_))));
-        assert_eq!(protected.set_protection_options(on, 1), Ok(()));
-        let encoder = encode(&protected, fill());
-        assert_eq!(
-            encoder.encode(on, BlitCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
-        );
-        assert_eq!(protected.set_protection_options(on, 0), Ok(()));
-        assert_eq!(
-            protected.commit_part(on),
-            whole(KeptWhole::ProtectionOptions)
-        );
-        assert_eq!(protected.commit(on), Ok(()));
-        assert_eq!(protected.wait_until_completed(on), Ok(()));
-        assert_eq!(protected.status(), completed);
     }
 
     /// On the GPU the test holds, with no fault: each commit gives rt's command buffer the

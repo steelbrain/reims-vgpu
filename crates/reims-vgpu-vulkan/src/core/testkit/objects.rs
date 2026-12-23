@@ -407,8 +407,6 @@ pub struct CommandBufferModel {
     /// The dispatches of its compute encoders that a stand-in runs at its completion, in the
     /// order recorded ([`super::stand_in`]).
     pub(crate) stand_ins: Vec<super::stand_in::Pending>,
-    /// `encodeSignalEventScheduled:value:`s, applied at commit.
-    pub signal_on_schedule: Vec<(AnyHandle, u64)>,
     /// The detail of the death the platform's read of the buffer dies with as each completed
     /// handler runs ([`World::complete_dying_read`]); `None` for a read that finds what the model
     /// holds.
@@ -2327,8 +2325,8 @@ pub fn commit_obj(cb: &Arc<FakeObj>) {
     }
 }
 
-/// The platform takes a committed buffer's work: its submission handlers run, then Scheduled, the
-/// scheduled signals applied and its scheduled handlers run.
+/// The platform takes a committed buffer's work: its submission handlers run, then Scheduled, and
+/// its scheduled handlers run.
 fn submit_obj(cb: &Arc<FakeObj>) {
     // Its submission handlers, before it reads `Scheduled`.
     let submission = {
@@ -2341,20 +2339,14 @@ fn submit_obj(cb: &Arc<FakeObj>) {
     for h in submission {
         h();
     }
-    let (signals, scheduled) = {
+    let scheduled = {
         let mut s = cb.state.lock();
         let Model::CommandBuffer(m) = &mut s.model else {
             return;
         };
         m.status = CommandBufferStatus::SCHEDULED;
-        (
-            std::mem::take(&mut m.signal_on_schedule),
-            std::mem::take(&mut m.scheduled),
-        )
+        std::mem::take(&mut m.scheduled)
     };
-    for (ev, v) in &signals {
-        signal_event(ev.obj(), *v);
-    }
     for h in scheduled {
         h();
     }
@@ -2509,10 +2501,9 @@ mod tests {
                     .push((i.status, std::thread::current().name().map(str::to_owned)))
             }));
             m.signal_on_complete.push((ev.erase(), 5));
-            m.signal_on_schedule.push((ev.erase(), 2));
         }
         commit_obj(cb.obj());
-        assert_eq!(event_value(ev.obj()), 2);
+        assert_eq!(event_value(ev.obj()), 0);
         wait_status(cb.obj(), CommandBufferStatus::SCHEDULED);
         assert_eq!(w.committed(), vec![cb.id()]);
         assert!(w.complete(

@@ -16351,10 +16351,6 @@ mod tests {
         match reason {
             // The chunks are cut at an encoder's end, and a walk ends each encoder it opens.
             KeptWhole::OpenEncoder => vec![],
-            // No op of the guest's has the walk send `setProtectionOptions:` or
-            // `encodeSignalEventScheduled:value:`
-            // (`deal_keeps_out_every_op_that_keeps_a_buffer_whole`).
-            KeptWhole::ProtectionOptions | KeptWhole::ScheduledSignal => vec![],
             KeptWhole::Execution => executions.to_vec(),
             KeptWhole::Progress => [
                 vec![rate_map],
@@ -16377,7 +16373,7 @@ mod tests {
     /// Every reason the platform keeps a command buffer whole for, but how its GPU fails it, is
     /// set only by ops [`deal`] keeps out of a buffer dealt to two threads, so [`kept_whole`] is
     /// not reached: each op [`keeping_whole`] names makes a stream it would cut one it does not,
-    /// wherever it lies, and no walk of an op sends the two calls whose reasons name no op.
+    /// wherever it lies.
     #[test]
     fn deal_keeps_out_every_op_that_keeps_a_buffer_whole() {
         assert!(deal(&passes(8), 0, 0, 64).is_some());
@@ -16388,27 +16384,6 @@ mod tests {
                     assert_eq!(deal(&stream, 0, 0, 64), None, "{reason:?} after {before}");
                 }
             }
-        }
-        let walk = [
-            include_str!("cmdbuf.rs"),
-            include_str!("render.rs"),
-            include_str!("blit.rs"),
-            include_str!("compute.rs"),
-            include_str!("video.rs"),
-            include_str!("managed.rs"),
-            include_str!("refused.rs"),
-            include_str!("surface_cache.rs"),
-            include_str!("icb.rs"),
-            include_str!("rate_map.rs"),
-            include_str!("argument.rs"),
-            include_str!("mod.rs"),
-        ]
-        .concat();
-        for call in ["set_protection_options", "encode_signal_when_scheduled"] {
-            assert!(
-                !walk.contains(&format!(".{call}(")),
-                "the decoder sends {call}"
-            );
         }
     }
 

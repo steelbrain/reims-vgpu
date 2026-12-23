@@ -2699,7 +2699,7 @@ impl State {
             _ => false,
         };
         match call.selector.as_str() {
-            "encodeSignalEvent:value:" | "encodeSignalEventScheduled:value:" => {
+            "encodeSignalEvent:value:" => {
                 if let Some(s) = event(&call.args) {
                     entry.signals.push(s);
                 }

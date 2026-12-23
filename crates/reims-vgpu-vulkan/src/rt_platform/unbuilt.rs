@@ -100,9 +100,6 @@ pub enum Unbuilt {
     ComputeCommand,
     /// Command predication (`encodeStart*`): rt has none. A start encodes nothing.
     Predication,
-    /// Protection options other than 0 (`setProtectionOptions:`): rt protects no work. The
-    /// command buffer runs as one with none.
-    Protection,
     /// `fillTexture:level:slice:region:bytes:length:`, which rt has no form of. It encodes
     /// nothing.
     FillTexture,
@@ -143,7 +140,6 @@ impl Unbuilt {
         Unbuilt::RenderCommand,
         Unbuilt::ComputeCommand,
         Unbuilt::Predication,
-        Unbuilt::Protection,
         Unbuilt::FillTexture,
         Unbuilt::Blit,
         Unbuilt::RenderPass,
@@ -163,7 +159,6 @@ impl Unbuilt {
             Unbuilt::RenderCommand => "rt-unbuilt-render-command",
             Unbuilt::ComputeCommand => "rt-unbuilt-compute-command",
             Unbuilt::Predication => "rt-unbuilt-predication",
-            Unbuilt::Protection => "rt-unbuilt-protection",
             Unbuilt::FillTexture => "rt-unbuilt-fill-texture",
             Unbuilt::Blit => "rt-unbuilt-blit",
             Unbuilt::RenderPass => "rt-unbuilt-render-pass",
@@ -184,7 +179,6 @@ impl Unbuilt {
             Unbuilt::RenderCommand => "a tile dispatch, resolve or GL setting",
             Unbuilt::ComputeCommand => "an indirect dispatchThreads",
             Unbuilt::Predication => "command predication",
-            Unbuilt::Protection => "a command buffer's protection options",
             Unbuilt::FillTexture => "a fill of a texture with bytes",
             Unbuilt::Blit => "a colour fill, a pattern fill or a copy with blit options",
             Unbuilt::RenderPass => "a render pass with sample positions of its own",

@@ -323,25 +323,6 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         Ok(())
     }
 
-    fn encode_signal_when_scheduled(
-        &self,
-        signal_event_scheduled: Option<&<FakePlatform as Platform>::SharedEvent>,
-        value: u64,
-    ) -> RaiseResult<()> {
-        self.act(
-            Policy::Caught,
-            "encodeSignalEventScheduled:value:",
-            vec![Arg::opt(signal_event_scheduled), Arg::U64(value)],
-        )?;
-        if let (Some(ev), Model::CommandBuffer(m)) = (
-            signal_event_scheduled.map(Fk::erase),
-            &mut self.state().model,
-        ) {
-            m.signal_on_schedule.push((ev, value));
-        }
-        Ok(())
-    }
-
     /// Logged; the fake waits for nothing, whether or not the Vulkan platform refuses it
     /// ([`recording_refused`]).
     fn encode_wait(
@@ -383,14 +364,6 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         )?;
         note_encoder(self, &made);
         Ok(made)
-    }
-
-    fn set_protection_options(&self, on: OnFault, options: u64) -> RaiseResult<()> {
-        self.act(
-            Policy::On(on),
-            "setProtectionOptions:",
-            vec![Arg::U64(options)],
-        )
     }
 
     fn status(&self) -> CommandBufferStatus {
