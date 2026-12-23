@@ -107,8 +107,13 @@ impl ApiPlatform for RtPlatform {
     }
 
     /// On Windows, whose kernel probes the pages a driver imports by their pointer: the first byte
-    /// of each is read and written back, at every import of them (**measured**;
-    /// `graphics::decode::surface_cache::shapes`, "The hold").
+    /// of each is read and written back, at every import of them (**measured** on an Intel GPU;
+    /// `graphics::decode::surface_cache::shapes`, "The hold"), whichever driver asks, as far as
+    /// measured. So a second import of pages undoes the GPU's writes through the first too. Not on
+    /// Linux: with the GPU filling pages through one import while a second of them was made, none
+    /// of 18,419 rounds lost a byte on RADV (Radeon 780M) nor of 7,127 on NVIDIA's driver
+    /// (RTX 2080), nor did a CPU's write during the import on either (**measured**). Not run on
+    /// ANV, nor on macOS.
     fn imports_write_pages(&self) -> bool {
         cfg!(windows)
     }
