@@ -363,44 +363,66 @@ fn lists_property(out: &str, name: &str) -> bool {
     })
 }
 
-/// What `qemu -smbios OPTION -version` answered, by binary, its modification time and the option.
-type SmbiosProbes = HashMap<(PathBuf, Option<std::time::SystemTime>, &'static str), bool>;
+/// What `qemu -smbios OPTION... -version` answered, by binary, its modification time and the
+/// options.
+type SmbiosProbes = HashMap<
+    (
+        PathBuf,
+        Option<std::time::SystemTime>,
+        &'static [&'static str],
+    ),
+    bool,
+>;
+
+/// All the `-smbios` options a start asks about ([`smbios_takes`]), as one QEMU takes them.
+const SMBIOS: &[&str] = &[
+    "type=17,slots=4,form_factor=13,memory_type=26",
+    "type=16,error_correction=3",
+];
 
 /// Whether `qemu` takes `-smbios type=17`'s `memory_type`, the memory devices' SMBIOS Memory
 /// Type, which reims-vgpu's QEMU has since vendor/qemu's `0c91b471` ([`smbios_takes`]).
 pub fn smbios_takes_memory_type(qemu: &Path) -> bool {
-    smbios_takes(qemu, "type=17,memory_type=26")
+    smbios_takes(qemu, &["type=17,memory_type=26"])
 }
 
 /// Whether `qemu` takes `-smbios type=16`'s `error_correction`, the memory array's SMBIOS Memory
 /// Error Correction, which reims-vgpu's QEMU has since vendor/qemu's `d72b4ac3`
 /// ([`smbios_takes`]).
 pub fn smbios_takes_error_correction(qemu: &Path) -> bool {
-    smbios_takes(qemu, "type=16,error_correction=3")
+    smbios_takes(qemu, &["type=16,error_correction=3"])
 }
 
 /// Whether `qemu` takes `-smbios type=17`'s `slots` and `form_factor`, the memory array's empty
 /// slots and its devices' SMBIOS Form Factor, which reims-vgpu's QEMU has since vendor/qemu's
 /// `445170b5` ([`smbios_takes`]).
 pub fn smbios_takes_memory_slots(qemu: &Path) -> bool {
-    smbios_takes(qemu, "type=17,slots=4,form_factor=13")
+    smbios_takes(qemu, &["type=17,slots=4,form_factor=13"])
 }
 
-/// Whether `qemu` takes `-smbios option`. A QEMU without it, upstream's or one built from an
-/// older tree (`REIMS_CTL_QEMU` names any), ends at its start on the option. QEMU takes its
-/// options in order, so it checks `-smbios` and exits with an error before `-version` prints and
-/// exits with 0. Cached per binary and option, by the binary's path and modification time; false
-/// where QEMU does not run.
-fn smbios_takes(qemu: &Path, option: &'static str) -> bool {
+/// Whether `qemu` takes `-smbios` with each of `options`. One run asks about all a start needs
+/// ([`SMBIOS`]), which every QEMU the installer builds takes; only where it refuses one is QEMU run
+/// for these alone.
+fn smbios_takes(qemu: &Path, options: &'static [&'static str]) -> bool {
+    smbios_answers(qemu, SMBIOS) || smbios_answers(qemu, options)
+}
+
+/// Whether a run of `qemu` with `-smbios` for each of `options` ends well. A QEMU without one,
+/// upstream's or one built from an older tree (`REIMS_CTL_QEMU` names any), ends at its start on
+/// the option. QEMU takes its options in order, so it checks `-smbios` and exits with an error
+/// before `-version` prints and exits with 0. Cached per binary and options, by the binary's path
+/// and modification time; false where QEMU does not run.
+fn smbios_answers(qemu: &Path, options: &'static [&'static str]) -> bool {
     static CACHE: OnceLock<Mutex<SmbiosProbes>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     let mtime = std::fs::metadata(qemu).and_then(|m| m.modified()).ok();
-    let key = (qemu.to_path_buf(), mtime, option);
+    let key = (qemu.to_path_buf(), mtime, options);
     if let Some(v) = cache.lock().unwrap().get(&key) {
         return *v;
     }
     let takes = std::process::Command::new(qemu)
-        .args(["-smbios", option, "-version"])
+        .args(options.iter().flat_map(|o| ["-smbios", o]))
+        .arg("-version")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -716,6 +738,24 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&d);
         assert_eq!(answers, (true, false), "(memory_type, error_correction)");
+    }
+
+    /// A QEMU that takes every option, as the installer's does, is run once for all three answers.
+    #[test]
+    fn one_run_answers_every_smbios_question() {
+        let env = crate::testenv::Env::new("smbios-once");
+        let runs = env.root.join("runs");
+        let script = format!("#!/bin/sh\necho \"$*\" >> '{}'\n", runs.display());
+        let qemu = crate::testenv::program(&env.root.join("qemu"), &script);
+        assert!(smbios_takes_memory_type(&qemu));
+        assert!(smbios_takes_error_correction(&qemu));
+        assert!(smbios_takes_memory_slots(&qemu));
+        let runs = std::fs::read_to_string(runs).unwrap();
+        assert_eq!(
+            runs.trim(),
+            "-smbios type=17,slots=4,form_factor=13,memory_type=26 -smbios \
+             type=16,error_correction=3 -version"
+        );
     }
 
     /// A QEMU that takes `type=16,error_correction=3` takes the memory array's error correction:
