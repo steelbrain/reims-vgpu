@@ -1,6 +1,7 @@
 // The names the update gate knows (src/rgfx_vm_present.h): which sysctl it answers, and to whom.
 #include "rgfx_vm_present.h"
 #include <cstdio>
+#include <initializer_list>
 
 static int gFailed;
 static void check(bool ok, const char *what) {
