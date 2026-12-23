@@ -55,6 +55,9 @@ The service runs as root, allowed to control network and Bluetooth adapters, and
 uses Bluetooth. Only programs you run can reach it.
 This host goes on using its Bluetooth. Its Bluetooth devices drop for a few seconds when a VM starts
 to share them, and again when the service ends, 5 minutes after the last VM stopped.
+A VM with wireless on can connect to Bluetooth devices you paired with this host, such as headphones
+or a phone, without asking you again. Such a device may then reconnect to the VM while the VM runs,
+and not to this host. So turn wireless on only for VMs you trust.
 reims-ctl bluetooth-sharing remove takes it out again.";
 
 /// The files the service is made of, and what it is found by: the host's own, or a test's.

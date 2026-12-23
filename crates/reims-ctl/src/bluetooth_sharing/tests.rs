@@ -222,6 +222,7 @@ fn what_is_installed_is_what_was_said() {
         assert!(WHAT.contains(&path.display().to_string()));
     }
     assert!(WHAT.contains(&format!("{NAME}.service")));
+    assert!(WHAT.contains("only for VMs you trust"));
     let socket = files.socket_text(1000);
     for line in [
         "ListenStream=/run/reims-vgpu-bt-arbiter/guests\n",

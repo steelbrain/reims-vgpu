@@ -279,7 +279,8 @@ macOS then has a Wi-Fi card, which finds and joins networks with your computer's
 NetworkManager. There's one connection for both, so what you do in the VM can change your computer's:
 
 - If your computer is on a Wi-Fi network, the VM shows that one.
-- If you join another network in the VM, your computer moves to it too.
+- If you join another network in the VM, your computer moves to it too. It saves the network, and may
+  join it by itself later.
 - If you disconnect in the VM from a network you joined there, your computer disconnects too. A
   network your computer joined stays: only the VM leaves it.
 - If you turn Wi-Fi off in the VM, your computer stays connected.
@@ -297,6 +298,10 @@ Bluetooth needs a small system service, which `reims-ctl` offers to install when
 on. It says first what it installs, and asks for your password once. Your computer keeps its
 Bluetooth devices, but they drop for a few seconds when a VM starts to share them, and again when the
 service ends, 5 minutes after the last VM stopped.
+
+The VM can connect to Bluetooth devices you paired with your computer, such as headphones or a phone,
+without asking you again. Such a device may then reconnect to the VM while the VM runs, and not to
+your computer. So turn wireless on only for VMs you trust.
 
 ```sh
 reims-ctl bluetooth-sharing           # whether the service is installed
