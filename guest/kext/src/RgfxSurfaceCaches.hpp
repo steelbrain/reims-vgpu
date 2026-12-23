@@ -724,25 +724,6 @@ inline void rgfxCacheSettled(RgfxCacheTable &t, uint64_t key, bool deferred)
 		c->deferral = deferred ? kRgfxCacheDeferred : kRgfxCacheNotDeferred;
 }
 
-// The ask of surface `key`'s block, made for its deferral, names its pages instead, and the host
-// answered that they lie in place (a host that answers which surfaces need a cache, where the
-// deferral was refused or the surface read not fresh): the surface is not cached, so its entry
-// goes, its mapping and its memory, retained and never prepared for the entry, in `*map` and
-// `*wire` for the caller to let go. False, nothing changed, where the surface is not gating or
-// deferring: an entry the host deferred, or named cached, stays.
-inline bool rgfxCacheUngated(RgfxCacheTable &t, uint64_t key, void **map, void **wire,
-                             void **carried = nullptr)
-{
-	*map = *wire = nullptr;
-	if (carried)
-		*carried = nullptr;
-	RgfxCachedSurface *c = rgfxCacheFind(t, key);
-	if (c == nullptr || (c->deferral != kRgfxCacheGating && c->deferral != kRgfxCacheDeferring))
-		return false;
-	rgfxCacheRemove(t, c, map, wire, carried);
-	return true;
-}
-
 // Whether the asker's hold of a block whose ask named its pages after all (its surface not fresh,
 // the deferral refused, or no device cache: deferSurfaceBlock), `naming` the outcome, wires
 // them again for itself, the block cached where `cached`. The naming's own wiring
@@ -944,19 +925,6 @@ inline bool rgfxCacheBlockLetGo(RgfxCacheTable &t, uint64_t key, uint64_t offset
 	if (c != nullptr && c->offset != offset)
 		return true;
 	return rgfxCacheLetGo(t, key, releasing, surface, map, wire, blockWired, carried);
-}
-
-// Whether a block's SURFACE_PAGES carries its surface's layout (RgfxSurfacePagesLayout, at
-// RGFX_SURFACE_PAGES_LAYOUT_OFFSET), the one the bundle gave with its ask (`laidOut`): an ask
-// whether the block needs a device cache (`ask`, on a device that answers it, `askCache`:
-// SURFACE_CACHE_REFUSED) carries it, and so does a cached block's (`cached`, a deferred one's
-// among them) on a device that asks nothing (SURFACE_CACHE alone), by which the host places the
-// cache's first plane where its GPU's textures over the cache may start in place, answering it as
-// with none. A cached block's on a device that answers asks carries none: its cache takes the
-// layout its ask gave. Any other carries none.
-inline bool rgfxPagesCarryLayout(bool laidOut, bool ask, bool cached, bool askCache)
-{
-	return laidOut && (ask || (cached && !askCache));
 }
 
 #endif // RGFX_SURFACE_CACHES_HPP_

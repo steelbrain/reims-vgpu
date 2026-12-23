@@ -17,9 +17,6 @@ static_assert(RGFX_REG_DEFERRED_BUDGET_LO == 0x030, "DEFERRED_BUDGET_LO");
 static_assert(RGFX_REG_DEFERRED_BUDGET_HI == 0x034, "DEFERRED_BUDGET_HI");
 static_assert(RGFX_SURFACE_PAGES_DEFERRED == (1u << 2), "SURFACE_PAGES_DEFERRED");
 static_assert(RGFX_SURFACE_PAGES_ATTACH == (1u << 3), "SURFACE_PAGES_ATTACH");
-static_assert(RGFX_SURFACE_PAGES_ASK_CACHE == (1u << 4), "SURFACE_PAGES_ASK_CACHE");
-static_assert(RGFX_FEATURE_SURFACE_CACHE_REFUSED == (1u << 29), "SURFACE_CACHE_REFUSED is bit 29");
-static_assert(RGFX_FEATURE_SURFACE_DEFERRED_ASK == (1u << 30), "SURFACE_DEFERRED_ASK is bit 30");
 static_assert(RGFX_FEATURE_UNCHANGING_PAGES == (1ull << 31), "UNCHANGING_PAGES is bit 31");
 static_assert(RGFX_FEATURE_SURFACE_DEFERRED_CARRY == (1ull << 32),
               "SURFACE_DEFERRED_CARRY is bit 32");
@@ -134,6 +131,8 @@ constexpr uint64_t kUnnamed = 1ull << 10;
 constexpr uint64_t kNotCarried = RGFX_FEATURE_CONSUMED_DOORBELL |
                                  RGFX_FEATURE_CB_PARTS |
                                  RGFX_FEATURE_QUEUE_VECTORS | RGFX_FEATURE_PIPELINE_ANSWERS |
+                                 RGFX_FEATURE_SURFACE_CACHE_REFUSED |
+                                 RGFX_FEATURE_SURFACE_DEFERRED_ASK |
                                  (k16K & ~k16KCarried) |
                                  (kDisplayPower & ~kDisplayPowerCarried) |
                                  (kMultiDisplay & ~kMultiDisplayCarried) |
@@ -177,12 +176,8 @@ constexpr uint64_t kMesh = RGFX_FEATURE_MESH_PIPELINES;
 constexpr uint64_t kShares = RGFX_FEATURE_SHARED_EVENT_NAMES;
 constexpr uint64_t kOpenCL = RGFX_FEATURE_OPENCL_MODE;
 constexpr uint64_t kPrivate = RGFX_FEATURE_PRIVATE_RENDER_STATE;
-// The kext asks a host whose GPU shares the CPU's memory whether a new cacheable block in place
-// needs a device cache, with the layout its bundle gives.
-constexpr uint64_t kCacheRefused = RGFX_FEATURE_SURFACE_CACHE_REFUSED;
-// And defers a fresh one there, asking with that layout.
-constexpr uint64_t kDeferredAsk = RGFX_FEATURE_SURFACE_DEFERRED_ASK;
-// And defers one fresh but for the resident pages its bundle lists, carrying them.
+// The kext defers a cacheable block in place whose surface is fresh but for the resident pages
+// its bundle lists, carrying them.
 constexpr uint64_t kDeferredCarry = RGFX_FEATURE_SURFACE_DEFERRED_CARRY;
 // Its bundle asks for a waited-for command buffer's scheduling.
 constexpr uint64_t kScheduledAsk = RGFX_FEATURE_SCHEDULED_ASK;
@@ -222,8 +217,7 @@ constexpr uint64_t kCarried = kQuiet | kQueueBarrier | kPages | kOrder | kIcb | 
                               kHeaps | kRoom |
                               kSlots | kCommits | kDeferred | kTime | kTextureSlabs |
                               kBufferSlabs | kSmallIds | kColor | kMesh | kShares | kOpenCL |
-                              kPrivate | kCacheRefused | kDeferredAsk | kUnchangingPages |
-                              kDeferredCarry |
+                              kPrivate | kUnchangingPages | kDeferredCarry |
                               kScheduledAsk | kDisplayScale | kDidModify | kRateMaps |
                               kFunctionPointers | kDynamicLibraries | kPipelineKeys |
                               kSlotsInPages | kDoorbellAsks | kGuestTimes | kReadOnlyPages |
@@ -244,8 +238,8 @@ int main()
 	// INDIRECT_COMMAND_BUFFERS, UNSHARED_QUEUES, MANAGED_AT_OFFSET, HEAP_OVER_PAGES, SUBMIT_ROOM,
 	// ICB_SLOTS, COMMIT_ORDER, SURFACE_DEFERRED, HOST_TIME, MANAGED_TEXTURE_SLABS,
 	// MANAGED_BUFFER_SLABS, SMALL_ID_CHUNKS, DISPLAY_COLOR, MESH_PIPELINES,
-	// SHARED_EVENT_NAMES, OPENCL_MODE, PRIVATE_RENDER_STATE, SURFACE_CACHE_REFUSED,
-	// SURFACE_DEFERRED_ASK, UNCHANGING_PAGES, SURFACE_DEFERRED_CARRY, SCHEDULED_ASK, DISPLAY_SCALE,
+	// SHARED_EVENT_NAMES, OPENCL_MODE, PRIVATE_RENDER_STATE, UNCHANGING_PAGES,
+	// SURFACE_DEFERRED_CARRY, SCHEDULED_ASK, DISPLAY_SCALE,
 	// TEXTURE_DID_MODIFY_DATA, RATE_MAPS, FUNCTION_POINTERS, DYNAMIC_LIBRARIES, PIPELINE_KEYS,
 	// ICB_SLOTS_IN_PAGES, DOORBELL_ASKS, GUEST_TIMES, READ_ONLY_PAGES, DOORBELL_PAGES,
 	// POINTER_MOTION, MULTI_DISPLAY, POINTER_OVER, DISPLAY_BOUNDS,
@@ -259,7 +253,7 @@ int main()
 	      "HEAP_OVER_PAGES, SUBMIT_ROOM, ICB slots, COMMIT_ORDER, SURFACE_DEFERRED, HOST_TIME, "
 	      "MANAGED_TEXTURE_SLABS, MANAGED_BUFFER_SLABS, SMALL_ID_CHUNKS, DISPLAY_COLOR, "
 	      "MESH_PIPELINES, SHARED_EVENT_NAMES, OPENCL_MODE, PRIVATE_RENDER_STATE, "
-	      "SURFACE_CACHE_REFUSED, SURFACE_DEFERRED_ASK, UNCHANGING_PAGES, SURFACE_DEFERRED_CARRY, "
+	      "UNCHANGING_PAGES, SURFACE_DEFERRED_CARRY, "
 	      "SCHEDULED_ASK, "
 	      "DISPLAY_SCALE, TEXTURE_DID_MODIFY_DATA, RATE_MAPS, FUNCTION_POINTERS, DYNAMIC_LIBRARIES, "
 	      "PIPELINE_KEYS, ICB_SLOTS_IN_PAGES, DOORBELL_ASKS, GUEST_TIMES, READ_ONLY_PAGES, "
@@ -348,19 +342,6 @@ int main()
 	      "PRIVATE_RENDER_STATE offered, written");
 	check(rgfxFeatureWord(kRgfxOfferedFeatures | kPrivate, 0) == kRgfxOfferedFeatures,
 	      "PRIVATE_RENDER_STATE offered but not taken is not in the word");
-	check(rgfxDriverFeatures(kRgfxOfferedFeatures | kNotCarried | kCacheRefused) == kCacheRefused,
-	      "SURFACE_CACHE_REFUSED offered, written");
-	check(rgfxFeatureWord(kRgfxOfferedFeatures | kCacheRefused, 0) == kRgfxOfferedFeatures,
-	      "SURFACE_CACHE_REFUSED offered but not taken is not in the word");
-	check(rgfxFeatureWord(kRgfxOfferedFeatures | kCacheRefused, kCacheRefused) ==
-	          (kRgfxOfferedFeatures | kCacheRefused),
-	      "SURFACE_CACHE_REFUSED taken is in the word");
-	check(rgfxDriverFeatures(kRgfxOfferedFeatures | kNotCarried | kCacheRefused | kDeferredAsk) ==
-	          (kCacheRefused | kDeferredAsk),
-	      "SURFACE_DEFERRED_ASK offered beside SURFACE_CACHE_REFUSED, both written");
-	check(rgfxFeatureWord(kRgfxOfferedFeatures | kCacheRefused | kDeferredAsk, kCacheRefused) ==
-	          (kRgfxOfferedFeatures | kCacheRefused),
-	      "SURFACE_DEFERRED_ASK offered but not taken is not in the word");
 	check(rgfxDriverFeatures(kRgfxOfferedFeatures | kNotCarried | kDeferred | kDeferredCarry) ==
 	          (kDeferred | kDeferredCarry),
 	      "SURFACE_DEFERRED_CARRY offered beside SURFACE_DEFERRED, both written");

@@ -348,9 +348,8 @@ enum {
 	// its header holds the surface's CPU generation at kRgfxSurfaceCpuGenOffset and its clients at
 	// kRgfxSurfaceClientsOffset. A fifth output, where asked, is 1 where the block is cached, else
 	// 0. With six inputs, a struct input of exactly sizeof(RgfxSurfacePagesLayout) is the
-	// surface's planes as its memory holds them: where the device answers which surfaces need a
-	// device cache (RGFX_FEATURE_SURFACE_CACHE_REFUSED), a new cacheable block asks it with them,
-	// and is cached only where it answers so; with none, it stays in place. A struct input of
+	// surface's planes as its memory holds them, which a cached block's messages hand the host, to
+	// place its device cache by. A struct input of
 	// the layout followed by an RgfxSurfaceResident (RgfxDeferCarry.hpp) lists the surface's
 	// resident pages the process found in its mapping, where the kext took
 	// RGFX_FEATURE_SURFACE_DEFERRED_CARRY: a new block of a surface fresh but for those is

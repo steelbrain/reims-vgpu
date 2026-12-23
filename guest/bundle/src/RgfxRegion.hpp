@@ -198,11 +198,10 @@ public:
 	/// device's GPU using those pages in place. Where `cacheable`, the block may be made cached,
 	/// its GPU copy kept in a device cache on the host; `*cached` says whether the block is,
 	/// whoever made it. `layout`, where not null, is the surface's planes as its memory holds
-	/// them, by which a host whose GPU shares the CPU's memory decides whether the block needs a
-	/// device cache (RGFX_FEATURE_SURFACE_CACHE_REFUSED). Its blocks go back through the surface
-	/// source's release (releaseSurface). `alignment` is what the host's textures over the pages
-	/// ask of each plane's offset and rows (0: none known). Called with `context`, from any
-	/// thread.
+	/// them, by which the host places the block's device cache. Its blocks go back through the
+	/// surface source's release (releaseSurface). `alignment` is what the host's textures over
+	/// the pages ask of each plane's offset and rows (0: none known). Called with `context`, from
+	/// any thread.
 	typedef PagesAnswer (*SurfacePagesFn)(void *context, const void *base, uint64_t length,
 	                                      uint64_t size, uint32_t surfaceId, bool cacheable,
 	                                      const RgfxSurfacePagesLayout *layout, uint64_t *offset,

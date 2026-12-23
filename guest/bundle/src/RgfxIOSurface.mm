@@ -196,9 +196,9 @@ bool placeInPlace(IOSurfaceRef s, std::vector<ShadowPlane> *planes, uint64_t ali
 }
 
 /// The layout of `s` whose planes lie in its own memory as `planes` places them (placeInPlace),
-/// as an ask whether its block needs a device cache sends it (RgfxSurfacePagesLayout): each plane's
-/// offset and rows, and the bytes of a row's elements, its width over its elements' rounded up,
-/// at most its rows' pitch. A surface of more planes than the layout holds sends none.
+/// as the ask of its block sends it (RgfxSurfacePagesLayout): each plane's offset and rows, and
+/// the bytes of a row's elements, its width over its elements' rounded up, at most its rows'
+/// pitch. A surface of more planes than the layout holds sends none.
 bool pagesLayout(IOSurfaceRef s, const std::vector<ShadowPlane> &planes,
                  RgfxSurfacePagesLayout *out)
 {
@@ -1328,8 +1328,8 @@ std::shared_ptr<RgfxSurfaceShadow> shadowFor(IOSurfaceRef surface, RgfxRegion *r
 		// writes stays in its memory as a window does (design.md, "The device cache"). The
 		// outputs of the bundle's own video decoder ask none where the host lands no picture
 		// in a cache (RgfxAskUncachedScope), its decode writing their pages.
-		// Its layout goes with the ask, by which a host whose GPU shares the CPU's memory
-		// keeps a device cache only of a surface its textures cannot use in place.
+		// Its layout goes with the ask, by which the host places the cache's first plane where
+		// its GPU's textures over the cache may start in place.
 		const bool cacheable = tAskUncached == 0;
 		RgfxSurfacePagesLayout layout = {};
 		const bool laidOut = pagesLayout(surface, own, &layout);

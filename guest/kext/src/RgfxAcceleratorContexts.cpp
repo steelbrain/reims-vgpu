@@ -262,13 +262,8 @@ bool surfacePages = false;
 bool pages16k = false;
 #endif
 // Whether the device keeps cached surfaces' GPU copies in its own memory
-// (RGFX_FEATURE_SURFACE_CACHE), or keeps them only of the surfaces it answers need one
-// (RGFX_FEATURE_SURFACE_CACHE_REFUSED, taken), read with it.
+// (RGFX_FEATURE_SURFACE_CACHE), read with it.
 bool surfaceCache = false;
-// Whether the device answers, surface by surface, which surfaces need a device cache: a new
-// cacheable block in place asks it (RGFX_SURFACE_PAGES_ASK_CACHE), and is cached only where it
-// answers RGFX_STATUS_CACHE. Read with surfaceCache.
-bool askCache = false;
 // Whether the device's GPU form of every IOSurface is its device cache
 // (RGFX_FEATURE_SURFACE_CACHE_EVERY, taken), read with surfaceCache, which it needs: every block in
 // place is cached, and an ask in place that cannot be is refused before anything is posted
@@ -277,13 +272,10 @@ bool askCache = false;
 // copy beside its device cache, is counted (noteFallbackCopy).
 bool cacheEvery = false;
 // The bytes of the host GPU's memory deferred blocks' device caches may hold
-// (RGFX_FEATURE_SURFACE_DEFERRED, or RGFX_FEATURE_SURFACE_DEFERRED_ASK where the device answers
-// which surfaces need a cache, and their DEFERRED_BUDGET registers), read at the first context's
+// (RGFX_FEATURE_SURFACE_DEFERRED, and its DEFERRED_BUDGET registers), read at the first context's
 // open: 0, deferring none, where the device or the kext does not take the feature, or where the
 // guest's IOSurfaces have a mapper device of their own (kSurfaceMapperService), which maps their
-// pages for the host. Where the device answers which surfaces need a cache (askCache), a deferred
-// block asks with its surface's layout, and is deferred only where the device answers that the
-// block would need a cache whatever its pages (deferSurfaceBlock).
+// pages for the host.
 UInt64 deferredBudget = 0;
 // Whether the framebuffer took SURFACE_HOLD in DRIVER_FEATURES_EXT as it started the device
 // (RgfxSurfaceHold.hpp), read with surfacePages: RgfxAccelerator::surfaceHold answers it from then
@@ -1145,18 +1137,12 @@ bool RgfxAccelerator::startContexts()
 #if RGFX_GUEST_ARM64
 		pages16k = (featureWord() & RGFX_FEATURE_PAGES_16K) != 0;
 #endif
-		// A host offers SURFACE_CACHE_REFUSED only where it offers no SURFACE_CACHE: its GPU
-		// shares the CPU's memory.
-		askCache = surfacePages && (features & RGFX_FEATURE_SURFACE_CACHE) == 0 &&
-		           (featureWord() & RGFX_FEATURE_SURFACE_CACHE_REFUSED) != 0;
-		surfaceCache = surfacePages && ((features & RGFX_FEATURE_SURFACE_CACHE) != 0 || askCache);
+		surfaceCache = surfacePages && (features & RGFX_FEATURE_SURFACE_CACHE) != 0;
 		cacheEvery = surfaceCache && (featureWord() & RGFX_FEATURE_SURFACE_CACHE_EVERY) != 0;
 		rgfxSurfaceCacheSetGrows(cacheEvery);
-		// Deferred blocks where the kext took the feature, its asking form where the device
-		// answers which surfaces need a cache, and no mapper device maps the surfaces' pages.
-		const uint64_t defers =
-		    askCache ? RGFX_FEATURE_SURFACE_DEFERRED_ASK : RGFX_FEATURE_SURFACE_DEFERRED;
-		if (surfaceCache && (featureWord() & defers)) {
+		// Deferred blocks where the kext took the feature, and no mapper device maps the surfaces'
+		// pages.
+		if (surfaceCache && (featureWord() & RGFX_FEATURE_SURFACE_DEFERRED)) {
 			OSDictionary *matching = IOService::serviceMatching(kSurfaceMapperService);
 			IOService *mapper = matching ? IOService::copyMatchingService(matching) : nullptr;
 			OSSafeReleaseNULL(matching);
@@ -2844,9 +2830,7 @@ IOReturn RgfxAccelerator::acquireSurfaceBlock(RgfxAcceleratorUserClient *client,
 				IOLockSleep(contextLock, &surfaceTable, THREAD_UNINT);
 			}
 			deferredFound = d >= 0;
-			// Where the device answers which surfaces need a cache, the deferral asks with the
-			// surface's layout: an ask with none (an older bundle's) stays in place, as it did.
-			defer = asker.object && !deferredFound && cacheable && (!askCache || layout) &&
+			defer = asker.object && !deferredFound && cacheable &&
 			        rgfxSurfaceDeferFits(table, length, deferredBudget);
 			if (defer && !counted) {
 				IOLockUnlock(contextLock);
@@ -3253,17 +3237,11 @@ IOReturn RgfxAccelerator::acquireSurfaceBlock(RgfxAcceleratorUserClient *client,
 	// a copy instead.
 	// A block in place may be cached: its surface's device cache is made before the device
 	// learns of the block, so its CPU generation counts from the start. A deferred one is cached
-	// with no pages, or has them named now (deferSurfaceBlock). Where the device answers which
-	// surfaces need a cache (askCache), a cacheable block asks first, with its surface's layout,
-	// and is cached only where the device answers RGFX_STATUS_CACHE: its pages are then posted
-	// again, cached, the device keeping no view of them meanwhile. One asked with no layout (an
-	// older bundle's) stays in place, as every block of such a device did. Where the device asks
-	// nothing, a cached block's message carries the layout, which places its cache on the host
-	// (rgfxPagesCarryLayout).
-	// Where the device caches every surface, a block in place asks nothing: it is cached, or
-	// goes back as if never made, as one not mapped does, with nothing posted, and its asker
-	// copies the surface (unmade).
-	const bool asks = askCache && !cacheEvery;
+	// with no pages, or has them named now (deferSurfaceBlock). A cached block's message carries
+	// its surface's layout, which places its cache on the host.
+	// Where the device caches every surface, a block in place is cached, or goes back as if
+	// never made, as one not mapped does, with nothing posted, and its asker copies the surface
+	// (unmade).
 	auto unmade = [&] {
 		lockContexts();
 		client->unmapSpan(offset, rgfxWindowSpanLength(size));
@@ -3288,25 +3266,14 @@ IOReturn RgfxAccelerator::acquireSurfaceBlock(RgfxAcceleratorUserClient *client,
 			why = kRgfxCopyRefusedHost;
 		}
 	} else {
-		const bool ask = inPlace && asks && cacheable && surfaceId && layout;
-		cached = inPlace && !asks && surfaceCache && cacheable && surfaceId &&
+		cached = inPlace && surfaceCache && cacheable && surfaceId &&
 		         cacheSurface(e, task, surfaceId, offset);
 		if (inPlace && cacheEvery && !cached)
 			return unmade();
-		UInt32 status = RGFX_STATUS_OK;
-		const bool carried = rgfxPagesCarryLayout(layout != nullptr, ask, cached, asks);
 		if (inPlace && !postSurfacePages(context, offset, total, size, length, runs, count,
-		                                 cached, carried ? layout : nullptr, &status)) {
-			if (ask && status == RGFX_STATUS_CACHE) {
-				cached = cacheSurface(e, task, surfaceId, offset);
-				if (postPages(context, offset, total, offset + rgfxSurfaceRunsFrom(size),
-				              length, count, cached ? RGFX_SURFACE_PAGES_CACHED : 0) !=
-				    kIOReturnSuccess)
-					posted = kIOReturnUnsupported;
-			} else {
-				posted = kIOReturnUnsupported;
-				why = kRgfxCopyRefusedHost;
-			}
+		                                 cached, layout)) {
+			posted = kIOReturnUnsupported;
+			why = kRgfxCopyRefusedHost;
 		}
 	}
 	block->cached = cached;
@@ -3495,16 +3462,9 @@ bool RgfxAccelerator::deferSurfaceBlock(RgfxSurfaceEntry &e, UInt32 context, uin
 		OSSafeReleaseNULL(uncached);
 		return false;
 	}
-	// Where the device answers which surfaces need a cache, and does not cache every surface,
-	// the block asks with its surface's layout, at its deferral and at its naming: the host
-	// defers only a block that would need a cache whatever its pages, and a block whose pages it
-	// then takes in place is not cached.
-	const bool asks = askCache && !cacheEvery;
-	const RgfxSurfacePagesLayout *asking = asks ? layout : nullptr;
-	// Where the device asks nothing, a cached block's messages carry the surface's layout, which
-	// places its cache on the host (rgfxPagesCarryLayout).
-	const RgfxSurfacePagesLayout *carriedLayout =
-	    rgfxPagesCarryLayout(layout != nullptr, false, *cached, asks) ? layout : nullptr;
+	// A cached block's messages carry its surface's layout, which places its cache on the host.
+	if (!*cached)
+		layout = nullptr;
 	// A deferral that carries pages names them in its runs, past the part the processes map, in
 	// the room the block keeps for one run a page: one whose runs could not be written names its
 	// pages now, as a refused one does, nothing read of the carried pages.
@@ -3515,11 +3475,9 @@ bool RgfxAccelerator::deferSurfaceBlock(RgfxSurfaceEntry &e, UInt32 context, uin
 		rgfxSurfaceLocksRefusedCarry(cache);
 	if (answer == kRgfxDeferFresh && runsWritten) {
 		UInt32 status = RGFX_STATUS_OK;
-		const UInt32 flags = RGFX_SURFACE_PAGES_CACHED | RGFX_SURFACE_PAGES_DEFERRED |
-		                     (asking ? RGFX_SURFACE_PAGES_ASK_CACHE : 0);
+		const UInt32 flags = RGFX_SURFACE_PAGES_CACHED | RGFX_SURFACE_PAGES_DEFERRED;
 		const IOReturn r = postPages(context, offset, total, offset + rgfxSurfaceRunsFrom(size),
-		                             length, carriedCount, flags, &status,
-		                             asking ? asking : carriedLayout);
+		                             length, carriedCount, flags, &status, layout);
 		if (r == kIOReturnSuccess || r != kIOReturnUnsupported || status != RGFX_STATUS_REFUSED) {
 			// Deferred, or not answered: a block whose answer did not come goes through its
 			// release, its region bytes given out again only at an OK answer. No guest page was
@@ -3546,30 +3504,15 @@ bool RgfxAccelerator::deferSurfaceBlock(RgfxSurfaceEntry &e, UInt32 context, uin
 		rgfxSurfaceLocksRefusedCarry(cache);
 	}
 	// Not fresh, refused, or with no cache: the block's pages are named now, as any block's in
-	// place, and its asker's hold wires them as any holder's. Where the device answers which
-	// surfaces need a cache they ask, as a block not deferred does: answered that it needs one,
-	// they are named again cached; answered in place, the surface is not cached after all, its
-	// cache's entry goes, and the entry's reference of the surface goes once they are named.
-	// Where the device asks nothing, a cached block's pages carry the surface's layout.
+	// place, and its asker's hold wires them as any holder's.
 	IOMemoryDescriptor *memory = OSDynamicCast(IOMemoryDescriptor, rgfxIOSurfaceMemory(surface));
 	RgfxPageRun *runs = nullptr;
 	UInt32 count = 0;
-	bool inPlace = false;
 	const RgfxPagesNaming naming =
 	    memory ? attachSurfacePages(context, offset, size, length, memory,
 	                                *cached ? RGFX_SURFACE_PAGES_CACHED : 0, &runs, &count,
-	                                asking, &inPlace, carriedLayout)
+	                                layout)
 	           : kRgfxPagesNotNamed;
-	if (inPlace && *cached) {
-		rgfxSurfaceLocksUngate(cache);
-		lockContexts();
-		e.cache = nullptr;
-		e.cached = false;
-		e.surface = nullptr;
-		IOLockUnlock(contextLock);
-		uncached = surface;
-		*cached = false;
-	}
 	if (*cached)
 		rgfxSurfaceCacheSettle(cache, naming != kRgfxPagesNamed);
 	if (naming == kRgfxPagesUnanswered) {
@@ -3613,9 +3556,7 @@ RgfxPagesNaming RgfxAccelerator::attachSurfacePages(UInt32 context, UInt64 offse
                                                     UInt64 length, IOMemoryDescriptor *memory,
                                                     UInt32 flags, RgfxPageRun **runsOut,
                                                     UInt32 *countOut,
-                                                    const RgfxSurfacePagesLayout *layout,
-                                                    bool *inPlace,
-                                                    const RgfxSurfacePagesLayout *carriedLayout)
+                                                    const RgfxSurfacePagesLayout *layout)
 {
 	if (length > memory->getLength())
 		return kRgfxPagesNotNamed;
@@ -3633,21 +3574,8 @@ RgfxPagesNaming RgfxAccelerator::attachSurfacePages(UInt32 context, UInt64 offse
 		why = "its runs could not be written";
 	} else {
 		const UInt64 total = rgfxSurfaceRunsFrom(size) + rgfxSurfaceRunRoom(length);
-		IOReturn r = kIOReturnSuccess;
-		UInt32 status = RGFX_STATUS_OK;
-		if (layout) {
-			// The ask: in place where answered OK; named again with `flags` where the host
-			// answered that the surface needs a device cache, the runs written already.
-			r = postPages(context, offset, total, runsAt, length, count,
-			              RGFX_SURFACE_PAGES_ASK_CACHE, &status, layout);
-			if (r == kIOReturnSuccess && inPlace)
-				*inPlace = true;
-			else if (r == kIOReturnUnsupported && status == RGFX_STATUS_CACHE)
-				r = postPages(context, offset, total, runsAt, length, count, flags);
-		} else {
-			r = postPages(context, offset, total, runsAt, length, count, flags, nullptr,
-			              carriedLayout);
-		}
+		const IOReturn r = postPages(context, offset, total, runsAt, length, count, flags, nullptr,
+		                             layout);
 		naming = rgfxPagesNaming(r == kIOReturnSuccess || r == kIOReturnUnsupported,
 		                         r == kIOReturnSuccess);
 		if (naming == kRgfxPagesNotNamed)
@@ -3692,8 +3620,7 @@ IOReturn RgfxAccelerator::downloadSurfaceCache(UInt64 offset, UInt32 timeoutMs)
 
 bool RgfxAccelerator::postSurfacePages(UInt32 context, UInt64 offset, UInt64 total, UInt64 size,
                                        UInt64 length, const RgfxPageRun *runs, UInt32 count,
-                                       bool cached, const RgfxSurfacePagesLayout *layout,
-                                       UInt32 *status)
+                                       bool cached, const RgfxSurfacePagesLayout *layout)
 {
 	if (!writeRuns(region, offset + rgfxSurfaceRunsFrom(size), runs, count)) {
 		static char unwritten;
@@ -3703,11 +3630,9 @@ bool RgfxAccelerator::postSurfacePages(UInt32 context, UInt64 offset, UInt64 tot
 			      offset);
 		return false;
 	}
-	const UInt32 flags = cached ? RGFX_SURFACE_PAGES_CACHED
-	                     : layout ? RGFX_SURFACE_PAGES_ASK_CACHE
-	                              : 0;
 	IOReturn r = postPages(context, offset, total, offset + rgfxSurfaceRunsFrom(size), length,
-	                       count, flags, status, layout);
+	                       count, cached ? RGFX_SURFACE_PAGES_CACHED : 0, nullptr,
+	                       cached ? layout : nullptr);
 	static char unanswered;
 	if (r != kIOReturnSuccess && r != kIOReturnUnsupported &&
 	    rgfxFirstCalls(&unanswered, static_cast<UInt32>(r), 1))

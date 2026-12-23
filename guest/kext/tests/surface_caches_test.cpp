@@ -529,43 +529,6 @@ void regionCounts()
 	      "a mapping that would wrap the address space: refused");
 }
 
-// On a host that answers which surfaces need a cache, a deferral refused, or a surface read not
-// fresh, has the block ask with its pages; answered in place, its entry goes.
-void ungated()
-{
-	RgfxCachedSurface entries[3] = {};
-	RgfxCacheTable t = {entries, 0, 3};
-	void *map = nullptr, *wire = nullptr;
-	int mapping = 0, memory = 0;
-	RgfxCachedSurface *c = rgfxCacheAdd(t, kSurface, kBlock, kId);
-	c->map = &mapping;
-	c->wire = &memory;
-	c->deferral = kRgfxCacheGating;
-	check(rgfxCacheUngated(t, kSurface, &map, &wire) && map == &mapping && wire == &memory,
-	      "a gating entry goes, its mapping and memory the caller's to let go");
-	check(rgfxCacheFind(t, kSurface) == nullptr && t.count == 0, "nothing is left of it");
-
-	c = rgfxCacheAdd(t, kSurface, kBlock, kId);
-	c->deferral = kRgfxCacheGating;
-	check(rgfxCacheGated(t, kSurface), "fresh, it asks to be deferred");
-	check(rgfxCacheUngated(t, kSurface, &map, &wire) && t.count == 0,
-	      "a deferring one goes too, its deferral refused and its pages in place");
-
-	// One the host deferred, or one named cached, stays.
-	c = rgfxCacheAdd(t, kSurface, kBlock, kId);
-	c->deferral = kRgfxCacheGating;
-	rgfxCacheSettled(t, kSurface, true);
-	check(!rgfxCacheUngated(t, kSurface, &map, &wire) && map == nullptr && wire == nullptr &&
-	          rgfxCacheFind(t, kSurface) == c,
-	      "a deferred entry stays");
-	RgfxCachedSurface *d = rgfxCacheAdd(t, kOther, kOtherBlock, kOtherId);
-	d->deferral = kRgfxCacheGating;
-	rgfxCacheSettled(t, kOther, false);
-	check(!rgfxCacheUngated(t, kOther, &map, &wire) && rgfxCacheFind(t, kOther) == d,
-	      "so does one whose pages were named cached");
-	check(!rgfxCacheUngated(t, kNotCached, &map, &wire), "and a surface not cached has none");
-}
-
 // The wire of the pages a deferral carried (RgfxDeferCarry.hpp): held while the host may read
 // them, the caller's once the block's pages are named or the host refused the deferral, and
 // handed out with the entry wherever it goes.
@@ -612,11 +575,6 @@ void carriedWires()
 	check(rgfxCacheLetGo(t, kSurface, false, &surfaceObject, &map, &wire, true, &carried) &&
 	          carried == &carriedWire && t.count == 0,
 	      "a deferred block let go hands it out");
-	c = rgfxCacheAdd(t, kSurface, kBlock, kId);
-	c->deferral = kRgfxCacheDeferring;
-	c->carried = &carriedWire;
-	check(rgfxCacheUngated(t, kSurface, &map, &wire, &carried) && carried == &carriedWire,
-	      "so does a deferral ungated");
 	c = rgfxCacheAdd(t, kSurface, kBlock, kId);
 	c->deferral = kRgfxCacheDeferred;
 	c->carried = &carriedWire;
@@ -1078,23 +1036,6 @@ void writeBack()
 
 // A block whose ask names its pages after all (deferSurfaceBlock): each wiring taken is let go
 // once, by its cache or by the asker's hold, cached or not, whatever the naming's outcome.
-// A SURFACE_PAGES carries the layout the bundle gave where it asks whether the block needs a
-// device cache, and where it names a cached block on a device that asks nothing; a cached block
-// on a device that answers asks, an uncached block on one that asks nothing, and any block with
-// no layout given carry none.
-void layoutCarried()
-{
-	check(rgfxPagesCarryLayout(true, true, false, true), "an ask carries the layout");
-	check(rgfxPagesCarryLayout(true, false, true, false),
-	      "a cached block on a device that asks nothing carries it");
-	check(!rgfxPagesCarryLayout(true, false, true, true),
-	      "a cached block on a device that answers asks carries none");
-	check(!rgfxPagesCarryLayout(true, false, false, false), "an uncached block carries none");
-	check(!rgfxPagesCarryLayout(false, true, false, true) &&
-	          !rgfxPagesCarryLayout(false, false, true, false),
-	      "no layout given: none carried");
-}
-
 void askNaming()
 {
 	const RgfxPagesNaming namings[] = {kRgfxPagesNamed, kRgfxPagesNotNamed,
@@ -1277,7 +1218,6 @@ void releaseLockWaits()
 int main()
 {
 	releaseLockWaits();
-	layoutCarried();
 	askNaming();
 	unheldReleases();
 	growth();
@@ -1385,7 +1325,6 @@ int main()
 	heldBytes();
 	regionCounts();
 	carriedWires();
-	ungated();
 	deferredRelease();
 	forgottenAttach();
 	keptAttachWire();

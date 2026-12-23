@@ -322,11 +322,6 @@ void rgfxSurfaceLocksRefusedCarry(void *cache);
 // The host answered the ask of the block of device cache `cache`: deferred where `deferred`,
 // else its pages are named, its surface's memory wired. Locks waiting for the answer go on.
 void rgfxSurfaceCacheSettle(void *cache, bool deferred);
-// The block of device cache `cache`, made for its deferral (rgfxSurfaceLocksDefer), had its pages
-// named asking, and the host answered that they lie in place: the surface is not cached, so the
-// cache's entry goes (rgfxCacheUngated), with its mapping, its reference of the surface's memory
-// and the cache's reference, and locks waiting for the answer go on. Under no lock of the kext's.
-void rgfxSurfaceLocksUngate(void *cache);
 // What rgfxSurfaceCacheReleaseAttach did.
 enum RgfxReleaseAttach {
 	// Nothing: not a deferred block, or one whose pages were named before.
@@ -633,9 +628,8 @@ public:
 	// the block mapped in its window from its first ask until its hold ends, which takes it
 	// back before the block can go to anyone else.
 	// A block in place made for an ask with `surfaceId` and `cacheable` is cached where the
-	// device has RGFX_FEATURE_SURFACE_CACHE, and where the device answers which surfaces need a
-	// cache (RGFX_FEATURE_SURFACE_CACHE_REFUSED), where it answers so for the surface laid out as
-	// `layout` says (kRgfxAccelMethodSurfaceBlock).
+	// device has RGFX_FEATURE_SURFACE_CACHE, its surface laid out as `layout` says
+	// (kRgfxAccelMethodSurfaceBlock).
 	struct SurfaceBlock {
 		UInt64 offset;
 		UInt64 size;
@@ -669,22 +663,16 @@ public:
 	// Names the pages of the in-place block at `offset` made by context `context`: wires the
 	// first `length` bytes of the surface's memory `memory`, writes their runs past the `size`
 	// bytes its holders map, and posts its SURFACE_PAGES with `flags` (RGFX_SURFACE_PAGES_*): a
-	// deferred block's attach, or the pages of a block its ask meant to defer. With `layout`, a
-	// device that answers which surfaces need a cache is asked first
-	// (RGFX_SURFACE_PAGES_ASK_CACHE): answered OK, the pages are named in place, `*inPlace` set;
-	// answered RGFX_STATUS_CACHE, they are posted again with `flags`. Posted with `flags` alone,
-	// the message carries `carriedLayout` where given, the surface's layout for a cached block on a
-	// device that asks nothing (rgfxPagesCarryLayout). Named, the device answered OK, `memory`
-	// wired, and the runs in `*runs` (IOMalloc'd, `*count` of them, the caller's) where asked for;
+	// deferred block's attach, or the pages of a block its ask meant to defer. The message
+	// carries `layout` where given, a cached block's surface's. Named, the device answered OK,
+	// `memory` wired, and the runs in `*runs` (IOMalloc'd, `*count` of them, the caller's) where asked for;
 	// not named, `memory` as it was; unanswered, `memory` left wired once more, which the caller
 	// keeps until the block's release is answered OK, the host free to take the pages yet
 	// (rgfxPagesNaming). Under no lock of the kext's.
 	RgfxPagesNaming attachSurfacePages(UInt32 context, UInt64 offset, UInt64 size, UInt64 length,
 	                                   IOMemoryDescriptor *memory, UInt32 flags,
 	                                   RgfxPageRun **runs, UInt32 *count,
-	                                   const RgfxSurfacePagesLayout *layout = nullptr,
-	                                   bool *inPlace = nullptr,
-	                                   const RgfxSurfacePagesLayout *carriedLayout = nullptr);
+	                                   const RgfxSurfacePagesLayout *layout = nullptr);
 	IOReturn releaseSurfaceBlock(RgfxAcceleratorUserClient *client, UInt64 offset);
 	void dropSurfaceBlocks(const void *client, bool closed);
 	// The processes' object lifecycle, on the framebuffer's control ring
@@ -823,18 +811,16 @@ private:
 	void setSurfaceLimits();
 	// A fresh block in place's SURFACE_PAGES (RgfxAcceleratorContexts.cpp): its `count` runs of
 	// the surface's `length` bytes written at `size` bytes into the block of `total` bytes at
-	// `offset`, and posted for context `context`, its block cached where `cached`, else asking
-	// whether it needs a device cache with `layout` where given, which a cached block's carries
-	// too where given (rgfxPagesCarryLayout); true where the device answered OK, its status in
-	// `*status` where it answered and that is asked for.
+	// `offset`, and posted for context `context`, its block cached where `cached`, with `layout`
+	// then where given; true where the device answered OK.
 	bool postSurfacePages(UInt32 context, UInt64 offset, UInt64 total, UInt64 size,
 	                      UInt64 length, const RgfxPageRun *runs, UInt32 count, bool cached,
-	                      const RgfxSurfacePagesLayout *layout = nullptr,
-	                      UInt32 *status = nullptr);
+	                      const RgfxSurfacePagesLayout *layout);
 	// SURFACE_PAGES of the block of `total` bytes at `offset` made for context `context`: its
 	// `count` runs of `length` bytes at region offset `runsOffset`, already written, with
-	// `flags` (RGFX_SURFACE_PAGES_*, none sent where 0) and `layout` after them where given
-	// (rgfxPagesCarryLayout). kIOReturnSuccess where the device answered OK,
+	// `flags` (RGFX_SURFACE_PAGES_*, none sent where 0) and `layout` after them where given, by
+	// which the host places a cached block's cache where its GPU's textures over it may start in
+	// place. kIOReturnSuccess where the device answered OK,
 	// kIOReturnUnsupported where it answered otherwise, its status in `*status` where asked for,
 	// and the GPU address it gave the block's view in `*gpuAddress` where asked for, 0 where
 	// none (rgfxPagesAnswer); else why it did not answer.
@@ -857,11 +843,9 @@ private:
 	// The new deferred block of entry `e`, pending, held by its asker of context `context` alone,
 	// `total` bytes with its runs' room, its surface laid out as `layout`: makes its surface's
 	// device cache and reads the surface (rgfxSurfaceLocksDefer); fresh, asks the host to defer
-	// it, with the layout where the device answers which surfaces need a cache (askCache), and
-	// carrying it where the device asks nothing, its block cached (rgfxPagesCarryLayout); not
-	// fresh, refused or with no cache, names its pages now, asking with the layout there, or
-	// carrying it, the entry keyed by them from then on. A surface fresh but for the resident
-	// pages its asker in `task` at `address` listed (`resident`, RgfxDeferCarry.hpp) is deferred
+	// it; not fresh, refused or with no cache, names its pages now, the entry keyed by them from
+	// then on. Its messages carry the layout where it is cached. A surface fresh but for the
+	// resident pages its asker in `task` at `address` listed (`resident`, RgfxDeferCarry.hpp) is deferred
 	// carrying them, where its read proves them. Whether the device took the block, and `*cached`
 	// where it is cached. Not under the contexts' lock.
 	bool deferSurfaceBlock(RgfxSurfaceEntry &e, UInt32 context, uint32_t surfaceId, UInt64 total,
