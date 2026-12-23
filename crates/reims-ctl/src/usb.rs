@@ -1271,6 +1271,11 @@ fn device_add(u: &UsbDevice, bus: &str) -> Result<serde_json::Value> {
     Ok(a)
 }
 
+/// Those of `now` that are not among `old`.
+fn added<'a>(now: &'a [UsbDevice], old: &[UsbDevice]) -> Vec<&'a UsbDevice> {
+    now.iter().filter(|u| !old.contains(u)).collect()
+}
+
 /// Gives the VM the USB devices `change` makes of those it has, in its settings as they are
 /// now, and saves them; while it runs, detaches the devices it no longer has and attaches the
 /// new ones at once. Returns the VM as saved, and what happened, a sentence a device.
@@ -1278,16 +1283,17 @@ pub fn apply(
     vm: &Vm,
     change: impl FnOnce(&[UsbDevice]) -> Vec<UsbDevice>,
 ) -> Result<(Vm, Vec<String>)> {
-    let mut now = Vm::load(&vm.dir)?;
-    let old = now.config.usb.clone();
-    now.config.usb = change(&old);
+    let (now, old) = Vm::change(&vm.dir, |now| {
+        let new = change(&now.config.usb);
+        let old = std::mem::replace(&mut now.config.usb, new);
+        refuse_in_use_here(&added(&now.config.usb, &old))?;
+        Ok(old)
+    })?;
     let name = now.name().to_string();
     if now.config.usb == old {
         return Ok((now, vec![format!("{name}: nothing changed")]));
     }
-    let new: Vec<&UsbDevice> = now.config.usb.iter().filter(|u| !old.contains(u)).collect();
-    refuse_in_use_here(&new)?;
-    now.save()?;
+    let new = added(&now.config.usb, &old);
     let gone: Vec<&UsbDevice> = old.iter().filter(|u| !now.config.usb.contains(u)).collect();
     let label = |u: &UsbDevice| match u.name.as_str() {
         "" => u.id.clone(),

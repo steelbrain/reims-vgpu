@@ -2178,15 +2178,14 @@ impl App {
         let Some(vm) = self.selected_vm() else {
             return;
         };
-        // As saved now, not as the list last read it: the toggle saves the whole of it.
-        let mut vm = match Vm::load(&vm.dir) {
-            Ok(vm) => vm,
-            Err(e) => return self.say(&format!("{e:#}"), Level::Error),
-        };
-        vm.config.logs.enabled = !vm.config.logs.enabled;
-        match vm.save() {
-            Ok(()) => {
-                let on = vm.config.logs.enabled;
+        // As saved now, not as the list last read it.
+        let toggled = Vm::change(&vm.dir, |vm| {
+            let logs = &mut vm.config.logs;
+            logs.enabled = !logs.enabled;
+            Ok(logs.enabled)
+        });
+        match toggled {
+            Ok((vm, on)) => {
                 let when = if runtime::running(&vm) {
                     " from its next start"
                 } else {
@@ -2733,29 +2732,31 @@ impl App {
                 Ok(())
             }
             FormKind::Edit(name) => {
-                let mut vm = Registry::load()?.open(name)?;
-                let installer = installer_change(&vm, f)?;
-                let picker = picker_change(&vm, f)?;
-                let graphics = vm.config.graphics();
-                apply_edit(&mut vm, f, self.gpus.as_deref())?;
-                // A change of graphics makes the OpenCore image for them, where the VM is
-                // stopped; while it runs, its next start makes one without reims-vgpu's kexts on
-                // another device, and warns of an image that lacks them on reims-vgpu.
-                let image = picker.is_some()
-                    || (vm.config.graphics() != graphics
-                        && !runtime::running(&vm)
-                        && opencore::made_for_other_graphics(&vm));
-                if (installer.is_some() || image)
-                    && let Some(a) = self.activity.get(name)
-                {
-                    bail!("{name} is busy: {a}");
-                }
-                // Before the settings are saved: a VM changed to reims-vgpu would keep an image
-                // without its drivers where the image is refused after them.
-                if image {
-                    update::refuse_replaced()?;
-                }
-                vm.save()?;
+                let dir = Registry::load()?.open(name)?.dir;
+                let (mut vm, (installer, picker, image)) = Vm::change(&dir, |vm| {
+                    let installer = installer_change(vm, f)?;
+                    let picker = picker_change(vm, f)?;
+                    let graphics = vm.config.graphics();
+                    apply_edit(vm, f, self.gpus.as_deref())?;
+                    // A change of graphics makes the OpenCore image for them, where the VM is
+                    // stopped; while it runs, its next start makes one without reims-vgpu's kexts
+                    // on another device, and warns of an image that lacks them on reims-vgpu.
+                    let image = picker.is_some()
+                        || (vm.config.graphics() != graphics
+                            && !runtime::running(vm)
+                            && opencore::made_for_other_graphics(vm));
+                    if (installer.is_some() || image)
+                        && let Some(a) = self.activity.get(name)
+                    {
+                        bail!("{name} is busy: {a}");
+                    }
+                    // Before the settings are saved: a VM changed to reims-vgpu would keep an image
+                    // without its drivers where the image is refused after them.
+                    if image {
+                        update::refuse_replaced()?;
+                    }
+                    Ok((installer, picker, image))
+                })?;
                 let note = if runtime::running(&vm) {
                     " (at its next start)"
                 } else {

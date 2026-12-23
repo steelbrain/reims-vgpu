@@ -2692,8 +2692,15 @@ fn refind_gpu(
         now.display(),
         file.display()
     ));
+    // In the settings as they are now, where they name that GPU still.
+    Vm::change(&vm.dir, |saved| {
+        if saved.config.gpu == vm.config.gpu {
+            saved.config.gpu.driver_file = Some(now.clone());
+        }
+        Ok(())
+    })?;
     vm.config.gpu.driver_file = Some(now);
-    vm.save()
+    Ok(())
 }
 
 /// What a frontend gives one start alone: QEMU arguments and environment that add to the VM's

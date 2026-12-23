@@ -1534,6 +1534,8 @@ fn script_command(
 fn prepare_and_warn(vm: &mut Vm, host: Host) -> Result<()> {
     let name = vm.name().to_string();
     let _held = runtime::hold_to_start(vm, &mut |p| println!("{name}: {p}"))?;
+    // Its settings as they are now that it is held: what the start changes in them is saved.
+    *vm = Vm::load(&vm.dir)?;
     let first = runtime::prepare(vm, &mut |p| println!("{name}: {p}"));
     for w in first
         .into_iter()
@@ -2347,14 +2349,10 @@ pub fn set_installer(
         Some(p) => Some(create::installer_media(p, &dir, progress)?),
         None => None,
     };
-    let mut now = Vm::load(&dir)?;
-    let q = now
-        .config
-        .q35
-        .as_mut()
-        .context("only x86-64 VMs take installer media")?;
-    let old = std::mem::replace(&mut q.installer, installer.clone());
-    now.save()?;
+    let (now, old) = Vm::change(&dir, |now| {
+        let q = (now.config.q35.as_mut()).context("only x86-64 VMs take installer media")?;
+        Ok(std::mem::replace(&mut q.installer, installer.clone()))
+    })?;
     *vm = now;
     // On Windows the VM's QEMU, while it runs, holds the copy so that it cannot be deleted.
     let mut kept = String::new();
@@ -2388,9 +2386,9 @@ fn same_file(a: &Path, b: &Path) -> bool {
     )
 }
 
-fn set(a: SetArgs, host: Host) -> Result<()> {
-    let mut vm = Registry::load()?.open(&a.name)?;
-    crate::suspend::refuse_saved(&vm, "its settings can't change")?;
+/// Gives `vm` the settings `a` names: its GPU is `gpu`, the one `a` names, and a sound backend is
+/// refused where it is not among `backends`, those of the VM's QEMU.
+fn apply_set(vm: &mut Vm, a: &SetArgs, gpu: Option<vm::Gpu>, backends: &[String]) -> Result<()> {
     let c = &mut vm.config;
     if let Some(n) = a.cpus {
         c.cpus = n;
@@ -2423,8 +2421,8 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
     if let Some(r) = &a.refresh_rate {
         c.display.refresh_rate = vm::parse_refresh_rate(r)?;
     }
-    if let Some(g) = &a.gpu {
-        c.gpu = resolve_gpu(g)?;
+    if let Some(g) = gpu {
+        c.gpu = g;
     }
     if let Some(b) = a.logs {
         c.logs.enabled = b;
@@ -2476,12 +2474,24 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
         }
     }
     // Said now, not at the next start.
-    if a.audio_backend.is_some()
-        && let Ok(qemu) = install::qemu_binary(vm.config.profile)
-    {
-        runtime::refuse_no_backend(&vm, &install::audio_backends(&qemu))?;
+    if a.audio_backend.is_some() {
+        runtime::refuse_no_backend(vm, backends)?;
     }
-    vm.save()?;
+    Ok(())
+}
+
+fn set(a: SetArgs, host: Host) -> Result<()> {
+    let vm = Registry::load()?.open(&a.name)?;
+    // Asked before the VM is held for the change: the host's Vulkan drivers and QEMU can take
+    // seconds to answer.
+    let gpu = a.gpu.as_deref().map(resolve_gpu).transpose()?;
+    let backends = match &a.audio_backend {
+        Some(_) => install::qemu_binary(vm.config.profile)
+            .map(|qemu| install::audio_backends(&qemu))
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let (mut vm, ()) = Vm::change(&vm.dir, |vm| apply_set(vm, &a, gpu, &backends))?;
     let note = if runtime::running(&vm) {
         " (at its next start)"
     } else {

@@ -288,9 +288,6 @@ mod tests {
             ("suspend.rs", 3),
         ];
         let left = std::collections::BTreeMap::from(left.map(|(f, n)| (f.to_string(), n)));
-        assert_eq!(
-            plain, left,
-            "rename what was just written with rename_held"
-        );
+        assert_eq!(plain, left, "rename what was just written with rename_held");
     }
 }

@@ -1533,11 +1533,25 @@ impl Vm {
     /// and while the VM is suspended ([`crate::suspend`]), as it comes back with those it had, or
     /// held by another command ([`crate::hold`]), as a start is by one that saves them too.
     pub fn save(&self) -> Result<()> {
-        let _held = crate::hold::of(self, "saving its settings")?;
+        let _held = crate::hold::of(self, crate::hold::SAVING)?;
         crate::suspend::refuse_saved(self, "its settings can't change")?;
         self.config.check()?;
         let file = self.dir.join(CONFIG_FILE);
         crate::record::save(&self.config, &file, &RETIRED)
+    }
+
+    /// Changes the settings of the VM in `dir` by `change` and saves them ([`Vm::save`]): on the
+    /// settings as they are once the VM is held for it ([`crate::hold::to_save`]), so what another
+    /// command saved until then stays. Nothing is saved where `change` fails. What takes long, as
+    /// a look at the host's GPUs, is done before it: it holds the VM. Returns the VM as saved, and
+    /// what `change` did.
+    pub fn change<T>(dir: &Path, change: impl FnOnce(&mut Vm) -> Result<T>) -> Result<(Vm, T)> {
+        let _held = crate::hold::to_save(Vm::load(dir)?.name(), dir)?;
+        let mut vm = Vm::load(dir)?;
+        crate::suspend::refuse_saved(&vm, "its settings can't change")?;
+        let done = change(&mut vm)?;
+        vm.save()?;
+        Ok((vm, done))
     }
 
     pub fn name(&self) -> &str {
@@ -3121,6 +3135,50 @@ pub(crate) mod tests {
         let mut reg = Registry::default();
         reg.add("a", Path::new("/vms/a")).unwrap();
         crate::record::assert_unreadable_refused(&paths::registry_file(), &|| reg.save());
+    }
+
+    /// Changes of a VM's settings made at once, as by two `reims-ctl set`, here from two threads,
+    /// each of another setting over and over, all stay; one that fails saves nothing.
+    #[test]
+    fn two_changes_of_a_vms_settings_at_once_are_both_kept() {
+        let env = crate::testenv::Env::new("vm-two-changes");
+        let vm = Vm {
+            dir: env.root.join("t"),
+            config: x86_64_config(),
+        };
+        std::fs::create_dir_all(&vm.dir).unwrap();
+        vm.save().unwrap();
+        let (timeout, memory) = (vm.config.stop_timeout_secs, vm.config.memory_mib);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for _ in 0..50 {
+                    Vm::change(&vm.dir, |vm| {
+                        vm.config.stop_timeout_secs += 1;
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+            });
+            s.spawn(|| {
+                for _ in 0..50 {
+                    Vm::change(&vm.dir, |vm| {
+                        vm.config.memory_mib += 1;
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+            });
+        });
+        let failed = Vm::change(&vm.dir, |vm| -> Result<()> {
+            vm.config.memory_mib = 1;
+            bail!("no")
+        });
+        assert_eq!(failed.unwrap_err().to_string(), "no");
+        let now = Vm::load(&vm.dir).unwrap().config;
+        assert_eq!(
+            (now.stop_timeout_secs, now.memory_mib),
+            (timeout + 50, memory + 50)
+        );
     }
 
     /// Two saves of the registry at once, as two reims-ctl open make them, here from two threads,

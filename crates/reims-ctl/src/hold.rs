@@ -45,6 +45,12 @@ pub const LOCK: &str = ".reims-ctl-lock";
 /// Who holds the VM ([`Holder`]), written once the lock is taken and removed before it goes.
 const BY: &str = ".reims-ctl-held-by";
 
+/// What a save of a VM's settings does to it.
+pub const SAVING: &str = "saving its settings";
+
+/// How long a change of a VM's settings waits for another's ([`to_save`]).
+const SAVES_WAIT: Duration = Duration::from_secs(10);
+
 /// How often a start looks again whether a VM it waits for is free ([`waiting`]).
 const LOOK: Duration = Duration::from_millis(100);
 
@@ -208,6 +214,26 @@ pub fn waiting(vm: &Vm, doing: &str, progress: &mut dyn FnMut(&str)) -> Result<H
                 }
                 std::thread::sleep(LOOK);
             }
+        }
+    }
+}
+
+/// [`of_dir`] for a change of the VM's settings, waiting up to [`SAVES_WAIT`] while what holds it
+/// changes them too, which ends by itself: two changes made at once are then both made. Any other
+/// command is refused at once.
+pub fn to_save(name: &str, dir: &Path) -> Result<Hold> {
+    let since = std::time::Instant::now();
+    loop {
+        match take(dir, SAVING) {
+            Ok(h) => return Ok(h),
+            // One that has only just taken it, or lets go of it, doesn't say what it does.
+            Err(Refused::Held(h))
+                if h.doing.as_deref().is_none_or(|d| d == SAVING)
+                    && since.elapsed() < SAVES_WAIT =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(r) => return Err(r.error(name)),
         }
     }
 }

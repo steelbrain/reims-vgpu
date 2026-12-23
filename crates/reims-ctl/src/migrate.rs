@@ -256,6 +256,12 @@ pub fn run(say: &mut dyn FnMut(&str)) {
         // One another command holds waits: it may be starting it, or changing its settings. So
         // does a suspended one, whose settings can't change.
         let held = crate::hold::of(&vm, "updating it");
+        // Its settings as they are now that it is held: another command may have saved them.
+        if held.is_ok()
+            && let Ok(now) = Vm::load(&e.dir)
+        {
+            vm = now;
+        }
         let waits = held.is_err() || crate::suspend::saved(&vm);
         let mut defer = false;
         for n in first..=CURRENT {

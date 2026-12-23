@@ -584,14 +584,14 @@ pub fn apply(
     vm: &Vm,
     change: impl FnOnce(&[HostDiskChoice]) -> Result<Vec<HostDiskChoice>>,
 ) -> Result<(Vm, Vec<String>)> {
-    let mut now = Vm::load(&vm.dir)?;
-    let old = now.config.host_disks.clone();
-    now.config.host_disks = change(&old)?;
+    let (now, old) = Vm::change(&vm.dir, |now| {
+        let new = change(&now.config.host_disks)?;
+        Ok(std::mem::replace(&mut now.config.host_disks, new))
+    })?;
     let name = now.name().to_string();
     if now.config.host_disks == old {
         return Ok((now, vec![format!("{name}: nothing changed")]));
     }
-    now.save()?;
     let running = crate::runtime::running(&now);
     let label = |c: &HostDiskChoice| match c.name.as_str() {
         "" => c.path.display().to_string(),
