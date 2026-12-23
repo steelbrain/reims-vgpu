@@ -19,13 +19,8 @@
 
 use std::path::{Path, PathBuf};
 
-use super::archive::{
-    API_PREFIX, LOCALIZED, api_functions, check_globals, defined_globals, nm_args,
-};
-use super::{
-    LIB, Options, build_library, helper_args, install, install_helper, layout, library_args,
-    pc_file, strs, strs_with, write,
-};
+use super::archive::{API_PREFIX, api_functions, check_globals, defined_globals, nm_args};
+use super::{LIB, Options, install, strs, strs_with, write};
 use crate::tools::Tools;
 use crate::util::Res;
 
@@ -36,23 +31,14 @@ use crate::util::Res;
 /// `MACOSX_DEPLOYMENT_TARGET` set in the environment wins.
 pub const DEPLOYMENT_TARGET: &str = "11.0";
 
-/// The `cargo build` arguments that build the helper ([`super::HELPER`]) in the profile, with
-/// the library's `[env]` entries ([`configs`]), so the crates the two share are built once.
-pub fn helper_build_args(o: &Options) -> Vec<String> {
-    let mut args = vec!["build".to_owned()];
-    args.extend(helper_args(o));
-    args.extend(configs());
-    args
-}
-
 /// The C flags of the crates that build C for the library (the `cc` crate's
 /// `CFLAGS_aarch64_apple_darwin`): no common symbol, which `ld -r` leaves global (module doc).
 const C_FLAGS: &str = "-fno-common";
 
-/// The `--config` arguments of the library's build and the helper's: for [`DEPLOYMENT_TARGET`],
-/// their C with [`C_FLAGS`], each an `[env]` entry, which rustc, its wrapper and every build script
-/// see, and which a value set in the environment overrides.
-fn configs() -> Vec<String> {
+/// Cargo's arguments of this OS's own for the library's build and the helper's: for
+/// [`DEPLOYMENT_TARGET`], their C with [`C_FLAGS`], each an `[env]` entry, which rustc, its wrapper
+/// and every build script see, and which a value set in the environment overrides.
+pub fn cargo_args() -> Vec<String> {
     vec![
         "--config".to_owned(),
         format!("env.MACOSX_DEPLOYMENT_TARGET=\"{DEPLOYMENT_TARGET}\""),
@@ -61,26 +47,9 @@ fn configs() -> Vec<String> {
     ]
 }
 
-/// Builds and writes the tree with `tools`; `header` is the committed header. Returns the output
-/// directory.
-pub fn dist(tools: &mut dyn Tools, o: &Options, target_dir: &Path, header: &Path) -> Res<PathBuf> {
-    if !cfg!(target_arch = "aarch64") {
-        return Err("the library is arm64 macOS only".to_owned());
-    }
-    let libs = build_library(tools, library_args(o, &configs()))?;
-    let built = target_dir.join(o.profile.dir());
-    let [archive, pc, include, helper] = layout().map(|p| o.out.join(p));
-
-    localize(
-        tools,
-        &built.join("libreims_vgpu_c.a"),
-        &target_dir.join(LOCALIZED),
-        &archive,
-    )?;
-    install(header, &include, 0o644)?;
-    write(&pc, &pc_file(env!("CARGO_PKG_VERSION"), &libs))?;
-    install_helper(tools, &helper_build_args(o), &built, &helper)?;
-    Ok(o.out.clone())
+/// The directory Cargo's profiles write in.
+pub fn build_dir(target_dir: &Path) -> PathBuf {
+    target_dir.to_owned()
 }
 
 /// Writes `archive`, the archive installed, from `built`, Cargo's, in `work` (module doc): its
@@ -88,8 +57,13 @@ pub fn dist(tools: &mut dyn Tools, o: &Options, target_dir: &Path, header: &Path
 /// with zero dates (`libtool -D`), and installed with mode 0644, so the same build gives the same
 /// bytes and leaves the installed archive as it was. Fails where the archive written defines no
 /// `rvg_` function, or another global.
-fn localize(tools: &mut dyn Tools, built: &Path, work: &Path, archive: &Path) -> Res<()> {
-    std::fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
+pub fn localize(
+    tools: &mut dyn Tools,
+    _: &Options,
+    built: &Path,
+    work: &Path,
+    archive: &Path,
+) -> Res<()> {
     let exported = work.join("exported-symbols");
     write(&exported, &format!("_{API_PREFIX}*\n"))?;
     let object = work.join(format!("{LIB}.o"));
@@ -131,24 +105,16 @@ fn localize(tools: &mut dyn Tools, built: &Path, work: &Path, archive: &Path) ->
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::testing::{Log, mode, put, tmp};
-    use super::super::{DEFAULT_OUT, parse_args, strs};
+pub mod tests {
+    use super::super::testing::{Log, built, mode, put};
+    use super::super::{DEFAULT_OUT, dist, library_args, parse_args};
     use super::*;
-    use crate::tools::Profile;
-
-    #[test]
-    fn parse_args_defaults() {
-        let o = parse_args(&[], Path::new("/t")).unwrap();
-        assert_eq!(o.profile, Profile("release".into()));
-        assert_eq!(o.out, PathBuf::from("/t/dist-vulkan"));
-    }
 
     #[test]
     fn library_args_build_the_archive_alone() {
         let o = parse_args(&[], Path::new("/t")).unwrap();
         assert_eq!(
-            library_args(&o, &configs()).join(" "),
+            library_args(&o, &cargo_args()).join(" "),
             "rustc --profile release -p reims-vgpu-c --lib --crate-type staticlib \
              --config env.MACOSX_DEPLOYMENT_TARGET=\"11.0\" \
              --config env.CFLAGS_aarch64_apple_darwin=\"-fno-common\" \
@@ -164,6 +130,11 @@ mod tests {
     /// functions.
     const LOCALIZED_ARCHIVE: &str = "libreims_vgpu.a[reims_vgpu.o]:\n\
         _rvg_graphics_device_create T 1000 20\n_rvg_status_message T 1020 8\n";
+
+    /// The programs of a dist that succeeds.
+    pub fn programs() -> impl Tools {
+        Programs::new(LOCALIZED_ARCHIVE)
+    }
 
     /// The programs as `dist` runs them: each call recorded; `libtool` writes the archive its
     /// `-o` names, `nm` lists `nm`, and Cargo answers [`CARGO`].
@@ -202,17 +173,6 @@ mod tests {
         }
     }
 
-    /// A tree the build would write: the archive Cargo built, the helper and the header.
-    fn built(name: &str) -> (PathBuf, PathBuf, PathBuf) {
-        let root = tmp(name);
-        let target = root.join("target");
-        put(&target.join("release/libreims_vgpu_c.a"), "archive");
-        put(&target.join("release/reims-vgpu-compile"), "helper");
-        let header = root.join("reims_vgpu.h");
-        put(&header, "header");
-        (root.clone(), target, header)
-    }
-
     #[test]
     fn dist_writes_the_tree_with_rustcs_libraries() {
         let (root, target, header) = built("tree");
@@ -238,7 +198,7 @@ mod tests {
         let packed = work.join("libreims_vgpu.a");
         let archive = out.join("lib/libreims_vgpu.a");
         let calls = tools.log.lines();
-        let build = library_args(&o, &configs()).join(" ");
+        let build = library_args(&o, &cargo_args()).join(" ");
         assert!(calls[0].ends_with(&format!(" {build}")), "{}", calls[0]);
         assert_eq!(calls[1].replacen(" --message-format json", "", 1), calls[0]);
         assert!(calls[5].ends_with(

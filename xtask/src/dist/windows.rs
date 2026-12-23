@@ -33,13 +33,8 @@ use std::path::{Path, PathBuf};
 
 use std::collections::BTreeSet;
 
-use super::archive::{
-    API_PREFIX, LOCALIZED, api_functions, check_globals, defined_globals, nm_args,
-};
-use super::{
-    LIB, Options, build_library, helper_args, install, install_helper, layout, library_args,
-    pc_file, strs, strs_with, write,
-};
+use super::archive::{API_PREFIX, api_functions, check_globals, defined_globals, nm_args};
+use super::{LIB, Options, install, strs, strs_with, write};
 use crate::tools::Tools;
 use crate::util::Res;
 
@@ -56,28 +51,14 @@ const OBJCOPY: &str = "llvm-objcopy";
 /// doc). A `.` is in no C name.
 const RENAMED: &str = ".rvg";
 
-/// Builds and writes the tree with `tools`; `header` is the committed header. Returns the output
-/// directory.
-pub fn dist(tools: &mut dyn Tools, o: &Options, target_dir: &Path, header: &Path) -> Res<PathBuf> {
-    let libs = build_library(tools, library_args(o, &strs(&["--target", TARGET])))?;
-    let built = target_dir.join(TARGET).join(o.profile.dir());
-    let [archive, pc, include, helper] = layout().map(|p| o.out.join(p));
-    let work = target_dir.join(LOCALIZED);
-
-    localize(tools, &built.join("libreims_vgpu_c.a"), &work, &archive)?;
-    install(header, &include, 0o644)?;
-    write(&pc, &pc_file(env!("CARGO_PKG_VERSION"), &libs))?;
-    install_helper(tools, &helper_build_args(o), &built, &helper)?;
-    Ok(o.out.clone())
+/// Cargo's arguments of this OS's own for the library's build and the helper's: for [`TARGET`].
+pub fn cargo_args() -> Vec<String> {
+    strs(&["--target", TARGET])
 }
 
-/// The `cargo build` arguments that build the helper ([`super::HELPER`]) in the profile, for
-/// [`TARGET`].
-pub fn helper_build_args(o: &Options) -> Vec<String> {
-    let mut args = vec!["build".to_owned()];
-    args.extend(helper_args(o));
-    args.extend(strs(&["--target", TARGET]));
-    args
+/// The directory Cargo's profiles write in: [`TARGET`]'s.
+pub fn build_dir(target_dir: &Path) -> PathBuf {
+    target_dir.join(TARGET)
 }
 
 /// Whether an archive's member is one of rustc's raw-dylib import members, which it names after
@@ -92,8 +73,13 @@ fn is_import(member: &str) -> bool {
 /// build gives the same bytes and leaves the installed archive as it was. Fails where the objects
 /// define no `rvg_` function, or where the archive written still defines another global outside its
 /// import members.
-fn localize(tools: &mut dyn Tools, built: &Path, work: &Path, archive: &Path) -> Res<()> {
-    std::fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
+pub fn localize(
+    tools: &mut dyn Tools,
+    _: &Options,
+    built: &Path,
+    work: &Path,
+    archive: &Path,
+) -> Res<()> {
     let members = tools.output(AR, &strs_with(&["t"], built))?;
     let (imports, objects): (Vec<&str>, Vec<&str>) = members.lines().partition(|m| is_import(m));
 
@@ -182,10 +168,10 @@ fn member_globals(nm: &str) -> Vec<(String, String)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::super::archive::with_json_messages;
-    use super::super::parse_args;
-    use super::super::testing::{LONG_AGO, Log, age, mtime, put, tmp};
+    use super::super::testing::{Log, built, put};
+    use super::super::{dist, library_args, parse_args};
     use super::*;
 
     /// What `cargo rustc --message-format json ... -- --print native-static-libs` prints for
@@ -207,8 +193,8 @@ mod tests {
     /// The JSON build is the same build, so Cargo finds it fresh
     #[test]
     fn json_messages_change_nothing_else_of_the_build() {
-        let own = strs(&["--target", TARGET]);
-        let args = library_args(&options(&["--profile", "dev"], Path::new("t")), &own);
+        let o = options(&["--profile", "dev"], Path::new("t"));
+        let args = library_args(&o, &cargo_args());
         assert_eq!(
             args.join(" "),
             "rustc --profile dev -p reims-vgpu-c --lib --crate-type staticlib \
@@ -225,21 +211,9 @@ mod tests {
         assert_eq!(json, args);
     }
 
-    /// A tree the build would write: the archive Cargo built for the target, and the header.
-    fn built(name: &str) -> (PathBuf, PathBuf, PathBuf) {
-        let root = tmp(name);
-        let target = root.join("target");
-        put(
-            &target.join("x86_64-pc-windows-gnullvm/release/libreims_vgpu_c.a"),
-            "archive",
-        );
-        put(
-            &target.join("x86_64-pc-windows-gnullvm/release/reims-vgpu-compile.exe"),
-            "helper",
-        );
-        let header = root.join("reims_vgpu.h");
-        put(&header, "header");
-        (root.clone(), target, header)
+    /// The programs of a dist that succeeds.
+    pub fn programs() -> impl Tools {
+        Programs::new(OBJECTS, LOCALIZED_ARCHIVE)
     }
 
     /// The programs as `dist` runs them: each call recorded; `llvm-ar qLsD` writes the archive it
@@ -347,7 +321,7 @@ mod tests {
         let packed = work.join("libreims_vgpu.a");
         let archive = out.join("lib/libreims_vgpu.a");
         let calls = tools.log.lines();
-        let build = library_args(&o, &strs(&["--target", TARGET])).join(" ");
+        let build = library_args(&o, &cargo_args()).join(" ");
         assert!(calls[0].ends_with(&format!(" {build}")), "{}", calls[0]);
         assert_eq!(calls[1].replacen(" --message-format json", "", 1), calls[0]);
         assert_eq!(
@@ -384,27 +358,6 @@ mod tests {
             calls[9]
         );
         assert_eq!(calls.len(), 10, "{calls:?}");
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    /// A dist of the same build again leaves every file of the tree as it was, mtime included,
-    /// so what is built from the tree is not built again
-    #[test]
-    fn dist_again_keeps_the_tree() {
-        let (root, target, header) = built("again");
-        let o = options(&[], &target);
-        let run = || {
-            let mut tools = Programs::new(OBJECTS, LOCALIZED_ARCHIVE);
-            dist(&mut tools, &o, &target, &header).unwrap();
-        };
-        run();
-        for p in layout() {
-            age(&o.out.join(p));
-        }
-        run();
-        for p in layout() {
-            assert_eq!(mtime(&o.out.join(&p)), LONG_AGO, "{p}");
-        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 

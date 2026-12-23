@@ -23,56 +23,35 @@
 
 use std::path::{Path, PathBuf};
 
-use super::archive::{LOCALIZED, api_functions, check_globals, defined_globals, nm_args};
+use super::archive::{api_functions, check_globals, defined_globals, nm_args};
 use super::order;
-use super::{
-    LIB, Options, build_library, helper_args, install, install_helper, layout, library_args,
-    pc_file, strs, strs_with, write,
-};
+use super::{LIB, Options, install, strs, strs_with, write};
 use crate::tools::Tools;
 use crate::util::Res;
 
-/// Builds and writes the tree with `tools`; `header` is the committed header. Returns the output
-/// directory.
-pub fn dist(tools: &mut dyn Tools, o: &Options, target_dir: &Path, header: &Path) -> Res<PathBuf> {
-    let libs = build_library(tools, library_args(o, &[]))?;
-    let built = target_dir.join(o.profile.dir());
-    let [archive, pc, include, helper] = layout().map(|p| o.out.join(p));
-
-    localize(
-        tools,
-        &built.join("libreims_vgpu_c.a"),
-        &target_dir.join(LOCALIZED),
-        &archive,
-        &o.link_order,
-    )?;
-    install(header, &include, 0o644)?;
-    write(&pc, &pc_file(env!("CARGO_PKG_VERSION"), &libs))?;
-    install_helper(tools, &helper_build_args(o), &built, &helper)?;
-    Ok(o.out.clone())
+/// Cargo's arguments of this OS's own for the library's build and the helper's: none.
+pub fn cargo_args() -> Vec<String> {
+    Vec::new()
 }
 
-/// The `cargo build` arguments that build the helper ([`super::HELPER`]) in the profile.
-pub fn helper_build_args(o: &Options) -> Vec<String> {
-    let mut args = vec!["build".to_owned()];
-    args.extend(helper_args(o));
-    args
+/// The directory Cargo's profiles write in.
+pub fn build_dir(target_dir: &Path) -> PathBuf {
+    target_dir.to_owned()
 }
 
 /// Writes `archive`, the archive installed, from `built`, Cargo's, in `work` (module doc): its
 /// members linked into one object, every global symbol but the C API's made local and the
-/// functions `link_order` lists laid out first ([`order_renames`]), archived alone in `work`
+/// functions `o`'s link order lists laid out first ([`order_renames`]), archived alone in `work`
 /// with zero dates (`ar`'s `D`), and installed with mode 0644, so the same build gives the
 /// same bytes and leaves the installed archive as it was. Fails where the object defines no
 /// `rvg_` function, or where the archive written still defines another global.
-fn localize(
+pub fn localize(
     tools: &mut dyn Tools,
+    o: &Options,
     built: &Path,
     work: &Path,
     archive: &Path,
-    link_order: &Path,
 ) -> Res<()> {
-    std::fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
     let object = work.join(format!("{LIB}.o"));
     let mut link = strs(&["-r", "--whole-archive"]);
     link.push(built.to_string_lossy().into_owned());
@@ -83,7 +62,7 @@ fn localize(
     let keep = work.join("keep-global-symbols");
     write(&keep, &(api.join("\n") + "\n"))?;
     let mut strip = vec![format!("--keep-global-symbols={}", keep.display())];
-    if let Some(renames) = order_renames(tools, &object, link_order, work)? {
+    if let Some(renames) = order_renames(tools, &object, &o.link_order, work)? {
         strip.push(format!("@{}", renames.display()));
     }
     strip.push(object.to_string_lossy().into_owned());
@@ -144,12 +123,11 @@ fn order_renames(
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::super::archive::tests::CARGO;
-    use super::super::parse_args;
-    use super::super::testing::{LONG_AGO, Log, age, mode, mtime, put, tmp};
+    use super::super::testing::{Log, built, mode, put};
+    use super::super::{dist, library_args, parse_args};
     use super::*;
-    use crate::tools::Profile;
 
     /// The options of `args`, with no link order: `target`'s `link-order.txt`, which a test
     /// writes where it wants one.
@@ -161,13 +139,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_args_defaults() {
-        let o = parse_args(&[], Path::new("/t")).unwrap();
-        assert_eq!(o.profile, Profile("release".into()));
-        assert_eq!(o.out, PathBuf::from("/t/dist-vulkan"));
-    }
-
-    #[test]
     fn library_args_build_the_archive_alone() {
         assert_eq!(
             library_args(&options(&[], Path::new("/t")), &[]).join(" "),
@@ -176,15 +147,9 @@ mod tests {
         );
     }
 
-    /// A tree the build would write: the archive Cargo built, the helper and the header.
-    fn built(name: &str) -> (PathBuf, PathBuf, PathBuf) {
-        let root = tmp(name);
-        let target = root.join("target");
-        put(&target.join("release/libreims_vgpu_c.a"), "archive");
-        put(&target.join("release/reims-vgpu-compile"), "helper");
-        let header = root.join("reims_vgpu.h");
-        put(&header, "header");
-        (root.clone(), target, header)
+    /// The programs of a dist that succeeds.
+    pub fn programs() -> impl Tools {
+        Programs::new(OBJECT, LOCALIZED_ARCHIVE)
     }
 
     /// The programs as `dist` runs them: each call recorded; `ar` writes the archive it names,
@@ -302,27 +267,6 @@ mod tests {
             calls[7]
         );
         assert_eq!(calls.len(), 8, "{calls:?}");
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    /// A dist of the same build again leaves every file of the tree as it was, mtime included,
-    /// so what is built from the tree is not built again
-    #[test]
-    fn dist_again_keeps_the_tree() {
-        let (root, target, header) = built("again");
-        let o = options(&[], &target);
-        let run = || {
-            let mut tools = Programs::new(OBJECT, LOCALIZED_ARCHIVE);
-            dist(&mut tools, &o, &target, &header).unwrap();
-        };
-        run();
-        for p in layout() {
-            age(&o.out.join(p));
-        }
-        run();
-        for p in layout() {
-            assert_eq!(mtime(&o.out.join(&p)), LONG_AGO, "{p}");
-        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 

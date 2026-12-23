@@ -108,7 +108,7 @@ pub fn parse_args(args: &[String], target_dir: &Path) -> Res<Options> {
 /// type stands in the place of the manifest's three: Cargo optimises across crates at the link
 /// (the release profile's `lto`) only where every type it builds can take it, and the rlib the
 /// Rust tests link cannot: with it, Cargo builds the archive without, and says nothing.
-pub fn library_args(o: &Options, own: &[String]) -> Vec<String> {
+fn library_args(o: &Options, own: &[String]) -> Vec<String> {
     let mut args = strs(&["rustc", "--profile", o.profile.0.as_str()]);
     args.extend(strs(&[
         "-p",
@@ -136,28 +136,37 @@ pub fn helper_file() -> String {
     format!("{HELPER}{}", std::env::consts::EXE_SUFFIX)
 }
 
-/// The Cargo arguments every OS's build of the helper starts its own with, after the subcommand:
-/// [`HELPER`] in the profile, with `reims-vgpu-c` selected beside its package, so the crates the
-/// two share are resolved with the library's build's features, and built once.
-pub fn helper_args(o: &Options) -> Vec<String> {
-    strs(&[
-        "--profile",
-        o.profile.0.as_str(),
-        "-p",
-        "reims-vgpu-c",
-        "-p",
-        "reims-vgpu-vulkan",
-        "--bin",
-        HELPER,
-    ])
+/// The Cargo arguments that build the helper, [`HELPER`], in the profile, with the OS's `own`:
+/// `reims-vgpu-c` is selected beside its package, so the crates the two share are resolved with
+/// the library's build's features, and built once.
+fn helper_args(o: &Options, own: &[String]) -> Vec<String> {
+    let mut args = strs(&["build", "--profile", o.profile.0.as_str()]);
+    args.extend(strs(&["-p", "reims-vgpu-c", "-p", "reims-vgpu-vulkan"]));
+    args.extend(strs(&["--bin", HELPER]));
+    args.extend_from_slice(own);
+    args
 }
 
-/// Builds the helper with Cargo's `args` and installs it from `built`, the profile's directory of
-/// the build, to `to`, with mode 0755.
-fn install_helper(tools: &mut dyn Tools, args: &[String], built: &Path, to: &Path) -> Res<()> {
+/// Builds and writes the tree with `tools`; `header` is the committed header. Returns the output
+/// directory. The OS's module has Cargo's arguments of its own for both builds, the directory
+/// they write in and the archive's symbols (`localize`).
+fn dist(tools: &mut dyn Tools, o: &Options, target_dir: &Path, header: &Path) -> Res<PathBuf> {
+    if cfg!(all(target_os = "macos", not(target_arch = "aarch64"))) {
+        return Err("the library is arm64 macOS only".to_owned());
+    }
+    let own = native::cargo_args();
+    let libs = build_library(tools, library_args(o, &own))?;
+    let built = native::build_dir(target_dir).join(o.profile.dir());
+    let [archive, pc, include, helper] = layout().map(|p| o.out.join(p));
+    let work = target_dir.join(archive::LOCALIZED);
+    std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+    native::localize(tools, o, &built.join("libreims_vgpu_c.a"), &work, &archive)?;
+    install(header, &include, 0o644)?;
+    write(&pc, &pc_file(env!("CARGO_PKG_VERSION"), &libs))?;
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
-    tools.run(&cargo, args)?;
-    install(&built.join(helper_file()), to, 0o755)
+    tools.run(&cargo, &helper_args(o, &own))?;
+    install(&built.join(helper_file()), &helper, 0o755)?;
+    Ok(o.out.clone())
 }
 
 /// `reims-vgpu.pc`. Its prefix is the file's grandparent directory (`${pcfiledir}`), so the tree
@@ -233,7 +242,7 @@ pub fn cmd_dist(args: &[String]) -> Res<bool> {
     let target = target_dir(&mut System)?;
     let o = parse_args(args, &target)?;
     let header = repo_root().join("crates/reims-vgpu-c/include").join(HEADER);
-    let out = native::dist(&mut System, &o, &target, &header)?;
+    let out = dist(&mut System, &o, &target, &header)?;
     let license = install_license(&repo_root(), &out)?;
     for p in layout().into_iter().chain(license) {
         println!("dist: {}", out.join(p).display());
@@ -362,6 +371,18 @@ mod testing {
     pub fn mode(p: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    /// A tree the build would write: the archive Cargo built, the helper and the header.
+    pub fn built(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let root = tmp(name);
+        let target = root.join("target");
+        let release = super::native::build_dir(&target).join("release");
+        put(&release.join("libreims_vgpu_c.a"), "archive");
+        put(&release.join(super::helper_file()), "helper");
+        let header = root.join("reims_vgpu.h");
+        put(&header, "header");
+        (root, target, header)
     }
 
     /// A time long past, which no file a test writes has as its mtime unless set to it.
@@ -561,6 +582,25 @@ mod tests {
         install(&from, &to, 0o644).unwrap();
         assert_eq!(std::fs::read_to_string(&to).unwrap(), "built again");
         assert_ne!(testing::mtime(&to), testing::LONG_AGO);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A dist of the same build again leaves every file of the tree as it was, mtime included,
+    /// so what is built from the tree is not built again
+    #[test]
+    fn dist_again_keeps_the_tree() {
+        let (root, target, header) = testing::built("again");
+        let o = parse_args(&[], &target).unwrap();
+        let run = || dist(&mut native::tests::programs(), &o, &target, &header).unwrap();
+        run();
+        for p in layout() {
+            testing::age(&o.out.join(p));
+        }
+        run();
+        for p in layout() {
+            let kept = testing::mtime(&o.out.join(&p));
+            assert_eq!(kept, testing::LONG_AGO, "{p}");
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 
