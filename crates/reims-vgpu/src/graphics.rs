@@ -963,7 +963,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let mut info = device_info(
                 &gpu_device.caps(),
                 identity,
-                pool.threads().to_u64(),
+                pool.driver_threads().to_u64(),
                 config.guest_arch,
                 guest_ram,
             );

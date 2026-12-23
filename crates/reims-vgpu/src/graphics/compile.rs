@@ -20,31 +20,38 @@
 //! ("Order"). Library makes go before every pipeline compile: a pipeline that
 //! names a library another context is still making waits for it on its thread, and that library
 //! has then always been taken by a thread already. A command buffer's dispatches made ahead of its
-//! walk ([`super::decode::prepass`]) go after both, one make a compile, on every thread of the
-//! pool's but one at once where it has 4 threads or fewer and but two where it has more (one at
-//! the least, [`prepass_limit`]), so a thread or two is left to the creates where the pool has two
-//! or more; they do not count among a context's compiles running, and those no thread
-//! took by the walk's first dispatch are made on the walk's thread (`decode::prepass`, "The walk
-//! makes the rest"). Each compile's wait and run time is logged at debug
-//! (`reims_vgpu::graphics::compile`), and, in the profiling trace
+//! walk ([`super::decode::prepass`]) go after both, one make a compile, on every driver thread
+//! ("Threads left for other work") but one at once where there are 4 or fewer and but two where
+//! there are more (one at the least, [`prepass_limit`]); they do not count among a context's
+//! compiles running, and those no thread took by the walk's first dispatch are made on the walk's
+//! thread (`decode::prepass`, "The walk makes the rest"). Each compile's wait and run time is
+//! logged at debug (`reims_vgpu::graphics::compile`), and, in the profiling trace
 //! ([`reims_vgpu_vulkan::core::trace`]), its hand-over, start and end as `cmphand`, `cmpstart`
 //! and `cmpend` events, each with the object's id.
 //!
-//! **A thread left for other work.** On a pool of two or more threads, the finishes and
-//! pre-passes of any one context can take at most all but one thread between them. These jobs
-//! can spend minutes in the driver's compiler. Priority alone cannot get the scanout owner a
-//! thread once every thread is busy. The limit applies even to a finish a command buffer asked
-//! for and to the scanout owner itself. Libraries and pipeline replies can use every thread.
-//! A lone context can finish fewer pipelines at once, and two contexts' driver jobs can still
-//! occupy every thread.
+//! **Threads left for other work.** The finishes and pre-passes spend their time in the driver's
+//! compiler, seconds or minutes of it, and nothing takes a thread back from it. Two limits keep
+//! them off a thread. All contexts' together run on at most all of the pool's threads but one, its
+//! driver threads ([`driver_threads`]): the pool has one thread more than its driver compiles, and
+//! it sleeps while no library make or pipeline reply waits. So a create, whose process waits for
+//! its reply, waits for no finish, whichever contexts' finishes run. And any one context's run on
+//! at most all of the driver threads but one, so another context's finish, the scanout owner's
+//! among them, gets a thread too. Both apply even to a finish a command buffer asked for and to
+//! the scanout owner itself. Libraries and pipeline replies can use every thread. On a pool of one
+//! thread neither limit leaves any.
 //!
-//! The lone context pays for the thread it leaves even while no other context waits. In a
-//! simulation of the scheduler, 56 equal finishes of one context took 28 rounds on two threads
-//! without the limit and 56 with it, 14 and 19 on four threads, and 7 and 8 on eight. With the
+//! The lone context pays for the driver thread it leaves even while no other context waits. In a
+//! simulation of the scheduler, 56 equal finishes of one context took 28 rounds on two driver
+//! threads without that limit and 56 with it, 14 and 19 on four, and 7 and 8 on eight. With the
 //! finishes split evenly between two contexts, or with 56 pipeline replies of one context, the
 //! rounds were the same with and without it. These are scheduling rounds, not times measured in
-//! a guest. What a create does before its reply, its calls into the driver included, is outside
-//! the limit, and nothing here interrupts a compile that is stuck.
+//! a guest.
+//!
+//! With the limit on each context alone, two contexts' finishes took every thread: on a macOS
+//! guest's first boot on a Mac host they held all 8 for 21.5 s, and its processes waited 23.2 s in
+//! all for the replies of creates whose own makes took 2.5 s (measured). What a create does before
+//! its reply, its calls into the driver included, is outside both limits, and nothing here
+//! interrupts a compile that is stuck.
 //!
 //! **Compute creates held to the host's free memory.** The driver's create of a compute pipeline
 //! can take hundreds of MiB while it runs: three at once of one framework's kernels, as a guest
@@ -206,13 +213,14 @@ use reims_vgpu_vulkan::exit_gate;
 use reims_vgpu_vulkan::rt_platform;
 use zerocopy::FromBytes;
 
-/// The fewest and most compile threads a device runs.
+/// The fewest and most driver threads of a device's pool, which has one thread more
+/// ([`driver_threads`]).
 const MIN_THREADS: usize = 2;
 const MAX_THREADS: usize = 8;
 
-/// Picks compile pool width from host core count while keeping cores free for render, display,
-/// audio, and guest threads: unchanged on 1-4 cores, reserves at least 3 cores above 4, capped
-/// at [`MAX_THREADS`].
+/// Picks the pool's driver threads from host core count while keeping cores free for render,
+/// display, audio, and guest threads: unchanged on 1-4 cores, reserves at least 3 cores above 4,
+/// capped at [`MAX_THREADS`].
 fn compile_pool_threads(cores: usize) -> usize {
     if cores <= 4 {
         cores.clamp(MIN_THREADS, 4)
@@ -221,11 +229,18 @@ fn compile_pool_threads(cores: usize) -> usize {
     }
 }
 
-/// Bounds concurrent speculative pre-pass compiles so synchronous creates always keep dedicated
-/// threads (1 reserved up to 4 workers, 2 reserved at 5+ workers).
-fn prepass_limit(started: usize) -> usize {
-    let reserved = if started >= 5 { 2 } else { 1 };
-    started.saturating_sub(reserved).max(1)
+/// The most finishes and pre-passes a pool of `started` threads runs at once, whichever contexts'
+/// they are: all its threads but one, which is left for the makes a process waits for (the module
+/// docs, "Threads left for other work"); one at the least.
+fn driver_threads(started: usize) -> usize {
+    started.saturating_sub(1).max(1)
+}
+
+/// Bounds concurrent speculative pre-pass compiles so finishes always keep dedicated threads of
+/// the `drivers` driver threads (1 reserved up to 4, 2 reserved at 5 and more).
+fn prepass_limit(drivers: usize) -> usize {
+    let reserved = if drivers >= 5 { 2 } else { 1 };
+    drivers.saturating_sub(reserved).max(1)
 }
 
 /// What the pool counts on the driver's create of one compute pipeline to take of the host's
@@ -290,7 +305,7 @@ pub(crate) enum CompileKind {
 }
 
 impl CompileKind {
-    /// The jobs that share the per-context limit ("A thread left for other work").
+    /// The jobs the driver threads' limits hold ("Threads left for other work").
     fn limited(self) -> bool {
         matches!(self, Self::Finish | Self::Prepass)
     }
@@ -515,15 +530,17 @@ struct PoolState {
     /// Each context with work running, and how many finishes and pre-passes it may run together.
     running: HashMap<u32, Running>,
     per_context: usize,
-    /// The pre-passes' makes running, and the most that run at once ([`prepass_limit`]): one
-    /// thread fewer than the pool's where it has 4 threads or fewer, two fewer where it has 5 or
-    /// more, one at the least.
+    /// The pre-passes' makes running, and the most that run at once ([`prepass_limit`]).
     prepasses_running: usize,
     prepasses_most: usize,
-    /// The compute creates and the render finishes running, and the last read of the host's free
-    /// memory with its time ("Compute creates held to the host's free memory").
+    /// The compute creates and the render finishes running, every finish and pre-pass one of the
+    /// two, and the most of both that run at once, whichever contexts' they are
+    /// ([`driver_threads`]).
     computes: usize,
     renders: usize,
+    drivers_most: usize,
+    /// The last read of the host's free memory with its time ("Compute creates held to the host's
+    /// free memory").
     room: Option<(MonoTime, Option<u64>)>,
     /// A thread reads the host's free memory now.
     reading: bool,
@@ -602,6 +619,9 @@ impl PoolState {
     /// a lower priority waiting.
     fn next_of(&self, kind: CompileKind, promoted: bool, held: bool) -> Option<u32> {
         if kind == CompileKind::Prepass && self.prepasses_running >= self.prepasses_most {
+            return None;
+        }
+        if kind.limited() && self.computes + self.renders >= self.drivers_most {
             return None;
         }
         let eligible = |c: &u32| {
@@ -785,23 +805,23 @@ fn beside(running: usize, begun: u64, begun_at_end: u64) -> u64 {
 /// The device's compile threads, which serve the contexts in turns (the module doc, "Turns").
 pub(crate) struct CompilePool {
     shared: Arc<Shared>,
-    /// The threads that started.
-    threads: usize,
+    /// The driver threads of those that started ([`driver_threads`]), 0 where none did.
+    drivers: usize,
     /// Holds the threads before each compile while shut (tests only).
     #[cfg(test)]
     gate: Arc<Gate>,
 }
 
 impl CompilePool {
-    /// A pool sized by the cores the host offers ([`compile_pool_threads`]): one thread per core
-    /// on 4 cores or fewer, two at the least; 4 on 5 to 7 cores; and 3 fewer than the cores on 8
-    /// or more, [`MAX_THREADS`] at the most, so 5 to 8. A thread the host refuses is not started;
-    /// with none, compiles run where they are handed over. `now` reads the platform's monotonic
-    /// clock.
+    /// A pool sized by the cores the host offers ([`compile_pool_threads`]): one driver thread per
+    /// core on 4 cores or fewer, two at the least; 4 on 5 to 7 cores; and 3 fewer than the cores
+    /// on 8 or more, [`MAX_THREADS`] at the most, so 5 to 8; and one thread more, which no driver
+    /// compile takes ([`driver_threads`]). A thread the host refuses is not started; with none,
+    /// compiles run where they are handed over. `now` reads the platform's monotonic clock.
     pub(crate) fn new(now: Now) -> CompilePool {
         let cores = std::thread::available_parallelism().map_or(MIN_THREADS, |n| n.get());
         let room = reims_vgpu_vulkan::os::free_memory_beside_guest;
-        CompilePool::with_threads(compile_pool_threads(cores), now, room)
+        CompilePool::with_threads(compile_pool_threads(cores).saturating_add(1), now, room)
     }
 
     /// The platform's monotonic clock, as the pool reads it.
@@ -852,8 +872,10 @@ impl CompilePool {
             }
         }
         let mut state = shared.state.lock();
-        state.prepasses_most = prepass_limit(started);
-        state.per_context = started.saturating_sub(1).max(1);
+        let drivers = driver_threads(started);
+        state.drivers_most = drivers;
+        state.prepasses_most = prepass_limit(drivers);
+        state.per_context = drivers.saturating_sub(1).max(1);
         if started == 0 {
             log::warn!(
                 target: "reims_vgpu::graphics",
@@ -864,16 +886,16 @@ impl CompilePool {
         drop(state);
         CompilePool {
             shared,
-            threads: started,
+            drivers: drivers.min(started),
             #[cfg(test)]
             gate,
         }
     }
 
-    /// The compiles the pool runs at once: its threads, or 1 where none started and each
-    /// compile runs where it is handed over.
-    pub(crate) fn threads(&self) -> usize {
-        self.threads.max(1)
+    /// The driver compiles the pool runs at once: its threads but the one no driver compile takes
+    /// ([`driver_threads`]), or 1 where none started and each compile runs where it is handed over.
+    pub(crate) fn driver_threads(&self) -> usize {
+        self.drivers.max(1)
     }
 
     /// Hands `job`, the compile of `of`, to the threads, or gives it back where the pool has
@@ -1600,9 +1622,9 @@ mod tests {
     }
 
     /// The most of `compiles`, each 40 ms and for a context of its own, that ran at once on eight
-    /// threads of a host whose free memory `room` answers. Each ran.
+    /// driver threads of a host whose free memory `room` answers. Each ran.
     fn most_at_once(compiles: &[CompileOf], room: Room) -> usize {
-        let pool = pool_in(8, room);
+        let pool = pool_in(9, room);
         let counts = Arc::new((
             AtomicUsize::new(0),
             AtomicUsize::new(0),
@@ -2429,17 +2451,19 @@ mod tests {
     }
 
     /// Three of the scanout owner's driver jobs are stuck. Its promoted finish and a pre-pass
-    /// must each leave the last thread to the other context. The owner's own library and reply
-    /// can still use it. Only one thread is free, so we can check the order the jobs start in.
+    /// must each leave the last driver thread to the other context. The owner's own library and
+    /// reply can still use it. Only one thread is free, so we can check the order the jobs start
+    /// in.
     #[test]
     fn a_context_s_finishes_and_prepasses_leave_one_thread_free() {
         use CompileKind::{Finish, Library, Pipeline, Prepass};
 
-        let pool = pool(4);
+        let pool = pool(5);
         let starts = Starts::default();
         pool.favour(1);
         let held = [(Finish, 2), (Prepass, 3), (Finish, 4)]
             .map(|(kind, id)| hold_compile(&pool, &starts, CompileOf::new(kind, obj(1, id))));
+        let other = occupy(&pool, &starts);
         let go = occupy(&pool, &starts);
         for (kind, context, name) in [
             (Finish, 1, "finish.1"),
@@ -2454,27 +2478,29 @@ mod tests {
         pool.prioritize(&[obj(1, 1)]);
         drop(go);
         assert_eq!(
-            &started(&starts, 8)[4..],
+            &started(&starts, 9)[5..],
             ["library.1", "reply.1", "finish.2", "prepass.2"]
         );
-        drop(held);
+        drop((held, other));
         pool.wait_idle();
-        let mut rest = starts.lock()[8..].to_vec();
+        let mut rest = starts.lock()[9..].to_vec();
         rest.sort();
         assert_eq!(rest, ["finish.1", "prepass.1"]);
     }
 
     /// The scanout owner's reply and finish can run even with a promoted finish of the other
-    /// context already waiting. A pool with two threads can do this with one thread stuck.
+    /// context already waiting. A pool with two driver threads can do this with one stuck and the
+    /// thread they leave busy.
     #[test]
     fn a_slow_finish_leaves_a_thread_for_the_scanout_owner() {
-        let pool = Arc::new(pool(2));
+        let pool = Arc::new(pool(3));
         let starts = Starts::default();
         let held = hold_compile(
             &pool,
             &starts,
             CompileOf::new(CompileKind::Finish, obj(1, 0)),
         );
+        let busy = occupy(&pool, &starts);
         let go = occupy(&pool, &starts);
         pool.favour(2);
         // A query waiting for the pool to empty sleeps apart from the workers. Wake it
@@ -2503,7 +2529,7 @@ mod tests {
             Duration::ZERO,
         );
         drop(go);
-        assert_eq!(&started(&starts, 3)[2..], ["reply.2"]);
+        assert_eq!(&started(&starts, 4)[3..], ["reply.2"]);
         compile(
             &pool,
             &starts,
@@ -2512,11 +2538,33 @@ mod tests {
             "finish.2",
             Duration::ZERO,
         );
-        assert_eq!(&started(&starts, 4)[3..], ["finish.2"]);
+        assert_eq!(&started(&starts, 5)[4..], ["finish.2"]);
         assert!(!drain.is_finished());
-        drop(held);
+        drop((held, busy));
         drain.join().expect("the query waited for every compile");
-        assert_eq!(&starts.lock()[4..], ["finish.1"]);
+        assert_eq!(&starts.lock()[5..], ["finish.1"]);
+    }
+
+    /// Two contexts' finishes, stuck in the driver, hold every driver thread. Neither another
+    /// context's finish nor one a command buffer asked for takes the thread they leave, and a
+    /// create's reply and a library make start on it at once.
+    #[test]
+    fn two_contexts_slow_finishes_leave_a_thread_for_another_s_create() {
+        use CompileKind::{Finish, Library, Pipeline};
+
+        let pool = pool(3);
+        let starts = Starts::default();
+        let held = [1, 2]
+            .map(|context| hold_compile(&pool, &starts, CompileOf::new(Finish, obj(context, 0))));
+        compile(&pool, &starts, Finish, 3, "finish.3", Duration::ZERO);
+        pool.prioritize(&[obj(3, 1)]);
+        compile(&pool, &starts, Pipeline, 3, "reply.3", Duration::ZERO);
+        assert_eq!(&started(&starts, 3)[2..], ["reply.3"]);
+        compile(&pool, &starts, Library, 1, "library.1", Duration::ZERO);
+        assert_eq!(&started(&starts, 4)[3..], ["library.1"]);
+        drop(held);
+        pool.wait_idle();
+        assert_eq!(&starts.lock()[4..], ["finish.3"]);
     }
 
     #[test]
@@ -2528,6 +2576,11 @@ mod tests {
         assert_eq!(compile_pool_threads(8), 5);
         assert_eq!(compile_pool_threads(10), 7);
         assert_eq!(compile_pool_threads(16), 8);
+        assert_eq!(driver_threads(0), 1);
+        assert_eq!(driver_threads(1), 1);
+        assert_eq!(driver_threads(3), 2);
+        assert_eq!(driver_threads(9), 8);
+        assert_eq!(pool(9).driver_threads(), 8);
         assert_eq!(prepass_limit(1), 1);
         assert_eq!(prepass_limit(2), 1);
         assert_eq!(prepass_limit(4), 3);
