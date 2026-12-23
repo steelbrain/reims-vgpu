@@ -7913,12 +7913,7 @@ mod tests {
     }
 
     /// [`writes_cached_video`] at generation `cpu_gen`.
-    fn writes_cached_video_at(
-        cb_obj_id: u64,
-        seqno: u64,
-        decodes: bool,
-        cpu_gen: u64,
-    ) -> Vec<u8> {
+    fn writes_cached_video_at(cb_obj_id: u64, seqno: u64, decodes: bool, cpu_gen: u64) -> Vec<u8> {
         use super::super::surface_pages::tests::BLOCK;
         use reims_vgpu_graphics::ops::{
             RGFX_OP_SURFACE_USE, RGFX_SURFACE_USE_WRITES, RgfxOpSurfaceUse,

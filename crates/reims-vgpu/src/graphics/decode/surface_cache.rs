@@ -17628,7 +17628,10 @@ pub(super) mod tests {
         use reims_vgpu_vulkan::core::testkit::Step;
         for (sel, step) in [
             ("commandBuffer", Step::Nil),
-            ("commandBuffer", Step::raise("NSGenericException", "refused")),
+            (
+                "commandBuffer",
+                Step::raise("NSGenericException", "refused"),
+            ),
             (COPY, Step::Nil),
         ] {
             let mut r = cached();
