@@ -1362,7 +1362,29 @@ impl<A: Answer> PresentAnswers<A> {
     /// took, and, until it hands its [`Drawing`] back to [`Self::let_go`], holds the answer of
     /// every present shown after the latest one now, whose surface it may read.
     pub(crate) fn drawn(&self) -> Drawing {
+        Self::take(&mut self.state.lock())
+    }
+
+    /// What [`Drawing::latest`] would say of a draw that began now, with nothing taken or held:
+    /// for a frame encoded before its draw takes its presents ([`Self::drawn_if`]).
+    pub(crate) fn ahead(&self) -> (Option<u64>, u64) {
+        let state = self.state.lock();
+        let untaken = (state.owed.iter().rev()).take_while(|owed| !owed.taken_by_draw);
+        (state.next.checked_sub(1), untaken.count().to_u64())
+    }
+
+    /// [`Self::drawn`], where `latest`, the number [`Self::ahead`] answered, is still the latest
+    /// present shown; `None`, with nothing taken or held, where one was shown since. Until then
+    /// the frame encoded at that answer held no present's answer: the answer of a present shown
+    /// since frees the surface the frame reads for the guest to write, so such a frame is never
+    /// to be committed.
+    pub(crate) fn drawn_if(&self, latest: Option<u64>) -> Option<Drawing> {
         let mut state = self.state.lock();
+        (state.next.checked_sub(1) == latest).then(|| Self::take(&mut state))
+    }
+
+    /// [`Self::drawn`], on its state.
+    fn take(state: &mut AnswersState<A>) -> Drawing {
         let end = state.next;
         let mut first = end;
         for (owed, number) in state.owed.iter_mut().rev().zip((0..end).rev()) {
@@ -1830,6 +1852,51 @@ mod tests {
         *refresh.lock() = 4;
         answers.refreshed(PERIOD);
         assert_eq!(*log.lock(), [(0, 1), (1, 4), (2, 4)]);
+    }
+
+    /// A frame encoded ahead of its draw's take of the presents holds no answer: a refresh
+    /// meanwhile answers the present it shows and one shown after it. The draw takes the presents
+    /// where its frame's is still the latest, answered meanwhile or not, and holds the answers of
+    /// those shown after it from then; where a newer one was shown, it takes and holds nothing
+    #[test]
+    fn a_frame_encoded_ahead_holds_no_answer_until_its_draw_takes_the_presents() {
+        let answers = PresentAnswers::<Recorded>::default();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let refresh = Arc::new(Mutex::new(0u64));
+        let rec = |frame| Recorded {
+            frame,
+            log: Arc::clone(&log),
+            refresh: Arc::clone(&refresh),
+        };
+        let refreshed = |r| {
+            *refresh.lock() = r;
+            answers.refreshed(PERIOD);
+        };
+        assert_eq!(answers.ahead(), (None, 0));
+        answers.shown(rec(0), answers.taken());
+        let ahead = answers.ahead();
+        assert_eq!(ahead, (Some(0), 1));
+        answers.shown(rec(1), answers.taken());
+        refreshed(1);
+        assert_eq!(
+            *log.lock(),
+            [(0, 1), (1, 1)],
+            "held by a frame encoded ahead"
+        );
+        assert!(
+            answers.drawn_if(ahead.0).is_none(),
+            "frame 1 was shown since"
+        );
+
+        let ahead = answers.ahead();
+        refreshed(2);
+        let drawing = answers.drawn_if(ahead.0).expect("still the latest");
+        answers.shown(rec(2), answers.taken());
+        refreshed(3);
+        assert_eq!(*log.lock(), [(0, 1), (1, 1)], "answered past the draw");
+        answers.let_go(drawing, LetGo::Scheduled);
+        refreshed(4);
+        assert_eq!(*log.lock(), [(0, 1), (1, 1), (2, 4)]);
     }
 
     /// A draw that began before any present was shown reads the scanout, and holds no answer

@@ -4020,10 +4020,21 @@ impl<P: Platform> Presented<P> {
     /// draw lets go of them, as it is scheduled or has finished ([`DrawnPresents::after`]), or
     /// once it is dropped undone.
     pub(crate) fn drawn(self: &Arc<Self>) -> DrawnPresents<P> {
+        self.drawing(self.answers.drawn())
+    }
+
+    /// [`Self::drawn`], where present `latest` is still the latest shown
+    /// ([`PresentAnswers::drawn_if`]).
+    fn drawn_if(self: &Arc<Self>, latest: Option<u64>) -> Option<DrawnPresents<P>> {
+        self.answers.drawn_if(latest).map(|d| self.drawing(d))
+    }
+
+    /// What a draw holds that took `drawing`.
+    fn drawing(self: &Arc<Self>, drawing: Drawing) -> DrawnPresents<P> {
         DrawnPresents {
             answers: HeldAnswers {
                 presented: Arc::clone(self),
-                drawing: self.answers.drawn(),
+                drawing,
                 how: LetGo::Finished,
             },
             hold: None,
@@ -4126,9 +4137,11 @@ impl<P: Platform> Drop for HeldAnswers<P> {
 }
 
 impl<P: Platform> DrawnPresents<P> {
-    /// The draw reads the surface whose block `hold` holds: it holds it until it has finished.
-    pub(crate) fn reading(&mut self, hold: Arc<DisplayHold>) {
-        self.hold = Some(hold);
+    /// The draw reads the surface whose block `hold` holds, where it reads one: it holds it until
+    /// it has finished.
+    pub(crate) fn over(mut self, hold: Option<Arc<DisplayHold>>) -> Self {
+        self.hold = hold;
+        self
     }
 
     /// The number of the latest present shown when the draw began, whose surface or a later

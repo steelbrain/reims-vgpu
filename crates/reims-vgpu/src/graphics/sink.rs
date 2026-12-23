@@ -163,6 +163,21 @@
 //! table answers for itself (above): a frame whose table's draw was refused takes the colour's
 //! pass and is presented.
 //!
+//! **A frame encoded ahead.** Where the window is behind the screen (`rt_window`'s module doc), its
+//! draw encodes while it still waits for its image: a frame each time the display shows something
+//! the window has not shown and no frame was encoded of yet ([`ScanoutDraw::encode_until`]). It
+//! commits the last one only where the display still shows once the image is there what it showed
+//! at the encode: no present, colour, scanout or panel change since ([`ScanoutDraw::still_shown`]).
+//! Else, and where nothing was encoded, it encodes the frame then, with no wait after it, so a
+//! frame shows what the display showed once its image was there, however long the wait. The rest
+//! of what an encode reads is the draw's own for its whole length: the drawable's size, the image's
+//! place, the cursor and the overlay, each read by the window's render thread before the draw, and
+//! a change of one asks for a draw of its own. The scanout's pixels are read by the GPU as the
+//! frame runs, so the guest's writes of them during the wait show whichever encode is drawn. A
+//! frame encoded ahead holds its surface's block and no present's answer: a present shown during
+//! the wait is answered at the next refresh as with no draw under way, and its answer lets the
+//! guest write the surface the frame reads, which is then never committed.
+//!
 //! **The shown frame's middle row.** Where the filter names [`SHOWN_PIXELS`] at debug, a window's
 //! draw of a presented surface copies the middle row of what it drew, inside the image's region,
 //! out of the drawable into a shared buffer of its own, in the draw's command buffer after the
@@ -201,7 +216,9 @@ use reims_vgpu_vulkan::core::platform::values::{ColorAttachmentSet, PagesAccess,
 use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult, refusals};
 use reims_vgpu_vulkan::core::sync::Mutex;
+use reims_vgpu_vulkan::core::trace;
 use reims_vgpu_vulkan::os::OsVm;
+use reims_vgpu_vulkan::swapchain::Frame;
 use reims_vgpu_window::{DrawnCursor, DrawnOverlay, ImagePlace, PixelRect};
 
 use reims_vgpu_vulkan::core::display::pipeline::DisplayPipelineCache;
@@ -325,6 +342,45 @@ pub(crate) struct ScanoutDraw<P: Platform> {
     /// For the tests: every colour takes the pass, with no table.
     #[cfg(test)]
     tables_off: AtomicBool,
+}
+
+/// A frame of the window encoded while it waits for its image (the module doc, "A frame encoded
+/// ahead"). Its command buffer, which uses the image's texture, may be committed only once the
+/// image is there (`reims_vgpu_vulkan::rt_platform::swapchain`'s module doc, "Recording before the
+/// image is there"), so nothing but [`ScanoutDraw::still_shown`] gives it out, for the image's
+/// [`Frame`].
+pub(crate) struct Ahead<P: Platform> {
+    /// The frame's command buffer.
+    command_buffer: P::CommandBuffer,
+    /// The hold of the block of the surface it reads, where it reads one.
+    hold: Option<Arc<DisplayHold>>,
+    /// What the display showed as its encode began.
+    showed: Showing,
+    /// How long its encode took, in nanoseconds.
+    took: u64,
+}
+
+impl<P: Platform> Ahead<P> {
+    /// What the display showed as its encode began.
+    pub(crate) fn showed(&self) -> Showing {
+        self.showed
+    }
+
+    /// How long its encode took, in nanoseconds.
+    pub(crate) fn took(&self) -> u64 {
+        self.took
+    }
+}
+
+/// What a display shows at one moment, by the counts of its changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Showing {
+    /// The number of the latest present shown.
+    latest: Option<u64>,
+    /// The changes of the surface and the colour ([`Presented::changes`]).
+    presented: u64,
+    /// The changes of the scanout and the panel ([`Shown::changes`]).
+    shown: u64,
 }
 
 /// An encoder a draw holds open, ended by [`Open::end`]. One a death in the draw unwinds past
@@ -1047,53 +1103,143 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         cursor: Option<&DrawnCursor>,
         overlay: Option<&DrawnOverlay>,
     ) -> Option<(P::CommandBuffer, DrawnPresents<P>)> {
-        let place = place.into();
         self.scoped(|| {
-            let mut presents = self.presented.drawn();
-            let mut recorded = Encoded::RECORDED;
-            let shown = self.encode_shown(texture, place, &mut recorded);
-            if !recorded.recorded() {
-                return frame_refused();
-            }
-            let shown = match shown {
-                Some(shown) => shown,
-                None if overlay.is_some() => {
-                    // Nothing of the display's: the overlay over black (the module doc).
-                    let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
-                    fold(&mut recorded, self.clear(&command_buffer, texture));
-                    (command_buffer, None)
-                }
-                None => return None,
-            };
-            let (command_buffer, hold) = shown;
-            if hold.is_some() && shown_pixels_on() {
-                // Before the cursor's pass and the overlay's (the module doc, "The shown frame's
-                // middle row").
-                self.encode_shown_row(&command_buffer, texture, place.region, presents.latest());
-            }
-            if let Some(hold) = hold {
-                // The surface's block stays until the draw has read it.
-                presents.reading(hold);
-            }
-            if let Some(cursor) = cursor
-                && !self.shown.asleep()
-            {
-                self.encode_cursor(
-                    &command_buffer,
-                    texture,
-                    place.image(),
-                    cursor,
-                    &mut recorded,
-                );
-            }
-            if let Some(overlay) = overlay {
-                self.encode_overlay(&command_buffer, texture, overlay, &mut recorded);
-            }
-            if !recorded.recorded() {
-                return frame_refused();
-            }
-            Some((command_buffer, presents))
+            let presents = self.presented.drawn();
+            let latest = presents.latest();
+            let (command_buffer, hold) =
+                self.encode_frame(texture, place.into(), cursor, overlay, latest)?;
+            Some((command_buffer, presents.over(hold)))
         })
+    }
+
+    /// The frame [`Self::encode`] would draw now, encoded while the window waits for its image
+    /// (the module doc, "A frame encoded ahead"): it takes no present and holds no answer, and is
+    /// to be committed only as [`Self::still_shown`] answers it. `None` where `encode` would
+    /// answer it.
+    pub(crate) fn encode_ahead(
+        &self,
+        texture: &P::Texture,
+        place: impl Into<ImagePlace>,
+        cursor: Option<&DrawnCursor>,
+        overlay: Option<&DrawnOverlay>,
+    ) -> Option<Ahead<P>> {
+        self.scoped(|| {
+            let began = trace::now();
+            // Before the encode reads any of it: a change during the encode counts as one since.
+            let latest = self.presented.answers.ahead();
+            let showed = self.showing();
+            let (command_buffer, hold) =
+                self.encode_frame(texture, place.into(), cursor, overlay, latest)?;
+            Some(Ahead {
+                command_buffer,
+                hold,
+                showed,
+                took: trace::now().saturating_sub(began),
+            })
+        })
+    }
+
+    /// The last frame `encode` ([`Self::encode_ahead`]) made of what the display showed until
+    /// `there` answered that the wait for the image is over: one each time the display shows
+    /// something else than `showed`, the window's last frame, and than the frame encoded before
+    /// (the module doc, "A frame encoded ahead"). `there` waits a little each time it is asked.
+    /// `None` where the display showed nothing new.
+    pub(crate) fn encode_until(
+        &self,
+        showed: Option<Showing>,
+        encode: impl Fn() -> Option<Ahead<P>>,
+        mut there: impl FnMut() -> bool,
+    ) -> Option<Ahead<P>> {
+        let (mut encoded, mut ahead) = (showed, None);
+        loop {
+            let showing = self.showing();
+            if encoded != Some(showing) {
+                ahead = encode();
+                encoded = Some(showing);
+            }
+            if there() {
+                return ahead;
+            }
+        }
+    }
+
+    /// `ahead`'s frame as [`Self::encode`] answers it, its presents taken now, where the display
+    /// still shows what it showed as `ahead` was encoded; `ahead` again, nothing taken, where a
+    /// present, the colour, the scanout or the panel changed since (the module doc, "A frame
+    /// encoded ahead"): it is dropped, never committed. `_there`, the frame of the image `ahead` was encoded into, is
+    /// the proof that the image is there ([`Ahead`]).
+    pub(crate) fn still_shown(
+        &self,
+        ahead: Ahead<P>,
+        _there: Frame,
+    ) -> Result<(P::CommandBuffer, DrawnPresents<P>), Ahead<P>> {
+        if self.showing() != ahead.showed {
+            return Err(ahead);
+        }
+        let Some(presents) = self.presented.drawn_if(ahead.showed.latest) else {
+            return Err(ahead);
+        };
+        Ok((ahead.command_buffer, presents.over(ahead.hold)))
+    }
+
+    /// What the display shows now.
+    pub(crate) fn showing(&self) -> Showing {
+        Showing {
+            latest: self.presented.answers.ahead().0,
+            presented: self.presented.changes(),
+            shown: self.shown.changes(),
+        }
+    }
+
+    /// [`Self::encode`]'s command buffer, and the hold of the block of the surface it reads, where
+    /// it reads one: the caller keeps it until the draw has finished. `latest` is the draw's
+    /// ([`DrawnPresents::latest`]), for the line of the shown frame's middle row.
+    fn encode_frame(
+        &self,
+        texture: &P::Texture,
+        place: ImagePlace,
+        cursor: Option<&DrawnCursor>,
+        overlay: Option<&DrawnOverlay>,
+        latest: (Option<u64>, u64),
+    ) -> Option<(P::CommandBuffer, Option<Arc<DisplayHold>>)> {
+        let mut recorded = Encoded::RECORDED;
+        let shown = self.encode_shown(texture, place, &mut recorded);
+        if !recorded.recorded() {
+            return frame_refused();
+        }
+        let (command_buffer, hold) = match shown {
+            Some(shown) => shown,
+            None if overlay.is_some() => {
+                // Nothing of the display's: the overlay over black (the module doc).
+                let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
+                fold(&mut recorded, self.clear(&command_buffer, texture));
+                (command_buffer, None)
+            }
+            None => return None,
+        };
+        if hold.is_some() && shown_pixels_on() {
+            // Before the cursor's pass and the overlay's (the module doc, "The shown frame's
+            // middle row").
+            self.encode_shown_row(&command_buffer, texture, place.region, latest);
+        }
+        if let Some(cursor) = cursor
+            && !self.shown.asleep()
+        {
+            self.encode_cursor(
+                &command_buffer,
+                texture,
+                place.image(),
+                cursor,
+                &mut recorded,
+            );
+        }
+        if let Some(overlay) = overlay {
+            self.encode_overlay(&command_buffer, texture, overlay, &mut recorded);
+        }
+        if !recorded.recorded() {
+            return frame_refused();
+        }
+        Some((command_buffer, hold))
     }
 
     /// The middle row of what `command_buffer` drew into `texture` at `region`, copied into a
@@ -2925,6 +3071,129 @@ mod tests {
         let sels = log.sels_since(mark);
         assert_eq!(sels.iter().filter(|s| **s == BEGIN).count(), 2, "{sels:?}");
         assert_eq!(count_since(&platform, mark, DRAW), 1);
+    }
+
+    /// A frame encoded ahead of its image is the draw's, its presents taken then, where the
+    /// display still shows what it showed at its encode, a refresh between them or not. Where a
+    /// present, the colour, the scanout or the panel changed since, it is dropped with nothing
+    /// committed and its surface's block let go of, and the frame encoded next reads what the
+    /// display shows then
+    #[test]
+    fn a_frame_encoded_ahead_is_drawn_only_while_the_display_shows_the_same() {
+        use reims_vgpu_graphics::PresentAnswer;
+        let (platform, draw, presented, drawable) = rig();
+        let log = platform.call_log();
+        let taken = || presented.answers.taken();
+        let there = Frame::for_tests();
+        let ahead = || {
+            draw.encode_ahead(&drawable, WHOLE, None, None)
+                .expect("a frame")
+        };
+        presented.answers.shown(PresentAnswer::of_none(), taken());
+        let surfaces = [
+            texture_sized(&draw, 80, (64, 32)),
+            texture_sized(&draw, 80, (64, 32)),
+        ];
+        let first = show_held(&presented, &surfaces[0], true);
+
+        let frame = ahead();
+        assert_eq!(first.strong_count(), 2, "the frame holds its surface");
+        presented
+            .answers
+            .refreshed(std::time::Duration::from_millis(16));
+        let drawn = draw.still_shown(frame, there).ok();
+        let (command_buffer, presents) = drawn.expect("the same display");
+        assert_eq!(presents.latest().0, Some(0));
+        presents.after(&command_buffer);
+        command_buffer.commit(OnFault::Die).unwrap();
+
+        // A present, as `Presented::show` makes it: the texture, the count, then its number.
+        let mark = log.mark();
+        let frame = ahead();
+        let held = first.strong_count();
+        let second = show_held(&presented, &surfaces[1], true);
+        presented.changed();
+        presented.answers.shown(PresentAnswer::of_none(), taken());
+        assert!(draw.still_shown(frame, there).is_err(), "a newer present");
+        assert_eq!(
+            first.strong_count(),
+            held - 2,
+            "the display's and the frame's"
+        );
+        assert!(!log.sels_since(mark).contains(&"commit"));
+        let again = ahead();
+        assert_eq!(second.strong_count(), 2, "the newer surface");
+        let drawn = draw.still_shown(again, there).ok();
+        let (_, presents) = drawn.expect("the same display");
+        assert_eq!(presents.latest(), (Some(1), 1), "the newer present, taken");
+        drop(presents);
+
+        let frame = ahead();
+        set_color(&presented, 1, [None, None, None, None]);
+        presented.changed();
+        assert!(draw.still_shown(frame, there).is_err(), "the colour");
+        let frame = ahead();
+        draw.shown.set_scanout(None);
+        assert!(draw.still_shown(frame, there).is_err(), "the scanout");
+        let frame = ahead();
+        draw.shown.set_asleep(true);
+        assert!(draw.still_shown(frame, there).is_err(), "the panel");
+    }
+
+    /// While a draw waits for its image, one frame is encoded each time the display shows something
+    /// new, and none of what the window's last frame showed: a present shown during the wait is the
+    /// frame drawn, the one encoded before it dropped
+    #[test]
+    fn a_frame_is_encoded_ahead_each_time_the_display_shows_something_new() {
+        use reims_vgpu_graphics::PresentAnswer;
+        let (_platform, draw, presented, drawable) = rig();
+        let there = Frame::for_tests();
+        let encodes = std::cell::Cell::new(0);
+        let encode = || {
+            encodes.set(encodes.get() + 1);
+            draw.encode_ahead(&drawable, WHOLE, None, None)
+        };
+        let surfaces = [0; 2].map(|_| texture_sized(&draw, 80, (64, 32)));
+        let present = |n: usize| {
+            let _ = show_held(&presented, &surfaces[n], true);
+            presented.changed();
+            let taken = presented.answers.taken();
+            presented.answers.shown(PresentAnswer::of_none(), taken);
+        };
+        // A wait of `steps` steps, the display presented to in the second where `during` says.
+        let waited = |showed, steps, during| {
+            let mut step = 0;
+            encodes.set(0);
+            draw.encode_until(showed, encode, || {
+                step += 1;
+                if during && step == 2 {
+                    present(1);
+                }
+                step == steps
+            })
+        };
+        present(0);
+        let ahead = waited(None, 4, false).expect("a frame");
+        assert_eq!(encodes.get(), 1, "one frame, however long the wait");
+        let showed = ahead.showed();
+        assert!(draw.still_shown(ahead, there).is_ok());
+
+        assert!(waited(Some(showed), 4, false).is_none());
+        assert_eq!(encodes.get(), 0, "the window shows it already");
+
+        let ahead = waited(Some(showed), 4, true).expect("the present's frame");
+        assert_eq!(encodes.get(), 1, "the present's alone");
+        assert!(draw.still_shown(ahead, there).is_ok());
+
+        let ahead = waited(None, 4, true).expect("the present's frame");
+        assert_eq!(encodes.get(), 2, "the frame before the present, and the present's");
+        assert_eq!(ahead.showed(), draw.showing());
+        let (_, presents) = draw.still_shown(ahead, there).ok().expect("the same");
+        assert_eq!(presents.latest().0, Some(2));
+
+        // The last step's present is encoded once the image is there.
+        let ahead = waited(None, 2, true).expect("the frame before it");
+        assert!(draw.still_shown(ahead, there).is_err());
     }
 
     /// A death in the cursor's pass refuses that draw alone: the pass's encoder is ended after

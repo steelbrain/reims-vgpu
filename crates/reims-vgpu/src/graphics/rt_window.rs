@@ -29,6 +29,19 @@
 //! swapchain and draws nothing. The plane shows frames only once the swapchain has presented one
 //! of the drawable's size, so the window's own surface has a buffer of its size under the plane.
 //!
+//! **The wait for the image, then the encode**, so that a frame shows what the guest last presented
+//! once its image is there. Only where the window is behind the screen, held by the window system
+//! for less time than its last encode took (`reims_vgpu_vulkan::rt_platform::swapchain`'s module
+//! doc, "Behind the screen"), and the image is not there yet, a draw encodes during the wait what
+//! the display shows, and again what it shows anew, and commits the last of these once the image is
+//! there (`sink`'s module doc, "A frame encoded ahead").
+//!
+//! Encoding before every wait instead lost frames on an RTX 5080 Laptop GPU in FIFO, where a wait
+//! begun at the take ends 10.1 ms after it nearly always, and one begun 0.15 to 0.25 ms after it
+//! at once for one frame in five: of a guest's 120 presents a second a 60 Hz screen showed 58.2 a
+//! second rather than 60.0, 85% of the frames were encoded twice, and 72 gaps between presents in
+//! ten seconds were over 25 ms rather than 2 (**measured** 2026-12-22, job m3-max-111358).
+//!
 //! **A frame's GPU time** is counted for the host's summary where it counts the window's times
 //! (`reims_vgpu_vulkan::rt_platform::window_times`): a completed handler of the frame's command
 //! buffer, added after its presents' handler and before its commit, hands on its GPU start and
@@ -39,8 +52,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use reims_vgpu_graphics::region::Region;
 use reims_vgpu_vulkan::RtPlatform;
+use reims_vgpu_vulkan::core::platform::Handle;
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CompletedInfo};
 use reims_vgpu_vulkan::core::raise::OnFault;
+use reims_vgpu_vulkan::core::trace;
 use reims_vgpu_vulkan::rt_platform::swapchain::RtSwapchain;
 use reims_vgpu_vulkan::rt_platform::window_times;
 use reims_vgpu_vulkan::swapchain::{Acquired, Present, Refused};
@@ -48,7 +63,7 @@ use reims_vgpu_window::{
     Drawn, DrawnCursor, DrawnOverlay, FrameSink, ImagePlace, Presenter, VulkanTarget, WindowSystem,
 };
 
-use super::sink::ScanoutDraw;
+use super::sink::{Ahead, ScanoutDraw, Showing};
 use super::{Presented, Shown};
 use crate::entry;
 use crate::entry::no_catch;
@@ -133,6 +148,8 @@ impl FrameSink for RtScanoutSink {
                 draw: Arc::clone(&self.draw),
                 swapchain,
                 last_present: None,
+                encode_time: 0,
+                showed: None,
                 #[cfg(target_os = "linux")]
                 direct: target.direct_plane().map(super::direct::DirectRoute::new),
                 #[cfg(target_os = "linux")]
@@ -185,6 +202,10 @@ struct RtPresenter {
     /// The latest guest `PRESENT_SURFACE` number shown by the window's previous swapchain present,
     /// or `None` when the previous present showed a scanout or none has been presented yet.
     last_present: Option<u64>,
+    /// How long the last frame's encode took, in nanoseconds; 0 before the first.
+    encode_time: u64,
+    /// What the display showed in the last frame presented.
+    showed: Option<Showing>,
     /// The window's direct route, over its plane, where the window system gives one: dropped
     /// with the presenter, before the window goes, as the swapchain is.
     #[cfg(target_os = "linux")]
@@ -209,13 +230,14 @@ impl Presenter for RtPresenter {
         reims_vgpu_window::Look::default()
     }
 
-    /// The next image, the display drawn into it, with `cursor` drawn over it where the window
-    /// draws the guest's cursor (`sink`'s module doc, "The guest's cursor") and `overlay` over all
-    /// of it where the window shows one ("The window's overlay"), and its present once
-    /// rt has scheduled the draw; nothing, the image kept for the next draw, where the draw is
-    /// refused (`sink`'s module doc, "A refused draw"), or rt refuses its present or its commit.
-    /// [`Drawn::Unshown`] where the window system did not take the frame, or it ended without
-    /// running: the window draws it again, over a swapchain made again.
+    /// The next image, the display drawn into it as it is once the image's fence has signalled (the
+    /// module doc, "The wait for the image, then the encode"), with `cursor` drawn over it where
+    /// the window draws the guest's cursor (`sink`'s module doc, "The guest's cursor") and
+    /// `overlay` over all of it where the window shows one ("The window's overlay"), and its
+    /// present once rt has scheduled the draw; nothing, the image kept for the next draw, where the
+    /// draw is refused (`sink`'s module doc, "A refused draw"), or rt refuses its present or its
+    /// commit. [`Drawn::Unshown`] where the window system did not take the frame, or it ended
+    /// without running: the window draws it again, over a swapchain made again.
     fn draw(
         &mut self,
         drawable: (u64, u64),
@@ -243,20 +265,51 @@ impl Presenter for RtPresenter {
                     return Drawn::Presented;
                 }
             }
-            let frame = match self.swapchain.acquire(drawable) {
-                Acquired::Image(frame) => frame,
+            let early = match self.swapchain.acquire_deferred(drawable) {
+                Acquired::Image(early) => early,
                 Acquired::Retry => return Drawn::Retry,
                 // A take that ends answers Failed, or Lost where the device is lost.
                 Acquired::Failed => return Drawn::Ended,
                 Acquired::Lost => return Drawn::Lost,
             };
-            let Some(texture) = self.swapchain.texture(frame) else {
-                return Drawn::Nothing;
+            let mut ahead = None;
+            if self.swapchain.behind(&early, self.encode_time) {
+                let texture = self.swapchain.early_texture(&early).map(Handle::clone_ref);
+                ahead = texture.and_then(|texture| {
+                    let encode = || self.draw.encode_ahead(&texture, place, cursor, overlay);
+                    let there = || self.swapchain.there_soon(&early);
+                    self.draw.encode_until(self.showed, encode, there)
+                });
+                if let Some(ahead) = &ahead {
+                    self.encode_time = ahead.took();
+                }
+            }
+            let frame = match self.swapchain.wait_ready(early) {
+                Acquired::Image(frame) => frame,
+                Acquired::Retry => return Drawn::Retry,
+                Acquired::Failed => return Drawn::Ended,
+                Acquired::Lost => return Drawn::Lost,
             };
-            let swapchain = &self.swapchain;
+            // A frame encoded ahead and not drawn is dropped once the drawn one is presented: the
+            // drop takes time.
+            let mut unshown = None;
+            let mut showed = ahead.as_ref().map(Ahead::showed);
+            let (swapchain, encode_time) = (&self.swapchain, &mut self.encode_time);
             let committed = self.draw.scoped(|| {
-                let (command_buffer, presents) =
-                    self.draw.encode(texture, place, cursor, overlay)?;
+                let ahead = ahead.map(|ahead| self.draw.still_shown(ahead, frame));
+                let (command_buffer, presents) = match ahead {
+                    Some(Ok(drawn)) => drawn,
+                    // None encoded ahead, or the display shows something else since: its frame now.
+                    none => {
+                        unshown = none.and_then(Result::err);
+                        let began = trace::now();
+                        showed = Some(self.draw.showing());
+                        let texture = swapchain.texture(frame)?;
+                        let drawn = self.draw.encode(texture, place, cursor, overlay)?;
+                        *encode_time = trace::now().saturating_sub(began);
+                        drawn
+                    }
+                };
                 let latest = presents.latest().0;
                 // A draw dropped here answers its presents at the next refresh.
                 if !swapchain.encode_ready(frame, &command_buffer) {
@@ -276,8 +329,11 @@ impl Presenter for RtPresenter {
             let Some((command_buffer, latest)) = committed else {
                 return Drawn::Nothing;
             };
-            match self.swapchain.present(frame, &command_buffer) {
+            let presented = self.swapchain.present(frame, &command_buffer);
+            drop(unshown);
+            match presented {
                 Present::Taken => {
+                    self.showed = showed;
                     if is_surface_redraw(self.last_present, latest) {
                         window_times::redraw();
                     }
