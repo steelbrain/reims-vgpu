@@ -897,8 +897,8 @@ struct Held {
 }
 
 impl crate::recorder::RecCommandBuffer for RtObj<RtCommandBuffer> {
-    fn rec_raw(&self) -> crate::recorder::RawCb {
-        crate::recorder::RawCb::Rt(self.rt.clone())
+    fn rec_raw(&self) -> rt::CommandBuffer {
+        self.rt.clone()
     }
 
     /// Kept for the commit under way, which runs it after the merge of the host pages it copied

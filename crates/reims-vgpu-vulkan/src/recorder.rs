@@ -928,23 +928,6 @@ impl<T: Send + Sync + 'static> RecObj for crate::rt_platform::RtObj<T> {
     }
 }
 
-/// A platform's runtime command buffer under a guest's, which the recorder holds until the
-/// completion it takes is taken ([`Completion::raw`]) and reads the status of.
-#[derive(Clone)]
-pub enum RawCb {
-    /// The rt platform's: rt's.
-    Rt(metal2vulkan_runtime::CommandBuffer),
-}
-
-impl RawCb {
-    /// Whether it completed or failed.
-    fn finished(&self) -> bool {
-        match self {
-            RawCb::Rt(raw) => rt_finished(raw),
-        }
-    }
-}
-
 /// Whether rt's command buffer `raw`, which a commit returned from, completed or failed, or never
 /// runs. rt sets the status before it runs the command buffer's handlers; one whose commit rt
 /// refused stays not enqueued, and nothing of it runs, so no capture waits for it.
@@ -957,7 +940,7 @@ fn rt_finished(raw: &metal2vulkan_runtime::CommandBuffer) -> bool {
 /// ([`before_commit`]).
 pub trait RecCommandBuffer: RecObj {
     /// Its runtime's command buffer, which the recorder holds until its completion is taken.
-    fn rec_raw(&self) -> RawCb;
+    fn rec_raw(&self) -> metal2vulkan_runtime::CommandBuffer;
     /// Runs `seen` where the platform sees the command buffer complete, before any of its
     /// handlers can tell the guest; never, where the platform refuses a handler of it.
     fn rec_on_seen(&self, seen: Box<dyn FnOnce() + Send>);
@@ -1132,15 +1115,7 @@ fn receiver_id<O: RecObj>(o: &O) -> u64 {
 /// `RtSwapchain::texture`), a `newTextureWithDescriptor:` record of its shape, before its first
 /// use.
 pub fn adopt_rt_texture(t: &crate::rt_platform::RtObj<crate::rt_platform::RtTexture>) {
-    adopt::<crate::rt_platform::RtPlatform, _>(t);
-}
-
-/// [`adopt_rt_texture`] of a texture of the platform `P`'s.
-fn adopt<P, T>(t: &T)
-where
-    P: crate::core::platform::Platform,
-    T: crate::core::platform::resource::Texture<P> + RecObj,
-{
+    use crate::core::platform::resource::Texture as _;
     if !on() {
         return;
     }
@@ -1374,11 +1349,7 @@ pub fn finish(active: Active, made: Option<Made>) {
 /// Whether `made` takes its escape record at its make ([`MADE_ESCAPE_KIND`]): a buffer of the rt
 /// platform's.
 fn made_escapes(made: &Made) -> bool {
-    if made.type_name == std::any::type_name::<crate::rt_platform::RtBuffer>() {
-        return true;
-    }
-    let _ = made;
-    false
+    is::<crate::rt_platform::RtBuffer>(made.type_name)
 }
 
 /// Before a commit: shapes what is queued, waits for the earlier command buffers that can run,
@@ -1847,7 +1818,7 @@ struct Completion {
     /// the status and waits here. It is no object of the stream's, and holding it changes nothing
     /// the guest observes: its object, its id and its release are core's, as before. It is
     /// dropped with no recorder lock held.
-    raw: RawCb,
+    raw: metal2vulkan_runtime::CommandBuffer,
 }
 
 /// One span of host memory to compare: `start..end` of the target's bytes, the target's first
@@ -2766,16 +2737,16 @@ impl State {
                 signalled,
                 ..
             } = &mut *sync;
-            // The command buffers looked at are let go once the lock is (`HeldCb::let_go` may
-            // record a release).
+            // The command buffers looked at are let go once the lock is (`let_go_cb` may record a
+            // release).
             let mut done = Vec::new();
             pending.retain(|p| {
                 let finished = match absorbs.get(&p.id) {
-                    Some(completion) => completion.raw.finished(),
+                    Some(completion) => rt_finished(&completion.raw),
                     None => match upgrade_cb(&p.weak) {
                         None => true,
                         Some(cb) => {
-                            let finished = cb.finished();
+                            let finished = rt_finished(cb.rt());
                             held.push(cb);
                             finished
                         }
@@ -2792,7 +2763,7 @@ impl State {
                 *s = (*s).max(v);
             }
         }
-        held.into_iter().for_each(HeldCb::let_go);
+        held.into_iter().for_each(let_go_cb);
         reaped
     }
 
@@ -3032,11 +3003,11 @@ impl State {
             self.stats.waits.fetch_add(1, Ordering::Relaxed);
             loop {
                 let done = match watched {
-                    Watched::Raw(raw) => raw.finished(),
+                    Watched::Raw(raw) => rt_finished(raw),
                     Watched::Weak(weak) => {
                         let Some(cb) = upgrade_cb(weak) else { break };
-                        let done = cb.finished();
-                        cb.let_go();
+                        let done = rt_finished(cb.rt());
+                        let_go_cb(cb);
                         done
                     }
                 };
@@ -3391,38 +3362,16 @@ impl State {
 }
 
 /// The committed command buffer `weak` names, while it lives: upgraded on a calling thread
-/// alone, so the writer never holds an object's last reference.
-fn upgrade_cb(weak: &Weak<dyn Any + Send + Sync>) -> Option<HeldCb> {
-    let other = match weak
-        .upgrade()?
-        .downcast::<crate::rt_platform::RtCommandBuffer>()
-    {
-        Ok(cb) => return Some(HeldCb::Rt(cb)),
-        Err(other) => other,
-    };
-    let_go_any(other);
-    None
-}
-
-/// A guest's command buffer the recorder holds for a moment ([`upgrade_cb`]).
-enum HeldCb {
-    /// The rt platform's.
-    Rt(Arc<crate::rt_platform::RtCommandBuffer>),
-}
-
-impl HeldCb {
-    /// Whether it completed or failed.
-    fn finished(&self) -> bool {
-        match self {
-            HeldCb::Rt(cb) => rt_finished(cb.rt()),
-        }
-    }
-
-    /// Drops it: where that was its last reference, as its handle's drop does, its release
-    /// record first.
-    fn let_go(self) {
-        match self {
-            HeldCb::Rt(cb) => let_go_cb(cb),
+/// alone, so the writer never holds an object's last reference. The caller lets go of it by
+/// [`let_go_cb`].
+fn upgrade_cb(
+    weak: &Weak<dyn Any + Send + Sync>,
+) -> Option<Arc<crate::rt_platform::RtCommandBuffer>> {
+    match weak.upgrade()?.downcast() {
+        Ok(cb) => Some(cb),
+        Err(other) => {
+            let_go_any(other);
+            None
         }
     }
 }
@@ -3546,7 +3495,7 @@ fn blit_writes(call: &Call, named: &[u64]) -> Vec<(u64, Option<(u64, u64)>)> {
 /// A committed command buffer a capture waits for ([`State::wait_for_earlier`]).
 enum Watched {
     /// The runtime's, of one whose completion is to be taken ([`Completion::raw`]).
-    Raw(RawCb),
+    Raw(metal2vulkan_runtime::CommandBuffer),
     /// The guest's, while it lives ([`upgrade_cb`]).
     Weak(Weak<dyn Any + Send + Sync>),
 }
