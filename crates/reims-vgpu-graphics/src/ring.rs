@@ -307,6 +307,8 @@ impl Consumer {
 
     /// The header of the next message, with the pads before it skipped (taken), the message
     /// itself left on the ring; its `size` checked against the ring and what the guest published.
+    /// The header is read once and answered as it was checked: a guest that rewrites a published
+    /// message changes nothing of the size the host goes by.
     fn peek_header(&mut self, region: &Region) -> Result<Option<RgfxMsgHeader>, Broken> {
         loop {
             let ahead = self.published(region)?;
@@ -319,33 +321,29 @@ impl Consumer {
                 size,
             };
             // A published message has at least its `type` and `size`, which fit before the end:
-            // the bytes left there are a multiple of 8.
-            let Some(start) = region.read_array::<8>(self.at.data_at(self.count)) else {
+            // the bytes left there are a multiple of 8. A pad may be those 8 bytes alone, its
+            // `seqno` then left 0 here.
+            let mut header = RgfxMsgHeader::default();
+            let held = left.min(HEADER_SIZE) as usize;
+            if !region.read_into(
+                self.at.data_at(self.count),
+                &mut header.as_mut_bytes()[..held],
+            ) {
                 return Err(broken(0));
-            };
-            let r#type = u32::from_le_bytes([start[0], start[1], start[2], start[3]]);
-            let size = u32::from_le_bytes([start[4], start[5], start[6], start[7]]);
-            let least = if r#type == RGFX_MSG_PAD {
+            }
+            let least = if header.r#type == RGFX_MSG_PAD {
                 8
             } else {
                 HEADER_SIZE
             };
-            let size64 = u64::from(size);
-            if size % 8 != 0 || size64 < least || size64 > left || size64 > ahead {
-                return Err(broken(size));
+            let size = u64::from(header.size);
+            if size % 8 != 0 || size < least || size > left || size > ahead {
+                return Err(broken(header.size));
             }
-            if r#type == RGFX_MSG_PAD {
-                self.consume(region, size64);
+            if header.r#type == RGFX_MSG_PAD {
+                self.consume(region, size);
                 continue;
             }
-            let Some(head) =
-                region.read_array::<{ HEADER_SIZE as usize }>(self.at.data_at(self.count))
-            else {
-                return Err(broken(size));
-            };
-            let Ok(header) = RgfxMsgHeader::read_from_bytes(&head) else {
-                return Err(broken(size));
-            };
             return Ok(Some(header));
         }
     }
@@ -949,6 +947,47 @@ mod tests {
             .as_bytes(),
         );
         bytes
+    }
+
+    /// The size the host goes by is the one it checked: while a guest rewrites a published
+    /// message's size, each look at the ring answers the size it published or refuses the message,
+    /// never a size past the ring's bytes.
+    #[test]
+    fn a_size_rewritten_on_the_ring_is_never_taken_unchecked() {
+        use std::sync::atomic::AtomicBool;
+
+        /// The message's size, and what the guest rewrites it to.
+        const SIZE: u32 = 32;
+        const PAST: u32 = 0x10000;
+        let region = Region::new(4096).unwrap();
+        let mut consumer = Consumer::new(AT);
+        consumer.reset(&region);
+        Guest { count: 0 }.write(&region, &message(7, 1, SIZE as usize));
+        let word = |size: u32| (u64::from(size) << 32) | 7;
+        let done = AtomicBool::new(false);
+        let (mut whole, mut refused) = (0u32, 0u32);
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                let first = region.atomic_u64(AT.data_at(0));
+                while !done.load(Ordering::Relaxed) {
+                    first.store(word(PAST), Ordering::Relaxed);
+                    first.store(word(SIZE), Ordering::Relaxed);
+                }
+            });
+            let mut out = [0u8; SIZE as usize];
+            let mut unchecked = None;
+            for _ in 0..1_000_000 {
+                match consumer.peek_into(&region, &mut out) {
+                    Ok(Some(header)) if header.size == SIZE => whole += 1,
+                    Err(Broken::Size { .. }) => refused += 1,
+                    other => unchecked = Some(format!("{other:?}")),
+                }
+            }
+            // Before the assertion, which would leave the scope waiting for the guest's thread.
+            done.store(true, Ordering::Relaxed);
+            assert_eq!(unchecked, None);
+        });
+        assert_eq!(whole + refused, 1_000_000);
     }
 
     /// Messages come out in order, the pads before the ring's end skipped, and the host's count
