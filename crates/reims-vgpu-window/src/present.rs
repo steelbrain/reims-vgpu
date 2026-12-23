@@ -291,9 +291,9 @@ impl Presenting {
         std::mem::take(&mut self.loss)
     }
 
-    /// Whether the window stays as it is, drawing no more: the presenter's device is lost, or,
+    /// Whether the window stays as it is: it draws no more, as the presenter's device is lost, or,
     /// before a first frame, the sink made no presenter or the presenters ended too many times in a
-    /// row.
+    /// row; or it showed, its surface is gone and the next is asked for only later ([`LATER`]).
     #[cfg_attr(
         not(target_os = "linux"),
         expect(
@@ -301,8 +301,8 @@ impl Presenting {
             reason = "only Linux's window draws an overlay it must know shows"
         )
     )]
-    pub(crate) fn is_ended(&self) -> bool {
-        self.ended
+    pub(crate) fn is_still(&self) -> bool {
+        self.ended || self.later.is_some()
     }
 
     /// The presenter's look ([`Presenter::look`]); nothing without a presenter. A presenter kept
@@ -591,6 +591,9 @@ mod tests {
                     p.make(|| makes.and_then(|drawn| scripted(&[drawn])), || None);
                     let wait = AGAIN.get(n).copied().unwrap_or(LATER);
                     assert_eq!(draw(&mut p), Some(wait), "{makes:?}: try {n}");
+                    // A question asked in the window meanwhile would not be seen.
+                    #[cfg(target_os = "linux")]
+                    assert_eq!(p.is_still(), n >= RENEWALS as usize, "{makes:?}: try {n}");
                     if n >= RENEWALS as usize {
                         assert!(!p.needs_presenter(), "none is asked for within the second");
                         let left = draw(&mut p).expect("the guest's draw waits for it");
@@ -601,6 +604,8 @@ mod tests {
                 assert!(p.needs_presenter() && !p.ended);
                 p.make(|| scripted(&[Drawn::Presented, Drawn::Ended]), || None);
                 assert_eq!(draw(&mut p), None, "{makes:?}: it shows again");
+                #[cfg(target_os = "linux")]
+                assert!(!p.is_still(), "{makes:?}: it shows again");
             }
             assert_eq!(p.told, Some(Told::Shown));
         }

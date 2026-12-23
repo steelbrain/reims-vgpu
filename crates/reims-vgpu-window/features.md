@@ -1466,8 +1466,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   pixels at 200%); Tab and the arrows move the focus, Space answers
   the focused button, a click answers the button it went down and up on,
   the host's arrow shows over the window, and a minimized window is
-  restored and raised. Where the window draws no more (its GPU lost, or no
-  swapchain), the question shows in a dialog instead: zenity's where
+  restored and raised. Where the window draws nothing (its GPU lost, its
+  surface gone, or no swapchain), the question shows in a dialog instead: zenity's where
   zenity is installed, run as SDL runs it for a message box, else SDL's
   own X11 dialog. zenity's question is a window of another process, which
   the window does not own, so the display's end (the guest's own

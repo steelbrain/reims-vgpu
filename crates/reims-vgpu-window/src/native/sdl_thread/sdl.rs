@@ -1428,9 +1428,9 @@ fn answered_in_the_window(shell: &mut Shell, answer: Answer) {
     super::ui::post(move || shell::answered(&ids, answer));
 }
 
-/// Window `id`'s render thread can draw no more (its GPU device lost, or no swapchain), so the
-/// question open in it does not show (`super::render`): it is asked in a dialog instead
-/// ([`ask_in_a_dialog`]), the input held as it was.
+/// Window `id`'s render thread draws nothing (its GPU device lost, its surface gone, or no
+/// swapchain), so the question open in it does not show (`super::render`): it is asked in a
+/// dialog instead ([`ask_in_a_dialog`]), the input held as it was.
 #[cfg(target_os = "linux")]
 pub(super) fn overlay_unshown(id: u64) {
     let ids = shell::with_shell(id, |s| {
@@ -1443,7 +1443,7 @@ pub(super) fn overlay_unshown(id: u64) {
     if let Some(ids) = ids {
         log::warn!(
             target: "reims_vgpu_window",
-            "the window draws no more: the question before turning the VM off shows in a dialog"
+            "the window draws nothing: the question before turning the VM off shows in a dialog"
         );
         ask_in_a_dialog(id, ids);
     }
