@@ -15,19 +15,80 @@ use crate::display::{CursorImage, Scanout, straight_rgba};
 use crate::ring::{Message, set_size, sized};
 use crate::wire::*;
 
+/// A display command: what the kext posts on ring 0 of the displays, their cursors and the pointer.
+/// [`answer`] carries one out by its name here, so a new one has to be named, and
+/// [`backlog`](crate::device)'s index of ring 0 says of each name which command buffers wait for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DisplayCommand {
+    /// [`RGFX_CMD_GET_DISPLAYS`].
+    GetDisplays,
+    /// [`RGFX_CMD_SET_SCANOUT`].
+    SetScanout,
+    /// [`RGFX_CMD_SET_CURSOR`].
+    SetCursor,
+    /// [`RGFX_CMD_MOVE_CURSOR`].
+    MoveCursor,
+    /// [`RGFX_CMD_SET_VBLANK`].
+    SetVblank,
+    /// [`RGFX_CMD_PRESENT_SURFACE`].
+    PresentSurface,
+    /// [`RGFX_CMD_DISPLAY_COLOR`].
+    DisplayColor,
+    /// [`RGFX_CMD_SET_DISPLAY_POWER`].
+    SetDisplayPower,
+    /// [`RGFX_CMD_DISPLAY_BOUNDS`].
+    DisplayBounds,
+    /// [`RGFX_CMD_CURSOR_COLOR`].
+    CursorColor,
+    /// [`RGFX_CMD_SCROLL_DEVICES`].
+    ScrollDevices,
+    /// [`RGFX_CMD_HIDDEN_PLACES`].
+    HiddenPlaces,
+    /// [`RGFX_CMD_SET_DISPLAY_RATE`].
+    SetDisplayRate,
+}
+
+impl DisplayCommand {
+    /// The display command of message type `type`; `None` for any other message's.
+    pub(crate) fn of(r#type: u32) -> Option<DisplayCommand> {
+        Some(match r#type {
+            RGFX_CMD_GET_DISPLAYS => DisplayCommand::GetDisplays,
+            RGFX_CMD_SET_SCANOUT => DisplayCommand::SetScanout,
+            RGFX_CMD_SET_CURSOR => DisplayCommand::SetCursor,
+            RGFX_CMD_MOVE_CURSOR => DisplayCommand::MoveCursor,
+            RGFX_CMD_SET_VBLANK => DisplayCommand::SetVblank,
+            RGFX_CMD_PRESENT_SURFACE => DisplayCommand::PresentSurface,
+            RGFX_CMD_DISPLAY_COLOR => DisplayCommand::DisplayColor,
+            RGFX_CMD_SET_DISPLAY_POWER => DisplayCommand::SetDisplayPower,
+            RGFX_CMD_DISPLAY_BOUNDS => DisplayCommand::DisplayBounds,
+            RGFX_CMD_CURSOR_COLOR => DisplayCommand::CursorColor,
+            RGFX_CMD_SCROLL_DEVICES => DisplayCommand::ScrollDevices,
+            RGFX_CMD_HIDDEN_PLACES => DisplayCommand::HiddenPlaces,
+            RGFX_CMD_SET_DISPLAY_RATE => DisplayCommand::SetDisplayRate,
+            _ => return None,
+        })
+    }
+}
+
 /// What answers `message`, a command carried out with the ring held (any but those [`is_unheld`]
 /// names): the bytes of its answer, or `None` for a command that has none.
 pub(crate) fn answer(shared: &Shared, message: &Message) -> Option<Vec<u8>> {
     let seqno = message.header.seqno;
-    let status = match message.header.r#type {
-        RGFX_CMD_GET_DISPLAYS => return Some(displays(shared, seqno)),
-        RGFX_CMD_SET_SCANOUT => read(message).map_or(RGFX_STATUS_INVALID_ARGUMENT, |command| {
-            set_scanout(shared, &command)
-        }),
-        RGFX_CMD_SET_CURSOR => read(message).map_or(RGFX_STATUS_INVALID_ARGUMENT, |command| {
-            set_cursor(shared, &command)
-        }),
-        RGFX_CMD_MOVE_CURSOR => {
+    let Some(command) = DisplayCommand::of(message.header.r#type) else {
+        // A command buffer rides a command queue's own ring, never the control ring.
+        return Some(complete(seqno, RGFX_STATUS_UNKNOWN_COMMAND));
+    };
+    let status = match command {
+        DisplayCommand::GetDisplays => return Some(displays(shared, seqno)),
+        DisplayCommand::SetScanout => read(message)
+            .map_or(RGFX_STATUS_INVALID_ARGUMENT, |command| {
+                set_scanout(shared, &command)
+            }),
+        DisplayCommand::SetCursor => read(message)
+            .map_or(RGFX_STATUS_INVALID_ARGUMENT, |command| {
+                set_cursor(shared, &command)
+            }),
+        DisplayCommand::MoveCursor => {
             if let Some(command) = read::<RgfxMoveCursor>(message)
                 && let Some(display) = shared.seen_display(command.display)
             {
@@ -44,41 +105,44 @@ pub(crate) fn answer(shared: &Shared, message: &Message) -> Option<Vec<u8>> {
             }
             return None;
         }
-        RGFX_CMD_DISPLAY_BOUNDS => {
+        DisplayCommand::DisplayBounds => {
             if let Some(command) = read::<RgfxDisplayBounds>(message) {
                 shared.display_bounds(&command);
             }
             return None;
         }
-        RGFX_CMD_CURSOR_COLOR => {
+        DisplayCommand::CursorColor => {
             cursor_color(shared, message);
             return None;
         }
-        RGFX_CMD_SCROLL_DEVICES => {
+        DisplayCommand::ScrollDevices => {
             if let Some(command) = read::<RgfxScrollDevices>(message) {
                 shared.scroll_devices(command.devices);
             }
             return None;
         }
-        RGFX_CMD_HIDDEN_PLACES => {
+        DisplayCommand::HiddenPlaces => {
             if let Some(command) = read::<RgfxHiddenPlaces>(message) {
                 shared.hidden_places(command.reports != 0);
             }
             return None;
         }
-        RGFX_CMD_SET_VBLANK => read(message).map_or(RGFX_STATUS_INVALID_ARGUMENT, |command| {
-            set_vblank(shared, &command)
-        }),
-        RGFX_CMD_SET_DISPLAY_POWER => read(message)
+        DisplayCommand::SetVblank => read(message)
+            .map_or(RGFX_STATUS_INVALID_ARGUMENT, |command| {
+                set_vblank(shared, &command)
+            }),
+        DisplayCommand::SetDisplayPower => read(message)
             .map_or(RGFX_STATUS_INVALID_ARGUMENT, |command| {
                 set_display_power(shared, &command)
             }),
-        RGFX_CMD_SET_DISPLAY_RATE => read(message)
+        DisplayCommand::SetDisplayRate => read(message)
             .map_or(RGFX_STATUS_INVALID_ARGUMENT, |command| {
                 set_display_rate(shared, &command)
             }),
-        // A command buffer rides a command queue's own ring, never the control ring.
-        _ => RGFX_STATUS_UNKNOWN_COMMAND,
+        // Carried out with no ring held ([`unheld`]).
+        DisplayCommand::PresentSurface | DisplayCommand::DisplayColor => {
+            RGFX_STATUS_UNKNOWN_COMMAND
+        }
     };
     Some(complete(seqno, status))
 }

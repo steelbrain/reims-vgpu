@@ -18,10 +18,12 @@
 //! the process learns of the block, after the surface's `SURFACE_PAGES`, and after every message
 //! the process that made the surface posted before it handed the surface on. Ring 0 is carried
 //! out in order, whichever thread takes it, so a buffer that waits for its context's share waits
-//! for those too. Shared events and textures do not cross processes.
+//! for those too. A shared event or texture of another process's reaches a buffer only through an
+//! import its own process posts, an object's message of its context's.
 //!
-//! No buffer waits for a display command (`GET_DISPLAYS` to `SET_DISPLAY_POWER`) or a
-//! `SURFACE_DOWNLOAD`: a buffer reads nothing they make. A present waits for the writers the
+//! No buffer waits for a display command ([`DisplayCommand`]) or a `SURFACE_DOWNLOAD`: a buffer
+//! reads nothing they make, a display's scanout, rate or bounds, its cursor and the pointer's
+//! devices among them. A present waits for the writers the
 //! guest's record of its surface names (`RgfxSurfaceWriters`), whatever the host has taken. A
 //! download waits for the buffers that used the surface's device cache before it was taken, so a
 //! buffer posted after it that writes the surface, but taken before it, is among them, as one
@@ -41,6 +43,7 @@
 
 use std::collections::HashMap;
 
+use crate::control::DisplayCommand;
 use crate::region::Region;
 use crate::ring::{Consumer, Message, Walked};
 use crate::wire::*;
@@ -66,13 +69,26 @@ pub(super) enum Whose {
 
 /// Whose a message of `type` is, its 8 bytes at offset 16 `field`, where it holds them.
 pub(super) fn whose(r#type: u32, field: Option<u64>) -> Whose {
+    if let Some(command) = DisplayCommand::of(r#type) {
+        // Each by its name, so that a new one is placed here before it compiles.
+        return match command {
+            DisplayCommand::GetDisplays
+            | DisplayCommand::SetScanout
+            | DisplayCommand::SetCursor
+            | DisplayCommand::MoveCursor
+            | DisplayCommand::SetVblank
+            | DisplayCommand::PresentSurface
+            | DisplayCommand::DisplayColor
+            | DisplayCommand::SetDisplayPower
+            | DisplayCommand::DisplayBounds
+            | DisplayCommand::CursorColor
+            | DisplayCommand::ScrollDevices
+            | DisplayCommand::HiddenPlaces
+            | DisplayCommand::SetDisplayRate => Whose::NoOne,
+        };
+    }
     match (r#type, field) {
-        (
-            RGFX_CMD_GET_DISPLAYS..=RGFX_CMD_SET_DISPLAY_POWER
-            | RGFX_CMD_SURFACE_DOWNLOAD
-            | RGFX_CMD_VT_MESSAGE,
-            _,
-        ) => Whose::NoOne,
+        (RGFX_CMD_SURFACE_DOWNLOAD | RGFX_CMD_VT_MESSAGE, _) => Whose::NoOne,
         (RGFX_CMD_QUEUE_CREATE..RGFX_CMD_CONTEXT_CLOSE, Some(obj_id)) => {
             Whose::Context((obj_id >> RGFX_CONTEXT_OBJ_ID_SHIFT) as u32)
         }
@@ -247,19 +263,37 @@ mod tests {
         ] {
             assert_eq!(whose(r#type, field), Whose::Context(9));
         }
-        for r#type in [
-            RGFX_CMD_GET_DISPLAYS,
-            RGFX_CMD_PRESENT_SURFACE,
-            RGFX_CMD_DISPLAY_COLOR,
-            RGFX_CMD_SET_DISPLAY_POWER,
-            RGFX_CMD_SURFACE_DOWNLOAD,
-            RGFX_CMD_VT_MESSAGE,
-        ] {
+        for r#type in (RGFX_CMD_GET_DISPLAYS..=RGFX_CMD_SET_DISPLAY_RATE)
+            .chain([RGFX_CMD_SURFACE_DOWNLOAD, RGFX_CMD_VT_MESSAGE])
+        {
             assert_eq!(whose(r#type, field), Whose::NoOne);
         }
         assert_eq!(whose(RGFX_CMD_BUFFER_CREATE, None), Whose::Every);
-        assert_eq!(whose(RGFX_CMD_SET_DISPLAY_POWER + 1, obj(5)), Whose::Every);
+        assert_eq!(whose(RGFX_CMD_SET_DISPLAY_RATE + 1, obj(5)), Whose::Every);
         assert_eq!(whose(RGFX_CMD_PRIVATE_GIVE + 1, obj(5)), Whose::Every);
         assert_eq!(whose(RGFX_CMD_COMMAND_BUFFER, obj(5)), Whose::Every);
+    }
+
+    /// Every ring-0 message the wire names has its place: none is one that every process's next
+    /// command buffer waits for, which is only for what the host refuses.
+    #[test]
+    fn no_message_the_wire_names_holds_up_every_buffer() {
+        let commands: Vec<(&str, u32)> = (include_str!("../wire.rs").lines())
+            .filter_map(|line| line.strip_prefix("pub const RGFX_CMD_"))
+            .map(|line| {
+                let (name, value) = line.split_once(": u32 = ").expect("a command's type");
+                let value = value.trim_end_matches(';');
+                let value = (value.strip_prefix("0x"))
+                    .map_or_else(|| value.parse(), |hex| u32::from_str_radix(hex, 16));
+                (name, value.expect("a command's number"))
+            })
+            .collect();
+        assert!(commands.contains(&("SET_DISPLAY_RATE", RGFX_CMD_SET_DISPLAY_RATE)));
+        for (name, r#type) in commands {
+            // The rest ride a command queue's own ring.
+            if r#type < RGFX_CMD_COMMAND_BUFFER {
+                assert_ne!(whose(r#type, Some(9)), Whose::Every, "{name}");
+            }
+        }
     }
 }
