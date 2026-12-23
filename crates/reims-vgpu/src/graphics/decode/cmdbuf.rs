@@ -1028,6 +1028,8 @@ pub(crate) struct Begun<P: Platform> {
     ahead: Option<Vec<u64>>,
     /// It holds a compute encoder ([`Take::computes`]).
     computes: bool,
+    /// Its stream may be cut into chunks dealt to two threads ([`Take::may_deal`]).
+    may_deal: bool,
     /// The names of its work, which the platform keeps for the line of a lost device that loses
     /// it in flight ([`WorkNames`]), its walk noting the firsts of them.
     work_names: Arc<WorkNames>,
@@ -1369,6 +1371,8 @@ struct Take {
     video: bool,
     /// The stream holds a render, compute or blit encoder, or an op of one.
     work: bool,
+    /// How many render and blit encoders the stream holds ([`Self::may_deal`]).
+    passes: usize,
     /// The stream holds a compute encoder, whose dispatches its pre-pass reads
     /// ([`super::prepass`]).
     computes: bool,
@@ -1386,6 +1390,17 @@ struct Take {
     /// in each, which its begin brings to their GPU copies ([`GraphicsDecoder::uploads_written`]);
     /// empty where it holds none.
     written: Vec<RgfxUploadWritten>,
+}
+
+impl Take {
+    /// Whether [`deal`] may cut the stream, by what the take found in it: `deal` cuts no stream of
+    /// fewer encoders than [`DEAL_MIN_ENCODERS`], nor one with a compute or video encoder or an
+    /// event's signal or wait. So a buffer of one long pass, whose cut reads the header of its
+    /// every op only to find a single encoder, is not read again for it.
+    fn may_deal(&self) -> bool {
+        self.passes >= DEAL_MIN_ENCODERS
+            && !(self.computes || self.video || self.signals || self.waits)
+    }
 }
 
 /// Whether the op stream `ops` ends in a `SUBMITTED`, where the bundle puts it: appended as the
@@ -1451,7 +1466,10 @@ fn take(mut ops: &[u8], reached: impl Fn(RgfxOpEvent) -> bool) -> Take {
                 out.work = true;
                 out.computes = true;
             }
-            RGFX_OP_ENCODER_BEGIN_RENDER | RGFX_OP_ENCODER_BEGIN_BLIT => out.work = true,
+            RGFX_OP_ENCODER_BEGIN_RENDER | RGFX_OP_ENCODER_BEGIN_BLIT => {
+                out.work = true;
+                out.passes += 1;
+            }
             RGFX_OP_COMPUTE_ENCODE_START_IF
             | RGFX_OP_COMPUTE_ENCODE_START_WHILE
             | RGFX_OP_COMPUTE_ENCODE_START_ELSE
@@ -2514,6 +2532,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             completions: Arc::clone(&counts.completions),
             ahead,
             computes: take.computes,
+            may_deal: take.may_deal(),
             work_names,
             early_copy,
         };
@@ -2569,6 +2588,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             ordered,
             completions,
             ahead,
+            may_deal,
             work_names,
             early_copy,
             ..
@@ -2633,8 +2653,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         // Dealt to two threads at once, where it may be cut and its queue holds room for a command
         // buffer of each chunk but its first ([`super::split`], "Two threads at once"); in two
         // chunks, one a thread, where work its queue committed before is not yet complete
-        // ([`DEALT_BEHIND_WORK`]).
-        let cuts = (split.as_ref())
+        // ([`DEALT_BEHIND_WORK`]). A stream its take found no deal cuts is not read for one.
+        let cuts = (split.as_ref().filter(|_| may_deal))
             .map(|s| {
                 let room = TAKE_IN_FLIGHT_MAX.saturating_sub(s.in_flight.load(Ordering::Acquire));
                 let most = if self.behind_work(&s.out) {
@@ -15989,8 +16009,17 @@ mod tests {
     /// not; never where it holds an event's signal or wait, a compute or video encoder, a
     /// rasterization rate map's pass, an indirect command buffer's command, a residency of
     /// resources or a synchronize.
+    ///
+    /// A stream whose take says it may not be dealt ([`Take::may_deal`]), which the finish then
+    /// does not read for a cut, is none a deal would cut; one a deal cuts may be.
     #[test]
     fn deal_cuts_only_streams_of_render_and_blit_encoders() {
+        let deal = |ops: &[u8], min_bytes, chunk_bytes, most| {
+            let cuts = deal(ops, min_bytes, chunk_bytes, most);
+            assert!(cuts.is_none() || take(ops, |_| true).may_deal());
+            cuts
+        };
+        let may_deal = |ops: &[u8]| take(ops, |_| true).may_deal();
         let pass = render_ops().len();
         let eight = passes(8);
         let at = |passes: &[usize]| Some(passes.iter().map(|n| n * pass).collect::<Vec<_>>());
@@ -16019,6 +16048,7 @@ mod tests {
             "under the least bytes"
         );
         assert_eq!(deal(&passes(7), 0, 0, 64), None, "7 encoders");
+        assert!(may_deal(&eight) && !may_deal(&passes(7)), "8 encoders, or 7");
         // Each pass with a `QUEUE_BARRIER` after its begin, as the guest writes one at its call.
         let begin = op(RGFX_OP_ENCODER_BEGIN_RENDER, &begin_render_body()).len();
         let barriered = [
