@@ -60,6 +60,10 @@ use reims_vgpu_video::codec::h264::{
 };
 use reims_vgpu_video_conformance::mp4_write;
 
+#[path = "common/rbsp.rs"]
+mod rbsp;
+use rbsp::{Reader, Writer, escape, get_bit, stop_bit, unescape};
+
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
@@ -197,131 +201,6 @@ fn parse_edits(args: &[String]) -> Result<Edits, String> {
         }
     }
     Ok(edits)
-}
-
-// ---------------------------------------------------------------------------
-// RBSP bits.
-// ---------------------------------------------------------------------------
-
-fn unescape(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len());
-    let mut zeros = 0;
-    for &b in data {
-        if zeros >= 2 && b == 3 {
-            zeros = 0;
-            continue;
-        }
-        zeros = if b == 0 { zeros + 1 } else { 0 };
-        out.push(b);
-    }
-    out
-}
-
-fn escape(rbsp: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(rbsp.len() + 8);
-    let mut zeros = 0;
-    for &b in rbsp {
-        if zeros >= 2 && b <= 3 {
-            out.push(3);
-            zeros = 0;
-        }
-        zeros = if b == 0 { zeros + 1 } else { 0 };
-        out.push(b);
-    }
-    out
-}
-
-/// A reader of an RBSP, positions in bits from its first byte (the NAL
-/// header).
-struct Reader<'a> {
-    data: &'a [u8],
-    pos: usize,
-}
-
-impl Reader<'_> {
-    fn bit(&mut self) -> Result<bool, String> {
-        let byte = self.data.get(self.pos / 8).ok_or("the unit ends early")?;
-        let bit = (byte >> (7 - self.pos % 8)) & 1 == 1;
-        self.pos += 1;
-        Ok(bit)
-    }
-
-    fn bits(&mut self, n: u32) -> Result<u32, String> {
-        let mut value = 0;
-        for _ in 0..n {
-            value = (value << 1) | u32::from(self.bit()?);
-        }
-        Ok(value)
-    }
-
-    fn ue(&mut self) -> Result<u32, String> {
-        let mut zeros = 0;
-        while !self.bit()? {
-            zeros += 1;
-            if zeros > 31 {
-                return Err("bad Exp-Golomb code".into());
-            }
-        }
-        let mut value = 1u64;
-        for _ in 0..zeros {
-            value = (value << 1) | u64::from(self.bit()?);
-        }
-        u32::try_from(value - 1).map_err(|e| e.to_string())
-    }
-
-    fn se(&mut self) -> Result<i32, String> {
-        let code = self.ue()?;
-        let magnitude = i32::try_from(code.div_ceil(2)).map_err(|e| e.to_string())?;
-        Ok(if code % 2 == 1 { magnitude } else { -magnitude })
-    }
-}
-
-fn get_bit(data: &[u8], pos: usize) -> bool {
-    (data[pos / 8] >> (7 - pos % 8)) & 1 == 1
-}
-
-/// Bits being written.
-#[derive(Default)]
-struct Writer {
-    bits: Vec<bool>,
-}
-
-impl Writer {
-    fn bits(&mut self, n: u32, value: u32) {
-        for i in (0..n).rev() {
-            self.bits.push((value >> i) & 1 == 1);
-        }
-    }
-
-    fn ue(&mut self, value: u32) {
-        let code = u64::from(value) + 1;
-        let len = 64 - code.leading_zeros();
-        self.bits
-            .extend(std::iter::repeat_n(false, len as usize - 1));
-        for i in (0..len).rev() {
-            self.bits.push((code >> i) & 1 == 1);
-        }
-    }
-
-    fn copy(&mut self, data: &[u8], from: usize, to: usize) {
-        self.bits.extend((from..to).map(|pos| get_bit(data, pos)));
-    }
-
-    fn into_bytes(self) -> Vec<u8> {
-        let mut out = vec![0u8; self.bits.len().div_ceil(8)];
-        for (i, &bit) in self.bits.iter().enumerate() {
-            if bit {
-                out[i / 8] |= 0x80 >> (i % 8);
-            }
-        }
-        out
-    }
-}
-
-/// The position of the RBSP's stop bit: its last 1.
-fn stop_bit(rbsp: &[u8]) -> Result<usize, String> {
-    let last = rbsp.iter().rposition(|&b| b != 0).ok_or("an empty RBSP")?;
-    Ok(last * 8 + 7 - rbsp[last].trailing_zeros() as usize)
 }
 
 // ---------------------------------------------------------------------------
@@ -626,11 +505,7 @@ fn rewrite_slice(
         Ok(out)
     } else {
         w.copy(rbsp, fields.header_end, stop_bit(rbsp)?);
-        w.bits.push(true);
-        while w.bits.len() % 8 != 0 {
-            w.bits.push(false);
-        }
-        Ok(w.into_bytes())
+        Ok(w.finish())
     }
 }
 
@@ -683,11 +558,7 @@ fn craft(data: &[u8], edits: &Edits) -> Result<Vec<Unit>, String> {
                     }
                     w.bits.push(edits.gaps_allowed || get_bit(&rbsp, gaps));
                     w.copy(&rbsp, gaps + 1, stop_bit(&rbsp)?);
-                    w.bits.push(true);
-                    while w.bits.len() % 8 != 0 {
-                        w.bits.push(false);
-                    }
-                    let rewritten = escape(&w.into_bytes());
+                    let rewritten = escape(&w.finish());
                     let reparsed =
                         Sps::parse(&rewritten).map_err(|e| format!("rewritten SPS: {e}"))?;
                     let id = usize::from(parsed.seq_parameter_set_id);

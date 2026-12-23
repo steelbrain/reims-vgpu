@@ -14,6 +14,10 @@
 //! Takes an Annex B stream whose SPSs are Baseline, Main or Extended (no
 //! chroma fields before the order count type) with type 2.
 
+#[path = "common/rbsp.rs"]
+mod rbsp;
+use rbsp::{Reader, Writer, escape, stop_bit, unescape};
+
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [input, output] = args.as_slice() else {
@@ -52,90 +56,8 @@ fn convert(input: &str, output: &str) -> Result<usize, String> {
     Ok(count)
 }
 
-fn unescape(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len());
-    let mut zeros = 0;
-    for &b in data {
-        if zeros >= 2 && b == 3 {
-            zeros = 0;
-            continue;
-        }
-        zeros = if b == 0 { zeros + 1 } else { 0 };
-        out.push(b);
-    }
-    out
-}
-
-fn escape(rbsp: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(rbsp.len() + 8);
-    let mut zeros = 0;
-    for &b in rbsp {
-        if zeros >= 2 && b <= 3 {
-            out.push(3);
-            zeros = 0;
-        }
-        zeros = if b == 0 { zeros + 1 } else { 0 };
-        out.push(b);
-    }
-    out
-}
-
-struct Bits<'a> {
-    data: &'a [u8],
-    pos: usize,
-}
-
-impl Bits<'_> {
-    fn bit(&mut self) -> Result<bool, String> {
-        let byte = self.data.get(self.pos / 8).ok_or("SPS ends early")?;
-        let bit = (byte >> (7 - self.pos % 8)) & 1 == 1;
-        self.pos += 1;
-        Ok(bit)
-    }
-
-    fn ue(&mut self) -> Result<u32, String> {
-        let mut zeros = 0;
-        while !self.bit()? {
-            zeros += 1;
-            if zeros > 31 {
-                return Err("bad Exp-Golomb code".into());
-            }
-        }
-        let mut value = 1u64;
-        for _ in 0..zeros {
-            value = (value << 1) | u64::from(self.bit()?);
-        }
-        u32::try_from(value - 1).map_err(|e| e.to_string())
-    }
-}
-
-struct Writer {
-    bits: Vec<bool>,
-}
-
-impl Writer {
-    fn ue(&mut self, value: u32) {
-        let code = u64::from(value) + 1;
-        let len = 64 - code.leading_zeros();
-        self.bits
-            .extend(std::iter::repeat_n(false, len as usize - 1));
-        for i in (0..len).rev() {
-            self.bits.push((code >> i) & 1 == 1);
-        }
-    }
-
-    fn se(&mut self, value: i32) {
-        let code = if value > 0 {
-            2 * value.unsigned_abs() - 1
-        } else {
-            2 * value.unsigned_abs()
-        };
-        self.ue(code);
-    }
-}
-
 fn rewrite_sps(rbsp: &[u8]) -> Result<Vec<u8>, String> {
-    let mut r = Bits { data: rbsp, pos: 0 };
+    let mut r = Reader { data: rbsp, pos: 0 };
     let profile_idc = rbsp.first().copied().ok_or("empty SPS")?;
     if !matches!(profile_idc, 66 | 77 | 88) {
         return Err(format!(
@@ -150,29 +72,14 @@ fn rewrite_sps(rbsp: &[u8]) -> Result<Vec<u8>, String> {
         return Err("pic_order_cnt_type is not 2".into());
     }
     let end = r.pos;
-    // The stop bit: the last set bit of the RBSP.
-    let last = rbsp
-        .iter()
-        .rposition(|&b| b != 0)
-        .ok_or("SPS has no stop bit")?;
-    let stop = last * 8 + 7 - rbsp[last].trailing_zeros() as usize;
-    let bit_at = |i: usize| (rbsp[i / 8] >> (7 - i % 8)) & 1 == 1;
-    let mut w = Writer {
-        bits: (0..start).map(bit_at).collect(),
-    };
+    let mut w = Writer::default();
+    w.copy(rbsp, 0, start);
     w.ue(1); // pic_order_cnt_type
-    w.bits.push(true); // delta_pic_order_always_zero_flag
+    w.bit(true); // delta_pic_order_always_zero_flag
     w.se(1); // offset_for_non_ref_pic
     w.se(0); // offset_for_top_to_bottom_field
     w.ue(1); // num_ref_frames_in_pic_order_cnt_cycle
     w.se(2); // offset_for_ref_frame[0]
-    w.bits.extend((end..stop).map(bit_at));
-    w.bits.push(true); // rbsp_stop_one_bit
-    while !w.bits.len().is_multiple_of(8) {
-        w.bits.push(false);
-    }
-    Ok(w.bits
-        .chunks(8)
-        .map(|byte| byte.iter().fold(0u8, |acc, &b| (acc << 1) | u8::from(b)))
-        .collect())
+    w.copy(rbsp, end, stop_bit(rbsp)?);
+    Ok(w.finish())
 }
