@@ -6698,14 +6698,14 @@ mod tests {
             let mut both = [(inside, cache, 0), (apart, cache, 2048)];
             both.sort_unstable();
             assert_eq!(back, both, "{case}: both writes over them");
+            // The GPU copies both shapes' rows into the piece; the CPU lands the other's alone.
             let out = copies_out(synced, cache);
-            assert_eq!(out.len(), 1, "{case}: {out:?}");
-            assert_eq!(
-                (out[0].1, out[0].3),
-                (2048, 1024),
-                "{case}: the other's rows"
-            );
-            buffer_bytes(&r, out[0].0, Some(0xc3));
+            let others =
+                |out: &[(u64, u64, u64, u64)]| out.iter().any(|c| (c.1, c.3) == (2048, 1024));
+            assert!(others(&out), "{case}: the other's rows: {out:?}");
+            for &(piece, ..) in &out {
+                buffer_bytes(&r, piece, Some(0xc3));
+            }
             complete_staged(&r);
             let holds = |value: u8| {
                 let pages = ram_bytes(&r, 1, length, None);
@@ -6728,8 +6728,7 @@ mod tests {
                 vec![(apart, cache, 2048)]
             };
             assert_eq!(back, brought, "{case}: the download's");
-            assert_eq!(out.len(), 1, "{case}: {out:?}");
-            assert_eq!((out[0].1, out[0].3), (2048, 1024), "{case}");
+            assert!(others(&out), "{case}: the other's rows again: {out:?}");
             assert!(holds(0x3c), "{case}: the other's rows alone again");
         }
     }
