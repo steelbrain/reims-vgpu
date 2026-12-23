@@ -23,7 +23,6 @@ use crate::core::platform::resource::{Buffer as _, Heap as _, Library as _};
 use crate::core::platform::types::{MtlSize, NsRange};
 use crate::core::platform::values::{BufferDesc, HeapDesc, IcbDesc, OptionSet};
 use crate::core::platform::{HostRange, Platform};
-use crate::core::raise::OnFault;
 use crate::rt_platform::RtPlatform;
 
 /// The marker that makes a run of a recording test its child, which records: the test's name.
@@ -188,7 +187,7 @@ fn in_block_with<P: Platform>(heap: &P::Heap, value: u8) -> P::Buffer {
 /// The pipeline of `inc_k` ([`INC`]) on `d`.
 fn inc_on<P: Platform>(d: &P::Device) -> P::ComputePipeline {
     let library = d.new_library(INC).unwrap().unwrap().unwrap();
-    let f = library.new_function(OnFault::Return, "inc_k").unwrap();
+    let f = library.new_function("inc_k").unwrap();
     d.new_compute_pipeline_state_for_function(f.as_ref())
         .unwrap()
         .unwrap()
@@ -197,8 +196,8 @@ fn inc_on<P: Platform>(d: &P::Device) -> P::ComputePipeline {
 /// Commits on `q` a command buffer of one compute encoder that binds `c` at index 0 and runs one
 /// thread of `inc` on it, and waits for it.
 fn count_on<P: Platform>(q: &P::CommandQueue, inc: &P::ComputePipeline, c: &P::Buffer) {
-    let cb = q.command_buffer(OnFault::Return).unwrap().unwrap();
-    let e = cb.compute_encoder(OnFault::Return).unwrap().unwrap();
+    let cb = q.command_buffer().unwrap().unwrap();
+    let e = cb.compute_encoder().unwrap().unwrap();
     let buffers = [Some(c)];
     for cmd in [
         ComputeCmd::SetComputePipelineState { state: Some(inc) },
@@ -213,17 +212,17 @@ fn count_on<P: Platform>(q: &P::CommandQueue, inc: &P::ComputePipeline, c: &P::B
         },
         ComputeCmd::EndEncoding,
     ] {
-        assert!(e.encode(OnFault::Return, cmd).unwrap().recorded());
+        assert!(e.encode(cmd).unwrap().recorded());
     }
-    cb.commit(OnFault::Return).unwrap();
-    cb.wait_until_completed(OnFault::Return).unwrap();
+    cb.commit().unwrap();
+    cb.wait_until_completed().unwrap();
 }
 
 /// Commits on `q` a command buffer of one blit encoder that copies the bytes of `from`, a buffer
 /// of [`IN_BLOCK`]'s length, into `to`, and waits for it.
 fn read_on<P: Platform>(q: &P::CommandQueue, from: &P::Buffer, to: &P::Buffer) {
-    let cb = q.command_buffer(OnFault::Return).unwrap().unwrap();
-    let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+    let cb = q.command_buffer().unwrap().unwrap();
+    let e = cb.blit_encoder().unwrap().unwrap();
     let copy = BlitCmd::CopyBufferToBuffer {
         source_buffer: Some(from),
         source_offset: 0,
@@ -232,10 +231,10 @@ fn read_on<P: Platform>(q: &P::CommandQueue, from: &P::Buffer, to: &P::Buffer) {
         size: IN_BLOCK.end - IN_BLOCK.start,
     };
     for cmd in [copy, BlitCmd::EndEncoding] {
-        e.encode(OnFault::Return, cmd).unwrap().go_on();
+        e.encode(cmd).unwrap().go_on();
     }
-    cb.commit(OnFault::Return).unwrap();
-    cb.wait_until_completed(OnFault::Return).unwrap();
+    cb.commit().unwrap();
+    cb.wait_until_completed().unwrap();
 }
 
 /// The place in `records` of the `n`th buffer made in a block (`m2v.newBufferInBlock`), from 0.
@@ -313,7 +312,7 @@ fn on_vulkan_rt_a_cpu_write_into_a_block_buffer_a_kernel_binds_is_written_before
 fn a_reused_block_space_holds_the_equal_bytes<P: Platform>(d: &P::Device, streams: &Path) {
     let (heap, block) = block_on::<P>(d);
     let q = d.new_command_queue().expect("a queue");
-    let to = d.new_buffer_of_length(OnFault::Return, 4096, SHARED);
+    let to = d.new_buffer_of_length(4096, SHARED);
     let to = to.unwrap().expect("a Shared buffer");
     let earlier = in_block_with::<P>(&heap, 0x5a);
     read_on::<P>(&q, &earlier, &to);
@@ -388,10 +387,10 @@ where
     let to = heap.new_buffer_of_length(n, SHARED, READ_BACK.start);
     let to = to.unwrap().expect("a buffer in the block");
     let base = to.contents().addr() - READ_BACK.start as usize;
-    let private = d.new_buffer_of_length(OnFault::Return, n, PRIVATE);
+    let private = d.new_buffer_of_length(n, PRIVATE);
     let private = private.unwrap().expect("a Private buffer");
-    let cb = q.command_buffer(OnFault::Return).unwrap().unwrap();
-    let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+    let cb = q.command_buffer().unwrap().unwrap();
+    let e = cb.blit_encoder().unwrap().unwrap();
     for cmd in [
         BlitCmd::FillBuffer {
             buffer: &private,
@@ -407,10 +406,10 @@ where
         },
         BlitCmd::EndEncoding,
     ] {
-        e.encode(OnFault::Return, cmd).unwrap().go_on();
+        e.encode(cmd).unwrap().go_on();
     }
-    cb.commit(OnFault::Return).unwrap();
-    cb.wait_until_completed(OnFault::Return).unwrap();
+    cb.commit().unwrap();
+    cb.wait_until_completed().unwrap();
     // SAFETY: the read-back's chunk of the test's block, whose pages stay mapped.
     let read_back = unsafe {
         std::slice::from_raw_parts(
@@ -528,7 +527,7 @@ fn on_vulkan_rt_an_exported_surface_is_recorded_as_the_replay_format_s() {
             start_multiple: 256,
             planes: &planes,
         };
-        let made = (d.new_exported_surface(OnFault::Return, &desc)).expect("never a raise");
+        let made = (d.new_exported_surface(&desc)).expect("never a raise");
         let Some(surface) = made else {
             eprintln!("recorder-test: the device makes no dma-buf surface: nothing recorded");
             return;
@@ -634,25 +633,25 @@ fn on_vulkan_rt_a_cpu_write_an_indirect_command_binds_is_written_before_its_comm
         let q = d.new_command_queue().expect("a queue");
         // A compute encoder executes no draws, but its call names the buffer of them.
         let execute = |icb| {
-            let cb = q.command_buffer(OnFault::Return).unwrap().unwrap();
-            let e = cb.compute_encoder(OnFault::Return).unwrap().unwrap();
+            let cb = q.command_buffer().unwrap().unwrap();
+            let e = cb.compute_encoder().unwrap().unwrap();
             let execute = ComputeCmd::ExecuteCommandsInBuffer {
                 indirect_command_buffer: icb,
                 execution_range: NsRange::new(0, 1),
             };
             for cmd in [execute, ComputeCmd::EndEncoding] {
-                e.encode(OnFault::Return, cmd).unwrap().go_on();
+                e.encode(cmd).unwrap().go_on();
             }
-            cb.commit(OnFault::Return).unwrap();
-            cb.wait_until_completed(OnFault::Return).unwrap();
+            cb.commit().unwrap();
+            cb.wait_until_completed().unwrap();
         };
         execute(&icb);
         write_at(b.contents().addr(), 0..length, 0x5b);
         execute(&icb);
         // The copy's commit, the third, names both buffers, and so reaches the block too: the
         // write before the fourth comes after it.
-        let cb = q.command_buffer(OnFault::Return).unwrap().unwrap();
-        let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+        let cb = q.command_buffer().unwrap().unwrap();
+        let e = cb.blit_encoder().unwrap().unwrap();
         let copy = BlitCmd::CopyIndirectCommandBuffer {
             source: &icb,
             source_range: NsRange::new(0, 1),
@@ -660,10 +659,10 @@ fn on_vulkan_rt_a_cpu_write_an_indirect_command_binds_is_written_before_its_comm
             destination_index: 0,
         };
         for cmd in [copy, BlitCmd::EndEncoding] {
-            e.encode(OnFault::Return, cmd).unwrap().go_on();
+            e.encode(cmd).unwrap().go_on();
         }
-        cb.commit(OnFault::Return).unwrap();
-        cb.wait_until_completed(OnFault::Return).unwrap();
+        cb.commit().unwrap();
+        cb.wait_until_completed().unwrap();
         write_at(b.contents().addr(), 0..length, 0x5c);
         execute(&copied);
 

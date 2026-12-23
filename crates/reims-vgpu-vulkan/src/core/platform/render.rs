@@ -16,7 +16,7 @@
 use super::blit::ResourceRef;
 use super::types::{MtlScissorRect, MtlSize, MtlViewport, NsRange, VertexAmplificationViewMapping};
 use super::{Encoded, Handle, Platform};
-use crate::core::raise::{OnFault, RaiseResult};
+use crate::core::raise::RaiseResult;
 
 /// A stage of a render pipeline, whose slots of its own a command binds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -738,13 +738,12 @@ impl<'a, P: Platform> VertexDraw<'a, P> {
 /// command was, and refused where the platform refused any of them, the rest still sent.
 pub fn encode_each<P: Platform, E: RenderEncoder<P> + ?Sized>(
     enc: &E,
-    on: OnFault,
     run: &[RunCmd<'_, P>],
 ) -> RaiseResult<Encoded> {
     let mut all = Encoded::RECORDED;
     for entry in run {
         for cmd in entry.first().into_iter().chain([entry.command()]) {
-            if !enc.encode(on, cmd)?.recorded() {
+            if !enc.encode(cmd)?.recorded() {
                 all = Encoded::REFUSED;
             }
         }
@@ -754,16 +753,14 @@ pub fn encode_each<P: Platform, E: RenderEncoder<P> + ?Sized>(
 
 /// The render encoder `-renderCommandEncoderWithDescriptor:` answers (`CommandBuffer`).
 pub trait RenderEncoder<P: Platform>: Handle {
-    /// Sends one [`RenderCmd`], and answers whether the platform recorded it ([`Encoded`]). `on`
-    /// says what a raise in a command reached both under a handler and with none (the display's
-    /// frame commands and `EndEncoding`) does; the other commands are reached one way only.
-    fn encode(&self, on: OnFault, cmd: RenderCmd<'_, P>) -> RaiseResult<Encoded>;
+    /// Sends one [`RenderCmd`], and answers whether the platform recorded it ([`Encoded`]).
+    fn encode(&self, cmd: RenderCmd<'_, P>) -> RaiseResult<Encoded>;
     /// Sends the commands of `run`, one after another, as [`encode_each`] does: each command does
     /// what it does alone, in its order, and the first that raises ends them. Answers recorded
     /// where the platform recorded every command, and refused where it refused any. A platform may
     /// take them its own way, where that is all it does.
-    fn encode_run(&self, on: OnFault, run: &[RunCmd<'_, P>]) -> RaiseResult<Encoded> {
-        encode_each(self, on, run)
+    fn encode_run(&self, run: &[RunCmd<'_, P>]) -> RaiseResult<Encoded> {
+        encode_each(self, run)
     }
     /// Runs `run`, a run of [`Self::encode`]s this thread sends the encoder one after another,
     /// with nothing else sent it between them. Each command does what it does alone, in its

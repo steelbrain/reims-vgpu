@@ -144,7 +144,6 @@ mod tests {
     use crate::core::platform::resource::{Buffer as _, ComputePipeline as _, Library as _};
     use crate::core::platform::types::{CommandBufferStatus, MtlSize};
     use crate::core::platform::values::FullComputePipelineDesc;
-    use crate::core::raise::OnFault;
     use crate::rt_platform::unbuilt::RtRefusal;
     use crate::rt_platform::{RtBuffer, RtFunction, RtQueue};
 
@@ -190,26 +189,25 @@ mod tests {
         cmds: Vec<ComputeCmd<'_, RtPlatform>>,
         between: impl FnOnce(),
     ) -> CommandBufferStatus {
-        let on = OnFault::Return;
-        let made = queue.command_buffer(on).expect("never a raise");
+        let made = queue.command_buffer().expect("never a raise");
         let made = made.expect("a command buffer");
-        let encoder = made.compute_encoder(on).expect("never a raise");
+        let encoder = made.compute_encoder().expect("never a raise");
         let encoder = encoder.expect("a compute encoder");
         for cmd in cmds {
             assert_eq!(
                 encoder
-                    .encode(on, cmd)
+                    .encode(cmd)
                     .map(crate::core::platform::Encoded::go_on),
                 Ok(())
             );
         }
         assert_eq!(
-            encoder.encode(on, ComputeCmd::EndEncoding),
+            encoder.encode(ComputeCmd::EndEncoding),
             Ok(crate::core::platform::Encoded::RECORDED)
         );
         between();
-        assert_eq!(made.commit(on), Ok(()));
-        assert_eq!(made.wait_until_completed(on), Ok(()));
+        assert_eq!(made.commit(), Ok(()));
+        assert_eq!(made.wait_until_completed(), Ok(()));
         made.status()
     }
 
@@ -244,12 +242,11 @@ mod tests {
     fn function_tables_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let on = OnFault::Return;
         let queue = device.new_command_queue().expect("a command queue");
         let library = device.new_library(TABLES).expect("never a raise");
         let library = library.expect("a metallib").expect("a library");
         let function = |name: &str| {
-            let made = library.new_function(on, name).expect("never a raise");
+            let made = library.new_function(name).expect("never a raise");
             made.expect("a function of the library")
         };
         let kernel = function("table_kernel");
@@ -316,7 +313,7 @@ mod tests {
         assert_eq!(sizes, [4096, 4096, 8192]);
 
         let buffer = || {
-            let made = device.new_buffer_of_length(on, (4 * THREADS).to_u64(), 0);
+            let made = device.new_buffer_of_length((4 * THREADS).to_u64(), 0);
             let made = made.expect("never a raise").expect("a buffer");
             // SAFETY: the Shared buffer's contents are mapped, `THREADS` words long.
             unsafe {
@@ -389,12 +386,11 @@ mod tests {
     fn a_kernel_calls_through_a_table_an_argument_buffer_holds_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let on = OnFault::Return;
         let queue = device.new_command_queue().expect("a command queue");
         let library = device.new_library(TABLES).expect("never a raise");
         let library = library.expect("a metallib").expect("a library");
         let function = |name: &str| {
-            let made = library.new_function(on, name).expect("never a raise");
+            let made = library.new_function(name).expect("never a raise");
             made.expect("a function of the library")
         };
         let kernel = function("table_arg_kernel");
@@ -417,7 +413,7 @@ mod tests {
         set(&[Some(&h_add), Some(&h_mul)], 0);
 
         let buffer = |fill: [u32; THREADS]| {
-            let made = device.new_buffer_of_length(on, (4 * THREADS).to_u64(), 0);
+            let made = device.new_buffer_of_length((4 * THREADS).to_u64(), 0);
             let made = made.expect("never a raise").expect("a buffer");
             // SAFETY: the Shared buffer's contents are mapped, `THREADS` words long.
             unsafe {

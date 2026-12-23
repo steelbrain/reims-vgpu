@@ -94,7 +94,7 @@ use crate::core::platform::os::vm::HostVm;
 use crate::core::platform::types::MtlSize;
 use crate::core::platform::values::{RateMapDesc, TextureDesc};
 use crate::core::platform::{Handle, ObjId, Platform};
-use crate::core::raise::{OnFault, RaiseResult};
+use crate::core::raise::RaiseResult;
 use crate::core::sync::Mutex;
 use crate::os::{OsClock, OsThreads, OsVm};
 use crate::recorder::recorded;
@@ -513,7 +513,6 @@ impl Platform for RtPlatform {
     /// Unbuilt: nil ([`Unbuilt::RateMap`]), as Metal answers for a count it refuses.
     fn new_rate_map_layer(
         &self,
-        on: OnFault,
         sample_count: MtlSize,
     ) -> RaiseResult<Option<Unmade<kinds::RateMapLayerDescriptor>>> {
         recorded!(
@@ -523,7 +522,7 @@ impl Platform for RtPlatform {
                 sample_count
             ),
             || -> RaiseResult<Option<Unmade<kinds::RateMapLayerDescriptor>>> {
-                let _ = (on, sample_count);
+                let _ = sample_count;
                 refuse(Unbuilt::RateMap, "initWithSampleCount:");
                 Ok(None)
             }
@@ -675,7 +674,7 @@ mod tests {
             depth: 0,
         };
         assert!(matches!(
-            platform.new_rate_map_layer(OnFault::Die, size),
+            platform.new_rate_map_layer(size),
             Ok(None)
         ));
         let descriptor = platform.rate_map_descriptor(&RateMapDesc::default());
@@ -697,7 +696,7 @@ mod tests {
         let ended = Arc::new(AtomicU32::new(0));
         for _ in 0..8 {
             let buffer = (queue
-                .command_buffer(OnFault::Return)
+                .command_buffer()
                 .expect("never a raise"))
             .expect("a command buffer");
             let ended = Arc::clone(&ended);
@@ -705,10 +704,10 @@ mod tests {
                 ended.fetch_add(1, Ordering::SeqCst);
             });
             assert_eq!(
-                buffer.add_completed_handler(OnFault::Return, handler),
+                buffer.add_completed_handler(handler),
                 Ok(())
             );
-            assert_eq!(buffer.commit(OnFault::Return), Ok(()));
+            assert_eq!(buffer.commit(), Ok(()));
         }
         (queue, ended)
     }
@@ -819,7 +818,7 @@ mod tests {
         let before = counters.gauges();
         let library = device.new_library(TGSTATIC).expect("never a raise");
         let library = library.expect("a metallib").expect("a library");
-        let made = library.new_function(OnFault::Return, "tg_static");
+        let made = library.new_function("tg_static");
         let kernel = made.expect("never a raise").expect("the kernel");
         let made = device.new_compute_pipeline_state_for_function(Some(&kernel));
         let state = made.expect("a compute state").expect("a compute state");
@@ -914,7 +913,7 @@ mod tests {
             say(&format!("gate closed {}", crate::exit_gate::closed()));
             let code = RtRefusal::Quiesced.code();
             let before = counted(code);
-            let refused = matches!(queue.command_buffer(OnFault::Return), Ok(None));
+            let refused = matches!(queue.command_buffer(), Ok(None));
             say(&format!(
                 "a command buffer after it refused {refused}, counted {}",
                 counted(code).saturating_sub(before)

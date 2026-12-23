@@ -2887,11 +2887,9 @@ mod tests {
         use crate::core::platform::device::{GpuDevice as _, NoCopyDeallocator};
         use crate::core::platform::host_range::HostRange;
         use crate::core::platform::values::{BufferDesc, OptionSet};
-        use crate::core::raise::OnFault;
 
         let platform = super::super::RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let on = OnFault::Return;
         let block_of = |buffer: &RtObj<RtBuffer>| buffer.made_rt().expect("made by rt").block();
         let waits_for = |done: &dyn Fn() -> bool| {
             for _ in 0..1000 {
@@ -2914,7 +2912,7 @@ mod tests {
         let deallocator: NoCopyDeallocator = Box::new(move || done.store(true, Release));
         // SAFETY: the memory stays allocated until both deallocators ran (below).
         let bytes = unsafe { HostRange::new(HostPtr::from_ptr(memory), 0x1000) };
-        let made = device.new_buffer_over_host_memory(on, bytes, 0, Some(deallocator));
+        let made = device.new_buffer_over_host_memory(bytes, 0, Some(deallocator));
         let buffer = made.expect("never a raise").expect("a no-copy buffer");
         let block = block_of(&buffer);
         assert!(origin_of(block).is_some(), "no record of the live import");

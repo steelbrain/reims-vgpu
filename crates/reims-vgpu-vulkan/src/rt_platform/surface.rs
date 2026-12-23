@@ -295,7 +295,6 @@ mod tests {
     use crate::answer::counted;
     use crate::core::platform::device::GpuDevice as _;
     use crate::core::platform::resource::{Buffer as _, SurfacePlaneDesc, Texture as _};
-    use crate::core::raise::OnFault;
     use crate::rt_platform::RtPlatform;
 
     /// rt's refusals of one class that differ by a value, a pixel format, are one kind: the
@@ -356,8 +355,7 @@ mod tests {
         device: &RtObj<RtDevice>,
         handle: SurfaceHandle,
     ) -> Option<RtObj<crate::rt_platform::RtBuffer>> {
-        let on = OnFault::Return;
-        let made = device.new_exportable_buffer_of_length(on, 4096, 0x20, None, handle, false);
+        let made = device.new_exportable_buffer_of_length(4096, 0x20, None, handle, false);
         made.expect("never a raise")
     }
 
@@ -437,7 +435,7 @@ mod tests {
                 ]
                 .map(counted);
                 let made =
-                    (device.new_exported_surface(OnFault::Return, &desc)).expect("never a raise");
+                    (device.new_exported_surface(&desc)).expect("never a raise");
                 let Some(surface) = made else {
                     assert!(
                         !exported,

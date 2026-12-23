@@ -825,7 +825,6 @@ mod tests {
         use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
         use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
         use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
-        use reims_vgpu_vulkan::core::raise::OnFault;
 
         use super::super::surface_pages::guest_ram::{RAM, guest_ram};
 
@@ -927,15 +926,15 @@ mod tests {
 
         let shared = |length: u64| {
             device
-                .new_buffer_of_length(OnFault::Die, length, 0)
+                .new_buffer_of_length(length, 0)
                 .unwrap()
                 .unwrap()
         };
         let queue = device.new_command_queue().unwrap();
         // A blit of `size` bytes from `from` at `from_at` into `to` at `to_at`, waited for.
         let copy = |from: &P::Buffer, from_at: u64, to: &P::Buffer, to_at: u64, size: u64| {
-            let cb = queue.command_buffer(OnFault::Die).unwrap().unwrap();
-            let blit = cb.blit_encoder(OnFault::Die).unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap().unwrap();
+            let blit = cb.blit_encoder().unwrap().unwrap();
             let cmd = BlitCmd::CopyBufferToBuffer {
                 source_buffer: Some(from),
                 source_offset: from_at,
@@ -943,12 +942,12 @@ mod tests {
                 destination_offset: to_at,
                 size,
             };
-            blit.encode(OnFault::Die, cmd).unwrap().go_on();
-            blit.encode(OnFault::Die, BlitCmd::EndEncoding)
+            blit.encode(cmd).unwrap().go_on();
+            blit.encode(BlitCmd::EndEncoding)
                 .unwrap()
                 .go_on();
-            cb.commit(OnFault::Die).unwrap();
-            cb.wait_until_completed(OnFault::Die).unwrap();
+            cb.commit().unwrap();
+            cb.wait_until_completed().unwrap();
             assert!(cb.error().is_none(), "{:?}", cb.error());
         };
         let (out, input) = (shared(4), shared(4));

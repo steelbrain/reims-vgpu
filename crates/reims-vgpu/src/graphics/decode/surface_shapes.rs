@@ -502,7 +502,6 @@ mod tests {
     use reims_vgpu_vulkan::core::platform::Handle as _;
     use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
     use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
-    use reims_vgpu_vulkan::core::raise::OnFault;
     use reims_vgpu_vulkan::core::testkit::objects::{CompleteOn, World};
 
     #[cfg(unix)]
@@ -528,7 +527,6 @@ mod tests {
     use reims_vgpu_vulkan::core::testkit::impls::resource::{RETARGET, TEXTURE_SLOT_WRITES};
     use reims_vgpu_vulkan::rt_platform::RestoreFence;
 
-    const ON: OnFault = OnFault::Return;
 
     /// A shape's image (`ApiPlatform::own_texture`).
     const IMAGE: &str = "newTextureWithDescriptor:";
@@ -1096,7 +1094,7 @@ mod tests {
         assert_eq!(*placed.lock(), [true], "found, not made");
 
         let queue = r.device.new_command_queue().unwrap();
-        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         let (_, uses) = (r.dec.surface_caches)
             .before(&r.device, &cb, &reading(BLOCK, 0), &NO_REACH)
             .unwrap();
@@ -1110,7 +1108,7 @@ mod tests {
         assert_eq!((counts.placed, counts.unplaced_busy), (1, 1));
         assert_eq!(counts.made, 2);
         (r.dec.surface_caches)
-            .finish(&r.device, 1, &cb, uses.unwrap(), || cb.commit(ON))
+            .finish(&r.device, 1, &cb, uses.unwrap(), || cb.commit())
             .unwrap();
         complete_staged(&r);
 
@@ -1330,7 +1328,7 @@ mod tests {
             usage: 0x1 | 0x4 | 0x10,
             ..TextureDesc::default()
         });
-        let plane = (r.device.new_texture(ON, &desc).unwrap()).expect("the plane's image");
+        let plane = (r.device.new_texture(&desc).unwrap()).expect("the plane's image");
         let plane_id = plane.id().0;
         let key = ShapeKey {
             plane: 0,
@@ -3302,7 +3300,7 @@ mod tests {
             r.device.new_command_queue().unwrap(),
             r.device.new_command_queue().unwrap(),
         );
-        let writer = queue.command_buffer(ON).unwrap().unwrap();
+        let writer = queue.command_buffer().unwrap().unwrap();
         let (_, writer_uses) = (r.dec.surface_caches)
             .before(&r.device, &writer, &writes, &NO_REACH)
             .unwrap();
@@ -3311,7 +3309,7 @@ mod tests {
 
         let new = texture_image(&mut r, 22, 80, (16, 4));
         let mark = r.p.call_log().mark();
-        let reader = queue.command_buffer(ON).unwrap().unwrap();
+        let reader = queue.command_buffer().unwrap().unwrap();
         let (waits, reader_uses) = (r.dec.surface_caches)
             .before(&r.device, &reader, &reading(BLOCK, 0), &NO_REACH)
             .unwrap();
@@ -3323,18 +3321,18 @@ mod tests {
         );
         assert_eq!(r.dec.caches().counts().shapes.fills_deferred, 1);
 
-        let later = other.command_buffer(ON).unwrap().unwrap();
+        let later = other.command_buffer().unwrap().unwrap();
         let (_, later_uses) = (r.dec.surface_caches)
             .before(&r.device, &later, &writes, &NO_REACH)
             .unwrap();
         let mut later_uses = later_uses.unwrap();
         later_uses.saw_shapes_written([shape(&r)]);
         (r.dec.surface_caches)
-            .finish(&r.device, 2, &later, later_uses, || later.commit(ON))
+            .finish(&r.device, 2, &later, later_uses, || later.commit())
             .unwrap();
         let mark = r.p.call_log().mark();
         (r.dec.surface_caches)
-            .finish(&r.device, 1, &writer, writer_uses, || writer.commit(ON))
+            .finish(&r.device, 1, &writer, writer_uses, || writer.commit())
             .unwrap();
         let calls = r.p.call_log().since(mark);
         assert_eq!(
@@ -3387,12 +3385,12 @@ mod tests {
         let queue = r.device.new_command_queue().unwrap();
         let other = r.device.new_command_queue().unwrap();
         // The first command buffer's walk goes on, so the new shape's fill waits for it.
-        let first = queue.command_buffer(ON).unwrap().unwrap();
+        let first = queue.command_buffer().unwrap().unwrap();
         let (_, first_uses) = (r.dec.surface_caches)
             .before(&r.device, &first, &writes, &NO_REACH)
             .unwrap();
         texture_image(&mut r, 22, 80, (16, 4));
-        let reader = queue.command_buffer(ON).unwrap().unwrap();
+        let reader = queue.command_buffer().unwrap().unwrap();
         let (waits, reader_uses) = (r.dec.surface_caches)
             .before(&r.device, &reader, &reading(BLOCK, 0), &NO_REACH)
             .unwrap();
@@ -3400,7 +3398,7 @@ mod tests {
 
         // A later one writes the shape and is finished; then its texture goes, and six more
         // shapes come and go.
-        let later = other.command_buffer(ON).unwrap().unwrap();
+        let later = other.command_buffer().unwrap().unwrap();
         let (_, later_uses) = (r.dec.surface_caches)
             .before(&r.device, &later, &writes, &NO_REACH)
             .unwrap();
@@ -3411,7 +3409,7 @@ mod tests {
         };
         later_uses.saw_shapes_written([(BLOCK, shape)]);
         (r.dec.surface_caches)
-            .finish(&r.device, 2, &later, later_uses, || later.commit(ON))
+            .finish(&r.device, 2, &later, later_uses, || later.commit())
             .unwrap();
         destroy(&mut r, 21);
         for (n, width) in (1..=6).enumerate() {
@@ -3422,7 +3420,7 @@ mod tests {
 
         (r.dec.surface_caches)
             .finish(&r.device, 1, &first, first_uses.unwrap(), || {
-                first.commit(ON)
+                first.commit()
             })
             .unwrap();
         drop(reader_uses);
@@ -3580,12 +3578,12 @@ mod tests {
             ..Reach::default()
         };
         let queue = r.device.new_command_queue().unwrap();
-        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         let (_, uses) = (r.dec.surface_caches)
             .before(&r.device, &cb, &writes, &work)
             .unwrap();
         (r.dec.surface_caches)
-            .finish(&r.device, 1, &cb, uses.unwrap(), || cb.commit(ON))
+            .finish(&r.device, 1, &cb, uses.unwrap(), || cb.commit())
             .unwrap();
         complete_staged(r);
     }
@@ -3804,14 +3802,14 @@ mod tests {
         }];
         let queue = r.device.new_command_queue().unwrap();
         let run = |r: &mut Rig, reach: &Reach| {
-            let cb = queue.command_buffer(ON).unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap().unwrap();
             let mark = r.p.call_log().mark();
             let (_, uses) = (r.dec.surface_caches)
                 .before(&r.device, &cb, &writes, reach)
                 .unwrap();
             let calls = r.p.call_log().since(mark);
             (r.dec.surface_caches)
-                .finish(&r.device, 1, &cb, uses.unwrap(), || cb.commit(ON))
+                .finish(&r.device, 1, &cb, uses.unwrap(), || cb.commit())
                 .unwrap();
             complete_staged(r);
             calls
@@ -3874,7 +3872,7 @@ mod tests {
                 ..Reach::default()
             };
             let queue = r.device.new_command_queue().unwrap();
-            let cb = queue.command_buffer(ON).unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap().unwrap();
             let mark = r.p.call_log().mark();
             let (_, uses) = (r.dec.surface_caches)
                 .before(&r.device, &cb, &reading(BLOCK, 0), &reach)
@@ -3888,7 +3886,7 @@ mod tests {
             let counts = r.dec.caches().counts();
             assert_eq!((counts.buffer_refills, counts.buffer_refills_named), (1, 1));
             (r.dec.surface_caches)
-                .finish(&r.device, 1, &cb, uses.unwrap(), || cb.commit(ON))
+                .finish(&r.device, 1, &cb, uses.unwrap(), || cb.commit())
                 .unwrap();
             complete_staged(&r);
             assert_eq!(r.dec.caches().counts().lacking_named, 0);
@@ -4119,7 +4117,7 @@ mod tests {
         assert!(fills(&r.p.call_log().since(mark)).is_empty());
 
         let queue = r.device.new_command_queue().unwrap();
-        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         let decode = Reach {
             video: true,
             decoded: vec![(BLOCK, nv12_planes())],
@@ -4155,7 +4153,7 @@ mod tests {
             .decoded(Some(&r.device), BLOCK, true)
             .unwrap();
         (r.dec.surface_caches)
-            .finish(&r.device, 1, &cb, uses.unwrap(), || cb.commit(ON))
+            .finish(&r.device, 1, &cb, uses.unwrap(), || cb.commit())
             .unwrap();
         complete_staged(&r);
         let targets = (r.dec.surface_caches.surface_targets(BLOCK)).expect("the planes");
@@ -4581,14 +4579,14 @@ mod tests {
             ..Reach::default()
         };
         let run = |r: &mut Rig| {
-            let cb = queue.command_buffer(ON).unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap().unwrap();
             let mark = r.p.call_log().mark();
             let (_, uses) = (r.dec.surface_caches)
                 .before(&r.device, &cb, &reading(BLOCK, 0), &encode)
                 .unwrap();
             let calls = r.p.call_log().since(mark);
             (r.dec.surface_caches)
-                .finish(&r.device, 1, &cb, uses.unwrap(), || cb.commit(ON))
+                .finish(&r.device, 1, &cb, uses.unwrap(), || cb.commit())
                 .unwrap();
             complete_staged(r);
             calls
@@ -4656,7 +4654,7 @@ mod tests {
         complete_staged(&r);
         let queue = r.device.new_command_queue().unwrap();
         // A reader of the cache, begun and not finished.
-        let reader = queue.command_buffer(ON).unwrap().unwrap();
+        let reader = queue.command_buffer().unwrap().unwrap();
         let (_, read) = (r.dec.surface_caches)
             .before(&r.device, &reader, &reading(BLOCK, 0), &NO_REACH)
             .unwrap();
@@ -4665,7 +4663,7 @@ mod tests {
             named: vec![(BLOCK, true)],
             ..Reach::default()
         };
-        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         let mark = r.p.call_log().mark();
         let (_, uses) = (r.dec.surface_caches)
             .before(&r.device, &cb, &reading(BLOCK, 0), &encode)
@@ -4685,7 +4683,7 @@ mod tests {
         assert_eq!(r.dec.caches().counts().shapes.video_fill_waits, 1);
         let mark = r.p.call_log().mark();
         (r.dec.surface_caches)
-            .finish(&r.device, 1, &reader, read.unwrap(), || reader.commit(ON))
+            .finish(&r.device, 1, &reader, read.unwrap(), || reader.commit())
             .unwrap();
         let back: Vec<u64> = (written_back(&r.p.call_log().since(mark)).iter())
             .map(|w| w.0)
@@ -4695,7 +4693,7 @@ mod tests {
             "the fill, made at the reader's finish, writes the storage shape back: {back:?}"
         );
         (r.dec.surface_caches)
-            .finish(&r.device, 2, &cb, uses.unwrap(), || cb.commit(ON))
+            .finish(&r.device, 2, &cb, uses.unwrap(), || cb.commit())
             .unwrap();
         complete_staged(&r);
     }
@@ -4716,7 +4714,7 @@ mod tests {
         plane_texture(&mut r, 21, 0);
         plane_texture(&mut r, 22, 1);
         let queue = r.device.new_command_queue().unwrap();
-        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         let decode = Reach {
             video: true,
             decoded: vec![(BLOCK, nv12_planes())],
@@ -4744,7 +4742,7 @@ mod tests {
             "the picture lands in the planes"
         );
         (r.dec.surface_caches)
-            .finish(&r.device, 1, &cb, uses.unwrap(), || cb.commit(ON))
+            .finish(&r.device, 1, &cb, uses.unwrap(), || cb.commit())
             .unwrap();
         complete_staged(&r);
         let mark = r.p.call_log().mark();
@@ -4799,7 +4797,7 @@ mod tests {
         let luma = plane_texture(&mut r, 21, 0);
         let chroma = plane_texture(&mut r, 22, 1);
         let queue = r.device.new_command_queue().unwrap();
-        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         let decode = Reach {
             video: true,
             decoded: vec![(BLOCK, nv12_planes())],
@@ -4813,7 +4811,7 @@ mod tests {
             .before(&r.device, &cb, &writes, &decode)
             .unwrap();
         (r.dec.surface_caches)
-            .finish(&r.device, 1, &cb, uses.unwrap(), || cb.commit(ON))
+            .finish(&r.device, 1, &cb, uses.unwrap(), || cb.commit())
             .unwrap();
         complete_staged(&r);
         assert_eq!(r.dec.caches().counts().shapes.plane_fills, 0);
@@ -4850,7 +4848,7 @@ mod tests {
         let mut r = video_shaped();
         let cache = cache_id(&r);
         let queue = r.device.new_command_queue().unwrap();
-        let reader = queue.command_buffer(ON).unwrap().unwrap();
+        let reader = queue.command_buffer().unwrap().unwrap();
         let (_, uses) = (r.dec.surface_caches)
             .before(&r.device, &reader, &reading(BLOCK, 0), &NO_REACH)
             .unwrap();
@@ -4862,7 +4860,7 @@ mod tests {
         );
         assert_eq!(r.dec.caches().counts().shapes.plane_fills, 0);
         (r.dec.surface_caches)
-            .finish(&r.device, 1, &reader, uses.unwrap(), || reader.commit(ON))
+            .finish(&r.device, 1, &reader, uses.unwrap(), || reader.commit())
             .unwrap();
         complete_staged(&r);
         let mark = r.p.call_log().mark();
@@ -4929,7 +4927,7 @@ mod tests {
         }];
         // A writer holds the cache, and a download of it waits for it.
         let writer_queue = r.device.new_command_queue().unwrap();
-        let writer = writer_queue.command_buffer(ON).unwrap().unwrap();
+        let writer = writer_queue.command_buffer().unwrap().unwrap();
         let (_, writer_uses) = (r.dec.surface_caches)
             .before(&r.device, &writer, &writes, &NO_REACH)
             .unwrap();
@@ -4937,7 +4935,7 @@ mod tests {
         assert!(!downloaded.load(Ordering::SeqCst), "behind the writer");
         // A decode into the planes, counted behind the download: what it wrote waits there.
         let decode_queue = r.device.new_command_queue().unwrap();
-        let decode_cb = decode_queue.command_buffer(ON).unwrap().unwrap();
+        let decode_cb = decode_queue.command_buffer().unwrap().unwrap();
         let decode = Reach {
             video: true,
             decoded: vec![(BLOCK, nv12_planes())],
@@ -4955,7 +4953,7 @@ mod tests {
             .unwrap();
         (r.dec.surface_caches)
             .finish(&r.device, 2, &decode_cb, decode_uses.unwrap(), || {
-                decode_cb.commit(ON)
+                decode_cb.commit()
             })
             .unwrap();
         // A reader's plain shape over the luma plane, made now, and the reader, counted after the
@@ -4963,7 +4961,7 @@ mod tests {
         let plain = quarter_luma_texture(&mut r, 30);
         assert!(![luma, chroma].contains(&plain), "a plain shape's image");
         let reader_queue = r.device.new_command_queue().unwrap();
-        let reader = reader_queue.command_buffer(ON).unwrap().unwrap();
+        let reader = reader_queue.command_buffer().unwrap().unwrap();
         let (_, reader_uses) = (r.dec.surface_caches)
             .before(&r.device, &reader, &reading(BLOCK, 0), &NO_REACH)
             .unwrap();
@@ -4982,7 +4980,7 @@ mod tests {
         let mark = r.p.call_log().mark();
         (r.dec.surface_caches)
             .finish(&r.device, 1, &writer, writer_uses.unwrap(), || {
-                writer.commit(ON)
+                writer.commit()
             })
             .unwrap();
         let calls = r.p.call_log().since(mark);
@@ -5018,7 +5016,7 @@ mod tests {
         );
         (r.dec.surface_caches)
             .finish(&r.device, 3, &reader, reader_uses.unwrap(), || {
-                reader.commit(ON)
+                reader.commit()
             })
             .unwrap();
         complete_staged(&r);
@@ -5159,7 +5157,7 @@ mod tests {
         assert!(!memory(&r));
         let queue = r.device.new_command_queue().unwrap();
         for (round, want) in [(1, 1), (0, 0)].into_iter().enumerate() {
-            let cb = queue.command_buffer(ON).unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap().unwrap();
             let decode = Reach {
                 video: true,
                 decoded: vec![(BLOCK, nv12_planes())],
@@ -5198,7 +5196,7 @@ mod tests {
             }
             complete_staged(&r);
             (r.dec.surface_caches)
-                .finish(&r.device, 1, &cb, uses.unwrap(), || cb.commit(ON))
+                .finish(&r.device, 1, &cb, uses.unwrap(), || cb.commit())
                 .unwrap();
             complete_staged(&r);
             assert!(memory(&r), "decode {round}: made");
@@ -5237,7 +5235,7 @@ mod tests {
         assert_eq!(zeros_into(&calls, cache), 0);
 
         let queue = r.device.new_command_queue().unwrap();
-        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         let decode = Reach {
             video: true,
             decoded: vec![(BLOCK, nv12_planes())],
@@ -5263,7 +5261,7 @@ mod tests {
             .expect("the pages into the buffer");
         assert!(zeros < pages, "the pages over the zeros");
         (r.dec.surface_caches)
-            .finish(&r.device, 1, &cb, uses.unwrap(), || cb.commit(ON))
+            .finish(&r.device, 1, &cb, uses.unwrap(), || cb.commit())
             .unwrap();
         complete_staged(&r);
         assert_eq!(r.dec.caches().counts().shapes.video_zeroed, 1);
@@ -6824,7 +6822,7 @@ mod tests {
                         return Err(refused);
                     }
                     let descriptor = p.texture_descriptor(desc);
-                    match over.new_texture(ON, &descriptor, offset, bytes_per_row) {
+                    match over.new_texture(&descriptor, offset, bytes_per_row) {
                         Ok(Some(image)) => Ok(image),
                         _ => Err(InPlaceRefused::of("fake")),
                     }
@@ -6906,7 +6904,7 @@ mod tests {
                       fence: &mut dyn RestoreFence| {
                     kept.lock().push((desc.usage, offset, bytes_per_row));
                     let descriptor = p.texture_descriptor(desc);
-                    let image = match over.new_texture(ON, &descriptor, offset, bytes_per_row) {
+                    let image = match over.new_texture(&descriptor, offset, bytes_per_row) {
                         Ok(Some(image)) => image,
                         _ => return Err(InPlaceRefused::of("fake")),
                     };
@@ -8226,7 +8224,7 @@ mod tests {
                         made.len() == 1
                     };
                     let descriptor = p.texture_descriptor(desc);
-                    let image = match over.new_texture(ON, &descriptor, offset, bytes_per_row) {
+                    let image = match over.new_texture(&descriptor, offset, bytes_per_row) {
                         Ok(Some(image)) => image,
                         _ => return Err(InPlaceRefused::of("fake")),
                     };
@@ -9235,7 +9233,7 @@ mod tests {
                         assert!(found.is_some(), "texture 25's shape");
                     }
                     let descriptor = p.texture_descriptor(desc);
-                    match over.new_texture(ON, &descriptor, offset, bytes_per_row) {
+                    match over.new_texture(&descriptor, offset, bytes_per_row) {
                         Ok(Some(image)) => Ok(image),
                         _ => Err(InPlaceRefused::of("fake")),
                     }
@@ -9298,7 +9296,7 @@ mod tests {
                         held.lock().push(own.expect("the moving shape"));
                     }
                     let descriptor = p.texture_descriptor(desc);
-                    match over.new_texture(ON, &descriptor, offset, bytes_per_row) {
+                    match over.new_texture(&descriptor, offset, bytes_per_row) {
                         Ok(Some(image)) => Ok(image),
                         _ => Err(InPlaceRefused::of("fake")),
                     }
@@ -9351,7 +9349,7 @@ mod tests {
                     into_window.lock().send(()).unwrap();
                     gone.lock().recv().unwrap();
                     let descriptor = p.texture_descriptor(desc);
-                    match over.new_texture(ON, &descriptor, offset, bytes_per_row) {
+                    match over.new_texture(&descriptor, offset, bytes_per_row) {
                         Ok(Some(image)) => Ok(image),
                         _ => Err(InPlaceRefused::of("fake")),
                     }
@@ -9486,7 +9484,7 @@ mod tests {
                         gone.lock().recv().unwrap();
                     }
                     let descriptor = p.texture_descriptor(desc);
-                    match over.new_texture(ON, &descriptor, offset, bytes_per_row) {
+                    match over.new_texture(&descriptor, offset, bytes_per_row) {
                         Ok(Some(image)) => Ok(image),
                         _ => Err(InPlaceRefused::of("fake")),
                     }
@@ -9557,7 +9555,7 @@ mod tests {
 
         // The video buffer's begin, on a queue of its own: an encode names the cache's buffer.
         let queue = r.device.new_command_queue().unwrap();
-        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         let reach = Reach {
             video: true,
             named: vec![(BLOCK, true)],

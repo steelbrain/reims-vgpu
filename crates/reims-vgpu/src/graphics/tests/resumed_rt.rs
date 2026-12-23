@@ -138,15 +138,15 @@ impl Vm {
     fn blit(&self, commands: Vec<BlitCmd<'_, RtPlatform>>) {
         let gpu = self.platform.metal_device(None).unwrap();
         let queue = gpu.new_command_queue().unwrap();
-        let cb = queue.command_buffer(OnFault::Die).unwrap().unwrap();
-        let blit = cb.blit_encoder(OnFault::Die).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
+        let blit = cb.blit_encoder().unwrap().unwrap();
         for command in commands {
-            blit.encode(OnFault::Die, command).unwrap().go_on();
+            blit.encode(command).unwrap().go_on();
         }
         let end = BlitCmd::EndEncoding;
-        blit.encode(OnFault::Die, end).unwrap().go_on();
-        cb.commit(OnFault::Die).unwrap();
-        cb.wait_until_completed(OnFault::Die).unwrap();
+        blit.encode(end).unwrap().go_on();
+        cb.commit().unwrap();
+        cb.wait_until_completed().unwrap();
         assert_eq!(cb.error(), None);
     }
 
@@ -154,13 +154,13 @@ impl Vm {
     fn pass(&self, color: AttachmentDesc<'_, RtPlatform, ClearColor>) {
         let gpu = self.platform.metal_device(None).unwrap();
         let queue = gpu.new_command_queue().unwrap();
-        let cb = queue.command_buffer(OnFault::Die).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         let pass = RenderPassDesc::of_color(color);
-        let pass = cb.render_encoder(OnFault::Die, &pass).unwrap().unwrap();
+        let pass = cb.render_encoder(&pass).unwrap().unwrap();
         let end = RenderCmd::EndEncoding;
-        pass.encode(OnFault::Die, end).unwrap().go_on();
-        cb.commit(OnFault::Die).unwrap();
-        cb.wait_until_completed(OnFault::Die).unwrap();
+        pass.encode(end).unwrap().go_on();
+        cb.commit().unwrap();
+        cb.wait_until_completed().unwrap();
         assert_eq!(cb.error(), None);
     }
 
@@ -231,7 +231,7 @@ impl Vm {
     /// the GPU reads them.
     fn read(&self, obj_id: u64, length: u64) -> Vec<u8> {
         let gpu = self.platform.metal_device(None).unwrap();
-        let out = gpu.new_buffer_of_length(OnFault::Die, length, 0);
+        let out = gpu.new_buffer_of_length(length, 0);
         let out = out.unwrap().unwrap();
         let (buffer, texture);
         self.blit(vec![if [TEXTURE, OVER, RESOLVED].contains(&obj_id) {

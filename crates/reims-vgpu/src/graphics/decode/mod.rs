@@ -185,7 +185,7 @@ use reims_vgpu_vulkan::core::platform::values::{
     TextureDesc, VertexDesc,
 };
 use reims_vgpu_vulkan::core::platform::{Encoded, Handle, HostRange, Platform};
-use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult, refusals};
+use reims_vgpu_vulkan::core::raise::{Raise, RaiseResult, refusals};
 use reims_vgpu_vulkan::core::sync::Mutex;
 use zerocopy::{FromBytes, IntoBytes};
 
@@ -4761,7 +4761,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let signalled = refusing(|| {
             let queue = (self.shared.release_queue).get_or_init(|| device.new_command_queue());
             let Some(cb) = (match queue {
-                Some(queue) => queue.command_buffer(OnFault::Return)?,
+                Some(queue) => queue.command_buffer()?,
                 None => None,
             }) else {
                 return Ok(false);
@@ -5172,7 +5172,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             RGFX_CMD_EVENT_CREATE => {
                 let m = message_of::<RgfxObjectCreate>(message)?;
-                match device.new_event(OnFault::Return)? {
+                match device.new_event()? {
                     Some(event) => self.insert(m.obj_id, ObjHandle::Event(event)),
                     None => Err(DecodeError::Refused.into()),
                 }
@@ -5473,7 +5473,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 } else {
                     // Device-placed at the guest-picked GPU address, which the platform takes
                     // no pin of: the guest answers it.
-                    let made = device.new_texture_or_cause(OnFault::Return, &descriptor)?;
+                    let made = device.new_texture_or_cause(&descriptor)?;
                     if made.is_ok() {
                         self.count_texture_pick(m.gpu_address);
                     }
@@ -5579,7 +5579,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                     let made = match tiled {
                         true => buffer.new_tiled_texture(&descriptor, m.offset, m.bytes_per_row)?,
                         false => buffer.new_texture(
-                            OnFault::Return,
                             &descriptor,
                             m.offset,
                             m.bytes_per_row,
@@ -5667,7 +5666,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                             return Err(DecodeError::BadReference.into());
                         };
                         let made = buffer.new_texture_over_surface_plane(
-                            OnFault::Return,
                             &descriptor,
                             plane,
                         )?;
@@ -7564,7 +7562,7 @@ fn stage_function<P: Platform>(
     name: &str,
     constants: &[FunctionConstant],
 ) -> RaiseResult<Option<P::Function>> {
-    library.new_function_with_constants(OnFault::Return, name, constants)
+    library.new_function_with_constants(name, constants)
 }
 
 /// The function `name` of `library`, specialised by `constants` when there are any.
@@ -7574,9 +7572,9 @@ fn specialised<P: Platform>(
     constants: &[FunctionConstant],
 ) -> RaiseResult<Option<P::Function>> {
     if constants.is_empty() {
-        library.new_function(OnFault::Return, name)
+        library.new_function(name)
     } else {
-        library.new_function_with_constants(OnFault::Return, name, constants)
+        library.new_function_with_constants(name, constants)
     }
 }
 
@@ -7597,7 +7595,6 @@ fn linked_functions<P: Platform>(
             stage_function::<P>(&library, &r.name, &r.constants)?
         } else {
             library.new_function_with_options(
-                OnFault::Return,
                 &r.name,
                 &r.constants,
                 r.options,
@@ -9731,7 +9728,7 @@ mod tests {
         let mut dec = GraphicsDecoder::<FakePlatform>::new(Arc::clone(&p), region);
         dec.set_context(Some(1));
         let fence = || ObjHandle::Fence(device.new_fence().unwrap().unwrap());
-        let event = || ObjHandle::Event(device.new_event(OnFault::Return).unwrap().unwrap());
+        let event = || ObjHandle::Event(device.new_event().unwrap().unwrap());
         let is_fence = |h: Option<&ObjHandle<FakePlatform>>| matches!(h, Some(ObjHandle::Fence(_)));
         let is_event = |h: Option<&ObjHandle<FakePlatform>>| matches!(h, Some(ObjHandle::Event(_)));
         let a = (1 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 5;
@@ -12636,7 +12633,6 @@ lacks {part}"
         use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
         use reims_vgpu_vulkan::core::platform::types::{MtlSize, NsRange};
         use reims_vgpu_vulkan::core::platform::values::ComputePassDesc;
-        use reims_vgpu_vulkan::core::raise::OnFault;
         let platform = P::process();
         let device = platform.metal_device(None).unwrap();
         let mut dec = GraphicsDecoder::<P>::new(
@@ -12701,7 +12697,7 @@ lacks {part}"
             assert_eq!(status, Some((true, RGFX_PIPELINE_OK)), "{list:?}");
             let buffer = |len| {
                 device
-                    .new_buffer_of_length(OnFault::Return, len, 0)
+                    .new_buffer_of_length(len, 0)
                     .unwrap()
                     .unwrap()
             };
@@ -12715,7 +12711,7 @@ lacks {part}"
                 )
             };
             let queue = device.new_command_queue().unwrap();
-            let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap().unwrap();
             let enc = cb
                 .compute_encoder_for_pass(&ComputePassDesc::default())
                 .unwrap()
@@ -12739,10 +12735,10 @@ lacks {part}"
                 },
                 ComputeCmd::EndEncoding,
             ] {
-                assert!(enc.encode(OnFault::Return, cmd).unwrap().recorded());
+                assert!(enc.encode(cmd).unwrap().recorded());
             }
-            cb.commit(OnFault::Return).unwrap();
-            cb.wait_until_completed(OnFault::Return).unwrap();
+            cb.commit().unwrap();
+            cb.wait_until_completed().unwrap();
             // SAFETY: the GPU wrote the buffer's 4 bytes, and is done.
             made.push(Some(unsafe { output.contents().as_ptr::<f32>().read() }));
         }
@@ -12934,7 +12930,6 @@ lacks {part}"
         use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
         use reims_vgpu_vulkan::core::platform::types::{MtlSize, NsRange};
         use reims_vgpu_vulkan::core::platform::values::ComputePassDesc;
-        use reims_vgpu_vulkan::core::raise::OnFault;
         let platform = P::process();
         let device = platform.metal_device(None).unwrap();
         let mut dec = GraphicsDecoder::<P>::new(
@@ -12985,11 +12980,11 @@ lacks {part}"
             };
             assert_eq!(status, Some((true, RGFX_PIPELINE_OK)), "create {n}");
             let output = device
-                .new_buffer_of_length(OnFault::Return, 4, 0)
+                .new_buffer_of_length(4, 0)
                 .unwrap()
                 .unwrap();
             let queue = device.new_command_queue().unwrap();
-            let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap().unwrap();
             let enc = cb
                 .compute_encoder_for_pass(&ComputePassDesc::default())
                 .unwrap()
@@ -13013,10 +13008,10 @@ lacks {part}"
                 },
                 ComputeCmd::EndEncoding,
             ] {
-                assert!(enc.encode(OnFault::Return, cmd).unwrap().recorded());
+                assert!(enc.encode(cmd).unwrap().recorded());
             }
-            cb.commit(OnFault::Return).unwrap();
-            cb.wait_until_completed(OnFault::Return).unwrap();
+            cb.commit().unwrap();
+            cb.wait_until_completed().unwrap();
             // SAFETY: the GPU wrote the buffer's 4 bytes, and is done.
             made.push(Some(unsafe { output.contents().as_ptr::<i32>().read() }));
         }
@@ -13087,14 +13082,14 @@ lacks {part}"
         use reims_vgpu_vulkan::core::platform::types::{MtlSize, NsRange};
         let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
         let library = device.new_library(PROBE_LIBRARY).unwrap().unwrap().unwrap();
-        let f = library.new_function(OnFault::Die, kernel).unwrap().unwrap();
+        let f = library.new_function(kernel).unwrap().unwrap();
         let state = device
             .new_compute_pipeline_state_for_function(Some(&f))
             .unwrap()
             .unwrap();
         let shared = |length: u64| {
             device
-                .new_buffer_of_length(OnFault::Die, length, 0)
+                .new_buffer_of_length(length, 0)
                 .unwrap()
                 .unwrap()
         };
@@ -13113,8 +13108,8 @@ lacks {part}"
             b
         });
         let queue = device.new_command_queue().unwrap();
-        let cb = queue.command_buffer(OnFault::Die).unwrap().unwrap();
-        let e = cb.compute_encoder(OnFault::Die).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
+        let e = cb.compute_encoder().unwrap().unwrap();
         let buffers = [Some(&out), probe.as_ref()];
         let bound = if probe.is_some() { 2 } else { 1 };
         let samplers = [sampler];
@@ -13144,10 +13139,10 @@ lacks {part}"
         });
         cmds.push(ComputeCmd::EndEncoding);
         for cmd in cmds {
-            assert!(e.encode(OnFault::Die, cmd).unwrap().recorded());
+            assert!(e.encode(cmd).unwrap().recorded());
         }
-        cb.commit(OnFault::Die).unwrap();
-        cb.wait_until_completed(OnFault::Die).unwrap();
+        cb.commit().unwrap();
+        cb.wait_until_completed().unwrap();
         assert!(cb.error().is_none(), "{:?}", cb.error());
         // SAFETY: a Shared buffer's bytes, read after the command buffer completed.
         let bytes =
@@ -13768,7 +13763,7 @@ lacks {part}"
         use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
         let length = (bytes.len() as u64).next_multiple_of(0x4000);
         let buffer = device
-            .new_buffer_of_length(OnFault::Die, length, 0)
+            .new_buffer_of_length(length, 0)
             .unwrap()
             .unwrap();
         // SAFETY: a Shared buffer of at least `bytes.len()` bytes, which no command uses yet.
@@ -14049,7 +14044,7 @@ lacks {part}"
                 usage: u64::from(target),
                 ..TextureDesc::default()
             });
-            let texture = device.new_texture(OnFault::Die, &desc).unwrap().unwrap();
+            let texture = device.new_texture(&desc).unwrap().unwrap();
             insert(
                 &mut dec,
                 object_of(compositor, n),
@@ -14290,21 +14285,21 @@ lacks {part}"
             || unsafe { std::slice::from_raw_parts(contents, length as usize) }.to_vec();
         let queue = device.new_command_queue().unwrap();
         let run = |cmds: Vec<BlitCmd<'_, P>>| {
-            let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
-            let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap().unwrap();
+            let e = cb.blit_encoder().unwrap().unwrap();
             for cmd in cmds {
-                e.encode(OnFault::Return, cmd).unwrap().go_on();
+                e.encode(cmd).unwrap().go_on();
             }
-            e.encode(OnFault::Return, BlitCmd::EndEncoding)
+            e.encode(BlitCmd::EndEncoding)
                 .unwrap()
                 .go_on();
-            cb.commit(OnFault::Return).unwrap();
-            cb.wait_until_completed(OnFault::Return).unwrap();
+            cb.commit().unwrap();
+            cb.wait_until_completed().unwrap();
             assert!(cb.error().is_none(), "{:?}", cb.error());
         };
         let shared = |bytes: &[u8]| {
             let b = device
-                .new_buffer_of_length(OnFault::Return, bytes.len() as u64, 0)
+                .new_buffer_of_length(bytes.len() as u64, 0)
                 .unwrap()
                 .unwrap();
             // SAFETY: a Shared buffer of `bytes.len()` bytes, which no command uses yet.
@@ -14632,11 +14627,11 @@ lacks {part}"
         levels.map(|level| {
             let s = (TILED_SIZE >> level).max(1);
             let out = device
-                .new_buffer_of_length(OnFault::Return, s * s * 4, 0)
+                .new_buffer_of_length(s * s * 4, 0)
                 .unwrap()
                 .unwrap();
-            let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
-            let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap().unwrap();
+            let e = cb.blit_encoder().unwrap().unwrap();
             let copy = BlitCmd::CopyTextureToBuffer {
                 source_texture: Some(t),
                 source_slice: 0,
@@ -14649,12 +14644,12 @@ lacks {part}"
                 destination_bytes_per_image: s * s * 4,
                 options: None,
             };
-            e.encode(OnFault::Return, copy).unwrap().go_on();
-            e.encode(OnFault::Return, BlitCmd::EndEncoding)
+            e.encode(copy).unwrap().go_on();
+            e.encode(BlitCmd::EndEncoding)
                 .unwrap()
                 .go_on();
-            cb.commit(OnFault::Return).unwrap();
-            cb.wait_until_completed(OnFault::Return).unwrap();
+            cb.commit().unwrap();
+            cb.wait_until_completed().unwrap();
             assert!(cb.error().is_none(), "{:?}", cb.error());
             // SAFETY: a Shared buffer's bytes, read after the blit completed.
             unsafe {
@@ -14875,7 +14870,7 @@ lacks {part}"
             .flat_map(|_| TILED_COLOUR)
             .collect();
         let source = device
-            .new_buffer_of_length(OnFault::Return, colour.len() as u64, 0)
+            .new_buffer_of_length(colour.len() as u64, 0)
             .unwrap()
             .unwrap();
         // SAFETY: a Shared buffer of `colour.len()` bytes, which no command uses yet.
@@ -14886,8 +14881,8 @@ lacks {part}"
                 colour.len(),
             )
         };
-        let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
-        let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
+        let e = cb.blit_encoder().unwrap().unwrap();
         let write = BlitCmd::CopyBufferToTexture {
             source_buffer: Some(&source),
             source_offset: 0,
@@ -14900,12 +14895,12 @@ lacks {part}"
             destination_origin: MtlOrigin::new(0, 0, 0),
             options: None,
         };
-        e.encode(OnFault::Return, write).unwrap().go_on();
-        e.encode(OnFault::Return, BlitCmd::EndEncoding)
+        e.encode(write).unwrap().go_on();
+        e.encode(BlitCmd::EndEncoding)
             .unwrap()
             .go_on();
-        cb.commit(OnFault::Return).unwrap();
-        cb.wait_until_completed(OnFault::Return).unwrap();
+        cb.commit().unwrap();
+        cb.wait_until_completed().unwrap();
         assert!(cb.error().is_none(), "{:?}", cb.error());
         let [read] = tiled_read(&dec, &device, &queue, [0]);
         for (i, texel) in read.chunks(4).enumerate() {
@@ -15147,12 +15142,12 @@ lacks {part}"
             panic!("no texture");
         };
         let out = (device
-            .new_buffer_of_length(OnFault::Return, 0x4000, 0)
+            .new_buffer_of_length(0x4000, 0)
             .unwrap())
         .unwrap();
         let queue = device.new_command_queue().unwrap();
-        let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
-        let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
+        let e = cb.blit_encoder().unwrap().unwrap();
         for &level in levels {
             let side = (TILED_SIZE >> level).max(1);
             let copy = BlitCmd::CopyTextureToBuffer {
@@ -15167,13 +15162,13 @@ lacks {part}"
                 destination_bytes_per_image: side * side * 4,
                 options: None,
             };
-            e.encode(OnFault::Return, copy).unwrap().go_on();
+            e.encode(copy).unwrap().go_on();
         }
-        e.encode(OnFault::Return, BlitCmd::EndEncoding)
+        e.encode(BlitCmd::EndEncoding)
             .unwrap()
             .go_on();
-        cb.commit(OnFault::Return).unwrap();
-        cb.wait_until_completed(OnFault::Return).unwrap();
+        cb.commit().unwrap();
+        cb.wait_until_completed().unwrap();
         assert!(cb.error().is_none(), "{:?}", cb.error());
     }
 
@@ -15466,12 +15461,12 @@ lacks {part}"
             })
             .collect();
         let out = (device
-            .new_buffer_of_length(OnFault::Return, 0x4000, 0)
+            .new_buffer_of_length(0x4000, 0)
             .unwrap())
         .unwrap();
         let queue = device.new_command_queue().unwrap();
-        let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
-        let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
+        let e = cb.blit_encoder().unwrap().unwrap();
         for (view, &(first, level)) in views.iter().zip(copies) {
             let side = (TILED_SIZE >> (first + level)).max(1);
             let copy = BlitCmd::CopyTextureToBuffer {
@@ -15486,13 +15481,13 @@ lacks {part}"
                 destination_bytes_per_image: side * side * 4,
                 options: None,
             };
-            e.encode(OnFault::Return, copy).unwrap().go_on();
+            e.encode(copy).unwrap().go_on();
         }
-        e.encode(OnFault::Return, BlitCmd::EndEncoding)
+        e.encode(BlitCmd::EndEncoding)
             .unwrap()
             .go_on();
-        cb.commit(OnFault::Return).unwrap();
-        cb.wait_until_completed(OnFault::Return).unwrap();
+        cb.commit().unwrap();
+        cb.wait_until_completed().unwrap();
         assert!(cb.error().is_none(), "{:?}", cb.error());
     }
 
@@ -15795,7 +15790,7 @@ lacks {part}"
             Arc::clone(&p),
             Arc::new(reims_vgpu_graphics::region::Region::new(0x10000).unwrap()),
         );
-        let buffer = || (device.new_buffer_of_length(OnFault::Return, 0x100, 0)).unwrap();
+        let buffer = || (device.new_buffer_of_length(0x100, 0)).unwrap();
         let (cache, placed) = (buffer().unwrap(), buffer().unwrap());
         let (cache_at, placed_at) = (cache.gpu_address(), placed.gpu_address());
         dec.store(1, Entry::of(ObjHandle::Buffer(cache)).over_cache(true));

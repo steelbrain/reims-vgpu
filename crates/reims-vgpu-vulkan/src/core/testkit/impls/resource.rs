@@ -23,7 +23,7 @@ use crate::core::platform::texture_contents::{Contents, ContentsInfo};
 use crate::core::platform::types::{MtlRegion, MtlSize, NsRange, Swizzle};
 use crate::core::platform::values::SurfacePlane;
 use crate::core::platform::{Encoded, Handle as _, HostRange, ObjId, Platform};
-use crate::core::raise::{OnFault, RaiseResult};
+use crate::core::raise::RaiseResult;
 use crate::core::testkit::script::{Policy, Step};
 
 /// `MTLHeapTypePlacement`.
@@ -321,13 +321,13 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
         })
     }
 
-    fn did_modify_range(&self, on: OnFault, range: NsRange) -> RaiseResult<()> {
-        self.act(Policy::On(on), "didModifyRange:", vec![Arg::val(&range)])
+    fn did_modify_range(&self, range: NsRange) -> RaiseResult<()> {
+        self.act(Policy::Caught, "didModifyRange:", vec![Arg::val(&range)])
     }
 
     /// Logged as [`MODIFIED_ONLY`], apart from a `didModifyRange:`.
-    fn did_modify_range_only(&self, on: OnFault, range: NsRange) -> RaiseResult<()> {
-        self.act(Policy::On(on), MODIFIED_ONLY, vec![Arg::val(&range)])
+    fn did_modify_range_only(&self, range: NsRange) -> RaiseResult<()> {
+        self.act(Policy::Caught, MODIFIED_ONLY, vec![Arg::val(&range)])
     }
 
     fn gpu_address(&self) -> u64 {
@@ -373,7 +373,6 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
 
     fn new_texture(
         &self,
-        on: OnFault,
         descriptor: &<FakePlatform as Platform>::TextureDescriptor,
         offset: u64,
         bytes_per_row: u64,
@@ -382,7 +381,7 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
         let parent = self.erase();
         let refused = self.over_refused(&desc, offset, bytes_per_row, false);
         self.make(
-            Policy::On(on),
+            Policy::Caught,
             "newTextureWithDescriptor:offset:bytesPerRow:",
             vec![
                 Arg::obj(descriptor),
@@ -430,14 +429,13 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
     /// facts (`Arg::val` of the `Option`); a texture over the buffer, as `new_texture`'s.
     fn new_texture_over_surface_plane(
         &self,
-        on: OnFault,
         descriptor: &<FakePlatform as Platform>::TextureDescriptor,
         plane: SurfacePlane,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
         let desc = descriptor.desc();
         let parent = self.erase();
         self.make(
-            Policy::On(on),
+            Policy::Caught,
             "newTextureWithDescriptor:iosurface:plane:",
             vec![
                 Arg::obj(descriptor),
@@ -1154,12 +1152,11 @@ impl Library<FakePlatform> for Fk<kind::Library> {
 
     fn new_function(
         &self,
-        on: OnFault,
         function_name: &str,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Function>> {
         let name = function_name.to_owned();
         self.make(
-            Policy::On(on),
+            Policy::Caught,
             "newFunctionWithName:",
             vec![Arg::Str(function_name.to_owned())],
             |w| Some(w.new_obj::<kind::Function>(Model::Names(vec![name]))),
@@ -1168,7 +1165,6 @@ impl Library<FakePlatform> for Fk<kind::Library> {
 
     fn new_function_with_constants(
         &self,
-        on: OnFault,
         function_name: &str,
         constants: &[crate::core::platform::resource::FunctionConstant],
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Function>> {
@@ -1180,7 +1176,7 @@ impl Library<FakePlatform> for Fk<kind::Library> {
             args.push(Arg::Bytes(c.value.to_vec()));
         }
         self.make(
-            Policy::On(on),
+            Policy::Caught,
             "newFunctionWithName:constantValues:error:",
             args,
             |w| Some(w.new_obj::<kind::Function>(Model::Names(vec![name]))),
@@ -1189,7 +1185,6 @@ impl Library<FakePlatform> for Fk<kind::Library> {
 
     fn new_function_with_options(
         &self,
-        on: OnFault,
         function_name: &str,
         constants: &[crate::core::platform::resource::FunctionConstant],
         options: u64,
@@ -1207,7 +1202,7 @@ impl Library<FakePlatform> for Fk<kind::Library> {
             args.push(Arg::Bytes(c.value.to_vec()));
         }
         self.make(
-            Policy::On(on),
+            Policy::Caught,
             "newFunctionWithDescriptor:error:",
             args,
             |w| Some(w.new_obj::<kind::Function>(Model::Names(vec![name]))),

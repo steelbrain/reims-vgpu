@@ -112,7 +112,7 @@ use reims_vgpu_vulkan::core::platform::resource::{Buffer, Texture};
 use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlRegion, MtlSize, NsRange};
 use reims_vgpu_vulkan::core::platform::values::{BufferDesc, NilCause, OptionSet};
 use reims_vgpu_vulkan::core::platform::{Encoded, Handle, HostRange, Platform};
-use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult};
+use reims_vgpu_vulkan::core::raise::{Raise, RaiseResult};
 use reims_vgpu_vulkan::counted;
 use zerocopy::IntoBytes as _;
 
@@ -636,7 +636,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         let buffer = buffer.clone_ref();
         self.after_submitted("BUFFER_DID_MODIFY_RANGE", m.obj_id, drain, move || {
-            buffer.did_modify_range(OnFault::Return, NsRange::new(m.location, m.length))?;
+            buffer.did_modify_range(NsRange::new(m.location, m.length))?;
             super::super::summary::managed::range_carried_out(m.length);
             Ok(())
         });
@@ -676,7 +676,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 continue;
             }
             let (obj_id, range) = (w.buffer_obj_id, NsRange::new(0, w.length));
-            match refusing(|| buffer.did_modify_range_only(OnFault::Return, range)) {
+            match refusing(|| buffer.did_modify_range_only(range)) {
                 Ok(()) => {
                     chunks += 1;
                     bytes += w.length;
@@ -794,7 +794,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             if this.picks_two_copies(&cpu, &descriptor, level.bytes_per_row) {
                 return Ok(None);
             }
-            cpu.new_texture(OnFault::Return, &descriptor, 0, level.bytes_per_row)
+            cpu.new_texture(&descriptor, 0, level.bytes_per_row)
                 .map(Some)
         };
         if lies_over && !picked_two_copies(&m) {
@@ -815,7 +815,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         let descriptor = self.platform.texture_descriptor(&desc);
         // Refused for what the platform says it was ([`DecodeError::refused_for`]).
-        match device.new_texture_or_cause(OnFault::Return, &descriptor)? {
+        match device.new_texture_or_cause(&descriptor)? {
             Ok(texture) => {
                 self.count_texture_pick(m.gpu_address);
                 let copy = (bytes, Some(cpu), layout, made_at);
@@ -1006,8 +1006,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         obj_id: u64,
         which: Option<(u64, u64)>,
         enc: &P::BlitEncoder,
-        on: OnFault,
-    ) -> RaiseResult<bool> {
+        ) -> RaiseResult<bool> {
         let Some(part) = self.managed_part(obj_id) else {
             return Ok(false);
         };
@@ -1037,7 +1036,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                 return Err(past_the_texture(slice, level));
             };
             let copied = enc.encode(
-                on,
                 BlitCmd::CopyTextureToBuffer {
                     source_texture: Some(texture),
                     source_slice: slice,
@@ -1131,8 +1129,8 @@ mod tests {
         dec.set_unified_memory(unified);
         dec.hold_resource_ids(0, 0);
         let queue = device.new_command_queue().unwrap();
-        let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
-        let enc = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
+        let enc = cb.blit_encoder().unwrap().unwrap();
         Rig {
             p,
             device,
@@ -1181,8 +1179,8 @@ mod tests {
         dec.set_context(None);
         let region = Arc::clone(&dec.region);
         let queue = device.new_command_queue().unwrap();
-        let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
-        let enc = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
+        let enc = cb.blit_encoder().unwrap().unwrap();
         let r = Rig {
             p,
             device,
@@ -1309,8 +1307,7 @@ mod tests {
                 m.as_bytes(),
                 &self.dec,
                 &self.enc,
-                OnFault::Return,
-            )
+                )
         }
 
         fn synchronize_texture(&self, obj_id: u64, slice: u64, level: u64) -> RaiseResult<bool> {
@@ -1324,8 +1321,7 @@ mod tests {
                 m.as_bytes(),
                 &self.dec,
                 &self.enc,
-                OnFault::Return,
-            )
+                )
         }
 
         fn obj(&self, obj_id: u64) -> Arg {
@@ -2678,7 +2674,7 @@ mod tests {
 
         let shared = |length: u64| {
             device
-                .new_buffer_of_length(OnFault::Die, length, 0)
+                .new_buffer_of_length(length, 0)
                 .unwrap()
                 .unwrap()
         };
@@ -2689,8 +2685,8 @@ mod tests {
         let queue = device.new_command_queue().unwrap();
         // The GPU's read of the buffer's first word, and its write of the second.
         let reach = || {
-            let cb = queue.command_buffer(OnFault::Die).unwrap().unwrap();
-            let e = cb.blit_encoder(OnFault::Die).unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap().unwrap();
+            let e = cb.blit_encoder().unwrap().unwrap();
             for cmd in [
                 BlitCmd::CopyBufferToBuffer {
                     source_buffer: Some(&buffer),
@@ -2708,10 +2704,10 @@ mod tests {
                 },
                 BlitCmd::EndEncoding,
             ] {
-                e.encode(OnFault::Die, cmd).unwrap().go_on();
+                e.encode(cmd).unwrap().go_on();
             }
-            cb.commit(OnFault::Die).unwrap();
-            cb.wait_until_completed(OnFault::Die).unwrap();
+            cb.commit().unwrap();
+            cb.wait_until_completed().unwrap();
             assert!(cb.error().is_none(), "{:?}", cb.error());
             // SAFETY: a Shared buffer's word, read after the command buffer completed.
             unsafe { out.contents().as_ptr::<u32>().read() }
@@ -2730,7 +2726,7 @@ mod tests {
             assert_eq!(read(1), AFTER, "the GPU's write, in its own copy alone");
             write(0, NEW);
             assert_eq!(reach(), OLD, "the GPU's copy, before a didModifyRange");
-            (buffer.did_modify_range(OnFault::Die, NsRange::new(0, 4))).unwrap();
+            (buffer.did_modify_range(NsRange::new(0, 4))).unwrap();
             assert_eq!(reach(), NEW, "the GPU's copy, after a didModifyRange");
         }
         drop((buffer, copy, from, out));
@@ -3365,10 +3361,10 @@ mod tests {
         // through the decoder's blit op: the platform's own where the texture lies over its CPU
         // copy, else the decoder's copy of the slice into it (`synchronize_managed`).
         let run = |cmds: Vec<BlitCmd<'_, P>>, synchronized: Option<u64>| {
-            let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
-            let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap().unwrap();
+            let e = cb.blit_encoder().unwrap().unwrap();
             for cmd in cmds {
-                e.encode(OnFault::Return, cmd).unwrap().go_on();
+                e.encode(cmd).unwrap().go_on();
             }
             if let Some(slice) = synchronized {
                 let m = RgfxBlitOpSynchronizeTexture {
@@ -3377,18 +3373,18 @@ mod tests {
                     level: 0,
                 };
                 let op = RGFX_OP_BLIT_SYNCHRONIZE_TEXTURE;
-                assert!(decode_op(op, m.as_bytes(), &dec, &e, OnFault::Return).unwrap());
+                assert!(decode_op(op, m.as_bytes(), &dec, &e).unwrap());
             }
-            e.encode(OnFault::Return, BlitCmd::EndEncoding)
+            e.encode(BlitCmd::EndEncoding)
                 .unwrap()
                 .go_on();
-            cb.commit(OnFault::Return).unwrap();
-            cb.wait_until_completed(OnFault::Return).unwrap();
+            cb.commit().unwrap();
+            cb.wait_until_completed().unwrap();
             assert!(cb.error().is_none(), "{:?}", cb.error());
         };
         let shared = || {
             device
-                .new_buffer_of_length(OnFault::Return, W * H * 4, 0)
+                .new_buffer_of_length(W * H * 4, 0)
                 .unwrap()
                 .unwrap()
         };
@@ -3618,7 +3614,7 @@ mod tests {
             // The texture read whole by the GPU, its last texel written there, and the guest's
             // synchronizeResource: of it.
             let shared = |length| {
-                (device.new_buffer_of_length(OnFault::Return, length, 0))
+                (device.new_buffer_of_length(length, 0))
                     .unwrap()
                     .unwrap()
             };
@@ -3626,8 +3622,8 @@ mod tests {
             // Bytes that are a texel of every format here: 0x3c3c is no NaN of a half.
             // SAFETY: a Shared buffer's 16 bytes, which no command uses yet.
             unsafe { std::ptr::write_bytes(fill.contents().as_ptr::<u8>(), 0x3c, 16) };
-            let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
-            let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap().unwrap();
+            let e = cb.blit_encoder().unwrap().unwrap();
             for cmd in [
                 BlitCmd::CopyTextureToBuffer {
                     source_texture: Some(t),
@@ -3654,7 +3650,7 @@ mod tests {
                     options: None,
                 },
             ] {
-                e.encode(OnFault::Return, cmd).unwrap().go_on();
+                e.encode(cmd).unwrap().go_on();
             }
             let synchronize = RgfxBlitOpSynchronizeResource {
                 resource_obj_id: texture,
@@ -3662,13 +3658,13 @@ mod tests {
                 reserved_0c: 0,
             };
             let op = RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE;
-            let encoded = decode_op(op, synchronize.as_bytes(), &dec, &e, OnFault::Return);
+            let encoded = decode_op(op, synchronize.as_bytes(), &dec, &e);
             assert!(encoded.unwrap(), "{case}");
-            e.encode(OnFault::Return, BlitCmd::EndEncoding)
+            e.encode(BlitCmd::EndEncoding)
                 .unwrap()
                 .go_on();
-            cb.commit(OnFault::Return).unwrap();
-            cb.wait_until_completed(OnFault::Return).unwrap();
+            cb.commit().unwrap();
+            cb.wait_until_completed().unwrap();
             assert!(cb.error().is_none(), "{case}: {:?}", cb.error());
             let read = |from: *const u8, length: u64| {
                 // SAFETY: a buffer's bytes of that length, read after the blits completed.

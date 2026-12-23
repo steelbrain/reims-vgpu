@@ -824,7 +824,6 @@ mod tests {
     use crate::core::platform::device::GpuDevice as _;
     use crate::core::platform::resource::Library as _;
     use crate::core::platform::values::{AttributeDesc, BufferLayoutDesc};
-    use crate::core::raise::OnFault;
     use crate::rt_platform::unbuilt::IMAGEBLOCK_LENGTH;
 
     /// `numbered_samplers.metal`'s functions, compiled by build.rs.
@@ -972,11 +971,10 @@ mod tests {
     fn render_pipeline_states_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let on = OnFault::Return;
         let function = |bytes: &[u8], name: &str| -> RtObj<RtFunction> {
             let library = device.new_library(bytes).expect("never a raise");
             let library = library.expect("a metallib").expect("a library");
-            let made = library.new_function(on, name).expect("never a raise");
+            let made = library.new_function(name).expect("never a raise");
             made.expect("a function of the table")
         };
         let metal = RtRefusal::Refused.code();
@@ -984,7 +982,7 @@ mod tests {
         let shaders = device.new_shader_library().expect("our shaders");
         let shaders = shaders.expect("a library");
         let shader = |name: &str| {
-            let made = shaders.new_function(on, name).expect("never a raise");
+            let made = shaders.new_function(name).expect("never a raise");
             made.expect("a function of our shaders")
         };
         let (present, present_fragment) = (
@@ -1185,7 +1183,7 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let library = device.new_library(MESH).expect("never a raise");
         let library = library.expect("a metallib").expect("a library");
-        let made = library.new_function(OnFault::Return, "m_plain");
+        let made = library.new_function("m_plain");
         let plain = made
             .expect("never a raise")
             .expect("a function of the table");
@@ -1264,7 +1262,7 @@ mod tests {
         let library = device.new_library(MESH).expect("never a raise");
         let library = library.expect("a metallib").expect("a library");
         let function = |name: &str| {
-            let made = library.new_function(OnFault::Return, name);
+            let made = library.new_function(name);
             made.expect("never a raise")
                 .expect("a function of the table")
         };
@@ -1378,9 +1376,8 @@ mod tests {
         let counters = device.rt().counters();
         let library = device.new_library(NUMBERED).expect("never a raise");
         let library = library.expect("a metallib").expect("a library");
-        let on = OnFault::Return;
         let function = |name: &str| {
-            let made = library.new_function(on, name).expect("never a raise");
+            let made = library.new_function(name).expect("never a raise");
             made.expect("a function of the table")
         };
         let (vertex, fragment) = (
@@ -1421,9 +1418,8 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let library = device.new_library(NUMBERED).expect("never a raise");
         let library = library.expect("a metallib").expect("a library");
-        let on = OnFault::Return;
         let function = |name: &str| {
-            let made = library.new_function(on, name).expect("never a raise");
+            let made = library.new_function(name).expect("never a raise");
             made.expect("a function of the table")
         };
         let (vertex, fragment) = (
@@ -1475,7 +1471,7 @@ mod tests {
         let library = device.new_shader_library().expect("our shaders");
         let library = library.expect("a library");
         let function = |name: &str| {
-            let made = library.new_function(OnFault::Die, name);
+            let made = library.new_function(name);
             made.expect("never a raise").expect("a function")
         };
         let finish = pipelines_a_finish_makes(device.rt());

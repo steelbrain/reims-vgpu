@@ -297,7 +297,7 @@ fn a_command_of_the_pass_the_platform_refuses_declines_the_frame() {
         .get()
         .expect("the fake makes the kernel's pipeline");
     let buffer = |length| {
-        (device.new_buffer_of_length(OnFault::Return, length, 0))
+        (device.new_buffer_of_length(length, 0))
             .ok()
             .flatten()
             .expect("the fake makes buffers")
@@ -321,7 +321,7 @@ fn a_command_of_the_pass_the_platform_refuses_declines_the_frame() {
     };
     let queue = device.new_command_queue().expect("the fake makes queues");
     let cb = || {
-        (queue.command_buffer(OnFault::Return))
+        (queue.command_buffer())
             .expect("no raise")
             .expect("a command buffer")
     };
@@ -373,7 +373,7 @@ fn on_rt_the_kernel_writes_a_frame_as_the_upload_writes_it() {
         let pipeline = pipeline.get().expect("the kernel's pipeline");
         let queue = device.new_command_queue().expect("a queue");
         let shared = |length: u64| {
-            (device.new_buffer_of_length(OnFault::Return, length, 0))
+            (device.new_buffer_of_length(length, 0))
                 .expect("no raise")
                 .expect("a buffer")
         };
@@ -433,7 +433,7 @@ fn on_rt_the_kernel_writes_a_frame_as_the_upload_writes_it() {
                     input_length as usize,
                 );
             }
-            let cb = (queue.command_buffer(OnFault::Return))
+            let cb = (queue.command_buffer())
                 .expect("no raise")
                 .expect("a command buffer");
             let planes = Planes::<RtPlatform> {
@@ -447,8 +447,8 @@ fn on_rt_the_kernel_writes_a_frame_as_the_upload_writes_it() {
                 None,
                 "{what}"
             );
-            cb.commit(OnFault::Return).expect("the commit");
-            cb.wait_until_completed(OnFault::Return).expect("the wait");
+            cb.commit().expect("the commit");
+            cb.wait_until_completed().expect("the wait");
             assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{what}");
             // SAFETY: the input's host bytes, which the GPU wrote and the wait saw done.
             let written = unsafe {
@@ -500,7 +500,7 @@ fn on_rt_a_row_with_no_margin_keeps_the_bytes_past_it_in_its_last_word() {
         let pipeline = pipeline.get().expect("the kernel's pipeline");
         let queue = device.new_command_queue().expect("a queue");
         let shared = |length: u64| {
-            (device.new_buffer_of_length(OnFault::Return, length, 0))
+            (device.new_buffer_of_length(length, 0))
                 .expect("no raise")
                 .expect("a buffer")
         };
@@ -567,7 +567,7 @@ fn on_rt_a_row_with_no_margin_keeps_the_bytes_past_it_in_its_last_word() {
                     before.len(),
                 );
             }
-            let cb = (queue.command_buffer(OnFault::Return))
+            let cb = (queue.command_buffer())
                 .expect("no raise")
                 .expect("a command buffer");
             let planes = Planes::<RtPlatform> {
@@ -581,8 +581,8 @@ fn on_rt_a_row_with_no_margin_keeps_the_bytes_past_it_in_its_last_word() {
                 None,
                 "{what}"
             );
-            cb.commit(OnFault::Return).expect("the commit");
-            cb.wait_until_completed(OnFault::Return).expect("the wait");
+            cb.commit().expect("the commit");
+            cb.wait_until_completed().expect("the wait");
             assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{what}");
             // SAFETY: the output's host bytes, which the GPU wrote and the wait saw done.
             let written = unsafe {
@@ -745,7 +745,7 @@ fn on_rt_the_repack_writes_a_422_frame_into_a_y210_input() {
         let pipeline = pipeline.get().expect("the repack's pipeline");
         let queue = device.new_command_queue().expect("a queue");
         let shared = |length: u64| {
-            (device.new_buffer_of_length(OnFault::Return, length, 0))
+            (device.new_buffer_of_length(length, 0))
                 .expect("no raise")
                 .expect("a buffer")
         };
@@ -798,7 +798,7 @@ fn on_rt_the_repack_writes_a_422_frame_into_a_y210_input() {
                     layout.length as usize,
                 );
             }
-            let cb = (queue.command_buffer(OnFault::Return))
+            let cb = (queue.command_buffer())
                 .expect("no raise")
                 .expect("a command buffer");
             let planes = Planes::<RtPlatform> {
@@ -812,8 +812,8 @@ fn on_rt_the_repack_writes_a_422_frame_into_a_y210_input() {
                 None,
                 "{what}"
             );
-            cb.commit(OnFault::Return).expect("the commit");
-            cb.wait_until_completed(OnFault::Return).expect("the wait");
+            cb.commit().expect("the commit");
+            cb.wait_until_completed().expect("the wait");
             assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{what}");
             // SAFETY: the input's host bytes, which the GPU wrote and the wait saw done.
             let written = unsafe {
@@ -858,7 +858,7 @@ fn the_repacks_pass_binds_both_planes_and_a_refusal_declines_the_frame() {
         .get()
         .expect("the fake makes the repack's pipeline");
     let buffer = |length| {
-        (device.new_buffer_of_length(OnFault::Return, length, 0))
+        (device.new_buffer_of_length(length, 0))
             .ok()
             .flatten()
             .expect("the fake makes buffers")
@@ -884,7 +884,7 @@ fn the_repacks_pass_binds_both_planes_and_a_refusal_declines_the_frame() {
     };
     let queue = device.new_command_queue().expect("the fake makes queues");
     let cb = || {
-        (queue.command_buffer(OnFault::Return))
+        (queue.command_buffer())
             .expect("no raise")
             .expect("a command buffer")
     };
@@ -934,18 +934,18 @@ fn on_rt_the_texture_kernels_write_a_frame_as_the_buffer_kernels_write_it() {
         .map(pipeline);
         let queue = device.new_command_queue().expect("a queue");
         let shared = |length: u64| {
-            (device.new_buffer_of_length(OnFault::Return, length, 0))
+            (device.new_buffer_of_length(length, 0))
                 .expect("no raise")
                 .expect("a buffer")
         };
         let arguments = shared(2 * ARGUMENTS_APART);
         let run = |what: &str, encode: &dyn Fn(&<RtPlatform as Platform>::CommandBuffer)| {
-            let cb = (queue.command_buffer(OnFault::Return))
+            let cb = (queue.command_buffer())
                 .expect("no raise")
                 .expect("a command buffer");
             encode(&cb);
-            cb.commit(OnFault::Return).expect("the commit");
-            cb.wait_until_completed(OnFault::Return).expect("the wait");
+            cb.commit().expect("the commit");
+            cb.wait_until_completed().expect("the wait");
             assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{what}");
         };
         // An input of `length` bytes, each UNTOUCHED.
@@ -981,11 +981,11 @@ fn on_rt_the_texture_kernels_write_a_frame_as_the_buffer_kernels_write_it() {
                 resource_options: Some(0x20),
                 ..TextureDesc::default()
             });
-            let image = (device.new_texture(OnFault::Return, &made))
+            let image = (device.new_texture(&made))
                 .expect("no raise")
                 .expect("an image");
             run("the image's copy", &|cb| {
-                let blit = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+                let blit = cb.blit_encoder().unwrap().unwrap();
                 let copy = BlitCmd::CopyBufferToTexture {
                     source_buffer: Some(source),
                     source_offset: from,
@@ -998,9 +998,9 @@ fn on_rt_the_texture_kernels_write_a_frame_as_the_buffer_kernels_write_it() {
                     destination_origin: MtlOrigin::default(),
                     options: None,
                 };
-                assert!(blit.encode(OnFault::Return, copy).unwrap().recorded());
+                assert!(blit.encode(copy).unwrap().recorded());
                 assert!(
-                    blit.encode(OnFault::Return, BlitCmd::EndEncoding)
+                    blit.encode(BlitCmd::EndEncoding)
                         .unwrap()
                         .recorded()
                 );
@@ -1155,7 +1155,7 @@ fn a_frame_whose_images_hold_other_texels_than_its_input_is_declined() {
             ..Default::default()
         });
         p.device()
-            .new_texture(OnFault::Return, &d)
+            .new_texture(&d)
             .unwrap()
             .unwrap()
     };

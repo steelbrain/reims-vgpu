@@ -12,7 +12,7 @@
 use super::types::{MtlCoordinate2D, MtlSize, SizeAndAlign};
 use super::{Handle, Platform};
 use crate::core::host::HostPtr;
-use crate::core::raise::{OnFault, RaiseResult};
+use crate::core::raise::RaiseResult;
 
 /// `MTLRasterizationRateMap` (with `MTLRasterizationRateMapSPI`).
 pub trait RateMap<P: Platform>: Handle {
@@ -55,10 +55,8 @@ pub trait RateMap<P: Platform>: Handle {
 /// another handle.
 pub trait RateMapDescriptor<P: Platform>: Handle {
     /// sel: setLayer:atIndex:
-    /// Reached both under a handler and with none: `on` says which this call is.
     fn set_layer(
         &self,
-        on: OnFault,
         layer: &P::RateMapLayerDescriptor,
         layer_index: u64,
     ) -> RaiseResult<()>;
@@ -66,10 +64,8 @@ pub trait RateMapDescriptor<P: Platform>: Handle {
     fn layer_count(&self) -> u64;
     /// Layer `layer_index`: `layers`, then `objectAtIndexedSubscript:`, which may raise; `None`
     /// for a nil array or layer.
-    /// Reached both under a handler and with none: `on` says which this call is.
     fn layer(
         &self,
-        on: OnFault,
         layer_index: u64,
     ) -> RaiseResult<Option<P::RateMapLayerDescriptor>>;
 }

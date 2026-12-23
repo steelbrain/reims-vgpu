@@ -1988,14 +1988,13 @@ mod tests {
     ) {
         use crate::core::platform::device::GpuDevice as _;
         use crate::core::platform::values::SamplerDesc;
-        use crate::core::raise::OnFault;
         let small = TextureDesc {
             width: 4,
             height: 4,
             ..TextureDesc::default()
         };
         let descriptor = platform.texture_descriptor(&small);
-        let texture = device.new_texture(OnFault::Return, &descriptor);
+        let texture = device.new_texture(&descriptor);
         let sampler = device.new_sampler_state(&SamplerDesc::default());
         (
             texture.expect("never a raise"),
@@ -2038,8 +2037,6 @@ mod tests {
         use crate::core::platform::device::GpuDevice as _;
         use crate::core::platform::event::{EventRef, SharedEvent as _};
         use crate::core::platform::resource::SamplerState as _;
-        use crate::core::raise::OnFault;
-        let on = OnFault::Return;
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let made = || {
@@ -2064,13 +2061,13 @@ mod tests {
         let shared = device.new_shared_event().expect("a shared event");
         let queue = device.new_command_queue().expect("a command queue");
         let bound = |t: &RtObj<RtTexture>, s: &RtObj<super::super::state::RtSampler>, wait| {
-            let commands = queue.command_buffer(on).expect("never a raise");
+            let commands = queue.command_buffer().expect("never a raise");
             let commands = commands.expect("a command buffer");
             if wait {
                 let wait = commands.encode_wait(Some(EventRef::Shared(&shared)), 1);
                 assert_eq!(wait, Ok(()));
             }
-            let encoder = commands.compute_encoder(on).expect("never a raise");
+            let encoder = commands.compute_encoder().expect("never a raise");
             let encoder = encoder.expect("a compute encoder");
             let binds = [
                 ComputeCmd::SetTextures {
@@ -2086,7 +2083,7 @@ mod tests {
             for bind in binds {
                 assert_eq!(
                     encoder
-                        .encode(on, bind)
+                        .encode(bind)
                         .map(crate::core::platform::Encoded::go_on),
                     Ok(())
                 );
@@ -2122,14 +2119,14 @@ mod tests {
         // Committed and in flight, held by the wait: the second of each, given back, is passed
         // over, and none is left.
         let second = bound(&t1, &s1, true);
-        assert_eq!(second.commit(on), Ok(()));
+        assert_eq!(second.commit(), Ok(()));
         let committed = device.loss().flights().last();
         drop((t1, s1));
         none_left();
         assert_eq!(since(), [[2, 3]; 2]);
         // Completed, its completed handlers run: the second of each is taken again.
         assert_eq!(shared.set_signaled_value(1), Ok(()));
-        assert_eq!(second.wait_until_completed(on), Ok(()));
+        assert_eq!(second.wait_until_completed(), Ok(()));
         assert!(
             done_through(&device, committed),
             "the command buffer never completed"
@@ -2157,8 +2154,6 @@ mod tests {
         use crate::core::platform::device::GpuDevice as _;
         use crate::core::platform::event::{EventRef, SharedEvent as _};
         use crate::core::platform::resource::{Buffer as _, SamplerState as _, Texture as _};
-        use crate::core::raise::OnFault;
-        let on = OnFault::Return;
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let (texture, sampler) = own_pair(&platform, &device);
@@ -2177,7 +2172,7 @@ mod tests {
 
         // The argument buffer: the two's IDs, as a guest's argument buffer holds them.
         let ids = [texture.gpu_resource_id(), sampler.gpu_resource_id()];
-        let arguments = device.new_buffer_of_length(on, 16, 0);
+        let arguments = device.new_buffer_of_length(16, 0);
         let arguments = arguments.expect("never a raise").expect("a buffer");
         // SAFETY: a Shared buffer's contents are mapped, 16 bytes long, and no work reads them yet.
         unsafe {
@@ -2189,13 +2184,13 @@ mod tests {
         // behind a wait for the shared event's `wait` where one is given, committed.
         let shared = device.new_shared_event().expect("a shared event");
         let committed = |queue: &RtObj<super::super::RtQueue>, wait: Option<u64>| {
-            let commands = queue.command_buffer(on).expect("never a raise");
+            let commands = queue.command_buffer().expect("never a raise");
             let commands = commands.expect("a command buffer");
             if let Some(value) = wait {
                 let wait = commands.encode_wait(Some(EventRef::Shared(&shared)), value);
                 assert_eq!(wait, Ok(()));
             }
-            let encoder = commands.compute_encoder(on).expect("never a raise");
+            let encoder = commands.compute_encoder().expect("never a raise");
             let encoder = encoder.expect("a compute encoder");
             let bind = ComputeCmd::SetBuffers {
                 buffers: &[Some(&arguments)],
@@ -2203,15 +2198,15 @@ mod tests {
                 range: NsRange::new(0, 1),
             };
             assert_eq!(
-                encoder.encode(on, bind),
+                encoder.encode(bind),
                 Ok(crate::core::platform::Encoded::RECORDED)
             );
             assert_eq!(
-                encoder.encode(on, ComputeCmd::EndEncoding),
+                encoder.encode(ComputeCmd::EndEncoding),
                 Ok(crate::core::platform::Encoded::RECORDED)
             );
             drop(encoder);
-            assert_eq!(commands.commit(on), Ok(()));
+            assert_eq!(commands.commit(), Ok(()));
             commands
         };
         let none_left = || {
@@ -2227,7 +2222,7 @@ mod tests {
         let reading = committed(&first_queue, Some(1));
         let earlier = device.loss().flights().last();
         let later = committed(&other_queue, None);
-        assert_eq!(later.wait_until_completed(on), Ok(()));
+        assert_eq!(later.wait_until_completed(), Ok(()));
         let mut ended = device.loss().flights().last();
         assert!(ended > earlier);
         assert!(device.loss().flights().done_through() < earlier);
@@ -2240,7 +2235,7 @@ mod tests {
         assert!(device.loss().flights().done_through() < earlier);
         // The first completes: each index is taken again, while the last still waits.
         assert_eq!(shared.set_signaled_value(1), Ok(()));
-        assert_eq!(reading.wait_until_completed(on), Ok(()));
+        assert_eq!(reading.wait_until_completed(), Ok(()));
         assert!(
             done_through(&device, ended),
             "the command buffers never completed"
@@ -2259,7 +2254,7 @@ mod tests {
         ended = device.loss().flights().last();
         assert!(device.loss().flights().done_through() < ended);
         assert_eq!(shared.set_signaled_value(2), Ok(()));
-        assert_eq!(after.wait_until_completed(on), Ok(()));
+        assert_eq!(after.wait_until_completed(), Ok(()));
         assert!(
             done_through(&device, ended),
             "the last command buffer never completed"
@@ -2423,11 +2418,10 @@ mod tests {
     fn textures_and_their_indices_on_vulkan() {
         use crate::core::platform::device::GpuDevice as _;
         use crate::core::platform::types::{MtlOrigin, MtlSize};
-        use crate::core::raise::OnFault;
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let make = |desc: &TextureDesc| {
-            let made = device.new_texture(OnFault::Return, &platform.texture_descriptor(desc));
+            let made = device.new_texture(&platform.texture_descriptor(desc));
             made.expect("never a raise")
         };
         let index = |t: &RtObj<RtTexture>| t.resource_index();
@@ -2725,7 +2719,6 @@ mod tests {
     #[test]
     fn the_device_s_texture_buffer_lies_over_a_buffer_of_its_own_on_vulkan() {
         use crate::core::platform::device::GpuDevice as _;
-        use crate::core::raise::OnFault;
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let ours = counted(RtRefusal::Ours.code());
@@ -2741,7 +2734,7 @@ mod tests {
                 resource_options: Some(resource_options),
                 ..TextureDesc::default()
             };
-            let made = device.new_texture(OnFault::Return, &platform.texture_descriptor(&desc));
+            let made = device.new_texture(&platform.texture_descriptor(&desc));
             made.expect("never a raise")
         };
         let row = 4004_u64.next_multiple_of(alignment);
@@ -2774,7 +2767,6 @@ mod tests {
     #[test]
     fn a_refused_view_s_detail_names_the_texture_s_usage_on_vulkan() {
         use crate::core::platform::device::GpuDevice as _;
-        use crate::core::raise::OnFault;
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let desc = TextureDesc {
@@ -2785,7 +2777,7 @@ mod tests {
             resource_options: Some(STORAGE_PRIVATE),
             ..TextureDesc::default()
         };
-        let made = device.new_texture(OnFault::Return, &platform.texture_descriptor(&desc));
+        let made = device.new_texture(&platform.texture_descriptor(&desc));
         let texture = made.expect("never a raise").expect("a texture");
         let what = ViewDetail {
             format: 81,
@@ -2819,12 +2811,10 @@ mod tests {
         use crate::core::platform::resource::{Buffer as _, Library as _};
         use crate::core::platform::types::{MtlOrigin, MtlSize};
         use crate::core::platform::values::SamplerDesc;
-        use crate::core::raise::OnFault;
         const SAMPLE: &[u8] = include_bytes!("../../../../tests/shaders/compute_sample.metallib");
         const SIDE: u64 = 64;
         const BYTES: u64 = SIDE * SIDE * 4;
         const INDEX: u64 = 4000;
-        let on = OnFault::Return;
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
@@ -2837,7 +2827,7 @@ mod tests {
             ..TextureDesc::default()
         };
         let shared = |length: u64, byte: u8| {
-            let made = device.new_buffer_of_length(on, length, 0);
+            let made = device.new_buffer_of_length(length, 0);
             let made = made.expect("never a raise").expect("a buffer");
             // SAFETY: a Shared buffer of `length` bytes, which no command uses yet.
             unsafe {
@@ -2846,20 +2836,20 @@ mod tests {
             made
         };
         let blit = |cmd: BlitCmd<'_, RtPlatform>| {
-            let cb = queue.command_buffer(on).expect("never a raise");
+            let cb = queue.command_buffer().expect("never a raise");
             let cb = cb.expect("a command buffer");
-            let encoder = cb.blit_encoder(on).expect("never a raise");
+            let encoder = cb.blit_encoder().expect("never a raise");
             let encoder = encoder.expect("a blit encoder");
             assert_eq!(
-                encoder.encode(on, cmd),
+                encoder.encode(cmd),
                 Ok(crate::core::platform::Encoded::RECORDED)
             );
             assert_eq!(
-                encoder.encode(on, BlitCmd::EndEncoding),
+                encoder.encode(BlitCmd::EndEncoding),
                 Ok(crate::core::platform::Encoded::RECORDED)
             );
-            assert_eq!(cb.commit(on), Ok(()));
-            assert_eq!(cb.wait_until_completed(on), Ok(()));
+            assert_eq!(cb.commit(), Ok(()));
+            assert_eq!(cb.wait_until_completed(), Ok(()));
         };
         let read = |texture: &RtObj<RtTexture>| -> Vec<u8> {
             let out = shared(BYTES, 0x5a);
@@ -2916,16 +2906,16 @@ mod tests {
             .expect("a view at the guest's index");
         let library = device.new_library(SAMPLE).expect("never a raise");
         let library = library.expect("a metallib").expect("a library");
-        let function = library.new_function(on, "sample_k").expect("never a raise");
+        let function = library.new_function("sample_k").expect("never a raise");
         let function = function.expect("a function of the table");
         let state = device.new_compute_pipeline_state_for_function(Some(&function));
         let state = state.expect("a compute state").expect("a compute state");
         let sampler = device.new_sampler_state(&SamplerDesc::default());
         let sampler = sampler.expect("never a raise").expect("a sampler state");
         let sampled = shared(16, 0xa5);
-        let cb = queue.command_buffer(on).expect("never a raise");
+        let cb = queue.command_buffer().expect("never a raise");
         let cb = cb.expect("a command buffer");
-        let encoder = cb.compute_encoder(on).expect("never a raise");
+        let encoder = cb.compute_encoder().expect("never a raise");
         let encoder = encoder.expect("a compute encoder");
         let cmds = [
             ComputeCmd::SetComputePipelineState {
@@ -2953,13 +2943,13 @@ mod tests {
         for cmd in cmds {
             assert_eq!(
                 encoder
-                    .encode(on, cmd)
+                    .encode(cmd)
                     .map(crate::core::platform::Encoded::go_on),
                 Ok(())
             );
         }
-        assert_eq!(cb.commit(on), Ok(()));
-        assert_eq!(cb.wait_until_completed(on), Ok(()));
+        assert_eq!(cb.commit(), Ok(()));
+        assert_eq!(cb.wait_until_completed(), Ok(()));
         // SAFETY: the Shared buffer's 4 words, which no command writes any more.
         let words = unsafe { std::slice::from_raw_parts(sampled.contents().as_ptr::<u32>(), 4) };
         assert_eq!(words.to_vec(), vec![0u32; 4], "zero through a sample");
@@ -2983,7 +2973,6 @@ mod tests {
         use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _};
         use crate::core::platform::device::GpuDevice as _;
         use crate::core::platform::types::CommandBufferStatus;
-        use crate::core::raise::OnFault;
         use crate::rt_platform::RtCommandBuffer;
         // Command buffers in flight, textures released after each commit, and commits.
         const DEPTH: usize = 3;
@@ -2992,7 +2981,6 @@ mod tests {
         // Each command buffer fills a Private buffer of `FILL` bytes `FILLS` times: a GiB.
         const FILL: u64 = 32 << 20;
         const FILLS: usize = 32;
-        let on = OnFault::Return;
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         // Whether the driver reports rt's physical device as a CPU device.
@@ -3007,7 +2995,7 @@ mod tests {
             let gauges = device.rt().counters().gauges();
             (gauges.textures, gauges.releases_waiting)
         };
-        let filled = device.new_buffer_of_length(on, FILL, STORAGE_PRIVATE);
+        let filled = device.new_buffer_of_length(FILL, STORAGE_PRIVATE);
         let filled = filled.expect("never a raise").expect("a buffer");
         let desc = platform.texture_descriptor(&TextureDesc {
             width: 64,
@@ -3017,7 +3005,7 @@ mod tests {
         });
         let start = gauges();
         let made = |_| {
-            let made = device.new_texture(on, &desc).expect("never a raise");
+            let made = device.new_texture(&desc).expect("never a raise");
             made.expect("a texture")
         };
         let mut textures: Vec<RtObj<RtTexture>> = (0..ROUNDS * PER).map(made).collect();
@@ -3025,16 +3013,16 @@ mod tests {
         let each = (gauges().0 - start.0) / (ROUNDS * PER).to_u64();
         assert!(each >= 1, "rt counts the textures made");
         let waited = |commands: &RtObj<RtCommandBuffer>| {
-            assert_eq!(commands.wait_until_completed(on), Ok(()));
+            assert_eq!(commands.wait_until_completed(), Ok(()));
             assert_eq!(commands.status(), CommandBufferStatus::COMPLETED);
         };
         let mut flight = VecDeque::new();
         // The most textures rt kept after the test released them, at a commit.
         let mut most = 0;
         for _ in 0..ROUNDS {
-            let commands = queue.command_buffer(on).expect("never a raise");
+            let commands = queue.command_buffer().expect("never a raise");
             let commands = commands.expect("a command buffer");
-            let encoder = commands.blit_encoder(on).expect("never a raise");
+            let encoder = commands.blit_encoder().expect("never a raise");
             let encoder = encoder.expect("a blit encoder");
             for _ in 0..FILLS {
                 let fill = BlitCmd::FillBuffer {
@@ -3043,15 +3031,15 @@ mod tests {
                     value: 0x5a,
                 };
                 assert_eq!(
-                    encoder.encode(on, fill),
+                    encoder.encode(fill),
                     Ok(crate::core::platform::Encoded::RECORDED)
                 );
             }
             assert_eq!(
-                encoder.encode(on, BlitCmd::EndEncoding),
+                encoder.encode(BlitCmd::EndEncoding),
                 Ok(crate::core::platform::Encoded::RECORDED)
             );
-            assert_eq!(commands.commit(on), Ok(()));
+            assert_eq!(commands.commit(), Ok(()));
             flight.push_back(commands);
             textures.truncate(textures.len() - PER);
             if flight.len() == DEPTH {

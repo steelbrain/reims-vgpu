@@ -149,7 +149,7 @@ use reims_vgpu_vulkan::core::platform::resource::ExportedMemory;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Texture as _};
 use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
 use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize, NsRange};
-use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult};
+use reims_vgpu_vulkan::core::raise::{Raise, RaiseResult};
 use reims_vgpu_vulkan::core::sync::Mutex;
 
 use super::decode::SurfaceTarget;
@@ -877,7 +877,7 @@ pub(crate) fn queue_in<'a, P: Platform>(
 
 /// A command buffer of `queue`'s; `Err` says why there is none.
 pub(crate) fn begin<P: Platform>(queue: &P::CommandQueue) -> Result<P::CommandBuffer, String> {
-    match queue.command_buffer(OnFault::Return) {
+    match queue.command_buffer() {
         Ok(Some(cb)) => Ok(cb),
         Ok(None) => Err("no command buffer".to_owned()),
         Err(raise) => Err(format!("its command buffer: {raise}")),
@@ -889,7 +889,7 @@ pub(crate) fn begin<P: Platform>(queue: &P::CommandQueue) -> Result<P::CommandBu
 /// once the command buffer completed or ended in an error, a lost device's in one, on every thread
 /// but rt's own that run its handlers, where none of the video's work runs.
 pub(crate) fn ended<P: Platform>(cb: &P::CommandBuffer, what: &str) -> Result<(), String> {
-    let waited = cb.wait_until_completed(OnFault::Return);
+    let waited = cb.wait_until_completed();
     waited.map_err(|raise| format!("{what}: its wait: {raise}"))?;
     if cb.status() == CommandBufferStatus::COMPLETED {
         return Ok(());
@@ -1080,10 +1080,10 @@ impl<P: Platform> Stage<P> {
         let mut fills = Vec::new();
         for plane in planes {
             if let Some(target) = &plane.surface {
-                let encoder = (cb.render_encoder(OnFault::Return, &target.clear()))
+                let encoder = (cb.render_encoder(&target.clear()))
                     .map_err(|r| fault("its render encoder", r))?
                     .ok_or("a plane's clear: no render encoder")?;
-                (encoder.encode(OnFault::Return, RenderCmd::EndEncoding))
+                (encoder.encode(RenderCmd::EndEncoding))
                     .map_err(|r| fault("its end", r))?
                     .go_on();
                 continue;
@@ -1119,7 +1119,7 @@ impl<P: Platform> Stage<P> {
         let buffer = match kept {
             Some(buffer) => buffer,
             None => (self.device)
-                .new_buffer_of_length(OnFault::Return, len, STORAGE_SHARED)
+                .new_buffer_of_length(len, STORAGE_SHARED)
                 .map_err(|raise| format!("no staging buffer of {len} bytes: {raise}"))?
                 .filter(|b| !b.contents().is_null())
                 .ok_or_else(|| format!("no staging buffer of {len} bytes"))?,

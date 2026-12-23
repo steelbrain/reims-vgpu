@@ -40,7 +40,7 @@ const SHORT: [Extent; 2] = [
 fn buffer(p: &FakePlatform, len: u64, options: u64) -> FakeBuffer {
     let b = (p
         .device()
-        .new_buffer_of_length(OnFault::Return, len, options))
+        .new_buffer_of_length(len, options))
     .unwrap()
     .unwrap();
     if options == STORAGE_SHARED {
@@ -879,7 +879,7 @@ impl InCache {
             height: 64,
             ..TextureDesc::default()
         });
-        let texture = (p.device().new_texture(OnFault::Return, &desc))
+        let texture = (p.device().new_texture(&desc))
             .unwrap()
             .unwrap();
         InCache {
@@ -2175,7 +2175,7 @@ fn a_short_picture_in_a_cache_s_surface_has_its_images_cleared_first() {
         start_multiple: 256,
         planes: &descs,
     };
-    let made = (p.device().new_exported_surface(OnFault::Return, &desc))
+    let made = (p.device().new_exported_surface(&desc))
         .unwrap()
         .unwrap();
     let laid = made.memory.layout().to_vec();
@@ -2243,7 +2243,7 @@ fn a_picture_that_fails_to_land_in_planes_owed_zeros_has_them_cleared() {
         start_multiple: 256,
         planes: &descs,
     };
-    let made = (p.device().new_exported_surface(OnFault::Return, &desc))
+    let made = (p.device().new_exported_surface(&desc))
         .unwrap()
         .unwrap();
     let laid = made.memory.layout().to_vec();

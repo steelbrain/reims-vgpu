@@ -82,7 +82,6 @@ use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Texture as _};
 use reims_vgpu_vulkan::core::platform::types::MtlSize;
-use reims_vgpu_vulkan::core::raise::OnFault;
 use zerocopy::{Immutable, IntoBytes};
 
 use super::super::video_host::{
@@ -844,7 +843,7 @@ impl<P: Platform> DeviceFiller<P> {
         if let Some(why) = encode_planes::<P>(&cb, &planes, pass) {
             return Ok(Some(why));
         }
-        if let Err(raise) = cb.commit(OnFault::Return) {
+        if let Err(raise) = cb.commit() {
             return Ok(Some(format!("its commit: {raise}")));
         }
         match ended::<P>(&cb, "the fill") {

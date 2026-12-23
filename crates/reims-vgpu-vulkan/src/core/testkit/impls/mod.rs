@@ -338,7 +338,6 @@ mod tests {
     use crate::core::platform::resource::{Buffer, GpuResource, Texture};
     use crate::core::platform::types::{CommandBufferStatus, MtlSize};
     use crate::core::platform::values::{BufferDesc, HeapDesc, IcbDesc, OptionSet, TextureDesc};
-    use crate::core::raise::OnFault;
 
     /// Buffers get a GPU VA, contents unless private, and refuse past the fake's limit
     #[test]
@@ -346,26 +345,26 @@ mod tests {
         let p = FakePlatform::new();
         let d = p.device();
         let b = d
-            .new_buffer_of_length(OnFault::Die, 64, 0)
+            .new_buffer_of_length(64, 0)
             .unwrap()
             .unwrap();
         assert_eq!(b.length(), 64);
         assert!(!b.contents().is_null());
         assert!(b.gpu_address() >= GPU_VA_BASE);
         let private = d
-            .new_buffer_of_length(OnFault::Die, 64, 2 << 4)
+            .new_buffer_of_length(64, 2 << 4)
             .unwrap()
             .unwrap();
         assert!(private.contents().is_null());
         assert_eq!(GpuResource::storage_mode(&private), 2);
         assert!(
-            d.new_buffer_of_length(OnFault::Die, FAKE_MAX_BYTES + 1, 0)
+            d.new_buffer_of_length(FAKE_MAX_BYTES + 1, 0)
                 .unwrap()
                 .is_none()
         );
         p.script().push("newBufferWithLength:options:", Step::Nil);
         assert!(
-            d.new_buffer_of_length(OnFault::Die, 64, 0)
+            d.new_buffer_of_length(64, 0)
                 .unwrap()
                 .is_none()
         );
@@ -384,7 +383,7 @@ mod tests {
             resource_index: Some((7, true)),
             ..TextureDesc::default()
         });
-        let t = d.new_texture(OnFault::Die, &td).unwrap().unwrap();
+        let t = d.new_texture(&td).unwrap().unwrap();
         assert_eq!((Texture::width(&t), Texture::height(&t)), (8, 4));
         assert_eq!(Texture::pixel_format(&t), 80);
         assert_eq!(t.resource_index(), 7);
@@ -398,18 +397,18 @@ mod tests {
     fn command_buffers() {
         let p = FakePlatform::new();
         let q = p.device().new_command_queue().unwrap();
-        let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
+        let cb = q.command_buffer().unwrap().unwrap();
         let seen = Arc::new(crate::core::sync::Mutex::new(Vec::new()));
         let s = seen.clone();
-        cb.add_completed_handler(OnFault::Die, Box::new(move |i| s.lock().push(i.status)))
+        cb.add_completed_handler(Box::new(move |i| s.lock().push(i.status)))
             .unwrap();
-        cb.commit(OnFault::Die).unwrap();
+        cb.commit().unwrap();
         assert_eq!(cb.status(), CommandBufferStatus::SCHEDULED);
         assert_eq!(p.world().complete_all(CompleteOn::Caller), 1);
         assert_eq!(*seen.lock(), vec![CommandBufferStatus::COMPLETED]);
         p.world().set_auto_complete(Some(CompleteOn::Caller));
-        let cb2 = q.command_buffer(OnFault::Die).unwrap().unwrap();
-        cb2.commit(OnFault::Die).unwrap();
+        let cb2 = q.command_buffer().unwrap().unwrap();
+        cb2.commit().unwrap();
         assert_eq!(cb2.status(), CommandBufferStatus::COMPLETED);
     }
 
@@ -424,15 +423,15 @@ mod tests {
         const DRAW: &str = "drawPrimitives:vertexStart:vertexCount:";
         let p = FakePlatform::new();
         let q = p.device().new_command_queue().unwrap();
-        let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
+        let cb = q.command_buffer().unwrap().unwrap();
         let pass = FakePlatform::sized_pass();
-        let e = cb.render_encoder(OnFault::Die, &pass).unwrap().unwrap();
+        let e = cb.render_encoder(&pass).unwrap().unwrap();
         // A draw with no pipeline state set is the platform's refusal (`impls::encoders`).
         let state = p.world().new_obj::<kind::RenderPipeline>(Model::None);
         let set = RenderCmd::SetRenderPipelineState {
             pipeline_state: Some(&state),
         };
-        assert_eq!(e.encode(OnFault::Die, set), Ok(Encoded::RECORDED));
+        assert_eq!(e.encode(set), Ok(Encoded::RECORDED));
         let draw = VertexDraw {
             buffer: None,
             offset: 0,
@@ -442,27 +441,27 @@ mod tests {
         };
         p.script().push(DRAW, Step::Nil);
         assert_eq!(
-            e.encode(OnFault::Die, draw.primitives()),
+            e.encode(draw.primitives()),
             Ok(Encoded::REFUSED)
         );
         assert_eq!(
-            e.encode(OnFault::Die, draw.primitives()),
+            e.encode(draw.primitives()),
             Ok(Encoded::RECORDED)
         );
         p.script().push(DRAW, Step::Default);
         p.script().push(DRAW, Step::Nil);
         let entry = RunCmd::VertexDraw(draw);
         assert_eq!(
-            e.encode_run(OnFault::Die, &[entry, entry, entry]),
+            e.encode_run(&[entry, entry, entry]),
             Ok(Encoded::REFUSED)
         );
         assert_eq!(p.call_log().count(DRAW), 5, "every draw sent");
         assert_eq!(
-            e.encode_run(OnFault::Die, &[entry, entry]),
+            e.encode_run(&[entry, entry]),
             Ok(Encoded::RECORDED)
         );
         assert_eq!(
-            e.encode(OnFault::Die, RenderCmd::EndEncoding),
+            e.encode(RenderCmd::EndEncoding),
             Ok(Encoded::RECORDED)
         );
     }
@@ -541,27 +540,27 @@ mod tests {
         const BARRIER: &str = "memoryBarrierWithScope:";
         let p = FakePlatform::new();
         let q = p.device().new_command_queue().unwrap();
-        let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
-        let e = cb.compute_encoder(OnFault::Die).unwrap().unwrap();
+        let cb = q.command_buffer().unwrap().unwrap();
+        let e = cb.compute_encoder().unwrap().unwrap();
         // A dispatch with no pipeline state set is the platform's refusal (`impls::encoders`).
         let state = p.world().new_obj::<kind::ComputePipeline>(Model::None);
         let set = ComputeCmd::SetComputePipelineState {
             state: Some(&state),
         };
-        assert_eq!(e.encode(OnFault::Die, set), Ok(Encoded::RECORDED));
+        assert_eq!(e.encode(set), Ok(Encoded::RECORDED));
         let dispatch = || ComputeCmd::DispatchThreadgroups {
             threadgroups_per_grid: MtlSize::new(1, 1, 1),
             threads_per_threadgroup: MtlSize::new(1, 1, 1),
         };
         p.script().push(DISPATCH, Step::Nil);
-        assert_eq!(e.encode(OnFault::Die, dispatch()), Ok(Encoded::REFUSED));
-        assert_eq!(e.encode(OnFault::Die, dispatch()), Ok(Encoded::RECORDED));
+        assert_eq!(e.encode(dispatch()), Ok(Encoded::REFUSED));
+        assert_eq!(e.encode(dispatch()), Ok(Encoded::RECORDED));
         p.script().push(BARRIER, Step::Nil);
         let barrier = ComputeCmd::MemoryBarrierWithScope { scope: 1 };
-        assert_eq!(e.encode(OnFault::Die, barrier), Ok(Encoded::REFUSED));
+        assert_eq!(e.encode(barrier), Ok(Encoded::REFUSED));
         assert_eq!(p.call_log().count(DISPATCH), 2, "every dispatch sent");
         assert_eq!(
-            e.encode(OnFault::Die, ComputeCmd::EndEncoding),
+            e.encode(ComputeCmd::EndEncoding),
             Ok(Encoded::RECORDED)
         );
     }
@@ -584,7 +583,7 @@ mod tests {
             let sel = "newBufferWithBytesNoCopy:length:options:deallocator:";
             p.script().push(sel, step.clone());
             let made =
-                d.new_buffer_over_host_memory(OnFault::Return, bytes, 0, Some(watch.deallocator()));
+                d.new_buffer_over_host_memory(bytes, 0, Some(watch.deallocator()));
             let refused = made.is_ok_and(|b| b.is_none());
             assert_eq!(refused, matches!(step, Step::Nil), "{step:?}");
             assert!(watch.dropped_unrun_here(), "{step:?}");
@@ -785,7 +784,7 @@ mod tests {
         let p = FakePlatform::new();
         let d = p.device();
         let q = d.new_command_queue().unwrap();
-        let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
+        let cb = q.command_buffer().unwrap().unwrap();
         let (refused, signalled) = (d.new_shared_event().unwrap(), d.new_shared_event().unwrap());
         let pass = RenderPassDesc {
             render_target_width: 8,
@@ -794,10 +793,10 @@ mod tests {
             ..RenderPassDesc::default()
         };
         let compute_pass = ComputePassDesc::default();
-        let blit = cb.blit_encoder(OnFault::Die).unwrap().unwrap();
-        assert!(cb.blit_encoder(OnFault::Die).unwrap().is_none());
-        assert!(cb.compute_encoder(OnFault::Die).unwrap().is_none());
-        assert!(cb.render_encoder(OnFault::Die, &pass).unwrap().is_none());
+        let blit = cb.blit_encoder().unwrap().unwrap();
+        assert!(cb.blit_encoder().unwrap().is_none());
+        assert!(cb.compute_encoder().unwrap().is_none());
+        assert!(cb.render_encoder(&pass).unwrap().is_none());
         assert!(
             cb.compute_encoder_for_pass(&compute_pass)
                 .unwrap()
@@ -806,25 +805,25 @@ mod tests {
         cb.encode_signal(Some(EventRef::Shared(&refused)), 1)
             .unwrap();
         cb.encode_wait(Some(EventRef::Shared(&refused)), 1).unwrap();
-        blit.encode(OnFault::Die, BlitCmd::EndEncoding)
+        blit.encode(BlitCmd::EndEncoding)
             .unwrap()
             .go_on();
-        let compute = cb.compute_encoder(OnFault::Die).unwrap().unwrap();
-        assert!(cb.render_encoder(OnFault::Die, &pass).unwrap().is_none());
+        let compute = cb.compute_encoder().unwrap().unwrap();
+        assert!(cb.render_encoder(&pass).unwrap().is_none());
         drop(compute);
-        let render = cb.render_encoder(OnFault::Die, &pass).unwrap().unwrap();
-        assert!(cb.compute_encoder(OnFault::Die).unwrap().is_none());
+        let render = cb.render_encoder(&pass).unwrap().unwrap();
+        assert!(cb.compute_encoder().unwrap().is_none());
         drop(render);
         let compute = cb.compute_encoder_for_pass(&compute_pass).unwrap().unwrap();
         compute
-            .encode(OnFault::Die, ComputeCmd::EndEncoding)
+            .encode(ComputeCmd::EndEncoding)
             .unwrap()
             .go_on();
         cb.encode_signal(Some(EventRef::Shared(&signalled)), 1)
             .unwrap();
-        cb.commit(OnFault::Die).unwrap();
+        cb.commit().unwrap();
         assert!(
-            cb.blit_encoder(OnFault::Die).unwrap().is_none(),
+            cb.blit_encoder().unwrap().is_none(),
             "committed"
         );
         cb.encode_signal(Some(EventRef::Shared(&refused)), 2)
@@ -855,8 +854,8 @@ mod tests {
         let d = p.device();
         let q = d.new_command_queue().unwrap();
         let made = |pass: Pass<'_>| {
-            let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
-            cb.render_encoder(OnFault::Die, &pass).unwrap().is_some()
+            let cb = q.command_buffer().unwrap().unwrap();
+            cb.render_encoder(&pass).unwrap().is_some()
         };
         let sized = |width, height, samples| Pass {
             render_target_width: width,
@@ -874,7 +873,7 @@ mod tests {
                 usage,
                 ..TextureDesc::default()
             });
-            d.new_texture(OnFault::Die, &desc).unwrap().unwrap()
+            d.new_texture(&desc).unwrap().unwrap()
         };
         let (read, target) = (texture(0x1), texture(0x5));
         let of = |t| Pass::of_color(AttachmentDesc::color(t));
@@ -1003,7 +1002,7 @@ mod tests {
             array_length: 3,
             ..TextureDesc::default()
         });
-        let t = d.new_texture(OnFault::Die, &array).unwrap().unwrap();
+        let t = d.new_texture(&array).unwrap().unwrap();
         type Tex = <FakePlatform as Platform>::Texture;
         let view = |t: &Tex, levels: (u64, u64), slices: (u64, u64)| {
             let levels = NsRange::new(levels.0, levels.1);
@@ -1030,7 +1029,7 @@ mod tests {
             height: 16,
             ..TextureDesc::default()
         });
-        let c = d.new_texture(OnFault::Die, &cube).unwrap().unwrap();
+        let c = d.new_texture(&cube).unwrap().unwrap();
         assert!(view(&c, (0, 1), (5, 1)), "a cube's sixth face");
         assert!(!view(&c, (0, 1), (6, 1)), "past a cube's faces");
         assert_eq!(
@@ -1054,14 +1053,14 @@ mod tests {
         let p = FakePlatform::new();
         let d = p.device();
         let q = d.new_command_queue().unwrap();
-        let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
-        let e = cb.blit_encoder(OnFault::Die).unwrap().unwrap();
+        let cb = q.command_buffer().unwrap().unwrap();
+        let e = cb.blit_encoder().unwrap().unwrap();
         let a = d
-            .new_buffer_of_length(OnFault::Die, 0x1000, 0)
+            .new_buffer_of_length(0x1000, 0)
             .unwrap()
             .unwrap();
         let b = d
-            .new_buffer_of_length(OnFault::Die, 0x1000, 0)
+            .new_buffer_of_length(0x1000, 0)
             .unwrap()
             .unwrap();
         let td = p.texture_descriptor(&TextureDesc {
@@ -1069,8 +1068,8 @@ mod tests {
             height: 16,
             ..TextureDesc::default()
         });
-        let t = d.new_texture(OnFault::Die, &td).unwrap().unwrap();
-        let u = d.new_texture(OnFault::Die, &td).unwrap().unwrap();
+        let t = d.new_texture(&td).unwrap().unwrap();
+        let u = d.new_texture(&td).unwrap().unwrap();
         let copy = |from: u64, to: u64, size: u64| BlitCmd::CopyBufferToBuffer {
             source_buffer: Some(&a),
             source_offset: from,
@@ -1116,7 +1115,7 @@ mod tests {
             slices(0, 1),
         ];
         for cmd in recorded {
-            assert_eq!(e.encode(OnFault::Die, cmd), Ok(Encoded::RECORDED));
+            assert_eq!(e.encode(cmd), Ok(Encoded::RECORDED));
         }
         let same = BlitCmd::CopyBufferToBuffer {
             source_buffer: Some(&a),
@@ -1139,7 +1138,7 @@ mod tests {
             slices(1, 1),
         ];
         for cmd in refused {
-            assert_eq!(e.encode(OnFault::Die, cmd), Ok(Encoded::REFUSED));
+            assert_eq!(e.encode(cmd), Ok(Encoded::REFUSED));
         }
         assert_eq!(p.call_log().count(FILL), 3, "every fill sent");
     }
@@ -1164,8 +1163,8 @@ mod tests {
         let p = FakePlatform::new();
         let d = p.device();
         let q = d.new_command_queue().unwrap();
-        let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
-        let e = cb.blit_encoder(OnFault::Die).unwrap().unwrap();
+        let cb = q.command_buffer().unwrap().unwrap();
+        let e = cb.blit_encoder().unwrap().unwrap();
         let heap = || {
             let desc = HeapDesc {
                 size: 0x1_0000,
@@ -1192,7 +1191,7 @@ mod tests {
         let (under, beside) = (buffer(0x8000), buffer(0xc000));
         let c = placed(&h, 0x8000);
         let over = |buffer: &Buf| {
-            (buffer.new_texture(OnFault::Die, &td, 0, 256))
+            (buffer.new_texture(&td, 0, 256))
                 .unwrap()
                 .unwrap()
         };
@@ -1260,7 +1259,7 @@ mod tests {
             download(&c, &beside),
         ];
         for cmd in recorded {
-            assert_eq!(e.encode(OnFault::Die, cmd), Ok(Encoded::RECORDED));
+            assert_eq!(e.encode(cmd), Ok(Encoded::RECORDED));
         }
         let refused = [
             region(&a, &b, 8),
@@ -1271,7 +1270,7 @@ mod tests {
             download(&c, &under),
         ];
         for cmd in refused {
-            assert_eq!(e.encode(OnFault::Die, cmd), Ok(Encoded::REFUSED));
+            assert_eq!(e.encode(cmd), Ok(Encoded::REFUSED));
         }
     }
 
@@ -1288,12 +1287,12 @@ mod tests {
         let p = FakePlatform::new();
         let d = p.device();
         let b = d
-            .new_buffer_of_length(OnFault::Die, 0x1000, 0)
+            .new_buffer_of_length(0x1000, 0)
             .unwrap()
             .unwrap();
         let over = |desc: TextureDesc, offset: u64, bytes_per_row: u64| {
             let td = p.texture_descriptor(&desc);
-            (b.new_texture(OnFault::Die, &td, offset, bytes_per_row)
+            (b.new_texture(&td, offset, bytes_per_row)
                 .unwrap())
             .is_some()
         };
@@ -1363,10 +1362,10 @@ mod tests {
         const REFUSED: Encoded = Encoded::REFUSED;
         let p = FakePlatform::new();
         let q = p.device().new_command_queue().unwrap();
-        let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
-        let e = cb.compute_encoder(OnFault::Die).unwrap().unwrap();
+        let cb = q.command_buffer().unwrap().unwrap();
+        let e = cb.compute_encoder().unwrap().unwrap();
         let state = p.world().new_obj::<kind::ComputePipeline>(Model::None);
-        let send = |cmd| e.encode(OnFault::Die, cmd).unwrap();
+        let send = |cmd| e.encode(cmd).unwrap();
         let dispatch = || ComputeCmd::DispatchThreadgroups {
             threadgroups_per_grid: MtlSize::new(1, 1, 1),
             threads_per_threadgroup: MtlSize::new(1, 1, 1),
@@ -1382,9 +1381,9 @@ mod tests {
         assert_eq!(send(barrier), REFUSED, "ended");
         assert_eq!(send(ComputeCmd::EndEncoding), REFUSED, "ended");
         let pass = FakePlatform::sized_pass();
-        let e = cb.render_encoder(OnFault::Die, &pass).unwrap().unwrap();
+        let e = cb.render_encoder(&pass).unwrap().unwrap();
         let state = p.world().new_obj::<kind::RenderPipeline>(Model::None);
-        let send = |cmd| e.encode(OnFault::Die, cmd).unwrap();
+        let send = |cmd| e.encode(cmd).unwrap();
         let draw = || RenderCmd::primitives(3, 0, 3);
         let set = |pipeline_state| RenderCmd::SetRenderPipelineState { pipeline_state };
         assert_eq!(send(draw()), REFUSED, "no pipeline state set");

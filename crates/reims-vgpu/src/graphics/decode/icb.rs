@@ -1877,7 +1877,6 @@ mod tests {
         RgfxBlitOpCopyIndirectCommandBuffer, RgfxBlitOpIcbRange,
     };
     use reims_vgpu_vulkan::core::platform::command::{CommandBuffer, CommandQueue};
-    use reims_vgpu_vulkan::core::raise::OnFault;
 
     use super::super::blit::decode_op;
     use super::super::tests::{
@@ -2794,10 +2793,10 @@ mod tests {
         };
         let device = p.device();
         let queue = device.new_command_queue().unwrap();
-        let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
-        let enc = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
+        let enc = cb.blit_encoder().unwrap().unwrap();
         let blit = |dec: &Dec, tag, body: &[u8]| {
-            assert!(decode_op(tag, body, dec, &enc, OnFault::Return).unwrap());
+            assert!(decode_op(tag, body, dec, &enc).unwrap());
         };
         let copy = RgfxBlitOpCopyIndirectCommandBuffer {
             source_obj_id: RENDER_ICB,
@@ -4346,7 +4345,6 @@ mod tests {
         use reims_vgpu_vulkan::core::platform::values::{
             ColorAttachmentDesc, FullRenderPipelineDesc, SamplerDesc, TextureDesc,
         };
-        use reims_vgpu_vulkan::core::raise::OnFault;
 
         use crate::platform::ApiPlatform as _;
 
@@ -4430,7 +4428,6 @@ mod tests {
         }
 
         let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
-        let on = OnFault::Return;
         // A platform of the test's own, whose device goes before the process exits.
         let platform = crate::rt_test_end::platform();
         let device = platform.metal_device(None).unwrap();
@@ -4455,7 +4452,7 @@ mod tests {
 
         // A Shared buffer that holds `bytes`.
         let shared = |bytes: &[u8]| {
-            let made = device.new_buffer_of_length(on, bytes.len() as u64, 0);
+            let made = device.new_buffer_of_length(bytes.len() as u64, 0);
             let made = made.expect("never a raise").expect("a buffer");
             // SAFETY: the Shared buffer's contents are mapped, `bytes` long, and no command uses
             // the buffer yet.
@@ -4477,7 +4474,7 @@ mod tests {
         let colours = floats(&[0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0]);
 
         let texture = |desc: TextureDesc| {
-            let made = device.new_texture(on, &platform.texture_descriptor(&desc));
+            let made = device.new_texture(&platform.texture_descriptor(&desc));
             made.expect("never a raise").expect("a texture")
         };
         let target = texture(TextureDesc {
@@ -4515,7 +4512,7 @@ mod tests {
         let icbs = library(ICB_LIBRARY);
         let samples = library(SAMPLE_LIBRARY);
         let function = |library: &<RtPlatform as Platform>::Library, name: &str| {
-            let made = library.new_function(on, name).expect("never a raise");
+            let made = library.new_function(name).expect("never a raise");
             made.expect("a function")
         };
         let kernel = |function: &<RtPlatform as Platform>::Function| {

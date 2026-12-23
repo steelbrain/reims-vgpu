@@ -11,7 +11,7 @@ use super::encoders::{Sent, answered};
 use super::res_ids;
 use crate::core::platform::Encoded;
 use crate::core::platform::render::*;
-use crate::core::raise::{OnFault, RaiseResult};
+use crate::core::raise::RaiseResult;
 use crate::core::testkit::script::Policy;
 
 impl Fk<kind::RenderEncoder> {
@@ -74,7 +74,7 @@ fn draw_args(draw: Draw<'_, FakePlatform>) -> Vec<Arg> {
 impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
     /// Each command is logged, then answered as the script says ([`Self::render_act`]), and
     /// refused after the encoder's end or, a draw, with no pipeline state ([`super::encoders`]).
-    fn encode(&self, on: OnFault, cmd: RenderCmd<'_, FakePlatform>) -> RaiseResult<Encoded> {
+    fn encode(&self, cmd: RenderCmd<'_, FakePlatform>) -> RaiseResult<Encoded> {
         let sent = Sent::render(&cmd);
         let refused = sent.refused_by(self);
         let sel = cmd.selector();
@@ -144,8 +144,8 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
             ],
         )
     }
-            RenderCmd::Draw(draw) => self.render_act(Policy::On(on), sel, draw_args(draw)),
-            RenderCmd::EndEncoding => self.render_act(Policy::On(on), sel, vec![]),
+            RenderCmd::Draw(draw) => self.render_act(Policy::Caught, sel, draw_args(draw)),
+            RenderCmd::EndEncoding => self.render_act(Policy::Caught, sel, vec![]),
             RenderCmd::ExecuteCommandsIndirect { indirect_commandbuffer, indirect_range_buffer, indirect_buffer_offset } => {
         self.render_act(Policy::Caught,
             sel,
@@ -276,7 +276,7 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
         self.render_act(Policy::Caught, sel, vec![Arg::U64(mode)])
     }
             RenderCmd::SetRenderPipelineState { pipeline_state } => {
-        self.render_act(Policy::On(on), sel, vec![Arg::opt(pipeline_state)])
+        self.render_act(Policy::Caught, sel, vec![Arg::opt(pipeline_state)])
     }
             RenderCmd::SetScissorRect { rect } => {
         self.render_act(Policy::Caught, sel, vec![Arg::val(&rect)])
@@ -354,7 +354,7 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
         )
     }
             RenderCmd::SetViewport { viewport } => {
-        self.render_act(Policy::On(on), sel, vec![Arg::val(&viewport)])
+        self.render_act(Policy::Caught, sel, vec![Arg::val(&viewport)])
     }
             RenderCmd::SetViewports { viewports } => {
         self.render_act(Policy::Caught, sel, vec![Arg::val(viewports)])

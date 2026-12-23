@@ -123,7 +123,6 @@ use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, ExportedMemory, SurfaceHandle};
-use reims_vgpu_vulkan::core::raise::OnFault;
 
 use super::av1::{GuestAv1, HOST_VIDEO_CODEC_AV1};
 use super::decode::{
@@ -414,7 +413,7 @@ fn imports_caches<P: Platform>(
         Err(why) => return declined(&why),
     };
     let start = runtime.now();
-    let plain = device.new_buffer_of_length(OnFault::Return, PROBE_BYTES, STORAGE_PRIVATE);
+    let plain = device.new_buffer_of_length(PROBE_BYTES, STORAGE_PRIVATE);
     let plain_make = runtime.elapsed_since(start);
     drop(plain);
     let start = runtime.now();

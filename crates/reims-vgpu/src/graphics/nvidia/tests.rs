@@ -79,10 +79,10 @@ fn params(profile: Profile, width: u32, height: u32) -> EncodeParams {
 
 /// Copies `length` bytes of `from` into `to` on `queue`, and waits for the copy.
 fn copy<P: Platform>(queue: &P::CommandQueue, from: &P::Buffer, to: &P::Buffer, length: u64) {
-    let cb = (queue.command_buffer(OnFault::Return))
+    let cb = (queue.command_buffer())
         .expect("no raise")
         .expect("a command buffer");
-    let blit = (cb.blit_encoder(OnFault::Return))
+    let blit = (cb.blit_encoder())
         .expect("no raise")
         .expect("a blit encoder");
     let copy = BlitCmd::CopyBufferToBuffer {
@@ -92,14 +92,14 @@ fn copy<P: Platform>(queue: &P::CommandQueue, from: &P::Buffer, to: &P::Buffer, 
         destination_offset: 0,
         size: length,
     };
-    blit.encode(OnFault::Return, copy)
+    blit.encode(copy)
         .expect("the copy")
         .go_on();
-    blit.encode(OnFault::Return, BlitCmd::EndEncoding)
+    blit.encode(BlitCmd::EndEncoding)
         .expect("its end")
         .go_on();
-    cb.commit(OnFault::Return).expect("its commit");
-    cb.wait_until_completed(OnFault::Return).expect("its wait");
+    cb.commit().expect("its commit");
+    cb.wait_until_completed().expect("its wait");
     assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
 }
 
@@ -222,7 +222,6 @@ fn lands_in_an_imported_device_cache<P: Platform>(
     let len = u64::try_from(chroma_at + pitch * rows / 2).expect("a length");
     let aligned = Some(u64::try_from(luma_at).expect("a byte"));
     let made = device.new_exportable_buffer_of_length(
-        OnFault::Return,
         len,
         STORAGE_PRIVATE,
         aligned,
@@ -238,10 +237,10 @@ fn lands_in_an_imported_device_cache<P: Platform>(
         || "gone".to_owned(),
     ))
     .expect("the cache's import");
-    let read_back = (device.new_buffer_of_length(OnFault::Return, len, 0))
+    let read_back = (device.new_buffer_of_length(len, 0))
         .expect("no raise")
         .expect("a Shared buffer");
-    let fill = (device.new_buffer_of_length(OnFault::Return, len, 0))
+    let fill = (device.new_buffer_of_length(len, 0))
         .expect("no raise")
         .expect("a Shared buffer");
     let length = usize::try_from(len).expect("a length");
@@ -1104,7 +1103,6 @@ fn with_a_4_4_4_decoder(
         let bytes =
             unsafe { HostRange::new(HostPtr::from_ptr(memory.pages.first.as_ptr()), len as u64) };
         let surface = (device.new_buffer_over_host_memory(
-            OnFault::Return,
             bytes,
             0,
             Some(Box::new(move || drop(keep))),

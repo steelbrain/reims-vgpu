@@ -1,21 +1,16 @@
 //! The raise channel: an exception as a plain value.
 //!
-//! [`Raise`] is what a raise carries and [`RaiseResult`] the channel. Each raise site decides its
-//! raise ([`on_fault`]): `Err` where a handler is always live ([`raise!`](crate::raise!)`(id)`), a
-//! death where none ever is ([`Raise::fatal`]), before any `Drop` runs, so lock guards stay held
-//! and nothing more is sent or written, and its caller's [`OnFault`] where both are reached
-//! ([`raise!`](crate::raise!)`(on => id)`). Deaths are [`death`], and the scope where a
-//! death refuses its op instead [`refusals`].
+//! [`Raise`] is what a raise carries and [`RaiseResult`] the channel. A raise is `Err`, its
+//! caller's to catch or to end the process with ([`Raise::fatal`]). Deaths are [`death`], and the
+//! scope where a death refuses its op instead [`refusals`].
 
 pub mod death;
-pub mod on_fault;
 pub mod refusals;
 
 use std::fmt;
 use std::panic::Location;
 
 pub use death::{DeathId, DeathKind, DeathSite, fatal};
-pub use on_fault::OnFault;
 
 /// A raise's identity: what raised and why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -189,34 +184,10 @@ impl fmt::Display for Raise {
     }
 }
 
-/// A raise of `id`, with an optional `detail`, returned from the enclosing function:
-/// - `raise!(id)` or `raise!(id, detail)` at a site no path reaches without a handler, which
-///   returns `Err`, the caller's to catch;
-/// - `raise!(on => id)` or `raise!(on => id, detail)` in a function reached both ways, whose
-///   caller says by `on` which way this call is ([`OnFault::throw`]): [`OnFault::Die`] dies here,
-///   before any `Drop` runs, and [`OnFault::Return`] returns `Err`.
-///
-/// A site no path reaches under a handler dies there, written out:
-/// `Raise::new(id).with_detail(detail).fatal()`.
-#[macro_export]
-macro_rules! raise {
-    ($on:expr => $id:expr) => {
-        return $on.throw($crate::core::raise::Raise::new($id))
-    };
-    ($on:expr => $id:expr, $detail:expr) => {
-        return $on.throw($crate::core::raise::Raise::new($id).with_detail($detail))
-    };
-    ($id:expr) => {
-        return Err($crate::core::raise::Raise::new($id))
-    };
-    ($id:expr, $detail:expr) => {
-        return Err($crate::core::raise::Raise::new($id).with_detail($detail))
-    };
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::testkit::capture::catch_death;
 
     /// Building a raise decides nothing; its detail and id read back
     #[test]
@@ -225,5 +196,25 @@ mod tests {
         assert_eq!(r.detail(), Some("no task 7"));
         assert_eq!(r.to_string(), "test.raise: no task 7");
         assert!(matches!(r.origin(), Origin::Core(_)));
+    }
+
+    /// A raise's own death dies at its site, and a platform raise's at its selector
+    #[test]
+    fn a_fatal_raise_dies_at_its_site() {
+        let a_raise = Raise::new(RaiseId::Test { name: "raise" });
+        let d = catch_death(|| -> RaiseResult<()> { a_raise.fatal() });
+        assert_eq!(
+            d.map_err(|s| (s.kind, s.file)),
+            Err((DeathKind::UnhandledRaise, "raise"))
+        );
+        let d = catch_death(|| -> RaiseResult<()> { Raise::platform("commit").fatal() });
+        assert_eq!(
+            d,
+            Err(DeathSite {
+                kind: DeathKind::UncaughtObjc,
+                file: "commit",
+                line: 0
+            })
+        );
     }
 }

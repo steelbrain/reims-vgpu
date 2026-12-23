@@ -13,7 +13,7 @@
 use super::Encoded;
 use super::types::{MtlOrigin, MtlSize, NsRange};
 use super::{Handle, Platform};
-use crate::core::raise::{OnFault, RaiseResult};
+use crate::core::raise::RaiseResult;
 
 /// An `id<MTLResource>` passed to `synchronizeResource:`, `useResources:count:usage:[stages:]`
 /// and `memoryBarrierWithResources:count:`: a buffer, a texture or an indirect command buffer, the
@@ -204,8 +204,6 @@ impl<P: Platform> BlitCmd<'_, P> {
 /// (`CommandBuffer::blit_encoder`). Core never checks that for nil, so its callers hold an
 /// `Option<P::BlitEncoder>`, where a send to nil does nothing.
 pub trait BlitEncoder<P: Platform>: Handle {
-    /// Sends one [`BlitCmd`], and answers whether the platform recorded it ([`Encoded`]). `on`
-    /// says what a raise in a command reached both under a handler and with none
-    /// (`EndEncoding`) does; the other commands are reached one way only.
-    fn encode(&self, on: OnFault, cmd: BlitCmd<'_, P>) -> RaiseResult<Encoded>;
+    /// Sends one [`BlitCmd`], and answers whether the platform recorded it ([`Encoded`]).
+    fn encode(&self, cmd: BlitCmd<'_, P>) -> RaiseResult<Encoded>;
 }

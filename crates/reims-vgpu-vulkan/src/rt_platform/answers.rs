@@ -492,13 +492,13 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(primitives, [[true; 5], [false; 5]].concat());
         assert_eq!(
-            caps.heap_buffer_page_private(crate::core::raise::OnFault::Die),
+            caps.heap_buffer_page_private,
             Ok(SizeAndAlign {
                 size: 4096,
                 align: 256
             })
         );
-        assert_eq!(caps.min_linear_alignment_bgra8(), Ok(16));
+        assert_eq!(caps.min_linear_alignment_bgra8, Ok(16));
     }
 
     /// A device's Vulkan limits bound the sizes and threads it answers.

@@ -14,7 +14,6 @@ use reims_vgpu_vulkan::RtPlatform;
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::{Handle as _, HostRange};
-use reims_vgpu_vulkan::core::raise::OnFault;
 use reims_vgpu_vulkan::core::testkit::FakePlatform;
 
 use reims_vgpu_graphics::wire::{
@@ -399,7 +398,7 @@ fn a_make_and_a_decode_take_videotoolboxs_statuses_each_its_own_way() {
 fn an_import_is_kept_by_its_surface_and_counted_as_made_or_reused() {
     let p = FakePlatform::new();
     let buffer = || {
-        (p.device().new_buffer_of_length(OnFault::Return, 64, 0))
+        (p.device().new_buffer_of_length(64, 0))
             .expect("no raise")
             .expect("a buffer")
     };
@@ -593,7 +592,6 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
                     HostRange::new(HostPtr::from_ptr(memory.pages.first.as_ptr()), len as u64)
                 };
                 (device.new_buffer_over_host_memory(
-                    OnFault::Return,
                     bytes,
                     0,
                     Some(Box::new(move || drop(keep))),
@@ -829,7 +827,6 @@ fn a_picture_whose_copy_fails_once_committed_fails_with_no_copy_of_the_cpus() {
     let bytes =
         unsafe { HostRange::new(HostPtr::from_ptr(memory.pages.first.as_ptr()), len as u64) };
     let buffer = (platform.device().new_buffer_over_host_memory(
-        OnFault::Return,
         bytes,
         0,
         Some(Box::new(move || drop(keep))),
@@ -1072,7 +1069,6 @@ fn frames_in_the_lent_pages_encode_as_written_and_decode_back() {
                         HostRange::new(HostPtr::from_ptr(memory.pages.first.as_ptr()), len as u64)
                     };
                     (device.new_buffer_over_host_memory(
-                        OnFault::Return,
                         bytes,
                         0,
                         Some(Box::new(move || drop(keep))),

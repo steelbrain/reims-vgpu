@@ -487,7 +487,7 @@ use reims_vgpu_vulkan::core::platform::resource::Texture as _;
 use reims_vgpu_vulkan::core::platform::types::{ClearColor, MtlOrigin, MtlSize, PixelFormatInfo};
 use reims_vgpu_vulkan::core::platform::values::{AttachmentDesc, RenderPassDesc};
 use reims_vgpu_vulkan::core::platform::{Encoded, Platform};
-use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
+use reims_vgpu_vulkan::core::raise::RaiseResult;
 
 use super::fold;
 use reims_vgpu_vulkan::gpu::no_texture::no_view;
@@ -2061,25 +2061,23 @@ pub(crate) fn fill_after<P: Platform>(
     fence: Option<&P::Fence>,
     counts: &mut ShapeCounts,
 ) -> RaiseResult<Encoded> {
-    const ON: OnFault = OnFault::Return;
     if !table.iter().any(&pick) {
         return Ok(Encoded::RECORDED);
     }
-    let Some(blit) = cb.blit_encoder(ON)? else {
+    let Some(blit) = cb.blit_encoder()? else {
         return Ok(Encoded::REFUSED);
     };
     let mut whole = Encoded::RECORDED;
     if let Some(fence) = fence {
         fold(
             &mut whole,
-            blit.encode(ON, BlitCmd::WaitForFence { fence })?,
+            blit.encode(BlitCmd::WaitForFence { fence })?,
         );
     }
     let mut copied = Vec::new();
     for shape in table.iter().filter(|s| pick(s)) {
         let key = shape.key;
         let encoded = blit.encode(
-            ON,
             BlitCmd::CopyBufferToTexture {
                 source_buffer: Some(buffer),
                 source_offset: key.offset,
@@ -2098,7 +2096,7 @@ pub(crate) fn fill_after<P: Platform>(
             copied.push(shape.id());
         }
     }
-    let ended = blit.encode(ON, BlitCmd::EndEncoding)?;
+    let ended = blit.encode(BlitCmd::EndEncoding)?;
     fold(&mut whole, ended);
     if ended.recorded() {
         for shape in table.iter_mut().filter(|s| copied.contains(&s.id())) {
@@ -2147,14 +2145,13 @@ pub(crate) fn fill_clears<P: Platform>(
     pick: impl Fn(&Shape<P::Texture>) -> bool,
     counts: &mut ShapeCounts,
 ) -> RaiseResult<Encoded> {
-    const ON: OnFault = OnFault::Return;
     let mut whole = Encoded::RECORDED;
     for shape in (table.iter_mut()).filter(|s| pick(s) && takes_clear::<P>(s)) {
-        let Some(encoder) = cb.render_encoder(ON, &zeros_pass(&shape.image))? else {
+        let Some(encoder) = cb.render_encoder(&zeros_pass(&shape.image))? else {
             whole = Encoded::REFUSED;
             continue;
         };
-        let ended = encoder.encode(ON, RenderCmd::EndEncoding)?;
+        let ended = encoder.encode(RenderCmd::EndEncoding)?;
         fold(&mut whole, ended);
         if !ended.recorded() {
             continue;
@@ -2214,7 +2211,6 @@ pub(crate) fn fill_from<P: Platform>(
     pick: &dyn Fn(&Shape<P::Texture>) -> bool,
     counts: &mut ShapeCounts,
 ) -> RaiseResult<Encoded> {
-    const ON: OnFault = OnFault::Return;
     let source_of = |byte: u64| sources.iter().find(|(_, held, _)| held.contains(&byte));
     let mut whole = Encoded::RECORDED;
     for shape in table.iter_mut().filter(|s| pick(s)) {
@@ -2234,7 +2230,6 @@ pub(crate) fn fill_from<P: Platform>(
                     .map_or(1, |more| more.saturating_add(1))
                     .min(key.height - y);
                 let encoded = blit.encode(
-                    ON,
                     BlitCmd::CopyBufferToTexture {
                         source_buffer: Some(buffer),
                         source_offset: at + (start - held.start),
@@ -2261,7 +2256,6 @@ pub(crate) fn fill_from<P: Platform>(
                 };
                 let part = held.end.min(end) - from;
                 let encoded = blit.encode(
-                    ON,
                     BlitCmd::CopyBufferToTexture {
                         source_buffer: Some(buffer),
                         source_offset: at + (from - held.start),
@@ -2310,15 +2304,14 @@ pub(crate) fn write_back<P: Platform>(
     table: &ShapeTable<P::Texture>,
     pick: impl Fn(&Shape<P::Texture>) -> bool,
 ) -> RaiseResult<(Vec<u64>, Encoded)> {
-    const ON: OnFault = OnFault::Return;
     if !table.iter().any(&pick) {
         return Ok((Vec::new(), Encoded::RECORDED));
     }
-    let Some(blit) = cb.blit_encoder(ON)? else {
+    let Some(blit) = cb.blit_encoder()? else {
         return Ok((Vec::new(), Encoded::REFUSED));
     };
     let (mut ids, mut whole) = write_back_on::<P>(&blit, buffer, table, pick)?;
-    let ended = blit.encode(ON, BlitCmd::EndEncoding)?;
+    let ended = blit.encode(BlitCmd::EndEncoding)?;
     fold(&mut whole, ended);
     if !ended.recorded() {
         ids.clear();
@@ -2335,13 +2328,11 @@ pub(crate) fn write_back_on<P: Platform>(
     table: &ShapeTable<P::Texture>,
     pick: impl Fn(&Shape<P::Texture>) -> bool,
 ) -> RaiseResult<(Vec<u64>, Encoded)> {
-    const ON: OnFault = OnFault::Return;
     let mut ids = Vec::new();
     let mut whole = Encoded::RECORDED;
     for shape in table.iter().filter(|s| pick(s)) {
         let key = shape.key;
         let encoded = blit.encode(
-            ON,
             BlitCmd::CopyTextureToBuffer {
                 source_texture: Some(&shape.image),
                 source_slice: 0,
@@ -2378,7 +2369,6 @@ pub(crate) fn download_into<P: Platform>(
     table: &ShapeTable<P::Texture>,
     pick: &dyn Fn(&Shape<P::Texture>) -> bool,
 ) -> RaiseResult<(Vec<u64>, Encoded)> {
-    const ON: OnFault = OnFault::Return;
     let mut ids = Vec::new();
     let mut whole = Encoded::RECORDED;
     for shape in table.iter().filter(|s| pick(s)) {
@@ -2400,7 +2390,6 @@ pub(crate) fn download_into<P: Platform>(
                 .map_or(1, |more| more.saturating_add(1))
                 .min(key.height - y);
             let encoded = blit.encode(
-                ON,
                 BlitCmd::CopyTextureToBuffer {
                     source_texture: Some(&shape.image),
                     source_slice: 0,
@@ -2447,7 +2436,6 @@ pub(crate) fn copy_overlaps<P: Platform>(
     fence: Option<&P::Fence>,
     counts: &mut ShapeCounts,
 ) -> RaiseResult<Encoded> {
-    const ON: OnFault = OnFault::Return;
     let Some(from) = table.iter().find(|s| s.id() == source) else {
         return Ok(Encoded::RECORDED);
     };
@@ -2462,19 +2450,18 @@ pub(crate) fn copy_overlaps<P: Platform>(
     else {
         return Ok(Encoded::RECORDED);
     };
-    let Some(blit) = cb.blit_encoder(ON)? else {
+    let Some(blit) = cb.blit_encoder()? else {
         return Ok(Encoded::REFUSED);
     };
     let mut whole = Encoded::RECORDED;
     if let Some(fence) = fence {
         fold(
             &mut whole,
-            blit.encode(ON, BlitCmd::WaitForFence { fence })?,
+            blit.encode(BlitCmd::WaitForFence { fence })?,
         );
     }
     if whole.recorded() {
         let encoded = blit.encode(
-            ON,
             BlitCmd::CopyTextureToBuffer {
                 source_texture: Some(&from.image),
                 source_slice: 0,
@@ -2500,12 +2487,12 @@ pub(crate) fn copy_overlaps<P: Platform>(
             reims_vgpu_vulkan::answer::count_measure_by(moved_code, moved);
         }
     }
-    fold(&mut whole, blit.encode(ON, BlitCmd::EndEncoding)?);
+    fold(&mut whole, blit.encode(BlitCmd::EndEncoding)?);
     // The others take nothing of a buffer the source's overlap did not reach.
     if !whole.recorded() || targets.is_empty() {
         return Ok(whole);
     }
-    let Some(blit) = cb.blit_encoder(ON)? else {
+    let Some(blit) = cb.blit_encoder()? else {
         return Ok(Encoded::REFUSED);
     };
     for target in targets {
@@ -2519,7 +2506,6 @@ pub(crate) fn copy_overlaps<P: Platform>(
             continue;
         }
         let encoded = blit.encode(
-            ON,
             BlitCmd::CopyBufferToTexture {
                 source_buffer: Some(buffer),
                 source_offset: key.offset,
@@ -2545,7 +2531,7 @@ pub(crate) fn copy_overlaps<P: Platform>(
             reims_vgpu_vulkan::answer::count_measure_by(ORDER_COPY_BYTES, width * rows * texel);
         }
     }
-    fold(&mut whole, blit.encode(ON, BlitCmd::EndEncoding)?);
+    fold(&mut whole, blit.encode(BlitCmd::EndEncoding)?);
     Ok(whole)
 }
 
@@ -3198,7 +3184,6 @@ mod tests {
         use reims_vgpu_vulkan::core::testkit::calllog::Arg;
 
         use crate::platform::ApiPlatform as _;
-        const ON: OnFault = OnFault::Die;
         let platform = FakePlatform::new();
         let device = platform.metal_device(None).unwrap();
         let image = |pixel_format: u64, usage: u64| {
@@ -3238,7 +3223,7 @@ mod tests {
         );
 
         let queue = device.new_command_queue().unwrap();
-        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         let mark = platform.call_log().mark();
         let mut counts = ShapeCounts::default();
         assert!(
@@ -3295,7 +3280,6 @@ mod tests {
 
         use crate::platform::ApiPlatform as _;
         type V = reims_vgpu_vulkan::RtPlatform;
-        const ON: OnFault = OnFault::Die;
         const WIDTH: u64 = 64;
         const HEIGHT: u64 = 16;
         let platform = V::process();
@@ -3329,14 +3313,14 @@ mod tests {
             held.push(table.insert_plane(key, image, true, n as u64).0);
         }
         let run = |encode: &dyn Fn(&<V as Platform>::CommandBuffer)| {
-            let cb = queue.command_buffer(ON).unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap().unwrap();
             encode(&cb);
-            cb.commit(ON).unwrap();
-            cb.wait_until_completed(ON).unwrap();
+            cb.commit().unwrap();
+            cb.wait_until_completed().unwrap();
         };
         // Each image takes bytes of 0xa5 first, so a pass that writes nothing shows.
         let length = WIDTH * 4 * HEIGHT;
-        let others = device.new_buffer_of_length(ON, length, 0).unwrap().unwrap();
+        let others = device.new_buffer_of_length(length, 0).unwrap().unwrap();
         // SAFETY: a Shared buffer of `length` bytes, which no command uses yet.
         unsafe { std::ptr::write_bytes(others.contents().as_ptr::<u8>(), 0xa5, length.to_usize()) };
         let image_copy = |image: &<V as Platform>::Texture,
@@ -3344,7 +3328,7 @@ mod tests {
                           to: bool,
                           buffer: &<V as Platform>::Buffer| {
             run(&|cb| {
-                let blit = cb.blit_encoder(ON).unwrap().unwrap();
+                let blit = cb.blit_encoder().unwrap().unwrap();
                 let cmd = match to {
                     true => BlitCmd::CopyBufferToTexture {
                         source_buffer: Some(buffer),
@@ -3371,12 +3355,12 @@ mod tests {
                         options: None,
                     },
                 };
-                blit.encode(ON, cmd).unwrap().go_on();
-                blit.encode(ON, BlitCmd::EndEncoding).unwrap().go_on();
+                blit.encode(cmd).unwrap().go_on();
+                blit.encode(BlitCmd::EndEncoding).unwrap().go_on();
             });
         };
         let read = |image: &<V as Platform>::Texture, row: u64| -> Vec<u8> {
-            let out = device.new_buffer_of_length(ON, length, 0).unwrap().unwrap();
+            let out = device.new_buffer_of_length(length, 0).unwrap().unwrap();
             image_copy(image, row, false, &out);
             // SAFETY: the Shared buffer's bytes, which no command writes any more.
             let read = unsafe {
@@ -3394,14 +3378,14 @@ mod tests {
             );
         }
         let mut counts = ShapeCounts::default();
-        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         assert!(
             fill_clears::<V>(&cb, &mut table, |s| s.owed, &mut counts)
                 .unwrap()
                 .recorded()
         );
-        cb.commit(ON).unwrap();
-        cb.wait_until_completed(ON).unwrap();
+        cb.commit().unwrap();
+        cb.wait_until_completed().unwrap();
         assert_eq!(counts.zero_cleared, 4, "each cleared");
         assert!(table.iter().all(|s| !s.owed && !s.dirty));
         for (shape, &(pixel_format, texel_bytes)) in table.iter().zip(&formats) {
@@ -3428,7 +3412,6 @@ mod tests {
 
         use crate::platform::ApiPlatform as _;
         type V = reims_vgpu_vulkan::RtPlatform;
-        const ON: OnFault = OnFault::Die;
         const ROW: u64 = 256;
         let platform = V::process();
         let device = platform.metal_device(None).unwrap();
@@ -3437,7 +3420,7 @@ mod tests {
         // The cache: 16 rows of 256 bytes, no two rows alike.
         let length = ROW * 16;
         let bytes: Vec<u8> = (0..length).map(|i| (i ^ ((i >> 8) * 37)) as u8).collect();
-        let buffer = device.new_buffer_of_length(ON, length, 0).unwrap().unwrap();
+        let buffer = device.new_buffer_of_length(length, 0).unwrap().unwrap();
         // SAFETY: a Shared buffer of `length` bytes, which no command uses yet.
         unsafe {
             std::ptr::copy_nonoverlapping(
@@ -3482,20 +3465,20 @@ mod tests {
             held.push(table.insert(key, image, true, n as u64).0);
         }
         let run = |encode: &dyn Fn(&<V as Platform>::CommandBuffer)| {
-            let cb = queue.command_buffer(ON).unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap().unwrap();
             encode(&cb);
-            cb.commit(ON).unwrap();
-            cb.wait_until_completed(ON).unwrap();
+            cb.commit().unwrap();
+            cb.wait_until_completed().unwrap();
         };
         let mut counts = ShapeCounts::default();
-        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         assert!(
             fill::<V>(&cb, &buffer, &mut table, |s| s.owed, &mut counts)
                 .unwrap()
                 .recorded()
         );
-        cb.commit(ON).unwrap();
-        cb.wait_until_completed(ON).unwrap();
+        cb.commit().unwrap();
+        cb.wait_until_completed().unwrap();
         assert_eq!(counts.fills, 3);
         assert_eq!(counts.filled_bytes, 64 * 16 * 4 + 16 * 8 * 2 + 8 * 4 * 4);
         assert!(table.iter().all(|s| !s.owed && !s.dirty));
@@ -3508,13 +3491,12 @@ mod tests {
                 .unwrap();
             let row = width * texel_bytes;
             let out = device
-                .new_buffer_of_length(ON, row * height, 0)
+                .new_buffer_of_length(row * height, 0)
                 .unwrap()
                 .unwrap();
             run(&|cb| {
-                let blit = cb.blit_encoder(ON).unwrap().unwrap();
+                let blit = cb.blit_encoder().unwrap().unwrap();
                 blit.encode(
-                    ON,
                     BlitCmd::CopyTextureToBuffer {
                         source_texture: Some(&view),
                         source_slice: 0,
@@ -3530,7 +3512,7 @@ mod tests {
                 )
                 .unwrap()
                 .go_on();
-                blit.encode(ON, BlitCmd::EndEncoding).unwrap().go_on();
+                blit.encode(BlitCmd::EndEncoding).unwrap().go_on();
             });
             // SAFETY: the Shared buffer's bytes, which no command writes any more.
             let read = unsafe {
@@ -3544,7 +3526,7 @@ mod tests {
             }
         }
         // The two inside the whole, dirty, written back into a buffer of zeros.
-        let back = device.new_buffer_of_length(ON, length, 0).unwrap().unwrap();
+        let back = device.new_buffer_of_length(length, 0).unwrap().unwrap();
         // SAFETY: a Shared buffer of `length` bytes, which no command uses yet.
         unsafe { std::ptr::write_bytes(back.contents().as_ptr::<u8>(), 0, length.to_usize()) };
         let inner: Vec<u64> = (table.iter())
@@ -3554,11 +3536,11 @@ mod tests {
         for &id in &inner {
             assert!(table.mark_dirty(id));
         }
-        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         let (written, recorded) = write_back::<V>(&cb, &back, &table, |s| s.dirty).unwrap();
         assert!(recorded.recorded());
-        cb.commit(ON).unwrap();
-        cb.wait_until_completed(ON).unwrap();
+        cb.commit().unwrap();
+        cb.wait_until_completed().unwrap();
         assert_eq!(written, inner);
         table.written_back(&written, &mut counts);
         assert_eq!(counts.written_back_bytes, 16 * 8 * 2 + 8 * 4 * 4);
@@ -3580,14 +3562,14 @@ mod tests {
             "the inner shapes alone, at their places"
         );
         // Nothing owes a fill now: nothing is encoded, nothing counted.
-        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         assert!(
             fill::<V>(&cb, &buffer, &mut table, |s| s.owed, &mut counts)
                 .unwrap()
                 .recorded()
         );
-        cb.commit(ON).unwrap();
-        cb.wait_until_completed(ON).unwrap();
+        cb.commit().unwrap();
+        cb.wait_until_completed().unwrap();
         assert_eq!(counts.fills, 3);
         drop(held);
     }
@@ -3609,13 +3591,12 @@ mod tests {
 
         use crate::platform::ApiPlatform as _;
         type V = reims_vgpu_vulkan::RtPlatform;
-        const ON: OnFault = OnFault::Die;
         const ROW: u64 = 256;
         const LENGTH: u64 = ROW * 16;
         let platform = V::process();
         let device = platform.metal_device(None).unwrap();
         let queue = device.new_command_queue().unwrap();
-        let buffer = device.new_buffer_of_length(ON, LENGTH, 0).unwrap().unwrap();
+        let buffer = device.new_buffer_of_length(LENGTH, 0).unwrap().unwrap();
         let pattern = |seed: u64| -> Vec<u8> {
             (0..LENGTH)
                 .map(|i| ((i ^ ((i >> 8) * 37)) + seed) as u8)
@@ -3634,10 +3615,10 @@ mod tests {
             }
         };
         let run = |encode: &dyn Fn(&<V as Platform>::CommandBuffer)| {
-            let cb = queue.command_buffer(ON).unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap().unwrap();
             encode(&cb);
-            cb.commit(ON).unwrap();
-            cb.wait_until_completed(ON).unwrap();
+            cb.commit().unwrap();
+            cb.wait_until_completed().unwrap();
         };
         // (pixel format, texel bytes, width, height): the whole, and two inside it, all at the
         // plane's first texel.
@@ -3678,13 +3659,12 @@ mod tests {
             let key = shape.key;
             let row = key.width * key.texel_bytes;
             let out = device
-                .new_buffer_of_length(ON, row * key.height, 0)
+                .new_buffer_of_length(row * key.height, 0)
                 .unwrap()
                 .unwrap();
             run(&|cb| {
-                let blit = cb.blit_encoder(ON).unwrap().unwrap();
+                let blit = cb.blit_encoder().unwrap().unwrap();
                 blit.encode(
-                    ON,
                     BlitCmd::CopyTextureToBuffer {
                         source_texture: Some(&shape.image),
                         source_slice: 0,
@@ -3700,7 +3680,7 @@ mod tests {
                 )
                 .unwrap()
                 .go_on();
-                blit.encode(ON, BlitCmd::EndEncoding).unwrap().go_on();
+                blit.encode(BlitCmd::EndEncoding).unwrap().go_on();
             });
             // SAFETY: the Shared buffer's bytes, which no command writes any more.
             let read = unsafe {
@@ -3718,13 +3698,13 @@ mod tests {
                 .collect()
         };
         let commit = |cb: <V as Platform>::CommandBuffer| {
-            cb.commit(ON).unwrap();
-            cb.wait_until_completed(ON).unwrap();
+            cb.commit().unwrap();
+            cb.wait_until_completed().unwrap();
         };
         // The whole takes `p`; the two inside it take zeros.
         let mut counts = ShapeCounts::default();
         store(&p);
-        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         assert!(
             fill::<V>(&cb, &buffer, &mut table, |s| s.id() == whole, &mut counts)
                 .unwrap()
@@ -3732,7 +3712,7 @@ mod tests {
         );
         commit(cb);
         store(&vec![0; LENGTH.to_usize()]);
-        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         assert!(
             fill::<V>(&cb, &buffer, &mut table, |s| s.id() != whole, &mut counts)
                 .unwrap()
@@ -3744,7 +3724,7 @@ mod tests {
             corner(&vec![0; LENGTH.to_usize()], 32, 8)
         );
 
-        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         let copied = copy_overlaps::<V>(
             &cb,
             &buffer,
@@ -3781,14 +3761,14 @@ mod tests {
 
         // The narrow one takes `q`, then gives the whole its two rows.
         store(&q);
-        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         assert!(
             fill::<V>(&cb, &buffer, &mut table, |s| s.id() == narrow, &mut counts)
                 .unwrap()
                 .recorded()
         );
         commit(cb);
-        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         assert!(
             copy_overlaps::<V>(
                 &cb,

@@ -4818,20 +4818,18 @@ mod tests {
             AttachmentDesc, ColorAttachmentDesc, FullRenderPipelineDesc, RenderPassDesc,
             TextureDesc,
         };
-        use crate::core::raise::OnFault;
 
         in_recording_child(
             "recorder::tests::on_vulkan_draw_batches_record_each_bind_and_draw",
             |streams| {
                 let run = || -> Result<(), &'static str> {
                     let (platform, device) = recording_device();
-                    let on = OnFault::Return;
                     let function = |bytes: &[u8], name| {
                         let Ok(Ok(Some(library))) = device.new_library(bytes) else {
                             return Err("no library");
                         };
                         library
-                            .new_function(on, name)
+                            .new_function(name)
                             .ok()
                             .flatten()
                             .ok_or("no function")
@@ -4855,11 +4853,10 @@ mod tests {
                     let Ok(Some(pipeline)) = device.new_render_pipeline_state_full(&desc) else {
                         return Err("no pipeline");
                     };
-                    let Ok(Some(buffer)) = device.new_buffer_of_length(on, 256, 0) else {
+                    let Ok(Some(buffer)) = device.new_buffer_of_length(256, 0) else {
                         return Err("no vertex buffer");
                     };
                     let Ok(Some(target)) = device.new_texture(
-                        on,
                         &platform.texture_descriptor(&TextureDesc {
                             pixel_format: 80,
                             width: 4,
@@ -4871,7 +4868,7 @@ mod tests {
                         return Err("no render target");
                     };
                     let queue = device.new_command_queue().ok_or("no queue")?;
-                    let Ok(Some(cb)) = queue.command_buffer(on) else {
+                    let Ok(Some(cb)) = queue.command_buffer() else {
                         return Err("no command buffer");
                     };
                     cb.names_work(&std::sync::Arc::new(WorkNames::new(1)));
@@ -4879,12 +4876,11 @@ mod tests {
                         load_action: 2,
                         ..AttachmentDesc::color(&target)
                     });
-                    let Ok(Some(encoder)) = cb.render_encoder(on, &pass) else {
+                    let Ok(Some(encoder)) = cb.render_encoder(&pass) else {
                         return Err("no render encoder");
                     };
                     assert_eq!(
                         encoder.encode(
-                            on,
                             RenderCmd::SetRenderPipelineState {
                                 pipeline_state: Some(&pipeline),
                             }
@@ -4900,11 +4896,11 @@ mod tests {
                     };
                     let run = [draw, VertexDraw { offset: 16, ..draw }].map(RunCmd::VertexDraw);
                     assert_eq!(
-                        encoder.encode_run(on, &run),
+                        encoder.encode_run(&run),
                         Ok(crate::core::platform::Encoded::RECORDED)
                     );
                     assert_eq!(
-                        encoder.encode(on, RenderCmd::EndEncoding),
+                        encoder.encode(RenderCmd::EndEncoding),
                         Ok(crate::core::platform::Encoded::RECORDED)
                     );
 
@@ -5018,7 +5014,6 @@ mod tests {
             |streams| {
                 use crate::core::platform::Platform as _;
                 use crate::core::platform::device::GpuDevice as _;
-                use crate::core::raise::OnFault;
                 let platform = crate::rt_platform::RtPlatform::new();
                 assert!(on(), "the child does not record");
                 let registry_id = platform
@@ -5029,7 +5024,7 @@ mod tests {
                 let device = platform
                     .open_device(registry_id)
                     .expect("the default device");
-                let buffer = (device.new_buffer_of_length(OnFault::Die, crate::os::PAGE, 0))
+                let buffer = (device.new_buffer_of_length(crate::os::PAGE, 0))
                     .unwrap()
                     .expect("a buffer");
                 let id = id_at(buffer.rec_ptr()).expect("the buffer's stream id");
@@ -5072,26 +5067,25 @@ mod tests {
         use crate::core::platform::device::GpuDevice as _;
         #[cfg(unix)]
         use crate::core::platform::resource::SurfaceHandle;
-        use crate::core::raise::OnFault;
-        let (on, len) = (OnFault::Return, crate::os::PAGE);
+        let len = crate::os::PAGE;
         let private = STORAGE_PRIVATE;
         let made = [
             (
                 "new_buffer_of_length",
-                device.new_buffer_of_length(on, len, private),
+                device.new_buffer_of_length(len, private),
             ),
             (
                 "new_scratch_buffer_of_length",
-                device.new_scratch_buffer_of_length(on, len, 0),
+                device.new_scratch_buffer_of_length(len, 0),
             ),
             (
                 "new_deferred_buffer_of_length",
-                device.new_deferred_buffer_of_length(on, len, private),
+                device.new_deferred_buffer_of_length(len, private),
             ),
         ];
         #[cfg(unix)]
         let exportable = |handle, deferred| {
-            device.new_exportable_buffer_of_length(on, len, private, None, handle, deferred)
+            device.new_exportable_buffer_of_length(len, private, None, handle, deferred)
         };
         #[cfg(unix)]
         let made: Vec<_> = made
@@ -5171,7 +5165,6 @@ mod tests {
                 use crate::core::platform::device::GpuDevice as _;
                 use crate::core::platform::types::{MtlOrigin, MtlSize};
                 use crate::core::platform::values::TextureDesc;
-                use crate::core::raise::OnFault;
                 const COPY: &str = "copyFromBuffer:sourceOffset:sourceBytesPerRow:\
                                     sourceBytesPerImage:sourceSize:toTexture:destinationSlice:\
                                     destinationLevel:destinationOrigin:";
@@ -5186,9 +5179,8 @@ mod tests {
                 let device = platform
                     .open_device(registry_id)
                     .expect("the default device");
-                let on = OnFault::Return;
                 let length = SIDE * SIDE * 4;
-                let cache = device.new_deferred_buffer_of_length(on, length, STORAGE_PRIVATE);
+                let cache = device.new_deferred_buffer_of_length(length, STORAGE_PRIVATE);
                 let cache = cache.expect("never a raise").expect("a deferred buffer");
                 let desc = TextureDesc {
                     pixel_format: 80, // BGRA8Unorm
@@ -5202,9 +5194,9 @@ mod tests {
                     .new_texture_for_views(&desc)
                     .expect("a shape's image");
                 let queue = device.new_command_queue().expect("a queue");
-                let made = queue.command_buffer(on).expect("never a raise");
+                let made = queue.command_buffer().expect("never a raise");
                 let made = made.expect("a command buffer");
-                let encoder = made.blit_encoder(on).expect("never a raise");
+                let encoder = made.blit_encoder().expect("never a raise");
                 let encoder = encoder.expect("a blit encoder");
                 let fill = BlitCmd::CopyBufferToTexture {
                     source_buffer: Some(&cache),
@@ -5219,15 +5211,15 @@ mod tests {
                     options: None,
                 };
                 assert_eq!(
-                    encoder.encode(on, fill),
+                    encoder.encode(fill),
                     Ok(crate::core::platform::Encoded::RECORDED)
                 );
                 assert_eq!(
-                    encoder.encode(on, BlitCmd::EndEncoding),
+                    encoder.encode(BlitCmd::EndEncoding),
                     Ok(crate::core::platform::Encoded::RECORDED)
                 );
-                assert_eq!(made.commit(on), Ok(()));
-                assert_eq!(made.wait_until_completed(on), Ok(()));
+                assert_eq!(made.commit(), Ok(()));
+                assert_eq!(made.wait_until_completed(), Ok(()));
                 let buffers = host_buffers::<crate::rt_platform::RtPlatform>(&device);
                 let (calls, _) = recorded(streams, |calls| {
                     calls.iter().any(|c| c.selector == COPY) && host_buffers_made(calls, &buffers)
@@ -5373,7 +5365,6 @@ mod tests {
                     SurfaceDesc, SurfaceHandle, SurfacePlaneDesc, Texture as _,
                 };
                 use crate::core::platform::types::{MtlOrigin, MtlSize};
-                use crate::core::raise::OnFault;
                 const VIEW: &str = "newTextureViewWithPixelFormat:";
                 let platform = crate::rt_platform::RtPlatform::new();
                 assert!(on(), "the child does not record");
@@ -5395,7 +5386,6 @@ mod tests {
                     rows_below: 0,
                 };
                 let planes = [plane(10, 64, 32), plane(30, 32, 16)];
-                let on = OnFault::Return;
                 let handles = [SurfaceHandle::Opaque, SurfaceHandle::DmaBuf];
                 let made = handles.into_iter().find_map(|handle| {
                     let desc = SurfaceDesc {
@@ -5404,7 +5394,7 @@ mod tests {
                         start_multiple: 256,
                         planes: &planes,
                     };
-                    (device.new_exported_surface(on, &desc)).expect("never a raise")
+                    (device.new_exported_surface(&desc)).expect("never a raise")
                 });
                 let Some(surface) = made else {
                     println!("the device exports no surface: none tested");
@@ -5415,11 +5405,11 @@ mod tests {
                     .map(|view| view.expect("a view of the plane"))
                     .collect();
                 let queue = device.new_command_queue().expect("a queue");
-                let out = device.new_buffer_of_length(on, 4096, 0);
+                let out = device.new_buffer_of_length(4096, 0);
                 let out = out.expect("never a raise").expect("a Shared buffer");
-                let made = queue.command_buffer(on).expect("never a raise");
+                let made = queue.command_buffer().expect("never a raise");
                 let made = made.expect("a command buffer");
-                let encoder = made.blit_encoder(on).expect("never a raise");
+                let encoder = made.blit_encoder().expect("never a raise");
                 let encoder = encoder.expect("a blit encoder");
                 for (plane, desc) in surface.planes.iter().zip(&planes) {
                     let cmd = BlitCmd::CopyTextureToBuffer {
@@ -5435,16 +5425,16 @@ mod tests {
                         options: None,
                     };
                     assert_eq!(
-                        encoder.encode(on, cmd),
+                        encoder.encode(cmd),
                         Ok(crate::core::platform::Encoded::RECORDED)
                     );
                 }
                 assert_eq!(
-                    encoder.encode(on, BlitCmd::EndEncoding),
+                    encoder.encode(BlitCmd::EndEncoding),
                     Ok(crate::core::platform::Encoded::RECORDED)
                 );
-                assert_eq!(made.commit(on), Ok(()));
-                assert_eq!(made.wait_until_completed(on), Ok(()));
+                assert_eq!(made.commit(), Ok(()));
+                assert_eq!(made.wait_until_completed(), Ok(()));
                 let is_copy = |c: &&Call| c.selector.starts_with("copyFromTexture:");
                 let copies = |calls: &[Call]| calls.iter().filter(is_copy).count();
                 let (calls, _) = recorded(streams, |calls| copies(calls) == planes.len());
@@ -5494,7 +5484,6 @@ mod tests {
                 use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _};
                 use crate::core::platform::device::GpuDevice as _;
                 use crate::core::platform::types::{MtlOrigin, MtlSize};
-                use crate::core::raise::OnFault;
                 use crate::rt_platform::swapchain::RtSwapchain;
                 use crate::swapchain::Acquired;
                 let platform = crate::rt_platform::RtPlatform::new();
@@ -5536,13 +5525,12 @@ mod tests {
                     .expect("an image in 100 takes");
                 let texture = swapchain.texture(frame).expect("the frame's drawable");
                 let drawable = texture.rec_ptr();
-                let on = OnFault::Return;
                 let queue = device.new_command_queue().expect("a queue");
-                let out = device.new_buffer_of_length(on, size.0 * size.1 * 4, 0);
+                let out = device.new_buffer_of_length(size.0 * size.1 * 4, 0);
                 let out = out.expect("never a raise").expect("a Shared buffer");
-                let made = queue.command_buffer(on).expect("never a raise");
+                let made = queue.command_buffer().expect("never a raise");
                 let made = made.expect("a command buffer");
-                let encoder = made.blit_encoder(on).expect("never a raise");
+                let encoder = made.blit_encoder().expect("never a raise");
                 let encoder = encoder.expect("a blit encoder");
                 let cmd = BlitCmd::CopyTextureToBuffer {
                     source_texture: Some(texture),
@@ -5557,20 +5545,20 @@ mod tests {
                     options: None,
                 };
                 assert_eq!(
-                    encoder.encode(on, cmd),
+                    encoder.encode(cmd),
                     Ok(crate::core::platform::Encoded::RECORDED)
                 );
                 assert_eq!(
-                    encoder.encode(on, BlitCmd::EndEncoding),
+                    encoder.encode(BlitCmd::EndEncoding),
                     Ok(crate::core::platform::Encoded::RECORDED)
                 );
                 assert!(swapchain.encode_ready(frame, &made));
-                assert_eq!(made.commit(on), Ok(()));
+                assert_eq!(made.commit(), Ok(()));
                 assert_eq!(
                     swapchain.present(frame, &made),
                     crate::swapchain::Present::Taken
                 );
-                assert_eq!(made.wait_until_completed(on), Ok(()));
+                assert_eq!(made.wait_until_completed(), Ok(()));
                 let is_copy = |c: &&Call| c.selector.starts_with("copyFromTexture:");
                 let (calls, _) = recorded(streams, |calls| calls.iter().any(|c| is_copy(&c)));
                 let id = id_at(drawable).expect("the drawable's stream id");
@@ -5645,13 +5633,12 @@ mod tests {
                     AttributeDesc, BufferLayoutDesc, ComputeFields, FullComputePipelineDesc,
                     StageInputDesc,
                 };
-                use crate::core::raise::OnFault;
                 const MADE: &str =
                     "newComputePipelineStateWithDescriptor:options:reflection:error:";
                 let (_platform, device) = recording_device();
                 let library = (device.new_library(STAGEIN)).unwrap().unwrap().unwrap();
                 let name = library.rt().functions().next().expect("a function").name;
-                let function = (library.new_function(OnFault::Return, name))
+                let function = (library.new_function(name))
                     .unwrap()
                     .unwrap();
                 let desc = FullComputePipelineDesc {
@@ -5744,14 +5731,13 @@ mod tests {
                 use crate::core::platform::values::{
                     ColorAttachmentDesc, FullRenderPipelineDesc, RenderFields, TessellationDesc,
                 };
-                use crate::core::raise::OnFault;
                 const MADE: &str = "newRenderPipelineStateWithDescriptor:error:";
                 const TESS: &[u8] = include_bytes!("../../../tests/shaders/render_tess.metallib");
                 const FRAG: &[u8] = include_bytes!("../../../tests/shaders/frag.metallib");
                 let (_platform, device) = recording_device();
                 let function = |bytes: &[u8], name: &str| {
                     let library = (device.new_library(bytes)).unwrap().unwrap().unwrap();
-                    let function = (library.new_function(OnFault::Return, name))
+                    let function = (library.new_function(name))
                         .unwrap()
                         .unwrap();
                     (library, function)
@@ -5866,14 +5852,13 @@ mod tests {
                 use crate::core::platform::values::{
                     ColorAttachmentDesc, FullRenderPipelineDesc, RenderFields,
                 };
-                use crate::core::raise::OnFault;
                 const MADE: &str = "newRenderPipelineStateWithDescriptor:error:";
                 const VERT: &[u8] = include_bytes!("../../../tests/shaders/vert.metallib");
                 const FRAG: &[u8] = include_bytes!("../../../tests/shaders/frag.metallib");
                 let (_platform, device) = recording_device();
                 let function = |bytes: &[u8], name: &str| {
                     let library = (device.new_library(bytes)).unwrap().unwrap().unwrap();
-                    let function = (library.new_function(OnFault::Return, name))
+                    let function = (library.new_function(name))
                         .unwrap()
                         .unwrap();
                     (library, function)
@@ -6028,7 +6013,6 @@ mod tests {
                 use crate::core::platform::HostRange;
                 use crate::core::platform::device::GpuDevice as _;
                 use crate::core::platform::values::{BufferDesc, OptionSet};
-                use crate::core::raise::OnFault;
                 use crate::os::PAGE;
                 let (_platform, device) = recording_device();
                 let two_copies = device.identity_caps().flags.has_unified_memory == Some(false);
@@ -6069,11 +6053,11 @@ mod tests {
                     .unwrap()
                     .expect("a Managed buffer over the pages");
                 let by_bytes =
-                    (device.new_buffer_over_host_memory(OnFault::Die, range(1), managed, None))
+                    (device.new_buffer_over_host_memory(range(1), managed, None))
                         .unwrap()
                         .expect("a Managed buffer over the pages");
                 let shared_bytes =
-                    (device.new_buffer_over_host_memory(OnFault::Die, range(2), shared, None))
+                    (device.new_buffer_over_host_memory(range(2), shared, None))
                         .unwrap()
                         .expect("a Shared buffer over the pages");
                 let (calls, blobs) = recorded(streams, |calls| {

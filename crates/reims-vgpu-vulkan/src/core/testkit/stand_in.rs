@@ -446,7 +446,6 @@ mod tests {
     use crate::core::platform::resource::Library;
     use crate::core::platform::types::{CommandBufferStatus, MtlSize, NsRange};
     use crate::core::platform::{Handle, ObjId, Platform};
-    use crate::core::raise::OnFault;
     use crate::core::testkit::guest_ram::RawRegion;
     use crate::core::testkit::objects::{BufferModel, Model};
     use crate::core::testkit::{CompleteOn, FakePlatform};
@@ -492,7 +491,7 @@ mod tests {
             .new_shader_library()
             .expect("no error")
             .expect("a library");
-        let function = (library.new_function(OnFault::Return, name))
+        let function = (library.new_function(name))
             .expect("no raise")
             .expect("a function");
         (d.new_compute_pipeline_state_for_function(Some(&function)))
@@ -510,11 +509,11 @@ mod tests {
         out: &FakeBuffer,
     ) -> ObjId {
         let cb = q
-            .command_buffer(OnFault::Return)
+            .command_buffer()
             .expect("no raise")
             .expect("a buffer");
         let compute = cb
-            .compute_encoder(OnFault::Return)
+            .compute_encoder()
             .expect("no raise")
             .expect("an encoder");
         let commands = [
@@ -536,10 +535,10 @@ mod tests {
             ComputeCmd::EndEncoding,
         ];
         for command in commands {
-            let encoded = compute.encode(OnFault::Return, command).expect("no raise");
+            let encoded = compute.encode(command).expect("no raise");
             assert!(encoded.recorded());
         }
-        cb.commit(OnFault::Return).expect("no raise");
+        cb.commit().expect("no raise");
         cb.id()
     }
 
@@ -563,7 +562,7 @@ mod tests {
         let d = p.device();
         let (doubles, other) = (pipeline_of(&d, "double"), pipeline_of(&d, "other"));
         let buffer = || {
-            (d.new_buffer_of_length(OnFault::Return, 64, 0))
+            (d.new_buffer_of_length(64, 0))
                 .expect("no raise")
                 .expect("a buffer")
         };
@@ -617,7 +616,7 @@ mod tests {
         });
         let d = p.device();
         let buffer = || {
-            (d.new_buffer_of_length(OnFault::Return, 64, 0))
+            (d.new_buffer_of_length(64, 0))
                 .expect("no raise")
                 .expect("a buffer")
         };
@@ -650,7 +649,6 @@ mod tests {
         p.world().give_dma_buf_memory(true);
         let d = p.device();
         let source = (d.new_exportable_buffer_of_length(
-            OnFault::Return,
             64,
             PRIVATE,
             Some(0),
@@ -671,7 +669,7 @@ mod tests {
         file.write_all_at(&bytes, 0)
             .expect("a write through the export");
         source.external_write_done().expect("no acquire refused");
-        let out = (d.new_buffer_of_length(OnFault::Return, 64, 0))
+        let out = (d.new_buffer_of_length(64, 0))
             .expect("no raise")
             .expect("a buffer");
         let q = d.new_command_queue().expect("a queue");
@@ -683,7 +681,7 @@ mod tests {
         let mut doubled = vec![2, 4, 6, 8, 10, 12];
         doubled.resize(16, 0);
         assert_eq!(words(&out), doubled, "the words the export wrote, doubled");
-        let made = (d.new_buffer_of_length(OnFault::Return, 64, PRIVATE))
+        let made = (d.new_buffer_of_length(64, PRIVATE))
             .expect("no raise")
             .expect("a buffer");
         assert!(
@@ -692,7 +690,6 @@ mod tests {
         );
         p.world().give_dma_buf_memory(false);
         let made = (d.new_exportable_buffer_of_length(
-            OnFault::Return,
             64,
             PRIVATE,
             Some(0),

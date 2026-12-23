@@ -56,7 +56,7 @@ use reims_vgpu_vulkan::core::platform::command::{
 };
 use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder};
 use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsErrorText};
-use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
+use reims_vgpu_vulkan::core::raise::RaiseResult;
 use reims_vgpu_vulkan::core::sync::Mutex;
 
 use super::cmdbuf::{InFlight, TAKE_IN_FLIGHT_MAX};
@@ -192,16 +192,14 @@ impl<P: Platform> GraphicsDecoder<P> {
         names: &Arc<WorkNames>,
         handler: CompletedHandler,
     ) -> RaiseResult<bool> {
-        let on = OnFault::Return;
-        let Some(cb) = queue.command_buffer(on)? else {
+        let Some(cb) = queue.command_buffer()? else {
             return Ok(false);
         };
         cb.names_work(names);
-        let Some(encoder) = cb.compute_encoder(on)? else {
+        let Some(encoder) = cb.compute_encoder()? else {
             return Ok(false);
         };
         let declared = encoder.encode(
-            on,
             ComputeCmd::UseResources {
                 resources: chunks,
                 usage: USAGE_READ,
@@ -209,12 +207,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         );
         // Ended whatever became of the declaration, as Metal asserts on an encoder released
         // without its end.
-        encoder.encode(on, ComputeCmd::EndEncoding)?.go_on();
+        encoder.encode(ComputeCmd::EndEncoding)?.go_on();
         if !declared?.recorded() {
             return Ok(false);
         }
-        cb.add_completion_seen_handler(on, handler)?;
-        cb.commit(on)?;
+        cb.add_completion_seen_handler(handler)?;
+        cb.commit()?;
         Ok(true)
     }
 }

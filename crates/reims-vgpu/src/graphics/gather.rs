@@ -46,7 +46,6 @@ use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::blit::BlitCmd;
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::types::{MtlSize, NsRange};
-use reims_vgpu_vulkan::core::raise::OnFault;
 use zerocopy::{Immutable, IntoBytes};
 
 use super::video_blit::{Unblitted, blits};
@@ -317,7 +316,7 @@ impl<P: Platform> Gatherer<P> {
             groups: plane.threadgroups(),
         });
         encode::<P>(&cb, &pipeline, arguments, &dispatches)?;
-        cb.commit(OnFault::Return)
+        cb.commit()
             .map_err(|raise| format!("its commit: {raise}"))?;
         Ok(cb)
     }

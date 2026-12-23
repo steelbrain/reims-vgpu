@@ -751,7 +751,6 @@ mod tests {
     use crate::core::platform::device::GpuDevice as _;
     use crate::core::platform::resource::{FunctionConstant, Library as _};
     use crate::core::platform::values::{AttributeDesc, BufferLayoutDesc};
-    use crate::core::raise::OnFault;
 
     /// `numbered_samplers.metal`'s functions, compiled by build.rs.
     const NUMBERED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/numbered_samplers.metallib"));
@@ -857,7 +856,6 @@ mod tests {
     fn libraries_and_compute_pipelines_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let on = OnFault::Return;
         let translation = RtRefusal::Translation.code();
         let metal = RtRefusal::Refused.code();
 
@@ -889,12 +887,12 @@ mod tests {
         }
         assert!(
             library
-                .new_function(on, "absent")
+                .new_function("absent")
                 .expect("never a raise")
                 .is_none()
         );
         let function = |name: &str| {
-            let made = library.new_function(on, name).expect("never a raise");
+            let made = library.new_function(name).expect("never a raise");
             made.expect("a function of the table")
         };
         let state = |f: &RtObj<RtFunction>| {
@@ -974,7 +972,7 @@ mod tests {
         let tgstatic = device.new_library(TGSTATIC).expect("never a raise");
         let tgstatic = tgstatic.expect("a metallib").expect("a library");
         let kernel = tgstatic
-            .new_function(on, "tg_static")
+            .new_function("tg_static")
             .expect("never a raise");
         let kernel = state(&kernel.expect("a function of the table"));
         assert_eq!(kernel.static_threadgroup_memory_length(), 256);
@@ -984,7 +982,7 @@ mod tests {
         let optional = device.new_library(OPTIONAL).expect("never a raise");
         let optional = optional.expect("a metallib").expect("a library");
         let plain = optional
-            .new_function(on, "optional_constant")
+            .new_function("optional_constant")
             .expect("never a raise");
         let plain = plain.expect("a function of the table");
         let before = counted(metal);
@@ -996,12 +994,12 @@ mod tests {
             data_type: 29,
             value: [5; FunctionConstant::MAX_BYTES],
         };
-        let made = optional.new_function_with_constants(on, "optional_constant", &[five]);
+        let made = optional.new_function_with_constants("optional_constant", &[five]);
         let specialized = made
             .expect("never a raise")
             .expect("a specialized function");
         assert!(state(&specialized).max_total_threads_per_threadgroup() > 0);
-        let made = optional.new_function_with_options(on, "optional_constant", &[], 0, Some("o"));
+        let made = optional.new_function_with_options("optional_constant", &[], 0, Some("o"));
         let named = made
             .expect("never a raise")
             .expect("a function made by a descriptor");
@@ -1013,9 +1011,9 @@ mod tests {
             data_type: 7,
             ..five
         };
-        let made = optional.new_function_with_constants(on, "optional_constant", &[unknown]);
+        let made = optional.new_function_with_constants("optional_constant", &[unknown]);
         assert!(made.expect("never a raise").is_none());
-        let made = optional.new_function_with_options(on, "optional_constant", &[], 0x100, None);
+        let made = optional.new_function_with_options("optional_constant", &[], 0x100, None);
         assert!(made.expect("never a raise").is_none());
         assert_eq!(counted(metal), before + 2);
     }
@@ -1032,11 +1030,10 @@ mod tests {
     fn dispatch_variants_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let on = OnFault::Return;
         let function = |metallib: &[u8], name: &str| {
             let library = device.new_library(metallib).expect("never a raise");
             let library = library.expect("a metallib").expect("a library");
-            let made = library.new_function(on, name).expect("never a raise");
+            let made = library.new_function(name).expect("never a raise");
             made.expect("a function of the table")
         };
         let state = |f: &RtObj<RtFunction>| {
@@ -1122,11 +1119,10 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let counters = device.rt().counters();
-        let on = OnFault::Return;
         let function = |metallib: &[u8], name: &str| {
             let library = device.new_library(metallib).expect("never a raise");
             let library = library.expect("a metallib").expect("a library");
-            let made = library.new_function(on, name).expect("never a raise");
+            let made = library.new_function(name).expect("never a raise");
             made.expect("a function of the table")
         };
         let state = |f: &RtObj<RtFunction>| {
@@ -1166,7 +1162,7 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let library = device.new_library(ADD).expect("never a raise");
         let library = library.expect("a metallib").expect("a library");
-        let kernel = library.new_function(OnFault::Return, "add_one");
+        let kernel = library.new_function("add_one");
         let kernel = kernel.expect("never a raise").expect("the kernel");
         let hash: String = (library.rt().content_hash().iter().take(8))
             .map(|b| format!("{b:02x}"))

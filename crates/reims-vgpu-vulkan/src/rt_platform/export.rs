@@ -297,7 +297,6 @@ mod tests {
     use crate::core::platform::Handle as _;
     use crate::core::platform::device::GpuDevice as _;
     use crate::core::platform::resource::{Buffer as _, GpuResource as _, SurfaceHandle};
-    use crate::core::raise::OnFault;
     use crate::rt_platform::RtPlatform;
 
     /// A byte the caller names lies on a multiple of 256 bytes: the buffer starts as far before
@@ -373,13 +372,11 @@ mod tests {
     fn exportable_buffers_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let on = OnFault::Return;
         let length = 3840 * 2160 * 3 / 2 + 32;
         let refusals = counted(EXPORT_REFUSED_CODE);
         let addressed = || device.rt().counters().metrics().exported_blocks_addressed;
         let before = addressed();
         let made = device.new_exportable_buffer_of_length(
-            on,
             length,
             0x20,
             Some(32),
@@ -426,7 +423,6 @@ mod tests {
         );
         assert_eq!(buffer.external_write_done(), Ok(()));
         let unaligned = device.new_exportable_buffer_of_length(
-            on,
             4096,
             0x20,
             None,
@@ -440,7 +436,7 @@ mod tests {
         assert_eq!(unaligned.fault_address(), None);
         assert_eq!(addressed() - before, 1, "no address of its block out");
 
-        let plain = (device.new_buffer_of_length(on, 4096, 0x20))
+        let plain = (device.new_buffer_of_length(4096, 0x20))
             .expect("never a raise")
             .expect("a Private buffer");
         assert!(plain.export_memory().is_err());
@@ -448,7 +444,7 @@ mod tests {
         assert_eq!(plain.fault_address(), Some(plain.gpu_address()));
         assert_eq!(plain.exported_block(), None);
         let shared =
-            device.new_exportable_buffer_of_length(on, 4096, 0, None, SurfaceHandle::Opaque, false);
+            device.new_exportable_buffer_of_length(4096, 0, None, SurfaceHandle::Opaque, false);
         assert!(shared.expect("never a raise").is_none());
         assert_eq!(counted(EXPORT_REFUSED_CODE), refusals);
         assert_ne!(buffer.id(), unaligned.id());
@@ -466,13 +462,11 @@ mod tests {
     fn dma_buf_buffers_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let on = OnFault::Return;
         let length = 3840 * 2160 * 3 / 2 + 32;
         let refusals = counted(EXPORT_REFUSED_CODE);
         let addressed = || device.rt().counters().metrics().exported_blocks_addressed;
         let before = addressed();
         let made = device.new_exportable_buffer_of_length(
-            on,
             length,
             0x20,
             Some(32),
@@ -506,7 +500,6 @@ mod tests {
         assert!(buffer.export_memory().is_err());
         assert_eq!(buffer.external_write_done(), Ok(()));
         let unaligned = device.new_exportable_buffer_of_length(
-            on,
             4096,
             0x20,
             None,
@@ -518,7 +511,7 @@ mod tests {
         assert_eq!(unaligned.fault_address(), None);
         assert_eq!(addressed() - before, 1, "no address of its block out");
         let shared =
-            device.new_exportable_buffer_of_length(on, 4096, 0, None, SurfaceHandle::DmaBuf, false);
+            device.new_exportable_buffer_of_length(4096, 0, None, SurfaceHandle::DmaBuf, false);
         assert!(shared.expect("never a raise").is_none());
         assert_eq!(counted(EXPORT_REFUSED_CODE), refusals);
     }
@@ -537,7 +530,6 @@ mod tests {
         use crate::core::platform::resource::MemoryFor;
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let on = OnFault::Return;
         let length = 3840 * 2160 * 3 / 2 + 32;
         for handle in [SurfaceHandle::Opaque, SurfaceHandle::DmaBuf] {
             let export = |buffer: &RtObj<RtBuffer>, as_handle: SurfaceHandle| match as_handle {
@@ -550,7 +542,7 @@ mod tests {
             };
             let refusals = counted(EXPORT_REFUSED_CODE);
             let made =
-                device.new_exportable_buffer_of_length(on, length, 0x20, Some(32), handle, true);
+                device.new_exportable_buffer_of_length(length, 0x20, Some(32), handle, true);
             let buffer = (made.expect("never a raise")).expect("a deferred buffer");
             assert_eq!((buffer.length(), buffer.storage_mode()), (length, 2));
             assert_eq!(buffer.resource_options(), 0x220);
@@ -596,15 +588,15 @@ mod tests {
             assert!(export(&buffer, other).is_err());
             assert_eq!(buffer.external_write_done(), Ok(()));
 
-            let used = device.new_exportable_buffer_of_length(on, 4096, 0x20, None, handle, true);
+            let used = device.new_exportable_buffer_of_length(4096, 0x20, None, handle, true);
             let used = (used.expect("never a raise")).expect("a deferred buffer");
             assert!(used.make_memory(MemoryFor::Command));
             assert!(used.memory_made());
             let exported = export(&used, handle).expect("an export of memory made by a use");
             assert!(exported.dedicated && exported.offset == 0);
 
-            let shared = device.new_exportable_buffer_of_length(on, 4096, 0, None, handle, true);
-            let eager = device.new_exportable_buffer_of_length(on, 4096, 0, None, handle, false);
+            let shared = device.new_exportable_buffer_of_length(4096, 0, None, handle, true);
+            let eager = device.new_exportable_buffer_of_length(4096, 0, None, handle, false);
             assert_eq!(
                 (shared.expect("never a raise").is_none()),
                 (eager.expect("never a raise").is_none()),

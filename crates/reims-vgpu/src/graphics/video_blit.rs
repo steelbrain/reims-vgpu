@@ -8,7 +8,6 @@
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
-use reims_vgpu_vulkan::core::raise::OnFault;
 
 #[cfg(any(target_os = "linux", windows, test))]
 use super::video_host::begin;
@@ -53,7 +52,7 @@ impl<P: Platform> Blits<'_, P> {
     /// Records `command`, which a refusal calls `step`.
     pub(crate) fn one(&self, step: &str, command: BlitCmd<'_, P>) -> Result<(), Unblitted> {
         let what = self.what;
-        match self.encoder.encode(OnFault::Return, command) {
+        match self.encoder.encode(command) {
             Ok(encoded) if encoded.recorded() => Ok(()),
             Ok(_) => Err(Unblitted::Refused(format!(
                 "{what}: {step}: refused by the platform"
@@ -75,7 +74,7 @@ pub(crate) fn encode_blits<P: Platform>(
     what: &str,
     record: impl FnOnce(&Blits<'_, P>) -> Result<(), Unblitted>,
 ) -> Result<(), Unblitted> {
-    let encoder = match cb.blit_encoder(OnFault::Return) {
+    let encoder = match cb.blit_encoder() {
         Ok(Some(encoder)) => encoder,
         Ok(None) => return Err(Unblitted::NoEncoder(format!("{what}: no blit encoder"))),
         Err(raise) => {
@@ -91,7 +90,7 @@ pub(crate) fn encode_blits<P: Platform>(
 
 /// Commits `cb`, whose work is `what`, and waits for it.
 pub(crate) fn finish<P: Platform>(cb: &P::CommandBuffer, what: &str) -> Result<(), Unblitted> {
-    (cb.commit(OnFault::Return))
+    (cb.commit())
         .map_err(|raise| Unblitted::Declined(format!("{what}: its commit: {raise}")))?;
     ended::<P>(cb, what).map_err(Unblitted::Failed)
 }

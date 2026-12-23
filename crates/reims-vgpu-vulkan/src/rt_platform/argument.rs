@@ -179,7 +179,6 @@ mod tests {
     use super::*;
     use crate::answer::counted;
     use crate::core::platform::resource::Library as _;
-    use crate::core::raise::OnFault;
 
     /// The kernels of `tests/shaders/argument_buffers.metal`.
     const ARGUMENT_BUFFERS: &[u8] =
@@ -293,7 +292,7 @@ mod tests {
         let library = super::super::library::new_library(ARGUMENT_BUFFERS).unwrap();
         let function = |name| {
             library
-                .new_function(OnFault::Return, name)
+                .new_function(name)
                 .unwrap()
                 .unwrap()
         };
@@ -383,20 +382,17 @@ mod tests {
             (578, false),
         ];
 
-        let on = OnFault::Return;
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
         let library = device.new_library(TEXEL_ARGS).expect("never a raise");
         let library = library.expect("a metallib").expect("a library");
-        let function = library
-            .new_function(on, "texel_args")
-            .expect("never a raise");
+        let function = (library.new_function("texel_args")).expect("never a raise");
         let function = function.expect("a function of the table");
         let state = device.new_compute_pipeline_state_for_function(Some(&function));
         let state = state.expect("a compute state").expect("a compute state");
         let shared = |length: u64| {
-            let made = device.new_buffer_of_length(on, length, 0);
+            let made = device.new_buffer_of_length(length, 0);
             made.expect("never a raise").expect("a Shared buffer")
         };
         let out_bytes = GRID * GRID * 3 * 16;
@@ -406,9 +402,9 @@ mod tests {
             let (held, out) = (shared(8), shared(out_bytes));
             // SAFETY: a Shared buffer's contents are mapped, 8 bytes long, and no work reads them.
             unsafe { (held.contents().as_ptr::<[u8; 8]>()).write(id.to_le_bytes()) };
-            let commands = queue.command_buffer(on).expect("never a raise");
+            let commands = queue.command_buffer().expect("never a raise");
             let commands = commands.expect("a command buffer");
-            let encoder = commands.compute_encoder(on).expect("never a raise");
+            let encoder = commands.compute_encoder().expect("never a raise");
             let encoder = encoder.expect("a compute encoder");
             let cmds = [
                 ComputeCmd::SetComputePipelineState {
@@ -430,12 +426,12 @@ mod tests {
                 ComputeCmd::EndEncoding,
             ];
             for cmd in cmds {
-                let encoded = encoder.encode(on, cmd);
+                let encoded = encoder.encode(cmd);
                 assert_eq!(encoded.map(Encoded::go_on), Ok(()));
             }
             drop(encoder);
-            assert_eq!(commands.commit(on), Ok(()));
-            assert_eq!(commands.wait_until_completed(on), Ok(()));
+            assert_eq!(commands.commit(), Ok(()));
+            assert_eq!(commands.wait_until_completed(), Ok(()));
             let mut bytes = vec![0u8; usize::try_from(out_bytes).expect("a length")];
             let from = out.contents().as_ptr::<u8>();
             // SAFETY: the buffer's contents are mapped, `out_bytes` long, and its work has ended.
@@ -463,7 +459,7 @@ mod tests {
                 resource_options: Some(0),
                 ..TextureDesc::default()
             });
-            let Ok(Some(texture)) = device.new_texture(on, &desc) else {
+            let Ok(Some(texture)) = device.new_texture(&desc) else {
                 continue; // a format the device makes no such texture of
             };
             let row = SIDE.div_ceil(width) * bytes;

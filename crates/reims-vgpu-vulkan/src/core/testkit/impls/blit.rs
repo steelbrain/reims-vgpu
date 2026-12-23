@@ -14,7 +14,7 @@ use super::resource::{level_extent, slice_count, texel_unit};
 use crate::core::platform::blit::*;
 use crate::core::platform::types::{MtlOrigin, MtlSize};
 use crate::core::platform::{Encoded, Handle as _, ObjId};
-use crate::core::raise::{OnFault, RaiseResult};
+use crate::core::raise::RaiseResult;
 use crate::core::testkit::script::Policy;
 
 impl Fk<kind::BlitEncoder> {
@@ -33,7 +33,7 @@ impl Fk<kind::BlitEncoder> {
 
 impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
     /// Each command is logged, then answered as the script says ([`Self::blit_act`]).
-    fn encode(&self, on: OnFault, cmd: BlitCmd<'_, FakePlatform>) -> RaiseResult<Encoded> {
+    fn encode(&self, cmd: BlitCmd<'_, FakePlatform>) -> RaiseResult<Encoded> {
         let sel = cmd.selector();
         // A copy or fill the Vulkan platform refuses for where it reaches is refused, once the
         // call is logged and its script answered.
@@ -181,7 +181,7 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
             ),
             BlitCmd::EndEncoding => {
                 // Ended whatever it answers, so its command buffer may make another encoder.
-                let encoded = self.blit_act(Policy::On(on), sel, vec![]);
+                let encoded = self.blit_act(Policy::Caught, sel, vec![]);
                 super::encoders::with_encoder(self, |m| m.ended = true);
                 encoded
             }

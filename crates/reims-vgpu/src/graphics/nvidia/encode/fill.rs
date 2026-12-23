@@ -408,14 +408,13 @@ impl<P: Platform> Drop for Filler<P> {
 #[cfg(test)]
 mod tests {
     use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
-    use reims_vgpu_vulkan::core::raise::OnFault;
     use reims_vgpu_vulkan::core::testkit::{Arg, FakePlatform};
 
     use super::*;
 
     /// A plane of `bytes_per_row` at `offset`, of rows of 100 bytes, in a buffer of the fake's.
     fn plane(p: &FakePlatform, offset: u64, bytes_per_row: u64) -> OutputPlane<FakePlatform> {
-        let buffer = (p.device().new_buffer_of_length(OnFault::Return, 1 << 16, 0))
+        let buffer = (p.device().new_buffer_of_length(1 << 16, 0))
             .ok()
             .flatten()
             .unwrap_or_else(|| unreachable!("the fake makes buffers"));
@@ -452,7 +451,7 @@ mod tests {
             .device()
             .new_command_queue()
             .expect("the fake makes queues");
-        let input = (p.device().new_buffer_of_length(OnFault::Return, 1 << 16, 0))
+        let input = (p.device().new_buffer_of_length(1 << 16, 0))
             .ok()
             .flatten()
             .expect("the fake makes buffers");
@@ -485,7 +484,7 @@ mod tests {
         let p = FakePlatform::new();
         p.world().set_auto_complete(Some(CompleteOn::Caller));
         let queue = (p.device().new_command_queue()).expect("the fake makes queues");
-        let input = (p.device().new_buffer_of_length(OnFault::Return, 1 << 16, 0))
+        let input = (p.device().new_buffer_of_length(1 << 16, 0))
             .ok()
             .flatten()
             .expect("the fake makes buffers");
@@ -496,7 +495,7 @@ mod tests {
                 height: 4,
                 ..TextureDesc::default()
             });
-            (p.device().new_texture(OnFault::Return, &made))
+            (p.device().new_texture(&made))
                 .ok()
                 .flatten()
                 .expect("the fake makes textures")

@@ -26,7 +26,6 @@ pub mod texture_contents;
 pub mod types;
 pub mod values;
 
-use crate::core::raise::OnFault;
 pub use crate::core::raise::Raise;
 pub use crate::core::raise::RaiseResult;
 pub use encoded::Encoded;
@@ -148,10 +147,8 @@ pub trait Platform: Sized + Send + Sync + 'static {
     /// guest-controlled counts it refuses (measured on macOS 26.7: `{0,0,0}` and `{~0,~0,0}` give
     /// nil, `{100000,100000,0}` an object); core checks it at both sites (returns "Failed to create
     /// layer descriptor", throws).
-    /// Reached both under a handler and with none: `on` says which this call is.
     fn new_rate_map_layer(
         &self,
-        on: OnFault,
         sample_count: MtlSize,
     ) -> RaiseResult<Option<Self::RateMapLayerDescriptor>>;
 

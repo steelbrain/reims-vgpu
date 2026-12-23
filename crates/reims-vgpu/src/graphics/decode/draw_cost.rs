@@ -72,7 +72,6 @@ use reims_vgpu_vulkan::core::platform::values::{
     AttachmentDesc, ColorAttachmentDesc, FullRenderPipelineDesc, RenderFields, RenderPassDesc,
     SamplerDesc, TextureDesc,
 };
-use reims_vgpu_vulkan::core::raise::OnFault;
 use zerocopy::IntoBytes;
 
 use super::cmdbuf::{GATHERS, Gathers};
@@ -774,7 +773,7 @@ pub(super) fn fixture<P: Platform>(d: &P::Device, name: &str) -> P::Function {
         .unwrap()
         .unwrap()
         .unwrap();
-    library.new_function(OnFault::Die, name).unwrap().unwrap()
+    library.new_function(name).unwrap().unwrap()
 }
 
 /// Makes `shape`'s upload chunks of kind `chunks` on `decoder` ([`Chunks`]).
@@ -868,7 +867,7 @@ impl<P: ApiPlatform> Bench<P> {
             usage: TARGET_USAGE,
             ..TextureDesc::default()
         });
-        let target = device.new_texture(OnFault::Die, &target).unwrap().unwrap();
+        let target = device.new_texture(&target).unwrap().unwrap();
         let vertex = fixture::<P>(&device, "render_vbuf");
         let colours = [
             fixture::<P>(&device, "render_fbuf"),
@@ -925,7 +924,7 @@ impl<P: ApiPlatform> Bench<P> {
             ..TextureDesc::default()
         });
         for n in 0..TEXTURES {
-            let texture = device.new_texture(OnFault::Die, &sampled).unwrap().unwrap();
+            let texture = device.new_texture(&sampled).unwrap().unwrap();
             let handle = ObjHandle::Texture(texture);
             decoder.insert(TEXTURE_ID + n, handle).unwrap();
         }
@@ -939,7 +938,7 @@ impl<P: ApiPlatform> Bench<P> {
             .chain(MESH_ID..MESH_ID + MESHES)
         {
             let buffer = device
-                .new_buffer_of_length(OnFault::Die, 4096, 0)
+                .new_buffer_of_length(4096, 0)
                 .unwrap()
                 .unwrap();
             let handle = ObjHandle::Buffer(buffer);
@@ -1116,7 +1115,6 @@ impl<P: ApiPlatform> Bench<P> {
     /// One repetition through the platform's core traits, on the decoder's objects: what the
     /// thread spent from the first command buffer's make to the last one's commit.
     fn through_platform(&self) -> Spent {
-        let o = OnFault::Die;
         let (queue, target) = self.queue_and_target();
         // Each command buffer's runs, a list a pass, made before the count starts.
         let bound = self.bound();
@@ -1128,23 +1126,23 @@ impl<P: ApiPlatform> Bench<P> {
         let spent = Spent::of(|| {
             let start = counts();
             for cb_sent in &sent {
-                let cb = queue.command_buffer(o).unwrap().unwrap();
+                let cb = queue.command_buffer().unwrap().unwrap();
                 for (p, pass_sent) in cb_sent.iter().enumerate() {
                     let e = cb
-                        .render_encoder(o, &Shape::pass(target, p))
+                        .render_encoder(&Shape::pass(target, p))
                         .unwrap()
                         .unwrap();
                     e.encoding(|| {
                         for run in pass_sent {
-                            e.encode_run(o, run).unwrap().go_on();
+                            e.encode_run(run).unwrap().go_on();
                         }
                     });
-                    e.encode(o, RenderCmd::EndEncoding).unwrap().go_on();
+                    e.encode(RenderCmd::EndEncoding).unwrap().go_on();
                 }
                 let tx = tx.clone();
-                cb.add_completed_handler(o, Box::new(move |_| tx.send(()).unwrap()))
+                cb.add_completed_handler(Box::new(move |_| tx.send(()).unwrap()))
                     .unwrap();
-                cb.commit(o).unwrap();
+                cb.commit().unwrap();
             }
             counts() - start
         });

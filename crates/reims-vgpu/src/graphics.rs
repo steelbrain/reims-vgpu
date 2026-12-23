@@ -140,7 +140,7 @@ use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlOrigin, M
 use reims_vgpu_vulkan::core::platform::values::TextureDesc;
 use reims_vgpu_vulkan::core::platform::{Handle, Platform};
 use reims_vgpu_vulkan::core::present_call;
-use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseId, RaiseResult};
+use reims_vgpu_vulkan::core::raise::{Raise, RaiseId, RaiseResult};
 use reims_vgpu_vulkan::core::rt::SerialQueue;
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::first_time;
@@ -3462,7 +3462,7 @@ impl<P: Platform> Presented<P> {
             resource_options: Some(COPY_STORAGE),
             ..TextureDesc::default()
         });
-        let made = refusing(|| device.new_texture(OnFault::Return, &descriptor));
+        let made = refusing(|| device.new_texture(&descriptor));
         let texture = made.unwrap_or_else(|raise| {
             log::debug!(
                 target: "reims_vgpu::graphics", kind:% = raise;
@@ -3519,10 +3519,10 @@ impl<P: Platform> Presented<P> {
         let target = Handle::clone_ref(&copy);
         let handed = Arc::new(Mutex::new(Some((copy, let_go, then))));
         let committed = refusing(|| {
-            let Some(cb) = queue.command_buffer(OnFault::Return)? else {
+            let Some(cb) = queue.command_buffer()? else {
                 return Ok(false);
             };
-            let Some(blit) = cb.blit_encoder(OnFault::Return)? else {
+            let Some(blit) = cb.blit_encoder()? else {
                 return Ok(false);
             };
             let copy = BlitCmd::CopyTextureRegion {
@@ -3537,14 +3537,13 @@ impl<P: Platform> Presented<P> {
                 destination_origin: MtlOrigin::new(0, 0, 0),
             };
             for command in [copy, BlitCmd::EndEncoding] {
-                if !blit.encode(OnFault::Return, command)?.recorded() {
+                if !blit.encode(command)?.recorded() {
                     return Ok(false);
                 }
             }
             let presented = Arc::clone(self);
             let finished = Arc::clone(&handed);
             cb.add_completed_handler(
-                OnFault::Return,
                 Box::new(move |info: CompletedInfo| {
                     let Some((copy, let_go, then)) = finished.lock().take() else {
                         return;
@@ -3563,7 +3562,7 @@ impl<P: Platform> Presented<P> {
             // The command buffer holds the two textures from its encode to its end: these go
             // before its commit, so no hold of this thread's outlives the release's answer.
             drop((source, target));
-            cb.commit(OnFault::Return)?;
+            cb.commit()?;
             Ok(true)
         });
         let why = match committed {
@@ -4044,7 +4043,7 @@ impl<P: Platform> DrawnPresents<P> {
                 answers.how = LetGo::Scheduled;
                 drop(answers);
             };
-            no_catch(command_buffer.add_scheduled_handler(OnFault::Die, Box::new(let_go)));
+            no_catch(command_buffer.add_scheduled_handler(Box::new(let_go)));
             None
         } else {
             held.then_some(answers)
@@ -4060,7 +4059,7 @@ impl<P: Platform> DrawnPresents<P> {
             }
             drop((answers, hold));
         });
-        no_catch(command_buffer.add_completed_handler(OnFault::Die, finished));
+        no_catch(command_buffer.add_completed_handler(finished));
     }
 }
 
@@ -8305,7 +8304,7 @@ fn reserve_guest_texture_ids<P: Platform>(platform: &P, device: &P::Device, chec
         ..TextureDesc::default()
     });
     let made: Vec<P::Texture> = (0..RESERVATION_CHECKS)
-        .filter_map(|_| refusing(|| device.new_texture(OnFault::Return, &descriptor)).ok()?)
+        .filter_map(|_| refusing(|| device.new_texture(&descriptor)).ok()?)
         .collect();
     if let Some(id) = made
         .iter()

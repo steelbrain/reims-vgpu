@@ -168,7 +168,6 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::raise::OnFault;
     use crate::core::raise::death::DeathSite;
     use crate::core::rt::thread::is_our_thread;
     use crate::core::rt::thread::test_threads::StdThreads;
@@ -247,7 +246,7 @@ mod tests {
             },
             move || {
                 queue.exec_async(|| {
-                    let _ = raise(OnFault::Die, "gpu_task", "x");
+                    raise("gpu_task", "x").fatal();
                 });
                 loop {
                     std::thread::park();

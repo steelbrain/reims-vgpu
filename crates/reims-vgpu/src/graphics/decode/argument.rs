@@ -562,9 +562,8 @@ mod tests {
         word: impl Fn(u32) -> u32,
     ) -> RtBuffer {
         use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
-        use reims_vgpu_vulkan::core::raise::OnFault;
         let buffer = device
-            .new_buffer_of_length(OnFault::Return, (words * 4).max(16) as u64, 0)
+            .new_buffer_of_length((words * 4).max(16) as u64, 0)
             .unwrap()
             .unwrap();
         let at = buffer.contents().as_ptr::<u32>();
@@ -602,14 +601,13 @@ mod tests {
         use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Library as _};
         use reims_vgpu_vulkan::core::platform::types::{MtlSize, NsRange};
         use reims_vgpu_vulkan::core::platform::values::ComputePassDesc;
-        use reims_vgpu_vulkan::core::raise::OnFault;
         let library = device
             .new_library(ARGUMENT_BUFFERS)
             .unwrap()
             .unwrap()
             .unwrap();
         let function = library
-            .new_function(OnFault::Return, kernel)
+            .new_function(kernel)
             .unwrap()
             .unwrap();
         let pipeline = device
@@ -619,7 +617,7 @@ mod tests {
         let out = words(device, threads as usize, |_| 0xdead_beef);
         let resources: Vec<_> = resident.iter().map(|r| Some(*r)).collect();
         let queue = device.new_command_queue().unwrap();
-        let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         let enc = cb
             .compute_encoder_for_pass(&ComputePassDesc::default())
             .unwrap()
@@ -646,10 +644,10 @@ mod tests {
             },
             ComputeCmd::EndEncoding,
         ] {
-            enc.encode(OnFault::Return, cmd).unwrap().go_on();
+            enc.encode(cmd).unwrap().go_on();
         }
-        cb.commit(OnFault::Return).unwrap();
-        cb.wait_until_completed(OnFault::Return).unwrap();
+        cb.commit().unwrap();
+        cb.wait_until_completed().unwrap();
         let at = out.contents().as_ptr::<u32>();
         // SAFETY: the GPU wrote the buffer's `threads` words, and is done.
         (0..threads as usize)
@@ -774,7 +772,6 @@ mod tests {
         use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Texture as _};
         use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlRegion, MtlSize};
         use reims_vgpu_vulkan::core::platform::values::TextureDesc;
-        use reims_vgpu_vulkan::core::raise::OnFault;
         let (platform, device, region, dec, reply) = on_vulkan();
         let m = query(
             RGFX_ARGUMENT_SOURCE_FUNCTION,
@@ -827,7 +824,7 @@ mod tests {
             height: 1,
             ..TextureDesc::default()
         });
-        let texture = device.new_texture(OnFault::Return, &desc).unwrap().unwrap();
+        let texture = device.new_texture(&desc).unwrap().unwrap();
         texture
             .replace_region(
                 MtlRegion {

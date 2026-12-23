@@ -1594,7 +1594,6 @@ mod tests {
     use crate::core::platform::device::GpuDevice as _;
     use crate::core::platform::resource::Buffer as _;
     use crate::core::platform::types::CommandBufferStatus;
-    use crate::core::raise::OnFault;
     use crate::rt_platform::RtPlatform;
     use crate::rt_platform::unbuilt::RtRefusal;
 
@@ -1671,7 +1670,6 @@ mod tests {
         // SAFETY: the surface is live, of the device's instance, and the swapchain's alone.
         let made = unsafe { RtSwapchain::new(&device, surface) };
         let mut swapchain = made.expect("a swapchain over the headless surface");
-        let on = OnFault::Return;
         let queue = device.new_command_queue().expect("a command queue");
         let sizes = [(64, 48), (64, 48), (64, 48), (80, 40), (80, 40)];
         for (n, (width, height)) in sizes.into_iter().enumerate() {
@@ -1680,9 +1678,9 @@ mod tests {
             assert_eq!(swapchain.extent(), Some(size), "frame {n}");
             let texture = swapchain.texture(frame).expect("the frame's drawable");
             let length = size.0 * size.1 * 4;
-            let buffer = device.new_buffer_of_length(on, length, 0);
+            let buffer = device.new_buffer_of_length(length, 0);
             let buffer = buffer.expect("never a raise").expect("a Shared buffer");
-            let made = queue.command_buffer(on).expect("never a raise");
+            let made = queue.command_buffer().expect("never a raise");
             let made = made.expect("a command buffer");
             let mut pass = rt::RenderPassDescriptor::default();
             let attachment = &mut pass.color_attachments[0];
@@ -1713,11 +1711,11 @@ mod tests {
             copied.expect("a copy out of the drawable");
             blit.end_encoding();
             assert!(swapchain.encode_ready(frame, &made), "frame {n}");
-            assert_eq!(made.commit(on), Ok(()));
+            assert_eq!(made.commit(), Ok(()));
             assert_eq!(present_call::made_and_returned(), n > 0, "frame {n}");
             assert_eq!(swapchain.present(frame, &made), Present::Taken, "frame {n}");
             assert!(present_call::made_and_returned(), "frame {n}");
-            assert_eq!(made.wait_until_completed(on), Ok(()));
+            assert_eq!(made.wait_until_completed(), Ok(()));
             assert_eq!(made.status(), CommandBufferStatus::COMPLETED, "frame {n}");
             let at: HostPtr = buffer.contents();
             let length = usize::try_from(length).expect("a small frame");
@@ -1767,11 +1765,10 @@ mod tests {
         // SAFETY: the surface is live, of the device's instance, and the swapchain's alone.
         let made = unsafe { RtSwapchain::new(&device, surface) };
         let mut swapchain = made.expect("a swapchain over the headless surface");
-        let on = OnFault::Return;
         let queue = device.new_command_queue().expect("a command queue");
         let frame = take(&mut swapchain, (64, 48));
         let texture = swapchain.texture(frame).expect("the frame's drawable");
-        let made = queue.command_buffer(on).expect("never a raise");
+        let made = queue.command_buffer().expect("never a raise");
         let made = made.expect("a command buffer");
         let mut pass = rt::RenderPassDescriptor::default();
         let attachment = &mut pass.color_attachments[0];
@@ -1780,9 +1777,9 @@ mod tests {
         let clear = made.rt().render_command_encoder(&pass);
         clear.expect("a clear of the drawable").end_encoding();
         assert!(swapchain.encode_ready(frame, &made));
-        assert_eq!(made.commit(on), Ok(()));
+        assert_eq!(made.commit(), Ok(()));
         assert_eq!(swapchain.present(frame, &made), Present::Taken);
-        assert_eq!(made.wait_until_completed(on), Ok(()));
+        assert_eq!(made.wait_until_completed(), Ok(()));
         drop(swapchain);
         trace::flush_before_death();
         let text = std::fs::read_to_string(&path).unwrap();
@@ -1837,13 +1834,12 @@ mod tests {
         // SAFETY: the surface is live, of the device's instance, and the swapchain's alone.
         let made = unsafe { RtSwapchain::new(&device, surface) };
         let mut swapchain = made.expect("a swapchain over the headless surface");
-        let on = OnFault::Return;
         let queue = device.new_command_queue().expect("a command queue");
         window_times::count();
         let _ = window_times::take();
         let frame = take(&mut swapchain, (64, 48));
         let texture = swapchain.texture(frame).expect("the frame's drawable");
-        let made = queue.command_buffer(on).expect("never a raise");
+        let made = queue.command_buffer().expect("never a raise");
         let made = made.expect("a command buffer");
         let mut pass = rt::RenderPassDescriptor::default();
         let attachment = &mut pass.color_attachments[0];
@@ -1857,10 +1853,10 @@ mod tests {
             window_times::frame_ran(info.gpu_times_ns);
             let _ = ran.send(());
         });
-        assert_eq!(made.add_completed_handler(on, handler), Ok(()));
-        assert_eq!(made.commit(on), Ok(()));
+        assert_eq!(made.add_completed_handler(handler), Ok(()));
+        assert_eq!(made.commit(), Ok(()));
         assert_eq!(swapchain.present(frame, &made), Present::Taken);
-        assert_eq!(made.wait_until_completed(on), Ok(()));
+        assert_eq!(made.wait_until_completed(), Ok(()));
         let waited = done.recv_timeout(std::time::Duration::from_secs(10));
         waited.expect("the frame's completed handler ran");
         drop(swapchain);
@@ -1905,13 +1901,12 @@ mod tests {
         // SAFETY: the surface is live, of the device's instance, and the swapchain's alone.
         let made = unsafe { RtSwapchain::new(&device, surface) };
         let mut swapchain = made.expect("a swapchain over the headless surface");
-        let on = OnFault::Return;
         let queue = device.new_command_queue().expect("a command queue");
-        let buffer = device.new_buffer_of_length(on, FILL, PRIVATE);
+        let buffer = device.new_buffer_of_length(FILL, PRIVATE);
         let buffer = buffer.expect("never a raise").expect("a Private buffer");
         // `count` fills of the buffer in a command buffer, committed.
         let fills = |count: u64| {
-            let work = queue.command_buffer(on).expect("never a raise");
+            let work = queue.command_buffer().expect("never a raise");
             let work = work.expect("a command buffer");
             let mut blit = work.rt().blit_command_encoder().expect("a blit encoder");
             for n in 0..count {
@@ -1920,13 +1915,13 @@ mod tests {
                     .expect("a fill");
             }
             blit.end_encoding();
-            assert_eq!(work.commit(on), Ok(()));
+            assert_eq!(work.commit(), Ok(()));
             work
         };
         // Work for about 200 ms on the GPU at hand, sized from 16 fills timed first.
         let t0 = std::time::Instant::now();
         let timed = fills(16);
-        assert_eq!(timed.wait_until_completed(on), Ok(()));
+        assert_eq!(timed.wait_until_completed(), Ok(()));
         let per_fill = t0.elapsed().as_secs_f64() / 16.0;
         let count = (0.2 / per_fill.max(1e-6)).clamp(64.0, 16384.0) as u64;
         let submissions = || device.rt().counters().metrics().submissions;
@@ -1962,7 +1957,7 @@ mod tests {
             (idle, probe.join().expect("the probe ended"))
         });
         drop(swapchain);
-        assert_eq!(work.wait_until_completed(on), Ok(()));
+        assert_eq!(work.wait_until_completed(), Ok(()));
         assert_eq!(work.status(), CommandBufferStatus::COMPLETED);
         assert!(
             idle >= std::time::Duration::from_millis(40),
@@ -1982,10 +1977,9 @@ mod tests {
         swapchain: &RtSwapchain,
         frame: Frame,
     ) -> RtObj<RtCommandBuffer> {
-        let on = OnFault::Return;
         let queue = device.new_command_queue().expect("a command queue");
         let texture = swapchain.texture(frame).expect("the frame's drawable");
-        let made = queue.command_buffer(on).expect("never a raise");
+        let made = queue.command_buffer().expect("never a raise");
         let made = made.expect("a command buffer");
         let mut pass = rt::RenderPassDescriptor::default();
         pass.color_attachments[0].texture = Some(texture.rt().clone());
@@ -1993,8 +1987,8 @@ mod tests {
         let clear = made.rt().render_command_encoder(&pass);
         clear.expect("a clear of the drawable").end_encoding();
         assert!(swapchain.encode_ready(frame, &made));
-        assert_eq!(made.commit(on), Ok(()));
-        assert_eq!(made.wait_until_completed(on), Ok(()));
+        assert_eq!(made.commit(), Ok(()));
+        assert_eq!(made.wait_until_completed(), Ok(()));
         made
     }
 
@@ -2063,12 +2057,11 @@ mod tests {
             "{counted:?}"
         );
         // rt ends the device's work.
-        let on = OnFault::Return;
         let queue = device.new_command_queue().expect("a command queue");
-        let late = queue.command_buffer(on).expect("never a raise");
+        let late = queue.command_buffer().expect("never a raise");
         let late = late.expect("a command buffer");
-        assert_eq!(late.commit(on), Ok(()));
-        assert_eq!(late.wait_until_completed(on), Ok(()));
+        assert_eq!(late.commit(), Ok(()));
+        assert_eq!(late.wait_until_completed(), Ok(()));
         assert_eq!(
             late.rt().error(),
             Some(rt::CommandBufferError::DeviceLost { in_flight: false }),
@@ -2143,9 +2136,8 @@ mod tests {
         early: &Early,
     ) -> RtObj<RtCommandBuffer> {
         let texture = (swapchain.early_texture(early)).expect("the frame's drawable");
-        let on = OnFault::Return;
         let queue = device.new_command_queue().expect("a command queue");
-        let made = queue.command_buffer(on).expect("never a raise");
+        let made = queue.command_buffer().expect("never a raise");
         let made = made.expect("a command buffer");
         let mut pass = rt::RenderPassDescriptor::default();
         let attachment = &mut pass.color_attachments[0];
@@ -2166,7 +2158,6 @@ mod tests {
             return;
         };
         let size = (64, 48);
-        let on = OnFault::Return;
         let present = |swapchain: &mut RtSwapchain, early, made: &RtObj<RtCommandBuffer>| {
             let frame = match swapchain.wait_ready(early) {
                 Acquired::Image(frame) => frame,
@@ -2175,9 +2166,9 @@ mod tests {
             assert_eq!(swapchain.pending, None);
             assert_eq!(swapchain.held, Some(frame.index()));
             assert!(swapchain.encode_ready(frame, made));
-            assert_eq!(made.commit(on), Ok(()));
+            assert_eq!(made.commit(), Ok(()));
             assert_eq!(swapchain.present(frame, made), Present::Taken);
-            assert_eq!(made.wait_until_completed(on), Ok(()));
+            assert_eq!(made.wait_until_completed(), Ok(()));
         };
         let early = awaited(&mut swapchain, size);
         let made = cleared(&device, &swapchain, &early);

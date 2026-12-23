@@ -1331,11 +1331,10 @@ mod tests {
     fn the_counts_tell_live_textures_and_buffers_apart_from_the_kept() {
         use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
         use reims_vgpu_vulkan::core::platform::values::TextureDesc;
-        use reims_vgpu_vulkan::core::raise::OnFault;
         let p = FakePlatform::new();
         let device = p.device();
         let buffer = || {
-            let made = device.new_buffer_of_length(OnFault::Die, 64, 0);
+            let made = device.new_buffer_of_length(64, 0);
             ObjHandle::Buffer(made.unwrap().unwrap())
         };
         let desc = p.texture_descriptor(&TextureDesc {
@@ -1344,7 +1343,7 @@ mod tests {
             ..TextureDesc::default()
         });
         let texture = || {
-            let made = device.new_texture(OnFault::Die, &desc);
+            let made = device.new_texture(&desc);
             ObjHandle::Texture(made.unwrap().unwrap())
         };
         let ctx = Arc::new(Context::<FakePlatform>::new(1));

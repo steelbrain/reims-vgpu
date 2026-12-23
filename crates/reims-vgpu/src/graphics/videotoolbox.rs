@@ -59,7 +59,6 @@ use reims_vgpu_vulkan::core::platform::blit::BlitCmd;
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::{Handle as _, HostRange, Platform};
-use reims_vgpu_vulkan::core::raise::OnFault;
 
 use super::decode::{GraphicsVideo, GraphicsVideoSession, GuestDecoder, GuestEncoder, GuestOutput};
 use super::video_blit::{Unblitted, encode_blits};
@@ -656,7 +655,6 @@ impl<P: Platform> Imports<P> {
             // the platform runs it, once the buffer has gone.
             let bytes = unsafe { HostRange::new(HostPtr::from_ptr(base.as_ptr()), length as u64) };
             let made = device.new_buffer_over_host_memory(
-                OnFault::Return,
                 bytes,
                 0,
                 Some(Box::new(move || drop(hold))),
@@ -721,7 +719,7 @@ fn gpu_copy<P: Platform>(
         }
         Ok(())
     })?;
-    (cb.commit(OnFault::Return)).map_err(|raise| declined(format!("its commit: {raise}")))?;
+    (cb.commit()).map_err(|raise| declined(format!("its commit: {raise}")))?;
     let delay = reims_vgpu_video::video_delay::at(reims_vgpu_video::video_delay::Point::WriteWait);
     let done = ended::<P>(&cb, WHAT);
     delay.wait();

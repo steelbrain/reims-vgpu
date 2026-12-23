@@ -220,7 +220,7 @@ use reims_vgpu_vulkan::core::platform::values::{
     AttachmentDesc, PagesAccess, RenderPassDesc, TextureDesc,
 };
 use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
-use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult, refusals};
+use reims_vgpu_vulkan::core::raise::{RaiseResult, refusals};
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::core::trace;
 use reims_vgpu_vulkan::os::OsVm;
@@ -430,7 +430,7 @@ impl<E> Drop for Open<E> {
 
 /// A render encoder's end.
 fn end_render<P: Platform>(encoder: &P::RenderEncoder) -> RaiseResult<()> {
-    (encoder.encode(OnFault::Die, RenderCmd::EndEncoding)).map(Encoded::go_on)
+    (encoder.encode(RenderCmd::EndEncoding)).map(Encoded::go_on)
 }
 
 /// Folds `encoded`, the platform's answer to a pass or a command of a draw, into `recorded`, the
@@ -455,7 +455,7 @@ fn frame_refused<T>() -> Option<T> {
 
 /// A blit encoder's end.
 pub(super) fn end_blit<P: Platform>(encoder: &P::BlitEncoder) -> RaiseResult<()> {
-    (encoder.encode(OnFault::Die, BlitCmd::EndEncoding)).map(Encoded::go_on)
+    (encoder.encode(BlitCmd::EndEncoding)).map(Encoded::go_on)
 }
 
 /// How long a draw goes without asking again for what the platform refused it (the module doc, "A
@@ -1043,7 +1043,6 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             ..TextureDesc::default()
         });
         let made = no_catch(buffer.new_texture(
-            OnFault::Die,
             &descriptor,
             offset,
             u64::from(scanout.stride),
@@ -1088,7 +1087,6 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         };
         let buffer = Kind::Scanout.making(|| {
             no_catch(self.device.new_buffer_over_host_memory(
-                OnFault::Die,
                 bytes,
                 IMPORT_OPTIONS,
                 Some(Box::new(move || drop(keep))),
@@ -1260,7 +1258,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             Some(shown) => shown,
             None if overlay.is_some() => {
                 // Nothing of the display's: the overlay over black (the module doc).
-                let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
+                let command_buffer = no_catch(self.queue.command_buffer())?;
                 fold(&mut recorded, self.clear(&command_buffer, texture));
                 (command_buffer, None)
             }
@@ -1331,18 +1329,17 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             not_read("the row is too long");
             return;
         };
-        let Some(buffer) = no_catch(self.device.new_buffer_of_length(OnFault::Die, length, 0))
+        let Some(buffer) = no_catch(self.device.new_buffer_of_length(length, 0))
         else {
             not_read("the platform refused its buffer");
             return;
         };
-        let Some(blit) = no_catch(command_buffer.blit_encoder(OnFault::Die)) else {
+        let Some(blit) = no_catch(command_buffer.blit_encoder()) else {
             not_read("the platform refused its encoder");
             return;
         };
         let blit = Open::new(blit, end_blit::<P>);
         let copied = no_catch(blit.get().encode(
-            OnFault::Die,
             BlitCmd::CopyTextureToBuffer {
                 source_texture: Some(texture),
                 source_slice: 0,
@@ -1380,7 +1377,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             let pixels = unsafe { std::slice::from_raw_parts(contents, bytes) };
             log::debug!(target: SHOWN_PIXELS, "{head}: middle {}", row_classes(pixels));
         };
-        no_catch(command_buffer.add_completed_handler(OnFault::Die, Box::new(read)));
+        no_catch(command_buffer.add_completed_handler(Box::new(read)));
     }
 
     /// The guest's `cursor` drawn into `texture` over the frame `command_buffer` drew there at
@@ -1495,7 +1492,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             },
             RenderCmd::primitives(TRIANGLE_STRIP, 0, 4),
         ] {
-            fold(recorded, no_catch(encoder.get().encode(OnFault::Die, cmd)));
+            fold(recorded, no_catch(encoder.get().encode(cmd)));
         }
         encoder.end();
     }
@@ -1543,7 +1540,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         self.forget_if_recovered();
         if self.shown.asleep() {
             // The display's panel is off: black, whatever the guest shows.
-            let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
+            let command_buffer = no_catch(self.queue.command_buffer())?;
             fold(recorded, self.clear(&command_buffer, texture));
             return Some((command_buffer, None));
         }
@@ -1571,7 +1568,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         }
         if self.shown.black_undriven && self.shown.scanout.lock().is_none() {
             // A display the guest does not drive: black (the module doc).
-            let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
+            let command_buffer = no_catch(self.queue.command_buffer())?;
             fold(recorded, self.clear(&command_buffer, texture));
             return Some((command_buffer, None));
         }
@@ -1600,7 +1597,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         place: ImagePlace,
         recorded: &mut Encoded,
     ) -> Option<P::CommandBuffer> {
-        let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
+        let command_buffer = no_catch(self.queue.command_buffer())?;
         let (width, height) = (texture.width(), texture.height());
         let (x, y) = (place.region.x.min(width), place.region.y.min(height));
         let place = ImagePlace {
@@ -1695,7 +1692,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     /// A shared buffer holding `bytes`; `None` where the platform refuses it.
     fn buffer_of(&self, bytes: &[u8]) -> Option<P::Buffer> {
         let length = u64::try_from(bytes.len()).ok()?;
-        let buffer = no_catch(self.device.new_buffer_of_length(OnFault::Die, length, 0))?;
+        let buffer = no_catch(self.device.new_buffer_of_length(length, 0))?;
         let contents: *mut u8 = buffer.contents().as_ptr();
         if contents.is_null() {
             return None;
@@ -1780,7 +1777,6 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         }
         encoded?;
         no_catch(command_buffer.add_completed_handler(
-            OnFault::Die,
             Box::new(move |info| {
                 if info.status == CommandBufferStatus::COMPLETED {
                     drawn.store(true, Ordering::Release);
@@ -1829,7 +1825,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             resource_options: options,
             ..TextureDesc::default()
         });
-        no_catch(self.device.new_texture(OnFault::Die, &descriptor))
+        no_catch(self.device.new_texture(&descriptor))
     }
 
     /// The ramp a table of a surface of pixel format `format` is drawn from: a texture of that
@@ -1972,7 +1968,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             ];
             let draw = RenderCmd::primitives(TRIANGLE_STRIP, 0, 4);
             for cmd in head.into_iter().chain(strip.binds).chain([draw]) {
-                fold(recorded, no_catch(encoder.get().encode(OnFault::Die, cmd)));
+                fold(recorded, no_catch(encoder.get().encode(cmd)));
             }
         }
         encoder.end();
@@ -1991,7 +1987,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             load_action,
             ..AttachmentDesc::color(texture)
         });
-        no_catch(command_buffer.render_encoder(OnFault::Die, &pass))
+        no_catch(command_buffer.render_encoder(&pass))
     }
 
     /// The converter, made at its first use; `None` where the platform refuses its library, a
@@ -2001,7 +1997,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             || self.now(),
             || {
                 let library = self.device.new_shader_library().ok().flatten()?;
-                let function = |name| no_catch(library.new_function(OnFault::Die, name));
+                let function = |name| no_catch(library.new_function(name));
                 let [frame, color, table] = FRAGMENTS;
                 let buffer = |floats: &[f32]| {
                     let bytes: Vec<u8> = floats.iter().flat_map(|f| f.to_le_bytes()).collect();
@@ -2022,7 +2018,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     /// draw; refused where the platform refuses the pass.
     fn clear(&self, command_buffer: &P::CommandBuffer, texture: &P::Texture) -> Encoded {
         match self.open_pass(command_buffer, texture, LOAD_ACTION_CLEAR) {
-            Some(encoder) => no_catch(encoder.encode(OnFault::Die, RenderCmd::EndEncoding)),
+            Some(encoder) => no_catch(encoder.encode(RenderCmd::EndEncoding)),
             None => Encoded::REFUSED,
         }
     }
@@ -2298,7 +2294,7 @@ mod tests {
             let (command_buffer, presents) = draw.encode(&drawable, WHOLE, None, None).unwrap();
             assert_eq!(hold.strong_count(), 2, "the draw holds the surface");
             presents.after(&command_buffer);
-            no_catch(command_buffer.commit(OnFault::Die));
+            no_catch(command_buffer.commit());
             assert_eq!(committed(&platform, 1), [command_buffer.id()]);
             assert_eq!(
                 hold.strong_count(),
@@ -2334,7 +2330,7 @@ mod tests {
         *presented.texture.lock() = Some(surface);
         let (command_buffer, presents) = draw.encode(&drawable, WHOLE, None, None).unwrap();
         presents.after(&command_buffer);
-        no_catch(command_buffer.commit(OnFault::Die));
+        no_catch(command_buffer.commit());
         assert_eq!(committed(&platform, 1), [command_buffer.id()]);
         drop(presented.swap(0, None));
         assert!(presented.holds.holds(0x4000), "the draw still runs");
@@ -2502,7 +2498,7 @@ mod tests {
                 unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), contents, 64) };
             }
             presents.after(&command_buffer);
-            no_catch(command_buffer.commit(OnFault::Die));
+            no_catch(command_buffer.commit());
             assert!(platform.world().complete(
                 command_buffer.id(),
                 status,
@@ -2862,7 +2858,7 @@ mod tests {
         let (command_buffer, presents) = drawn.expect("the same display");
         assert_eq!(presents.latest().0, Some(0));
         presents.after(&command_buffer);
-        command_buffer.commit(OnFault::Die).unwrap();
+        command_buffer.commit().unwrap();
 
         // A present, as `Presented::show` makes it: the texture, the count, then its number.
         let mark = log.mark();
@@ -2979,7 +2975,7 @@ mod tests {
         let (command_buffer, presents) =
             (draw.encode(&drawable, WHOLE, Some(&cursor), None)).expect("a draw");
         presents.after(&command_buffer);
-        command_buffer.commit(OnFault::Die).unwrap();
+        command_buffer.commit().unwrap();
         let sels = log.sels_since(mark);
         assert_eq!(
             sels.iter().filter(|s| **s == DRAW).count(),
@@ -3060,7 +3056,7 @@ mod tests {
             ..TextureDesc::default()
         });
         let target = (platform.metal_device(None).unwrap())
-            .new_texture(OnFault::Die, &descriptor)
+            .new_texture(&descriptor)
             .unwrap()
             .unwrap();
         let image = PixelRect {
@@ -3070,8 +3066,8 @@ mod tests {
             height: u64::from(height),
         };
         let (command_buffer, presents) = draw.encode(&target, image, Some(&cursor), None).unwrap();
-        command_buffer.commit(OnFault::Die).unwrap();
-        command_buffer.wait_until_completed(OnFault::Die).unwrap();
+        command_buffer.commit().unwrap();
+        command_buffer.wait_until_completed().unwrap();
         drop(presents);
         let mut bytes = vec![0; (width * height * 4) as usize];
         platform.read_pixels(&target, &mut bytes, (width * 4) as usize);
@@ -3119,7 +3115,7 @@ mod tests {
             ..TextureDesc::default()
         });
         draw.device
-            .new_texture(OnFault::Die, &descriptor)
+            .new_texture(&descriptor)
             .unwrap()
             .unwrap()
     }
@@ -3135,7 +3131,7 @@ mod tests {
             ..TextureDesc::default()
         });
         draw.device
-            .new_texture(OnFault::Die, &descriptor)
+            .new_texture(&descriptor)
             .unwrap()
             .unwrap()
     }
@@ -3224,7 +3220,7 @@ mod tests {
             let (command_buffer, presents) =
                 draw.encode(&drawable, region, None, None).expect("a draw");
             presents.after(&command_buffer);
-            command_buffer.commit(OnFault::Die).unwrap();
+            command_buffer.commit().unwrap();
             let sels = log.sels_since(mark);
             assert_eq!(sels.iter().filter(|s| **s == at).count(), 1, "{sels:?}");
             assert!(sels.contains(&"commit"));
@@ -3300,7 +3296,7 @@ mod tests {
             let (command_buffer, presents) =
                 draw.encode(&drawable, region, None, None).expect("a draw");
             presents.after(&command_buffer);
-            command_buffer.commit(OnFault::Die).unwrap();
+            command_buffer.commit().unwrap();
             let sels = log.sels_since(mark);
             assert_eq!(count_since(&platform, mark, DRAW), 2, "{sels:?}");
             assert!(sels.contains(&"commit"), "{sels:?}");
@@ -3546,7 +3542,7 @@ mod tests {
 
         // Once a buffer that drew it has completed, the pass alone.
         platform.world().set_auto_complete(Some(CompleteOn::Caller));
-        first.commit(OnFault::Die).unwrap();
+        first.commit().unwrap();
         let mark = log.mark();
         let _ = draw.encode(&drawable, WHOLE, None, None).unwrap();
         assert_eq!(count_since(&platform, mark, DRAW), 1);
@@ -3655,7 +3651,7 @@ mod tests {
 
         // Its command buffer completed: the pass alone, with no table drawn.
         platform.world().set_auto_complete(Some(CompleteOn::Caller));
-        first.commit(OnFault::Die).unwrap();
+        first.commit().unwrap();
         for _ in 0..2 {
             let mark = log.mark();
             let _ = draw.encode(&drawable, WHOLE, None, None).expect("a draw");
@@ -3741,7 +3737,7 @@ mod tests {
             let (command_buffer, presents) =
                 (draw.encode(&drawable, WHOLE, Some(&cursor), None)).expect("the next frame");
             presents.after(&command_buffer);
-            command_buffer.commit(OnFault::Die).unwrap();
+            command_buffer.commit().unwrap();
             assert!(log.sels_since(mark).contains(&"commit"));
             assert_eq!(
                 refused(),
@@ -3902,7 +3898,7 @@ mod tests {
                 resource_index: Some((7, true)),
                 ..TextureDesc::default()
             });
-            (draw.device.new_texture(OnFault::Die, &descriptor))
+            (draw.device.new_texture(&descriptor))
                 .unwrap()
                 .unwrap()
         };
@@ -3974,7 +3970,7 @@ mod tests {
         let mark = log.mark();
         let (command_buffer, presents) = draw.encode(&drawable, WHOLE, None, None).expect("a draw");
         presents.after(&command_buffer);
-        command_buffer.commit(OnFault::Die).unwrap();
+        command_buffer.commit().unwrap();
         assert_eq!(refused(), before + 1);
         let viewed = view.made().expect("the display's view");
         assert_eq!(fragment_textures(&platform, mark), [(viewed.id(), 0)]);
@@ -3994,7 +3990,7 @@ mod tests {
             ..TextureDesc::default()
         });
         draw.device
-            .new_texture(OnFault::Die, &descriptor)
+            .new_texture(&descriptor)
             .unwrap()
             .unwrap()
     }
@@ -4430,7 +4426,7 @@ mod tests {
             usage: 0x1 | 0x4,
             ..TextureDesc::default()
         });
-        let short = (draw.device.new_texture(OnFault::Die, &short).unwrap()).unwrap();
+        let short = (draw.device.new_texture(&short).unwrap()).unwrap();
         let inside = PixelRect {
             width: WHOLE.width - 1,
             height: WHOLE.height - 1,
@@ -4672,7 +4668,7 @@ mod tests {
                 resource_index: Some((PLACED, true)),
                 ..TextureDesc::default()
             });
-            let texture = (device.new_texture(OnFault::Die, &descriptor))
+            let texture = (device.new_texture(&descriptor))
                 .unwrap()
                 .unwrap();
             assert_eq!(texture.resource_index(), PLACED);
@@ -4720,12 +4716,12 @@ mod tests {
                 resource_options: Some(0),
                 ..TextureDesc::default()
             });
-            let target = (device.new_texture(OnFault::Die, &descriptor))
+            let target = (device.new_texture(&descriptor))
                 .unwrap()
                 .unwrap();
             let (command_buffer, hold) = drawn_shown(&draw, &target, whole).expect("a draw");
-            command_buffer.commit(OnFault::Die).unwrap();
-            command_buffer.wait_until_completed(OnFault::Die).unwrap();
+            command_buffer.commit().unwrap();
+            command_buffer.wait_until_completed().unwrap();
             drop(hold);
             let mut bytes = vec![0; (W * H * 4) as usize];
             platform.read_pixels(&target, &mut bytes, (W * 4) as usize);
@@ -4829,7 +4825,7 @@ mod tests {
                 ..TextureDesc::default()
             });
             (platform.metal_device(None).unwrap())
-                .new_texture(OnFault::Die, &descriptor)
+                .new_texture(&descriptor)
                 .unwrap()
                 .unwrap()
         };
@@ -4842,8 +4838,8 @@ mod tests {
         let read = |draw: &ScanoutDraw<P>| -> Vec<u8> {
             let target = new_texture(80, 0x1 | 0x4);
             let (command_buffer, hold) = drawn_shown(draw, &target, whole).unwrap();
-            command_buffer.commit(OnFault::Die).unwrap();
-            command_buffer.wait_until_completed(OnFault::Die).unwrap();
+            command_buffer.commit().unwrap();
+            command_buffer.wait_until_completed().unwrap();
             drop(hold);
             let mut bytes = vec![0; (W * H * 4) as usize];
             platform.read_pixels(&target, &mut bytes, (W * 4) as usize);
@@ -4999,7 +4995,7 @@ mod tests {
                 ..TextureDesc::default()
             });
             (platform.metal_device(None).unwrap())
-                .new_texture(OnFault::Die, &descriptor)
+                .new_texture(&descriptor)
                 .unwrap()
                 .unwrap()
         };
@@ -5101,8 +5097,8 @@ mod tests {
                         "{drawable:?} {mode:?}"
                     );
                     let (command_buffer, hold) = drawn_shown(&draw, &target, image).unwrap();
-                    command_buffer.commit(OnFault::Die).unwrap();
-                    command_buffer.wait_until_completed(OnFault::Die).unwrap();
+                    command_buffer.commit().unwrap();
+                    command_buffer.wait_until_completed().unwrap();
                     drop(hold);
                     let mut bytes = vec![0; (drawable.0 * drawable.1 * 4) as usize];
                     platform.read_pixels(&target, &mut bytes, (drawable.0 * 4) as usize);
@@ -5228,7 +5224,7 @@ mod tests {
                 ..TextureDesc::default()
             });
             (platform.metal_device(None).unwrap())
-                .new_texture(OnFault::Die, &descriptor)
+                .new_texture(&descriptor)
                 .unwrap()
                 .unwrap()
         };
@@ -5275,8 +5271,8 @@ mod tests {
             });
             let target = new_texture(0x1 | 0x4, place as u64);
             let (command_buffer, hold) = drawn_shown(&draw, &target, rect).expect(source);
-            command_buffer.commit(OnFault::Die).unwrap();
-            command_buffer.wait_until_completed(OnFault::Die).unwrap();
+            command_buffer.commit().unwrap();
+            command_buffer.wait_until_completed().unwrap();
             assert_eq!(
                 command_buffer.status(),
                 CommandBufferStatus::COMPLETED,
@@ -5364,7 +5360,7 @@ mod tests {
                 ..TextureDesc::default()
             });
             (platform.metal_device(None).unwrap())
-                .new_texture(OnFault::Die, &descriptor)
+                .new_texture(&descriptor)
                 .unwrap()
                 .unwrap()
         };
@@ -5433,8 +5429,8 @@ mod tests {
                 cut,
             };
             let (command_buffer, hold) = drawn_shown(&draw, &target, place).expect(source);
-            command_buffer.commit(OnFault::Die).unwrap();
-            command_buffer.wait_until_completed(OnFault::Die).unwrap();
+            command_buffer.commit().unwrap();
+            command_buffer.wait_until_completed().unwrap();
             assert_eq!(
                 command_buffer.status(),
                 CommandBufferStatus::COMPLETED,

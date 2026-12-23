@@ -13,7 +13,6 @@ use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent as _};
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
-use reims_vgpu_vulkan::core::raise::OnFault;
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::core::testkit::FakePlatform;
 use zerocopy::FromBytes;
@@ -503,7 +502,7 @@ fn each_profile_encodes_through_a_session_and_decodes_back_on_nvdec() {
             let len = (chroma_at + pitch * height as usize / 2) as u64;
             let buffer = |len| {
                 (p.device()
-                    .new_buffer_of_length(OnFault::Return, len, SHARED))
+                    .new_buffer_of_length(len, SHARED))
                 .expect("no raise")
                 .expect("a buffer")
             };
@@ -766,7 +765,7 @@ fn frames_coded_in_place_decode_back_on_nvdec() {
             let len = (chroma_at + pitch * height as usize / 2) as u64;
             let buffer = |len| {
                 (p.device()
-                    .new_buffer_of_length(OnFault::Return, len, SHARED))
+                    .new_buffer_of_length(len, SHARED))
                 .expect("no raise")
                 .expect("a buffer")
             };
@@ -978,7 +977,7 @@ fn frames_filled_by_the_gpu_encode_as_uploaded<P: Platform>(
             let [_, (chroma_at, chroma_pitch)] = layout.planes;
             let len = (chroma_at + chroma_pitch * height as usize / 2) as u64;
             let buffer = |len, options| {
-                (device.new_buffer_of_length(OnFault::Return, len, options))
+                (device.new_buffer_of_length(len, options))
                     .expect("no raise")
                     .expect("a buffer")
             };
@@ -1033,10 +1032,10 @@ fn frames_filled_by_the_gpu_encode_as_uploaded<P: Platform>(
                 for n in 0..12u64 {
                     write_planes::<P>(&staging, &s, layout.planes, n as usize);
                     if layout.cached {
-                        let cb = (queue.command_buffer(OnFault::Return))
+                        let cb = (queue.command_buffer())
                             .expect("no raise")
                             .expect("a command buffer");
-                        let blit = (cb.blit_encoder(OnFault::Return))
+                        let blit = (cb.blit_encoder())
                             .expect("no raise")
                             .expect("a blit encoder");
                         let copy = BlitCmd::CopyBufferToBuffer {
@@ -1046,14 +1045,14 @@ fn frames_filled_by_the_gpu_encode_as_uploaded<P: Platform>(
                             destination_offset: 0,
                             size: len,
                         };
-                        blit.encode(OnFault::Return, copy)
+                        blit.encode(copy)
                             .expect("the copy")
                             .go_on();
-                        (blit.encode(OnFault::Return, BlitCmd::EndEncoding))
+                        (blit.encode(BlitCmd::EndEncoding))
                             .expect("its end")
                             .go_on();
-                        cb.commit(OnFault::Return).expect("its commit");
-                        (cb.wait_until_completed(OnFault::Return)).expect("its wait");
+                        cb.commit().expect("its commit");
+                        (cb.wait_until_completed()).expect("its wait");
                         assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
                     }
                     let frame_settings = (n == 0).then_some(s);
@@ -1169,7 +1168,7 @@ fn a_frame_refused_in_place_leaves_the_gpu_fill_on<P: Platform>(
     let planes = [(0x20, pitch), (0x20 + pitch * height as usize, pitch)];
     let len = (planes[1].0 + pitch * height as usize / 2) as u64;
     let buffer = |len, options| {
-        (device.new_buffer_of_length(OnFault::Return, len, options))
+        (device.new_buffer_of_length(len, options))
             .expect("no raise")
             .expect("a buffer")
     };
@@ -1324,7 +1323,7 @@ fn a_late_frame_starts_the_session_again_once_nvenc_is_done<P: Platform>(
     let planes = [(0x20, pitch), (0x20 + pitch * height as usize, pitch)];
     let len = (planes[1].0 + pitch * height as usize / 2) as u64;
     let buffer = |len| {
-        (device.new_buffer_of_length(OnFault::Return, len, SHARED))
+        (device.new_buffer_of_length(len, SHARED))
             .expect("no raise")
             .expect("a buffer")
     };
@@ -1525,7 +1524,7 @@ fn an_encoder_not_made_is_made_again_at_the_next_frame() {
     let len = (planes[1].0 + pitch * height as usize / 2) as u64;
     let buffer = |len| {
         (p.device()
-            .new_buffer_of_length(OnFault::Return, len, SHARED))
+            .new_buffer_of_length(len, SHARED))
         .expect("no raise")
         .expect("a buffer")
     };
@@ -1628,7 +1627,7 @@ fn a_frame_whose_copy_the_platform_refuses_is_uploaded<P: Platform>(
     let planes = [(0x20, pitch), (0x20 + pitch * height as usize, pitch)];
     let len = (planes[1].0 + pitch * height as usize / 2) as u64;
     let buffer = |len, options| {
-        (device.new_buffer_of_length(OnFault::Return, len, options))
+        (device.new_buffer_of_length(len, options))
             .expect("no raise")
             .expect("a buffer")
     };
@@ -1745,7 +1744,7 @@ fn a_frame_whose_copy_fails_fails_and_the_rest_are_uploaded<P: Platform>(
     let planes = [(0x20, pitch), (0x20 + pitch * height as usize, pitch)];
     let len = (planes[1].0 + pitch * height as usize / 2) as u64;
     let buffer = |len, options| {
-        (device.new_buffer_of_length(OnFault::Return, len, options))
+        (device.new_buffer_of_length(len, options))
             .expect("no raise")
             .expect("a buffer")
     };

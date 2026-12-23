@@ -173,7 +173,7 @@ use super::Now;
 use super::shapes::{Again, Held, ShapeCounts, ShapeKey, ShapeRef, ShapeTable};
 #[cfg(windows)]
 use super::spares::{SpareCodes, Spares};
-use super::{Caches, ON, SurfaceCaches};
+use super::{Caches, SurfaceCaches};
 
 /// `MTLPixelFormatR8Unorm`, `RG8Unorm`, `R16Unorm` and `RG16Unorm`: a plane image's format, by
 /// the bytes of a luma sample.
@@ -746,7 +746,7 @@ impl<P: Platform> Caches<P> {
         let ask = self.state.lock().plane_ask(block, key)?;
         match ask {
             PlaneAsk::Exported(ask) => {
-                let made = match device.new_exported_surface(ON, &ask.desc()) {
+                let made = match device.new_exported_surface(&ask.desc()) {
                     Ok(made) => made.filter(|m| m.planes.len() == 2),
                     Err(raise) => {
                         log::warn!(
@@ -950,7 +950,7 @@ impl DrawnAsk {
             usage: DRAWN_USAGE,
             bind_flags: bind_flags[n],
         });
-        match device.import_d3d11_surface(ON, &planes) {
+        match device.import_d3d11_surface(&planes) {
             Ok(made) => (made.filter(|m| m.planes.len() == 2))
                 .map(|made| (made, drawn))
                 .ok_or(Unmade::None),
@@ -1292,7 +1292,7 @@ mod rt_windows_tests {
                     usage: DRAWN_USAGE,
                     bind_flags: bind_flags[n],
                 });
-                let made = (device.import_d3d11_surface(ON, &planes))
+                let made = (device.import_d3d11_surface(&planes))
                     .expect("no raise")
                     .expect("a surface over the textures");
                 assert_eq!(made.planes.len(), 2, "{texel}-byte samples");
@@ -1374,7 +1374,7 @@ mod drawn_tests {
                 usage: DRAWN_USAGE,
                 ..TextureDesc::default()
             });
-            (r.device.new_texture(ON, &desc).unwrap()).expect("a plane's image")
+            (r.device.new_texture(&desc).unwrap()).expect("a plane's image")
         });
         let key = |plane, offset, width, height, texel_bytes| ShapeKey {
             plane,
@@ -1452,7 +1452,7 @@ mod drawn_tests {
             Arc::new(PlaneDraw::new(None, StdRuntime::shared(), hold).expect("the plane draws"));
         let (drawn, owed, _) = drawn_cache(&r, &draw);
         let queue = r.device.new_command_queue().unwrap();
-        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         let caches = &r.dec.surface_caches;
         let mark = r.p.call_log().mark();
         let (waits, uses) = (caches.before(&r.device, &cb, &decodes(owed), &decoding())).unwrap();
@@ -1474,7 +1474,7 @@ mod drawn_tests {
         assert!(drawn.owes_zeros(), "the textures owe zeros");
         drop(caches.drawn_targets(BLOCK).expect("the decode's targets"));
         caches.decoded(Some(&r.device), BLOCK, true).unwrap();
-        (caches.finish(&r.device, 7, &cb, uses.unwrap(), || cb.commit(ON))).unwrap();
+        (caches.finish(&r.device, 7, &cb, uses.unwrap(), || cb.commit())).unwrap();
         assert_eq!(fills_since(&r, mark), 0, "nothing filled");
         assert!(drawn.owes_zeros(), "the picture's draw writes them");
     }
@@ -1576,7 +1576,7 @@ mod drawn_tests {
             let r = cached();
             let (drawn, owed, memory) = drawn_cache(&r, &draw);
             let queue = r.device.new_command_queue().unwrap();
-            let cb = queue.command_buffer(ON).unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap().unwrap();
             let caches = &r.dec.surface_caches;
             let (_, uses) = (caches.before(&r.device, &cb, &decodes(owed), &decoding())).unwrap();
             assert!(drawn.owes_zeros(), "{answer:?}: owed at the begin");
@@ -1587,7 +1587,7 @@ mod drawn_tests {
             let told = std::cell::Cell::new(None);
             let commit = || {
                 told.set(Some(memory.times()));
-                cb.commit(ON)
+                cb.commit()
             };
             (caches.finish(&r.device, 7, &cb, uses.unwrap(), commit)).unwrap();
             assert!(!drawn.owes_zeros(), "{answer:?}: owed after the finish");

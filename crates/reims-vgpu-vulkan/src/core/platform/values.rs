@@ -1235,7 +1235,6 @@ mod tests {
     use crate::core::platform::resource::{
         Buffer, GpuResource, Heap, Library, RenderPipeline, SamplerState,
     };
-    use crate::core::raise::OnFault;
 
     use crate::core::testkit::calllog::Arg;
     use crate::core::testkit::{FakePlatform, Step};
@@ -1264,7 +1263,7 @@ mod tests {
         assert_eq!(d.texture_type(), 2);
         assert_eq!(d.storage_mode(), 2);
         assert_eq!(d.desc().rotation, 1);
-        let t = p.device().new_texture(OnFault::Die, &d).unwrap().unwrap();
+        let t = p.device().new_texture(&d).unwrap().unwrap();
         assert_eq!(
             crate::core::platform::resource::Texture::resource_index(&t),
             5
@@ -1284,16 +1283,16 @@ mod tests {
         assert!(sels(&p, m).is_empty(), "no ordered call");
         assert_eq!(d.layer_count(), 0);
         let layer = p
-            .new_rate_map_layer(OnFault::Die, MtlSize::new(1, 1, 0))
+            .new_rate_map_layer(MtlSize::new(1, 1, 0))
             .unwrap()
             .unwrap();
-        d.set_layer(OnFault::Die, &layer, 0).unwrap();
+        d.set_layer(&layer, 0).unwrap();
         assert_eq!(d.layer_count(), 1);
         assert_eq!(
-            d.layer(OnFault::Die, 0).unwrap().map(|l| l.id()),
+            d.layer(0).unwrap().map(|l| l.id()),
             Some(layer.id())
         );
-        assert!(d.layer(OnFault::Die, 1).unwrap().is_none());
+        assert!(d.layer(1).unwrap().is_none());
     }
 
     /// The fake's creators from values log the creator with the value, and model what Metal's
@@ -1380,8 +1379,8 @@ mod tests {
         p.world()
             .set_library_functions(vec!["v".to_owned(), "f".to_owned()]);
         let lib = d.new_shader_library().unwrap().unwrap();
-        let v = lib.new_function(OnFault::Die, "v").unwrap().unwrap();
-        let f = lib.new_function(OnFault::Die, "f").unwrap().unwrap();
+        let v = lib.new_function("v").unwrap().unwrap();
+        let f = lib.new_function("f").unwrap().unwrap();
         let rp = d
             .new_render_pipeline_state(&RenderPipelineDesc::<FakePlatform> {
                 label: Some("x"),
@@ -1395,7 +1394,7 @@ mod tests {
         assert_eq!(rp.resource_index(), 12);
 
         let q = d.new_command_queue().unwrap();
-        let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
+        let cb = q.command_buffer().unwrap().unwrap();
         let m = p.call_log().mark();
         assert!(
             cb.compute_encoder_for_pass(&ComputePassDesc {
@@ -1427,7 +1426,7 @@ mod tests {
         let p = FakePlatform::new();
         p.world().set_library_functions(vec!["f".to_owned()]);
         let library = p.device().new_shader_library().unwrap().unwrap();
-        let f = library.new_function(OnFault::Die, "f").unwrap().unwrap();
+        let f = library.new_function("f").unwrap().unwrap();
         let render = FullRenderPipelineDesc::<FakePlatform>::new(&f, Some(&f));
         let mesh = FullMeshRenderPipelineDesc::<FakePlatform>::new(&f);
         let compute = FullComputePipelineDesc::<FakePlatform>::new(&f);

@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use reims_vgpu_video::vaapi::ImportWrite;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
-use reims_vgpu_vulkan::core::raise::OnFault;
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::core::testkit::impls::device::DMA_BUF_BUFFER;
 use reims_vgpu_vulkan::core::testkit::{FakePlatform, Step};
@@ -222,7 +221,7 @@ fn a_4_4_4_picture_written_by_the_gpu_is_the_cpus_split() {
             let luma_at = 32;
             let chroma_at = (luma_at + luma_pitch * height).next_multiple_of(64);
             let len = chroma_at + chroma_pitch * height;
-            let surface = (device.new_buffer_of_length(OnFault::Return, len, 0))
+            let surface = (device.new_buffer_of_length(len, 0))
                 .expect("no raise")
                 .expect("a Shared buffer for the surface");
             // SAFETY: the surface's `len` bytes, Shared, which nothing else writes before the
@@ -326,7 +325,7 @@ fn a_4_4_4_picture_written_by_the_gpu_is_the_cpus_split() {
 /// buffer the device's, its memory's descriptor `/dev/null`'s.
 fn stand_in_scratch(platform: &FakePlatform) -> Scratch<FakePlatform> {
     let buffer = (platform.device())
-        .new_buffer_of_length(OnFault::Return, 256 * 2, STORAGE_PRIVATE)
+        .new_buffer_of_length(256 * 2, STORAGE_PRIVATE)
         .expect("no raise")
         .expect("a buffer");
     let file = std::fs::File::open("/dev/null").expect("/dev/null");
@@ -426,7 +425,7 @@ fn offer_4_4_4(fails: &[bool]) -> Option<Vec<Offered>> {
             let luma_at = 32;
             let chroma_at = (luma_at + luma_pitch * height).next_multiple_of(64);
             let len = chroma_at + chroma_pitch * height;
-            let surface = (device.new_buffer_of_length(OnFault::Return, len, 0))
+            let surface = (device.new_buffer_of_length(len, 0))
                 .expect("no raise")
                 .expect("a Shared buffer for the surface");
             // SAFETY: the surface's `len` bytes, Shared, which no GPU work reaches yet.

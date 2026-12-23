@@ -34,7 +34,7 @@ use crate::core::platform::values::{
     OptionSet, RenderPipelineDesc, SamplerDesc,
 };
 use crate::core::platform::{HostRange, Platform, made_again};
-use crate::core::raise::{OnFault, RaiseResult};
+use crate::core::raise::RaiseResult;
 
 /// The model of a queue that holds `most` command buffers.
 fn queue_of(most: u32) -> Model {
@@ -233,7 +233,6 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
 
     fn new_buffer_over_host_memory(
         &self,
-        on: OnFault,
         bytes: HostRange<'_>,
         options: u64,
         deallocator: Option<NoCopyDeallocator>,
@@ -241,7 +240,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         let (pointer, length) = (bytes.ptr(), bytes.len());
         let mut deallocator = deallocator;
         let made = self.make(
-            Policy::On(on),
+            Policy::Caught,
             "newBufferWithBytesNoCopy:length:options:deallocator:",
             vec![
                 Arg::Ptr(pointer.addr()),
@@ -266,12 +265,11 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
 
     fn new_buffer_of_length(
         &self,
-        on: OnFault,
         length: u64,
         options: u64,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Buffer>> {
         self.make(
-            Policy::On(on),
+            Policy::Caught,
             "newBufferWithLength:options:",
             vec![Arg::U64(length), Arg::U64(options)],
             |w| new_buffer(w, length, options, Backing::Fresh, None),
@@ -284,12 +282,11 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     /// ([`BufferModel::deferred`](crate::core::testkit::objects::BufferModel::deferred)).
     fn new_deferred_buffer_of_length(
         &self,
-        on: OnFault,
         length: u64,
         options: u64,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Buffer>> {
         self.make(
-            Policy::On(on),
+            Policy::Caught,
             DEFERRED_BUFFER,
             vec![Arg::U64(length), Arg::U64(options)],
             |w| {
@@ -307,12 +304,11 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     /// has any, not zero.
     fn new_scratch_buffer_of_length(
         &self,
-        on: OnFault,
         length: u64,
         options: u64,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Buffer>> {
         self.make(
-            Policy::On(on),
+            Policy::Caught,
             SCRATCH_BUFFER,
             vec![Arg::U64(length), Arg::U64(options)],
             |w| {
@@ -340,7 +336,6 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     /// [`Buffer::export_dma_buf`]: crate::core::platform::resource::Buffer::export_dma_buf
     fn new_exportable_buffer_of_length(
         &self,
-        on: OnFault,
         length: u64,
         options: u64,
         aligned_byte: Option<u64>,
@@ -355,7 +350,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
             (SurfaceHandle::DmaBuf, true) => DEFERRED_DMA_BUF_BUFFER,
         };
         self.make(
-            Policy::On(on),
+            Policy::Caught,
             sel,
             vec![
                 Arg::U64(length),
@@ -387,7 +382,6 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     /// [`World::give_exported_surfaces`]: crate::core::testkit::objects::World::give_exported_surfaces
     fn new_exported_surface(
         &self,
-        on: OnFault,
         desc: &crate::core::platform::resource::SurfaceDesc<'_>,
     ) -> RaiseResult<Option<crate::core::platform::resource::ExportedSurface<FakePlatform>>> {
         if !self.world().gives_exported_surfaces() {
@@ -405,7 +399,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
             };
             let args = [plane.pixel_format, plane.width, plane.height, plane.usage];
             let made = self.make(
-                Policy::On(on),
+                Policy::Caught,
                 EXPORTED_SURFACE_PLANE,
                 args.iter().copied().map(Arg::U64).collect(),
                 |w| Some(new_texture(w, texture, None)),
@@ -498,8 +492,8 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         ))
     }
 
-    fn new_event(&self, on: OnFault) -> RaiseResult<Option<<FakePlatform as Platform>::Event>> {
-        self.make(Policy::On(on), "newEvent", vec![], |w| {
+    fn new_event(&self) -> RaiseResult<Option<<FakePlatform as Platform>::Event>> {
+        self.make(Policy::Caught, "newEvent", vec![], |w| {
             Some(w.new_obj::<kind::Event>(Model::Event { value: 0 }))
         })
     }
@@ -582,21 +576,19 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
 
     fn new_texture(
         &self,
-        on: OnFault,
         descriptor: &<FakePlatform as Platform>::TextureDescriptor,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
-        Ok(self.new_texture_or_cause(on, descriptor)?.ok())
+        Ok(self.new_texture_or_cause(descriptor)?.ok())
     }
 
     /// [`Self::new_texture`]'s, its nil memory's where scripted [`Step::OutOfMemory`].
     fn new_texture_or_cause(
         &self,
-        on: OnFault,
         descriptor: &<FakePlatform as Platform>::TextureDescriptor,
     ) -> RaiseResult<Result<<FakePlatform as Platform>::Texture, NilCause>> {
         let desc = descriptor.desc();
         self.make_or_cause(
-            Policy::On(on),
+            Policy::Caught,
             "newTextureWithDescriptor:",
             vec![Arg::obj(descriptor)],
             |w| Some(new_texture(w, desc, None)),

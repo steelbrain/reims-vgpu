@@ -69,7 +69,7 @@ use crate::core::platform::values::{
     RenderPipelineDesc, SamplerDesc,
 };
 use crate::core::platform::{Handle, Platform};
-use crate::core::raise::{OnFault, Raise, RaiseResult};
+use crate::core::raise::{Raise, RaiseResult};
 use crate::gpu::caps::METAL_LINEAR_ALIGNMENT;
 use crate::gpu::device::{HEAP_DESCRIPTOR_OPTIONS, descriptor_options};
 use crate::gpu::identity;
@@ -1825,7 +1825,6 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     /// runs none for a buffer it does not make.
     fn new_buffer_over_host_memory(
         &self,
-        on: OnFault,
         bytes: HostRange<'_>,
         options: u64,
         deallocator: Option<NoCopyDeallocator>,
@@ -1850,7 +1849,6 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         }
         let recorded_answer = crate::recorder::run(
             || -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
-                let _ = on;
                 let sel = "newBufferWithBytesNoCopy:length:options:deallocator:";
                 let length = bytes.len();
                 let made = buffer::over_host_memory(
@@ -1874,14 +1872,12 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     /// refuses it, counted.
     fn new_buffer_of_length(
         &self,
-        on: OnFault,
         length: u64,
         options: u64,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
         recorded!(
             ("newBufferWithLength:options:", self, length, options),
             || -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
-                let _ = on;
                 let sel = "newBufferWithLength:options:";
                 Ok(buffer::of_length(self, sel, length, options))
             }
@@ -1892,14 +1888,12 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     /// ([`buffer::scratch_of_length`]).
     fn new_scratch_buffer_of_length(
         &self,
-        on: OnFault,
         length: u64,
         options: u64,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
         recorded!(
             ("newBufferWithLength:options:", self, length, options),
             || -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
-                let _ = on;
                 let sel = "newBufferWithLength:options:";
                 Ok(buffer::scratch_of_length(self, sel, length, options))
             }
@@ -1913,14 +1907,12 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     /// name its stream id.
     fn new_deferred_buffer_of_length(
         &self,
-        on: OnFault,
         length: u64,
         options: u64,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
         recorded!(
             ("newBufferWithLength:options:", self, length, options),
             || -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
-                let _ = on;
                 let sel = "newBufferWithLength:options:";
                 Ok(buffer::deferred_of_length(self, sel, length, options))
             }
@@ -1934,7 +1926,6 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     /// `None` where rt makes none, counted, and the caller makes the buffer as any other.
     fn new_exportable_buffer_of_length(
         &self,
-        on: OnFault,
         length: u64,
         options: u64,
         aligned_byte: Option<u64>,
@@ -1957,7 +1948,6 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         recorded!(
             (recorded_name, self, length, options, aligned_byte),
             || -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
-                let _ = on;
                 let make = match deferred {
                     true => super::export::deferred,
                     false => super::export::exportable,
@@ -1971,10 +1961,8 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     /// counted, and the caller keeps the planes in images of its own.
     fn new_exported_surface(
         &self,
-        on: OnFault,
         desc: &crate::core::platform::resource::SurfaceDesc<'_>,
     ) -> RaiseResult<Option<crate::core::platform::resource::ExportedSurface<RtPlatform>>> {
-        let _ = on;
         Ok(super::surface::exported_surface(self, desc))
     }
 
@@ -1983,10 +1971,8 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     #[cfg(windows)]
     fn import_d3d11_surface(
         &self,
-        on: OnFault,
         planes: &[crate::core::platform::resource::D3d11PlaneDesc<'_>],
     ) -> RaiseResult<Option<crate::core::platform::resource::ImportedSurface<RtPlatform>>> {
-        let _ = on;
         Ok(super::d3d11_surface::imported_surface(self, planes))
     }
 
@@ -2101,11 +2087,10 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     }
 
     /// rt's event; nil where rt refuses it.
-    fn new_event(&self, on: OnFault) -> RaiseResult<Option<RtObj<rt::Event>>> {
+    fn new_event(&self) -> RaiseResult<Option<RtObj<rt::Event>>> {
         recorded!(
             ("newEvent", self),
             || -> RaiseResult<Option<RtObj<rt::Event>>> {
-                let _ = on;
                 Ok(match self.rt.new_event() {
                     Ok(event) => Some(RtObj::new(event)),
                     Err(error) => {
@@ -2191,23 +2176,20 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     /// raise.
     fn new_texture(
         &self,
-        on: OnFault,
         descriptor: &<RtPlatform as Platform>::TextureDescriptor,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::Texture>> {
-        Ok(self.new_texture_or_cause(on, descriptor)?.ok())
+        Ok(self.new_texture_or_cause(descriptor)?.ok())
     }
 
     /// [`Self::new_texture`]'s, with what a nil was for: rt's refusal's of a texture's make
     /// ([`super::texture::make_or_cause`]); a texture buffer's of no memory.
     fn new_texture_or_cause(
         &self,
-        on: OnFault,
         descriptor: &<RtPlatform as Platform>::TextureDescriptor,
     ) -> RaiseResult<Result<<RtPlatform as Platform>::Texture, NilCause>> {
         recorded!(
             ("newTextureWithDescriptor:", self, descriptor),
             || -> RaiseResult<Result<<RtPlatform as Platform>::Texture, NilCause>> {
-                let _ = on;
                 let sel = "newTextureWithDescriptor:";
                 let desc = descriptor.desc();
                 if desc.texture_type == super::texture::TYPE_TEXTURE_BUFFER {
@@ -3250,18 +3232,18 @@ mod tests {
             assert_eq!(read(), own(), "device {turn} made: its count");
             let before = counters.metrics().submissions;
             let queue = device.new_command_queue().expect("a command queue");
-            let filled = device.new_buffer_of_length(OnFault::Return, 4096, 0);
+            let filled = device.new_buffer_of_length(4096, 0);
             let filled = filled.expect("never a raise").expect("a Shared buffer");
             for _ in 0..commits {
-                let buffer = (queue.command_buffer(OnFault::Return))
+                let buffer = (queue.command_buffer())
                     .expect("never a raise")
                     .expect("a command buffer");
                 let mut blit = buffer.rt().blit_command_encoder().expect("a blit encoder");
                 blit.fill_buffer(filled.rt(), 0..4096, 0x5a)
                     .expect("a fill");
                 blit.end_encoding();
-                assert_eq!(buffer.commit(OnFault::Return), Ok(()));
-                assert_eq!(buffer.wait_until_completed(OnFault::Return), Ok(()));
+                assert_eq!(buffer.commit(), Ok(()));
+                assert_eq!(buffer.wait_until_completed(), Ok(()));
             }
             assert_eq!(read(), own(), "device {turn}'s work: its count");
             let rose = counters.metrics().submissions - before;
@@ -3298,7 +3280,6 @@ mod tests {
 
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let on = OnFault::Return;
         let desc = TextureDesc {
             pixel_format: 70,
             width: 4,
@@ -3308,9 +3289,9 @@ mod tests {
             resource_options: Some(0x30),
             ..TextureDesc::default()
         };
-        let made = device.new_texture(on, &platform.texture_descriptor(&desc));
+        let made = device.new_texture(&platform.texture_descriptor(&desc));
         let memoryless = made.expect("never a raise").expect("a memoryless texture");
-        let out = device.new_buffer_of_length(on, 64, 0);
+        let out = device.new_buffer_of_length(64, 0);
         let out = out.expect("never a raise").expect("a Shared buffer");
         let layout = rt::BufferLayout {
             offset: 0,
@@ -3328,7 +3309,7 @@ mod tests {
         assert_eq!(ran, Some(()));
 
         // MTLResourceStorageModePrivate.
-        let private = device.new_buffer_of_length(on, 5000, 0x20);
+        let private = device.new_buffer_of_length(5000, 0x20);
         let private = private.expect("never a raise").expect("a Private buffer");
         assert!(private.rt().contents().is_none());
         let bytes: Vec<u8> = (0..5000_u32).map(|at| at.to_le_bytes()[0]).collect();
@@ -3391,8 +3372,7 @@ mod tests {
             size: device.facts().page_size,
             align: 256,
         };
-        let on = OnFault::Die;
-        assert_eq!(caps.heap_buffer_page_private(on), Ok(page));
+        assert_eq!(caps.heap_buffer_page_private, Ok(page));
         let identity = device.identity_caps();
         assert_eq!(identity.formats.len(), caps::SDK_PIXEL_FORMATS.len());
         // The linear texture alignments are the largest format's, and BGRA8's is the device's
@@ -3403,7 +3383,7 @@ mod tests {
         assert_eq!(caps.limits.linear_texture_alignment_bytes, largest);
         assert_eq!(caps.limits.device_linear_texture_alignment_bytes, largest);
         assert_eq!(
-            caps.min_linear_alignment_bgra8(),
+            caps.min_linear_alignment_bgra8,
             Ok(device.linear_row_alignment())
         );
         // Each texture-buffer format answers rt's texture-buffer alignment of it, where rt
@@ -3427,7 +3407,7 @@ mod tests {
         assert!(device.memory_heaps_total() >= device.own_memory_budget());
         assert!(device.linear_row_alignment() > 0);
         assert!(device.new_command_queue().is_some());
-        assert!(matches!(device.new_event(OnFault::Return), Ok(Some(_))));
+        assert!(matches!(device.new_event(), Ok(Some(_))));
         assert!(matches!(device.new_fence(), Ok(Some(_))));
         let guests: Vec<u64> = (1..=16320).collect();
         // What a reservation can count: rt's refusals, by kind, and its unbuilt pieces'. Another

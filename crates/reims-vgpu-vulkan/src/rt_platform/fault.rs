@@ -2660,13 +2660,11 @@ mod tests {
         use crate::core::platform::device::GpuDevice as _;
         use crate::core::platform::resource::Buffer as _;
         use crate::core::platform::values::{HeapDesc, OptionSet};
-        use crate::core::raise::OnFault;
 
         let platform = super::super::RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let on = OnFault::Return;
         let of = |length, options| {
-            let made = device.new_buffer_of_length(on, length, options);
+            let made = device.new_buffer_of_length(length, options);
             made.expect("never a raise").expect("a buffer")
         };
         let range = |buffer: &RtObj<RtBuffer>| (buffer.gpu_address(), buffer.length());

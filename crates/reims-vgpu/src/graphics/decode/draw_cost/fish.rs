@@ -549,7 +549,6 @@ fn objects<P: ApiPlatform>(
     device: &P::Device,
     case: &Case,
 ) -> Vec<(u64, ObjHandle<P>)> {
-    let on = OnFault::Die;
     let mut out = Vec::new();
     // The attachments `Private`, as a guest makes them for the GPU alone.
     let texture = |pixel_format, (width, height), samples, usage, options| {
@@ -566,7 +565,7 @@ fn objects<P: ApiPlatform>(
             resource_options: options,
             ..TextureDesc::default()
         });
-        device.new_texture(on, &desc).unwrap().unwrap()
+        device.new_texture(&desc).unwrap().unwrap()
     };
     let target = |format| {
         let size = (side(), height());
@@ -609,7 +608,7 @@ fn objects<P: ApiPlatform>(
         .unwrap()
         .unwrap()
         .unwrap();
-    let function = |name| library.new_function(on, name).unwrap().unwrap();
+    let function = |name| library.new_function(name).unwrap().unwrap();
     let (vertex, fragment) = (function("draw_fish"), function("draw_fish_shaded"));
     let index = |n: usize| n as u64;
     let pipeline = |colors: Vec<(u64, ColorAttachmentDesc)>| {
@@ -678,7 +677,7 @@ fn objects<P: ApiPlatform>(
     out.push((SAMPLER_ID, ObjHandle::Sampler(sampler)));
     let buffer = |bytes: &[u8], options| {
         let length = bytes.len() as u64;
-        let buffer = (device.new_buffer_of_length(on, length, options))
+        let buffer = (device.new_buffer_of_length(length, options))
             .unwrap()
             .unwrap();
         // SAFETY: the buffer's contents are mapped, `length` long, and nothing reads them yet.
@@ -691,7 +690,7 @@ fn objects<P: ApiPlatform>(
                 location: 0,
                 length,
             };
-            buffer.did_modify_range(on, range).unwrap();
+            buffer.did_modify_range(range).unwrap();
         }
         ObjHandle::Buffer(buffer)
     };

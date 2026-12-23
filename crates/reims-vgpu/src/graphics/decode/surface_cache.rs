@@ -547,7 +547,7 @@ use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, MemoryFor, Textur
 use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsRange};
 use reims_vgpu_vulkan::core::platform::values::{PagesPlane, TextureDesc};
 use reims_vgpu_vulkan::core::platform::{Encoded, Handle, Platform};
-use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult, refusals};
+use reims_vgpu_vulkan::core::raise::{Raise, RaiseResult, refusals};
 use reims_vgpu_vulkan::core::sync::{
     Condvar, Mutex, MutexGuard, ReentrantMutex, ReentrantMutexGuard,
 };
@@ -576,9 +576,6 @@ type HashSet<K> = std::collections::HashSet<K, KeyBuild>;
 
 use shapes::{Held, ShapeCounts, ShapeKey, ShapeTable};
 
-/// The copies run under a live raise handler (the ring loop's, or the entry of the ring-0 thread
-/// that asks for them).
-const ON: OnFault = OnFault::Return;
 
 /// `MTLResourceStorageModePrivate`, in `MTLResourceOptions`.
 pub(crate) const STORAGE_PRIVATE: u64 = 2 << 4;
@@ -3084,7 +3081,7 @@ impl<P: Platform> Transfer<P> {
         let Some(queue) = made() else {
             return Ok(None);
         };
-        let Some(event) = device.new_event(ON)? else {
+        let Some(event) = device.new_event()? else {
             return Ok(None);
         };
         Ok(Some(Transfer {
@@ -3723,22 +3720,21 @@ fn zero_on<P: Platform>(
     cache: &P::Buffer,
     length: u64,
 ) -> RaiseResult<Option<u64>> {
-    let Some(cb) = transfer.queue.command_buffer(ON)? else {
+    let Some(cb) = transfer.queue.command_buffer()? else {
         return Ok(None);
     };
-    let Some(blit) = cb.blit_encoder(ON)? else {
+    let Some(blit) = cb.blit_encoder()? else {
         return Ok(None);
     };
     let range = NsRange::new(0, length);
     let filled = blit.encode(
-        ON,
         BlitCmd::FillBuffer {
             buffer: cache,
             range,
             value: 0,
         },
     )?;
-    let ended = blit.encode(ON, BlitCmd::EndEncoding)?;
+    let ended = blit.encode(BlitCmd::EndEncoding)?;
     // Refused, the fill is not made, its command buffer not committed (the module doc, "Refused
     // copies").
     if !filled.recorded() || !ended.recorded() {
@@ -3753,7 +3749,7 @@ fn zero_on<P: Platform>(
     // One that ends in error fails what waited for the zeros, and nothing makes them again: the
     // cache's first fill, or the picture they were zeroed for, writes over them.
     let seen = move |info: CompletedInfo| fills.ended(value, &info, None);
-    cb.add_completion_seen_handler(ON, Box::new(seen))?;
+    cb.add_completion_seen_handler(Box::new(seen))?;
     owed_commits.push(cb);
     Ok(Some(value))
 }
@@ -6116,15 +6112,14 @@ impl<P: Platform> SurfaceCaches<P> {
         else {
             return Ok(false);
         };
-        let Some(cb) = transfer.queue.command_buffer(ON)? else {
+        let Some(cb) = transfer.queue.command_buffer()? else {
             return Ok(false);
         };
         wait_for_users::<P>(&cb, &self.ends, cache)?;
-        let Some(blit) = cb.blit_encoder(ON)? else {
+        let Some(blit) = cb.blit_encoder()? else {
             return Ok(false);
         };
         let mut whole = blit.encode(
-            ON,
             BlitCmd::CopyTextureRegion {
                 source_texture: from,
                 source_slice: 0,
@@ -6137,7 +6132,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 destination_origin: MtlOrigin::default(),
             },
         )?;
-        fold(&mut whole, blit.encode(ON, BlitCmd::EndEncoding)?);
+        fold(&mut whole, blit.encode(BlitCmd::EndEncoding)?);
         if !whole.recorded() {
             return Ok(false);
         }
@@ -6152,7 +6147,6 @@ impl<P: Platform> SurfaceCaches<P> {
             whole: false,
         };
         cb.add_completion_seen_handler(
-            ON,
             Box::new(move |info: CompletedInfo| {
                 // The view the copy wrote through goes once the copy has run.
                 drop(view);
@@ -7218,7 +7212,7 @@ impl<P: Platform> SurfaceCaches<P> {
             let Some(transfer) = self.transfer.as_ref() else {
                 return Ok(None);
             };
-            let Some(cb) = transfer.queue.command_buffer(ON)? else {
+            let Some(cb) = transfer.queue.command_buffer()? else {
                 return Ok(None);
             };
             if number > 1 {
@@ -7494,7 +7488,7 @@ impl<P: Platform> SurfaceCaches<P> {
             .and_then(|at| Some((at, self.owed_commits.get(at)?.clone_ref())));
         let (at, cb) = match shared {
             Some((at, cb)) => (Some(at), cb),
-            None => match transfer.queue.command_buffer(ON)? {
+            None => match transfer.queue.command_buffer()? {
                 Some(cb) => (None, cb),
                 None => {
                     self.fill_not_made(block, WHAT, "no command buffer");
@@ -7531,7 +7525,7 @@ impl<P: Platform> SurfaceCaches<P> {
         }
         let (staged, copied) = staged?;
         if let Some(staged) = staged {
-            cb.add_completed_handler(ON, Box::new(move |_: CompletedInfo| staged.done()))?;
+            cb.add_completed_handler(Box::new(move |_: CompletedInfo| staged.done()))?;
         }
         // Every shape takes the CPU's bytes the buffer took, its own writes not copied out
         // overwritten as the buffer's are (the module doc of `shapes`); a straight fill gave
@@ -7569,7 +7563,6 @@ impl<P: Platform> SurfaceCaches<P> {
         // Told as the platform sees the fill done, with no handler thread woken between: the
         // presents and decodes waiting for it go on then.
         cb.add_completion_seen_handler(
-            ON,
             Box::new(move |info: CompletedInfo| {
                 if let Some((gpu, shapes)) = gpu {
                     CopyGpu::add(&gpu.fills, &shapes, info.gpu_times_ns);
@@ -7670,7 +7663,7 @@ impl<P: Platform> SurfaceCaches<P> {
             && (cache.shapes.iter())
                 .filter(|s| s.owed)
                 .all(|s| cache.surface.takes_clear(&s.key));
-        let Some(cb) = transfer.queue.command_buffer(ON)? else {
+        let Some(cb) = transfer.queue.command_buffer()? else {
             self.fill_not_made(block, WHAT, "no command buffer");
             return Ok(None);
         };
@@ -7706,7 +7699,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 let (staged, copied) =
                     copy::<P>(device, &cb, cache, way, &mut self.counts, staging, reads)?;
                 if let Some(staged) = staged {
-                    cb.add_completed_handler(ON, Box::new(move |_: CompletedInfo| staged.done()))?;
+                    cb.add_completed_handler(Box::new(move |_: CompletedInfo| staged.done()))?;
                 }
                 return Ok((Vec::new(), copied));
             }
@@ -7751,7 +7744,6 @@ impl<P: Platform> SurfaceCaches<P> {
         };
         let gpu = Arc::clone(&self.copy_gpu);
         cb.add_completion_seen_handler(
-            ON,
             Box::new(move |info: CompletedInfo| {
                 CopyGpu::add(&gpu.fills, &shapes_of, info.gpu_times_ns);
                 fills.ended(value, &info, Some(lost));
@@ -8352,7 +8344,7 @@ impl<P: Platform> SurfaceCaches<P> {
         let moves_none = cache.moves_none_out();
         let straight =
             self.straight && !moves_none && cache.straight_out(self.spares.piece).is_some();
-        let Some(cb) = transfer.queue.command_buffer(ON)? else {
+        let Some(cb) = transfer.queue.command_buffer()? else {
             self.not_copied_out(block, answers, "no command buffer");
             return Ok(());
         };
@@ -8500,8 +8492,8 @@ impl<P: Platform> SurfaceCaches<P> {
                     copied: shapes_of,
                     lands_out: Arc::clone(&self.lands_out),
                 });
-                cb.add_completed_handler(ON, round_ended(Arc::clone(&circulation), 0))?;
-                second.add_completed_handler(ON, round_ended(circulation, 1))?;
+                cb.add_completed_handler(round_ended(Arc::clone(&circulation), 0))?;
+                second.add_completed_handler(round_ended(circulation, 1))?;
             }
             // The pages take the staging pieces' bytes on the host's CPU, before
             // `done`: on the caches' own threads, as the copy would hold the platform's thread
@@ -8510,7 +8502,6 @@ impl<P: Platform> SurfaceCaches<P> {
             (Some(staged), None) => {
                 let lands_out = Arc::clone(&self.lands_out);
                 cb.add_completed_handler(
-                    ON,
                     Box::new(move |info: CompletedInfo| {
                         let gpu_times = info.gpu_times_ns;
                         let failed = out_failed(&info, block);
@@ -8536,14 +8527,13 @@ impl<P: Platform> SurfaceCaches<P> {
             // between; the buffers go in the completed handler.
             (None, _) => {
                 cb.add_completion_seen_handler(
-                    ON,
                     Box::new(move |info: CompletedInfo| {
                         CopyGpu::add(&gpu.out, &shapes_of, info.gpu_times_ns);
                         let whole = whole && !out_failed(&info, block);
                         lands.land(info.gpu_times_ns, std::time::Duration::ZERO, whole);
                     }),
                 )?;
-                cb.add_completed_handler(ON, Box::new(move |_: CompletedInfo| drop(held)))?;
+                cb.add_completed_handler(Box::new(move |_: CompletedInfo| drop(held)))?;
             }
         }
         let at = self.owed_commits.len();
@@ -9440,7 +9430,6 @@ impl CacheMaker {
         let video_made = |handle| {
             let deferred = true;
             device.new_exportable_buffer_of_length(
-                ON,
                 length,
                 STORAGE_PRIVATE,
                 aligned,
@@ -9469,7 +9458,7 @@ impl CacheMaker {
             reims_vgpu_vulkan::answer::count_kind(VIDEO_CACHE_NO_DMA_BUF_CODE);
         }
         // The buffer holds its memory from its first use alone ("Deferred memory").
-        let made = device.new_deferred_buffer_of_length(ON, length, STORAGE_PRIVATE)?;
+        let made = device.new_deferred_buffer_of_length(length, STORAGE_PRIVATE)?;
         // A laid-out cache of two planes for the host's video on Windows is a buffer as any
         // other's, whose surface's planes lie over the textures its pictures are drawn into
         // (`graphics::drawn`).
@@ -12110,7 +12099,7 @@ impl<P: Platform> Caches<P> {
             )));
         }
         let length = span.end - span.start;
-        let made = device.new_scratch_buffer_of_length(ON, length, STORAGE_SHARED)?;
+        let made = device.new_scratch_buffer_of_length(length, STORAGE_SHARED)?;
         let Some(buffer) = made.filter(|buffer| !buffer.contents().is_null()) else {
             return Ok(Err(format!("no Shared buffer of {length} bytes")));
         };
@@ -12142,10 +12131,10 @@ impl<P: Platform> Caches<P> {
     ) -> Result<Vec<(u64, Vec<u8>)>, &'static str> {
         self.export_unattached_with(
             device,
-            |queue| queue.command_buffer(ON),
-            |cb| cb.commit(ON),
+            |queue| queue.command_buffer(),
+            |cb| cb.commit(),
             || device.wait_idle(crate::graphics::GPU_IDLE_WITHIN),
-            |cb| cb.wait_until_completed(ON),
+            |cb| cb.wait_until_completed(),
             |buffer| device.read_standalone_buffer(buffer),
         )
     }
@@ -13297,7 +13286,6 @@ fn between<P: Platform>(
         Way::Out => (cache, in_cache, piece, at),
     };
     blit.encode(
-        ON,
         BlitCmd::CopyBufferToBuffer {
             source_buffer: Some(source),
             source_offset,
@@ -13801,10 +13789,10 @@ fn rounds<P: Platform>(
     let Some(own) = device.new_shared_event() else {
         return Ok(None);
     };
-    let Some(cb) = transfer.command_buffer(ON)? else {
+    let Some(cb) = transfer.command_buffer()? else {
         return Ok(None);
     };
-    let Some(blit) = cb.blit_encoder(ON)? else {
+    let Some(blit) = cb.blit_encoder()? else {
         return Ok(None);
     };
     Ok(Some((own, queue.clone_ref(), cb, blit)))
@@ -13814,7 +13802,7 @@ fn rounds<P: Platform>(
 /// goes uncommitted.
 fn end_rounds<P: Platform>(begun: Option<Begun<P>>) -> RaiseResult<()> {
     if let Some((_, _, _, encoder)) = begun {
-        encoder.encode(ON, BlitCmd::EndEncoding)?.go_on();
+        encoder.encode(BlitCmd::EndEncoding)?.go_on();
     }
     Ok(())
 }
@@ -13973,11 +13961,11 @@ impl<P: Platform> Circulation<P> {
         ) else {
             return Ok(false);
         };
-        let Some(cb) = rounds.queue.command_buffer(ON)? else {
+        let Some(cb) = rounds.queue.command_buffer()? else {
             return Ok(false);
         };
         cb.encode_wait(Some(EventRef::Shared(&rounds.own)), ROUNDS_BEGUN)?;
-        let Some(blit) = cb.blit_encoder(ON)? else {
+        let Some(blit) = cb.blit_encoder()? else {
             return Ok(false);
         };
         let mut copied = Encoded::RECORDED;
@@ -13985,15 +13973,15 @@ impl<P: Platform> Circulation<P> {
             let part = between::<P>(&blit, (&rounds.cache, &**piece), part, Way::Out)?;
             fold(&mut copied, part);
         }
-        let ended = blit.encode(ON, BlitCmd::EndEncoding)?;
+        let ended = blit.encode(BlitCmd::EndEncoding)?;
         if !copied.recorded() || !ended.recorded() {
             return Ok(false);
         }
         if round + 1 == rounds.count {
             signal_after::<P>(&cb, rounds.signal.as_ref())?;
         }
-        cb.add_completed_handler(ON, round_ended(Arc::clone(self), round))?;
-        cb.commit(ON)?;
+        cb.add_completed_handler(round_ended(Arc::clone(self), round))?;
+        cb.commit()?;
         Ok(true)
     }
 }
@@ -14207,14 +14195,14 @@ impl<P: Platform> Spares<P> {
             keeps
         };
         if !keeps {
-            let made = device.new_scratch_buffer_of_length(ON, length, STORAGE_SHARED)?;
+            let made = device.new_scratch_buffer_of_length(length, STORAGE_SHARED)?;
             return Ok(made.map(|buffer| Piece {
                 buffer: Some(buffer),
                 home: None,
             }));
         }
         let at = timed();
-        match device.new_scratch_buffer_of_length(ON, self.piece, STORAGE_SHARED) {
+        match device.new_scratch_buffer_of_length(self.piece, STORAGE_SHARED) {
             Ok(Some(buffer)) => {
                 spare_made(timed().saturating_duration_since(at), self.piece);
                 self.ask_ahead(device, timed);
@@ -14337,7 +14325,7 @@ fn make_ahead<P: Platform>(
     let mut more = true;
     while more {
         let at = timed();
-        let buffer = refusing(|| device.new_scratch_buffer_of_length(ON, piece, STORAGE_SHARED));
+        let buffer = refusing(|| device.new_scratch_buffer_of_length(piece, STORAGE_SHARED));
         let buffer = buffer.ok().flatten();
         if buffer.is_some() {
             spare_made(timed().saturating_duration_since(at), piece);
@@ -14568,7 +14556,7 @@ fn copy<P: Platform>(
     if way == Way::In && cache.pages.is_some() {
         cache.changed = Changed::All;
     }
-    let Some(blit) = cb.blit_encoder(ON)? else {
+    let Some(blit) = cb.blit_encoder()? else {
         return Ok((None, Encoded::REFUSED));
     };
     let ways = (way, straight);
@@ -14740,7 +14728,7 @@ fn copy_on<P: Platform>(
         }
         let rounds = match rounds.take() {
             Some((own, queue, second, encoder)) => {
-                fold(&mut whole, encoder.encode(ON, BlitCmd::EndEncoding)?);
+                fold(&mut whole, encoder.encode(BlitCmd::EndEncoding)?);
                 second.encode_signal(Some(EventRef::Shared(&own)), ROUNDS_BEGUN)?;
                 Some(Rounds {
                     second: Some(second),
@@ -14830,7 +14818,7 @@ fn copy_on<P: Platform>(
     }
     end_rounds::<P>(rounds)?;
     if end {
-        fold(&mut whole, blit.encode(ON, BlitCmd::EndEncoding)?);
+        fold(&mut whole, blit.encode(BlitCmd::EndEncoding)?);
     }
     // Nothing copied, no piece made, is no copy made.
     if !moved {
@@ -14888,7 +14876,7 @@ fn refill<P: Platform>(
         (None, read_out),
     )?;
     if let Some(staged) = staged {
-        cb.add_completed_handler(ON, Box::new(move |_: CompletedInfo| staged.done()))?;
+        cb.add_completed_handler(Box::new(move |_: CompletedInfo| staged.done()))?;
     }
     if !cache.lacks {
         counts.buffer_refills += 1;
@@ -15319,11 +15307,11 @@ pub(super) mod tests {
                 "{layout:?}: the buffer's bytes read zero"
             );
             let texture = cache
-                .new_texture(ON, &desc, 0, plane.bytes_per_row)
+                .new_texture(&desc, 0, plane.bytes_per_row)
                 .unwrap()
                 .unwrap();
             let out = device
-                .new_buffer_of_length(ON, plane.row_bytes * plane.rows, 0)
+                .new_buffer_of_length(plane.row_bytes * plane.rows, 0)
                 .unwrap();
             let out = out.unwrap();
             on_vulkan_blit::<V>(
@@ -15363,12 +15351,12 @@ pub(super) mod tests {
 
     /// `cmd` in a blit encoder of a command buffer of its own of `queue`, waited for.
     fn on_vulkan_blit<P: Platform>(queue: &P::CommandQueue, cmd: BlitCmd<'_, P>) {
-        let cb = queue.command_buffer(ON).unwrap().unwrap();
-        let blit = cb.blit_encoder(ON).unwrap().unwrap();
-        blit.encode(ON, cmd).unwrap().go_on();
-        blit.encode(ON, BlitCmd::EndEncoding).unwrap().go_on();
-        cb.commit(ON).unwrap();
-        cb.wait_until_completed(ON).unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
+        let blit = cb.blit_encoder().unwrap().unwrap();
+        blit.encode(cmd).unwrap().go_on();
+        blit.encode(BlitCmd::EndEncoding).unwrap().go_on();
+        cb.commit().unwrap();
+        cb.wait_until_completed().unwrap();
     }
 
     /// The first `length` bytes of `buffer`, copied on the GPU through `queue` into a Shared
@@ -15379,7 +15367,7 @@ pub(super) mod tests {
         buffer: &P::Buffer,
         length: u64,
     ) -> Vec<u8> {
-        let out = device.new_buffer_of_length(ON, length, 0).unwrap().unwrap();
+        let out = device.new_buffer_of_length(length, 0).unwrap().unwrap();
         on_vulkan_blit::<P>(
             queue,
             BlitCmd::CopyBufferToBuffer {
@@ -15639,7 +15627,7 @@ pub(super) mod tests {
         let (r, blocks) = many_cached();
         let caches = Arc::clone(&r.dec.surface_caches);
         let queue = r.device.new_command_queue().unwrap();
-        let writer = queue.command_buffer(ON).unwrap().unwrap();
+        let writer = queue.command_buffer().unwrap().unwrap();
         let writes: Vec<_> = (blocks.iter())
             .map(|&block| RgfxOpSurfaceUse {
                 flags: RGFX_SURFACE_USE_WRITES,
@@ -15653,7 +15641,7 @@ pub(super) mod tests {
         let answered = || asked.iter().filter(|a| a.load(Ordering::SeqCst)).count();
         assert_eq!(answered(), 0, "behind the writer");
         caches
-            .finish(&r.device, 1, &writer, uses.unwrap(), || writer.commit(ON))
+            .finish(&r.device, 1, &writer, uses.unwrap(), || writer.commit())
             .unwrap();
         complete_staged(&r);
         assert_eq!(answered(), blocks.len());
@@ -15898,7 +15886,7 @@ pub(super) mod tests {
             use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
             r.p.world().complete_all(CompleteOn::Caller);
             let queue = r.device.new_command_queue().unwrap();
-            let reader = queue.command_buffer(ON).unwrap().unwrap();
+            let reader = queue.command_buffer().unwrap().unwrap();
             let (_, uses) = (r.dec.surface_caches)
                 .before(&r.device, &reader, &reading(BLOCK, 1), &NO_REACH)
                 .unwrap();
@@ -15993,7 +15981,7 @@ pub(super) mod tests {
             }]
         };
         let begin = |flags| {
-            let cb = queue.command_buffer(ON).unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap().unwrap();
             let (waits, uses) = (r.dec.surface_caches)
                 .before(&r.device, &cb, &use_of(flags), &NO_REACH)
                 .unwrap();
@@ -16104,14 +16092,14 @@ pub(super) mod tests {
         use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
         fail_staged(&r);
         let queue = r.device.new_command_queue().unwrap();
-        let reader = queue.command_buffer(ON).unwrap().unwrap();
+        let reader = queue.command_buffer().unwrap().unwrap();
         let mark = r.p.call_log().mark();
         let waits = r.dec.surface_caches.lock().wait_last_fill(&reader, BLOCK);
         assert!(!waits.unwrap(), "the fill has ended");
         assert_eq!(failed(&r.p.call_log().since(mark)), (1, 0));
         use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 1, false)]);
         let mark = r.p.call_log().mark();
-        let reader = queue.command_buffer(ON).unwrap().unwrap();
+        let reader = queue.command_buffer().unwrap().unwrap();
         complete_staged(&r);
         let waits = r.dec.surface_caches.lock().wait_last_fill(&reader, BLOCK);
         assert!(!waits.unwrap(), "filled again");
@@ -16287,7 +16275,7 @@ pub(super) mod tests {
             use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
             complete_staged(&r);
             let queue = r.device.new_command_queue().unwrap();
-            let reader = queue.command_buffer(ON).unwrap().unwrap();
+            let reader = queue.command_buffer().unwrap().unwrap();
             let (_, uses) = (r.dec.surface_caches)
                 .before(&r.device, &reader, &reading(BLOCK, 1), &NO_REACH)
                 .unwrap();
@@ -16325,7 +16313,7 @@ pub(super) mod tests {
             use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
             r.p.world().complete_all(CompleteOn::Caller);
             let queue = r.device.new_command_queue().unwrap();
-            let reader = queue.command_buffer(ON).unwrap().unwrap();
+            let reader = queue.command_buffer().unwrap().unwrap();
             let (_, uses) = (r.dec.surface_caches)
                 .before(&r.device, &reader, &reading(BLOCK, 1), &NO_REACH)
                 .unwrap();
@@ -16389,7 +16377,7 @@ pub(super) mod tests {
         use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
         complete_staged(&r);
         let queue = r.device.new_command_queue().unwrap();
-        let reader = queue.command_buffer(ON).unwrap().unwrap();
+        let reader = queue.command_buffer().unwrap().unwrap();
         let (_, uses) = (r.dec.surface_caches)
             .before(&r.device, &reader, &reading(BLOCK, 1), &NO_REACH)
             .unwrap();
@@ -16419,8 +16407,8 @@ pub(super) mod tests {
         let r = cached();
         let caches = Arc::clone(&r.dec.surface_caches);
         let queue = r.device.new_command_queue().unwrap();
-        let answered = queue.command_buffer(ON).unwrap().unwrap();
-        let other = queue.command_buffer(ON).unwrap().unwrap();
+        let answered = queue.command_buffer().unwrap().unwrap();
+        let other = queue.command_buffer().unwrap().unwrap();
         std::thread::scope(|scope| {
             let mut begin = None;
             let mut answer = || {
@@ -17163,7 +17151,7 @@ pub(super) mod tests {
         use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, true)]);
         complete_staged(&r);
         let queue = r.device.new_command_queue().unwrap();
-        let writer = queue.command_buffer(ON).unwrap().unwrap();
+        let writer = queue.command_buffer().unwrap().unwrap();
         let writes = [RgfxOpSurfaceUse {
             flags: RGFX_SURFACE_USE_WRITES,
             ..reading(BLOCK, 0)[0]
@@ -17207,7 +17195,7 @@ pub(super) mod tests {
                 "waits for the release's copy"
             );
             (r.dec.surface_caches)
-                .finish(&r.device, 1, &writer, uses.unwrap(), || writer.commit(ON))
+                .finish(&r.device, 1, &writer, uses.unwrap(), || writer.commit())
                 .unwrap();
             assert!(!released.load(Ordering::SeqCst), "copied, in flight");
             assert!(
@@ -17237,7 +17225,7 @@ pub(super) mod tests {
             use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, true)]);
             complete_staged(&r);
             let queue = r.device.new_command_queue().unwrap();
-            let writer = queue.command_buffer(ON).unwrap().unwrap();
+            let writer = queue.command_buffer().unwrap().unwrap();
             let writes = [RgfxOpSurfaceUse {
                 flags: RGFX_SURFACE_USE_WRITES,
                 ..reading(BLOCK, 0)[0]
@@ -17265,7 +17253,7 @@ pub(super) mod tests {
                 );
             }
             (r.dec.surface_caches)
-                .finish(&r.device, 1, &writer, uses.unwrap(), || writer.commit(ON))
+                .finish(&r.device, 1, &writer, uses.unwrap(), || writer.commit())
                 .unwrap();
             complete_staged(&r);
             assert!(released.load(Ordering::SeqCst), "answered");
@@ -17521,7 +17509,7 @@ pub(super) mod tests {
         let cache = cache_id(&r);
         complete_staged(&r);
         let queue = r.device.new_command_queue().unwrap();
-        let reader = queue.command_buffer(ON).unwrap().unwrap();
+        let reader = queue.command_buffer().unwrap().unwrap();
         let (_, uses) = (r.dec.surface_caches)
             .before(&r.device, &reader, &reading(BLOCK, 0), &NO_REACH)
             .unwrap();
@@ -17692,12 +17680,12 @@ pub(super) mod tests {
         use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
         complete_staged(&r);
         let queue = r.device.new_command_queue().unwrap();
-        let reader = queue.command_buffer(ON).unwrap().unwrap();
+        let reader = queue.command_buffer().unwrap().unwrap();
         let (_, uses) = (r.dec.surface_caches)
             .before(&r.device, &reader, &reading(BLOCK, 1), &NO_REACH)
             .unwrap();
         assert!(uses.is_some(), "counted among its users");
-        let filler = queue.command_buffer(ON).unwrap().unwrap();
+        let filler = queue.command_buffer().unwrap().unwrap();
         let mark = r.p.call_log().mark();
         let (waits, filling) = (r.dec.surface_caches)
             .before(&r.device, &filler, &reading(BLOCK, 2), &NO_REACH)
@@ -17739,7 +17727,7 @@ pub(super) mod tests {
                 r.device.new_command_queue().unwrap(),
                 r.device.new_command_queue().unwrap(),
             );
-            let long = long_queue.command_buffer(ON).unwrap().unwrap();
+            let long = long_queue.command_buffer().unwrap().unwrap();
             let use_of = [RgfxOpSurfaceUse {
                 flags: if writes { RGFX_SURFACE_USE_WRITES } else { 0 },
                 ..reading(BLOCK, 1)[0]
@@ -17749,8 +17737,8 @@ pub(super) mod tests {
                 .unwrap();
             let caches = Arc::clone(&r.dec.surface_caches);
             let (asking, taking) = (
-                other_queue.command_buffer(ON).unwrap().unwrap(),
-                other_queue.command_buffer(ON).unwrap().unwrap(),
+                other_queue.command_buffer().unwrap().unwrap(),
+                other_queue.command_buffer().unwrap().unwrap(),
             );
             let mark = r.p.call_log().mark();
             let (begun_at_once, asked, taken) = std::thread::scope(|scope| {
@@ -17762,7 +17750,7 @@ pub(super) mod tests {
                 let at_once = crate::graphics::tests::eventually(|| begin.is_finished());
                 // The long walk ends: its commit, then its finish.
                 (r.dec.surface_caches)
-                    .finish(&r.device, 1, &long, walking.unwrap(), || long.commit(ON))
+                    .finish(&r.device, 1, &long, walking.unwrap(), || long.commit())
                     .unwrap();
                 let (asked, taken) = begin.join().unwrap();
                 (at_once, asked.unwrap(), taken.unwrap())
@@ -17812,7 +17800,7 @@ pub(super) mod tests {
             tell.fetch_add(1, Ordering::SeqCst);
         }));
         let queue = r.device.new_command_queue().unwrap();
-        let reader = queue.command_buffer(ON).unwrap().unwrap();
+        let reader = queue.command_buffer().unwrap().unwrap();
         let (_, uses) = (r.dec.surface_caches)
             .before(&r.device, &reader, &reading(BLOCK, 1), &NO_REACH)
             .unwrap();
@@ -17852,14 +17840,14 @@ pub(super) mod tests {
                 ..reading(BLOCK, generation)[0]
             }]
         };
-        let first = queue.command_buffer(ON).unwrap().unwrap();
+        let first = queue.command_buffer().unwrap().unwrap();
         let (_, first_uses) = (r.dec.surface_caches)
             .before(&r.device, &first, &writes(1), &NO_REACH)
             .unwrap();
         let downloaded = download(&r, BLOCK);
         let (reader, writer) = (
-            queue.command_buffer(ON).unwrap().unwrap(),
-            queue.command_buffer(ON).unwrap().unwrap(),
+            queue.command_buffer().unwrap().unwrap(),
+            queue.command_buffer().unwrap().unwrap(),
         );
         let mark = r.p.call_log().mark();
         let (reads, read_uses) = (r.dec.surface_caches)
@@ -17878,7 +17866,7 @@ pub(super) mod tests {
         let mark = r.p.call_log().mark();
         (r.dec.surface_caches)
             .finish(&r.device, 1, &first, first_uses.unwrap(), || {
-                first.commit(ON)
+                first.commit()
             })
             .unwrap();
         let calls = r.p.call_log().since(mark);
@@ -17892,7 +17880,7 @@ pub(super) mod tests {
         drop(read_uses);
         (r.dec.surface_caches)
             .finish(&r.device, 1, &writer, write_uses.unwrap(), || {
-                writer.commit(ON)
+                writer.commit()
             })
             .unwrap();
         let again = download(&r, BLOCK);
@@ -17921,13 +17909,13 @@ pub(super) mod tests {
             r.device.new_command_queue().unwrap(),
         );
         // A long walk reads the block's cache.
-        let long = long_queue.command_buffer(ON).unwrap().unwrap();
+        let long = long_queue.command_buffer().unwrap().unwrap();
         let (_, walking) = (r.dec.surface_caches)
             .before(&r.device, &long, &reading(BLOCK, 1), &NO_REACH)
             .unwrap();
         // A buffer reads a newer generation of it, whose fill waits for the long walk, and writes
         // the other block's cache, whose download is asked behind it.
-        let buffer = queue.command_buffer(ON).unwrap().unwrap();
+        let buffer = queue.command_buffer().unwrap().unwrap();
         let uses = [
             reading(BLOCK, 2)[0],
             RgfxOpSurfaceUse {
@@ -17942,14 +17930,14 @@ pub(super) mod tests {
         let downloaded = download(&r, other);
         let mark = r.p.call_log().mark();
         (r.dec.surface_caches)
-            .finish(&r.device, 2, &buffer, using.unwrap(), || buffer.commit(ON))
+            .finish(&r.device, 2, &buffer, using.unwrap(), || buffer.commit())
             .unwrap();
         assert!(
             copies(&r.p.call_log().since(mark)).is_empty(),
             "the download was made ahead of the fill the buffer waits for"
         );
         (r.dec.surface_caches)
-            .finish(&r.device, 1, &long, walking.unwrap(), || long.commit(ON))
+            .finish(&r.device, 1, &long, walking.unwrap(), || long.commit())
             .unwrap();
         let (cache, other_cache) = {
             let caches = r.dec.caches();
@@ -18007,7 +17995,7 @@ pub(super) mod tests {
         );
         // A writer begun, and a download asked behind it.
         let queue = r.device.new_command_queue().unwrap();
-        let writer = queue.command_buffer(ON).unwrap().unwrap();
+        let writer = queue.command_buffer().unwrap().unwrap();
         let use_of = [RgfxOpSurfaceUse {
             flags: RGFX_SURFACE_USE_WRITES,
             ..reading(BLOCK, 0)[0]
@@ -18026,7 +18014,7 @@ pub(super) mod tests {
             assert!(!answered(&r, &reads(0x306, 0)), "the caches' lock busy");
         }
         (r.dec.surface_caches)
-            .finish(&r.device, 1, &writer, uses.unwrap(), || writer.commit(ON))
+            .finish(&r.device, 1, &writer, uses.unwrap(), || writer.commit())
             .unwrap();
         complete_staged(&r);
         assert!(downloaded.load(Ordering::SeqCst));
@@ -18054,7 +18042,7 @@ pub(super) mod tests {
         use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
         complete_staged(&r);
         let queue = r.device.new_command_queue().unwrap();
-        let writer = queue.command_buffer(ON).unwrap().unwrap();
+        let writer = queue.command_buffer().unwrap().unwrap();
         let writes = [RgfxOpSurfaceUse {
             flags: RGFX_SURFACE_USE_WRITES,
             ..reading(BLOCK, 1)[0]
@@ -18086,7 +18074,7 @@ pub(super) mod tests {
             "copied while the writer is begun"
         );
         assert!(!downloaded.load(Ordering::SeqCst) && !released.load(Ordering::SeqCst));
-        let later = queue.command_buffer(ON).unwrap().unwrap();
+        let later = queue.command_buffer().unwrap().unwrap();
         let (waits, reading_uses) = (r.dec.surface_caches)
             .before(&r.device, &later, &reading(BLOCK, 1), &NO_REACH)
             .unwrap();
@@ -18095,7 +18083,7 @@ pub(super) mod tests {
             "begun before the copies were made"
         );
         (r.dec.surface_caches)
-            .finish(&r.device, 1, &writer, uses.unwrap(), || writer.commit(ON))
+            .finish(&r.device, 1, &writer, uses.unwrap(), || writer.commit())
             .unwrap();
         drop(reading_uses);
         let calls = r.p.call_log().since(mark);
@@ -18123,7 +18111,7 @@ pub(super) mod tests {
         use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
         complete_staged(&r);
         let queue = r.device.new_command_queue().unwrap();
-        let writer = queue.command_buffer(ON).unwrap().unwrap();
+        let writer = queue.command_buffer().unwrap().unwrap();
         let writes = [RgfxOpSurfaceUse {
             flags: RGFX_SURFACE_USE_WRITES,
             ..reading(BLOCK, 1)[0]
@@ -18132,8 +18120,8 @@ pub(super) mod tests {
             .before(&r.device, &writer, &writes, &NO_REACH)
             .unwrap();
         let caches = Arc::clone(&r.dec.surface_caches);
-        let reader = queue.command_buffer(ON).unwrap().unwrap();
-        let filler = queue.command_buffer(ON).unwrap().unwrap();
+        let reader = queue.command_buffer().unwrap().unwrap();
+        let filler = queue.command_buffer().unwrap().unwrap();
         let mark = r.p.call_log().mark();
         let (in_commit, committing) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
@@ -18144,7 +18132,7 @@ pub(super) mod tests {
                     .finish(&r.device, 1, writer, uses.unwrap(), move || {
                         in_commit.send(()).unwrap();
                         let _ = wait_go.recv();
-                        writer.commit(ON)
+                        writer.commit()
                     })
                     .map_err(|_| ())
             });
@@ -18264,7 +18252,7 @@ pub(super) mod tests {
         // wait for the download's answer).
         let begin_writer = |r: &Rig| {
             let queue = r.device.new_command_queue().unwrap();
-            let writer = queue.command_buffer(ON).unwrap().unwrap();
+            let writer = queue.command_buffer().unwrap().unwrap();
             let writes = [RgfxOpSurfaceUse {
                 flags: RGFX_SURFACE_USE_WRITES,
                 ..reading(BLOCK, 0)[0]
@@ -18281,7 +18269,7 @@ pub(super) mod tests {
         // finishes.
         set_gen(&r, 1);
         (r.dec.surface_caches)
-            .finish(&r.device, 1, &writer, uses, || writer.commit(ON))
+            .finish(&r.device, 1, &writer, uses, || writer.commit())
             .unwrap();
         complete_staged(&r);
         assert!(downloaded.load(Ordering::SeqCst), "answered");
@@ -18303,7 +18291,7 @@ pub(super) mod tests {
         let released = release(&r, BLOCK);
         set_gen(&r, 2);
         (r.dec.surface_caches)
-            .finish(&r.device, 1, &writer, uses, || writer.commit(ON))
+            .finish(&r.device, 1, &writer, uses, || writer.commit())
             .unwrap();
         complete_staged(&r);
         assert!(released.load(Ordering::SeqCst), "answered");
@@ -18330,7 +18318,7 @@ pub(super) mod tests {
         use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, true)]);
         complete_staged(&r);
         let queue = r.device.new_command_queue().unwrap();
-        let writer = queue.command_buffer(ON).unwrap().unwrap();
+        let writer = queue.command_buffer().unwrap().unwrap();
         let writes = [RgfxOpSurfaceUse {
             flags: RGFX_SURFACE_USE_WRITES,
             ..reading(BLOCK, 1)[0]
@@ -18341,7 +18329,7 @@ pub(super) mod tests {
         let mark = r.p.call_log().mark();
         let downloaded = download(&r, BLOCK);
         (r.dec.surface_caches)
-            .finish(&r.device, 1, &writer, uses.unwrap(), || writer.commit(ON))
+            .finish(&r.device, 1, &writer, uses.unwrap(), || writer.commit())
             .unwrap();
         complete_staged(&r);
         assert!(downloaded.load(Ordering::SeqCst));
@@ -19694,7 +19682,7 @@ pub(super) mod tests {
             let queue = r.device.new_command_queue().unwrap();
 
             // The encode, of generation 2: no fill made or asked.
-            let cb = queue.command_buffer(ON).unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap().unwrap();
             let mark = r.p.call_log().mark();
             let (_, encode) = caches
                 .before(&r.device, &cb, &reading(BLOCK, 2), &encoding())
@@ -19726,7 +19714,7 @@ pub(super) mod tests {
             );
 
             // The next use that reads the cache, of generation 2: one fill, of generation 2.
-            let cb = queue.command_buffer(ON).unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap().unwrap();
             let mark = r.p.call_log().mark();
             if !behind {
                 drop(encode.take());
@@ -19754,7 +19742,7 @@ pub(super) mod tests {
             complete_staged(&r);
 
             // The use after it fills nothing.
-            let cb = queue.command_buffer(ON).unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap().unwrap();
             let mark = r.p.call_log().mark();
             let (_, after) = caches
                 .before(&r.device, &cb, &reading(BLOCK, 2), &NO_REACH)
@@ -19804,7 +19792,7 @@ pub(super) mod tests {
             use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
             complete_staged(&r);
             let queue = r.device.new_command_queue().unwrap();
-            let cb = queue.command_buffer(ON).unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap().unwrap();
             let used = [RgfxOpSurfaceUse {
                 flags,
                 ..reading(BLOCK, generation)[0]
@@ -19835,7 +19823,7 @@ pub(super) mod tests {
         assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
         let written = ram_bytes(&r, 1, length, Some(0x5a));
         let queue = r.device.new_command_queue().unwrap();
-        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         assert!(
             r.dec.plane_from_pages(0, 11, &cb).unwrap().is_none(),
             "none left to the pages"
@@ -19863,7 +19851,7 @@ pub(super) mod tests {
             // The use writes the cache, and its fill's piece stays in flight: no spare holds one.
             use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, true)]);
             let queue = r.device.new_command_queue().unwrap();
-            let cb = queue.command_buffer(ON).unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap().unwrap();
             let writes = [RgfxOpSurfaceUse {
                 flags: RGFX_SURFACE_USE_WRITES,
                 ..reading(BLOCK, 0)[0]
@@ -19876,7 +19864,7 @@ pub(super) mod tests {
             let mark = r.p.call_log().mark();
             match finished {
                 true => {
-                    (caches.finish(&r.device, 7, &cb, uses.unwrap(), || cb.commit(ON))).unwrap()
+                    (caches.finish(&r.device, 7, &cb, uses.unwrap(), || cb.commit())).unwrap()
                 }
                 false => drop(uses),
             }
@@ -21234,15 +21222,14 @@ pub(super) mod tests {
         buffer_bytes(&r, out[0].1, Some(0xc3));
         // Another queue's command buffer, committed after the download's.
         let queue = r.device.new_command_queue().expect("a queue");
-        let cb = queue.command_buffer(ON).unwrap().expect("a command buffer");
+        let cb = queue.command_buffer().unwrap().expect("a command buffer");
         let other = Arc::new(AtomicBool::new(false));
         let set = Arc::clone(&other);
         cb.add_completed_handler(
-            ON,
             Box::new(move |_: CompletedInfo| set.store(true, Ordering::SeqCst)),
         )
         .unwrap();
-        cb.commit(ON).unwrap();
+        cb.commit().unwrap();
         r.p.world().complete_all(CompleteOn::Thread);
         assert!(
             other.load(Ordering::SeqCst),
@@ -21854,13 +21841,12 @@ pub(super) mod tests {
     fn a_thread_waiting_for_an_earlier_read_lets_the_commits_before_it_return() {
         let r = rig(8);
         let queue = r.device.new_command_queue().unwrap();
-        let buffer = || queue.command_buffer(ON).unwrap().unwrap();
+        let buffer = || queue.command_buffer().unwrap().unwrap();
         let (first, middle, last) = (buffer(), buffer(), buffer());
         let order = [first.id(), middle.id(), last.id()];
         let (committing, began) = std::sync::mpsc::channel();
         first
             .add_submission_handler(
-                ON,
                 Box::new(move || {
                     let _ = committing.send(());
                 }),
@@ -21903,12 +21889,12 @@ pub(super) mod tests {
         for held in [false, true] {
             let r = rig(8);
             let queue = r.device.new_command_queue().unwrap();
-            let buffer = || queue.command_buffer(ON).unwrap().unwrap();
+            let buffer = || queue.command_buffer().unwrap().unwrap();
             let (first, refused, next, last) = (buffer(), buffer(), buffer(), buffer());
             let order = [first.id(), refused.id(), next.id(), last.id()];
             let caches = Arc::clone(&r.dec.surface_caches);
             first
-                .add_submission_handler(ON, Box::new(move || caches.lock().owed_commits.push(last)))
+                .add_submission_handler(Box::new(move || caches.lock().owed_commits.push(last)))
                 .unwrap();
             r.p.faults().on(
                 refused.id(),
@@ -22370,7 +22356,7 @@ pub(super) mod tests {
         r.dec.caches().shapes_written(&[], &[(BLOCK, shape)]);
         assert!(!r.dec.caches().owes_shape_fill(BLOCK));
         let queue = r.device.new_command_queue().unwrap();
-        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         let reach = Reach {
             video: true,
             ..Reach::default()
@@ -22385,7 +22371,7 @@ pub(super) mod tests {
         assert_eq!(copies(&calls).len(), 4, "the pages into the buffer first");
         assert_eq!(scratch_made(&calls), [r.page / 2; 2]);
         caches
-            .finish(&r.device, 1, &cb, uses.unwrap(), || cb.commit(ON))
+            .finish(&r.device, 1, &cb, uses.unwrap(), || cb.commit())
             .unwrap();
         complete_staged(&r);
         shape_spares_back(&r);
@@ -23754,7 +23740,7 @@ pub(super) mod tests {
         assert!(done.load(Ordering::SeqCst));
 
         // A writer begun and not finished: asked, and copied in its finish.
-        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
         let writes = [RgfxOpSurfaceUse {
             flags: RGFX_SURFACE_USE_WRITES,
             ..reading(BLOCK, 0)[0]
@@ -23765,7 +23751,7 @@ pub(super) mod tests {
         let (asked, done) = try_download(&r, BLOCK);
         assert!(asked, "made in the writer's finish");
         assert!(copies(&r.p.call_log().since(mark)).is_empty());
-        (caches.finish(&r.device, 7, &cb, uses.unwrap(), || cb.commit(ON))).unwrap();
+        (caches.finish(&r.device, 7, &cb, uses.unwrap(), || cb.commit())).unwrap();
         assert_eq!(
             copies(&r.p.call_log().since(mark)).len(),
             1,

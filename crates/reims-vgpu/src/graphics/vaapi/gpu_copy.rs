@@ -77,7 +77,6 @@ use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
-use reims_vgpu_vulkan::core::raise::OnFault;
 
 use super::super::gather::zero_fill;
 use super::super::video_blit::Unblitted;
@@ -626,7 +625,7 @@ impl<P: Platform> ScratchCopier<P> {
         if let Some(why) = encode_planes::<P>(&cb, &planes, &Pass::Planes(*fills)) {
             return Ok(Some(why));
         }
-        if let Err(raise) = cb.commit(OnFault::Return) {
+        if let Err(raise) = cb.commit() {
             return Ok(Some(format!("its commit: {raise}")));
         }
         match ended::<P>(&cb, "the copy").and_then(|()| self.failed_by_test()) {

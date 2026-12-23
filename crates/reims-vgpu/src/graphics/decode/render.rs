@@ -35,7 +35,7 @@ use reims_vgpu_vulkan::core::platform::render::{
 use reims_vgpu_vulkan::core::platform::types::{
     MtlScissorRect, MtlSize, MtlViewport, NsRange, VertexAmplificationViewMapping,
 };
-use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
+use reims_vgpu_vulkan::core::raise::RaiseResult;
 
 use super::op_body::{
     Listed, Tail, Tailed, bind_each, body, body_and_tail, bound, bound_run, each, head,
@@ -552,8 +552,8 @@ fn visibility_offset(pass: &PassFacts, mode: u64, offset: u64) -> u64 {
 
 /// Decodes one render-encoder op: `tag` its op, `payload` its body (the bytes
 /// after the [`RgfxOpHeader`](reims_vgpu_graphics::ops::RgfxOpHeader)). `objs` resolves
-/// object references, `enc` is the open render encoder, `pass` what its ops' checks read of
-/// its pass, and `on` says how an encode's raise is taken. `Ok(true)` when the op was handled,
+/// object references, `enc` is the open render encoder, and `pass` what its ops' checks read
+/// of its pass. `Ok(true)` when the op was handled,
 /// `Ok(false)` for an unknown tag (the walk then faults); a platform raise, a bad reference or
 /// an op the pass refuses propagates as `Err`.
 pub(crate) fn decode_op<P: Platform>(
@@ -562,12 +562,11 @@ pub(crate) fn decode_op<P: Platform>(
     objs: &GraphicsDecoder<P>,
     enc: &P::RenderEncoder,
     pass: &PassFacts,
-    on: OnFault,
-) -> RaiseResult<bool> {
+    ) -> RaiseResult<bool> {
     // Sends the op's command: its refusal is the platform's to count, and the ops after it run.
     macro_rules! send {
         ($command:expr) => {
-            enc.encode(on, $command)?.go_on()
+            enc.encode($command)?.go_on()
         };
     }
     match tag {
@@ -1219,8 +1218,6 @@ mod tests {
     use super::super::{ObjHandle, body_of};
     use super::*;
 
-    /// The op decode's fault policy, as the walk passes it.
-    const ON: OnFault = OnFault::Return;
 
     /// A pass without a visibility result buffer.
     fn no_pass() -> PassFacts {
@@ -1358,9 +1355,9 @@ mod tests {
         <Fp as Platform>::RenderEncoder,
     ) {
         let q = p.device().new_command_queue().unwrap();
-        let cb = q.command_buffer(ON).unwrap().unwrap();
+        let cb = q.command_buffer().unwrap().unwrap();
         let pass = FakePlatform::sized_pass();
-        let enc = cb.render_encoder(ON, &pass).unwrap().unwrap();
+        let enc = cb.render_encoder(&pass).unwrap().unwrap();
         (cb, enc)
     }
 
@@ -2139,7 +2136,7 @@ mod tests {
         let mut expected = Vec::new();
         for (tag, body, sel) in &entries {
             assert!(
-                decode_op(*tag, body, &dec, &enc, &results(2), ON).unwrap(),
+                decode_op(*tag, body, &dec, &enc, &results(2)).unwrap(),
                 "op {tag:#06x} ({sel}) was not handled",
             );
             expected.push(*sel);
@@ -2162,7 +2159,7 @@ mod tests {
             RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION_OPTIONS,
             RGFX_OP_RENDER_SET_COLOR_STORE_ACTION_OPTIONS,
         ] {
-            assert!(decode_op(tag, &[0; 16], &dec, &enc, &results(2), ON).unwrap());
+            assert!(decode_op(tag, &[0; 16], &dec, &enc, &results(2)).unwrap());
         }
         assert!(p.call_log().sels_since(mark).is_empty());
     }
@@ -2200,8 +2197,7 @@ mod tests {
                 &body,
                 &dec,
                 &enc,
-                &no_pass(),
-                ON
+                &no_pass()
             )
             .unwrap()
         );
@@ -2260,8 +2256,7 @@ mod tests {
                 &body,
                 &dec,
                 &enc,
-                &no_pass(),
-                ON
+                &no_pass()
             )
             .unwrap()
         );
@@ -2298,8 +2293,7 @@ mod tests {
                 &dec,
                 &enc,
                 pass,
-                ON,
-            );
+                );
             let sent = p.call_log().sels_since(mark) == ["setVisibilityResultMode:offset:"];
             assert_eq!(r.is_ok(), sent, "mode {mode} at {offset}");
             sent
@@ -2332,7 +2326,7 @@ mod tests {
                 let mark = p.call_log().mark();
                 let body = RgfxOpSetVisibilityResultMode { mode, offset };
                 let tag = RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE;
-                assert!(decode_op(tag, body.as_bytes(), &dec, &enc, &pass, ON).unwrap());
+                assert!(decode_op(tag, body.as_bytes(), &dec, &enc, &pass).unwrap());
                 let calls = p.call_log().since(mark);
                 assert_eq!(calls.len(), 1);
                 match calls[0].args[..] {
@@ -2358,8 +2352,7 @@ mod tests {
                 &short,
                 &dec,
                 &enc,
-                &no_pass(),
-                ON
+                &no_pass()
             )
             .is_err()
         );
@@ -2382,8 +2375,7 @@ mod tests {
                 &claims_two,
                 &dec,
                 &enc,
-                &no_pass(),
-                ON
+                &no_pass()
             )
             .is_err()
         );
@@ -2409,8 +2401,7 @@ mod tests {
                 &dec,
                 &enc,
                 &no_pass(),
-                ON,
-            )
+                )
             .is_err()
         );
 
@@ -2424,8 +2415,7 @@ mod tests {
                 fence.as_bytes(),
                 &dec,
                 &enc,
-                &no_pass(),
-                ON
+                &no_pass()
             )
             .is_err()
         );
@@ -2446,8 +2436,7 @@ mod tests {
                 &bad_res,
                 &dec,
                 &enc,
-                &no_pass(),
-                ON
+                &no_pass()
             )
             .is_err()
         );
@@ -2468,8 +2457,7 @@ mod tests {
                 &bad_kind,
                 &dec,
                 &enc,
-                &no_pass(),
-                ON
+                &no_pass()
             )
             .is_err()
         );
@@ -2480,7 +2468,7 @@ mod tests {
     fn an_unknown_tag_is_not_handled() {
         let (p, dec) = setup();
         let (_cb, enc) = encoder(&p);
-        assert!(!decode_op(0x1fff, &[], &dec, &enc, &no_pass(), ON).unwrap());
+        assert!(!decode_op(0x1fff, &[], &dec, &enc, &no_pass()).unwrap());
     }
 
     /// Each render op [`decode_op`] decodes, [`names`] reads for the objects it names or lists as
@@ -2496,7 +2484,7 @@ mod tests {
         let mut decoded = 0;
         for tag in first..=first | 0xfff {
             let decodes = !matches!(
-                decode_op(tag, &zeros, &dec, &enc, &no_pass(), ON),
+                decode_op(tag, &zeros, &dec, &enc, &no_pass()),
                 Ok(false)
             );
             let read = names(tag, &zeros, &mut |_| true);

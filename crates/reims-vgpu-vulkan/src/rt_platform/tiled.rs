@@ -262,7 +262,6 @@ mod tests {
     use super::*;
     use crate::core::platform::Platform as _;
     use crate::core::platform::device::GpuDevice as _;
-    use crate::core::raise::OnFault;
     use crate::rt_platform::RtPlatform;
 
     /// On the GPU the test holds: a tiled texture's bytes are taken once, at its first use's
@@ -272,7 +271,6 @@ mod tests {
     fn a_take_rt_refuses_leaves_the_bytes_to_take_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let on = OnFault::Return;
         let taken = || crate::answer::counted(TAKES_CODE);
         let desc = TextureDesc {
             pixel_format: 70,
@@ -281,9 +279,9 @@ mod tests {
             usage: 0x1,
             ..TextureDesc::default()
         };
-        let texture = device.new_texture(on, &platform.texture_descriptor(&desc));
+        let texture = device.new_texture(&platform.texture_descriptor(&desc));
         let texture = texture.expect("never a raise").expect("a texture");
-        let bytes = device.new_buffer_of_length(on, 1024, 0);
+        let bytes = device.new_buffer_of_length(1024, 0);
         let bytes = bytes.expect("never a raise").expect("a buffer");
         let tiled = Tiled::new(texture.rt(), &bytes, 0, 256);
         let takes = Takes::default();

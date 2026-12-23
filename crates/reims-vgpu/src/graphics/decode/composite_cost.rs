@@ -56,7 +56,6 @@ use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::values::{
     FullRenderPipelineDesc, RenderFields, SamplerDesc, TextureDesc,
 };
-use reims_vgpu_vulkan::core::raise::OnFault;
 use zerocopy::IntoBytes;
 
 use super::draw_cost::{counts, fixture, over, spread};
@@ -346,7 +345,7 @@ impl<P: ApiPlatform> Bench<P> {
             usage: TARGET_USAGE,
             ..TextureDesc::default()
         });
-        let target = device.new_texture(OnFault::Die, &target).unwrap().unwrap();
+        let target = device.new_texture(&target).unwrap().unwrap();
         let (vertex, fragment) = (
             fixture::<P>(&device, "render_vbuf"),
             fixture::<P>(&device, "render_ftex"),
@@ -369,7 +368,7 @@ impl<P: ApiPlatform> Bench<P> {
             ..TextureDesc::default()
         });
         for n in 0..TEXTURES {
-            let texture = device.new_texture(OnFault::Die, &sampled).unwrap().unwrap();
+            let texture = device.new_texture(&sampled).unwrap().unwrap();
             let handle = ObjHandle::Texture(texture);
             decoder.insert(TEXTURE_ID + n, handle).unwrap();
         }
@@ -378,7 +377,7 @@ impl<P: ApiPlatform> Bench<P> {
             .unwrap()
             .unwrap();
         let constants = device
-            .new_buffer_of_length(OnFault::Die, 4096, 0)
+            .new_buffer_of_length(4096, 0)
             .unwrap()
             .unwrap();
         for (id, handle) in [

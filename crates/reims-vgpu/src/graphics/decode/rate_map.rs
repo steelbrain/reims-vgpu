@@ -32,13 +32,11 @@ use reims_vgpu_vulkan::core::platform::rate_map::{
 use reims_vgpu_vulkan::core::platform::resource::{Buffer, GpuResource};
 use reims_vgpu_vulkan::core::platform::types::{MtlCoordinate2D, MtlSize};
 use reims_vgpu_vulkan::core::platform::values::RateMapDesc;
-use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
+use reims_vgpu_vulkan::core::raise::RaiseResult;
 
 use super::answers::answered;
 use super::{GraphicsDecoder, ObjHandle, read, read_at};
 
-/// The raises of the calls here are the op's, which its handler answers.
-const ON: OnFault = OnFault::Return;
 
 /// `MTLStorageModePrivate`: a buffer the CPU cannot write, which Metal's copy of parameter data
 /// ends the process at.
@@ -107,7 +105,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             let (h, v) = (layer.horizontal_count, layer.vertical_count);
             let Some(made) = self
                 .platform
-                .new_rate_map_layer(ON, MtlSize::new(h.into(), v.into(), 0))?
+                .new_rate_map_layer(MtlSize::new(h.into(), v.into(), 0))?
             else {
                 return Ok(Err(RGFX_STATUS_REFUSED));
             };
@@ -118,7 +116,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             let (horizontal, vertical) = bits.split_at(h as usize);
             write_samples(made.horizontal_sample_storage().as_ptr(), horizontal);
             write_samples(made.vertical_sample_storage().as_ptr(), vertical);
-            desc.set_layer(ON, &made, index)?;
+            desc.set_layer(&made, index)?;
         }
         Ok(Ok(desc))
     }
@@ -383,7 +381,7 @@ mod tests {
         );
         let desc = RgfxRateMapCreate::read_from_prefix(&message).unwrap().0;
         let made = dec.rate_map_descriptor(&message, &desc).unwrap().unwrap();
-        let layer = made.layer(ON, 0).unwrap().unwrap();
+        let layer = made.layer(0).unwrap().unwrap();
         let read = |at: *mut u32, n: usize| {
             // SAFETY: the layer holds `n` samples at its storage.
             (0..n)

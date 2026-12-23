@@ -316,7 +316,6 @@ mod tests {
         use crate::core::platform::device::GpuDevice as _;
         use crate::core::platform::os::clock::Clock as _;
         use crate::core::platform::resource::Library as _;
-        use crate::core::raise::OnFault;
         use crate::rt_platform::RtPlatform;
 
         /// `tests/shaders/compute_tgstatic.metal`'s kernel.
@@ -329,7 +328,7 @@ mod tests {
         let counters = device.rt().counters();
         let library = device.new_library(TGSTATIC).expect("never a raise");
         let library = library.expect("a metallib").expect("a library");
-        let made = library.new_function(OnFault::Return, "tg_static");
+        let made = library.new_function("tg_static");
         let kernel = made.expect("never a raise").expect("the kernel");
         let made = device.new_compute_pipeline_state_for_function(Some(&kernel));
         let state = made.expect("a compute state").expect("a compute state");

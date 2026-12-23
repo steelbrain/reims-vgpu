@@ -7,7 +7,7 @@
 //! its accessor raises it again at the site that uses it, with the same identity and origin.
 
 use super::types::{MtlSize, SizeAndAlign};
-use crate::core::raise::{OnFault, RaiseResult};
+use crate::core::raise::RaiseResult;
 
 /// The sample counts core asks `supportsTextureSampleCount:` about, in order.
 pub const SAMPLE_COUNTS: [u64; 4] = [1, 2, 4, 8];
@@ -264,66 +264,3 @@ pub struct IdentityCaps {
     pub flags: IdentityFlags,
 }
 
-/// `r` again: its value, or its raise thrown here, as `on` says.
-fn again<T: Clone>(on: OnFault, r: &RaiseResult<T>) -> RaiseResult<T> {
-    match r {
-        Ok(v) => Ok(v.clone()),
-        Err(e) => on.throw(e.clone()),
-    }
-}
-
-impl DeviceCaps {
-    /// `heapBufferSizeAndAlignWithLength:options:` as read, its raise thrown again here as `on`
-    /// says: the device info writer asks it both under a handler and with none.
-    pub fn heap_buffer_page_private(&self, on: OnFault) -> RaiseResult<SizeAndAlign> {
-        again(on, &self.heap_buffer_page_private)
-    }
-
-    /// `minimumLinearTextureAlignmentForPixelFormat:` as read, its raise thrown again here. Only
-    /// the EFI display's registers, with no handler, ask it, so the raise dies here.
-    pub fn min_linear_alignment_bgra8(&self) -> RaiseResult<u64> {
-        again(OnFault::Die, &self.min_linear_alignment_bgra8)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::core::raise::Raise;
-    use crate::core::testkit::impls::device::fake_caps;
-
-    /// A raise kept in the caps is raised again where it is asked: the caller's under a handler,
-    /// and a death with none (the alignment is asked only with none); a kept answer is the
-    /// answer
-    #[test]
-    fn a_raise_is_kept_and_raised_again() {
-        let raised = Raise::foreign("heapBufferSizeAndAlignWithLength:options:").with_detail("no");
-        let caps = DeviceCaps {
-            heap_buffer_page_private: Err(raised.clone()),
-            min_linear_alignment_bgra8: Err(Raise::foreign(
-                "minimumLinearTextureAlignmentForPixelFormat:",
-            )
-            .with_detail("refused")),
-            ..fake_caps()
-        };
-        assert_eq!(caps.heap_buffer_page_private(OnFault::Return), Err(raised));
-        assert_eq!(
-            fake_caps().heap_buffer_page_private(OnFault::Die),
-            Ok(SizeAndAlign {
-                size: 0x4000,
-                align: 0x4000
-            })
-        );
-        let death = crate::core::testkit::capture::catch_death(|| {
-            let _ = caps.min_linear_alignment_bgra8();
-        });
-        assert_eq!(
-            death.map_err(|d| d.file),
-            Err("minimumLinearTextureAlignmentForPixelFormat:")
-        );
-        let death = crate::core::testkit::capture::catch_death(|| {
-            let _ = caps.heap_buffer_page_private(OnFault::Die);
-        });
-        assert!(death.is_err());
-    }
-}

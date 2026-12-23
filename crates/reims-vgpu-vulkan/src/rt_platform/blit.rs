@@ -53,7 +53,7 @@ use metal2vulkan_runtime as rt;
 use crate::core::platform::Encoded;
 use crate::core::platform::blit::{BlitCmd, BlitEncoder, ResourceRef};
 use crate::core::platform::types::{MtlOrigin, MtlSize, NsRange};
-use crate::core::raise::{OnFault, RaiseResult};
+use crate::core::raise::RaiseResult;
 use crate::core::sync::Mutex;
 use crate::first_time;
 use crate::recorder::recorded;
@@ -939,11 +939,10 @@ impl BlitEncoder<RtPlatform> for RtObj<RtBlitEncoder> {
     /// Metal's refusal, counted. Answers whether rt recorded it: refused where it stopped, at
     /// Metal's refusal, an unbuilt piece or rt's own, each counted ([`report`]), as its stop
     /// answers ([`Stop::answer`]).
-    fn encode(&self, on: OnFault, cmd: BlitCmd<'_, RtPlatform>) -> RaiseResult<Encoded> {
+    fn encode(&self, cmd: BlitCmd<'_, RtPlatform>) -> RaiseResult<Encoded> {
         recorded!(
             crate::recorder::rec_call!(@cmd self, cmd),
             || -> RaiseResult<Encoded> {
-                let _ = on;
                 let sel = cmd.selector();
                 let mut open = self.rt.lock();
                 let ending = matches!(cmd, BlitCmd::EndEncoding);
@@ -1149,7 +1148,7 @@ mod tests {
     /// refusal for it.
     fn sent(encoder: &RtObj<RtBlitEncoder>, cmd: BlitCmd<'_, RtPlatform>) -> Encoded {
         let before = refusals();
-        let answer = encoder.encode(OnFault::Return, cmd).expect("never a raise");
+        let answer = encoder.encode(cmd).expect("never a raise");
         let refused = refusals() - before;
         assert_eq!(
             answer.recorded(),
@@ -1250,20 +1249,19 @@ mod tests {
     /// refused exactly where rt counted its refusal ([`sent`]), ends it, commits the command
     /// buffer and waits for it: its status then.
     fn blit(queue: &RtObj<RtQueue>, cmds: Vec<BlitCmd<'_, RtPlatform>>) -> CommandBufferStatus {
-        let on = OnFault::Return;
-        let made = queue.command_buffer(on).expect("never a raise");
+        let made = queue.command_buffer().expect("never a raise");
         let made = made.expect("a command buffer");
-        let encoder = made.blit_encoder(on).expect("never a raise");
+        let encoder = made.blit_encoder().expect("never a raise");
         let encoder = encoder.expect("a blit encoder");
         for cmd in cmds {
             sent(&encoder, cmd).go_on();
         }
         assert_eq!(
-            encoder.encode(on, BlitCmd::EndEncoding),
+            encoder.encode(BlitCmd::EndEncoding),
             Ok(crate::core::platform::Encoded::RECORDED)
         );
-        assert_eq!(made.commit(on), Ok(()));
-        assert_eq!(made.wait_until_completed(on), Ok(()));
+        assert_eq!(made.commit(), Ok(()));
+        assert_eq!(made.wait_until_completed(), Ok(()));
         made.status()
     }
 
@@ -1376,20 +1374,18 @@ mod tests {
         use crate::core::platform::values::{AttachmentDesc, RenderPassDesc};
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let on = OnFault::Return;
         let queue = device.new_command_queue().expect("a command queue");
         let done = CommandBufferStatus::COMPLETED;
         let (gap, unbuilt) = (RtRefusal::Gap.code(), Unbuilt::Blit.code());
         let before = (counted(gap), counted(unbuilt));
         let buffer = |bytes: &[u8]| {
-            let made = device.new_buffer_of_length(on, bytes.len().to_u64(), 0);
+            let made = device.new_buffer_of_length(bytes.len().to_u64(), 0);
             let made = made.expect("never a raise").expect("a buffer");
             write(&made, bytes);
             made
         };
         // `Depth32Float_Stencil8`, render target usage, Private.
         let both = device.new_texture(
-            on,
             &platform.texture_descriptor(&TextureDesc {
                 pixel_format: 260,
                 width: 4,
@@ -1419,16 +1415,16 @@ mod tests {
             }),
             ..RenderPassDesc::default()
         };
-        let made = queue.command_buffer(on).expect("never a raise");
+        let made = queue.command_buffer().expect("never a raise");
         let made = made.expect("a command buffer");
-        let encoder = made.render_encoder(on, &pass).expect("never a raise");
+        let encoder = made.render_encoder(&pass).expect("never a raise");
         let encoder = encoder.expect("a render encoder");
         assert_eq!(
-            encoder.encode(on, RenderCmd::EndEncoding),
+            encoder.encode(RenderCmd::EndEncoding),
             Ok(crate::core::platform::Encoded::RECORDED)
         );
-        assert_eq!(made.commit(on), Ok(()));
-        assert_eq!(made.wait_until_completed(on), Ok(()));
+        assert_eq!(made.commit(), Ok(()));
+        assert_eq!(made.wait_until_completed(), Ok(()));
         assert_eq!(made.status(), done);
 
         // Each plane out, into bytes no copy writes but its own.
@@ -1485,14 +1481,13 @@ mod tests {
     fn blits_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let on = OnFault::Return;
         let queue = device.new_command_queue().expect("a command queue");
         let buffer = |length: u64, options: u64| {
-            let made = device.new_buffer_of_length(on, length, options);
+            let made = device.new_buffer_of_length(length, options);
             made.expect("never a raise").expect("a buffer")
         };
         let texture = |desc: &TextureDesc| -> RtObj<RtTexture> {
-            let made = device.new_texture(on, &platform.texture_descriptor(desc));
+            let made = device.new_texture(&platform.texture_descriptor(desc));
             made.expect("never a raise").expect("a texture")
         };
         let done = CommandBufferStatus::COMPLETED;
@@ -1700,30 +1695,30 @@ mod tests {
         // after `endEncoding`.
         let fence = device.new_fence().expect("never a raise");
         let fence = fence.expect("a fence");
-        let made = queue.command_buffer(on).expect("never a raise");
+        let made = queue.command_buffer().expect("never a raise");
         let made = made.expect("a command buffer");
         let before = counted(metal);
         for cmd in [
             BlitCmd::UpdateFence { fence: &fence },
             BlitCmd::WaitForFence { fence: &fence },
         ] {
-            let encoder = made.blit_encoder(on).expect("never a raise");
+            let encoder = made.blit_encoder().expect("never a raise");
             let encoder = encoder.expect("a blit encoder");
-            assert!(matches!(made.blit_encoder(on), Ok(None)));
+            assert!(matches!(made.blit_encoder(), Ok(None)));
             assert_eq!(
-                encoder.encode(on, cmd),
+                encoder.encode(cmd),
                 Ok(crate::core::platform::Encoded::RECORDED)
             );
             assert_eq!(
-                encoder.encode(on, BlitCmd::EndEncoding),
+                encoder.encode(BlitCmd::EndEncoding),
                 Ok(crate::core::platform::Encoded::RECORDED)
             );
             // A command after `endEncoding`: Metal's refusal.
             assert_eq!(sent(&encoder, BlitCmd::EndEncoding), Encoded::REFUSED);
         }
         assert_eq!(counted(metal), before + 4);
-        assert_eq!(made.commit(on), Ok(()));
-        assert_eq!(made.wait_until_completed(on), Ok(()));
+        assert_eq!(made.commit(), Ok(()));
+        assert_eq!(made.wait_until_completed(), Ok(()));
         assert_eq!(made.status(), done);
     }
 
@@ -1736,15 +1731,13 @@ mod tests {
         const LEVELS: u64 = 10;
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let on = OnFault::Return;
         let queue = device.new_command_queue().expect("a command queue");
         let buffer = |length: u64| {
-            let made = device.new_buffer_of_length(on, length, 0);
+            let made = device.new_buffer_of_length(length, 0);
             made.expect("never a raise").expect("a buffer")
         };
         let cube = || {
             let made = device.new_texture(
-                on,
                 &platform.texture_descriptor(&TextureDesc {
                     texture_type: 5,
                     width: 512,
@@ -1803,16 +1796,14 @@ mod tests {
     fn a_copy_of_slices_is_whole_or_none_and_reads_before_it_writes_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let on = OnFault::Return;
         let queue = device.new_command_queue().expect("a command queue");
         let buffer = |length: u64| {
-            let made = device.new_buffer_of_length(on, length, 0);
+            let made = device.new_buffer_of_length(length, 0);
             made.expect("never a raise").expect("a buffer")
         };
         // An array of three slices of 4 x 4 texels and two levels.
         let array = || {
             let made = device.new_texture(
-                on,
                 &platform.texture_descriptor(&TextureDesc {
                     texture_type: 3,
                     width: 4,

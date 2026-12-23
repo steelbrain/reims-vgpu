@@ -415,7 +415,7 @@ fn on_vulkan_guest_texture_ids_are_kept_from_the_host_s() {
     let mut placed = Vec::new();
     for id in [1, 2, 65, last / 2, last - 1, last] {
         let d = platform.texture_descriptor(&desc(Some((id, true))));
-        let t = gpu.new_texture(OnFault::Return, &d).unwrap().unwrap();
+        let t = gpu.new_texture(&d).unwrap().unwrap();
         assert_eq!(
             t.gpu_resource_id() & 0xffff_ffff,
             id,
@@ -430,7 +430,7 @@ fn on_vulkan_guest_texture_ids_are_kept_from_the_host_s() {
     let plain_desc = platform.texture_descriptor(&desc(None));
     let plain: Vec<_> = (0..256)
         .map(|_| {
-            gpu.new_texture(OnFault::Return, &plain_desc)
+            gpu.new_texture(&plain_desc)
                 .unwrap()
                 .unwrap()
         })
@@ -543,7 +543,7 @@ fn on_vulkan_a_cold_device_takes_no_guest_texture_id() {
     });
     let plain: Vec<_> = (0..256)
         .map(|_| {
-            gpu.new_texture(OnFault::Return, &plain_desc)
+            gpu.new_texture(&plain_desc)
                 .unwrap()
                 .unwrap()
         })
@@ -645,17 +645,16 @@ fn a_new_private_texture_reads_zero() {
         resource_options: Some(0x20),
         ..TextureDesc::default()
     });
-    let texture = gpu.new_texture(OnFault::Die, &desc).unwrap().unwrap();
+    let texture = gpu.new_texture(&desc).unwrap().unwrap();
     let length = SIDE * SIDE * 4;
     let out = gpu
-        .new_buffer_of_length(OnFault::Die, length, 0)
+        .new_buffer_of_length(length, 0)
         .unwrap()
         .unwrap();
     let queue = gpu.new_command_queue().unwrap();
-    let cb = queue.command_buffer(OnFault::Die).unwrap().unwrap();
-    let blit = cb.blit_encoder(OnFault::Die).unwrap().unwrap();
+    let cb = queue.command_buffer().unwrap().unwrap();
+    let blit = cb.blit_encoder().unwrap().unwrap();
     blit.encode(
-        OnFault::Die,
         BlitCmd::CopyTextureToBuffer {
             source_texture: Some(&texture),
             source_slice: 0,
@@ -671,11 +670,11 @@ fn a_new_private_texture_reads_zero() {
     )
     .unwrap()
     .go_on();
-    blit.encode(OnFault::Die, BlitCmd::EndEncoding)
+    blit.encode(BlitCmd::EndEncoding)
         .unwrap()
         .go_on();
-    cb.commit(OnFault::Die).unwrap();
-    cb.wait_until_completed(OnFault::Die).unwrap();
+    cb.commit().unwrap();
+    cb.wait_until_completed().unwrap();
     assert_eq!(cb.error(), None);
     // SAFETY: a Shared buffer of `length` bytes, read after the blit that wrote it completed.
     let read = unsafe {
@@ -2684,7 +2683,7 @@ fn windowed_draw(
     let drawable = platform
         .metal_device(None)
         .unwrap()
-        .new_texture(OnFault::Return, &drawable)
+        .new_texture(&drawable)
         .unwrap()
         .unwrap();
     (draw, drawable)
@@ -3287,7 +3286,7 @@ fn a_kept_present_s_table_reaches_the_next_drawn_frame() {
     let drawable = platform
         .metal_device(None)
         .unwrap()
-        .new_texture(OnFault::Return, &drawable)
+        .new_texture(&drawable)
         .unwrap()
         .unwrap();
     let made: Arc<Mutex<Vec<<FakePlatform as Platform>::Buffer>>> = Arc::default();
@@ -10228,7 +10227,7 @@ fn the_summary_counts_a_present_at_its_first_draw_s_end() {
     let draw_ending_in = |wait| {
         let (command_buffer, presents) = draw.encode(&drawable, whole, None, None).unwrap();
         presents.after(&command_buffer);
-        no_catch(command_buffer.commit(OnFault::Die));
+        no_catch(command_buffer.commit());
         world.clock.advance(wait);
         assert!(done(command_buffer.id()));
         summary::take_draws()
@@ -10516,7 +10515,7 @@ fn a_presented_surface_s_block_waits_for_the_display() {
         .encode(&drawable, rect, None, None)
         .expect("a draw of it");
     presents.after(&command_buffer);
-    no_catch(command_buffer.commit(OnFault::Die));
+    no_catch(command_buffer.commit());
     let drawing = committed(&platform, 1)[0];
 
     guest.send(&device, object_destroy(obj(1, 3)));

@@ -59,7 +59,7 @@ table is retired and not reused.
 | D4 | One typed platform method per Metal method the library calls, and one enum variant per encoder and ICB command (`BlitCmd`, `ComputeCmd`, `RenderCmd`, `IcbRenderCmd`, `IcbComputeCmd`), with no table of ops between the caller and Metal. The platform's dispatch is one exhaustive `match` per command family, and it names each call by its selector and raise policy (4.3, 4.6). A call whose position the guest or host observes (a creation, release or retain, an aliasing setter, a command, a call with raw guest values) is sent where the caller makes it; a getter or device query is not ordered. | A send per guest operation, in order, with raw guest values: Metal's results, aborts and numbering follow the calls a process makes. |
 | D5 | A descriptor the library only fills in and hands to a creator is a value (`platform/values.rs`), which the platform applies to a fresh Metal descriptor inside the creator, sending its setters in the order the value's type states. A descriptor Metal checks when it is set (the texture descriptor's pixel format, the rate map's layers) stays a Metal object behind a handle (4.3). | Metal folds some properties and aliases others, so the platform sends the raw values to a real descriptor in a fixed order rather than model them; an object stays where Metal's check at the setter is observable. |
 | D6 | Handles are not `Clone`. Another reference is `.clone_ref()`; `Drop` is the release. | An IOSurface's retain count is visible, so no retain is taken that the count would show. |
-| D7 | The raise channel is a value (`Raise`, `RaiseResult`), decided at the raise by its site: `Err` where a handler is always live, a death where none ever is, before any `Drop` runs, and the caller's `OnFault` where both are reached (6.2). There is no real `NSException` throw per raise. | The runtime's two-phase unwinder: with no handler, phase 1 fails and the process ends before any cleanup. Which frames handle a raise is fixed by the code's paths, so each site knows it. |
+| D7 | The raise channel is a value (`Raise`, `RaiseResult`), `Err` at the send that raised, which its caller handles or ends the process with (6.2). There is no real `NSException` throw per raise. | The runtime's two-phase unwinder: with no handler, phase 1 fails and the process ends before any cleanup. Which frames handle a raise is fixed by the code's paths, so each caller knows it. |
 | D8 | Three outcome channels, never converted into one another: expected failures, raises, deaths (6). | The contract observes each separately: a refusal or error, a fault the guest is told of, a process death. |
 | D9 | `panic = "unwind"` in every profile. The API's singleton installs a panic hook that aborts before unwinding. A death is `abort()`. | objc2's `exception::catch` needs unwind; an unintended panic still dies at its op with no side effects (6.5). |
 | D14 | Containers are std's, each named by the order it gives (8). | Nothing depends on a hash table's order. |
@@ -199,7 +199,7 @@ keeps, each naming its test.
 
 | module | what it owns |
 |---|---|
-| `raise`, `raise/{on_fault,death,refusals}` | the raise channel, `OnFault`, deaths, refusal scopes (6) |
+| `raise`, `raise/{death,refusals}` | the raise channel, deaths, refusal scopes (6) |
 | `logging` | the library's `log` logger: silent by default, stderr with `REIMS_VGPU_LOG` (14) |
 | `trace` | the Vulkan platform's timeline of the device's work, with `REIMS_VGPU_TRACE` |
 | `num` | integer operations std has no single spelling for (17.4) |
@@ -343,16 +343,15 @@ Never converted into one another, with no `From` between them (D8):
 
 ### 6.2 Raises
 
-`raise.rs` and `raise/on_fault.rs`:
+`raise.rs`:
 - `Raise { id: RaiseId, detail, origin }`. `RaiseId`'s `Display` is a dotted id: `Platform` is a
   raise at a send, whose origin names the op, and `Memory` one for want of memory. `Raise::new` is
   pure.
-- **A raise is decided by its site's label.** A site no path reaches without a handler is `Err(r)`
-  (`raise!(id)`); one no path reaches under a handler calls `fatal` there, before any `Drop` runs
-  (`Raise::new(id).fatal()`); a function its callers reach both ways takes an `OnFault` from its
-  caller, which decides (`raise!(on => id)`, `on.throw(r)`).
+- **A raise is `Err(r)`** at the send that raised. A caller with no handler ends the process with it
+  (`no_catch`, `r.fatal()`), at the send's site: of what ran between, only the send's own locals
+  are dropped, which tell the guest nothing.
 - **A callout starts with no handler**: a queue's block, a thread's body, a Metal completion
-  handler and a drop. A raise there with no handler of its own dies at the raise (an exception
+  handler and a drop. A raise there with no handler of its own ends the process (an exception
   never unwinds out of a callout).
 - **A handler** is a frame that takes a raise's `Err`: it ends it (`hold.land(r)`), turns it into a
   fault, a status or a reply, or passes it on with `?`. The device's decoder runs under a live
@@ -1046,7 +1045,7 @@ crosses the API, or the platform under it, forces them.
 | mechanism | where | forced by |
 |---|---|---|
 | a real autorelease pool around each unit of work, and a last-resort one on the library's threads | `rt/pool.rs`, `rt/queue.rs`, `reims-vgpu/src/entry.rs`, `reims-vgpu-vulkan/src/os/macos/autorelease.rs` | Metal: what it autoreleases (an uncommitted command buffer in a dev build, its encoders) must go at the unit's end, or the queue's 65th `-commandBuffer` hangs |
-| a label at each raise site: `Err`, a death at the raise, or the caller's `OnFault` | `raise.rs`, `raise/on_fault.rs` | where a run dies: a raise no frame handles ends the process at the raise, before any drop (6.2) |
+| a raise as a value, and `no_catch` where no frame handles it | `raise.rs`, `reims-vgpu/src/entry.rs` | where a run dies: a raise no frame handles ends the process at the send that raised (6.2) |
 | every Objective-C call inside a catch: the message layer around AppKit, `host_call` around every host call | `reims-vgpu-vulkan/src/os/macos/msg.rs`, `reims-vgpu-c/src/ffi.rs` | an exception out of Metal, Foundation or host code ends the process at the call (D35, 6.7) |
 | one typed call per Metal method, each ordered call where its caller makes it, with raw guest values; descriptor values applied to real descriptors in a stated order | `platform/`, `reims-vgpu-vulkan/src/rt_platform/` | Metal's results, aborts and numbering (resource indices, GPU addresses) follow the calls a process makes (D4, D5) |
 | one display thread per process for the cursor callbacks | `reims-vgpu/src/platform.rs` | the order of the cursor callbacks across devices (D49) |

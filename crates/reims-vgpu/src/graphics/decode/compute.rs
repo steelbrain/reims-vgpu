@@ -44,7 +44,7 @@ use reims_vgpu_graphics::ops::compute::{
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder};
 use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlRegion, MtlSize, NsRange};
-use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
+use reims_vgpu_vulkan::core::raise::RaiseResult;
 
 use super::GraphicsDecoder;
 use super::op_body::{
@@ -168,8 +168,8 @@ fn resource_ids(recs: &Tail<'_, RgfxComputeResourceRef>) -> impl Iterator<Item =
 
 /// Decodes one compute-encoder op: `tag` its op, `payload` its body (the bytes
 /// after the [`RgfxOpHeader`](reims_vgpu_graphics::ops::RgfxOpHeader)). `objs` resolves
-/// object references, `enc` is the open compute encoder, `marks` its slots that hold an object
-/// whose create the host refused, and `on` says how an encode's raise is taken. `Ok(true)` when
+/// object references, `enc` is the open compute encoder, and `marks` its slots that hold an object
+/// whose create the host refused. `Ok(true)` when
 /// the op was handled, `Ok(false)` for an unknown tag (the walk then faults); a platform raise
 /// propagates as `Err`.
 pub(crate) fn decode_op<P: Platform>(
@@ -178,13 +178,12 @@ pub(crate) fn decode_op<P: Platform>(
     objs: &GraphicsDecoder<P>,
     enc: &P::ComputeEncoder,
     marks: &Marks,
-    on: OnFault,
-) -> RaiseResult<bool> {
+    ) -> RaiseResult<bool> {
     // Sends the op's command: its refusal is the platform's to count, the ops after it run, and
     // work dropped fails the command buffer ([`GraphicsDecoder::sent`]).
     macro_rules! send {
         ($command:expr) => {
-            objs.sent(enc.encode(on, $command)?)
+            objs.sent(enc.encode($command)?)
         };
     }
     match tag {
@@ -514,7 +513,6 @@ mod tests {
     use reims_vgpu_vulkan::core::platform::command::{CommandBuffer, CommandQueue};
     use reims_vgpu_vulkan::core::platform::device::GpuDevice;
     use reims_vgpu_vulkan::core::platform::values::ComputePassDesc;
-    use reims_vgpu_vulkan::core::raise::OnFault;
     use reims_vgpu_vulkan::core::testkit::FakePlatform;
     use reims_vgpu_vulkan::core::testkit::calllog::Arg;
     use zerocopy::IntoBytes;
@@ -584,7 +582,7 @@ mod tests {
         // An open compute encoder on a fresh command buffer from the queue.
         let queue_handle = p.device().new_command_queue().unwrap();
         let cb = queue_handle
-            .command_buffer(OnFault::Return)
+            .command_buffer()
             .unwrap()
             .unwrap();
         let enc = cb
@@ -601,7 +599,7 @@ mod tests {
         tag: u16,
         body: &[u8],
     ) {
-        assert!(decode_op(tag, body, dec, enc, &Marks::default(), OnFault::Return).unwrap());
+        assert!(decode_op(tag, body, dec, enc, &Marks::default()).unwrap());
     }
 
     /// Each scalar compute op drives its selector with its arguments.
@@ -902,8 +900,7 @@ mod tests {
             &dec,
             &enc,
             &Marks::default(),
-            OnFault::Return,
-        );
+            );
         assert!(r.is_err());
     }
 
@@ -922,8 +919,7 @@ mod tests {
             &dec,
             &enc,
             &Marks::default(),
-            OnFault::Return,
-        );
+            );
         assert!(r.is_err());
     }
 
@@ -939,8 +935,7 @@ mod tests {
             &dec,
             &enc,
             &Marks::default(),
-            OnFault::Return,
-        );
+            );
         assert!(r.is_err());
         // A nil required indirect buffer for the stage-in region.
         let r = decode_op(
@@ -953,8 +948,7 @@ mod tests {
             &dec,
             &enc,
             &Marks::default(),
-            OnFault::Return,
-        );
+            );
         assert!(r.is_err());
     }
 
@@ -977,8 +971,7 @@ mod tests {
             &dec,
             &enc,
             &Marks::default(),
-            OnFault::Return,
-        );
+            );
         assert!(r.is_err());
     }
 
@@ -992,8 +985,7 @@ mod tests {
                 &[0u8; 8],
                 &dec,
                 &enc,
-                &Marks::default(),
-                OnFault::Return
+                &Marks::default()
             )
             .unwrap()
         );
@@ -1048,7 +1040,7 @@ mod tests {
         let mut decoded = 0;
         for tag in first..=first | 0xfff {
             let decodes = !matches!(
-                decode_op(tag, &zeros, &dec, &enc, &Marks::default(), OnFault::Return),
+                decode_op(tag, &zeros, &dec, &enc, &Marks::default()),
                 Ok(false)
             );
             let read = names(tag, &zeros, &mut |_| true);

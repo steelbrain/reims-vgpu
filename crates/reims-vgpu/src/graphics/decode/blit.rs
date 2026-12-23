@@ -20,28 +20,26 @@ use reims_vgpu_graphics::ops::blit::*;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder, ResourceRef};
 use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize, NsRange};
-use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
+use reims_vgpu_vulkan::core::raise::RaiseResult;
 
 use super::op_body::body;
 use super::{GraphicsDecoder, op_fault};
 
 /// Decodes one blit-encoder op: `tag` its op, `payload` its body (the bytes after
 /// the [`RgfxOpHeader`](reims_vgpu_graphics::ops::RgfxOpHeader)). `objs` resolves object
-/// references, `enc` is the open blit encoder, and `on` says how an encode's raise
-/// is taken. `Ok(true)` when the op was handled, `Ok(false)` for an unknown tag
+/// references, and `enc` is the open blit encoder. `Ok(true)` when the op was handled, `Ok(false)` for an unknown tag
 /// (the walk then faults); a platform raise propagates as `Err`.
 pub(crate) fn decode_op<P: Platform>(
     tag: u16,
     payload: &[u8],
     objs: &GraphicsDecoder<P>,
     enc: &P::BlitEncoder,
-    on: OnFault,
-) -> RaiseResult<bool> {
+    ) -> RaiseResult<bool> {
     // Sends the op's command: its refusal is the platform's to count, the ops after it run, and
     // work dropped fails the command buffer ([`GraphicsDecoder::sent`]).
     macro_rules! send {
         ($command:expr) => {
-            objs.sent(enc.encode(on, $command)?)
+            objs.sent(enc.encode($command)?)
         };
     }
     match tag {
@@ -184,7 +182,6 @@ pub(crate) fn decode_op<P: Platform>(
             let source = objs.require_indirect_command_buffer(m.source_obj_id)?;
             let destination = objs.require_indirect_command_buffer(m.destination_obj_id)?;
             let copied = enc.encode(
-                on,
                 BlitCmd::CopyIndirectCommandBuffer {
                     source,
                     source_range: NsRange::new(m.source_range_location, m.source_range_length),
@@ -236,7 +233,6 @@ pub(crate) fn decode_op<P: Platform>(
             let m: RgfxBlitOpIcbRange = body(tag, payload)?;
             let icb = objs.require_indirect_command_buffer(m.icb_obj_id)?;
             let reset = enc.encode(
-                on,
                 BlitCmd::ResetCommandsInBuffer {
                     buffer: icb,
                     range: NsRange::new(m.range_location, m.range_length),
@@ -254,7 +250,7 @@ pub(crate) fn decode_op<P: Platform>(
             if matches!(
                 m.resource_kind,
                 RGFX_BLIT_RESOURCE_BUFFER | RGFX_BLIT_RESOURCE_TEXTURE
-            ) && objs.synchronize_managed(m.resource_obj_id, None, enc, on)?
+            ) && objs.synchronize_managed(m.resource_obj_id, None, enc)?
             {
                 return Ok(true);
             }
@@ -298,7 +294,7 @@ pub(crate) fn decode_op<P: Platform>(
         RGFX_OP_BLIT_SYNCHRONIZE_TEXTURE => {
             let m: RgfxBlitOpSynchronizeTexture = body(tag, payload)?;
             let which = Some((m.slice, m.level));
-            if objs.synchronize_managed(m.texture_obj_id, which, enc, on)? {
+            if objs.synchronize_managed(m.texture_obj_id, which, enc)? {
                 return Ok(true);
             }
             let texture = objs.require_texture(m.texture_obj_id)?;
@@ -430,8 +426,8 @@ mod tests {
         }
 
         let queue = device.new_command_queue().unwrap();
-        let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
-        let enc = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap().unwrap();
+        let enc = cb.blit_encoder().unwrap().unwrap();
         (p, dec, enc)
     }
 
@@ -471,8 +467,7 @@ mod tests {
                 &body_of(&m),
                 &dec,
                 &enc,
-                OnFault::Return,
-            )
+                )
             .unwrap()
         );
         let c = p.call_log().since(mark);
@@ -515,8 +510,7 @@ mod tests {
                 &body_of(&m),
                 &dec,
                 &enc,
-                OnFault::Return,
-            )
+                )
             .unwrap()
         );
         let c = p.call_log().since(mark);
@@ -544,8 +538,7 @@ mod tests {
                 &body_of(&m),
                 &dec,
                 &enc,
-                OnFault::Return,
-            )
+                )
             .unwrap()
         );
         let c = p.call_log().since(mark);
@@ -576,8 +569,7 @@ mod tests {
                 &body_of(&m),
                 &dec,
                 &enc,
-                OnFault::Return,
-            )
+                )
             .unwrap()
         );
         let c = p.call_log().since(mark);
@@ -600,8 +592,7 @@ mod tests {
                 &body_of(&m),
                 &dec,
                 &enc,
-                OnFault::Return,
-            )
+                )
             .unwrap()
         );
         let c = p.call_log().since(mark);
@@ -626,8 +617,7 @@ mod tests {
                 &body_of(&m),
                 &dec,
                 &enc,
-                OnFault::Return,
-            )
+                )
             .unwrap()
         );
         let c = p.call_log().since(mark);
@@ -652,8 +642,7 @@ mod tests {
                 &body_of(&m),
                 &dec,
                 &enc,
-                OnFault::Return,
-            )
+                )
             .unwrap()
         );
         let c = p.call_log().since(mark);
@@ -675,8 +664,7 @@ mod tests {
                 &body_of(&m),
                 &dec,
                 &enc,
-                OnFault::Return,
-            )
+                )
             .unwrap()
         );
         let c = p.call_log().since(mark);
@@ -700,8 +688,7 @@ mod tests {
                 &body_of(&m),
                 &dec,
                 &enc,
-                OnFault::Return,
-            )
+                )
             .unwrap()
         );
         let c = p.call_log().since(mark);
@@ -724,8 +711,7 @@ mod tests {
                 &body_of(&m),
                 &dec,
                 &enc,
-                OnFault::Return,
-            )
+                )
             .unwrap()
         );
         let c = p.call_log().since(mark);
@@ -745,8 +731,7 @@ mod tests {
                 &body_of(&m),
                 &dec,
                 &enc,
-                OnFault::Return,
-            )
+                )
             .unwrap()
         );
         let c = p.call_log().since(mark);
@@ -764,7 +749,7 @@ mod tests {
             RGFX_OP_BLIT_OPTIMIZE_FOR_GPU,
             RGFX_OP_BLIT_OPTIMIZE_FOR_GPU_SLICE,
         ] {
-            assert!(decode_op(tag, &body_of(&m), &dec, &enc, OnFault::Return).unwrap());
+            assert!(decode_op(tag, &body_of(&m), &dec, &enc).unwrap());
         }
         assert!(p.call_log().since(mark).is_empty());
 
@@ -785,7 +770,7 @@ mod tests {
                 range_location: 0,
                 range_length: 8,
             };
-            assert!(decode_op(tag, &body_of(&m), &dec, &enc, OnFault::Return).unwrap());
+            assert!(decode_op(tag, &body_of(&m), &dec, &enc).unwrap());
             let c = p.call_log().since(mark);
             assert_eq!(c[0].sel, sel);
             assert_eq!(
@@ -801,7 +786,7 @@ mod tests {
         ] {
             let mark = p.call_log().mark();
             let m = RgfxOpFence { fence_obj_id: 6 };
-            assert!(decode_op(tag, &body_of(&m), &dec, &enc, OnFault::Return).unwrap());
+            assert!(decode_op(tag, &body_of(&m), &dec, &enc).unwrap());
             let c = p.call_log().since(mark);
             assert_eq!(c[0].sel, sel);
             assert_eq!(c[0].args, vec![fence_id(&dec, 6)]);
@@ -830,8 +815,7 @@ mod tests {
                     &body_of(&m),
                     &dec,
                     &enc,
-                    OnFault::Return,
-                )
+                    )
                 .unwrap()
             );
             let c = p.call_log().since(mark);
@@ -859,8 +843,7 @@ mod tests {
                     &body_of(&m),
                     &dec,
                     &enc,
-                    OnFault::Return,
-                )
+                    )
                 .unwrap()
             );
             let c = p.call_log().since(mark);
@@ -879,8 +862,7 @@ mod tests {
                 &body_of(&m),
                 &dec,
                 &enc,
-                OnFault::Return,
-            )
+                )
             .is_err()
         );
     }
@@ -889,7 +871,7 @@ mod tests {
     #[test]
     fn an_unknown_tag_is_unhandled() {
         let (_p, dec, enc) = setup();
-        assert!(!decode_op(0x3fff, &[0u8; 8], &dec, &enc, OnFault::Return).unwrap());
+        assert!(!decode_op(0x3fff, &[0u8; 8], &dec, &enc).unwrap());
     }
 
     /// A body too short for its op faults the exec.
@@ -902,8 +884,7 @@ mod tests {
                 &[0u8; 8],
                 &dec,
                 &enc,
-                OnFault::Return,
-            )
+                )
             .is_err()
         );
     }
@@ -928,8 +909,7 @@ mod tests {
                 &body_of(&m),
                 &dec,
                 &enc,
-                OnFault::Return,
-            )
+                )
             .is_err()
         );
 
@@ -942,8 +922,7 @@ mod tests {
                 &body_of(&m),
                 &dec,
                 &enc,
-                OnFault::Return,
-            )
+                )
             .unwrap()
         );
         let c = p.call_log().since(mark);
@@ -959,8 +938,7 @@ mod tests {
                 &body_of(&m),
                 &dec,
                 &enc,
-                OnFault::Return,
-            )
+                )
             .is_err()
         );
     }

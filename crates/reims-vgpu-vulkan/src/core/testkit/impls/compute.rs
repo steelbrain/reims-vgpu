@@ -13,7 +13,7 @@ use crate::core::platform::compute::*;
 use crate::core::platform::stage::{FillEnd, held};
 use crate::core::platform::types::NsErrorText;
 use crate::core::platform::{Encoded, Platform};
-use crate::core::raise::{OnFault, RaiseResult};
+use crate::core::raise::RaiseResult;
 use crate::core::testkit::script::{Policy, Step};
 
 /// The description of the error a dispatch its stage's fill skipped fails its buffer with.
@@ -118,10 +118,8 @@ impl ComputeEncoder<FakePlatform> for Fk<kind::ComputeEncoder> {
     /// it ([`Step::Nil`], the platform's refusal of the command), else recorded.
     fn update_fence(
         &self,
-        on: OnFault,
         fence: &<FakePlatform as Platform>::Fence,
     ) -> RaiseResult<Encoded> {
-        let _ = on;
         let cmd = ComputeCmd::UpdateFence { fence };
         let sent = Sent::compute(&cmd);
         let refused = sent.refused_by(self);
@@ -138,7 +136,7 @@ impl ComputeEncoder<FakePlatform> for Fk<kind::ComputeEncoder> {
     /// Each command is logged, then answered as the script says ([`Self::compute_act`]), and
     /// refused after the encoder's end or, a dispatch, with no pipeline state
     /// ([`super::encoders`]).
-    fn encode(&self, on: OnFault, cmd: ComputeCmd<'_, FakePlatform>) -> RaiseResult<Encoded> {
+    fn encode(&self, cmd: ComputeCmd<'_, FakePlatform>) -> RaiseResult<Encoded> {
         let change = Change::of(&cmd);
         let sent = Sent::compute(&cmd);
         let refused = sent.refused_by(self);
@@ -187,7 +185,7 @@ impl ComputeEncoder<FakePlatform> for Fk<kind::ComputeEncoder> {
                 ],
                 refused,
             ),
-            ComputeCmd::EndEncoding => self.compute_act(Policy::On(on), sel, vec![]),
+            ComputeCmd::EndEncoding => self.compute_act(Policy::Caught, sel, vec![]),
             ComputeCmd::ExecuteCommandsIndirect {
                 indirect_commandbuffer,
                 indirect_range_buffer,

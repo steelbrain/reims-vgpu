@@ -17,7 +17,6 @@ use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::values::{PagesAccess, TextureDesc};
-use reims_vgpu_vulkan::core::raise::OnFault;
 use reims_vgpu_vulkan::core::rt::SerialQueue;
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::rt_platform::RestoreFence;
@@ -191,7 +190,7 @@ pub trait ApiPlatform: Platform {
     /// default. `None` where the platform refuses it.
     fn own_texture(&self, device: &Self::Device, desc: &TextureDesc) -> Option<Self::Texture> {
         let descriptor = self.texture_descriptor(desc);
-        crate::entry::no_catch(device.new_texture(OnFault::Die, &descriptor))
+        crate::entry::no_catch(device.new_texture(&descriptor))
     }
 
     /// A shape's image of `desc` on `device` (`graphics::decode::surface_shapes`): the texture that

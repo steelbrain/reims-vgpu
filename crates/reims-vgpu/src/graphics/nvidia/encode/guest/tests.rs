@@ -313,7 +313,6 @@ fn a_guest_encoders_frames_code_alike_from_the_cpu_and_the_gpu_and_decode_back()
     use reims_vgpu_vulkan::RtPlatform;
     use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
     use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
-    use reims_vgpu_vulkan::core::raise::OnFault;
 
     use super::super::super::super::decode::GraphicsVideo as _;
     use super::super::super::{NvidiaVideo, Shared};
@@ -381,7 +380,7 @@ fn a_guest_encoders_frames_code_alike_from_the_cpu_and_the_gpu_and_decode_back()
                 for n in 0..12usize {
                     let (layout, memory) = guest_surface(n);
                     let length = u64::try_from(memory.bytes.len()).expect("a length");
-                    let buffer = (device.new_buffer_of_length(OnFault::Return, length, 0))
+                    let buffer = (device.new_buffer_of_length(length, 0))
                         .expect("no raise")
                         .expect("a buffer");
                     // SAFETY: the buffer's `length` host bytes, which no GPU work reaches yet.
@@ -497,7 +496,6 @@ fn a_guest_encoder_starts_again_after_a_late_frame_and_holds_its_memory() {
     use reims_vgpu_vulkan::RtPlatform;
     use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
     use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
-    use reims_vgpu_vulkan::core::raise::OnFault;
 
     use super::super::super::NvidiaVideo;
     use super::super::tests::within_10_s;
@@ -535,7 +533,7 @@ fn a_guest_encoder_starts_again_after_a_late_frame_and_holds_its_memory() {
             }
             let (layout, memory) = guest_surface(n);
             let length = u64::try_from(memory.bytes.len()).expect("a length");
-            let buffer = (device.new_buffer_of_length(OnFault::Return, length, 0))
+            let buffer = (device.new_buffer_of_length(length, 0))
                 .expect("no raise")
                 .expect("a buffer");
             // SAFETY: the buffer's `length` host bytes, which no GPU work reaches yet.

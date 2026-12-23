@@ -175,13 +175,11 @@ use reims_vgpu_vulkan::core::platform::device::GpuDevice;
 use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent};
 use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, MonoTime};
 use reims_vgpu_vulkan::core::platform::{Handle, Platform};
-use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult, refusals};
+use reims_vgpu_vulkan::core::raise::{RaiseResult, refusals};
 use reims_vgpu_vulkan::core::sync::Mutex;
 
 use super::commit_order;
 
-/// The waits and signals run under a live raise handler (the ring loop's).
-const ON: OnFault = OnFault::Return;
 
 /// How long the logs of what the order did wait after the last: the first command buffer that
 /// holds the op after it logs them. A summary at info comes at most once a minute, however many
@@ -442,19 +440,18 @@ fn signal_on<P: Platform>(
     marks: &Arc<Marks>,
     value: u64,
 ) -> RaiseResult<bool> {
-    let Some(cb) = queue.command_buffer(ON)? else {
+    let Some(cb) = queue.command_buffer()? else {
         return Ok(false);
     };
     cb.encode_signal(Some(EventRef::Shared(event)), value)?;
     let done = Arc::clone(marks);
     // Raised as the platform sees the signal's buffer done, with no handler thread woken between.
     cb.add_completion_seen_handler(
-        ON,
         Box::new(move |_: CompletedInfo| {
             done.done.fetch_max(value, Ordering::AcqRel);
         }),
     )?;
-    cb.commit(ON)?;
+    cb.commit()?;
     marks.committed.fetch_max(value, Ordering::AcqRel);
     Ok(true)
 }

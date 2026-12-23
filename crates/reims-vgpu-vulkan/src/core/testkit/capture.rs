@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use parking_lot::{Condvar, Mutex};
 
 use crate::core::raise::death::{DeathKind, DeathSite};
-use crate::core::raise::{OnFault, Raise, RaiseId, RaiseResult};
+use crate::core::raise::{Raise, RaiseId};
 
 /// The panic payload a captured death unwinds with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,27 +130,10 @@ pub fn catch_death<R>(f: impl FnOnce() -> R) -> Result<R, DeathSite> {
     }
 }
 
-/// A test's own raise at the site `name` with `detail`, decided by `on` as a raise in a function
-/// reached both ways is: [`OnFault::Die`] dies here (`UnhandledRaise` at `name`), and
-/// [`OnFault::Return`] answers the raise.
+/// A test's own raise at the site `name`, with `detail`.
 #[track_caller]
-pub fn raise(on: OnFault, name: &'static str, detail: impl std::fmt::Display) -> Raise {
-    returned(on.throw(Raise::new(RaiseId::Test { name }).with_detail(detail)))
-}
-
-/// What a Metal send at `sel` raises, with `detail`, decided by `on`: [`OnFault::Die`] dies at
-/// `sel`, and [`OnFault::Return`] answers the raise.
-#[track_caller]
-pub fn foreign(on: OnFault, sel: &'static str, detail: impl std::fmt::Display) -> Raise {
-    returned(on.throw(Raise::foreign(sel).with_detail(detail)))
-}
-
-/// The raise a throw that returned answers.
-fn returned(thrown: RaiseResult<std::convert::Infallible>) -> Raise {
-    match thrown {
-        Err(r) => r,
-        Ok(never) => match never {},
-    }
+pub fn raise(name: &'static str, detail: impl std::fmt::Display) -> Raise {
+    Raise::new(RaiseId::Test { name }).with_detail(detail)
 }
 
 /// A test's own death of `kind` at the site `name`.

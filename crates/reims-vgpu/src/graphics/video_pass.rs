@@ -17,7 +17,6 @@ use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::resource::SurfaceHandle;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Library as _};
 use reims_vgpu_vulkan::core::platform::types::{MtlSize, NsRange};
-use reims_vgpu_vulkan::core::raise::OnFault;
 
 /// `MTLResourceStorageModePrivate`: the storage of the arms' own memory on the GPU.
 #[cfg(any(target_os = "linux", windows))]
@@ -60,7 +59,7 @@ impl<P: Platform> Pipeline<P> {
                 Ok(None) => return Err("the platform's library is not made".to_owned()),
                 Err(error) => return Err(format!("the platform's library: {error}")),
             };
-            let function = match library.new_function(OnFault::Return, kernel) {
+            let function = match library.new_function(kernel) {
                 Ok(Some(function)) => function,
                 Ok(None) => return Err(format!("the platform's library holds no {kernel}")),
                 Err(raise) => return Err(format!("{kernel}: {raise}")),
@@ -85,7 +84,7 @@ pub(crate) fn arguments_in<'a, P: Platform>(
     device: &P::Device,
 ) -> Result<&'a P::Buffer, String> {
     if slot.is_none() {
-        match device.new_buffer_of_length(OnFault::Return, DISPATCHES * ARGUMENTS_APART, 0) {
+        match device.new_buffer_of_length(DISPATCHES * ARGUMENTS_APART, 0) {
             Ok(Some(buffer)) => *slot = Some(buffer),
             Ok(None) => return Err("no buffer for the kernel's arguments".to_owned()),
             Err(raise) => return Err(format!("the arguments' buffer: {raise}")),
@@ -136,13 +135,13 @@ pub(crate) fn encode<P: Platform>(
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), to, bytes.len());
         }
     }
-    let compute = match cb.compute_encoder(OnFault::Return) {
+    let compute = match cb.compute_encoder() {
         Ok(Some(compute)) => compute,
         Ok(None) => return Err("no compute encoder".to_owned()),
         Err(raise) => return Err(format!("its compute encoder: {raise}")),
     };
     let one =
-        |command: ComputeCmd<'_, P>, what: &str| match compute.encode(OnFault::Return, command) {
+        |command: ComputeCmd<'_, P>, what: &str| match compute.encode(command) {
             Ok(encoded) if encoded.recorded() => Ok(()),
             Ok(_) => Err(format!("{what}: refused by the platform")),
             Err(raise) => Err(format!("{what}: {raise}")),
@@ -198,7 +197,6 @@ pub(crate) fn exportable<P: Platform>(
     handle: SurfaceHandle,
 ) -> Result<P::Buffer, String> {
     let made = device.new_exportable_buffer_of_length(
-        OnFault::Return,
         length,
         STORAGE_PRIVATE,
         aligned,

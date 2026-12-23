@@ -776,7 +776,6 @@ fn a_frame_filled_by_the_gpu_encodes_as_the_uploaded_frame_byte_for_byte() {
     use reims_vgpu_vulkan::core::platform::HostRange;
     use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
     use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
-    use reims_vgpu_vulkan::core::raise::OnFault;
 
     use super::super::super::video_host::OutputPlane;
     use super::super::{GpuCopies as _, fill};
@@ -831,7 +830,7 @@ fn a_frame_filled_by_the_gpu_encodes_as_the_uploaded_frame_byte_for_byte() {
                         let (luma, chroma) = picture(&s, n);
                         // The frame's bytes in a buffer: the device's own memory, or host pages.
                         let (buffer, at) = if n % 2 == 0 {
-                            let buffer = (device.new_buffer_of_length(OnFault::Return, len, 0))
+                            let buffer = (device.new_buffer_of_length(len, 0))
                                 .expect("no raise")
                                 .expect("a buffer");
                             let at = buffer.contents();
@@ -846,7 +845,6 @@ fn a_frame_filled_by_the_gpu_encodes_as_the_uploaded_frame_byte_for_byte() {
                                 let _ = keep.vm().deallocate(at, len);
                             });
                             let buffer = (device.new_buffer_over_host_memory(
-                                OnFault::Return,
                                 bytes,
                                 0,
                                 Some(unmap),
@@ -1124,7 +1122,6 @@ fn a_guest_encoder_encodes_the_frames_of_the_surfaces_it_is_lent() {
 fn a_guest_encoders_frames_filled_by_the_gpu_code_as_read_by_the_cpu() {
     use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
     use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
-    use reims_vgpu_vulkan::core::raise::OnFault;
 
     use super::super::{GpuCopies as _, fill};
 
@@ -1174,7 +1171,7 @@ fn a_guest_encoders_frames_filled_by_the_gpu_code_as_read_by_the_cpu() {
                 for index in 0..6 {
                     let (layout, memory) = guest_surface(index);
                     let length = memory.bytes.len() as u64;
-                    let buffer = (device.new_buffer_of_length(OnFault::Return, length, 0))
+                    let buffer = (device.new_buffer_of_length(length, 0))
                         .expect("no raise")
                         .expect("a buffer");
                     // SAFETY: the buffer's `length` host bytes, which no GPU work reaches yet.
@@ -1235,7 +1232,6 @@ fn a_guest_encoders_frames_filled_by_the_gpu_code_as_read_by_the_cpu() {
 fn a_frame_whose_fill_fails_fails_and_the_session_uploads_its_later_frames() {
     use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
     use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
-    use reims_vgpu_vulkan::core::raise::OnFault;
 
     use super::super::fill;
 
@@ -1279,7 +1275,7 @@ fn a_frame_whose_fill_fails_fails_and_the_session_uploads_its_later_frames() {
         for index in 0..4 {
             let (layout, memory) = guest_surface(index);
             let length = memory.bytes.len() as u64;
-            let buffer = (device.new_buffer_of_length(OnFault::Return, length, 0))
+            let buffer = (device.new_buffer_of_length(length, 0))
                 .expect("no raise")
                 .expect("a buffer");
             // SAFETY: the buffer's `length` host bytes, which no GPU work reaches yet.
@@ -1392,7 +1388,6 @@ fn a_guest_422_frame_repacked_by_the_gpu_codes_a_main_422_10_stream_that_decodes
     use reims_vgpu_video::vaapi::PlaneRows;
     use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
     use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
-    use reims_vgpu_vulkan::core::raise::OnFault;
 
     use super::super::{GpuCopies as _, fill};
 
@@ -1438,7 +1433,7 @@ fn a_guest_422_frame_repacked_by_the_gpu_codes_a_main_422_10_stream_that_decodes
         for index in 0..6 {
             let (layout, memory) = guest_surface_422(index);
             let length = memory.bytes.len() as u64;
-            let buffer = (device.new_buffer_of_length(OnFault::Return, length, 0))
+            let buffer = (device.new_buffer_of_length(length, 0))
                 .expect("no raise")
                 .expect("a buffer");
             // SAFETY: the buffer's `length` host bytes, which no GPU work reaches yet.

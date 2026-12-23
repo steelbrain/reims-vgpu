@@ -17,7 +17,7 @@ use crate::core::platform::Platform;
 use crate::core::platform::rate_map::*;
 use crate::core::platform::types::{MtlCoordinate2D, MtlSize, SizeAndAlign};
 use crate::core::platform::values::RateMapDesc;
-use crate::core::raise::{OnFault, RaiseResult};
+use crate::core::raise::RaiseResult;
 
 /// A rasterization rate map's model.
 #[derive(Debug)]
@@ -138,12 +138,11 @@ pub struct RateMapDescriptorModel {
 impl RateMapDescriptor<FakePlatform> for Fk<kind::RateMapDescriptor> {
     fn set_layer(
         &self,
-        on: OnFault,
         layer: &<FakePlatform as Platform>::RateMapLayerDescriptor,
         layer_index: u64,
     ) -> RaiseResult<()> {
         self.act(
-            Policy::On(on),
+            Policy::Caught,
             "setLayer:atIndex:",
             vec![Arg::obj(layer), Arg::U64(layer_index)],
         )?;
@@ -159,7 +158,6 @@ impl RateMapDescriptor<FakePlatform> for Fk<kind::RateMapDescriptor> {
     /// The layer set at `layer_index`, nil when none is.
     fn layer(
         &self,
-        _on: OnFault,
         layer_index: u64,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::RateMapLayerDescriptor>> {
         Ok(self

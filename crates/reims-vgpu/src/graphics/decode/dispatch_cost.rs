@@ -59,7 +59,6 @@ use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::resource::Library as _;
 use reims_vgpu_vulkan::core::platform::types::{MtlSize, NsRange};
 use reims_vgpu_vulkan::core::platform::values::{ComputePassDesc, SamplerDesc, TextureDesc};
-use reims_vgpu_vulkan::core::raise::OnFault;
 use zerocopy::IntoBytes;
 
 use super::draw_cost::{Counts, FIGURES, counts, spread, test_shaders};
@@ -323,7 +322,6 @@ struct Bench<P: ApiPlatform> {
 
 impl<P: ApiPlatform> Bench<P> {
     fn new(shape: Shape) -> Bench<P> {
-        let o = OnFault::Die;
         let platform = P::process();
         let device = platform.metal_device(None).unwrap();
         let region_size =
@@ -360,7 +358,7 @@ impl<P: ApiPlatform> Bench<P> {
             .unwrap()
             .unwrap()
             .unwrap();
-        let kernel = library.new_function(o, "sample_k").unwrap().unwrap();
+        let kernel = library.new_function("sample_k").unwrap().unwrap();
         let pipeline = device
             .new_compute_pipeline_state_for_function(Some(&kernel))
             .unwrap()
@@ -373,7 +371,7 @@ impl<P: ApiPlatform> Bench<P> {
             ..TextureDesc::default()
         });
         for n in 0..2 {
-            let texture = device.new_texture(o, &sampled).unwrap().unwrap();
+            let texture = device.new_texture(&sampled).unwrap().unwrap();
             let handle = ObjHandle::Texture(texture);
             decoder.insert(TEXTURE_ID + n, handle).unwrap();
         }
@@ -382,7 +380,7 @@ impl<P: ApiPlatform> Bench<P> {
             .unwrap()
             .unwrap();
         let output = device
-            .new_buffer_of_length(o, THREADS * shape.groups * 4, 0)
+            .new_buffer_of_length(THREADS * shape.groups * 4, 0)
             .unwrap()
             .unwrap();
         for (id, handle) in [
@@ -468,14 +466,13 @@ impl<P: ApiPlatform> Bench<P> {
     /// command as the decoder sends it.
     #[allow(clippy::disallowed_methods)] // a measurement: real time is what it measures
     fn through_platform(&self) -> Counts {
-        let o = OnFault::Die;
         let queue = self.queue();
         let bound = self.bound();
         let (tx, rx) = mpsc::channel();
         let began = Instant::now();
         let start = counts();
         for cb_bound in &bound {
-            let cb = queue.command_buffer(o).unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap().unwrap();
             let mut enc = None;
             for &b in cb_bound {
                 if let Bound::Begin = b {
@@ -488,16 +485,15 @@ impl<P: ApiPlatform> Bench<P> {
                 match b {
                     Bound::Begin => unreachable!(),
                     Bound::End => {
-                        e.encode(o, ComputeCmd::EndEncoding).unwrap().go_on();
+                        e.encode(ComputeCmd::EndEncoding).unwrap().go_on();
                         enc = None;
                     }
                     Bound::Pipeline(p) => e
-                        .encode(o, ComputeCmd::SetComputePipelineState { state: Some(p) })
+                        .encode(ComputeCmd::SetComputePipelineState { state: Some(p) })
                         .unwrap()
                         .go_on(),
                     Bound::Texture(t, index) => e
                         .encode(
-                            o,
                             ComputeCmd::SetTexture {
                                 texture: Some(t),
                                 index,
@@ -507,7 +503,6 @@ impl<P: ApiPlatform> Bench<P> {
                         .go_on(),
                     Bound::Sampler(s) => e
                         .encode(
-                            o,
                             ComputeCmd::SetSamplerStates {
                                 samplers: &[Some(s)],
                                 range: NsRange::new(0, 1),
@@ -517,7 +512,6 @@ impl<P: ApiPlatform> Bench<P> {
                         .go_on(),
                     Bound::Buffer(buffer, offset, index) => e
                         .encode(
-                            o,
                             ComputeCmd::SetBuffers {
                                 buffers: &[Some(buffer)],
                                 offsets: &[offset],
@@ -528,7 +522,6 @@ impl<P: ApiPlatform> Bench<P> {
                         .go_on(),
                     Bound::Dispatch => e
                         .encode(
-                            o,
                             ComputeCmd::DispatchThreadgroups {
                                 threadgroups_per_grid: MtlSize::new(self.shape.groups, 1, 1),
                                 threads_per_threadgroup: MtlSize::new(THREADS, 1, 1),
@@ -539,9 +532,9 @@ impl<P: ApiPlatform> Bench<P> {
                 }
             }
             let tx = tx.clone();
-            cb.add_completed_handler(o, Box::new(move |_| tx.send(()).unwrap()))
+            cb.add_completed_handler(Box::new(move |_| tx.send(()).unwrap()))
                 .unwrap();
-            cb.commit(o).unwrap();
+            cb.commit().unwrap();
         }
         let spent = counts() - start;
         for _ in 0..self.shape.cbs {

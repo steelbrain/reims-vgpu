@@ -30,7 +30,7 @@ use metal2vulkan_runtime as rt;
 use crate::core::platform::Handle;
 use crate::core::platform::resource::{FunctionConstant, Library};
 use crate::core::platform::types::NsErrorText;
-use crate::core::raise::{OnFault, RaiseResult};
+use crate::core::raise::RaiseResult;
 use crate::recorder::recorded;
 
 use super::texture::refused_metal;
@@ -149,13 +149,11 @@ impl Library<RtPlatform> for RtObj<RtLibrary> {
     /// The function unspecialized, as `newFunctionWithName:` makes it.
     fn new_function(
         &self,
-        on: OnFault,
         function_name: &str,
     ) -> RaiseResult<Option<RtObj<RtFunction>>> {
         recorded!(
             ("newFunctionWithName:", self, function_name),
             || -> RaiseResult<Option<RtObj<RtFunction>>> {
-                let _ = on;
                 Ok(self.made("newFunctionWithName:", function_name, |f| f))
             }
         )
@@ -164,7 +162,6 @@ impl Library<RtPlatform> for RtObj<RtLibrary> {
     /// The function specialized with `constants` (the module's docs).
     fn new_function_with_constants(
         &self,
-        on: OnFault,
         function_name: &str,
         constants: &[FunctionConstant],
     ) -> RaiseResult<Option<RtObj<RtFunction>>> {
@@ -176,7 +173,6 @@ impl Library<RtPlatform> for RtObj<RtLibrary> {
                 constants
             ),
             || -> RaiseResult<Option<RtObj<RtFunction>>> {
-                let _ = on;
                 let sel = "newFunctionWithName:constantValues:error:";
                 let Some(values) = constant_values(sel, constants) else {
                     return Ok(None);
@@ -190,7 +186,6 @@ impl Library<RtPlatform> for RtObj<RtLibrary> {
     /// where there is one, and compiled to a binary where `options` says so (the module's docs).
     fn new_function_with_options(
         &self,
-        on: OnFault,
         function_name: &str,
         constants: &[FunctionConstant],
         options: u64,
@@ -206,7 +201,6 @@ impl Library<RtPlatform> for RtObj<RtLibrary> {
                 specialized_name
             ),
             || -> RaiseResult<Option<RtObj<RtFunction>>> {
-                let _ = on;
                 let sel = "newFunctionWithDescriptor:error:";
                 let options = u32::try_from(options).ok().map(FunctionOptions::try_from);
                 let Some(Ok(options)) = options else {

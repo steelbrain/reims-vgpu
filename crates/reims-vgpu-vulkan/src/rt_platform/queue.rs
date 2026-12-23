@@ -5,7 +5,7 @@ use metal2vulkan_runtime as rt;
 
 use crate::core::platform::command::CommandQueue;
 use crate::core::platform::{Handle, Platform};
-use crate::core::raise::{OnFault, RaiseResult};
+use crate::core::raise::RaiseResult;
 use crate::recorder::recorded;
 
 use super::command::RtCommandBuffer;
@@ -39,12 +39,10 @@ impl CommandQueue<RtPlatform> for RtObj<RtQueue> {
     /// (a wait for room on rt's own handler thread, a quiesced device).
     fn command_buffer(
         &self,
-        on: OnFault,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
+        ) -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
         recorded!(
             ("commandBuffer", self),
             || -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
-                let _ = on;
                 Ok(match self.rt.command_buffer() {
                     Ok(made) => Some(RtObj::new(RtCommandBuffer::new(
                         made,

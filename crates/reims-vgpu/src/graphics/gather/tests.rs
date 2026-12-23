@@ -238,7 +238,7 @@ fn a_gatherer_makes_nothing_before_its_first_gather() {
 fn fake_buffer(platform: &FakePlatform, length: u64) -> <FakePlatform as Platform>::Buffer {
     (platform
         .device()
-        .new_buffer_of_length(OnFault::Return, length, 0))
+        .new_buffer_of_length(length, 0))
     .ok()
     .flatten()
     .expect("the fake makes buffers")
@@ -439,7 +439,7 @@ fn on_vulkan_the_kernel_gathers_a_4_4_4_picture_as_the_cpu_interleaves_it() {
         let mut gatherer = Gatherer::new(pipeline);
         let device = gatherer.device().clone_ref();
         let shared = |length: u64| {
-            (device.new_buffer_of_length(OnFault::Return, length, 0))
+            (device.new_buffer_of_length(length, 0))
                 .expect("no raise")
                 .expect("a buffer")
         };
@@ -541,7 +541,7 @@ fn on_vulkan_the_kernel_gathers_an_xyuv_picture_as_the_cpu_splits_it() {
         let mut gatherer = Gatherer::new(pipeline);
         let device = gatherer.device().clone_ref();
         let shared = |length: u64| {
-            (device.new_buffer_of_length(OnFault::Return, length, 0))
+            (device.new_buffer_of_length(length, 0))
                 .expect("no raise")
                 .expect("a buffer")
         };

@@ -68,7 +68,6 @@ use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlOrigin, MtlSize};
 use reims_vgpu_vulkan::core::platform::values::TextureDesc;
 use reims_vgpu_vulkan::core::platform::{Encoded, Platform};
-use reims_vgpu_vulkan::core::raise::OnFault;
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::rt_platform::fault::Role;
 use reims_vgpu_window::PixelRect;
@@ -388,7 +387,6 @@ impl<P: ApiPlatform> DisplayRead<P> {
             return Some(buffer);
         }
         let made = draw.device.new_scratch_buffer_of_length(
-            OnFault::Die,
             made_for.0,
             READ_RESOURCE_OPTIONS,
         );
@@ -465,8 +463,8 @@ impl<P: ApiPlatform> DisplayRead<P> {
                 if !copy_out::<P>(&command_buffer, texture, whole, into) {
                     return None;
                 }
-                no_catch(command_buffer.commit(OnFault::Die));
-                no_catch(command_buffer.wait_until_completed(OnFault::Die));
+                no_catch(command_buffer.commit());
+                no_catch(command_buffer.wait_until_completed());
                 // The draw has read the surface's block.
                 drop(hold);
                 Some(Some(command_buffer.status()))
@@ -495,7 +493,7 @@ impl<P: ApiPlatform> DisplayRead<P> {
             resource_options: Some(READ_RESOURCE_OPTIONS),
             ..TextureDesc::default()
         });
-        let texture = no_catch(draw.device.new_texture(OnFault::Die, &descriptor));
+        let texture = no_catch(draw.device.new_texture(&descriptor));
         let texture = texture.ok_or(Error::Metal)?;
         // A lost device's lines name it so (`fault_walk::name_role`).
         name_role::<P>(Role::ReadTarget, HostObject::Texture(&texture));
@@ -527,13 +525,12 @@ fn copy_out<P: ApiPlatform>(
     whole: PixelRect,
     into: &P::Buffer,
 ) -> bool {
-    let Some(blit) = no_catch(command_buffer.blit_encoder(OnFault::Die)) else {
+    let Some(blit) = no_catch(command_buffer.blit_encoder()) else {
         return false;
     };
     let blit = Open::new(blit, end_blit::<P>);
     let row = whole.width * 4;
     let copied = no_catch(blit.get().encode(
-        OnFault::Die,
         BlitCmd::CopyTextureToBuffer {
             source_texture: Some(texture),
             source_slice: 0,

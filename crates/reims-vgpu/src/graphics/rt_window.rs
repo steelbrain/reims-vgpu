@@ -80,7 +80,6 @@ use reims_vgpu_graphics::region::Region;
 use reims_vgpu_vulkan::RtPlatform;
 use reims_vgpu_vulkan::core::platform::Handle;
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CompletedInfo};
-use reims_vgpu_vulkan::core::raise::OnFault;
 use reims_vgpu_vulkan::core::trace;
 use reims_vgpu_vulkan::rt_platform::swapchain::RtSwapchain;
 use reims_vgpu_vulkan::rt_platform::window_times;
@@ -367,9 +366,9 @@ impl Presenter for RtPresenter {
                     let ran = Box::new(|info: CompletedInfo| {
                         window_times::frame_ran(info.gpu_times_ns);
                     });
-                    no_catch(command_buffer.add_completed_handler(OnFault::Die, ran));
+                    no_catch(command_buffer.add_completed_handler(ran));
                 }
-                no_catch(command_buffer.commit(OnFault::Die));
+                no_catch(command_buffer.commit());
                 Some((command_buffer, latest))
             });
             let Some((command_buffer, latest)) = committed else {

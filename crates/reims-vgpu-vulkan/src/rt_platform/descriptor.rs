@@ -43,7 +43,7 @@ use crate::core::platform::descriptor::TextureDescriptor;
 use crate::core::platform::rate_map::RateMapDescriptor;
 use crate::core::platform::types::MtlSamplePosition;
 use crate::core::platform::values::{AttachmentDesc, RenderPassDesc, TextureDesc};
-use crate::core::raise::{OnFault, RaiseResult};
+use crate::core::raise::RaiseResult;
 use metal2vulkan_runtime as rt;
 
 use super::diag::{InBuffer, Point, Target};
@@ -460,11 +460,10 @@ pub struct RateMapFields;
 impl<P: Platform> RateMapDescriptor<P> for RtObj<RateMapFields> {
     fn set_layer(
         &self,
-        on: OnFault,
         layer: &P::RateMapLayerDescriptor,
         layer_index: u64,
     ) -> RaiseResult<()> {
-        let _ = (on, layer, layer_index);
+        let _ = (layer, layer_index);
         refuse(Unbuilt::RateMap, "setLayer:atIndex:");
         Ok(())
     }
@@ -474,10 +473,9 @@ impl<P: Platform> RateMapDescriptor<P> for RtObj<RateMapFields> {
     }
     fn layer(
         &self,
-        on: OnFault,
         layer_index: u64,
     ) -> RaiseResult<Option<P::RateMapLayerDescriptor>> {
-        let _ = (on, layer_index);
+        let _ = layer_index;
         refuse(Unbuilt::RateMap, "layers");
         Ok(None)
     }
@@ -770,8 +768,7 @@ mod tests {
         use crate::core::platform::resource::Buffer as _;
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let on = OnFault::Return;
-        let buffer = device.new_buffer_of_length(on, 12288, 0);
+        let buffer = device.new_buffer_of_length(12288, 0);
         let buffer = buffer.expect("never a raise").expect("a buffer");
         let descriptor = platform.texture_descriptor(&TextureDesc {
             pixel_format: 80,
@@ -780,7 +777,7 @@ mod tests {
             usage: 0x1,
             ..TextureDesc::default()
         });
-        let texture = buffer.new_texture(on, &descriptor, 4096, 256);
+        let texture = buffer.new_texture(&descriptor, 4096, 256);
         let texture = texture
             .expect("never a raise")
             .expect("a texture over the buffer");
@@ -789,7 +786,7 @@ mod tests {
             named.ends_with(", over-buffer (bytes per row 256, offset 4096, buffer length 12288)"),
             "{named}"
         );
-        let own = device.new_texture(on, &descriptor);
+        let own = device.new_texture(&descriptor);
         let own = own.expect("never a raise").expect("a texture");
         let named = AttachedTexture::of(&own).to_string();
         assert!(named.ends_with(", ordinary"), "{named}");
@@ -851,10 +848,9 @@ mod tests {
         use crate::core::platform::values::ResolveDesc;
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let on = OnFault::Return;
         let texture = || {
             let desc = platform.texture_descriptor(&TextureDesc::default());
-            let made = device.new_texture(on, &desc);
+            let made = device.new_texture(&desc);
             made.expect("never a raise").expect("a texture")
         };
         let (target, into) = (texture(), texture());

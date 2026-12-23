@@ -6,7 +6,6 @@ use reims_vgpu_graphics::ops::video::{
 };
 use reims_vgpu_graphics::wire::RGFX_VIDEO_CODEC_H264;
 use reims_vgpu_video::core::runtime::StdRuntime;
-use reims_vgpu_vulkan::core::raise::OnFault;
 use reims_vgpu_vulkan::core::testkit::FakePlatform;
 use reims_vgpu_vulkan::core::testkit::calllog::Arg;
 use reims_vgpu_vulkan::core::testkit::objects::CompleteOn;
@@ -28,7 +27,7 @@ const COPY: &str = "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:
 fn buffer(p: &FakePlatform, len: u64, options: u64) -> FakeBuffer {
     let b = (p
         .device()
-        .new_buffer_of_length(OnFault::Return, len, options))
+        .new_buffer_of_length(len, options))
     .unwrap()
     .unwrap();
     if options == SHARED {
@@ -572,7 +571,7 @@ fn a_source_read_from_its_plane_images_is_staged_out_of_the_images() {
             height,
             ..TextureDesc::default()
         });
-        (p.device().new_texture(OnFault::Return, &made))
+        (p.device().new_texture(&made))
             .unwrap()
             .unwrap()
     };

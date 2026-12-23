@@ -804,9 +804,8 @@ fn a_session_made_again_from_a_save_decodes_the_rest_of_its_stream() {
         crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::VaApi);
         let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
         let video = open_on_rt(&device, runtime).expect("VA-API on the rt device's GPU");
-        let on = reims_vgpu_vulkan::core::raise::OnFault::Return;
         let shared = |len: usize| {
-            let made = device.new_buffer_of_length(on, len as u64, 0);
+            let made = device.new_buffer_of_length(len as u64, 0);
             made.expect("never a raise").expect("a Shared buffer")
         };
         let (bitstream, output) = (shared(1 << 20), shared(CHROMA + PITCH * 184));
@@ -911,7 +910,6 @@ fn a_picture_written_into_a_dma_buf_cache_by_video_processing_is_the_cpus_copy()
     use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
     use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
     use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsRange};
-    use reims_vgpu_vulkan::core::raise::OnFault;
 
     use crate::graphics::video_pass::STORAGE_PRIVATE;
 
@@ -929,18 +927,18 @@ fn a_picture_written_into_a_dma_buf_cache_by_video_processing_is_the_cpus_copy()
         let writes = GuestWrites::new(&display);
         let queue = device.new_command_queue().expect("a queue");
         let blit_and_wait = |cmd: BlitCmd<'_, reims_vgpu_vulkan::RtPlatform>, what: &str| {
-            let cb = (queue.command_buffer(OnFault::Return))
+            let cb = (queue.command_buffer())
                 .expect("no raise")
                 .expect("a command buffer");
-            let blit = (cb.blit_encoder(OnFault::Return))
+            let blit = (cb.blit_encoder())
                 .expect("no raise")
                 .expect("a blit encoder");
-            blit.encode(OnFault::Return, cmd).expect(what).go_on();
-            blit.encode(OnFault::Return, BlitCmd::EndEncoding)
+            blit.encode(cmd).expect(what).go_on();
+            blit.encode(BlitCmd::EndEncoding)
                 .expect("its end")
                 .go_on();
-            cb.commit(OnFault::Return).expect("the commit");
-            cb.wait_until_completed(OnFault::Return).expect("the wait");
+            cb.commit().expect("the commit");
+            cb.wait_until_completed().expect("the wait");
             assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{what}");
         };
         let (mut pictures, mut declined) = (0usize, Vec::new());
@@ -955,7 +953,6 @@ fn a_picture_written_into_a_dma_buf_cache_by_video_processing_is_the_cpus_copy()
             let (luma_at, chroma_at) = (0, (pitch * held).next_multiple_of(PAGE));
             let len = (chroma_at + pitch * held / 2).next_multiple_of(PAGE);
             let cache = (device.new_exportable_buffer_of_length(
-                OnFault::Return,
                 len,
                 STORAGE_PRIVATE,
                 Some(luma_at),
@@ -1018,7 +1015,7 @@ fn a_picture_written_into_a_dma_buf_cache_by_video_processing_is_the_cpus_copy()
                 }
             }
             cache.external_write_done().expect("the acquire");
-            let back = (device.new_buffer_of_length(OnFault::Return, len, 0))
+            let back = (device.new_buffer_of_length(len, 0))
                 .expect("no raise")
                 .expect("a buffer to read the cache back into");
             blit_and_wait(
@@ -1103,7 +1100,6 @@ fn a_picture_in_a_bottom_row_tile_right_of_the_first_column_lands_in_place_in_a_
     use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
     use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsRange};
     use reims_vgpu_vulkan::core::platform::values::PagesPlane;
-    use reims_vgpu_vulkan::core::raise::OnFault;
 
     use crate::graphics::decode::video_cache_length;
     use crate::graphics::video_pass::STORAGE_PRIVATE;
@@ -1123,18 +1119,18 @@ fn a_picture_in_a_bottom_row_tile_right_of_the_first_column_lands_in_place_in_a_
         let writes = GuestWrites::new(&display);
         let queue = device.new_command_queue().expect("a queue");
         let blit_and_wait = |cmd: BlitCmd<'_, reims_vgpu_vulkan::RtPlatform>, what: &str| {
-            let cb = (queue.command_buffer(OnFault::Return))
+            let cb = (queue.command_buffer())
                 .expect("no raise")
                 .expect("a command buffer");
-            let blit = (cb.blit_encoder(OnFault::Return))
+            let blit = (cb.blit_encoder())
                 .expect("no raise")
                 .expect("a blit encoder");
-            blit.encode(OnFault::Return, cmd).expect(what).go_on();
-            blit.encode(OnFault::Return, BlitCmd::EndEncoding)
+            blit.encode(cmd).expect(what).go_on();
+            blit.encode(BlitCmd::EndEncoding)
                 .expect("its end")
                 .go_on();
-            cb.commit(OnFault::Return).expect("the commit");
-            cb.wait_until_completed(OnFault::Return).expect("the wait");
+            cb.commit().expect("the commit");
+            cb.wait_until_completed().expect("the wait");
             assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{what}");
         };
         let (mut pictures, mut declined) = (0usize, Vec::new());
@@ -1167,7 +1163,6 @@ fn a_picture_in_a_bottom_row_tile_right_of_the_first_column_lands_in_place_in_a_
             ];
             let len = video_cache_length(surface, &planes);
             let cache = (device.new_exportable_buffer_of_length(
-                OnFault::Return,
                 len,
                 STORAGE_PRIVATE,
                 Some(0),
@@ -1237,7 +1232,7 @@ fn a_picture_in_a_bottom_row_tile_right_of_the_first_column_lands_in_place_in_a_
                 }
             }
             cache.external_write_done().expect("the acquire");
-            let back = (device.new_buffer_of_length(OnFault::Return, len, 0))
+            let back = (device.new_buffer_of_length(len, 0))
                 .expect("no raise")
                 .expect("a buffer to read the cache back into");
             blit_and_wait(
@@ -1327,7 +1322,6 @@ fn a_picture_written_into_a_dma_buf_caches_surface_by_video_processing_is_the_cp
         SurfaceDesc, SurfaceHandle, SurfacePlaneDesc,
     };
     use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlOrigin, MtlSize};
-    use reims_vgpu_vulkan::core::raise::OnFault;
 
     /// `MTLPixelFormatR8Unorm` and `RG8Unorm`, then `R16Unorm` and `RG16Unorm`: the plane images'
     /// formats, by the bytes of a sample.
@@ -1350,18 +1344,18 @@ fn a_picture_written_into_a_dma_buf_caches_surface_by_video_processing_is_the_cp
         let writes = GuestWrites::new(&display);
         let queue = device.new_command_queue().expect("a queue");
         let blit_and_wait = |cmd: BlitCmd<'_, reims_vgpu_vulkan::RtPlatform>, what: &str| {
-            let cb = (queue.command_buffer(OnFault::Return))
+            let cb = (queue.command_buffer())
                 .expect("no raise")
                 .expect("a command buffer");
-            let blit = (cb.blit_encoder(OnFault::Return))
+            let blit = (cb.blit_encoder())
                 .expect("no raise")
                 .expect("a blit encoder");
-            blit.encode(OnFault::Return, cmd).expect(what).go_on();
-            blit.encode(OnFault::Return, BlitCmd::EndEncoding)
+            blit.encode(cmd).expect(what).go_on();
+            blit.encode(BlitCmd::EndEncoding)
                 .expect("its end")
                 .go_on();
-            cb.commit(OnFault::Return).expect("the commit");
-            cb.wait_until_completed(OnFault::Return).expect("the wait");
+            cb.commit().expect("the commit");
+            cb.wait_until_completed().expect("the wait");
             assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{what}");
         };
         let (mut pictures, mut declined) = (0usize, Vec::new());
@@ -1387,7 +1381,7 @@ fn a_picture_written_into_a_dma_buf_caches_surface_by_video_processing_is_the_cp
                 start_multiple: TARGET_ALIGNMENT,
                 planes: &planes,
             };
-            let made = (device.new_exported_surface(OnFault::Return, &desc))
+            let made = (device.new_exported_surface(&desc))
                 .expect("no raise")
                 .expect("a dma-buf surface");
             let laid = made.memory.layout().to_vec();
@@ -1441,7 +1435,7 @@ fn a_picture_written_into_a_dma_buf_caches_surface_by_video_processing_is_the_cp
                 .expect("the CPU's copy");
             for n in 0..2 {
                 let len = row * sizes[n].1;
-                let back = (device.new_buffer_of_length(OnFault::Return, len, 0))
+                let back = (device.new_buffer_of_length(len, 0))
                     .expect("no raise")
                     .expect("a buffer to read the plane back into");
                 blit_and_wait(

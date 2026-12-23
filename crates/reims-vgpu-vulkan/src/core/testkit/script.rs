@@ -28,7 +28,7 @@ use crate::core::sync::{Condvar, Mutex};
 use crate::core::platform::ObjId;
 use crate::core::platform::types::NsErrorText;
 use crate::core::raise::death::{DeathId, DeathKind, DeathSite, fatal};
-use crate::core::raise::{OnFault, Raise, RaiseResult};
+use crate::core::raise::{Raise, RaiseResult};
 
 /// What a scripted raise at a send does: the label the fake platform gives the send, so that it
 /// decides each raise as the real platform does.
@@ -39,8 +39,6 @@ pub enum Policy {
     /// A send no path reaches under a handler, or one whose raise dies whatever handler is live:
     /// the raise dies at the send.
     Fatal,
-    /// A send in a method reached both ways: the caller's [`OnFault`] decides.
-    On(OnFault),
 }
 
 impl Policy {
@@ -49,7 +47,6 @@ impl Policy {
         match self {
             Policy::Caught => Err(r),
             Policy::Fatal => r.fatal(),
-            Policy::On(on) => on.throw(r),
         }
     }
 }
@@ -518,8 +515,7 @@ mod tests {
         );
     }
 
-    /// A raise at a `Caught` send is a Raise with the selector as origin, and at an `On(Return)`
-    /// send too
+    /// A raise at a `Caught` send is a Raise with the selector as origin, a creator's too
     #[test]
     fn a_caught_raise_is_thrown() {
         let r = Step::raise("NSInvalidArgumentException", "bad")
@@ -530,14 +526,14 @@ mod tests {
             crate::core::raise::Origin::Boundary("setLineWidth:")
         );
         let u = Step::unrecognized("setLineWidth:").create::<u8>(
-            Policy::On(OnFault::Return),
+            Policy::Caught,
             "setLineWidth:",
             || None,
         );
         assert!(u.is_err());
     }
 
-    /// A raise at a `Fatal` or `On(Die)` send, and a raise in a logged getter, die at the send
+    /// A raise at a `Fatal` send, and a raise in a logged getter, die at the send
     #[test]
     fn a_fatal_raise_dies_at_the_send() {
         let commit = Err(DeathSite {
@@ -547,10 +543,6 @@ mod tests {
         });
         let site = catch_death(|| {
             let _ = Step::raise("N", "r").throws(Policy::Fatal, "commit");
-        });
-        assert_eq!(site, commit);
-        let site = catch_death(|| {
-            let _ = Step::raise("N", "r").throws(Policy::On(OnFault::Die), "commit");
         });
         assert_eq!(site, commit);
         let site = catch_death(|| Step::raise("N", "r").getter("iosurface"));

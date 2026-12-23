@@ -23,7 +23,7 @@ use super::values::{
     RenderPipelineDesc, SamplerDesc,
 };
 use super::{Handle, Platform};
-use crate::core::raise::{OnFault, RaiseResult};
+use crate::core::raise::RaiseResult;
 
 /// A deallocator Metal calls once when a no-copy buffer is freed (the
 /// `newBufferWithBytesNoCopy:…deallocator:` block), and the one a heap over host memory takes
@@ -87,10 +87,8 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// deallocator),. Wraps host memory with no copy: `bytes` is the pointer and the length, and
     /// its constructor's contract keeps it mapped until the platform runs `deallocator`, which may
     /// be well after the buffer went, or, with no deallocator, for the rest of the process.
-    /// Reached both under a handler and with none: `on` says which this call is.
     fn new_buffer_over_host_memory(
         &self,
-        on: OnFault,
         bytes: HostRange<'_>,
         options: u64,
         deallocator: Option<NoCopyDeallocator>,
@@ -99,10 +97,8 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// nil means the resource is refused. Its bytes are zeros, as Metal's are, before any work
     /// of the platform's reads them: the graphics lane's device caches take them as made
     /// (`decode::surface_cache`, "Fill").
-    /// Reached both under a handler and with none: `on` says which this call is.
     fn new_buffer_of_length(
         &self,
-        on: OnFault,
         length: u64,
         options: u64,
     ) -> RaiseResult<Option<P::Buffer>>;
@@ -110,15 +106,13 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// the host's own, whose bytes its maker writes before anything reads them: the platform need
     /// not zero them. The graphics lane's staged copies of the IOSurface device caches stage
     /// through one (`decode::surface_cache`, "Staged copies"); nothing the guest names is made
-    /// so. The default makes the buffer as `new_buffer_of_length` does. Reached both under a
-    /// handler and with none: `on` says which this call is.
+    /// so. The default makes the buffer as `new_buffer_of_length` does.
     fn new_scratch_buffer_of_length(
         &self,
-        on: OnFault,
         length: u64,
         options: u64,
     ) -> RaiseResult<Option<P::Buffer>> {
-        self.new_buffer_of_length(on, length, options)
+        self.new_buffer_of_length(length, options)
     }
     /// No Metal counterpart: a Private buffer as [`new_buffer_of_length`](GpuDevice::new_buffer_of_length)'s,
     /// the host's own, whose memory the platform may make only at its first use, as zeros
@@ -127,15 +121,13 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// their own, so that a cache no copy reaches holds no memory of it (`decode::surface_cache`,
     /// "Deferred memory"). Until then its length and options are its own, its contents NULL and
     /// its GPU address 0; nothing the guest names lies at that address. The default makes the
-    /// buffer as `new_buffer_of_length` does. Reached both under a handler and with none: `on`
-    /// says which this call is.
+    /// buffer as `new_buffer_of_length` does.
     fn new_deferred_buffer_of_length(
         &self,
-        on: OnFault,
         length: u64,
         options: u64,
     ) -> RaiseResult<Option<P::Buffer>> {
-        self.new_buffer_of_length(on, length, options)
+        self.new_buffer_of_length(length, options)
     }
     /// No Metal counterpart: a buffer as [`new_buffer_of_length`](GpuDevice::new_buffer_of_length)'s,
     /// in an allocation of its own whose memory another API imports through `handle`
@@ -158,18 +150,16 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// that work is the caller's to order after zeros of its own. An export of it makes it where
     /// it is not made. Where the platform refuses the export as it makes the memory, the memory is
     /// made as a deferred buffer's, counted, and the buffer exports nothing. Until then its length
-    /// and options are its own, its contents NULL and its GPU address 0. Reached both under a
-    /// handler and with none: `on` says which this call is.
+    /// and options are its own, its contents NULL and its GPU address 0.
     fn new_exportable_buffer_of_length(
         &self,
-        on: OnFault,
         length: u64,
         options: u64,
         aligned_byte: Option<u64>,
         handle: super::resource::SurfaceHandle,
         deferred: bool,
     ) -> RaiseResult<Option<P::Buffer>> {
-        let _ = (on, length, options, aligned_byte, handle, deferred);
+        let _ = (length, options, aligned_byte, handle, deferred);
         Ok(None)
     }
     /// No Metal counterpart: a surface of `desc`'s planes, each a texture of the platform's,
@@ -178,13 +168,12 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// pictures into the IOSurface device caches' plane images so. The memory's bytes are
     /// undefined. `Ok(None)` where the platform makes none (the default, and a device that
     /// exports no such memory or makes no such plane), and the caller keeps the planes in images
-    /// of its own. Reached both under a handler and with none: `on` says which this call is.
+    /// of its own.
     fn new_exported_surface(
         &self,
-        on: OnFault,
         desc: &super::resource::SurfaceDesc<'_>,
     ) -> RaiseResult<Option<super::resource::ExportedSurface<P>>> {
-        let _ = (on, desc);
+        let _ = desc;
         Ok(None)
     }
     /// No Metal counterpart: a surface of `planes`, each plane a texture of the platform's over
@@ -192,15 +181,13 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// ([`ImportedSurface`](super::resource::ImportedSurface)). The host's video on Windows
     /// draws its pictures into the IOSurface device caches' plane images this way. The answer is
     /// `Ok(None)` where the platform makes none: the default, and a device that imports no such
-    /// texture. The caller then keeps the planes in images of its own. Reached both under a
-    /// handler and with none: `on` says which this call is.
+    /// texture. The caller then keeps the planes in images of its own.
     #[cfg(windows)]
     fn import_d3d11_surface(
         &self,
-        on: OnFault,
         planes: &[super::resource::D3d11PlaneDesc<'_>],
     ) -> RaiseResult<Option<super::resource::ImportedSurface<P>>> {
-        let _ = (on, planes);
+        let _ = planes;
         Ok(None)
     }
     /// sel: newCommandQueue
@@ -295,8 +282,7 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// `NSError`. No path reaches it under a handler: a raise inside it dies at the send.
     fn new_shader_library(&self) -> Result<Option<P::Library>, NsErrorText>;
     /// sel: newEvent
-    /// Reached both under a handler and with none: `on` says which this call is.
-    fn new_event(&self, on: OnFault) -> RaiseResult<Option<P::Event>>;
+    fn new_event(&self) -> RaiseResult<Option<P::Event>>;
     /// sel: newFence
     fn new_fence(&self) -> RaiseResult<Option<P::Fence>>;
     /// sel: newLibraryWithData:error: — `data` becomes a
@@ -316,20 +302,17 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// send.
     fn new_shared_event(&self) -> Option<P::SharedEvent>;
     /// sel: newTextureWithDescriptor:
-    /// Reached both under a handler and with none: `on` says which this call is.
     fn new_texture(
         &self,
-        on: OnFault,
         descriptor: &P::TextureDescriptor,
     ) -> RaiseResult<Option<P::Texture>>;
     /// No Metal counterpart: [`new_texture`](GpuDevice::new_texture), with what a nil was for
     /// ([`NilCause`]). The default answers every nil as [`NilCause::Other`].
     fn new_texture_or_cause(
         &self,
-        on: OnFault,
         descriptor: &P::TextureDescriptor,
     ) -> RaiseResult<Result<P::Texture, NilCause>> {
-        Ok(self.new_texture(on, descriptor)?.ok_or(NilCause::Other))
+        Ok(self.new_texture(descriptor)?.ok_or(NilCause::Other))
     }
     /// sel: reserveResourceIndicesForResourceType:indices:indexCount: SPI
     /// (types 0, 1 and 5). `indexCount` is `indices.len()`.

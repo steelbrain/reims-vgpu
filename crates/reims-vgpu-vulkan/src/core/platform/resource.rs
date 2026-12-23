@@ -18,7 +18,7 @@ use super::types::{MtlRegion, MtlSize, NsRange, Swizzle};
 use super::values::SurfacePlane;
 use super::{Encoded, Handle, Platform};
 use crate::core::host::HostPtr;
-use crate::core::raise::{OnFault, RaiseResult};
+use crate::core::raise::RaiseResult;
 
 /// Architecture 4.1's name for the sampler state's bound (`type SamplerState: StateObject`).
 pub use self::SamplerState as StateObject;
@@ -41,13 +41,11 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
     /// The buffer's CPU address; core reads and writes through it (never NULL-checked).
     fn contents(&self) -> HostPtr;
     /// sel: didModifyRange:
-    /// Reached both under a handler and with none: `on` says which this call is.
-    fn did_modify_range(&self, on: OnFault, range: NsRange) -> RaiseResult<()>;
+    fn did_modify_range(&self, range: NsRange) -> RaiseResult<()>;
     /// No Metal counterpart: `didModifyRange:` of a buffer no other byte of which changed since
     /// the last, which brings the range alone to its GPU copy. A `didModifyRange:` may bring more
-    /// of a buffer the GPU wrote nothing of, as an AMD Mac's does. `on` as
-    /// [`did_modify_range`](Self::did_modify_range)'s.
-    fn did_modify_range_only(&self, on: OnFault, range: NsRange) -> RaiseResult<()>;
+    /// of a buffer the GPU wrote nothing of, as an AMD Mac's does.
+    fn did_modify_range_only(&self, range: NsRange) -> RaiseResult<()>;
     /// No Metal counterpart: whether a command may have written the GPU's own copy of a `Managed`
     /// buffer, from which on a `didModifyRange:` brings the range alone. A buffer made again for a
     /// VM that comes back is a new one, which a use for writing has it be so again.
@@ -57,10 +55,8 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
     /// sel: length
     fn length(&self) -> u64;
     /// sel: newTextureWithDescriptor:offset:bytesPerRow:
-    /// Reached both under a handler and with none: `on` says which this call is.
     fn new_texture(
         &self,
-        on: OnFault,
         descriptor: &P::TextureDescriptor,
         offset: u64,
         bytes_per_row: u64,
@@ -82,10 +78,8 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
     /// the surface's range and matrix). The texture lies over the buffer's bytes, as one of
     /// `newTextureWithDescriptor:offset:bytesPerRow:` does. A platform that makes no such
     /// texture over a buffer answers as that creator answers.
-    /// Reached both under a handler and with none: `on` says which this call is.
     fn new_texture_over_surface_plane(
         &self,
-        on: OnFault,
         descriptor: &P::TextureDescriptor,
         plane: SurfacePlane,
     ) -> RaiseResult<Option<P::Texture>>;
@@ -802,15 +796,13 @@ pub trait Library<P: Platform>: Handle {
         None
     }
     /// sel: newFunctionWithName:
-    /// Reached both under a handler and with none: `on` says which this call is.
-    fn new_function(&self, on: OnFault, function_name: &str) -> RaiseResult<Option<P::Function>>;
+    fn new_function(&self, function_name: &str) -> RaiseResult<Option<P::Function>>;
     /// sel: newFunctionWithName:constantValues:error:
     /// The function named `function_name`, specialised by `constants`, each keyed by its
     /// index. Nil for a name the library does not hold, or a specialisation the platform
     /// refuses. Reached with no handler.
     fn new_function_with_constants(
         &self,
-        on: OnFault,
         function_name: &str,
         constants: &[FunctionConstant],
     ) -> RaiseResult<Option<P::Function>>;
@@ -823,7 +815,6 @@ pub trait Library<P: Platform>: Handle {
     /// not hold, or a function the platform refuses. Reached with no handler.
     fn new_function_with_options(
         &self,
-        on: OnFault,
         function_name: &str,
         constants: &[FunctionConstant],
         options: u64,
@@ -876,7 +867,6 @@ mod tests {
         use crate::core::platform::Platform as _;
         use crate::core::platform::device::GpuDevice as _;
         use crate::core::platform::values::TextureDesc;
-        use crate::core::raise::OnFault;
         use crate::core::testkit::FakePlatform;
         let p = FakePlatform::new();
         let device = p.device();
@@ -887,7 +877,7 @@ mod tests {
             ..TextureDesc::default()
         };
         let image = || {
-            let made = device.new_texture(OnFault::Die, &p.texture_descriptor(&desc));
+            let made = device.new_texture(&p.texture_descriptor(&desc));
             made.expect("never a raise").expect("a texture")
         };
         let (first, second, third) = (image(), image(), image());

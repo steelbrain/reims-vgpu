@@ -34,7 +34,7 @@ use reims_vgpu_vulkan::core::platform::resource::Texture as _;
 use reims_vgpu_vulkan::core::platform::types::NsRange;
 use reims_vgpu_vulkan::core::platform::values::NilCause;
 use reims_vgpu_vulkan::core::platform::{Handle, Platform};
-use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
+use reims_vgpu_vulkan::core::raise::RaiseResult;
 use zerocopy::IntoBytes as _;
 
 use super::answers::answered;
@@ -286,7 +286,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         desc.swizzle = None;
         desc.resource_index = None;
         let descriptor = self.platform.texture_descriptor(&desc);
-        device.new_texture_or_cause(OnFault::Return, &descriptor)
+        device.new_texture_or_cause(&descriptor)
     }
 
     /// Makes the shared storages `saved` again, named as they were ([`SharedTextures::again`]).
