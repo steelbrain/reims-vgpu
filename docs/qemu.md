@@ -1592,7 +1592,7 @@ builds link with CLANG64's clang and lld; it builds the library's dist tree
 and QEMU, `qemu-system-x86_64` for x86-64 VMs and `qemu-system-aarch64` for
 arm64 VMs under TCG (WHPX, GTK, slirp, gnutls, libusb and usbredir, no guest
 agent), copies the CLANG64 DLLs QEMU and qemu-img load beside them, and
-installs reims-ctl, reims-restore and reims-util into
+installs reims-ctl and reims-util into
 `%USERPROFILE%\.cargo\bin`. `install.toml` records the
 MSYS2 bash the install ran in, and `reims-ctl update` runs the script there,
 with `MSYSTEM=CLANG64`. Whatever rustup's default host, the script builds

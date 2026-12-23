@@ -131,7 +131,7 @@ fn lay_out(root: &Path, version: &str, committed: &str) {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, text).unwrap();
     };
-    for p in ["reims-ctl", "reims-restore", "reims-util"] {
+    for p in ["reims-ctl", "reims-util"] {
         put(&format!("bin/{p}{EXE}"), version);
     }
     put(&format!("qemu/bin/qemu-system-x86_64{EXE}"), version);
@@ -325,7 +325,7 @@ fn an_update_replaces_the_release_in_its_directory() {
     let updated = update(&tree, &pages.site(), None, &PLENTY).unwrap();
     assert_eq!(updated, Outcome::Updated);
     let mut want = BTreeMap::new();
-    for f in ["reims-ctl", "reims-restore", "reims-util"] {
+    for f in ["reims-ctl", "reims-util"] {
         want.insert(format!("bin/{f}{EXE}"), NEW.to_owned());
     }
     let qemu = format!("qemu-{NEW}");

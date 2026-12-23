@@ -74,8 +74,8 @@ CachyOS, Homebrew on a Mac; Rust through rustup.rs), and on Linux `vulkan-tools`
 `reims-ctl report`'s zip. It fetches `vendor/qemu`, builds the library on Vulkan (on a Mac,
 on Mesa's KosmicKrisp, from Homebrew's `mesa`) and QEMU on it, installs QEMU into `~/.local/share/reims-ctl/qemu`, and
 `reims-ctl` into `~/.cargo/bin`. Where x86-64 VMs run, it installs
-[reims-util](https://github.com/steelbrain/reims-util) beside it; where arm64 VMs run, it installs
-`reims-restore` beside it and downloads [Ambrosia](https://github.com/steelbrain/ambrosia)'s
+[reims-util](https://github.com/steelbrain/reims-util) beside it; where arm64 VMs run, it downloads
+[Ambrosia](https://github.com/steelbrain/ambrosia)'s
 release, which `reims-ctl` checks against the hash it pins. `vendor/qemu` is
 fetched from its public repository (`steelbrain/qemu-reims-vgpu`), at the commit this checkout
 pins, and Cargo fetches metal2vulkan from its public repository, at the commit the workspace's
@@ -99,7 +99,7 @@ clang, with the Rust toolchain that goes with it: it installs Rust if you don't 
 that toolchain beside yours if your Rust is set up for Visual Studio, so you don't need Visual
 Studio. It installs `reims-ctl` into `%USERPROFILE%\.cargo\bin`. On an Intel Core i7-8700B a
 first install took about 20 minutes, and running it again about a minute, measured before the
-install also built QEMU for arm64 VMs and `reims-restore`. From a clone,
+install also built QEMU for arm64 VMs. From a clone,
 `powershell -ExecutionPolicy Bypass -File scripts\install.ps1` does the same. Windows support is
 newer than Linux's. On an NVIDIA GPU, the guest's H.264 and HEVC video decodes and encodes on the GPU
 there, through your NVIDIA driver; encoding needs driver 570 or later. Only contributors have tested

@@ -2058,7 +2058,6 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "bzip2",
- "clap",
  "crc32fast",
  "flate2",
  "getrandom 0.4.3",

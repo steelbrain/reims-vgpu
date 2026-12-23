@@ -1,6 +1,6 @@
 # reims-restore: restores an IPSW onto an arm64 VM's disk without Apple's tools (docs/design.md).
-# Its own Cargo workspace, like reims-ctl, so it builds without the rest of the tree. reims-apfs
-# (apfs/) is the disk side: GPT and APFS.
+# The library reims-ctl makes arm64 VMs with, in a Cargo workspace of its own, like reims-ctl's, so
+# it builds without the rest of the tree. reims-apfs (apfs/) is the disk side: GPT and APFS.
 [package]
 name = "reims-restore"
 version = "0.1.0"
@@ -16,10 +16,6 @@ members = ["apfs"]
 
 [lib]
 path = "src/lib.rs"
-
-[[bin]]
-name = "reims-restore"
-path = "src/main.rs"
 
 [features]
 # A restored VM of the tests' own containers (pipeline::testkit) and the local HTTP server
@@ -38,7 +34,6 @@ base64 = "0.22.1"
 bzip2 = "0.6.1"
 # The CRC-32 of each IPSW member it streams (ipsw.rs), and the ean storage's (aux_storage.rs).
 crc32fast = "1.5.5"
-clap = { version = "4.6.7", features = ["derive", "wrap_help"] }
 # UDIF chunks compressed with zlib, and the IPSW's deflated members (udif.rs, ipsw.rs).
 flate2 = "1.1.11"
 # Unwraps an AEA's key with the private key Apple's key service returns: HPKE, DHKEM(P-256), AES-GCM.
@@ -54,7 +49,7 @@ p384 = { version = "0.14.0", features = ["ecdsa", "pkcs8", "pem"] }
 # BuildManifest.plist, Restore.plist, the TSS request and response, UDIF's resource fork.
 plist = "1.10.3"
 getrandom = "0.4.3"
-# statvfs, for the space free where the VM goes (src/sys/unix.rs), and the CLI's signal handler.
+# statvfs, for the space free where the VM goes (src/sys/unix.rs).
 libc = "0.2.191"
 # The SHA-1 Apple's catalog gives for an IPSW, checked as it downloads (download.rs).
 sha1 = "0.11.0"

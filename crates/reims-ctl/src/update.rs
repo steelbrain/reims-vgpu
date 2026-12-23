@@ -449,8 +449,8 @@ fn git_output(repo: &Path, args: &[&str]) -> Option<String> {
 }
 
 /// Removes the programs in `bin` that scripts/install-ctl.sh set aside on Windows before it
-/// installed new ones over them (its `set_aside`: reims-ctl's, reims-util's and reims-restore's
-/// files, each renamed `NAME.old-N`). One a process still runs stays where Windows refuses to
+/// installed new ones over them (its `set_aside`: reims-ctl's and reims-util's files, and those of
+/// reims-restore, which earlier installs had, each renamed `NAME.old-N`). One a process still runs stays where Windows refuses to
 /// delete it (as NTFS does), for a later start. Other files stay.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn remove_set_aside(bin: &Path) {

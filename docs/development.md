@@ -153,7 +153,7 @@ GitHub releases, each day at 08:00 UTC, from master's head, and at 12:00 UTC whe
 nightly:
 
 - A commit's version is its committer date in UTC and the first 7 characters of its hash:
-  `2026-12-05.c5bc54c`. `reims-ctl --version` and `reims-restore --version` print it, from
+  `2026-12-05.c5bc54c`. `reims-ctl --version` prints it, from
   `REIMS_VGPU_VERSION` where the build is given it, as the workflow gives it, else from git, else
   `unversioned` (`crates/reims-ctl/src/build_version.rs`).
 - Each day it makes a nightly release, tagged `nightly-<version>` and marked as a pre-release, and
@@ -168,7 +168,7 @@ nightly:
 - Each release has an archive per platform, `reims-vgpu-<version>-<platform>.tar.gz` (a `.zip` on
   Windows) for `linux-x86_64`, `linux-arm64`, `macos-arm64` and `windows-x86_64`, and
   `SHA256SUMS`. An archive is what `scripts/install-ctl.sh` installs on that platform's GitHub
-  runner, on Linux in Debian 13's container: `bin/` (reims-ctl, reims-restore, and reims-util
+  runner, on Linux in Debian 13's container: `bin/` (reims-ctl, and reims-util
   where x86-64 VMs run) and `qemu/`, the QEMU build with reims-vgpu's device, without the headers,
   static libraries and pkg-config files its install holds for builds, which reims-ctl runs from
   beside its `bin/` (`crates/reims-ctl/src/install.rs`, `packed_qemu`). Beside them, at their
@@ -228,7 +228,7 @@ nightly:
   each archive holds, their checksums, the commands that would make the releases and the nightlies
   a scheduled run would delete. It also builds the commit as a user does, with no version given, by
   `scripts/install-ctl.sh` and then by that install's `reims-ctl update`, and fails unless their
-  `reims-ctl --version` and `reims-restore --version` print the archive's lines. Only the run on
+  `reims-ctl --version` prints the archive's line. Only the run on
   the schedule, on master, publishes and deletes.
 - A push to `steelbrain/release-rehearsal` rehearses a publish for real: it makes the nightly's
   release under the tag `rehearsal-<version>`, which the prune and the weekly's notes never take,

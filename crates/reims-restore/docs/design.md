@@ -491,10 +491,9 @@ Each image is read where it lies, as the disk is written: nothing is unpacked to
 
 ## Downloading IPSWs
 
-`reims-restore download latest` (and `reims-ctl create --ipsw latest`) downloads the current
-macOS's IPSW from Apple. An earlier release downloads by its version (15.6.1), by the first
+`reims-ctl create --ipsw latest` downloads the current macOS's IPSW from Apple. An earlier release downloads by its version (15.6.1), by the first
 numbers of one for the newest that begins with them (15), or by its build (24G90), from the
-tool's own table ("The table of earlier releases"). `reims-restore list` lists the current
+tool's own table ("The table of earlier releases"). reims-ctl's interface lists the current
 release, the table's and those downloaded. Any other release is restored from an IPSW the user
 has.
 

@@ -37,8 +37,7 @@
 #      running VM keeps the binary it started with;
 #   4. installs reims-ctl with cargo install (into ~/.cargo/bin, or
 #      CARGO_INSTALL_ROOT's bin), links qemu/current to the QEMU just built,
-#      which matches it, and where arm64 VMs run reims-restore beside
-#      it, the restore's own command line;
+#      which matches it;
 #   5. installs reims-util beside it, which makes a new x86-64 VM's OpenCore
 #      image and downloads its macOS installer from Apple, where x86-64 VMs
 #      run, and downloads Ambrosia, the arm64 VMs' firmware, where they run.
@@ -1139,23 +1138,6 @@ if [[ $SKIP_QEMU != 1 ]]; then
   link_qemu "$DATA/qemu" "$ID"
   prune_qemu "$DATA/qemu"
 fi
-# reims-restore beside it, where arm64 VMs run: the restore's own command line, which inspects
-# and downloads IPSWs and restores one by hand. A step of its own, as QEMU's aarch64-softmmu
-# target is one entry of QEMU_TARGETS: neither needs the other, nor anything of an x86-64 VM's.
-say "Installing reims-restore (cargo install)"
-RESTORE_BIN="$(dirname "$BIN")/reims-restore"
-OLD_RESTORE=""
-if [[ $WINDOWS == 1 ]]; then
-  RESTORE_BIN="$(dirname "$BIN")/reims-restore.exe"
-  OLD_RESTORE=$(set_aside "$RESTORE_BIN") || die "could not rename $(shown "$RESTORE_BIN") aside for the install, as Windows needs for a program that may be running"
-fi
-(cd "$ROOT" && CARGO_TARGET_DIR="$CACHE/ctl-target" cargo install --locked --force --quiet --path crates/reims-restore) || {
-  s=$?
-  [[ -z $OLD_RESTORE ]] || put_back "$RESTORE_BIN" "$OLD_RESTORE"
-  exit "$s"
-}
-[[ -z $OLD_RESTORE ]] || put_back "$RESTORE_BIN" "$OLD_RESTORE"
-[[ -x "$RESTORE_BIN" ]] || die "cargo install left no $(shown "$RESTORE_BIN")"
 if [[ $WINDOWS == 1 ]]; then
   # reims-ctl, a Windows program, takes Windows paths; its update runs this
   # script in this bash. It installs reims-util beside itself where its commit

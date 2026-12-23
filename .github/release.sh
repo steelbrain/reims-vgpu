@@ -22,8 +22,8 @@
 #   .github/release.sh routes ARCHIVE PLATFORM VERSION STAGE
 #       This commit built as a user builds it, with no version given, so each build reads it from
 #       git: by scripts/install-ctl.sh --skip-qemu, keeping the QEMU STAGE holds, and then by that
-#       install's `reims-ctl update`. Their reims-ctl and reims-restore must print ARCHIVE's
-#       version lines, VERSION's.
+#       install's `reims-ctl update`. Their reims-ctl must print ARCHIVE's version line,
+#       VERSION's.
 #   .github/release.sh repository REPO DIR
 #       Copies into DIR what a release carries of Reims OS's packages, from REPO,
 #       os/build-pkgs.sh's repository, checked against its SHA256SUMS: the three packages, and the
@@ -297,7 +297,7 @@ package() { # PLATFORM VERSION STAGE OUT
   [[ ! -d $root/qemu/lib/pkgconfig ]] || find "$root/qemu/lib/pkgconfig" -delete
   find "$root/qemu" -name '*.a' -type f -delete
   [[ ! -d $root/qemu/lib ]] || rmdir "$root/qemu/lib" 2>/dev/null || true
-  for b in reims-ctl reims-restore reims-util; do
+  for b in reims-ctl reims-util; do
     f=$stage/cargo/bin/$b$exe
     if [[ -f $f ]]; then
       cp "$f" "$root/bin/"
@@ -476,9 +476,6 @@ check() { # ARCHIVE PLATFORM VERSION
   out=$("$root/bin/reims-ctl$exe" --version)
   echo "$out"
   [[ $out == "reims-ctl $version ("* ]] || die "reims-ctl --version says $out, not $version"
-  out=$("$root/bin/reims-restore$exe" --version)
-  echo "$out"
-  [[ $out == "reims-restore $version" ]] || die "reims-restore --version says $out, not $version"
   if [[ -f $root/bin/reims-util$exe ]]; then "$root/bin/reims-util$exe" --version; fi
   for q in "$root"/qemu/bin/qemu-system-*; do
     # On Windows with no PATH, as reims-ctl starts QEMU outside MSYS2: its DLLs are its own.
@@ -512,57 +509,48 @@ check() { # ARCHIVE PLATFORM VERSION
   echo "check: $root is usable as unpacked"
 }
 
-# versions DIR EXE: the --version lines of DIR's reims-ctl and reims-restore.
-versions() {
-  "$1/reims-ctl$2" --version
-  "$1/reims-restore$2" --version
-}
-
 routes() { # ARCHIVE PLATFORM VERSION STAGE
-  local platform=$2 version=$3 stage dir exe='' root archive install update label lines line v
+  local platform=$2 version=$3 stage dir exe='' root archive install update label line v
   stage=$(unix "$4")
   [[ $platform == windows-* ]] && exe=.exe
   dir=$(mktemp -d "$(unix "${RUNNER_TEMP:-/tmp}")/routes.XXXXXX")
   mkdir -p "$dir/unpacked"
   root=$(unpack "$1" "$platform" "$version" "$dir/unpacked")
-  archive=$(versions "$root/bin" "$exe")
+  archive=$("$root/bin/reims-ctl$exe" --version)
   # A user's builds, in this checkout: no version given, the host's checks skipped as the
   # staged install skipped them, and the staged install's QEMU, which install-ctl.sh records.
   unset REIMS_VGPU_VERSION
   export REIMS_INSTALL_SKIP_HOST_CHECKS=1 XDG_DATA_HOME CARGO_INSTALL_ROOT XDG_CACHE_HOME
   XDG_DATA_HOME=$(native "$stage/data")
   CARGO_INSTALL_ROOT=$(native "$dir/cargo")
-  # install-ctl.sh with a cache of its own, so it builds reims-ctl and reims-restore from nothing.
+  # install-ctl.sh with a cache of its own, so it builds reims-ctl from nothing.
   XDG_CACHE_HOME=$(native "$dir/cache")
   echo "::group::scripts/install-ctl.sh --yes --skip-qemu"
   bash "$ROOT/scripts/install-ctl.sh" --yes --skip-qemu
   echo "::endgroup::"
-  install=$(versions "$dir/cargo/bin" "$exe")
+  install=$("$dir/cargo/bin/reims-ctl$exe" --version)
   # That install's update, which runs install-ctl.sh --update here, on the staged install's cache,
-  # whose reims-ctl and reims-restore were built with the version given: built again without it.
+  # whose reims-ctl was built with the version given: built again without it.
   XDG_CACHE_HOME=$(native "$stage/cache")
   touch "$dir/before-update"
   echo "::group::reims-ctl update"
   "$dir/cargo/bin/reims-ctl$exe" update
   echo "::endgroup::"
   [[ $dir/cargo/bin/reims-ctl$exe -nt $dir/before-update ]] || die "reims-ctl update installed no new reims-ctl"
-  update=$(versions "$dir/cargo/bin" "$exe")
+  update=$("$dir/cargo/bin/reims-ctl$exe" --version)
   for label in "the release archive" "scripts/install-ctl.sh" "reims-ctl update"; do
     case $label in
-      "the release archive") lines=$archive ;;
-      scripts/*) lines=$install ;;
-      *) lines=$update ;;
+      "the release archive") line=$archive ;;
+      scripts/*) line=$install ;;
+      *) line=$update ;;
     esac
-    echo "$label:"
-    while read -r line; do
-      echo "  $line"
-      read -r _ v _ <<<"$line"
-      [[ $v == "$version" ]] || die "$label's build prints the version $v, not $version"
-    done <<<"$lines"
+    echo "$label: $line"
+    read -r _ v _ <<<"$line"
+    [[ $v == "$version" ]] || die "$label's build prints the version $v, not $version"
   done
   [[ $install == "$archive" && $update == "$archive" ]] ||
     die "the three builds print different version lines"
-  echo "routes: the three builds print the same version lines, the release archive's"
+  echo "routes: the three builds print the same version line, the release archive's"
 }
 
 # The files of a release that Reims OS's packages are, REPO's.
@@ -596,11 +584,11 @@ notes() { # weekly|nightly VERSION COMMIT DIR
   esac
   cat <<EOF
 
-Each archive holds reims-ctl, reims-restore, reims-util on x86-64 hosts, and the QEMU they run,
-with reims-vgpu's device built in. SHA256SUMS lists the archives' SHA-256 hashes. In each
-archive, VERSION names the commit and vendor/qemu's commit, THIRD-PARTY.txt lists what in it is
-not ours and what its programs need from the system, and guest/ and firmware/prebuilt/ hold the
-guest's kexts and the device's option ROM that its reims-ctl carries, with their records.
+Each archive holds reims-ctl, reims-util on x86-64 hosts, and the QEMU they run, with
+reims-vgpu's device built in. SHA256SUMS lists the archives' SHA-256 hashes. In each archive,
+VERSION names the commit and vendor/qemu's commit, THIRD-PARTY.txt lists what in it is not ours
+and what its programs need from the system, and guest/ and firmware/prebuilt/ hold the guest's
+kexts and the device's option ROM that its reims-ctl carries, with their records.
 
 - Linux binaries are built on Debian 13. They need glibc $GLIBC_FLOOR or later, Debian 13's, the
   shared libraries THIRD-PARTY.txt lists, and a Vulkan driver from your distribution.
