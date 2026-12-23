@@ -36,6 +36,7 @@ use crate::paths;
 use crate::prebuilt::{self, Kext};
 use crate::vm::Graphics;
 use anyhow::{Context, Result, bail};
+pub(crate) use reims_restore::pipeline::size;
 use serde::Deserialize;
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read};
@@ -642,15 +643,6 @@ fn lower_first(s: &str) -> String {
             a.to_lowercase().chain(s[a.len_utf8()..].chars()).collect()
         }
         _ => s.to_string(),
-    }
-}
-
-/// "6 MB", "1.1 GB".
-pub(crate) fn size(bytes: u64) -> String {
-    if bytes < 1_000_000_000 {
-        format!("{} MB", bytes.div_ceil(1_000_000))
-    } else {
-        format!("{:.1} GB", bytes as f64 / 1e9)
     }
 }
 

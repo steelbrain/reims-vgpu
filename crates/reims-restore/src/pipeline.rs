@@ -464,13 +464,24 @@ pub fn check_space(dir: &Path, free: u64, need: u64) -> Result<()> {
         free >= need,
         "the restore needs about {} free in {}, and there are {}: free some space, or restore \
          onto another disk",
-        gib(need),
+        size(need),
         dir.display(),
-        gib(free)
+        size(free)
     );
     Ok(())
 }
 
+/// Space on a disk as a person is told it, in the units file managers count in: "6 MB",
+/// "1.1 GB".
+pub fn size(bytes: u64) -> String {
+    if bytes < 1_000_000_000 {
+        format!("{} MB", bytes.div_ceil(1_000_000))
+    } else {
+        format!("{:.1} GB", bytes as f64 / 1e9)
+    }
+}
+
+/// The size of a disk a person gives in GiB.
 fn gib(bytes: u64) -> String {
     format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
 }
@@ -1923,7 +1934,7 @@ mod tests {
         assert_eq!(need, (20 << 30) + (64 << 20));
         assert!(check_space(&d, need, need).is_ok());
         let e = check_space(&d, need - 1, need).unwrap_err().to_string();
-        assert!(e.contains("20.1 GiB"), "{e}");
+        assert!(e.contains("21.5 GB"), "{e}");
         assert!(free_space(&d.join("not/made/yet")).unwrap() > 0);
         std::fs::remove_dir_all(&d).unwrap();
     }
@@ -1941,7 +1952,7 @@ mod tests {
         assert_eq!(
             e,
             format!(
-                "the restore needs about 20.1 GiB free in {}, and there are 20.1 GiB: free some \
+                "the restore needs about 21.5 GB free in {}, and there are 21.5 GB: free some \
                  space, or restore onto another disk",
                 d.display()
             )

@@ -17,6 +17,7 @@
 //! ([`cancel`]): the create removes the VM's directory, so nothing of the VM is left.
 
 use crate::paths;
+use crate::reims_util::size;
 use crate::work::Count;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
@@ -195,11 +196,11 @@ pub fn check_download_space(
                 "downloading {what} and restoring it needs about {} free where the VM goes ({}): \
                  {} for the rest of its IPSW and {} for the VM, and there are {}: free some space, \
                  or put the VM on another disk (--dir)",
-                gib(rest + restore),
+                size(rest + restore),
                 paths::tilde(dir),
-                gib(rest),
-                gib(restore),
-                gib(free_vm)
+                size(rest),
+                size(restore),
+                size(free_vm)
             );
         }
         return Ok(());
@@ -207,18 +208,18 @@ pub fn check_download_space(
     if free_dl < rest {
         bail!(
             "downloading {what} needs about {} free in {}, and there are {}: free some space",
-            gib(rest),
+            size(rest),
             paths::tilde(downloads),
-            gib(free_dl)
+            size(free_dl)
         );
     }
     if free_vm < restore {
         bail!(
             "restoring {what} needs about {} free where the VM goes ({}) for the VM, and there \
              are {}: free some space, or put the VM on another disk (--dir)",
-            gib(restore),
+            size(restore),
             paths::tilde(dir),
-            gib(free_vm)
+            size(free_vm)
         );
     }
     Ok(())
@@ -232,10 +233,6 @@ pub fn same_file_system(a: &Path, b: &Path) -> bool {
         (Some(a), Some(b)) => crate::os::same_file_system(&a, &b),
         _ => false,
     }
-}
-
-fn gib(bytes: u64) -> String {
-    format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
 }
 
 // ------------------------------------------------------------------ stopping
@@ -363,6 +360,9 @@ mod tests {
             e.starts_with("downloading macOS 31.0 (30A100) and restoring it needs about"),
             "{e}"
         );
+        // In GB, as the list of downloads and the computer's file manager say it.
+        assert!(e.contains(&size(space_needed(big))), "{e}");
+        assert!(!e.contains("GiB"), "{e}");
         assert!(check_download_space("m", 1 << 20, 0, &dir.join("dl"), &dir.join("vm")).is_ok());
         assert!(same_file_system(&dir.join("a/b"), &dir));
         let _ = std::fs::remove_dir_all(&dir);

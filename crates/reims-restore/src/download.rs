@@ -53,7 +53,7 @@ use sha1::{Digest as _, Sha1};
 
 use crate::catalog::{self, Entry};
 use crate::http::{Client, content_range};
-use crate::pipeline::Event;
+use crate::pipeline::{Event, size};
 use crate::tss::TssClient;
 use crate::{releases, signed};
 
@@ -208,9 +208,9 @@ fn download_with(
     if free < need {
         bail!(
             "downloading {name} needs {} free in {}, and there are {}",
-            gib(need),
+            size(need),
             dir.display(),
-            gib(free)
+            size(free)
         );
     }
     let (mut tries, mut outage) = (0, Outage::default());
@@ -740,10 +740,6 @@ fn header<'a>(r: &'a ureq::http::Response<ureq::Body>, name: &str) -> Option<&'a
 /// The space free to this user on the file system `dir` is on.
 pub fn free_space(dir: &Path) -> Result<u64> {
     crate::sys::free_space(dir)
-}
-
-fn gib(bytes: u64) -> String {
-    format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
 }
 
 #[cfg(test)]
@@ -1725,7 +1721,7 @@ ZeCM6uT0dnN+QlCBxKajGU8a5iVJ3Djj1Z27ICQb8NmveixxIoOzd2U2\n\
         );
         let e = r.unwrap_err().to_string();
         assert!(
-            e.starts_with(&format!("downloading {NAME} needs 0.1 GiB free in")),
+            e.starts_with(&format!("downloading {NAME} needs 70 MB free in")),
             "{e}"
         );
         let r = download_with(

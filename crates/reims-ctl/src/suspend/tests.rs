@@ -1306,9 +1306,10 @@ fn a_suspend_is_refused_without_room_or_with_a_usb_disk() {
     let mut vm = vm(&env);
     vm.config.memory_mib = 8192;
     assert!(room(&vm, 10 << 30).is_ok());
-    let e = format!("{:#}", room(&vm, (10 << 30) - 1).unwrap_err());
-    assert!(e.contains(&crate::vm::format_mib(10 << 10)), "{e}");
-    assert!(e.contains(&crate::vm::format_mib((10 << 10) - 1)), "{e}");
+    let e = format!("{:#}", room(&vm, 9 << 30).unwrap_err());
+    assert!(e.contains("can take 10.7 GB on the disk"), "{e}");
+    assert!(e.contains("which has 9.7 GB free"), "{e}");
+    assert!(room(&vm, (10 << 30) - 1).is_err());
 
     #[cfg(not(windows))]
     {

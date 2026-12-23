@@ -41,6 +41,7 @@
 
 use crate::host::{Host, Profile};
 use crate::qmp::Qmp;
+use crate::reims_util::size;
 use crate::runtime;
 use crate::vm::Vm;
 use crate::work::{Count, Counted};
@@ -710,16 +711,15 @@ fn refuse_usb_storage(vm: &Vm, devices: &[crate::usb::HostDevice]) -> Result<()>
 
 /// Refuses a suspend its disk has no room for, with `free` bytes free.
 fn room(vm: &Vm, free: u64) -> Result<()> {
-    let needs = vm.config.memory_mib.saturating_add(BESIDE_RAM_MIB);
-    let free = free >> 20;
+    let needs = vm.config.memory_mib.saturating_add(BESIDE_RAM_MIB) << 20;
     if free < needs {
         bail!(
             "suspending {} can take {} on the disk that holds {}, which has {} free: free some \
              space there first",
             vm.name(),
-            crate::vm::format_mib(needs),
+            size(needs),
             crate::paths::tilde(&vm.dir),
-            crate::vm::format_mib(free)
+            size(free)
         );
     }
     Ok(())
@@ -974,10 +974,7 @@ fn save_stopped(
         if told.elapsed() >= TELL {
             told = Instant::now();
             let written = packing.written.load(Ordering::Relaxed);
-            progress(&format!(
-                "saving: {} written",
-                crate::vm::format_mib(written >> 20)
-            ));
+            progress(&format!("saving: {} written", size(written)));
         }
         std::thread::sleep(LOOK);
     }
