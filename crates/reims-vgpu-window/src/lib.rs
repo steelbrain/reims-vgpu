@@ -51,15 +51,15 @@
 #![cfg_attr(test, allow(clippy::disallowed_types))]
 
 pub mod awake;
-pub mod beyond;
+pub(crate) mod beyond;
 mod close;
-pub mod config;
+pub(crate) mod config;
 #[cfg(target_os = "linux")]
 pub mod direct;
 pub mod env;
-pub mod game;
+pub(crate) mod game;
 pub mod geometry;
-pub mod grab;
+pub(crate) mod grab;
 pub mod handle;
 // Its post is made by the SDL shell alone: on macOS, whose window is AppKit's, only the endpoint
 // parsing stays reachable, through `env`, and the rest is dead by design rather than by mistake.
@@ -67,20 +67,20 @@ pub mod handle;
 pub(crate) mod host_drop;
 mod icon;
 mod input;
-pub mod keymap;
+pub(crate) mod keymap;
 pub mod keys;
 mod native;
 mod pace;
 mod present;
 pub mod screens;
-pub mod scroll;
+pub(crate) mod scroll;
 mod surface;
 #[cfg_attr(
     target_os = "macos",
     allow(dead_code, reason = "SDL's windows alone tell most of these lines")
 )]
 mod told;
-pub mod winsys;
+pub(crate) mod winsys;
 
 // The SDL3 window, Linux's and Windows's (`native/sdl_thread.rs`).
 #[cfg(any(target_os = "linux", target_os = "windows"))]
