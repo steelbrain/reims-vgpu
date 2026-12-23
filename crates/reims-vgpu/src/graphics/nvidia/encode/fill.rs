@@ -9,9 +9,11 @@
 //!   registered memory. The pitch is the source's own where its planes share one NVENC takes (a
 //!   multiple of 4 that holds a row), so that each plane is one copy; else the row's bytes
 //!   rounded up to 256, and each row is a copy of its own. A frame of another size, which only a
-//!   new encoder takes, makes the input again. The import holds the buffer, so the memory
-//!   outlives every registration of it. NVENC reads it one frame at a time: the encoder's frames
-//!   come out before the next goes in (B-frames are none, `super`'s module doc).
+//!   new encoder takes, makes the input again. The import holds the buffer, and NVENC's session
+//!   the import until it is destroyed, so the memory outlives every registration of it, a late
+//!   frame's in a session that closed before NVENC was done with it among them. NVENC reads it
+//!   one frame at a time: the encoder's frames come out before the next goes in (B-frames are
+//!   none, `super`'s module doc).
 //! - **A frame** is copied from the source's planes, where they lie, in the surface's pages or
 //!   its device caches, by a blit on a queue of the filler's own: each plane's rows of the
 //!   frame's samples, as NVENC's upload copies them, so NVENC encodes the same bytes either way.
@@ -178,6 +180,12 @@ impl<P: Platform> Filler<P> {
     #[cfg(test)]
     pub(super) fn filled(&self) -> u64 {
         self.filled
+    }
+
+    /// The memory it writes the session's frames into, once made.
+    #[cfg(test)]
+    pub(super) fn input(&self) -> Option<std::sync::Weak<ImportedBuffer>> {
+        self.input.as_ref().map(|i| Arc::downgrade(&i.import))
     }
 
     /// The inputs it keeps out of use, their copies failed.

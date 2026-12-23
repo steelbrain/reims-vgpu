@@ -295,8 +295,9 @@ struct Slot {
 }
 
 /// Device memory registered with the session as input
-/// ([`NvencEncoder::encode_device`]), at a pitch, and held while the
-/// session lives.
+/// ([`NvencEncoder::encode_device`]), at a pitch. The session holds it as
+/// long as NVENC has it ([`Session::register_input`]), past this encoder
+/// where a frame is late.
 struct DeviceInput {
     import: Arc<ImportedBuffer>,
     pitch: u32,
@@ -341,9 +342,7 @@ pub struct NvencEncoder {
     /// Guest-selected references, with no B pictures or lookahead.
     interactive: Option<Interactive>,
     session: Session,
-    /// The device memory registered as input. After the session, which
-    /// unregisters it as it drops, so that the imports outlive their
-    /// registrations.
+    /// The device memory registered as input.
     device_inputs: Vec<DeviceInput>,
 }
 
@@ -804,7 +803,7 @@ impl NvencEncoder {
             )));
         }
         let registered = self.session.register_input(
-            import.address_at(0),
+            import,
             self.params.width,
             self.params.height,
             pitch,
@@ -2124,6 +2123,83 @@ pub(crate) mod tests {
             within_5_s(|| crate::nvidia::wait::kept() == 0),
             "the session is still kept"
         );
+        Ok(())
+    }
+
+    /// The memory a frame is read from is held until NVENC is done with it, whoever else let go
+    /// of it: with a frame late as its encoder drops, with one found late in the drop itself (a
+    /// frame NVENC held for its B pictures, which the drop asks for), and with the session made
+    /// again in a late one's place. It is let go of once the late session is destroyed.
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+    fn a_late_frames_device_memory_is_held_until_nvenc_is_done() -> Result<(), Error> {
+        use std::time::Duration;
+
+        use crate::nvidia::cuda::GpuSelector;
+        use crate::nvidia::external::tests::Exporter;
+        use crate::nvidia::wait::tests::{WAIT, within_5_s};
+        use crate::nvidia::wait::{kept, runtime};
+        use crate::video_delay::{self, Point, Schedule};
+
+        let gpu = Arc::new(Gpu::open(&GpuSelector::First)?);
+        let exporter = Exporter::on(&gpu);
+        let size = exporter.size;
+        // Each with its B pictures, its last frame, which is late, and whether another session
+        // takes its place.
+        for (b_frames, last, again) in [(0, 0u32, false), (2, 1, false), (0, 0, true)] {
+            let what = format!("{b_frames} B pictures, made again: {again}");
+            let slow = Schedule::new().with(Point::EncodeWait, last, Duration::from_secs(1));
+            let _slow = video_delay::install(slow, Arc::clone(runtime()));
+            let params = EncodeParams {
+                b_frames,
+                ..params(EncodeProfile::H264High)
+            };
+            let mut encoder = NvencEncoder::new(Arc::clone(&gpu), &params)?;
+            let input = ImportedBuffer::import(&gpu, exporter.fd(), size, 0, size, true)?;
+            let input = Arc::new(input);
+            let held = Arc::downgrade(&input);
+            for n in 0..=last {
+                if n == last {
+                    WAIT.set(Some(Duration::from_millis(50)));
+                }
+                let out = encoder.encode_device(&DeviceFrame {
+                    input: &input,
+                    pitch: 768,
+                    index: u64::from(n),
+                    force_idr: false,
+                })?;
+                let expected = match (n == last, b_frames) {
+                    (false, _) => matches!(out[..], [Ok(_)]),
+                    (true, 0) => matches!(out[..], [Err(Error::Stalled(_))]),
+                    (true, _) => out.is_empty(),
+                };
+                assert!(expected, "{what}: frame {n}: {out:?}");
+            }
+            drop(input);
+            if again {
+                WAIT.set(None);
+                assert!(
+                    within_5_s(|| encoder.session.late_work_done()),
+                    "{what}: NVENC is not done with the frame"
+                );
+                encoder.renew()?;
+            } else {
+                drop(encoder);
+                WAIT.set(None);
+                assert_eq!(kept(), 1, "{what}: the late session is not kept");
+                assert_eq!(
+                    held.strong_count(),
+                    1,
+                    "{what}: the memory of a frame NVENC still has"
+                );
+            }
+            assert!(
+                within_5_s(|| kept() == 0),
+                "{what}: the session is still kept"
+            );
+            assert_eq!(held.strong_count(), 0, "{what}: the memory is still held");
+        }
         Ok(())
     }
 }

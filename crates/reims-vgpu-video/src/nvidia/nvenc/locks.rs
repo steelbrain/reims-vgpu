@@ -39,13 +39,14 @@
 //!
 //! **Past the deadline** the thread stays in the lock, and the session is
 //! stalled (`Session`): its thread makes no more NVENC calls. When the
-//! session drops, it hands the thread its handles, buffers and
-//! configuration ([`Finishing`]). Once the lock returns, the thread unlocks
-//! the buffer, ends the stream and locks each other buffer still submitted,
-//! as an encoder drains its session before it is destroyed (`encoder`'s
-//! `Drop`), then destroys the session and ends. A lock that never returns
-//! keeps the thread, the session and its buffers until the process ends;
-//! `crate::nvidia::wait`'s list keeps a record of it for as long.
+//! session drops, it hands the thread its handles, buffers, inputs' memory
+//! and configuration ([`Finishing`]). Once the lock returns, the thread
+//! unlocks the buffer, ends the stream and locks each other buffer still
+//! submitted, as an encoder drains its session before it is destroyed
+//! (`encoder`'s `Drop`), then destroys the session, lets go of the inputs'
+//! memory and ends. A lock that never returns keeps the thread, the session
+//! and all it holds until the process ends; `crate::nvidia::wait`'s list
+//! keeps a record of it for as long.
 
 use std::ffi::c_void;
 use std::sync::Arc;

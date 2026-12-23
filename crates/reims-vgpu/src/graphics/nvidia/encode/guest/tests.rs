@@ -579,3 +579,102 @@ fn a_guest_encoders_frames_code_alike_from_the_cpu_and_the_gpu_and_decode_back()
         assert!(checked > 0);
     });
 }
+
+/// On the NVIDIA host, a guest encoder whose frame 1 NVENC answers 6 s after it began, past the
+/// arm's 5 s wait (`DEVICE_WAIT`): that frame fails, and frame 2, sent while NVENC still has it,
+/// is refused at once, before any copy of it. Frame 3, sent once NVENC is done, is a sync sample
+/// of the stream the configuration record already describes. Frame 4 is late again, and the
+/// guest's session closes then: the memory NVENC reads it from is held until NVENC is done.
+#[test]
+#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+fn a_guest_encoder_starts_again_after_a_late_frame_and_holds_its_memory() {
+    use std::time::Duration;
+
+    use reims_vgpu_video::video_delay::{self, Point, Schedule};
+    use reims_vgpu_vulkan::RtPlatform;
+    use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+    use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
+    use reims_vgpu_vulkan::core::raise::OnFault;
+
+    use super::super::super::NvidiaVideo;
+    use super::super::tests::within_10_s;
+
+    let platform = crate::rt_test_end::platform();
+    crate::entry::run(|_| {
+        let device = platform.system_default_device().expect("an rt device");
+        crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::Nvidia);
+        let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
+        let gpu = crate::graphics::video_choice::rt_nvidia_gpu(&device);
+        let video =
+            NvidiaVideo::<RtPlatform>::new(&device, gpu, &runtime).expect("NVENC on the GPU");
+        let mut settings = EncoderSettings::new(Profile::H264High, 640, 360);
+        settings.timescale = 90_000;
+        settings.rate_control = RateControl::ConstantQp {
+            intra: 22,
+            predicted: 24,
+            bidirectional: 26,
+        };
+        let config = EncoderConfig {
+            settings,
+            quality: Some(0.5),
+        };
+        let mut guest = NvGuestEncoder::<RtPlatform>::new(&video.gpu, &config, video.filler())
+            .expect("a guest encoder");
+        // Frame 2 never reaches NVENC, so frame 4's encode is the fourth waited for.
+        let late = (Schedule::new())
+            .with(Point::EncodeWait, 1, Duration::from_secs(6))
+            .with(Point::EncodeWait, 3, Duration::from_secs(7));
+        let _late = video_delay::install(late, Arc::clone(&runtime));
+        for n in 0..5usize {
+            if n == 3 {
+                // Frame 1's encode is answered about 1 s after its frame failed.
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            let (layout, memory) = guest_surface(n);
+            let length = u64::try_from(memory.bytes.len()).expect("a length");
+            let buffer = (device.new_buffer_of_length(OnFault::Return, length, 0))
+                .expect("no raise")
+                .expect("a buffer");
+            // SAFETY: the buffer's `length` host bytes, which no GPU work reaches yet.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    memory.bytes.as_ptr(),
+                    buffer.contents().as_ptr::<u8>(),
+                    memory.bytes.len(),
+                );
+            }
+            let source = GuestSource {
+                layout,
+                memory: &memory,
+                buffer: Some(&buffer),
+            };
+            let frame = SourceFrame {
+                id: u64::try_from(n).expect("an id"),
+                pts: i64::try_from(n).expect("a time") * 3000,
+                duration: 3000,
+                force_key_frame: false,
+            };
+            let coded = guest.encode(&source, &frame);
+            let said = format!("frame {n}: {coded:?}");
+            let expected = match (n, coded.as_deref()) {
+                (0 | 3, Ok([Ok(s)])) => {
+                    s.id == frame.id && s.is_sync && s.configuration.is_some() == (n == 0)
+                }
+                (1 | 4, Ok([Err(failed)])) => failed.id == frame.id,
+                (2, Err(VideoError::Malfunction(_))) => true,
+                _ => false,
+            };
+            assert!(expected, "{said}");
+        }
+        assert!(guest.fills.said.is_empty(), "{:?}", guest.fills.said);
+        let filler = guest.fills.filler.as_ref().expect("the filler");
+        assert_eq!(filler.filled(), 4, "frame 2 alone not copied");
+        let input = filler.input().expect("its input");
+        drop(guest);
+        assert_eq!(input.strong_count(), 1, "NVENC still has frame 4's memory");
+        assert!(
+            within_10_s(|| input.strong_count() == 0),
+            "the memory is still held"
+        );
+    });
+}

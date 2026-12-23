@@ -410,8 +410,10 @@ H.264 or HEVC access units out, in decode order.
   imported (`encode_device`, a `DeviceFrame`): registered with the session
   at its pitch on its first frame (`nvEncRegisterResource`, a CUDA device
   pointer), mapped for each frame (`nvEncMapInputResource`) and unmapped
-  once its output is locked, and unregistered as the session goes, before
-  the import, which holds the exporter's buffer (`ImportedBuffer::holding`).
+  once its output is locked, and unregistered as the session goes. The
+  session holds the import, and the import the exporter's buffer
+  (`ImportedBuffer::holding`), until it is destroyed: a late session's once
+  NVENC is done with it, however long ago its encoder went.
   Each is encoded with `frameIdx` counting from 0 in submission order;
   `NV_ENC_ERR_NEED_MORE_INPUT` means nothing yet, and after a success the
   pending output buffers are locked in submission order, each its picture
@@ -538,7 +540,9 @@ its place at the next frame, which is an IDR picture
     (an RTX 3090, potluck job m3-max-79818, 2026-12-02);
   - `what_each_lock_returns` and
     `a_lock_past_its_deadline_stalls_the_session_until_nvenc_is_done`
-    (`src/nvidia/nvenc/encoder.rs`): NVENC's locks ([bugs.md](bugs.md), U19).
+    (`src/nvidia/nvenc/encoder.rs`): NVENC's locks ([bugs.md](bugs.md), U19);
+    `a_late_frames_device_memory_is_held_until_nvenc_is_done`, the memory a
+    late frame is read from.
 - **reims-vgpu's NVDEC arm**, on the NVIDIA host
   (`crates/reims-vgpu/src/graphics/nvidia/tests.rs`, ignored):
   `a_picture_lands_in_an_imported_device_cache_as_it_reads_back`, a picture

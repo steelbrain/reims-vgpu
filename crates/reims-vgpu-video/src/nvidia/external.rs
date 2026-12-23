@@ -274,4 +274,4 @@ impl Drop for ImportedBuffer {
 
 #[cfg(test)]
 #[cfg(target_os = "linux")]
-mod tests;
+pub(in crate::nvidia) mod tests;

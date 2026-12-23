@@ -17,9 +17,9 @@ use std::mem::MaybeUninit;
 use std::sync::{Arc, OnceLock};
 
 use crate::nvidia::cuda::Gpu;
-use crate::nvidia::cuda::ffi::CUdeviceptr;
 use crate::nvidia::dl::Library;
 use crate::nvidia::error::Error;
+use crate::nvidia::external::ImportedBuffer;
 use crate::nvidia::wait;
 use ffi::{GUID, NV_ENCODE_API_FUNCTION_LIST, NVENCSTATUS, NvencEntryPoints, Zeroed};
 use locks::{Finishing, Lock, LockCall, Locking, Locks};
@@ -157,7 +157,9 @@ pub(crate) fn check_status(
 /// others), which its owner names by [`Buffer`], and destroys each once,
 /// before itself, as the header asks; so too the device memory it
 /// registers as input ([`Session::register_input`]), unregistered once,
-/// after its last mapping is undone. The driver's handles never leave it:
+/// after its last mapping is undone, and held until the session is
+/// destroyed: a session past its deadline may have it read long after its
+/// owner dropped it. The driver's handles never leave it:
 /// each call that names a buffer is made here, from the buffer's own
 /// handle, so that no other value reaches the driver as one.
 ///
@@ -179,6 +181,9 @@ pub(crate) struct Session {
     config: Option<(ffi::NV_ENC_INITIALIZE_PARAMS, Box<ffi::NV_ENC_CONFIG>)>,
     /// The buffers it made, which [`Buffer`] indexes.
     buffers: Vec<Kept>,
+    /// The device memory registered as input, let go of once the session is
+    /// destroyed: its fields drop after its `Drop`.
+    imports: Vec<Arc<ImportedBuffer>>,
     /// The output buffers submitted and not yet locked: what NVENC may
     /// still write, and what it may lock.
     submitted: RefCell<Submitted>,
@@ -307,6 +312,7 @@ impl Session {
             gpu,
             config: None,
             buffers: Vec::new(),
+            imports: Vec::new(),
             submitted: RefCell::new(Submitted::default()),
             mapped: RefCell::new(Vec::new()),
             locks: OnceCell::new(),
@@ -436,14 +442,14 @@ impl Session {
         self.keep("nvEncCreateInputBuffer", input.inputBuffer, kind)
     }
 
-    /// Registers the device memory at `address`, on the session's GPU, as
+    /// Registers `import`, device memory imported on the session's GPU, as
     /// an input of `width` by `height` frames in `format`, rows `pitch`
     /// apart, the chroma's rows after the luma's `height` rows
     /// (`nvEncRegisterResource`, a CUDA device pointer). The memory must
-    /// hold those rows for as long as the session lives.
+    /// hold those rows, and is held until the session is destroyed.
     pub(crate) fn register_input(
         &mut self,
-        address: CUdeviceptr,
+        import: &Arc<ImportedBuffer>,
         width: u32,
         height: u32,
         pitch: u32,
@@ -451,6 +457,7 @@ impl Session {
     ) -> Result<Buffer, Error> {
         let register = entry!(self.nvenc, nvEncRegisterResource)?;
         self.check_not_stalled()?;
+        let address = import.address_at(0);
         let address = usize::try_from(address)
             .map_err(|_| Error::Unsupported(format!("a device pointer of {address:#x}")))?;
         let mut resource = ffi::NV_ENC_REGISTER_RESOURCE::zeroed();
@@ -466,11 +473,13 @@ impl Session {
         {
             let _current = self.gpu.push()?;
             // SAFETY: a live, initialised session; the parameters are live
-            // and versioned, and name the caller's device memory.
+            // and versioned, and name the import's device memory, which the
+            // session holds from here on.
             self.check("nvEncRegisterResource", unsafe {
                 register(self.encoder, &raw mut resource)
             })?;
         }
+        self.imports.push(Arc::clone(import));
         let kind = BufferKind::Registered {
             width,
             height,
@@ -1077,8 +1086,8 @@ impl Drop for Session {
             return;
         };
         // SAFETY: the session is live and destroyed once, after its
-        // buffers. Its configuration is freed after this, as its field
-        // drops.
+        // buffers. Its configuration is freed and its inputs' memory let go
+        // of after this, as their fields drop.
         let status = unsafe { destroy(self.encoder) };
         drop(current);
         if let Err(e) = check_status("nvEncDestroyEncoder", status, None) {
@@ -1104,6 +1113,7 @@ impl Session {
             gpu: Arc::clone(&self.gpu),
             config: self.config.take(),
             buffers: std::mem::take(&mut self.buffers),
+            imports: std::mem::take(&mut self.imports),
             submitted: RefCell::new(submitted),
             mapped: RefCell::new(self.mapped.take()),
             locks: OnceCell::from(None),

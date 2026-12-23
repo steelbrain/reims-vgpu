@@ -86,17 +86,17 @@ fn vulkan() -> &'static (ash::Entry, ash::Instance) {
 
 /// A Vulkan device of a CUDA device's GPU, and a buffer of [`BYTES`] bytes in device-local
 /// memory bound to an allocation dedicated to it, exportable as an opaque file descriptor.
-struct Exporter {
+pub(in crate::nvidia) struct Exporter {
     device: ash::Device,
     fds: ash::khr::external_memory_fd::Device,
     buffer: vk::Buffer,
     memory: vk::DeviceMemory,
     /// The allocation's bytes.
-    size: u64,
+    pub(in crate::nvidia) size: u64,
 }
 
 impl Exporter {
-    fn on(gpu: &Gpu) -> Self {
+    pub(in crate::nvidia) fn on(gpu: &Gpu) -> Self {
         let (_, instance) = vulkan();
         let (domain, bus, device) = gpu.info().pci;
         let pci = (domain as u32, bus as u32, device as u32);
@@ -178,7 +178,7 @@ impl Exporter {
     }
 
     /// A new opaque file descriptor of the allocation.
-    fn fd(&self) -> OwnedFd {
+    pub(in crate::nvidia) fn fd(&self) -> OwnedFd {
         let info = vk::MemoryGetFdInfoKHR::default()
             .memory(self.memory)
             .handle_type(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD);
