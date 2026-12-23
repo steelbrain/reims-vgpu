@@ -17,6 +17,12 @@
 //                 asked: it would). The caller's bytes are a sparse file's pages. Each line says
 //                 made or nil and the process's footprint after the create, and the parent says
 //                 how a step's process ended.
+//   libraries [STEP] each make of a library from bytes that are none, or from no default library,
+//                 each step in a child: nil, no bytes, 64 bytes of 0xA5, 64 of 0, oracle.metallib
+//                 cut at 16 bytes, at half and 1 byte short, and its last half, the
+//                 functions' bitcode, overwritten, by newLibraryWithData: (data.*) and, but for nil, from a
+//                 file of them by newLibraryWithURL: (url.*); newDefaultLibraryWithBundle: of a
+//                 bundle that has none and newDefaultLibrary of a process that has none (default.*)
 //   residency GIB GIB 1 GiB Private buffers made and all filled in one command buffer
 //   timeout SEC   one kernel that runs about SEC seconds (the GPU's watchdog may end it); run it
 //                 only on a GPU that does not drive a display
@@ -226,6 +232,23 @@ static id<MTLHeap> bounds_placement_heap(void)
 	return h;
 }
 
+// Each of the `count` steps of case `name` in a child of its own.
+static void each_step(const char *name, const char *const *steps, size_t count)
+{
+	for (size_t i = 0; i < count; i++) {
+		char *args[] = {(char *)gArgv0, (char *)gDeviceArg, "--case", (char *)name, (char *)steps[i], NULL};
+		pid_t pid;
+		if (posix_spawn(&pid, gArgv0, NULL, NULL, args, environ))
+			exit(1);
+		int st;
+		waitpid(pid, &st, 0);
+		if (WIFSIGNALED(st))
+			printf("  => step %s died on signal %d\n", steps[i], WTERMSIG(st));
+		else if (WEXITSTATUS(st))
+			printf("  => step %s exited %d\n", steps[i], WEXITSTATUS(st));
+	}
+}
+
 static void case_bounds(const char *step)
 {
 	const uint64_t L = D.maxBufferLength, P = (uint64_t)getpagesize();
@@ -233,19 +256,7 @@ static void case_bounds(const char *step)
 		const char *layer = getenv("MTL_DEBUG_LAYER");
 		printf("case bounds (maxBufferLength %llu, page %llu, MTL_DEBUG_LAYER %s)\n",
 		       (unsigned long long)L, (unsigned long long)P, layer ? layer : "unset");
-		for (size_t i = 0; i < sizeof kBoundsSteps / sizeof kBoundsSteps[0]; i++) {
-			char *args[] = {(char *)gArgv0,          (char *)gDeviceArg, "--case", "bounds",
-			                (char *)kBoundsSteps[i], NULL};
-			pid_t pid;
-			if (posix_spawn(&pid, gArgv0, NULL, NULL, args, environ))
-				exit(1);
-			int st;
-			waitpid(pid, &st, 0);
-			if (WIFSIGNALED(st))
-				printf("  => step %s died on signal %d\n", kBoundsSteps[i], WTERMSIG(st));
-			else if (WEXITSTATUS(st))
-				printf("  => step %s exited %d\n", kBoundsSteps[i], WEXITSTATUS(st));
-		}
+		each_step("bounds", kBoundsSteps, sizeof kBoundsSteps / sizeof kBoundsSteps[0]);
 		return;
 	}
 	printf("  step %s\n", step);
@@ -331,6 +342,73 @@ static void case_bounds(const char *step)
 		fprintf(stderr, "no step %s\n", step);
 		exit(2);
 	}
+}
+
+static const char *const kLibrarySteps[] = {
+    "data.nil",  "data.empty", "data.junk",      "data.zeros",  "data.cut16",
+    "data.half", "data.short", "data.bitcode",   "url.empty",   "url.junk",
+    "url.zeros", "url.cut16",  "url.half",       "url.short",   "url.bitcode",
+    "default.bundle", "default.process",
+};
+
+// The bytes of a step's kind.
+static NSData *library_bytes(const char *kind)
+{
+	if (!strcmp(kind, "empty"))
+		return [NSData data];
+	NSMutableData *d = [NSMutableData dataWithLength:64];
+	if (!strcmp(kind, "zeros"))
+		return d;
+	if (!strcmp(kind, "junk")) {
+		memset(d.mutableBytes, 0xA5, d.length);
+		return d;
+	}
+	NSString *dir = [@(gArgv0) stringByResolvingSymlinksInPath].stringByDeletingLastPathComponent;
+	d = [NSMutableData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"oracle.metallib"]];
+	if (d.length < 64) {
+		printf("  no oracle.metallib beside the probe\n");
+		exit(1);
+	}
+	if (!strcmp(kind, "cut16"))
+		d.length = 16;
+	else if (!strcmp(kind, "half"))
+		d.length /= 2;
+	else if (!strcmp(kind, "short"))
+		d.length -= 1;
+	else // bitcode: the header whole, and the file's last half, which is its functions' bitcode
+		memset((char *)d.mutableBytes + d.length / 2, 0xA5, d.length - d.length / 2);
+	return d;
+}
+
+static void case_libraries(const char *step)
+{
+	if (step == NULL) {
+		printf("case libraries\n");
+		each_step("libraries", kLibrarySteps, sizeof kLibrarySteps / sizeof kLibrarySteps[0]);
+		return;
+	}
+	NSError *e = nil;
+	id<MTLLibrary> l = nil;
+	if (!strcmp(step, "data.nil")) {
+		dispatch_data_t none = nil;
+		l = [D newLibraryWithData:(dispatch_data_t _Nonnull)none error:&e];
+	} else if (!strncmp(step, "data.", 5)) {
+		NSData *d = library_bytes(step + 5);
+		l = [D newLibraryWithData:dispatch_data_create(d.bytes, d.length, nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT)
+		                    error:&e];
+	} else if (!strncmp(step, "url.", 4)) {
+		NSString *path = [NSTemporaryDirectory()
+		    stringByAppendingPathComponent:[NSString stringWithFormat:@"oracle_errors.%d.metallib", getpid()]];
+		[library_bytes(step + 4) writeToFile:path atomically:NO];
+		l = [D newLibraryWithURL:[NSURL fileURLWithPath:path] error:&e];
+		unlink(path.fileSystemRepresentation);
+	} else if (!strcmp(step, "default.bundle")) {
+		l = [D newDefaultLibraryWithBundle:[NSBundle bundleForClass:NSObject.class] error:&e];
+	} else {
+		l = [D newDefaultLibrary];
+	}
+	printf("  %s: %s, %lu functions\n", step, l ? "made" : "nil", (unsigned long)l.functionNames.count);
+	print_error("    ", e);
 }
 
 static void case_residency(int gib)
@@ -424,6 +502,8 @@ int main(int argc, char **argv)
 			case_creates();
 		else if (!strcmp(c, "bounds"))
 			case_bounds(argc > 4 ? argv[4] : NULL);
+		else if (!strcmp(c, "libraries"))
+			case_libraries(argc > 4 ? argv[4] : NULL);
 		else if (!strcmp(c, "residency"))
 			case_residency(argc > 4 && argv[4] ? atoi(argv[4]) : 6);
 		else if (!strcmp(c, "timeout"))
@@ -435,8 +515,8 @@ int main(int argc, char **argv)
 	oracle_header("oracle_errors", D);
 	D = nil;
 	static const char *const all[][2] = {
-	    {"purgeable", NULL}, {"creates", NULL}, {"bounds", NULL}, {"residency", "6"},
-	    {"timeout", "10"},
+	    {"purgeable", NULL}, {"creates", NULL}, {"bounds", NULL}, {"libraries", NULL},
+	    {"residency", "6"}, {"timeout", "10"},
 	};
 	for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) {
 		if (argc > 2 ? strcmp(argv[2], all[i][0]) : !strcmp(all[i][0], "timeout"))
