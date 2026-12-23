@@ -1057,7 +1057,7 @@ mod tests {
             Stop::Skipped,
             Stop::Rt(Error::Unsupported(Gap::MipmapFilter { pixel_format })),
             Stop::Rt(Error::Refused(Refusal::TextureBufferNotOverBuffer)),
-            Stop::Rt(Error::Limit(Limit::NoSyncFile)),
+            Stop::Rt(Error::Limit(Limit::BlockLen { len: 8, max: 4 })),
             Stop::Rt(Error::Vulkan {
                 call: "vkCreateImageView",
                 result: ash::vk::Result::ERROR_UNKNOWN,
