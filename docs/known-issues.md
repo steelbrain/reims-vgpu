@@ -515,6 +515,15 @@ once (Ctrl+Alt+Super, Ctrl+Alt+Win on Windows, or ⌃⌥⌘ on a Mac). The point
 until macOS shows its cursor again, which it does when the recording or share stops, even if you
 switch to another window and back meanwhile.
 
+## A very large pointer stops growing on an Intel Mac guest at a 2x size
+
+On an Intel (x86-64) macOS guest at a 2x (HiDPI) display size, macOS's pointer grows to about twice
+its normal size and no further, however large you set it in macOS's Accessibility settings: past
+that it keeps the last size it had (checked on macOS 26.7.2 at 3840x2160, at one, two and four times
+the size). At a 1x size it does reach the largest. macOS's published display code takes no pointer
+image larger than 256 pixels, and at 2x the larger sizes need more. If you need a larger pointer,
+choose a 1x display size in macOS's Displays settings.
+
 ## Touchpad gestures don't reach Intel Mac guests from an X11 or Windows host
 
 In an x86-64 macOS guest, a touchpad on your host scrolls by as far as your fingers move. On Linux
@@ -694,6 +703,21 @@ ask for more, `reims-ctl create` refuses before it downloads anything. The part 
 writes macOS onto a new disk doesn't yet lay out a larger one the way macOS expects. The disk file
 takes only what macOS has written to it, whatever size you pick. Intel Mac VMs don't have this
 limit: macOS's own installer formats their disks.
+
+## An Intel Mac VM needs a reims-ctl update before macOS offers its own
+
+If an older reims-ctl made your Intel Mac VM, macOS gets offered its updates only after you run
+`reims-ctl update`, shut the VM down and start it again: a restart inside macOS isn't enough, nor is
+resuming a suspended VM. Before you install one, shut the VM down and run `reims-ctl snapshot take
+NAME`, as only a snapshot, not a suspend, lets you go back to the macOS you had.
+
+## An Intel Mac VM on vmware-svga isn't offered macOS updates
+
+On an x86-64 VM with `--graphics vmware-svga`, Software Update offers Safari's updates but none of
+macOS itself from macOS 13 on, and doesn't say that any are missing. VMs on reims-vgpu's own
+graphics get them, because the driver that reims-ctl adds to such a VM tells Software Update that
+it runs in a VM. We don't know of a way to update a vmware-svga VM in place, other than to switch
+it to reims-vgpu's graphics.
 
 ## Don't update macOS inside an Apple silicon VM
 
