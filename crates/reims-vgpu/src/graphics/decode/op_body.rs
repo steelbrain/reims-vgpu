@@ -1,8 +1,8 @@
 //! What the render, compute and blit decoders ([`super::render`], [`super::compute`],
 //! [`super::blit`]) read an op's body with: its fixed head ([`body`]), the records that follow it
 //! where they lie ([`tail`]), and the lists they hand an encoder ([`Listed`]), of bindings
-//! ([`bind_each`]) and of resources ([`resolve_resources`]) among them. A body too short for what its op reads faults the exec, the fault naming
-//! the encoder's kind by the op's group.
+//! ([`bind_each`]) and of resources ([`resolve_resources`]) among them. A body too short for what
+//! its op reads faults the exec, the fault naming the encoder's kind by the op's group.
 
 use std::marker::PhantomData;
 
