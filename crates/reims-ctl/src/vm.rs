@@ -1934,8 +1934,13 @@ fn changing(wait: Option<Duration>, progress: &mut dyn FnMut(&str)) -> Result<Op
     std::fs::create_dir_all(registry.parent().unwrap()).map_err(|e| unopened(&path, e))?;
     let (began, mut told) = (Instant::now(), false);
     let (mut since, mut seen) = (began, std::fs::read(&registry).ok());
+    let mut unopened_since = None;
     loop {
-        match open_lock(&path) {
+        let opened = open_lock(&path);
+        if opened.is_ok() {
+            unopened_since = None;
+        }
+        match opened {
             Ok(lock) => match lock.try_lock() {
                 Ok(()) => {
                     let _ = std::fs::write(&by, crate::hold::by("changing it"));
@@ -1951,11 +1956,16 @@ fn changing(wait: Option<Duration>, progress: &mut dyn FnMut(&str)) -> Result<Op
                     return Ok(None);
                 }
             },
-            // On Windows a virus scanner can hold the file for a moment.
-            Err(e) if since.elapsed() >= wait.unwrap_or(CHANGE_WAIT) => {
-                return Err(unopened(&path, e));
+            // On Windows a virus scanner can hold the file for a moment, at the end of a long wait
+            // for another reims-ctl too.
+            Err(e) => {
+                let first = *unopened_since.get_or_insert_with(Instant::now);
+                if first.elapsed() >= wait.unwrap_or(CHANGE_WAIT) {
+                    return Err(unopened(&path, e));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
             }
-            Err(_) => {}
         }
         if wait.is_some_and(|w| since.elapsed() >= w) {
             let now = std::fs::read(&registry).ok();
