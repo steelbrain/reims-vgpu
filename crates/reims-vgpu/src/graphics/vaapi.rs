@@ -565,8 +565,7 @@ impl<P: Platform> GraphicsVideo<P> for VaapiVideo<P> {
             _ => return None,
         };
         let decoder = VaDecoder {
-            codec: decoder,
-            next_id: 0,
+            stream: VaStream::new(decoder),
             imports: Arc::clone(&self.imports),
             copier: self.copier(),
             targets: self.targets(),
@@ -642,8 +641,7 @@ impl<P: Platform> GraphicsVideo<P> for VaapiVideo<P> {
             _ => return None,
         };
         Some(Box::new(VaGuestDecoder {
-            codec,
-            next_id: 0,
+            stream: VaStream::new(codec),
             imports: Arc::clone(&self.imports),
             #[cfg(unix)]
             copier: self.copies.copier(),
@@ -1446,7 +1444,7 @@ fn outside_its_cache(why: &str) {
     );
 }
 
-/// A session's decoder: VP9's VideoToolbox's alone (`VaGuestDecoder`), as no session of the
+/// A stream's decoder: VP9's VideoToolbox's alone (`VaGuestDecoder`), as no session of the
 /// device takes VP9.
 enum Codec {
     H264(H264Decoder),
@@ -1457,11 +1455,83 @@ enum Codec {
     Vp9(Vp9Decoder),
 }
 
-/// A session's decoder, and what its pictures land through.
-struct VaDecoder<P: Platform> {
+/// A stream's decoder, handed its access units in decode order.
+struct VaStream {
     codec: Codec,
     /// The id the next access unit is tagged with.
     next_id: u64,
+}
+
+impl VaStream {
+    fn new(codec: Codec) -> Self {
+        Self { codec, next_id: 0 }
+    }
+
+    /// The frames of `au`, its picture decoded into a target `target_for` gives where given.
+    fn frames(
+        &mut self,
+        au: &[u8],
+        target_for: Option<TargetFor>,
+    ) -> Result<Vec<Frame>, reims_vgpu_video::vaapi::Error> {
+        let id = self.next_id;
+        self.next_id += 1;
+        match &mut self.codec {
+            Codec::H264(decoder) => decoder.decode_into(au, id, target_for),
+            Codec::Hevc(decoder) => decoder.decode_into(au, id, target_for),
+            Codec::Av1(decoder) => decoder.decode(au, id),
+            Codec::Vp9(decoder) => decoder.decode(au, id),
+        }
+    }
+
+    /// The codec its pictures are decoded into device caches as, where they are.
+    fn target_codec(&self) -> Option<TargetCodec> {
+        match self.codec {
+            Codec::H264(_) => Some(TargetCodec::H264),
+            Codec::Hevc(_) => Some(TargetCodec::Hevc),
+            Codec::Av1(_) | Codec::Vp9(_) => None,
+        }
+    }
+
+    /// The picture the last access unit started, of the codecs a session of the device decodes.
+    fn last_picture(&self) -> Option<PictureStart> {
+        match &self.codec {
+            Codec::H264(decoder) => decoder.last_picture(),
+            Codec::Hevc(decoder) => decoder.last_picture(),
+            Codec::Av1(_) | Codec::Vp9(_) => None,
+        }
+    }
+}
+
+/// `Err`, saying so, where parameter sets answered pictures, `frames`.
+fn no_picture(frames: &[Frame]) -> Result<(), String> {
+    match frames.len() {
+        0 => Ok(()),
+        n => Err(format!("parameter sets answered {n} pictures")),
+    }
+}
+
+/// An access unit's picture, of the `frames` it answered, or none; `Err`, saying so, where it
+/// answered several.
+fn one_picture(mut frames: Vec<Frame>) -> Result<Option<Frame>, String> {
+    match frames.len() {
+        0 | 1 => Ok(frames.pop()),
+        n => Err(format!("an access unit answered {n} pictures")),
+    }
+}
+
+/// What a session sees of `error`, an access unit's: one of the stream's pictures that does not
+/// decode ([`picture_error`]), or an error that ends its command buffer.
+fn session_error(error: reims_vgpu_video::vaapi::Error) -> BackendError {
+    if error.is_picture_error() {
+        picture_error(error)
+    } else {
+        error.into()
+    }
+}
+
+/// A session's decoder, and what its pictures land through.
+struct VaDecoder<P: Platform> {
+    stream: VaStream,
     imports: Arc<GuestWrites>,
     /// The session's GPU copies of its pictures, or why it has none.
     copier: SessionCopier<P>,
@@ -1479,30 +1549,10 @@ impl<P: Platform> Drop for VaDecoder<P> {
     }
 }
 
-impl<P: Platform> VaDecoder<P> {
-    /// The frames of `au`, its picture decoded into a target `target_for` gives where given.
-    fn frames(
-        &mut self,
-        au: &[u8],
-        target_for: Option<TargetFor>,
-    ) -> Result<Vec<Frame>, reims_vgpu_video::vaapi::Error> {
-        let id = self.next_id;
-        self.next_id += 1;
-        match &mut self.codec {
-            Codec::H264(decoder) => decoder.decode_into(au, id, target_for),
-            Codec::Hevc(decoder) => decoder.decode_into(au, id, target_for),
-            Codec::Av1(decoder) => decoder.decode(au, id),
-            Codec::Vp9(decoder) => decoder.decode(au, id),
-        }
-    }
-}
-
 impl<P: Platform> HostDecoder<P> for VaDecoder<P> {
     fn parameter_sets(&mut self, sets: &[u8]) -> Result<(), BackendError> {
-        match self.frames(sets, None)?.len() {
-            0 => Ok(()),
-            n => Err(format!("parameter sets answered {n} pictures").into()),
-        }
+        no_picture(&self.stream.frames(sets, None)?)?;
+        Ok(())
     }
 
     fn decode(
@@ -1510,26 +1560,12 @@ impl<P: Platform> HostDecoder<P> for VaDecoder<P> {
         au: &[u8],
         output: &DecodeOutput<P>,
     ) -> Result<Option<Box<dyn HostPicture<P>>>, BackendError> {
-        let codec = match self.codec {
-            Codec::H264(_) => Some(TargetCodec::H264),
-            Codec::Hevc(_) => Some(TargetCodec::Hevc),
-            Codec::Av1(_) => None,
-            Codec::Vp9(_) => None,
-        };
         let target_for = (self.targets.as_ref())
-            .zip(codec)
+            .zip(self.stream.target_codec())
             .and_then(|(targets, codec)| targets.target_for(codec, output, &self.roles));
-        let mut frames = match self.frames(au, target_for) {
-            Ok(frames) => frames,
-            Err(error) if error.is_picture_error() => return Err(picture_error(error)),
-            Err(error) => return Err(error.into()),
-        };
-        let frame = match (frames.pop(), frames.len()) {
-            (None, _) => return Ok(None),
-            (Some(frame), 0) => frame,
-            (Some(_), n) => {
-                return Err(format!("an access unit answered {} pictures", n + 1).into());
-            }
+        let frames = (self.stream.frames(au, target_for)).map_err(session_error)?;
+        let Some(frame) = one_picture(frames)? else {
+            return Ok(None);
         };
         Ok(Some(Box::new(VaPicture {
             frame,
@@ -1543,12 +1579,9 @@ impl<P: Platform> HostDecoder<P> for VaDecoder<P> {
         true
     }
 
+    /// The first picture of an access unit that answered several, which [`Self::decode`] refuses.
     fn pass(&mut self, au: &[u8]) -> Result<Option<Box<dyn PassedPicture>>, BackendError> {
-        let frames = match self.frames(au, None) {
-            Ok(frames) => frames,
-            Err(error) if error.is_picture_error() => return Err(picture_error(error)),
-            Err(error) => return Err(error.into()),
-        };
+        let frames = (self.stream.frames(au, None)).map_err(session_error)?;
         let frame = frames.into_iter().next();
         Ok(frame.map(|frame| Box::new(VaPassed(frame)) as Box<dyn PassedPicture>))
     }
@@ -1560,12 +1593,7 @@ impl<P: Platform> HostDecoder<P> for VaDecoder<P> {
     }
 
     fn last_picture(&self) -> Option<PictureStart> {
-        match &self.codec {
-            Codec::H264(decoder) => decoder.last_picture(),
-            Codec::Hevc(decoder) => decoder.last_picture(),
-            Codec::Av1(_) => None,
-            Codec::Vp9(_) => None,
-        }
+        self.stream.last_picture()
     }
 }
 
@@ -1582,9 +1610,7 @@ impl<P: Platform> HostDecoder<P> for VaDecoder<P> {
 /// so is each picture copied by the CPU ([`vt::CPU_COPIED`](super::vt::CPU_COPIED)), the
 /// GPU's decline with the driver's.
 struct VaGuestDecoder<P: Platform> {
-    codec: Codec,
-    /// The id the next access unit is tagged with.
-    next_id: u64,
+    stream: VaStream,
     imports: Arc<GuestWrites>,
     /// Its GPU copies of the 4:2:0 pictures the driver declined to write in place, or why it has
     /// none.
@@ -1599,19 +1625,6 @@ struct VaGuestDecoder<P: Platform> {
 }
 
 impl<P: Platform> VaGuestDecoder<P> {
-    /// The frames of `bytes`, in decode order.
-    fn frames(&mut self, bytes: &[u8]) -> Result<Vec<Frame>, VideoError> {
-        let id = self.next_id;
-        self.next_id += 1;
-        let frames = match &mut self.codec {
-            Codec::H264(decoder) => decoder.decode_into(bytes, id, None),
-            Codec::Hevc(decoder) => decoder.decode_into(bytes, id, None),
-            Codec::Av1(decoder) => decoder.decode(bytes, id),
-            Codec::Vp9(decoder) => decoder.decode(bytes, id),
-        };
-        frames.map_err(video_error)
-    }
-
     /// Counts a picture copied by the CPU ([`vt::CPU_COPIED`](super::vt::CPU_COPIED)), and logs
     /// why, at info once per process (`kind`).
     fn copied_by_cpu(why: &str) {
@@ -1680,26 +1693,15 @@ impl<P: Platform> VaGuestDecoder<P> {
         region: Option<[u32; 4]>,
     ) -> Result<Decoded, VideoError> {
         if !parameter_sets.is_empty() {
-            let n = self.frames(parameter_sets)?.len();
-            if n != 0 {
-                return Err(VideoError::Malfunction(format!(
-                    "parameter sets answered {n} pictures"
-                )));
-            }
+            let frames = (self.stream.frames(parameter_sets, None)).map_err(video_error)?;
+            no_picture(&frames).map_err(VideoError::Malfunction)?;
         }
-        if let Codec::Vp9(decoder) = &mut self.codec {
+        if let Codec::Vp9(decoder) = &mut self.stream.codec {
             decoder.make_room_for((output.layout.width, output.layout.height));
         }
-        let mut frames = self.frames(au)?;
-        let mut frame = match (frames.pop(), frames.len()) {
-            (None, _) => return Ok(Decoded::Skipped),
-            (Some(frame), 0) => frame,
-            (Some(_), n) => {
-                return Err(VideoError::Malfunction(format!(
-                    "an access unit answered {} pictures",
-                    n + 1
-                )));
-            }
+        let frames = self.stream.frames(au, None).map_err(video_error)?;
+        let Some(mut frame) = one_picture(frames).map_err(VideoError::Malfunction)? else {
+            return Ok(Decoded::Skipped);
         };
         if let Some([x, y, width, height]) = region {
             frame

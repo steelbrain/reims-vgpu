@@ -1561,7 +1561,7 @@ pub(super) fn each_picture(
             continue;
         }
         let file = std::fs::read(stream).expect("a stream");
-        let (units, mut decoder) = if stream.to_string_lossy().ends_with(".265") {
+        let (units, decoder) = if stream.to_string_lossy().ends_with(".265") {
             let mut decoder = HevcDecoder::new_annex_b(display);
             if four_four_four {
                 decoder.lands_range_extensions();
@@ -1571,16 +1571,11 @@ pub(super) fn each_picture(
             let decoder = H264Decoder::new_annex_b(display);
             (h264::nal::access_units(&file), Codec::H264(decoder))
         };
+        let mut decoder = VaStream::new(decoder);
         let (mut written, mut decoded, mut stopped, mut refusal) = (0, 0, false, None);
         'units: for (id, unit) in units.iter().enumerate() {
             let id = u64::try_from(id).expect("an id");
-            let frames = match &mut decoder {
-                Codec::H264(d) => d.decode(unit, id),
-                Codec::Hevc(d) => d.decode(unit, id),
-                Codec::Av1(d) => d.decode(unit, id),
-                Codec::Vp9(_) => panic!("an Annex B stream decoded as VP9"),
-            };
-            let frames = match frames {
+            let frames = match decoder.frames(unit, None) {
                 Ok(frames) => frames,
                 Err(reims_vgpu_video::vaapi::Error::HevcBitstream(
                     hevc::Error::SkippedLeadingPicture,
