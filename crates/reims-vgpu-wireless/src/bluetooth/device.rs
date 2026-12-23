@@ -438,8 +438,11 @@ pub(super) fn unknown_line(opcode: u16, params: &[u8]) -> String {
             params.len()
         );
     }
-    let shown = &params[..params.len().min(LOGGED_BYTES)];
-    let shown: Vec<String> = shown.iter().map(|b| format!("{b:02x}")).collect();
+    let shown: Vec<String> = params
+        .iter()
+        .take(LOGGED_BYTES)
+        .map(|b| format!("{b:02x}"))
+        .collect();
     format!(
         "wireless: bluetooth command 0x{opcode:04x} is not known: sent {}",
         shown.join(" ")
