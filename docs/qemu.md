@@ -2395,9 +2395,13 @@ neither option and drops the guest's TRIMs:
 
 QEMU frees at most 8 MiB of a TRIM at a time (`QCOW2_MAX_FREED_AT_ONCE`,
 `block/qcow2.h`), so the guest's reads and writes go on beside a large one.
-**Measured** on an NVMe SSD under btrfs (2026-12-23), two TRIMs of 2 GiB over
-clusters scattered in the image's file: a read beside them waited 2.5 s before
-that limit, and 5 ms with it.
+**Measured** on 2026-12-23 beside two TRIMs of 2 GiB, the longest wait of a
+read or write:
+- on an NVMe SSD under btrfs, over clusters scattered in the image's file, 2.5 s
+  before that limit and 15 ms with it, a read's 5 ms;
+- on a bcachefs volume of an NVMe SSD and an iSCSI drive, over clusters
+  scattered in runs of 1 MiB, 1.5 s and 0.4 s in two rounds before it, and
+  0.33 s and 0.16 s with it.
 
 macOS's IONVMeFamily drives it in Recovery and once installed. Disk Utility
 names the disk `QEMU NVMe Ctrl Media` there, and `QEMU HARDDISK Media` on
