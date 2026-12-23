@@ -101,18 +101,17 @@
 //!   their completion was taken. The header says so ([`format::FLAG_ANNOUNCED_BYTES_RECORDED`]),
 //!   for a player that pushes the recorded bytes at an announce.
 //!
-//!   Both platforms record all of this: each calls these hooks at its commits, those inside
-//!   `m2v.split` and `m2v.commitPart` among them, its command buffers' completions, its shared
-//!   events' values and its announces ([`RecCommandBuffer`]). The Vulkan platform's buffer in a
-//!   heap over the guest's memory, and its texture in one, are written as the block's bytes; so is
-//!   the rt platform's buffer made in a block (`m2v.newBufferInBlock`), whose bytes are those its
-//!   `contents` answers. A texture over a buffer is written as the bytes of the buffer it lies
-//!   over, on both; rt makes no texture in a heap over the guest's memory. The rt platform runs the
+//!   The Vulkan platform calls these hooks at its commits, those inside `m2v.split` and
+//!   `m2v.commitPart` among them, its command buffers' completions, its shared events' values and
+//!   its announces ([`RecCommandBuffer`]). A buffer in a heap over the guest's memory is written
+//!   as the block's bytes, and so is one made in a block (`m2v.newBufferInBlock`), whose bytes are
+//!   those its `contents` answers. A texture over a buffer is written as the bytes of the buffer
+//!   it lies over; rt makes no texture in a heap over the guest's memory. The platform runs the
 //!   recorder's completion in the first of its command buffer's completed handlers after it merges
 //!   back the host pages it imported as a copy, before the guest's; a status read final before
 //!   that takes the bytes from before the merge, and the GPU's bytes there reach the stream as
-//!   writes at the next commit that reaches them. The rt platform copies none of the guest's RAM,
-//!   so its streams hold no copy out of it.
+//!   writes at the next commit that reaches them. It copies none of the guest's RAM, so its
+//!   streams hold no copy out of it.
 //! - **A no-copy buffer's escape.** Where the guest notes that a no-copy buffer's identity left
 //!   its Metal with no message naming the buffer (the reims-graphics device's `BUFFER_ESCAPED`,
 //!   once in the buffer's life), a [`BUFFER_ESCAPED`] record on the buffer, `[kind]`, the act
@@ -1256,18 +1255,18 @@ const MADE_ESCAPE_KIND: u64 = 0;
 /// `[kind]`, of all of the buffer, which a player stops at, typed, where a later write holds an
 /// address in the buffer. The reims-graphics device calls it once in the buffer's life, at the
 /// guest's first note (reims-vgpu's `decode::escape`). The record is written once in the buffer's
-/// life: a buffer of the rt platform's took its record at its make ([`MADE_ESCAPE_KIND`]), and a
-/// note for it writes none.
+/// life: a buffer of the Vulkan platform's took its record at its make ([`MADE_ESCAPE_KIND`]), and
+/// a note for it writes none.
 ///
 /// The record is queued here, on the calling thread, so it lies in the stream's order: after the
 /// `m2v.write` records of each commit made before the note, which the commit queued before its
 /// call returned ([`before_commit`]), and before those of each commit made after it. The guest's
 /// device carries a command buffer out only after the notes its process posted before it.
 ///
-/// `b` is a buffer of any platform; the Vulkan platform's and the rt platform's are recorded. The
-/// device makes each no-copy buffer by a recorded call (`newBufferWithDescriptor:`), so the buffer
-/// has its stream id: one with none is counted as an unrecorded receiver, with no record. The
-/// record is counted by its selector in `<pid>.stats.txt`.
+/// `b` is a buffer of any platform; the Vulkan platform's are recorded. The device makes each
+/// no-copy buffer by a recorded call (`newBufferWithDescriptor:`), so the buffer has its stream
+/// id: one with none is counted as an unrecorded receiver, with no record. The record is counted
+/// by its selector in `<pid>.stats.txt`.
 pub fn buffer_escaped(b: &dyn Any, kind: u64) {
     if !on() {
         return;
@@ -1865,7 +1864,7 @@ struct Span {
 }
 
 /// What the stream holds of one 4 KiB chunk of a target, as hashes of its bytes ([`hash64`]),
-/// each 0 for none: bytes that hash to 0 are only written more often.
+/// each 0 for none, which no bytes hash to.
 #[derive(Debug, Default, Clone, Copy)]
 struct Chunk {
     /// The comparison point: the bytes the stream holds for it, from a write or taken as the
@@ -2527,7 +2526,8 @@ impl State {
             }
             NO_COPY_BYTES => {
                 // new_buffer_over_host_memory(bytes, options, deallocator): the bytes nil, but
-                // those the create copied into the device's own copy ([`no_copy_contents`]).
+                // those the create copied into the device's own copy
+                // ([`no_copy_contents_with`]).
                 let mut args = std::mem::take(&mut call.args).into_iter();
                 let (bytes, len) = match args.next() {
                     Some(Value::Host(_, l)) => (Value::Nil, l),
