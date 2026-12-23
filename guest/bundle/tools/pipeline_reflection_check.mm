@@ -38,6 +38,14 @@
 //                tools/oracle/oracle_reflection_31.metal's)
 //   c_void       a kernel's device and constant buffers of no pointee type (void)
 //   c_ab_void    the same, as an argument buffer's members
+//   c_void_array, c_void_system
+//                kernels of the Mac's own Metal Performance Shaders: ndArrayIdentity, whose buffers
+//                are an array of device void * of a function constant's length, which Metal's public
+//                language does not declare, and NDArrayVectorMatrixMultiply_1_4, of void buffers.
+//                LIB is the system's own library, read where it lies and kept nowhere
+//                (MetalPerformanceShaders.framework/Frameworks/MPSNDArray.framework/Resources/
+//                default.metallib); a Mac whose library has no such kernel, or makes no pipeline of
+//                it, says so and skips the case
 //   c_ab_render_commands, c_ab_compute_commands
 //                an argument buffer's command buffer and its render or compute pipeline state
 //   c_width      thread_execution_width and threads_per_simdgroup of a Metal 2.4 kernel (its LIB is
@@ -257,6 +265,37 @@ void computeCase(const char *name, const Fn &kernel, MTLStageInputOutputDescript
 	}
 }
 
+// computeCase of kernel `kernel` of a library of the system's (LIB): its function constants, which its
+// source does not tell us here, each take the first of a few values that make a pipeline together.
+void systemCase(const char *name, const char *kernel)
+{
+	id<MTLFunction> f = [L newFunctionWithName:@(kernel)];
+	if (f == nil) {
+		printf("%s: skipped: this library has no kernel %s\n", name, kernel);
+		return;
+	}
+	for (int32_t value : {2, 1, 0, 4}) {
+		Fn fn{kernel, {}};
+		std::string said;
+		for (MTLFunctionConstant *c in f.functionConstantsDictionary.allValues) {
+			RgfxFunctionConstant k = constant(static_cast<uint32_t>(c.index), c.type, value);
+			if (c.type == MTLDataTypeFloat) {
+				const float number = static_cast<float>(value);
+				memcpy(k.value, &number, sizeof(number));
+			}
+			said += " " + std::string(c.name.UTF8String) + ":" + std::to_string(c.index) + ":" + std::to_string(c.type);
+			fn.values.push_back(k);
+		}
+		id<MTLFunction> made = metalFunction(fn);
+		if (made == nil || [D newComputePipelineStateWithFunction:made error:nil] == nil)
+			continue;
+		printf("%s: %s, its constants (name:index:type) of %d:%s\n", name, kernel, value, said.c_str());
+		computeCase(name, fn, nil, false);
+		return;
+	}
+	printf("%s: skipped: no pipeline of %s with the constants tried\n", name, kernel);
+}
+
 void renderCase(const char *name, const Fn &vertex, const Fn *fragment, MTLVertexDescriptor *vd,
                 MTLPixelFormat format0, MTLPixelFormat format1)
 {
@@ -457,6 +496,10 @@ int main(int argc, char **argv)
 			computeCase("c_imageblock_off", Fn{"k_imageblock_if", {constant(6, MTLDataTypeBool, 0)}}, nil, false);
 		if (only != nullptr && strcmp(only, "c_atomic_texture") == 0)
 			computeCase("c_atomic_texture", Fn{"k_atomic_texture", {}}, nil, false);
+		if (only != nullptr && strcmp(only, "c_void_array") == 0)
+			systemCase("c_void_array", "ndArrayIdentity");
+		if (only != nullptr && strcmp(only, "c_void_system") == 0)
+			systemCase("c_void_system", "NDArrayVectorMatrixMultiply_1_4");
 		if (only != nullptr && strcmp(only, "c_width") == 0)
 			computeCase("c_width", Fn{"k_width", {}}, nil, false);
 		if (only != nullptr && strcmp(only, "c_ab_depth") == 0)
