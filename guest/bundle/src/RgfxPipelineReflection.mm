@@ -958,14 +958,20 @@ struct Maker {
 			fail([NSString stringWithFormat:@"a binding of %s was not measured", n.kind.c_str()]);
 			return nil;
 		}
-		if (!n.hasAddressSpace || !n.hasTypeSize || !n.hasTypeAlign) {
+		// A buffer of void, for which the compiler writes no size and no alignment: of
+		// MTLDataTypeNone, of 0 bytes aligned to 0 (measured: the M3 Max, macOS 27.0.1, c_void and
+		// c_ab_void; a constant one's alignment is the device's least, as any other's).
+		const bool ofVoid = !argumentBuffer && n.layout == nullptr && n.typeName == "void";
+		if (!n.hasAddressSpace || (!ofVoid && (!n.hasTypeSize || !n.hasTypeAlign))) {
 			fail(@"a buffer of no address space or pointee");
 			return nil;
 		}
 		NSUInteger type = MTLDataTypeStruct;
 		uint32_t align = 0;
 		id st = nil;
-		if (n.layout != nullptr) {
+		if (ofVoid) {
+			type = MTLDataTypeNone;
+		} else if (n.layout != nullptr) {
 			st = structType(*n.layout, argumentBuffer);
 			if (st == nil)
 				return nil;
@@ -1526,6 +1532,25 @@ NSError *RgfxInvalidLocationError(const RgfxAirEntries &module, const RgfxAirEnt
 	                       userInfo:@{NSLocalizedDescriptionKey : [what copy]}];
 }
 
+// The bindings Metal lists for a resource argument: `n` itself, or for an array of buffers
+// (`array_ref<T>`, which Metal Performance Shaders' kernels bind) one of each, at the indices from
+// the array's first, named `name.0`, `name.1` and so on (measured: the M3 Max, macOS 27.0.1, a
+// kernel of the system's of two void buffers).
+static std::vector<RgfxAirNode> eachBuffer(const RgfxAirNode &n)
+{
+	static const std::string kArray = "array_ref<";
+	if (n.kind != "air.buffer" || n.typeName.compare(0, kArray.size(), kArray) != 0 || n.typeName.back() != '>')
+		return {n};
+	std::vector<RgfxAirNode> each(n.count, n);
+	for (uint32_t i = 0; i < n.count; i++) {
+		each[i].typeName = n.typeName.substr(kArray.size(), n.typeName.size() - kArray.size() - 1);
+		each[i].name = n.name + "." + std::to_string(i);
+		each[i].index = n.index + i;
+		each[i].count = 1;
+	}
+	return each;
+}
+
 bool RgfxStageReflectionOfEntry(const RgfxAirEntries &module, const RgfxAirEntry &entry,
                                 const RgfxFunctionConstant *values, uint32_t count, NSString *prefix,
                                 const std::vector<RgfxDescriptorBuffer> &buffers, RgfxStageReflection &out,
@@ -1591,13 +1616,15 @@ bool RgfxStageReflectionOfEntry(const RgfxAirEntries &module, const RgfxAirEntry
 		                      n.kind == "air.sampler" || n.kind == "air.payload" || n.kind == "air.constant" ||
 		                      tableType(n.kind);
 		if (resource) {
-			id info = nil;
-			id b = m.resource(n, entry.stage, &info, nullptr);
-			if (b == nil) {
-				*why = m.why ?: [NSString stringWithFormat:@"Metal's binding of %s was not made", n.kind.c_str()];
-				return false;
+			for (const RgfxAirNode &one : eachBuffer(n)) {
+				id info = nil;
+				id b = m.resource(one, entry.stage, &info, nullptr);
+				if (b == nil) {
+					*why = m.why ?: [NSString stringWithFormat:@"Metal's binding of %s was not made", n.kind.c_str()];
+					return false;
+				}
+				[bindings addObject:b];
 			}
-			[bindings addObject:b];
 			continue;
 		}
 		// A fragment function's built-ins and inputs Metal lists nowhere, the colour attachments it

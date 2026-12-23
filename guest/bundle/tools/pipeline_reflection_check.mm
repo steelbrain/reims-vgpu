@@ -265,8 +265,9 @@ void computeCase(const char *name, const Fn &kernel, MTLStageInputOutputDescript
 	}
 }
 
-// computeCase of kernel `kernel` of a library of the system's (LIB): its function constants, which its
-// source does not tell us here, each take the first of a few values that make a pipeline together.
+// computeCase of kernel `kernel` of a library of the system's (LIB). What its function constants
+// mean is not ours to know: they all take one value, then, but for the ones that say they are a size,
+// which take 2, a single bit each, and the first values that make a pipeline are the case's.
 void systemCase(const char *name, const char *kernel)
 {
 	id<MTLFunction> f = [L newFunctionWithName:@(kernel)];
@@ -274,26 +275,35 @@ void systemCase(const char *name, const char *kernel)
 		printf("%s: skipped: this library has no kernel %s\n", name, kernel);
 		return;
 	}
-	for (int32_t value : {2, 1, 0, 4}) {
+	NSString *refusal = nil;
+	for (int attempt = 0; attempt < 36; attempt++) {
+		const bool sized = attempt >= 4;
+		const uint32_t all = sized ? 1u << (attempt - 4) : (const uint32_t[]){2, 1, 0, 4}[attempt];
 		Fn fn{kernel, {}};
 		std::string said;
 		for (MTLFunctionConstant *c in f.functionConstantsDictionary.allValues) {
-			RgfxFunctionConstant k = constant(static_cast<uint32_t>(c.index), c.type, value);
+			const uint32_t value = sized && [c.name containsString:@"Size"] ? 2 : all;
+			RgfxFunctionConstant k = constant(static_cast<uint32_t>(c.index), c.type, static_cast<int32_t>(value));
 			if (c.type == MTLDataTypeFloat) {
 				const float number = static_cast<float>(value);
 				memcpy(k.value, &number, sizeof(number));
 			}
-			said += " " + std::string(c.name.UTF8String) + ":" + std::to_string(c.index) + ":" + std::to_string(c.type);
+			said += " " + std::string(c.name.UTF8String) + "(" + std::to_string(c.index) + ", type " +
+			        std::to_string(c.type) + ")=" + std::to_string(value);
 			fn.values.push_back(k);
 		}
 		id<MTLFunction> made = metalFunction(fn);
-		if (made == nil || [D newComputePipelineStateWithFunction:made error:nil] == nil)
+		NSError *error = nil;
+		if (made == nil || [D newComputePipelineStateWithFunction:made error:&error] == nil) {
+			if (refusal == nil)
+				refusal = error.localizedDescription ?: @"no function of the constants";
 			continue;
-		printf("%s: %s, its constants (name:index:type) of %d:%s\n", name, kernel, value, said.c_str());
+		}
+		printf("%s: %s with%s\n", name, kernel, said.c_str());
 		computeCase(name, fn, nil, false);
 		return;
 	}
-	printf("%s: skipped: no pipeline of %s with the constants tried\n", name, kernel);
+	printf("%s: skipped: no pipeline of %s with the constants tried: %s\n", name, kernel, refusal.UTF8String);
 }
 
 void renderCase(const char *name, const Fn &vertex, const Fn *fragment, MTLVertexDescriptor *vd,

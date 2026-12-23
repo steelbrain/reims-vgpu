@@ -8959,6 +8959,59 @@ void test_pipeline_reflection_from_air()
 			CHECK([ask(appleMore[6], @"name") isEqualToString:@"oneChar"] &&
 			      number(appleMore[6], @"bufferAlignment") == 4 && number(appleMore[7], @"bufferAlignment") == 4 &&
 			      number(appleMore[8], @"bufferAlignment") == 8);
+		// A buffer of void is of no type, 0 bytes aligned to 0, a constant one to the device's least,
+		// as the M3 Max answers (tools/pipeline_reflection_check Apple's c_void), and so is an
+		// argument buffer's member of one (c_ab_void).
+		NSArray *voids = ask(RgfxComputePipelineReflectionOf([appleLib newFunctionWithName:@"k_void"], nil, both),
+		                     @"bindings");
+		CHECK(shape(voids) == "raw:0 fixed:0 unread:0- out:0 ");
+		if (voids.count == 4) {
+			for (NSUInteger i = 0; i < 3; i++)
+				CHECK(number(voids[i], @"bufferDataType") == MTLDataTypeNone &&
+				      number(voids[i], @"bufferDataSize") == 0 &&
+				      number(voids[i], @"bufferAlignment") == (i == 1 ? 4u : 0u) &&
+				      number(ask(voids[i], @"bufferPointerType"), @"elementType") == MTLDataTypeNone);
+			CHECK(number(voids[3], @"bufferDataType") == MTLDataTypeFloat);
+		}
+		id voidMembers = [ask(RgfxComputePipelineReflectionOf([appleLib newFunctionWithName:@"k_ab_void"], nil, both),
+		                      @"bindings") firstObject];
+		NSArray *members = [ask(voidMembers, @"bufferStructType") members];
+		CHECK(members.count == 3 && number(voidMembers, @"bufferDataSize") == 24);
+		if (members.count == 3)
+			CHECK([members[0] dataType] == MTLDataTypePointer && [members[0] pointerType].alignment == 0 &&
+			      [members[1] pointerType].alignment == 4 && [members[1] pointerType].dataSize == 0);
+		// An array of buffers, which only the system's own kernels declare (c_void_system): a binding
+		// for each of its buffers, at the indices from its first.
+		{
+			const uint8_t *slice = static_cast<const uint8_t *>(bytes.bytes), *bitcode = nullptr;
+			size_t sliceSize = bytes.length, bitcodeSize = 0;
+			rgfxMetallibAirSlice(slice, sliceSize);
+			RgfxAirEntries all, module;
+			CHECK(rgfxMetallibBitcode(slice, sliceSize, "k_void", &bitcode, &bitcodeSize) &&
+			      rgfxReadAirEntries(bitcode, bitcodeSize, all));
+			for (const RgfxAirEntry &e : all.entries)
+				if (e.name == "k_void")
+					module.entries = {e};
+			module.constants = all.constants;
+			module.code = all.code;
+			CHECK(module.entries.size() == 1 && module.entries[0].arguments.size() >= 4);
+			for (RgfxAirEntry &e : module.entries)
+				for (RgfxAirNode &n : e.arguments)
+					if (n.name == "unread") {
+						n.typeName = "array_ref<void>";
+						n.index = 4;
+						n.count = 2;
+					}
+			NSString *why = nil;
+			RgfxStageReflection stage;
+			CHECK(!module.entries.empty() && RgfxStageReflectionOfEntry(module, module.entries[0], nullptr, 0,
+			                                                            @"stageInBuffer", {}, stage, &why, true));
+			NSArray *each = ask(RgfxComputePipelineReflectionMake(stage, &why), @"bindings");
+			CHECK(shape(each) == "raw:0 fixed:0 unread.0:0- unread.1:0- out:0 ");
+			if (each.count == 5)
+				CHECK(number(each[2], @"index") == 4 && number(each[3], @"index") == 5 &&
+				      number(each[3], @"arrayLength") == 1 && number(each[3], @"bufferDataType") == MTLDataTypeNone);
+		}
 		// A kernel's explicit imageblock is a binding in its place, of binding type 17, kind 1, its
 		// data's size and its struct, at index 0 wherever it is (the M3 Max's answer,
 		// tools/pipeline_reflection_check Apple's c_imageblock_explicit and c_imageblock_late); a false
