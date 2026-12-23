@@ -52,6 +52,8 @@ const VERTICES: u64 = 138;
 /// The vertex buffer index of a draw's uniforms, and their bytes (`draw_fish`'s `Placed`).
 const UNIFORMS: u64 = 19;
 const PLACED: usize = 208;
+/// How far a draw's uniforms lie past the last's: as the bundle places so many bytes.
+const STEP: u64 = (PLACED as u64).next_multiple_of(ALIGN);
 /// Each attribute's `MTLVertexFormat` (`Float3`, but the texture coordinate's `Float2`) and size,
 /// in its index's order: position, normal, texture coordinate, tangent, binormal.
 const ATTRIBUTES: [(u64, u64); 5] = [(30, 12), (30, 12), (29, 8), (30, 12), (30, 12)];
@@ -277,7 +279,7 @@ fn pass_ops(
     pipeline: u64,
 ) -> Vec<u8> {
     let mut ops = Vec::new();
-    let bytes = shape.draws as u64 * ALIGN;
+    let bytes = shape.draws as u64 * STEP;
     let written: Vec<u8> = (0..shape.chunks())
         .map(|n| RgfxUploadWritten {
             buffer_obj_id: MANAGED_CHUNK_ID + n,
@@ -335,7 +337,7 @@ fn pass_ops(
             ops.extend(step_op(Step::FragmentTexture(skin, 0)));
             ops.extend(step_op(Step::FragmentSampler(SAMPLER_ID)));
         }
-        let at = fish * ALIGN;
+        let at = fish * STEP;
         let chunk = MANAGED_CHUNK_ID + at / CHUNK;
         ops.extend(step_op(Step::VertexBuffer(chunk, at % CHUNK, UNIFORMS)));
         ops.extend(op(
@@ -542,7 +544,7 @@ impl<P: ApiPlatform> Fish<P> {
     fn place(&self, frame: u64) {
         let draws = self.shape.draws as u64;
         for fish in 0..draws {
-            let at = fish * ALIGN;
+            let at = fish * STEP;
             let bytes = placed(self.case, fish, draws, frame);
             let to = self.bytes[(at / CHUNK) as usize].wrapping_add((at % CHUNK) as usize);
             // SAFETY: the slot lies in the fish's chunk, in memory this bench maps, and no frame
@@ -826,13 +828,13 @@ fn a_frame_binds_and_draws_each_fish() {
         rest = &rest[header.len as usize..];
     }
     let expected: Vec<_> = (0..700)
-        .map(|n| (MANAGED_CHUNK_ID + n / 256, n % 256 * ALIGN))
+        .map(|n| (MANAGED_CHUNK_ID + n / 256, n % 256 * STEP))
         .collect();
     assert_eq!(binds, expected);
     assert_eq!(draws.len(), 700);
     draws.dedup();
     assert_eq!(draws.len() as u64, SPECIES);
-    assert_eq!(written, 700 * ALIGN);
+    assert_eq!(written, 700 * STEP);
     let chunks = shape(30_000).chunks();
     let mut ids = vec![QUEUE_ID, CANVAS_ID, DEPTH_ID, CONSTANTS_ID, SAMPLER_ID];
     ids.extend([FISH_PIPELINE_ID, DEPTH_STATE_ID, RESOLVED_ID]);
@@ -852,7 +854,7 @@ fn shape(draws: usize) -> Shape {
     Shape {
         cbs: 1,
         draws,
-        stream: Stream::Bytes,
+        stream: Stream::Fish,
         groups: 1,
         passes: 1,
     }
