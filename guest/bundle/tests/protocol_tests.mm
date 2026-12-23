@@ -381,15 +381,17 @@ void test_inline_bytes_keep_room()
 		[cenc setBytes:bytes.data() length:call.length atIndex:index++];
 	[cenc endEncoding];
 	std::vector<uint64_t> chunks;
-	for (int i = 0; i < 6; i++) {
-		auto chunk =
-		    expectMessage<RgfxBufferOverHostMemory>(fx.control, RGFX_CMD_BUFFER_OVER_HOST_MEMORY);
+	RgfxMsgHeader header = {};
+	std::vector<uint8_t> message;
+	while (fx.control.next(&header, &message)) {
+		CHECK(header.type == RGFX_CMD_BUFFER_OVER_HOST_MEMORY &&
+		      message.size() == sizeof(RgfxBufferOverHostMemory));
+		RgfxBufferOverHostMemory chunk;
+		std::memcpy(&chunk, message.data(), sizeof(chunk));
 		CHECK(chunk.length == kChunk);
 		chunks.push_back(chunk.obj_id);
 	}
-	RgfxMsgHeader none = {};
-	std::vector<uint8_t> noneBytes;
-	CHECK(!fx.control.next(&none, &noneBytes));
+	CHECK(chunks.size() == 6);
 	[cb commit];
 	uint64_t seqno = 0;
 	size_t seen = 0;
