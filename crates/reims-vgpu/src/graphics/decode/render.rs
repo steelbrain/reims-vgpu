@@ -211,46 +211,6 @@ pub(crate) fn draws(tag: u16) -> bool {
 /// decodes has an arm here, those that name no object among them
 /// (`every_render_op_decoded_is_read_for_its_names`).
 pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> bool) -> Option<bool> {
-    /// The buffers of buffer-binding array op `H`, whose head holds the array's length.
-    fn buffers<H: FromBytes>(
-        payload: &[u8],
-        length: impl Fn(&H) -> u64,
-        found: &mut impl FnMut(u64) -> bool,
-    ) -> Option<bool> {
-        head::<H>(payload)
-            .and_then(|m| run::<H, RgfxBufferBinding>(payload, length(&m)))
-            .map(|r| each(found, r.iter().map(|e| e.buffer_obj_id)))
-    }
-    /// The textures of texture-binding array op `H`, as [`buffers`] reads its buffers.
-    fn textures<H: FromBytes>(
-        payload: &[u8],
-        length: impl Fn(&H) -> u64,
-        found: &mut impl FnMut(u64) -> bool,
-    ) -> Option<bool> {
-        head::<H>(payload)
-            .and_then(|m| run::<H, RgfxTextureBinding>(payload, length(&m)))
-            .map(|r| each(found, r.iter().map(|e| e.texture_obj_id)))
-    }
-    /// The samplers of sampler-binding array op `H`, as [`buffers`] reads its buffers.
-    fn samplers<H: FromBytes>(
-        payload: &[u8],
-        length: impl Fn(&H) -> u64,
-        found: &mut impl FnMut(u64) -> bool,
-    ) -> Option<bool> {
-        head::<H>(payload)
-            .and_then(|m| run::<H, RgfxSamplerBinding>(payload, length(&m)))
-            .map(|r| each(found, r.iter().map(|e| e.sampler_obj_id)))
-    }
-    /// The samplers of sampler-with-LOD-clamps array op `H`, as [`buffers`] reads its buffers.
-    fn samplers_lod<H: FromBytes>(
-        payload: &[u8],
-        length: impl Fn(&H) -> u64,
-        found: &mut impl FnMut(u64) -> bool,
-    ) -> Option<bool> {
-        head::<H>(payload)
-            .and_then(|m| run::<H, RgfxSamplerLodBinding>(payload, length(&m)))
-            .map(|r| each(found, r.iter().map(|e| e.sampler_obj_id)))
-    }
     /// The heaps of heap array op `H`, whose head holds the array's count.
     fn heaps<H: FromBytes>(
         payload: &[u8],
@@ -373,23 +333,13 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
             head::<RgfxOpSetTessellationFactorBuffer>(payload)
                 .map(|m| each(found, [m.buffer_obj_id]))
         }
-        RGFX_OP_RENDER_SET_VERTEX_BUFFERS => {
-            buffers(payload, |m: &RgfxOpSetVertexBuffers| m.range_length, found)
-        }
-        RGFX_OP_RENDER_SET_FRAGMENT_BUFFERS => buffers(
-            payload,
-            |m: &RgfxOpSetFragmentBuffers| m.range_length,
-            found,
-        ),
-        RGFX_OP_RENDER_SET_TILE_BUFFERS => {
-            buffers(payload, |m: &RgfxOpSetTileBuffers| m.range_length, found)
-        }
-        RGFX_OP_RENDER_SET_OBJECT_BUFFERS => {
-            buffers(payload, |m: &RgfxOpSetObjectBuffers| m.range_length, found)
-        }
-        RGFX_OP_RENDER_SET_MESH_BUFFERS => {
-            buffers(payload, |m: &RgfxOpSetMeshBuffers| m.range_length, found)
-        }
+        RGFX_OP_RENDER_SET_VERTEX_BUFFERS
+        | RGFX_OP_RENDER_SET_FRAGMENT_BUFFERS
+        | RGFX_OP_RENDER_SET_TILE_BUFFERS
+        | RGFX_OP_RENDER_SET_OBJECT_BUFFERS
+        | RGFX_OP_RENDER_SET_MESH_BUFFERS => head::<RgfxOpSetVertexBuffers>(payload)
+            .and_then(|m| run::<RgfxOpSetVertexBuffers, RgfxBufferBinding>(payload, m.range_length))
+            .map(|r| each(found, r.iter().map(|e| e.buffer_obj_id))),
         RGFX_OP_RENDER_SET_VERTEX_BUFFERS_ATTRIBUTE_STRIDES => {
             head::<RgfxOpSetVertexBuffersAttributeStrides>(payload)
                 .and_then(|m| {
@@ -400,73 +350,27 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
                 })
                 .map(|r| each(found, r.iter().map(|e| e.buffer_obj_id)))
         }
-        RGFX_OP_RENDER_SET_VERTEX_TEXTURES => {
-            textures(payload, |m: &RgfxOpSetVertexTextures| m.range_length, found)
-        }
-        RGFX_OP_RENDER_SET_FRAGMENT_TEXTURES => textures(
-            payload,
-            |m: &RgfxOpSetFragmentTextures| m.range_length,
-            found,
-        ),
-        RGFX_OP_RENDER_SET_TILE_TEXTURES => {
-            textures(payload, |m: &RgfxOpSetTileTextures| m.range_length, found)
-        }
-        RGFX_OP_RENDER_SET_OBJECT_TEXTURES => {
-            textures(payload, |m: &RgfxOpSetObjectTextures| m.range_length, found)
-        }
-        RGFX_OP_RENDER_SET_MESH_TEXTURES => {
-            textures(payload, |m: &RgfxOpSetMeshTextures| m.range_length, found)
-        }
-        RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES => samplers(
-            payload,
-            |m: &RgfxOpSetVertexSamplerStates| m.range_length,
-            found,
-        ),
-        RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES => samplers(
-            payload,
-            |m: &RgfxOpSetFragmentSamplerStates| m.range_length,
-            found,
-        ),
-        RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES => samplers(
-            payload,
-            |m: &RgfxOpSetTileSamplerStates| m.range_length,
-            found,
-        ),
-        RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES => samplers(
-            payload,
-            |m: &RgfxOpSetObjectSamplerStates| m.range_length,
-            found,
-        ),
-        RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES => samplers(
-            payload,
-            |m: &RgfxOpSetMeshSamplerStates| m.range_length,
-            found,
-        ),
-        RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS => samplers_lod(
-            payload,
-            |m: &RgfxOpSetVertexSamplerStatesLodClamps| m.range_length,
-            found,
-        ),
-        RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS => samplers_lod(
-            payload,
-            |m: &RgfxOpSetFragmentSamplerStatesLodClamps| m.range_length,
-            found,
-        ),
-        RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES_LOD_CLAMPS => samplers_lod(
-            payload,
-            |m: &RgfxOpSetTileSamplerStatesLodClamps| m.range_length,
-            found,
-        ),
-        RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS => samplers_lod(
-            payload,
-            |m: &RgfxOpSetObjectSamplerStatesLodClamps| m.range_length,
-            found,
-        ),
-        RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS => samplers_lod(
-            payload,
-            |m: &RgfxOpSetMeshSamplerStatesLodClamps| m.range_length,
-            found,
-        ),
+        RGFX_OP_RENDER_SET_VERTEX_TEXTURES
+        | RGFX_OP_RENDER_SET_FRAGMENT_TEXTURES
+        | RGFX_OP_RENDER_SET_TILE_TEXTURES
+        | RGFX_OP_RENDER_SET_OBJECT_TEXTURES
+        | RGFX_OP_RENDER_SET_MESH_TEXTURES => head::<RgfxOpSetVertexTextures>(payload)
+            .and_then(|m| run::<RgfxOpSetVertexTextures, RgfxTextureBinding>(payload, m.range_length))
+            .map(|r| each(found, r.iter().map(|e| e.texture_obj_id))),
+        RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES
+        | RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES
+        | RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES
+        | RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES
+        | RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES => head::<RgfxOpSetVertexSamplerStates>(payload)
+            .and_then(|m| run::<RgfxOpSetVertexSamplerStates, RgfxSamplerBinding>(payload, m.range_length))
+            .map(|r| each(found, r.iter().map(|e| e.sampler_obj_id))),
+        RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS
+        | RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS
+        | RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES_LOD_CLAMPS
+        | RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS
+        | RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS => head::<RgfxOpSetVertexSamplerStatesLodClamps>(payload)
+            .and_then(|m| run::<RgfxOpSetVertexSamplerStatesLodClamps, RgfxSamplerLodBinding>(payload, m.range_length))
+            .map(|r| each(found, r.iter().map(|e| e.sampler_obj_id))),
         RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS_INDIRECT => {
             head::<RgfxOpDrawMeshThreadgroupsIndirect>(payload)
                 .map(|m| each(found, [m.indirect_buffer_obj_id]))
