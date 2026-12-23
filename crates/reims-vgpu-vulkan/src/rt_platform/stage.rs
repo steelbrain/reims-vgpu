@@ -9,33 +9,37 @@
 //!   compile's cache data in the cache directory for the pipeline's later makes, and answers the
 //!   helper's own times (`StageSpans`): its device's creation and its compile, logged with the
 //!   talk's wall time and the module's weight (`StageRequest::weight`).
-//! - **The fill's end** ([`fill_end`]) is the talk's answer first: data kept fills the stage, and
-//!   a compile the driver failed is a breach rt kept. Otherwise it is how the helper ended. Killed
-//!   at its memory cap at the ceiling (`Limits::memory`) or at its time cap, or dead before its
-//!   whole reply (`HelperEnd::died`: a fault's signal, an exception's status or a panic, as a
-//!   driver that faults in its compile ends it, and alike where the death came before rt's
-//!   serve, in rt's instance or its devices' listing), the helper breached its stage: the breach is
-//!   recorded with rt (`Device::record_stage_breach`, `StageBreach::Ended` for a death), so the
-//!   pipeline's makes refuse it (`Gap::StageSize`) with no helper asked again. rt keeps a memory
-//!   breach with the ceiling the device was opened with (`DeviceOptions::stage_memory_ceiling`,
-//!   `super::device::shared_options`), and on a device given a higher ceiling, a host with more
-//!   memory, the breach is a miss and a helper is asked again; a death with the version of rt's
-//!   helper code, so a runtime whose helper code changed asks again; and under a driver of
-//!   another version every breach is a miss, as the stage's key holds the driver's cache header.
-//!   Otherwise the fill is cancelled, or failed, with nothing recorded: no helper, one of another
-//!   build's wire, one that found no device of the request's or enabled other features, a cache
-//!   directory that took no entry, a helper that ended before its reply with no death (its own
-//!   failure's exit, `os::compile_helper::SERVED_NONE`, or an end another process asked for, as a
-//!   terminal's Ctrl+C), and a helper killed at a memory cap the host's room set below the
-//!   ceiling, as the same stage fits on a host with room.
+//! - **The fill's end** ([`fill_end`]) is the talk's answer first: data kept fills the stage, and a
+//!   compile the driver failed is a breach rt kept, but for one that ended out of memory or with
+//!   its device lost ([`of_the_host`]): that says nothing of the stage, rt keeps nothing of it, and
+//!   the fill failed. Otherwise it is how the helper ended. Killed at its memory cap at the ceiling
+//!   (`Limits::memory`) or at its time cap, or dead before its whole reply (`HelperEnd::died`: a
+//!   fault's signal, an exception's status or a panic, as a driver that faults in its compile ends
+//!   it, and alike where the death came before rt's serve, in rt's instance or its devices'
+//!   listing), the helper breached its stage: the breach is recorded with rt
+//!   (`Device::record_stage_breach`, `StageBreach::Ended` for a death), so the pipeline's makes
+//!   refuse it (`Gap::StageSize`) with no helper asked again. As the host's state can cause a death
+//!   or a kill at the time cap, rt keeps the first of a stage for its device's life alone: the VM's
+//!   next start asks a helper once more, and a second one, in another life, refuses in every later
+//!   one. It keeps a memory breach with the ceiling the device was opened with
+//!   (`DeviceOptions::stage_memory_ceiling`, `super::device::shared_options`), and on a device
+//!   given a higher ceiling, a host with more memory, the breach is a miss and a helper is asked
+//!   again; a death with the version of rt's helper code, so a runtime whose helper code changed
+//!   asks again; and under a driver of another version every breach is a miss, as the stage's key
+//!   holds the driver's cache header. Otherwise the fill is cancelled, or failed, with nothing
+//!   recorded: no helper, one of another build's wire, one that found no device of the request's or
+//!   enabled other features, no cache directory, a helper that ended before its reply with no death
+//!   (its own failure's exit, `os::compile_helper::SERVED_NONE`, or an end another process asked
+//!   for, as a terminal's Ctrl+C), and a helper killed at a memory cap the host's room set below
+//!   the ceiling, as the same stage fits on a host with room.
 //! - **What the guest meets.** A fill's end is kept for the process's run, as every end is. A
 //!   failed or a breached fill alike fails the guest's create of the pipeline held for it, and
 //!   skips the dispatches that waited for it, counted under its end's code. After a failed fill,
 //!   each later make or dispatch of the stage in the run is answered the kept end as these were,
 //!   and the VM's next start asks a helper again. After a breach, each later make or dispatch of
-//!   the stage, in this run or a later one, is rt's refusal at once (`Gap::StageSize`, counted
-//!   under `rt-refused-gap`), with no helper asked: a create fails, and a dispatch encodes
-//!   nothing.
+//!   the stage, in this run and as long as rt keeps the breach, is rt's refusal at once
+//!   (`Gap::StageSize`, counted under `rt-refused-gap`), with no helper asked: a create fails, and
+//!   a dispatch encodes nothing.
 //! - A cancel of the fill kills the helper.
 //!
 //! Where there is no helper to run, no fill starts, and the stage's fill ends
@@ -335,6 +339,10 @@ fn fill_end<S>(
 ) -> (FillEnd, Option<rt::StageBreach>) {
     match (said, end) {
         (Some(Ok(_)), _) => (FillEnd::Filled, None),
+        // rt kept nothing: a helper is asked again at the VM's next start.
+        (Some(Err(rt::StageFill::Compile(result))), _) if of_the_host(*result) => {
+            (FillEnd::Failed, None)
+        }
         // rt kept the breach itself.
         (Some(Err(rt::StageFill::Compile(_))), _) => (FillEnd::Breached, None),
         (_, HelperEnd::OverMemory { .. }) => (FillEnd::Breached, Some(rt::StageBreach::Memory)),
@@ -355,6 +363,16 @@ fn fill_end<S>(
             | HelperEnd::Unwatched(_),
         ) => (FillEnd::Failed, None),
     }
+}
+
+/// Whether `result`, of a helper's failed compile, is the host's state and not the driver's answer
+/// to the stage, so rt keeps no breach of it (`StageFill::Compile`'s docs).
+fn of_the_host(result: ash::vk::Result) -> bool {
+    use ash::vk::Result as R;
+    matches!(
+        result,
+        R::ERROR_OUT_OF_HOST_MEMORY | R::ERROR_OUT_OF_DEVICE_MEMORY | R::ERROR_DEVICE_LOST
+    )
 }
 
 /// A start of fills ([`Start`]) that runs each in a helper process: what `run` names, or no fill
@@ -689,9 +707,10 @@ mod tests {
         seats_of(test).remove_files();
     }
 
-    /// The talk's answer decides first: data kept fills the stage, and a failed compile is a
-    /// breach rt kept. Otherwise a kill at the ceiling or the time cap is a breach to record, a
-    /// cancel is a cancel, a death before the whole reply is a breach to record
+    /// The talk's answer decides first: data kept fills the stage, and a failed compile is a breach
+    /// rt kept, but for one the host's state failed, which rt keeps nothing of ([`of_the_host`])
+    /// and which fails the fill. Otherwise a kill at the ceiling or the time cap is a breach to
+    /// record, a cancel is a cancel, a death before the whole reply is a breach to record
     /// ([`a_fill_whose_helper_died_before_its_reply_breaches_it`]), and every other end, a kill at
     /// a cap the room set among them, fails the fill with nothing recorded.
     #[test]
@@ -699,7 +718,7 @@ mod tests {
         use rt::{StageBreach, StageFill};
         type Said = Result<(), StageFill>;
         let ok: Said = Ok(());
-        let compile: Said = Err(StageFill::Compile(ash::vk::Result::ERROR_DEVICE_LOST));
+        let compile: Said = Err(StageFill::Compile(ash::vk::Result::ERROR_UNKNOWN));
         let (version, ended): (Said, Said) = (Err(StageFill::Version), Err(StageFill::Ended));
         let over_memory = HelperEnd::OverMemory { bytes: 9 << 30 };
         let exited = || HelperEnd::Ended(exit_status(0));
@@ -722,6 +741,14 @@ mod tests {
         let cancelled = (FillEnd::Cancelled, None);
         assert_eq!(fill_end(&HelperEnd::Cancelled, Some(&ended)), cancelled);
         let failed = (FillEnd::Failed, None);
+        for host in [
+            ash::vk::Result::ERROR_OUT_OF_HOST_MEMORY,
+            ash::vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
+            ash::vk::Result::ERROR_DEVICE_LOST,
+        ] {
+            let said: Said = Err(StageFill::Compile(host));
+            assert_eq!(fill_end(&exited(), Some(&said)), failed);
+        }
         assert_eq!(fill_end(&exited(), Some(&version)), failed);
         assert_eq!(fill_end(&exited(), Some(&ended)), failed);
         assert_eq!(fill_end::<()>(&not_started, None), failed);
@@ -768,7 +795,7 @@ mod tests {
         }
         assert_eq!(fill_end::<()>(&died(), None), failed);
         assert_eq!(fill_end(&died(), Some(&Ok(()))), (FillEnd::Filled, None));
-        let compile: Said = Err(StageFill::Compile(ash::vk::Result::ERROR_DEVICE_LOST));
+        let compile: Said = Err(StageFill::Compile(ash::vk::Result::ERROR_UNKNOWN));
         assert_eq!(fill_end(&died(), Some(&compile)), (FillEnd::Breached, None));
     }
 

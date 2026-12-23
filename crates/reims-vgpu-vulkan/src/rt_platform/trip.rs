@@ -9,7 +9,8 @@
 //! before each to its start, and the command buffers scheduled while their queue held them for
 //! room on the device's queue (`for_room`); then each of rt's stage histograms as `| name n sum_us
 //! p50_us p90_us [bucket:n,...]`: `commit_to_scheduled`, `scheduled_to_gpu_start` (with the part
-//! behind other work, `behind`), `gpu_run` and `gpu_end_to_handler` (with its six steps' sums,
+//! under the GPU spans of the platform's other command buffers, `behind`; rt times none of its
+//! own, so their run is in the rest), `gpu_run` and `gpu_end_to_handler` (with its six steps' sums,
 //! `steps`, then its tail, `tail n steps ...`: those of its spans of 1,024 us or more, with their
 //! six steps' sums), each in rt's buckets (bucket 0 under 2 us, bucket `i` from 2^i us to under
 //! 2^(i+1) us, the last from 2^22 us), their quantiles placed in their buckets by rank. Times are

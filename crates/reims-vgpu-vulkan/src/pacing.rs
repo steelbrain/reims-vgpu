@@ -21,14 +21,13 @@
 //!   between each of display 0's shows and the show before it, at the same percentiles) and as a
 //!   share of the span (`busy`). It counts every command buffer the platform commits on rt, the
 //!   guest's and the host's own (the window's draws, the surfaces' copies, tiled textures' takes, a
-//!   retired swapchain's clear). rt hands over no timestamps for its own command buffers (its
-//!   uploads, zero fills, staging copies and `Managed` copy-ins, whose GPU time it sums in its
-//!   metrics alone), nor for a command buffer that ended with an error or ran untimed (its GPU
-//!   start 0): those are not in it, and the line says how many command buffers had no times
-//!   (`<u> of <n> command buffers without GPU times`). Where none had times the GPU's part says so
-//!   and gives no time (`gpu: none of <n> command buffers had GPU times`); where none completed,
-//!   `gpu idle`. The host's video decodes and encodes run on the GPU's video engines, outside
-//!   any command buffer, and are not in it.
+//!   retired swapchain's clear). rt times none of its own command buffers (its uploads, zero fills,
+//!   staging copies and `Managed` copy-ins), nor a command buffer that ended with an error or ran
+//!   untimed (its GPU start 0): those are not in it, and the line says how many command buffers had
+//!   no times (`<u> of <n> command buffers without GPU times`). Where none had times the GPU's part
+//!   says so and gives no time (`gpu: none of <n> command buffers had GPU times`); where none
+//!   completed, `gpu idle`. The host's video decodes and encodes run on the GPU's video engines,
+//!   outside any command buffer, and are not in it.
 //! - **CPU**: each thread's CPU time in the span, as a share of one core, from the OS's own count
 //!   for each thread of the process, read only at the asks (`crate::os::thread_times`): on Linux
 //!   `/proc/self/task/<tid>/schedstat`'s time on the CPU (`stat`'s `utime` and `stime` where it

@@ -27,8 +27,8 @@
 //!   host clock (`Metrics::longest_unsubmitted_at`), where rt recorded one; then the segments its
 //!   submit thread held for an event's value that neither the host had set nor a submitted signal
 //!   promised, their count, and those held 32.8 ms or more by bucket ([`long_waits`]);
-//! - rt's own command buffers (its uploads and Managed buffers' copy-ins) it submitted, and their
-//!   GPU time in all, from their own timestamp pairs;
+//! - rt's own command buffers (its uploads and Managed buffers' copy-ins) it submitted, which it
+//!   does not time;
 //! - the bytes rt copied for calls: in all, then by cause: staging (`replace_region` and
 //!   `get_bytes`), attachments' images into their shadows, the over-copies between a texture
 //!   over a buffer and its image of its own, by the cause rt gives each, those of none left out,
@@ -293,9 +293,9 @@ pub(crate) fn line(
          the device was made {:.1} ms; queue-lock waits {:.1} ms, the longest since the device \
          was made {:.1} ms; commit to scheduled {waits} in {:.1} ms, past 32.8 ms {waits_past}, \
          the longest since the device was made {:.1} ms{longest_at}; event holds {holds}, past \
-         32.8 ms {holds_past}; own command buffers {} in {:.1} ms on the GPU; bytes copied \
-         {copied}: staging {staging}, attachment reads {attachments}, over-copies {over}{}, \
-         resolve copies {resolve}; counted {}; gauges {}",
+         32.8 ms {holds_past}; own command buffers {}; bytes copied {copied}: staging {staging}, \
+         attachment reads {attachments}, over-copies {over}{}, resolve copies {resolve}; \
+         counted {}; gauges {}",
         rose!(pipelines_created),
         rose!(finished_pipelines),
         ms(rose!(finished_pipeline_nanos)),
@@ -324,7 +324,6 @@ pub(crate) fn line(
         ms(rose!(commit_to_scheduled_nanos)),
         ms(now.longest_unsubmitted_nanos),
         rose!(runtime_command_buffers),
-        ms(rose!(runtime_command_buffer_gpu_nanos)),
         if by_cause.is_empty() {
             String::new()
         } else {
@@ -429,9 +428,7 @@ mod tests {
         now.longest_unsubmitted_nanos = 65_000_000;
         now.longest_unsubmitted_at = 1_000_000_000;
         before.runtime_command_buffers = 30;
-        before.runtime_command_buffer_gpu_nanos = 4_000_000;
         now.runtime_command_buffers = 30 + 12;
-        now.runtime_command_buffer_gpu_nanos = 4_000_000 + 1_700_000;
         now.bytes_copied = 1_000 + 4_096 + 512 + 2_048 + 64;
         now.resolve_copies = 1;
         now.resolve_copy_bytes = 2_048;
@@ -507,7 +504,7 @@ mod tests {
              queue-lock waits 2.3 ms, the longest since the device was made 0.9 ms; commit to \
              scheduled 43 in 250.0 ms, past 32.8 ms [15:2,16:1], the longest since the device was \
              made 65.0 ms, its commit 12.345 s before this line; event holds 4, past 32.8 ms \
-             [16:1]; own command buffers 12 in 1.7 ms on the GPU; bytes copied 6720: staging 64, \
+             [16:1]; own command buffers 12; bytes copied 6720: staging 64, \
              attachment reads 512, over-copies 4096 (dma-buf 4000, pitch 96), resolve copies \
              2048; counted texture_clears 2, \
              texture_clear_bytes 524288, texture_clear_barriers 1, heap_moves 5, \
