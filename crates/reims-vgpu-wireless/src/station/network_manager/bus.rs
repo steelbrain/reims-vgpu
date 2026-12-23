@@ -332,7 +332,11 @@ pub(super) fn write(kind: u8, serial: u32, head: &Head, args: &[Arg<'_>]) -> Sec
         arg.put(&mut body.0);
     }
     let mut out = Vec::with_capacity(8192);
-    let flags = if kind == CALL { NO_AUTO_START } else { NO_REPLY };
+    let flags = if kind == CALL {
+        NO_AUTO_START
+    } else {
+        NO_REPLY
+    };
     out.extend_from_slice(&[b'l', kind, flags, 1]);
     out.extend_from_slice(&(body.0.len() as u32).to_le_bytes());
     out.extend_from_slice(&serial.to_le_bytes());
@@ -491,8 +495,8 @@ fn type_length(signature: &[u8], depth: usize) -> Option<usize> {
         return None;
     }
     let close = match signature.first()? {
-        b'y' | b'b' | b'n' | b'q' | b'i' | b'u' | b'x' | b't' | b'd' | b'h' | b's' | b'o' | b'g'
-        | b'v' => return Some(1),
+        b'y' | b'b' | b'n' | b'q' | b'i' | b'u' | b'x' | b't' | b'd' | b'h' | b's' | b'o'
+        | b'g' | b'v' => return Some(1),
         b'a' => return Some(1 + type_length(signature.get(1..)?, depth + 1)?),
         b'(' => b')',
         b'{' => b'}',
@@ -676,7 +680,10 @@ mod tests {
             destination: Some(":1.2".into()),
             ..Head::default()
         };
-        let groups = [("one", vec![("number", Arg::Int(-5)), ("on", Arg::Bool(true))])];
+        let groups = [(
+            "one",
+            vec![("number", Arg::Int(-5)), ("on", Arg::Bool(true))],
+        )];
         let empty: [(&str, Arg<'_>); 0] = [];
         let args = [
             Arg::Groups(&groups),
@@ -705,7 +712,10 @@ mod tests {
     /// ends the process
     #[test]
     fn a_broken_body_is_no_end() {
-        let groups = [("one", vec![("name", Arg::Text("two")), ("b", Arg::Bytes(b"xyz"))])];
+        let groups = [(
+            "one",
+            vec![("name", Arg::Text("two")), ("b", Arg::Bytes(b"xyz"))],
+        )];
         let whole = read(&write(CALL, 1, &Head::default(), &[Arg::Groups(&groups)]));
         let with = |signature: &str, body: Vec<u8>| Message {
             kind: CALL,
@@ -726,7 +736,17 @@ mod tests {
             }
         }
         let deep = "a".repeat(255);
-        for wrong in ["(", "()", "a", "{sv}", "a{s}", "a{sss}", "z", "(s", deep.as_str()] {
+        for wrong in [
+            "(",
+            "()",
+            "a",
+            "{sv}",
+            "a{s}",
+            "a{sss}",
+            "z",
+            "(s",
+            deep.as_str(),
+        ] {
             assert!(with(wrong, vec![0; 64]).args().is_none(), "{wrong}");
         }
     }

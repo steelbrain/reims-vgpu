@@ -260,8 +260,17 @@ mod tests {
 
     #[test]
     fn addresses() {
-        assert_eq!(address("02:00:5E:10:aB:ff"), Some([2, 0, 0x5e, 0x10, 0xab, 0xff]));
-        for wrong in ["", "00:00:00:00:00:00", "02:00:5E:10:AB", "02:00:5E:10:AB:FF:01", "x"] {
+        assert_eq!(
+            address("02:00:5E:10:aB:ff"),
+            Some([2, 0, 0x5e, 0x10, 0xab, 0xff])
+        );
+        for wrong in [
+            "",
+            "00:00:00:00:00:00",
+            "02:00:5E:10:AB",
+            "02:00:5E:10:AB:FF:01",
+            "x",
+        ] {
             assert!(address(wrong).is_none());
         }
     }

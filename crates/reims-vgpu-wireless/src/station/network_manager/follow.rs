@@ -63,14 +63,23 @@ enum Call {
     Objects,
     Scan,
     /// The settings of the profile at this path, for a join.
-    Settings { join: u64, path: String },
+    Settings {
+        join: u64,
+        path: String,
+    },
     /// A saved profile's activation, for a join.
-    Activate { join: u64 },
+    Activate {
+        join: u64,
+    },
     /// A new profile's.
-    Add { join: u64 },
+    Add {
+        join: u64,
+    },
     /// The connection from before a join that failed, made again in place of the join's
     /// connection that is still being tried.
-    Back { tried: Option<String> },
+    Back {
+        tried: Option<String>,
+    },
     Leave,
     Keep,
 }
@@ -134,7 +143,10 @@ struct Told {
 
 /// The connection as NetworkManager's objects have it.
 enum Standing {
-    Up { heard: Heard, active: String },
+    Up {
+        heard: Heard,
+        active: String,
+    },
     /// It is up, but its access point is not known yet or for a moment.
     Unclear,
     Down,
@@ -218,7 +230,13 @@ impl Follower {
     fn read(&mut self) {
         self.absent = false;
         self.read_rights();
-        self.call(Call::Objects, ROOT, OBJECT_MANAGER, "GetManagedObjects", &[]);
+        self.call(
+            Call::Objects,
+            ROOT,
+            OBJECT_MANAGER,
+            "GetManagedObjects",
+            &[],
+        );
     }
 
     fn read_rights(&mut self) {
@@ -321,9 +339,10 @@ impl Follower {
     pub(super) fn message(&mut self, message: &Message, now: Instant) {
         match message.kind {
             bus::RETURN | bus::ERROR => {
-                let call = message.head.reply.and_then(|serial| {
-                    self.calls.remove(&serial).map(|call| (serial, call))
-                });
+                let call = message
+                    .head
+                    .reply
+                    .and_then(|serial| self.calls.remove(&serial).map(|call| (serial, call)));
                 if let Some((serial, call)) = call {
                     self.answer(serial, call, message, now);
                 }
@@ -502,12 +521,16 @@ impl Follower {
 
     /// The active connection of the radio, where it has one.
     fn active(&self) -> Option<&str> {
-        self.objects.object(self.radio.as_ref()?, DEVICE, "ActiveConnection")
+        self.objects
+            .object(self.radio.as_ref()?, DEVICE, "ActiveConnection")
     }
 
     /// Whether `radio` is one NetworkManager manages, and whether it is connected to a network.
     fn usable(&self, radio: &str) -> Option<bool> {
-        let managed = self.objects.get(radio, DEVICE, "Managed").and_then(Value::truth);
+        let managed = self
+            .objects
+            .get(radio, DEVICE, "Managed")
+            .and_then(Value::truth);
         let number = |of, name| self.objects.number(radio, of, name);
         let usable = self.objects.has(radio, WIRELESS)
             && number(DEVICE, "DeviceType") == Some(WIFI)
@@ -530,7 +553,10 @@ impl Follower {
             let number = radio.rsplit('/').next().and_then(|n| n.parse::<u64>().ok());
             (self.usable(radio) != Some(true), number)
         };
-        let usable = self.objects.with(DEVICE).filter(|radio| self.usable(radio).is_some());
+        let usable = self
+            .objects
+            .with(DEVICE)
+            .filter(|radio| self.usable(radio).is_some());
         let best = usable.min_by_key(order).map(str::to_owned);
         let connected = best.as_ref().and_then(|radio| self.usable(radio)) == Some(true);
         if followed.is_none() || connected {
@@ -541,7 +567,10 @@ impl Follower {
     /// Whether the host uses the radio for something else than a station: an access point of its
     /// own, or a network without one.
     fn elsewhere(&self) -> bool {
-        let mode = self.radio.as_ref().and_then(|r| self.objects.number(r, WIRELESS, "Mode"));
+        let mode = self
+            .radio
+            .as_ref()
+            .and_then(|r| self.objects.number(r, WIRELESS, "Mode"));
         let state = self.device("State");
         state > DISCONNECTED && state <= CONNECTED && mode != Some(MODE_STATION)
     }
@@ -699,10 +728,13 @@ impl Follower {
             .radio
             .as_ref()
             .and_then(|radio| self.objects.get(radio, WIRELESS, "AccessPoints"));
-        points.map_or(&[][..], Value::list).iter().filter_map(|point| {
-            let path = point.text()?;
-            Some((path, networks::heard(&self.objects, path)?))
-        })
+        points
+            .map_or(&[][..], Value::list)
+            .iter()
+            .filter_map(|point| {
+                let path = point.text()?;
+                Some((path, networks::heard(&self.objects, path)?))
+            })
     }
 
     fn networks(&self) {
@@ -733,7 +765,11 @@ impl Follower {
         self.joins += 1;
         let id = self.joins;
         let replaces = self.told.is_some() || before.is_some();
-        let within = if replaces { REPLACE_WITHIN } else { JOIN_WITHIN };
+        let within = if replaces {
+            REPLACE_WITHIN
+        } else {
+            JOIN_WITHIN
+        };
         let profiles: Vec<String> = self.objects.with(PROFILE).map(str::to_owned).collect();
         let joining = self.join.insert(Joining {
             id,
@@ -789,10 +825,7 @@ impl Follower {
     fn saved(&mut self, id: u64, path: String, settings: Option<&Value>, now: Instant) {
         let radio = self.radio.clone().unwrap_or_default();
         let text = |of, name| self.objects.get(&radio, of, name).and_then(Value::text);
-        let device = (
-            text(DEVICE, "Interface"),
-            text(WIRELESS, "PermHwAddress"),
-        );
+        let device = (text(DEVICE, "Interface"), text(WIRELESS, "PermHwAddress"));
         let Some(joining) = self.join.as_mut().filter(|joining| joining.id == id) else {
             return;
         };
@@ -1045,7 +1078,9 @@ impl Follower {
         {
             return joining.before.clone();
         }
-        self.objects.object(on?, ACTIVE, "Connection").map(str::to_owned)
+        self.objects
+            .object(on?, ACTIVE, "Connection")
+            .map(str::to_owned)
     }
 
     /// Ends what NetworkManager still tries for a join that is over, and makes the connection by
@@ -1124,7 +1159,10 @@ impl Follower {
     /// The join's time is over. Where its Wi-Fi link is up and the host only waits for its
     /// addresses, that is a connection, which would else be lost to the guest.
     fn late(&mut self, now: Instant) {
-        if let Some(active) = self.join.as_ref().and_then(|joining| joining.active.clone())
+        if let Some(active) = self
+            .join
+            .as_ref()
+            .and_then(|joining| joining.active.clone())
             && self.active() == Some(active.as_str())
             && (ADDRESSING..CONNECTED).contains(&self.device("State"))
         {
@@ -1199,7 +1237,8 @@ fn is_for(settings: &Value, name: &Name) -> Option<(i64, i64)> {
     let connection = settings.at("connection")?;
     let wireless = settings.at("802-11-wireless")?;
     let mode = wireless.at("mode").and_then(Value::text);
-    if wireless.at("ssid")?.bytes()? != name.bytes() || !matches!(mode, None | Some("infrastructure"))
+    if wireless.at("ssid")?.bytes()? != name.bytes()
+        || !matches!(mode, None | Some("infrastructure"))
     {
         return None;
     }
@@ -1216,15 +1255,16 @@ fn fits(settings: &Value, join: &Join, device: (Option<&str>, Option<&str>)) -> 
     let address = |name| get("802-11-wireless", name).and_then(Value::bytes);
     let ours = |address: &[u8]| {
         let text: Vec<String> = address.iter().map(|byte| format!("{byte:02X}")).collect();
-        device.1.is_some_and(|own| own.eq_ignore_ascii_case(&text.join(":")))
+        device
+            .1
+            .is_some_and(|own| own.eq_ignore_ascii_case(&text.join(":")))
     };
     let way = get("802-11-wireless-security", "key-mgmt").and_then(Value::text);
     let open = matches!(way, None | Some("owe"));
     interface.is_none_or(|name| name.is_empty() || Some(name) == device.0)
         && address("mac-address").is_none_or(|bound| bound.is_empty() || ours(bound))
-        && address("bssid").is_none_or(|bound| {
-            bound.is_empty() || join.bssid.is_none_or(|bssid| bound == bssid)
-        })
+        && address("bssid")
+            .is_none_or(|bound| bound.is_empty() || join.bssid.is_none_or(|bssid| bound == bssid))
         && open == (join.security == Security::Open)
 }
 

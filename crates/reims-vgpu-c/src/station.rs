@@ -112,11 +112,8 @@ unsafe fn create(config: *const RvgStationConfig, station: *mut *mut RvgStation)
         Ok(t) => t,
         Err(s) => return s,
     };
-    let known = match c.radio {
-        RVG_STATION_RADIO_MADE_UP => true,
-        RVG_STATION_RADIO_NETWORK_MANAGER => cfg!(target_os = "linux"),
-        _ => false,
-    };
+    let known = c.radio == RVG_STATION_RADIO_MADE_UP
+        || cfg!(target_os = "linux") && c.radio == RVG_STATION_RADIO_NETWORK_MANAGER;
     let (Some(wake), true, false) = (callbacks.wake, known, station.is_null()) else {
         return RVG_ERR_INVALID_ARGUMENT;
     };

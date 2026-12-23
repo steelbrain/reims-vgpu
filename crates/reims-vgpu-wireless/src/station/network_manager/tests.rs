@@ -72,7 +72,10 @@ fn show(report: &Report) -> String {
         Report::Connection(None) => "down".into(),
         Report::Connection(Some(on)) => format!("up {}", text(&on.network.name)),
         Report::Quality(quality) => {
-            format!("quality {} dBm {} kbit/s", quality.signal, quality.transmit_kbps)
+            format!(
+                "quality {} dBm {} kbit/s",
+                quality.signal, quality.transmit_kbps
+            )
         }
     }
 }
@@ -250,7 +253,11 @@ impl Played {
             error: Some(error.into()),
             ..Head::default()
         };
-        self.hear(bus::ERROR, head, &[Arg::Text("Attic is named in this text")]);
+        self.hear(
+            bus::ERROR,
+            head,
+            &[Arg::Text("Attic is named in this text")],
+        );
     }
 
     fn answer(&mut self, calls: &[Message], member: &str, args: &[Arg<'_>]) {
@@ -402,7 +409,13 @@ fn it_starts_with_the_connection_the_host_has() {
     let (names, calls) = played.named();
     assert_eq!(
         names,
-        ["Hello", "AddMatch", "AddMatch", "GetPermissions", "GetManagedObjects"]
+        [
+            "Hello",
+            "AddMatch",
+            "AddMatch",
+            "GetPermissions",
+            "GetManagedObjects"
+        ]
     );
     for call in &calls[3..] {
         assert_eq!(call.head.destination.as_deref(), Some(NM));
@@ -421,7 +434,11 @@ fn a_host_without_a_usable_radio_is_refused_by_its_reason() {
     played.refuse(objects, "org.freedesktop.DBus.Error.ServiceUnknown");
     assert!(played.follower.ready() == Some(Err(Refusal::NoNetworkManager)));
 
-    for rights in [["auth", "yes", "yes", "no"], ["yes", "auth", "yes", "no"], ["no"; 4]] {
+    for rights in [
+        ["auth", "yes", "yes", "no"],
+        ["yes", "auth", "yes", "no"],
+        ["no"; 4],
+    ] {
         let played = Played::with(rights, &host(false));
         assert!(played.follower.ready() == Some(Err(Refusal::NotPermitted)));
     }
@@ -445,7 +462,9 @@ fn a_scan_is_answered_as_the_hosts_ends() {
     let points = [("AccessPoints", Arg::Paths(&[ATTIC, LOFT, wep]))];
     played.change(RADIO, WIRELESS, &points);
 
-    played.follower.scan(Name::new(b"Shed").as_ref(), played.now);
+    played
+        .follower
+        .scan(Name::new(b"Shed").as_ref(), played.now);
     let calls = played.calls();
     let args = find(&calls, "RequestScan").args().unwrap();
     let names = args[0].at("ssids").unwrap().list();
@@ -455,7 +474,11 @@ fn a_scan_is_answered_as_the_hosts_ends() {
     played.answer(&calls, "RequestScan", &[]);
     assert_eq!(played.reports(), [""; 0]);
     played.change(RADIO, WIRELESS, &[("LastScan", Arg::Long(7000))]);
-    assert_eq!(played.reports(), ["heard Attic Loft"], "and not the WEP one");
+    assert_eq!(
+        played.reports(),
+        ["heard Attic Loft"],
+        "and not the WEP one"
+    );
     played.change(RADIO, WIRELESS, &[("LastScan", Arg::Long(8000))]);
     assert_eq!(played.reports(), [""; 0], "nobody asked");
 }
@@ -513,11 +536,17 @@ fn a_new_network_is_joined_by_a_profile_that_is_saved_once_it_is_up() {
     assert_eq!(owners[0].text(), Some("user:sam:"));
     let name = setting(&args, "802-11-wireless", "ssid").unwrap().bytes();
     assert_eq!(name, Some(&b"Loft"[..]));
-    assert_eq!(text("802-11-wireless-security", "key-mgmt"), Some("wpa-psk"));
+    assert_eq!(
+        text("802-11-wireless-security", "key-mgmt"),
+        Some("wpa-psk")
+    );
     assert!(text("802-11-wireless-security", "psk") == Some("ab".repeat(32).as_str()));
     assert!(setting(&args, "802-11-wireless-security", "pmf").is_none());
     assert_eq!((args[1].text(), args[2].text()), (Some(RADIO), Some(LOFT)));
-    assert_eq!(args[3].at("persist").and_then(Value::text), Some("volatile"));
+    assert_eq!(
+        args[3].at("persist").and_then(Value::text),
+        Some("volatile")
+    );
     assert!(args[3].at("bind-activation").is_none());
 
     // The same calls again, for `starts` to answer.
@@ -534,7 +563,12 @@ fn a_new_network_is_joined_by_a_profile_that_is_saved_once_it_is_up() {
     assert_eq!(args[1].number(), Some(1), "to disk");
     assert_eq!(calls.len(), 1);
     played.after(Duration::from_secs(60));
-    assert!(!played.reports().iter().any(|report| report.contains("failed")));
+    assert!(
+        !played
+            .reports()
+            .iter()
+            .any(|report| report.contains("failed"))
+    );
 }
 
 #[test]
@@ -590,7 +624,10 @@ fn a_failed_join_gives_the_host_its_connection_back() {
     assert_eq!(played.reports(), ["join failed: key"]);
     let calls = played.calls();
     let args = find(&calls, "ActivateConnection").args().unwrap();
-    assert_eq!((args[0].text(), args[1].text()), (Some(HOME_PROFILE), Some(RADIO)));
+    assert_eq!(
+        (args[0].text(), args[1].text()),
+        (Some(HOME_PROFILE), Some(RADIO))
+    );
     assert_eq!(calls.len(), 1);
     // Where NetworkManager will not, what was tried still ends.
     let serial = calls[0].serial;
@@ -652,14 +689,22 @@ fn profiles_that_do_not_fit_are_left_alone() {
         played.named().0 == ["ActivateConnection"]
     };
     assert!(used(&|_| {}));
-    assert!(used(&|s| s[1].1.push(("mac-address", Arg::Bytes(&[2, 0, 0, 0, 0, 1])))));
-    assert!(!used(&|s| s[1].1.push(("mac-address", Arg::Bytes(&[2, 0, 0, 0, 0, 9])))));
-    assert!(!used(&|s| s[0].1.push(("interface-name", Arg::Text("wlan7")))));
+    assert!(used(&|s| s[1]
+        .1
+        .push(("mac-address", Arg::Bytes(&[2, 0, 0, 0, 0, 1])))));
+    assert!(!used(&|s| s[1]
+        .1
+        .push(("mac-address", Arg::Bytes(&[2, 0, 0, 0, 0, 9])))));
+    assert!(!used(&|s| s[0]
+        .1
+        .push(("interface-name", Arg::Text("wlan7")))));
     assert!(!used(&|s| s[1].1[1].1 = Arg::Text("ap")), "a hotspot");
     assert!(!used(&|s| s.truncate(2)), "an open one of that name");
 
     let mut settings = saved("Loft");
-    settings[1].1.push(("bssid", Arg::Bytes(&[2, 0, 0, 0, 10, 9])));
+    settings[1]
+        .1
+        .push(("bssid", Arg::Bytes(&[2, 0, 0, 0, 10, 9])));
     let mut played = Played::on(false);
     let join = Join {
         name: Name::new(b"Loft").unwrap(),
@@ -717,7 +762,11 @@ fn a_join_without_an_end_is_over_in_time() {
         assert_eq!(played.reports(), [""; 0]);
         played.after(Duration::from_secs(1));
         assert_eq!(played.reports(), ["join failed: timeout"]);
-        let back = if on { "ActivateConnection" } else { "DeactivateConnection" };
+        let back = if on {
+            "ActivateConnection"
+        } else {
+            "DeactivateConnection"
+        };
         assert_eq!(played.named().0, [back]);
     }
 }
@@ -805,7 +854,10 @@ fn leaving_is_the_hosts_disconnect() {
     played.follower.leave();
     let calls = played.calls();
     let serial = calls[0].serial;
-    played.refuse(serial, "org.freedesktop.NetworkManager.Device.PermissionDenied");
+    played.refuse(
+        serial,
+        "org.freedesktop.NetworkManager.Device.PermissionDenied",
+    );
     assert_eq!(played.reports(), ["up Attic"], "it is still there");
 }
 
@@ -833,7 +885,10 @@ fn what_the_host_does_by_itself_is_told() {
 fn a_connection_says_every_five_seconds_how_it_does() {
     let mut played = Played::on(true);
     played.reports();
-    assert_eq!(played.follower.next(), Some(played.now + Duration::from_secs(5)));
+    assert_eq!(
+        played.follower.next(),
+        Some(played.now + Duration::from_secs(5))
+    );
     played.after(Duration::from_secs(5));
     // 80 % is -52 dBm.
     assert_eq!(played.reports(), ["quality -52 dBm 433300 kbit/s"]);
@@ -842,7 +897,10 @@ fn a_connection_says_every_five_seconds_how_it_does() {
     assert_eq!(played.reports(), [""; 0]);
     played.after(Duration::from_secs(5));
     assert_eq!(played.reports(), ["quality -70 dBm 866700 kbit/s"]);
-    assert!(Played::on(false).follower.next().is_none(), "nothing to wake for");
+    assert!(
+        Played::on(false).follower.next().is_none(),
+        "nothing to wake for"
+    );
 }
 
 #[test]
@@ -930,14 +988,20 @@ fn of_two_radios_the_connected_one_and_then_the_other() {
     assert_eq!(played.reports(), ["down"]);
     played.follower.scan(None, played.now);
     let calls = played.calls();
-    assert_eq!(find(&calls, "RequestScan").head.path.as_deref(), Some(RADIO));
+    assert_eq!(
+        find(&calls, "RequestScan").head.path.as_deref(),
+        Some(RADIO)
+    );
     // Of two idle ones the first by number, not by its text ("12" before "3").
     objects.pop();
     objects.push((SECOND, device("wlan1", 30, "/", "/")));
     let mut played = Played::with(YES, &objects);
     played.follower.scan(None, played.now);
     let calls = played.calls();
-    assert_eq!(find(&calls, "RequestScan").head.path.as_deref(), Some(RADIO));
+    assert_eq!(
+        find(&calls, "RequestScan").head.path.as_deref(),
+        Some(RADIO)
+    );
 }
 
 #[test]
@@ -946,7 +1010,10 @@ fn no_name_or_key_is_logged() {
     let mut played = Played::on(true);
     played.join_loft(&saved("Loft"));
     let calls = played.calls();
-    played.refuse(calls[0].serial, "org.freedesktop.NetworkManager.UnknownDevice");
+    played.refuse(
+        calls[0].serial,
+        "org.freedesktop.NetworkManager.UnknownDevice",
+    );
     let calls = played.calls();
     played.refuse(calls[0].serial, "org.freedesktop.NetworkManager.Failed");
     let lines = crate::test_log::lines();
@@ -962,7 +1029,8 @@ struct Place(PathBuf);
 
 impl Place {
     fn new(name: &str) -> Place {
-        let place = std::env::temp_dir().join(format!("reims-nm-{}-{name}", std::process::id()));
+        // Not TMPDIR's folder: a socket's path has 107 bytes at most.
+        let place = PathBuf::from(format!("/tmp/reims-nm-{}-{name}", std::process::id()));
         std::fs::create_dir(&place).unwrap();
         Place(place)
     }
@@ -984,7 +1052,9 @@ fn it_logs_in_runs_and_ends_with_its_handle() {
     let (done, names) = mpsc::channel();
     thread("played-bus", move || {
         let (stream, _) = listener.accept().unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
         let mut login = BufReader::new(stream.try_clone().unwrap());
         for expected in ["\0AUTH EXTERNAL\r\n", "DATA\r\n", "BEGIN\r\n"] {
             let mut line = String::new();
@@ -992,7 +1062,8 @@ fn it_logs_in_runs_and_ends_with_its_handle() {
             assert_eq!(line, expected);
         }
         let mut says = stream;
-        says.write_all(b"DATA\r\nOK 0123456789abcdef0123456789abcdef\r\n").unwrap();
+        says.write_all(b"DATA\r\nOK 0123456789abcdef0123456789abcdef\r\n")
+            .unwrap();
         let mut asked = Incoming::of(login);
         let mut names = Vec::new();
         let objects = host(true);
@@ -1011,7 +1082,8 @@ fn it_logs_in_runs_and_ends_with_its_handle() {
                 ..Head::default()
             };
             let reply = bus::write(bus::RETURN, 1, &head, &args);
-            says.write_all(reply.bytes()).unwrap();
+            // Nobody waits for the answer to what the radio asks last.
+            let _ = says.write_all(reply.bytes());
             names.push(member);
         }
         done.send(names).unwrap();
@@ -1034,7 +1106,9 @@ fn a_bus_that_is_not_there_or_does_not_answer_is_no_hang() {
     let place = Place::new("silent");
     let path = place.0.join("bus");
     let start = |path: &Path| {
-        let error = NetworkManager::on(path.into(), Arc::new(|_| {}), false).err().unwrap();
+        let error = NetworkManager::on(path.into(), Arc::new(|_| {}), false)
+            .err()
+            .unwrap();
         *error.get_ref().unwrap().downcast_ref::<Refusal>().unwrap()
     };
     assert_eq!(start(&path), Refusal::NoBus);

@@ -200,8 +200,7 @@ fn now() -> Instant {
 fn connect(path: &Path, follower: &mut Follower) -> Result<Incoming, Refusal> {
     let until = now() + START_WITHIN;
     let lost = |_| Refusal::NoBus;
-    let (bus, mut incoming): (UnixStream, Incoming) =
-        bus::open(path, BUS_WITHIN).map_err(lost)?;
+    let (bus, mut incoming): (UnixStream, Incoming) = bus::open(path, BUS_WITHIN).map_err(lost)?;
     follower.begin(bus);
     while follower.ready().is_none() {
         let left = until.saturating_duration_since(now());
