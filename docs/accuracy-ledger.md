@@ -58,7 +58,7 @@ The platform's pieces are built one by one. A call that reaches a piece not buil
 Metal's call answers where it fails (a nil object, a failed creation with an `NSError`, zeros
 from a getter, a command that encodes nothing), counted under `rt-unbuilt-<piece>`, the process's
 first of each piece with a line on stderr naming the call (`crates/reims-vgpu-vulkan/src/rt_platform/unbuilt.rs`,
-`Unbuilt::ALL`). A boot's degradation counts line lists every unbuilt piece it reached, with how
+`Unbuilt`). A boot's degradation counts line lists every unbuilt piece it reached, with how
 many times. The pieces, by code:
 
 | Code | What is not built |
@@ -77,8 +77,8 @@ many times. The pieces, by code:
 A call of a built piece that rt refuses (a limit, Metal's own refusal, a gap of rt's, a failed
 Vulkan call) answers the same way, counted under the error's kind, `rt-refused-<kind>`
 (`RtRefusal::ALL`: `loader`, `below-floor`, `vulkan`, `metal`, `ours`, `limit`, `no-such-block`,
-`thread`, `translation`, `gap`, `quiesced`, `no-device`, `other`), its first line naming the call
-and rt's error. A texture rt makes none of for its pixel format is counted under its format's
+`thread`, `translation`, `gap`, `quiesced`, `no-device`, `other`), the first of each class of
+rt's error with a line naming the call and the error. A texture rt makes none of for its pixel format is counted under its format's
 code instead, `rt-refused-texture-format-<n>`; a pipeline state's imageblock length rt refuses,
 `rt-refused-imageblock-length`; a heap texture rt refuses on its place in its block,
 `rt-refused-heap-texture-place`; and a copy of whole slices and levels that pairs two levels of

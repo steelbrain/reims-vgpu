@@ -57,7 +57,7 @@ use super::RtObj;
 use super::buffer::RtBuffer;
 use super::device::RtDevice;
 use super::texture::RtTexture;
-use super::unbuilt::{nil_cause, rt_refused, rt_refused_texture};
+use super::unbuilt::{nil_cause, rt_refused};
 
 /// The selector whose texture's take a refusal names.
 const SEL: &str = "newTiledTextureWithDescriptor:offset:bytesPerRow:";
@@ -229,7 +229,7 @@ fn take(device: &rt::Device, tiled: &[Arc<Tiled>]) -> Result<(), rt::Error> {
             match encoder.copy_from_buffer(t.buffer.rt(), layout, size, &t.texture, level_0) {
                 Ok(()) => taken += 1,
                 Err(error) => {
-                    rt_refused_texture(SEL, &error);
+                    rt_refused(SEL, &error);
                     if nil_cause(&error) == NilCause::Memory {
                         t.modified();
                     }

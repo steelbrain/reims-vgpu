@@ -41,11 +41,11 @@
 //!   its copies, fills and mipmap generations write, by the guest's ids and the host's roles; they
 //!   join its command buffer's as it ends, or as it goes unended.
 //!
-//! A command rt refuses encodes nothing, counted under the refusal's kind
-//! ([`rt_refused_texture`]), the first texture copy of each kind naming its textures (with each
-//! one's usage, storage mode and how it was made), its places, and what its two textures share
-//! ([`copy_texture`]); so does one Metal's validation stops before rt (a nil argument, a value
-//! past rt's 32 bits, a command after `endEncoding`), as Metal's refusal.
+//! A command rt refuses encodes nothing, counted under the refusal's kind ([`rt_refused`]), the
+//! first texture copy of each kind naming its textures (with each one's usage, storage mode and how
+//! it was made), its places, and what its two textures share ([`copy_texture`]); so does one
+//! Metal's validation stops before rt (a nil argument, a value past rt's 32 bits, a command after
+//! `endEncoding`), as Metal's refusal.
 
 use std::ops::Range;
 
@@ -65,7 +65,7 @@ use super::command::{Kept, OpenMark};
 use super::copied::{CHUNK, Used};
 use super::diag::Use;
 use super::fault::{EncoderKind, EncoderNames, Naming, Operands};
-use super::unbuilt::{RtRefusal, Unbuilt, refuse, refused_as, rt_refused_texture};
+use super::unbuilt::{RtRefusal, Unbuilt, refuse, refused_as, rt_refused};
 use super::{RtBuffer, RtObj, RtPlatform, RtTexture};
 
 /// `id<MTLBlitCommandEncoder>` on metal2vulkan-runtime.
@@ -975,7 +975,7 @@ pub(super) fn report(sel: &'static str, stopped: Stop) {
         Stop::Metal(what) => refused_as(sel, RtRefusal::Refused, &what),
         Stop::Unbuilt(piece) => refuse(piece, sel),
         Stop::Rt(error) => {
-            rt_refused_texture(sel, &error);
+            rt_refused(sel, &error);
         }
         Stop::Counted => {}
     }

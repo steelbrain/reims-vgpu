@@ -5506,7 +5506,9 @@ mod tests {
             "{said}"
         );
         let none = "metal2vulkan-runtime refused it (vkCreateInstance failed: Unable to find a \
-                    Vulkan driver); refused (rt-refused-vulkan), the first of its kind";
+                    Vulkan driver; Vulkan { call: \"vkCreateInstance\", result: \
+                    ERROR_INCOMPATIBLE_DRIVER }); the first of \
+                    Vulkan-vkCreateInstance-ERROR_INCOMPATIBLE_DRIVER (rt-refused-vulkan)";
         let said = exited_message(vm, none, None, false);
         assert!(
             said.contains(" can't run on this computer as it is: "),

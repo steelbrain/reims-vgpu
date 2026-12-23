@@ -73,7 +73,7 @@ use super::pipeline::{
 };
 use super::state::value;
 use super::unbuilt::{
-    Named, RtRefusal, naming_functions, refused_error_as, rt_refused_imageblock, stage_function,
+    Named, RtRefusal, naming_functions, refused_error_as, rt_refused, stage_function,
 };
 use super::{RtFunction, RtObj, RtPlatform};
 
@@ -737,11 +737,11 @@ impl RenderPipeline for RtObj<RtRenderPipeline> {
         crate::recorder::plain_resource_id(self, || 0)
     }
 
-    /// rt's answer; 0 where rt refuses it, counted (`rt_refused_imageblock`).
+    /// rt's answer; 0 where rt refuses it, counted (`rt_refused`).
     fn imageblock_sample_length(&self) -> u64 {
         self.rt.imageblock_sample_length().map_or_else(
             |error| {
-                rt_refused_imageblock(IMAGEBLOCK_SAMPLE_LENGTH, &error);
+                rt_refused(IMAGEBLOCK_SAMPLE_LENGTH, &error);
                 0
             },
             u64::from,

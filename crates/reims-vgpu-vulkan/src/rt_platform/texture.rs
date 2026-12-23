@@ -95,10 +95,9 @@
 //! runtime answers them.
 //!
 //! **Refusals.** A texture rt refuses is nil, counted under rt's kind
-//! ([`super::unbuilt::rt_refused_texture`]), a texture of a format rt makes none of under
-//! the format's own code; a value rt's descriptor has no value of is Metal's refusal
-//! (`rt-refused-metal`), where Metal aborts. A `replaceRegion:` rt refuses changes nothing, counted
-//! likewise.
+//! ([`super::unbuilt::rt_refused`]), a texture of a format rt makes none of under the format's own
+//! code; a value rt's descriptor has no value of is Metal's refusal (`rt-refused-metal`), where
+//! Metal aborts. A `replaceRegion:` rt refuses changes nothing, counted likewise.
 //!
 //! **The bytes.** `replaceRegion:`'s bytes are guest memory, which the guest writes while they are
 //! read, so no shared slice may cover them. rt reads them in place through their pointer
@@ -134,7 +133,7 @@ use super::device::RtDevice;
 use super::diag::{Call, Made, Shape};
 use super::fault::Flights;
 use super::tiled::Tiled;
-use super::unbuilt::{RtRefusal, refused_as, rt_refused, rt_refused_texture};
+use super::unbuilt::{RtRefusal, refused_as, rt_refused};
 use super::{RtObj, RtPlatform};
 
 /// The code of a `replaceRegion:` whose bytes the platform copied first (the module's docs),
@@ -1261,7 +1260,7 @@ impl RtObj<RtDevice> {
                 None
             }
             Err(error) => {
-                rt_refused_texture(sel, &error);
+                rt_refused(sel, &error);
                 None
             }
         }
@@ -1285,7 +1284,7 @@ impl RtObj<RtDevice> {
                 if let Some(index) = own {
                     self.indices().give_back(index);
                 }
-                rt_refused_texture(sel, &error);
+                rt_refused(sel, &error);
                 None
             }
         }

@@ -87,7 +87,7 @@ use super::render_pipeline;
 use super::stage::StageKey;
 use super::texture::OwnIndices;
 use super::unbuilt::{
-    RtRefusal, Unbuilt, refuse, refused_as, refused_error, rt_refused, rt_refused_texture,
+    RtRefusal, Unbuilt, refuse, refused_as, refused_error, rt_refused,
 };
 use super::{RtObj, RtPlatform};
 
@@ -2489,7 +2489,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                     options,
                 };
                 super::unbuilt::refusal_detail(SEL, &error, Some(&what));
-                let kind = rt_refused_texture(SEL, &error);
+                let kind = rt_refused(SEL, &error);
                 Err(rt_refused_raise(SEL, kind, &error))
             }
         }
