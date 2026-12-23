@@ -270,11 +270,9 @@ mod linux {
                 dirs: vec![],
             };
             let inv = match launch {
-                Launch::Scope(qemu) => runtime::in_scope(
-                    inv,
-                    scope_options(vm.name(), qemu),
-                    manager.systemd_run,
-                ),
+                Launch::Scope(qemu) => {
+                    runtime::in_scope(inv, scope_options(vm.name(), qemu), manager.systemd_run)
+                }
                 Launch::Plain(_) => inv,
             };
             crate::os::spawn_detached(inv.command(), log.try_clone()?)
@@ -543,7 +541,10 @@ mod tests {
         let line = |current: &str| {
             lock(current, "kv-26").map(|cmd| {
                 let args = cmd.get_args().map(|a| a.to_string_lossy().into_owned());
-                (cmd.get_program().to_string_lossy().into_owned(), args.collect::<Vec<_>>())
+                (
+                    cmd.get_program().to_string_lossy().into_owned(),
+                    args.collect::<Vec<_>>(),
+                )
             })
         };
         let of = |program: &str, args: &[&str]| {
@@ -551,13 +552,31 @@ mod tests {
             Some((program.to_owned(), args))
         };
         let why = format!("--why={WHY}");
-        let logind = ["--what=shutdown", "--mode=block", "--who=reims-ctl", &why, "cat"];
+        let logind = [
+            "--what=shutdown",
+            "--mode=block",
+            "--who=reims-ctl",
+            &why,
+            "cat",
+        ];
         for current in ["", "sway", "Hyprland", "niri", "i3"] {
             assert_eq!(line(current), of("systemd-inhibit", &logind), "{current}");
         }
-        let session = ["--inhibit", "logout", "--app-id", "reims-vgpu", "--reason", WHY, "cat"];
+        let session = [
+            "--inhibit",
+            "logout",
+            "--app-id",
+            "reims-vgpu",
+            "--reason",
+            WHY,
+            "cat",
+        ];
         for current in ["GNOME", "ubuntu:GNOME", "GNOME-Classic:GNOME"] {
-            assert_eq!(line(current), of("gnome-session-inhibit", &session), "{current}");
+            assert_eq!(
+                line(current),
+                of("gnome-session-inhibit", &session),
+                "{current}"
+            );
         }
         assert_eq!(line("MATE"), of("mate-session-inhibit", &session));
         for none in ["KDE", "X-Cinnamon", "XFCE"] {
