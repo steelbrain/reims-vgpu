@@ -24,9 +24,6 @@
  *    Managed and tracked, 528, and 4096 bytes for up to 2016 entries).
  *  - Its gpuResourceID is the host's (the 5300M numbers its tables from 1, the lowest free).
  *
- * Every create is nil where the host makes no function pointers
- * (RgfxSerializer::carriesFunctionPointers).
- *
  * Our own ObjC++: conforms to the Metal protocols but subclasses only NSObject (via
  * RgfxResource), so it instantiates and is unit-tested on the Mac.
  */
@@ -44,7 +41,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// The handle of `function` among the functions compute pipeline `pipeline` (its objId) links,
 /// through `serializer` (which picks the objId). Nil where `serializer` is null, `function` is
-/// not one of ours, the host makes no function pointers, or the pipeline links no such function.
+/// not one of ours, or the pipeline links no such function.
 /// `device` is the owning shell (nil in a unit test).
 + (nullable instancetype)handleOfFunction:(id<MTLFunction>)function
                                  pipeline:(uint64_t)pipeline
@@ -56,8 +53,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface RgfxVisibleFunctionTable : RgfxResource <MTLVisibleFunctionTable>
 
 /// A table of `count` entries, each nil, of compute pipeline `pipeline` (its objId), through
-/// `serializer`. Nil where `serializer` is null, the host makes no function pointers, or the
-/// host made none.
+/// `serializer`. Nil where `serializer` is null or the host made none.
 + (nullable instancetype)tableOfPipeline:(uint64_t)pipeline
                                    count:(NSUInteger)count
                                   device:(nullable id<MTLDevice>)device

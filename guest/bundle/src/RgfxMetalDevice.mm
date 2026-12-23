@@ -636,41 +636,25 @@ static_assert(RgfxRegion::kPagesWritable == kRgfxPagesWritable &&
                   RgfxRegion::kPagesWhyShift == kRgfxPagesWhyShift,
               "the region's pages block ways are the kext's");
 
-// The kext's pages block of the process's own memory (kRgfxAccelMethodPagesBlock), asked for
-// `outputs` outputs: 3 for the GPU address the device gave the block's view too, else 2.
-static bool rgfxKextPagesBlockOf(void *context, const void *address, uint64_t length,
-                                 uint32_t how, uint64_t *offset, uint64_t *size,
-                                 uint64_t *gpuAddress, uint32_t outputs)
+// The region's pages block source (RgfxRegion::setPagesBlockSource): the kext's pages block of
+// the process's own memory (kRgfxAccelMethodPagesBlock) with the GPU address the device gave the
+// block's view (RgfxBuffer's bufferOverPagesOf places its buffers there), false where the kext
+// makes none, for any reason, and the memory then takes a shadow.
+bool rgfxKextPagesBlock(void *context, const void *address, uint64_t length, uint32_t how,
+                        uint64_t *offset, uint64_t *size, uint64_t *gpuAddress)
 {
 	io_connect_t conn = rgfxKextConn(context);
 	uint64_t in[3] = {reinterpret_cast<uintptr_t>(address), length, how};
 	uint64_t out[3] = {};
-	uint32_t outCount = outputs;
+	uint32_t outCount = 3;
 	kern_return_t kr =
 	    IOConnectCallScalarMethod(conn, kRgfxAccelMethodPagesBlock, in, 3, out, &outCount);
-	if (kr != KERN_SUCCESS || outCount != outputs)
+	if (kr != KERN_SUCCESS || outCount != 3)
 		return false;
 	*offset = out[0];
 	*size = out[1];
-	*gpuAddress = outputs == 3 ? out[2] : 0;
+	*gpuAddress = out[2];
 	return true;
-}
-
-// The region's pages block source (RgfxRegion::setPagesBlockSource): the kext's pages block of
-// the process's own memory (kRgfxAccelMethodPagesBlock), false where it makes none, for any
-// reason, and the memory then takes a shadow. No GPU address.
-bool rgfxKextPagesBlock(void *context, const void *address, uint64_t length, uint32_t how,
-                        uint64_t *offset, uint64_t *size, uint64_t *gpuAddress)
-{
-	return rgfxKextPagesBlockOf(context, address, length, how, offset, size, gpuAddress, 2);
-}
-
-// rgfxKextPagesBlock, with the GPU address the device gave the block's view, where the kext and
-// the device took IMPORT_ADDRESSES (kRgfxKextFeatureImportAddresses).
-bool rgfxKextPagesBlockAt(void *context, const void *address, uint64_t length, uint32_t how,
-                          uint64_t *offset, uint64_t *size, uint64_t *gpuAddress)
-{
-	return rgfxKextPagesBlockOf(context, address, length, how, offset, size, gpuAddress, 3);
 }
 
 // The region's chunked pages source (RgfxRegion::setChunkedPagesSource): the kext's chunks and
@@ -1311,13 +1295,7 @@ RGFX_LOG_UNRECOGNIZED
 		// Whole 16 KiB pages where the kext took PAGES_16K, as it rounds the blocks' ranges then.
 		_region->setPagesPage((_caps.features() & RGFX_FEATURE_PAGES_16K) != 0 ? 0x4000 : 0x1000);
 #endif
-		// With the GPU address the host gave each block's view, where both took the feature
-		// (RgfxBuffer's bufferOverPagesOf places its buffers there).
-		const bool addressed =
-		    (_caps.kextFeatures() & kRgfxKextFeatureImportAddresses) != 0 &&
-		    (_caps.features() & RGFX_FEATURE_IMPORT_ADDRESSES) != 0;
-		_region->setPagesBlockSource(addressed ? &rgfxKextPagesBlockAt : &rgfxKextPagesBlock,
-		                             connContext);
+		_region->setPagesBlockSource(&rgfxKextPagesBlock, connContext);
 		// Read-only memory that cannot change, which the host reads once, where both took the
 		// feature (RgfxFilePages.hpp); the host offers it with READ_ONLY_PAGES.
 		_region->setUnchangingPages(
@@ -1374,8 +1352,6 @@ RGFX_LOG_UNRECOGNIZED
 	_serializer->setAsker(&rgfxKextAsk, connContext);
 	_serializer->setCarriesPrivateRenderState((_caps.features() & RGFX_FEATURE_PRIVATE_RENDER_STATE) !=
 	                                          0);
-	_serializer->setCarriesTextureDidModifyData(
-	    (_caps.features() & RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA) != 0);
 	// Textures over buffers name their creator, and every tiled one's changes are told, where the
 	// kext took TEXTURE_CREATOR (RgfxSerializer::carriesTextureCreator).
 	_serializer->setCarriesTextureCreator((_caps.kextFeatures() & kRgfxKextFeatureTextureCreator) !=
@@ -1383,20 +1359,12 @@ RGFX_LOG_UNRECOGNIZED
 	// Which Managed textures are two copies is the host's pick, asked of it where a CPU read needs
 	// it, where the kext took MANAGED_PLACE (RgfxSerializer::managedTexturePlace).
 	_serializer->setAsksManagedPlace((_caps.kextFeatures() & kRgfxKextFeatureManagedPlace) != 0);
-	_serializer->setCarriesBufferEscaped((_caps.features() & RGFX_FEATURE_BUFFER_ESCAPED) != 0);
 	_serializer->setCarriesRateMaps((_caps.features() & RGFX_FEATURE_RATE_MAPS) != 0);
 	_serializer->setSharesPipelines(_controlRing->shares());
-	_serializer->setCarriesFunctionPointers((_caps.features() & RGFX_FEATURE_FUNCTION_POINTERS) !=
-	                                        0);
-	_serializer->setCarriesDynamicLibraries((_caps.features() & RGFX_FEATURE_DYNAMIC_LIBRARIES) !=
-	                                        0);
 	_serializer->setManagedAtCopy((_caps.features() & RGFX_FEATURE_MANAGED_AT_COPY) != 0);
 	// Buffers over pages blocks at the host's address, asked where it is read, where the host
-	// answers a block before its view has one (RgfxBuffer's bufferOverPagesOf): both took
-	// IMPORT_ADDRESSES and IMPORT_ADDRESSES_LATER.
-	const uint64_t later = RGFX_FEATURE_IMPORT_ADDRESSES | RGFX_FEATURE_IMPORT_ADDRESSES_LATER;
-	_serializer->setPagesLater((_caps.kextFeatures() & kRgfxKextFeatureImportAddresses) != 0 &&
-	                           (_caps.features() & later) == later);
+	// answers a block before its view has one (RgfxBuffer's bufferOverPagesOf).
+	_serializer->setPagesLater((_caps.features() & RGFX_FEATURE_IMPORT_ADDRESSES_LATER) != 0);
 	// Shared events cross processes by their tokens where the kext names events by token and the
 	// host took the feature that names their events.
 	if ((_caps.kextFeatures() & kRgfxKextFeatureSharedEventTokens) != 0 &&

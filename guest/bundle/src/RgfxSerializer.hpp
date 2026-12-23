@@ -393,9 +393,6 @@ public:
 	/// RGFX_FEATURE_PRIVATE_RENDER_STATE. Set once, before the first create; off by default.
 	void setCarriesPrivateRenderState(bool carries) { m_privateRenderState = carries; }
 	bool carriesPrivateRenderState() const { return m_privateRenderState; }
-	/// Whether a texture's didModifyData reaches the host (textureDidModifyData): the host took
-	/// RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA. Set once, before the first texture; off by default.
-	void setCarriesTextureDidModifyData(bool carries) { m_textureDidModifyData = carries; }
 	/// Whether a texture over a buffer names its creator (createTextureFromBuffer's
 	/// RgfxTextureFromBufferCreator), and a TEXTURE_DID_MODIFY_DATA its cause
 	/// (textureDidModifyData's RgfxTextureDidModifyDataCause), for every texture the tiled creator
@@ -403,11 +400,6 @@ public:
 	/// once, before the first texture; off by default, and then each message goes as before it.
 	void setCarriesTextureCreator(bool carries) { m_textureCreator = carries; }
 	bool carriesTextureCreator() const { return m_textureCreator; }
-	/// Whether the host hears of a no-copy buffer's identity leaving with no message
-	/// (bufferEscaped): the host took RGFX_FEATURE_BUFFER_ESCAPED. Set once, before the first
-	/// buffer; off by default, and then no buffer notes its escape (RgfxBuffer.h, RgfxNoteEscape).
-	void setCarriesBufferEscaped(bool carries) { m_bufferEscaped = carries; }
-	bool carriesBufferEscaped() const { return m_bufferEscaped; }
 	/// Whether the host makes rasterization rate maps (createRateMap, resetRateMap and
 	/// queryRateMap): it took RGFX_FEATURE_RATE_MAPS. Set once, before the first map; off by
 	/// default.
@@ -421,16 +413,6 @@ public:
 	/// Keeps library `obj_id`'s content key (32 bytes, RgfxLibraryKey.hpp), which the keys of the
 	/// pipelines made of it name (rgfxSharedPipelineKey), until its destroy.
 	void setLibraryKey(RgfxObjId obj_id, const uint8_t *key);
-	/// Whether the host makes a compute pipeline's function handles and visible function tables
-	/// (createFunctionHandle, createFunctionTable and setFunctionTable): it took
-	/// RGFX_FEATURE_FUNCTION_POINTERS. Set once, before the first pipeline; off by default.
-	void setCarriesFunctionPointers(bool carries) { m_functionPointers = carries; }
-	bool carriesFunctionPointers() const { return m_functionPointers; }
-	/// Whether the host makes dynamic libraries (createDynamicLibrary) and links them into a
-	/// compute pipeline (RgfxComputePipelineParams::libraries): it took
-	/// RGFX_FEATURE_DYNAMIC_LIBRARIES. Set once, before the first library; off by default.
-	void setCarriesDynamicLibraries(bool carries) { m_dynamicLibraries = carries; }
-	bool carriesDynamicLibraries() const { return m_dynamicLibraries; }
 	/// Whether the host picks which Managed textures are two copies on a GPU that shares the CPU's
 	/// memory, and says which one is (managedTexturePlace): the kext took
 	/// RGFX_FEATURE_EXT_MANAGED_PLACE. Set once, before the first texture; off by default.
@@ -608,17 +590,15 @@ public:
 	/// `replaceRegion:` of its level 0, as `cause` says, with the texture's creator): a
 	/// mipmapped texture over a buffer takes them again at its next use in a command buffer
 	/// committed after it. `cause` follows the message where the kext took TEXTURE_CREATOR
-	/// (carriesTextureCreator), and none otherwise. False where the message was not posted, when
-	/// it waits (postWaitingWrites), and where the host does not carry it
-	/// (setCarriesTextureDidModifyData), which posts nothing.
+	/// (carriesTextureCreator), and none otherwise. False where the message was not posted: it
+	/// waits (postWaitingWrites).
 	bool textureDidModifyData(RgfxObjId texture, const RgfxTextureDidModifyDataCause &cause);
 
 	/// The identity of buffer `buffer`, a no-copy buffer the host reads in place, leaves the
 	/// process's Metal with no message, by the act `kind` (RGFX_BUFFER_ESCAPED_*): a message no one
 	/// waits for (postUnwaited), held or posted before anything posted after it and before any
 	/// command buffer committed after it, so the host has it before any command buffer that could
-	/// use the identity. False where it was neither held nor posted, and where the host does not
-	/// carry it (carriesBufferEscaped), which posts nothing.
+	/// use the identity. False where it was neither held nor posted.
 	bool bufferEscaped(RgfxObjId buffer, uint32_t kind);
 
 	// --- textures -------------------------------------------------------------
@@ -742,10 +722,9 @@ public:
 	/// The handle of `function` (FUNCTION_HANDLE_CREATE), one of the functions compute pipeline
 	/// `pipeline` links, asked of the device, whose answer (FUNCTION_POINTER_STATE) lands in
 	/// `*state`: `status` is its status (RGFX_STATUS_NOT_FOUND where the pipeline links no such
-	/// function, Metal's nil), `posted` false where no answer came back. No message goes where the
-	/// host makes no function pointers (carriesFunctionPointers), where no asker is set, or where
-	/// the message is past what the kext takes of a lifecycle message: `status` is then
-	/// kRgfxNoAnswer.
+	/// function, Metal's nil), `posted` false where no answer came back. No message goes where no
+	/// asker is set, or where the message is past what the kext takes of a lifecycle message:
+	/// `status` is then kRgfxNoAnswer.
 	RgfxCreated createFunctionHandle(RgfxObjId pipeline, const RgfxLinkedFunctionRef &function,
 	                                 RgfxFunctionPointerState *state);
 
@@ -759,8 +738,7 @@ public:
 	/// nil entry) through FUNCTION_TABLE_SET messages, which the device does not answer and
 	/// carries out before any command buffer the process posts after them: as many as the kext's
 	/// lifecycle messages take, each of a run of the entries, posted or waiting
-	/// (postWaitingWrites). False where the host makes no function pointers, or no message holds
-	/// an entry.
+	/// (postWaitingWrites). False where no message holds an entry.
 	bool setFunctionTable(RgfxObjId table, uint64_t first, const RgfxObjId *handles,
 	                      uint64_t count);
 
@@ -780,8 +758,7 @@ public:
 
 	/// A dynamic library of library `library` (DYNAMIC_LIBRARY_CREATE): `status` is the
 	/// device's answer (RGFX_STATUS_OK where it made it), `posted` false where the ring had no
-	/// room. No message goes where the host makes no dynamic libraries
-	/// (carriesDynamicLibraries): `status` is then kRgfxNoAnswer.
+	/// room.
 	RgfxCreated createDynamicLibrary(RgfxObjId library);
 
 	/// A LIBRARY_LOOKUP of the library whose `slice_size` bytes have the content
@@ -1020,13 +997,9 @@ private:
 	EventShareFn m_eventShare = nullptr;
 	EventTakeFn m_eventTake = nullptr;
 	bool m_privateRenderState = false;
-	bool m_textureDidModifyData = false;
 	bool m_textureCreator = false;
 	bool m_asksManagedPlace = false;
-	bool m_bufferEscaped = false;
 	bool m_rateMaps = false;
-	bool m_functionPointers = false;
-	bool m_dynamicLibraries = false;
 	bool m_managedAtCopy = false;
 	bool m_pagesLater = false;
 	bool m_sharesPipelines = false;

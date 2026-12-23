@@ -1140,8 +1140,6 @@ void test_commit_behind_an_untaken_write_fails()
 	writer.setBatch(&RefusingKext::batch, 4096, 600ull * 1000000000);
 	RgfxIdSpace &ids = *new RgfxIdSpace();
 	RgfxSerializer &ser = *new RgfxSerializer(writer, ids);
-	ser.setCarriesTextureDidModifyData(true);
-	ser.setCarriesFunctionPointers(true);
 	TestRing &submit = *new TestRing(0x8000);
 	RgfxRingWriter &submitWriter =
 	    *new RgfxRingWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
@@ -3983,12 +3981,10 @@ void test_argument_encoder_members()
 			    return true;
 		    },
 		    nullptr);
-		ser.setCarriesFunctionPointers(true);
 		RgfxVisibleFunctionTable *table = [RgfxVisibleFunctionTable tableOfPipeline:0x21
 		                                                                      count:2
 		                                                                     device:nil
 		                                                                 serializer:&ser];
-		ser.setCarriesFunctionPointers(false);
 		ser.setAsker(nullptr, nullptr);
 		CHECK(table != nil);
 		std::memset(args.contents, 0x5c, 8);

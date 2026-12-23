@@ -729,18 +729,13 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 }
 
 // --- function pointers ---------------------------------------------------------------
-// Where the host makes them (RgfxSerializer::carriesFunctionPointers): the handle of a function
-// the kernel links and a table of the pipeline's, the host's (RgfxFunctionTable.h). Else nil,
-// logged, as before the host made any.
+// The handle of a function the kernel links and a table of the pipeline's, the host's
+// (RgfxFunctionTable.h).
 
 // One handle object for a function each time it is asked, as the AMD Radeon Pro 5300M answers
 // (measured: macOS 26.7.1, oracle_fnptr); nil, also kept, for a function the kernel does not link.
 - (id<MTLFunctionHandle>)functionHandleWithFunction:(id<MTLFunction>)function
 {
-	if (_serializer == nullptr || !_serializer->carriesFunctionPointers()) {
-		RGFX_UNSUPPORTED("function pointers");
-		return nil;
-	}
 	if (function == nil)
 		return nil;
 	std::lock_guard<std::mutex> hold(_handlesLock);
@@ -771,10 +766,6 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 - (id<MTLVisibleFunctionTable>)newVisibleFunctionTableWithDescriptor:
     (MTLVisibleFunctionTableDescriptor *)descriptor
 {
-	if (_serializer == nullptr || !_serializer->carriesFunctionPointers()) {
-		RGFX_UNSUPPORTED("function pointers");
-		return nil;
-	}
 	id<MTLDevice> device = self.device;
 	return RgfxCounted(device, [RgfxVisibleFunctionTable tableOfPipeline:_objId
 	                                                               count:descriptor.functionCount
@@ -793,16 +784,13 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 // The pipeline itself, with no error, whatever functions it is given, as the AMD 5300M's answers
 // (measured: macOS 26.7.1, tools/oracle/oracle_binfn.m: it then has no handle of an added function).
 // The Intel 630's makes another pipeline, which links them too: the Macs diverge, and the AMD's
-// answer makes nothing. Where the host makes no function pointers, nil and the unsupported error.
+// answer makes nothing.
 - (id<MTLComputePipelineState>)
     newComputePipelineStateWithAdditionalBinaryFunctions:(NSArray<id<MTLFunction>> *)functions
                                                    error:(__autoreleasing NSError **)error
 {
-	if (_serializer == nullptr || !_serializer->carriesFunctionPointers()) {
-		RGFX_UNSUPPORTED_ERROR(error, "binary functions, where the host makes no function pointers");
-		return nil;
-	}
 	(void)functions;
+	(void)error;
 	return self;
 }
 

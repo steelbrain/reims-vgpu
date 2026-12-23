@@ -251,7 +251,7 @@ functionHandleWithBinaryFunction: unsupported function pointers
 functionHandleWithFunction: partial function pointers, where the host makes none
 functionHandleWithName: metal raises an unrecognized selector, as the AMD 5300M's pipeline does, though it answers respondsToSelector: YES (measured: macOS 26.7.1, tools/oracle/oracle_fnptr.m)
 maxTotalThreadsPerThreadgroup implemented
-newComputePipelineStateWithAdditionalBinaryFunctions:error: partial binary functions, where the host makes no function pointers
+newComputePipelineStateWithAdditionalBinaryFunctions:error: implemented
 newComputePipelineStateWithBinaryFunctions:error: unsupported binary functions
 newIntersectionFunctionTableWithDescriptor: unsupported ray tracing
 newVisibleFunctionTableWithDescriptor: partial function pointers, where the host makes none

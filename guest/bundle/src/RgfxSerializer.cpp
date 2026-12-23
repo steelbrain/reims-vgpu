@@ -757,8 +757,6 @@ bool RgfxSerializer::bufferDidModifyRange(RgfxObjId buffer, uint64_t location, u
 bool RgfxSerializer::textureDidModifyData(RgfxObjId texture,
                                           const RgfxTextureDidModifyDataCause &cause)
 {
-	if (!m_textureDidModifyData)
-		return false;
 	RgfxModifiedTextureMessage msg = {};
 	msg.modified.obj_id = texture;
 	if (!m_textureCreator)
@@ -931,8 +929,6 @@ void RgfxSerializer::retryWaitingWrites(void *context)
 
 bool RgfxSerializer::bufferEscaped(RgfxObjId buffer, uint32_t kind)
 {
-	if (!m_bufferEscaped)
-		return false;
 	RgfxBufferEscaped msg = {};
 	msg.obj_id = buffer;
 	msg.kind = kind;
@@ -1510,8 +1506,6 @@ RgfxCreated RgfxSerializer::createDynamicLibrary(RgfxObjId library)
 {
 	RgfxCreated out = {};
 	out.status = kRgfxNoAnswer;
-	if (!m_dynamicLibraries)
-		return out;
 	out.obj_id = m_ids.allocObjId();
 	RgfxDynamicLibraryCreate m = {};
 	m.obj_id = out.obj_id;
@@ -1784,7 +1778,7 @@ RgfxCreated RgfxSerializer::createFunctionHandle(RgfxObjId pipeline,
 	RgfxCreated out = {};
 	*state = {};
 	out.status = kRgfxNoAnswer;
-	if (!m_functionPointers || m_ask == nullptr)
+	if (m_ask == nullptr)
 		return out;
 	out.obj_id = m_ids.allocObjId();
 	std::vector<uint8_t> tail;
@@ -1808,7 +1802,7 @@ RgfxCreated RgfxSerializer::createFunctionTable(RgfxObjId pipeline, uint64_t cou
 	RgfxCreated out = {};
 	*state = {};
 	out.status = kRgfxNoAnswer;
-	if (!m_functionPointers || m_ask == nullptr)
+	if (m_ask == nullptr)
 		return out;
 	out.obj_id = m_ids.allocObjId();
 	RgfxFunctionTableCreate msg = {};
@@ -1825,8 +1819,6 @@ RgfxCreated RgfxSerializer::createFunctionTable(RgfxObjId pipeline, uint64_t cou
 bool RgfxSerializer::setFunctionTable(RgfxObjId table, uint64_t first, const RgfxObjId *handles,
                                       uint64_t count)
 {
-	if (!m_functionPointers)
-		return false;
 	const uint64_t head = sizeof(RgfxFunctionTableSet);
 	const uint64_t room = m_control.dataSize() / 2;
 	const uint64_t run = room > head ? (room - head) / sizeof(RgfxObjId) : 0;

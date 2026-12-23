@@ -211,16 +211,13 @@ bool rgfxTexelsPastAllocation(uint64_t length, uint64_t offset, uint64_t bytesPe
 	return end > hostAllocation;
 }
 
-// Marks `buffer`, a no-copy buffer the escape note covers, as owing its note (RgfxEscapes), where
-// the device takes notes (RGFX_FEATURE_BUFFER_ESCAPED): one over the app's own pages
+// Marks `buffer`, a no-copy buffer the escape note covers, as owing its note (RgfxEscapes): one over the app's own pages
 // (BUFFER_OVER_PAGES), writable or of bit 24, and one over bytes already in a block of the
 // process's (BUFFER_OVER_HOST_MEMORY), Managed neither. A slab's buffer, placed in the slab's heap
 // (BUFFER_AT_OFFSET), is none. Before any other thread sees the buffer.
-void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options, RgfxSerializer *serializer)
+void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options)
 {
-	if (buffer != nil &&
-	    (options & MTLResourceStorageModeMask) != MTLResourceStorageModeManaged &&
-	    serializer->carriesBufferEscaped())
+	if (buffer != nil && (options & MTLResourceStorageModeMask) != MTLResourceStorageModeManaged)
 		__atomic_store_n(&buffer->_rgfxEscape, 1, __ATOMIC_RELAXED);
 }
 } // namespace
@@ -490,7 +487,7 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options, RgfxSeri
 		                                                      deallocator:done
 		                                                           device:device
 		                                                       serializer:serializer];
-		rgfxOwesEscapeNote(placed, options, serializer);
+		rgfxOwesEscapeNote(placed, options);
 		return placed;
 	}
 	bool writable = true;
@@ -713,7 +710,7 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options, RgfxSeri
 	buffer->_pagesRegion = region;
 	buffer->_pagesBlock = at;
 	buffer->_overPagesItself = !managed;
-	rgfxOwesEscapeNote(buffer, options, serializer);
+	rgfxOwesEscapeNote(buffer, options);
 	return buffer;
 }
 

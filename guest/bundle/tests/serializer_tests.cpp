@@ -1332,7 +1332,7 @@ void test_creates_with_no_address_post_nothing()
 // kext did not take TEXTURE_CREATOR: so a host that offers no such bit (one built before it)
 // reads every such message the bundle sends as it always did, the texture's id after the header,
 // and the cause the caller gives goes nowhere. Where the kext took it, the cause follows at byte
-// 24 (RgfxModifiedTextureMessage). Where the host does not carry the message, nothing is posted.
+// 24 (RgfxModifiedTextureMessage).
 void test_texture_did_modify_data_names_its_cause_only_where_taken()
 {
 	TestRing ring(0x8000);
@@ -1346,10 +1346,6 @@ void test_texture_did_modify_data_names_its_cause_only_where_taken()
 	RgfxMsgHeader h = {};
 	std::vector<uint8_t> bytes;
 
-	CHECK(!ser.textureDidModifyData(0x41, cause));
-	CHECK(!ring.next(&h, &bytes));
-
-	ser.setCarriesTextureDidModifyData(true);
 	CHECK(ser.textureDidModifyData(0x41, cause));
 	auto plain = expectMessage<RgfxTextureDidModifyData>(ring, RGFX_CMD_TEXTURE_DID_MODIFY_DATA);
 	CHECK(plain.header.size == RGFX_TEXTURE_DID_MODIFY_DATA_CAUSE_OFFSET && plain.obj_id == 0x41);
@@ -4233,10 +4229,6 @@ void test_held_creates()
 		return RgfxObjId{0x7a};
 	});
 	log.calls.clear();
-	CHECK(!ser.carriesBufferEscaped() &&
-	      !ser.bufferEscaped(0x7c, RGFX_BUFFER_ESCAPED_GPU_ADDRESS));
-	CHECK(log.calls.empty() && ser.postHeldCreates() && log.calls.empty());
-	ser.setCarriesBufferEscaped(true);
 	heldAlone("escape note", RGFX_CMD_BUFFER_ESCAPED, [&] {
 		CHECK(ser.bufferEscaped(0x7c, RGFX_BUFFER_ESCAPED_RESIDENCY_SET));
 		return RgfxObjId{0x7c};
@@ -4285,7 +4277,6 @@ void test_held_creates()
 	RgfxCreated pv = pser.createTextureView(view);
 	CHECK(pt.posted && pt.seqno != 0 && pv.posted && pv.seqno != 0);
 	CHECK(pser.bufferDidModifyRange(0x7a, 0, 16));
-	pser.setCarriesBufferEscaped(true);
 	CHECK(pser.bufferEscaped(0x7c, RGFX_BUFFER_ESCAPED_GPU_ADDRESS));
 	CHECK(plain.calls.size() == 4 && !plain.calls[0].batch && !plain.calls[1].batch &&
 	      !plain.calls[2].batch && !plain.calls[3].batch);
@@ -4598,8 +4589,7 @@ void test_keyed_library_messages()
 	CHECK(std::memcmp(chunk.key, key, 32) == 0);
 }
 
-// Dynamic libraries: none is asked for until the host takes RGFX_FEATURE_DYNAMIC_LIBRARIES;
-// then DYNAMIC_LIBRARY_CREATE names the library and hands back the host's answer, and a compute
+// Dynamic libraries: DYNAMIC_LIBRARY_CREATE names the library and hands back the host's answer, and a compute
 // create that links dynamic libraries ends with their run, each loaded one's install name in the
 // tail before it.
 void test_dynamic_library_messages()
@@ -4609,10 +4599,6 @@ void test_dynamic_library_messages()
 	RgfxIdSpace ids;
 	RgfxSerializer ser(writer, ids);
 	log.answer = RGFX_STATUS_OK;
-	RgfxCreated none = ser.createDynamicLibrary(0x21);
-	CHECK(!none.posted && none.status == kRgfxNoAnswer && log.messages.empty());
-
-	ser.setCarriesDynamicLibraries(true);
 	RgfxCreated made = ser.createDynamicLibrary(0x21);
 	CHECK(made.posted && made.status == RGFX_STATUS_OK && made.obj_id != 0);
 	CHECK(log.messages.size() == 1);
@@ -5079,14 +5065,8 @@ void test_function_pointer_messages()
 	fn.specialized_name = "add1_7";
 	RgfxFunctionPointerState state = {};
 	const RgfxObjId handles[3] = {0x31, 0, 0x32};
-	CHECK(ser.createFunctionHandle(0x44, fn, &state).status == kRgfxNoAnswer);
-	CHECK(ser.createFunctionTable(0x44, 3, &state).status == kRgfxNoAnswer);
-	CHECK(!ser.setFunctionTable(0x66, 0, handles, 3) && asker.calls == 0);
 	RgfxMsgHeader h = {};
 	std::vector<uint8_t> bytes;
-	CHECK(!ring.next(&h, &bytes));
-
-	ser.setCarriesFunctionPointers(true);
 	RgfxCreated handle = ser.createFunctionHandle(0x44, fn, &state);
 	CHECK(handle.posted && handle.status == RGFX_STATUS_OK && asker.calls == 1);
 	CHECK(handle.obj_id >> RGFX_CONTEXT_OBJ_ID_SHIFT == 3 && handle.seqno == 12);
@@ -6368,7 +6348,6 @@ void test_refused_writes_wait_in_order()
 	RgfxRingWriter writer(&WriteRoute::forward, &route, 0x4000);
 	RgfxIdSpace ids;
 	RgfxSerializer ser(writer, ids);
-	ser.setCarriesFunctionPointers(true);
 	route.setRefuse(true);
 	CHECK(!ser.setSharedEventValue(0x51, 5));
 	CHECK(!ser.setSharedEventValue(0x51, 3));
@@ -6494,7 +6473,6 @@ void test_waiting_writes_past_the_caps_are_lost()
 		RgfxRingWriter writer(&WriteRoute::forward, &route, 0x4000);
 		RgfxIdSpace ids;
 		RgfxSerializer ser(writer, ids);
-		ser.setCarriesFunctionPointers(true);
 		route.setRefuse(true);
 		const uint64_t count = RgfxSerializer::kMaxWaitingWriteBytes / sizeof(RgfxObjId) + 4096;
 		std::vector<RgfxObjId> handles(count, 0x55);

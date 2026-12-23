@@ -687,16 +687,10 @@ static NSError *rgfxNotDynamicError()
 // The dynamic library of `library`: nil and the x86 Macs' error for a library that is not one of
 // ours of type dynamic (nil among them, which no measurement covers), or nil and an error naming
 // the host's refusal of it (a library whose code reads a function constant, which Metal refuses
-// too; its words on an x86 Mac are not measured). Where the host makes no dynamic libraries, nil
-// and the unsupported error.
+// too; its words on an x86 Mac are not measured).
 - (id<MTLDynamicLibrary>)newDynamicLibrary:(id<MTLLibrary>)library error:(NSError **)error
 {
 	RgfxSerializer *ser = [self serializer];
-	if (ser == nullptr || !ser->carriesDynamicLibraries()) {
-		RGFX_UNSUPPORTED_ERROR_IN(error, "dynamic libraries", MTLDynamicLibraryDomain,
-		                          MTLDynamicLibraryErrorUnsupported);
-		return nil;
-	}
 	if (![(id)library isKindOfClass:[RgfxLibrary class]] ||
 	    library.type != MTLLibraryTypeDynamic) {
 		if (error)
@@ -736,12 +730,6 @@ static NSError *rgfxNotDynamicError()
 // Mac's serializeToURL: writes, is read as no .metallib: its AIR slice is not looked for.
 - (id<MTLDynamicLibrary>)newDynamicLibraryWithURL:(NSURL *)url error:(NSError **)error
 {
-	RgfxSerializer *ser = [self serializer];
-	if (ser == nullptr || !ser->carriesDynamicLibraries()) {
-		RGFX_UNSUPPORTED_ERROR_IN(error, "dynamic libraries", MTLDynamicLibraryDomain,
-		                          MTLDynamicLibraryErrorUnsupported);
-		return nil;
-	}
 	if (url == nil) {
 		if (error)
 			*error = [NSError

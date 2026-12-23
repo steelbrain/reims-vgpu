@@ -2281,14 +2281,9 @@ void test_tiled_texture_over_backing()
 	[levels getBytes:out bytesPerRow:12 fromRegion:MTLRegionMake2D(0, 0, 3, 2) mipmapLevel:0];
 	CHECK(std::memcmp(&out[0], &memory[tileOffset], 12) == 0);
 	CHECK(std::memcmp(&out[12], &memory[tileOffset + pitch], 12) == 0);
-	// Its didModifyData tells the host where the host carries the message
-	// (TEXTURE_DID_MODIFY_DATA), so the host's copy of the bytes takes them again at its next use,
-	// as Metal's does (dgpu-oracle.md, Q11); where the host does not carry it it posts nothing, and
-	// so does the didModifyData of the one of one level, which reads the Shared buffer's bytes in
-	// place.
-	[(id<RgfxMetalTextureInternals>)levels didModifyData];
-	CHECK(ringEmpty(fx.ring));
-	fx.ser.setCarriesTextureDidModifyData(true);
+	// Its didModifyData tells the host (TEXTURE_DID_MODIFY_DATA), so the host's copy of the bytes
+	// takes them again at its next use, as Metal's does (dgpu-oracle.md, Q11); the didModifyData of
+	// the one of one level, which reads the Shared buffer's bytes in place, posts nothing.
 	[(id<RgfxMetalTextureInternals>)levels didModifyData];
 	CHECK(expectMessage<RgfxTextureDidModifyData>(fx.ring, RGFX_CMD_TEXTURE_DID_MODIFY_DATA)
 	          .obj_id == [(RgfxTexture *)levels rgfxObjId]);
@@ -2303,9 +2298,6 @@ void test_tiled_texture_over_backing()
 	          .obj_id == [(RgfxTexture *)levels rgfxObjId]);
 	CHECK(ringEmpty(fx.ring));
 	[tex replaceRegion:MTLRegionMake2D(1, 1, 2, 1) mipmapLevel:0 withBytes:in bytesPerRow:8];
-	CHECK(ringEmpty(fx.ring));
-	fx.ser.setCarriesTextureDidModifyData(false);
-	[levels replaceRegion:MTLRegionMake2D(0, 0, 2, 1) mipmapLevel:0 withBytes:in bytesPerRow:8];
 	CHECK(ringEmpty(fx.ring));
 	desc.mipmapLevelCount = 1;
 	// So does a type other than 2D, which the AMD and the Intel GPU make and the host does not
@@ -2400,7 +2392,6 @@ void test_tiled_texture_over_backing()
 void test_texture_over_buffer_names_its_creator()
 {
 	Fixture fx;
-	fx.ser.setCarriesTextureDidModifyData(true);
 	fx.ser.setCarriesTextureCreator(true);
 	auto created = [&](uint32_t creator, uint16_t asked, uint16_t flags) {
 		auto m = expectMessage<RgfxCreatorTextureMessage>(fx.ring, RGFX_CMD_TEXTURE_FROM_BUFFER);
@@ -2489,12 +2480,6 @@ void test_texture_over_buffer_names_its_creator()
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 	desc.storageMode = MTLStorageModeManaged;
 #pragma clang diagnostic pop
-	// Where the host does not carry TEXTURE_DID_MODIFY_DATA, neither tells it.
-	fx.ser.setCarriesTextureDidModifyData(false);
-	[(id<RgfxMetalTextureInternals>)one didModifyData];
-	[one replaceRegion:MTLRegionMake2D(1, 1, 2, 1) mipmapLevel:0 withBytes:in bytesPerRow:8];
-	CHECK(ringEmpty(fx.ring));
-	fx.ser.setCarriesTextureDidModifyData(true);
 
 	// A mipmapped one tells the host as without the record, now with the cause.
 	desc.mipmapLevelCount = 2;
@@ -7230,10 +7215,10 @@ void test_metallib_linkage()
 	CHECK(!rgfxReadMetallibLinkage(bytes.data(), 0x20, linkage));
 }
 
-// A dynamic library is made only where the host makes them, of the library a
-// DYNAMIC_LIBRARY_CREATE names, nil where the host refuses it; it answers its library's install
-// name and, as airData, its library's bytes, and writes them to a file URL in a directory that is
-// there, and nothing to any other URL, with Metal's "Invalid URL".
+// A dynamic library is made of the library a DYNAMIC_LIBRARY_CREATE names, nil where the host
+// refuses it; it answers its library's install name and, as airData, its library's bytes, and
+// writes them to a file URL in a directory that is there, and nothing to any other URL, with
+// Metal's "Invalid URL".
 void test_dynamic_library_routing()
 {
 	Answering &a = *new Answering();
@@ -7242,12 +7227,6 @@ void test_dynamic_library_routing()
 	CHECK(lib.type == MTLLibraryTypeDynamic);
 	CHECK([lib.installName isEqualToString:@"@executable_path/liba.metallib"]);
 	uint32_t status = 0;
-	const size_t before = a.messages.size();
-	CHECK([RgfxDynamicLibrary dynamicLibraryOfLibrary:lib device:nil serializer:&a.ser
-	                                           status:&status] == nil);
-	CHECK(status == kRgfxNoAnswer && a.messages.size() == before);
-
-	a.ser.setCarriesDynamicLibraries(true);
 	RgfxDynamicLibrary *dylib = [RgfxDynamicLibrary dynamicLibraryOfLibrary:lib
 	                                                                 device:nil
 	                                                             serializer:&a.ser
@@ -7380,7 +7359,6 @@ void test_dynamic_library_routing()
 void test_dynamic_library_spi()
 {
 	Answering &a = *new Answering();
-	a.ser.setCarriesDynamicLibraries(true);
 	const std::vector<uint8_t> bytes = linkedMetallib("@executable_path/liba.metallib", {});
 	uint32_t status = 0;
 	RgfxDynamicLibrary *made = [RgfxDynamicLibrary dynamicLibraryOfLibrary:linkedLibrary(a.ser, bytes)
@@ -7449,7 +7427,6 @@ void test_dynamic_library_spi()
 void test_compute_pipeline_libraries()
 {
 	Answering &a = *new Answering();
-	a.ser.setCarriesDynamicLibraries(true);
 	const std::vector<uint8_t> kernelBytes = {9, 9, 9};
 	uint32_t status = 0;
 	RgfxLibrary *kernelLib = [RgfxLibrary libraryWithData:kernelBytes.data()
@@ -19550,13 +19527,11 @@ void test_no_copy_buffer_over_remapped_memory_takes_its_own_block()
 // a texture's or view's gpuResourceID, or it or such a texture joining a residency set. A
 // texture's or view's act names the buffer, and threads racing to the first act post one note.
 // No act of a buffer the note does not cover posts one (a device buffer, a no-copy one over
-// Managed bytes, whether over the region or in a slab's copy), nor of one made where the device
-// takes no note (RGFX_FEATURE_BUFFER_ESCAPED).
+// Managed bytes, whether over the region or in a slab's copy).
 void test_no_copy_buffer_escape_notes()
 {
 	@autoreleasepool {
 	Fixture fx;
-	fx.ser.setCarriesBufferEscaped(true);
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x200000, 0xff);
 	RgfxRegion region(mem.data(), mem.size());
 	BlockLog blocks;
@@ -19741,15 +19716,6 @@ void test_no_copy_buffer_escape_notes()
 		CHECK(ringEmpty(fx.ring));
 	}
 
-	// Made where the device takes no note: none, ever.
-	fx.ser.setCarriesBufferEscaped(false);
-	RgfxBuffer *quiet = noCopy(bytes + 0x18000, 0x2000, shared);
-	(void)quiet.gpuAddress;
-	CHECK(ringEmpty(fx.ring));
-	fx.ser.setCarriesBufferEscaped(true);
-	(void)quiet.gpuAddress;
-	[enc setBuffer:quiet offset:0 atIndex:0];
-	CHECK(ringEmpty(fx.ring));
 	drainRing(fx.ring);
 	}
 	vm_deallocate(mach_task_self(), app, 0x40000);
@@ -20305,7 +20271,7 @@ struct FunctionPointerDevice {
 	}
 };
 
-// A compute pipeline's handles and tables are the host's, where the host makes them: a handle of
+// A compute pipeline's handles and tables are the host's: a handle of
 // a function asks the host once and is the same object each time after; a function the kernel
 // does not link (the host's not found) is nil, asked once too. A table answers the host's
 // resource id, size and options; its sets go on the ring (FUNCTION_TABLE_SET), a nil handle as
@@ -20313,8 +20279,7 @@ struct FunctionPointerDevice {
 // functionHandleWithName: raise an unrecognized selector, as the AMD 5300M's do, but on an Apple GPU
 // a handle's gpuResourceID is 0, as the M3 Max's. A table stays NonVolatile whatever purgeable
 // state it is told, as the M3 Max's and the Intel 630's do. More binary functions answer the
-// pipeline itself, as the AMD 5300M's does. Where the host makes none, each is nil and asks
-// nothing.
+// pipeline itself, as the AMD 5300M's does.
 void test_function_pointers()
 {
 	Fixture fx;
@@ -20344,12 +20309,6 @@ void test_function_pointers()
 	(void)nextMessage(fx.ring, RGFX_CMD_COMPUTE_PIPELINE_CREATE);
 	MTLVisibleFunctionTableDescriptor *td = [MTLVisibleFunctionTableDescriptor new];
 	td.functionCount = 3;
-	CHECK([cs functionHandleWithFunction:add1] == nil);
-	CHECK([cs newVisibleFunctionTableWithDescriptor:td] == nil && device.calls == 0);
-	CHECK([cs newComputePipelineStateWithAdditionalBinaryFunctions:@[ neg ] error:&err] == nil &&
-	      err.code == RgfxMetalErrorUnsupported);
-
-	fx.ser.setCarriesFunctionPointers(true);
 	// More binary functions answer the pipeline itself and ask the host nothing, as the AMD
 	// 5300M's pipeline answers (oracle_binfn, macOS 26.7.1).
 	err = nil;

@@ -42,7 +42,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// The dynamic library of `library`, a library of type dynamic, through `serializer` (which picks
 /// the objId); `*status` is the host's answer (RGFX_STATUS_OK where it made it; kRgfxNoAnswer
-/// where none came back or the host makes no dynamic libraries). Nil but where the host made it.
+/// where none came back). Nil but where the host made it.
 /// `device` is the owning shell (nil in a unit test).
 + (nullable instancetype)dynamicLibraryOfLibrary:(RgfxLibrary *)library
                                           device:(nullable id<MTLDevice>)device
