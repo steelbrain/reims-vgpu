@@ -6857,7 +6857,7 @@ mod tests {
         let none = || Imports {
             pages: Default::default(),
             surfaces: Default::default(),
-            lost_surfaces: 0,
+            lost_surfaces: Default::default(),
             own: Default::default(),
             ranges: Vec::new(),
         };

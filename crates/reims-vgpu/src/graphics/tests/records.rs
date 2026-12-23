@@ -1049,6 +1049,70 @@ fn a_view_of_a_destroyed_texture_refuses_the_save() {
     assert!(why.contains("2 GPU object(s) (2 texture)"), "{why}");
 }
 
+/// What a suspend is refused by before it stops the guest is no object the guest made, or let go
+/// of, as the device looked: a heap is let pass with the buffer and the texture in it, whose block
+/// the app took once the blocks were read and before the objects were, and so it is where the app
+/// gives all of it back before the second reading. What no load makes again is refused beside it,
+/// alone, and one reading of a stopped device is the last word
+#[test]
+fn an_app_s_block_taken_as_a_suspend_is_asked_refuses_nothing() {
+    let (heap, buffer, texture) = (obj(1, 20), obj(1, 21), obj(1, 22));
+    let resource = |n| n + 7 * RGFX_RESOURCE_ID_CHUNK;
+    // The check's answer and how many times it read the blocks, the app at work after the first.
+    let asked = |vm: &mut Machine, quiesced: bool, gives_back: bool| {
+        let control = Arc::clone(&vm.device.control);
+        let (mut reads, mut block) = (0, 0);
+        let answer = GraphicsDevice::refuse_held_in(&control, quiesced, || {
+            reads += 1;
+            if reads == 2 && gives_back {
+                for object in [texture, buffer, heap] {
+                    vm.send(object_destroy(object));
+                }
+                let given = vm.answered(private_give(1, block, 0x1_0000));
+                assert_eq!(given, RGFX_STATUS_OK);
+            }
+            let ranges = vm.device.block_ranges(&control);
+            if reads == 1 {
+                block = vm.block(1, 0xa5);
+                vm.send(placement_heap_at(heap, block));
+                vm.send(buffer_in_heap(buffer, heap, 0x2000));
+                vm.send(texture_in_heap(texture, resource(1), heap));
+                vm.settled(1);
+            }
+            ranges
+        });
+        (answer.map_err(|refused| refused.why().to_owned()), reads)
+    };
+    let machine = || {
+        let mut vm = Machine::booted();
+        vm.send(resource_id_chunk(1, 7));
+        vm.settled(1);
+        vm
+    };
+
+    let mut vm = machine();
+    assert_eq!(asked(&mut vm, false, false), (Ok(()), 2));
+    assert_eq!(vm.device.decoder_object_count(), 3);
+    vm.resumed();
+    let mut vm = machine();
+    assert_eq!(asked(&mut vm, false, true), (Ok(()), 2));
+    assert_eq!(vm.device.decoder_object_count(), 0);
+
+    let (stopped, reads) = asked(&mut machine(), true, false);
+    let why = stopped.unwrap_err();
+    assert!(why.contains("1 Private heap"), "{why}");
+    assert_eq!(reads, 1);
+
+    let mut vm = machine();
+    let (parent, view) = (obj(1, 10), obj(1, 11));
+    vm.send(texture_create(parent, resource(2)));
+    vm.send(texture_view(view, resource(3), parent));
+    vm.send(object_destroy(parent));
+    vm.settled(1);
+    let why = asked(&mut vm, false, false).0.unwrap_err();
+    assert!(why.contains("1 GPU object(s) (1 texture)"), "{why}");
+}
+
 /// A `Managed` buffer of 0x1000 bytes over those of the Shared buffer `cpu`, at `gpu_address`.
 pub(super) fn managed_buffer(obj_id: u64, cpu: u64, gpu_address: u64) -> Vec<u8> {
     let mut create = RgfxManagedBufferCreate::default();

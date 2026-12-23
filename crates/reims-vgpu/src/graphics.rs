@@ -2552,14 +2552,39 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// IOSurface's block with no device cache a load gives it again
     /// (`decode::surface_cache::saved`), ahead of the blocks' refusals.
     fn refuse_held(&self, control: &GraphicsControl<P>, quiesced: bool) -> Result<(), Refused> {
+        Self::refuse_held_in(control, quiesced, || self.block_ranges(control))
+    }
+
+    /// [`Self::refuse_held`], `ranges` reading [`Self::block_ranges`].
+    ///
+    /// Of a device not quiesced the guest goes on: an app takes a block and makes a heap in it
+    /// after the blocks were read and before the objects are, and the heap looks lost. So what
+    /// the first reading refuses is read once more, blocks and objects, and only what both refuse
+    /// is refused: what the first met was made before the second read its block, and what came
+    /// since the first is not its to refuse. A quiesced device is read once.
+    fn refuse_held_in(
+        control: &GraphicsControl<P>,
+        quiesced: bool,
+        mut ranges: impl FnMut() -> Vec<(u64, u64)>,
+    ) -> Result<(), Refused> {
         let decoder = control.decoder();
-        let imports = decoder.imports(self.block_ranges(control));
-        let census = decoder.unmade_again(&imports);
+        let mut read = || {
+            let imports = decoder.imports(ranges());
+            let unmade = decoder.unmade_again(&imports);
+            (unmade, imports.pages.lost, imports.lost_surfaces)
+        };
+        let (mut unmade, mut lost, mut surfaces) = read();
+        if !quiesced && (unmade.objects() > 0 || lost > 0 || !surfaces.is_empty()) {
+            let (later, lost_later, surfaces_later) = read();
+            unmade = unmade.still(later);
+            lost = lost.min(lost_later);
+            surfaces.retain(|block| surfaces_later.contains(block));
+        }
+        let (census, surfaces) = (unmade.census(), surfaces.len());
         // One a lane is making is made once the device is quiesced; one whose bytes are still
         // coming is not.
         let library = quiesced && decoder.library_under_way();
         let objects = census.objects();
-        let (lost, surfaces) = (imports.pages.lost, imports.lost_surfaces);
         if objects == 0 && lost == 0 && surfaces == 0 && !library {
             return Ok(());
         }

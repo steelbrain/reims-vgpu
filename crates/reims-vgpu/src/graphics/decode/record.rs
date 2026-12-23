@@ -486,6 +486,32 @@ fn again<P: Platform>(entry: &Entry<P>, imports: &Imports) -> Again {
     }
 }
 
+/// The live objects one walk of the guest's finds that no load makes again
+/// ([`GraphicsDecoder::unmade_again`]), each by its id and its record's number, which tells it
+/// from another object given the id since.
+#[derive(Debug, Default)]
+pub(crate) struct Unmade(BTreeMap<(u64, Option<u64>), Census>);
+
+impl Unmade {
+    /// Those `later`, a walk after this one, found too, as it counted them.
+    pub(crate) fn still(&self, mut later: Unmade) -> Unmade {
+        later.0.retain(|object, _| self.0.contains_key(object));
+        later
+    }
+
+    /// How many there are.
+    pub(crate) fn objects(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Them by kind, for a refused save's line.
+    pub(crate) fn census(self) -> Census {
+        let mut census = Census::default();
+        self.0.into_values().for_each(|one| census.merge(one));
+        census
+    }
+}
+
 /// A live texture whose contents a save asks for: what it is, the object, and what its own take,
 /// or `None` where it holds nothing.
 pub(crate) type TextureHeld<P> = (Holds, <P as Platform>::Texture, Option<ContentsInfo>);
@@ -615,26 +641,30 @@ impl<P: Platform> GraphicsDecoder<P> {
         })
     }
 
-    /// The guest's live objects no load of this build makes again, by kind, with `imports` the
-    /// memory it takes again at its addresses ([`again`]).
-    pub(crate) fn unmade_again(&self, imports: &Imports) -> Census {
-        let mut census = Census::default();
+    /// The guest's live objects no load of this build makes again, with `imports` the memory it
+    /// takes again at its addresses ([`again`]).
+    pub(crate) fn unmade_again(&self, imports: &Imports) -> Unmade {
+        let mut unmade = Unmade::default();
         // The live objects made again, by their records' numbers, and the textures whose own
         // answer waits for theirs.
         let mut made = HashSet::new();
         let mut with = BTreeMap::new();
         for context in self.contexts_in_order() {
-            context.for_each_live(|_, entry| match (again(entry, imports), &entry.record) {
-                (Again::With, Some(record)) => {
+            context.for_each_live(|id, entry| {
+                let number = entry.record.as_ref().map(|r| r.number);
+                let one = |why| {
                     let mut one = Census::default();
                     one.add(entry);
-                    one.why("over an object that is not made again");
-                    with.insert(record.number, (Arc::clone(record), one));
-                }
-                (Again::Yes, record) => made.extend(record.as_ref().map(|r| r.number)),
-                _ => {
-                    census.add(entry);
-                    census.why(why_not(entry, imports));
+                    one.why(why);
+                    ((id, number), one)
+                };
+                match (again(entry, imports), &entry.record) {
+                    (Again::With, Some(record)) => {
+                        let one = one("over an object that is not made again");
+                        with.insert(record.number, (Arc::clone(record), one));
+                    }
+                    (Again::Yes, _) => made.extend(number),
+                    _ => unmade.0.extend([one(why_not(entry, imports))]),
                 }
             });
         }
@@ -643,10 +673,10 @@ impl<P: Platform> GraphicsDecoder<P> {
             if record.parents.iter().all(|p| made.contains(&p.number)) {
                 made.insert(number);
             } else {
-                census.merge(one);
+                unmade.0.extend([one]);
             }
         }
-        census
+        unmade
     }
 
     /// The cached IOSurface block `pages` names was answered `OK`, its runs `runs`: what a load

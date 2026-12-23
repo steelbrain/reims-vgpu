@@ -26,7 +26,7 @@
 //! An IOSurface's pages take no such import: the guest is told no GPU address in them, and its
 //! block's device cache is given again beside the objects (`super::surface_cache::saved`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use reims_vgpu_graphics::wire::RGFX_SURFACE_PAGES_ASK_CACHE;
 use reims_vgpu_vulkan::core::platform::Platform;
@@ -45,8 +45,8 @@ pub(crate) struct Imports {
     pub(crate) pages: SavedPages,
     /// The IOSurface blocks, each with its device cache.
     pub(crate) surfaces: SavedSurfaces,
-    /// How many IOSurface blocks have pages and no device cache a load gives them again.
-    pub(crate) lost_surfaces: usize,
+    /// The IOSurface blocks that have pages and no device cache a load gives them again.
+    pub(crate) lost_surfaces: BTreeSet<u64>,
     /// The imports the guest's creates made of their own, by their records' numbers.
     pub(super) own: BTreeMap<u64, ImportCapture>,
     /// The GPU ranges, each its first address and length, of all of it and of the blocks: where an
@@ -79,9 +79,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         };
         let mut surfaces = self.surface_caches.saved();
         surfaces.blocks.extend(asks);
-        let lost_surfaces = (named.iter())
-            .filter(|&block| !surfaces.since.contains_key(block))
-            .count();
+        let lost_surfaces = (named.into_iter())
+            .filter(|block| !surfaces.since.contains_key(block))
+            .collect();
         let views: Vec<(u64, u64)> = (pages.blocks.iter())
             .filter_map(|block| block.view.as_ref())
             .map(|view| (view.import.gpu_address, view.import.len))
