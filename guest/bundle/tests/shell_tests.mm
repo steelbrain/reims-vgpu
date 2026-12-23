@@ -22157,6 +22157,44 @@ void test_iosurface_planes()
 		CHECK(other != nil);
 		auto fifth = expectMessage<RgfxSurfaceTextureMessage>(fx.ring, RGFX_CMD_TEXTURE_FROM_IOSURFACE);
 		CHECK(fifth.facts.ycbcr_matrix == RGFX_YCBCR_MATRIX_OTHER);
+		// Every value as Metal reads it (ycbcrMatrix's doc): each number's name, CoreVideo's
+		// names, texts no one names, and values that are no text.
+		auto sent = [&](id value) {
+			uint32_t code = ~0u;
+			@autoreleasepool {
+				IOSurfaceSetValue(surface, CFSTR("IOSurfaceYCbCrMatrix"), (__bridge CFTypeRef)value);
+				CHECK(inside(MTLPixelFormatR16Unorm, 32, 16, 32, 32, 0) != nil);
+				code = expectMessage<RgfxSurfaceTextureMessage>(fx.ring, RGFX_CMD_TEXTURE_FROM_IOSURFACE)
+				           .facts.ycbcr_matrix;
+			}
+			drainRing(fx.ring); // the texture's destroy
+			return code;
+		};
+		for (int n = 0; n < 256; n++) {
+			const uint32_t want = n == 1 || n == 7     ? RGFX_YCBCR_MATRIX_ITU_R_709_2
+			                      : n == 9             ? RGFX_YCBCR_MATRIX_ITU_R_2020
+			                      : n == 11            ? RGFX_YCBCR_MATRIX_DCI_P3
+			                      : n == 12            ? RGFX_YCBCR_MATRIX_P3_D65
+			                      : n == 250           ? RGFX_YCBCR_MATRIX_OTHER
+			                                           : RGFX_YCBCR_MATRIX_ITU_R_601_4;
+			CHECK(sent([NSString stringWithFormat:@"YCbCrMatrix#%d", n]) == want);
+		}
+		CHECK(sent(@"ITU_R_601_4") == RGFX_YCBCR_MATRIX_ITU_R_601_4);
+		CHECK(sent(@"ITU_R_709_2") == RGFX_YCBCR_MATRIX_ITU_R_709_2);
+		CHECK(sent(@"ITU_R_2020") == RGFX_YCBCR_MATRIX_ITU_R_2020);
+		CHECK(sent(@"SMPTE_240M_1995") == RGFX_YCBCR_MATRIX_SMPTE_240M_1995);
+		CHECK(sent(@"DCI_P3") == RGFX_YCBCR_MATRIX_DCI_P3);
+		CHECK(sent(@"P3_D65") == RGFX_YCBCR_MATRIX_P3_D65);
+		// The number is the text's from its start, of which Metal takes the low byte.
+		for (NSString *text in @[@"YCbCrMatrix#265", @"YCbCrMatrix#65545", @"YCbCrMatrix#09", @"YCbCrMatrix# 9",
+		                         @"YCbCrMatrix#9x", @"YCbCrMatrix#+9"])
+			CHECK(sent(text) == RGFX_YCBCR_MATRIX_ITU_R_2020);
+		CHECK(sent(@"YCbCrMatrix#257") == RGFX_YCBCR_MATRIX_ITU_R_709_2);
+		CHECK(sent(@"YCbCrMatrix#0250") == RGFX_YCBCR_MATRIX_OTHER);
+		for (id value in @[@"YCbCrMatrix#256", @"YCbCrMatrix#-1", @"YCbCrMatrix#", @"YCbCrMatrix", @"yCbCrMatrix#9",
+		                   @"ITU_R_2100_ICtCp", @"IPT", @"IPT_C2", @"Identity", @"", @"itu_r_709_2", @"ITU_R_709_2 ",
+		                   @"\u00e9", @1, @9, @250, [NSData dataWithBytes:"9" length:1]])
+			CHECK(sent(value) == RGFX_YCBCR_MATRIX_ITU_R_601_4);
 		const uint8_t before = block[16 * kPitch + 32 * 2];
 		const uint16_t sample = 0xbeef;
 		[tile replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:&sample bytesPerRow:2];

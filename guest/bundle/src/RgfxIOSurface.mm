@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <dispatch/dispatch.h>
 #include <map>
@@ -301,6 +302,17 @@ void logNoTexture(IOSurfaceRef surface, const char *cause, const std::string &de
 /// with IOSurfaceCopyAllValues, for each of CoreVideo's six matrix constants). Read from the
 /// surface itself: a CVPixelBuffer made over the surface reads it back too, but holds the
 /// surface in use (IOSurfaceIsInUse, a use count of 1) while it lives, which Metal does not.
+///
+/// Metal reads the value as a number of H.273's: the one CoreVideo gives the name, or the one
+/// after "YCbCrMatrix#", CoreVideo's name for a number it has none for, of which it takes the low
+/// byte. 1 and 7 are BT.709's matrix, 9 is BT.2020's, 11 and 12 are P3's, 250 is a matrix of
+/// its own, and every other number, a text that names none and a value that is no text are
+/// BT.601's. Measured on an Apple M3 Max under macOS 27.0.1, for "YCbCrMatrix#0" to
+/// "YCbCrMatrix#255" and 28 other values: every texel of formats 500, 503 and 505, in video and
+/// full range, by a read, a nearest sample and a linear one between texels, was bit for bit the
+/// one with the matrix answered here (64 x 64 random codes, two patterns), but for 250's, which
+/// no other value gave. On an M4 Pro under macOS 27.2.1, #5 and #50 read as ITU_R_601_4 and #250
+/// did not.
 uint32_t ycbcrMatrix(IOSurfaceRef s)
 {
 	CFTypeRef value = IOSurfaceCopyValue(s, CFSTR("IOSurfaceYCbCrMatrix"));
@@ -310,27 +322,46 @@ uint32_t ycbcrMatrix(IOSurfaceRef s)
 	static const struct {
 		CFStringRef name;
 		uint32_t code;
-	} kMatrices[] = {
-	    {CFSTR("ITU_R_601_4"), RGFX_YCBCR_MATRIX_ITU_R_601_4},
-	    // CoreVideo's name for H.273 matrix 5 (BT.470BG), whose coefficients match 6
-	    // (BT.601). On an M4 Pro under macOS 27.2.1, Metal read every texel of 500, 503
-	    // and 505 in both ranges as with ITU_R_601_4 (32 x 16, three runs each).
-	    {CFSTR("YCbCrMatrix#5"), RGFX_YCBCR_MATRIX_ITU_R_601_4},
-	    // On an M4 Pro under macOS 27.2.1, Metal reads 500, 503 and 505 with #50
-	    // exactly as with ITU_R_601_4 in both ranges (64 x 16, three patterns).
-	    // This does not hold for every numeric name. #250 gives different texels.
-	    {CFSTR("YCbCrMatrix#50"), RGFX_YCBCR_MATRIX_ITU_R_601_4},
+	} kNamed[] = {
 	    {CFSTR("ITU_R_709_2"), RGFX_YCBCR_MATRIX_ITU_R_709_2},
 	    {CFSTR("ITU_R_2020"), RGFX_YCBCR_MATRIX_ITU_R_2020},
+	    // Metal reads it as ITU_R_709_2; the host has its name, and says what it makes of it.
 	    {CFSTR("SMPTE_240M_1995"), RGFX_YCBCR_MATRIX_SMPTE_240M_1995},
 	    {CFSTR("DCI_P3"), RGFX_YCBCR_MATRIX_DCI_P3},
 	    {CFSTR("P3_D65"), RGFX_YCBCR_MATRIX_P3_D65},
 	};
-	uint32_t code = RGFX_YCBCR_MATRIX_OTHER;
+	uint32_t code = RGFX_YCBCR_MATRIX_ITU_R_601_4;
 	if (CFGetTypeID(value) == CFStringGetTypeID()) {
-		for (const auto &m : kMatrices) {
+		for (const auto &m : kNamed) {
 			if (CFEqual(value, m.name)) {
 				code = m.code;
+				break;
+			}
+		}
+		static const char kNumbered[] = "YCbCrMatrix#";
+		constexpr size_t kPrefix = sizeof(kNumbered) - 1;
+		char text[64];
+		if (CFStringGetCString(static_cast<CFStringRef>(value), text, sizeof(text),
+		                       kCFStringEncodingASCII) &&
+		    std::strncmp(text, kNumbered, kPrefix) == 0) {
+			switch (std::strtol(text + kPrefix, nullptr, 10) & 0xff) {
+			case 1:
+			case 7:
+				code = RGFX_YCBCR_MATRIX_ITU_R_709_2;
+				break;
+			case 9:
+				code = RGFX_YCBCR_MATRIX_ITU_R_2020;
+				break;
+			case 11:
+				code = RGFX_YCBCR_MATRIX_DCI_P3;
+				break;
+			case 12:
+				code = RGFX_YCBCR_MATRIX_P3_D65;
+				break;
+			case 250:
+				code = RGFX_YCBCR_MATRIX_OTHER;
+				break;
+			default:
 				break;
 			}
 		}
