@@ -340,6 +340,31 @@ fn mark_shared(gpus: &mut [GpuInfo]) {
     }
 }
 
+/// How long a probe of one driver may take.
+const PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// What `child` writes to its piped output up to an empty line, or until it closes it; None where
+/// it takes longer than `wait`, and is killed. A child that has written the empty line is not
+/// waited for, as [`probe_main`]'s then only lets go of its driver: a thread takes its end.
+fn said_by(mut child: std::process::Child, wait: std::time::Duration) -> Option<String> {
+    use std::io::BufRead;
+    let out = child.stdout.take()?;
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let lines = std::io::BufReader::new(out).lines().map_while(Result::ok);
+        let said: String = (lines.take_while(|l| !l.is_empty()))
+            .flat_map(|l| [l, "\n".to_string()])
+            .collect();
+        let _ = tell.send(said);
+    });
+    let said = told.recv_timeout(wait).ok();
+    if said.is_none() {
+        let _ = child.kill();
+    }
+    std::thread::spawn(move || child.wait());
+    said
+}
+
 fn probe(exe: &std::path::Path, file: &std::path::Path) -> Vec<GpuInfo> {
     use std::process::{Command, Stdio};
     let child = Command::new(exe)
@@ -353,26 +378,8 @@ fn probe(exe: &std::path::Path, file: &std::path::Path) -> Vec<GpuInfo> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn();
-    let Ok(mut child) = child else {
-        return Vec::new();
-    };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(50))
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Vec::new();
-            }
-        }
-    }
-    let mut out = String::new();
-    use std::io::Read;
-    let _ = child.stdout.take().map(|mut s| s.read_to_string(&mut out));
+    let said = child.ok().and_then(|child| said_by(child, PROBE_WAIT));
+    let out = said.unwrap_or_default();
     out.lines()
         .filter_map(|l| serde_json::from_str::<GpuInfo>(l).ok())
         .map(|mut g| {
@@ -431,7 +438,8 @@ pub fn refind(g: &crate::vm::Gpu, probes: &[Vec<GpuInfo>]) -> Driver {
     }
 }
 
-/// `reims-ctl __vulkan-probe`: one JSON line per physical device the loader finds.
+/// `reims-ctl __vulkan-probe`: one JSON line per physical device the loader finds, then an empty
+/// line, before it lets go of the drivers, which its reader does not wait for ([`said_by`]).
 #[cfg(any(target_os = "linux", windows))]
 pub fn probe_main() -> i32 {
     use ash::vk;
@@ -494,6 +502,7 @@ pub fn probe_main() -> i32 {
                 println!("{}", serde_json::to_string(&info).unwrap());
             }
         }
+        println!();
         instance.destroy_instance(None);
     }
     0
@@ -550,6 +559,33 @@ mod tests {
             pci: None,
             twin: false,
         }
+    }
+
+    /// A probe's answer is taken as soon as it is written: its process, which then lets go of its
+    /// driver, is not waited for. One that ends with no empty line is read to its end, and one
+    /// that says nothing in time is killed, and gives none.
+    #[cfg(unix)]
+    #[test]
+    fn a_probes_answer_does_not_wait_for_its_process_to_end() {
+        use std::time::{Duration, Instant};
+        let said = |script: &str, wait| {
+            let child = std::process::Command::new("sh")
+                .args(["-c", script])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let from = Instant::now();
+            (said_by(child, wait), from.elapsed())
+        };
+        let (answer, took) = said("echo a; echo b; echo; sleep 20", Duration::from_secs(15));
+        assert_eq!(answer.as_deref(), Some("a\nb\n"));
+        assert!(took < Duration::from_secs(10), "it took {took:?}");
+        let (answer, _) = said("echo a", Duration::from_secs(15));
+        assert_eq!(answer.as_deref(), Some("a\n"));
+        let (answer, took) = said("sleep 20", Duration::from_millis(200));
+        assert_eq!(answer, None);
+        assert!(took < Duration::from_secs(10), "it took {took:?}");
     }
 
     /// A VM's GPU named by its manifest alone finds its driver again by its name, device ID and
