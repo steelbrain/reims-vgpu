@@ -303,6 +303,7 @@ impl Presenter for RtPresenter {
                     return Drawn::Presented;
                 }
             }
+            self.swapchain.set_refresh(self.draw.refresh());
             let early = match self.swapchain.acquire_deferred(drawable) {
                 Acquired::Image(early) => early,
                 Acquired::Retry => return Drawn::Retry,

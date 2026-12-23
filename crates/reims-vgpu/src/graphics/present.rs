@@ -839,9 +839,8 @@ pub(crate) struct PresentAnswers<A> {
 struct AnswersState<A> {
     /// The device's refreshes so far.
     refreshes: u64,
-    /// The device's grid's period as of its last refresh, once there was one: the window's
-    /// direct route's refresh (`super::direct`), Linux's alone.
-    #[cfg(target_os = "linux")]
+    /// The device's grid's period as of its last refresh, once there was one: the refresh
+    /// of the window's swapchain (`ScanoutDraw::refresh`) and of its direct route (`super::direct`).
     refresh_period: Option<Duration>,
     /// When the host was told of the last of them.
     last_refresh: Option<MonoTime>,
@@ -1349,7 +1348,6 @@ impl<A> PresentAnswers<A> {
             state: Mutex::new(AnswersState {
                 refreshes: 0,
                 last_refresh: None,
-                #[cfg(target_os = "linux")]
                 refresh_period: None,
                 next: 0,
                 owed: VecDeque::new(),
@@ -1428,7 +1426,6 @@ impl<A: Answer> PresentAnswers<A> {
     /// A refresh's length, once the device refreshed: the period of the device's grid at its last
     /// refresh, the rate the guest's mode runs at, never one measured gap between two refreshes,
     /// which a refresh thread woken late for one tick and on time for the next makes short.
-    #[cfg(target_os = "linux")]
     pub(crate) fn refresh_period(&self) -> Option<Duration> {
         self.state.lock().refresh_period
     }
@@ -1510,8 +1507,8 @@ impl<A: Answer> PresentAnswers<A> {
     /// guest completes its transactions oldest first, and an answer frees the surfaces of the
     /// presents before it for the guest to draw into, never its own: none is given while a write
     /// of one of those surfaces could still run before a window draw that reads it. `period` is
-    /// the device's grid's (`reims_vgpu_graphics`'s `Host::refreshed`): a refresh's length, on
-    /// Linux (`refresh_period`).
+    /// the device's grid's (`reims_vgpu_graphics`'s `Host::refreshed`): a refresh's length
+    /// ([`Self::refresh_period`]).
     pub(crate) fn refreshed(&self, period: Duration) {
         self.answer_shown(Some(period));
     }
@@ -1534,10 +1531,7 @@ impl<A: Answer> PresentAnswers<A> {
             if period.is_some() {
                 state.refreshes += 1;
                 state.last_refresh = Some(at);
-                #[cfg(target_os = "linux")]
-                {
-                    state.refresh_period = period;
-                }
+                state.refresh_period = period;
             }
             let now = state.refreshes;
             // The latest present a draw that holds may read: those after it wait for the draw.
@@ -1625,9 +1619,8 @@ mod tests {
     /// A refresh's length is the period of the device's grid that the refresh thread stepped
     /// by, known from the first refresh, however close two refreshes come on the host's clock
     /// (a refresh thread woken late for one tick and on time for the next)
-    #[cfg(target_os = "linux")]
     #[test]
-    fn on_linux_a_refresh_s_length_is_the_grid_s_period_not_the_gap_between_two() {
+    fn a_refresh_s_length_is_the_grid_s_period_not_the_gap_between_two() {
         let clock = Arc::new(AtomicU64::new(0));
         let answers = PresentAnswers::<Recorded>::new(Box::new({
             let clock = Arc::clone(&clock);

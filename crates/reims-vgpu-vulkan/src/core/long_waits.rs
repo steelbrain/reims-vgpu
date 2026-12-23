@@ -27,8 +27,8 @@
 //!   decodes it comes after: its wait for the buffers that hold them to be committed, then for
 //!   each decode's planes to be said written.
 //! - `pool-take`: the pool's take of a block from rt.
-//! - `window-take`, `window-fence`, `window-scheduled` and `window-present`: a window's take of an
-//!   image, its wait for the image's fence, its wait for its frame's command buffer to be
+//! - `window-turn`, `window-take`, `window-fence`, `window-scheduled` and `window-present`: a FIFO
+//!   window's wait for its last frames to show, a window's take of an image, its wait for the image's fence, its wait for its frame's command buffer to be
 //!   scheduled, and its present, with the window system's lock; `window-idle`: its wait, without
 //!   present fences, for the presenting queue to idle.
 

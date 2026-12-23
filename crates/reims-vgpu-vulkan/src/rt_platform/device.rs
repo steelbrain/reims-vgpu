@@ -32,10 +32,11 @@
 //! **Its window system.** The instance enables the OS's surface extensions and present fences'
 //! where the loader lists them, and the device the extension of present fences where it lists
 //! it and its instance extensions are on (`crate::os`'s `rt_instance_extensions` and
-//! `rt_present_fences`); `VK_KHR_surface` and `VK_KHR_swapchain` are rt's floor's. A display's
-//! window presents through a swapchain on the device (`super::swapchain`), which keeps the
-//! instance, and the device's DRM nodes tell its window whether the compositor composites on
-//! this GPU ([`RtDevice::composited_here`]).
+//! `rt_present_fences`), and those of a wait for a present to show (`PRESENT_WAIT`);
+//! `VK_KHR_surface` and `VK_KHR_swapchain` are rt's floor's. A display's window presents through a
+//! swapchain on the device (`super::swapchain`), which keeps the instance, and the device's DRM
+//! nodes tell its window whether the compositor composites on this GPU
+//! ([`RtDevice::composited_here`]).
 //!
 //! **Its registry ID** folds its `deviceUUID` (`super::answers::registry_id`).
 //!
@@ -858,6 +859,8 @@ pub struct RtDevice {
     drm: Option<crate::device_choice::DrmNodes>,
     /// Whether it enabled present fences' extension (the module's docs).
     present_fences: bool,
+    /// Whether it enabled the extensions of a wait for a present to show (the module's docs).
+    present_wait: bool,
     /// Where its GPU lies on the host.
     host_gpu: HostGpu,
     /// Its loss as its command buffers see it (`super::command`'s docs, "What a completed handler
@@ -962,6 +965,12 @@ impl RtDevice {
     /// Whether each present can signal a fence of its own (`swapchainMaintenance1`).
     pub fn has_present_fences(&self) -> bool {
         self.present_fences
+    }
+
+    /// Whether a present can carry a number, and be waited for until it shows (`presentId` and
+    /// `presentWait`).
+    pub fn has_present_wait(&self) -> bool {
+        self.present_wait
     }
 
     /// Where its GPU lies on the host.
@@ -1240,8 +1249,10 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
     // from its files from the first (`buffer`'s docs, "Pages no pin takes").
     #[cfg(target_os = "linux")]
     crate::os::learn_dma_buf_granule(device.dma_buf_granule());
-    let present_fences =
-        fences.is_some_and(|name| (device.extensions().iter()).any(|n| n.as_c_str() == name));
+    let enabled =
+        |name: &std::ffi::CStr| (device.extensions().iter()).any(|n| n.as_c_str() == name);
+    let present_fences = fences.is_some_and(enabled);
+    let present_wait = crate::os::PRESENT_WAIT.into_iter().all(enabled);
     // The process's latest device (the module's docs), the one before it folded first.
     follow(device.counters());
     // Its gauges in the log, where the log asks for them (`super::gauge_log`).
@@ -1333,6 +1344,7 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
         instance,
         drm,
         present_fences,
+        present_wait,
         host_gpu,
         loss,
         stage_fills,
@@ -1544,6 +1556,13 @@ pub(crate) fn shared_options(
         };
         (options.extensions).push(rt::DeviceExtension::with_features(name, wanted, needs));
     }
+    let [id, wait] = crate::os::PRESENT_WAIT;
+    let wanted = vk::PhysicalDevicePresentIdFeaturesKHR::default().present_id(true);
+    let needs = |f: &vk::PhysicalDevicePresentIdFeaturesKHR<'static>| f.present_id == vk::TRUE;
+    (options.extensions).push(rt::DeviceExtension::with_features(id, wanted, needs));
+    let wanted = vk::PhysicalDevicePresentWaitFeaturesKHR::default().present_wait(true);
+    let needs = |f: &vk::PhysicalDevicePresentWaitFeaturesKHR<'static>| f.present_wait == vk::TRUE;
+    (options.extensions).push(rt::DeviceExtension::with_features(wait, wanted, needs));
     (options, fences)
 }
 

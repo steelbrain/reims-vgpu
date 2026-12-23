@@ -14,6 +14,10 @@
 //! and `VK_KHR_get_surface_capabilities2`, where the device and the loader list them
 //! ([`rt_present_fences`]): a swapchain then knows when each present is done. Where any of them
 //! is missing, the swapchain waits as unextended Vulkan lets it.
+//!
+//! **Waits for a present to show.** The device also takes the extensions of [`PRESENT_WAIT`] where
+//! it has both, which a swapchain that presents with FIFO keeps its queue short with
+//! (`crate::swapchain`'s module doc, "The queue in FIFO").
 
 use std::ffi::{CStr, CString};
 
@@ -35,6 +39,11 @@ const PRESENT_FENCES: [(&CStr, &CStr); 2] = [
         ash::ext::surface_maintenance1::NAME,
     ),
 ];
+
+/// The device extensions of a wait for a present to show: the presents' numbers, and the wait for
+/// one of them.
+pub(crate) const PRESENT_WAIT: [&CStr; 2] =
+    [ash::khr::present_id::NAME, ash::khr::present_wait::NAME];
 
 /// The instance extensions the rt platform's instance names (`crate::rt_platform::device`), which
 /// rt's `Instance::new` enables where the loader lists them: the OS's surface extensions

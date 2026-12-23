@@ -27,7 +27,8 @@
 //! last line's. Which mode a window presents with depends on what its surface offers, and no
 //! other line says it.
 //!
-//! **Each frame, in rt's order.** The take of an image with a fence
+//! **Each frame, in rt's order.** With FIFO, the draw's turn ([`RtSwapchain::wait_turn`];
+//! `crate::swapchain`'s module doc, "The queue in FIFO"). The take of an image with a fence
 //! ([`RtSwapchain::acquire_deferred`], or with its wait in [`RtSwapchain::acquire`]); the fence
 //! waited for and `drawable_acquired`, rt's part of `nextDrawable`, which moves the image to its
 //! home layout in the upload of rt's next submission ([`RtSwapchain::wait_ready`]); the display's
@@ -138,7 +139,7 @@ use crate::core::sync::MutexGuard;
 use crate::core::trace;
 use crate::swapchain::{
     Acquired, COLOR_SPACE, END_WAIT_NS, Early, FORMAT, Fences, Frame, Present, Presents, RETIRED,
-    Refused, Refusing, Remaking, TAKE_NS, Unmade, WAIT_NS, WSI, WindowSystem, extent_for,
+    Refused, Refusing, Remaking, TAKE_NS, Turn, Unmade, WAIT_NS, WSI, WindowSystem, extent_for,
     image_usage, images_for, present_mode, refused, remake, take_image,
 };
 
@@ -345,6 +346,14 @@ pub struct RtSwapchain {
     presents: Presents,
     /// The presents' fences, where the device has present fences.
     fences: Option<Fences>,
+    /// `VK_KHR_present_wait`'s commands, where the swapchain presents with FIFO and the device has
+    /// them: each present then carries its number, and a draw waits for its turn ([`Turn`]).
+    present_wait: Option<khr::present_wait::Device>,
+    /// When a draw may take its image, where it waits for that.
+    turn: Turn,
+    /// A refresh of the window's screen, in nanoseconds; 0 where it is not known
+    /// ([`RtSwapchain::set_refresh`]).
+    refresh: u64,
     /// The swapchain is out of date, or suboptimal: the next draw makes it again.
     stale: bool,
     /// An image taken whose fence has not signalled yet.
@@ -467,6 +476,11 @@ impl RtSwapchain {
             .map_err(|e| destroy(refused("vkCreateFence", e)))?;
         drop(wsi);
         let fences = device.has_present_fences().then(Fences::default);
+        let waits = mode == vk::PresentModeKHR::FIFO && device.has_present_wait();
+        let present_wait = waits.then(|| {
+            let raw = device.rt().raw();
+            khr::present_wait::Device::new(raw.instance, raw.device)
+        });
         Ok(RtSwapchain {
             device: device.clone_ref(),
             vk,
@@ -480,6 +494,9 @@ impl RtSwapchain {
             retired: Vec::new(),
             presents: Presents::default(),
             fences,
+            present_wait,
+            turn: Turn::default(),
+            refresh: 0,
             stale: false,
             pending: None,
             held: None,
@@ -577,6 +594,12 @@ impl RtSwapchain {
         self.chain.as_ref().map(|c| c.extent)
     }
 
+    /// The window's screen refreshes every `refresh` nanoseconds, which tells a frame shown late
+    /// from one shown in time where draws wait for their turn ([`Turn`]).
+    pub fn set_refresh(&mut self, refresh: u64) {
+        self.refresh = refresh;
+    }
+
     /// The next image to draw a frame of `size` pixels into: the one kept from the last draw,
     /// else the next the compositor gives, waited for up to [`WAIT_NS`] ([`take_image`]), its
     /// fence waited for up to [`WAIT_NS`] and its `drawable_acquired` made, else a retry (the
@@ -654,6 +677,9 @@ impl RtSwapchain {
                 Acquired::Lost => Acquired::Lost,
             };
         }
+        if !self.wait_turn() {
+            return self.lost_device();
+        }
         let Some(chain) = &self.chain else {
             return Acquired::Failed;
         };
@@ -723,6 +749,42 @@ impl RtSwapchain {
                 Acquired::Failed
             }
         }
+    }
+
+    /// Waits for the draw's turn, where the swapchain presents with FIFO and the device waits for
+    /// a present to show ([`Turn`]), in the window system in calls of at most [`TAKE_NS`], as
+    /// [`take_image`]: whether the device is not lost. The wait counts as the window system's
+    /// ([`RtSwapchain::behind`]).
+    fn wait_turn(&mut self) -> bool {
+        let (Some(api), Some(chain)) = (&self.present_wait, &self.chain) else {
+            return true;
+        };
+        let clock = crate::os::OsClock::new();
+        let now = || u64::try_from(clock.now_mono().as_nanos()).unwrap_or(u64::MAX);
+        let (began, long) = (now(), long_waits::begin());
+        let mut failed = None;
+        let shows = |number, timeout| {
+            let wsi = WSI.lock();
+            // SAFETY: the swapchain is live, and used by this thread alone.
+            let waited = unsafe { api.wait_for_present(chain.raw, number, timeout) };
+            MutexGuard::unlock_fair(wsi);
+            match waited {
+                Ok(()) | Err(vk::Result::SUBOPTIMAL_KHR) => Ok(true),
+                Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => Ok(false),
+                Err(e) => {
+                    failed = Some(e);
+                    Err(e)
+                }
+            }
+        };
+        (self.turn).wait(self.presents.made, self.refresh, now, shows);
+        long.end("window-turn");
+        self.blocked = self.blocked.saturating_add(now().saturating_sub(began));
+        if let Some(e) = failed {
+            // The take answers what else it says of the swapchain.
+            self.note("vkWaitForPresentKHR", e);
+        }
+        !self.device_lost()
     }
 
     /// Waits up to [`WAIT_NS`] for `early`'s acquire fence and calls rt's `drawable_acquired`
@@ -981,10 +1043,18 @@ impl RtSwapchain {
         let fence = self.fences.as_mut().and_then(|f| f.take(&self.vk));
         let fences = [fence.unwrap_or_default()];
         let mut fenced = vk::SwapchainPresentFenceInfoEXT::default().fences(&fences);
+        // Numbered whatever the compositor answers: a present it rejects still waits on its
+        // semaphore.
+        image.presented = self.presents.make();
+        let ids = [image.presented];
+        let mut numbered = vk::PresentIdKHR::default().present_ids(&ids);
         let mut info = vk::PresentInfoKHR::default()
             .wait_semaphores(&waits)
             .swapchains(&chains)
             .image_indices(&indices);
+        if self.present_wait.is_some() {
+            info = info.push_next(&mut numbered);
+        }
         if fence.is_some() {
             info = info.push_next(&mut fenced);
         }
@@ -1000,7 +1070,8 @@ impl RtSwapchain {
             // SAFETY: the present is the only call on rt's presenting queue, inside its lock; the
             // image was taken from this swapchain and its semaphore's signal is submitted, as its
             // command buffer is scheduled. A fence is chained only where the device enabled
-            // `swapchainMaintenance1`, and is unsignalled with nothing pending on it.
+            // `swapchainMaintenance1`, and is unsignalled with nothing pending on it; a number,
+            // above every one before it, only where the device enabled `presentId`.
             let presented = unsafe { api.queue_present(queue, &info) };
             call_returned = trace::now();
             held = call.end();
@@ -1032,9 +1103,6 @@ impl RtSwapchain {
             let ok = u64::from(presented.is_ok());
             trace::event_at(returned, "winpresent", &[scheduling, asked, called, ok]);
         }
-        // Numbered whatever the compositor answers: a present it rejects still waits on its
-        // semaphore.
-        image.presented = self.presents.make();
         if let (Some(fences), Some(fence)) = (self.fences.as_mut(), fence) {
             fences.presented(image.presented, fence, presented);
         }
@@ -1444,6 +1512,7 @@ impl RtSwapchain {
                 images.len()
             );
         }
+        self.turn.begin(self.presents.made);
         Ok(Chain {
             raw,
             size,
@@ -2228,6 +2297,47 @@ mod tests {
         assert!(present < END_WAIT_NS, "{present}");
         let _ = take(&mut swapchain, size);
         assert!(swapchain.blocked > present);
+    }
+
+    /// A swapchain that presents with FIFO on a device that waits for a present to show numbers its
+    /// presents and has each draw wait for its turn, a remake's first draw for no present of the
+    /// swapchain before; one that presents with MAILBOX does neither
+    #[test]
+    fn a_fifo_window_waits_for_its_last_frame_to_show_on_vulkan() {
+        let before = refusals();
+        let Some((_platform, device, mut swapchain)) = over_headless() else {
+            return;
+        };
+        let fifo = !swapchain.is_mailbox();
+        assert_eq!(
+            swapchain.present_wait.is_some(),
+            fifo && device.has_present_wait()
+        );
+        if !device.has_present_wait() {
+            eprintln!("skipped: the device waits for no present to show");
+            return;
+        }
+        swapchain.mode = vk::PresentModeKHR::FIFO;
+        let raw = device.rt().raw();
+        swapchain.present_wait = Some(khr::present_wait::Device::new(raw.instance, raw.device));
+        swapchain.set_refresh(8_333_333);
+        for n in 0..6 {
+            let size = [(64, 48), (80, 40)][n / 3];
+            let frame = take(&mut swapchain, size);
+            let made = clear_and_commit(&device, &swapchain, frame);
+            assert_eq!(swapchain.present(frame, &made), Present::Taken, "frame {n}");
+        }
+        let (Some(api), Some(chain)) = (&swapchain.present_wait, &swapchain.chain) else {
+            panic!("made above");
+        };
+        // SAFETY: the swapchain is live, and this thread's.
+        let last = unsafe { api.wait_for_present(chain.raw, 6, END_WAIT_NS) };
+        assert_eq!(last, Ok(()), "the last present carried its number");
+        assert!(swapchain.wait_turn());
+        assert_eq!(swapchain.presents.made, 6);
+        assert!(swapchain.turn.shown() >= 5, "{:?}", swapchain.turn);
+        drop(swapchain);
+        assert_eq!(refusals(), before);
     }
 
     /// An image whose fence does not signal in time is a retry and stays taken: each draw waits for

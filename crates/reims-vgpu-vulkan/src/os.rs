@@ -157,7 +157,7 @@ pub use macos::msg;
 pub(crate) use wsi::seen;
 /// The window system's extensions of the rt platform's instance and device
 /// (`crate::rt_platform::device`).
-pub(crate) use wsi::{rt_instance_extensions, rt_present_fences};
+pub(crate) use wsi::{PRESENT_WAIT, rt_instance_extensions, rt_present_fences};
 
 /// The rt platform's instance with `extensions`: on macOS with the Vulkan driver the platform
 /// runs there, Mesa's KosmicKrisp, which the process loads (`os/macos/rt_driver.rs`); elsewhere

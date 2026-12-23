@@ -1110,6 +1110,12 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         });
     }
 
+    /// A refresh of the device's display, in nanoseconds; 0 before its first.
+    pub(crate) fn refresh(&self) -> u64 {
+        let refresh = self.presented.answers.refresh_period().unwrap_or_default();
+        u64::try_from(refresh.as_nanos()).unwrap_or(u64::MAX)
+    }
+
     /// A command buffer of the sink's queue with what the display shows drawn into `texture` at
     /// `place` by render passes alone (the module doc), not committed, and the presents it shows,
     /// which the caller hands it before its commit ([`DrawnPresents::after`]); `None`, with nothing
