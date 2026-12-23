@@ -55,20 +55,18 @@ PKG_CONFIG_PATH=$PWD/target/dist-vulkan/lib/pkgconfig vendor/qemu/configure \
 
 It configures once, and again whenever `QEMU_CONFIGURE` (extra configure
 options) is set, or `config.status` came from another source or another
-`PKG_CONFIG_PATH`, or the dist tree's
-`reims-vgpu.pc` differs from the copy it keeps of the one it configured
-with (`build/qemu/reims-vgpu.pc.configured`), or vendor/qemu's
-`configure`, `scripts/meson-buildoptions.sh`, `pythondeps.toml` or `VERSION`
-is newer than `build/qemu/config-host.mak`, as QEMU's own Makefile
+`PKG_CONFIG_PATH`, or the dist tree's `reims-vgpu.pc` differs from the copy it
+keeps of the one it configured with (`build/qemu/reims-vgpu.pc.configured`), or
+vendor/qemu's `configure`, `scripts/meson-buildoptions.sh`, `pythondeps.toml`
+or `VERSION` is newer than `build/qemu/config-host.mak`, as QEMU's own Makefile
 configures again. Then ninja builds `qemu-system-x86_64`, at its own default
 parallelism or a caller's `-jN` (QEMU's Makefile, called with no `-j`, hands
 ninja `-j1`), and has meson regenerate `build.ninja` where a meson file
-changed. **Measured** on a Ryzen 7 8745H (16 threads, vendor/qemu 1422502b,
-2026-11-13): a clean `make qemu` after the library's dist built
-QEMU's 1951 steps in 310 s through QEMU's Makefile at `-j1`, and in 59 s
-through ninja at its default, to the same binary. configure fetches meson subprojects (`dtc`,
-`keycodemapdb`, ...) into the source's `subprojects/`, which its own
-`.gitignore` covers.
+changed. **Measured** on a Ryzen 7 8745H (16 threads, 2026-11-13): a clean
+`make qemu` after the library's dist built QEMU's 1951 steps in 310 s through
+QEMU's Makefile at `-j1`, and in 59 s through ninja at its default, to the same
+binary. configure fetches meson subprojects (`dtc`, `keycodemapdb`, ...) into
+the source's `subprojects/`, which its own `.gitignore` covers.
 
 - **The library.** configure records `PKG_CONFIG_PATH` in `config.status`,
   and meson keeps it as its `pkg_config_path`, so ninja's own reconfigures
@@ -281,8 +279,8 @@ is its transport:
   median, against 3.9 to 5.4 ms with its slot delete under the BQL. Under WHPX
   on a UHD 630 1 GiB takes 119 ms. The boot, the desktop and a GPU benchmark
   took the same time with it and without.
-- **The guest's RAM**: on Linux the device gives the library the map of the
-  RAM ranges that are a shared file in pages of the host's size (the memfd of
+- **The guest's RAM**: on Linux the device gives the library the map of the RAM
+  ranges that are a shared file in pages of the host's size (the memfd of
   `reims-ctl`'s VMs), with the files behind them, and the GPU uses an
   IOSurface's own pages in place. A range with no such file (anonymous or huge
   pages) is left out of the map, and a surface whose pages fall there is copied
@@ -293,11 +291,10 @@ is its transport:
   which shares the pages HVF maps into the guest. There the library uses a
   surface in place only for a guest that lays its pages out in whole 16 KiB
   pages (`RGFX_FEATURE_PAGES_16K`, which the arm64e kext takes); an x86-64
-  guest's surfaces are copied. QEMU gives the
-  library no dirty log of the guest's RAM: with one (`2243023e`, which
-  `926401c4` reverts), resolving the pages behind each IOSurface's import cost
-  its thread about 5 ms a command buffer on a discrete GPU, more than the whole
-  copies it saved.
+  guest's surfaces are copied. QEMU gives the library no dirty log of the
+  guest's RAM: with one, resolving the pages behind each IOSurface's import
+  cost its thread about 5 ms a command buffer on a discrete GPU, more than the
+  whole copies it saved.
 - An interrupt the library raises, on a thread of its own, is written to
   the vector's irqfd where KVM's in-kernel irqchip injects MSI-X through one
   and MSI-X is enabled, and KVM injects it on the raising thread. On WHPX
@@ -458,9 +455,7 @@ is its transport:
   or cursor callback can still run after the release (one already running
   on the window's thread as the release closes the window, or one of a
   device thread its 5 s left running), so the BH those callbacks schedule
-  stays to the exit and drops their events once the console is closed;
-  until `baa655fe` the teardown deleted it, and such a callback ended QEMU
-  with SIGSEGV at its quit (read from the code; no run reached it).
+  stays to the exit and drops their events once the console is closed.
 - **Migration, and its known limit:** the device blocks no migration. It saves
   and loads its state through `rvg_graphics_device_snapshot_save` and
   `rvg_graphics_device_snapshot_load`, and quiesces the device from a
@@ -1254,13 +1249,12 @@ frames a second with it, and at 22.5 at the default QoS.
 
 ## Windows hosts
 
-Windows hosts are being brought up on a Mac mini 2018 (Windows 11
-26H2, i7-8700B, 64 GiB, Intel UHD 630), where `scripts/install.ps1`
-installs reims-ctl as README.md says ("Windows hosts: installing", below).
-QEMU builds there in MSYS2's CLANG64 environment (clang and lld; QEMU builds on
-Windows only with MinGW, `vendor/qemu/docs/about/build-platforms.rst`), and
-runs x86-64 guests under WHPX, the Windows Hypervisor Platform
-(`-accel whpx`):
+`scripts/install.ps1` installs reims-ctl on a Windows host as README.md says
+("Windows hosts: installing", below). The Windows host this chapter names is a
+Mac mini 2018 (Windows 11 26H2, i7-8700B, 64 GiB, Intel UHD 630). QEMU builds
+there in MSYS2's CLANG64 environment (clang and lld; QEMU builds on Windows
+only with MinGW, `vendor/qemu/docs/about/build-platforms.rst`), and runs x86-64
+guests under WHPX, the Windows Hypervisor Platform (`-accel whpx`):
 
 ```sh
 ../configure --target-list=x86_64-softmmu --enable-whpx --enable-sdl \
@@ -1838,10 +1832,10 @@ high speed):
 stream starts and stops, a call of 0.2 to 7.9 ms on the host's usbfs, which
 holds the device's lock. So `usb-host` makes the call on a worker, not under
 the BQL, and while it runs the main loop handles no libusb events and the
-device's submits and cancels wait for it in order (`78b3270c`): without that
-the main loop stalled for the call's length whenever another endpoint of the
-device was streaming. macOS also sends Set Latency Tolerance Value around each
-stream, which `qemu-xhci` carries out.
+device's submits and cancels wait for it in order: without that the main loop
+stalled for the call's length whenever another endpoint of the device was
+streaming. macOS also sends Set Latency Tolerance Value around each stream,
+which `qemu-xhci` carries out.
 
 **A USB camera.** macOS queues an isochronous TD that crosses a page as an
 Isoch TRB with ISP and Chain, then a Normal TRB with ISP and IOC, and waits for
@@ -1883,118 +1877,42 @@ realize above checks QEMU's side alone.
 
 On a Windows host, reims-ctl gives an x86-64 VM the host's USB devices with
 the same `usb-host` devices and `qemu-xhci` controllers as on Linux (above).
-What differs, read from reims-ctl's code (usb/windows.rs) and QEMU's
-(hw/usb/host-libusb.c, `usb_host_init`):
+What differs, read from QEMU's code (hw/usb/host-libusb.c, `usb_host_init`)
+and reims-ctl's (`crates/reims-ctl/src/usb/windows.rs`):
 - QEMU asks libusb for UsbDk at every start. Where UsbDk is not installed,
   libusb's WinUSB backend opens only a device whose Windows driver is
   WinUSB, libusbK or libusb0 (Zadig gives a device one).
 - reims-ctl lists the devices through QEMU's own `libusb-1.0.dll`, beside
-  QEMU's binary, where scripts/install-ctl.sh copies it: one libusb context
-  a listing, on UsbDk where libusb takes it, as QEMU asks. With no QEMU
-  installed, or no libusb beside it, it lists none, and `reims-ctl usb`,
-  doctor and the interface's USB view say why in reims-ctl's words for a
-  missing QEMU (`QEMU is not installed (...)`) or for a file missing beside
-  it (`...\libusb-1.0.dll is missing: reinstall with scripts\install.ps1`),
-  not that no device is plugged in. It counts a device as one QEMU can open
-  under UsbDk, and else where an instance of its IDs has one of those
-  drivers.
-- Names come from Windows' records of its devices: the product string a
-  device reported on its bus, else its `FriendlyName` or `DeviceDesc`.
-  Names and drivers are looked up by vendor and product ID, so two devices
-  with the same IDs get one name and one answer of whether QEMU can open
-  them.
+  QEMU's binary, as QEMU asks for them. With no QEMU installed, or no libusb
+  beside it, it lists none, and says so. Names and drivers come from
+  Windows' records, looked up by vendor and product ID, so two devices with
+  the same IDs get one name and one answer of whether QEMU can open them. A
+  listing takes about 18 ms (measured on a Mac mini 2018), and the
+  interface's USB view makes one each second.
 - The guard that refuses a device holding a disk the host uses (above)
-  holds on Windows too, read from Windows' device tree and volumes where
-  Linux's reads sysfs (usb/pnp.rs, `held`, on Windows' answers from
-  usb/windows/pnp.rs). A disk the host uses is one with a volume mounted at
-  a drive letter or a folder, or with the volume Windows runs from. A
-  volume's disks are those its extents lie on
-  (`IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS`, asked again with room for as many
-  as it has), else, where those can't be read, the disk its own device is a
-  partition of (none for an optical disc's). A mounted volume whose disks
-  Windows does not say is on every disk: each USB device holding a disk is
-  then refused, with "maybe mounted at `E:\` (Windows doesn't say which
-  disks the volume is on)". Its USB device is the first USB device among the
-  disk's ancestors in the device tree (`CM_Get_Parent`), not an interface of
-  one, and is found in libusb's listing by its IDs and the ports it and its
-  hubs are plugged into (under UsbDk, its port on its own hub, as libusb
-  1.0.27's UsbDk backend gives it). A second device with the same IDs keeps
-  its own answer, except where those ports can't tell the two apart (the
-  same ports on another bus; under UsbDk, the same port on another hub) or
-  Windows gives no port, where both are refused; and where no device is
-  listed at the ports Windows gives, as where libusb numbers them otherwise,
-  every device listed with those IDs is refused. `reims-ctl usb` says such a
-  device holds the disk, and a choice or a start that gives it is refused
-  with the Linux guard's sentence.
-- A card reader whose empty slot keeps a drive letter may be refused as
-  holding a disk mounted there: **inferred**, where Windows does not give
-  that volume's extents but does give its device's number. No card reader
-  has been tried on our Windows host.
+  holds on Windows too, read from Windows' device tree and volumes
+  (`crates/reims-ctl/src/usb/pnp.rs`). Where Windows doesn't say which disk
+  a mounted volume is on, or which of two like devices holds a disk, each
+  device it could be is refused. A card reader whose empty slot keeps a
+  drive letter may be refused for that: **inferred**, no card reader has
+  been tried.
 - Under WinUSB, Windows' storage driver also keeps QEMU from opening such a
   device. Under UsbDk QEMU can open every device, so without the guard a VM
   given the USB disk Windows runs from would take it from Windows as QEMU
-  starts: **inferred** from UsbDk's design, not shown, as UsbDk has not been
-  installed on our Windows host.
+  starts: **inferred** from UsbDk's design, not shown.
+- Apple's iOS devices don't work in the guest, and reims-ctl says so as one
+  is given (`usb::windows_ios_line`): macOS sets one to a configuration
+  other than its first, which QEMU's libusb does not do on Windows, on UsbDk
+  or WinUSB (read from libusb's source).
 
-**Measured** on the Windows host (Mac mini 2018, i7-8700B, Windows 11,
-UsbDk not installed), 2026-12-07, with reims-ctl's debug build at
-`0a480f0be9` and the libusb of a QEMU build of reims-vgpu's:
-- `reims-ctl usb` listed two devices, one of Apple's that Windows names
-  Headset (`05ac:8103`), and the Realtek RTL9210 enclosure of the NVMe disk
-  Windows runs from (`0bda:9210`, storage), each "you can't open it":
-  through WinUSB, as neither has a WinUSB, libusbK or libusb0 driver.
-- A listing with each device's answer took 17.5 ms (median of 30) at
-  `57b71e3884`, where each answer set up libusb again (1.6 ms each), and
-  14.1 ms at `0a480f0be9`, where a listing sets it up once and an answer
-  costs nothing; the TUI's USB view lists every second and asks every row
-  on each draw. A run of `reims-ctl usb` took 77 to 82 ms at the first,
-  and 72 to 78 ms at the second.
+**Measured** on a Mac mini 2018 (Windows 11, UsbDk not installed),
+2026-12-07: `reims-ctl usb` listed both devices plugged in, neither of which
+QEMU could open, and named the disk Windows ran from on one of them, and
+`usb --add` and a start refused that one.
 
-**Measured** on the same host, 2026-12-07, with reims-ctl's debug build at
-`89fbd92faf`, settings in scratch directories, and `REIMS_CTL_QEMU` naming a
-`qemu-system-x86_64.exe` that was not there, beside a copy of that QEMU
-build's libusb, so that no command could start a QEMU (none ran):
-- `reims-ctl usb` listed the Headset as "you can't open it", and the
-  enclosure as "storage, holds KINGSTON SNV2S2000G SCSI Disk Device, 2 TB
-  (`\\.\PhysicalDrive1`), which is this host's: mounted at `C:\`" (the
-  disk's name, as Windows gives it, has two spaces after KINGSTON).
-- On a scratch VM, `reims-ctl usb VM --add 0bda:9210` was refused, and so was
-  `reims-ctl start VM` with the enclosure in the VM's settings, before
-  QEMU, each with "USB device Ugreen Storage Device (0bda:9210) holds" the
-  disk as above, then "Unmount or eject it on the host first: a guest given
-  a disk the host uses would destroy it".
-- With no libusb beside the QEMU named, `reims-ctl usb` said
-  "`...\libusb-1.0.dll` is missing: reinstall with `scripts\install.ps1`";
-  with no QEMU at all it said "QEMU is not installed
-  (`...\qemu-system-x86_64.exe` is missing): run `scripts\install.ps1` in
-  your reims-vgpu checkout, or set REIMS_CTL_QEMU to a qemu-system binary",
-  and so did doctor's usb line.
-
-**Measured** on the same host, 2026-12-07, with reims-ctl's debug builds of
-`b9fba485cc`, before the guard, and `73b88c3c4c`, with it failing closed,
-built and run alternately in one run with the host to itself:
-- A listing with each device's answer took 13.6 to 14.4 ms before the guard
-  and 18.1 to 18.8 ms with it (median of 30, three runs each). The guard
-  alone (`held`) took 4.1 ms, 3.5 ms of it reading the disks and their
-  device instances and 0.3 ms reading the volumes. Nothing is cached: the
-  TUI's USB view lists every second.
-- A run of `reims-ctl usb` took 71 to 79 ms before the guard and 75 to 80 ms
-  with it (10 runs each).
-- The enclosure's disk was mounted at `C:\`, read from the volume's extents;
-  no mounted volume was one whose disks Windows does not say.
-
-Apple's iOS devices, read from libusb's source: macOS sets one to a
-configuration other than its first (5 on the arm64 guest's iPhone), and
-QEMU's libusb sets none on Windows. Under UsbDk its `set_configuration`
-does nothing and reports the first configuration as active; under WinUSB
-and libusbK it refuses any but the active one. reims-ctl says at
-`usb --add` and at a start that such a device won't work in the guest
-(`usb::windows_ios_line`).
-
-**Unknown**: a device in a guest through `usb-host` on a Windows host of
-ours, through WinUSB or UsbDk: none has been given one here, and UsbDk has
-not been installed on our Windows host.
-
+**Unknown**: a device in a guest through `usb-host` on a Windows host,
+through WinUSB or UsbDk: none has been given one, and UsbDk has not been
+installed on a Windows host of ours.
 ### x86-64 macOS guests: sleep
 
 Give an x86-64 macOS guest no ACPI S3:
@@ -2010,14 +1928,8 @@ alarm, which macOS schedules before it sleeps) resets every device
 (`pc_machine_wakeup`, `RESET_TYPE_WAKEUP`), the GPU among them. Whether our
 kexts bring the display back after that reset is **unknown**.
 
-With S3 disabled, the DSDT has no `\_S3`. `pmset sleepnow` stops at a dark
-wake (`sleepASAP 1`): the display turns off (`IODisplayWrangler` power state
-1) and the VM keeps running; idle sleep stops at the same dark wake. Input
-through the window turns the display on again (power state 4). **Measured**
-with a macOS 26.6.1 guest on an RX 7900 XTX host, on that earlier GPU.
-
-On `reims-graphics-pci` the guest does not sleep either: only its display
-does. **Measured** with 15.8.2 and 26.7.2 guests on a Radeon 780M
+With S3 disabled, the DSDT has no `\_S3`, and the guest does not sleep: only
+its display does. **Measured** with 15.8.2 and 26.7.2 guests on a Radeon 780M
 (2026-12-23), the display set to turn off after 1 min and the guest to sleep
 after 1 min:
 - Left alone for 5.5 min, its display went black after 75 s, and its kernel
@@ -3158,14 +3070,14 @@ devices, and a Windows host gives them to x86-64 VMs alone
 
 **Measured** 2026-11-24 on an M1 Pro under Fedora Asahi Remix 45 (Linux
 7.3.4, KVM), a macOS 27.2.1 guest given an iPhone (05ac:12a8, high speed):
-- **usbmuxd keeps an iPhone from the guest.** The guest lists it, and each
-  of its SET_CONFIGURATIONs fails (`libusb_set_configuration: -6 [BUSY]`):
-  the host's usbmuxd has claimed an interface through usbfs, which
-  `usb-host` does not detach as it does a kernel driver. With usbmuxd kept
-  off it by a udev rule for its serial number, QEMU claimed all its
-  interfaces, and the guest's own drivers took them, the network pair among
-  them (`en1`). reims-ctl's rule does the same for each VM's devices (the
-  x86-64 section, above).
+- **usbmuxd keeps an iPhone from the guest.** The guest lists it, and each of
+  its SET_CONFIGURATIONs fails (`libusb_set_configuration: -6 [BUSY]`): the
+  host's usbmuxd has claimed an interface through usbfs, which `usb-host` does
+  not detach as it does a kernel driver. With usbmuxd kept off it by a udev
+  rule for its serial number, the guest set the iPhone's configuration 5, QEMU
+  claimed all its interfaces, and the guest's own drivers took them, the
+  network pair among them (`en1`). reims-ctl's rule does the same for each VM's
+  devices (the x86-64 section, above).
 - **A reset makes an iPhone leave the bus and come back as a new device**,
   and so does the mode switch macOS asks of a new one (vendor request
   0xc052). With QEMU's default, which passes the guest's port resets on
