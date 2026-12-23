@@ -293,8 +293,11 @@
 //! M3 Max (metal2vulkan's measure). So the chunks after a buffer's first, which stays short for
 //! the GPU to start soon, are as long as a thread walks in [`SPLIT_AFTER`], by the walk of its
 //! queue's last dealt buffer ([`QueueRate::dealt_in`]; before one, as short as the first), and no
-//! longer than half of what the first leaves, so each thread has one. On other hosts every chunk
-//! is as short as the first. The lane's thread commits a chunk of the helper's only after its own
+//! longer than half of what the first leaves, so each thread has one. A composite of 60 passes went
+//! in 4 to 5 parts so, where it had gone in 9 of 4 KiB, and ended 0.58 to 0.98 ms sooner in each of
+//! 18 rounds, at 3840x2400, 1920x1200 and 960x600: 0.13 to 0.2 ms a part, the two timestamps among
+//! them (an M3 Max, `composite_cost`, measured). On other hosts every chunk is as short as the
+//! first. The lane's thread commits a chunk of the helper's only after its own
 //! beside it, so the GPU gets the work after the first chunk later, the longer they are: an
 //! RX 7900 XTX, which ran a composite of 60 passes in 1.5 to 1.8 times what it took to walk, was
 //! idle by then, and ended it 0.1 to 0.2 ms later with the longer chunks; a Radeon 780M ended it
