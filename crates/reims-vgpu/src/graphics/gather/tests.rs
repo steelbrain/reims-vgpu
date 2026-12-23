@@ -214,7 +214,7 @@ fn a_planes_arguments_are_the_kernels_and_its_grid_covers_its_words() {
         out_first: 9,
         pitch_words: 10,
     };
-    let bytes = plane.bytes();
+    let bytes = plane.as_bytes();
     let words: Vec<u32> = (bytes.as_chunks::<4>().0.iter())
         .map(|w| u32::from_le_bytes(*w))
         .collect();

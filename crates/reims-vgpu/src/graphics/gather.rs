@@ -58,6 +58,7 @@ use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Library as _};
 use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlSize, NsRange};
 use reims_vgpu_vulkan::core::platform::{Encoded, Platform};
 use reims_vgpu_vulkan::core::raise::OnFault;
+use zerocopy::{Immutable, IntoBytes};
 
 use super::video_host::OutOfUse;
 
@@ -86,7 +87,8 @@ const ARGUMENTS_APART: u64 = 256;
 /// component to the next, and the components a pixel of the plane holds; then the plane's bytes
 /// written a row, its rows written, its words a row written, its first word in the destination,
 /// and its words from one row to the next.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, IntoBytes, Immutable)]
+#[repr(C)]
 pub(crate) struct GatherPlane {
     first: u32,
     second: u32,
@@ -101,27 +103,6 @@ pub(crate) struct GatherPlane {
 }
 
 impl GatherPlane {
-    /// Its bytes, as the kernel reads them.
-    fn bytes(&self) -> [u8; 40] {
-        let words = [
-            self.first,
-            self.second,
-            self.source_pitch,
-            self.step,
-            self.components,
-            self.row_bytes,
-            self.rows,
-            self.row_words,
-            self.out_first,
-            self.pitch_words,
-        ];
-        let mut bytes = [0; 40];
-        for (to, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
-            *to = word.to_le_bytes();
-        }
-        bytes
-    }
-
     /// The threadgroups of its dispatch: a thread a word of the plane's rows written.
     fn threadgroups(&self) -> MtlSize {
         let across = u64::from(self.row_words).div_ceil(GROUP_WIDTH);
@@ -464,7 +445,7 @@ impl<P: Platform> Gatherer<P> {
         }
         let contents = contents.as_ptr::<u8>();
         for (n, plane) in planes.iter().enumerate() {
-            let bytes = plane.bytes();
+            let bytes = plane.as_bytes();
             // SAFETY: the buffer's host bytes, two planes' arguments apart at least, hold each
             // plane's 40 at its multiple of 256; and no GPU work reads them: the gather before was
             // waited for or ended in an error, or its wait failed and it took its arguments out of

@@ -90,6 +90,7 @@ use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Library as _, Texture as _};
 use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlSize, NsRange};
 use reims_vgpu_vulkan::core::raise::OnFault;
+use zerocopy::{Immutable, IntoBytes};
 
 use super::super::video_host::{
     BackendError, ENCODE_FILLS_FROM_PLANE_CODE, OutputPlane, plane_texel_bytes,
@@ -127,7 +128,8 @@ pub(super) const ARGUMENTS_APART: u64 = 256;
 /// with no margin, whose last word keeps the input's bytes past each row (a decode's copy into its
 /// output's planes, `gpu_copy`), the input's words a row, its rows and its words from one row to
 /// the next, and how the input lays its words out ([`TILING_LINEAR`] or [`TILING_INTEL_Y`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, IntoBytes, Immutable)]
+#[repr(C)]
 pub(super) struct FillPlane {
     pub(super) first: u32,
     pub(super) source_pitch: u32,
@@ -143,7 +145,7 @@ pub(super) struct FillPlane {
 /// `videoEncodeFill` on the CPU (`shaders.metal`), the fake platform's stand-in for it
 /// (`reims_vgpu_vulkan::core::testkit::stand_in`), so that a fill or a copy on the fake platform
 /// writes the bytes the kernel would. Each thread of the grid, word `x` of row `y`, writes that
-/// word of the plane its arguments name (buffer 2, [`FillPlane::bytes`]) from the source (buffer
+/// word of the plane its arguments name (buffer 2, [`FillPlane`]) from the source (buffer
 /// 0) into the input (buffer 1) as the kernel does: past a row's bytes its last `unit` repeated,
 /// or with no margin (`unit` 0) the row's last word keeping the input's bytes past the row.
 #[cfg(test)]
@@ -215,26 +217,6 @@ pub(super) const TILING_LINEAR: u32 = 0;
 const TILING_INTEL_Y: u32 = 1;
 
 impl FillPlane {
-    /// Its bytes, as the kernel reads them.
-    fn bytes(&self) -> [u8; 36] {
-        let words = [
-            self.first,
-            self.source_pitch,
-            self.row_bytes,
-            self.rows,
-            self.unit,
-            self.coded_words,
-            self.coded_rows,
-            self.pitch_words,
-            self.tiling,
-        ];
-        let mut bytes = [0; 36];
-        for (to, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
-            *to = word.to_le_bytes();
-        }
-        bytes
-    }
-
     /// The threadgroups of its dispatch: a thread a word of the input.
     fn threadgroups(&self) -> MtlSize {
         let across = u64::from(self.coded_words).div_ceil(GROUP_WIDTH);
@@ -245,7 +227,8 @@ impl FillPlane {
 /// What `videoEncodeFillTexture` takes of a plane read from its image (`shaders.metal`'s
 /// `VideoFillTexture`, 32 bytes): its [`FillPlane`]'s rows, but for where they lie in a buffer,
 /// with the bytes of a sample of the image's texels, whose own bytes are the plane's `unit`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, IntoBytes, Immutable)]
+#[repr(C)]
 pub(super) struct FillTexture {
     pub(super) row_bytes: u32,
     pub(super) rows: u32,
@@ -270,25 +253,6 @@ impl FillTexture {
             pitch_words: plane.pitch_words,
             tiling: plane.tiling,
         }
-    }
-
-    /// Its bytes, as the kernel reads them.
-    fn bytes(&self) -> [u8; 32] {
-        let words = [
-            self.row_bytes,
-            self.rows,
-            self.unit,
-            self.sample,
-            self.coded_words,
-            self.coded_rows,
-            self.pitch_words,
-            self.tiling,
-        ];
-        let mut bytes = [0; 32];
-        for (to, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
-            *to = word.to_le_bytes();
-        }
-        bytes
     }
 
     /// The threadgroups of its dispatch: a thread a word of the input.
@@ -518,7 +482,8 @@ fn plane_fills(
 /// the next; the same of its chroma plane, as many rows; the frame's pixels a row (even) and its
 /// rows; the input's pixels a row, a word each, and its rows; its words from one row to the next,
 /// and how it lays its words out ([`TILING_LINEAR`] or [`TILING_INTEL_Y`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, IntoBytes, Immutable)]
+#[repr(C)]
 pub(super) struct RepackY210 {
     pub(super) luma_first: u32,
     pub(super) luma_pitch: u32,
@@ -533,27 +498,6 @@ pub(super) struct RepackY210 {
 }
 
 impl RepackY210 {
-    /// Its bytes, as the kernel reads them.
-    fn bytes(&self) -> [u8; 40] {
-        let words = [
-            self.luma_first,
-            self.luma_pitch,
-            self.chroma_first,
-            self.chroma_pitch,
-            self.width,
-            self.rows,
-            self.coded_width,
-            self.coded_rows,
-            self.pitch_words,
-            self.tiling,
-        ];
-        let mut bytes = [0; 40];
-        for (to, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
-            *to = word.to_le_bytes();
-        }
-        bytes
-    }
-
     /// The threadgroups of its dispatch: a thread a pixel, a word, of the input.
     fn threadgroups(&self) -> MtlSize {
         let across = u64::from(self.coded_width).div_ceil(GROUP_WIDTH);
@@ -1130,7 +1074,7 @@ pub(super) fn encode_image_planes<P: Platform>(
     }
     let contents = contents.as_ptr::<u8>();
     for (n, (_, fill)) in fills.iter().enumerate() {
-        let bytes = fill.bytes();
+        let bytes = fill.as_bytes();
         // SAFETY: the buffer's host bytes, two planes' arguments apart at least, hold each plane's
         // 32 at its multiple of 256; and no GPU work reads them: the fill before was waited for.
         unsafe {
@@ -1189,7 +1133,7 @@ pub(super) fn encode_image_repack<P: Platform>(
     repack: &Repack,
 ) -> Option<String> {
     let contents = planes.arguments.contents();
-    let bytes = repack.args.bytes();
+    let bytes = repack.args.as_bytes();
     if contents.is_null() || planes.arguments.length() < bytes.len() as u64 {
         return Some("the arguments' buffer has no host bytes for the repack's".to_owned());
     }
@@ -1253,7 +1197,7 @@ pub(super) fn encode_repack<P: Platform>(
     repack: &Repack,
 ) -> Option<String> {
     let contents = planes.arguments.contents();
-    let bytes = repack.args.bytes();
+    let bytes = repack.args.as_bytes();
     if contents.is_null() || planes.arguments.length() < bytes.len() as u64 {
         return Some("the arguments' buffer has no host bytes for the repack's".to_owned());
     }
@@ -1329,7 +1273,7 @@ pub(super) fn encode_planes<P: Platform>(
     }
     let contents = contents.as_ptr::<u8>();
     for (n, fill) in fills.iter().enumerate() {
-        let bytes = fill.plane.bytes();
+        let bytes = fill.plane.as_bytes();
         // SAFETY: the buffer's host bytes, two planes' arguments apart at least, hold each plane's
         // 36 at its multiple of 256; and no GPU work reads them: a filler's fill before was
         // waited for (a filler whose fill failed fills no more, `encode`'s `Fills`), and a

@@ -254,7 +254,7 @@ fn a_planes_arguments_are_the_kernels_and_its_grid_covers_its_words() {
         pitch_words: 8,
         tiling: 9,
     };
-    let bytes = plane.bytes();
+    let bytes = plane.as_bytes();
     let words: Vec<u32> = (bytes.as_chunks::<4>().0.iter())
         .map(|w| u32::from_le_bytes(*w))
         .collect();
@@ -656,7 +656,7 @@ fn a_422_frames_repack_reads_both_planes_into_the_y210_input() {
             "{layout:?}"
         );
         assert_eq!(repack.args.threadgroups(), MtlSize::new(6, 208, 1));
-        let bytes = repack.args.bytes();
+        let bytes = repack.args.as_bytes();
         assert_eq!(&bytes[16..20], &330u32.to_le_bytes());
         assert_eq!(&bytes[36..40], &tiling.to_le_bytes());
     }
