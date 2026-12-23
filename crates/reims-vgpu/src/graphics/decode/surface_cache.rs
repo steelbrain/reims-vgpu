@@ -516,6 +516,12 @@
 //!   round on and commits no later round, and the shapes it took into the pages
 //!   ([`Landing::took`]) are dirty again once it is taken back. An early copy refused is not
 //!   made, its command buffer not committed.
+//!   A fill whose command buffer ends in error fails each command buffer that waited for it, as
+//!   it reads what the fill did not write ([`Fills::fail_with`]): with `OutOfMemory` where the
+//!   fill ended with that, else with `Internal`. The cache is filled from its pages again at its
+//!   next use ([`SurfaceCaches::take_lost_fills`]), unless it holds a write they lack: a
+//!   command buffer's begun after the fill, or, for a fill of its shapes alone, one before it.
+//!   Counted and logged the same.
 //!   A fill, or a copy into a wide home, refused at a command buffer's begin, a fill there that
 //!   the platform makes no transfer queue or command buffer for
 //!   ([`SurfaceCaches::fill_not_made`]), and a write's copy into another shape or a copy
@@ -848,6 +854,10 @@ pub(crate) struct SurfaceCache<P: Platform> {
     staged: bool,
     /// The transfer event's value at which the cache's last fill is done; 0 for none.
     filled_at: u64,
+    /// How many command buffers that may write the cache were counted among its users, and
+    /// wrote a shape of it their uses did not name: whether one was since a fill was made
+    /// ([`LostFill::writers`]).
+    writers: u64,
     /// The CPU's generation of the surface the cache's first fill is of, owed from the cache's
     /// make, which made it zeros, until the first fill of the cache or a decode that takes it as
     /// met (the module doc, "Fill"); `None` then, and for a deferred block's cache, which owes
@@ -3413,6 +3423,8 @@ impl<P: Platform> Transfer<P> {
                 lock: Mutex::new(()),
                 moved: Condvar::new(),
                 hook: Arc::clone(hook),
+                lost: Mutex::default(),
+                any_lost: AtomicBool::new(false),
             }),
         }))
     }
@@ -3439,6 +3451,9 @@ fn after(timeout: std::time::Duration) -> impl FnMut() -> bool {
     }
 }
 
+/// `MTLCommandBufferErrorOutOfMemory`.
+const ERROR_OUT_OF_MEMORY: i64 = 8;
+
 /// What is told as a fill finishes: the host's presents that wait for one ([`FillWait`]).
 pub(crate) type FillHook = Arc<dyn Fn() + Send + Sync>;
 
@@ -3453,12 +3468,104 @@ pub(crate) struct Fills {
     moved: Condvar,
     /// The host's presents, set once ([`Caches::on_fill_done`]).
     hook: Arc<OnceLock<FillHook>>,
+    /// What waits for fills not finished, and the fills that ended in error.
+    lost: Mutex<Lost>,
+    /// Whether [`Lost::fills`] holds any, read with no lock held.
+    any_lost: AtomicBool,
+}
+
+/// Fails a command buffer that waits for a fill, as the fill ended in error.
+type FailWaiter = Box<dyn FnOnce(Failure) + Send>;
+
+/// The fills' ends in error ([`Fills::ended`]).
+#[derive(Default)]
+struct Lost {
+    /// What fails each command buffer that waits for a fill not finished, by the fill's value.
+    waiting: Vec<(u64, FailWaiter)>,
+    /// The fills of a cache that ended in error, until the caches' lock is next held
+    /// ([`SurfaceCaches::take_lost_fills`]).
+    fills: Vec<LostFill>,
+}
+
+/// A fill of a cache whose command buffer ended in error, for the caches to fill it again
+/// ([`SurfaceCaches::take_lost_fills`]).
+struct LostFill {
+    block: u64,
+    /// The transfer event's value it signals.
+    value: u64,
+    /// The cache's [`SurfaceCache::writers`] as it was made, those counted after it left out.
+    writers: u64,
+    /// It filled the cache from its pages, over any write the cache held; else its shapes alone.
+    whole: bool,
 }
 
 impl Fills {
     /// Whether the fill that signals `value` has finished.
     fn reached(&self, value: u64) -> bool {
         self.done.load(Ordering::Acquire) >= value
+    }
+
+    /// Has `cb`, which waits on the GPU for the fill that signals `value`, fail with that fill
+    /// where its command buffer ends in error: called before `cb` is committed, and its failure
+    /// set as the fill's end is seen.
+    fn fail_with<P: Platform>(&self, value: u64, cb: &P::CommandBuffer) {
+        let cb = cb.clone_ref();
+        let fail: FailWaiter = Box::new(move |failure| failure.fail::<P>(&cb));
+        let mut lost = self.lost.lock();
+        if !self.reached(value) {
+            lost.waiting.push((value, fail));
+            return;
+        }
+        let failed = lost.fills.iter().any(|fill| fill.value == value);
+        drop(lost);
+        if failed {
+            fail(Failure::Internal);
+        }
+    }
+
+    /// The command buffer of the fill that signals `value` ended, as `info` says: `fill` undoes
+    /// it where it ended in error, `None` where nothing can, and what waited for it fails with
+    /// it. Then it is finished, whatever its end ([`Self::finished`]).
+    fn ended(&self, value: u64, info: &CompletedInfo, fill: Option<LostFill>) {
+        let failure = match &info.error {
+            None => Failure::None,
+            Some(e) if e.code == ERROR_OUT_OF_MEMORY => Failure::OutOfMemory,
+            Some(_) => Failure::Internal,
+        };
+        let block = fill.as_ref().map(|fill| fill.block);
+        let mut lost = self.lost.lock();
+        let waiting: Vec<_> = lost
+            .waiting
+            .extract_if(.., |(at, _)| *at == value)
+            .collect();
+        if failure != Failure::None
+            && let Some(fill) = fill
+        {
+            lost.fills.push(fill);
+            self.any_lost.store(true, Ordering::Release);
+        }
+        self.done.fetch_max(value, Ordering::AcqRel);
+        drop(lost);
+        if failure != Failure::None {
+            copy_refused(
+                block,
+                format_args!("a fill of its cache, its command buffer having ended in error"),
+            );
+            for (_, fail) in waiting {
+                fail(failure);
+            }
+        }
+        self.finished(value);
+    }
+
+    /// The fills that ended in error since this was last asked, taken.
+    fn take_lost(&self) -> Vec<LostFill> {
+        if !self.any_lost.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        let mut lost = self.lost.lock();
+        self.any_lost.store(false, Ordering::Release);
+        std::mem::take(&mut lost.fills)
     }
 
     /// The fill that signals `value` finished.
@@ -3872,6 +3979,9 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     /// The deferred copy being made ([`Self::make_deferred`]): its event and number, for the
     /// command buffer its copy commits, if any, to signal ([`Self::fill`], [`Self::write_back`]).
     signal_with: Option<(P::SharedEvent, u64)>,
+    /// How many of the uses that may write its block's cache were counted after the deferred copy
+    /// being made ([`Self::make_deferred`]), which they follow; 0 while none is.
+    later_writers: u64,
     /// A deferred fill made nothing, and the presents waiting for one are to be told
     /// ([`Self::take_tell`]).
     tell: bool,
@@ -4084,7 +4194,10 @@ fn zero_on<P: Platform>(
     cb.encode_signal(Some(EventRef::Event(&transfer.event)), value)?;
     let fills = Arc::clone(&transfer.fills);
     // Told as the platform sees the fill done, with no handler thread woken between.
-    cb.add_completion_seen_handler(ON, Box::new(move |_: CompletedInfo| fills.finished(value)))?;
+    // One that ends in error fails what waited for the zeros, and nothing makes them again: the
+    // cache's first fill, or the picture they were zeroed for, writes over them.
+    let seen = move |info: CompletedInfo| fills.ended(value, &info, None);
+    cb.add_completion_seen_handler(ON, Box::new(seen))?;
     owed_commits.push(cb);
     Ok(Some(value))
 }
@@ -4300,6 +4413,9 @@ pub(crate) struct DeferredFill {
     /// `None` until it is made; then its fill, `None` where it made none.
     made: Mutex<Option<Option<FillMade>>>,
     moved: Condvar,
+    /// What fails each command buffer that waits for it where its fill ends in error, handed to
+    /// the fill as it is made ([`Fills::fail_with`]).
+    waiting: Mutex<Vec<Box<dyn FnOnce(&FillMade) + Send>>>,
 }
 
 impl DeferredFill {
@@ -4307,12 +4423,25 @@ impl DeferredFill {
         Arc::new(DeferredFill {
             made: Mutex::new(None),
             moved: Condvar::new(),
+            waiting: Mutex::default(),
         })
+    }
+
+    /// Has `cb`, which waits on the GPU for this fill, not yet made, fail with it
+    /// ([`Fills::fail_with`]).
+    fn fail_with<P: Platform>(&self, cb: &P::CommandBuffer) {
+        let cb = cb.clone_ref();
+        let hand = move |(fills, value): &FillMade| fills.fail_with::<P>(*value, &cb);
+        self.waiting.lock().push(Box::new(hand));
     }
 
     /// It was made: `fill` is the wait for the fill it committed, `None` where it committed
     /// none.
     fn set(&self, fill: Option<FillMade>) {
+        let waiting = std::mem::take(&mut *self.waiting.lock());
+        if let Some(made) = &fill {
+            waiting.into_iter().for_each(|hand| hand(made));
+        }
         *self.made.lock() = Some(fill);
         self.moved.notify_all();
     }
@@ -4372,6 +4501,7 @@ impl<P: Platform> SurfaceCaches<P> {
             next_user: 0,
             parked: Vec::new(),
             signal_with: None,
+            later_writers: 0,
             tell: false,
             on_fill_done,
             deferred_budget: 0,
@@ -4440,6 +4570,35 @@ impl<P: Platform> SurfaceCaches<P> {
         Some(cache.device.clone_ref())
     }
 
+    /// Has the cache of each fill that ended in error since the caches last looked
+    /// ([`Fills::ended`]) filled again by what reads it next (the module doc, "Refused copies"):
+    /// its pages are the surface, so it holds no generation of them, and no write a copy out
+    /// could put over them, as after a recovery ([`Self::after_recovery`]). Not where it holds a
+    /// write the pages lack, which a fill would lose: one counted after the fill, or one before a
+    /// fill of its shapes alone.
+    fn take_lost_fills(&mut self) {
+        let lost = (self.transfer.as_ref()).map_or(Vec::new(), |t| t.fills.take_lost());
+        for fill in lost {
+            let Some(cache) = self.by_block.get_mut(&fill.block) else {
+                continue;
+            };
+            // Another cache's, of a block named again, whose fills signal later values and which
+            // no use wrote either, is filled once more for nothing.
+            let written = cache.writers != fill.writers || (cache.written && !fill.whole);
+            if cache.filled_at < fill.value || written {
+                continue;
+            }
+            cache.generation = None;
+            cache.written = false;
+            cache.changed = Changed::All;
+            for shape in cache.shapes.iter_mut().filter(|s| s.in_place.is_none()) {
+                shape.owed = true;
+                shape.cleared = false;
+                shape.clean();
+            }
+        }
+    }
+
     /// Where the device recovered since the caches last looked ([`GpuDevice::recoveries`]): the
     /// platform carries each cache's buffer with its contents lost (a `Private` buffer reads
     /// zero), while its pages hold what the CPU wrote and what the last copies out brought, so
@@ -4463,8 +4622,10 @@ impl<P: Platform> SurfaceCaches<P> {
     /// present's fill, a download, a release, an early copy and a block named again. A command
     /// buffer the new device runs between its recovery and that look (the runtime announces the
     /// recovery once the new device serves) may meet a cache before its fill, as it may a texture
-    /// of the hung work's.
+    /// of the hung work's. The fills that ended in error are undone at each look, first
+    /// ([`Self::take_lost_fills`]).
     fn after_recovery(&mut self, device: &P::Device) {
+        self.take_lost_fills();
         let now = device.recoveries();
         if self.recoveries == now {
             return;
@@ -4716,6 +4877,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 raw: !self.shaped || life.is_some(),
                 staged: false,
                 filled_at,
+                writers: 0,
                 first_fill: Some(generation),
                 owner: None,
                 zeros: false,
@@ -4992,6 +5154,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 raw: !self.shaped || life.is_some(),
                 staged: false,
                 filled_at,
+                writers: 0,
                 first_fill: carries.then_some(0),
                 owner: None,
                 zeros: false,
@@ -6093,6 +6256,11 @@ impl<P: Platform> SurfaceCaches<P> {
     /// The cache is written as a shape is, whatever its use named, so a download copies it out.
     fn shapes_written(&mut self, counts: &[Count], written: &[(u64, shapes::ShapeRef)]) {
         for (block, shape) in written {
+            if !counts.iter().any(|c| c.block == *block && c.writes)
+                && let Some(cache) = self.by_block.get_mut(block)
+            {
+                cache.writers += 1;
+            }
             let number = counts.iter().find(|c| c.block == *block).map(|c| c.number);
             if let Some(since) = number.and_then(|number| self.since_mut(*block, number)) {
                 since.dirty.push(shape.clone_ref());
@@ -6701,12 +6869,18 @@ impl<P: Platform> SurfaceCaches<P> {
         let value = transfer.signalled;
         cb.encode_signal(Some(EventRef::Event(&transfer.event)), value)?;
         let fills = Arc::clone(&transfer.fills);
+        let lost = LostFill {
+            block,
+            value,
+            writers: cache.writers,
+            whole: false,
+        };
         cb.add_completion_seen_handler(
             ON,
-            Box::new(move |_: CompletedInfo| {
+            Box::new(move |info: CompletedInfo| {
                 // The view the copy wrote through goes once the copy has run.
                 drop(view);
-                fills.finished(value);
+                fills.ended(value, &info, Some(lost));
             }),
         )?;
         self.owed_commits.push(cb);
@@ -7368,6 +7542,9 @@ impl<P: Platform> SurfaceCaches<P> {
     ) -> RaiseResult<(bool, Option<u64>)> {
         let block = count.block;
         if count.writes {
+            if let Some(cache) = self.by_block.get_mut(&block) {
+                cache.writers += 1;
+            }
             match self.since_mut(block, count.number) {
                 Some(since) => {
                     since.written = true;
@@ -7426,17 +7603,21 @@ impl<P: Platform> SurfaceCaches<P> {
             cb.encode_wait(Some(EventRef::Shared(event)), number)?;
             waits = true;
         }
+        if let Some(fill) = self.last_deferred_fill(block) {
+            fill.fail_with::<P>(cb);
+        }
         waits |= self.wait_last_fill(cb, block)?;
         Ok((waits, follows))
     }
 
     /// Has `cb` wait on the GPU for the block at `block`'s last fill made, where it is not yet
-    /// done; whether it waits.
+    /// done, and fail with it where it ends in error; whether it waits.
     fn wait_last_fill(&self, cb: &P::CommandBuffer, block: u64) -> RaiseResult<bool> {
         if let (Some(t), Some(cache)) = (&self.transfer, self.by_block.get(&block))
             && !t.fills.reached(cache.filled_at)
         {
             cb.encode_wait(Some(EventRef::Event(&t.event)), cache.filled_at)?;
+            t.fills.fail_with::<P>(cache.filled_at, cb);
             return Ok(true);
         }
         Ok(false)
@@ -7711,6 +7892,8 @@ impl<P: Platform> SurfaceCaches<P> {
             ..
         } = deferred;
         self.signal_with = event.as_ref().map(|e| (e.clone_ref(), number));
+        let later = (self.deferred.get(&block).into_iter().flatten()).map(|d| d.since.writes);
+        self.later_writers = later.chain([since.writes]).map(u64::from).sum();
         match copy {
             Asked::Out(op) => op(self),
             Asked::Fill {
@@ -7756,6 +7939,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 self.tell |= made.is_none();
             }
         }
+        self.later_writers = 0;
         if let Some(cache) = self.by_block.get_mut(&block) {
             cache.made = cache.made.max(number);
             for (queue, value) in since.users {
@@ -8316,6 +8500,12 @@ impl<P: Platform> SurfaceCaches<P> {
         cb.encode_signal(Some(EventRef::Event(&transfer.event)), value)?;
         signal_after::<P>(&cb, signal.as_ref())?;
         let fills = Arc::clone(&transfer.fills);
+        let lost = LostFill {
+            block,
+            value,
+            writers: cache.writers.saturating_sub(self.later_writers),
+            whole: true,
+        };
         // The GPU's time of a shared command buffer is counted once, by its first fill.
         let gpu = at.is_none().then(|| Arc::clone(&self.copy_gpu));
         // Told as the platform sees the fill done, with no handler thread woken between: the
@@ -8326,7 +8516,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 if let Some(gpu) = gpu {
                     CopyGpu::add(&gpu.fills, info.gpu_times_ns);
                 }
-                fills.finished(value)
+                fills.ended(value, &info, Some(lost));
             }),
         )?;
         let at = at.unwrap_or_else(|| {
@@ -8506,12 +8696,18 @@ impl<P: Platform> SurfaceCaches<P> {
         cb.encode_signal(Some(EventRef::Event(&transfer.event)), value)?;
         signal_after::<P>(&cb, signal.as_ref())?;
         let fills = Arc::clone(&transfer.fills);
+        let lost = LostFill {
+            block,
+            value,
+            writers: cache.writers.saturating_sub(self.later_writers),
+            whole: false,
+        };
         let gpu = Arc::clone(&self.copy_gpu);
         cb.add_completion_seen_handler(
             ON,
             Box::new(move |info: CompletedInfo| {
                 CopyGpu::add(&gpu.fills, info.gpu_times_ns);
-                fills.finished(value)
+                fills.ended(value, &info, Some(lost));
             }),
         )?;
         let at = self.owed_commits.len();
@@ -17289,6 +17485,87 @@ pub(super) mod tests {
         assert!(posted <= first(&r, mark, "commit"), "as it is taken");
     }
 
+    /// How many command buffers `calls` fail, with Metal's internal error and with OutOfMemory.
+    pub(crate) fn failed(calls: &[Call]) -> (usize, usize) {
+        use reims_vgpu_vulkan::core::testkit::impls::command::{FAIL_INTERNAL, FAIL_OUT_OF_MEMORY};
+        let of = |sel: &str| calls.iter().filter(|c| c.sel == sel).count();
+        (of(FAIL_INTERNAL), of(FAIL_OUT_OF_MEMORY))
+    }
+
+    /// A fill whose command buffer ends in error wrote nothing of the surface into its cache: both
+    /// command buffers that waited for it fail with it, OutOfMemory where it ran out of memory
+    /// and else Metal's internal error, where they completed over the cache's older bytes
+    /// before; and the next use of the same generation fills the cache again, where every later
+    /// frame read those bytes until the CPU next wrote the surface; counted once
+    #[test]
+    fn a_fill_that_ends_in_error_fails_what_waited_for_it_and_is_made_again() {
+        for (code, fails) in [(1, (2, 0)), (8, (0, 2))] {
+            let mut r = cached();
+            let before = counted("surface-copy-refused");
+            let mark = r.p.call_log().mark();
+            use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
+            use_surfaces(&mut r, 2, 0x200, &[(BLOCK, 1, false)]);
+            let filled = copies(&r.p.call_log().since(mark));
+            assert_eq!(filled.len(), 1, "one fill, which both wait for");
+            fail_staged_as(&r, code);
+            assert_eq!(failed(&r.p.call_log().since(mark)), fails, "code {code}");
+            assert_eq!(counted("surface-copy-refused"), before + 1);
+
+            let mark = r.p.call_log().mark();
+            use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 1, false)]);
+            assert_eq!(copies(&r.p.call_log().since(mark)), filled, "filled again");
+            r.p.world().complete_all(CompleteOn::Caller);
+            use_surfaces(&mut r, 1, 0x102, &[(BLOCK, 1, false)]);
+            r.p.world().complete_all(CompleteOn::Caller);
+            let calls = r.p.call_log().since(mark);
+            assert_eq!(copies(&calls).len(), 1, "and once");
+            assert_eq!(failed(&calls), (0, 0));
+        }
+    }
+
+    /// A command buffer that writes a cache whose fill ends in error fails with it, and the cache
+    /// keeps its write, which its pages lack: no use of that generation fills over it
+    #[test]
+    fn a_fill_that_ends_in_error_is_not_made_again_over_a_later_write() {
+        let mut r = cached();
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, true)]);
+        assert_eq!(copies(&r.p.call_log().since(mark)).len(), 1, "a fill");
+        fail_staged(&r);
+        assert_eq!(failed(&r.p.call_log().since(mark)), (1, 0));
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 1, false)]);
+        assert!(copies(&r.p.call_log().since(mark)).is_empty());
+    }
+
+    /// A command buffer that waits for a fill deferred to the finish of one that uses the cache
+    /// fails with it where the fill's command buffer, made after it, ends in error. The next use
+    /// fills the cache again, but where the command buffer behind the fill may have written it
+    #[test]
+    fn a_deferred_fill_that_ends_in_error_fails_what_waited_for_it() {
+        for writes in [false, true] {
+            let mut r = cached();
+            use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
+            r.p.world().complete_all(CompleteOn::Caller);
+            let queue = r.device.new_command_queue().unwrap();
+            let reader = queue.command_buffer(ON).unwrap().unwrap();
+            let (_, uses) = (r.dec.surface_caches)
+                .before(&r.device, &reader, &reading(BLOCK, 1), &NO_REACH)
+                .unwrap();
+            let mark = r.p.call_log().mark();
+            use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 2, writes)]);
+            assert!(copies(&r.p.call_log().since(mark)).is_empty(), "deferred");
+            drop(uses);
+            assert_eq!(copies(&r.p.call_log().since(mark)).len(), 1, "made");
+            fail_staged(&r);
+            assert_eq!(failed(&r.p.call_log().since(mark)), (1, 0));
+            let mark = r.p.call_log().mark();
+            use_surfaces(&mut r, 1, 0x102, &[(BLOCK, 2, false)]);
+            let again = copies(&r.p.call_log().since(mark)).len();
+            assert_eq!(again, usize::from(!writes), "behind it a write: {writes}");
+        }
+    }
+
     /// A buffer that asks for its `CB_SUBMITTED` and needs a fill of a cache that a buffer begun
     /// and not finished uses follows the fill, deferred to that buffer's finish
     /// ([`SurfaceCaches::defer_fill`]), which may wait for the guest: it gets its `CB_SUBMITTED`
@@ -22796,11 +23073,16 @@ pub(super) mod tests {
     /// [`completing`](crate::graphics::tests::completing) ends one, then waits until what their
     /// handlers hand the caches' own threads has run.
     pub(crate) fn fail_staged(r: &Rig) {
+        fail_staged_as(r, 1);
+    }
+
+    /// [`fail_staged`], each with the error of code `code` in Metal's command buffer domain.
+    pub(crate) fn fail_staged_as(r: &Rig, code: i64) {
         use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsErrorText};
         for id in r.p.world().committed() {
             let error = NsErrorText {
                 domain: "MTLCommandBufferErrorDomain".to_owned(),
-                code: 1,
+                code,
                 description: "Internal Error".to_owned(),
             };
             let status = CommandBufferStatus::ERROR;

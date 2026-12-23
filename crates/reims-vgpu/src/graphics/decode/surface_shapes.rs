@@ -636,8 +636,8 @@ mod tests {
     use super::super::surface_cache::tests::{
         NO_REACH, blit_with, blits_with, buffer_bytes, cache_id, cached, complete_round,
         complete_staged, copies, counted, download, download_answered, encoder_message,
-        encoder_with, fail_staged, lock_while_read, pages_id, queues, ram_at, ram_bytes, reading,
-        release, surface_texture, surface_texture_as, surface_textures, surfaces_message,
+        encoder_with, fail_staged, failed, lock_while_read, pages_id, queues, ram_at, ram_bytes,
+        reading, release, surface_texture, surface_texture_as, surface_textures, surfaces_message,
         use_flagged, use_surfaces,
     };
     use super::super::surface_pages::tests::{BLOCK, HOLD_AT, Rig, one_plane, rig};
@@ -2533,6 +2533,31 @@ mod tests {
         assert_eq!(filled.len(), 1, "filled at the next use");
         assert_eq!(filled[0].0, pages);
         assert!(!calls.iter().any(|c| c.sel == FAIL_INTERNAL));
+    }
+
+    /// A fill of a cache's shapes whose command buffer ends in error is owed again: the command
+    /// buffer that waited for it fails with Metal's internal error, where it completed over the
+    /// shape's older texels before, and the next use of that generation fills the shape from the
+    /// pages
+    #[test]
+    fn a_shapes_fill_that_ends_in_error_fails_its_buffer_and_is_owed_again() {
+        let mut r = shaped();
+        let pages = pages_id(&r);
+        let image = texture_image(&mut r, 21, 80, (32, 8));
+        let before = counted("surface-copy-refused");
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 2, false)]);
+        assert_eq!(fills(&r.p.call_log().since(mark)).len(), 1, "a fill");
+        fail_staged(&r);
+        assert_eq!(failed(&r.p.call_log().since(mark)), (1, 0));
+        assert_eq!(counted("surface-copy-refused"), before + 1);
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 2, false)]);
+        let calls = r.p.call_log().since(mark);
+        let filled = fills(&calls);
+        assert_eq!(filled.len(), 1, "filled again");
+        assert_eq!((filled[0].0, filled[0].2), (pages, image));
+        assert_eq!(failed(&calls), (0, 0));
     }
 
     /// A new shape's fill that the platform makes no command buffer for is not made: the command
