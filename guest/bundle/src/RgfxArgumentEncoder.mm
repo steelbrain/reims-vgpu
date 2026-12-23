@@ -10,7 +10,10 @@
 #import "RgfxTexture.h" // rgfxAppleGPU
 #import "RgfxUnsupported.h"
 
+#import <objc/runtime.h>
+
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <vector>
 
@@ -18,7 +21,33 @@
 #include "RgfxSerializer.hpp"
 #include "RgfxLog.hpp"
 
+/// The layouts the host answered for a function's argument buffers, by buffer index, which the
+/// function holds (rgfxLayoutsOf).
+@interface RgfxFunctionLayouts : NSObject {
+@package
+	std::mutex _lock;
+	std::map<NSUInteger, std::shared_ptr<const RgfxArgLayout>> _layouts;
+}
+@end
+
+@implementation RgfxFunctionLayouts
+@end
+
 namespace {
+
+/// `function`'s layouts, made at the first ask.
+RgfxFunctionLayouts *rgfxLayoutsOf(RgfxFunction *function)
+{
+	static char key;
+	static std::mutex &making = *new std::mutex(); // never destroyed, as g_bindingsLock
+	std::lock_guard<std::mutex> hold(making);
+	RgfxFunctionLayouts *layouts = objc_getAssociatedObject(function, &key);
+	if (layouts == nil) {
+		layouts = [[RgfxFunctionLayouts alloc] init];
+		objc_setAssociatedObject(function, &key, layouts, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	}
+	return layouts;
+}
 
 /// The first block the host's answer is asked into: a layout of 80 members.
 constexpr uint64_t kFirstReplyBlock = 4096;
@@ -264,6 +293,15 @@ NSArray<MTLArgumentDescriptor *> *RgfxDescriptorsOfArguments(MTLStructType *type
 			            static_cast<unsigned long>(bufferIndex));
 		return nil;
 	}
+	// A function's layout never changes and an encoder only reads it, so the host is asked once a
+	// function and index. Threads that come together may each ask, and the first answer stays.
+	RgfxFunctionLayouts *kept = rgfxLayoutsOf(function);
+	{
+		std::lock_guard<std::mutex> hold(kept->_lock);
+		auto it = kept->_layouts.find(bufferIndex);
+		if (it != kept->_layouts.end())
+			return [[self alloc] initWithLayout:it->second device:device serializer:serializer];
+	}
 	const char *why = "";
 	auto layout = hostLayout(
 	    region,
@@ -280,6 +318,10 @@ NSArray<MTLArgumentDescriptor *> *RgfxDescriptorsOfArguments(MTLStructType *type
 			rgfxLogLine(@"RGFX: newArgumentEncoderWithBufferIndex:%lu of %s: no encoder: %s",
 			            static_cast<unsigned long>(bufferIndex), function.rgfxEntryPointUTF8, why);
 		return nil;
+	}
+	{
+		std::lock_guard<std::mutex> hold(kept->_lock);
+		kept->_layouts.emplace(bufferIndex, layout);
 	}
 	return [[self alloc] initWithLayout:layout device:device serializer:serializer];
 }

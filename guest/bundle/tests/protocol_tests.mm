@@ -4166,6 +4166,34 @@ void test_argument_encoder_query()
 	CHECK(fq.source == RGFX_ARGUMENT_SOURCE_FUNCTION && fq.library_obj_id == 0x70);
 	CHECK(fq.buffer_index == 2 && fq.constant_count == 1);
 	CHECK(asker.names.back() == "argument_probe");
+	// Its later encoders of the buffer are laid out alike, with nothing asked; another function,
+	// and another buffer, are asked for.
+	const size_t once = asker.asked.size();
+	RgfxArgumentEncoder *second = [RgfxArgumentEncoder encoderOfFunction:fn
+	                                                         bufferIndex:2
+	                                                              region:&region
+	                                                              device:nil
+	                                                          serializer:&ser];
+	CHECK(second != nil && second != enc && second.rgfxLayout == enc.rgfxLayout);
+	CHECK(asker.asked.size() == once);
+	CHECK([RgfxArgumentEncoder encoderOfFunction:fn
+	                                 bufferIndex:3
+	                                      region:&region
+	                                      device:nil
+	                                  serializer:&ser] != nil);
+	CHECK(asker.asked.size() == once + 1 && asker.asked.back().buffer_index == 3);
+	RgfxFunction *plain = [RgfxFunction functionWithLibrary:lib
+	                                                   name:@"argument_probe"
+	                                              constants:nullptr
+	                                                  count:0
+	                                                 device:nil
+	                                             serializer:&ser];
+	CHECK([RgfxArgumentEncoder encoderOfFunction:plain
+	                                 bufferIndex:2
+	                                      region:&region
+	                                      device:nil
+	                                  serializer:&ser] != nil);
+	CHECK(asker.asked.size() == once + 2 && asker.asked.back().constant_count == 0);
 
 	// Refused, or no region: no encoder, and no block kept.
 	asker.status = RGFX_STATUS_REFUSED;
@@ -4177,6 +4205,13 @@ void test_argument_encoder_query()
 	                                      device:nil
 	                                  serializer:&ser] == nil);
 	CHECK(blocks.live == 0);
+	// A refusal is not kept: the next ask has the answer.
+	asker.status = RGFX_STATUS_OK;
+	CHECK([RgfxArgumentEncoder encoderOfFunction:fn
+	                                 bufferIndex:0
+	                                      region:&region
+	                                      device:nil
+	                                  serializer:&ser] != nil);
 	const size_t asked = asker.asked.size();
 	CHECK([RgfxArgumentEncoder encoderOfArguments:@[ t ] region:nullptr device:nil
 	                                   serializer:&ser] == nil);
