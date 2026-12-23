@@ -682,7 +682,8 @@ fn cmd_args_text(text: &str) -> Vec<Value> {
 }
 
 /// An encoder command's arguments from the value its text reads as. The stage of a bind
-/// (`RenderStage`) is none of them: the selector names it.
+/// (`RenderStage`) is none of them: the selector names it. Nor are a copy's `options` where it has
+/// none, whose selector takes none.
 fn cmd_args_of(v: Value) -> Vec<Value> {
     match v {
         Value::Map(fields) => match fields.len() {
@@ -699,7 +700,7 @@ fn cmd_args_of(v: Value) -> Vec<Value> {
             }
             _ => fields
                 .into_iter()
-                .filter(|(k, _)| k != "stage")
+                .filter(|(k, v)| k != "stage" && (k != "options" || *v != Value::Nil))
                 .map(|(_, v)| v)
                 .collect(),
         },
@@ -3731,6 +3732,48 @@ mod tests {
         assert_eq!(desc_size_pin(&d, "size"), (65536, Some(1 << 46)));
         let d = Value::Map(vec![("pinnedGpuAddress".to_owned(), Value::Uint(0))]);
         assert_eq!(desc_size_pin(&d, "size"), (0, None));
+    }
+
+    /// A copy between a buffer and a texture has as many arguments as its selector names: `options`
+    /// is one of them only where it is given, last.
+    #[test]
+    fn a_copy_without_options_records_none() {
+        use crate::core::platform::blit::BlitCmd;
+        use crate::core::platform::types::{MtlOrigin, MtlSize};
+        use crate::core::testkit::FakePlatform;
+        for options in [None, Some(4)] {
+            let copies = [
+                BlitCmd::<FakePlatform>::CopyBufferToTexture {
+                    source_buffer: None,
+                    source_offset: 0,
+                    source_bytes_per_row: 64,
+                    source_bytes_per_image: 0,
+                    source_size: MtlSize::new(4, 4, 1),
+                    destination_texture: None,
+                    destination_slice: 0,
+                    destination_level: 0,
+                    destination_origin: MtlOrigin::default(),
+                    options,
+                },
+                BlitCmd::CopyTextureToBuffer {
+                    source_texture: None,
+                    source_slice: 0,
+                    source_level: 0,
+                    source_origin: MtlOrigin::default(),
+                    source_size: MtlSize::new(4, 4, 1),
+                    destination_buffer: None,
+                    destination_offset: 0,
+                    destination_bytes_per_row: 64,
+                    destination_bytes_per_image: 0,
+                    options,
+                },
+            ];
+            for copy in &copies {
+                let args = cmd_args_text(&debug_text(copy));
+                assert_eq!(args.len(), copy.selector().matches(':').count(), "{args:?}");
+                assert_eq!(args.get(9), options.map(Value::Uint).as_ref());
+            }
+        }
     }
 
     /// An encoder command's arguments are its variant's fields in order, but for a bind's stage; a
