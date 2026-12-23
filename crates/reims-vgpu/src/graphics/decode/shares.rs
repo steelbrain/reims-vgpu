@@ -36,21 +36,21 @@
 use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use reims_vgpu_graphics::wire::{
-    RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_EVT_EVENT_SIGNALLED,
-    RGFX_EVT_SHARED_EVENT_VALUE, RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_NOT_FOUND,
-    RGFX_STATUS_OK, RgfxEventSignalled, RgfxMsgHeader, RgfxSharedEventCreate,
-    RgfxSharedEventImport, RgfxSharedEventName, RgfxSharedEventUnname, RgfxSharedEventValue,
+    RGFX_CMD_SHARED_EVENT_CREATE, RGFX_EVT_EVENT_SIGNALLED, RGFX_EVT_SHARED_EVENT_VALUE,
+    RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK, RgfxEventSignalled,
+    RgfxMsgHeader, RgfxSharedEventCreate, RgfxSharedEventImport, RgfxSharedEventName,
+    RgfxSharedEventUnname, RgfxSharedEventValue,
 };
 use reims_vgpu_vulkan::core::platform::event::SharedEvent as _;
 use reims_vgpu_vulkan::core::platform::{Handle, Platform};
 use reims_vgpu_vulkan::core::sync::Mutex;
 use zerocopy::IntoBytes as _;
 
-use super::{Entry, GraphicsDecoder, ObjHandle, read};
+use super::names::Names;
+use super::{Entry, GraphicsDecoder, ObjHandle, context_of, read};
 
 /// Posts one `EVENT_SIGNALLED` onto a holder's listen queue's completion ring, waiting for
 /// nothing: false, with nothing posted, where the ring has no room or another thread is posting
@@ -74,18 +74,12 @@ fn signalled(obj_id: u64, value: u64) -> RgfxEventSignalled {
     }
 }
 
-/// The context an object id is of.
-fn context_of(obj_id: u64) -> u32 {
-    (obj_id >> RGFX_CONTEXT_OBJ_ID_SHIFT) as u32
-}
-
-/// One holder of a shared event: its id, and where the other holders' values go.
-struct Holder {
-    obj_id: u64,
+/// Where the other holders' values go to a holder of a shared event.
+struct Listener {
     /// Its listen queue's completion ring.
     listen: ListenSink,
     /// Its listen queue.
-    listen_queue: u64,
+    queue: u64,
 }
 
 /// A shared event with a name or a holder of one, as a save writes it
@@ -96,7 +90,7 @@ pub(crate) struct SavedShare {
     pub(crate) value: u64,
     pub(crate) holders: Vec<SavedHolder>,
     pub(crate) names: Vec<u64>,
-    /// A context closed while it held the event ([`Share::released_late`]).
+    /// A context closed while it held the event ([`Named::released_late`]).
     pub(crate) released_late: bool,
 }
 
@@ -111,80 +105,32 @@ pub(crate) struct SavedHolder {
 }
 
 /// One host event with a name.
-struct Share<P: Platform> {
+struct Named<P: Platform> {
     event: P::SharedEvent,
-    holders: Vec<Holder>,
-    /// Its names, each held until its unname.
-    names: Vec<u64>,
     /// A context closed while it held the event and another hold was left: its value was not set
     /// past every value then, so the last hold's going sets it.
     released_late: bool,
 }
 
-impl<P: Platform> Share<P> {
-    /// Whether nothing holds it.
-    fn unheld(&self) -> bool {
-        self.holders.is_empty() && self.names.is_empty()
-    }
-}
-
-/// [`Shares`]' state.
-struct State<P: Platform> {
-    /// By share number.
-    shares: HashMap<u64, Share<P>>,
-    /// The share each name names.
-    by_name: HashMap<u64, u64>,
-    /// The share each holder's id holds.
-    by_obj: HashMap<u64, u64>,
-    /// The next share's number.
-    next: u64,
-}
-
-impl<P: Platform> Default for State<P> {
-    fn default() -> Self {
-        State {
-            shares: HashMap::new(),
-            by_name: HashMap::new(),
-            by_obj: HashMap::new(),
-            next: 1,
-        }
-    }
-}
-
-impl<P: Platform> State<P> {
-    /// Takes `obj_id`'s hold of its share: the share's event where it was the last hold and a
-    /// closed context's buffers may still wait on it (`released_late`), to set past every value.
-    fn let_go(&mut self, obj_id: u64) -> Option<P::SharedEvent> {
-        let number = self.by_obj.remove(&obj_id)?;
-        let share = self.shares.get_mut(&number)?;
-        share.holders.retain(|h| h.obj_id != obj_id);
-        self.forget_if_unheld(number)
-    }
-
-    /// Forgets share `number` where nothing holds it: its event where a closed context's buffers
-    /// may still wait on it, to set past every value.
-    fn forget_if_unheld(&mut self, number: u64) -> Option<P::SharedEvent> {
-        if !self.shares.get(&number)?.unheld() {
-            return None;
-        }
-        let share = self.shares.remove(&number)?;
-        share.released_late.then_some(share.event)
+impl<P: Platform> Named<P> {
+    /// The event of `gone`, whose last hold went, where a closed context's buffers may still wait
+    /// on it, to set past every value.
+    fn waited_on(gone: Option<Self>) -> Option<P::SharedEvent> {
+        gone.filter(|gone| gone.released_late)
+            .map(|gone| gone.event)
     }
 }
 
 /// The names of shared events and their holders (the module doc).
 pub(crate) struct Shares<P: Platform> {
-    state: Mutex<State<P>>,
-    /// The holders, read with no lock: none is the case of every event but a shared one.
-    held: AtomicUsize,
+    names: Names<Named<P>, Listener>,
     posts: Arc<Posts>,
 }
 
 impl<P: Platform> Default for Shares<P> {
     fn default() -> Self {
         Shares {
-            state: Mutex::new(State::default()),
-            held: AtomicUsize::new(0),
+            names: Names::default(),
             posts: Arc::default(),
         }
     }
@@ -201,48 +147,17 @@ impl<P: Platform> Shares<P> {
         name: u64,
         (listen_queue, listen): (u64, ListenSink),
     ) {
-        let mut state = self.state.lock();
-        let state = &mut *state;
-        let number = match state.by_obj.get(&obj_id) {
-            Some(&number) => number,
-            None => {
-                let number = state.next;
-                state.next += 1;
-                state.shares.insert(
-                    number,
-                    Share {
-                        event: event.clone_ref(),
-                        holders: Vec::new(),
-                        names: Vec::new(),
-                        released_late: false,
-                    },
-                );
-                state.by_obj.insert(obj_id, number);
-                number
-            }
-        };
-        // A name given again (the kext numbers its names afresh after a device reset) names the
-        // event given now.
-        if let Some(old) = state.by_name.insert(name, number)
-            && old != number
-            && let Some(share) = state.shares.get_mut(&old)
-        {
-            share.names.retain(|&n| n != name);
-            drop(state.forget_if_unheld(old));
-        }
-        let Some(share) = state.shares.get_mut(&number) else {
-            return;
-        };
-        if !share.names.contains(&name) {
-            share.names.push(name);
-        }
-        share.holders.retain(|h| h.obj_id != obj_id);
-        share.holders.push(Holder {
-            obj_id,
-            listen,
-            listen_queue,
+        self.names.with(|names| {
+            let number = names.held_by(obj_id).unwrap_or_else(|| {
+                names.add(Named {
+                    event: event.clone_ref(),
+                    released_late: false,
+                })
+            });
+            names.give(number, name);
+            let queue = listen_queue;
+            names.hold(number, obj_id, Listener { listen, queue });
         });
-        self.held.store(state.by_obj.len(), Ordering::Release);
     }
 
     /// Makes `obj_id` a holder of the event `name` names (`SHARED_EVENT_IMPORT`), its other
@@ -255,107 +170,76 @@ impl<P: Platform> Shares<P> {
         (listen_queue, listen): (u64, ListenSink),
         value: impl FnOnce(&P::SharedEvent) -> u64,
     ) -> Option<(P::SharedEvent, u64)> {
-        let mut state = self.state.lock();
-        let state = &mut *state;
-        let number = *state.by_name.get(&name)?;
-        // An id that held another share holds this one now.
-        if state.by_obj.get(&obj_id).is_some_and(|&n| n != number) {
-            drop(state.let_go(obj_id));
-        }
-        let share = state.shares.get_mut(&number)?;
-        share.holders.retain(|h| h.obj_id != obj_id);
-        share.holders.push(Holder {
-            obj_id,
-            listen,
-            listen_queue,
-        });
-        let event = share.event.clone_ref();
-        let at = value(&event);
-        state.by_obj.insert(obj_id, number);
-        self.held.store(state.by_obj.len(), Ordering::Release);
-        Some((event, at))
+        self.names.with(|names| {
+            let number = names.named(name)?;
+            let queue = listen_queue;
+            names.hold(number, obj_id, Listener { listen, queue });
+            let event = names.share(number)?.shared.event.clone_ref();
+            let at = value(&event);
+            Some((event, at))
+        })
     }
 
     /// `obj_id` is destroyed: its hold goes. The event, where it was the last hold and a closed
     /// context's buffers may wait on it, which the caller sets past every value.
     pub(crate) fn forget(&self, obj_id: u64) -> Option<P::SharedEvent> {
-        if self.held.load(Ordering::Acquire) == 0 {
+        if self.names.none_held() {
             return None;
         }
-        let mut state = self.state.lock();
-        let event = state.let_go(obj_id);
-        self.held.store(state.by_obj.len(), Ordering::Release);
-        event
+        Named::waited_on(self.names.with(|names| names.let_go(obj_id)))
     }
 
     /// The kext let go of `name` (`SHARED_EVENT_UNNAME`): no import finds it from now on. The
     /// event, where it was the last hold and a closed context's buffers may wait on it, which the
     /// caller sets past every value.
     pub(crate) fn unname(&self, name: u64) -> Option<P::SharedEvent> {
-        let mut state = self.state.lock();
-        let number = state.by_name.remove(&name)?;
-        state.shares.get_mut(&number)?.names.retain(|&n| n != name);
-        state.forget_if_unheld(number)
+        Named::waited_on(self.names.with(|names| names.unname(name)))
     }
 
     /// `context` closes: each of its holds goes. The ids of its whose events another context or a
     /// name still holds, whose values the close leaves as they are.
     pub(crate) fn close(&self, context: u32) -> Vec<u64> {
-        if self.held.load(Ordering::Acquire) == 0 {
+        if self.names.none_held() {
             return Vec::new();
         }
-        let mut state = self.state.lock();
-        let state = &mut *state;
-        let mine: Vec<u64> = (state.by_obj.keys())
-            .copied()
-            .filter(|&id| context_of(id) == context)
-            .collect();
-        let mut kept = Vec::new();
-        for id in mine {
-            let others = (state.by_obj.get(&id))
-                .and_then(|n| state.shares.get_mut(n))
-                .map(|share| {
-                    let others = !share.names.is_empty()
-                        || share
-                            .holders
-                            .iter()
-                            .any(|h| context_of(h.obj_id) != context);
-                    share.released_late |= others;
-                    others
-                })
-                .unwrap_or(false);
-            if others {
-                kept.push(id);
+        self.names.with(|names| {
+            let mut kept = Vec::new();
+            for id in names.ids_of(context) {
+                let number = names.held_by(id);
+                if let Some(share) = number.and_then(|number| names.share_mut(number))
+                    && (!share.names.is_empty()
+                        || (share.holders.iter()).any(|&(id, _)| context_of(id) != context))
+                {
+                    share.shared.released_late = true;
+                    kept.push(id);
+                }
+                // Its own event is set past every value by the close where nothing else holds it,
+                // so nothing is handed back here.
+                names.let_go(id);
             }
-            // Its own event is set past every value by the close where nothing else holds it, so
-            // nothing is handed back here.
-            drop(state.let_go(id));
-        }
-        self.held.store(state.by_obj.len(), Ordering::Release);
-        kept
+            kept
+        })
     }
 
     /// The named events, for a save, in the order they were first named.
     pub(crate) fn export(&self) -> Vec<SavedShare> {
-        let state = self.state.lock();
-        let owed = self.posts.owed();
-        let mut numbers: Vec<u64> = state.shares.keys().copied().collect();
-        numbers.sort_unstable();
-        (numbers.iter())
-            .filter_map(|number| state.shares.get(number))
-            .map(|share| SavedShare {
-                value: share.event.signaled_value(),
-                holders: (share.holders.iter())
-                    .map(|h| SavedHolder {
-                        obj_id: h.obj_id,
-                        listen_queue: h.listen_queue,
-                        owed: owed.contains(&h.obj_id),
-                    })
-                    .collect(),
-                names: share.names.clone(),
-                released_late: share.released_late,
-            })
-            .collect()
+        self.names.with(|names| {
+            let owed = self.posts.owed();
+            (names.in_order().into_iter())
+                .map(|(_, share)| SavedShare {
+                    value: share.shared.event.signaled_value(),
+                    holders: (share.holders.iter())
+                        .map(|(obj_id, h)| SavedHolder {
+                            obj_id: *obj_id,
+                            listen_queue: h.queue,
+                            owed: owed.contains(obj_id),
+                        })
+                        .collect(),
+                    names: share.names.clone(),
+                    released_late: share.shared.released_late,
+                })
+                .collect()
+        })
     }
 
     /// Names `event` again as `saved` says, each holder's queue's completion ring reached through
@@ -367,54 +251,49 @@ impl<P: Platform> Shares<P> {
         event: &P::SharedEvent,
         listen: &dyn Fn(u64) -> Option<ListenSink>,
     ) {
-        let mut state = self.state.lock();
-        let state = &mut *state;
-        let number = state.next;
-        state.next += 1;
-        let holders = (saved.holders.iter())
-            .map(|h| Holder {
-                obj_id: h.obj_id,
-                listen: listen(h.listen_queue).unwrap_or_else(|| Arc::new(|_| true)),
-                listen_queue: h.listen_queue,
-            })
-            .collect();
-        state.shares.insert(
-            number,
-            Share {
+        self.names.with(|names| {
+            let number = names.add(Named {
                 event: event.clone_ref(),
-                holders,
-                names: saved.names.clone(),
                 released_late: saved.released_late,
-            },
-        );
-        (state.by_name).extend(saved.names.iter().map(|&name| (name, number)));
-        (state.by_obj).extend(saved.holders.iter().map(|h| (h.obj_id, number)));
-        self.held.store(state.by_obj.len(), Ordering::Release);
+            });
+            for &name in &saved.names {
+                names.give(number, name);
+            }
+            for h in &saved.holders {
+                let queue = h.listen_queue;
+                let listen = listen(queue).unwrap_or_else(|| Arc::new(|_| true));
+                names.hold(number, h.obj_id, Listener { listen, queue });
+            }
+        });
     }
 
     /// Posts to each holder of `saved`, restored ([`Self::restore`]), the value it is still to
     /// hear of.
     pub(crate) fn post_owed(&self, saved: &SavedShare) {
         for holder in saved.holders.iter().filter(|h| h.owed) {
-            let listen = {
-                let state = self.state.lock();
-                (state.by_obj.get(&holder.obj_id))
-                    .and_then(|number| state.shares.get(number))
-                    .and_then(|share| share.holders.iter().find(|h| h.obj_id == holder.obj_id))
-                    .map(|h| Arc::clone(&h.listen))
-            };
-            if let Some(listen) = listen {
-                self.posts.post(holder.obj_id, saved.value, listen);
+            for (obj_id, listen) in self.listeners(holder.obj_id, |id| id == holder.obj_id) {
+                self.posts.post(obj_id, saved.value, listen);
             }
         }
     }
 
+    /// The holders of the event `obj_id` holds whose id `which` takes, each with where its values
+    /// go.
+    fn listeners(&self, obj_id: u64, which: impl Fn(u64) -> bool) -> Vec<(u64, ListenSink)> {
+        self.names.with(|names| {
+            let number = names.held_by(obj_id);
+            (number.and_then(|number| names.share(number)).into_iter())
+                .flat_map(|share| &share.holders)
+                .filter(|&&(id, _)| which(id))
+                .map(|(id, h)| (*id, Arc::clone(&h.listen)))
+                .collect()
+        })
+    }
+
     /// The device's reset: every name and hold goes, and the posts not yet made.
     pub(crate) fn reset(&self) {
-        let state = std::mem::take(&mut *self.state.lock());
-        self.held.store(0, Ordering::Release);
+        self.names.reset();
         self.posts.clear();
-        drop(state);
     }
 
     /// The CPU of `obj_id`'s holder set the event to `value` (`SHARED_EVENT_SET_VALUE`, carried
@@ -426,7 +305,7 @@ impl<P: Platform> Shares<P> {
     /// Whether `obj_id` holds a named event (the tests' look).
     #[cfg(test)]
     pub(crate) fn holds(&self, obj_id: u64) -> bool {
-        self.state.lock().by_obj.contains_key(&obj_id)
+        self.names.with(|names| names.held_by(obj_id)).is_some()
     }
 
     /// Waits until every post kept for later is made (the tests' look).
@@ -438,20 +317,10 @@ impl<P: Platform> Shares<P> {
 
 impl<P: Platform> FanOut for Shares<P> {
     fn reached(&self, obj_id: u64, value: u64) {
-        if self.held.load(Ordering::Acquire) == 0 {
+        if self.names.none_held() {
             return;
         }
-        let others: Vec<(u64, ListenSink)> = {
-            let state = self.state.lock();
-            let Some(share) = (state.by_obj.get(&obj_id)).and_then(|n| state.shares.get(n)) else {
-                return;
-            };
-            (share.holders.iter())
-                .filter(|h| h.obj_id != obj_id)
-                .map(|h| (h.obj_id, Arc::clone(&h.listen)))
-                .collect()
-        };
-        for (holder, listen) in others {
+        for (holder, listen) in self.listeners(obj_id, |id| id != obj_id) {
             self.posts.post(holder, value, listen);
         }
     }
@@ -717,8 +586,9 @@ impl Posts {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
+    use reims_vgpu_graphics::wire::RGFX_CONTEXT_OBJ_ID_SHIFT;
     use reims_vgpu_vulkan::core::platform::device::GpuDevice;
     use reims_vgpu_vulkan::core::testkit::FakePlatform;
     use zerocopy::IntoBytes;

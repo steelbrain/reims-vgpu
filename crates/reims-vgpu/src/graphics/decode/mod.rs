@@ -229,6 +229,7 @@ mod imports;
 mod lane;
 mod library;
 mod managed;
+mod names;
 pub(crate) mod object_blocks;
 mod op_body;
 mod pipeline_key;
