@@ -126,7 +126,7 @@ in progress; on `development` and `master` a new run waits for the one in progre
 | macOS, make check-ctl | `make check-ctl`, with Homebrew's `mingw-w64` and the `qemu-img` of its `qemu` |
 | macOS, rustdoc | `cargo doc --all-features --document-private-items` with `-D warnings` |
 | macOS, guest tests | `make -C guest test` on the `xcode-27` image, with its Xcode 27.2 and Metal compiler |
-| Windows, clippy and tests | in MSYS2's CLANG64 with the pinned nightly's `x86_64-pc-windows-gnullvm` host toolchain: clippy with every feature and with the tested features, and the tests of `reims-vgpu-graphics`, `reims-vgpu-vulkan`, `reims-vgpu-window`, `reims-vgpu` and `reims-vgpu-c` with the tested features |
+| Windows, clippy and tests | in MSYS2's CLANG64 with the pinned nightly's `x86_64-pc-windows-gnullvm` host toolchain: clippy with every feature, and the tests of `reims-vgpu-graphics`, `reims-vgpu-vulkan`, `reims-vgpu-window`, `reims-vgpu` and `reims-vgpu-c` with the tested features |
 | Windows, make check-ctl | `make check-ctl` in CLANG64, with the `qemu-img` of a release of ours, kept in GitHub's cache |
 
 The tests run under nextest's `ci` profile (`.config/nextest.toml`), which the workflow selects with
@@ -472,7 +472,7 @@ doc holds its area's ordering contracts and the measured platform facts it relie
 | crate | path | role |
 |---|---|---|
 | `reims-vgpu-vulkan` | `crates/reims-vgpu-vulkan` | `core` (`src/core.rs`, `src/core/`), what the platform and the device share, generic over `P: Platform`: the platform traits, the runtime, raises and deaths, the testkit, using nothing else of the crate; and the `Platform` over metal2vulkan-runtime, `RtPlatform` (`src/rt_platform.rs`, `src/rt_platform/`), the library's only one: on Linux and Windows, and on macOS on Mesa's KosmicKrisp; the pick of the host's GPU (`src/device_choice.rs`); its OS services (on macOS Mach VM, threads and the Objective-C message layer the window's AppKit side sends through), and the library's shaders (`src/gpu/shaders.metal`) |
-| `reims-vgpu-window` | `crates/reims-vgpu-window` | the device's own window: AppKit's or SDL3's on macOS, SDL3's on Linux, its input and the host's screens; knows nothing of devices or displays. `features.md` lists what the window does, each entry deliberate |
+| `reims-vgpu-window` | `crates/reims-vgpu-window` | the device's own window: AppKit's on macOS, SDL3's on Linux and Windows, its input and the host's screens; knows nothing of devices or displays. `features.md` lists what the window does, each entry deliberate |
 | `reims-vgpu` | `crates/reims-vgpu` | the public Rust API: the reims-graphics device over the platform, its Metal-call decoder and its window; the process's platform |
 | `reims-vgpu-c` | `crates/reims-vgpu-c` | the C API (`rvg_*`, `include/reims_vgpu.h`), which QEMU links; `cdylib`, `staticlib` and `rlib` |
 | `reims-vgpu-video` | `crates/reims-vgpu-video` | the reims-graphics device's video on the host, independent of the library and QEMU: `core` (what the video arms share), `codec` (the codecs above the hardware, in plain Rust), and on Linux `vaapi` (VA-API through libva) and `nvidia` (NVDEC and NVENC over the CUDA driver API), their libraries loaded at run time |
@@ -693,9 +693,6 @@ Set in `Cargo.toml` (architecture 2.3):
 
 ### Features
 
-- `macos-sdl` (`reims-vgpu-window`, forwarded by `reims-vgpu` and `reims-vgpu-c`), on by default:
-  SDL3's window on macOS, which `REIMS_VGPU_WINDOW_IMPL=sdl` opens in place of AppKit's. Without it
-  the macOS library has no SDL.
 - `reims-vgpu-window/sdl-no-link`: SDL left unbuilt, for the Linux and Windows targets' clippy on
   another OS.
 - `reims-vgpu-vulkan/testkit`: `core::testkit` for other crates' tests.

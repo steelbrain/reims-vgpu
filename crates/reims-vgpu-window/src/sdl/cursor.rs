@@ -5,7 +5,7 @@
 //! looks as it does on macOS and in QEMU's own displays; SDL's X11 driver premultiplies them for
 //! Xcursor, whose images are premultiplied (read from SDL 3.4.22's code,
 //! `X11_CreateXCursorImage`). SDL takes a cursor's image in its sizes ([`images`]). Where they
-//! are points (Wayland, macOS), that is the image at the screen's 100% scale, with an alternate
+//! are points (Wayland), that is the image at the screen's 100% scale, with an alternate
 //! image for the screen's own scale, in pixels (`SDL_AddSurfaceAlternateImage`), which SDL draws
 //! on a screen of that scale: at 190% a guest one to one with the screen's pixels gets one glyph
 //! pixel per screen pixel. Where they are pixels (X11, Windows), it is the image at the window's
@@ -276,7 +276,7 @@ mod tests {
     /// SDL takes the guest's cursor at the size the image shows it, on every host: where SDL's
     /// sizes are pixels (Windows and X11, whose windows have a density of 1 at any scale), the
     /// image at the window's pixels alone, which SDL draws as it is (SDL is not told to scale
-    /// cursors: `native::sdl_thread::ui`); where they are points (Wayland, macOS), the image in
+    /// cursors: `native::sdl_thread::ui`); where they are points (Wayland), the image in
     /// points and one at the screen's pixels, which SDL draws on a screen of that scale
     #[test]
     fn a_cursor_is_handed_sdl_at_the_guest_s_size_in_sdl_s_units() {
@@ -300,7 +300,7 @@ mod tests {
         // X11 the same way: a guest at a screen pixel a pixel, and one at two.
         assert_eq!(handed(2560.0, (2560, 1440), 1.0), ((32, 32), None));
         assert_eq!(handed(2560.0, (1280, 720), 1.0), ((64, 64), None));
-        // Wayland and macOS at 2: a guest of 2880 × 1800 on an image of 1440 points, 16 points
+        // Wayland at 2: a guest of 2880 × 1800 on an image of 1440 points, 16 points
         // and 32 pixels.
         assert_eq!(
             handed(1440.0, (2880, 1800), 2.0),
@@ -311,7 +311,7 @@ mod tests {
             handed(1829.0, (3840, 2160), 3841.0 / 1829.0),
             ((15, 15), Some((32, 32)))
         );
-        // macOS at 1: a point a guest pixel.
+        // Wayland at 1: a point a guest pixel.
         assert_eq!(handed(1440.0, (1440, 900), 1.0), ((32, 32), None));
         // No pixels to speak of, or no density known: one pixel a side, and no alternate.
         assert_eq!(images((0.2, f64::NAN), f64::NAN), ((1, 1), None));

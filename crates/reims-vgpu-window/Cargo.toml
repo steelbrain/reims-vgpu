@@ -1,6 +1,6 @@
 [package]
 name = "reims-vgpu-window"
-description = "A guest display's own window: on macOS AppKit (or SDL3) and a CAMetalLayer, on Linux and Windows SDL3 and Vulkan; input and the host's screens"
+description = "A guest display's own window: on macOS AppKit and a CAMetalLayer, on Linux and Windows SDL3 and Vulkan; input and the host's screens"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -43,24 +43,15 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [features]
-default = ["macos-sdl"]
 # SDL's library left unbuilt and unlinked: for a check of the Linux or Windows target on another
 # OS, which compiles but never links (`cargo xtask check`'s clippy of the Linux target on a Mac).
-sdl-no-link = ["sdl3-sys?/no-link"]
-# SDL3's window on macOS (`sdl`, `native/macos/sdl.rs`), which `REIMS_VGPU_WINDOW_IMPL=sdl` opens
-# in place of AppKit's. `cargo xtask dist` keeps SDL's symbols out of the archive's globals and
-# gives its Objective-C classes the library's own names (xtask/src/dist/macos.rs), so a host's
-# own SDL never binds to them. Without the feature the macOS build has no SDL, and its windows
-# are AppKit's: `reims-vgpu` and `reims-vgpu-c` forward it as their default, so
-# `cargo build -p reims-vgpu-c --no-default-features` builds the library without SDL.
-macos-sdl = ["dep:sdl3-sys"]
+sdl-no-link = ["sdl3-sys/no-link"]
 # The compositor that stands in for the host's behind the window's plane (`direct::stand_in`), for
 # `reims-vgpu`'s tests of its sink's direct route.
 testkit = []
 
 # The window's AppKit side (`native/macos.rs`): AppKit, Core Animation, CoreGraphics and Carbon.
 [target.'cfg(target_os = "macos")'.dependencies]
-sdl3-sys = { workspace = true, optional = true }
 libc.workspace = true
 objc2.workspace = true
 objc2-foundation.workspace = true

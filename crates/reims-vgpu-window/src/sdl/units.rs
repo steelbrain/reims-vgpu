@@ -1,5 +1,5 @@
-//! SDL's sizes, and a windowed window's first size in them. SDL's sizes are points on Wayland and
-//! on macOS, and pixels on X11, where a desktop at a content scale above 1 has more than one of
+//! SDL's sizes, and a windowed window's first size in them. SDL's sizes are points on Wayland, and
+//! pixels on X11, where a desktop at a content scale above 1 has more than one of
 //! them to the host's point: read from SDL 3.4.22's code, its X11 driver makes a window of the
 //! size asked for in pixels, its display bounds and usable bounds are pixels, its modes have a
 //! pixel density of 1, and the content scale is the desktop's (`Xft.dpi` over 96, else GDK's
@@ -17,13 +17,7 @@
 //! buffer scale). The scale a window's guest is told is chosen as a screen's is
 //! ([`pixels_per_point`]), from the window's density and that display scale.
 //!
-//! Linux and Windows size their windows here (`native/sdl_thread/sdl.rs`); macOS's SDL windows
-//! open in the frames AppKit's window takes, in points.
-
-#![cfg_attr(
-    all(not(any(target_os = "linux", target_os = "windows")), not(test)),
-    expect(dead_code, reason = "macOS's SDL windows open in AppKit's frames")
-)]
+//! `native/sdl_thread/sdl.rs` sizes the windows by these.
 
 use super::shell::MIN_CONTENT;
 use crate::geometry::{self, Lead, Shape};

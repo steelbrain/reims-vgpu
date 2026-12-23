@@ -29,13 +29,11 @@ them; its `manual` checks are on a Linux host's guest boot.
 | `resolution=16:9` | the shape the window keeps ("A shape kept" below; reims-ctl's `--resolution 16:9`, the C API's `ratio_width` and `ratio_height`); with several displays one for each, sizes and shapes mixed (`resolution=16:9,,2560x1440` keeps display 0's window at 16:9 and leaves display 1's free) |
 | `displays=2` | the reims-graphics device's displays, 1 to 4, a window each (QEMU's reims-graphics-pci property; 1 by default) |
 | `connected=1` | the displays plugged in, display i at bit i, on a device whose displays have a connected state (x86-64 guests; QEMU's reims-graphics-pci property, also set while the VM runs; 0, no connected state, by default): a window each only while plugged in ("Opening") |
-| `REIMS_VGPU_WINDOW_IMPL=sdl` | macOS, built with the `macos-sdl` feature (on by default): SDL3's window in place of AppKit's ("On macOS through SDL3" below) |
 | `REIMS_VGPU_WINDOW_HOST_DROP_URL=http://127.0.0.1:7311/host-drop` | files dropped on a window are posted there, the launcher's bridge ("On Linux" below); the literal loopback URL and nothing else, off when unset |
 | `REIMS_VGPU_WINDOW_HOST_DROP_TOKEN=…` | the bearer token such a post carries; none when unset or empty |
 
 Unset or unparsable values give the defaults below.
 `test: env::unset_or_unparsable_values_are_the_defaults`,
-`test: env::the_window_is_appkits_unless_sdl_is_named`,
 `test: env::borderless_takes_the_usual_words`,
 `test: env::the_screen_list_is_all_or_nothing`,
 `test: env::every_variable_is_named_for_the_window`
@@ -1537,37 +1535,13 @@ Not on Linux: a menu bar, Dock icon or ⌘Tab entry (the compositor's task
 bar shows the window, as `reims-vgpu`), the camera-housing fit, and, on X11,
 a touchpad's gesture phases ("Scrolling").
 
-## On macOS through SDL3
-
-With `REIMS_VGPU_WINDOW_IMPL=sdl`, in a build with reims-vgpu-window's
-`macos-sdl` feature (on by default), the window is SDL3's over Cocoa, and
-every entry up to "On Linux" is meant to hold as for AppKit's window, which
-stays the default until this one's manual walk on a vmapple boot passes. It
-runs in the same application (its Dock icon, ⌘Tab entry, menu and Quit, App
-Nap held off), is drawn by the same render thread into the layer of SDL's
-Metal view, opens and follows the guest's mode in the frames AppKit's window
-takes, is borderless as AppKit's window is (the camera housing's room
-included), and gives AppKit's events to AppKit's window's input, so keys, a
-game's lock and scrolling's phases and momentum are the same. The cursor is
-SDL's, with an image at the screen's scale. `manual`
-
-A window that keeps a shape gets it through SDL's and AppKit's documented
-calls alone, nothing of SDL's patched: SDL's aspect ratio, which SDL gives
-the `NSWindow` as its content aspect ratio, the fewest steps as its smallest
-size, and at the end of each live resize (`NSWindowDidEndLiveResizeNotification`,
-observed on SDL's `NSWindow`, the observer removed as the window goes) the
-most whole steps inside the size the drag left. This path is not exact
-mid-drag: AppKit's aspect ratio keeps the ratio to its rounding but not the
-steps, so while the drag lasts the image is the largest whole steps inside
-the window, centred between bars of less than a step, and the window is
-whole steps once the drag ends. That does not reach users: this window
-opens only where `REIMS_VGPU_WINDOW_IMPL=sdl` is set, which nothing sets,
-and AppKit's window, the one users get, is exact at every size of the drag.
-`test: native::macos::shape_checks::sdl_live_resize_end_takes_the_next_smaller_steps`
-(the end posted on a window never ordered on screen), `manual`
-
 ## Not provided
 
+- SDL3's window on macOS. It opened in place of AppKit's only where a person
+  set `REIMS_VGPU_WINDOW_IMPL=sdl` by hand, which nothing of ours set and no
+  user's page named; it was never walked, was not exact while a drag resized a
+  window that keeps a shape, and had every Mac install build SDL3 with CMake.
+  Every window on a Mac is AppKit's.
 - Horizontal scrolling with QEMU's `usb-tablet`, which has no horizontal
   wheel: the firmware's, a guest without our kext's, and a VM with no window
   of ours.

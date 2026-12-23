@@ -93,8 +93,8 @@ pub fn full_screen_chord(usage: u16, held: Modifiers) -> bool {
 /// (`handle::title`): SDL sets an X11 window's `WM_NAME` through `XmbTextListToTextProperty`, in
 /// the process's locale, which is C under QEMU, so a character past ASCII, an em dash among them,
 /// reaches the window manager as other bytes, or, where the locale has no such character, SDL
-/// sets neither `WM_NAME` nor `_NET_WM_NAME`. macOS's ⌃⌥⌘ stay: AppKit, and SDL's window on
-/// macOS, take the title as UTF-8.
+/// sets neither `WM_NAME` nor `_NET_WM_NAME`. macOS's ⌃⌥⌘ stay, as AppKit
+/// takes the title as UTF-8.
 pub fn held_suffix(host: HostOs, keyboard: bool, pointer: bool) -> &'static str {
     match (host, keyboard, pointer) {
         (_, false, false) => "",

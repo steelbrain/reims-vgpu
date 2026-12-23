@@ -3,8 +3,7 @@
 # crates/reims-vgpu-window/features.md up to "On Linux", plus the refresh
 # rate on a ProMotion screen, on boots of an arm64 macOS guest with the
 # reims-graphics device on Ambrosia under HVF (docs/qemu.md, "arm64 guests"),
-# at the Mac, in an unlocked session. About 18 minutes. It walks SDL3's window
-# by default; IMPL=appkit walks AppKit's, to compare.
+# at the Mac, in an unlocked session. About 18 minutes.
 #
 #   scripts/internal/walk_window_macos.sh VM_DIR
 #
@@ -40,7 +39,6 @@
 #   QEMU    qemu-system-aarch64 with reims-graphics-pci on this checkout's
 #           library (default build/qemu-aarch64's, configured as
 #           docs/qemu.md's "arm64 guests: the device on Ambrosia" says)
-#   IMPL    sdl (default) or appkit: REIMS_VGPU_WINDOW_IMPL
 #   OUT     the clones, logs and results (default /tmp/rvg-walk-<time>);
 #           on the same APFS volume as VM_DIR, for cp -c
 #   KEEP=1  keep OUT (the clones are deleted either way)
@@ -51,7 +49,6 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 VM_DIR="${1:-}"
-IMPL="${IMPL:-sdl}"
 OUT="${OUT:-/tmp/rvg-walk-$(date +%Y%m%d-%H%M%S)}"
 QEMU="${QEMU:-$ROOT/build/qemu-aarch64/qemu-system-aarch64}"
 AMBROSIA="${AMBROSIA:-}"
@@ -67,7 +64,6 @@ ECID=$(sed -n 's/^ecid *= *"\{0,1\}\([0-9a-fA-Fx]*\)"\{0,1\} *$/\1/p' "$VM_DIR/v
 [[ -n "$AMBROSIA" && -f "$AMBROSIA" ]] || die "no Ambrosia image: set AMBROSIA to its ambrosia.bin"
 [[ -f "$BUNDLE" ]] || die "no configuration bundle $BUNDLE: make -C firmware/ambrosia config-bundle, or set BUNDLE"
 [[ -x "$QEMU" ]] || die "$QEMU not found: build it as docs/qemu.md's \"arm64 guests\" says, or set QEMU"
-[[ "$IMPL" == sdl || "$IMPL" == appkit ]] || die "IMPL is sdl or appkit"
 mkdir -p "$OUT"
 
 QEMU_PID=""
@@ -148,8 +144,7 @@ boot() {
   fi
   : >"$OUT/qemu.log"
   rm -f "$OUT/monitor.sock"
-  env REIMS_VGPU_WINDOW_IMPL="$IMPL" \
-    REIMS_VGPU_LOG="warn,reims_vgpu_window=info,reims_vgpu::graphics::shown=debug" \
+  env REIMS_VGPU_LOG="warn,reims_vgpu_window=info,reims_vgpu::graphics::shown=debug" \
     ${envs[@]+"${envs[@]}"} \
     "$QEMU" -accel hvf,kernel-irqchip=on -M "vmapple,uuid=$ECID" -m 8G -smp 4 -bios "$AMBROSIA" \
     -drive "file=$CLONE/aux.img.trimmed,if=pflash,format=raw" \
@@ -165,8 +160,8 @@ boot() {
     -monitor "unix:$OUT/monitor.sock,server=on,wait=off" \
     2>"$OUT/qemu.log" &
   QEMU_PID=$!
-  printf '\n=== boot %s (%s window%s) ===\n' "$name" "$IMPL" "${*:+, $*}"
-  record boot "$name" "$IMPL $*"
+  printf '\n=== boot %s%s ===\n' "$name" "${*:+ ($*)}"
+  record boot "$name" "$*"
   wait_for "Wait for the guest's desktop in its window (about a minute)"
   kill -0 "$QEMU_PID" 2>/dev/null || {
     record boot FAIL "QEMU exited: $(tail -3 "$OUT/serial.log" "$OUT/qemu.log" | tr '\n' ' ')"
@@ -192,14 +187,14 @@ ended() {
 
 : >"$RESULTS"
 {
-  echo "window walk, $(date '+%Y-%m-%d %H:%M'), IMPL=$IMPL"
+  echo "window walk, $(date '+%Y-%m-%d %H:%M')"
   echo "checkout $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null), QEMU $QEMU"
   echo "Ambrosia $AMBROSIA, bundle $BUNDLE, guest $VM_DIR"
   echo "host $(sw_vers -productVersion), $(sysctl -n machdep.cpu.brand_string), screen max $(refresh_hz) Hz"
 } >>"$RESULTS"
 
 cat <<EOF
-The walk of the $IMPL window: four boots of $VM_DIR, about 18 minutes.
+The walk of the window: four boots of $VM_DIR, about 18 minutes.
 Results go to $RESULTS. Keep the Mac on its built-in screen unless a step
 asks for another. Have the guest's Terminal handy: some steps run a command
 in it. While input is captured the pointer stays over the guest's image:

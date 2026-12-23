@@ -647,7 +647,7 @@ impl DisplayView {
     pub(crate) fn ask(&self, ids: Vec<u64>) {
         let mtm = self.mtm();
         match msg::get("window", || self.window()) {
-            Some(window) => alert::ask(&window, ids, shell::answered, mtm),
+            Some(window) => alert::ask(&window, ids, mtm),
             None => shell::answered(&ids, Answer::Cancel, mtm),
         }
     }

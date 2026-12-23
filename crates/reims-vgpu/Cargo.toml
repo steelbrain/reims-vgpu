@@ -8,11 +8,6 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-default = ["macos-sdl"]
-# SDL3's window on macOS, the window crate's `macos-sdl`, which `REIMS_VGPU_WINDOW_IMPL=sdl` opens
-# in place of AppKit's. Without it the macOS library has no SDL, and its windows are AppKit's.
-# Linux's and Windows's window is SDL3's whatever this says.
-macos-sdl = ["reims-vgpu-window/macos-sdl"]
 # Tests: the core objects behind the public handles (`core()`), core's testkit, and the video
 # crate's, the delays the host-only harness schedules (`graphics::video_harness`).
 testkit = ["reims-vgpu-vulkan/testkit", "reims-vgpu-video/testkit"]

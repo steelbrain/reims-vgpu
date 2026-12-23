@@ -22,10 +22,8 @@ publish = false
 license = "GPL-2.0-or-later OR LGPL-3.0-or-later"
 
 [workspace.dependencies]
-# Without their default features: each member that wants SDL3's macOS window asks for it
-# (`macos-sdl`), so `reims-vgpu-c`'s default decides whether the library has it.
-reims-vgpu-window = { path = "crates/reims-vgpu-window", default-features = false }
-reims-vgpu = { path = "crates/reims-vgpu", default-features = false }
+reims-vgpu-window = { path = "crates/reims-vgpu-window" }
+reims-vgpu = { path = "crates/reims-vgpu" }
 reims-vgpu-vulkan = { path = "crates/reims-vgpu-vulkan" }
 # The reims-graphics device: its wire format and host side.
 reims-vgpu-graphics = { path = "crates/reims-vgpu-graphics" }
@@ -50,7 +48,7 @@ sha2 = "0.11.1"
 # A display window's swapchain on Linux (reims-vgpu-vulkan/src/swapchain.rs), at the runtime's
 # version: `loaded` opens the Vulkan loader at run time, as the runtime does.
 ash = { version = "0.38", default-features = false, features = ["std", "loaded"] }
-# A display's window on Linux, and on macOS with REIMS_VGPU_WINDOW_IMPL=sdl
+# A display's window on Linux and Windows
 # (reims-vgpu-window/src/sdl): SDL3, built from its pinned source release (sdl3-src 3.4.22) and
 # linked statically, with its video subsystem alone; its Vulkan types are ash's.
 sdl3-sys = { version = "=0.7.4", default-features = false, features = [

@@ -6,8 +6,7 @@
 //! - on macOS, `reims-vgpu-macos-512.png`: 512 pixels square, the plate 412 pixels across and
 //!   centred, where Apple's icon grid puts an app icon's (824 of 1024), so it is the size of the
 //!   Dock's other icons. The application takes it as its icon image as it launches
-//!   (`native/macos/app.rs`), which the Dock and ⌘Tab show, SDL's windows
-//!   (`REIMS_VGPU_WINDOW_IMPL=sdl`) included; AppKit decodes it (`image`);
+//!   (`native/macos/app.rs`), which the Dock and ⌘Tab show; AppKit decodes it (`image`);
 //! - on Linux and Windows, `reims-vgpu-256.png`: 256 pixels square, the plate filling it. Each
 //!   SDL window takes it as its icon before it shows (`native/sdl_thread/sdl.rs`); SDL decodes it
 //!   (`surface`, SDL's `SDL_LoadPNG_IO`).

@@ -26,10 +26,7 @@
 //! key-ups under ⌘ and ⌘ shortcuts, which AppKit sends to no view, and ⌘Q reaches the guest
 //! rather than the menu; ⌃⌘F alone goes on to the menu's Enter Full Screen
 //! ([`super::input::toggles_full_screen`]). In a host's application the monitor does the same for
-//! key events. SDL3's windows (`REIMS_VGPU_WINDOW_IMPL=sdl`) take every event of theirs there,
-//! their mouse and scroll events too, as SDL's view gives them no input of its own
-//! (`native/macos/sdl/input.rs`); SDL's video starts as the application launches, before the
-//! windows open.
+//! key events.
 //!
 //! **The end.** Quit (the menu's, or the Dock's) lets every window's input go and asks the
 //! person once whether to turn the VM off (`crate::close`), in a sheet on the key window or else
@@ -175,7 +172,6 @@ fn launch(mtm: MainThreadMarker) -> Option<Retained<NSApplication>> {
         }) {
             install_monitor(mtm);
         }
-        native::launched(mtm);
         main_thread::drain(mtm);
         return None;
     }
@@ -193,7 +189,7 @@ fn launch(mtm: MainThreadMarker) -> Option<Retained<NSApplication>> {
 }
 
 /// The user default that keeps AppKit from restoring an application's windows. Apple does not
-/// document it; SDL3 registers it too, but only as the application launches.
+/// document it.
 fn saved_windows_ignored() -> &'static NSString {
     ns_string!("ApplePersistenceIgnoreState")
 }
@@ -240,7 +236,6 @@ fn launched(mtm: MainThreadMarker) {
     if let Some(state) = APP.get(mtm).borrow_mut().as_mut() {
         state.activity = Some(activity);
     }
-    native::launched(mtm);
     main_thread::drain(mtm);
     activate(&app);
 }
@@ -411,9 +406,8 @@ fn observe_screens(delegate: &AppDelegate) {
     });
 }
 
-/// In a host's application, a local monitor gives the key window's input the key events first
-/// (and SDL3's windows their mouse and scroll events), as [`ReimsApplication`]'s `sendEvent:`
-/// would.
+/// In a host's application, a local monitor gives the key window's input the key events first,
+/// as [`ReimsApplication`]'s `sendEvent:` would.
 fn install_monitor(mtm: MainThreadMarker) {
     let block = RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
         let _env = BlockEnv::foreign();

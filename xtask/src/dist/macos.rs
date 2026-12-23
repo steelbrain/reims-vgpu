@@ -1,36 +1,16 @@
 //! `cargo xtask dist` on macOS: the library for arm64 macOS [`DEPLOYMENT_TARGET`], on the Vulkan
-//! platform over MoltenVK. The dylib's install name is
+//! platform over KosmicKrisp. The dylib's install name is
 //! `@rpath/libreims_vgpu.dylib`, and it is signed ad hoc again after the name changes, both on a
 //! copy under the target dir that is then installed, so a dylib whose bytes come out the same is
 //! left as it was. `Libs.private` names every library the dylib links (`otool -L`).
 //!
-//! **The archive's symbols and classes.** The archive bundles what the library links statically:
-//! Rust's standard library and SDL3, which draws a display's window. A host that links the
-//! archive next to its own SDL would have its `SDL_*` calls bind to the archive's SDL3: QEMU
-//! links Homebrew's SDL2 for `-display sdl`, and lists the archive first. So the archive
-//! installed is one object, the built archive's members linked into it (`ld -r`), whose global
-//! symbols are the C API's `rvg_*` functions alone: every other one is made a static symbol
-//! ([`localize`]). SDL's Objective-C classes are registered by name, whatever their symbols, and
-//! a host's SDL2 that is sdl2-compat loads Homebrew's SDL3, whose classes have the same names: so
-//! the build gives SDL's classes, and the class method its `NSCursor` category adds, names of
-//! the library's own ([`SDL_OBJC_NAMES`], through the C flags of SDL's build). `dist` then checks
-//! the archive installed: any other global it defines, or a class that keeps an SDL name, fails
-//! the build. The dylib needs no localizing: rustc exports the C API's functions alone.
-//!
-//! Three things the build must make sure of for that:
-//! - SDL's build script reruns when SDL's sources change, never when its C flags do. So `dist`
-//!   records the flags SDL was last built with for the profile (`sdl-cflags-<profile>` beside the
-//!   object), and drops SDL's build first (`cargo clean -p sdl3-sys`) where they differ.
-//! - kache, where a developer's builds run through it (`scripts/internal/dev-env.sh`), caches a
-//!   build script's run by the inputs Cargo reruns it for (kache 2.0.0, `src/build_script.rs`),
-//!   and SDL's script declares none of the flags. So the run SDL built again would be served from
-//!   one with no flags, of any target directory on the host: a dev dist then left SDL's common
-//!   symbols global, its objects built for the SDK's macOS (**measured** on the M3 Max). The
-//!   build turns kache's build-script cache off (`KACHE_BUILD_SCRIPT_CACHE=0`, an `[env]` entry
-//!   that the rustc wrapper and the scripts see), so its scripts run as without kache, and a run
-//!   with the library's flags is not served to another build either.
-//! - Clang makes a global that C declares with no value a common symbol, which `ld -r` leaves
-//!   global: SDL is built with `-fno-common`.
+//! **The archive's symbols.** The archive bundles what the library links statically, Rust's
+//! standard library among it. A host that links the archive next to a library that has a function
+//! of the same name would have its calls bind to the archive's, which is listed first. So the
+//! archive installed is one object, the built archive's members linked into it (`ld -r`), whose
+//! global symbols are the C API's `rvg_*` functions alone: every other one is made a static symbol
+//! ([`localize`]). `dist` then checks the archive installed: any other global it defines fails the
+//! build. The dylib needs no localizing: rustc exports the C API's functions alone.
 //!
 //! The object `ld -r` writes holds no DWARF of its own, only a debug map that names the built
 //! archive's members (`<target>/<profile>/libreims_vgpu_c.a`): a debugger finds the library's
@@ -56,48 +36,9 @@ pub const DEPLOYMENT_TARGET: &str = "11.0";
 /// The dylib's install name.
 pub const INSTALL_NAME: &str = "@rpath/libreims_vgpu.dylib";
 
-/// The Objective-C names SDL 3.4.22's Cocoa video defines: its classes, then the class method its
-/// category adds to `NSCursor`. Each is given [`SDL_OBJC_PREFIX`] in the library's build (module
-/// doc).
-pub const SDL_OBJC_NAMES: [&str; 13] = [
-    "Cocoa_PasteboardDataProvider",
-    "SDL3AppDelegate",
-    "SDL3Application",
-    "SDL3Cocoa_WindowListener",
-    "SDL3MessageBoxPresenter",
-    "SDL3OpenGLContext",
-    "SDL3TranslatorResponder",
-    "SDL3View",
-    "SDL3Window",
-    "SDL3_cocoametalview",
-    "SDL_CocoaVideoData",
-    "SDL_CocoaWindowData",
-    "invisibleCursor",
-];
-/// The prefix SDL's Objective-C names take in the library's build.
-pub const SDL_OBJC_PREFIX: &str = "RVG";
-/// The variable whose C flags the C an arm64 macOS build compiles takes (the `cc` crate's), which
-/// SDL's CMake build passes on to its Objective-C.
-const TARGET_CFLAGS: &str = "CFLAGS_aarch64_apple_darwin";
-
-/// The variables that, set in the environment, would give SDL's build other C flags than
-/// [`sdl_cflags`]. The `cc` crate (1.5.1, as locked) reads all four of its target's names and
-/// joins their flags: `CFLAGS` first, then `HOST_CFLAGS` (`TARGET_CFLAGS` when cross-compiling),
-/// then the underscored [`TARGET_CFLAGS`], ours, and the dashed `CFLAGS_aarch64-apple-darwin`
-/// last. A dashed one's flags come after ours, and can undo or redefine them (our `-D` renames
-/// among them); an underscored one in the environment replaces ours, as `--config env` sets no
-/// variable the environment already holds. The first two come before ours, which then win.
-const SHADOWING_CFLAGS: [&str; 2] = ["CFLAGS_aarch64-apple-darwin", TARGET_CFLAGS];
-
-/// The first of [`SHADOWING_CFLAGS`] that `is_set` says the environment holds.
-fn shadowing_cflags(is_set: impl Fn(&str) -> bool) -> Option<&'static str> {
-    SHADOWING_CFLAGS.into_iter().find(|name| is_set(name))
-}
-
 /// The `cargo build` arguments: `reims-vgpu-c`'s libraries (cdylib and staticlib) in the profile,
-/// on the platform, for [`DEPLOYMENT_TARGET`], with SDL's C flags ([`sdl_cflags`]) and kache's
-/// build-script cache off ([`KACHE_BUILD_SCRIPT_CACHE`]): each an `[env]` entry, which rustc, its
-/// wrapper and every build script see, and which a value set in the environment overrides.
+/// on the platform, for [`DEPLOYMENT_TARGET`]: an `[env]` entry, which rustc, its wrapper and every
+/// build script see, and which a value set in the environment overrides.
 pub fn cargo_args(o: &Options) -> Vec<String> {
     let mut args = vec!["build".to_owned()];
     args.extend(c_api_args(o));
@@ -106,7 +47,7 @@ pub fn cargo_args(o: &Options) -> Vec<String> {
 }
 
 /// The `cargo build` arguments that build the helper ([`super::HELPER`]) in the profile, with
-/// the library's `[env]` entries ([`cargo_args`]), so the crates the two share are built once.
+/// the library's `[env]` entry ([`cargo_args`]), so the crates the two share are built once.
 pub fn helper_build_args(o: &Options) -> Vec<String> {
     let mut args = vec!["build".to_owned()];
     args.extend(helper_args(o));
@@ -114,39 +55,12 @@ pub fn helper_build_args(o: &Options) -> Vec<String> {
     args
 }
 
-/// The `--config` arguments of [`cargo_args`]: its `[env]` entries.
+/// The `--config` arguments of [`cargo_args`]: its `[env]` entry.
 fn configs() -> Vec<String> {
     vec![
         "--config".to_owned(),
         format!("env.MACOSX_DEPLOYMENT_TARGET=\"{DEPLOYMENT_TARGET}\""),
-        "--config".to_owned(),
-        format!("env.{TARGET_CFLAGS}=\"{}\"", sdl_cflags()),
-        "--config".to_owned(),
-        format!("env.{KACHE_BUILD_SCRIPT_CACHE}=\"0\""),
     ]
-}
-
-/// The variable that, `0`, turns kache's build-script cache off (module doc): kache then installs
-/// no launcher in front of a script it compiles, and runs a script it installed one for as Cargo
-/// would. Unread where the build does not run through kache.
-const KACHE_BUILD_SCRIPT_CACHE: &str = "KACHE_BUILD_SCRIPT_CACHE";
-
-/// The C flags SDL's build takes: a `-D` for each of its Objective-C names, giving it
-/// [`SDL_OBJC_PREFIX`], and `-fno-common`, as `ld -r` leaves a common symbol (a global SDL
-/// declares with no value) global ([`localize`]).
-pub fn sdl_cflags() -> String {
-    let mut flags: Vec<String> = SDL_OBJC_NAMES
-        .iter()
-        .map(|name| format!("-D{name}={SDL_OBJC_PREFIX}{name}"))
-        .collect();
-    flags.push("-fno-common".to_owned());
-    flags.join(" ")
-}
-
-/// The `cargo clean` arguments that drop SDL's build in the profile, which then builds again with
-/// [`sdl_cflags`]: SDL's build script reruns when its sources change, never when its C flags do.
-pub fn sdl_clean_args(o: &Options) -> Vec<String> {
-    strs(&["clean", "--profile", o.profile.0.as_str(), "-p", "sdl3-sys"])
 }
 
 /// `Libs.private` from `otool -L` of the dylib, in otool's order: `-framework X` for each
@@ -202,23 +116,7 @@ pub fn dist(tools: &mut dyn Tools, o: &Options, target_dir: &Path, header: &Path
     if !cfg!(target_arch = "aarch64") {
         return Err("the library is arm64 macOS only".to_owned());
     }
-    if let Some(name) = shadowing_cflags(|name| std::env::var_os(name).is_some()) {
-        return Err(format!(
-            "{name} is set in the environment, and SDL's build would take it in place of the \
-             flags that give SDL's Objective-C classes the library's names: unset it"
-        ));
-    }
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
-    // SDL builds again where the flags it was last built with here are not today's, or unknown.
-    // The stamp is written once the archive is checked, so an SDL the flags did not reach is
-    // built again by the next dist.
-    let stamp = target_dir
-        .join(LOCALIZED)
-        .join(format!("sdl-cflags-{}", o.profile.dir()));
-    let cflags = sdl_cflags();
-    if std::fs::read_to_string(&stamp).ok().as_deref() != Some(cflags.as_str()) {
-        tools.run(&cargo, &sdl_clean_args(o))?;
-    }
     tools.run(&cargo, &cargo_args(o))?;
     let built = target_dir.join(o.profile.dir());
     let [archive, dylib, pc, include, helper] = layout().map(|p| o.out.join(p));
@@ -229,7 +127,6 @@ pub fn dist(tools: &mut dyn Tools, o: &Options, target_dir: &Path, header: &Path
         &target_dir.join(LOCALIZED),
         &archive,
     )?;
-    write(&stamp, &cflags)?;
     let named = target_dir.join(LOCALIZED).join(format!("lib{LIB}.dylib"));
     install(&built.join("libreims_vgpu_c.dylib"), &named, 0o755)?;
     // Cargo names the cdylib after the crate; the library's install name is its own.
@@ -258,7 +155,7 @@ const API_PREFIX: &str = "_rvg_";
 /// members linked into one object whose globals are the C API's alone, archived alone in `work`
 /// with zero dates (`libtool -D`), and installed with mode 0644, so the same build gives the same
 /// bytes and leaves the installed archive as it was. Fails where the archive written defines no
-/// `rvg_` function, another global, or a class that keeps an SDL name ([`check_archive`]).
+/// `rvg_` function, or another global ([`check_archive`]).
 fn localize(tools: &mut dyn Tools, built: &Path, work: &Path, archive: &Path) -> Res<()> {
     std::fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
     let exported = work.join("exported-symbols");
@@ -312,14 +209,13 @@ fn defined_symbols(nm: &str) -> Vec<(&str, char)> {
         .collect()
 }
 
-/// Fails where `nm`, the archive's symbols, has no C API function, a global not of the C API, or
-/// an Objective-C class named as SDL names its own, naming the first few.
+/// Fails where `nm`, the archive's symbols, has no C API function, or a global not of the C API,
+/// naming the first few.
 fn check_archive(nm: &str, archive: &Path) -> Res<()> {
-    let symbols = defined_symbols(nm);
-    let globals: Vec<&str> = symbols
-        .iter()
+    let globals: Vec<&str> = defined_symbols(nm)
+        .into_iter()
         .filter(|(_, kind)| kind.is_ascii_uppercase())
-        .map(|&(name, _)| name)
+        .map(|(name, _)| name)
         .collect();
     if !globals.iter().any(|name| name.starts_with(API_PREFIX)) {
         return Err(format!(
@@ -340,20 +236,6 @@ fn check_archive(nm: &str, archive: &Path) -> Res<()> {
             archive.display(),
             others.len(),
             first(&others)
-        ));
-    }
-    let sdl_named: Vec<&str> = symbols
-        .iter()
-        .filter_map(|&(name, _)| name.strip_prefix("_OBJC_CLASS_$_"))
-        .filter(|class| class.starts_with("SDL") || SDL_OBJC_NAMES.contains(class))
-        .collect();
-    if !sdl_named.is_empty() {
-        return Err(format!(
-            "{} defines {} Objective-C classes under SDL's names, such as {}: a host that loads \
-             SDL3 would have two of each",
-            archive.display(),
-            sdl_named.len(),
-            first(&sdl_named)
         ));
     }
     Ok(())
@@ -383,66 +265,13 @@ mod tests {
         assert_eq!(o.out, PathBuf::from("/t/dist-vulkan"));
     }
 
-    /// The `--config` entry that renames SDL's Objective-C names.
-    /// SDL's C flags, then kache's build-script cache off, as `cargo_args` ends.
-    fn renames() -> String {
-        format!(
-            "--config env.CFLAGS_aarch64_apple_darwin=\"{}\" \
-             --config env.KACHE_BUILD_SCRIPT_CACHE=\"0\"",
-            sdl_cflags()
-        )
-    }
-
     #[test]
     fn cargo_args_build_the_c_api_crate_only() {
         let o = parse_args(&[], Path::new("/t")).unwrap();
         assert_eq!(
             cargo_args(&o).join(" "),
-            format!(
-                "build --profile release -p reims-vgpu-c --lib \
-                 --config env.MACOSX_DEPLOYMENT_TARGET=\"11.0\" {}",
-                renames()
-            )
-        );
-    }
-
-    /// Each of SDL's Objective-C names becomes the library's own, the first and last as written,
-    /// and SDL has no common symbols
-    #[test]
-    fn sdl_cflags_prefix_each_name() {
-        let flags = sdl_cflags();
-        assert_eq!(flags.split(' ').count(), SDL_OBJC_NAMES.len() + 1);
-        assert!(flags.starts_with(
-            "-DCocoa_PasteboardDataProvider=RVGCocoa_PasteboardDataProvider -DSDL3AppDelegate="
-        ));
-        assert!(flags.ends_with(" -DinvisibleCursor=RVGinvisibleCursor -fno-common"));
-    }
-
-    /// Either name whose flags the `cc` crate joins after the flags dist gives SDL, or reads in
-    /// their place, is refused where set; the ones whose flags come before them are not
-    #[test]
-    fn shadowing_cflags_are_the_targets_own_names() {
-        assert_eq!(shadowing_cflags(|_| false), None);
-        assert_eq!(
-            shadowing_cflags(|n| n == "CFLAGS_aarch64-apple-darwin"),
-            Some("CFLAGS_aarch64-apple-darwin")
-        );
-        assert_eq!(
-            shadowing_cflags(|n| n == TARGET_CFLAGS),
-            Some(TARGET_CFLAGS)
-        );
-        assert_eq!(
-            shadowing_cflags(|n| n == "CFLAGS" || n == "TARGET_CFLAGS"),
-            None
-        );
-    }
-
-    #[test]
-    fn sdl_clean_args_drop_sdls_build_in_the_profile() {
-        let o = parse_args(&[], Path::new("/t")).unwrap();
-        assert_eq!(
-            sdl_clean_args(&o).join(" "),
-            "clean --profile release -p sdl3-sys"
+            "build --profile release -p reims-vgpu-c --lib \
+             --config env.MACOSX_DEPLOYMENT_TARGET=\"11.0\""
         );
     }
 
@@ -481,10 +310,10 @@ mod tests {
     }
 
     /// `nm --defined-only -P`'s listing of the localized archive: its member, the C API's
-    /// functions, then static symbols, SDL's and a renamed class among them.
+    /// functions, then a static symbol and a class.
     const LOCALIZED_ARCHIVE: &str = "libreims_vgpu.a[reims_vgpu.o]:\n\
         _rvg_graphics_device_create T 1000 20\n_rvg_status_message T 1020 8\n\
-        _SDL_Init t 2000 40\n_OBJC_CLASS_$_RVGSDL3Window s 3000 28\n";
+        _helper t 2000 40\n_OBJC_CLASS_$_RvgView s 3000 28\n";
 
     /// The programs as `dist` runs them: each call recorded; `libtool` writes the archive its
     /// `-o` names, `nm` lists `nm`, and anything else answers otool's listing.
@@ -566,28 +395,16 @@ mod tests {
         let packed = work.join("libreims_vgpu.a");
         let archive = out.join("lib/libreims_vgpu.a");
         let calls = tools.log.lines();
-        // SDL builds again, as no flags are known for it here.
-        assert!(
-            calls[0].ends_with(" clean --profile release -p sdl3-sys"),
-            "{}",
-            calls[0]
-        );
-        assert!(calls[1].ends_with(&format!(
+        assert!(calls[0].ends_with(
             " build --profile release -p reims-vgpu-c --lib \
-             --config env.MACOSX_DEPLOYMENT_TARGET=\"11.0\" {}",
-            renames()
-        )));
-        assert_eq!(
-            std::fs::read_to_string(work.join("sdl-cflags-release")).unwrap(),
-            sdl_cflags()
-        );
-        assert!(calls[8].ends_with(&format!(
+             --config env.MACOSX_DEPLOYMENT_TARGET=\"11.0\""
+        ));
+        assert!(calls[7].ends_with(
             " build --profile release -p reims-vgpu-c -p reims-vgpu-vulkan \
-             --bin reims-vgpu-compile --config env.MACOSX_DEPLOYMENT_TARGET=\"11.0\" {}",
-            renames()
-        )));
+             --bin reims-vgpu-compile --config env.MACOSX_DEPLOYMENT_TARGET=\"11.0\""
+        ));
         assert_eq!(
-            calls[2..8],
+            calls[1..7],
             [
                 format!(
                     "xcrun ld -r -arch arm64 -platform_version macos 11.0 11.0 \
@@ -610,33 +427,7 @@ mod tests {
                 format!("xcrun otool -L {d}"),
             ]
         );
-        assert_eq!(calls.len(), 9, "{calls:?}");
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    /// SDL is not built again where it was built with today's flags, and is where with others
-    #[test]
-    fn dist_rebuilds_sdl_only_for_other_flags() {
-        let (root, target, header) = built("stamp");
-        let o = parse_args(&[], &target).unwrap();
-        let stamp = target.join("dist-localized/sdl-cflags-release");
-        let cleans = |tools: &Programs| {
-            tools
-                .log
-                .lines()
-                .iter()
-                .filter(|call| call.ends_with(" clean --profile release -p sdl3-sys"))
-                .count()
-        };
-        put(&stamp, &sdl_cflags());
-        let mut tools = Programs::new(LOCALIZED_ARCHIVE);
-        dist(&mut tools, &o, &target, &header).unwrap();
-        assert_eq!(cleans(&tools), 0);
-        put(&stamp, "-DSDL3Window=OtherSDL3Window");
-        let mut tools = Programs::new(LOCALIZED_ARCHIVE);
-        dist(&mut tools, &o, &target, &header).unwrap();
-        assert_eq!(cleans(&tools), 1);
-        assert_eq!(std::fs::read_to_string(&stamp).unwrap(), sdl_cflags());
+        assert_eq!(calls.len(), 8, "{calls:?}");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -646,29 +437,11 @@ mod tests {
         let (root, target, header) = built("leak");
         let o = parse_args(&[], &target).unwrap();
         let leaky = "libreims_vgpu.a[reims_vgpu.o]:\n_rvg_graphics_device_create T 1000 20\n\
-                     _SDL_Init T 2000 40\n";
+                     _helper T 2000 40\n";
         let mut tools = Programs::new(leaky);
         let e = dist(&mut tools, &o, &target, &header).unwrap_err();
         assert!(e.contains("1 global symbols besides the C API's"), "{e}");
-        assert!(e.contains("_SDL_Init"), "{e}");
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    /// A class that keeps an SDL name, static or not, fails the dist, naming it
-    #[test]
-    fn dist_fails_where_a_class_keeps_sdls_name() {
-        let (root, target, header) = built("class");
-        let o = parse_args(&[], &target).unwrap();
-        for class in ["SDL3Window", "Cocoa_PasteboardDataProvider", "SDL4Window"] {
-            let named = format!(
-                "libreims_vgpu.a[reims_vgpu.o]:\n_rvg_graphics_device_create T 1000 20\n\
-                 _OBJC_CLASS_$_{class} s 3000 28\n"
-            );
-            let mut tools = Programs::new(&named);
-            let e = dist(&mut tools, &o, &target, &header).unwrap_err();
-            assert!(e.contains("1 Objective-C classes under SDL's names"), "{e}");
-            assert!(e.contains(class), "{e}");
-        }
+        assert!(e.contains("_helper"), "{e}");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -677,7 +450,7 @@ mod tests {
     fn dist_refuses_an_archive_without_the_c_api() {
         let (root, target, header) = built("noapi");
         let o = parse_args(&[], &target).unwrap();
-        let mut tools = Programs::new("libreims_vgpu.a[reims_vgpu.o]:\n_SDL_Init t 2000 40\n");
+        let mut tools = Programs::new("libreims_vgpu.a[reims_vgpu.o]:\n_helper t 2000 40\n");
         let e = dist(&mut tools, &o, &target, &header).unwrap_err();
         assert!(e.contains("defines no _rvg_ function"), "{e}");
         std::fs::remove_dir_all(&root).unwrap();

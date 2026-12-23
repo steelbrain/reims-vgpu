@@ -12,17 +12,8 @@
 //!   (`native/sdl_thread/input.rs`, `native/sdl_thread/keymap.rs`). Each window has a render
 //!   thread too, `reims-vgpu.window` (`native/sdl_thread/render.rs`), which draws the display's
 //!   current frame into the window's swapchain through the display's sink.
-//! - **macOS** (`native/macos/sdl.rs`, with `REIMS_VGPU_WINDOW_IMPL=sdl`): Cocoa's window, drawn
-//!   into a `CAMetalLayer` in SDL's Metal view by the same render thread as AppKit's window
-//!   (`native/macos/render.rs`). SDL runs on the main thread, which AppKit needs, inside the
-//!   application the library runs there (`native/macos/app.rs`): SDL never runs a loop of its
-//!   own, and its events are taken as they come. The window's input is AppKit's events, as the
-//!   application dispatches them, to the same input as AppKit's window
-//!   (`native/macos/input.rs`), and the extensions over SDL's `NSWindow` are AppKit's: where a
-//!   window opens and how it follows the guest's mode, borderless windows, the camera housing's
-//!   room, the menu and the end.
 //!
-//! Modules shared by both: [`shell`] (the windows open, each one's opening, size, title, layout,
+//! Modules: [`shell`] (the windows open, each one's opening, size, title, layout,
 //! events and end), [`cursor`] (the guest's cursor as SDL's) and [`units`] (SDL's sizes, points
 //! or pixels, and a window's first size in them).
 

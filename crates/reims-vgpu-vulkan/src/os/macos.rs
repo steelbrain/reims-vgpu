@@ -44,7 +44,7 @@ pub fn install_process_services() {
 
 /// The instance's surface extension a display's window presents over, besides `VK_KHR_surface`,
 /// asked for where the loader lists it (`crate::os`'s `wsi`): `VK_EXT_metal_surface`, over the
-/// window's `CAMetalLayer`, AppKit's view's or SDL's Metal view's alike.
+/// window's `CAMetalLayer`.
 pub(crate) const WINDOW_SURFACE_EXTENSIONS: [&CStr; 1] = [ash::ext::metal_surface::NAME];
 
 /// A compile-pool make ended after `took` of wall time: nothing on macOS. Handing back the heap a

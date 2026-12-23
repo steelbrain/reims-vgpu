@@ -10,10 +10,6 @@
 //!   as `60` or `59.94`: each window's display offers every size at that one rate alone, at most
 //!   its screen's (reims-vgpu-graphics' `Screen::fixed_rate`), titled or borderless. Default: the
 //!   screen's rates.
-//! - `REIMS_VGPU_WINDOW_IMPL`: on macOS, `sdl`, in any case, opens SDL3's window (`sdl`) in
-//!   place of AppKit's, in a build with the `macos-sdl` feature, on by default (one without it
-//!   logs that, and opens AppKit's). Default: AppKit's. Linux has SDL3's alone, and reads no
-//!   value.
 //! - `REIMS_VGPU_WINDOW_HOST_DROP_URL`: `http://127.0.0.1:<port>/<path>` and nothing else (the
 //!   literal loopback address, a port in 1..=65535): files dropped on a guest window are posted
 //!   there (`crate::host_drop`). Any other value leaves host-drop off, logged once without the
@@ -27,8 +23,6 @@ use std::sync::OnceLock;
 pub const BORDERLESS_VAR: &str = "REIMS_VGPU_WINDOW_BORDERLESS";
 /// The screen list's variable.
 pub const SCREENS_VAR: &str = "REIMS_VGPU_WINDOW_SCREENS";
-/// The window implementation's variable (macOS).
-pub const IMPL_VAR: &str = "REIMS_VGPU_WINDOW_IMPL";
 /// The set refresh rate's variable.
 pub const REFRESH_RATE_VAR: &str = "REIMS_VGPU_WINDOW_REFRESH_RATE";
 /// The highest refresh rate the variable takes, in hertz.
@@ -44,8 +38,6 @@ pub struct Settings {
     pub borderless: bool,
     /// The host screen of each display, by port; empty when unset.
     pub screens: Vec<usize>,
-    /// Which window a display opens on macOS.
-    pub window_impl: WindowImpl,
     /// The one refresh rate each display offers, in thousandths of a hertz; `None` when unset.
     pub refresh_mhz: Option<u32>,
     /// Where files dropped on a guest window are posted, the loopback URL of
@@ -81,30 +73,10 @@ impl Default for Settings {
         Settings {
             borderless: false,
             screens: Vec::new(),
-            window_impl: WindowImpl::AppKit,
             refresh_mhz: None,
             host_drop_url: None,
             host_drop_token: None,
         }
-    }
-}
-
-/// Which window a display opens on macOS (`REIMS_VGPU_WINDOW_IMPL`). Linux has SDL3's alone.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum WindowImpl {
-    /// AppKit's window, view and events (`shell`, `view`).
-    #[default]
-    AppKit,
-    /// SDL3's window, over Cocoa, with the macOS extensions (`sdl`).
-    Sdl,
-}
-
-/// The window implementation a value names: SDL3's for `sdl`, in any case and spaces aside, else
-/// AppKit's.
-pub fn parse_impl(value: Option<&str>) -> WindowImpl {
-    match value {
-        Some(value) if value.trim().eq_ignore_ascii_case("sdl") => WindowImpl::Sdl,
-        _ => WindowImpl::AppKit,
     }
 }
 
@@ -187,7 +159,6 @@ pub fn settings() -> &'static Settings {
             );
         }
         Settings {
-            window_impl: parse_impl(var(IMPL_VAR).as_deref()),
             refresh_mhz: parse_refresh_rate(var(REFRESH_RATE_VAR).as_deref()),
             host_drop_token: host_drop_token(drop_token.as_deref()),
             host_drop_url,
@@ -250,18 +221,6 @@ mod tests {
         }
     }
 
-    /// The window is AppKit's unless the variable names SDL3's
-    #[test]
-    fn the_window_is_appkits_unless_sdl_is_named() {
-        for sdl in ["sdl", "SDL", " Sdl "] {
-            assert_eq!(parse_impl(Some(sdl)), WindowImpl::Sdl, "{sdl:?}");
-        }
-        for other in ["", "appkit", "sdl3", "1", "cocoa"] {
-            assert_eq!(parse_impl(Some(other)), WindowImpl::AppKit, "{other:?}");
-        }
-        assert_eq!(parse_impl(None), WindowImpl::AppKit);
-    }
-
     /// The host-drop endpoint is the literal loopback URL, spaces aside; unset or empty is off
     #[test]
     fn the_host_drop_url_is_the_loopback_url_or_off() {
@@ -299,7 +258,6 @@ mod tests {
         for name in [
             BORDERLESS_VAR,
             SCREENS_VAR,
-            IMPL_VAR,
             REFRESH_RATE_VAR,
             HOST_DROP_URL_VAR,
             HOST_DROP_TOKEN_VAR,

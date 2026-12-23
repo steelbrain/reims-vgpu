@@ -460,12 +460,11 @@ fi
 missing=()
 
 # A Mac's C compiler and linker, which Rust's builds use, and Homebrew's
-# packages: QEMU's build tools and the libraries it links, CMake for SDL3,
-# which the library builds from source, the Vulkan loader, and mesa, whose
-# KosmicKrisp is the Vulkan driver the library runs on (mac_vulkan_links,
-# below). Homebrew's mesa builds KosmicKrisp on macOS 26 and later only (its
-# formula's vulkan-drivers are "kosmickrisp,swrast" from Tahoe on, "swrast"
-# before), so on an older macOS mesa is left out, and the install goes on
+# packages: QEMU's build tools and the libraries it links, the Vulkan loader,
+# and mesa, whose KosmicKrisp is the Vulkan driver the library runs on
+# (mac_vulkan_links, below). Homebrew's mesa builds KosmicKrisp on macOS 26
+# and later only (its formula's vulkan-drivers are "kosmickrisp,swrast" from
+# Tahoe on, "swrast" before), so on an older macOS mesa is left out, and the install goes on
 # saying that VMs there do not start: with no GPU device the library can use,
 # QEMU's reims-graphics-pci refuses its realize (mac_gpu_note). Nothing of
 # ours loads MoltenVK: rt's floor refuses it
@@ -482,7 +481,7 @@ if [[ $OS == Darwin ]]; then
   command -v brew >/dev/null 2>&1 || die "Homebrew is missing (https://brew.sh): install it, then run this again"
   mac_major="$(sw_vers -productVersion 2>/dev/null || true)"
   mac_major="${mac_major%%.*}"
-  brews=(ninja pkgconf cmake glib pixman libslirp gnutls vulkan-loader)
+  brews=(ninja pkgconf glib pixman libslirp gnutls vulkan-loader)
   if [[ $mac_major =~ ^[0-9]+$ ]] && ((mac_major < 26)); then
     MAC_GPU=0
   else

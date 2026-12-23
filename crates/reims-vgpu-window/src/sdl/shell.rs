@@ -778,8 +778,8 @@ fn focus_of(kind: u32) -> Option<bool> {
 
 /// Whether a window event of type `kind` shows the window to the person, or hides it: shown,
 /// exposed or restored; hidden, minimized or covered (`SDL_EVENT_WINDOW_OCCLUDED`, which SDL
-/// sends on Wayland for a window the compositor suspends, on X11 for one its window manager
-/// hides without closing, and on macOS for one fully covered).
+/// sends on Wayland for a window the compositor suspends, and on X11 for one its window manager
+/// hides without closing).
 /// `None` for any other event.
 fn shows(kind: u32) -> Option<bool> {
     match kind {
@@ -916,24 +916,6 @@ fn follow(step: Step, ids: &[u64]) {
             }
         }
     }
-}
-
-/// Quit (macOS), for windows `ids`, the key window's first: each window's input lets go
-/// ([`let_go_for_close`]), and one question, over the first window, asks for them all, where any
-/// host would hear of it; Turn Off tells each one's host ([`answered`]).
-#[cfg_attr(
-    not(target_os = "macos"),
-    expect(dead_code, reason = "Quit is the macOS application's")
-)]
-pub(crate) fn quit_asked(ids: &[u64]) {
-    let mut hears = false;
-    for &id in ids {
-        with_shell(id, |shell| {
-            let_go_for_close(shell);
-            hears |= shell.host_hears();
-        });
-    }
-    follow(close::request(hears), ids);
 }
 
 /// The display's end, in order, as AppKit's window closes (`DisplayView::window_closing`): the

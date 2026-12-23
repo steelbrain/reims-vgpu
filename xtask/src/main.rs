@@ -387,11 +387,7 @@ fn cmd_check(args: &[String]) -> Res<bool> {
             args.extend(["--", "-D", "warnings"]);
             cargo(&args)
         };
-        // Every feature, SDL3's macOS window among them; then the tested features without the
-        // default ones, so the macOS library without SDL (`macos-sdl` off,
-        // `native/macos/sdl_off.rs`) is checked too.
         ok &= clippy(&["--all-features"])?;
-        ok &= clippy(&["--no-default-features", "--features", features])?;
         if cfg!(target_os = "macos") {
             let jemalloc = empty_archive()?;
             ok &= cross_clippy(LINUX_TARGET, &[(LINUX_JEMALLOC_OVERRIDE, &jemalloc)])?;

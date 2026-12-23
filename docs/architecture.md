@@ -98,7 +98,7 @@ table is retired and not reused.
 | D47 | The library is a plain library: `cargo xtask dist` writes a static library, a shared library, the header and a pkg-config package, `reims-vgpu.pc` (11.3). | A host links it the way it links its other dependencies; QEMU links the archive, so its binary needs no rpath. |
 | D49 | The device's cursor callbacks run on one display thread per process, a core `SerialQueue`, in the order the device queued them; every other callback runs synchronously on the thread the device calls it on (10; api.md section 5). | The API has no dispatch queues or blocks, and a host's console takes the cursor in one order. |
 | D50 | `core::testkit` (the fake platform, its models and harnesses) is compiled only under `cfg(any(test, feature = "testkit"))`, and only dev-dependencies turn the `testkit` feature on, never a default; `cargo xtask testkit` checks both (13.1). | No product build can name the fake platform or a test harness. |
-| D51 | The device's window is the library's: a crate of its own, `reims-vgpu-window`, between the platform and the API, which knows nothing of devices (2.2). A device created with a window config gets an AppKit window on macOS (or SDL3's with `REIMS_VGPU_WINDOW_IMPL=sdl`), into whose `CAMetalLayer` drawable the guest's scanout is drawn on the GPU, and whose input goes to the host's window callbacks; on Linux an SDL3 window, into whose Vulkan swapchain's image the scanout is drawn the same way. **Threads:** the window's AppKit side and callbacks run on the process's main thread, one at a time across every window, and must not block; the library reaches that thread only through blocks it posts to the main run loop, the application's start alone, and never waits for it. On Linux they run on a UI thread of the library's own, `reims-vgpu.ui`, and the main thread is never used (7.3). Each window draws on a render thread of its own, which nothing joins. **Size:** the window keeps the size the person gives it, and the device offers the guest first the window's size in pixels (its width rounded down to a multiple of 16, so a BGRA8 row of the mode's width starts and ends on a 64-byte line, and its height to even), then the smaller modes of its ratio at a Mac's steps, every one at the refresh rate of the host screen it is on (the one it opens on, until the window system says it is on another); at a smaller mode the window keeps its size and draws the guest's frame scaled to fill it. What the window does for the person at the host is `features.md`'s register. | A host may create its device on the main thread before that thread runs its run loop, so a create or release that waited for the main thread would hang (the window crate's `native/macos/main_thread.rs`). |
+| D51 | The device's window is the library's: a crate of its own, `reims-vgpu-window`, between the platform and the API, which knows nothing of devices (2.2). A device created with a window config gets an AppKit window on macOS, into whose `CAMetalLayer` drawable the guest's scanout is drawn on the GPU, and whose input goes to the host's window callbacks; on Linux an SDL3 window, into whose Vulkan swapchain's image the scanout is drawn the same way. **Threads:** the window's AppKit side and callbacks run on the process's main thread, one at a time across every window, and must not block; the library reaches that thread only through blocks it posts to the main run loop, the application's start alone, and never waits for it. On Linux they run on a UI thread of the library's own, `reims-vgpu.ui`, and the main thread is never used (7.3). Each window draws on a render thread of its own, which nothing joins. **Size:** the window keeps the size the person gives it, and the device offers the guest first the window's size in pixels (its width rounded down to a multiple of 16, so a BGRA8 row of the mode's width starts and ends on a 64-byte line, and its height to even), then the smaller modes of its ratio at a Mac's steps, every one at the refresh rate of the host screen it is on (the one it opens on, until the window system says it is on another); at a smaller mode the window keeps its size and draws the guest's frame scaled to fill it. What the window does for the person at the host is `features.md`'s register. | A host may create its device on the main thread before that thread runs its run loop, so a create or release that waited for the main thread would hang (the window crate's `native/macos/main_thread.rs`). |
 
 Retired with Apple's paravirtualized device and its protocol: D10 to D13, D15, D20, D21, D23,
 D26, D28, D40 and D48.
@@ -181,10 +181,7 @@ reims-vgpu-graphics, reims-vgpu-video-*  <-  reims-vgpu  <-  reims-vgpu-c  <-  Q
     `sendEvent:`, the menu, the activity against App Nap, Quit, and the screens' changes;
     `shell.rs` the `NSWindow` and its delegate; `view.rs` the layer-hosting content view over a
     `CAMetalLayer`; `input.rs` the events to the host's callbacks, deciding over plain values;
-    `cursor.rs` the guest's glyph as an `NSCursor`; `render.rs` the render thread. Through SDL3
-    (`REIMS_VGPU_WINDOW_IMPL=sdl`, in a build with the `macos-sdl` feature, on by default) SDL's
-    shell and cursor (`sdl/`) run on the main thread inside the same application, with AppKit's
-    events given to the same `InputState`.
+    `cursor.rs` the guest's glyph as an `NSCursor`; `render.rs` the render thread.
   - **On Linux** the window is SDL3's (`native/sdl_thread/`, with SDL's shared shell and cursor in
     `sdl/` and what only Linux has in `native/linux.rs`), on Wayland or X11, built from SDL's
     pinned source release with its video subsystem alone and linked statically (`sdl3-sys`), and
@@ -707,10 +704,9 @@ that links its own SDL beside it, as QEMU's `-display sdl` does, keeps its own. 
 the archive installed defines any other global. The shared library exports the C API's functions
 alone through rustc's version script.
 
-On macOS the archive bundles SDL3 too (the window crate's `macos-sdl` feature), and is installed
-the same way: one object (`ld -r -exported_symbols_list`) whose only globals are the C API's
-functions. SDL's Objective-C classes are registered by name whatever their symbols, so the build
-renames them through defines in the C flags SDL's CMake build takes (`xtask/src/dist/macos.rs`).
+On macOS the archive is installed the same way: one object (`ld -r -exported_symbols_list`) whose
+only globals are the C API's functions, with Rust's standard library in it and no SDL
+(`xtask/src/dist/macos.rs`).
 
 On Windows `dist` runs in MSYS2's CLANG64 environment and builds for `x86_64-pc-windows-gnullvm`,
 the MinGW target whose archive QEMU's Windows build links (qemu.md, "Windows hosts"), and writes
@@ -865,8 +861,7 @@ reims-ctl and reims-restore workspaces' among them, checks out on Windows, with 
 Windows keeps, such as `aux.rs`, no character it refuses, no name ending in a dot or a space and no
 two paths that differ only by case), the testkit manifest check (D50), `header --check` (11.2),
 the prebuilt records' checks (the option ROM's and the guest's kext set's), `cargo fmt --check`,
-`clippy -D warnings` over every target, once with every feature and once with the tested features
-without the default ones, `cargo nextest run --workspace --no-fail-fast` (each test in its own
+`clippy -D warnings` over every target with every feature, `cargo nextest run --workspace --no-fail-fast` (each test in its own
 process, in the order `.config/nextest.toml` sets) with the tested features, and the doc-tests
 (`cargo test --workspace --doc`). The tested features are the testkits' (`TESTED_FEATURES` in
 `xtask/src/main.rs`).

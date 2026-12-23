@@ -13,12 +13,6 @@ license.workspace = true
 # lib/libreims_vgpu.a, which QEMU links; rlib so Rust tests link it.
 crate-type = ["cdylib", "staticlib", "rlib"]
 
-[features]
-default = ["macos-sdl"]
-# SDL3's window on macOS (`reims-vgpu`'s `macos-sdl`), on by default: `--no-default-features`
-# builds the macOS library without SDL, its windows AppKit's alone.
-macos-sdl = ["reims-vgpu/macos-sdl"]
-
 [dependencies]
 reims-vgpu.workspace = true
 # The graphics device's wire constants, which the C API's PCI constants are checked against.

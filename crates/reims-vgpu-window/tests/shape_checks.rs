@@ -15,7 +15,7 @@ type Check = (&'static str, fn() -> Result<String, String>);
 #[cfg(target_os = "macos")]
 fn checks() -> Vec<Check> {
     use reims_vgpu_window::shape_checks as c;
-    let appkit: [Check; 2] = [
+    vec![
         (
             "appkit_drag_takes_whole_steps",
             c::appkit_drag_takes_whole_steps,
@@ -24,15 +24,7 @@ fn checks() -> Vec<Check> {
             "appkit_system_size_shows_the_largest_steps_centred",
             c::appkit_system_size_shows_the_largest_steps_centred,
         ),
-    ];
-    #[cfg(feature = "macos-sdl")]
-    let sdl: [Check; 1] = [(
-        "sdl_live_resize_end_takes_the_next_smaller_steps",
-        c::sdl_live_resize_end_takes_the_next_smaller_steps,
-    )];
-    #[cfg(not(feature = "macos-sdl"))]
-    let sdl: [Check; 0] = [];
-    appkit.into_iter().chain(sdl).collect()
+    ]
 }
 
 /// The checks of this OS: none.

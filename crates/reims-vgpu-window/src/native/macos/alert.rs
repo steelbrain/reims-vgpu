@@ -1,5 +1,5 @@
 //! The question a close asks before it ends the VM (`crate::close`), as macOS asks it: an
-//! `NSAlert` run as a sheet on the window, for AppKit's window and SDL3's alike. A sheet runs no
+//! `NSAlert` run as a sheet on the window. A sheet runs no
 //! loop of its own: `beginSheetModalForWindow:completionHandler:` returns at once, the window
 //! takes no input while the sheet is on it, and the handler runs once the person answers, or once
 //! the window's end takes the sheet off ([`end`]), which answers Cancel. The handler posts the
@@ -23,15 +23,14 @@ use reims_vgpu_vulkan::os::msg;
 
 use super::app::activate;
 use super::main_thread::{ns_text, post_main, responds, shared_app};
+use super::shell;
 use crate::close::{self, Answer};
 
-/// Where an answer goes, on the main thread: `(ids, answer, mtm)`.
-pub(crate) type Answered = fn(&[u64], Answer, MainThreadMarker);
-
 /// Asks the person whether to turn the VM off for windows `ids`, in an alert as a sheet on
-/// `window` (the module doc): the answer is posted to the main thread, to `answered`. Where
+/// `window` (the module doc): the answer is posted to the main thread, to
+/// [`shell::answered`]. Where
 /// AppKit refuses the sheet, that is logged, and the answer is Unshown: the VM runs on.
-pub(crate) fn ask(window: &NSWindow, ids: Vec<u64>, answered: Answered, mtm: MainThreadMarker) {
+pub(crate) fn ask(window: &NSWindow, ids: Vec<u64>, mtm: MainThreadMarker) {
     let topic = close::topic();
     let alert = msg::get("new", || NSAlert::new(mtm));
     msg::get("setAlertStyle:", || {
@@ -74,7 +73,7 @@ pub(crate) fn ask(window: &NSWindow, ids: Vec<u64>, answered: Answered, mtm: Mai
             } else {
                 Answer::Cancel
             };
-            post_main(move |mtm| answered(&ids, answer, mtm));
+            post_main(move |mtm| shell::answered(&ids, answer, mtm));
         }
     });
     if let Err(caught) = msg::catch("beginSheetModalForWindow:completionHandler:", || {
@@ -85,7 +84,7 @@ pub(crate) fn ask(window: &NSWindow, ids: Vec<u64>, answered: Answered, mtm: Mai
             caught.name,
             caught.reason
         );
-        post_main(move |mtm| answered(&ids, Answer::Unshown, mtm));
+        post_main(move |mtm| shell::answered(&ids, Answer::Unshown, mtm));
     }
 }
 

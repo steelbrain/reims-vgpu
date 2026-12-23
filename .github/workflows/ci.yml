@@ -641,12 +641,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/development' }}
       - name: Fetch crates
         run: *fetch-crates
-      # The two clippy runs of `cargo xtask check` on a Windows host.
+      # The clippy run of `cargo xtask check` on a Windows host.
       - name: clippy, every feature
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - name: clippy, the tested features
-        if: ${{ !cancelled() }}
-        run: cargo clippy --workspace --all-targets --no-default-features --features "$TESTED_FEATURES" -- -D warnings
       # The library's crates and their tested features, as scripts/internal/windows-tests.sh runs
       # them on the lab's Windows host.
       - name: Tests
