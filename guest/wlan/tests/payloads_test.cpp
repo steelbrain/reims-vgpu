@@ -1,5 +1,5 @@
 // What the kext writes for macOS's Wi-Fi family and reads from it (RwlnPayloads.hpp), at the
-// offsets the family has them.
+// offsets the family of the release it is built for has them.
 #include <cstring>
 #include <vector>
 
@@ -7,6 +7,14 @@
 #include "check.hpp"
 
 namespace {
+
+// Where the two releases' layouts part, in numbers of the test's own.
+struct Expected {
+	size_t beaconFlags, elements, beaconMax, extended, security, associate;
+};
+constexpr Expected k26 = {0x40, 0x44, 0x844, 0x214, 0x113, 0x38c};
+constexpr Expected k15 = {0x3c, 0x40, 0x840, 0x1e0, 0xdd, 0x384};
+constexpr Expected kIs = RWLN_MACOS == 26 ? k26 : k15;
 
 RwlNetwork network(uint8_t band, uint8_t channel, uint8_t center, uint16_t width)
 {
@@ -74,21 +82,32 @@ void networks()
 	const uint8_t elements[] = {0, 1, 'x'};
 	n.elements_length = sizeof(elements);
 	std::vector<uint8_t> m(kRwlnBeaconMax, 0xee);
-	check(rwlnPutBeacon(m.data(), n, elements) == 0x47, "a beacon's length");
+	check(rwlnPutBeacon(m.data(), n, elements) == kIs.elements + 3, "a beacon's length");
 	check(rwlnGet<uint32_t>(m.data(), 0) == 3 && rwlnGet<uint16_t>(m.data(), 4) == 0xe22a &&
 	          std::memcmp(&m[6], "made up\0", 8) == 0 && m[0x26] == 7 && m[0x27] == 44 &&
 	          std::memcmp(&m[0x29], n.bssid, 6) == 0,
 	      "its network");
 	check(rwlnGet<int32_t>(m.data(), 0x30) == -52 && rwlnGet<int16_t>(m.data(), 0x34) == -95 &&
 	          rwlnGet<uint16_t>(m.data(), 0x38) == 100 && rwlnGet<uint16_t>(m.data(), 0x3a) == 0x411 &&
-	          rwlnGet<uint32_t>(m.data(), 0x40) == 0x4082,
+	          rwlnGet<uint32_t>(m.data(), kIs.beaconFlags) == 0x4082,
 	      "its signal and flags");
-	check(m[0x44] == 0 && m[0x46] == 'x' && m[0x47] == 0xee, "its elements, and nothing past them");
+	check(m[kIs.elements] == 0 && m[kIs.elements + 2] == 'x' && m[kIs.elements + 3] == 0xee,
+	      "its elements, and nothing past them");
+
+	// The family's buffer for the network joined holds the longest beacon and no more.
+	const std::vector<uint8_t> most(RWL_ELEMENTS_MAX, 0x5a);
+	n.elements_length = RWL_ELEMENTS_MAX;
+	std::vector<uint8_t> longest(kIs.beaconMax + 1, 0xee);
+	check(kRwlnBeaconMax == kIs.beaconMax &&
+	          rwlnPutBeacon(longest.data(), n, most.data()) == kIs.beaconMax,
+	      "the longest beacon's length");
+	check(longest[kIs.beaconMax - 1] == 0x5a && longest[kIs.beaconMax] == 0xee,
+	      "the longest beacon ends with the buffer");
 }
 
 void extended()
 {
-	std::vector<uint8_t> d(kRwlnExtendedSize + 1, 0xee);
+	std::vector<uint8_t> d(kIs.extended + 1, 0xee);
 	for (size_t at : {0x00, 0xbc, 0xcc, 0xd4})
 		rwlnPut<uint32_t>(d.data(), at, static_cast<uint32_t>(at + 1));
 	RwlNetwork n = network(RWL_BAND_5, 44, 42, 80);
@@ -111,8 +130,8 @@ void extended()
 	check(d[0xc0] == 0xff && d[0xc1] == 0xff && d[0xc2] == 0, "802.11n's sets");
 	check(rwlnGet<uint16_t>(d.data(), 0xd0) == 0xfffa && rwlnGet<uint16_t>(d.data(), 0xd8) == 0xffff,
 	      "802.11ac's, and none of 802.11ax's");
-	check(std::memcmp(&d[0x113], rsn.data(), rsn.size()) == 0, "the security element, whole");
-	check(d[kRwlnExtendedSize] == 0xee, "nothing past the block");
+	check(std::memcmp(&d[kIs.security], rsn.data(), rsn.size()) == 0, "the security element, whole");
+	check(d[kIs.extended - 1] == 0 && d[kIs.extended] == 0xee, "the block, and nothing past it");
 	rwlnPutExtended(d.data(), nullptr, nullptr);
 	check(rwlnGet<uint16_t>(d.data(), 4) == 0 && rwlnGet<uint16_t>(d.data(), 0xd0) == 0xffff,
 	      "no network, no rates");
@@ -182,7 +201,7 @@ void association()
 	RwlNetwork n = network(RWL_BAND_5, 44, 42, 80);
 	std::memcpy(n.ssid, "made up", 7);
 	n.ssid_length = 7;
-	std::vector<uint8_t> d(kRwlnAssociateSize + 1, 0xee);
+	std::vector<uint8_t> d(kIs.associate + 1, 0xee);
 	const auto put = [&](const std::vector<uint8_t> &e) {
 		n.elements_length = static_cast<uint32_t>(e.size());
 		rwlnPutAssociate(d.data(), n, e.data(), station, true);
@@ -208,7 +227,7 @@ void association()
 	check(d[0x1d3] == 0x20, "through this access point alone");
 	rwlnPutAssociate(d.data(), n, rsn.data(), station, false);
 	check(d[0x1d3] == 0, "through any of the network's");
-	check(d[kRwlnAssociateSize] == 0xee, "nothing past the request");
+	check(d[kIs.associate - 1] == 0 && d[kIs.associate] == 0xee, "the request, and nothing past it");
 	rsn[8] = 0xff; // more ciphers than the element holds
 	check(rwlnSecurityOf(rsn.data(), static_cast<uint32_t>(rsn.size())) == RWL_SECURITY_WPA2,
 	      "a security element that says too much");
@@ -227,7 +246,7 @@ void order()
 	rwlnTellJoined(room.data(), n, nullptr, tell);
 	check(codes == std::vector<uint32_t>({0xc9, 0xd8, 0x4e, 0xd3, 0xd4, 0xd5}),
 	      "the link comes up before its join's last word");
-	check(sizes == std::vector<size_t>({kRwlnBeaconHeader, 0x10, 8, 0x1c, 0x14, 0xa4}),
+	check(sizes == std::vector<size_t>({kIs.elements, 0x10, 8, 0x1c, 0x14, 0xa4}),
 	      "each at the size the family takes");
 	codes.clear();
 	rwlnTellJoinFailed(n.bssid, RWL_JOIN_FAILED_KEY, tell);

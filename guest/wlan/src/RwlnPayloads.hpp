@@ -2,10 +2,11 @@
 // Copyright (C) 2026 watchthelight. Portions Copyright (c) 2026 thanhnndev and contributors. The
 // notices and licence texts are in abi/NOTICE.
 /*
- * What macOS 26's Wi-Fi family and the reims-wlan device say to each other, in the family's
+ * What macOS's Wi-Fi family and the reims-wlan device say to each other, in the family's
  * layouts: each request's and event's fields by their offsets, written from and read into the
- * device's records (reims_wlan_wire.h). Only offsets, sizes and values are the family's; the code
- * is ours. Nothing here needs the kernel, so the native tests run it (tests/payloads_test.cpp).
+ * device's records (reims_wlan_wire.h). macOS 15 and 26 have the same ones but where RWLN_MACOS
+ * chooses between two. Only offsets, sizes and values are the family's; the code is ours. Nothing
+ * here needs the kernel, so the native tests run it (tests/payloads_test.cpp).
  */
 
 #pragma once
@@ -14,6 +15,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "abi/Release.h"
 #include "reims_wlan_wire.h"
 
 template <typename T> inline void rwlnPut(void *block, size_t at, T value)
@@ -61,8 +63,10 @@ static constexpr size_t kRwlnFirstBeaconSize = 0x14;
 static constexpr size_t kRwlnConnectedSize = 0xa4;
 static constexpr size_t kRwlnLinkStatusSize = 0x10;
 
-// A beacon message: a scan's result, and the answer about the network joined.
-static constexpr size_t kRwlnBeaconHeader = 0x44;
+// A beacon message: a scan's result, and the answer about the network joined. macOS 26 has a word
+// more ahead of the flags, which end the header.
+static constexpr size_t kRwlnBeaconFlags = RWLN_MACOS >= 26 ? 0x40 : 0x3c;
+static constexpr size_t kRwlnBeaconHeader = kRwlnBeaconFlags + 4;
 static constexpr size_t kRwlnBeaconMax = kRwlnBeaconHeader + RWL_ELEMENTS_MAX;
 
 // --- Channels -----------------------------------------------------------------------------------
@@ -168,7 +172,7 @@ inline size_t rwlnPutBeacon(void *message, const RwlNetwork &network, const void
 	rwlnPut<uint16_t>(message, 0x38, network.beacon_interval);
 	rwlnPut<uint16_t>(message, 0x3a, network.capability);
 	// 0x80: heard in a beacon; 0x4000: the signal is given; 2: the name is.
-	rwlnPut<uint32_t>(message, 0x40, 0x4080u | (network.ssid_length ? 2u : 0u));
+	rwlnPut<uint32_t>(message, kRwlnBeaconFlags, 0x4080u | (network.ssid_length ? 2u : 0u));
 	memcpy(static_cast<uint8_t *>(message) + kRwlnBeaconHeader, elements, network.elements_length);
 	return kRwlnBeaconHeader + network.elements_length;
 }
@@ -185,10 +189,11 @@ inline void rwlnElements(const uint8_t *elements, uint32_t length, Each each)
 // What the family asks about the network joined once the link is up (WCL_EXTENDED_BSS_INFO): its
 // rates, its HT and VHT coding sets and its security element, whole. The four versions the caller
 // wrote stay.
-static constexpr size_t kRwlnExtendedSize = 0x214;
+static constexpr size_t kRwlnExtendedSize = RWLN_MACOS >= 26 ? 0x214 : 0x1e0;
 inline void rwlnPutExtended(void *data, const RwlNetwork *network, const uint8_t *elements)
 {
-	static constexpr size_t kRates = 0x00, kHt = 0xbc, kVht = 0xcc, kHe = 0xd4, kSecurity = 0x113;
+	static constexpr size_t kRates = 0x00, kHt = 0xbc, kVht = 0xcc, kHe = 0xd4;
+	static constexpr size_t kSecurity = RWLN_MACOS >= 26 ? 0x113 : 0xdd;
 	static constexpr size_t kSecuritySize = kRwlnExtendedSize - kSecurity;
 	static constexpr uint32_t kRatesMax = 15;
 	uint32_t versions[4];
@@ -258,7 +263,7 @@ inline uint8_t rwlnSecurityOf(const uint8_t *elements, uint32_t length)
 // The driver's own request that macOS join a network (apple80211_assoc_data), as for one a person
 // picks. Its key is no key: the host is on the network already, and the driver answers this join by
 // itself. `exact`: only through this access point.
-static constexpr size_t kRwlnAssociateSize = 0x38c;
+static constexpr size_t kRwlnAssociateSize = RWLN_MACOS >= 26 ? 0x38c : 0x384;
 static constexpr uint8_t kRwlnNoKey = '0';
 static constexpr uint32_t kRwlnNoKeyLength = 32;
 inline void rwlnPutAssociate(void *data, const RwlNetwork &network, const uint8_t *elements,
@@ -457,7 +462,8 @@ inline void rwlnTellJoinFailed(const uint8_t bssid[6], uint32_t reason, Tell tel
 	tell(kRwlnConnected, data, kRwlnConnectedSize);
 }
 
-// The link's quality. The family ends a link whose beacons and traffic have both been silent for
+// The link's quality, in macOS 26's layout: 15 has another, and is not told
+// (ReimsWlanInterface::onQuality). The family ends a link whose beacons and traffic have both been silent for
 // 60 s by this message's account: `beacons` counts those since the last one, `count` the messages
 // so far, so that the second of its two counters is past the first, and `frames` those received.
 inline void rwlnPutLinkQuality(void *data, int16_t signal, uint32_t beacons, uint32_t count,
