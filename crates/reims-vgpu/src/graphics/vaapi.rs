@@ -623,7 +623,9 @@ impl<P: Platform> GraphicsVideo<P> for VaapiVideo<P> {
                 &caps,
                 filler,
             );
-            let session = HostEncodeSession::new(&self.device, codec, NAME, Box::new(encoder))?;
+            let clock = Arc::clone(self.display.runtime());
+            let session =
+                HostEncodeSession::new(&self.device, clock, codec, NAME, Box::new(encoder))?;
             return Some(Arc::new(session));
         }
         if direction != RGFX_VIDEO_DECODE {

@@ -541,6 +541,7 @@ fn each_profile_encodes_through_a_session_and_decodes_back_on_nvdec() {
             HostEncoder::<FakePlatform>::check(&encoder, &s).expect("settings NVENC takes");
             let session = HostEncodeSession::<FakePlatform>::new(
                 &p.device(),
+                StdRuntime::shared(),
                 entry.codec,
                 "NVENC",
                 Box::new(encoder),
@@ -802,6 +803,7 @@ fn frames_coded_in_place_decode_back_on_nvdec() {
             );
             let session = HostEncodeSession::<FakePlatform>::new(
                 &p.device(),
+                StdRuntime::shared(),
                 entry.codec,
                 "NVENC",
                 Box::new(encoder),
@@ -1068,8 +1070,14 @@ fn frames_filled_by_the_gpu_encode_as_uploaded<P: Platform>(
                     filler,
                 );
                 let fills = Arc::clone(&encoder.fills);
-                let session = HostEncodeSession::new(device, codec, "NVENC", Box::new(encoder))
-                    .expect("a session");
+                let session = HostEncodeSession::new(
+                    device,
+                    Arc::clone(&video.runtime),
+                    codec,
+                    "NVENC",
+                    Box::new(encoder),
+                )
+                .expect("a session");
                 let event = match session.event() {
                     EventRef::Shared(event) => event,
                     EventRef::Event(_) => panic!("a plain event"),
@@ -1242,8 +1250,9 @@ fn a_frame_refused_in_place_leaves_the_gpu_fill_on<P: Platform>(
         Ok(Filler::new(device, &video.gpu, &video.runtime)),
     );
     let fills = Arc::clone(&encoder.fills);
-    let session =
-        HostEncodeSession::new(device, codec, "NVENC", Box::new(encoder)).expect("a session");
+    let clock = Arc::clone(&video.runtime);
+    let session = HostEncodeSession::new(device, clock, codec, "NVENC", Box::new(encoder))
+        .expect("a session");
     let event = match session.event() {
         EventRef::Shared(event) => event,
         EventRef::Event(_) => panic!("a plain event"),
@@ -1393,8 +1402,9 @@ fn a_late_frame_starts_the_session_again_once_nvenc_is_done<P: Platform>(
         Ok(Filler::new(device, &video.gpu, &video.runtime)),
     );
     let (state, fills) = (Arc::clone(&encoder.state), Arc::clone(&encoder.fills));
-    let session =
-        HostEncodeSession::new(device, codec, "NVENC", Box::new(encoder)).expect("a session");
+    let clock = Arc::clone(&video.runtime);
+    let session = HostEncodeSession::new(device, clock, codec, "NVENC", Box::new(encoder))
+        .expect("a session");
     let event = match session.event() {
         EventRef::Shared(event) => event,
         EventRef::Event(_) => panic!("a plain event"),
@@ -1681,8 +1691,9 @@ fn a_frame_whose_copy_the_platform_refuses_is_uploaded<P: Platform>(
     let encoder =
         NvencHostEncoder::<P>::new(&video.gpu, codec, &video.encoders, entry, &caps, Ok(filler));
     let fills = Arc::clone(&encoder.fills);
-    let session =
-        HostEncodeSession::new(device, codec, "NVENC", Box::new(encoder)).expect("a session");
+    let clock = Arc::clone(&video.runtime);
+    let session = HostEncodeSession::new(device, clock, codec, "NVENC", Box::new(encoder))
+        .expect("a session");
     let event = match session.event() {
         EventRef::Shared(event) => event,
         EventRef::Event(_) => panic!("a plain event"),
@@ -1794,8 +1805,9 @@ fn a_frame_whose_copy_fails_fails_and_its_filler_is_kept<P: Platform>(
     let encoder =
         NvencHostEncoder::<P>::new(&video.gpu, codec, &video.encoders, entry, &caps, Ok(filler));
     let fills = Arc::clone(&encoder.fills);
-    let session =
-        HostEncodeSession::new(device, codec, "NVENC", Box::new(encoder)).expect("a session");
+    let clock = Arc::clone(&video.runtime);
+    let session = HostEncodeSession::new(device, clock, codec, "NVENC", Box::new(encoder))
+        .expect("a session");
     let event = match session.event() {
         EventRef::Shared(event) => event,
         EventRef::Event(_) => panic!("a plain event"),

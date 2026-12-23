@@ -26,9 +26,10 @@
 //!   the last value: the thread finishes every frame it was given first.
 //!
 //! The session logs the first frame of each result at `info` ("hardware video: ..."), and its
-//! counts at its end.
+//! counts and its frames' times at its end.
 
 use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use reims_vgpu_graphics::ops::video::{
     RGFX_VIDEO_ENCODE_FAILED, RGFX_VIDEO_ENCODE_INTERACTIVE, RGFX_VIDEO_ENCODE_OK,
@@ -42,6 +43,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN,
     RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
 };
+use reims_vgpu_video::core::runtime::{MonoTime, Runtime};
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
@@ -462,6 +464,8 @@ struct Job<P: Platform> {
     frame: Box<dyn HostEncodedFrame<P>>,
     source: Source<P>,
     out: Out<P>,
+    /// When the session took the encode, on the session's clock ([`Counts::waited`]).
+    taken: MonoTime,
 }
 
 /// What became of a frame, which the session counts.
@@ -490,6 +494,30 @@ impl Outcome {
 struct Counts {
     frames: [u64; 3],
     staged: u64,
+    /// The time from each encode's take to the encode thread's start on it, behind the session's
+    /// earlier frames, all told.
+    waited: Duration,
+    /// The time the thread took over each frame, a copy of its source out of a device cache
+    /// included, all told, and the longest.
+    encoding: Duration,
+    encoding_most: Duration,
+}
+
+impl Counts {
+    /// What the end's line says of the frames' times; nothing where there were none.
+    fn times(&self) -> String {
+        let frames = u32::try_from(self.frames.iter().sum::<u64>()).unwrap_or(u32::MAX);
+        if frames == 0 {
+            return String::new();
+        }
+        let ms = |d: Duration| d.as_secs_f64() * 1e3;
+        format!(
+            "; {:.3} ms each to encode, {:.3} ms at most, after a wait of {:.3} ms each",
+            ms(self.encoding / frames),
+            ms(self.encoding_most),
+            ms(self.waited / frames)
+        )
+    }
 }
 
 /// An encode session on a host API ([`HostEncoder`]): its frames finished by its encode
@@ -498,6 +526,8 @@ pub(crate) struct HostEncodeSession<P: Platform> {
     codec: u32,
     /// The backend's name, which the log lines say.
     name: &'static str,
+    /// The clock the frames' times are read on.
+    clock: Arc<dyn Runtime>,
     state: Mutex<State<P>>,
     event: P::SharedEvent,
     counts: Arc<Mutex<Counts>>,
@@ -519,10 +549,11 @@ const QUEUED: usize = 2;
 
 impl<P: Platform> HostEncodeSession<P> {
     /// A session of `codec` (`RGFX_VIDEO_CODEC_*`) on `encoder`, the backend `name`'s, its event
-    /// and its copies out of device caches on `device`; `None`, logged, where the device makes no
-    /// shared event or no thread starts.
+    /// and its copies out of device caches on `device`, its frames timed on `clock`'s clock;
+    /// `None`, logged, where the device makes no shared event or no thread starts.
     pub(crate) fn new(
         device: &P::Device,
+        clock: Arc<dyn Runtime>,
         codec: u32,
         name: &'static str,
         encoder: Box<dyn HostEncoder<P>>,
@@ -541,9 +572,10 @@ impl<P: Platform> HostEncodeSession<P> {
             unmade: false,
         };
         let thread = {
-            let (event, counts) = (event.clone_ref(), Arc::clone(&counts));
+            let (event, counts, clock) =
+                (event.clone_ref(), Arc::clone(&counts), Arc::clone(&clock));
             crate::singleton::spawn_off_wake_path("reims-vgpu.graphics-video-encode", move || {
-                finish_frames(&taken, stage, &event, &counts, name)
+                finish_frames(&taken, stage, &*clock, &event, &counts, name)
             })
         };
         let thread = match thread {
@@ -556,6 +588,7 @@ impl<P: Platform> HostEncodeSession<P> {
         Some(Self {
             codec,
             name,
+            clock,
             state: Mutex::new(State {
                 encoder,
                 jobs: Some(jobs),
@@ -608,6 +641,7 @@ impl<P: Platform> GraphicsVideoSession<P> for HostEncodeSession<P> {
             frame,
             source,
             out,
+            taken: self.clock.now(),
         };
         let sent = (state.jobs.as_ref()).is_some_and(|jobs| jobs.send(job).is_ok());
         if !sent {
@@ -648,13 +682,14 @@ impl<P: Platform> Drop for HostEncodeSession<P> {
             .collect::<Vec<_>>();
         log::info!(
             "hardware video: {name}: an encode session ended after {last} encodes: {}; {} read \
-             from a device cache",
+             from a device cache{}",
             if frames.is_empty() {
                 "none".to_owned()
             } else {
                 frames.join(", ")
             },
-            counts.staged
+            counts.staged,
+            counts.times()
         );
     }
 }
@@ -664,6 +699,7 @@ impl<P: Platform> Drop for HostEncodeSession<P> {
 fn finish_frames<P: Platform>(
     jobs: &mpsc::Receiver<Job<P>>,
     mut stage: Stage<P>,
+    clock: &dyn Runtime,
     event: &P::SharedEvent,
     counts: &Mutex<Counts>,
     name: &'static str,
@@ -678,7 +714,9 @@ fn finish_frames<P: Platform>(
             frame,
             source,
             out,
+            taken,
         } = job;
+        let began = clock.now();
         let (outcome, result, staged) = match finish(frame, &source, &out, &mut stage) {
             Ok((encoded, staged)) => {
                 let outcome = if encoded.overflow {
@@ -703,6 +741,7 @@ fn finish_frames<P: Platform>(
                 (Outcome::Failed, result, false)
             }
         };
+        let took = clock.elapsed_since(began);
         // SAFETY: the result's 32 bytes from `result_at` lie in its Shared buffer's host bytes
         // (the op's check), which `out` holds, apart from the access unit's (the session's).
         unsafe {
@@ -726,6 +765,9 @@ fn finish_frames<P: Platform>(
                 counts.frames[i] += 1;
             }
             counts.staged += u64::from(staged);
+            counts.waited += began.saturating_duration_since(taken);
+            counts.encoding += took;
+            counts.encoding_most = counts.encoding_most.max(took);
         }
         // The holds go, and the brackets end, before the guest may read them.
         drop((source, out));

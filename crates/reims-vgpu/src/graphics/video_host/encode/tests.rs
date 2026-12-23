@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 
 use reims_vgpu_graphics::ops::video::{RGFX_VIDEO_PICTURE_I, RGFX_VIDEO_PICTURE_P};
 use reims_vgpu_graphics::wire::RGFX_VIDEO_CODEC_H264;
+use reims_vgpu_video::core::runtime::StdRuntime;
 use reims_vgpu_vulkan::core::raise::OnFault;
 use reims_vgpu_vulkan::core::testkit::FakePlatform;
 use reims_vgpu_vulkan::core::testkit::calllog::Arg;
@@ -152,6 +153,7 @@ fn session(p: &FakePlatform, answers: Vec<Answer>, log: &Log) -> HostEncodeSessi
     };
     HostEncodeSession::new(
         &p.device(),
+        StdRuntime::shared(),
         RGFX_VIDEO_CODEC_H264,
         "test",
         Box::new(encoder),
@@ -305,6 +307,85 @@ fn an_encode_writes_its_access_unit_then_its_result_then_signals() {
         ]
     );
     drop(s);
+}
+
+/// Frames that take a time each on `platform`'s clock, which each moves on by its own: an encoder
+/// of them, the next first.
+struct Timed {
+    platform: Arc<FakePlatform>,
+    /// How long each frame takes, and what it waits for first.
+    frames: VecDeque<(Duration, mpsc::Receiver<()>)>,
+}
+
+struct TimedFrame {
+    platform: Arc<FakePlatform>,
+    takes: Duration,
+    go: mpsc::Receiver<()>,
+}
+
+impl HostEncoder<P> for Timed {
+    fn check(&self, _settings: &RgfxVideoEncodeSettings) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    fn encode(
+        &mut self,
+        _frame: EncodeFrame,
+    ) -> Result<Box<dyn HostEncodedFrame<P>>, BackendError> {
+        let (takes, go) = self.frames.pop_front().ok_or("a frame past the test's")?;
+        let platform = Arc::clone(&self.platform);
+        Ok(Box::new(TimedFrame {
+            platform,
+            takes,
+            go,
+        }))
+    }
+}
+
+impl HostEncodedFrame<P> for TimedFrame {
+    fn finish(
+        self: Box<Self>,
+        _source: &mut FrameSource<'_, P>,
+        _out: &mut [u8],
+    ) -> Result<Encoded, BackendError> {
+        self.go.recv().map_err(|_| "the test is gone")?;
+        self.platform.virtual_clock().advance(self.takes);
+        Ok(Encoded::default())
+    }
+}
+
+/// A session's end says its frames' times: here the first frame takes 4 ms, and the second, taken
+/// as the first starts, waits for it and takes 8 ms. A session of no frames says none.
+#[test]
+fn an_encode_session_s_end_says_its_frames_times() {
+    let p = Arc::new(FakePlatform::new());
+    let ((first, first_go), (second, second_go)) = (mpsc::channel(), mpsc::channel());
+    let encoder = Timed {
+        platform: Arc::clone(&p),
+        frames: VecDeque::from([
+            (Duration::from_millis(4), first_go),
+            (Duration::from_millis(8), second_go),
+        ]),
+    };
+    let s = HostEncodeSession::new(
+        &p.device(),
+        crate::video::runtime::PlatformRuntime::of(&p),
+        RGFX_VIDEO_CODEC_H264,
+        "test",
+        Box::new(encoder),
+    )
+    .unwrap();
+    assert_eq!(s.counts.lock().times(), "");
+    let (src, out) = (source(&p), buffer(&p, 4096, SHARED));
+    s.encode(&encode(&src, &out, 0, Some(settings()))).unwrap();
+    s.encode(&encode(&src, &out, 1, None)).unwrap();
+    first.send(()).unwrap();
+    second.send(()).unwrap();
+    assert!(event_of(&s).wait_until_signaled_value(2, 10_000));
+    assert_eq!(
+        s.counts.lock().times(),
+        "; 6.000 ms each to encode, 8.000 ms at most, after a wait of 2.000 ms each"
+    );
 }
 
 /// An access unit past the capacity writes none of its bytes, and its result says the bytes it

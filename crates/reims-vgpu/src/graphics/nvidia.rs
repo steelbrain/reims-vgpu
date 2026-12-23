@@ -778,8 +778,13 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
                 &caps,
                 video.filler(),
             );
-            let session =
-                HostEncodeSession::new(&video.device, codec, ENCODE_NAME, Box::new(encoder))?;
+            let session = HostEncodeSession::new(
+                &video.device,
+                Arc::clone(&video.runtime),
+                codec,
+                ENCODE_NAME,
+                Box::new(encoder),
+            )?;
             return Some(Arc::new(session));
         }
         let annex_b = match codec {
