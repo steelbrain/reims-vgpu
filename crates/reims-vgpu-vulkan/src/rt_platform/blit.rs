@@ -1021,6 +1021,7 @@ impl BlitEncoder<RtPlatform> for RtObj<RtBlitEncoder> {
             let Some(stop) = stopped else {
                 return Ok(Encoded::RECORDED);
             };
+            self.kept.stopped(&stop);
             report(sel, stop);
             Ok(Encoded::REFUSED)
         });

@@ -27,6 +27,10 @@ pub enum RaiseId {
     /// An exception the platform raised at a send (a Metal or Foundation exception); the
     /// origin names the selector.
     Platform,
+    /// [`RaiseId::Platform`]'s, where the platform refused the send for want of the device's or
+    /// the host's memory: Metal ends a command buffer it has no memory for with
+    /// `MTLCommandBufferErrorOutOfMemory`.
+    Memory,
     /// A test's own raise, which dies uncaught at the site it names.
     #[cfg(any(test, feature = "testkit"))]
     Test {
@@ -41,6 +45,7 @@ impl fmt::Display for RaiseId {
             #[cfg(any(test, feature = "testkit"))]
             RaiseId::Test { name } => write!(f, "test.{name}"),
             RaiseId::Platform => f.write_str("platform.raised"),
+            RaiseId::Memory => f.write_str("platform.out-of-memory"),
         }
     }
 }
@@ -130,6 +135,14 @@ impl Raise {
         }
     }
 
+    /// [`Raise::platform`]'s, for want of memory ([`RaiseId::Memory`]).
+    pub fn memory(sel: &'static str) -> Raise {
+        Raise {
+            id: RaiseId::Memory,
+            ..Raise::platform(sel)
+        }
+    }
+
     /// An exception foreign code raised at `site`, named by its selector alone: it dies at
     /// `site` as [`Raise::platform`]'s does at its selector.
     pub fn foreign(site: &'static str) -> Raise {
@@ -215,12 +228,12 @@ pub(crate) fn death_site(id: RaiseId, origin: Origin) -> DeathSite {
             file: name,
             line: 0,
         },
-        (RaiseId::Platform, Origin::Core(at)) => DeathSite {
+        (RaiseId::Platform | RaiseId::Memory, Origin::Core(at)) => DeathSite {
             kind: DeathKind::UncaughtObjc,
             file: at.file(),
             line: at.line(),
         },
-        (RaiseId::Platform, Origin::Boundary(site)) => DeathSite {
+        (RaiseId::Platform | RaiseId::Memory, Origin::Boundary(site)) => DeathSite {
             kind: DeathKind::UncaughtObjc,
             file: site,
             line: 0,

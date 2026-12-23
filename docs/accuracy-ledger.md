@@ -391,6 +391,14 @@ answer of the create's key is kept for the next runs; the pipeline is stored as 
 dispatch that needs the failed pipeline makes it again at its encode, and where that make fails
 too the platform answers the encode as one it refuses.
 
+Work of a command buffer that rt refuses for want of the device's or the host's memory (an encoder,
+a draw, a dispatch, a copy) is dropped, the rest of the command buffer runs, and it ends with
+`MTLCommandBufferErrorOutOfMemory` (8), as Metal ends one it has no memory for
+(`crates/reims-vgpu-vulkan/src/rt_platform/command.rs`, `Kept::refused`); work refused for anything
+else is dropped and counted alone. A command buffer whose commit rt refuses, which is where a driver
+reports a recording that ran out of memory, runs none of its work: a stand-in signals its events,
+and it ends with `MTLCommandBufferErrorInternal` (1), where Metal answers 8 for want of memory.
+
 A create the guest's bundle answers before the host makes it (a buffer, heap, texture, view,
 sampler, depth/stencil state, event, fence, video session, or a pipeline equal to one the device
 accepted) and that the platform then refuses leaves the guest holding an object that names nothing

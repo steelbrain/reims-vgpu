@@ -61,6 +61,7 @@ use metal2vulkan_runtime as rt;
 
 use crate::core::platform::types::NsErrorText;
 use crate::core::platform::values::NilCause;
+use crate::core::raise::Raise;
 use crate::core::sync::Mutex;
 
 use super::diag::FunctionName;
@@ -782,6 +783,18 @@ pub fn rt_refused_nil(sel: &'static str, error: &rt::Error) -> NilCause {
     nil_cause(error)
 }
 
+/// [`rt_refused`] of a call whose loss would leave what waits for it waiting for good, which
+/// neither nil nor nothing tells core: the raise it answers with, the platform's at `sel`, of
+/// memory where rt refused for want of it ([`nil_cause`]).
+pub fn rt_raise(sel: &'static str, error: &rt::Error) -> Raise {
+    rt_refused(sel, error);
+    let raise = match nil_cause(error) {
+        NilCause::Memory => Raise::memory(sel),
+        NilCause::Other => Raise::platform(sel),
+    };
+    raise.with_detail(said(error))
+}
+
 /// What rt's refusal `error` of a create was for: memory where rt ran out of the device's or the
 /// host's memory, refused an allocation past the device's count or past the host memory the
 /// device may hold (rt's `Limit::HostMemory`), or refused an import of the host's memory; anything
@@ -992,9 +1005,10 @@ mod tests {
 
     /// rt's refusals for the device's or the host's memory, an allocation past the device's
     /// count or past the host memory the device may hold, and an import of the host's memory are
-    /// memory's; any other is not.
+    /// memory's; any other is not. A raise of each says which.
     #[test]
     fn a_refusal_for_memory_is_memory_s() {
+        use crate::core::raise::RaiseId;
         use ash::vk::Result as Vk;
         let vulkan = |result| rt::Error::Vulkan {
             call: "vkAllocateMemory",
@@ -1013,6 +1027,7 @@ mod tests {
             rt::Error::Limit(rt::Limit::NoImport { handle }),
         ] {
             assert_eq!(nil_cause(&memory), NilCause::Memory, "{memory:?}");
+            assert_eq!(rt_raise("commit", &memory).id(), RaiseId::Memory);
         }
         for other in [
             vulkan(Vk::ERROR_DEVICE_LOST),
@@ -1020,6 +1035,7 @@ mod tests {
             rt::Error::Quiesced,
         ] {
             assert_eq!(nil_cause(&other), NilCause::Other, "{other:?}");
+            assert_eq!(rt_raise("commit", &other).id(), RaiseId::Platform);
         }
     }
 

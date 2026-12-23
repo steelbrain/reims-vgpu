@@ -1426,6 +1426,7 @@ impl RtObj<RtRenderEncoder> {
             if let Err(stop) = bound {
                 drop(open);
                 drop(held);
+                self.kept.stopped(&stop);
                 report(draw.vertex_buffer().selector(), stop);
                 if let Err(raise) = self.encode(on, draw.primitives()) {
                     return Some(Err(raise));
@@ -1460,6 +1461,7 @@ impl RtObj<RtRenderEncoder> {
                     self.refusal_functions(seen, sel, &stop, true, Some(draw.primitive_type), None);
                 drop(open);
                 drop(held);
+                self.kept.stopped(&stop);
                 naming_functions(functions, || report(sel, stop));
                 // The draw was refused: so is the run, whatever the rest answer.
                 return Some(encode_each(self, on, &draws[i + 1..]).map(|_| Encoded::REFUSED));
@@ -1497,6 +1499,7 @@ impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
             let Some(((sel, functions), stop)) = refused else {
                 return Ok(Encoded::RECORDED);
             };
+            self.kept.stopped(&stop);
             naming_functions(functions, || report(sel, stop));
             Ok(Encoded::REFUSED)
         });

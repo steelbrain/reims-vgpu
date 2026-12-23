@@ -594,6 +594,7 @@ impl RtObj<RtComputeEncoder> {
         let Some(stop) = stopped else {
             return Encoded::RECORDED;
         };
+        self.kept.stopped(&stop);
         naming_functions(functions, || report(sel, stop));
         Encoded::REFUSED
     }
