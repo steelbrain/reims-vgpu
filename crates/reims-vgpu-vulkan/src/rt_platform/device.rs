@@ -602,6 +602,17 @@
 //! they are not over-copies, and the bytes count in rt's bytes copied too. The counts line carries
 //! both as amounts, [`TILED_FILLS_CODE`] and [`TILED_FILL_BYTES_CODE`].
 //!
+//! **Its held imports.** rt frees an import of host memory, and runs its release, only once a
+//! submission begun after the import was made has completed. An import whose work completed waits
+//! for nothing more; one given back before that is held, and where no submission followed its
+//! making rt makes a small one of its own, which the imports given back by then share. The counts
+//! line carries both as amounts, the imports held ([`IMPORTS_HELD_CODE`],
+//! `Metrics::imports_held`) and rt's own submissions ([`IMPORT_SETTLES_CODE`],
+//! `Metrics::import_settles`), and at their highest the most held at once
+//! ([`IMPORTS_HELD_MOST_CODE`]) and the most bytes they held at once
+//! ([`IMPORTS_HELD_BYTES_MOST_CODE`]), so a boot's line says how often a caller let go of an import
+//! unused, and what of the guest's memory waited for it.
+//!
 //! **Its rows.** A kernel's slot reads, writes and sizes a texture over a buffer that rt keeps in
 //! an image of its own for its pitch as rows of its buffer's bytes, with no copy, where the
 //! memory takes it; draws and samples keep the copy. rt lowers a compute state's content for such
@@ -1057,6 +1068,24 @@ pub const ROWS_CONTENTS_UNRUN_CODE: &str = "rt-rows-contents-unrun";
 /// slot, with no copy for that texture (`Metrics::rows_dispatches`), an amount on the counts line
 /// ([`fold_metrics`]; the module's docs, "Its rows").
 pub const ROWS_DISPATCHES_CODE: &str = "rt-rows-dispatches";
+
+/// The code of the imports of host memory held as they were given back, as no submission begun
+/// after their making had completed (`Metrics::imports_held`), an amount on the counts line
+/// ([`fold_metrics`]; the module's docs, "Its held imports").
+pub const IMPORTS_HELD_CODE: &str = "rt-imports-held";
+
+/// The code of rt's own submissions that settled such imports, each for every import given back by
+/// then with no submission begun after its making (`Metrics::import_settles`), an amount on the
+/// counts line ([`fold_metrics`]).
+pub const IMPORT_SETTLES_CODE: &str = "rt-import-settles";
+
+/// The code of the most imports held at once (`Metrics::imports_held_max`), an amount risen to it
+/// ([`note_highest_metrics`]).
+pub const IMPORTS_HELD_MOST_CODE: &str = "rt-imports-held-most";
+
+/// The code of the most bytes held imports held at once (`Metrics::imports_held_bytes_max`), an
+/// amount risen to it ([`note_highest_metrics`]).
+pub const IMPORTS_HELD_BYTES_MOST_CODE: &str = "rt-imports-held-bytes-most";
 
 /// The code of rt's `vkFlushMappedMemoryRanges` calls over Shared memory
 /// (`Metrics::shared_flushes`), an amount on the counts line ([`fold_metrics`]): 0, as are the
@@ -1572,13 +1601,14 @@ const UNKEPT_KIND_METRICS: usize = 16;
 /// Private memory, the render makes' parts, and the command buffers by their wait to their
 /// scheduling, the waits' sum and the segments held for an event by their hold, the submissions
 /// during frees and their time, the tiled textures' fills and their bytes, the over-copies of the
-/// copy-ins and those draws took for rows, and the rows' contents, their time, those no dispatch
-/// runs and the dispatches that reached rows.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 142;
+/// copy-ins and those draws took for rows, the rows' contents, their time, those no dispatch
+/// runs and the dispatches that reached rows, and the imports held and rt's submissions that
+/// settled them.
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 144;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
-const HIGHEST_METRICS: usize = 11;
+const HIGHEST_METRICS: usize = 13;
 
 /// The highest of each of [`highest_metrics`]'s metrics a fold saw, in its order, over the
 /// process's devices.
@@ -1658,8 +1688,9 @@ fn note_highest_metrics(m: &rt::Metrics) {
 /// ([`RENDER_CONTENT_MAKE_MAX_NS_CODE`]), front ([`FRONT_LIBRARY_MAX_NS_CODE`]), back
 /// ([`BACK_LIBRARY_MAX_NS_CODE`]) and link ([`PIPELINE_LINK_MAX_NS_CODE`]), the longest
 /// content lowered for rows ([`ROWS_CONTENT_NS_MOST_CODE`]), the driver's longest pipeline
-/// creation ([`PIPELINE_CREATION_MAX_NS_CODE`]), and the longest look in the cache directory
-/// ([`CACHE_LOOKUP_MAX_NS_CODE`]).
+/// creation ([`PIPELINE_CREATION_MAX_NS_CODE`]), the longest look in the cache directory
+/// ([`CACHE_LOOKUP_MAX_NS_CODE`]), and the most imports held at once ([`IMPORTS_HELD_MOST_CODE`])
+/// and their most bytes ([`IMPORTS_HELD_BYTES_MOST_CODE`]).
 fn highest_metrics(m: &rt::Metrics) -> [(&'static str, u64); HIGHEST_METRICS] {
     let weight = m.render_weight_past_kernel_bound_max;
     let wait = m.first_use_variant_wait_max_nanos;
@@ -1680,6 +1711,8 @@ fn highest_metrics(m: &rt::Metrics) -> [(&'static str, u64); HIGHEST_METRICS] {
         (ROWS_CONTENT_NS_MOST_CODE, m.rows_content_max_nanos),
         (PIPELINE_CREATION_MAX_NS_CODE, m.pipeline_creation_max_nanos),
         (CACHE_LOOKUP_MAX_NS_CODE, m.cache_lookup_max_nanos),
+        (IMPORTS_HELD_MOST_CODE, m.imports_held_max),
+        (IMPORTS_HELD_BYTES_MOST_CODE, m.imports_held_bytes_max),
     ]
 }
 
@@ -2143,10 +2176,11 @@ fn over_copy_kind_line(
 /// their nanoseconds ([`SUBMIT_CALL_NS_DURING_FREES_CODE`]), the tiled textures' fills
 /// ([`TILED_FILLS_CODE`]) and their bytes ([`TILED_FILL_BYTES_CODE`]), the over-copies of the
 /// copy-ins ([`OVER_COPIES_CAPTURED_CODE`]) and those draws took for rows
-/// ([`OVER_COPIES_DRAW_ROWS_CODE`]), and the contents lowered for rows ([`ROWS_CONTENTS_CODE`]),
+/// ([`OVER_COPIES_DRAW_ROWS_CODE`]), the contents lowered for rows ([`ROWS_CONTENTS_CODE`]),
 /// their nanoseconds ([`ROWS_CONTENT_NS_CODE`]), those no dispatch runs
 /// ([`ROWS_CONTENTS_UNRUN_CODE`]) and the dispatches that reached rows ([`ROWS_DISPATCHES_CODE`])
-/// (the module's docs, "Its rows").
+/// (the module's docs, "Its rows"), and the imports held ([`IMPORTS_HELD_CODE`]) and rt's own
+/// submissions that settled them ([`IMPORT_SETTLES_CODE`]).
 fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
     let over = over_copy_counts(m);
     let unkept = unkept_kind_counts(m);
@@ -2370,6 +2404,8 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
         (ROWS_CONTENT_NS_CODE, m.rows_content_nanos),
         (ROWS_CONTENTS_UNRUN_CODE, m.rows_contents_unrun),
         (ROWS_DISPATCHES_CODE, m.rows_dispatches),
+        (IMPORTS_HELD_CODE, m.imports_held),
+        (IMPORT_SETTLES_CODE, m.import_settles),
     ];
     std::array::from_fn(|i| match i.checked_sub(OVER_COPY_METRICS) {
         None => over[i],
@@ -5247,6 +5283,43 @@ mod tests {
         assert_eq!(rose, [5, 50_500_000]);
     }
 
+    /// rt's held imports and its submissions that settled them go to the counts by their rise
+    /// ([`folded_counts`]), and the most held at once and their bytes at their highest over the
+    /// process's devices ([`highest_metrics`]).
+    #[test]
+    fn the_held_imports_fold_by_their_rise_and_the_most_at_its_highest() {
+        let codes = [
+            IMPORTS_HELD_CODE,
+            IMPORT_SETTLES_CODE,
+            IMPORTS_HELD_MOST_CODE,
+            IMPORTS_HELD_BYTES_MOST_CODE,
+        ];
+        let counts = || {
+            let all = crate::answer::degradation_counts();
+            codes.map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
+        };
+        let before = counts();
+        let mut folded = [0; FOLDED_METRICS];
+        let mut highest = [0; HIGHEST_METRICS];
+        let mut m = rt::Metrics::default();
+        m.imports_held = 6;
+        m.import_settles = 2;
+        m.imports_held_max = 5;
+        m.imports_held_bytes_max = 327_680;
+        fold(&mut folded, folded_counts(&m));
+        raise_to(&mut highest, highest_metrics(&m));
+        m.imports_held += 3;
+        m.import_settles += 1;
+        fold(&mut folded, folded_counts(&m));
+        raise_to(&mut highest, highest_metrics(&m));
+        let mut second = rt::Metrics::default();
+        second.imports_held_max = 4;
+        second.imports_held_bytes_max = 1_048_576;
+        raise_to(&mut highest, highest_metrics(&second));
+        let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
+        assert_eq!(rose, [9, 3, 5, 1_048_576]);
+    }
+
     /// rt's tiled fills and their bytes go to the counts by their rise ([`folded_counts`]).
     #[test]
     fn the_tiled_fills_fold_by_their_rise() {
@@ -5327,7 +5400,7 @@ mod tests {
         assert_eq!(count() - before, 4_200_000);
         second.rows_content_max_nanos = 6_800_000;
         raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [0, 0, 0, 0, 0, 0, 0, 0, 6_800_000, 0, 0]);
+        assert_eq!(highest, [0, 0, 0, 0, 0, 0, 0, 0, 6_800_000, 0, 0, 0, 0]);
         assert_eq!(count() - before, 6_800_000);
     }
 
@@ -5349,7 +5422,7 @@ mod tests {
         assert_eq!(count() - before, 7_000);
         m.first_use_variant_wait_max_nanos = 2_000;
         raise_to(&mut highest, highest_metrics(&m));
-        assert_eq!(highest, [0, 7_000, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(highest, [0, 7_000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(count() - before, 7_000);
     }
 
@@ -5371,7 +5444,7 @@ mod tests {
         assert_eq!(count() - before, 7_000_000);
         m.pipeline_creation_max_nanos = 3_000_000;
         raise_to(&mut highest, highest_metrics(&m));
-        assert_eq!(highest, [0, 0, 0, 0, 0, 0, 0, 0, 0, 7_000_000, 0]);
+        assert_eq!(highest, [0, 0, 0, 0, 0, 0, 0, 0, 0, 7_000_000, 0, 0, 0]);
         assert_eq!(count() - before, 7_000_000);
     }
 
@@ -5392,7 +5465,7 @@ mod tests {
         assert_eq!(count() - before, 5_000_000);
         m.cache_lookup_max_nanos = 40_000;
         raise_to(&mut highest, highest_metrics(&m));
-        assert_eq!(highest, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5_000_000]);
+        assert_eq!(highest, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5_000_000, 0, 0]);
         assert_eq!(count() - before, 5_000_000);
     }
 
@@ -5418,7 +5491,7 @@ mod tests {
         raise_to(&mut highest, highest_metrics(&second));
         second.first_use_unfinished_wait_max_nanos = 5_000_000;
         raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [0, 0, 5_000_000, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(highest, [0, 0, 5_000_000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(count() - before, 5_000_000);
     }
 
@@ -5445,7 +5518,7 @@ mod tests {
         assert_eq!(count() - before, 2_400_000);
         second.longest_unsubmitted_nanos = 9_100_000;
         raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [0, 0, 0, 9_100_000, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(highest, [0, 0, 0, 9_100_000, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(count() - before, 9_100_000);
     }
 
@@ -5481,7 +5554,7 @@ mod tests {
         assert_eq!(
             highest,
             [
-                0, 0, 0, 0, 10_705_000, 1_200_000, 5_200_000, 110_000, 0, 0, 0
+                0, 0, 0, 0, 10_705_000, 1_200_000, 5_200_000, 110_000, 0, 0, 0, 0, 0
             ]
         );
         let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
@@ -5871,7 +5944,7 @@ mod tests {
         raise_to(&mut highest, highest_metrics(&second));
         second.render_weight_past_kernel_bound_max = 61_500;
         raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [61_500, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(highest, [61_500, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(count() - before, 61_500);
     }
 
