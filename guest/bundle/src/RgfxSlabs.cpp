@@ -616,17 +616,24 @@ bool RgfxSlabs::take(uint64_t length, uint32_t options, uint64_t keep, Range *ou
 	uint64_t want = 0;
 	bool wake = false; // dirty bytes left for the background
 	{
-		std::lock_guard<std::mutex> hold(m_lock);
+		std::unique_lock<std::mutex> hold(m_lock);
 		if (dedicated) {
-			// The smallest cached slab of the class that holds it, and no more than twice it.
+			// The smallest cached slab of the class that holds it, and no more than twice it: one
+			// the background is zeroing no piece of before one it is (ZEROING).
 			Slab *best = nullptr;
 			for (Slab *slab : m_cached) {
 				const uint64_t need = roundUp(size, slab->source->unit());
-				if (slab->options == options && slab->zeroing == 0 && slab->memory.size >= need &&
-				    slab->memory.size / 2 <= need &&
-				    (best == nullptr || slab->memory.size < best->memory.size))
+				if (slab->options != options || slab->memory.size < need ||
+				    slab->memory.size / 2 > need)
+					continue;
+				const bool busy = slab->zeroing != 0;
+				const bool bestBusy = best != nullptr && best->zeroing != 0;
+				if (best == nullptr || (busy == bestBusy ? slab->memory.size < best->memory.size
+				                                         : bestBusy))
 					best = slab;
 			}
+			if (best != nullptr && best->zeroing != 0 && !waitForPiece(best, hold))
+				best = nullptr;
 			if (best != nullptr && takeIn(best, size, keep, &zero, &at)) {
 				uncache(best);
 				in = best;
@@ -769,6 +776,22 @@ void RgfxSlabs::uncache(Slab *slab)
 		return;
 	m_cached.erase(it);
 	m_cachedBytes -= slab->memory.size;
+}
+
+bool RgfxSlabs::waitForPiece(Slab *slab, std::unique_lock<std::mutex> &hold)
+{
+	uncache(slab);
+	m_dirtySlabs.erase(slab);
+	const bool done = m_zeroed.wait_for(hold, std::chrono::microseconds(kPieceWaitUs),
+	                                    [slab] { return slab->zeroing == 0; });
+	// Back where it was, the cache's slabs in the order they were let go.
+	m_cached.insert(std::find_if(m_cached.begin(), m_cached.end(),
+	                             [slab](const Slab *s) { return s->idleSince > slab->idleSince; }),
+	                slab);
+	m_cachedBytes += slab->memory.size;
+	if (slab->dirty.bytes != 0)
+		m_dirtySlabs.insert(slab);
+	return done;
 }
 
 void RgfxSlabs::doom(Slab *slab)
@@ -1005,6 +1028,7 @@ bool RgfxSlabs::step()
 	std::lock_guard<std::mutex> hold(m_lock);
 	zeroIn->free.add(at, length);
 	zeroIn->zeroing--;
+	m_zeroed.notify_all();
 	if (!zeroIn->dedicated && !zeroIn->doomed)
 		classOf(zeroIn->options).open.insert(zeroIn);
 	return true;

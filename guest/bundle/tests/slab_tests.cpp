@@ -5,6 +5,9 @@
  */
 
 #include <mach/kern_return.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -556,6 +559,107 @@ void test_slab_dedicated_cache()
 		slabs.give(r);
 	CHECK(slabs.stats().cachedBytes <= 16 * kMiB && source.gives >= 3);
 	// The background zeroes the cached slabs.
+	while (slabs.step()) {
+	}
+	CHECK(slabs.stats().dirtyBytes == 0);
+}
+
+// A page no thread may touch, which the first to touch it is held at: the fault's handler says so
+// (`held`), and once let go (`go`), after `delayUs` more, opens the page and the touch goes on.
+struct HeldPage {
+	static constexpr size_t kSize = 0x4000;
+	static inline std::atomic<bool> held{false}, go{false};
+	static inline std::atomic<unsigned> delayUs{0};
+	static inline std::atomic<uint8_t *> page{nullptr};
+	struct sigaction bus = {}, segv = {};
+
+	HeldPage()
+	{
+		struct sigaction action = {};
+		action.sa_flags = SA_SIGINFO;
+		action.sa_sigaction = [](int, siginfo_t *info, void *) {
+			uint8_t *at = static_cast<uint8_t *>(info->si_addr);
+			uint8_t *p = page.load();
+			if (p == nullptr || at < p || at >= p + kSize)
+				_exit(99); // another fault, which returning would only repeat
+			held.store(true);
+			while (!go.load())
+				usleep(10);
+			usleep(delayUs.load());
+			mprotect(p, kSize, PROT_READ | PROT_WRITE);
+		};
+		CHECK(sigaction(SIGBUS, &action, &bus) == 0 && sigaction(SIGSEGV, &action, &segv) == 0);
+	}
+	~HeldPage()
+	{
+		sigaction(SIGBUS, &bus, nullptr);
+		sigaction(SIGSEGV, &segv, nullptr);
+	}
+	void shut(uint8_t *at)
+	{
+		held.store(false);
+		go.store(false);
+		page.store(at);
+		CHECK(mprotect(at, kSize, PROT_NONE) == 0);
+	}
+	void waitHeld()
+	{
+		while (!held.load())
+			usleep(10);
+	}
+};
+
+// A buffer larger than a class's slabs, freed and made again while the background zeroes a piece
+// of its cached slab, waits for the piece and lies in the slab again, zeroed whole. Where the
+// piece does not end in time, the buffer takes a new slab, and the cached one is there for a later
+// buffer once the piece is done.
+void test_slab_dedicated_reused_while_zeroed()
+{
+	HeldPage gate;
+	int reused = 0;
+	const int rounds = 20;
+	for (int i = 0; i < rounds; i++) {
+		Source source(64 * kMiB); // a cache of 4 MiB
+		RgfxSlabs slabs(source);
+		RgfxSlabs::Range big;
+		CHECK(slabs.take(3 * kMiB, kShared, 0, &big));
+		std::memset(big.contents, 0xa5, big.size);
+		const void *slab = big.slab;
+		gate.shut(static_cast<uint8_t *>(big.contents));
+		HeldPage::delayUs.store(200);
+		slabs.give(big);
+		std::thread background([&] { CHECK(slabs.step()); });
+		gate.waitHeld();
+		HeldPage::go.store(true);
+		RgfxSlabs::Range again;
+		CHECK(slabs.take(3 * kMiB, kShared, 0, &again));
+		background.join();
+		CHECK(allBytes(again.contents, 3 * kMiB, 0));
+		if (again.slab == slab)
+			reused++;
+		slabs.give(again);
+	}
+	// All of them, but for a round whose threads the host kept from running for milliseconds.
+	CHECK(reused > rounds / 2);
+
+	Source source(128 * kMiB);
+	RgfxSlabs slabs(source);
+	RgfxSlabs::Range big, other, again;
+	CHECK(slabs.take(3 * kMiB, kShared, 0, &big));
+	std::memset(big.contents, 0xa5, big.size);
+	gate.shut(static_cast<uint8_t *>(big.contents));
+	HeldPage::delayUs.store(0);
+	slabs.give(big);
+	std::thread background([&] { CHECK(slabs.step()); });
+	gate.waitHeld();
+	CHECK(slabs.take(3 * kMiB, kShared, 0, &other) && other.slab != big.slab);
+	CHECK(allBytes(other.contents, 3 * kMiB, 0) && slabs.stats().cachedSlabs == 1);
+	HeldPage::go.store(true);
+	background.join();
+	CHECK(slabs.take(3 * kMiB, kShared, 0, &again) && again.slab == big.slab);
+	CHECK(allBytes(again.contents, 3 * kMiB, 0) && source.takes == 2);
+	slabs.give(other);
+	slabs.give(again);
 	while (slabs.step()) {
 	}
 	CHECK(slabs.stats().dirtyBytes == 0);
@@ -2289,6 +2393,7 @@ void rgfxSlabTests()
 	test_slab_idle_empty_slabs_go();
 	test_slab_churn_counts();
 	test_slab_dedicated_cache();
+	test_slab_dedicated_reused_while_zeroed();
 	test_slab_fallbacks();
 	test_slab_first_source();
 	test_slab_thread();

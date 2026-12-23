@@ -59,7 +59,10 @@
  * ZEROING. A freed range, and a slab the source did not zero, are dirty. A create zeroes only
  * the dirty part of its range, past the bytes its caller writes itself; the background thread
  * (start) zeroes dirty free bytes in pieces of kZeroPiece, so in a steady state a create finds
- * its range clean. A piece being zeroed is in no free run, so no create takes it meanwhile. So a
+ * its range clean. A piece being zeroed is in no free run, so no create takes it meanwhile; a
+ * create that finds only cached slabs with a piece being zeroed takes one out of the background's
+ * reach and waits for the piece (kPieceWaitUs at most, then it makes a slab), as a buffer larger
+ * than a class's slabs freed and made again at once would otherwise find its slab busy. So a
  * range reads zero past those bytes as it is taken, and a Managed buffer over a copy says so in
  * its create (MANAGED_BUFFER_CREATE's RgfxManagedBufferZero): where the host keeps a GPU copy of
  * it, the copy starts with zeros its GPU writes there rather than with the bytes copied over its
@@ -594,6 +597,9 @@ public:
 	static constexpr uint64_t kSlabFirst = 128ull << 10;
 	/// The most bytes the background zeroes at a time.
 	static constexpr uint64_t kZeroPiece = 256ull << 10;
+	/// How long a create waits for the background to end the piece of a cached slab it is zeroing:
+	/// 8 times what a piece takes at 1 GB/s, so past it the thread is not running.
+	static constexpr uint64_t kPieceWaitUs = 2000;
 	/// How long a cached slab is kept unused.
 	static constexpr uint64_t kCacheIdleMs = 2000;
 	/// The empty slabs a class keeps.
@@ -654,6 +660,11 @@ private:
 	void doom(Slab *slab);
 	/// Removes `slab` from the cache. Caller holds the lock.
 	void uncache(Slab *slab);
+	/// Waits for the piece the background is zeroing in cached `slab`, kPieceWaitUs at most:
+	/// whether it is done. The slab is out of the cache and the dirty slabs meanwhile, so no other
+	/// thread takes it, zeroes in it or lets it go, and is back in both on return. The caller
+	/// holds the lock through `hold`, which the wait releases.
+	bool waitForPiece(Slab *slab, std::unique_lock<std::mutex> &hold);
 	/// Drops the doomed slabs no piece is being zeroed in, and lets every empty and cached slab
 	/// go first where `evict`: the process's own room given back before a create is refused.
 	/// Answers how many it dropped.
@@ -704,6 +715,7 @@ private:
 	std::set<uint64_t> m_dropping;           // serials of the slabs being given back (drop)
 	std::condition_variable m_dropped;       // a drop is done
 	std::set<Slab *, BySerial> m_dirtySlabs; // slabs with dirty free bytes
+	std::condition_variable m_zeroed;        // a piece is zeroed
 	uint64_t m_nextSerial = 1;
 	Churn m_churn;
 	bool m_churnChanged = false;   // since the last log
