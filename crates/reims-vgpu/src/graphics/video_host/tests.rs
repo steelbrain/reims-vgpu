@@ -685,7 +685,10 @@ fn a_session_goes_on_from_what_another_saved() {
     let s = session_sparing(&p, vec![], &log, 1);
     assert!(s.restore(&saved));
     s.parameter_sets(&sets).unwrap();
-    assert!(log.lock().is_empty(), "the decoder is handed what was kept first");
+    assert!(
+        log.lock().is_empty(),
+        "the decoder is handed what was kept first"
+    );
     hand(&s, &third);
     let handed: Vec<_> = (log.lock().iter())
         .filter(|seen| !matches!(seen, Seen::Landed { .. } | Seen::Waited(_)))
@@ -1695,8 +1698,7 @@ fn a_session_whose_copies_end_in_errors_logs_once_counts_each_and_keeps_nothing(
         |_| true,
         || {
             for value in 1..=4 {
-                let decoded =
-                    (s.decode(&decode(&bitstream, planes(&cache, &cache, 128)))).unwrap();
+                let decoded = (s.decode(&decode(&bitstream, planes(&cache, &cache, 128)))).unwrap();
                 assert_eq!(decoded.value, value);
                 assert!(event_of(&s).wait_until_signaled_value(value, 10_000));
                 assert!(
@@ -2186,10 +2188,7 @@ fn an_output_past_its_buffer_faults_before_the_decoder() {
         cached: false,
         ..luma
     };
-    assert!(
-        s.decode(&decode(&bitstream, (uncached, chroma)))
-            .is_err()
-    );
+    assert!(s.decode(&decode(&bitstream, (uncached, chroma))).is_err());
     assert!(log.lock().is_empty());
 }
 

@@ -814,9 +814,10 @@ fn a_frame_is_encoded_from_its_surface_and_emitted_with_the_streams_description(
     );
     assert_eq!(
         sample.sample_attachments,
-        Some(vec![SerializedValue::Dictionary(vec![
-            ("DependsOnOthers".to_owned(), yes_no(false)),
-        ])])
+        Some(vec![SerializedValue::Dictionary(vec![(
+            "DependsOnOthers".to_owned(),
+            yes_no(false)
+        ),])])
     );
     let (_, reply) = guest.next_of(b"efrm");
     assert_eq!(status_of(&reply), Some(0));
@@ -873,6 +874,8 @@ fn a_sample_no_other_depends_on_is_marked_so() {
     guest.frame(0, 7, None);
     guest.describe();
     guest.emitted();
+    guest.next_of(b"efrm");
+    assert_eq!(guest.next_release(), [7]);
     guest.script.lock().extend([Step::Disposable]);
     guest.frame(1, 8, None);
     let (_, sample) = guest.emitted();
@@ -920,7 +923,10 @@ fn the_guests_kext_keeps_every_fragment_of_the_longest_sample() {
     let rest = writer.sample_buffer_with_limit(names::SAMPLE_BUFFER, HOST_MESSAGE_MAX, &sample);
     let fragments = ENCODED_FRAME_MAX.div_ceil(sample.len() - rest.len());
     // The first carries the frame's number and status too, so one more.
-    assert!(fragments + 1 + 200 <= kept, "{fragments} fragments, {kept} kept");
+    assert!(
+        fragments + 1 + 200 <= kept,
+        "{fragments} fragments, {kept} kept"
+    );
 }
 
 /// A sample past what the guest's kext keeps is not sent: its frame is emitted with
@@ -936,6 +942,7 @@ fn a_sample_too_long_for_the_guest_is_emitted_as_an_error() {
     assert_eq!(status_of(&emitted), Some(status::VIDEO_ENCODER_MALFUNCTION));
     assert_eq!(sample, None);
     guest.next_of(b"efrm");
+    assert_eq!(guest.next_release(), [7]);
     guest.script.lock().extend([Step::Sample]);
     guest.frame(1, 8, None);
     let (emitted, sample) = guest.emitted();
