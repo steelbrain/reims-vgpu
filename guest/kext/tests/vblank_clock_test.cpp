@@ -7,6 +7,7 @@
 // suspension the offsets are learnt anew.
 #include <cstddef>
 #include <cstdio>
+#include <initializer_list>
 
 #include "RgfxVblankClock.hpp"
 #include "reims_graphics_wire.h"
