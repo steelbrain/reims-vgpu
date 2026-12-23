@@ -932,6 +932,136 @@ fn delete_downloads(names: &[String], yes: bool) -> Result<()> {
     Ok(())
 }
 
+// What create and set both take. No doc comment: clap would give it to both as their own help.
+#[derive(Args)]
+pub struct Settings {
+    /// vCPUs
+    #[arg(long)]
+    pub cpus: Option<u32>,
+    /// RAM, such as 8G
+    #[arg(long)]
+    pub memory: Option<String>,
+    /// reims-vgpu (the default), its own GPU device, which the guest drives with the kexts
+    /// reims-ctl puts in its OpenCore image (a change of graphics makes the image again for
+    /// them, as update-opencore does, where the VM is stopped), on 1 to 4 displays (--displays),
+    /// each in a window whose size the guest follows; or vmware-svga, QEMU's VMware SVGA: one
+    /// display with no GPU acceleration, in QEMU's own window
+    #[arg(long)]
+    pub graphics: Option<String>,
+    /// How many displays the guest has on reims-vgpu, 1 to 4 (default 1), each in a window of
+    /// its own, where macOS shows its desktop. VMware SVGA has one
+    #[arg(long, value_name = "N")]
+    pub displays: Option<u32>,
+    /// The size each of reims-vgpu's windows opens at, WIDTHxHEIGHT in the desktop's points,
+    /// which its display follows, or the shape it keeps, WIDTH:HEIGHT: one for every display, or
+    /// one for each display, comma-separated (2560x1440,16:9); the guest starts a HiDPI desktop
+    /// by itself on a display whose window is at least 3840 pixels wide, and offers one in its
+    /// Displays settings from 2880; on a headless start (start --headless), each display's mode
+    ///
+    /// The size each of reims-vgpu's windows opens at, WIDTHxHEIGHT in the desktop's points,
+    /// which its display follows: one size for every display, or one for each display,
+    /// comma-separated (2560x1440,1920x1080). The guest starts a HiDPI desktop by itself on a
+    /// display whose window is at least 3840 pixels wide, and offers one in its Displays settings
+    /// from 2880. On a headless start (start --headless), it is each display's mode.
+    ///
+    /// A shape, WIDTH:HEIGHT (16:9, 16:10, 4:3, 21:9), keeps the window at that shape: every
+    /// size you drag it to is a whole number of the shape's steps, the least size of its ratio
+    /// that is a multiple of 16 pixels wide and an even number high (16:9 steps by 32x18 pixels,
+    /// 16:10 by 16x10, 4:3 by 16x12, 21:9 by 112x48), so macOS is offered the window's pixels
+    /// whole and its image fills the window. Its Displays settings list sizes of that shape. A
+    /// size the system picks, maximized or full screen, shows the largest size of whole steps
+    /// that fits, centred between black bars. The window opens at the largest size of whole
+    /// steps at most 1080 pixels high (16:9 at 1920x1080, 16:10 at 1728x1080, 4:3 at 1440x1080),
+    /// shrunk by whole steps to fit the screen. A shape whose step is more than 256 pixels either
+    /// way is refused (43:18, 3440x1440's, steps by 688x288), naming the nearest shape that
+    /// works (12:5). 16:9,2560x1440 keeps the first display's window at 16:9 and leaves the
+    /// second's free
+    #[arg(long)]
+    pub resolution: Option<String>,
+    /// Borderless windows that fill their screens, one for each display (default false)
+    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+    pub borderless: Option<bool>,
+    /// The one refresh rate, in Hz, such as 60 or 59.94, that each of reims-vgpu's displays
+    /// offers the guest every size at, titled or borderless (default: auto, the rate of the
+    /// screen a titled window opens on, and the rates of the screen a borderless window fills);
+    /// a rate above the screen's is lowered to the screen's, which the VM's logs/qemu.log says;
+    /// on a headless start (start --headless), 60 Hz
+    #[arg(long, value_name = "HZ|auto")]
+    pub refresh_rate: Option<String>,
+    /// The GPU: auto (the default), a number or name from `reims-ctl gpus`, or a Vulkan ICD JSON
+    /// file
+    #[arg(long)]
+    pub gpu: Option<String>,
+    /// Keep the library's log and the serial console (default false)
+    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+    pub logs: Option<bool>,
+    /// Two virtio sound devices on the host's sound, a speaker and a microphone, and the HDA
+    /// controller OpenCore's boot chime plays on (default true). An arm64 VM has sound only on an
+    /// arm64 Linux host
+    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+    pub audio: Option<bool>,
+    /// Its network card, on user-mode NAT (default true); --network false gives it none, as an
+    /// offline installer's install is best done. An arm64 VM with networking off still has a
+    /// card, connected to nothing: macOS needs one to start its display
+    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+    pub network: Option<bool>,
+    /// This host's Wi-Fi and Bluetooth, which the host goes on using (default off). x86-64 VMs on
+    /// Linux hosts: Wi-Fi in macOS 26, where NetworkManager runs it, Bluetooth once the sharing
+    /// service is installed (reims-ctl bluetooth-sharing install)
+    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+    pub wireless: Option<bool>,
+    /// Forward this port on 127.0.0.1 to the guest's SSH port; 0 for none
+    #[arg(long)]
+    pub ssh_port: Option<u16>,
+    /// Forward a host port into the guest over user networking, as QEMU spells it:
+    /// `tcp:127.0.0.1:2222-:22`, or on every host interface `tcp:0.0.0.0:1445-:445`
+    /// (repeatable). A VM's forwards are the ones given last, all together; `none` for no
+    /// forwards
+    #[arg(long = "forward")]
+    pub forwards: Vec<String>,
+    /// The network card's MAC, such as 52:54:00:12:34:56 (default: a random one)
+    #[arg(long)]
+    pub mac: Option<String>,
+}
+
+impl Settings {
+    /// Gives `d` what is given of a display.
+    fn display(&self, d: &mut vm::Display) -> Result<()> {
+        if let Some(n) = self.displays {
+            d.count = n;
+        }
+        if let Some(r) = &self.resolution {
+            d.resolution = r.clone();
+        }
+        if let Some(b) = self.borderless {
+            d.borderless = b;
+        }
+        if let Some(r) = &self.refresh_rate {
+            d.refresh_rate = vm::parse_refresh_rate(r)?;
+        }
+        Ok(())
+    }
+
+    /// The forwards given, none of them for `none`; `None` where --forward is not given.
+    fn forwards(&self) -> Result<Option<Vec<vm::Forward>>> {
+        if self.forwards.iter().any(|f| f == "none") {
+            if self.forwards.len() != 1 {
+                bail!("--forward none takes no other --forward: it clears every forward");
+            }
+            return Ok(Some(Vec::new()));
+        }
+        if self.forwards.is_empty() {
+            return Ok(None);
+        }
+        let all: Result<_> = self
+            .forwards
+            .iter()
+            .map(|f| vm::Forward::parse(f))
+            .collect();
+        all.map(Some)
+    }
+}
+
 #[derive(Args)]
 pub struct CreateArgs {
     /// The VM's name (or --name)
@@ -943,12 +1073,6 @@ pub struct CreateArgs {
     /// Its directory (default ~/.local/share/reims-ctl/vms/NAME)
     #[arg(long)]
     pub dir: Option<PathBuf>,
-    /// vCPUs
-    #[arg(long)]
-    pub cpus: Option<u32>,
-    /// RAM, such as 8G
-    #[arg(long)]
-    pub memory: Option<String>,
     /// A new disk of this size, such as 128G (at most 1359G for an arm64 VM)
     #[arg(long)]
     pub disk_size: Option<String>,
@@ -996,81 +1120,8 @@ pub struct CreateArgs {
     /// reims-ctl has, else a Mac identity of its own)
     #[arg(long)]
     pub opencore: Option<PathBuf>,
-    /// The network card's MAC, such as 52:54:00:12:34:56 (default: a random one)
-    #[arg(long)]
-    pub mac: Option<String>,
-    /// reims-vgpu (the default) or vmware-svga (see reims-ctl set --help)
-    #[arg(long)]
-    pub graphics: Option<String>,
-    /// How many displays the guest has on reims-vgpu, 1 to 4 (default 1), each in a window of
-    /// its own, where macOS shows its desktop. VMware SVGA has one
-    #[arg(long, value_name = "N")]
-    pub displays: Option<u32>,
-    /// The size each of reims-vgpu's windows opens at, WIDTHxHEIGHT in the desktop's points,
-    /// which its display follows, or the shape it keeps, WIDTH:HEIGHT: one for every display, or
-    /// one for each display, comma-separated (2560x1440,16:9); the guest starts a HiDPI desktop
-    /// by itself on a display whose window is at least 3840 pixels wide, and offers one in its
-    /// Displays settings from 2880; on a headless start (start --headless), each display's mode
-    ///
-    /// The size each of reims-vgpu's windows opens at, WIDTHxHEIGHT in the desktop's points,
-    /// which its display follows: one size for every display, or one for each display,
-    /// comma-separated (2560x1440,1920x1080). The guest starts a HiDPI desktop by itself on a
-    /// display whose window is at least 3840 pixels wide, and offers one in its Displays settings
-    /// from 2880. On a headless start (start --headless), it is each display's mode.
-    ///
-    /// A shape, WIDTH:HEIGHT (16:9, 16:10, 4:3, 21:9), keeps the window at that shape: every
-    /// size you drag it to is a whole number of the shape's steps, the least size of its ratio
-    /// that is a multiple of 16 pixels wide and an even number high (16:9 steps by 32x18 pixels,
-    /// 16:10 by 16x10, 4:3 by 16x12, 21:9 by 112x48), so macOS is offered the window's pixels
-    /// whole and its image fills the window. Its Displays settings list sizes of that shape. A
-    /// size the system picks, maximized or full screen, shows the largest size of whole steps
-    /// that fits, centred between black bars. The window opens at the largest size of whole
-    /// steps at most 1080 pixels high (16:9 at 1920x1080, 16:10 at 1728x1080, 4:3 at 1440x1080),
-    /// shrunk by whole steps to fit the screen. A shape whose step is more than 256 pixels either
-    /// way is refused (43:18, 3440x1440's, steps by 688x288), naming the nearest shape that
-    /// works (12:5). 16:9,2560x1440 keeps the first display's window at 16:9 and leaves the
-    /// second's free
-    #[arg(long)]
-    pub resolution: Option<String>,
-    /// Borderless windows that fill their screens, one for each display
-    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
-    pub borderless: Option<bool>,
-    /// The one refresh rate, in Hz, such as 60 or 59.94, that each of reims-vgpu's displays
-    /// offers the guest every size at, titled or borderless (default: auto, the rate of the
-    /// screen a titled window opens on, and the rates of the screen a borderless window fills);
-    /// a rate above the screen's is lowered to the screen's, which the VM's logs/qemu.log says;
-    /// on a headless start (start --headless), 60 Hz
-    #[arg(long, value_name = "HZ|auto")]
-    pub refresh_rate: Option<String>,
-    /// The GPU: auto, a number or name from `reims-ctl gpus`, or a Vulkan ICD JSON file
-    #[arg(long)]
-    pub gpu: Option<String>,
-    /// Keep the library's log and the serial console
-    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
-    pub logs: Option<bool>,
-    /// Two virtio sound devices on the host's sound, a speaker and a microphone, and the HDA
-    /// controller OpenCore's boot chime plays on. An arm64 VM has sound only on an arm64 Linux
-    /// host
-    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
-    pub audio: Option<bool>,
-    /// Its network card (user-mode NAT); --network false makes it with none, as an offline
-    /// installer's install is best done. An arm64 VM with networking off still has a card,
-    /// connected to nothing: macOS needs one to start its display
-    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
-    pub network: Option<bool>,
-    /// This host's Wi-Fi and Bluetooth, which the host goes on using (default off). x86-64 VMs on
-    /// Linux hosts: Wi-Fi in macOS 26, where NetworkManager runs it, Bluetooth once the sharing
-    /// service is installed (reims-ctl bluetooth-sharing install)
-    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
-    pub wireless: Option<bool>,
-    /// Forward this port on 127.0.0.1 to the guest's SSH port; 0 for none
-    #[arg(long)]
-    pub ssh_port: Option<u16>,
-    /// Forward a host port into the guest over user networking, as QEMU spells it:
-    /// `tcp:127.0.0.1:2222-:22`, or on every host interface `tcp:0.0.0.0:1445-:445`
-    /// (repeatable)
-    #[arg(long = "forward")]
-    pub forwards: Vec<String>,
+    #[command(flatten)]
+    pub settings: Settings,
     /// Start it once made
     #[arg(long)]
     pub start: bool,
@@ -1081,87 +1132,22 @@ pub struct CreateArgs {
 
 #[derive(Args)]
 pub struct SetArgs {
+    /// The VM's name
     pub name: String,
-    #[arg(long)]
-    pub cpus: Option<u32>,
-    /// RAM, such as 8G
-    #[arg(long)]
-    pub memory: Option<String>,
-    /// reims-vgpu (the default), its own GPU device, which the guest drives with the kexts
-    /// reims-ctl puts in its OpenCore image (a change of graphics makes the image again for
-    /// them, as update-opencore does, where the VM is stopped), on 1 to 4 displays (--displays),
-    /// each in a window whose size the guest follows; or vmware-svga, QEMU's VMware SVGA: one
-    /// display with no GPU acceleration, in QEMU's own window
-    #[arg(long)]
-    pub graphics: Option<String>,
-    /// How many displays the guest has on reims-vgpu, 1 to 4, each in a window of its own, where
-    /// macOS shows its desktop. VMware SVGA has one
-    #[arg(long, value_name = "N")]
-    pub displays: Option<u32>,
+    #[command(flatten)]
+    pub settings: Settings,
     /// The system disk's controller: ahci (SATA), nvme or virtio (virtio-blk, tried with an
     /// installed macOS 26 alone). Once macOS is installed, eject the installer before a move, or
     /// OpenCore may start it. A VM made before NVMe was the default moves to NVMe by itself at
     /// its first start with no installer attached; ahci keeps it on SATA
     #[arg(long)]
     pub disk_controller: Option<String>,
-    /// The size each of reims-vgpu's windows opens at, WIDTHxHEIGHT in the desktop's points, or
-    /// the shape it keeps, WIDTH:HEIGHT: one for every display, or one for each display,
-    /// comma-separated (2560x1440,16:9); on a headless start (start --headless), each display's
-    /// mode
-    ///
-    /// The size each of reims-vgpu's windows opens at, WIDTHxHEIGHT in the desktop's points: one
-    /// size for every display, or one for each display, comma-separated (2560x1440,1920x1080). On
-    /// a headless start (start --headless), it is each display's mode.
-    ///
-    /// A shape, WIDTH:HEIGHT (16:9, 16:10, 4:3, 21:9), keeps the window at that shape: every
-    /// size you drag it to is a whole number of the shape's steps (16:9 steps by 32x18 pixels,
-    /// 16:10 by 16x10, 4:3 by 16x12, 21:9 by 112x48), so macOS is offered the window's pixels
-    /// whole and its image fills the window, and its Displays settings list sizes of that shape.
-    /// It opens at the largest size of whole steps at most 1080 pixels high (16:9 at 1920x1080),
-    /// shrunk to fit the screen. A shape whose step is more than 256 pixels either way is refused
-    /// (43:18 steps by 688x288), naming the nearest shape that works. See reims-ctl create --help
-    #[arg(long)]
-    pub resolution: Option<String>,
-    /// Borderless windows that fill their screens, one for each display
-    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
-    pub borderless: Option<bool>,
-    /// The one refresh rate, in Hz, such as 60 or 59.94, that each of reims-vgpu's displays
-    /// offers the guest every size at, titled or borderless, or auto, the rate of the screen a
-    /// titled window opens on, and the rates of the screen a borderless window fills; a rate
-    /// above the screen's is lowered to the screen's, which the VM's logs/qemu.log says; on a
-    /// headless start (start --headless), 60 Hz
-    #[arg(long, value_name = "HZ|auto")]
-    pub refresh_rate: Option<String>,
-    /// auto, a number or name from `reims-ctl gpus`, or a Vulkan ICD JSON file
-    #[arg(long)]
-    pub gpu: Option<String>,
-    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
-    pub logs: Option<bool>,
     /// REIMS_VGPU_LOG's filter, such as info or warn,reims_vgpu_vulkan::core=debug
     #[arg(long)]
     pub log_level: Option<String>,
-    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
-    pub audio: Option<bool>,
     /// pipewire, pa, alsa, none, or auto
     #[arg(long)]
     pub audio_backend: Option<String>,
-    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
-    pub network: Option<bool>,
-    /// This host's Wi-Fi and Bluetooth, which the host goes on using (default off). x86-64 VMs on
-    /// Linux hosts: Wi-Fi in macOS 26, where NetworkManager runs it, Bluetooth once the sharing
-    /// service is installed (reims-ctl bluetooth-sharing install)
-    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
-    pub wireless: Option<bool>,
-    /// 0 for none
-    #[arg(long)]
-    pub ssh_port: Option<u16>,
-    /// Replace the forwarded host ports (repeatable, as create's --forward); `none`
-    /// for no forwards
-    #[arg(long = "forward")]
-    pub forwards: Vec<String>,
-    /// The network card's MAC, such as 52:54:00:12:34:56
-    #[arg(long)]
-    pub mac: Option<String>,
     /// An arm64 VM's serial number, 1 to 31 letters and digits, or new for a random one: macOS and
     /// the apps in it then take the VM for another Mac
     #[arg(long, value_name = "SERIAL|new")]
@@ -1789,8 +1775,9 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
         .dir
         .as_ref()
         .map(|d| paths::absolute(&d.to_string_lossy()));
-    s.cpus = a.cpus;
-    s.memory_mib = a.memory.as_deref().map(parse_size_mib).transpose()?;
+    let given = &a.settings;
+    s.cpus = given.cpus;
+    s.memory_mib = given.memory.as_deref().map(parse_size_mib).transpose()?;
     s.disk = match (&a.disk_size, &a.disk) {
         (Some(sz), _) => Some(DiskSource::New {
             size_mib: parse_size_mib(sz)?,
@@ -1818,32 +1805,23 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
             i.to_string()
         }
     });
-    s.mac = a.mac.clone();
-    s.graphics = a.graphics.as_deref().map(vm::Graphics::parse).transpose()?;
-    if let Some(n) = a.displays {
-        s.display.count = n;
-    }
-    if let Some(r) = &a.resolution {
-        s.display.resolution = r.clone();
-    }
-    s.display.borderless = a.borderless.unwrap_or(false);
-    if let Some(r) = &a.refresh_rate {
-        s.display.refresh_rate = vm::parse_refresh_rate(r)?;
-    }
+    s.mac = given.mac.clone();
+    s.graphics = given
+        .graphics
+        .as_deref()
+        .map(vm::Graphics::parse)
+        .transpose()?;
+    given.display(&mut s.display)?;
     s.display.check()?;
-    if let Some(g) = &a.gpu {
+    if let Some(g) = &given.gpu {
         s.gpu = resolve_gpu(g)?;
     }
-    s.logs = a.logs.unwrap_or(false);
-    s.audio = a.audio.unwrap_or(true);
-    s.network = a.network.unwrap_or(true);
-    s.wireless = a.wireless.unwrap_or(false);
-    s.ssh_port = a.ssh_port;
-    s.forwards = a
-        .forwards
-        .iter()
-        .map(|f| vm::Forward::parse(f))
-        .collect::<Result<Vec<_>>>()?;
+    s.logs = given.logs.unwrap_or(false);
+    s.audio = given.audio.unwrap_or(true);
+    s.network = given.network.unwrap_or(true);
+    s.wireless = given.wireless.unwrap_or(false);
+    s.ssh_port = given.ssh_port;
+    s.forwards = given.forwards()?.unwrap_or_default();
     let created = stopping_at_interrupt(arm64, || {
         create::create_at_terminal(s, host, &mut |p| crate::os::say(&format!("{name}: {p}")))
     });
@@ -2497,13 +2475,14 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// refused where it is not among `backends`, those of the VM's QEMU.
 fn apply_set(vm: &mut Vm, a: &SetArgs, gpu: Option<vm::Gpu>, backends: &[String]) -> Result<()> {
     let c = &mut vm.config;
-    if let Some(n) = a.cpus {
+    let given = &a.settings;
+    if let Some(n) = given.cpus {
         c.cpus = n;
     }
-    if let Some(m) = &a.memory {
+    if let Some(m) = &given.memory {
         c.memory_mib = parse_size_mib(m)?;
     }
-    if let Some(g) = &a.graphics {
+    if let Some(g) = &given.graphics {
         c.graphics = Some(vm::Graphics::parse(g)?);
     }
     if let Some(d) = &a.disk_controller {
@@ -2515,56 +2494,38 @@ fn apply_set(vm: &mut Vm, a: &SetArgs, gpu: Option<vm::Gpu>, backends: &[String]
     }
     // A count given is checked against the graphics; one kept from reims-vgpu waits unused on
     // VMware SVGA, as the resolution does.
-    if let Some(n) = a.displays {
-        c.display.count = n;
+    given.display(&mut c.display)?;
+    if given.displays.is_some() {
         c.display.check_on(c.graphics())?;
-    }
-    if let Some(r) = &a.resolution {
-        c.display.resolution = r.clone();
-    }
-    if let Some(b) = a.borderless {
-        c.display.borderless = b;
-    }
-    if let Some(r) = &a.refresh_rate {
-        c.display.refresh_rate = vm::parse_refresh_rate(r)?;
     }
     if let Some(g) = gpu {
         c.gpu = g;
     }
-    if let Some(b) = a.logs {
+    if let Some(b) = given.logs {
         c.logs.enabled = b;
     }
     if let Some(l) = &a.log_level {
         c.logs.level = l.clone();
     }
-    if let Some(b) = a.audio {
+    if let Some(b) = given.audio {
         c.audio.enabled = b;
     }
     if let Some(b) = &a.audio_backend {
         c.audio.backend = (b != "auto" && !b.is_empty()).then(|| b.clone());
     }
-    if let Some(b) = a.network {
+    if let Some(b) = given.network {
         c.network.enabled = b;
     }
-    if let Some(p) = a.ssh_port {
+    if let Some(p) = given.ssh_port {
         c.network.ssh_port = vm::ssh_port(p);
     }
-    if a.forwards.iter().any(|f| f == "none") {
-        if a.forwards.len() != 1 {
-            bail!("--forward none takes no other --forward: it clears every forward");
-        }
-        c.network.forwards.clear();
-    } else if !a.forwards.is_empty() {
-        c.network.forwards = a
-            .forwards
-            .iter()
-            .map(|f| vm::Forward::parse(f))
-            .collect::<Result<Vec<_>>>()?;
+    if let Some(f) = given.forwards()? {
+        c.network.forwards = f;
     }
-    if let Some(m) = &a.mac {
+    if let Some(m) = &given.mac {
         c.network.mac = m.clone();
     }
-    if let Some(b) = a.wireless {
+    if let Some(b) = given.wireless {
         c.wireless = b;
     }
     if let Some(t) = a.stop_timeout {
@@ -2598,7 +2559,7 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
     let vm = Registry::load()?.open(&a.name)?;
     // Asked before the VM is held for the change: the host's Vulkan drivers and QEMU can take
     // seconds to answer.
-    let gpu = a.gpu.as_deref().map(resolve_gpu).transpose()?;
+    let gpu = a.settings.gpu.as_deref().map(resolve_gpu).transpose()?;
     let backends = match &a.audio_backend {
         Some(_) => install::qemu_binary(vm.config.profile)
             .map(|qemu| install::audio_backends(&qemu))
@@ -2607,7 +2568,7 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
     };
     let (mut vm, ()) = Vm::change(&vm.dir, |vm| {
         apply_set(vm, &a, gpu, &backends)?;
-        if a.wireless == Some(true) {
+        if a.settings.wireless == Some(true) {
             crate::wireless::check_vm(vm, host)?;
         }
         Ok(())
@@ -2619,21 +2580,21 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
     };
     println!("{}: saved{note}", vm.name());
     let windows = host.os == crate::host::Os::Windows;
-    if !a.forwards.is_empty()
+    if !a.settings.forwards.is_empty()
         && let Some(n) = firewall_note(&vm.config.network.forwards, windows)
     {
         println!("{}: {n}", vm.name());
     }
-    if a.wireless == Some(true) {
+    if a.settings.wireless == Some(true) {
         set_up_wireless(&vm, host);
-    } else if a.graphics.is_some() {
+    } else if a.settings.graphics.is_some() {
         tell_left_out(&vm, host);
     }
     // A graphics given makes the OpenCore image for it, where the VM is stopped; while it runs,
     // its next start makes one without reims-vgpu's kexts on another device, and one with this
     // reims-ctl's on reims-vgpu where it holds other builds; it warns of an image that lacks them
     // on reims-vgpu.
-    if a.graphics.is_some() && opencore::made_for_other_graphics(&vm) {
+    if a.settings.graphics.is_some() && opencore::made_for_other_graphics(&vm) {
         let name = vm.name().to_string();
         let running = runtime::running(&vm);
         if !running {
@@ -2644,7 +2605,7 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
                 Err(e) if e.is::<opencore::KeepsImage>() => eprintln!(
                     "warning: {name}: its OpenCore image is made for other graphics, and a new one \
                      isn't made: {e:#}; reims-ctl set {name} --graphics {} then makes it",
-                    a.graphics.as_deref().unwrap_or_default()
+                    a.settings.graphics.as_deref().unwrap_or_default()
                 ),
                 Err(e) => {
                     let first =
@@ -2673,7 +2634,7 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
         }
     }
     // After a new image for the graphics, which has it.
-    if (a.wireless == Some(true) || a.graphics.is_some())
+    if (a.settings.wireless == Some(true) || a.settings.graphics.is_some())
         && let Some(note) = opencore::wifi_driver_note(&vm)
     {
         println!("{}: {note}", vm.name());
@@ -4113,6 +4074,21 @@ mod tests {
         }
     }
 
+    /// `create --help` and `set --help` say a word on each option, and the commands' own help is
+    /// theirs, not what the options they share are documented with.
+    #[test]
+    fn each_option_of_create_and_set_has_its_help() {
+        let cli = <Cli as clap::CommandFactory>::command();
+        for (command, about) in [("create", "Create"), ("set", "Change")] {
+            let command = cli.find_subcommand(command).unwrap();
+            let bare = command.get_arguments().filter(|a| a.get_help().is_none());
+            let bare: Vec<_> = bare.map(|a| a.get_id().as_str()).collect();
+            assert_eq!(bare, [""; 0], "{}", command.get_name());
+            let said = command.get_about().unwrap().to_string();
+            assert!(said.starts_with(about), "{said}");
+        }
+    }
+
     /// The rules and the command `usb --help` gives to copy each stand on one line, with plain
     /// spaces, at any width: a rule broken across lines, as clap's wrapping broke it, is none.
     #[test]
@@ -4579,6 +4555,16 @@ mod tests {
             let e = format!("{:#}", e.unwrap_err());
             assert!(e.contains("1 to 4 displays"), "{bad}: {e}");
             assert_eq!(count(), 2, "{bad}");
+        }
+        // The count and the sizes given together are taken together, up and down.
+        for (n, sizes) in [("2", "2560x1440,16:9"), ("1", "2560x1440")] {
+            let line = ["reims-ctl", "set", "t", "--displays", n, "--resolution"];
+            set(set_args(&[&line[..], &[sizes]].concat()), host).unwrap();
+            let display = Vm::load(&dir).unwrap().config.display;
+            assert_eq!(
+                (display.count.to_string(), display.resolution),
+                (n.into(), sizes.into())
+            );
         }
         std::fs::write(
             dir.join(vm::CONFIG_FILE),
