@@ -51,9 +51,12 @@ pub fn pid(vm: &Vm) -> Option<i32> {
 /// The pid of the QEMU that writes `pidfile`, while it runs: what [`pid`] reads, for a VM whose
 /// settings may not read. QEMU is known by `pidfile` on its command line. On Windows a `/` there
 /// is the same as a `\`: a QEMU an earlier reims-ctl started from a VM directory it recorded with
-/// `/` inside its path (`vm::Registry::load`) names its pid file so.
+/// `/` inside its path (`vm::Registry::load`) names its pid file so. The pid is the file's first
+/// line: there QEMU writes its own over what a QEMU that was killed left, whose last digits stay
+/// after it where that pid was longer.
 pub fn pid_at(pidfile: &Path) -> Option<i32> {
-    let pid: i32 = std::fs::read_to_string(pidfile).ok()?.trim().parse().ok()?;
+    let written = std::fs::read_to_string(pidfile).ok()?;
+    let pid: i32 = written.lines().next()?.trim().parse().ok()?;
     if pid <= 0 || !alive(pid) || !crate::os::may_be_qemu(pid) {
         return None;
     }
@@ -2093,13 +2096,13 @@ pub fn other_suspended(
 /// directory made, its path refused where it is too long for a socket
 /// ([`crate::vm::check_socket_path`]). Returns the socket.
 ///
-/// The pid file and the socket an earlier run left stay where they are. QEMU locks its pid file
-/// before it opens anything else, so a second QEMU of a VM that already runs, from a start
-/// racing this one, ends there, before it opens the VM's disks or replaces the first one's
-/// socket; and QEMU replaces a stale socket itself, at its own path alone, which is this VM's
-/// (`vm::qmp_socket_outside`), so another VM's socket in the runtime directory stays. Deleted
+/// The pid file and the socket an earlier run left stay where they are. On Linux and macOS QEMU
+/// locks its pid file before it opens anything else, so a second QEMU of a VM that already runs,
+/// from a start racing this one, ends there, before it opens the VM's disks or replaces the first
+/// one's socket; and QEMU replaces a stale socket itself, at its own path alone, which is this
+/// VM's (`vm::qmp_socket_outside`), so another VM's socket in the runtime directory stays. Deleted
 /// here, the second QEMU would lock a new file and run on the disks the first one writes, which
-/// on macOS, where QEMU locks no image, nothing else stops.
+/// on macOS, where QEMU locks no image, nothing else stops. On Windows QEMU locks neither.
 fn prepare_run(vm: &Vm) -> Result<std::path::PathBuf> {
     let sock = vm.qmp_socket_made();
     crate::vm::check_socket_path(&sock)?;
@@ -6105,6 +6108,13 @@ mod tests {
         let mut qemu = test_qemu(&pidfile, 30);
         let id = qemu.id() as i32;
         assert_eq!(pid_at(&pidfile), Some(id));
+        // As Windows' QEMU leaves it where the one before it had a pid two digits longer.
+        std::fs::write(&pidfile, format!("{id}\n2\n")).unwrap();
+        assert_eq!(
+            pid_at(&pidfile),
+            Some(id),
+            "an earlier pid's digits are after it"
+        );
         let other = env.root.join("other.pid");
         std::fs::write(&other, format!("{id}\n")).unwrap();
         assert_eq!(pid_at(&other), None, "its command line names another file");
