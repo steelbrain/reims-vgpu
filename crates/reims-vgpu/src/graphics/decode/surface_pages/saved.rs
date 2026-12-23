@@ -5,7 +5,8 @@
 //!
 //! Two blocks over the same runs share one view through the cache, and so one import. A load makes
 //! the import once, for the first of them, and caches its view for the next, which it takes as a
-//! block over the same runs takes any cached view.
+//! block over the same runs takes any cached view. The last of them takes the view out of the
+//! cache: a block over those runs whose view was its own is given its own again.
 
 use std::collections::HashMap;
 
@@ -156,7 +157,7 @@ impl<P: Platform> SurfaceViews<P> {
 
     /// Makes the view `saved` of the pages block at `block`, whose `SURFACE_PAGES` a load carried
     /// out, at its address on `device`, and caches it where `shared`, for the next block of the
-    /// load to take. Err: why it does not lie there.
+    /// load to take; else the cache keeps it no more. Err: why it does not lie there.
     pub(crate) fn view_again(
         views: &ViewsLock<P>,
         platform: &P,
@@ -185,14 +186,22 @@ impl<P: Platform> SurfaceViews<P> {
             v.pages_address(block);
             v.told(block);
         }
-        let evicted = if shared {
+        let gone = if shared {
             v.cache_held(block)
         } else {
-            Vec::new()
+            v.uncache_held(block).into_iter().collect()
         };
         drop(v);
-        drop(evicted);
+        drop(gone);
         Ok(())
+    }
+
+    /// Takes the view the pages block at `block` holds out of the cache, where it is there, for
+    /// the caller to let go of the cache's hold of it with no lock held.
+    fn uncache_held(&mut self, block: u64) -> Option<Cached<P>> {
+        let (view, _) = self.private.get(&block)?.view.as_ref()?;
+        let turn = self.cache.turn_of(view)?;
+        self.cache.remove(turn)
     }
 
     /// Caches the view the pages block at `block` holds, as its release would

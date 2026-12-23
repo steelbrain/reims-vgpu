@@ -1325,6 +1325,34 @@ fn two_blocks_over_the_same_pages_share_their_import_across_a_load() {
     assert_eq!(released, RGFX_STATUS_OK);
 }
 
+/// Of three pages blocks over the same pages, all mapped alike, two that share an import share it
+/// after a load, and the third, whose block came while the first's lived, has its own again
+#[test]
+fn a_block_with_an_import_of_its_own_beside_a_shared_one_comes_back_with_it() {
+    let mut vm = Machine::booted();
+    let [first, alone, second] = REGION_BLOCKS;
+    let runs = [(2, 1), (9, 1)];
+    let at = vm.pages_block(1, first, &runs, 0);
+    let own = vm.pages_block(2, alone, &runs, 0);
+    assert!(own > at, "a load makes the shared one first");
+    let released = vm.answered(block_release(1, first, SURFACE_BLOCK_SIZE));
+    assert_eq!(released, RGFX_STATUS_OK);
+    assert_eq!(vm.pages_block(1, first, &runs, 0), at);
+    assert_eq!(vm.pages_block(1, second, &runs, 0), at);
+    let blocks = [(1, 10, first), (2, 11, alone), (1, 12, second)];
+    for (context, n, block) in blocks {
+        vm.send(buffer_over_block(&vm, obj(context, n), block, 0));
+        vm.settled(context);
+    }
+
+    for _ in 0..2 {
+        vm = vm.resumed();
+        assert_eq!(vm.imports.made.load(Ordering::SeqCst), 2);
+        let address = |(context, n, _)| vm.device.decoder_gpu_address(obj(context, n));
+        assert_eq!(blocks.map(address), [Some(at), Some(own), Some(at)]);
+    }
+}
+
 /// An IOSurface the display shows comes back with its device cache and the objects over it, its
 /// bytes its pages', and is shown again by the load, answering no present of the guest's; a view
 /// of its texture comes back though the texture and its buffer are gone. It can then be presented
