@@ -5291,7 +5291,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             cb_times::taken(Some(queue), seqno);
         }
         // A pipeline create waits for its reply from its take, here (`create_waits`).
-        if create_waits::is_create(r#type) {
+        if create_waits::is_pipeline_create(r#type) {
             let (_, seqno, obj_id) = message_identity(message);
             self.create_waits.taken(obj_id, seqno);
         }

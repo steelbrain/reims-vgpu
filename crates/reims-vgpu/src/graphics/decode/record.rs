@@ -65,18 +65,16 @@ use std::sync::{Arc, OnceLock};
 use reims_vgpu_graphics::wire::{
     RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_CREATE, RGFX_CMD_BUFFER_MANAGED_AT_OFFSET,
     RGFX_CMD_BUFFER_OVER_HOST_MEMORY, RGFX_CMD_BUFFER_OVER_PAGES,
-    RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, RGFX_CMD_COMPUTE_PIPELINE_CREATE,
-    RGFX_CMD_DEPTH_STENCIL_CREATE, RGFX_CMD_EVENT_CREATE, RGFX_CMD_FENCE_CREATE,
-    RGFX_CMD_HEAP_CREATE, RGFX_CMD_HEAP_OVER_HOST_MEMORY, RGFX_CMD_HEAP_OVER_PAGES,
-    RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, RGFX_CMD_MANAGED_BUFFER_CREATE,
-    RGFX_CMD_MANAGED_TEXTURE_CREATE, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_OBJECT_DESTROY,
-    RGFX_CMD_QUEUE_CREATE, RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE,
-    RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_SHARED_TEXTURE_IMPORT,
-    RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE,
-    RGFX_CMD_TEXTURE_VIEW, RGFX_CMD_VIDEO_SESSION_CREATE, RgfxBufferOverPages,
-    RgfxBufferOverSurfacePages, RgfxHeapOverHostMemory, RgfxHeapOverPages, RgfxMsgHeader,
-    RgfxObjectDestroy, RgfxPageRun, RgfxSharedTextureCreate, RgfxSharedTextureImport,
-    RgfxSurfacePages,
+    RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, RGFX_CMD_DEPTH_STENCIL_CREATE, RGFX_CMD_EVENT_CREATE,
+    RGFX_CMD_FENCE_CREATE, RGFX_CMD_HEAP_CREATE, RGFX_CMD_HEAP_OVER_HOST_MEMORY,
+    RGFX_CMD_HEAP_OVER_PAGES, RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
+    RGFX_CMD_MANAGED_BUFFER_CREATE, RGFX_CMD_MANAGED_TEXTURE_CREATE, RGFX_CMD_OBJECT_DESTROY,
+    RGFX_CMD_QUEUE_CREATE, RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE,
+    RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CMD_TEXTURE_CREATE,
+    RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_VIEW,
+    RGFX_CMD_VIDEO_SESSION_CREATE, RgfxBufferOverPages, RgfxBufferOverSurfacePages,
+    RgfxHeapOverHostMemory, RgfxHeapOverPages, RgfxMsgHeader, RgfxObjectDestroy, RgfxPageRun,
+    RgfxSharedTextureCreate, RgfxSharedTextureImport, RgfxSurfacePages,
 };
 use reims_vgpu_vulkan::core::platform::function_table::VisibleFunctionTable as _;
 use reims_vgpu_vulkan::core::platform::icb::IndirectCommandBuffer as _;
@@ -97,6 +95,7 @@ use super::shares::SavedShare;
 use super::tables::Entry;
 use super::unkept::Kind;
 use super::{GraphicsDecoder, HEAP_PAGE, ObjHandle, context_of, read, refused};
+use crate::graphics::create_waits::is_pipeline_create;
 use crate::graphics::snapshot::{LogRecord, Replay, SavedLibrary};
 
 /// How many makes deep a record may lie (a view of a view of a texture in a heap is four): one
@@ -338,9 +337,7 @@ pub(super) fn numbers<P: Platform>(entry: &Entry<P>) -> [u64; 2] {
 pub(crate) fn number_of(kind: u32, numbers: [u64; 2]) -> Option<Number> {
     match kind {
         RGFX_CMD_SAMPLER_CREATE => u32::try_from(numbers[1]).ok().map(Number::SamplerIndex),
-        RGFX_CMD_RENDER_PIPELINE_CREATE
-        | RGFX_CMD_MESH_RENDER_PIPELINE_CREATE
-        | RGFX_CMD_COMPUTE_PIPELINE_CREATE => Some(Number::UniqueIdentifier(numbers[0])),
+        _ if is_pipeline_create(kind) => Some(Number::UniqueIdentifier(numbers[0])),
         // The last of a `Managed` one too; the platform asks it of no other.
         RGFX_CMD_MANAGED_BUFFER_CREATE
         | RGFX_CMD_BUFFER_MANAGED_AT_OFFSET

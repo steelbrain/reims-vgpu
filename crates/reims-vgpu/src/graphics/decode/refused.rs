@@ -45,21 +45,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
 use reims_vgpu_graphics::wire::{
-    RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_CREATE, RGFX_CMD_BUFFER_MANAGED_AT_OFFSET,
-    RGFX_CMD_BUFFER_OVER_HOST_MEMORY, RGFX_CMD_BUFFER_OVER_PAGES,
-    RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, RGFX_CMD_COMPUTE_PIPELINE_CREATE,
-    RGFX_CMD_DEPTH_STENCIL_CREATE, RGFX_CMD_EVENT_CREATE, RGFX_CMD_FENCE_CREATE,
-    RGFX_CMD_HEAP_CREATE, RGFX_CMD_HEAP_OVER_HOST_MEMORY, RGFX_CMD_HEAP_OVER_PAGES,
-    RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, RGFX_CMD_MANAGED_BUFFER_CREATE,
-    RGFX_CMD_MANAGED_TEXTURE_CREATE, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
-    RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE,
-    RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_FROM_BUFFER,
-    RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_VIEW, RGFX_CMD_VIDEO_SESSION_CREATE,
-    RgfxObjectCreate,
+    RGFX_CMD_QUEUE_CREATE, RGFX_CMD_SHARED_EVENT_CREATE, RgfxObjectCreate,
 };
 use reims_vgpu_vulkan::core::raise::{Origin, Raise, RaiseResult};
 
 use super::read;
+use super::record::is_create;
+use crate::graphics::create_waits::is_pipeline_create;
 
 /// The site of [`reference()`]'s raise.
 const SITE: &str = "rgfx.decode.refused";
@@ -234,37 +226,8 @@ pub(crate) fn some_or_nil<T>(got: RaiseResult<T>) -> RaiseResult<Option<T>> {
 pub(crate) fn posted_create(message: &[u8]) -> Option<(u32, u64)> {
     let m = read::<RgfxObjectCreate>(message)?;
     let kind = m.header.r#type;
-    let posted = matches!(
-        kind,
-        RGFX_CMD_EVENT_CREATE
-            | RGFX_CMD_FENCE_CREATE
-            | RGFX_CMD_SHARED_EVENT_CREATE
-            | RGFX_CMD_SAMPLER_CREATE
-            | RGFX_CMD_DEPTH_STENCIL_CREATE
-            | RGFX_CMD_BUFFER_CREATE
-            | RGFX_CMD_BUFFER_OVER_HOST_MEMORY
-            | RGFX_CMD_BUFFER_OVER_SURFACE_PAGES
-            | RGFX_CMD_BUFFER_MANAGED_AT_OFFSET
-            | RGFX_CMD_MANAGED_BUFFER_CREATE
-            | RGFX_CMD_BUFFER_OVER_PAGES
-            | RGFX_CMD_BUFFER_AT_OFFSET
-            | RGFX_CMD_HEAP_CREATE
-            | RGFX_CMD_HEAP_OVER_HOST_MEMORY
-            | RGFX_CMD_HEAP_OVER_PAGES
-            | RGFX_CMD_HEAP_OVER_POOL
-            | RGFX_CMD_TEXTURE_CREATE
-            | RGFX_CMD_SHARED_TEXTURE_CREATE
-            | RGFX_CMD_MANAGED_TEXTURE_CREATE
-            | RGFX_CMD_TEXTURE_VIEW
-            | RGFX_CMD_TEXTURE_FROM_BUFFER
-            | RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER
-            | RGFX_CMD_TEXTURE_FROM_IOSURFACE
-            | RGFX_CMD_VIDEO_SESSION_CREATE
-            | RGFX_CMD_RENDER_PIPELINE_CREATE
-            | RGFX_CMD_MESH_RENDER_PIPELINE_CREATE
-            | RGFX_CMD_COMPUTE_PIPELINE_CREATE
-    );
-    (posted && m.obj_id != 0).then_some((kind, m.obj_id))
+    let made = is_create(kind) && kind != RGFX_CMD_QUEUE_CREATE;
+    ((made || is_pipeline_create(kind)) && m.obj_id != 0).then_some((kind, m.obj_id))
 }
 
 /// The stage of an encoder a binding is made for.
@@ -447,6 +410,12 @@ impl Marks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reims_vgpu_graphics::wire::{
+        RGFX_CMD_BUFFER_CREATE, RGFX_CMD_COMMAND_BUFFER, RGFX_CMD_LIBRARY_CREATE,
+        RGFX_CMD_MANAGED_BUFFER_CREATE, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
+        RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_FROM_IOSURFACE,
+        RgfxMsgHeader,
+    };
 
     /// A binding of `got` at `slot` of `marks`, as an op makes one ([`bind!`]).
     fn binding<T>(
@@ -571,9 +540,6 @@ mod tests {
     /// command buffer, do not.
     #[test]
     fn only_posted_creates_stand_refused() {
-        use reims_vgpu_graphics::wire::{
-            RGFX_CMD_COMMAND_BUFFER, RGFX_CMD_LIBRARY_CREATE, RGFX_CMD_QUEUE_CREATE, RgfxMsgHeader,
-        };
         use zerocopy::IntoBytes;
         let create = |r#type, obj_id| {
             RgfxObjectCreate {

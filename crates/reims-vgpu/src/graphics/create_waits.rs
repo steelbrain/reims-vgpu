@@ -61,8 +61,8 @@ pub(crate) const WAITING_NS_CODE: &str = "pipeline-create-waiting-ns";
 /// The longest wait so far, which [`REPLY_MAX_NS_CODE`] rises to.
 static REPLY_MOST: AtomicU64 = AtomicU64::new(0);
 
-/// Whether a ring-0 message of type `r#type` is a pipeline create, whose wait is counted.
-pub(crate) fn is_create(r#type: u32) -> bool {
+/// Whether a ring-0 message of type `r#type` is a pipeline create.
+pub(crate) fn is_pipeline_create(r#type: u32) -> bool {
     matches!(
         r#type,
         RGFX_CMD_RENDER_PIPELINE_CREATE
