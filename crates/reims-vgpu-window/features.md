@@ -178,6 +178,14 @@ Unset or unparsable values give the defaults below.
   the window draws the guest's picture again on its own, 8 ms later and once
   more 100 ms after that, over a swapchain and a surface made again.
   `test: present::a_frame_that_did_not_show_is_drawn_again_with_none_asked_for`
+- A frame the GPU had no memory to draw, or refused for another reason that
+  passes, does not leave an idle guest's window at the picture before it: the
+  window draws the guest's picture again on its own, 8 ms later, once more
+  100 ms after that and then once a second, for a minute at most. A picture
+  refused for longer is drawn at the next change of the guest's.
+  `test: present::a_refused_frame_is_drawn_again_with_none_asked_for`,
+  `test: present::a_frame_refused_for_a_minute_waits_for_the_next_draw_asked_for`,
+  `test: reims-vgpu::graphics::sink::a_refused_texture_over_the_scanout_draws_nothing_and_is_counted`
 - Each guest frame is drawn as it arrives, up to the screen's refresh rate
   (120 Hz on ProMotion). `manual`
 - Until the guest's desktop first shows through its GPU driver, and after it

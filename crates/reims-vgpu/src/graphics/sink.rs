@@ -144,7 +144,10 @@
 //! encoder it left open is ended on the way ([`Open`]), as Metal asserts at an encoder released
 //! without its end, and the window keeps the frame it shows. The presents the draw took are
 //! answered at the next refresh, as for a draw that shows nothing, and the next draw is tried as
-//! any is. The first refusal is logged at WARN, later ones at debug.
+//! any is. A guest whose picture stands still from then on asks for none, so the window draws again
+//! on its own for a while (`reims_vgpu_window::present`, "A frame the display was refused"), where
+//! the display has something to show ([`ScanoutDraw::shows_something`]). The first refusal is
+//! logged at WARN, later ones at debug.
 //!
 //! **A refused make.** What a draw makes once and keeps (the converter's
 //! functions and buffers, the scanout's import) the platform may refuse for want of
@@ -1217,6 +1220,15 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             return Err(ahead);
         };
         Ok((ahead.command_buffer, presents.over(ahead.hold)))
+    }
+
+    /// Whether the display has something to show: a surface, a scanout, or the black of a panel that
+    /// is off or a display the guest does not drive. A draw that answered nothing then was refused.
+    pub(crate) fn shows_something(&self) -> bool {
+        self.shown.asleep()
+            || self.shown.black_undriven
+            || self.presented.shown().is_some()
+            || self.shown.scanout.lock().is_some()
     }
 
     /// What the display shows now.
@@ -2803,6 +2815,7 @@ mod tests {
         let empty = Arc::new(Shown::default());
         let draw = ScanoutDraw::new(Arc::clone(&platform), &region, &empty, &presented).unwrap();
         assert!(draw.encode(&drawable, WHOLE, None, None).is_none());
+        assert!(!draw.shows_something());
         let mark = log.mark();
         let _ = draw
             .encode(&drawable, WHOLE, None, Some(&overlay))
@@ -3916,6 +3929,7 @@ mod tests {
         platform.script().push(NEW_VIEW, Step::Nil);
         let mark = log.mark();
         assert!(draw.encode(&drawable, WHOLE, None, None).is_none());
+        assert!(draw.shows_something(), "refused, not empty");
         assert_eq!(refused(), before + 1);
         assert!(view.made().is_none());
         let sels = log.sels_since(mark);
@@ -4495,6 +4509,7 @@ mod tests {
         platform.script().push(NEW_OVER_BUFFER, Step::Nil);
         let mark = log.mark();
         assert!(draw.encode(&drawable, WHOLE, None, None).is_none());
+        assert!(draw.shows_something(), "refused, not empty");
         assert_eq!(refused(), before + 1);
         assert_eq!(starting(&platform, mark, RENDER_ENCODER), 0);
         assert_eq!(count_since(&platform, mark, BLIT), 0);

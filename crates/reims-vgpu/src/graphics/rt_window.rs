@@ -278,8 +278,9 @@ impl Presenter for RtPresenter {
     /// the window draws the guest's cursor (`sink`'s module doc, "The guest's cursor") and
     /// `overlay` over all of it where the window shows one ("The window's overlay"), and its
     /// present once rt has scheduled the draw; nothing, the image kept for the next draw, where the
-    /// draw is refused (`sink`'s module doc, "A refused draw"), or rt refuses its present or its
-    /// commit. [`Drawn::Unshown`] where the window system did not take the frame, or it ended
+    /// display has nothing to draw. [`Drawn::Undrawn`], the image kept too, where the draw is
+    /// refused (`sink`'s module doc, "A refused draw"), or rt refuses its present or its commit:
+    /// the window draws it again for a while. [`Drawn::Unshown`] where the window system did not take the frame, or it ended
     /// without running: the window draws it again, over a swapchain made again.
     fn draw(
         &mut self,
@@ -372,7 +373,11 @@ impl Presenter for RtPresenter {
                 Some((command_buffer, latest))
             });
             let Some((command_buffer, latest)) = committed else {
-                return Drawn::Nothing;
+                return if overlay.is_some() || self.draw.shows_something() {
+                    Drawn::Undrawn
+                } else {
+                    Drawn::Nothing
+                };
             };
             let presented = self.swapchain.present(frame, &command_buffer);
             drop(unshown);
@@ -393,7 +398,8 @@ impl Presenter for RtPresenter {
                     Drawn::Presented
                 }
                 Present::Unshown => Drawn::Unshown,
-                Present::Nothing => Drawn::Nothing,
+                // Its commit refused; on a lost device the next draw answers the loss.
+                Present::Nothing => Drawn::Undrawn,
             }
         })
     }

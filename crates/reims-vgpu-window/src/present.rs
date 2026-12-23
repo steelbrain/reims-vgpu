@@ -30,6 +30,13 @@
 //! so a window whose surface fails for longer than they take still shows once it has something to
 //! draw.
 //!
+//! **A frame the display was refused** ([`Drawn::Undrawn`]: the runtime had no memory for a pass, a
+//! view or the scanout's import, or took no commit) is drawn again on its own too, for the same
+//! idle guest: its present was answered at the next refresh, so it does not know. The draws are
+//! after [`AGAIN`]'s waits and then each [`LATER`], for [`UNDRAWN_FOR`] from the first refusal in a
+//! row, whether the window showed a frame yet or not; past it, the frame waits for the next draw
+//! asked for, as a refusal that stands so long is not one that passes. The presenter is kept.
+//!
 //! **A lost device.** Where the GPU's driver reports the runtime's device lost, which nothing makes
 //! again, the presenter can draw no more ([`Drawn::Lost`]): the render thread keeps it to the
 //! window's end, asked to draw no more, so the window keeps the frame it shows, its swapchain made
@@ -84,14 +91,22 @@ const LATER: Duration = Duration::from_secs(1);
 /// ([`Presenting::is_gone`]): about 3 s after the first.
 const GONE: u32 = RENEWALS + 3;
 
+/// How long the render thread draws a refused frame again on its own, from the first refusal in a
+/// row (the module doc, "A frame the display was refused"): 62 draws at most.
+const UNDRAWN_FOR: Duration = Duration::from_secs(60);
+
 /// What a draw did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Drawn {
     /// The frame was drawn and presented.
     Presented,
-    /// Nothing was drawn: the display has ended, or refused the encode. The image taken is kept
+    /// Nothing was drawn, as the display has nothing to show, or has ended. The image taken is kept
     /// for the next draw.
     Nothing,
+    /// The display has something to show and was refused its draw or its commit: the image taken is
+    /// kept for the next draw, which the render thread makes on its own for a while (the module
+    /// doc, "A frame the display was refused").
+    Undrawn,
     /// The frame was drawn and did not show: the window system did not take it (its swapchain out
     /// of date), or its commands ended without running. The next draw makes the swapchain again,
     /// and the render thread draws again on its own (the module doc, "A frame that did not show").
@@ -219,6 +234,8 @@ pub(crate) struct Presenting {
     renewals: Renewals,
     /// The draws in a row, since the last frame presented, whose frame did not show ([`AGAIN`]).
     unshown: usize,
+    /// The refused draws in a row, and when the first was, since the last frame drawn.
+    undrawn: Option<Undrawn>,
     /// What the host was told of the window, once ([`Told`]).
     told: Option<Told>,
     /// Its device was lost after a frame, which the person is not told of yet
@@ -334,7 +351,7 @@ impl Presenting {
     /// Has the presenter draw the current frame into an image of `drawable` pixels, `scale` of
     /// them a point, at `place`, with `cursor` and `overlay` over it: how long to wait before the
     /// draw is made again with none asked for ([`RETRY`] where no image came in time, [`AGAIN`]'s
-    /// and then [`LATER`] where the frame did not show); `None` where the next draw is the next
+    /// and then [`LATER`] where the frame did not show or was refused); `None` where the next draw is the next
     /// asked for. Without a presenter nothing is drawn: a window that showed a frame waits for the
     /// next it asks for.
     pub(crate) fn draw(
@@ -405,8 +422,19 @@ impl Presenting {
     /// How long to wait before the render thread draws again on its own after `drawn`
     /// ([`Presenting::draw`]).
     fn again(&mut self, drawn: Drawn) -> Option<Duration> {
+        if !matches!(drawn, Drawn::Undrawn | Drawn::Retry) {
+            self.undrawn = None;
+        }
         match drawn {
             Drawn::Retry | Drawn::Refused => Some(RETRY),
+            Drawn::Undrawn => {
+                let now = now();
+                let undrawn = self.undrawn.get_or_insert(Undrawn {
+                    since: now,
+                    draws: 0,
+                });
+                undrawn.again(now)
+            }
             Drawn::Ended | Drawn::Unshown => {
                 let wait = AGAIN.get(self.unshown).copied();
                 self.unshown = self.unshown.saturating_add(1);
@@ -421,6 +449,24 @@ impl Presenting {
     }
 }
 
+/// The draws in a row the display was refused.
+struct Undrawn {
+    /// When the first was refused.
+    since: MonoTime,
+    /// How many there were before this one.
+    draws: usize,
+}
+
+impl Undrawn {
+    /// Counts a draw refused at `now`: how long to wait before the next with none asked for, or
+    /// `None` past [`UNDRAWN_FOR`].
+    fn again(&mut self, now: MonoTime) -> Option<Duration> {
+        let wait = AGAIN.get(self.draws).copied().unwrap_or(LATER);
+        self.draws = self.draws.saturating_add(1);
+        (now.saturating_duration_since(self.since) < UNDRAWN_FOR).then_some(wait)
+    }
+}
+
 /// The presenters a render thread has made again since its last frame presented.
 #[derive(Default)]
 struct Renewals(u32);
@@ -432,7 +478,12 @@ impl Renewals {
         match drawn {
             Drawn::Presented => self.0 = 0,
             Drawn::Ended => self.0 = self.0.saturating_add(1),
-            Drawn::Nothing | Drawn::Unshown | Drawn::Retry | Drawn::Refused | Drawn::Lost => {}
+            Drawn::Nothing
+            | Drawn::Undrawn
+            | Drawn::Unshown
+            | Drawn::Retry
+            | Drawn::Refused
+            | Drawn::Lost => {}
         }
         self.0 <= RENEWALS
     }
@@ -551,8 +602,8 @@ mod tests {
     /// its own after a presenter that ended and after a frame that did not show, a few times,
     /// until one is presented; past them it waits for the next draw asked for, which still has a
     /// presenter made for it, and one that showed a frame before draws again in a second. A frame
-    /// that did not show is not one that shows the window, and a draw the display refused is not
-    /// made again on its own
+    /// that did not show is not one that shows the window, and a draw of a display with nothing to
+    /// show is not made again on its own
     #[test]
     fn a_frame_that_did_not_show_is_drawn_again_with_none_asked_for() {
         for drawn in [Drawn::Ended, Drawn::Unshown] {
@@ -575,8 +626,57 @@ mod tests {
                 assert_eq!(draw(&mut p, Drawn::Presented), None, "{drawn:?}: it shows");
                 assert!(p.shown());
             }
-            assert_eq!(draw(&mut p, Drawn::Nothing), None, "refused");
+            assert_eq!(draw(&mut p, Drawn::Nothing), None, "nothing to show");
         }
+    }
+
+    /// A frame the display was refused, for want of memory, is drawn again with none asked for,
+    /// whether the window showed one before or not, on the same presenter: soon twice, then once a
+    /// second, and the first waits again after a frame presented. A window that shows so is told of
+    /// as any is
+    #[test]
+    fn a_refused_frame_is_drawn_again_with_none_asked_for() {
+        let refused = [Drawn::Undrawn; 6];
+        let mut script = refused.to_vec();
+        script.push(Drawn::Presented);
+        script.extend(refused);
+        let mut p = Presenting::default();
+        p.make(|| scripted(&script), || None);
+        for round in 0..2 {
+            assert_eq!(p.shown(), round > 0);
+            for n in 0..refused.len() {
+                let wait = AGAIN.get(n).copied().unwrap_or(LATER);
+                let again = p.draw((4, 4), 1.0, REGION, None, None);
+                assert_eq!(again, Some(wait), "round {round}, draw {n}");
+                assert!(!p.needs_presenter() && !p.ended, "the presenter is kept");
+            }
+            assert_eq!(p.draw((4, 4), 1.0, REGION, None, None), None, "it shows");
+        }
+    }
+
+    /// A refusal that stands for a minute stops the draws made on their own, however many the guest
+    /// asked for in it: 62 at most where it asked for none
+    #[test]
+    fn a_frame_refused_for_a_minute_waits_for_the_next_draw_asked_for() {
+        let first = MonoTime::from_nanos(5);
+        let mut undrawn = Undrawn {
+            since: first,
+            draws: 0,
+        };
+        let (mut at, mut draws) = (first, 0);
+        while let Some(wait) = undrawn.again(at) {
+            at = at.saturating_add(wait);
+            draws += 1;
+        }
+        assert_eq!(draws, 62);
+        assert_eq!(at.saturating_duration_since(first).as_secs(), 60);
+        assert_eq!(undrawn.again(at), None, "one asked for since, refused too");
+        // A guest that drew at every refresh until then has its last frame drawn again too.
+        let mut undrawn = Undrawn {
+            since: first,
+            draws: 600,
+        };
+        assert_eq!(undrawn.again(first.saturating_add(LATER * 10)), Some(LATER));
     }
 
     /// A window that showed a frame is not given up, whether the sink makes it no presenter or each
