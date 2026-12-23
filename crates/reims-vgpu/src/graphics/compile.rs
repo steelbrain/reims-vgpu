@@ -825,8 +825,8 @@ impl CompilePool {
         }
     }
 
-    /// The context whose compiles go first (tests only).
-    #[cfg(test)]
+    /// The context that owns the scanout, whose compiles go first ([`Self::favour`]); `None`
+    /// before its first present.
     pub(crate) fn favoured(&self) -> Option<u32> {
         self.shared.state.lock().favoured
     }

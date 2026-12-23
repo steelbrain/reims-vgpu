@@ -78,6 +78,9 @@ pub(crate) struct QueueCounts {
     /// How many of its command buffers that wait for an event are begun and not yet scheduled. A
     /// buffer committed behind one is not submitted until it is, as Metal's is not.
     pub(crate) held: Arc<AtomicUsize>,
+    /// Cloned for each of its command buffers that waits, or is to wait, for a pipeline's compile
+    /// before its walk, until that wait ends ([`Self::compiles`]).
+    pub(crate) compiling: Arc<()>,
     /// How many command buffers the host made on it have not completed (a take on a doorbell's
     /// thread).
     pub(crate) in_flight: Arc<AtomicUsize>,
@@ -115,6 +118,7 @@ impl QueueCounts {
     pub(crate) fn on(lane: Arc<Lane>, order: Arc<super::surface_order::Marks>) -> QueueCounts {
         QueueCounts {
             held: Arc::default(),
+            compiling: Arc::default(),
             in_flight: Arc::default(),
             out: Arc::default(),
             copies: Arc::default(),
@@ -125,6 +129,12 @@ impl QueueCounts {
             lane,
             answered: Mutex::default(),
         }
+    }
+
+    /// Whether a command buffer of it waits for a pipeline's compile, so those begun after it
+    /// wait for the compile too.
+    pub(crate) fn compiles(&self) -> bool {
+        Arc::strong_count(&self.compiling) > 1
     }
 }
 

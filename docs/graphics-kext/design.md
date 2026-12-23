@@ -7740,7 +7740,18 @@ walk sees", "Device caches"), and no buffer before it on its queue waits for one
 scheduled; else at its scheduling. A fill made at once at the take, or one made before and not
 yet done, holds back nothing, as a wait for another queue's buffer does not ("Surface order"):
 it waits for nothing of the guest's to come. The call returns
-there. A guest whose bundle sends no such op never sees the event,
+there.
+
+A buffer that uses an IOSurface and waits for a pipeline's compile, its own or that of a buffer
+before it on its queue, waits as one does for an event: both its records come at its scheduling
+(`a_surface_s_buffer_behind_a_compile_is_answered_once_the_compile_ends`). A pipeline's create is
+answered before the driver's compile, where a Mac's returns after it. Answered at its take, the
+buffer's process would hand the surface over, its drawable's present among the ways ("Present
+hold"), and WindowServer's next frames, which wait on the GPU for the surface's writer, would
+keep every app off the display until the compile ended. The buffers of the process that draws the
+display are left out: its frame waits for them either way.
+
+A guest whose bundle sends no such op never sees the event,
 and a bundle sends it only where the bit is set, which it reads in the device info's
 `features_lo`. What Metal does, on the M3, the 5300M and the 630
 (docs/graphics-kext/dgpu-oracle.md, Q6 and Q7), and the class of each choice:

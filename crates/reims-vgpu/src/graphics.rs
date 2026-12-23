@@ -3148,6 +3148,10 @@ struct Walk {
     /// The pipelines it names that were pending as it was begun ([`Pending::named_by`]), which its
     /// walk waits for on its lane ([`Pending::wait_on_lane`]); empty for most.
     awaited: Vec<u64>,
+    /// Its count among its queue's buffers that wait for a compile, until that wait ends
+    /// (`QueueCounts::compiles`); `None` for one that waits for none, or of the process that draws
+    /// the display.
+    compiling: Option<Arc<()>>,
 }
 
 /// A pipeline create compiled off its ring ([`GraphicsControl::compile`]): what its settling
@@ -5718,6 +5722,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             // Before the begin takes the message's views of the tables: a pipeline stored between
             // the two is in both, and none is in neither.
             let awaited = self.pending.named_by(&message);
+            // From before its begin, which reads it, until that wait ends.
+            let compiling = (queue.filter(|_| !awaited.is_empty()))
+                .filter(|_| self.pool.favoured() != Some(sender_context(poster, &message)))
+                .and_then(|queue| decoder.compiling(queue));
             let begun = refusing(|| decoder.begin_taken(&self.device, &message, queue, to_lane));
             let (prepass, made, read_on_lane) = match &begun {
                 Ok(Ok(b)) if b.computes() && self.walks_here_if_made(b, &message, alone) => {
@@ -5733,6 +5741,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 made,
                 read_on_lane,
                 awaited,
+                compiling,
             };
             let begun = (begun, prepass, walk);
             self.carry_out(decoder, begun, carried, poster.clone(), message, claim);
@@ -5846,7 +5855,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         };
         let control = Arc::clone(self);
         let (made, read_on_lane) = (walk.made, walk.read_on_lane);
-        let awaited = walk.awaited;
+        let (awaited, compiling) = (walk.awaited, walk.compiling);
         // The trip's stamps (`trip`): the buffer's take and its begin here, on the queue's thread,
         // and its hand to the lane's.
         let (trip_taken, trip_begun) = reims_vgpu_graphics::trip::up();
@@ -5878,6 +5887,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     control.pool.prioritize(&awaited);
                     let from = compile::made_line_on().then(|| control.pool.now());
                     decoder.waiting(|| control.pending.wait_on_lane(&awaited));
+                    drop(compiling);
                     if let Some(from) = from {
                         let waited = control.pool.now().saturating_duration_since(from);
                         compile::lane_waited(&awaited, waited);

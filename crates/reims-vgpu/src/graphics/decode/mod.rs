@@ -4230,6 +4230,13 @@ impl<P: Platform> GraphicsDecoder<P> {
             .and_then(|e| e.queue.as_ref())
     }
 
+    /// Counts a command buffer of queue `queue`'s among those that wait for a pipeline's compile
+    /// until what it answers is dropped ([`QueueCounts::compiles`]); `None` for a queue the host
+    /// does not hold.
+    pub(crate) fn compiling(&self, queue: u64) -> Option<Arc<()>> {
+        (self.queue_counts(queue)).map(|counts| Arc::clone(&counts.compiling))
+    }
+
     /// Whether `len` bytes at region offset `offset` lie in one block the current context holds
     /// (`BLOCK_GRANT`, [`Region::held_by`]). With no context set (the decoder's own tests), or as
     /// an object is made again ([`Self::making_again`]), in the processes' part of the region,

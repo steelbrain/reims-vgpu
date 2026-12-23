@@ -4293,6 +4293,86 @@ fn a_command_buffer_naming_a_pending_pipeline_waits_for_it() {
     next_event(&mut guest, RGFX_EVT_PIPELINE_REFLECTION);
 }
 
+/// A command buffer that uses an IOSurface and waits for a pipeline's compile, its own or that of
+/// a buffer before it on its queue, gets its `CB_SUBMITTED` and `CB_SCHEDULED` once the compile
+/// has ended, so its process hands the surface over no sooner; one that uses no surface, one of
+/// another queue and one of the process that draws the display get theirs as they are taken
+#[test]
+fn a_surface_s_buffer_behind_a_compile_is_answered_once_the_compile_ends() {
+    use reims_vgpu_graphics::ops::compute::{
+        RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RgfxComputeOpSetComputePipelineState,
+    };
+    use reims_vgpu_graphics::ops::{
+        RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END, RGFX_OP_SUBMITTED,
+        RGFX_OP_SURFACE_ORDER, RgfxComputePassDesc,
+    };
+
+    const RING_DATA: u32 = 0x1_0000;
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, _platform) = headless_on(&raised);
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    let mut rings: Vec<QueueRing> = [1, 2, 3]
+        .map(|n| {
+            let submit = RGFX_CONTEXT_ALLOCATIONS_OFFSET + n * 0x4_0000;
+            let at = (submit, submit + 0x2_0000);
+            let made = create_queue(&device, &mut guest, 3, n, at, RING_DATA, 0);
+            assert_eq!(made, RGFX_STATUS_OK);
+            QueueRing::new(&device, at.0, at.1, u64::from(RING_DATA))
+        })
+        .into();
+    make_library(&device, &mut guest, obj(3, 10));
+    let pass = RgfxComputePassDesc::default();
+    // On queue `queue`, naming pipeline `pipeline` where it is not 0, over a surface where
+    // `surface`.
+    let buffer = |queue: u64, cb: u64, pipeline: u64, surface: bool| {
+        let set = RgfxComputeOpSetComputePipelineState {
+            pipeline_obj_id: pipeline,
+        };
+        let mut ops: Vec<(u16, &[u8])> = Vec::new();
+        if surface {
+            ops.push((RGFX_OP_SURFACE_ORDER, &[]));
+        }
+        ops.push((RGFX_OP_ENCODER_BEGIN_COMPUTE, pass.as_bytes()));
+        if pipeline != 0 {
+            ops.push((RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, set.as_bytes()));
+        }
+        ops.push((RGFX_OP_ENCODER_END, &[]));
+        ops.push((RGFX_OP_SUBMITTED, &[]));
+        command_buffer_of(obj(3, queue), cb, &ops)
+    };
+    device.control.pool.hold();
+    guest.send(&device, compute_pipeline_create(obj(3, 11), obj(3, 10)));
+    // Queue 1: its own compile, no surface, then a surface behind that compile.
+    rings[0].send(&device, buffer(1, 100, obj(3, 11), false));
+    submitted_then_scheduled(&mut rings[0], 100);
+    rings[0].send(&device, buffer(1, 101, 0, true));
+    // Queue 2: a surface and its own compile. Queue 3: a surface behind no compile.
+    rings[1].send(&device, buffer(2, 200, obj(3, 11), true));
+    rings[2].send(&device, buffer(3, 300, 0, true));
+    submitted_then_scheduled(&mut rings[2], 300);
+    std::thread::sleep(Duration::from_millis(100));
+    for ring in &mut rings[..2] {
+        assert!(
+            !ring.has_event() && ring.scheduled.iter().all(|&(_, cb)| cb == 100),
+            "a surface's buffer was answered while the compile it waits for ran"
+        );
+    }
+    device.control.pool.release();
+    submitted_then_scheduled(&mut rings[0], 101);
+    submitted_then_scheduled(&mut rings[1], 200);
+    next_event(&mut guest, RGFX_EVT_PIPELINE_REFLECTION);
+
+    // The process draws the display from here on.
+    device.control.pool.favour(3);
+    device.control.pool.hold();
+    guest.send(&device, compute_pipeline_create(obj(3, 12), obj(3, 10)));
+    rings[1].send(&device, buffer(2, 201, obj(3, 12), true));
+    submitted_then_scheduled(&mut rings[1], 201);
+    device.control.pool.release();
+    next_event(&mut guest, RGFX_EVT_PIPELINE_REFLECTION);
+}
+
 /// An `OBJECT_DESTROY` of a pipeline still compiling keeps its place in ring order: the pipeline
 /// is not stored when its compile ends, and its create is still answered
 #[test]

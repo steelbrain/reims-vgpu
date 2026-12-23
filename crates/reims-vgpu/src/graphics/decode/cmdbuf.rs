@@ -45,6 +45,16 @@
 //! cache waits for buffers begun before it, which may wait so. Either way it goes once, ahead of
 //! the buffer's `CB_SCHEDULED` and `CB_COMPLETE` ([`Submitted`]).
 //!
+//! A buffer that uses an IOSurface (it holds a `SURFACE_ORDER`) and waits for a pipeline's compile
+//! ([`super::super::compile`]), its own or that of a buffer before it on its queue
+//! ([`super::tables::QueueCounts::compiles`]), waits as one does for an event: it gets both
+//! records at its scheduling. Answered at its take, its process would hand the surface over, its
+//! drawable's present among the ways, while the compile runs, and WindowServer's next frame,
+//! which waits on the GPU for the surface's writer, would keep every app off the display until
+//! the compile ends, minutes in a compile helper. On a Mac the pipeline's create returns once it
+//! is compiled, so the surface is handed over after it. The process that draws the display is
+//! left out: its own frame waits either way, and its thread goes on to the next.
+//!
 //! A wait for a shared event whose value has already reached the requested value holds up
 //! neither record. Measured by the author of the change that made it so, on an Apple M4 Pro under
 //! macOS 27.2.1 (docs/graphics-kext/dgpu-oracle.md, Q55), a blit waiting for 3 then 4
@@ -1738,6 +1748,7 @@ impl<P: Platform> Decoders<P> {
                 return false;
             };
             if counts.held.load(Ordering::Acquire) != 0
+                || counts.compiles()
                 || counts.in_flight.load(Ordering::Acquire) >= TAKE_IN_FLIGHT_MAX
             {
                 return false;
@@ -2457,8 +2468,11 @@ impl<P: Platform> GraphicsDecoder<P> {
         // buffer of another queue does not ([`Begun::submitted_at_take`]). Only a buffer that
         // follows a deferred copy of a cache waits for buffers begun before it, which may wait
         // for the guest; the caches answer no such buffer here.
-        let early =
-            submitted.is_some() && !take.pending_wait && counts.held.load(Ordering::Acquire) == 0;
+        // One that uses an IOSurface and waits for a pipeline's compile, its own or that of a
+        // buffer before it on its queue, waits as one does for an event (the module doc,
+        // "Submission").
+        let waits = take.pending_wait || (take.order.is_some() && counts.compiles());
+        let early = submitted.is_some() && !waits && counts.held.load(Ordering::Acquire) == 0;
         let mut answer = || {
             self.issue_ticket();
             if let Some(submitted) = &submitted {
@@ -2525,7 +2539,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         *self.order_waits.borrow_mut() = order_waits;
         // Those GPU waits hold back none of its records, nor its queue ([`Line`]), and nor do the
         // fills of caches made at its begin: only an event's wait, or a deferred copy's, does.
-        let (behind, held) = hold(counts, follows || take.pending_wait);
+        let (behind, held) = hold(counts, follows || waits);
         // A decode alone over device caches may post its completion at its decode.
         let ahead = (ahead_at_decode(&take))
             .filter(|_| uses.is_some() && self.sinks.ahead.is_some())
