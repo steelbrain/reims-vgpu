@@ -1989,7 +1989,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     pub fn reset(&self) {
         entry::run(|| {
             self.device.reset();
-            if self.control.device.is_lost() {
+            if (self.ending.upgrade()).is_some_and(|control| control.device.is_lost()) {
                 reims_vgpu_vulkan::core::raise::death::fatal_with_detail(
                     reims_vgpu_vulkan::core::raise::death::DeathId::Platform {
                         kind: reims_vgpu_vulkan::core::raise::death::DeathKind::Abort,
