@@ -4984,7 +4984,7 @@ and the error). After a refusal the thread runs as it would have.
 **Measured** on a Ryzen 7 8745H under TCG on 2026-11-08, with our QEMU at
 `bc378624` built there as above on the library of the same tree, Ambrosia
 0.1.0's released image (`ea2987b`), the module's bundle alone (`make
-bundle`), and reflink clones of the guests in `~/.cache/rvg-vms`. Each boot
+bundle`), and reflink clones of the guests. Each boot
 gave the six checks HVF gives and failed the three that need kexts, as it
 must: `kexts` (none of the three loaded), `windowserver-metal` (WindowServer
 up with no Dock or Finder after 180 s, `bench -l` listing no Metal device, no
