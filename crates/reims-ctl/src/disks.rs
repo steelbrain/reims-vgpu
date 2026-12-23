@@ -34,7 +34,7 @@
 
 use crate::host::{Host, Os};
 use crate::vm::{HostDiskChoice, Vm};
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
 /// What reims-ctl says where it passes no disk through.
