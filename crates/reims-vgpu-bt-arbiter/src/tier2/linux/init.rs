@@ -1099,13 +1099,14 @@ fn s1_setup(b: &mut Base) -> Result<Uart, (Verdict, String)> {
         .map(|p| p.display().to_string())
         .unwrap_or_default();
     say(format!("S1: R is hci{u} at {node}"));
-    // Up, as the host's Bluetooth service has it.
+    // Up, and with no index given: the binary finds the one controller off the virtual bus and
+    // powers it off itself.
     b.control
         .call(Op::SetPowered, u, &[1], 60_000)
         .map_err(not_run)?;
     let from = b.control.mark();
     let mut arbiter = Command::new(SHIPPED)
-        .args(["--index", &u.to_string(), "--guests", GUESTS_S1])
+        .args(["--guests", GUESTS_S1])
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| fail(format!("the arbiter's binary: {e}")))?;

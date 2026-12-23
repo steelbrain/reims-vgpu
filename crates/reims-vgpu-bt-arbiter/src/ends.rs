@@ -21,7 +21,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// BTPROTO_HCI (include/net/bluetooth/bluetooth.h).
@@ -63,6 +63,33 @@ struct SockaddrHci {
     family: libc::sa_family_t,
     dev: u16,
     channel: u16,
+}
+
+/// R's index where none is given: the lowest of the controllers that are not on the virtual bus.
+/// Indexes change as controllers come and go, so a service names none.
+pub fn first_real() -> io::Result<u16> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(CONTROLLERS)? {
+        let entry = entry?;
+        // One that goes between the listing and here is none.
+        if let Ok(node) = fs::canonicalize(entry.path()) {
+            found.push((entry.file_name().to_string_lossy().into_owned(), node));
+        }
+    }
+    lowest_real(&found).ok_or_else(|| {
+        let why = "no Bluetooth adapter: the host has no controller but virtual ones";
+        io::Error::new(ErrorKind::NotFound, why)
+    })
+}
+
+/// The lowest index of the controllers in `found`, each entry of [`CONTROLLERS`] with its node,
+/// that are not on the virtual bus. A controller is hciN; its links, hciN:H, are not one.
+fn lowest_real(found: &[(String, PathBuf)]) -> Option<u16> {
+    found
+        .iter()
+        .filter(|(_, node)| !node.starts_with(VIRTUAL))
+        .filter_map(|(name, _)| name.strip_prefix("hci")?.parse().ok())
+        .min()
 }
 
 /// R: controller `index`'s HCI user channel. A controller on the virtual bus is refused: it is
@@ -250,7 +277,35 @@ fn created(answer: &[u8]) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::{INVALID_INDEX, answered, created, set_powered_off};
+    use std::path::PathBuf;
+
+    use super::{INVALID_INDEX, answered, created, lowest_real, set_powered_off};
+
+    /// The kernel's list as `lowest_real` takes it.
+    fn listed(entries: &[(&str, &str)]) -> Vec<(String, PathBuf)> {
+        let one = |(name, node): &(&str, &str)| ((*name).to_owned(), PathBuf::from(node));
+        entries.iter().map(one).collect()
+    }
+
+    /// The first adapter is the lowest index off the virtual bus, by number: a virtual controller
+    /// below it, a link of its own and an index of two digits are passed over.
+    #[test]
+    fn the_first_adapter_is_the_lowest_index_off_the_virtual_bus() {
+        let usb = "/sys/devices/pci0000:00/0000:00:14.0/usb1/1-7/1-7:1.0/bluetooth";
+        let some = listed(&[
+            ("hci10", format!("{usb}/hci10").as_str()),
+            ("hci0", "/sys/devices/virtual/bluetooth/hci0"),
+            ("hci2:11", format!("{usb}/hci2/hci2:11").as_str()),
+            ("hci2", format!("{usb}/hci2").as_str()),
+        ]);
+        assert_eq!(lowest_real(&some), Some(2));
+        let none = listed(&[
+            ("hci0", "/sys/devices/virtual/bluetooth/hci0"),
+            ("hci1:3", format!("{usb}/hci1/hci1:3").as_str()),
+        ]);
+        assert_eq!(lowest_real(&none), None);
+        assert_eq!(lowest_real(&[]), None);
+    }
 
     /// Set Powered goes out as mgmt.h lays it out, and only its own answer for its own controller
     /// is taken: a Command Complete with its settings, or a Command Status, not another

@@ -1,8 +1,9 @@
 //! reims-vgpu-bt-arbiter: one Bluetooth controller shared between the host's stack and a
 //! guest's ([`reims_vgpu_bt_arbiter`]).
 //!
-//! `reims-vgpu-bt-arbiter --index N [--guests PATH]` takes controller hciN as R over its user
-//! channel, powering it off first where the host uses it. It gives the host's stack a controller of its own on /dev/vhci as H,
+//! `reims-vgpu-bt-arbiter [--index N] [--guests PATH]` takes controller hciN as R over its user
+//! channel, and without `--index` the first that is not a virtual one, powering it off first
+//! where the host uses it. It gives the host's stack a controller of its own on /dev/vhci as H,
 //! under R's address, so the host's Bluetooth service goes on with it as before, and takes each
 //! guest's stream as G from the UNIX socket it listens on at PATH, a stale socket there
 //! removed first; by default the socket the guests' controller models link to
@@ -56,14 +57,14 @@ mod linux {
     use reims_vgpu_wireless::bluetooth::sharing;
 
     /// How the command line goes.
-    const USAGE: &str = "usage: reims-vgpu-bt-arbiter --index N [--guests PATH]";
+    const USAGE: &str = "usage: reims-vgpu-bt-arbiter [--index N] [--guests PATH]";
 
     /// The records' file's name in the service's state directory.
     const RECORDS: &str = "classic-keys";
 
-    /// What the command line names: R's index and the guests' socket's path.
+    /// What the command line names: R's index, where it gives one, and the guests' socket's path.
     struct Args {
-        index: u16,
+        index: Option<u16>,
         guests: PathBuf,
     }
 
@@ -126,14 +127,17 @@ mod linux {
             }
         }
         Some(Args {
-            index: index?,
+            index,
             guests: guests.unwrap_or_else(|| PathBuf::from(sharing::SOCKET)),
         })
     }
 
     /// Opens the ends and runs A until it dies; its counts are then logged.
     fn serve(args: &Args) -> io::Result<Death> {
-        let index = args.index;
+        let index = match args.index {
+            Some(index) => index,
+            None => ends::first_real()?,
+        };
         let real = ends::real(index)?;
         let (host, h) = ends::host()?;
         let (listener, bound) = guests(&args.guests)?;
