@@ -429,7 +429,6 @@ public:
 	/// Whether a texture's didModifyData reaches the host (textureDidModifyData): the host took
 	/// RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA. Set once, before the first texture; off by default.
 	void setCarriesTextureDidModifyData(bool carries) { m_textureDidModifyData = carries; }
-	bool carriesTextureDidModifyData() const { return m_textureDidModifyData; }
 	/// Whether a texture over a buffer names its creator (createTextureFromBuffer's
 	/// RgfxTextureFromBufferCreator), and a TEXTURE_DID_MODIFY_DATA its cause
 	/// (textureDidModifyData's RgfxTextureDidModifyDataCause), for every texture the tiled creator
@@ -455,7 +454,6 @@ public:
 	/// queryRateMap): it took RGFX_FEATURE_RATE_MAPS. Set once, before the first map; off by
 	/// default.
 	void setCarriesRateMaps(bool carries) { m_rateMaps = carries; }
-	bool carriesRateMaps() const { return m_rateMaps; }
 	/// Whether render and compute pipeline creates ask for their pipeline keys
 	/// (RGFX_*_PIPELINE_ANSWER_KEY) and are posted against the answers the kext keeps for every
 	/// process (RgfxRingWriter::tryPostShared): the host took RGFX_FEATURE_PIPELINE_KEYS and the
@@ -669,7 +667,7 @@ public:
 	/// committed after it. `cause` follows the message where the kext took TEXTURE_CREATOR
 	/// (carriesTextureCreator), and none otherwise. False where the message was not posted, when
 	/// it waits (postWaitingWrites), and where the host does not carry it
-	/// (carriesTextureDidModifyData), which posts nothing.
+	/// (setCarriesTextureDidModifyData), which posts nothing.
 	bool textureDidModifyData(RgfxObjId texture, const RgfxTextureDidModifyDataCause &cause);
 
 	/// The identity of buffer `buffer`, a no-copy buffer the host reads in place, leaves the
@@ -783,7 +781,7 @@ public:
 	/// A rasterization rate map of `shape` (RATE_MAP_CREATE), asked of the device, whose answer,
 	/// the map's state (RATE_MAP_STATE), lands in `*state`: `status` is its status, `posted`
 	/// false where no answer came back. No message goes where the host makes no maps
-	/// (carriesRateMaps), where no asker is set, or where the message is past what the kext takes
+	/// (setCarriesRateMaps), where no asker is set, or where the message is past what the kext takes
 	/// of a lifecycle message (half the control ring): `status` is then kRgfxNoAnswer.
 	RgfxCreated createRateMap(const RgfxRateMapShape &shape, RgfxRateMapState *state);
 
@@ -1095,10 +1093,11 @@ private:
 	// Each keyed library's content key (setLibraryKey), by its id, under m_libraryKeysLock.
 	std::mutex m_libraryKeysLock;
 	std::unordered_map<RgfxObjId, RgfxLibraryContentKey> m_libraryKeys;
-	// Posts the pipeline create of `type`, the `size` bytes at `message`, into `out`: against
-	// `post`'s known pipelines, then the kext's answers of every process, where it can.
-	void postPipeline(uint32_t type, const uint8_t *message, uint32_t size, RgfxCreated &out,
-	                  RgfxPipelinePost *post);
+	// Posts the pipeline create of `type`, the `head_n` bytes at `head` then `tail`, zeros to a
+	// multiple of 8, into `out`: against `post`'s known pipelines, then the kext's answers of
+	// every process, where it can. Nothing where the message is larger than the control ring takes.
+	void postPipeline(uint32_t type, const void *head, uint32_t head_n,
+	                  const std::vector<uint8_t> &tail, RgfxCreated &out, RgfxPipelinePost *post);
 	// Posts the BUFFER_OVER_PAGES of `out`'s object at `out.gpu_address` plus `offset`
 	// (createBufferOverPages, createBufferOverPagesAt), its posting and seqno into `out`.
 	void postBufferOverPages(RgfxCreated &out, uint64_t length, uint32_t options,

@@ -484,7 +484,6 @@ public:
 	                             UInt64 objId, UInt64 resourceId, UInt32 surfaceId,
 	                             UInt32 *status, RgfxTextureDescriptor *desc);
 	void unnameSharedTexture(UInt64 name);
-	static UInt64 sharedTextureRefusals();
 	// Shared events named by a token (RgfxSharedTextures.cpp, its table of event tokens): the
 	// export of the caller's shared event `eventId`, its listen queue `listen`, by the IOSurface
 	// `surfaceId` that `task` holds, posted through `client` (its SHARED_EVENT_NAME of a name
@@ -786,6 +785,11 @@ public:
 #endif
 
 private:
+	// Opens `client`, a new user client (null where there was no memory for it), on the
+	// accelerator: `*handler` once it started. `refused` is the answer where its init refuses the
+	// task.
+	IOReturn openClient(IOUserClient *client, task_t owningTask, void *securityID, UInt32 type,
+	                    OSDictionary *properties, IOReturn refused, IOUserClient **handler);
 	IOReturn newDisplayPipe(task_t owningTask, void *securityID, UInt32 type,
 	                        OSDictionary *properties, IOUserClient **handler);
 	IOReturn newSharedEventPort(task_t owningTask, void *securityID, UInt32 type,

@@ -172,24 +172,8 @@ IOReturn RgfxAccelerator::newSharedEventPort(task_t owningTask, void *securityID
 {
 	if (!(featureWord() & RGFX_FEATURE_SHARED_EVENT_NAMES))
 		return kIOReturnUnsupported;
-	RgfxSharedEventUserClient *client = OSTypeAlloc(RgfxSharedEventUserClient);
-	if (!client)
-		return kIOReturnNoMemory;
-	if (!client->initWithTask(owningTask, securityID, type, properties)) {
-		client->release();
-		return kIOReturnBadArgument;
-	}
-	if (!client->attach(this)) {
-		client->release();
-		return kIOReturnInternalError;
-	}
-	if (!client->start(this)) {
-		client->detach(this);
-		client->release();
-		return kIOReturnInternalError;
-	}
-	*handler = client;
-	return kIOReturnSuccess;
+	return openClient(OSTypeAlloc(RgfxSharedEventUserClient), owningTask, securityID, type,
+	                  properties, kIOReturnBadArgument, handler);
 }
 
 RgfxAcceleratorUserClient *RgfxAccelerator::copyContextClient(task_t caller, UInt64 ctx)

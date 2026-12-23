@@ -363,21 +363,20 @@ struct ParameterType {
 	std::string pointee;
 };
 
-// The parameters of the function type an entry node's first operand holds
-// ("{ <4 x float> } (i8 addrspace(2)*, i32)* @__main").
-std::vector<ParameterType> parameterTypes(const std::string &op)
+// The parameters' types of the function type an operand holds ("void (i8*, <2 x i32>)* @k").
+std::vector<std::string> parameterTexts(const std::string &op)
 {
-	std::vector<ParameterType> params;
+	std::vector<std::string> params;
 	// The parameter list: the outermost parentheses after the return type.
 	size_t open = std::string::npos;
 	int depth = 0;
 	for (size_t i = 0; i < op.size(); i++) {
 		const char c = op[i];
-		if (c == '{' || c == '<' || c == '[') {
+		if (c == '{' || c == '<' || c == '[')
 			depth++;
-		} else if (c == '}' || c == '>' || c == ']') {
+		else if (c == '}' || c == '>' || c == ']')
 			depth--;
-		} else if (c == '(' && depth == 0) {
+		else if (c == '(' && depth == 0) {
 			open = i;
 			break;
 		}
@@ -393,22 +392,10 @@ std::vector<ParameterType> parameterTypes(const std::string &op)
 		else if (c == ')' || c == '}' || c == '>' || c == ']')
 			depth--;
 		if (depth < 0 || (depth == 0 && c == ',')) {
-			if (!param.empty()) {
-				ParameterType t;
-				t.pointee = param;
-				if (param.back() == '*') {
-					t.pointee.pop_back();
-					t.space = 0;
-					const size_t at = t.pointee.rfind(" addrspace(");
-					if (at != std::string::npos && t.pointee.back() == ')') {
-						t.space = std::atoi(t.pointee.c_str() + at + 11);
-						t.pointee.erase(at);
-					}
-					while (!t.pointee.empty() && t.pointee.back() == ' ')
-						t.pointee.pop_back();
-				}
-				params.push_back(t);
-			}
+			while (!param.empty() && param.back() == ' ')
+				param.pop_back();
+			if (!param.empty())
+				params.push_back(param);
 			param.clear();
 			if (depth < 0)
 				break;
@@ -417,6 +404,30 @@ std::vector<ParameterType> parameterTypes(const std::string &op)
 		if (param.empty() && c == ' ')
 			continue;
 		param += c;
+	}
+	return params;
+}
+
+// The parameters of the function type an entry node's first operand holds
+// ("{ <4 x float> } (i8 addrspace(2)*, i32)* @__main").
+std::vector<ParameterType> parameterTypes(const std::string &op)
+{
+	std::vector<ParameterType> params;
+	for (std::string &text : parameterTexts(op)) {
+		ParameterType t;
+		t.pointee = std::move(text);
+		if (t.pointee.back() == '*') {
+			t.pointee.pop_back();
+			t.space = 0;
+			const size_t at = t.pointee.rfind(" addrspace(");
+			if (at != std::string::npos && t.pointee.back() == ')') {
+				t.space = std::atoi(t.pointee.c_str() + at + 11);
+				t.pointee.erase(at);
+			}
+			while (!t.pointee.empty() && t.pointee.back() == ' ')
+				t.pointee.pop_back();
+		}
+		params.push_back(std::move(t));
 	}
 	return params;
 }
@@ -1250,50 +1261,6 @@ std::string constantOf(const std::string &element, int v)
 	if (element == "float" || element == "half")
 		return v == 0 ? "0.0" : "1.0";
 	return std::to_string(v);
-}
-
-// The parameters' types of the function type an operand holds ("void (i8*, <2 x i32>)* @k").
-std::vector<std::string> parameterTexts(const std::string &op)
-{
-	std::vector<std::string> params;
-	size_t open = std::string::npos;
-	int depth = 0;
-	for (size_t i = 0; i < op.size(); i++) {
-		const char c = op[i];
-		if (c == '{' || c == '<' || c == '[')
-			depth++;
-		else if (c == '}' || c == '>' || c == ']')
-			depth--;
-		else if (c == '(' && depth == 0) {
-			open = i;
-			break;
-		}
-	}
-	if (open == std::string::npos)
-		return params;
-	std::string param;
-	depth = 0;
-	for (size_t i = open + 1; i < op.size(); i++) {
-		const char c = op[i];
-		if (c == '(' || c == '{' || c == '<' || c == '[')
-			depth++;
-		else if (c == ')' || c == '}' || c == '>' || c == ']')
-			depth--;
-		if (depth < 0 || (depth == 0 && c == ',')) {
-			while (!param.empty() && param.back() == ' ')
-				param.pop_back();
-			if (!param.empty())
-				params.push_back(param);
-			param.clear();
-			if (depth < 0)
-				break;
-			continue;
-		}
-		if (param.empty() && c == ' ')
-			continue;
-		param += c;
-	}
-	return params;
 }
 
 // The x (`lane` 0) or y (1) of a value of LLVM type `type` (a vector of i32 or one i32; 0 for y

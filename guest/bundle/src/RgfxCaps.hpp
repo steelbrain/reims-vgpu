@@ -325,8 +325,6 @@ public:
 	bool supportsSampleCount(uint32_t count) const;
 	/// `supportsPrimitiveType:` of the raw `MTLPrimitiveType` `type` (0..9).
 	bool supportsPrimitiveType(uint32_t type) const;
-	/// `supportsTextureWriteRoundingMode:` of `mode` (1 or 2; any other is no).
-	bool supportsWriteRoundingMode(uint32_t mode) const;
 	/// One of the 27 NSUInteger limits.
 	uint64_t limit(RgfxLimit which) const;
 	/// One of the 25 BOOL properties.
@@ -337,8 +335,6 @@ public:
 
 	/// `registryID`.
 	uint64_t registryId() const { return m_info.registry_id; }
-	/// FEATURES_LO's low byte (RGFX_FEATURE_*), as the host wrote it; 0 from an older host.
-	uint8_t featuresLo() const { return m_valid ? m_info.features_lo : 0; }
 	/// Whether the host's GPU is an integrated one (the device info's `integrated`: its Vulkan
 	/// driver reports the device type INTEGRATED_GPU), as the host wrote it; no from an older
 	/// host, which wrote it as zero, and with no caps. Nothing in the bundle reads it: the Metal

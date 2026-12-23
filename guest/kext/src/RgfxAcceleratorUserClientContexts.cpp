@@ -19,6 +19,7 @@
 #include "RgfxSharedTextureNames.hpp"
 #include "RgfxSubmitGate.hpp"
 #include "RgfxSurfaceHold.hpp"
+#include "RgfxUptime.hpp"
 
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
@@ -37,14 +38,6 @@
 // function (rgfxChargeThreadGpu).
 
 namespace {
-// The uptime, in nanoseconds.
-uint64_t rgfxUptimeNs()
-{
-	uint64_t ns = 0;
-	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
-	return ns;
-}
-
 // AppUsage's period: at most one publish a second for each client.
 constexpr uint64_t kRgfxAppUsagePeriodNs = 1000000000;
 

@@ -316,16 +316,6 @@ uint32_t RgfxAccelerator::featureExt() const
 	return readRegister(RGFX_REG_FEATURES_EXT);
 }
 
-UInt64 RgfxAccelerator::sharedTextureRefusals()
-{
-	if (!__atomic_load_n(&gTextureTokens.lock, __ATOMIC_ACQUIRE))
-		return 0;
-	IOLockLock(gTextureTokens.lock);
-	const UInt64 refused = gTextureTokens.table.refusedFull;
-	IOLockUnlock(gTextureTokens.lock);
-	return refused;
-}
-
 void RgfxAccelerator::unnameSharedTexture(UInt64 name)
 {
 	RgfxSharedTextureUnname m = rgfxSharedTextureUnnameMessage(name);

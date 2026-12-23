@@ -16,6 +16,7 @@
  */
 
 #include "RgfxPointerDevice.hpp"
+#include "RgfxUptime.hpp"
 
 #include <IOKit/IOLib.h>
 
@@ -27,13 +28,6 @@ using ScrollDispatch = void (*)(IOService *, AbsoluteTime, int32_t, int32_t, int
 bool isEventService(const IORegistryEntry *entry)
 {
 	return entry->metaCast("IOHIDEventService") != nullptr;
-}
-
-uint64_t nowNs()
-{
-	uint64_t ns = 0;
-	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
-	return ns;
 }
 
 // Puts the 32-bit number `value` in `in` at `name`.
@@ -135,7 +129,7 @@ bool RgfxPointerDevice::glide(const RgfxScrolled &scrolled)
 {
 	if (!eventService())
 		return false;
-	const uint64_t now = nowNs();
+	const uint64_t now = rgfxUptimeNs();
 	const int32_t speed = scrollSpeed();
 	glideUp.add(paceUp.distance(scrolled.notchesUp, now, speed), now);
 	glideRight.add(paceRight.distance(scrolled.notchesRight, now, speed), now);
@@ -145,7 +139,7 @@ bool RgfxPointerDevice::glide(const RgfxScrolled &scrolled)
 
 void RgfxPointerDevice::stepGlide()
 {
-	const uint64_t now = nowNs();
+	const uint64_t now = rgfxUptimeNs();
 	const int32_t up = glideUp.step(now), right = glideRight.step(now);
 	if (up || right)
 		dispatchScroll(rgfxScrollDispatch(up, right, 10), kRgfxScrollUnaccelerated);
@@ -182,7 +176,7 @@ void RgfxPointerDevice::gesture(const RgfxScrolled &scrolled)
 		return;
 	}
 	// Its distances are the speed the fingers lifted at.
-	const uint64_t now = nowNs();
+	const uint64_t now = rgfxUptimeNs();
 	momentumTold = ends;
 	coasting.start(scrolled.fineUp, scrolled.fineRight, now - kRgfxCoastLeadNs);
 	if (coasting.active())

@@ -202,14 +202,6 @@ bool RgfxCaps::supportsPrimitiveType(uint32_t type) const
 	return m_info.primitive_types[type] != 0;
 }
 
-bool RgfxCaps::supportsWriteRoundingMode(uint32_t mode) const
-{
-	// The blob carries modes 1 and 2 at indices 0 and 1.
-	if (mode == 1 || mode == 2)
-		return m_info.write_rounding_modes[mode - 1] != 0;
-	return false;
-}
-
 uint64_t RgfxCaps::limit(RgfxLimit which) const
 {
 	if (which < 0 || which >= kRgfxLimitCount)

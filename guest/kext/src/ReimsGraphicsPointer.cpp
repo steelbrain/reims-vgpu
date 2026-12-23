@@ -41,6 +41,7 @@
 
 #include "ReimsGraphics.hpp"
 #include "RgfxTrace.hpp"
+#include "RgfxUptime.hpp"
 
 #include <IOKit/IOLib.h>
 #include <IOKit/hidsystem/IOHIDSystem.h>
@@ -96,14 +97,7 @@ IOReturn postMove(RgfxPointerMove move, int32_t x, int32_t y)
 	return rgfxHidPostEvent(hid, &event, nullptr, nullptr, nullptr, nullptr, nullptr);
 }
 
-uint64_t nowNs()
-{
-	uint64_t ns = 0;
-	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
-	return ns;
-}
-
-// `call` made at `ns` of nowNs's clock, or at once where that is past.
+// `call` made at the uptime `ns`, or at once where that is past.
 void callAt(thread_call_t call, uint64_t ns)
 {
 	uint64_t deadline = 0;
@@ -191,7 +185,7 @@ void ReimsGraphics::pointerOver(const volatile UInt8 *payload, UInt32 size)
 	pointerAt = at;
 #if defined(__arm64e__)
 	pointerTold++;
-	pointerToldAt = nowNs();
+	pointerToldAt = rgfxUptimeNs();
 #endif
 	IOSimpleLockUnlock(interruptLock);
 	thread_call_enter(pointerCall);
@@ -267,7 +261,7 @@ void ReimsGraphics::pointerLook(const volatile UInt8 *payload, UInt32 size)
 			IOLog("ReimsGraphics: a POINTER_LOOK of %u bytes looks at nothing\n", size);
 		return;
 	}
-	const uint64_t now = nowNs();
+	const uint64_t now = rgfxUptimeNs();
 	IOSimpleLockLock(hiddenLock);
 	const bool start = rgfxHiddenWatchLook(&hiddenWatch, now);
 	IOSimpleLockUnlock(hiddenLock);
@@ -301,7 +295,7 @@ void ReimsGraphics::lookAtHiddenCursor(thread_call_param_t self, thread_call_par
 		IOSimpleLockUnlock(me->hiddenLock);
 	}
 	releaseDisplays(fbs, n);
-	const uint64_t now = nowNs();
+	const uint64_t now = rgfxUptimeNs();
 	IOSimpleLockLock(me->hiddenLock);
 	const bool again = rgfxHiddenWatchAgain(&me->hiddenWatch, now);
 	IOSimpleLockUnlock(me->hiddenLock);
@@ -350,7 +344,7 @@ void ReimsGraphics::movePointer(thread_call_param_t self, thread_call_param_t)
 			modes[display] = {width, height, fbs[i]->displayScale};
 	}
 	releaseDisplays(fbs, n);
-	const uint64_t now = nowNs();
+	const uint64_t now = rgfxUptimeNs();
 	int32_t gx = 0, gy = 0;
 	IOSimpleLockLock(me->interruptLock);
 	const RgfxPointerAt at = me->pointerAt;
@@ -418,7 +412,7 @@ void ReimsGraphics::landingWaited(thread_call_param_t self, thread_call_param_t)
 	}
 	releaseDisplays(fbs, n);
 	IOSimpleLockLock(me->interruptLock);
-	const RgfxCrossingStep step = rgfxCrossingWaited(me->places, &me->crossing, nowNs(), shown);
+	const RgfxCrossingStep step = rgfxCrossingWaited(me->places, &me->crossing, rgfxUptimeNs(), shown);
 	const bool waiting = me->crossing.waiting;
 	const uint64_t deadline = rgfxCrossingDeadline(me->crossing);
 	IOSimpleLockUnlock(me->interruptLock);
@@ -455,7 +449,7 @@ void ReimsGraphics::cursorLanded(UInt32 display, int32_t x, int32_t y)
 	IOSimpleLockLock(interruptLock);
 	const int32_t gx = crossing.gx, gy = crossing.gy;
 	const RgfxCrossingStep step =
-	    rgfxCrossingLanded(&places, &crossing, display, x, y, nowNs(), &confirmed);
+	    rgfxCrossingLanded(&places, &crossing, display, x, y, rgfxUptimeNs(), &confirmed);
 	const RgfxGlobalRect rect =
 	    display < RGFX_DISPLAYS_MAX ? places.at[display].rect : RgfxGlobalRect{};
 	const RgfxPlaceState state =

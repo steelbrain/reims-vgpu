@@ -28,7 +28,7 @@
  * host posts its command buffers' completions on, and a reader over it; the device's
  * ringless reader takes the replies the kext hands back from the control ring (deliver).
  *
- * DRIVEN BY THE COMPLETION THREAD. The read is `pump()` (alias `drainReplies()`). The
+ * DRIVEN BY THE COMPLETION THREAD. The read is `pump()`. The
  * process's completion thread (RgfxCompletionThread) drives each queue's reader: it
  * pumps, arms the ring (armAndCheck: `armed` set, so the host raises the vector for its
  * next completion) and sleeps in the kext until the vector shows a record for it. While
@@ -171,9 +171,6 @@ public:
 	/// malformed message size (a broken ring). Once stopped (stop), it reads nothing and fails
 	/// every completion expected, returning how many.
 	uint32_t pump();
-
-	/// Alias for pump() (the device's boot-thread name).
-	uint32_t drainReplies() { return pump(); }
 
 	/// Arms the ring (its `armed` set to 1, so the host raises the vector with its next
 	/// completion), then, after a full fence, whether the host published records this has

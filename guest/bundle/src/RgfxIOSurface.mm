@@ -1473,26 +1473,6 @@ std::shared_ptr<RgfxSurfaceShadow> shadowFor(IOSurfaceRef surface, RgfxRegion *r
 	return shadow;
 }
 
-/// The wire shape of `d`, as RgfxTexture maps a descriptor.
-RgfxTextureDescriptor wireDescriptor(MTLTextureDescriptor *d)
-{
-	RgfxTextureDescriptor out = {};
-	out.pixel_format = static_cast<uint32_t>(d.pixelFormat);
-	out.texture_type = static_cast<uint32_t>(d.textureType);
-	out.width = static_cast<uint32_t>(d.width);
-	out.height = static_cast<uint32_t>(d.height);
-	out.depth = static_cast<uint32_t>(d.depth);
-	out.mipmap_level_count = static_cast<uint32_t>(d.mipmapLevelCount);
-	out.array_length = static_cast<uint32_t>(d.arrayLength);
-	out.sample_count = static_cast<uint32_t>(d.sampleCount);
-	out.usage = static_cast<uint32_t>(d.usage);
-	out.options = static_cast<uint32_t>(d.resourceOptions);
-	MTLTextureSwizzleChannels sw = d.swizzle;
-	out.swizzle = static_cast<uint32_t>(sw.red) | (static_cast<uint32_t>(sw.green) << 8) |
-	              (static_cast<uint32_t>(sw.blue) << 16) | (static_cast<uint32_t>(sw.alpha) << 24);
-	return out;
-}
-
 /// An IOSurface lock of `options` of a cached view's surface, held for its scope, around the
 /// texture's own CPU access: the kext's control function brings the GPU's writes from the
 /// device cache into the pages, and a read-write lock moves the surface's CPU generation. Nothing
@@ -1841,7 +1821,7 @@ void rgfxIOSurfaceNoteSurfaceSeeds(bool on)
 	}
 	// The guest sees the shape it asked for; the host's texture lies over the Shared
 	// buffer of its view, so it is Shared.
-	RgfxTextureDescriptor desc = wireDescriptor(descriptor);
+	RgfxTextureDescriptor desc = rgfxTextureDescriptorFromMTL(descriptor);
 	RgfxTextureDescriptor hostDesc = desc;
 	hostDesc.options = (hostDesc.options & ~static_cast<uint32_t>(MTLResourceStorageModeMask)) |
 	                   static_cast<uint32_t>(MTLResourceStorageModeShared);

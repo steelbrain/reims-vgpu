@@ -10,7 +10,7 @@
  * (physicalSizeForLayer:, both coordinate maps) are the host's, asked each call
  * (RGFX_CMD_RATE_MAP_QUERY). A map the host refuses, or whose create is not answered, is nil, as
  * Metal answers a map it cannot make; and so is every map where the host makes none
- * (RgfxSerializer::carriesRateMaps).
+ * (RgfxSerializer::setCarriesRateMaps).
  *
  * copyParameterDataToBuffer:offset: writes the map's parameter data, the bytes a shader's
  * rasterization_rate_map_decoder reads, where the buffer's contents lie, as Metal's CPU copy

@@ -36,6 +36,7 @@
 #include "RgfxAirArguments.hpp"
 #include "RgfxFunctionConstants.hpp"
 #include "RgfxLibraryStream.hpp"
+#include "RgfxLittleEndian.hpp"
 #include "RgfxMetallibWriter.hpp"
 #include "RgfxRegion.hpp"
 #include "RgfxSerializer.hpp"
@@ -62,27 +63,6 @@ struct MetallibFunction {
 	bool exported = false; // a dynamic library's exported function: TYPE 3 (metallibStage)
 };
 
-uint16_t rd16(const uint8_t *p)
-{
-	uint16_t v;
-	std::memcpy(&v, p, sizeof(v));
-	return v;
-}
-
-uint32_t rd32(const uint8_t *p)
-{
-	uint32_t v;
-	std::memcpy(&v, p, sizeof(v));
-	return v;
-}
-
-uint64_t rd64(const uint8_t *p)
-{
-	uint64_t v;
-	std::memcpy(&v, p, sizeof(v));
-	return v;
-}
-
 // Reads the tags of a tag list from `q` up to ENDT or `end`, each to `tag`; false where one runs
 // past `end`.
 template <typename Tag>
@@ -91,7 +71,7 @@ static bool readTags(const uint8_t *p, uint64_t q, uint64_t end, Tag tag)
 	while (end - q >= 4 && std::memcmp(p + q, "ENDT", 4) != 0) {
 		if (end - q < 6)
 			return false;
-		const uint16_t size = rd16(p + q + 4);
+		const uint16_t size = rgfxRead16(p + q + 4);
 		if (size > end - q - 6)
 			return false;
 		tag(p + q, p + q + 6, size);
@@ -107,7 +87,7 @@ bool rgfxReadMetallibLinkage(const uint8_t *p, size_t n, RgfxMetallibLinkage &ou
 	out = {};
 	if (p == nullptr || n < 0x28 || std::memcmp(p, "MTLB", 4) != 0)
 		return false;
-	const uint64_t list = rd64(p + 0x18), listSize = rd64(p + 0x20);
+	const uint64_t list = rgfxRead64(p + 0x18), listSize = rgfxRead64(p + 0x20);
 	if (list > n || n - list < 4 || listSize > n - list - 4)
 		return false;
 	uint64_t region = 0, regionSize = 0;
@@ -115,8 +95,8 @@ bool rgfxReadMetallibLinkage(const uint8_t *p, size_t n, RgfxMetallibLinkage &ou
 	if (!readTags(p, list + 4 + listSize, n, [&](const uint8_t *name, const uint8_t *data,
 	                                               uint16_t size) {
 		    if (std::memcmp(name, "HDYN", 4) == 0 && size == 16) {
-			    region = rd64(data);
-			    regionSize = rd64(data + 8);
+			    region = rgfxRead64(data);
+			    regionSize = rgfxRead64(data + 8);
 			    haveRegion = true;
 		    }
 	    }))
@@ -197,15 +177,15 @@ bool readMetallibFunctions(const uint8_t *p, size_t n, std::vector<MetallibFunct
 	out.clear();
 	if (p == nullptr || n < 0x28 || std::memcmp(p, "MTLB", 4) != 0)
 		return false;
-	uint64_t q = rd64(p + 0x18);
+	uint64_t q = rgfxRead64(p + 0x18);
 	if (q > n || n - q < 4)
 		return false;
-	uint32_t count = rd32(p + q);
+	uint32_t count = rgfxRead32(p + q);
 	q += 4;
 	for (uint32_t i = 0; i < count; i++) {
 		if (n - q < 4)
 			return false;
-		uint32_t group = rd32(p + q);
+		uint32_t group = rgfxRead32(p + q);
 		if (group < 4 || group > n - q)
 			return false;
 		const uint64_t end = q + group;
@@ -217,7 +197,7 @@ bool readMetallibFunctions(const uint8_t *p, size_t n, std::vector<MetallibFunct
 				break;
 			if (end - t < 6)
 				return false;
-			uint16_t size = rd16(p + t + 4);
+			uint16_t size = rgfxRead16(p + t + 4);
 			const uint8_t *data = p + t + 6;
 			if (size > end - t - 6)
 				return false;
@@ -231,7 +211,7 @@ bool readMetallibFunctions(const uint8_t *p, size_t n, std::vector<MetallibFunct
 				std::memcpy(f.hash, data, sizeof(f.hash));
 				f.hasHash = true;
 			} else if (std::memcmp(p + t, "OFFT", 4) == 0 && size >= 8) {
-				f.publicOffset = rd64(data);
+				f.publicOffset = rgfxRead64(data);
 				f.haveOffsets = true;
 			} else if (std::memcmp(p + t, "TESS", 4) == 0 && size >= 1) {
 				f.tess = data[0];

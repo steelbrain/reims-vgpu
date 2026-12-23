@@ -3,6 +3,7 @@
  */
 
 #include "RgfxFunctionConstants.hpp"
+#include "RgfxLittleEndian.hpp"
 
 #include <cstring>
 
@@ -35,27 +36,6 @@ const Family *familyOf(uint32_t type, uint32_t *lanes)
 	return nullptr;
 }
 
-uint16_t rd16(const uint8_t *p)
-{
-	uint16_t v;
-	std::memcpy(&v, p, sizeof(v));
-	return v;
-}
-
-uint32_t rd32(const uint8_t *p)
-{
-	uint32_t v;
-	std::memcpy(&v, p, sizeof(v));
-	return v;
-}
-
-uint64_t rd64(const uint8_t *p)
-{
-	uint64_t v;
-	std::memcpy(&v, p, sizeof(v));
-	return v;
-}
-
 // A .metallib header's public metadata section: its offset and size (at 0x28 and 0x30).
 constexpr size_t kPublicMetadataOffset = 0x28;
 constexpr size_t kPublicMetadataSize = 0x30;
@@ -67,7 +47,7 @@ bool readCnst(const uint8_t *p, size_t n, std::vector<RgfxConstantDecl> &out)
 {
 	if (n < 2)
 		return false;
-	uint16_t count = rd16(p);
+	uint16_t count = rgfxRead16(p);
 	size_t at = 2;
 	for (uint16_t i = 0; i < count; i++) {
 		const void *nul = at < n ? std::memchr(p + at, 0, n - at) : nullptr;
@@ -80,7 +60,7 @@ bool readCnst(const uint8_t *p, size_t n, std::vector<RgfxConstantDecl> &out)
 		if (n - at < 4)
 			return false;
 		d.type = p[at];
-		d.index = rd16(p + at + 1);
+		d.index = rgfxRead16(p + at + 1);
 		d.required = p[at + 3] != 0;
 		at += 4;
 		out.push_back(std::move(d));
@@ -191,8 +171,8 @@ bool readPublicEntry(const uint8_t *bytes, size_t length, uint64_t offset, Tag t
 {
 	if (bytes == nullptr || length < kPublicMetadataSize + 8)
 		return false;
-	const uint64_t section = rd64(bytes + kPublicMetadataOffset);
-	const uint64_t sectionSize = rd64(bytes + kPublicMetadataSize);
+	const uint64_t section = rgfxRead64(bytes + kPublicMetadataOffset);
+	const uint64_t sectionSize = rgfxRead64(bytes + kPublicMetadataSize);
 	if (section > length || sectionSize > length - section || offset > sectionSize ||
 	    sectionSize - offset < 4)
 		return false;
@@ -202,7 +182,7 @@ bool readPublicEntry(const uint8_t *bytes, size_t length, uint64_t offset, Tag t
 	// the same functions), so the tags are read up to the 4 bytes past it.
 	const uint8_t *entry = bytes + section + offset;
 	const uint64_t room = sectionSize - offset;
-	const uint32_t size = rd32(entry);
+	const uint32_t size = rgfxRead32(entry);
 	if (size < 4 || size > room)
 		return false;
 	const size_t end = static_cast<size_t>(size + 4 <= room ? size + 4 : size);
@@ -212,7 +192,7 @@ bool readPublicEntry(const uint8_t *bytes, size_t length, uint64_t offset, Tag t
 			return true;
 		if (end - at < 6)
 			return false;
-		const uint16_t tagSize = rd16(entry + at + 4);
+		const uint16_t tagSize = rgfxRead16(entry + at + 4);
 		if (tagSize > end - at - 6)
 			return false;
 		if (!tag(entry + at, entry + at + 6, tagSize))
@@ -227,7 +207,7 @@ bool readVatt(const uint8_t *p, size_t n, std::vector<RgfxStageAttributeDecl> &o
 {
 	if (n < 2)
 		return false;
-	const uint16_t count = rd16(p);
+	const uint16_t count = rgfxRead16(p);
 	size_t at = 2;
 	for (uint16_t i = 0; i < count; i++) {
 		const void *nul = at < n ? std::memchr(p + at, 0, n - at) : nullptr;
@@ -239,7 +219,7 @@ bool readVatt(const uint8_t *p, size_t n, std::vector<RgfxStageAttributeDecl> &o
 		at += nameLen + 1;
 		if (n - at < 2)
 			return false;
-		const uint16_t v = rd16(p + at);
+		const uint16_t v = rgfxRead16(p + at);
 		a.index = v & 0x1fffu;
 		a.active = (v & 0x8000u) != 0;
 		a.patchControlPoint = (v & 0x4000u) != 0;
@@ -253,9 +233,9 @@ bool readVatt(const uint8_t *p, size_t n, std::vector<RgfxStageAttributeDecl> &o
 // Reads one `VATY` tag's types (rgfxReadStageAttributes).
 bool readVaty(const uint8_t *p, size_t n, std::vector<uint32_t> &out)
 {
-	if (n < 2 || n - 2 < rd16(p))
+	if (n < 2 || n - 2 < rgfxRead16(p))
 		return false;
-	out.assign(p + 2, p + 2 + rd16(p));
+	out.assign(p + 2, p + 2 + rgfxRead16(p));
 	return true;
 }
 

@@ -1642,9 +1642,21 @@ void RgfxSerializer::setLibraryKey(RgfxObjId obj_id, const uint8_t *key)
 	m_libraryKeys[obj_id] = k;
 }
 
-void RgfxSerializer::postPipeline(uint32_t type, const uint8_t *message, uint32_t size,
-                                  RgfxCreated &out, RgfxPipelinePost *post)
+void RgfxSerializer::postPipeline(uint32_t type, const void *head, uint32_t head_n,
+                                  const std::vector<uint8_t> &tail, RgfxCreated &out,
+                                  RgfxPipelinePost *post)
 {
+	const uint64_t total = roundUp8(head_n + tail.size());
+	if (total > m_control.dataSize() || total > UINT32_MAX) {
+		out.posted = false;
+		return;
+	}
+	std::vector<uint8_t> built(static_cast<size_t>(total), 0);
+	std::memcpy(built.data(), head, head_n);
+	if (!tail.empty())
+		std::memcpy(built.data() + head_n, tail.data(), tail.size());
+	const uint8_t *message = built.data();
+	const uint32_t size = static_cast<uint32_t>(total);
 	if (post != nullptr && post->known != nullptr && m_control.defers()) {
 		post->key = RgfxKnownPipelines::keyOf(type, message, size);
 		post->keyed = true;
@@ -1748,17 +1760,7 @@ RgfxCreated RgfxSerializer::createRenderPipeline(const RgfxRenderPipelineParams 
 	msg.max_vertex_call_stack_depth = p.max_vertex_call_stack_depth;
 	msg.max_fragment_call_stack_depth = p.max_fragment_call_stack_depth;
 
-	uint64_t total = roundUp8(head + tail.size());
-	if (total > m_control.dataSize() || total > UINT32_MAX) {
-		out.posted = false;
-		return out;
-	}
-	std::vector<uint8_t> buf(static_cast<size_t>(total), 0);
-	std::memcpy(buf.data(), &msg, sizeof(msg));
-	if (!tail.empty())
-		std::memcpy(buf.data() + head, tail.data(), tail.size());
-	postPipeline(RGFX_CMD_RENDER_PIPELINE_CREATE, buf.data(),
-	             static_cast<uint32_t>(total), out, post);
+	postPipeline(RGFX_CMD_RENDER_PIPELINE_CREATE, &msg, head, tail, out, post);
 	return out;
 }
 
@@ -1828,17 +1830,7 @@ RgfxCreated RgfxSerializer::createMeshRenderPipeline(const RgfxMeshRenderPipelin
 		msg.required_threads_per_mesh_threadgroup[i] = p.required_threads_per_mesh_threadgroup[i];
 	}
 
-	uint64_t total = roundUp8(head + tail.size());
-	if (total > m_control.dataSize() || total > UINT32_MAX) {
-		out.posted = false;
-		return out;
-	}
-	std::vector<uint8_t> buf(static_cast<size_t>(total), 0);
-	std::memcpy(buf.data(), &msg, sizeof(msg));
-	if (!tail.empty())
-		std::memcpy(buf.data() + head, tail.data(), tail.size());
-	postPipeline(RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, buf.data(),
-	             static_cast<uint32_t>(total), out, nullptr);
+	postPipeline(RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, &msg, head, tail, out, nullptr);
 	return out;
 }
 
@@ -1893,17 +1885,7 @@ RgfxCreated RgfxSerializer::createComputePipeline(const RgfxComputePipelineParam
 		msg.library_count = p.library_count;
 	}
 
-	uint64_t total = roundUp8(head + tail.size());
-	if (total > m_control.dataSize() || total > UINT32_MAX) {
-		out.posted = false;
-		return out;
-	}
-	std::vector<uint8_t> buf(static_cast<size_t>(total), 0);
-	std::memcpy(buf.data(), &msg, sizeof(msg));
-	if (!tail.empty())
-		std::memcpy(buf.data() + head, tail.data(), tail.size());
-	postPipeline(RGFX_CMD_COMPUTE_PIPELINE_CREATE, buf.data(),
-	             static_cast<uint32_t>(total), out, post);
+	postPipeline(RGFX_CMD_COMPUTE_PIPELINE_CREATE, &msg, head, tail, out, post);
 	return out;
 }
 

@@ -933,8 +933,6 @@ void test_caps()
 	CHECK(!caps.supportsSampleCount(3)); // not a power the blob holds
 	CHECK(caps.supportsPrimitiveType(3));
 	CHECK(!caps.supportsPrimitiveType(0));
-	CHECK(caps.supportsWriteRoundingMode(2));
-	CHECK(!caps.supportsWriteRoundingMode(1));
 	CHECK(caps.limit(kRgfxLimitDeviceLinearTextureAlignmentBytes) == 64);
 	// The IOSurface alignments the device answers, at their places between the linear ones.
 	CHECK(caps.limit(kRgfxLimitIOSurfaceReadOnlyTextureAlignmentBytes) == 32);

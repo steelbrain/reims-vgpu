@@ -29,6 +29,7 @@
 #include "RgfxSurfaceLimits.hpp"
 #include "RgfxSurfaceRows.hpp"
 #include "RgfxTrace.hpp"
+#include "RgfxUptime.hpp"
 #include "RgfxVideoCodecs.hpp"
 
 #define super IOAccelerator
@@ -317,15 +318,6 @@ GpuStats gpuStats = {nullptr, nullptr, false, false, 0, 0};
 // The statistics' period: 1 s.
 constexpr uint32_t kGpuStatsMs = 1000;
 
-// The uptime in nanoseconds, through mach_absolute_time, which the kext imports already
-// (ReimsGraphicsPointer.cpp).
-uint64_t uptimeNs()
-{
-	uint64_t ns = 0;
-	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
-	return ns;
-}
-
 // Under gpuStats.lock.
 void armGpuStats()
 {
@@ -345,7 +337,7 @@ void tickGpuStats(thread_call_param_t accelerator, thread_call_param_t)
 	}
 	gpuStats.running = true;
 	IOLockUnlock(gpuStats.lock);
-	const uint64_t now = uptimeNs();
+	const uint64_t now = rgfxUptimeNs();
 	const uint64_t busy = static_cast<uint64_t>(OSAddAtomic64(0, &gpuBusyNs));
 	const uint32_t share = gpuStats.lastTickNs == 0
 	                           ? 0
@@ -874,12 +866,19 @@ IOReturn RgfxAccelerator::newUserClient(task_t owningTask, void *securityID, UIn
 		return kIOReturnUnsupported;
 	}
 
-	RgfxAcceleratorUserClient *client = OSTypeAlloc(RgfxAcceleratorUserClient);
+	return openClient(OSTypeAlloc(RgfxAcceleratorUserClient), owningTask, securityID, type, properties,
+	                  kIOReturnBadArgument, handler);
+}
+
+IOReturn RgfxAccelerator::openClient(IOUserClient *client, task_t owningTask, void *securityID,
+                                     UInt32 type, OSDictionary *properties, IOReturn refused,
+                                     IOUserClient **handler)
+{
 	if (!client)
 		return kIOReturnNoMemory;
 	if (!client->initWithTask(owningTask, securityID, type, properties)) {
 		client->release();
-		return kIOReturnBadArgument;
+		return refused;
 	}
 	if (!client->attach(this)) {
 		client->release();
@@ -898,24 +897,8 @@ IOReturn RgfxAccelerator::newUserClient(task_t owningTask, void *securityID, UIn
 IOReturn RgfxAccelerator::newDisplayPipe(task_t owningTask, void *securityID, UInt32 type,
                                          OSDictionary *properties, IOUserClient **handler)
 {
-	RgfxDisplayPipeUserClient *client = OSTypeAlloc(RgfxDisplayPipeUserClient);
-	if (!client)
-		return kIOReturnNoMemory;
-	if (!client->initWithTask(owningTask, securityID, type, properties)) {
-		client->release();
-		return kIOReturnBadArgument;
-	}
-	if (!client->attach(this)) {
-		client->release();
-		return kIOReturnInternalError;
-	}
-	if (!client->start(this)) {
-		client->detach(this);
-		client->release();
-		return kIOReturnInternalError;
-	}
-	*handler = client;
-	return kIOReturnSuccess;
+	return openClient(OSTypeAlloc(RgfxDisplayPipeUserClient), owningTask, securityID, type, properties,
+	                  kIOReturnBadArgument, handler);
 }
 
 // A GL window's drawable or surface (RgfxGLUserClients.hpp).
@@ -927,23 +910,8 @@ IOReturn RgfxAccelerator::newGLClient(task_t owningTask, void *securityID, UInt3
 		client = OSTypeAlloc(RgfxGLDrawableUserClient);
 	else
 		client = OSTypeAlloc(RgfxGLSurfaceUserClient);
-	if (!client)
-		return kIOReturnNoMemory;
-	if (!client->initWithTask(owningTask, securityID, type, properties)) {
-		client->release();
-		return kIOReturnNoResources;
-	}
-	if (!client->attach(this)) {
-		client->release();
-		return kIOReturnInternalError;
-	}
-	if (!client->start(this)) {
-		client->detach(this);
-		client->release();
-		return kIOReturnInternalError;
-	}
-	*handler = client;
-	return kIOReturnSuccess;
+	return openClient(client, owningTask, securityID, type, properties, kIOReturnNoResources,
+	                  handler);
 }
 
 // MARK: - Reached from the user client

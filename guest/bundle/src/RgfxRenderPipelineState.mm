@@ -10,6 +10,8 @@
 #import <objc/message.h>
 
 #include <cstring>
+#include <initializer_list>
+#include <utility>
 #include <vector>
 
 #import "RgfxFunction.h"
@@ -227,6 +229,33 @@ MTLLinkedFunctions *stageLinkedFunctions(id descriptor, SEL getter)
 	return [descriptor valueForKey:NSStringFromSelector(getter)];
 }
 
+// Collects the linked functions of each stage of `descriptor` into the stage's list. The refusal
+// where one is of another device's library, which names no library the host holds, or is not
+// specialised, else nil.
+NSError *collectLinked(id descriptor, id<MTLDevice> device,
+                       std::initializer_list<std::pair<SEL, RgfxLinkedFunctionList *>> stages)
+{
+	for (const auto &[getter, list] : stages) {
+		id<MTLFunction> foreign =
+		    RgfxCollectLinkedFunctions(stageLinkedFunctions(descriptor, getter), *list);
+		if (foreign == nil)
+			continue;
+		NSString *msg = [NSString
+		    stringWithFormat:@"render pipeline: linked function %@ (%@) is not from a library of this device",
+		                     foreign.name, NSStringFromClass([(id)foreign class])];
+		static char site;
+		if (rgfxLogFirst(&site, stages.size()))
+			rgfxLogLine(@"RGFX: %@", msg);
+		return RgfxMakeError(RgfxMetalErrorInvalidDescriptor, msg);
+	}
+	for (const auto &stage : stages) {
+		if (NSError *unspecialised =
+		        RgfxUnspecialisedLinkedError(stageLinkedFunctions(descriptor, stage.first), device))
+			return unspecialised;
+	}
+	return nil;
+}
+
 // The private state of `d` that Apple's OpenGL renderer sets (RgfxRenderPipelinePrivateState),
 // each property Metal's default where the descriptor does not answer it: a sample mask of all
 // ones, a coverage of 1, logic operation 0 and the flags off.
@@ -352,32 +381,14 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 		return nil;
 	}
 
-	// Each stage's linked functions; one another device's library made names no library the
-	// host holds, so the create is refused rather than sent.
 	RgfxLinkedFunctionList vertexLinked, fragmentLinked;
-	id<MTLFunction> foreignLinked = RgfxCollectLinkedFunctions(
-	    stageLinkedFunctions(descriptor, @selector(vertexLinkedFunctions)), vertexLinked);
-	if (foreignLinked == nil)
-		foreignLinked = RgfxCollectLinkedFunctions(
-		    stageLinkedFunctions(descriptor, @selector(fragmentLinkedFunctions)), fragmentLinked);
-	if (foreignLinked != nil) {
-		NSString *msg = [NSString
-		    stringWithFormat:@"render pipeline: linked function %@ (%@) is not from a library of this device",
-		                     foreignLinked.name, NSStringFromClass([(id)foreignLinked class])];
-		static char site;
-		if (rgfxLogFirst(&site))
-			rgfxLogLine(@"RGFX: %@", msg);
+	NSError *linkedRefusal = collectLinked(descriptor, device,
+	                                       {{@selector(vertexLinkedFunctions), &vertexLinked},
+	                                        {@selector(fragmentLinkedFunctions), &fragmentLinked}});
+	if (linkedRefusal != nil) {
 		if (error)
-			*error = RgfxMakeError(RgfxMetalErrorInvalidDescriptor, msg);
+			*error = linkedRefusal;
 		return nil;
-	}
-	for (SEL stage : { @selector(vertexLinkedFunctions), @selector(fragmentLinkedFunctions) }) {
-		if (NSError *unspecialised =
-		        RgfxUnspecialisedLinkedError(stageLinkedFunctions(descriptor, stage), device)) {
-			if (error)
-				*error = unspecialised;
-			return nil;
-		}
 	}
 	p.vertex_linked = vertexLinked.refs.empty() ? nullptr : vertexLinked.refs.data();
 	p.vertex_linked_count = static_cast<uint32_t>(vertexLinked.refs.size());
@@ -592,33 +603,14 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 	}
 
 	RgfxLinkedFunctionList objectLinked, meshLinked, fragmentLinked;
-	id<MTLFunction> foreignLinked = RgfxCollectLinkedFunctions(
-	    stageLinkedFunctions(descriptor, @selector(objectLinkedFunctions)), objectLinked);
-	if (foreignLinked == nil)
-		foreignLinked = RgfxCollectLinkedFunctions(
-		    stageLinkedFunctions(descriptor, @selector(meshLinkedFunctions)), meshLinked);
-	if (foreignLinked == nil)
-		foreignLinked = RgfxCollectLinkedFunctions(
-		    stageLinkedFunctions(descriptor, @selector(fragmentLinkedFunctions)), fragmentLinked);
-	if (foreignLinked != nil) {
-		NSString *msg = [NSString
-		    stringWithFormat:@"render pipeline: linked function %@ (%@) is not from a library of this device",
-		                     foreignLinked.name, NSStringFromClass([(id)foreignLinked class])];
-		static char site;
-		if (rgfxLogFirst(&site))
-			rgfxLogLine(@"RGFX: %@", msg);
+	NSError *linkedRefusal = collectLinked(descriptor, device,
+	                                       {{@selector(objectLinkedFunctions), &objectLinked},
+	                                        {@selector(meshLinkedFunctions), &meshLinked},
+	                                        {@selector(fragmentLinkedFunctions), &fragmentLinked}});
+	if (linkedRefusal != nil) {
 		if (error)
-			*error = RgfxMakeError(RgfxMetalErrorInvalidDescriptor, msg);
+			*error = linkedRefusal;
 		return nil;
-	}
-	for (SEL stage : { @selector(objectLinkedFunctions), @selector(meshLinkedFunctions),
-	                   @selector(fragmentLinkedFunctions) }) {
-		if (NSError *unspecialised =
-		        RgfxUnspecialisedLinkedError(stageLinkedFunctions(descriptor, stage), device)) {
-			if (error)
-				*error = unspecialised;
-			return nil;
-		}
 	}
 	p.object_linked = objectLinked.refs.empty() ? nullptr : objectLinked.refs.data();
 	p.object_linked_count = static_cast<uint32_t>(objectLinked.refs.size());
