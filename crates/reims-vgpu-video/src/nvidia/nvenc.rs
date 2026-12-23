@@ -17,7 +17,7 @@ use std::mem::MaybeUninit;
 use std::sync::{Arc, OnceLock};
 
 use crate::nvidia::cuda::Gpu;
-use crate::nvidia::dl::Library;
+use crate::nvidia::dl::{self, Library};
 use crate::nvidia::error::Error;
 use crate::nvidia::external::ImportedBuffer;
 use crate::nvidia::wait;
@@ -59,9 +59,9 @@ impl Nvenc {
 
     fn load() -> Result<Self, Error> {
         #[cfg(target_os = "linux")]
-        let library = Library::open(c"libnvidia-encode.so.1")?;
+        let library = dl::open(c"libnvidia-encode.so.1")?;
         #[cfg(windows)]
-        let library = Library::open(c"nvEncodeAPI64.dll")?;
+        let library = dl::open(c"nvEncodeAPI64.dll")?;
         let entry_points = NvencEntryPoints::load(&library)?;
         let mut version = 0u32;
         // SAFETY: the pointer is to a live u32.

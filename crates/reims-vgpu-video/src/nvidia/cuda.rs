@@ -20,7 +20,7 @@ use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use crate::nvidia::dl::Library;
+use crate::nvidia::dl::{self, Library};
 use crate::nvidia::error::Error;
 use ffi::{
     CUcontext, CUdevice, CUresult, CudaExternalMemory, CudaFunctions, CudaLuid, CudaRegistration,
@@ -50,9 +50,9 @@ impl Cuda {
 
     fn load() -> Result<Self, Error> {
         #[cfg(target_os = "linux")]
-        let library = Library::open(c"libcuda.so.1")?;
+        let library = dl::open(c"libcuda.so.1")?;
         #[cfg(windows)]
-        let library = Library::open(c"nvcuda.dll")?;
+        let library = dl::open(c"nvcuda.dll")?;
         let f = CudaFunctions::load(&library)?;
         let registration = CudaRegistration::load(&library)
             .inspect_err(|e| log::info!("{e}: zero copy into guest memory is off"))
@@ -71,7 +71,7 @@ impl Cuda {
         };
         // SAFETY: cuInit takes flags, which must be 0.
         let init = unsafe { (cuda.f.cuInit)(0) };
-        // As after the library's load (`Library::open`): what cuInit registered runs after the
+        // As after the library's load (`dl::open`): what cuInit registered runs after the
         // host's exit gate's handler.
         super::wait::arm_exit();
         cuda.check("cuInit", init)?;

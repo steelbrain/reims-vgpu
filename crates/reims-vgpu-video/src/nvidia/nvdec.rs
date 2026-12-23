@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 
 use crate::core::sync::Mutex;
 use crate::nvidia::cuda::Gpu;
-use crate::nvidia::dl::Library;
+use crate::nvidia::dl::{self, Library};
 use crate::nvidia::error::Error;
 use ffi::{NvdecFunctions, Zeroed};
 
@@ -33,9 +33,9 @@ impl Nvdec {
         NVDEC
             .get_or_init(|| {
                 #[cfg(target_os = "linux")]
-                let library = Library::open(c"libnvcuvid.so.1")?;
+                let library = dl::open(c"libnvcuvid.so.1")?;
                 #[cfg(windows)]
-                let library = Library::open(c"nvcuvid.dll")?;
+                let library = dl::open(c"nvcuvid.dll")?;
                 Ok(Self {
                     f: NvdecFunctions::load(&library)?,
                     _library: library,

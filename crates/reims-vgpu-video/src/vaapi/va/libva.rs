@@ -1,10 +1,8 @@
-//! libva and libva-drm, loaded at run time with `dlopen` and `dlsym`, so
-//! that a QEMU built with this crate starts on a host without them and
-//! links nothing of libva's. The nvidia crate loads NVIDIA's libraries the
-//! same way. On Windows the two are libva and libva-win32 (`libva.dll` and
-//! `libva_win32.dll`, MSYS2 CLANG64's builds), loaded with `LoadLibraryW`
-//! and `GetProcAddress`; libva finds its driver, Mesa's VA-on-D3D12
-//! (`vaon12_drv_video.dll`), beside `libva.dll`.
+//! libva and libva-drm, loaded at run time (`crate::dl`), so that a QEMU
+//! built with this crate starts on a host without them and links nothing of
+//! libva's. On Windows the two are libva and libva-win32 (`libva.dll` and
+//! `libva_win32.dll`, MSYS2 CLANG64's builds); libva finds its driver, Mesa's
+//! VA-on-D3D12 (`vaon12_drv_video.dll`), beside `libva.dll`.
 //!
 //! Every libva function the binding calls has a wrapper here of the same
 //! name and signature. `ffi` and `ffi::encode` re-export them, so no call
@@ -17,34 +15,17 @@
 //! before a load that succeeded. The libraries are never unloaded: libva
 //! loads the driver, whose threads and state outlive any one display.
 
-use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
-use std::fmt;
-use std::ptr::NonNull;
+use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use std::sync::OnceLock;
+
+pub use crate::dl::LoadError;
+use crate::dl::{Library, Search};
 
 use super::ffi::{
     VABufferID, VABufferType, VAConfigAttrib, VAConfigID, VAContextID, VADisplay, VAEntrypoint,
     VAImage, VAImageFormat, VAImageID, VAMessageCallback, VAProcFilterType, VAProfile, VAStatus,
     VASurfaceAttrib, VASurfaceID,
 };
-
-#[cfg(unix)]
-#[link(name = "dl")]
-unsafe extern "C" {
-    fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
-    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-    fn dlerror() -> *mut c_char;
-}
-
-/// `RTLD_NOW`: resolve every symbol at load, so that a broken library
-/// fails here rather than at its first call. glibc's value.
-#[cfg(unix)]
-const RTLD_NOW: c_int = 2;
-/// `RTLD_LOCAL`: keep the library's symbols out of the global scope.
-/// glibc's value. libva-drm names libva as a dependency, and libva's
-/// driver names what it needs, so neither looks for them globally.
-#[cfg(unix)]
-const RTLD_LOCAL: c_int = 0;
 
 /// libva's file name: its soname, as a host's loader finds it.
 #[cfg(unix)]
@@ -61,137 +42,10 @@ const LIBVA: &CStr = c"libva.dll";
 #[cfg(windows)]
 const LIBVA_WIN32: &CStr = c"libva_win32.dll";
 
-#[cfg(windows)]
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn LoadLibraryW(name: *const u16) -> *mut c_void;
-    fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
-}
-
-/// Why libva or one of its functions could not be loaded.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LoadError {
-    /// The library's file name, as it was asked for.
-    pub library: &'static str,
-    /// The function, when the library loaded and the function did not.
-    pub symbol: Option<&'static str>,
-    /// `dlerror`'s text.
-    pub reason: String,
-}
-
-impl fmt::Display for LoadError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.symbol {
-            Some(symbol) => write!(f, "{} has no {symbol}: {}", self.library, self.reason),
-            None => write!(f, "cannot load {}: {}", self.library, self.reason),
-        }
-    }
-}
-
-impl std::error::Error for LoadError {}
-
-/// The text of the last `dlopen` or `dlsym` failure on this thread.
-#[cfg(unix)]
-fn last_error() -> String {
-    // SAFETY: dlerror takes no arguments; it returns NULL or a
-    // NUL-terminated string that stays valid until the next dl call on
-    // this thread, and it is copied before any.
-    let text = unsafe { dlerror() };
-    if text.is_null() {
-        "no reason given".to_owned()
-    } else {
-        // SAFETY: non-null and NUL-terminated, as above.
-        unsafe { CStr::from_ptr(text) }
-            .to_string_lossy()
-            .into_owned()
-    }
-}
-
-/// A loaded library. Its handle is never closed.
-struct Library {
-    handle: NonNull<c_void>,
-    name: &'static str,
-}
-
-/// The text of the last `LoadLibraryW` or `GetProcAddress` failure on this
-/// thread: the system's message for its code.
-#[cfg(windows)]
-fn last_error() -> String {
-    std::io::Error::last_os_error().to_string()
-}
-
-#[cfg(unix)]
-impl Library {
-    /// Loads the library `name` from the loader's search path.
-    fn open(name: &'static CStr) -> Result<Self, LoadError> {
-        let library = name.to_str().unwrap_or("?");
-        // SAFETY: `name` is NUL-terminated; dlopen runs libva's
-        // initialisers, which register nothing in this process's globals.
-        let handle = unsafe { dlopen(name.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
-        match NonNull::new(handle) {
-            Some(handle) => Ok(Self {
-                handle,
-                name: library,
-            }),
-            None => Err(LoadError {
-                library,
-                symbol: None,
-                reason: last_error(),
-            }),
-        }
-    }
-
-    /// The address of the function `symbol`.
-    fn symbol(&self, symbol: &'static str) -> Result<NonNull<c_void>, LoadError> {
-        let missing = |reason: String| LoadError {
-            library: self.name,
-            symbol: Some(symbol),
-            reason,
-        };
-        let name = CString::new(symbol).map_err(|e| missing(e.to_string()))?;
-        // SAFETY: the handle is a live dlopen handle (never closed) and the
-        // name is NUL-terminated.
-        let address = unsafe { dlsym(self.handle.as_ptr(), name.as_ptr()) };
-        NonNull::new(address).ok_or_else(|| missing(last_error()))
-    }
-}
-
-#[cfg(windows)]
-impl Library {
-    /// Loads the library `name` from the DLL search path: the executable's
-    /// directory first.
-    fn open(name: &'static CStr) -> Result<Self, LoadError> {
-        let library = name.to_str().unwrap_or("?");
-        let wide: Vec<u16> = library.encode_utf16().chain([0]).collect();
-        // SAFETY: `wide` is NUL-terminated UTF-16; the library's
-        // initialisers register nothing in this process's globals.
-        let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
-        match NonNull::new(handle) {
-            Some(handle) => Ok(Self {
-                handle,
-                name: library,
-            }),
-            None => Err(LoadError {
-                library,
-                symbol: None,
-                reason: last_error(),
-            }),
-        }
-    }
-
-    /// The address of the function `symbol`.
-    fn symbol(&self, symbol: &'static str) -> Result<NonNull<c_void>, LoadError> {
-        let missing = |reason: String| LoadError {
-            library: self.name,
-            symbol: Some(symbol),
-            reason,
-        };
-        let name = CString::new(symbol).map_err(|e| missing(e.to_string()))?;
-        // SAFETY: the handle is a live module handle (never freed) and the
-        // name is NUL-terminated.
-        let address = unsafe { GetProcAddress(self.handle.as_ptr(), name.as_ptr()) };
-        NonNull::new(address).ok_or_else(|| missing(last_error()))
-    }
+/// `name`, which ends in its NUL, as a C string; the empty name, which no
+/// library has, for any other.
+fn terminated(name: &'static str) -> &'static CStr {
+    CStr::from_bytes_with_nul(name.as_bytes()).unwrap_or(c"")
 }
 
 /// Declares the table of one library's functions, each loaded by name, and
@@ -225,7 +79,7 @@ macro_rules! functions {
                             std::mem::transmute::<
                                 *mut c_void,
                                 unsafe extern "C" fn($($ty),*) -> $ret,
-                            >(library.symbol(stringify!($name))?.as_ptr())
+                            >(library.symbol(terminated(concat!(stringify!($name), "\0")))?.as_ptr())
                         },
                     )*
                 })
@@ -447,8 +301,8 @@ static LOADED: OnceLock<Result<Loaded, LoadError>> = OnceLock::new();
 pub(crate) fn load() -> Result<(), LoadError> {
     #[cfg(unix)]
     let loaded = LOADED.get_or_init(|| {
-        let va = Library::open(LIBVA)?;
-        let drm = Library::open(LIBVA_DRM)?;
+        let va = Library::open(LIBVA, Search::Path)?;
+        let drm = Library::open(LIBVA_DRM, Search::Path)?;
         Ok(Loaded {
             va: Va::load(&va)?,
             drm: VaDrm::load(&drm)?,
@@ -456,8 +310,8 @@ pub(crate) fn load() -> Result<(), LoadError> {
     });
     #[cfg(windows)]
     let loaded = LOADED.get_or_init(|| {
-        let va = Library::open(LIBVA)?;
-        let win32 = Library::open(LIBVA_WIN32)?;
+        let va = Library::open(LIBVA, Search::Path)?;
+        let win32 = Library::open(LIBVA_WIN32, Search::Path)?;
         Ok(Loaded {
             va: Va::load(&va)?,
             win32: VaWin32::load(&win32)?,

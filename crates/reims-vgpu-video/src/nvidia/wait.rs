@@ -71,7 +71,7 @@ pub fn use_runtime(runtime: &Arc<dyn Runtime>) {
 }
 
 /// Registers the runtime's exit gate's handler again ([`Runtime::arm_exit`]), after a driver's
-/// library loaded or initialised (`super::dl::Library::open`, `cuInit`), so that it runs before
+/// library loaded or initialised (`super::dl::open`, `cuInit`), so that it runs before
 /// what the library registered for the process's exit; nothing before the backend's opening
 /// made the runtime, which arms it then ([`use_runtime`]). In a test the first library's load
 /// makes it where the test handed none before: the gated [`fallback`].
@@ -420,7 +420,7 @@ pub(crate) mod tests {
     }
 
     /// The NVIDIA arm's tests run on a runtime with an exit gate, as the host's does: once a
-    /// driver's library loads (`arm_exit`, which `Library::open` and `cuInit` call), the gate's
+    /// driver's library loads (`arm_exit`, which `dl::open` and `cuInit` call), the gate's
     /// hook is registered after what the library registered, so as the process exits the gate
     /// closes first, and a call thread or the sweep of kept work parks rather than calling the
     /// driver beside its exit-time destructors (the VA-API tests' iHD abort, b52eea52f). On

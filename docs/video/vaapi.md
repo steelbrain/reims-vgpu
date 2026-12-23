@@ -22,7 +22,7 @@ Intel runs were made on the Iris Xe of an i9-13900H on iHD. Paths are
 | AV1 syntax and the decoding process above the tile data: OBUs, `av1C`, the sequence and frame headers, tile groups, the eight reference slots and the frames each temporal unit shows. Plain Rust, behind its own `Accelerator` trait | `src/codec/av1.rs`, `src/codec/av1/` |
 | The encoders' portable half: settings, GOP, parameter sets, slice headers, configuration records and rate control | `src/codec/encode.rs`, `src/codec/encode/` ("The encoders") |
 | libva's binding, written by hand for the subset used | `src/vaapi/va/ffi.rs`, checked by `src/vaapi/va/ffi_layout.c`; video processing's `src/vaapi/va/vpp_ffi.rs`, checked by `src/vaapi/va/vpp_ffi_layout.c` |
-| libva and libva-drm, loaded at run time, and a wrapper of each function the binding calls | `src/vaapi/va/libva.rs` |
+| libva and libva-drm, loaded at run time, and a wrapper of each function the binding calls | `src/vaapi/va/libva.rs`, over `src/dl.rs` |
 | A display on a render node, its capabilities, configs and contexts | `src/vaapi/va/display.rs`, `src/vaapi/va/caps.rs` |
 | The display's call thread and gate ("The display's calls") | `src/vaapi/va/calls.rs` |
 | VA buffers and a picture's begin, render and end | `src/vaapi/va/buffer.rs` |
@@ -72,7 +72,7 @@ as libva is, each COM method called through its vtable.
 ### Loading libva
 
 The binding's 37 functions come from `dlopen` and `dlsym`, on Windows from
-`LoadLibraryW` and `GetProcAddress` (`src/vaapi/va/libva.rs`), as the
+`LoadLibraryExW` and `GetProcAddress` (`src/dl.rs`), as the
 nvidia crate loads NVIDIA's libraries, so a QEMU built with the library
 starts on a host without libva.
 - Each function has a wrapper of the same name and signature, which

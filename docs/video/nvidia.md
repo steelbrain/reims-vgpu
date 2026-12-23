@@ -14,7 +14,7 @@ driver 13.4, on CachyOS) unless they say otherwise.
 
 | what | where |
 |---|---|
-| Loading the driver's libraries, and the function tables | `src/nvidia/dl.rs` |
+| Loading the driver's libraries, and the function tables | `src/dl.rs`, `src/nvidia/dl.rs` |
 | The CUDA driver API: a GPU, its primary context, copies | `src/nvidia/cuda.rs`, `src/nvidia/cuda/ffi.rs` |
 | NVDEC's binding: caps, decoder, pictures, mapping, status, reconfiguration | `src/nvidia/nvdec.rs`, `src/nvidia/nvdec/ffi.rs`, `src/nvidia/nvdec/ffi/vp9.rs` |
 | An NVDEC decoder and its pictures: surfaces, stand-ins, the copy out | `src/nvidia/nvdec/decoder.rs` |

@@ -45,7 +45,7 @@ pub use annex_b::{
     ReadPlane, Unwritten,
 };
 pub use cuda::{DeviceInfo, Gpu, GpuSelector};
-pub use dl::LoadError;
+pub use crate::dl::LoadError;
 pub use error::Error;
 pub use external::ImportedBuffer;
 pub use nvdec::{ChromaFormat, DecodeCapabilities, NvdecCodec, SurfaceFormat, decode_capabilities};
