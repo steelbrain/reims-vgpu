@@ -442,8 +442,10 @@ again at its next start with this one.
 Graphics memory that the guest and the GPU share comes from the host, on top of the VM's RAM.
 QEMU takes it as the guest's apps need it, and keeps 64 MiB of it spare so the guest doesn't wait
 when it asks for more. When the guest lets go of some, QEMU gives it back once it has gone unused
-for 5 seconds. On a Radeon 780M, a desktop with a browser and video used at most 73 MiB of it at
-a time, and 3D apps use more. So leave your host some memory beyond what you give the VM.
+for 5 seconds. On a computer with integrated graphics, the rest of the guest's graphics memory
+comes from the host's RAM too, and in our tests a VM used up to 2.5 GiB for graphics beyond its own
+RAM. An app that asks for more can take more, so leave your host at least that much beyond what you
+give the VM.
 
 ## An app can pause when it asks for a lot of graphics memory at once
 
