@@ -563,6 +563,30 @@ mod tests {
         assert_eq!(spares.kept(), vec![1]);
     }
 
+    /// Wakes that are not its make's end, as another ask's make gives, do not stretch the bound: an
+    /// ask woken every few milliseconds still makes its own once its time is over.
+    #[test]
+    fn wakes_do_not_stretch_a_takes_bound() {
+        let (spares, go) = making(waited_as("test-spares-woken-over-and-over"));
+        let done = AtomicBool::new(false);
+        let took = std::thread::scope(|s| {
+            s.spawn(|| {
+                let by = now_ns() + 20 * TAKE_WAIT_NS;
+                while !done.load(Ordering::SeqCst) && now_ns() < by {
+                    spares.kept.ended.notify_all();
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            });
+            let begun = now_ns();
+            assert!(spares.take(&1).is_none());
+            done.store(true, Ordering::SeqCst);
+            now_ns() - begun
+        });
+        assert!(took < 10 * TAKE_WAIT_NS, "{took} ns");
+        go.send(()).expect("the make running");
+        spares.settle();
+    }
+
     /// No make runs while the device resets: a make handed over waits for the reset gate.
     #[test]
     fn a_make_waits_for_the_reset() {

@@ -26636,6 +26636,17 @@ pub(super) mod tests {
         r.p.world().complete_all(CompleteOn::Caller);
     }
 
+    /// A timed wait ends by the clock, however long its slices ran and however many there were: the
+    /// first slice that outlasts the time ends it, and none before does.
+    #[test]
+    fn a_timed_wait_ends_by_the_clock() {
+        let mut over = after(std::time::Duration::from_millis(20));
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert!(over());
+        let mut long = after(std::time::Duration::from_secs(60));
+        assert!((0..10_000).all(|_| !long()));
+    }
+
     /// An early copy still in flight is waited for: a release of the cache, which nothing wrote
     /// since, is answered as it lands, copying nothing; a writer of another queue waits for it on
     /// the GPU, at the copy's end value; and the host's own work on the cache (a decode's
