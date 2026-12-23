@@ -246,6 +246,27 @@ for title, call, want, want_rc in READINGS:
           + ("" if ok else f" ({call[0]} printed {said!r}, exit {rc}; wanted {want!r}, exit {want_rc})"))
 total += len(READINGS)
 
+# The port the guest's SSH takes: free after a boot whose connections were closed at the host's end
+# just before, which hold the port a while yet, and taken while something listens on it.
+listener = socket.socket()
+listener.bind(("127.0.0.1", 0))
+listener.listen(1)
+port = listener.getsockname()[1]
+listening = reading("port_free", str(port))[1]
+client = socket.create_connection(("127.0.0.1", port))
+served, _ = listener.accept()
+listener.close()
+served.close()
+client.close()
+for title, rc, want_rc in [("a port something listens on", listening, 1),
+                           ("a port a closed boot's connections still hold",
+                            reading("port_free", str(port))[1], 0)]:
+    ok = rc == want_rc
+    failed += not ok
+    total += 1
+    print(f"check-boot-test: {'ok' if ok else 'FAIL'}: {title}"
+          + ("" if ok else f" (port_free's exit {rc}; wanted {want_rc})"))
+
 # The lines of the library's that the script counts in place, as the sources log them.
 with open(os.path.join(HERE, "../../crates/reims-vgpu-vulkan/src/rt_platform/command.rs")) as f:
     command = f.read()

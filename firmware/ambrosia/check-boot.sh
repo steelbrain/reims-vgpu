@@ -165,6 +165,14 @@ set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 die() { echo "check-boot: $*" >&2; exit 2; }
 usage() { sed -n '/^#   firmware\/ambrosia\/check-boot.sh/,/^#   -e ECID/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+# Whether the host's port $1 can be listened on, as QEMU does for the guest's SSH: with SO_REUSEADDR,
+# so the closed connections of a boot that just ended do not hold it.
+port_free() {
+  python3 -I -c 'import socket, sys
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1])))' "$1" 2> /dev/null
+}
 
 firmware= qemu=${QEMU:-} tcg=0 kvm=0 bundle=$here/build/Config.cpio tools=$here/build/guest-tools
 port=10090 out= ecid=
@@ -247,8 +255,7 @@ if [[ -z $ecid ]]; then
   ecid=$(sed -n 's/^ecid *= *"\{0,1\}\([0-9a-fA-Fx]*\)"\{0,1\} *$/\1/p' "$vm/vm.toml" 2> /dev/null | head -1)
   [[ -n $ecid ]] || die "no ECID: $vm/vm.toml has no ecid; give it with -e"
 fi
-python3 -I -c 'import socket, sys; s = socket.socket(); s.bind(("127.0.0.1", int(sys.argv[1])))' "$port" 2> /dev/null ||
-  die "port $port is in use: give another with -p"
+port_free "$port" || die "port $port is in use: give another with -p"
 if [[ -z $out ]]; then
   out=$(mktemp -d "${TMPDIR:-/tmp}/check-boot.XXXXXX") || die "can't make a directory for the logs"
 else
