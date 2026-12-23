@@ -551,8 +551,6 @@ pub trait ComputePipeline<P: Platform>: Handle {
     fn visible_function_table_length(&self, _function_count: u64) -> Option<u64> {
         None
     }
-    /// sel: imageblockMemoryLengthForDimensions:
-    fn imageblock_memory_length(&self, imageblock_dimensions: MtlSize) -> RaiseResult<u64>;
     /// sel: maxTotalThreadsPerThreadgroup
     fn max_total_threads_per_threadgroup(&self) -> u64;
     /// sel: resourceIndex SPI
@@ -656,8 +654,6 @@ pub trait RenderPipeline: Handle {
     /// sel: gpuResourceID
     /// `MTLResourceID._impl` (runtime `{MTLResourceID=Q}`).
     fn gpu_resource_id(&self) -> u64;
-    /// sel: imageblockMemoryLengthForDimensions:
-    fn imageblock_memory_length(&self, imageblock_dimensions: MtlSize) -> RaiseResult<u64>;
     /// sel: imageblockSampleLength
     fn imageblock_sample_length(&self) -> u64;
     /// sel: maxTotalThreadsPerThreadgroup

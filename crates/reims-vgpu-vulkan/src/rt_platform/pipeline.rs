@@ -25,10 +25,8 @@
 //! - **Its answers.** `maxTotalThreadsPerThreadgroup`, `staticThreadgroupMemoryLength`,
 //!   `threadExecutionWidth` (32, the SIMD-group width rt runs every kernel's SIMD groups at),
 //!   `supportIndirectCommandBuffers` (NO: rt refuses a compute state for indirect command
-//!   buffers, `Gap::IndirectCommandBuffers` of kind `ComputeCommands`) and
-//!   `imageblockMemoryLengthForDimensions:` are rt's. rt answers the last 0 for a kernel that
-//!   declares no imageblock; for one that does, it refuses (`Gap::ImageblockLength`), and the
-//!   answer is 0, counted (`rt-refused-gap`). `gpuResourceID` and `resourceIndex` are 0, as
+//!   buffers, `Gap::IndirectCommandBuffers` of kind `ComputeCommands`) are rt's.
+//!   `gpuResourceID` and `resourceIndex` are 0, as
 //!   Metal's are for a state without indirect command buffer support; and `uniqueIdentifier` is
 //!   one of a process-wide count from 1, where Metal's is an address that differs from run to
 //!   run. Function handles and visible function tables are rt's (`super::function_table`).
@@ -104,14 +102,6 @@ pub const WITH_FUNCTION: &str = "newComputePipelineStateWithFunction:error:";
 
 /// `newComputePipelineStateWithDescriptor:options:reflection:error:`.
 pub const WITH_DESCRIPTOR: &str = "newComputePipelineStateWithDescriptor:options:reflection:error:";
-
-/// `imageblockMemoryLengthForDimensions:`, a compute or render state's.
-pub(super) const IMAGEBLOCK_MEMORY_LENGTH: &str = "imageblockMemoryLengthForDimensions:";
-
-/// The dimensions `size` as rt takes them, each past 32 bits held at the word's maximum.
-pub(super) fn dimensions(size: MtlSize) -> [u32; 3] {
-    [size.width, size.height, size.depth].map(|n| u32::try_from(n).unwrap_or(u32::MAX))
-}
 
 /// `MTLBufferLayoutStrideDynamic`: a layout whose stride the encoder binds the buffer with.
 const STRIDE_DYNAMIC: u64 = u64::MAX;
@@ -598,16 +588,6 @@ impl ComputePipeline<RtPlatform> for RtObj<RtComputePipeline> {
         )
     }
 
-    /// rt's answer; 0 where rt refuses it, counted (`rt_refused_imageblock`).
-    fn imageblock_memory_length(&self, imageblock_dimensions: MtlSize) -> RaiseResult<u64> {
-        let asked = dimensions(imageblock_dimensions);
-        let made = self.rt.imageblock_memory_length_for_dimensions(asked);
-        Ok(made.unwrap_or_else(|error| {
-            rt_refused_imageblock(IMAGEBLOCK_MEMORY_LENGTH, &error);
-            0
-        }))
-    }
-
     fn max_total_threads_per_threadgroup(&self) -> u64 {
         u64::from(self.rt.max_total_threads_per_threadgroup())
     }
@@ -958,8 +938,6 @@ mod tests {
                 .is_some()
         );
         assert_eq!(first.static_threadgroup_memory_length(), 0);
-        let length = first.imageblock_memory_length(MtlSize::new(8, 8, 1));
-        assert_eq!(length.expect("never a raise"), 0);
 
         drop((first, second, read));
         assert_eq!(device.numbering().held(), held);

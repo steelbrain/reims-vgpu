@@ -41,10 +41,8 @@
 //!   Vulkan stage, below Metal's 1024 on some; 0 for a stage the state has none of, and for every
 //!   one of a vertex function's state. `gpuResourceID` and `resourceIndex` are 0.
 //!   `supportIndirectCommandBuffers` is rt's, the descriptor's. `uniqueIdentifier` is one of
-//!   the compute states' count. `imageblockSampleLength` and
-//!   `imageblockMemoryLengthForDimensions:` are rt's: the colour attachments' texels as Metal
-//!   packs them, and that times the dimensions' width and height and the sample count. Where rt
-//!   refuses one (`Gap::ImageblockLength`: a colour format with no measured place in Metal's
+//!   the compute states' count. `imageblockSampleLength` is rt's: the colour attachments' texels
+//!   as Metal packs them. Where rt refuses it (`Gap::ImageblockLength`: a colour format with no measured place in Metal's
 //!   record), the answer is 0, counted (`rt-refused-gap`).
 //! - **Its slots' writes** are its functions' own, as a compute state's are its kernel's (rt's
 //!   interface of each, `texture_accesses`). A state writes no slot of a stage it has no function
@@ -72,7 +70,7 @@ use crate::core::trace;
 
 use super::device::RtDevice;
 use super::pipeline::{
-    IMAGEBLOCK_MEMORY_LENGTH, Lease, Taking, dimensions, linked_functions, next_identifier,
+    Lease, Taking, linked_functions, next_identifier,
     specialized, writes, written_slots,
 };
 use super::state::value;
@@ -742,16 +740,6 @@ impl RenderPipeline for RtObj<RtRenderPipeline> {
     }
 
     /// rt's answer; 0 where rt refuses it, counted (`rt_refused_imageblock`).
-    fn imageblock_memory_length(&self, imageblock_dimensions: MtlSize) -> RaiseResult<u64> {
-        let asked = dimensions(imageblock_dimensions);
-        let made = self.rt.imageblock_memory_length_for_dimensions(asked);
-        Ok(made.unwrap_or_else(|error| {
-            rt_refused_imageblock(IMAGEBLOCK_MEMORY_LENGTH, &error);
-            0
-        }))
-    }
-
-    /// rt's answer; 0 where rt refuses it, counted (`rt_refused_imageblock`).
     fn imageblock_sample_length(&self) -> u64 {
         self.rt.imageblock_sample_length().map_or_else(
             |error| {
@@ -1037,8 +1025,6 @@ mod tests {
         // (`metal2vulkan::metal::format::imageblock_sample_length`, measured on an M3 Max).
         let refusals = counted(IMAGEBLOCK_LENGTH);
         assert_eq!(state.imageblock_sample_length(), 4);
-        let length = state.imageblock_memory_length(MtlSize::new(8, 8, 1));
-        assert_eq!(length.expect("never a raise"), 4 * 8 * 8);
         assert_eq!(counted(IMAGEBLOCK_LENGTH), refusals);
         let before = counted(metal);
         let unknown = RenderPipelineDesc {

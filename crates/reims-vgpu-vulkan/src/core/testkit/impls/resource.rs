@@ -943,15 +943,6 @@ impl ComputePipeline<FakePlatform> for Fk<kind::ComputePipeline> {
             .then(|| metal2vulkan::bind::function_table_entry_offset(count))
     }
 
-    fn imageblock_memory_length(&self, imageblock_dimensions: MtlSize) -> RaiseResult<u64> {
-        self.thr(
-            Policy::Caught,
-            "imageblockMemoryLengthForDimensions:",
-            vec![Arg::val(&imageblock_dimensions)],
-            Default::default,
-        )
-    }
-
     fn max_total_threads_per_threadgroup(&self) -> u64 {
         1024
     }
@@ -1088,15 +1079,6 @@ pub const TEXTURE_SLOT_WRITES: &str = "textureSlotWrites";
 impl RenderPipeline for Fk<kind::RenderPipeline> {
     fn gpu_resource_id(&self) -> u64 {
         self.gpu_resource_id_value()
-    }
-
-    fn imageblock_memory_length(&self, imageblock_dimensions: MtlSize) -> RaiseResult<u64> {
-        self.thr(
-            Policy::Caught,
-            "imageblockMemoryLengthForDimensions:",
-            vec![Arg::val(&imageblock_dimensions)],
-            Default::default,
-        )
     }
 
     fn imageblock_sample_length(&self) -> u64 {
