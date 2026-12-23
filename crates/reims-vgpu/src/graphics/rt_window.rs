@@ -63,8 +63,9 @@
 //! present made during the wait (job m3-max-111310). Encoded again after the wait where there was
 //! one, 85% were encoded twice and 58.2 presents a second were shown rather than 60.0: a wait begun
 //! at the take nearly always ends 10.1 ms after it there, and one begun 0.15 to 0.25 ms later ends
-//! at once for one frame in five (job m3-max-111358). The encode in the wait has not been measured
-//! on that GPU.
+//! at once for one frame in five (job m3-max-111358). Encoding in the wait changes nothing there beyond
+//! the runs' spread, at 60 and at 120 Hz: 2% of the frames are encoded in it in FIFO at 60 presents
+//! a second, and none in the other cases (job m3-max-111867).
 //!
 //! **A frame's GPU time** is counted for the host's summary where it counts the window's times
 //! (`reims_vgpu_vulkan::rt_platform::window_times`): a completed handler of the frame's command
