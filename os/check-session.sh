@@ -188,8 +188,8 @@ check "Windows+Shift+E asks how to end the session" soon asks 'Log out, restart 
 picture 6-end
 unasked
 
-# Its buttons, with a reims-ctl that lists VMs as the real one does, and in this container no
-# systemd to turn anything off.
+# Its buttons, with a reims-ctl that lists VMs as the real one does, and a systemctl that says what
+# the real one says where logind refuses, and turns nothing off.
 install -d "$run/bin"
 cat > "$run/bin/reims-ctl" << 'EOS'
 #!/bin/bash
@@ -201,22 +201,33 @@ sequoia              paused         8   16 GB reims       ~/vms/sequoia
 
 sequoia is paused: it was asked to'
 EOS
-chmod 755 "$run/bin/reims-ctl"
+cat > "$run/bin/systemctl" << 'EOS'
+#!/bin/bash
+echo "$*" >> "${0%/*}/asked"
+[[ $* == *-i* ]] || { echo 'Call to PowerOff failed: Access denied due to active block inhibitor' >&2; exit 1; }
+EOS
+install -m 666 /dev/null "$run/bin/asked"
+chmod 755 "$run/bin/reims-ctl" "$run/bin/systemctl"
 touch "$run/bin/vms"
 leave() { as env PATH="$run/bin:$PATH" /usr/lib/reimsos/reimsos-leave "$@" > /dev/null 2>&1 & }
 for how in logout reboot poweroff; do
     leave "$how"
+    lost='What is not saved there is lost.'
+    [[ $how != logout ]] || lost='It runs on after you log out, but its window does not come back.'
     check "a $how names the VMs macOS runs in and asks again" soon asks \
-        'macOS is running in tahoe and sequoia. What is not saved there is lost. -s Go back -Z'
-    [[ $how != poweroff ]] || picture 7-end-vms
+        "macOS is running in tahoe and sequoia. $lost -s Go back -Z"
+    picture "7-end-$how"
     unasked
 done
+check "and none went on" test ! -s "$run/bin/asked"
 rm "$run/bin/vms"
 leave poweroff
-check "a shutdown that does not come is said" soon asks 'The computer stays on: '
-pgrep -u check -a -x swaynag | cut -c1-300
+check "a shutdown that does not come is said" soon asks \
+    'The computer stays on: Call to PowerOff failed: Access denied due to active block inhibitor'
 picture 8-end-refused
 unasked
+leave poweroff anyway
+check "and the button beside it goes on past the refusal" soon grep -qx 'poweroff -i' "$run/bin/asked"
 check "the session is still there" session
 
 # The bar: waybar, still up, and the keys it names, which the checks above typed.

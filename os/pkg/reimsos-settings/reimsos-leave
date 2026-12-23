@@ -1,8 +1,9 @@
 #!/bin/bash
-# What Windows+Shift+E runs in Reims OS's session (/etc/sway/config.d/60-reimsos.conf): a bar at the
-# top that asks whether to log out, restart or shut down, and what each of its buttons does. Each
-# ends every VM as a cut of its power does, so where macOS runs in one, a second bar names the VMs
-# and offers to go on anyway or to go back.
+# What Windows+Shift+E and the power button run in Reims OS's session
+# (/etc/sway/config.d/60-reimsos.conf): a bar at the top that asks whether to log out, restart or
+# shut down, and what each of its buttons does. A restart or shutdown ends every VM as a cut of its
+# power does, and a logout takes a VM's window for good while the VM runs on. So where macOS runs
+# in one, a second bar names the VMs and offers to go on anyway or to go back.
 #
 #   reimsos-leave                                   the question
 #   reimsos-leave logout|reboot|poweroff            does it, or asks again where a VM runs
@@ -34,7 +35,9 @@ if [[ ${2:-} != anyway ]]; then
     vms=$(reims-ctl list 2> /dev/null | awk '$2 ~ /^(running|paused|suspending)$/ { print $1 }')
     if [[ -n $vms ]]; then
         names=$(paste -sd , <<< "$vms" | sed 's/\(.*\),/\1 and /; s/,/, /g')
-        ask "macOS is running in $names. What is not saved there is lost." \
+        lost='What is not saved there is lost.'
+        [[ $1 != logout ]] || lost='It runs on after you log out, but its window does not come back.'
+        ask "macOS is running in $names. $lost" \
             "${back[@]}" -Z "$label" "$me $1 anyway"
     fi
     back+=(-Z "$label" "$me $1 anyway")

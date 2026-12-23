@@ -385,8 +385,10 @@ Arch Linux's configuration, `/etc/sway/config`, which reads reimsos-settings'
   configuration lists every command;
 - Windows+Shift+E, which asks whether to log out, restart or shut down
   (`/usr/lib/reimsos/reimsos-leave`). logind allows the person at the machine all three without a
-  password (its polkit rules for an active session). Each ends a running VM as a cut of its power
-  does, so where one runs, a second bar names the VMs and offers to go on anyway or to go back.
+  password (its polkit rules for an active session). A restart or shutdown ends a running VM as a
+  cut of its power does, and a logout takes its window for good while the VM runs on, so where
+  one runs, a second bar names the VMs and offers to go on anyway or to go back. The computer's
+  power button brings up the same bar while one runs, and shuts down otherwise.
   logind itself refuses a restart or shutdown meanwhile, from the menu or a terminal, unless told
   to go on (`systemctl poweroff -i`): reims-ctl holds one of its locks while macOS runs
   (`crates/reims-ctl/src/shutdown_lock.rs`).
