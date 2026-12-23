@@ -757,6 +757,18 @@ pub const OVER_COPIES_UNKEPT_KIND_CODE: &str = "rt-over-copies-unkept-kind";
 /// docs, "Its over-copies").
 pub const OVER_COPY_BATCHES_CODE: &str = "rt-over-copy-batches";
 
+/// The code of the bytes the commits' copy-ins copy from Managed buffers' bytes into their device
+/// copies, which a discrete GPU's bus carries (`Metrics::managed_bytes_captured`), an amount on
+/// the counts line ([`fold_metrics`]).
+pub const MANAGED_COPY_BYTES_CODE: &str = "rt-managed-copy-bytes";
+
+/// The code of the bytes rt copied for a call (`Metrics::bytes_copied`), an amount on the counts
+/// line ([`fold_metrics`]). Less the over-copies' ([`OVER_COPY_BYTES_CODE`]), the attachments'
+/// shadows' ([`ATTACHMENT_READ_COPY_BYTES_CODE`]), the resolves' ([`RESOLVE_COPY_BYTES_CODE`]) and
+/// the plane stand-ins' ([`PLANE_COPY_IN_BYTES_CODE`], [`PLANE_COPY_OUT_BYTES_CODE`]) it is what
+/// went through staging.
+pub const BYTES_COPIED_CODE: &str = "rt-bytes-copied";
+
 /// The code of the images of textures over a buffer rt made in an image of their own, the images
 /// the over-copies copy, counted as each is made (`Metrics::textures_copied_over_made`), an amount
 /// on the counts line ([`fold_metrics`]; the module's docs, "Its textures copied over").
@@ -1602,9 +1614,9 @@ const UNKEPT_KIND_METRICS: usize = 16;
 /// scheduling, the waits' sum and the segments held for an event by their hold, the submissions
 /// during frees and their time, the tiled textures' fills and their bytes, the over-copies of the
 /// copy-ins and those draws took for rows, the rows' contents, their time, those no dispatch
-/// runs and the dispatches that reached rows, and the imports held and rt's submissions that
-/// settled them.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 144;
+/// runs and the dispatches that reached rows, the imports held and rt's submissions that
+/// settled them, and the bytes copied for Managed buffers and for calls.
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 146;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
@@ -1649,8 +1661,9 @@ static OVER_COPY_KINDS_LOGGED: crate::core::sync::Mutex<Vec<rt::OverCopyKind>> =
 /// age, its Private allocations made again after them, its idle frees by their cause, its submit
 /// thread's barriers, its Managed overs' releases owing a copy back and the copies back taken for
 /// them, its tiled textures' fills and their bytes, its over-copies of the copy-ins and those its
-/// draws took for rows, and its rows' contents, their time, those no dispatch runs and its
-/// dispatches that reached rows rose by since the last fold
+/// draws took for rows, its rows' contents, their time, those no dispatch runs and its
+/// dispatches that reached rows, and its bytes copied for Managed buffers and for calls rose by
+/// since the last fold
 /// ([`folded_counts`]), so the counts line carries their totals, then its maxima
 /// ([`note_highest_metrics`]) and its gauges ([`note_gauges`]) at their highest, and logs its
 /// over-copies' kinds the process had not logged ([`note_over_copy_kinds`]) (the module's docs).
@@ -2179,8 +2192,9 @@ fn over_copy_kind_line(
 /// ([`OVER_COPIES_DRAW_ROWS_CODE`]), the contents lowered for rows ([`ROWS_CONTENTS_CODE`]),
 /// their nanoseconds ([`ROWS_CONTENT_NS_CODE`]), those no dispatch runs
 /// ([`ROWS_CONTENTS_UNRUN_CODE`]) and the dispatches that reached rows ([`ROWS_DISPATCHES_CODE`])
-/// (the module's docs, "Its rows"), and the imports held ([`IMPORTS_HELD_CODE`]) and rt's own
-/// submissions that settled them ([`IMPORT_SETTLES_CODE`]).
+/// (the module's docs, "Its rows"), the imports held ([`IMPORTS_HELD_CODE`]) and rt's own
+/// submissions that settled them ([`IMPORT_SETTLES_CODE`]), and the bytes copied for Managed
+/// buffers ([`MANAGED_COPY_BYTES_CODE`]) and for calls ([`BYTES_COPIED_CODE`]).
 fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
     let over = over_copy_counts(m);
     let unkept = unkept_kind_counts(m);
@@ -2406,6 +2420,8 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
         (ROWS_DISPATCHES_CODE, m.rows_dispatches),
         (IMPORTS_HELD_CODE, m.imports_held),
         (IMPORT_SETTLES_CODE, m.import_settles),
+        (MANAGED_COPY_BYTES_CODE, m.managed_bytes_captured),
+        (BYTES_COPIED_CODE, m.bytes_copied),
     ];
     std::array::from_fn(|i| match i.checked_sub(OVER_COPY_METRICS) {
         None => over[i],
@@ -5356,6 +5372,28 @@ mod tests {
         raise_to(&mut highest, highest_metrics(&second));
         let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
         assert_eq!(rose, [9, 3, 5, 1_048_576]);
+    }
+
+    /// The bytes rt copied for Managed buffers and for calls go to the counts by their rise
+    /// ([`folded_counts`]).
+    #[test]
+    fn the_bytes_copied_fold_by_their_rise() {
+        let codes = [MANAGED_COPY_BYTES_CODE, BYTES_COPIED_CODE];
+        let counts = || {
+            let all = crate::answer::counts();
+            codes.map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
+        };
+        let before = counts();
+        let mut m = rt::Metrics::default();
+        m.managed_bytes_captured = 4096;
+        m.bytes_copied = 70_000;
+        let mut folded = [0; FOLDED_METRICS];
+        fold(&mut folded, folded_counts(&m));
+        m.managed_bytes_captured += 256;
+        m.bytes_copied += 5000;
+        fold(&mut folded, folded_counts(&m));
+        let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
+        assert_eq!(rose, [4352, 75_000]);
     }
 
     /// rt's tiled fills and their bytes go to the counts by their rise ([`folded_counts`]).
