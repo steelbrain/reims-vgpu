@@ -225,19 +225,11 @@ fn libusb_beside<T>(
 ) -> Result<T, String> {
     let q = qemu.as_ref().map_err(|e| format!("{e:#}"))?;
     let dll = q.with_file_name("libusb-1.0.dll");
-    let reinstall = crate::install::INSTALL_SCRIPT;
+    let again = crate::install::run_install_again();
     if !dll.is_file() {
-        return Err(format!(
-            "{} is missing: reinstall with {reinstall}",
-            dll.display()
-        ));
+        return Err(format!("{} is missing: {again}", dll.display()));
     }
-    load(&dll).ok_or_else(|| {
-        format!(
-            "{} can't be loaded: reinstall with {reinstall}",
-            dll.display()
-        )
-    })
+    load(&dll).ok_or_else(|| format!("{} can't be loaded: {again}", dll.display()))
 }
 
 /// The USB devices plugged into the host, other than hubs, by bus and port: on Linux from sysfs,
@@ -862,9 +854,9 @@ fn host_notes(
         } else {
             format!(
                 "This host's usbmuxd takes USB device {shown} as it's plugged in, and the guest \
-                 then can't use it: {}, which adds the udev rule that keeps usbmuxd off it while \
-                 the VM runs.",
-                crate::install::run_install_again()
+                 then can't use it: {}, for the udev rule that keeps usbmuxd off it while the VM \
+                 runs.",
+                crate::install::add_udev_rules()
             )
         }
     };
@@ -1378,9 +1370,8 @@ fn fix_with(rule: bool) -> String {
             .into()
     } else {
         format!(
-            "{}, which adds the udev rule {UDEV_RULE_FILE} for USB devices (reims-ctl usb \
-             --help shows it)",
-            crate::install::run_install_again()
+            "no udev rule gives you this host's USB devices (reims-ctl usb --help shows it): {}",
+            crate::install::add_udev_rules()
         )
     }
 }
@@ -2264,15 +2255,15 @@ mod tests {
         env.set("REIMS_CTL_QEMU", env.root.join("qemu-system-x86_64.exe"));
         let qemu = crate::install::qemu_binary(Profile::Q35X86_64);
         let dll = env.root.join("libusb-1.0.dll");
-        let script = crate::install::INSTALL_SCRIPT;
+        let again = crate::install::run_install_again();
         assert_eq!(
             libusb_beside(&qemu, |_| Some(())).unwrap_err(),
-            format!("{} is missing: reinstall with {script}", dll.display())
+            format!("{} is missing: {again}", dll.display())
         );
         std::fs::write(&dll, b"").unwrap();
         assert_eq!(
             libusb_beside(&qemu, |_| None::<()>).unwrap_err(),
-            format!("{} can't be loaded: reinstall with {script}", dll.display())
+            format!("{} can't be loaded: {again}", dll.display())
         );
         assert_eq!(libusb_beside(&qemu, |p| Some(p.to_path_buf())), Ok(dll));
         assert_eq!(
@@ -2700,7 +2691,7 @@ mod tests {
             [
                 "This host's usbmuxd takes USB device iPhone (05ac:12a8) as it's plugged in, and \
                  the guest then can't use it: run scripts/install-ctl.sh in your reims-vgpu \
-                 checkout, which adds the udev rule that keeps usbmuxd off it while the VM runs."
+                 checkout, for the udev rule that keeps usbmuxd off it while the VM runs."
             ]
         );
         assert!(host_notes(&chosen, &devices, false, true).is_empty());
@@ -2715,10 +2706,8 @@ mod tests {
     fn a_missing_udev_rule_names_the_script_that_writes_it() {
         assert_eq!(
             fix_with(false),
-            format!(
-                "run scripts/install-ctl.sh in your reims-vgpu checkout, which adds the udev rule \
-                 {UDEV_RULE_FILE} for USB devices (reims-ctl usb --help shows it)"
-            )
+            "no udev rule gives you this host's USB devices (reims-ctl usb --help shows it): run \
+             scripts/install-ctl.sh in your reims-vgpu checkout"
         );
         assert!(fix_with(true).contains("add yourself to kvm"));
     }

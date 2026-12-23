@@ -150,8 +150,8 @@ pub fn ambrosia_bundle(vm_config: &Path, kvm: bool) -> Result<PathBuf> {
     let module = module.with_context(|| {
         format!(
             "this reims-ctl was built without the device's driver module for Ambrosia, which clang \
-             builds as reims-ctl is built: install clang, then {}",
-            crate::install::run_install_again()
+             builds as reims-ctl is built: {}",
+            crate::install::install_again_with("clang")
         )
     })?;
     let bundle = config_bundle(set, module, patches(vm_config, kvm)?)?;

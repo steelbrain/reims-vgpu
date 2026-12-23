@@ -1172,7 +1172,7 @@ fn context_but_gpu(vm: &Vm, host: Host) -> Result<Ctx> {
         if !displays.is_empty() && !displays.iter().any(|d| d == "gtk") {
             bail!(
                 "this QEMU has no window of its own, which VMware SVGA shows the display in: {}, \
-                 which builds one with GTK",
+                 which gives you one with GTK",
                 crate::install::run_install_again()
             );
         }
@@ -1181,8 +1181,8 @@ fn context_but_gpu(vm: &Vm, host: Host) -> Result<Ctx> {
     // scripts/install-ctl.sh named it did.
     if !vm.config.usb.is_empty() && crate::install::has_device(&qemu, "usb-host") == Some(false) {
         bail!(
-            "this QEMU has no usb-host, which passes USB devices through: {}, which builds one \
-             with it",
+            "this QEMU has no usb-host, which passes USB devices through: {}, which gives you \
+             one with it",
             crate::install::run_install_again()
         );
     }

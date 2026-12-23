@@ -28,7 +28,7 @@ use std::time::Duration;
 pub const VERSION: &str = env!("REIMS_CTL_VERSION");
 
 /// Where the releases are.
-const RELEASES: &str = "https://github.com/steelbrain/reims-vgpu/releases";
+pub const RELEASES: &str = "https://github.com/steelbrain/reims-vgpu/releases";
 
 /// The most a page read whole may hold: SHA256SUMS or `releases.atom`.
 const PAGE_LIMIT: u64 = 8 << 20;

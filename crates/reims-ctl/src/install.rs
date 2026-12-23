@@ -25,6 +25,7 @@
 
 use crate::host::Profile;
 use crate::paths;
+use crate::update::Source;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -40,11 +41,60 @@ pub const INSTALL_SCRIPT: &str = if cfg!(windows) {
     "scripts/install-ctl.sh"
 };
 
-/// What a message tells the user to run where something the install sets up is missing: a program
-/// beside reims-ctl, a part a missing tool kept out of the build, or a rule on the host. Not
-/// `reims-ctl update`, which does nothing where the install is already the latest commit's.
+/// What a message tells the user to do where something the install sets up is missing, as a program
+/// beside reims-ctl, in the way this reims-ctl was installed. Not `reims-ctl update`, which does
+/// nothing where the install is already the latest.
 pub fn run_install_again() -> String {
-    format!("run {INSTALL_SCRIPT} in your reims-vgpu checkout")
+    install_again(&source())
+}
+
+/// [`run_install_again`] where `tool`, which a build from a checkout did without, kept a part out
+/// of this reims-ctl. A release's build has it, so only a checkout's user is told to install it.
+pub fn install_again_with(tool: &str) -> String {
+    let source = source();
+    let again = install_again(&source);
+    match source {
+        Source::Checkout => format!("install {tool}, then {again}"),
+        _ => again,
+    }
+}
+
+/// What a message tells the user to do where the host lacks the udev rules that
+/// scripts/install-ctl.sh writes: [`UDEV_RULE_FILE`](crate::usb::UDEV_RULE_FILE).
+#[cfg(not(windows))]
+pub fn add_udev_rules() -> String {
+    udev_rules(&source())
+}
+
+/// How this reims-ctl was installed; from a checkout where that can't be read.
+pub fn source() -> Source {
+    Source::here().unwrap_or(Source::Checkout)
+}
+
+fn install_again(source: &Source) -> String {
+    match source {
+        Source::Checkout => format!("run {INSTALL_SCRIPT} in your reims-vgpu checkout"),
+        Source::Archive(tree) => format!(
+            "replace {} with a new copy of its archive ({})",
+            paths::tilde(&tree.root),
+            crate::release::RELEASES
+        ),
+        Source::System(..) | Source::Package(_) => {
+            "reinstall this system's reims-vgpu package".into()
+        }
+    }
+}
+
+#[cfg(any(not(windows), test))]
+fn udev_rules(source: &Source) -> String {
+    match source {
+        Source::Checkout => install_again(source),
+        _ => format!(
+            "put the two udev rules that reims-ctl usb --help shows in {}, as root, and plug the \
+             device in again",
+            crate::usb::UDEV_RULE_FILE
+        ),
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -142,9 +192,10 @@ pub fn qemu_binary(profile: Profile) -> Result<PathBuf> {
         .join(profile.qemu_binary());
     if !bin.exists() {
         bail!(
-            "QEMU is not installed ({} is missing): run {INSTALL_SCRIPT} in your reims-vgpu \
-             checkout, or set REIMS_CTL_QEMU to a qemu-system binary",
-            bin.display()
+            "QEMU is not installed ({} is missing): {}, or set REIMS_CTL_QEMU to a qemu-system \
+             binary",
+            bin.display(),
+            run_install_again()
         );
     }
     Ok(bin)
@@ -240,10 +291,7 @@ pub fn qemu_img(profile: Profile) -> Result<PathBuf> {
         "qemu-img"
     });
     if !img.exists() {
-        bail!(
-            "{} is missing: reinstall with {INSTALL_SCRIPT}",
-            img.display()
-        );
+        bail!("{} is missing: {}", img.display(), run_install_again());
     }
     Ok(img)
 }
@@ -643,6 +691,40 @@ mod tests {
         assert_eq!(packaged(Path::new("/reims-ctl")).unwrap(), None);
         let me = std::env::current_exe().unwrap();
         assert_eq!(packaged(&me).unwrap(), None, "{}", me.display());
+    }
+
+    /// What mends an install is what made it: the script in a checkout alone, a new copy of an
+    /// archive's folder, a package's reinstall; and where no script writes the udev rules, the
+    /// user is told to.
+    #[test]
+    fn a_broken_install_s_user_is_sent_to_what_installed_it() {
+        let package = Packaged {
+            update: "sudo pacman -Syu".into(),
+            channels: None,
+        };
+        let archive = Source::Archive(crate::release::archive::Tree {
+            root: "/opt/reims-vgpu".into(),
+            version: crate::release::VERSION.into(),
+            platform: "linux-x86_64".into(),
+            committed: None,
+        });
+        let script = format!("run {INSTALL_SCRIPT} in your reims-vgpu checkout");
+        assert_eq!(install_again(&Source::Checkout), script);
+        assert_eq!(udev_rules(&Source::Checkout), script);
+        assert_eq!(
+            install_again(&archive),
+            "replace /opt/reims-vgpu with a new copy of its archive \
+             (https://github.com/steelbrain/reims-vgpu/releases)"
+        );
+        let system = Source::System(package.clone(), "/usr/lib/x/channel".into());
+        for source in [archive, system, Source::Package(package)] {
+            for said in [install_again(&source), udev_rules(&source)] {
+                assert!(!said.contains("checkout"), "{said}");
+                assert!(!said.contains("install-ctl.sh"), "{said}");
+            }
+            let rules = udev_rules(&source);
+            assert!(rules.contains(crate::usb::UDEV_RULE_FILE), "{rules}");
+        }
     }
 
     /// The shell function `name` of scripts/install-ctl.sh, as the script defines it.

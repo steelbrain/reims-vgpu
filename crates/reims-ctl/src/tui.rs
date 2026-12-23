@@ -514,10 +514,7 @@ impl App {
             );
         } else if app.qemu.is_none() {
             app.say(
-                &format!(
-                    "QEMU is not installed: run {} in your reims-vgpu checkout",
-                    install::INSTALL_SCRIPT
-                ),
+                &format!("QEMU is not installed: {}", install::run_install_again()),
                 Level::Warn,
             );
         }

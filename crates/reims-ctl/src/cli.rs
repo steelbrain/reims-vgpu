@@ -497,8 +497,9 @@ On Windows, QEMU opens a device through UsbDk where UsbDk is installed, and othe
 whose Windows driver is WinUSB, libusbK or libusb0, which Zadig can give it.
 
 On Linux, QEMU opens the device's file in /dev/bus/usb, which only root may write unless a udev rule \
-says otherwise. scripts/install-ctl.sh in your reims-vgpu checkout adds {file}, which gives \
-USB devices other than hubs to the kvm group and to the user at this host's screen:
+says otherwise. The one in {file} gives USB devices other than hubs to the kvm group and to the \
+user at this host's screen. scripts/install-ctl.sh adds that file where you install from a \
+checkout; with a prebuilt archive, add it yourself, as root:
 
   {rule}
 
@@ -512,7 +513,7 @@ until you plug it in again after the VM stops:
 
   {hold}
 
-scripts/install-ctl.sh --remove-usb-rule removes the file.",
+In a checkout, scripts/install-ctl.sh --remove-usb-rule removes the file.",
         x86 = crate::usb::devices_max(Profile::Q35X86_64),
         arm = crate::usb::devices_max(Profile::VmappleArm64),
         free = crate::usb::FREE_AT_START,
@@ -2566,8 +2567,8 @@ fn usb_verdict(
         (
             !used,
             format!(
-                "this QEMU has no usb-host, which passes USB devices through: {}, which builds \
-                 one with it",
+                "this QEMU has no usb-host, which passes USB devices through: {}, which gives \
+                 you one with it",
                 install::run_install_again()
             ),
         )
@@ -2950,8 +2951,8 @@ fn doctor_on(
             } else {
                 format!(
                     "this reims-ctl was built without the arm64 guest's kexts or the device's \
-                     module for Ambrosia, which clang builds: install clang, then {}",
-                    install::run_install_again()
+                     module for Ambrosia, which clang builds: {}",
+                    install::install_again_with("clang")
                 )
             },
         );
@@ -3111,8 +3112,7 @@ fn vulkan_line(gpus: &[gpu::GpuInfo]) -> (bool, String) {
     if gpus.is_empty() {
         return (
             false,
-            "no GPU found: install your GPU's Vulkan driver and the Vulkan loader, libvulkan.so.1 \
-             (scripts/install-ctl.sh installs the loader)"
+            "no GPU found: install your GPU's Vulkan driver and the Vulkan loader, libvulkan.so.1"
                 .into(),
         );
     }
@@ -3258,8 +3258,8 @@ fn windows_checks(host: Host, vms: &[Vm], line: &mut dyn FnMut(bool, &str, Strin
             None if !required => "off; arm64 VMs run on TCG without it (x86-64 VMs need Windows \
                                   Hypervisor Platform)"
                 .into(),
-            None => "off, and VMs need it: run scripts\\install.ps1, or turn on Windows \
-                     Hypervisor Platform in Windows Features (optionalfeatures), then restart"
+            None => "off, and VMs need it: turn on Windows Hypervisor Platform in Windows \
+                     Features (optionalfeatures), then restart"
                 .into(),
         },
     );
