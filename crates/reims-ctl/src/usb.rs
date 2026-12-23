@@ -1154,6 +1154,27 @@ fn runs(proc: &Path, comm: &str) -> bool {
     false
 }
 
+/// The line that says that this host has no USB keyboard left while the VM runs, where one of
+/// `new`, just given, is a keyboard and `given`, all the VM has, are all the keyboards among
+/// `devices`, the host's. None while another stays, which a laptop's own does unseen where it is
+/// no USB device.
+fn last_keyboard(
+    new: &[&UsbDevice],
+    given: &[UsbDevice],
+    devices: &[HostDevice],
+) -> Option<String> {
+    let boards = || devices.iter().filter(|d| d.kinds.contains(&"keyboard"));
+    let u = new.iter().find(|u| boards().any(|d| d.is(u)))?;
+    let all = boards().all(|d| given.iter().any(|g| d.is(g)));
+    all.then(|| {
+        format!(
+            "{} is the last USB keyboard this host has: unless it has a built-in one, you can't \
+             type on this host until macOS shuts down.",
+            shown(u)
+        )
+    })
+}
+
 /// What keeps each of `chosen` from the guest though QEMU attaches it, a line each. On Linux, one
 /// of `devices`, the host's, that another program holds (`held_lines`); only where QEMU holds
 /// none of them itself, which it does through usbfs too: `qemu_holds` where the VM runs and they
@@ -1269,6 +1290,9 @@ pub fn apply(
     let kept = kept_from_guest(&new, &devices, false);
     #[cfg(not(windows))]
     let kept = [kept, host_notes_here(&new, &devices)].concat();
+    let kept: Vec<String> = (kept.into_iter())
+        .chain(last_keyboard(&new, &now.config.usb, &devices))
+        .collect();
     let running = runtime::running(&now);
     // Marked before QEMU takes the new ones, and the markers of those taken back removed.
     let taken_back: Vec<UsbDevice> = gone.iter().map(|u| (*u).clone()).collect();
@@ -2236,6 +2260,34 @@ mod tests {
         assert_eq!(eject_first("mac", &had[1]), None);
         assert_eq!(eject_first("mac", &rows(&[], &devices)[0]), None);
         assert_eq!(eject_first("mac", &rows(&given, &[])[0]), None);
+    }
+
+    /// Giving a VM the host's last USB keyboard says so, with the way back; not while another
+    /// stays, nor for a device that is no keyboard.
+    #[cfg(unix)]
+    #[test]
+    fn the_hosts_last_keyboard_is_given_with_a_word() {
+        let s = Sysfs::new("keyboard");
+        s.device("1-1", "046d:c31c", 5, &[])
+            .interface("1-1:1.0", "03/01/01")
+            .device("1-2", "046d:c52b", 6, &[])
+            .interface("1-2:1.0", "03/01/01")
+            .device("1-3", "0781:5583", 7, &[])
+            .interface("1-3:1.0", "08/06/50");
+        let devices = read_devices(&s.0, || "");
+        let k120 = choice("046d:c31c", None, "K120");
+        let unifying = choice("046d:c52b", None, "Unifying");
+        let stick = choice("0781:5583", None, "Stick");
+        let one = std::slice::from_ref(&k120);
+        assert_eq!(last_keyboard(&[&k120], one, &devices), None);
+        let both = [k120.clone(), unifying.clone(), stick.clone()];
+        let said = last_keyboard(&[&unifying], &both, &devices).unwrap();
+        assert!(
+            said.starts_with("Unifying (046d:c52b) is the last USB keyboard this host has: ")
+                && said.ends_with("type on this host until macOS shuts down."),
+            "{said}"
+        );
+        assert_eq!(last_keyboard(&[&stick], &both, &devices), None);
     }
 
     /// The host's drivers are asked for the devices of a VM that ended whose interfaces have none
