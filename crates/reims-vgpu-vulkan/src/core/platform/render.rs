@@ -748,7 +748,6 @@ pub struct VertexDraw<'a, P: Platform> {
 }
 
 /// The vertices a [`Draw`] draws, by the form of the draw that names them.
-#[derive(Debug)]
 #[allow(missing_docs)] // the fields are the draw's arguments
 pub enum Vertices<'a, P: Platform> {
     /// `drawPrimitives:`'s: `count` vertices from `start`.
@@ -761,6 +760,30 @@ pub enum Vertices<'a, P: Platform> {
         buffer: &'a P::Buffer,
         offset: u64,
     },
+}
+
+impl<P: Platform> std::fmt::Debug for Vertices<'_, P> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Vertices::Run { start, count } => f
+                .debug_struct("Run")
+                .field("start", start)
+                .field("count", count)
+                .finish(),
+            Vertices::Indexed {
+                count,
+                index_type,
+                buffer,
+                offset,
+            } => f
+                .debug_struct("Indexed")
+                .field("count", count)
+                .field("index_type", index_type)
+                .field("buffer", &buffer.id())
+                .field("offset", offset)
+                .finish(),
+        }
+    }
 }
 
 impl<P: Platform> Clone for Vertices<'_, P> {
