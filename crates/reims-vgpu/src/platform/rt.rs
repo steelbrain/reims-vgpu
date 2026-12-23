@@ -106,6 +106,13 @@ impl ApiPlatform for RtPlatform {
         Some(Arc::new(import_view))
     }
 
+    /// On Windows, whose kernel probes the pages a driver imports by their pointer: the first byte
+    /// of each is read and written back (**inferred**, from the bytes a guest's writes under a
+    /// lock lost beside such an import; `graphics::decode::surface_cache::shapes`, "The hold").
+    fn imports_write_pages(&self) -> bool {
+        cfg!(windows)
+    }
+
     /// The process's default device, or the device whose registry ID is `id`
     /// (`Platform::open_device`).
     fn metal_device(&self, registry_id: Option<u64>) -> Option<<Self as Platform>::Device> {

@@ -15569,6 +15569,51 @@ impl Drop for HeldImports {
     }
 }
 
+/// Where an import may write bytes of its pages back as it found them (a Windows host's), the
+/// device offers no `IMPORT_ADDRESSES_LATER`, and a driver that would take it has a pages block's
+/// `SURFACE_PAGES` answered only once the block's view is imported, with the view's address, so
+/// the guest writes no page of it before its no-copy call returns. The wait is counted
+/// (`rt-pages-import-waits`)
+#[test]
+fn a_pages_block_is_answered_after_an_import_that_may_write_its_pages() {
+    let code = "rt-pages-import-waits";
+    let counted = || {
+        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
+            .find(|&(counted, _)| counted == code)
+            .map_or(0, |(_, n)| n)
+    };
+    crate::platform::fake_imports_write_pages();
+    let later = u64::from(RGFX_FEATURE_IMPORT_ADDRESSES_LATER);
+    let (imports, importing) = HeldImports::held();
+    let features = RGFX_FEATURE_IMPORT_ADDRESSES | later | pages_16k_here();
+    let (device, _platform, _ram, page) = surface_device_importing(8, features, Some(importing));
+    let offered = u64::from(device.mmio_read(RGFX_REG_FEATURES_LO.into()));
+    let pages = u64::from(RGFX_FEATURE_SURFACE_PAGES);
+    assert_eq!((offered & pages, offered & later), (pages, 0));
+    let mut guest = Guest::new(&device);
+    guest.send(&device, block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    let mut pages = surface_pages(&device, page, &[(1, 6)]);
+    pages.extend_from_slice(
+        RgfxSurfacePagesCache {
+            flags: RGFX_SURFACE_PAGES_PRIVATE,
+            reserved_04: 0,
+        }
+        .as_bytes(),
+    );
+    let was = counted();
+    guest.send(&device, pages);
+    assert!(eventually(|| imports.begun() == 1), "the import began");
+    assert!(guest.quiet_for(50), "no answer before the import is made");
+    imports.open();
+    let answer = guest.event().expect("the SURFACE_PAGES' answer");
+    let answer = RgfxPagesAnswer::read_from_bytes(&answer).unwrap();
+    assert_eq!(
+        (answer.status, answer.gpu_address),
+        (RGFX_STATUS_OK, 0x6_0000_0000)
+    );
+    assert_eq!(counted() - was, 1, "its wait counted");
+}
+
 /// A device on a platform that imports pages blocks' views through `imports`, started by a
 /// driver that took `IMPORT_ADDRESSES_LATER` beside `IMPORT_ADDRESSES`, with 16 pages of guest
 /// RAM and `blocks` of [`SURFACE_BLOCK_SIZE`] bytes from [`SURFACE_BLOCK`] granted to context 1.

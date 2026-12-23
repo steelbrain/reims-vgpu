@@ -802,6 +802,27 @@ const SURFACE_PAGES_ANSWERS: &str = "rt-surface-pages-answers";
 const SURFACE_PAGES_ANSWER_NS: &str = "rt-surface-pages-answer-ns";
 const SURFACE_PAGES_ANSWER_MAX_NS: &str = "rt-surface-pages-answer-max-ns";
 
+/// The pages blocks' `SURFACE_PAGES` answered once the block's view and its import were made,
+/// where the platform imports the views and the guest did not take `IMPORT_ADDRESSES_LATER`, the
+/// nanoseconds their answers waited for both in all, and the longest
+/// ([`GraphicsDecoder::pages_address_told`]): what a guest's `newBufferWithBytesNoCopy:` takes
+/// longer so.
+const PAGES_IMPORT_WAITS: &str = "rt-pages-import-waits";
+const PAGES_IMPORT_WAIT_NS: &str = "rt-pages-import-wait-ns";
+const PAGES_IMPORT_WAIT_MAX_NS: &str = "rt-pages-import-wait-max-ns";
+
+/// The longest such wait so far, which [`PAGES_IMPORT_WAIT_MAX_NS`]'s count rises to.
+static PAGES_IMPORT_WAIT_MOST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A pages block's answer waited `took` nanoseconds for its view's import
+/// ([`PAGES_IMPORT_WAITS`]).
+fn pages_import_waited(took: u64) {
+    reims_vgpu_vulkan::answer::count_kind(PAGES_IMPORT_WAITS);
+    reims_vgpu_vulkan::answer::count_kind_by(PAGES_IMPORT_WAIT_NS, took);
+    let was = PAGES_IMPORT_WAIT_MOST.fetch_max(took, std::sync::atomic::Ordering::Relaxed);
+    reims_vgpu_vulkan::answer::count_kind_by(PAGES_IMPORT_WAIT_MAX_NS, took.saturating_sub(was));
+}
+
 /// A deferred block's `SURFACE_PAGES` that carried runs that are not whole guest pages summing
 /// to its surface's bytes in the guest's RAM the host maps, or that carry no page: answered
 /// [`RGFX_STATUS_INVALID_ARGUMENT`] with nothing made
@@ -2676,9 +2697,17 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// [`Self::pages_address`], for an answer that tells the guest: a resumed VM's view has to lie
-    /// there again.
+    /// there again. Where the platform imports the view, its make, which the answer waits for, is
+    /// counted and timed ([`PAGES_IMPORT_WAITS`]).
     pub(crate) fn pages_address_told(&self, device: &P::Device, block: u64) -> u64 {
+        let imports = self.shared.surface_views.lock().imports_known();
+        let clock = self.platform.clock();
+        let start = clock.now_mono();
         let at = self.pages_address(device, block);
+        if imports {
+            let took = clock.now_mono().saturating_duration_since(start);
+            pages_import_waited(u64::try_from(took.as_nanos()).unwrap_or(u64::MAX));
+        }
         if at != 0 {
             self.shared.surface_views.lock().told(block);
         }

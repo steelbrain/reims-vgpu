@@ -1180,6 +1180,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // before it makes the view and its import, which it does after the answer, so the
             // guest's call waits for neither (`IMPORT_ADDRESSES_LATER`, `start_surface_pages`).
             // No other platform offers it: its guests' answers carry the view's address as before.
+            // Nor is it offered where an import may write bytes of its pages back as it found them
+            // (`ApiPlatform::imports_write_pages`): the process may write the memory it gave
+            // `newBufferWithBytesNoCopy:` once the call returns, so the call waits for the import.
             let view_imports = platform.view_imports();
             let in_place = u64::from(RGFX_FEATURE_SURFACE_PAGES)
                 | u64::from(RGFX_FEATURE_PAGES_BUFFERS)
@@ -1187,7 +1190,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 | RGFX_FEATURE_ICB_SLOTS_IN_PAGES
                 | RGFX_FEATURE_READ_ONLY_PAGES
                 | RGFX_FEATURE_UNCHANGING_PAGES
-                | if view_imports.is_some() {
+                | if view_imports.is_some() && !platform.imports_write_pages() {
                     u64::from(RGFX_FEATURE_IMPORT_ADDRESSES_LATER)
                 } else {
                     0

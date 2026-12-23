@@ -2755,7 +2755,7 @@ only where no negotiation can carry it.
   answered before the host gives the block's view its address, and the host
   places the buffers over the block ("Import addresses", below). A host offers
   it where a view's address is an import of the block's pages, on
-  metal2vulkan-runtime's device, and on no other platform.
+  metal2vulkan-runtime's device, but not on Windows, and on no other platform.
 - Bit 10 is reserved for a pipeline's warm-up, bit 11 is `SURFACE_ORDER`: a
   command buffer that uses IOSurfaces runs after the buffers of other queues
   it names (`RGFX_OP_SURFACE_ORDER`; "Surface order", below), and bit 12 is
@@ -7155,7 +7155,13 @@ device took the feature.
   ("Managed storage"), and keeps only that the host made it, so a resumed
   VM's reserve may lie at another address. A host offers the bit only where
   its platform imports the views as blocks it knows (`ViewImports`), so the
-  Vulkan platform's guests see `IMPORT_ADDRESSES` alone, as before.
+  Vulkan platform's guests see `IMPORT_ADDRESSES` alone, as before. A Windows
+  host does not offer it either: an import by the pages' pointer may write
+  bytes of the pages back there as it found them (inferred, as for "The
+  surface hold"), and the process may write its memory as soon as its no-copy
+  call returns, so the answer, and the call, wait for the import. The host
+  counts those waits, their time and the longest (`rt-pages-import-waits`,
+  `rt-pages-import-wait-ns`, `rt-pages-import-wait-max-ns`).
 
 **Every surface cached.** Where the guest took `SURFACE_CACHE_EVERY` (feature
 bit 62), the host's GPU form of every IOSurface is its device cache: it keeps

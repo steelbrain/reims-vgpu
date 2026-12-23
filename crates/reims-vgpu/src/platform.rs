@@ -335,6 +335,14 @@ pub trait ApiPlatform: Platform {
         None
     }
 
+    /// Whether an import of host memory ([`Self::view_imports`]) may write bytes of its pages back
+    /// as it found them while it is made, so that a write of the guest's meanwhile is lost: a
+    /// graphics device on such a platform answers a pages block's `SURFACE_PAGES` once its view's
+    /// import is made, not before (it offers no `IMPORT_ADDRESSES_LATER`). False by default.
+    fn imports_write_pages(&self) -> bool {
+        false
+    }
+
     /// Lets go of the GPU devices the platform keeps for the process, once nothing beyond its own
     /// keeps holds one, waiting at most `bound` for that: a device made after it is a new one.
     /// `Err` names what still held one when the wait ended, and nothing is let go then. Nothing
@@ -489,6 +497,16 @@ mod fake {
             const { std::cell::RefCell::new(Vec::new()) };
         /// Whether a fake process was asked for a device on this thread.
         static DEVICE_ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Whether a fake process's imports may write their pages on this thread
+        /// (`fake_imports_write_pages`, in tests).
+        static IMPORTS_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Has fake processes answer on this thread, from now on, that their imports may write their
+    /// pages ([`ApiPlatform::imports_write_pages`]).
+    #[cfg(test)]
+    pub(crate) fn fake_imports_write_pages() {
+        IMPORTS_WRITE.with(|write| write.set(true));
     }
 
     /// What fake processes on this thread were told of the host memory their device may hold,
@@ -561,6 +579,11 @@ mod fake {
             let mine =
                 (held.iter()).find(|(p, _)| p.strong_count() > 0 && std::ptr::eq(p.as_ptr(), self));
             mine.map(|(_, imports)| Arc::clone(imports))
+        }
+
+        /// Whether a test said so on this thread (`fake_imports_write_pages`, in tests).
+        fn imports_write_pages(&self) -> bool {
+            IMPORTS_WRITE.with(std::cell::Cell::get)
         }
 
         fn metal_device(&self, registry_id: Option<u64>) -> Option<<Self as Platform>::Device> {
@@ -643,7 +666,9 @@ mod fake {
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use fake::fake_exported_plane;
 #[cfg(test)]
-pub(crate) use fake::{fake_block_source, fake_host_memory_limits, fake_view_imports};
+pub(crate) use fake::{
+    fake_block_source, fake_host_memory_limits, fake_imports_write_pages, fake_view_imports,
+};
 
 #[cfg(test)]
 mod tests {
