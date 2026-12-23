@@ -275,7 +275,14 @@ fn run(mut follower: Follower, path: &Path, hears: &Receiver<Told>, told: &Sende
 }
 
 /// The name of the user this process acts as, whom NetworkManager knows a profile's owner by.
+/// None for root, who owns none: NetworkManager shows a user's profile only while that user has
+/// a session, and lets root make one for everybody.
 fn user() -> Option<String> {
+    // SAFETY: it only reads the process's own user id.
+    let user = unsafe { libc::geteuid() };
+    if user == 0 {
+        return None;
+    }
     let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
     let mut text = vec![0; 16 * 1024];
     let mut found = std::ptr::null_mut();
@@ -283,7 +290,7 @@ fn user() -> Option<String> {
     // given with it.
     let status = unsafe {
         libc::getpwuid_r(
-            libc::geteuid(),
+            user,
             entry.as_mut_ptr(),
             text.as_mut_ptr(),
             text.len(),
