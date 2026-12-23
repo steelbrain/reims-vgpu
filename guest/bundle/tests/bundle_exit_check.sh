@@ -7,14 +7,17 @@
 # (`static T &x = *new T()`, as src/RgfxLibraryStream.cpp's lock is). A destructor runs at exit only
 # where the compiler registers it with __cxa_atexit, which the bundle, BUNDLE, then imports; the
 # OBJECTs, which `make test` passes as the bundle's own objects, name where. Part of `make test`.
+#
+# grep reads the whole list: with -q it ends at the match, nm may then die of SIGPIPE, and pipefail
+# makes the match a miss.
 set -euo pipefail
 exe=$1
 shift
 [ -f "$exe" ] || exe=$exe/Contents/MacOS/reims-graphics
-if nm -u "$exe" | grep -qx '___cxa_atexit'; then
+if nm -u "$exe" | grep -x '___cxa_atexit' > /dev/null; then
 	echo "bundle_exit_check: FAIL: $exe imports ___cxa_atexit: an object of src/ is destroyed at the process's exit"
 	for obj in "$@"; do
-		if nm -u "$obj" | grep -qx '___cxa_atexit'; then
+		if nm -u "$obj" | grep -x '___cxa_atexit' > /dev/null; then
 			echo "bundle_exit_check:   $obj"
 		fi
 	done
