@@ -4449,8 +4449,8 @@ mod tests {
         }
     }
 
-    /// `device`'s `maxIndirectCommandsTokenCount`, rt's floor's reading of it; `None` on a device
-    /// without `VK_EXT_device_generated_commands`.
+    /// The tokens a command of an indirect command buffer may take on `device`, by rt's floor;
+    /// `None` on a device that runs no indirect command buffer.
     fn tokens(device: &RtObj<RtDevice>) -> Option<u32> {
         device.facts().indirect_tokens
     }

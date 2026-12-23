@@ -213,8 +213,10 @@ pub struct Facts {
     pub linear_alignment_largest: u64,
     /// rt's `minimumLinearTextureAlignmentForPixelFormat:` of BGRA8; none where rt refuses it.
     pub linear_alignment_bgra8: Option<u64>,
-    /// rt's floor's `maxIndirectCommandsTokenCount`, where the device enables
-    /// `VK_EXT_device_generated_commands` (`super::icb`); none where it does not.
+    /// The tokens a command of an indirect command buffer may take (`super::icb`), by rt's floor:
+    /// `maxIndirectCommandsTokenCount` where the device runs them by
+    /// `VK_EXT_device_generated_commands`, the largest number where it runs them as multi-draws,
+    /// which bound none, and none where it runs neither, whose make answers nil.
     pub indirect_tokens: Option<u32>,
     /// rt's `supportsFunctionPointers`: whether its compute pipeline states make function handles
     /// and visible function tables (`super::function_table`).

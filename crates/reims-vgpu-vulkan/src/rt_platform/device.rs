@@ -3226,7 +3226,11 @@ fn facts(
         linear_alignment_bgra8: device
             .minimum_linear_texture_alignment(rt::PixelFormat::BGRA8Unorm)
             .ok(),
-        indirect_tokens: floor.indirect_commands.map(|limits| limits.tokens),
+        indirect_tokens: floor.indirect_commands.map(|form| match form {
+            rt::floor::IndirectCommandForm::Generated(limits) => limits.tokens,
+            // Multi-draws over the commands' records bound no tokens.
+            rt::floor::IndirectCommandForm::Draws { .. } => u32::MAX,
+        }),
         function_pointers: device.supports_function_pointers(),
         max_threadgroup_memory_length: device.max_threadgroup_memory_length(),
         programmable_sample_positions: device.programmable_sample_positions_supported(),
