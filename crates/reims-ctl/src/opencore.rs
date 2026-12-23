@@ -816,7 +816,7 @@ fn renewal(
     if let Some(a) = aside.as_ref().filter(|a| matches!(a.keep, Keep::Linked)) {
         let kept = if a.unchanged(&old) {
             link_or_copy(&old, &a.at)
-                .map_err(|e| format!("couldn't be kept as {} ({e})", paths::tilde(&a.at)))
+                .map_err(|e| format!("couldn't be kept as {} ({e:#})", paths::tilde(&a.at)))
         } else {
             Err(format!(
                 "or {}, where a renewal keeps it, changed while a new image was made",
@@ -1113,15 +1113,15 @@ fn keep_old(vm: &mut Vm, a: &OldImage, old: &Path) -> Result<String> {
 
 /// Puts the file at `from` at `to` as well, through `to`'s `.part` file renamed over it, so `to`
 /// holds the file it held or the whole of `from`'s at any point: a hard link where the file system
-/// makes one, as it takes no room, or else a copy, as on FAT's.
-pub fn link_or_copy(from: &Path, to: &Path) -> std::io::Result<()> {
+/// makes one, as it takes no room, or else a copy, as on FAT's, on the disk before its name is.
+pub fn link_or_copy(from: &Path, to: &Path) -> Result<()> {
     let mut part = to.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
     let _ = std::fs::remove_file(&part);
     let done = std::fs::hard_link(from, &part)
-        .or_else(|_| std::fs::copy(from, &part).map(|_| ()))
-        .and_then(|()| rename_over(&part, to));
+        .or_else(|_| crate::copy::file(from, &part, &mut |_| {}))
+        .and_then(|()| rename_over(&part, to).map_err(Into::into));
     if done.is_err() {
         let _ = std::fs::remove_file(&part);
     }

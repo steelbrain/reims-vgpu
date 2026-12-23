@@ -47,7 +47,9 @@ pub fn file_system_of(dir: &Path) -> Option<String> {
 
 /// Copies `src` to `dst`, a file that does not exist yet, with `src`'s permissions: a reflink or
 /// clone where the file system makes one, else a full copy, which `progress` hears of first where
-/// it is long, with its size and why it is no reflink, and then how far it is.
+/// it is long, with its size and why it is no reflink, and then how far it is. A full copy is on
+/// the disk once made: a record written after it and synced is not kept by a power cut that loses
+/// the copy's bytes, which ext4 and XFS else write up to half a minute later.
 pub fn file(src: &Path, dst: &Path, progress: &mut dyn FnMut(&str)) -> Result<()> {
     copy(src, dst, LONG, progress)
 }
@@ -111,6 +113,13 @@ fn in_full(src: &Path, dst: &Path, bytes: u64, why: &Why) -> String {
 
 /// [`file()`], where a full copy of more than `long` bytes of data is told.
 fn copy(src: &Path, dst: &Path, long: u64, progress: &mut dyn FnMut(&str)) -> Result<()> {
+    #[cfg(test)]
+    let clone = |src: &Path, dst: &Path| {
+        if SYNCED.with(|s| s.borrow().is_some()) {
+            return Err(io::Error::from_raw_os_error(UNSUPPORTED[0]));
+        }
+        clone(src, dst)
+    };
     copy_with(src, dst, long, &clone, progress)
 }
 
@@ -134,14 +143,48 @@ fn copy_with(
     let ranges = data_ranges(&from, len);
     let total: u64 = ranges.iter().map(|(a, b)| b - a).sum();
     if total <= long {
-        return full(&from, &to, &ranges, len, &mut |_| {}, None).with_context(fail);
+        return full(&from, &to, &ranges, len, &mut |_| {}, None)
+            .and_then(|()| sync(&to, dst))
+            .with_context(fail);
     }
     let why = Why::of(&refused, src, dst);
     progress(&in_full(src, dst, total, &why));
     if !sparse {
         progress(&no_holes(dst, len));
     }
-    full_told(&from, &to, &ranges, len, &why.short(), src, progress, None).with_context(fail)
+    full_told(&from, &to, &ranges, len, &why.short(), src, progress, None)
+        .and_then(|()| sync(&to, dst))
+        .with_context(fail)
+}
+
+/// Writes `to`, the full copy at `dst`, to the disk.
+fn sync(to: &File, dst: &Path) -> io::Result<()> {
+    to.sync_all()?;
+    #[cfg(test)]
+    SYNCED.with(|s| {
+        if let Some(s) = s.borrow_mut().as_mut() {
+            s.push(dst.to_path_buf());
+        }
+    });
+    #[cfg(not(test))]
+    let _ = dst;
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Under [`without_reflinks`], the full copies [`sync`] wrote to the disk on this thread.
+    static SYNCED: std::cell::RefCell<Option<Vec<std::path::PathBuf>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with every [`file()`] on this thread a full copy, as on ext4: what it gives, and the
+/// copies written to the disk.
+#[cfg(test)]
+pub(crate) fn without_reflinks<T>(f: impl FnOnce() -> T) -> (T, Vec<std::path::PathBuf>) {
+    SYNCED.with(|s| *s.borrow_mut() = Some(Vec::new()));
+    let out = f();
+    (out, SYNCED.with(|s| s.take()).unwrap_or_default())
 }
 
 /// What a long full copy to `dst`, `len` bytes long, says where its file system keeps no sparse

@@ -1186,7 +1186,8 @@ fn file_named(arg: &str, key: &str) -> Option<PathBuf> {
 /// ([`cleaned`]). `exe` is in the `bin` of its build's directory, all of which is kept; one
 /// that is not, a QEMU the user named, is run where it is. What a VM that was brought back runs
 /// on is kept already, and stays as it is through every suspend until the VM has ended
-/// ([`tidy`]).
+/// ([`tidy`]). What is copied is on the disk before the suspend's record is, as nothing else
+/// brings the VM back.
 fn keep_qemu(dir: &Path, exe: &Path, args: Vec<String>) -> Result<(PathBuf, Vec<String>)> {
     // As /proc names `exe`, which may be there already.
     let kept = std::fs::canonicalize(dir)?.join(QEMU);
@@ -1218,7 +1219,7 @@ fn keep_qemu(dir: &Path, exe: &Path, args: Vec<String>) -> Result<(PathBuf, Vec<
             continue;
         }
         let to = kept.join(from.file_name().context("a romfile that names no file")?);
-        std::fs::copy(&from, &to)
+        crate::copy::file(&from, &to, &mut |_| {})
             .with_context(|| format!("keep {}", crate::paths::tilde(&from)))?;
         a.replace_range(at, &escaped(&to));
     }
@@ -1338,9 +1339,9 @@ fn link_tree(from: &Path, to: &Path) -> Result<()> {
                 std::os::unix::fs::symlink(&target, &dst)?;
                 continue;
             }
-            std::fs::copy(src.with_file_name(target), &dst)?;
+            crate::copy::file(&src.with_file_name(target), &dst, &mut |_| {})?;
         } else if std::fs::hard_link(&src, &dst).is_err() {
-            std::fs::copy(&src, &dst)?;
+            crate::copy::file(&src, &dst, &mut |_| {})?;
             // As the link would have it, which tells the build from another ([`same_build`]).
             if let Ok(changed) = e.metadata().and_then(|m| m.modified())
                 && let Ok(f) = std::fs::OpenOptions::new().write(true).open(&dst)

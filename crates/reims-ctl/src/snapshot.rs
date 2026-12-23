@@ -819,8 +819,9 @@ fn take_into(
     cancel: &AtomicBool,
 ) -> Result<Snapshot> {
     std::fs::create_dir_all(part).with_context(|| format!("create {}", part.display()))?;
-    std::fs::copy(vm.dir.join(CONFIG_FILE), part.join(CONFIG_FILE))
-        .with_context(|| format!("copy {}", vm.dir.join(CONFIG_FILE).display()))?;
+    // Each copy is on the disk before the record that names it.
+    let settings = vm.dir.join(CONFIG_FILE);
+    copy::file(&settings, &part.join(CONFIG_FILE), progress)?;
     let (mut files, mut absent) = (Vec::new(), Vec::new());
     for rel in &p.files {
         check_cancel(cancel)?;

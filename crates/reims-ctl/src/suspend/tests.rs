@@ -1061,9 +1061,13 @@ fn the_qemu_a_vm_ran_on_is_kept() {
     ];
     let exe = build.join("bin/qemu");
     let dir = std::fs::canonicalize(&vm.dir).unwrap();
-    let (program, now) = keep_qemu(&dir, &exe, args.clone()).unwrap();
+    let (made, synced) =
+        crate::copy::without_reflinks(|| keep_qemu(&dir, &exe, args.clone()).unwrap());
+    let (program, now) = made;
     let kept = dir.join(QEMU);
     assert_eq!(program, kept.join("build/bin/qemu"));
+    // The one file copied, as the build is hard links, is on the disk before the suspend's record.
+    assert_eq!(synced, [kept.join("ReimsGraphics-1.rom")]);
     assert_eq!(
         now[1],
         format!(

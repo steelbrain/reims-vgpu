@@ -1118,3 +1118,24 @@ fn a_take_or_restore_waits_while_the_migrations_record_cant_be_read() {
     );
     assert_eq!(state["done"].as_integer(), Some(2));
 }
+
+/// The copies a take makes of the VM's settings, OVMF variables and OpenCore image are each
+/// written to the disk before the snapshot is listed, where the file system makes no reflinks:
+/// after a power cut a snapshot that is there has them whole.
+#[test]
+fn a_snapshots_small_files_are_on_the_disk_before_it_is_listed() {
+    let env = Env::new("snap-synced");
+    let vm = x86_vm(&env, None);
+    let cancel = AtomicBool::new(false);
+    let (taken, synced) =
+        copy::without_reflinks(|| take(&vm, Some("s"), &mut |_| {}, &cancel).unwrap());
+    let part = vm.dir.join(DIR).join(format!(".{}.part", taken.id));
+    assert_eq!(
+        synced,
+        [
+            part.join(CONFIG_FILE),
+            part.join("files/OVMF_VARS.fd"),
+            part.join("files/opencore.qcow2"),
+        ]
+    );
+}
