@@ -644,15 +644,28 @@ fn create_vmapple(
             if cancel.load(std::sync::atomic::Ordering::SeqCst) {
                 return anyhow::anyhow!("the restore was stopped, and {} was not made", spec.name);
             }
+            let said = format!("{e:#}");
+            let ours = (crate::downloads::dirs().iter()).any(|d| ipsw.parent() == Some(d.as_path()));
+            // The next create would take the same file.
+            let again = if ours && said.contains("damaged") {
+                format!(
+                    "\nDelete the damaged download with reims-ctl downloads delete {}, and create \
+                     the VM again: that downloads it anew",
+                    ipsw.file_name().unwrap_or_default().to_string_lossy()
+                )
+            } else {
+                String::new()
+            };
             match kept {
                 // The error names the log where the restore wrote it, in the directory that
                 // goes: it names it where it is kept.
                 Some(kept) => anyhow::anyhow!(
-                    "{}\nThe restore's log is kept in {}",
-                    format!("{e:#}").replace(&dir.display().to_string(), &paths::tilde(&kept)),
+                    "{}\nThe restore's log is kept in {}{again}",
+                    said.replace(&dir.display().to_string(), &paths::tilde(&kept)),
                     paths::tilde(&kept.join(restore::LOG))
                 ),
-                None => e,
+                None if again.is_empty() => e,
+                None => anyhow::anyhow!("{said}{again}"),
             }
         });
     finish(&spec.name, &dir, taken, result, progress)
@@ -3917,6 +3930,8 @@ esac
     enum Fake {
         Succeeds,
         Fails,
+        /// Its IPSW is damaged.
+        Damaged,
         WaitsForCancel,
         /// Its download waits for the cancel.
         StopsDownloading,
@@ -4008,6 +4023,7 @@ esac
                             .context(format!("the restore failed: its log is {}", log.display())),
                     )
                 }
+                Fake::Damaged => bail!("Firmware/a.im4p's CRC-32 is 00000001: the IPSW is damaged"),
                 Fake::Large => panic!("a 15 GiB IPSW restored"),
                 Fake::WaitsForCancel | Fake::StopsDownloading => {
                     while !cancel.load(std::sync::atomic::Ordering::SeqCst) {
@@ -4229,6 +4245,28 @@ esac
         spec.dir = Some(env.root.join("vms/w"));
         let vm = create_with(spec, windows, &mut |_| {}, &Fake::Succeeds, &cancel).unwrap();
         assert_eq!(vm.config.profile, Profile::VmappleArm64);
+    }
+
+    /// A restore that finds its IPSW damaged says how to download it again where reims-ctl
+    /// downloaded it, as the next create takes the same file; one the user gave is the user's.
+    #[test]
+    fn a_damaged_download_is_named_with_the_way_to_a_new_one() {
+        let env = crate::testenv::Env::new("create-arm64-damaged");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut spec = arm64_spec(&env);
+        let e = create_with(spec.clone(), arm64(), &mut |_| {}, &Fake::Damaged, &cancel);
+        let damaged = "Firmware/a.im4p's CRC-32 is 00000001: the IPSW is damaged";
+        assert_eq!(format!("{:#}", e.unwrap_err()), damaged);
+        spec.ipsw = Some("latest".into());
+        let e = create_with(spec, arm64(), &mut |_| {}, &Fake::Damaged, &cancel);
+        assert_eq!(
+            format!("{:#}", e.unwrap_err()),
+            format!(
+                "{damaged}\nDelete the damaged download with reims-ctl downloads delete \
+                 UniversalMac_27.2.1_26B131_Restore.ipsw, and create the VM again: that downloads \
+                 it anew"
+            )
+        );
     }
 
     /// A failed or stopped restore leaves no VM: its directory goes, with what the restore wrote,
