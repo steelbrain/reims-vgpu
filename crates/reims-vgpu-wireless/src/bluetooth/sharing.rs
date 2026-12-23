@@ -44,9 +44,20 @@
 //! another guest or no adapter does, brings no such event, and one that dies again after each
 //! return brings it a few times in a minute at most: past that the guest's Bluetooth is the
 //! model's until the guest resets it of its own, so a guest never resets in a loop.
+//!
+//! A service that can't share, for want of an adapter say, starts at the model's link, closes it
+//! and ends, and systemd starts it no more than a few times in a minute: past that its unit has
+//! failed, for every virtual machine, until it is installed again. So the model waits between its
+//! links after one that ended with nothing served, longer each time, and makes few enough in a
+//! minute whatever ended them (`Pace`). A reset inside the wait makes no link, and the model
+//! answers alone until a later one.
 
+#[cfg(unix)]
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
+#[cfg(unix)]
+use std::time::{Duration, Instant};
 
 use super::commands::{KNOWN, RESET, SUCCESS};
 use super::h4;
@@ -68,6 +79,63 @@ pub const HELLO_FORM: u8 = 1;
 /// writes to the arbiter inside the guest's own write, under the device's lock, which would
 /// otherwise wait on the arbiter for good.
 pub const WRITE_WAIT_MS: u64 = 1000;
+
+/// The most links that may end in [`LINKS_WITHIN`] before the model makes no other: with the next
+/// one, a start of the service for each stays below its unit's limit, 5 starts in 60 s
+/// (reims-ctl's `bluetooth_sharing.rs`).
+#[cfg(unix)]
+pub(super) const LINKS_MOST: usize = 4;
+/// See [`LINKS_MOST`]: the unit's 60 s, and some more, as the service starts after the link.
+#[cfg(unix)]
+const LINKS_WITHIN: Duration = Duration::from_secs(70);
+/// The wait after a link that the arbiter ended with nothing served, doubled for each one after
+/// it, up to [`REFUSED_WAIT_MOST`] (INFERRED: a user who turned the host's adapter on, or another
+/// virtual machine off, finds the guest's switch working within it).
+#[cfg(unix)]
+const REFUSED_WAIT: Duration = Duration::from_secs(5);
+/// See [`REFUSED_WAIT`].
+#[cfg(unix)]
+const REFUSED_WAIT_MOST: Duration = Duration::from_secs(40);
+
+/// When the model may link again, by how its last links ended.
+#[cfg(unix)]
+#[derive(Debug, Default)]
+pub(super) struct Pace {
+    /// When the latest links ended that may have cost the service a start, at most
+    /// [`LINKS_MOST`].
+    ended: VecDeque<Instant>,
+    /// The wait after the last of them; none once a link served the guest.
+    wait: Duration,
+}
+
+#[cfg(unix)]
+impl Pace {
+    /// A link ended at `now`, by the arbiter or as it failed where `by_arbiter` says so, else by
+    /// the guest's power-on; `served` says whether the guest had anything from the arbiter on it.
+    /// One that served the guest until its own power-on left the service running.
+    pub(super) fn ended(&mut self, now: Instant, by_arbiter: bool, served: bool) {
+        if served {
+            self.wait = Duration::ZERO;
+        } else if by_arbiter {
+            let next = self.wait.saturating_mul(2);
+            self.wait = next.clamp(REFUSED_WAIT, REFUSED_WAIT_MOST);
+        }
+        if by_arbiter || !served {
+            if self.ended.len() >= LINKS_MOST {
+                self.ended.pop_front();
+            }
+            self.ended.push_back(now);
+        }
+    }
+
+    /// Whether the model may link at `now`.
+    pub(super) fn may_link(&self, now: Instant) -> bool {
+        let since = |at: &Instant| now.saturating_duration_since(*at);
+        let recent = self.ended.iter().filter(|at| since(at) < LINKS_WITHIN);
+        let waited = self.ended.back().is_none_or(|at| since(at) >= self.wait);
+        waited && recent.count() < LINKS_MOST
+    }
+}
 
 /// What the device asks of its host while linked.
 pub trait Host: Send + Sync {

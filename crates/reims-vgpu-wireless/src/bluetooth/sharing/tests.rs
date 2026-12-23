@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use super::{HELLO, Host, KEPT, Sharing, forwards, merge, named, valid_identity};
+use super::{HELLO, Host, KEPT, LINKS_MOST, Pace, Sharing, forwards, merge, named, valid_identity};
 use crate::bluetooth::commands::{self, KNOWN, supported_commands};
 use crate::bluetooth::device::FAILURES_MOST;
 use crate::bluetooth::h4::{self, Limits, Split, Splitter};
@@ -400,7 +400,7 @@ fn a_command_a_closed_link_left_is_answered_by_the_model() {
     d.write(&command(0x1009, &[]));
     let own = [&[0][..], &ADDRESS].concat();
     assert_eq!(returns(&take(&d, 6 + 7), 0x1009), own);
-    d.reset();
+    let d = a.silent_device(&told);
     for (opcode, answer) in [
         (0x0c03, commands::complete(0x0c03, &[0])),
         (0x0419, h4::event(0x0f, &[0, 1, 0x19, 0x04])),
@@ -478,14 +478,15 @@ fn an_inquiry_ends_with_its_link() {
 }
 
 /// A service that dies again after each return: the guest is told that its controller failed a
-/// few times, and then no more, though each of its own resets still links.
+/// few times, and then no more, and its own resets link only as often as leaves the service's
+/// unit below its limit of starts.
 #[test]
 fn a_service_that_keeps_dying_does_not_keep_the_guest_resetting() {
     let a = Arbiter::new();
     let d = a.silent_device(&Arc::new(Told::default()));
     let done = commands::complete(0x0c03, &[0]);
     let failed = h4::event(commands::HARDWARE_ERROR, &[0]);
-    for time in 0..FAILURES_MOST + 2 {
+    for time in 0..LINKS_MOST {
         d.write(&command(0x0c03, &[]));
         let mut link = a.take();
         assert_eq!(link.command().0, HELLO);
@@ -499,6 +500,75 @@ fn a_service_that_keeps_dying_does_not_keep_the_guest_resetting() {
             assert_eq!(take(&d, failed.len()), failed);
         }
         assert_eq!(d.pending(), 0, "time {time}");
+    }
+    d.write(&command(0x0c03, &[]));
+    assert_eq!(take(&d, done.len()), done, "the model's");
+    assert!(a.idle(), "no other link");
+}
+
+/// A service that can't share closes the link with nothing served: the guest's resets right after
+/// make no other link, each answered by the model, so the service is not started again for each.
+#[test]
+fn a_service_that_cannot_share_is_not_started_at_every_reset() {
+    let a = Arbiter::new();
+    let d = a.silent_device(&Arc::new(Told::default()));
+    let reset = command(0x0c03, &[]);
+    let done = commands::complete(0x0c03, &[0]);
+    d.write(&reset);
+    drop(a.take());
+    assert_eq!(take(&d, done.len()), done);
+    for _ in 0..5 {
+        d.write(&reset);
+        assert_eq!(take(&d, done.len()), done);
+    }
+    d.reset();
+    d.write(&reset);
+    assert_eq!(take(&d, done.len()), done);
+    assert!(a.idle(), "no other link");
+    let name = "not linked: the last links ended too soon";
+    assert_eq!(count(&d, "sharing", name), 6);
+}
+
+/// The waits between links: each link that ended with nothing served makes the next wait longer,
+/// up to a bound, one that served the guest ends the wait, and however the links end, a guest that
+/// links as often as it may makes fewer than 5 in any 60 s, the most starts the service's unit
+/// takes. A link that served the guest until its own power-on costs nothing.
+#[test]
+fn the_links_stay_below_the_service_units_limit_of_starts() {
+    let start = Instant::now();
+    let at = |s: u64| start + Duration::from_secs(s);
+    let mut pace = Pace::default();
+    let mut waits = Vec::new();
+    let mut now = 0;
+    for _ in 0..6 {
+        pace.ended(at(now), true, false);
+        let next = (now..).find(|s| pace.may_link(at(*s))).unwrap();
+        waits.push(next - now);
+        now = next;
+    }
+    assert_eq!(waits, [5, 10, 20, 40, 40, 40]);
+    pace.ended(at(now), true, true);
+    assert!(pace.may_link(at(now)), "it served the guest");
+    for (by_arbiter, served) in [(true, false), (true, true), (false, false)] {
+        let mut pace = Pace::default();
+        let links: Vec<u64> = (0..600)
+            .filter(|s| {
+                let may = pace.may_link(at(*s));
+                if may {
+                    pace.ended(at(*s), by_arbiter, served);
+                }
+                may
+            })
+            .collect();
+        for few in links.windows(5) {
+            assert!(few[4] - few[0] > 60, "{few:?}");
+        }
+        assert!(links.len() > 10, "it goes on linking");
+    }
+    let mut pace = Pace::default();
+    for s in 0..100 {
+        pace.ended(at(s), false, true);
+        assert!(pace.may_link(at(s)));
     }
 }
 

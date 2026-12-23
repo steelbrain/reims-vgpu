@@ -127,6 +127,8 @@ struct Shared {
     inquiring: bool,
     /// When the guest was last told that its controller failed, the latest [`FAILURES_MOST`].
     failures: VecDeque<Instant>,
+    /// When the device may link again.
+    pace: sharing::Pace,
     /// The last link's thread: one at a time, as a new link waits for the last one's thread
     /// first, and so does the device's release.
     reader: Option<JoinHandle<()>>,
@@ -197,6 +199,7 @@ impl Device {
                 served: false,
                 inquiring: false,
                 failures: VecDeque::new(),
+                pace: sharing::Pace::default(),
                 reader: None,
             });
         }
@@ -311,7 +314,8 @@ impl Device {
 
     /// Links to the arbiter where the device shares the host's adapter and the arbiter listens:
     /// a new link, once the last one's thread ended, names the guest's identity first, and its
-    /// thread hands on what the arbiter sends. Where nothing listens, the device answers alone.
+    /// thread hands on what the arbiter sends. Where nothing listens, or the last links ended too
+    /// soon ([`sharing::Pace`]), the device answers alone.
     /// The last link was let go (its socket shut down, which wakes its thread's read at once):
     /// its thread is waited for with the device's lock let go, as it takes the lock once more to
     /// find its link gone.
@@ -336,6 +340,10 @@ impl Device {
         let Some(shared) = inner.shared.as_mut() else {
             return;
         };
+        if !shared.pace.may_link(now()) {
+            let name = "not linked: the last links ended too soon";
+            return inner.counts.sharing.note(name, 0);
+        }
         let wait = Duration::from_millis(sharing::WRITE_WAIT_MS);
         let made = UnixStream::connect(&shared.sharing.socket).and_then(|stream| {
             stream.set_write_timeout(Some(wait))?;
@@ -677,6 +685,7 @@ impl Inner {
         shared.merging = None;
         let asked = shared.asked.take();
         let inquiring = std::mem::take(&mut shared.inquiring);
+        shared.pace.ended(now(), why.is_some(), shared.served);
         let told = why.is_some() && shared.served && shared.may_fail();
         let Some(why) = why else {
             return;
