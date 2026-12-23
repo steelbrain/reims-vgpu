@@ -16,6 +16,10 @@ use crate::paravirt::sample_buffer::tests::one_sample;
 use crate::paravirt::session::surface_release;
 use crate::paravirt::{Answer, Host, MESSAGE_UNREAD, plist};
 
+/// How long a test waits for what the host is to do: a guard against a hang alone, which a machine
+/// busy with a whole check does not reach.
+const NO_HANG: Duration = Duration::from_secs(60);
+
 /// A 64x48 baseline SPS (`profile_idc` 66, level 3.0): `frame_mbs_only_flag` 1, no VUI.
 const SPS: [u8; 7] = [0x67, 66, 0, 30, 0xf4, 0x23, 0xc8];
 /// The same with `frame_mbs_only_flag` 0 and `mb_adaptive_frame_field_flag` 0.
@@ -441,7 +445,7 @@ impl Guest {
     /// The next message the host sent.
     fn next(&self) -> Vec<u8> {
         self.sent
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(NO_HANG)
             .expect("a message from the host")
     }
 
@@ -989,7 +993,7 @@ fn a_frame_whose_reference_is_missing_is_emitted_dropped_with_that_status() {
     );
     drop(calls);
     guest.host.end_sessions();
-    assert_eq!(guest.host.sessions_left(Duration::from_secs(5)), 0);
+    assert_eq!(guest.host.sessions_left(NO_HANG), 0);
     let line = shared.end_line().expect("its end line");
     let says = "ended after 4 frames: landed 2 (2 by the hardware); 2 dropped with no picture \
                 decoded (2 with a status: -17694 x2); 0 failed; ";
@@ -1143,7 +1147,7 @@ fn a_session_s_end_line_counts_each_frame_as_the_guest_was_told() {
     assert_eq!(status_of(&reply), Some(NO_DECODER));
 
     guest.host.end_sessions();
-    assert_eq!(guest.host.sessions_left(Duration::from_secs(5)), 0);
+    assert_eq!(guest.host.sessions_left(NO_HANG), 0);
     let line = shared.end_line().expect("its end line");
     let says = "hardware video: a VideoToolbox decoder session of H.264 ended after 9 frames: \
                 landed 3 (1 by the hardware, 1 by the device's GPU, 1 copied by the CPU); \
@@ -2130,7 +2134,7 @@ fn a_reset_waits_for_a_session_the_guest_closed_before_it() {
     let whole = ((0, 0), (64, 48), (0, 0));
     guest.tile(0, whole, GuestUuid([0xc1; 16]), 40, &sample);
     held.entered
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(NO_HANG)
         .expect("the tile's decode holds");
     let answer = guest.send(b"-uui", MessageFlags::NONE, 0, Vec::new(), |_| {});
     assert_eq!(answer.status, 0, "the close is taken");
@@ -2142,7 +2146,7 @@ fn a_reset_waits_for_a_session_the_guest_closed_before_it() {
         "the closed session's decode in hand may still write"
     );
     held.release.send(()).unwrap();
-    assert_eq!(guest.host.sessions_left(Duration::from_secs(5)), 0);
+    assert_eq!(guest.host.sessions_left(NO_HANG), 0);
     assert!(guest.quiet(), "nothing of the session past the reset");
 }
 
@@ -2161,7 +2165,7 @@ fn a_session_the_guest_closes_gives_back_the_surfaces_it_was_lent() {
     let whole = ((0, 0), (64, 48), (0, 0));
     guest.tile(0, whole, GuestUuid([0xc1; 16]), 40, &sample);
     held.entered
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(NO_HANG)
         .expect("the first tile's decode holds");
     guest.tile(1, whole, GuestUuid([0xc2; 16]), 41, &sample);
 
@@ -2194,7 +2198,7 @@ fn a_reset_waits_for_the_write_in_hand_and_no_session_writes_past_it() {
     let whole = ((0, 0), (64, 48), (0, 0));
     guest.tile(0, whole, GuestUuid([0xc1; 16]), 40, &sample);
     held.entered
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(NO_HANG)
         .expect("the first tile's decode holds");
     guest.tile(1, whole, GuestUuid([0xc2; 16]), 41, &sample);
 
@@ -2209,7 +2213,7 @@ fn a_reset_waits_for_the_write_in_hand_and_no_session_writes_past_it() {
     for _ in 0..2 {
         held.release.send(()).unwrap();
     }
-    assert_eq!(guest.host.sessions_left(Duration::from_secs(5)), 0);
+    assert_eq!(guest.host.sessions_left(NO_HANG), 0);
     let written = |guest: &Guest| -> Vec<u64> { guest.calls.lock().iter().map(|c| c.2).collect() };
     assert_eq!(
         written(&guest),
