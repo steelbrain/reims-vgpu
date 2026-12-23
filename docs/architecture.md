@@ -559,6 +559,33 @@ code:
   On a Windows host, whose imports write bytes of their pages back as they found them, the pages
   are imported before `SET_SCANOUT` is answered, and the buffer is a range of that import.
 
+### 9.1 The guest's Wi-Fi kext
+
+`guest/wlan` is ReimsWlan, an x86-64 macOS guest's driver of the reims-wlan device: QEMU's
+`hw/net/reims-wlan.c`, over `reims-vgpu-wireless`'s `station`, which defines the wire. The host
+scans and joins; the kext turns macOS's requests into the device's and the device's events into the
+messages an adapter's firmware causes.
+- **Two classes**: `ReimsWlan`, the controller, an `IO80211Controller`, and `ReimsWlanInterface`,
+  its one station interface, an `IO80211InfraProtocol`. `src/abi` declares Apple's classes, which no
+  SDK header does, and `src/RwlnPayloads.hpp` the layouts of the requests and messages.
+- **It loads dormant**, for Graft to bind to the guest's Wi-Fi family with SIP on. It is given to
+  macOS 26 alone (`MinKernel` 25.0.0 in guest/prebuilt/set.toml), and starts on the builds
+  `src/RwlnBuild.hpp` lists. On another one, Graft refuses it by name where a class has another size
+  or slot count, and the kext refuses by itself where they are the same, as neither can tell that
+  the unanswered requests of a class are in the same order. The guest then has its wired card.
+- **One gate**: the family's work queue's. Its timers, and with them each pass over the device's
+  rings, run on a kernel thread that holds the gate and is not the queue's own, where the family
+  panics on a change of the link.
+- **The link is the host's** (`src/RwlnLink.hpp`). Joined from the guest, macOS is told of it as the
+  join's answer. One the host has by itself is told only once macOS has asked to join it, which the
+  kext has it do through the family (`takeLink`), with no password asked and none saved. A person's
+  disconnect takes it out of the guest; the family's own leave does not, nor does the one macOS
+  makes within 30 s of a login or of Wi-Fi coming on.
+- **`RWL_REG_LINK`** says whether macOS has the link. QEMU keeps the wired card's link down only
+  while it is 1, so a guest whose Wi-Fi does not start keeps its wired network.
+- **What it counts** is in the registry, on `ReimsWlanInterface`: states, counts and the last event
+  it refused, and never a name, an address or a key.
+
 ---
 
 ## 10. The Rust API (`reims-vgpu`)
