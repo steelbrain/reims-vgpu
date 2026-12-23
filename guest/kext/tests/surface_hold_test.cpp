@@ -125,8 +125,8 @@ int main()
 	      "an older host's offer: no pick of the host's taken");
 	check(rgfxDriverFeaturesExt(~0u) ==
 	          (RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
-	           (RGFX_GUEST_ARM64 ? 0u : RGFX_FEATURE_EXT_STOP_REQUEST) |
-	           RGFX_FEATURE_EXT_QUEUE_COUNT | RGFX_FEATURE_EXT_TEXTURE_CREATOR |
+	           RGFX_FEATURE_EXT_STOP_REQUEST | RGFX_FEATURE_EXT_QUEUE_COUNT |
+	           RGFX_FEATURE_EXT_TEXTURE_CREATOR |
 	           (RGFX_GUEST_ARM64 ? 0u : RGFX_FEATURE_EXT_RESUMED) |
 	           RGFX_FEATURE_EXT_MANAGED_PLACE),
 	      "no unknown bit taken");
