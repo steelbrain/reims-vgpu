@@ -1,6 +1,7 @@
 //! What a draw costs the thread that decodes it, through the decoder as a queue's ring hands it a
 //! `COMMAND_BUFFER`, against the same commands sent through the platform's core traits, on the rt
-//! platform. A measurement, run by hand in a release build, in a potluck job holding the host's
+//! platform, and against the calls the platform makes of its runtime for them, made alone. A
+//! measurement, run by hand in a release build, in a potluck job holding the host's
 //! GPU (`--gpu`: `cargo nextest run -p reims-vgpu --release --run-ignored only -E
 //! 'test(draw_cost)' --no-capture`).
 //!
@@ -17,7 +18,8 @@
 //! back to back and are then waited for, as `draws.10k` commits them. Each path's figures are
 //! the thread's CPU time, instructions and cycles a draw, from the first command buffer's begin
 //! to the last one's commit: the decoder's include the message's take, its walk and its commit
-//! with the decoder's handlers; the gap between the paths is the decoder's share. Instructions are the figure a busy host leaves alone (measured on the M3 Max at a
+//! with the decoder's handlers; the gaps between the paths are the decoder's share and the
+//! platform's. Instructions are the figure a busy host leaves alone (measured on the M3 Max at a
 //! load of 50: within 0.2% run to run, where CPU time moved 15%). Beside them, the allocations
 //! and frees the thread made a draw over the same span, counted by the unit tests' allocator
 //! (`crate::counted`; a reallocation is one of each): the system's here, where the library ships
@@ -27,9 +29,11 @@
 //! The environment picks what runs: `DRAW_COST_SHAPE` the shape (`10k`, the default; `many`, 64
 //! command buffers of 16 draws, whose figures show a command buffer's own cost; `ws`, 8 of 500
 //! draws of a compositor's stream; `mc`, 8 of WindowServer's Mission Control composites, each of
-//! 92 render passes of 3 draws; or `mc1`, the same ops in one pass a command buffer, whose gap to
-//! `mc` is what 91 more passes cost), `DRAW_COST_RUNS` the runs (9), `DRAW_COST_ONLY` one path, for
-//! a profile of it (`decoder` or `platform`), `DRAW_COST_SECONDS` a time to keep running that path
+//! 92 render passes of 3 draws; `mc1`, the same ops in one pass a command buffer, whose gap to
+//! `mc` is what 91 more passes cost; `fish`, one of 30,000 indexed draws, each after its uniforms,
+//! as a WebGL page draws a school of fish; or `game`, one of 5,000 draws of a game's materials,
+//! [`Stream::Materials`]), `DRAW_COST_RUNS` the runs (9), `DRAW_COST_ONLY` one path, for a profile
+//! of it (`decoder`, `platform` or `runtime`), `DRAW_COST_SECONDS` a time to keep running that path
 //! for, so a sampling profiler can attach, and `DRAW_COST_CHUNKS` where the upload chunks lie:
 //! `pages`, the default where the host maps the guest's pages, else `heap`; or `buffer`
 //! ([`Chunks`]).
@@ -39,12 +43,13 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use reims_vgpu_graphics::ops::render::{
+    RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES, RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INSTANCES,
     RGFX_OP_RENDER_DRAW_PRIMITIVES, RGFX_OP_RENDER_SET_FRAGMENT_BUFFER,
     RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES, RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE,
     RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, RGFX_OP_RENDER_SET_VERTEX_BUFFER,
-    RgfxOpDrawPrimitives, RgfxOpSetFragmentBuffer, RgfxOpSetFragmentSamplerStates,
-    RgfxOpSetFragmentTexture, RgfxOpSetRenderPipelineState, RgfxOpSetVertexBuffer,
-    RgfxSamplerBinding,
+    RgfxOpDrawIndexedPrimitives, RgfxOpDrawIndexedPrimitivesInstances, RgfxOpDrawPrimitives,
+    RgfxOpSetFragmentBuffer, RgfxOpSetFragmentSamplerStates, RgfxOpSetFragmentTexture,
+    RgfxOpSetRenderPipelineState, RgfxOpSetVertexBuffer, RgfxSamplerBinding,
 };
 use reims_vgpu_graphics::ops::{
     RGFX_COMMAND_BUFFER_OPS_OFFSET, RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_END,
@@ -102,6 +107,13 @@ enum Stream {
     /// every [`RUN`] draws, the sampler set again with each. The textures are plain ones, not
     /// over surfaces.
     Layers,
+    /// A school of fish as a WebGL page draws it: one pipeline, and each draw of [`FISH_INDICES`]
+    /// indices of one buffer after the 208 bytes of its uniforms, 256 bytes past the last's.
+    Fish,
+    /// A game's opaque pass: each draw of a few instances of an indexed mesh after its vertex
+    /// buffer, two textures, and its own fragment and vertex bytes, the pipeline and the sampler
+    /// set again every [`RUN`] draws. The mix is made up, not counted from a game.
+    Materials,
 }
 
 impl Shape {
@@ -147,13 +159,30 @@ impl Shape {
         passes: 1,
         ..Shape::MC
     };
+    /// A WebGL page's frame of 30,000 fish.
+    const FISH: Shape = Shape {
+        cbs: 1,
+        draws: 30_000,
+        stream: Stream::Fish,
+        groups: 1,
+        passes: 1,
+    };
+    /// A game's frame of 5,000 draws.
+    const GAME: Shape = Shape {
+        cbs: 1,
+        draws: 5_000,
+        stream: Stream::Materials,
+        groups: 1,
+        passes: 1,
+    };
 
     /// The 64-byte upload slots a draw takes: its vertex bytes, and its fragment bytes in a
-    /// compositor's stream.
+    /// compositor's stream and a game's; a fish's take 4.
     fn slots(self) -> u64 {
         match self.stream {
             Stream::Bytes => 1,
-            Stream::Layers => 2,
+            Stream::Layers | Stream::Materials => 2,
+            Stream::Fish => 4,
         }
     }
 
@@ -172,13 +201,16 @@ impl Shape {
         self.chunks().div_ceil(CHUNKS_A_SLAB)
     }
 
-    /// The shape `DRAW_COST_SHAPE` names: `many`, `ws`, `mc`, `mc1` or, by default, `10k`.
+    /// The shape `DRAW_COST_SHAPE` names: `many`, `ws`, `mc`, `mc1`, `fish`, `game` or, by default,
+    /// `10k`.
     fn chosen() -> Shape {
         match std::env::var("DRAW_COST_SHAPE").as_deref() {
             Ok("many") => Shape::MANY,
             Ok("ws") => Shape::WS,
             Ok("mc") => Shape::MC,
             Ok("mc1") => Shape::MC1,
+            Ok("fish") => Shape::FISH,
+            Ok("game") => Shape::GAME,
             _ => Shape::TEN_K,
         }
     }
@@ -231,12 +263,14 @@ enum Chunks {
 }
 
 /// The object ids: the queue, the target, the per-draw constant buffers (vertex 1 and fragment
-/// 0), the compositor's pipelines from [`PIPELINE_ID`], `draws.10k`'s pipeline, the textures from
-/// [`TEXTURE_ID`], the sampler, the slabs' heaps from [`HEAP_ID`], then the chunks from
-/// [`CHUNK_ID`].
+/// 0), the index buffer, the meshes' vertex buffers from [`MESH_ID`], the compositor's pipelines
+/// from [`PIPELINE_ID`], `draws.10k`'s pipeline, the textures from [`TEXTURE_ID`], the sampler, the
+/// slabs' heaps from [`HEAP_ID`], then the chunks from [`CHUNK_ID`].
 const QUEUE_ID: u64 = 1;
 const TARGET_ID: u64 = 2;
 const CONSTANTS_ID: u64 = 4;
+const INDICES_ID: u64 = 5;
+const MESH_ID: u64 = 8;
 const PIPELINE_ID: u64 = 0x10;
 const SMALL_PIPELINE_ID: u64 = 0x18;
 const TEXTURE_ID: u64 = 0x20;
@@ -248,6 +282,11 @@ const CHUNK_ID: u64 = 0x100;
 const PIPELINES: u64 = 4;
 const TEXTURES: u64 = 16;
 const RUN: usize = 4;
+/// The indices of a fish and of a game's mesh, a mesh's instances, and a game's meshes.
+const FISH_INDICES: u64 = 138;
+const MESH_INDICES: u64 = 36;
+const INSTANCES: u64 = 2;
+const MESHES: u64 = 4;
 
 /// `MTLPixelFormatBGRA8Unorm`; `MTLTextureUsageShaderRead`, and `| RenderTarget`; `Clear`,
 /// `Load`, `Store`; `MTLPrimitiveTypeTriangle` and `TriangleStrip`.
@@ -497,6 +536,9 @@ enum Step {
     FragmentSampler(u64),
     /// `drawPrimitives:vertexStart:vertexCount:` of a primitive type and a count, from vertex 0.
     Draw(u64, u64),
+    /// An indexed draw of triangles of as many 16-bit indices from the index buffer's first, and
+    /// as many instances: with one, the form that names no count of them.
+    DrawIndexed(u64, u64),
 }
 
 /// Command buffer `cb`'s render ops, of a repetition of `shape`, a list a render pass: each of
@@ -513,11 +555,11 @@ fn steps(shape: Shape, cb: usize) -> Vec<Vec<Step>> {
                     std::mem::take(&mut steps);
             }
             match shape.stream {
-                Stream::Bytes => steps.extend([
+                Stream::Bytes | Stream::Fish => steps.extend([
                     Step::Pipeline(SMALL_PIPELINE_ID),
                     Step::FragmentBuffer(CONSTANTS_ID, 0, 0),
                 ]),
-                Stream::Layers => steps.extend([
+                Stream::Layers | Stream::Materials => steps.extend([
                     Step::Pipeline(PIPELINE_ID),
                     Step::VertexBuffer(CONSTANTS_ID, 0, 1),
                     Step::FragmentBuffer(CONSTANTS_ID, 0, 0),
@@ -525,18 +567,36 @@ fn steps(shape: Shape, cb: usize) -> Vec<Vec<Step>> {
             }
         }
         let slot = draw as u64 * shape.slots();
+        if matches!(shape.stream, Stream::Layers | Stream::Materials) && draw % RUN == 0 {
+            let pipeline = (draw / RUN) as u64 % PIPELINES;
+            steps.push(Step::Pipeline(PIPELINE_ID + pipeline));
+            steps.push(Step::FragmentSampler(SAMPLER_ID));
+        }
         match shape.stream {
             Stream::Bytes => {
                 let (chunk, offset) = upload_at(shape, cb, slot);
                 steps.push(Step::VertexBuffer(chunk, offset, 0));
                 steps.push(Step::Draw(TRIANGLE, 3));
             }
-            Stream::Layers => {
-                if draw % RUN == 0 {
-                    let pipeline = (draw / RUN) as u64 % PIPELINES;
-                    steps.push(Step::Pipeline(PIPELINE_ID + pipeline));
-                    steps.push(Step::FragmentSampler(SAMPLER_ID));
+            Stream::Fish => {
+                let (chunk, offset) = upload_at(shape, cb, slot);
+                steps.push(Step::VertexBuffer(chunk, offset, 0));
+                steps.push(Step::DrawIndexed(FISH_INDICES, 1));
+            }
+            Stream::Materials => {
+                let draw = draw as u64;
+                steps.push(Step::VertexBuffer(MESH_ID + draw % MESHES, 0, 2));
+                for index in 0..2 {
+                    let texture = TEXTURE_ID + (draw + index) % TEXTURES;
+                    steps.push(Step::FragmentTexture(texture, index));
                 }
+                let (chunk, offset) = upload_at(shape, cb, slot + 1);
+                steps.push(Step::FragmentBuffer(chunk, offset, 0));
+                let (chunk, offset) = upload_at(shape, cb, slot);
+                steps.push(Step::VertexBuffer(chunk, offset, 0));
+                steps.push(Step::DrawIndexed(MESH_INDICES, INSTANCES));
+            }
+            Stream::Layers => {
                 steps.push(Step::FragmentTexture(
                     TEXTURE_ID + draw as u64 % TEXTURES,
                     0,
@@ -605,6 +665,29 @@ fn step_op(step: Step) -> Vec<u8> {
                 primitive_type,
                 vertex_start: 0,
                 vertex_count,
+            }
+            .as_bytes(),
+        ),
+        Step::DrawIndexed(index_count, 1) => op(
+            RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES,
+            RgfxOpDrawIndexedPrimitives {
+                primitive_type: TRIANGLE,
+                index_count,
+                index_type: 0,
+                index_buffer_obj_id: INDICES_ID,
+                index_buffer_offset: 0,
+            }
+            .as_bytes(),
+        ),
+        Step::DrawIndexed(index_count, instance_count) => op(
+            RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INSTANCES,
+            RgfxOpDrawIndexedPrimitivesInstances {
+                primitive_type: TRIANGLE,
+                index_count,
+                index_type: 0,
+                index_buffer_obj_id: INDICES_ID,
+                index_buffer_offset: 0,
+                instance_count,
             }
             .as_bytes(),
         ),
@@ -913,14 +996,21 @@ impl<P: ApiPlatform> Bench<P> {
             .new_sampler_state(&SamplerDesc::default())
             .unwrap()
             .unwrap();
-        let constants = device
-            .new_buffer_of_length(OnFault::Die, 4096, 0)
-            .unwrap()
-            .unwrap();
+        // The indices are all 0, so the indexed draws draw no pixel.
+        for id in [CONSTANTS_ID, INDICES_ID]
+            .into_iter()
+            .chain(MESH_ID..MESH_ID + MESHES)
+        {
+            let buffer = device
+                .new_buffer_of_length(OnFault::Die, 4096, 0)
+                .unwrap()
+                .unwrap();
+            let handle = ObjHandle::Buffer(buffer);
+            assert_eq!(decoder.insert(id, handle).unwrap(), Ok(()));
+        }
         for (id, handle) in [
             (TARGET_ID, ObjHandle::Texture(target)),
             (SAMPLER_ID, ObjHandle::Sampler(sampler)),
-            (CONSTANTS_ID, ObjHandle::Buffer(constants)),
         ] {
             assert_eq!(decoder.insert(id, handle).unwrap(), Ok(()));
         }
@@ -982,6 +1072,9 @@ impl<P: ApiPlatform> Bench<P> {
             },
             Step::FragmentSampler(_) => Bound::FragmentSampler,
             Step::Draw(primitive_type, count) => Bound::Draw(primitive_type, count),
+            Step::DrawIndexed(count, instances) => {
+                Bound::DrawIndexed(self.buffer(INDICES_ID), count, instances)
+            }
         };
         (0..self.shape.cbs)
             .map(|cb| {
@@ -1004,8 +1097,23 @@ impl<P: ApiPlatform> Bench<P> {
         let mut held = Vec::new();
         let mut at = 0;
         while at < bound.len() {
-            if let (Bound::VertexBuffer(buffer, offset, index), Some(&Bound::Draw(primitive, n))) =
-                (bound[at], bound.get(at + 1))
+            let drawn = match bound.get(at + 1) {
+                Some(&Bound::Draw(primitive, count)) => {
+                    Some((primitive, Vertices::Run { start: 0, count }))
+                }
+                Some(&Bound::DrawIndexed(buffer, count, 1)) => Some((
+                    TRIANGLE,
+                    Vertices::Indexed {
+                        count,
+                        index_type: 0,
+                        buffer,
+                        offset: 0,
+                    },
+                )),
+                _ => None,
+            };
+            if let (Bound::VertexBuffer(buffer, offset, index), Some((primitive_type, vertices))) =
+                (bound[at], drawn)
             {
                 if held.len() == super::cmdbuf::DRAWS_HELD {
                     sent.push(Sent::Draws(std::mem::take(&mut held)));
@@ -1014,8 +1122,8 @@ impl<P: ApiPlatform> Bench<P> {
                     buffer: Some(buffer),
                     offset,
                     index,
-                    primitive_type: primitive,
-                    vertices: Vertices::Run { start: 0, count: n },
+                    primitive_type,
+                    vertices,
                 });
                 at += 2;
                 continue;
@@ -1053,6 +1161,25 @@ impl<P: ApiPlatform> Bench<P> {
                     vertex_start: 0,
                     vertex_count,
                 },
+                Bound::DrawIndexed(index_buffer, index_count, 1) => {
+                    RenderCmd::DrawIndexedPrimitives {
+                        primitive_type: TRIANGLE,
+                        index_count,
+                        index_type: 0,
+                        index_buffer,
+                        index_buffer_offset: 0,
+                    }
+                }
+                Bound::DrawIndexed(index_buffer, index_count, instance_count) => {
+                    RenderCmd::DrawIndexedPrimitivesInstances {
+                        primitive_type: TRIANGLE,
+                        index_count,
+                        index_type: 0,
+                        index_buffer,
+                        index_buffer_offset: 0,
+                        instance_count,
+                    }
+                }
             }));
             at += 1;
         }
@@ -1145,6 +1272,7 @@ enum Bound<'a, P: Platform> {
     FragmentTexture(&'a P::Texture, u64),
     FragmentSampler,
     Draw(u64, u64),
+    DrawIndexed(&'a P::Buffer, u64, u64),
 }
 
 impl<P: Platform> Clone for Bound<'_, P> {
@@ -1161,6 +1289,90 @@ enum Sent<'a, P: Platform> {
     Draws(Vec<VertexDraw<'a, P>>),
 }
 
+/// One repetition through the platform's runtime alone, on `bench`'s objects: the calls the
+/// platform makes of it for each command, in their order, their arguments in the runtime's own
+/// types and the two passes' descriptors made before the count. What the thread spent from the
+/// first command buffer's make to the last one's commit.
+fn through_runtime(bench: &Bench<reims_vgpu_vulkan::RtPlatform>) -> Spent {
+    use metal2vulkan_runtime::{IndexBuffer, IndexType, PrimitiveType};
+    let small = |v: u64| u32::try_from(v).unwrap();
+    let primitive = |raw| match raw {
+        TRIANGLE => PrimitiveType::Triangle,
+        _ => PrimitiveType::TriangleStrip,
+    };
+    let (queue, target) = bench.queue_and_target();
+    let passes = [0, 1].map(|p| {
+        let pass = bench.platform.render_pass_descriptor();
+        let attachment = ColorAttachmentSet {
+            texture: Some(Some(target)),
+            load_action: Some(Shape::load(p)),
+            store_action: Some(STORE),
+            ..ColorAttachmentSet::default()
+        };
+        pass.set_color_attachment(OnFault::Die, 0, &attachment)
+            .unwrap();
+        pass.rt_pass().unwrap()
+    });
+    let sampler = bench.sampler().rt();
+    let bound = bench.bound();
+    let (tx, rx) = mpsc::channel();
+    let spent = Spent::of(|| {
+        let start = counts();
+        for cb_bound in &bound {
+            let cb = queue.rt().command_buffer().unwrap();
+            for (p, pass_bound) in cb_bound.iter().enumerate() {
+                let mut e = cb.render_command_encoder(&passes[p.min(1)]).unwrap();
+                for &b in pass_bound {
+                    match b {
+                        Bound::Pipeline(p) => e.set_render_pipeline_state(p.rt()),
+                        Bound::VertexBuffer(buffer, offset, index) => {
+                            e.set_vertex_buffer(Some(buffer.rt()), offset, small(index))
+                        }
+                        Bound::FragmentBuffer(buffer, offset, index) => {
+                            e.set_fragment_buffer(Some(buffer.rt()), offset, small(index))
+                        }
+                        Bound::FragmentTexture(texture, index) => {
+                            e.set_fragment_texture(Some(texture.rt()), small(index))
+                        }
+                        Bound::FragmentSampler => e.set_fragment_sampler_state(Some(sampler), 0),
+                        Bound::Draw(kind, count) => {
+                            e.draw_primitives(primitive(kind), 0, small(count), 1, 0)
+                        }
+                        Bound::DrawIndexed(buffer, count, instances) => {
+                            let indices = IndexBuffer {
+                                buffer: buffer.rt(),
+                                offset: 0,
+                                index_type: IndexType::UInt16,
+                            };
+                            let (count, instances) = (small(count), small(instances));
+                            e.draw_indexed_primitives(
+                                PrimitiveType::Triangle,
+                                count,
+                                indices,
+                                instances,
+                                0,
+                                0,
+                            )
+                        }
+                    }
+                    .unwrap();
+                }
+                e.end_encoding();
+            }
+            let tx = tx.clone();
+            cb.add_completed_handler(move |_| tx.send(()).unwrap())
+                .unwrap();
+            cb.commit().unwrap();
+        }
+        counts() - start
+    });
+    for _ in 0..bench.shape.cbs {
+        rx.recv_timeout(Duration::from_secs(30))
+            .expect("a command buffer never completed");
+    }
+    spent
+}
+
 /// The median, lowest and highest of `values`.
 pub(super) fn spread(values: &mut [f64]) -> [f64; 3] {
     values.sort_by(f64::total_cmp);
@@ -1173,9 +1385,10 @@ pub(super) fn spread(values: &mut [f64]) -> [f64; 3] {
     [median, values[0], values[n - 1]]
 }
 
-/// Runs the paths of `bench` and prints each one's figures a draw.
+/// Runs the paths of `bench`, `runtime` the platform's runtime alone, and prints each one's figures
+/// a draw.
 #[allow(clippy::disallowed_methods)] // a measurement: real time decides how long a profile runs
-fn measure<P: ApiPlatform>(name: &str, mut bench: Bench<P>) {
+fn measure<P: ApiPlatform>(name: &str, mut bench: Bench<P>, runtime: fn(&Bench<P>) -> Spent) {
     let runs: usize = std::env::var("DRAW_COST_RUNS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -1207,7 +1420,7 @@ fn measure<P: ApiPlatform>(name: &str, mut bench: Bench<P>) {
         s.figures()
             .map(|v| v as f64 / (reps * (shape.cbs * shape.draws) as u64) as f64)
     };
-    let paths = ["decoder", "platform"];
+    let paths = ["decoder", "platform", "runtime"];
     // Whether path `p` runs; the decoder's alone is fed messages, made before its span.
     let runs_path = |p: usize| only.is_none_or(|o| o == paths[p]);
     if let Some(seconds) = seconds {
@@ -1217,6 +1430,7 @@ fn measure<P: ApiPlatform>(name: &str, mut bench: Bench<P>) {
         while Instant::now() < until {
             spent += match only {
                 Some("platform") => bench.through_platform(),
+                Some("runtime") => runtime(&bench),
                 _ => bench.through_decoder(&messages()),
             };
             reps += 1;
@@ -1232,16 +1446,19 @@ fn measure<P: ApiPlatform>(name: &str, mut bench: Bench<P>) {
         return;
     }
     // Each path's figures a draw, by run.
-    let mut seen: [Vec<[f64; 5]>; 2] = [Vec::new(), Vec::new()];
+    let mut seen: [Vec<[f64; 5]>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     for _ in 0..runs {
-        let mut totals = [Spent::default(); 2];
+        let mut totals = [Spent::default(); 3];
         for rep in 0..WARM + REPS {
-            let mut spent = [Spent::default(); 2];
+            let mut spent = [Spent::default(); 3];
             if runs_path(0) {
                 spent[0] = bench.through_decoder(&messages());
             }
             if runs_path(1) {
                 spent[1] = bench.through_platform();
+            }
+            if runs_path(2) {
+                spent[2] = runtime(&bench);
             }
             if rep >= WARM {
                 for (t, s) in totals.iter_mut().zip(spent) {
@@ -1264,7 +1481,7 @@ fn measure<P: ApiPlatform>(name: &str, mut bench: Bench<P>) {
         // The counters are 0 where the host gives none; the allocator's calls are counted
         // everywhere, and may be none.
         let calls = f >= FIGURES.len();
-        let mut medians = [None; 2];
+        let mut medians = [None; 3];
         for (p, path) in paths.iter().enumerate() {
             let mut values: Vec<f64> = seen[p].iter().map(|v| v[f]).collect();
             if !runs_path(p) || (!calls && values.iter().all(|&v| v == 0.0)) {
@@ -1274,11 +1491,14 @@ fn measure<P: ApiPlatform>(name: &str, mut bench: Bench<P>) {
             medians[p] = Some(median);
             println!("  {figure:>12} {path:>9}: {median:9.1} [{lowest:.1}, {highest:.1}]");
         }
-        if let [Some(decoder), Some(platform)] = medians {
-            println!(
-                "  {figure:>12} decoder above platform: {:.1}",
-                decoder - platform
-            );
+        for (p, below) in paths.iter().enumerate().skip(1) {
+            if let (Some(above), Some(median)) = (medians[p - 1], medians[p]) {
+                println!(
+                    "  {figure:>12} {} above {below}: {:.1}",
+                    paths[p - 1],
+                    above - median
+                );
+            }
         }
     }
 }
@@ -1288,7 +1508,11 @@ fn measure<P: ApiPlatform>(name: &str, mut bench: Bench<P>) {
 /// one pass, `draws.10k`'s under the bench's pipeline.
 #[test]
 fn the_mc_shapes_cut_their_draws_into_passes() {
-    let draws = |pass: &Vec<Step>| pass.iter().filter(|s| matches!(s, Step::Draw(..))).count();
+    let draws = |pass: &Vec<Step>| {
+        (pass.iter())
+            .filter(|s| matches!(s, Step::Draw(..) | Step::DrawIndexed(..)))
+            .count()
+    };
     let mc = steps(Shape::MC, 0);
     assert_eq!(mc.len(), 92);
     for pass in &mc {
@@ -1298,7 +1522,13 @@ fn the_mc_shapes_cut_their_draws_into_passes() {
     let mc1 = steps(Shape::MC1, 0);
     assert_eq!(mc1.len(), 1);
     assert_eq!(mc1[0].len(), mc.iter().map(Vec::len).sum::<usize>());
-    for shape in [Shape::TEN_K, Shape::MANY, Shape::WS] {
+    for shape in [
+        Shape::TEN_K,
+        Shape::MANY,
+        Shape::WS,
+        Shape::FISH,
+        Shape::GAME,
+    ] {
         let one = steps(shape, 0);
         assert_eq!(one.len(), 1);
         assert_eq!(draws(&one[0]), shape.draws);
@@ -1319,7 +1549,14 @@ fn the_mc_shapes_cut_their_draws_into_passes() {
 /// slab, at their 64 KiB offsets.
 #[test]
 fn pages_slabs_are_the_bundle_s() {
-    for shape in [Shape::TEN_K, Shape::MANY, Shape::WS, Shape::MC] {
+    for shape in [
+        Shape::TEN_K,
+        Shape::MANY,
+        Shape::WS,
+        Shape::MC,
+        Shape::FISH,
+        Shape::GAME,
+    ] {
         let ram = shape.slabs() * SLAB * 2;
         for slab in 0..shape.slabs() {
             let runs = slab_runs(slab);
@@ -1342,10 +1579,11 @@ fn pages_slabs_are_the_bundle_s() {
     assert_eq!(SLAB_SPAN, (SLAB + 0x4000).next_multiple_of(0x8000));
 }
 
-/// On the rt platform: the decoder and the platform, whose gap is the decoder's share.
+/// On the rt platform: the decoder, the platform and its runtime alone, whose gaps are the
+/// decoder's share and the platform's.
 #[test]
 #[ignore = "a measurement, run by hand in a release build holding the GPU: prints a draw's cost"]
 fn on_rt_draw_cost() {
     let bench = Bench::<reims_vgpu_vulkan::RtPlatform>::new(Shape::chosen());
-    measure("rt", bench);
+    measure("rt", bench, through_runtime);
 }
