@@ -565,6 +565,16 @@ dnf_pkgs=(gcc gcc-c++ make git curl ca-certificates pkgconf-pkg-config python3 n
 # decodes the reims-graphics device's video.
 msys2_pkgs=(git curl diffutils make
   mingw-w64-clang-x86_64-{clang,lld,pkgconf,meson,ninja,cmake,python,glib2,pixman,libslirp,gtk3,libusb,usbredir,gnutls,dtc,spice-protocol,spice,zstd,libva,mesa})
+# not_installed NAME...: those of the packages NAME that pacman finds installed neither by name nor
+# as what an installed package provides, one a line. One pacman answers for all of them: on
+# Windows each start of a program is slow, and one pacman a package took 68 s with nothing said.
+# Where pacman fails and names none, they are all given.
+not_installed() {
+  local errors names
+  errors="$(LC_ALL=C pacman -Qq "$@" 2>&1 >/dev/null)" && return 0
+  names="$(sed -n "s/^error: package '\(.*\)' was not found\$/\1/p" <<<"$errors")"
+  if [[ -n $names ]]; then printf '%s\n' "$names"; else printf '%s\n' "$@"; fi
+}
 # offer_missing MANAGER INSTALL COMMAND...: where `missing` names packages, asks to install them
 # with MANAGER and runs COMMAND with them; INSTALL is what a refusal says to run.
 offer_missing() {
@@ -576,9 +586,7 @@ offer_missing() {
 case "$OS $distro_id $distro_like " in
   Darwin*) ;;
   MINGW* | MSYS*)
-    for p in "${msys2_pkgs[@]}"; do
-      pacman -Qq "$p" >/dev/null 2>&1 || missing+=("$p")
-    done
+    while read -r p; do missing+=("$p"); done < <(not_installed "${msys2_pkgs[@]}")
     offer_missing pacman "pacman -S --needed" pacman_tries -S --needed --noconfirm
     ;;
   *" debian "* | *" ubuntu "*)
@@ -596,9 +604,10 @@ case "$OS $distro_id $distro_like " in
     offer_missing "sudo dnf" "sudo dnf install" sudo dnf install -y
     ;;
   *" arch "* | *" cachyos "*)
-    for p in "${pacman_pkgs[@]}"; do
-      pacman -Qq "$p" >/dev/null 2>&1 || pacman -Qqg "$p" >/dev/null 2>&1 || missing+=("$p")
-    done
+    # -Qqg: base-devel was a group of packages before it was a package.
+    while read -r p; do
+      pacman -Qqg "$p" >/dev/null 2>&1 || missing+=("$p")
+    done < <(not_installed "${pacman_pkgs[@]}")
     offer_missing "sudo pacman" "sudo pacman -S --needed" sudo pacman -S --needed --noconfirm
     ;;
   *)

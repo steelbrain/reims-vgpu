@@ -894,6 +894,46 @@ mod tests {
         }
     }
 
+    /// On Windows and Arch the installer asks one pacman for all its packages, and takes as missing
+    /// those pacman names, or all of them where it fails and names none: with a stand-in whose
+    /// lines are pacman's.
+    #[test]
+    fn the_installer_asks_one_pacman_for_every_package() {
+        let script = include_str!("../../../scripts/install-ctl.sh");
+        let function = script_function(script, "not_installed");
+        let missing = |pacman: &str| {
+            let out = bash()
+                .arg("-c")
+                .arg(format!(
+                    "set -euo pipefail\npacman() {{\n  echo \"asked $*\" >&3\n{pacman}\n}}\n{function}\
+                     exec 3>&1\nwhile read -r p; do echo \"missing $p\"; done \\\n  \
+                     < <(not_installed git zlib gone lost)"
+                ))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            let said = String::from_utf8(out.stdout).unwrap();
+            let (asked, missing): (Vec<_>, Vec<_>) =
+                (said.lines().map(str::to_string)).partition(|l| l.starts_with("asked "));
+            assert_eq!(asked, ["asked -Qq git zlib gone lost"]);
+            missing
+        };
+        assert!(missing("  printf '%s\\n' git zlib-ng-compat gone lost").is_empty());
+        let two = "  printf '%s\\n' git zlib-ng-compat\n  \
+                   echo \"error: package 'gone' was not found\" >&2\n  \
+                   echo \"error: package 'lost' was not found\" >&2\n  \
+                   echo \"warning: 'lost' is a file, you might want to use -p/--file.\" >&2\n  return 1";
+        assert_eq!(missing(two), ["missing gone", "missing lost"]);
+        let none = "  echo \"error: failed to initialize alpm library\" >&2\n  return 1";
+        let all = [
+            "missing git",
+            "missing zlib",
+            "missing gone",
+            "missing lost",
+        ];
+        assert_eq!(missing(none), all);
+    }
+
     /// The installer says how the distributions whose releases have no such kernel give one, in
     /// reims-ctl's words, and nothing on another.
     #[test]
