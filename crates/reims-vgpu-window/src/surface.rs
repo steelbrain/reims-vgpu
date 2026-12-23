@@ -96,7 +96,7 @@ pub(crate) enum Next<T> {
     /// A draw.
     Draw(Work<T>),
     /// A look of the presenter's, its deadline come or asked with no draw
-    /// ([`crate::present::Presenting::look`]).
+    /// (`Presenting::look`, on the hosts whose presenter has one).
     Look,
 }
 
