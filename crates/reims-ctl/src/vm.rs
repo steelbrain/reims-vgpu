@@ -1619,11 +1619,11 @@ impl Vm {
     /// [`qmp_socket_outside`] the VM's directory, in the runtime directory, for every VM: Windows
     /// makes a Unix socket a reparse point, which exFAT and FAT32 do not hold, so QEMU could not
     /// listen in a VM's directory on such a drive. Elsewhere it is there too for a VM whose
-    /// directory takes no socket ([`refuses_sockets`]), and otherwise [`qmp_socket_in`] the VM's
+    /// directory takes no socket ([`crate::os::refuses_sockets`]), and otherwise [`qmp_socket_in`] the VM's
     /// directory where that path fits, and the same socket outside it where it does not.
     pub fn qmp_socket_made(&self) -> PathBuf {
         let (runtime, short) = (paths::runtime_dir(), paths::short_runtime_dir());
-        if cfg!(windows) || refuses_sockets(&self.dir) {
+        if crate::os::refuses_sockets(&self.dir) {
             qmp_socket_outside(&self.dir, &runtime, &short)
         } else {
             qmp_socket_in(&self.dir, &runtime, &short)
@@ -1642,18 +1642,6 @@ impl Vm {
         found_socket(outside, self.dir.join(OWN_QMP_SOCKET), there)
             .unwrap_or_else(|| self.qmp_socket_made())
     }
-}
-
-/// Whether `dir`'s file system holds no Unix socket, as the bind of one there says, which goes at
-/// once: exFAT's and FAT32's do not (measured on macOS), nor do some network shares'. False where
-/// `dir` is not there, which says nothing.
-fn refuses_sockets(dir: &Path) -> bool {
-    // No longer than the VM's own, whose length is judged apart.
-    let tried = dir.join("qmp.try");
-    let bound = crate::os::UnixListener::bind(&tried);
-    let _ = std::fs::remove_file(&tried);
-    use std::io::ErrorKind::{AddrInUse, NotFound};
-    bound.is_err_and(|e| !matches!(e.kind(), AddrInUse | NotFound))
 }
 
 /// The pid file QEMU writes in a VM's directory while it runs.

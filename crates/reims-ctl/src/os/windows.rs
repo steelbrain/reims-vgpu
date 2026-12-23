@@ -197,6 +197,12 @@ fn memory_status() -> Option<windows_sys::Win32::System::SystemInformation::MEMO
     }
 }
 
+/// Whether a VM's directory is taken to hold no Unix socket: any is, whatever its drive
+/// ([`crate::vm::Vm::qmp_socket_made`]).
+pub fn refuses_sockets(_dir: &Path) -> bool {
+    true
+}
+
 /// Makes `d`, a directory for QMP sockets outside the VMs' own. It is in the user's own
 /// temporary directory, whose access list keeps other users out, and the directory takes it.
 pub fn private_dir(d: &Path) -> Result<()> {

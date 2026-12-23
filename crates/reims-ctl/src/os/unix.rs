@@ -27,6 +27,18 @@ pub fn make_writable(p: &Path) -> io::Result<()> {
     std::fs::set_permissions(p, perm)
 }
 
+/// Whether `dir`'s file system holds no Unix socket, as the bind of one there says, which goes at
+/// once: exFAT's and FAT32's do not (measured on macOS), nor do some network shares'. False where
+/// `dir` is not there, which says nothing.
+pub fn refuses_sockets(dir: &Path) -> bool {
+    // No longer than the VM's own, whose length is judged apart.
+    let tried = dir.join("qmp.try");
+    let bound = std::os::unix::net::UnixListener::bind(&tried);
+    let _ = std::fs::remove_file(&tried);
+    use io::ErrorKind::{AddrInUse, NotFound};
+    bound.is_err_and(|e| !matches!(e.kind(), AddrInUse | NotFound))
+}
+
 /// The local time now, as strftime(3) writes it in `fmt`.
 pub fn now_stamp(fmt: &str) -> String {
     // SAFETY: time and localtime_r fill the structs given; strftime writes at most buf's size.
