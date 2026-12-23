@@ -8688,7 +8688,7 @@ mod tests {
         let (mut r, _) = moves_priced(ms(5), Duration::from_micros(1));
         // Each look at the clock that times the CPU's part is a millisecond after the last.
         let p = Arc::clone(&r.p);
-        r.dec.caches().set_staged(Arc::new(move || {
+        r.dec.surface_caches.set_staged(Arc::new(move || {
             p.virtual_clock().advance(ms(1));
             p.clock().now_mono()
         }));

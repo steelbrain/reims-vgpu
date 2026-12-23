@@ -832,7 +832,7 @@ impl Tag {
     /// Adds `ns` to what the copies of its shape cost ([`Self::copy_ns`]).
     fn cost(&self, ns: u64) {
         let more = |cost: u64| Some(cost.saturating_add(ns));
-        let _ = (self.copy_ns).fetch_update(Ordering::Relaxed, Ordering::Relaxed, more);
+        let _ = (self.copy_ns).try_update(Ordering::Relaxed, Ordering::Relaxed, more);
     }
 }
 
