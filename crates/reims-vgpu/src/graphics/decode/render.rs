@@ -29,7 +29,6 @@ use std::cell::Cell;
 // The render-op tags and body structs (`Rgfx*`): the whole render group, so a glob.
 use reims_vgpu_graphics::ops::render::*;
 use reims_vgpu_vulkan::core::platform::Platform;
-use reims_vgpu_vulkan::core::platform::blit::ResourceRef;
 use reims_vgpu_vulkan::core::platform::render::{RenderCmd, RenderEncoder};
 use reims_vgpu_vulkan::core::platform::types::{
     MtlOrigin, MtlRegion, MtlScissorRect, MtlSize, MtlViewport, NsRange,
@@ -38,39 +37,9 @@ use reims_vgpu_vulkan::core::platform::types::{
 use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
 use zerocopy::FromBytes;
 
-use super::op_body::{Listed, Tail, bind_each, body, tail};
+use super::op_body::{Listed, Tail, bind_each, body, resolve_resources, tail};
 use super::refused::{self, Bound, Marks, Slot, Stage};
 use super::{GraphicsDecoder, op_fault};
-
-/// Resolves one resource-array element: `None` for 0, else the object its
-/// [kind](reims_vgpu_graphics::ops::render::RGFX_RESOURCE_KIND_BUFFER) names (a miss or an
-/// unknown kind faults); `None` too for an object whose create the host refused, which no draw
-/// reads ([`refused`]).
-fn resolve_resource<'a, P: Platform>(
-    objs: &'a GraphicsDecoder<P>,
-    e: &RgfxResourceBinding,
-) -> RaiseResult<Option<ResourceRef<'a, P>>> {
-    if e.obj_id == 0 {
-        return Ok(None);
-    }
-    match e.kind {
-        RGFX_RESOURCE_KIND_NONE => Ok(None),
-        RGFX_RESOURCE_KIND_BUFFER => {
-            refused::some_or_nil(objs.require_buffer(e.obj_id).map(ResourceRef::Buffer))
-        }
-        RGFX_RESOURCE_KIND_TEXTURE => {
-            refused::some_or_nil(objs.require_texture(e.obj_id).map(ResourceRef::Texture))
-        }
-        RGFX_RESOURCE_KIND_ICB => refused::some_or_nil(
-            objs.require_indirect_command_buffer(e.obj_id)
-                .map(ResourceRef::Icb),
-        ),
-        other => Err(op_fault(format_args!(
-            "useResources: resource {} has unknown kind {other}",
-            e.obj_id
-        ))),
-    }
-}
 
 /// Binds a buffer-binding array of `stage`'s from slot `first`, its objects (nil for 0) pushed
 /// onto `buffers` in order: an object whose create the host refused is nil, and marks its slot in
@@ -150,18 +119,6 @@ fn resolve_heaps<'a, P: Platform>(
 ) -> RaiseResult<()> {
     for e in es.iter() {
         heaps.push(refused::or_nil(objs.get_heap(e.heap_obj_id))?);
-    }
-    Ok(())
-}
-
-/// Resolves a resource array into the objects it names, pushed onto `resources` in order.
-fn resolve_resources<'a, P: Platform>(
-    objs: &'a GraphicsDecoder<P>,
-    es: &Tail<'_, RgfxResourceBinding>,
-    resources: &mut Listed<Option<ResourceRef<'a, P>>>,
-) -> RaiseResult<()> {
-    for e in es.iter() {
-        resources.push(resolve_resource(objs, &e)?);
     }
     Ok(())
 }
@@ -277,7 +234,7 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
             .and_then(|m| run::<H, RgfxHeapBinding>(payload, count(&m)))
             .map(|r| each(found, r.map(|e| e.heap_obj_id)))
     }
-    /// The objects of resource array op `H`, as [`resolve_resource`] resolves them: a nil kind
+    /// The objects of resource array op `H`, as [`resolve_resources`] resolves them: a nil kind
     /// names none.
     fn resources<H: FromBytes>(
         payload: &[u8],
@@ -2212,7 +2169,7 @@ pub(crate) fn decode_op<P: Platform>(
                 m.count as usize,
             )?;
             let mut resources = Listed::new(es.len());
-            resolve_resources(objs, &es, &mut resources)?;
+            resolve_resources(objs, es.iter().map(|e| (e.kind, e.obj_id)), &mut resources)?;
             enc.encode(
                 on,
                 RenderCmd::UseResources {
@@ -2231,7 +2188,7 @@ pub(crate) fn decode_op<P: Platform>(
                 m.count as usize,
             )?;
             let mut resources = Listed::new(es.len());
-            resolve_resources(objs, &es, &mut resources)?;
+            resolve_resources(objs, es.iter().map(|e| (e.kind, e.obj_id)), &mut resources)?;
             enc.encode(
                 on,
                 RenderCmd::UseResourcesStages {

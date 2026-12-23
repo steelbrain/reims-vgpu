@@ -494,9 +494,14 @@ pub(crate) fn decode_op<P: Platform>(
                 return Ok(true);
             }
             // The resource is any `id<MTLResource>`: `resource_kind` picks the
-            // resolver. A nil kind (or a 0 id) is a nil resource; an unknown kind
+            // resolver. A nil kind is a nil resource, and so is an id of 0, which the
+            // bundle sends with a kind for a resource none of its own; an unknown kind
             // faults. The resolved handle is held for the encode.
-            match m.resource_kind {
+            let kind = match m.resource_obj_id {
+                0 => RGFX_BLIT_RESOURCE_NIL,
+                _ => m.resource_kind,
+            };
+            match kind {
                 RGFX_BLIT_RESOURCE_NIL => {
                     enc.encode(on, BlitCmd::SynchronizeResource { resource: None })?
                         .go_on();
@@ -1258,25 +1263,33 @@ mod tests {
             assert!(matches!(c[0].args[0], Arg::Obj(Some(_))));
         }
 
-        // The nil kind sends a nil resource.
-        let mark = p.call_log().mark();
-        let m = RgfxBlitOpSynchronizeResource {
-            resource_obj_id: 0,
-            resource_kind: RGFX_BLIT_RESOURCE_NIL,
-            reserved_0c: 0,
-        };
-        assert!(
-            decode_op(
-                RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE,
-                &body_of(&m),
-                &dec,
-                &enc,
-                OnFault::Return,
-            )
-            .unwrap()
-        );
-        let c = p.call_log().since(mark);
-        assert_eq!(c[0].args[0], Arg::Obj(None));
+        // The nil kind sends a nil resource, and so does an id of 0 of any kind, as the bundle
+        // names a resource none of its own.
+        for resource_kind in [
+            RGFX_BLIT_RESOURCE_NIL,
+            RGFX_BLIT_RESOURCE_BUFFER,
+            RGFX_BLIT_RESOURCE_TEXTURE,
+            RGFX_BLIT_RESOURCE_ICB,
+        ] {
+            let mark = p.call_log().mark();
+            let m = RgfxBlitOpSynchronizeResource {
+                resource_obj_id: 0,
+                resource_kind,
+                reserved_0c: 0,
+            };
+            assert!(
+                decode_op(
+                    RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE,
+                    &body_of(&m),
+                    &dec,
+                    &enc,
+                    OnFault::Return,
+                )
+                .unwrap()
+            );
+            let c = p.call_log().since(mark);
+            assert_eq!(c[0].args[0], Arg::Obj(None), "kind {resource_kind}");
+        }
 
         // An unknown kind faults.
         let m = RgfxBlitOpSynchronizeResource {

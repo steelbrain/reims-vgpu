@@ -1,19 +1,22 @@
 //! What the render, compute and blit decoders ([`super::render`], [`super::compute`],
 //! [`super::blit`]) read an op's body with: its fixed head ([`body`]), the records that follow it
-//! where they lie ([`tail`]), and the lists they hand an encoder ([`Listed`]), of bindings among
-//! them ([`bind_each`]). A body too short for what its op reads faults the exec, the fault naming
+//! where they lie ([`tail`]), and the lists they hand an encoder ([`Listed`]), of bindings
+//! ([`bind_each`]) and of resources ([`resolve_resources`]) among them. A body too short for what its op reads faults the exec, the fault naming
 //! the encoder's kind by the op's group.
 
 use std::marker::PhantomData;
 
 use reims_vgpu_graphics::ops::{
-    RGFX_OP_GROUP_BLIT, RGFX_OP_GROUP_COMPUTE, RGFX_OP_GROUP_RENDER, op_group,
+    RGFX_OP_GROUP_BLIT, RGFX_OP_GROUP_COMPUTE, RGFX_OP_GROUP_RENDER, RGFX_RESOURCE_KIND_BUFFER,
+    RGFX_RESOURCE_KIND_ICB, RGFX_RESOURCE_KIND_NONE, RGFX_RESOURCE_KIND_TEXTURE, op_group,
 };
+use reims_vgpu_vulkan::core::platform::Platform;
+use reims_vgpu_vulkan::core::platform::blit::ResourceRef;
 use reims_vgpu_vulkan::core::raise::{Raise, RaiseResult};
 use zerocopy::{FromBytes, Immutable};
 
-use super::op_fault;
 use super::refused::{self, Bound, Marks, Slot, Stage};
+use super::{GraphicsDecoder, op_fault};
 
 /// Reads op body `T` from the start of `payload`, or an exec fault when it is too short.
 #[inline]
@@ -195,6 +198,50 @@ pub(super) fn bind_each<'a, R: FromBytes + Immutable, T>(
         ));
     }
     Ok(())
+}
+
+/// Resolves the resource records `named`, each a kind and an object's id, into the objects they
+/// name, pushed onto `resources` in order ([`bind_each`] says why the caller's list is filled).
+pub(super) fn resolve_resources<'a, P: Platform>(
+    objs: &'a GraphicsDecoder<P>,
+    named: impl Iterator<Item = (u32, u64)>,
+    resources: &mut Listed<Option<ResourceRef<'a, P>>>,
+) -> RaiseResult<()> {
+    for (kind, obj_id) in named {
+        resources.push(resolve_resource(objs, kind, obj_id)?);
+    }
+    Ok(())
+}
+
+/// Resolves a resource record of `kind` and `obj_id`: `None` for an id of 0, whatever its kind,
+/// and for a nil kind, else the object of the kind the id names (a miss or an unknown kind
+/// faults); `None` too for an object whose create the host refused, which no draw or dispatch
+/// reads ([`refused`]). The bundle sends 0 with a kind for a resource that is none of its own
+/// (an app's object that conforms to `MTLBuffer`, say), which a bind binds as nil.
+fn resolve_resource<P: Platform>(
+    objs: &GraphicsDecoder<P>,
+    kind: u32,
+    obj_id: u64,
+) -> RaiseResult<Option<ResourceRef<'_, P>>> {
+    if obj_id == 0 {
+        return Ok(None);
+    }
+    match kind {
+        RGFX_RESOURCE_KIND_NONE => Ok(None),
+        RGFX_RESOURCE_KIND_BUFFER => {
+            refused::some_or_nil(objs.require_buffer(obj_id).map(ResourceRef::Buffer))
+        }
+        RGFX_RESOURCE_KIND_TEXTURE => {
+            refused::some_or_nil(objs.require_texture(obj_id).map(ResourceRef::Texture))
+        }
+        RGFX_RESOURCE_KIND_ICB => refused::some_or_nil(
+            objs.require_indirect_command_buffer(obj_id)
+                .map(ResourceRef::Icb),
+        ),
+        other => Err(op_fault(format_args!(
+            "resource {obj_id} has unknown kind {other}"
+        ))),
+    }
 }
 
 #[cfg(test)]

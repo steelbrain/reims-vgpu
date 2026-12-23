@@ -33,8 +33,7 @@ use reims_vgpu_graphics::ops::compute::{
     RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH, RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLE,
     RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLES, RGFX_OP_COMPUTE_UPDATE_FENCE,
     RGFX_OP_COMPUTE_USE_HEAPS, RGFX_OP_COMPUTE_USE_RESOURCES, RGFX_OP_COMPUTE_WAIT_FOR_FENCE,
-    RGFX_RESOURCE_KIND_BUFFER, RGFX_RESOURCE_KIND_ICB, RGFX_RESOURCE_KIND_NONE,
-    RGFX_RESOURCE_KIND_TEXTURE, RgfxComputeBufferBinding, RgfxComputeBufferStrideBinding,
+    RGFX_RESOURCE_KIND_NONE, RgfxComputeBufferBinding, RgfxComputeBufferStrideBinding,
     RgfxComputeHeapBinding, RgfxComputeOpDispatchThreadgroups,
     RgfxComputeOpDispatchThreadgroupsIndirect, RgfxComputeOpDispatchThreads,
     RgfxComputeOpDispatchThreadsIndirect, RgfxComputeOpEncodeStartIf,
@@ -53,54 +52,14 @@ use reims_vgpu_graphics::ops::compute::{
     RgfxComputeVisibleFunctionTableBinding,
 };
 use reims_vgpu_vulkan::core::platform::Platform;
-use reims_vgpu_vulkan::core::platform::blit::ResourceRef;
 use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder};
 use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlRegion, MtlSize, NsRange};
 use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
 use zerocopy::{FromBytes, Immutable};
 
-use super::op_body::{Listed, Tail, bind_each, body, records, tail};
+use super::GraphicsDecoder;
+use super::op_body::{Listed, Tail, bind_each, body, records, resolve_resources, tail};
 use super::refused::{self, Bound, Marks, Slot, Stage};
-use super::{GraphicsDecoder, op_fault};
-
-/// Resolves one wire resource record: a nil kind is `None`, each other kind
-/// resolves `obj_id` through its resolver (a miss or wrong kind faults), and an
-/// unknown kind faults the exec. An object whose create the host refused is `None`, which no
-/// dispatch reads ([`refused`]).
-fn resolve_resource<'a, P: Platform>(
-    objs: &'a GraphicsDecoder<P>,
-    rec: &RgfxComputeResourceRef,
-) -> RaiseResult<Option<ResourceRef<'a, P>>> {
-    match rec.kind {
-        RGFX_RESOURCE_KIND_NONE => Ok(None),
-        RGFX_RESOURCE_KIND_BUFFER => {
-            refused::some_or_nil(objs.require_buffer(rec.obj_id).map(ResourceRef::Buffer))
-        }
-        RGFX_RESOURCE_KIND_TEXTURE => {
-            refused::some_or_nil(objs.require_texture(rec.obj_id).map(ResourceRef::Texture))
-        }
-        RGFX_RESOURCE_KIND_ICB => refused::some_or_nil(
-            objs.require_indirect_command_buffer(rec.obj_id)
-                .map(ResourceRef::Icb),
-        ),
-        other => Err(op_fault(format_args!(
-            "compute op: unknown resource kind {other}"
-        ))),
-    }
-}
-
-/// Resolves a wire resource array into the objects it names, pushed onto `resources` in order,
-/// for the encode: the caller's list filled where it lies, as [`bind_each`] fills one.
-fn resolve_resources<'a, P: Platform>(
-    objs: &'a GraphicsDecoder<P>,
-    recs: &Tail<'_, RgfxComputeResourceRef>,
-    resources: &mut Listed<Option<ResourceRef<'a, P>>>,
-) -> RaiseResult<()> {
-    for r in recs.iter() {
-        resources.push(resolve_resource(objs, &r)?);
-    }
-    Ok(())
-}
 
 /// Whether compute op `tag` dispatches (or executes an indirect command buffer): one dropped
 /// while a slot of its encoder's state holds an object whose create the host refused
@@ -265,7 +224,7 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
     Some(more.unwrap_or(false))
 }
 
-/// The objects resource records name, as [`resolve_resource`] resolves them: a nil kind names
+/// The objects resource records name, as [`resolve_resources`] resolves them: a nil kind names
 /// none.
 fn resource_ids(recs: &Tail<'_, RgfxComputeResourceRef>) -> impl Iterator<Item = u64> {
     recs.iter()
@@ -647,7 +606,11 @@ pub(crate) fn decode_op<P: Platform>(
                 m.count as usize,
             )?;
             let mut resources = Listed::new(recs.len());
-            resolve_resources(objs, &recs, &mut resources)?;
+            resolve_resources(
+                objs,
+                recs.iter().map(|r| (r.kind, r.obj_id)),
+                &mut resources,
+            )?;
             enc.encode(
                 on,
                 ComputeCmd::UseResources {
@@ -686,7 +649,11 @@ pub(crate) fn decode_op<P: Platform>(
                 m.count as usize,
             )?;
             let mut resources = Listed::new(recs.len());
-            resolve_resources(objs, &recs, &mut resources)?;
+            resolve_resources(
+                objs,
+                recs.iter().map(|r| (r.kind, r.obj_id)),
+                &mut resources,
+            )?;
             enc.encode(
                 on,
                 ComputeCmd::MemoryBarrierWithResources {
@@ -804,6 +771,9 @@ pub(crate) fn decode_op<P: Platform>(
 mod tests {
     use std::sync::Arc;
 
+    use reims_vgpu_graphics::ops::compute::{
+        RGFX_RESOURCE_KIND_BUFFER, RGFX_RESOURCE_KIND_TEXTURE,
+    };
     use reims_vgpu_graphics::wire::{
         RGFX_CMD_BUFFER_CREATE, RGFX_CMD_FENCE_CREATE, RGFX_CMD_QUEUE_CREATE,
         RGFX_CMD_TEXTURE_CREATE, RgfxBufferCreate, RgfxMsgHeader, RgfxObjectCreate,
@@ -1177,6 +1147,43 @@ mod tests {
             calls[0].args,
             vec![Arg::Objs(vec![Some(b2), None, Some(t4)]), Arg::U64(1),]
         );
+    }
+
+    /// A resource record with a kind and an id of 0, as the bundle names a resource none of its
+    /// own, is a nil entry of `useResources:` and of `memoryBarrierWithResources:`, as it is of
+    /// the render encoder's `useResources:`, and the entries beside it are sent.
+    #[test]
+    fn a_resource_of_a_kind_and_no_id_is_nil() {
+        let (p, dec, enc) = setup();
+        let mut records = Vec::new();
+        for (kind, obj_id) in [
+            (RGFX_RESOURCE_KIND_BUFFER, 0u64),
+            (RGFX_RESOURCE_KIND_BUFFER, 2),
+            (RGFX_RESOURCE_KIND_TEXTURE, 0),
+        ] {
+            let r = RgfxComputeResourceRef {
+                kind,
+                reserved_04: 0,
+                obj_id,
+            };
+            records.extend_from_slice(r.as_bytes());
+        }
+        let b2 = dec.require_buffer(2).unwrap().id();
+        let want = Arg::Objs(vec![None, Some(b2), None]);
+
+        let head = RgfxComputeOpUseResources { count: 3, usage: 1 };
+        let op = [head.as_bytes(), &records].concat();
+        drive(&dec, &enc, RGFX_OP_COMPUTE_USE_RESOURCES, &op);
+        let calls = p.call_log().calls_to("useResources:count:usage:");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].args[0], want);
+
+        let head = RgfxComputeOpMemoryBarrierResources { count: 3 };
+        let op = [head.as_bytes(), &records].concat();
+        drive(&dec, &enc, RGFX_OP_COMPUTE_MEMORY_BARRIER_RESOURCES, &op);
+        let calls = p.call_log().calls_to("memoryBarrierWithResources:count:");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].args[0], want);
     }
 
     /// A body too short for its op faults the exec.
