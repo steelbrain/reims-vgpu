@@ -170,7 +170,7 @@ use super::super::TEXTURE_USAGE_WRITES;
 use super::super::video::SurfaceTarget;
 #[cfg(windows)]
 use super::Now;
-use super::shapes::{Held, ShapeCounts, ShapeKey, ShapeTable};
+use super::shapes::{Again, Held, ShapeCounts, ShapeKey, ShapeRef, ShapeTable};
 #[cfg(windows)]
 use super::spares::{SpareCodes, Spares};
 use super::{Caches, ON, SurfaceCaches};
@@ -674,14 +674,46 @@ impl<P: Platform> SurfaceCaches<P> {
         clears: Option<[P::RenderPassDescriptor; 2]>,
     ) -> (Option<Held<P::Texture>>, Gone<P>) {
         let ExportedSurface { planes, memory } = made;
-        let unplaced = |planes: Vec<P::Texture>, memory| (None, (planes, Some(memory)));
-        let Some(cache) = self.by_block.get_mut(&block) else {
-            return unplaced(planes, memory);
+        let rows = ask.planes.map(|p| p.height + u64::from(p.rows_below));
+        let keys = ask.keys;
+        let fits = memory.layout().len() == 2;
+        let taken = |planes, memory| {
+            MadeSurface::Exported(PlaneSurface {
+                planes,
+                memory,
+                life: MemoryLife::new(),
+                rows,
+                keys,
+                clears,
+            })
         };
-        let taken = cache.surface.asked && !cache.surface.is_made();
-        let held = (cache.shapes.iter()).any(|s| ask.keys.iter().any(|k| s.key.same_plane(k)));
-        if !taken || held || memory.layout().len() != 2 {
-            return unplaced(planes, memory);
+        let insert = ShapeTable::insert_plane;
+        self.take_planes(block, (key, &ask.keys), (planes, memory), fits, insert, taken)
+    }
+
+    /// Adds the surface of `planes` in `memory`, its planes' keys `keys`, to the block at
+    /// `block`'s cache, as `taken` holds it: its planes the cache's plane shapes, by `insert`,
+    /// each owing a fill from the buffer, and a reference to the shape `key` and its image. Where
+    /// the cache went, or holds a shape of either plane, since the surface's ask, or the memory
+    /// does not fit it (`fits`), nothing is taken. What goes: the surface where not taken, and the
+    /// shapes past the bound.
+    fn take_planes<M>(
+        &mut self,
+        block: u64,
+        (key, keys): (&ShapeKey, &[ShapeKey; 2]),
+        (planes, memory): (Vec<P::Texture>, M),
+        fits: bool,
+        insert: InsertPlane<P>,
+        taken: impl FnOnce([P::Texture; 2], M) -> MadeSurface<P>,
+    ) -> (Option<Held<P::Texture>>, NotTaken<P, M>) {
+        let Some(cache) = self.by_block.get_mut(&block) else {
+            return (None, (planes, Some(memory)));
+        };
+        let wanted = cache.surface.asked && !cache.surface.is_made();
+        let held = (cache.shapes.iter()).any(|s| keys.iter().any(|k| s.key.same_plane(k)));
+        if !wanted || held || !fits {
+            cache.surface.unmade(PictureLanding::SurfaceUntaken);
+            return (None, (planes, Some(memory)));
         }
         let Ok(images) = <[P::Texture; 2]>::try_from(planes) else {
             return (None, (Vec::new(), Some(memory)));
@@ -689,24 +721,14 @@ impl<P: Platform> SurfaceCaches<P> {
         let now = super::tick(&mut self.shape_clock, self.shape_now.as_ref());
         let mut found = None;
         let mut bytes = 0;
-        for (plane, image) in ask.keys.iter().zip(&images) {
-            let (reference, _) = cache
-                .shapes
-                .insert_plane(*plane, image.clone_ref(), true, now);
+        for (plane, image) in keys.iter().zip(&images) {
+            let (reference, _) = insert(&mut cache.shapes, *plane, image.clone_ref(), true, now);
             if plane == key {
                 found = Some((reference, image.clone_ref()));
             }
             bytes += plane.bytes();
         }
-        let rows = ask.planes.map(|p| p.height + u64::from(p.rows_below));
-        cache.surface.made = Some(MadeSurface::Exported(PlaneSurface {
-            planes: images,
-            memory,
-            life: MemoryLife::new(),
-            rows,
-            keys: ask.keys,
-            clears,
-        }));
+        cache.surface.made = Some(taken(images, memory));
         let counts = &mut self.counts.shapes;
         counts.made += 2;
         counts.made_bytes += bytes;
@@ -721,6 +743,18 @@ impl<P: Platform> SurfaceCaches<P> {
         let gone = self.sweep_shapes(block);
         self.note_shape_bound();
         (found, (gone, None))
+    }
+}
+
+/// Lets go of what the block at `block`'s new surface left ([`NotTaken`]), logged where a release
+/// was refused.
+fn let_go<T>(block: u64, gone: T) {
+    if let Err(refusal) = refusals::refusing(move || drop(gone)) {
+        log::warn!(
+            target: "reims_vgpu::graphics", kind:% = refusal;
+            "the IOSurface block at {block:#x}'s video planes or shapes past their \
+             bound were let go of, and a release was refused: {refusal}"
+        );
     }
 }
 
@@ -749,11 +783,21 @@ fn plane_clears<P: Platform>(
     }
 }
 
-/// What [`SurfaceCaches::add_planes`] lets go of: images, and a surface's memory not taken.
-type Gone<P> = (
-    Vec<<P as Platform>::Texture>,
-    Option<Arc<dyn SurfaceMemory>>,
-);
+/// What [`SurfaceCaches::add_planes`] leaves to let go of: images, and a surface's memory not taken.
+type Gone<P> = NotTaken<P, Arc<dyn SurfaceMemory>>;
+
+/// What a surface of memory `M` a cache does not take, or its shapes past their bound, leave to
+/// let go of ([`SurfaceCaches::take_planes`]).
+type NotTaken<P, M> = (Vec<<P as Platform>::Texture>, Option<M>);
+
+/// How a surface's plane goes into the table of shapes ([`ShapeTable::insert_plane`]).
+type InsertPlane<P> = fn(
+    &mut ShapeTable<<P as Platform>::Texture>,
+    ShapeKey,
+    <P as Platform>::Texture,
+    bool,
+    u64,
+) -> (ShapeRef, Again);
 
 impl<P: Platform> Caches<P> {
     /// The plane shape `key` of the block at `block`'s cache, where `key` asks its surface's
@@ -789,13 +833,7 @@ impl<P: Platform> Caches<P> {
                 };
                 let clears = plane_clears(platform, block, &made.planes);
                 let (found, gone) = self.lock().add_planes(block, key, &ask, made, clears);
-                if let Err(refusal) = refusals::refusing(move || drop(gone)) {
-                    log::warn!(
-                        target: "reims_vgpu::graphics", kind:% = refusal;
-                        "the IOSurface block at {block:#x}'s video planes or shapes past their \
-                         bound were let go of, and a release was refused: {refusal}"
-                    );
-                }
+                let_go(block, gone);
                 found
             }
             #[cfg(windows)]
@@ -818,13 +856,7 @@ impl<P: Platform> Caches<P> {
                 }
                 let (found, gone) =
                     (self.state.lock()).add_drawn_planes(block, key, &ask, made, drawn);
-                if let Err(refusal) = refusals::refusing(move || drop(gone)) {
-                    log::warn!(
-                        target: "reims_vgpu::graphics", kind:% = refusal;
-                        "the IOSurface block at {block:#x}'s video planes or shapes past their \
-                         bound were let go of, and a release was refused: {refusal}"
-                    );
-                }
+                let_go(block, gone);
                 found
             }
         }
@@ -1109,60 +1141,24 @@ impl<P: Platform> SurfaceCaches<P> {
         drawn: DrawnPlanes,
     ) -> (Option<Held<P::Texture>>, DrawnGone<P>) {
         let ImportedSurface { planes, memory } = made;
-        let Some(cache) = self.by_block.get_mut(&block) else {
-            return (None, (planes, Some((memory, drawn))));
+        let taken = |planes, (memory, drawn)| {
+            MadeSurface::Drawn(DrawnSurface {
+                planes,
+                memory,
+                drawn: Arc::new(drawn),
+                life: MemoryLife::new(),
+            })
         };
-        let taken = cache.surface.asked && !cache.surface.is_made();
-        let held = (cache.shapes.iter()).any(|s| ask.keys.iter().any(|k| s.key.same_plane(k)));
-        if !taken || held {
-            return (None, (planes, Some((memory, drawn))));
-        }
-        let Ok(images) = <[P::Texture; 2]>::try_from(planes) else {
-            return (None, (Vec::new(), Some((memory, drawn))));
-        };
-        let now = super::tick(&mut self.shape_clock, self.shape_now.as_ref());
-        let mut found = None;
-        let mut bytes = 0;
-        for (plane, image) in ask.keys.iter().zip(&images) {
-            let (reference, _) =
-                cache
-                    .shapes
-                    .insert_drawn_plane(*plane, image.clone_ref(), true, now);
-            if plane == key {
-                found = Some((reference, image.clone_ref()));
-            }
-            bytes += plane.bytes();
-        }
-        cache.surface.made = Some(MadeSurface::Drawn(DrawnSurface {
-            planes: images,
-            memory,
-            drawn: Arc::new(drawn),
-            life: MemoryLife::new(),
-        }));
-        let counts = &mut self.counts.shapes;
-        counts.made += 2;
-        counts.made_bytes += bytes;
-        counts.planes_made += 2;
-        counts.surfaces += 1;
-        let live = (self.by_block.values())
-            .filter(|c| c.surface.is_made())
-            .count();
-        let counts = &mut self.counts.shapes;
-        counts.surfaces_live_most = counts.surfaces_live_most.max(live.try_into().unwrap_or(0));
-        self.hold_bytes(bytes);
-        let gone = self.sweep_shapes(block);
-        self.note_shape_bound();
-        (found, (gone, None))
+        let insert = ShapeTable::insert_drawn_plane;
+        let made = (planes, (memory, drawn));
+        self.take_planes(block, (key, &ask.keys), made, true, insert, taken)
     }
 }
 
 /// What [`SurfaceCaches::add_drawn_planes`] lets go of: images, and a surface's memory and
 /// textures not taken.
 #[cfg(windows)]
-type DrawnGone<P> = (
-    Vec<<P as Platform>::Texture>,
-    Option<(Arc<dyn ImportedSurfaceMemory>, DrawnPlanes)>,
-);
+type DrawnGone<P> = NotTaken<P, (Arc<dyn ImportedSurfaceMemory>, DrawnPlanes)>;
 
 #[cfg(windows)]
 impl<P: Platform> Caches<P> {
