@@ -58,6 +58,19 @@ pub(crate) fn resize_size(frame: usize) -> (u32, u32) {
     *size
 }
 
+/// A profile 0 stream of spatial layers, as a video call's: 20 frames of
+/// ffmpeg's `testsrc2` at 640x360, coded by libvpx in one pass through its
+/// public API (`VP9E_SET_SVC`), one key frame, each sample a superframe of
+/// the picture at 160x90, 320x180 and 640x360, all three shown frames, each
+/// predicted from the one before it in the sample too, in IVF. From the third
+/// sample on the smallest names the largest's slot, four times its size, as a
+/// reference no block of it uses.
+pub(crate) const LAYERS_IVF: &[u8] = include_bytes!("tests/vp9svc.ivf");
+/// The MD5 of each sample's frame of [`LAYERS_IVF`] as libvpx's decoder
+/// answers it, the largest layer, over NV12 planes as [`PROFILE_0_MD5`] is.
+/// ffmpeg's own VP9 decoder gives the same frames of that size.
+pub(crate) const LAYERS_MD5: &str = include_str!("tests/vp9svc.md5");
+
 /// A libvpx stream of one of VP9's formats past profile 0 and profile 2 at 10
 /// bits: 352x288, 20 frames of ffmpeg's `testsrc2` coded by libvpx-vp9 (two
 /// passes, altref frames on, so hidden frames in superframes), in IVF, with
@@ -959,6 +972,79 @@ fn a_superframe_decodes_its_hidden_frame_into_its_slot_and_shows_the_other() {
     let out = decoder.decode(&show.write(), 2).unwrap();
     assert_eq!(*out[0].picture, 2);
     assert_eq!(decoder.accelerator().frames.len(), 3, "nothing decoded");
+}
+
+/// A sample of spatial layers answers its largest alone. Its smallest names
+/// the slot that holds the largest of the sample before, four times its size,
+/// beside its own, and decodes; a frame none of whose references it scales
+/// from does not. The accelerator is asked, from the first and smallest
+/// frame on, for room for the size the session gives the stream.
+#[test]
+fn a_sample_of_spatial_layers_is_its_largest_picture() {
+    let mut decoder = Decoder::new(Recording::default());
+    decoder.make_room_for((1280, 720));
+    let layer = |width, height, refs, slot| {
+        let mut spec = FrameSpec::inter(width, height);
+        spec.size_from_ref = None;
+        spec.refs = refs;
+        spec.refresh = 1 << slot;
+        spec.write()
+    };
+    let larger = [
+        layer(640, 360, [1, 0, 2], 1),
+        layer(1280, 720, [2, 1, 2], 2),
+    ];
+    for id in 0..3 {
+        let smallest = match id {
+            0 => FrameSpec::key(320, 180).write(),
+            _ => layer(320, 180, [0, 0, 2], 0),
+        };
+        // The key frame's sample: its larger layers predict from it alone.
+        let larger = match id {
+            0 => [
+                layer(640, 360, [0, 0, 0], 1),
+                layer(1280, 720, [1, 1, 1], 2),
+            ],
+            _ => larger.clone(),
+        };
+        let sample = superframe(&[&[smallest][..], &larger[..]].concat(), 2);
+        let out = decoder.decode(&sample, id).unwrap();
+        assert_eq!(out.len(), 1, "sample {id} answers one frame");
+        assert_eq!(out[0].size, (1280, 720), "sample {id}");
+        assert_eq!(*out[0].picture, 3 * (id as u32 + 1), "sample {id}");
+    }
+    let configured = &decoder.accelerator().configured;
+    assert_eq!((configured[0].width, configured[0].height), (320, 180));
+    assert!(configured.iter().all(|format| format.room == (1280, 720)));
+    assert_eq!(decoder.accelerator().frames.len(), 9);
+    // Every reference four times the frame's size.
+    assert_eq!(
+        decoder.decode(&layer(320, 180, [2, 2, 2], 0), 3).err(),
+        Some(Error::BadReference)
+    );
+}
+
+/// Each sample of libvpx's stream of spatial layers is its largest picture,
+/// each of its three frames shown and decoded.
+#[test]
+fn a_libvpx_stream_of_spatial_layers_answers_a_picture_a_sample() {
+    let mut decoder = Decoder::new(Recording::default());
+    decoder.make_room_for((640, 360));
+    let samples = ivf_frames(LAYERS_IVF);
+    assert_eq!(samples.len(), LAYERS_MD5.lines().count());
+    for (id, sample) in (0u64..).zip(&samples) {
+        let out = decoder.decode(sample, id).unwrap();
+        assert_eq!(out.len(), 1, "sample {id}");
+        assert_eq!(out[0].size, (640, 360), "sample {id}");
+    }
+    let frames = &decoder.accelerator().frames;
+    assert_eq!(frames.len(), 3 * samples.len());
+    assert!(frames.iter().all(|(_, header, _, _)| header.show_frame));
+    // The smallest layer of the third sample names a slot it does not scale from.
+    let (_, header, slots, _) = &frames[6];
+    assert_eq!((header.width, header.height), (160, 90));
+    let sizes = header.ref_frame_idx.map(|slot| slots[usize::from(slot)]);
+    assert!(sizes.iter().any(|slot| slot.unwrap().1 == 640), "{sizes:?}");
 }
 
 #[test]

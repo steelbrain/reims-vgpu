@@ -13,8 +13,8 @@ use super::*;
 use crate::codec::vp9::header::{self, State};
 use crate::codec::vp9::quant;
 use crate::codec::vp9::tests::{
-    FORMAT_STREAMS, FrameSpec, PROFILE_0_IVF, PROFILE_0_MD5, PROFILE_2_IVF, PROFILE_2_MD5,
-    RESIZE_IVF, RESIZE_MD5, SegmentationSpec, ivf_frames,
+    FORMAT_STREAMS, FrameSpec, LAYERS_IVF, LAYERS_MD5, PROFILE_0_IVF, PROFILE_0_MD5, PROFILE_2_IVF,
+    PROFILE_2_MD5, RESIZE_IVF, RESIZE_MD5, SegmentationSpec, ivf_frames,
 };
 
 #[test]
@@ -27,6 +27,7 @@ fn each_profile_decodes_into_the_surfaces_of_its_chroma_format_and_depth() -> Re
         chroma,
         width: 64,
         height: 64,
+        room: (64, 64),
     };
     for (profile, chroma, depth, va, surfaces) in [
         (0, Yuv420, 8, Profile::VP9_PROFILE0, Nv12),
@@ -98,6 +99,9 @@ fn a_segment_carries_its_reference_and_skip_features_where_segmentation_is_on() 
 /// chroma's resolution, a sample past 8 bits a 16-bit word.
 fn frame_md5s(display: &Display, file: &[u8]) -> Vec<String> {
     let mut decoder = Vp9Decoder::new(display);
+    let size = |at: usize| u32::from(u16::from_le_bytes([file[at], file[at + 1]]));
+    // The stream's size, as its IVF header gives it.
+    decoder.make_room_for((size(12), size(14)));
     let mut hashes = Vec::new();
     for (id, sample) in (0u64..).zip(ivf_frames(file)) {
         let frames = decoder
@@ -170,6 +174,15 @@ fn libvpx_streams_decode_to_libvpx_frames() {
 #[ignore = "needs a VA-API driver that decodes VP9 profile 0: run on a VA-API host"]
 fn a_stream_whose_inter_frames_change_size_decodes_to_libvpx_frames() {
     assert_frames(&display(), "resizing", RESIZE_IVF, RESIZE_MD5);
+}
+
+/// Each picture of the stream of spatial layers is libvpx's: its largest layer,
+/// which predicts from the smaller ones before it, on the one context made for
+/// it at the first and smallest frame.
+#[test]
+#[ignore = "needs a VA-API driver that decodes VP9 profile 0: run on a VA-API host"]
+fn a_stream_of_spatial_layers_decodes_to_libvpx_frames() {
+    assert_frames(&display(), "layers", LAYERS_IVF, LAYERS_MD5);
 }
 
 /// The streams of profile 2 at 12 bits and of profiles 1 and 3, each where the

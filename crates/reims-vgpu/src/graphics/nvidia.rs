@@ -1391,6 +1391,7 @@ impl<P: Platform> NvGuestDecoder<P> {
         if !parameter_sets.is_empty() {
             (self.decoder.parameter_sets(parameter_sets)).map_err(video_error)?;
         }
+        (self.decoder).make_room_for((output.layout.width, output.layout.height));
         let Some(mut picture) = self.decoder.decode(au).map_err(video_error)? else {
             return Ok(Decoded::Skipped);
         };

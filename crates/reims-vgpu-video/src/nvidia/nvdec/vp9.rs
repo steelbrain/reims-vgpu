@@ -11,13 +11,15 @@
 //! decoder takes a sequence's frames up to its largest. NVDEC names a frame's
 //! references by their surfaces in its decoder, so a frame that changes the
 //! stream's size and predicts from frames of the size before, scaled
-//! (8.5.2.3), finds them there. A frame larger than the decoder makes a new
-//! one, as large as both on each side; a frame of another bit depth or chroma
-//! format makes one of its own size. An inter frame whose references lie in
+//! (8.5.2.3), finds them there. The first decoder is as large as the caller
+//! says the stream's frames come (`crate::codec::vp9::Decoder::make_room_for`),
+//! so that the larger spatial layers of a video call's stream find the
+//! smallest, its first frame, there too. A frame larger than the decoder makes
+//! a new one, as large as both on each side; a frame of another bit depth or
+//! chroma format makes one of its own. An inter frame whose references lie in
 //! the decoder before is refused as a picture's error, as are the frames after
-//! it that predict from them, until an intra frame fills the slots again:
-//! libvpx codes a key frame where a stream grows past its first frame's size,
-//! so its streams never make one.
+//! it that predict from them, until an intra frame fills the slots again: a
+//! stream makes one only by growing past the size its session gave it.
 
 use std::ffi::{c_int, c_short, c_uint, c_ushort};
 use std::sync::Arc;
@@ -88,16 +90,16 @@ pub(crate) fn next_spec(made: Option<&DecoderSpec>, wanted: &DecoderSpec) -> Opt
     })
 }
 
-/// The decoder a run of `format`'s frames needs: 4:2:0 at its depth and
-/// size, with a surface for each slot, the frame being decoded and the
-/// spares.
+/// The decoder a run of `format`'s frames needs: 4:2:0 at its depth, as
+/// large as its room, with a surface for each slot, the frame being decoded
+/// and the spares.
 pub(crate) fn spec(format: &Format) -> DecoderSpec {
     DecoderSpec {
         codec: NvdecCodec::Vp9,
         chroma: ChromaFormat::Yuv420,
         bit_depth: u32::from(format.bit_depth),
-        width: format.width,
-        height: format.height,
+        width: format.room.0,
+        height: format.room.1,
         surfaces: surface_count(SLOTS + 1 + SPARE_SURFACES),
     }
 }
@@ -322,12 +324,28 @@ mod tests {
                 chroma: Chroma::Yuv420,
                 width,
                 height,
+                room: (width, height),
             })
         };
         let made = at(0, 8, 352, 288);
         assert_eq!(next_spec(None, &made), Some(made));
         assert_eq!(next_spec(Some(&made), &at(0, 8, 176, 144)), None);
         assert_eq!(next_spec(Some(&made), &at(0, 8, 352, 288)), None);
+        // One made at a stream's first frame, its smallest spatial layer, with
+        // room for its largest.
+        let layered = |width, height| {
+            spec(&Format {
+                profile: 0,
+                bit_depth: 8,
+                chroma: Chroma::Yuv420,
+                width,
+                height,
+                room: (1280, 720),
+            })
+        };
+        let first = next_spec(None, &layered(320, 180)).expect("a decoder");
+        assert_eq!((first.width, first.height), (1280, 720));
+        assert_eq!(next_spec(Some(&first), &layered(1280, 720)), None);
         let grown = next_spec(Some(&made), &at(0, 8, 400, 200)).expect("a larger decoder");
         assert_eq!((grown.width, grown.height, grown.bit_depth), (400, 288, 8));
         let deeper = next_spec(Some(&made), &at(2, 10, 176, 144)).expect("a 10-bit decoder");

@@ -1857,6 +1857,9 @@ impl<P: Platform> VaGuestDecoder<P> {
                 )));
             }
         }
+        if let Codec::Vp9(decoder) = &mut self.codec {
+            decoder.make_room_for((output.layout.width, output.layout.height));
+        }
         let mut frames = self.frames(au)?;
         let mut frame = match (frames.pop(), frames.len()) {
             (None, _) => return Ok(Decoded::Skipped),

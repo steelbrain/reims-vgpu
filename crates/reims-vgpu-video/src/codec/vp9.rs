@@ -56,8 +56,8 @@ pub enum Error {
     /// frame shows a slot that holds none: as after starting at a frame
     /// that is not a key frame.
     MissingReference,
-    /// An inter frame whose reference has another bit depth or chroma
-    /// subsampling, or a size it does not scale from (2 to 1/16 of its
+    /// An inter frame of whose references one has another bit depth or
+    /// chroma subsampling, or none a size it scales from (2 to 1/16 of its
     /// own; 8.5.2.3).
     BadReference,
     /// A frame larger than [`MAX_SIDE`] on a side.

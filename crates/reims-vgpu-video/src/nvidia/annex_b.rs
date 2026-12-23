@@ -196,6 +196,16 @@ impl AnnexBDecoder {
         }
     }
 
+    /// Has a VP9 stream's decoder made for frames of `size`, the size its
+    /// session gives it, where a first frame is smaller
+    /// ([`Vp9Decoder::make_room_for`]). Another codec's decoder, whose
+    /// parameter sets say its size, is left as it is.
+    pub fn make_room_for(&mut self, size: (u32, u32)) {
+        if let Codec::Vp9(decoder) = &mut self.codec {
+            decoder.make_room_for(size);
+        }
+    }
+
     /// Takes parameter sets (H.264's SPS and PPS, HEVC's VPS, SPS and PPS),
     /// units in Annex B form; AV1's sequence header OBUs, a record's
     /// `configOBUs`; units that make a picture are an error, as is any byte
@@ -306,8 +316,8 @@ impl AnnexBDecoder {
                     .collect::<Vec<_>>()
             }
             // A VP9 decoder decodes on after a frame NVDEC failed, from what
-            // NVDEC left, as an H.264 one does; a sample shows one frame at
-            // most, the whole of it.
+            // NVDEC left, as an H.264 one does; a sample answers one frame at
+            // most, the last it shows, the whole of it.
             Codec::Vp9(decoder) => (decoder.decode(sample, id)?.into_iter())
                 .map(|out| {
                     let (width, height) = out.size;

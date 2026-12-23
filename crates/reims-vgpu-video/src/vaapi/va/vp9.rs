@@ -10,9 +10,12 @@
 //! pool take a stream's frames of one format at every size up to their own,
 //! each frame decoded at its own size into a surface of the pool, so a frame
 //! that changes the stream's size and predicts from frames of the size
-//! before, scaled (8.5.2.3), finds them among the context's surfaces. A frame
+//! before, scaled (8.5.2.3), finds them among the context's surfaces. The
+//! first context is as large as the caller says the stream's frames come
+//! ([`Vp9Decoder::make_room_for`]), so that the larger spatial layers of a
+//! video call's stream find the smallest, its first frame, there too. A frame
 //! larger than the context makes a new one, as large as both on each side,
-//! and a frame of another format one of its own size; the slots keep the
+//! and a frame of another format one of its own; the slots keep the
 //! surfaces of the frames before it.
 //!
 //! A stream's surfaces must be among those the driver lists for its profile's
@@ -67,7 +70,7 @@ const SEG_LVL_SKIP: usize = 3;
 ///
 /// Samples are a container's: a frame, or a superframe of frames, whole.
 /// Frames come out as the stream shows them, which is decode order, at most
-/// one a sample a container holds.
+/// one a sample.
 pub struct Vp9Decoder {
     inner: Decoder<VaVp9>,
 }
@@ -100,13 +103,21 @@ impl Vp9Decoder {
             chroma,
             width,
             height,
+            room: (width, height),
         };
         select_profile(display, &format).map(|_| ())
     }
 
-    /// Decodes one sample, tagged `id`, and returns the frames it shows. The
-    /// decode may still be running on the GPU: a frame's readback waits for
-    /// it.
+    /// Has its context made for frames of `size`, the size the stream's
+    /// session gives it, where a first frame is smaller
+    /// ([`Decoder::make_room_for`]).
+    pub fn make_room_for(&mut self, size: (u32, u32)) {
+        self.inner.make_room_for(size);
+    }
+
+    /// Decodes one sample, tagged `id`, and returns the last frame it
+    /// shows, if any: of a sample of spatial layers, the largest. The decode
+    /// may still be running on the GPU: a frame's readback waits for it.
     pub fn decode(&mut self, sample: &[u8], id: u64) -> Result<Vec<Frame>, Error> {
         // One deadline for the call's driver calls and its frames' read
         // backs (`super::wait`).
@@ -249,7 +260,7 @@ impl Accelerator for VaVp9 {
     type Error = Error;
 
     /// The context there is takes the format where it is of its profile and
-    /// surfaces and as large on each side ([`next_size`]).
+    /// surfaces and as large on each side as its room ([`next_size`]).
     fn configure(&mut self, format: &Format) -> Result<(), Error> {
         let chosen = select_profile(&self.display, format)
             .and_then(|profile| Ok((profile, profile_for(format)?.1)));
@@ -263,7 +274,7 @@ impl Accelerator for VaVp9 {
         let made = (self.session.as_ref())
             .filter(|s| (s.profile, s.format) == (profile, surfaces))
             .map(|s| s.size);
-        let Some(size) = next_size(made, (format.width, format.height)) else {
+        let Some(size) = next_size(made, format.room) else {
             return Ok(());
         };
         self.session = None;

@@ -93,6 +93,16 @@ const VP9P0_IVF: &[u8] = include_bytes!("../../../reims-vgpu-video/src/codec/vp9
 /// Its frames' MD5s over their NV12 planes as `vpxdec` decodes them, one a line.
 const VP9P0_MD5: &str = include_str!("../../../reims-vgpu-video/src/codec/vp9/tests/vp9p0.md5");
 
+/// libvpx's VP9 profile 0 stream of three spatial layers, as a video call's: 640x360, 20 samples
+/// of ffmpeg's `testsrc2`, each the picture at 160x90, 320x180 and 640x360, in IVF.
+#[cfg(target_os = "linux")]
+const VP9_LAYERS_IVF: &[u8] =
+    include_bytes!("../../../reims-vgpu-video/src/codec/vp9/tests/vp9svc.ivf");
+/// Each sample's largest picture's MD5 over its NV12 planes as libvpx decodes it, one a line.
+#[cfg(target_os = "linux")]
+const VP9_LAYERS_MD5: &str =
+    include_str!("../../../reims-vgpu-video/src/codec/vp9/tests/vp9svc.md5");
+
 /// x264's H.264 High stream: 640x360, 30 frames of ffmpeg's `testsrc2`, one IDR picture and no B
 /// slices, so its decode order is its output order, in Annex B (ffmpeg 9.0.2's libx264, x264
 /// core 165 r3222: `-profile:v high -pix_fmt yuv420p -crf 23`, `bframes=0:keyint=30`).
@@ -133,6 +143,17 @@ impl Stream {
             record: vec![1, 0, 0, 0, 0, 31, 0x82, 1, 1, 1, 0, 0],
             samples,
             md5s,
+        }
+    }
+
+    /// [`VP9_LAYERS_IVF`], its MD5s [`VP9_LAYERS_MD5`]'s.
+    #[cfg(target_os = "linux")]
+    pub(super) fn vp9_layers() -> Stream {
+        Stream {
+            name: "vp9svc (libvpx, testsrc2, three layers up to 640x360)",
+            samples: ivf_frames(VP9_LAYERS_IVF),
+            md5s: VP9_LAYERS_MD5.lines().map(str::to_owned).collect(),
+            ..Stream::vp9_profile_0()
         }
     }
 

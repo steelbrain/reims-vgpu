@@ -1410,8 +1410,12 @@ header:
 - the eight reference slots, a frame that shows a slot (`show_existing_frame`), and each
   segment's quantizer scales and filter levels (8.6.1, 8.8.1, as libvpx derives them);
 - before the accelerator: an inter frame's references in their slots, of its depth and
-  subsampling, at a scale it predicts from (twice its size to a sixteenth, 8.5.2.3); a frame
-  past 16384 a side (`MAX_SIDE`), which no lab driver decodes.
+  subsampling, one of them at least at a scale it predicts from (twice its size to a sixteenth,
+  8.5.2.3), as libvpx and ffmpeg ask; a frame past 16384 a side (`MAX_SIDE`), which no lab
+  driver decodes;
+- the sample's picture: the last frame it shows. A sample of spatial layers, a video call's,
+  holds the picture at each size, smallest first, every layer a shown frame (**read** from
+  libvpx's own test stream of them), and libvpx's decoder answers the last.
 
 A frame that does not decode leaves the slots and the kept state as they were. The
 interpolation filter goes in libvpx's numbering (EIGHTTAP 0, EIGHTTAP_SMOOTH 1), which
@@ -1439,8 +1443,10 @@ them. The map's prediction probabilities go as 255 where its update is not tempo
   Y410, Y412 or Y416 surfaces, a 4:2:2 frame's `vaEndPicture` fails. It decodes 12-bit 4:2:0
   into P012 and P016 alike, and 4:4:4 at 12 bits into Y412 and Y416 alike (**measured**, potluck
   job m3-max-77586, 2026-11-27; the table is `src/vaapi/va/vp9.rs`'s module doc).
-- One context and pool take a stream's frames of one format at every size up to the largest so
-  far, each frame decoded at its own size into a surface of the pool; a frame larger on a side
+- One context and pool take a stream's frames of one format at every size up to the one its
+  session gives the stream (`Vp9Decoder::make_room_for`), or the largest so far where that is
+  larger, so that a stream of spatial layers, whose first frame is its smallest, decodes on one;
+  each frame decoded at its own size into a surface of the pool; a frame larger on a side
   makes a new context, as large as both on each side, and its references stay the surfaces of
   the frames its slots hold, of the context before. With a context for each size, radeonsi
   decoded the first frame after a change of size and the frames after it wrongly, with no

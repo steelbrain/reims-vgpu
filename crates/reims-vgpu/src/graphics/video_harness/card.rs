@@ -127,6 +127,33 @@ fn every_picture_lands_as_the_stream_has_it(arm: Arm) {
     );
 }
 
+/// Each sample of a stream of spatial layers, a video call's, lands its largest picture on `arm`
+/// as libvpx decodes it, and every rule is kept: the arm's decoder is made for the size the
+/// session gives the stream, though its first frame is its smallest.
+fn a_stream_of_spatial_layers_lands_its_largest_pictures(arm: Arm) {
+    let stream = Stream::vp9_layers();
+    let played = played_of(arm, &stream, 0, None, Schedule::new());
+    played.assert_kept();
+    assert_eq!(played.frames.len(), stream.samples.len());
+    for frame in &played.frames {
+        assert_eq!(frame.verdict, Verdict::Matches, "{}", played.report());
+    }
+}
+
+/// [`a_stream_of_spatial_layers_lands_its_largest_pictures`] on VA-API.
+#[test]
+#[ignore = "needs a VA-API GPU: run on the VA-API host"]
+fn a_stream_of_spatial_layers_lands_its_largest_pictures_on_va_api() {
+    a_stream_of_spatial_layers_lands_its_largest_pictures(Arm::VaApi);
+}
+
+/// [`a_stream_of_spatial_layers_lands_its_largest_pictures`] on NVDEC.
+#[test]
+#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+fn a_stream_of_spatial_layers_lands_its_largest_pictures_on_nvdec() {
+    a_stream_of_spatial_layers_lands_its_largest_pictures(Arm::Nvidia);
+}
+
 /// Each point's seeds' runs, a few frames each, its delays short of the device's wait: every
 /// picture the stream's and every rule kept.
 fn seeded_delays_keep_the_rules(arm: Arm) {

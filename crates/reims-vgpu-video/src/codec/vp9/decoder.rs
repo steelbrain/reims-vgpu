@@ -33,6 +33,10 @@ pub struct Format {
     pub width: u32,
     /// `FrameHeight`.
     pub height: u32,
+    /// The size to make a decoder for, at least the frame's on each side: that
+    /// of the largest frames the stream is to have
+    /// ([`Decoder::make_room_for`]).
+    pub room: (u32, u32),
 }
 
 /// A frame in a reference slot, as an accelerator sees it.
@@ -130,6 +134,8 @@ pub struct Decoder<A: Accelerator> {
     state: State,
     /// The format the accelerator is configured for.
     active: Option<Format>,
+    /// The size its stream's frames come up to, where the caller knows it.
+    room: (u32, u32),
 }
 
 impl<A: Accelerator> Decoder<A> {
@@ -140,7 +146,17 @@ impl<A: Accelerator> Decoder<A> {
             slots: Default::default(),
             state: State::default(),
             active: None,
+            room: (0, 0),
         }
+    }
+
+    /// Has the accelerator make room for frames of `width` by `height`, the
+    /// size a container or a session gives the stream, from its next
+    /// configuration on. A stream of spatial layers, a video call's, starts
+    /// each sample with its smallest, from which the larger ones predict, and
+    /// hardware keeps no references from a decoder to a larger one after it.
+    pub fn make_room_for(&mut self, (width, height): (u32, u32)) {
+        self.room = (width.min(MAX_SIDE), height.min(MAX_SIDE));
     }
 
     /// The accelerator.
@@ -160,18 +176,18 @@ impl<A: Accelerator> Decoder<A> {
         self.state = State::default();
     }
 
-    /// Decodes `sample`, a frame or a superframe, tagged `id`, and answers
-    /// the frames it shows: one for a sample a container holds, none for a
-    /// sample of hidden frames alone.
+    /// Decodes `sample`, a frame or a superframe, tagged `id`, and answers the
+    /// last frame it shows: none for a sample of hidden frames alone. A sample
+    /// of spatial layers holds the picture at each size, smallest first, each
+    /// a shown frame, and is one picture, the largest, as libvpx's decoder
+    /// answers it.
     pub fn decode(&mut self, sample: &[u8], id: u64) -> Result<Vec<Output<A::Picture>>, A::Error> {
         let frames = superframe::frames(sample)?;
-        let mut outputs = Vec::new();
+        let mut shown = None;
         for frame in frames {
-            if let Some(output) = self.decode_frame(frame, id)? {
-                outputs.push(output);
-            }
+            shown = self.decode_frame(frame, id)?.or(shown);
         }
-        Ok(outputs)
+        Ok(shown.into_iter().collect())
     }
 
     /// Decodes one frame, and answers it where it is shown.
@@ -201,7 +217,9 @@ impl<A: Accelerator> Decoder<A> {
                 full_range: slot.color.full_range,
             }));
         }
-        let format = check_frame(&header)?;
+        let mut format = check_frame(&header)?;
+        let (width, height) = self.room;
+        format.room = (width.max(format.width), height.max(format.height));
         if !header.is_intra() {
             self.check_references(&header)?;
         }
@@ -255,9 +273,14 @@ impl<A: Accelerator> Decoder<A> {
     }
 
     /// An inter frame's three references: each slot holds a frame of the
-    /// frame's bit depth and subsampling, of a size it scales from
-    /// (8.5.2.3: twice the frame's at most, a sixteenth at least).
+    /// frame's bit depth and subsampling, and at least one a frame of a size
+    /// it scales from (8.5.2.3: twice the frame's at most, a sixteenth at
+    /// least), as libvpx and ffmpeg ask. The smallest of three spatial layers
+    /// names the slot of the largest, four times its size, and no block of it
+    /// predicts from there; the accelerators send such a slot as any, as
+    /// ffmpeg's do.
     fn check_references(&self, header: &FrameHeader) -> Result<(), Error> {
+        let mut scaled = false;
         for &index in &header.ref_frame_idx {
             let slot = self
                 .slots
@@ -271,14 +294,16 @@ impl<A: Accelerator> Decoder<A> {
                 u64::from(frame).saturating_mul(2) >= u64::from(reference)
                     && u64::from(frame) <= u64::from(reference).saturating_mul(16)
             };
-            if !same_format
-                || !scales(header.width, slot.width)
-                || !scales(header.height, slot.height)
-            {
+            if !same_format {
                 return Err(Error::BadReference);
             }
+            scaled |= scales(header.width, slot.width) && scales(header.height, slot.height);
         }
-        Ok(())
+        if scaled {
+            Ok(())
+        } else {
+            Err(Error::BadReference)
+        }
     }
 }
 
@@ -296,6 +321,7 @@ fn check_frame(header: &FrameHeader) -> Result<Format, Error> {
         chroma,
         width: header.width,
         height: header.height,
+        room: (header.width, header.height),
     })
 }
 

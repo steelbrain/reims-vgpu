@@ -298,7 +298,8 @@ the model.
   `offsetToDctParts` the two headers' sizes. The frame goes whole, where it lies in the sample,
   as one slice at its start; NVDEC reads its compressed header and tiles. Profile 0 decodes into
   NV12 and profile 2 at 10 and 12 bits into P016, the samples at the top of their words, on one
-  decoder of the stream's format as large as its largest frame so far, each frame decoded and
+  decoder of the stream's format as large as the size its session gives it, or its largest frame
+  so far where that is larger, each frame decoded and
   mapped at its own size (`cudaVideoCodec_VP9`, 10); the caps' entry lists each
   profile where NVDEC answers VP9 at 8 or 10 bits, and a 12-bit stream's session is taken where
   NVDEC's caps of VP9 at 12 bits list it at its size (reims-vgpu's `declines_vp9`).
@@ -385,11 +386,12 @@ DPB names it follows NVIDIA's parser, measured on 2026-10-24:
 - A VP9 inter frame whose references lie in an earlier decoder's surfaces,
   as a picture's error: NVDEC names references by their surfaces, and a
   frame larger on a side than the decoder makes a new one, so an inter
-  frame larger than every frame before it does not decode, nor do the
-  frames after it until an intra frame fills the slots. libvpx codes a key
-  frame where a stream grows past its first frame's size, so its streams
-  make none; a frame of another size within the decoder's, a resize between
-  key frames, decodes. VP9 past profile 0
+  frame larger than the size the session gives the stream
+  (`AnnexBDecoder::make_room_for`) and every frame before it does not
+  decode, nor do the frames after it until an intra frame fills the slots.
+  A frame of another size within the decoder's decodes: a resize between
+  key frames, and the larger spatial layers of a video call's stream, whose
+  first frame is its smallest. VP9 past profile 0
   and profile 2 at 10 and 12 bits, 4:2:0 (profiles 1 and 3), as
   unsupported, at the decoder's configure, before NVDEC sees a frame; the
   arm's `dsta` refuses such a stream at its start
