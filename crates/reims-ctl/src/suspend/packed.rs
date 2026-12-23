@@ -262,7 +262,9 @@ fn frames(file: &File) -> Result<Vec<Frame>, Broken> {
     }
     let mut at = 0;
     let frames: Vec<Frame> = head[HEAD as usize..]
-        .chunks_exact(ENTRY)
+        .as_chunks::<ENTRY>()
+        .0
+        .iter()
         .map(|e| {
             let (len, bytes) = (word(e, 0) as usize, word(e, 4) as usize);
             let frame = Frame { at, len, bytes };

@@ -1643,7 +1643,7 @@ impl Vm {
             .unwrap_or_else(|| self.qmp_socket_made())
     }
 
-    /// The socket a suspend and a start pass the VM's state on ([`crate::suspend::packed`]): there
+    /// The socket a suspend and a start pass the VM's state on (`suspend/packed.rs`): there
     /// only meanwhile, and outside the VM's directory on every file system, beside where its QMP
     /// socket goes ([`qmp_socket_outside`]).
     pub fn state_socket(&self) -> PathBuf {

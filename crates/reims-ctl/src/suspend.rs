@@ -974,7 +974,8 @@ impl Packing {
             let qemu = listener.incoming().next().context("no connection")?;
             let _ = std::fs::remove_file(at);
             let mut qemu = qemu.context("QEMU's connection")?;
-            qemu.set_read_timeout(Some(packed::LOOK))?;
+            // macOS refuses it where QEMU has closed its end already, whose reads wait for nothing.
+            let _ = qemu.set_read_timeout(Some(packed::LOOK));
             packed::pack(&mut qemu, &mut file, &count, &stopped)
         });
         Ok(Packing {
@@ -1034,7 +1035,8 @@ impl Unpacking {
         let qemu = crate::os::UnixStream::connect(&socket);
         let _ = std::fs::remove_file(&socket);
         let mut qemu = qemu.context("connect to QEMU")?;
-        qemu.set_write_timeout(Some(packed::LOOK))?;
+        // Refused as above, where QEMU is gone: the writes say so.
+        let _ = qemu.set_write_timeout(Some(packed::LOOK));
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let thread = std::thread::spawn(move || packed::unpack(&file, &mut qemu, &stopped));
