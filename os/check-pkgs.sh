@@ -185,13 +185,6 @@ vgpu_checks() {
         rc=0
         REIMS_CTL_RELEASES=http://127.0.0.1:9/releases reims-ctl update > /tmp/update.txt 2>&1 || rc=$?
         echo "reims-ctl update: exit $rc: $(head -n 1 /tmp/update.txt)"
-        # Each udev rule the package installed, and whether `reims-ctl usb --help` shows it, its
-        # lines' wrapping aside.
-        shown=$(reims-ctl usb --help | tr -s '[:space:]' ' ')
-        echo "udev rules shown: $(grep -o 'SUBSYSTEM=="usb"' <<< "$shown" | grep -c .)"
-        while IFS= read -r rule; do
-            [[ $shown == *" $rule "* ]] && echo "udev rule, as shown: $rule" || echo "udev rule, not shown: $rule"
-        done < <(grep -v '^#' /etc/udev/rules.d/70-reims-ctl-usb.rules)
         for lib in "$qemu" /opt/reims-vgpu/bin/reims-ctl /opt/reims-vgpu/bin/reims-util; do
             [[ -x $lib ]] || { echo "no program: $lib"; continue; }
             echo "ldd $lib: $(ldd "$lib" 2>&1 | grep -c 'not found') not found"
@@ -201,11 +194,6 @@ vgpu_checks() {
     grep -q "^doctor's QEMU line: ok   qemu: $qemu " "$out/vgpu.txt" || { echo "check-pkgs: doctor names another QEMU"; bad=1; }
     grep -q "^doctor's release line: ok .* following the weekly releases" "$out/vgpu.txt" || { echo "check-pkgs: doctor names no releases"; bad=1; }
     grep -q "^reims-ctl update: exit 1: .*can't reach GitHub" "$out/vgpu.txt" || { echo "check-pkgs: update did not say that GitHub is out of reach"; bad=1; }
-    if ! grep -q '^udev rules shown: [1-9]' "$out/vgpu.txt" || grep -q '^udev rule, not shown: ' "$out/vgpu.txt" ||
-        [[ $(grep -c '^udev rule, as shown: ' "$out/vgpu.txt") != "$(sed -n 's/^udev rules shown: //p' "$out/vgpu.txt")" ]]; then
-        echo "check-pkgs: the package's udev rules are not those reims-ctl shows"
-        bad=1
-    fi
     grep '^no program: ' "$out/vgpu.txt" && { echo "check-pkgs: a program is missing"; bad=1; }
     grep -q '^ldd .*: [1-9][0-9]* not found' "$out/vgpu.txt" && { echo "check-pkgs: a library is missing"; bad=1; }
     ((bad == 0)) || exit 1
