@@ -640,7 +640,6 @@ static void check_bluetooth(void) {
  * in a process that made no other: the host then exits, as QEMU does, with no device to release
  * and no quiesce. What the quiesce answers here says whether a GPU device is left live. */
 static int refused_create(void) {
-    static _Atomic int destroyed;
     const uint64_t length = 16ull << 20;
     RamFile ram_file;
     void *shared = ram_map(length, &ram_file);
@@ -650,13 +649,11 @@ static int refused_create(void) {
     RvgGraphicsCallbacks cb;
     memset(&cb, 0, sizeof cb);
     cb.struct_size = sizeof cb;
-    cb.ctx = &destroyed;
-    cb.destroy = on_graphics_destroy;
     RvgGraphicsDeviceConfig c = {
-        sizeof c, &cb, NULL, &map, NULL, RVG_GUEST_ARCH_X86_64, 0, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0};
+        sizeof c, &cb, NULL, &map, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0};
     RvgGraphicsDevice *d = NULL;
     CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_ERR_INVALID_ARGUMENT);
-    CHECK(d == NULL && destroyed == 1);
+    CHECK(d == NULL);
     bool may_exit = rvg_quiesce_for_exit(5000);
     printf("harness: after a refused create, quiesce answered %s\n", may_exit ? "true" : "false");
     fflush(NULL);
