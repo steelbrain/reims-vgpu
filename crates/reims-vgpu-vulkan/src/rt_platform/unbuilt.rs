@@ -48,7 +48,8 @@
 //! (`Gap::ImageblockLength`) is counted apart from rt's other gaps too,
 //! `rt-refused-imageblock-length` ([`rt_refused_imageblock`]). So is a heap texture rt refuses on
 //! its place in its block where Metal places it in its heap, `rt-refused-heap-texture-place`
-//! ([`HEAP_TEXTURE_PLACE`]).
+//! ([`HEAP_TEXTURE_PLACE`]), and a copy of whole slices and levels that pairs two levels of
+//! different sizes, `rt-refused-copy-level-sizes` ([`COPY_LEVEL_SIZES`]).
 //!
 //! [`Unbuilt::ALL`] is the list of what is still unbuilt. A piece leaves it when it is built.
 
@@ -601,7 +602,8 @@ fn translator_structure(error: &metal2vulkan::error::Error) -> String {
 /// The code [`detail_line`] names for rt's `error`: a pixel format's own for `Gap::TextureFormat`
 /// and [`IMAGEBLOCK_LENGTH`] for `Gap::ImageblockLength`, which [`rt_refused_texture`] and
 /// [`rt_refused_imageblock`] count them under, [`HEAP_TEXTURE_PLACE`] for a heap texture's place
-/// Metal places ([`metal_places`]), and its kind's code for any other.
+/// Metal places ([`metal_places`]), [`COPY_LEVEL_SIZES`] for a copy's two level sizes, and its
+/// kind's code for any other.
 fn counted_code(error: &rt::Error) -> std::borrow::Cow<'static, str> {
     match *error {
         rt::Error::Unsupported(rt::Gap::TextureFormat { pixel_format, .. }) => {
@@ -609,6 +611,7 @@ fn counted_code(error: &rt::Error) -> std::borrow::Cow<'static, str> {
         }
         rt::Error::Unsupported(rt::Gap::ImageblockLength) => IMAGEBLOCK_LENGTH.into(),
         _ if metal_places(error) => HEAP_TEXTURE_PLACE.into(),
+        rt::Error::Refused(rt::Refusal::TextureCopySize { .. }) => COPY_LEVEL_SIZES.into(),
         _ => RtRefusal::of(error).code().into(),
     }
 }
@@ -780,10 +783,14 @@ pub fn nil_cause(error: &rt::Error) -> NilCause {
 /// format (`Gap::TextureFormat`) is counted under its format's code ([`format_code`]), and the
 /// process's first of each format writes its line on stderr, naming the step that refused it (its
 /// `rt::TextureFormatCause`, which rt's text leaves out); a heap texture's place that Metal
-/// places under [`HEAP_TEXTURE_PLACE`]; any other under its kind's. Returns the kind
+/// places under [`HEAP_TEXTURE_PLACE`]; a copy's two level sizes under [`COPY_LEVEL_SIZES`]; any
+/// other under its kind's. Returns the kind
 /// ([`RtRefusal::Gap`] for a format).
 pub fn rt_refused_texture(sel: &'static str, error: &rt::Error) -> RtRefusal {
     if let Some(kind) = heap_texture_place(sel, error) {
+        return kind;
+    }
+    if let Some(kind) = copy_level_sizes(sel, error) {
         return kind;
     }
     let rt::Error::Unsupported(rt::Gap::TextureFormat {
@@ -857,6 +864,31 @@ fn heap_texture_place(sel: &'static str, error: &rt::Error) -> Option<RtRefusal>
         ));
     }
     Some(RtRefusal::Ours)
+}
+
+/// The code a copy of whole slices and levels between two levels of different sizes is counted
+/// under ([`copy_level_sizes`]).
+pub const COPY_LEVEL_SIZES: &str = "rt-refused-copy-level-sizes";
+
+/// [`rt_refused_texture`] of rt's `TextureCopySize`, a copy of whole slices and levels that pairs
+/// two levels of different sizes: `MTLBlitCommandEncoder.h` asks for one size and says nothing of
+/// two, so nothing is copied. Counted under [`COPY_LEVEL_SIZES`], apart from Metal's other
+/// refusals, so that a log tells an app that asks for it, and the process's first writes its line
+/// on stderr; its kind is Metal's, [`RtRefusal::Refused`]. `None` for any other error, which the
+/// caller counts.
+fn copy_level_sizes(sel: &'static str, error: &rt::Error) -> Option<RtRefusal> {
+    let rt::Error::Refused(rt::Refusal::TextureCopySize { .. }) = error else {
+        return None;
+    };
+    crate::answer::count_kind(COPY_LEVEL_SIZES);
+    diagnosed(sel, error);
+    if first_time!() {
+        say(&format!(
+            "reims-vgpu: {sel}: metal2vulkan-runtime refused it ({error}); refused \
+             ({COPY_LEVEL_SIZES}), the first of its kind\n"
+        ));
+    }
+    Some(RtRefusal::Refused)
 }
 
 /// Whether `error` is rt's `HeapTexturePlace` of a place Metal's own rule places
@@ -1507,8 +1539,8 @@ mod tests {
     }
 
     /// The refusals counted under a code of their own (a pixel format's, an imageblock length's, a
-    /// heap texture's place Metal places) write their name's line too, as every refusal the boot
-    /// diagnostics count by name does.
+    /// heap texture's place Metal places, a copy's two level sizes) write their name's line too, as
+    /// every refusal the boot diagnostics count by name does.
     #[test]
     fn a_refusal_of_a_code_of_its_own_writes_its_name_s_line() {
         let format = rt::Error::Unsupported(rt::Gap::TextureFormat {
@@ -1532,6 +1564,15 @@ mod tests {
         rt_refused_texture("newTextureWithDescriptor:offset:", &place);
         assert!(!first_named("Refused-HeapTexturePlace".to_owned()));
         assert_eq!(counted_code(&place), HEAP_TEXTURE_PLACE);
+        let sizes = rt::Error::Refused(rt::Refusal::TextureCopySize {
+            source: [2, 2, 1],
+            destination: [4, 4, 1],
+        });
+        let before = counted(COPY_LEVEL_SIZES);
+        rt_refused_texture("copyFromTexture:toTexture:", &sizes);
+        assert!(!first_named("Refused-TextureCopySize".to_owned()));
+        assert_eq!(counted_code(&sizes), COPY_LEVEL_SIZES);
+        assert_eq!(counted(COPY_LEVEL_SIZES), before + 1);
     }
 
     /// The first refusal's line names the call, the piece and its code, and what the call asked

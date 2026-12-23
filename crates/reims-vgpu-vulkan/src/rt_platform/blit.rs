@@ -8,7 +8,7 @@
 //!   level before it records any, as Metal's validation stops the call whole, and slices of a
 //!   texture onto its own each take what their source held before the call, as an Apple M3 Max
 //!   leaves them. Each level has one size in both textures, as `MTLBlitCommandEncoder.h` asks:
-//!   rt refuses two (`Refusal::TextureCopySize`).
+//!   rt refuses two, counted under a code of their own ([`super::unbuilt::COPY_LEVEL_SIZES`]).
 //! - **A plane's copy**: a copy between a buffer and a texture of the blit option of one plane
 //!   (`MTLBlitOptionDepthFromDepthStencil`, `MTLBlitOptionStencilFromDepthStencil`) is rt's copy
 //!   of that aspect alone, 4 bytes a texel of `Depth32Float_Stencil8`'s depth and 1 of a stencil.
@@ -1116,6 +1116,7 @@ mod tests {
     use crate::core::platform::resource::Buffer as _;
     use crate::core::platform::types::{ClearColor, CommandBufferStatus, MtlRegion};
     use crate::core::platform::values::TextureDesc;
+    use crate::rt_platform::unbuilt::COPY_LEVEL_SIZES;
     use crate::rt_platform::{RtBuffer, RtQueue, RtTexture};
 
     fn counted(code: &str) -> u64 {
@@ -1939,7 +1940,8 @@ mod tests {
 
     /// A copy of whole slices and levels is one copy, as Metal's is. One that names a slice or a
     /// level past a texture's, or past a `u32`, is refused and copies none of those it could, as
-    /// Metal's validation stops the call whole. Slices of a texture onto its next ones each take
+    /// Metal's validation stops the call whole, and so is one that pairs levels of two sizes,
+    /// counted under a code of its own. Slices of a texture onto its next ones each take
     /// what their source held before the call, as an Apple M3 Max leaves them, not what the call
     /// wrote there.
     #[test]
@@ -1990,6 +1992,14 @@ mod tests {
         ];
         let asked = past.len().to_u64();
         assert_eq!(blit(&queue, past), done);
+        assert_eq!(counted(RtRefusal::Refused.code()), refused + asked);
+        assert_eq!(blit(&queue, first_levels(false, &down, &into)), done);
+        assert_eq!(read(&down, 3 * 64), [0x77; 3 * 64]);
+        // Two levels of different sizes, 2 x 2 and 4 x 4 texels: refused under a code of its own.
+        let sizes = counted(COPY_LEVEL_SIZES);
+        let two_sizes = slices((&from, (0, 1)), (&into, (0, 0)), (3, 1));
+        assert_eq!(blit(&queue, vec![two_sizes]), done);
+        assert_eq!(counted(COPY_LEVEL_SIZES), sizes + 1);
         assert_eq!(counted(RtRefusal::Refused.code()), refused + asked);
         assert_eq!(blit(&queue, first_levels(false, &down, &into)), done);
         assert_eq!(read(&down, 3 * 64), [0x77; 3 * 64]);

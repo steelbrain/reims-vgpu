@@ -83,8 +83,10 @@ Vulkan call) answers the same way, counted under the error's kind, `rt-refused-<
 `thread`, `translation`, `gap`, `quiesced`, `no-device`, `other`), its first line naming the call
 and rt's error. A texture rt makes none of for its pixel format is counted under its format's
 code instead, `rt-refused-texture-format-<n>`; a pipeline state's imageblock length rt refuses,
-`rt-refused-imageblock-length`; and a heap texture rt refuses on its place in its block,
-`rt-refused-heap-texture-place`. rt's refusals (`Error::Refused`) are counted by the basis rt
+`rt-refused-imageblock-length`; a heap texture rt refuses on its place in its block,
+`rt-refused-heap-texture-place`; and a copy of whole slices and levels that pairs two levels of
+different sizes, which Metal leaves undefined and rt refuses whole,
+`rt-refused-copy-level-sizes`. rt's refusals (`Error::Refused`) are counted by the basis rt
 declares for each (`Error::basis`, metal2vulkan-runtime's `error/basis.rs`;
 `RtRefusal::of_basis`): `rt-refused-metal` counts those of Metal's own rules, documented or
 measured, with the platform's own refusals of Metal's, and a heap texture's place that Metal's
