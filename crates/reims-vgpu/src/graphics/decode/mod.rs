@@ -2558,8 +2558,9 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// those pages asked and not yet landed ([`surface_cache::Caches::wait_copies_into`]),
     /// [`PAGES_COPY_WAIT`] at most for each: a released block's, which the kext's new block over a
     /// surface's pages waits for, ending first only at the asking thread's abort or the device's
-    /// stop, where it makes the block all the same. The new block's buffers lie over the pages, so the copy would land over what they write. One
-    /// still in flight past the wait is logged, and the block goes on.
+    /// stop, where it makes the block all the same. The new block's buffers lie over the pages, so
+    /// the copy would land over what they write. One still in flight past the wait is logged, and
+    /// the block goes on.
     pub(crate) fn wait_copies_into(&self, block: u64, runs: &[RgfxPageRun]) {
         // A make in place over the block's pages as they were named ends first: the guest may
         // take them back once this is answered.

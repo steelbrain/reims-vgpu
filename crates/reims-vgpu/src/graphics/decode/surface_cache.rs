@@ -10323,8 +10323,8 @@ const HOLD_PASSING: [&str; 2] = ["busy", "unsettled"];
 /// seam tests. A span lasts past the bound where that batch waits long for the GPU, or for work
 /// the waiting thread would commit. The commands of a begin that went on run after the copy back
 /// (read from the runtime's code): it records the copy as the span opens, and submits it ahead of
-/// every command buffer committed after. Its staged fill's read of the pages, on the host's CPU, may meet the span. A
-/// release waits for no bound, and holds no thread: its answer waits
+/// every command buffer committed after. Its staged fill's read of the pages, on the host's CPU,
+/// may meet the span. A release waits for no bound, and holds no thread: its answer waits
 /// ([`SurfaceCaches::released`]).
 const HOLD_BEGIN_BOUND: std::time::Duration = std::time::Duration::from_millis(100);
 
