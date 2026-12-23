@@ -537,13 +537,13 @@ void unshareOrder()
 		check(rgfxBlockFree(x.table, &x.e, offset) == kRgfxBlockOk,
 		      "the block is freed for its release (letGoBlock)");
 		RgfxBlock next = {};
-		check(!rgfxBlockNextRelease(x.table, &next),
+		check(!rgfxBlockNextRelease(x.table, &next, nullptr),
 		      "its release is not posted ahead of a's unshare");
 		check(rgfxBlockUnsharing(x.table, offset), "the block still waits for it");
 		x.device.unshare(1, offset);
 		check(rgfxBlockEndUnshare(x.table, mark),
 		      "a's unshare posted: the release is due, and its poster runs the release worker");
-		check(rgfxBlockNextRelease(x.table, &next) && next.offset == offset,
+		check(rgfxBlockNextRelease(x.table, &next, nullptr) && next.offset == offset,
 		      "the release is posted");
 		x.device.release(offset);
 		rgfxBlockReleased(x.table, offset, next.serial, true);

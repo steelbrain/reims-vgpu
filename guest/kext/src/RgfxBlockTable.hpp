@@ -414,9 +414,10 @@ inline RgfxBlockResult rgfxBlockFree(RgfxBlockTable &t, const void *owner, uint6
 
 // The first freed block with no BLOCK_UNSHARE still to post, and, where `shares` is given, of a
 // context that may take one more of the releases in flight (rgfxReleaseMayTake), now releasing:
-// its release is the caller's to post. False where none is.
+// its release is the caller's to post. False where none is. `shares` has no default: the kext's
+// worker without them would let one process's releases fill the table and hold every other's.
 inline bool rgfxBlockNextRelease(RgfxBlockTable &t, RgfxBlock *block,
-                                 const RgfxReleaseShares *shares = nullptr)
+                                 const RgfxReleaseShares *shares)
 {
 	// The block passed over last, whose context's next blocks are passed over uncounted.
 	const RgfxBlock *over = nullptr;

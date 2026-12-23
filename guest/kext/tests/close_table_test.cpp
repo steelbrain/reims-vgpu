@@ -65,7 +65,7 @@ void open(State &s, const void *owner, uint32_t *first, uint64_t blocks[3])
 	check(rgfxBlockFree(s.blocksTable, owner, blocks[1]) == kRgfxBlockOk, "a block freed");
 	check(rgfxBlockFree(s.blocksTable, owner, blocks[2]) == kRgfxBlockOk, "another freed");
 	RgfxBlock rel;
-	check(rgfxBlockNextRelease(s.blocksTable, &rel) && rel.offset == blocks[1], "posted");
+	check(rgfxBlockNextRelease(s.blocksTable, &rel, nullptr) && rel.offset == blocks[1], "posted");
 	rgfxBlockReleased(s.blocksTable, blocks[1], rel.serial, false);
 	check(s.blocksTable.blocks[rgfxBlockIndex(s.blocksTable, blocks[1])].refused,
 	      "and refused, to post again after a close");
@@ -137,7 +137,7 @@ int main()
 		      "the dead client's address names none of its blocks");
 		RgfxBlock rel;
 		check(rgfxBlockRetryRefused(s.blocksTable) == 0, "a later close posts none again");
-		check(!rgfxBlockNextRelease(s.blocksTable, &rel), "and none is released while it is late");
+		check(!rgfxBlockNextRelease(s.blocksTable, &rel, nullptr), "and none is released while it is late");
 		check(s.blocksTable.blocks[rgfxBlockIndex(s.blocksTable, blocks[0])].wired == &wiredPages,
 		      "the pages block keeps its wire");
 		// The shared block: the other holder's let-go leaves it held, so it is not released.

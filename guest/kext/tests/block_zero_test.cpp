@@ -107,7 +107,7 @@ void freeAnswered(Kext &k, const void *owner, uint64_t offset)
 {
 	check(rgfxBlockFree(k.t, owner, offset) == kRgfxBlockOk, "a free");
 	RgfxBlock release = {};
-	check(rgfxBlockNextRelease(k.t, &release) && release.offset == offset, "its release");
+	check(rgfxBlockNextRelease(k.t, &release, nullptr) && release.offset == offset, "its release");
 	rgfxBlockReleased(k.t, offset, release.serial, true);
 	check(rgfxBlockIndex(k.t, offset) < 0, "answered OK, the block is gone");
 }
