@@ -350,11 +350,6 @@ impl DisplayView {
         ivars.window.surface().set_layout(layout);
     }
 
-    /// The window's title, without what the release chord adds.
-    pub(crate) fn title(&self) -> &str {
-        self.ivars().window.title()
-    }
-
     /// Whether any of the window is on screen, as last told.
     pub(crate) fn is_visible(&self) -> bool {
         self.ivars().window.surface().is_visible()
