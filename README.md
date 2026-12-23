@@ -262,8 +262,9 @@ done, closing the window doesn't turn the VM off and `reims-ctl stop` waits; onl
 gives the save up. The saved state comes back only on the same graphics and driver, so start the VM
 again before you update this computer's graphics driver. If it's too late for that, `reims-ctl start
 mac --discard-suspended` boots the VM fresh, and what was unsaved in its open apps is lost. An
-update of reims-vgpu doesn't matter: the VM keeps the version it was suspended with until its next
-boot.
+update of reims-vgpu alone doesn't matter: the VM keeps the version it was suspended with until its
+next boot. On Reims OS, `reims-ctl update` updates the graphics driver too, so it names the suspended
+VMs and asks before it goes on.
 
 ### The window takes your keyboard shortcuts
 

@@ -1341,7 +1341,9 @@ pub fn main(cli: Cli) -> Result<i32> {
             }
         }
         Cmd::Update { channel } => {
-            update::update(channel)?;
+            update::update(channel, |what| {
+                confirm(&format!("{what}\n\nUpdate without starting them?"))
+            })?;
         }
         Cmd::Doctor => return doctor(host),
         Cmd::Tui => unreachable!(),

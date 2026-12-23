@@ -134,7 +134,8 @@ fn stop_compactions() {
 fn run_update(channel: Option<Channel>) -> Result<()> {
     println!("Updating reims-ctl and its QEMU…\n");
     let exe = update::restart_path(std::env::current_exe()?);
-    match update::update(channel)? {
+    // The question before it said what it can lose.
+    match update::update(channel, |_| true)? {
         update::Outcome::Updated => println!("\nUpdated. Starting the new reims-ctl…"),
         update::Outcome::Current => println!("\nStarting reims-ctl again…"),
     }
@@ -1854,7 +1855,12 @@ impl App {
         note.push_str(&self.restart_stops_work());
         match source.follows() {
             Ok(Some(kind)) => {
-                self.overlay = Some(release_offer(&source, kind, &note));
+                self.overlay = Some(release_offer(
+                    &source,
+                    kind,
+                    &note,
+                    source.loses_suspended(),
+                ));
                 return;
             }
             Ok(None) => {}
@@ -3274,7 +3280,12 @@ fn key_hints() -> Line<'static> {
 
 /// The question before an update of an install that follows the releases of `kind`, with `note`,
 /// what the update does to what runs now.
-fn release_offer(source: &update::Source, kind: Kind, note: &str) -> Overlay {
+fn release_offer(
+    source: &update::Source,
+    kind: Kind,
+    note: &str,
+    loses: Option<String>,
+) -> Overlay {
     let (switch, other) = match kind {
         Kind::Weekly => ("Switch to nightly", Channel::Nightly),
         Kind::Nightly => ("Switch to weekly", Channel::Stable),
@@ -3295,16 +3306,17 @@ fn release_offer(source: &update::Source, kind: Kind, note: &str) -> Overlay {
             "This is reims-ctl {}, which follows the {} releases. {what}.\n\nA switch changes \
              which releases it follows from now on: a nightly one is made each day reims-vgpu \
              changes, and a weekly one each Monday. Neither puts back an older build than this \
-             one.{note}",
+             one.{}{note}",
             crate::release::VERSION,
-            kind.noun()
+            kind.noun(),
+            (loses.as_ref()).map_or(String::new(), |l| format!("\n\n{l}"))
         ),
         options: vec![
             ("Cancel", Action::None),
             ("Update", Action::Update(None)),
             (switch, Action::Update(Some(other))),
         ],
-        choice: 1,
+        choice: usize::from(loses.is_none()),
     }
 }
 
@@ -4869,7 +4881,7 @@ mod tests {
                 options,
                 choice,
                 ..
-            } = release_offer(source, kind, "!")
+            } = release_offer(source, kind, "!", None)
             else {
                 panic!("no question");
             };
@@ -4880,6 +4892,15 @@ mod tests {
             assert_eq!(options[2].0, switch);
             assert!(matches!(options[2].1, Action::Update(Some(c)) if c == to));
         }
+        // With a VM suspended, the question says what the update can lose, and Cancel is chosen.
+        let lost = release_offer(&system, Kind::Weekly, "", Some("Suspended: mac.".into()));
+        let Overlay::Confirm { body, choice, .. } = lost else {
+            panic!("no question");
+        };
+        assert!(
+            body.ends_with("\n\nSuspended: mac.") && choice == 0,
+            "{body}"
+        );
     }
 
     /// Where reims-ctl was updated from elsewhere since this one started, the offer to restart

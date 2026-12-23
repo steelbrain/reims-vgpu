@@ -151,15 +151,49 @@ impl Source {
             Source::Checkout | Source::Package(_) => Ok(None),
         }
     }
+
+    /// What an update can lose, where VMs are suspended: one of the whole system can bring another
+    /// graphics driver, on which none of them comes back ([`crate::suspend::before_an_update`]).
+    /// None where it brings reims-ctl alone, and where the list of VMs can't be read, which holds
+    /// off no update.
+    pub fn loses_suspended(&self) -> Option<String> {
+        let Source::System(..) = self else {
+            return None;
+        };
+        let vms = crate::vm::Registry::load().ok()?.vms;
+        let names: Vec<_> = (vms.iter().filter(|e| crate::suspend::saved_in(&e.dir)))
+            .map(|e| e.name.as_str())
+            .collect();
+        (!names.is_empty()).then(|| {
+            format!(
+                "Suspended: {}. Start every suspended VM before this update: it can bring this \
+                 computer a new graphics driver, and then a suspended VM can't be brought back, \
+                 only booted fresh, and what was unsaved in its open apps is lost.",
+                names.join(", ")
+            )
+        })
+    }
+
+    /// Refuses an update that can lose what is unsaved in a suspended VM, unless `go_on` says to
+    /// go on.
+    fn keep_suspended(&self, go_on: impl FnOnce(&str) -> bool) -> Result<()> {
+        match self.loses_suspended() {
+            Some(what) if !go_on(&what) => bail!("nothing was updated"),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Updates this reims-ctl and its QEMU in the way it was installed ([`Source`]), first switching to
 /// `channel` where one is given. A package that follows no releases is refused, with the system's
 /// own update command: `reims-ctl update` exits with 1 on it, as on any error, so a script tells
-/// "nothing was updated" from an update.
-pub fn update(channel: Option<Channel>) -> Result<Outcome> {
+/// "nothing was updated" from an update. Where it can lose what is unsaved in a suspended VM
+/// ([`Source::loses_suspended`]), it stops unless `go_on`, told what it can lose, says to go on.
+pub fn update(channel: Option<Channel>, go_on: impl FnOnce(&str) -> bool) -> Result<Outcome> {
     let kind = channel.map(Channel::releases);
-    match Source::here()? {
+    let source = Source::here()?;
+    source.keep_suspended(go_on)?;
+    match source {
         Source::Checkout => from_checkout(channel),
         Source::Archive(tree) => {
             let host = archive::Host {
@@ -773,6 +807,47 @@ mod tests {
         for v in GIT_REPOSITORY_ENV {
             assert!(dropped.contains(&std::ffi::OsStr::new(v)), "{v}");
         }
+    }
+
+    /// The update of a whole system, whose graphics driver comes with it, names the suspended VMs
+    /// and goes on only where the user says so. One of reims-ctl alone asks nothing, nor does one
+    /// where no VM is suspended.
+    #[test]
+    fn an_update_of_the_system_asks_first_where_a_vm_is_suspended() {
+        let env = crate::testenv::Env::new("update-suspended");
+        let package = Packaged {
+            update: "sudo pacman -Syu".into(),
+            channels: Some("/c".into()),
+        };
+        let system = Source::System(package, "/c".into());
+        let unasked = |s: &Source| s.keep_suspended(|what| panic!("asked: {what}"));
+        unasked(&system).unwrap();
+        let entry = |name: &str| crate::vm::Entry {
+            name: name.into(),
+            dir: env.root.join(name),
+        };
+        let vms = vec![entry("mac"), entry("off")];
+        crate::suspend::suspended_on(&vms[0].dir, &[]);
+        crate::vm::Registry { vms }.save().unwrap();
+
+        let mut said = String::new();
+        let asked = system.keep_suspended(|what| {
+            said = what.into();
+            false
+        });
+        assert_eq!(asked.unwrap_err().to_string(), "nothing was updated");
+        assert!(said.starts_with("Suspended: mac. Start every"), "{said}");
+        system.keep_suspended(|_| true).unwrap();
+        unasked(&Source::Checkout).unwrap();
+        let root = env.root.join("reims");
+        for d in ["bin", "qemu"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let version = "reims-vgpu 2026-12-05.c5bc54c\ncommit c5bc54c0\nplatform linux-x86_64\n";
+        std::fs::write(root.join("VERSION"), version).unwrap();
+        let archive = Source::of(&root.join("bin").join("reims-ctl")).unwrap();
+        assert!(matches!(archive, Source::Archive(_)));
+        unasked(&archive).unwrap();
     }
 
     #[test]

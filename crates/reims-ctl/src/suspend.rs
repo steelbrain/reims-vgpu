@@ -71,8 +71,9 @@ const RECORD_VERSION: u32 = 1;
 /// gives the guest its graphics memory again. Mesa's for AMD cards names itself by its version
 /// alone (measured: `driverUUID` "AMD-MESA-DRV" and `driverVersion` 26.3.2 of the package
 /// 26.3.2-arch3.2), so a distribution's rebuild of one version is still the same; Intel's may
-/// name its build, which any update of the system can change. An update of reims-ctl does not
-/// matter: the VM comes back on the QEMU it ran on, which is kept ([`keep_qemu`]).
+/// name its build, which any update of the system can change. An update of reims-ctl alone does
+/// not matter: the VM comes back on the QEMU it ran on, which is kept ([`keep_qemu`]). One of the
+/// whole system asks first ([`crate::update::Source::loses_suspended`]).
 pub fn before_an_update(vm: &Vm) -> String {
     let amd = matches!(vm.config.gpu.selected(), Ok(Some((0x1002, _))));
     let what = if amd {
