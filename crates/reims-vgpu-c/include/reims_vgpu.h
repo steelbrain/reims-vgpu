@@ -1379,7 +1379,8 @@ void rvg_graphics_device_resumed(RvgGraphicsDevice *device);
 //
 // # Safety
 // `device` is a live graphics device handle.
-void rvg_graphics_device_disk_full(RvgGraphicsDevice *device, bool full);
+void rvg_graphics_device_disk_full(RvgGraphicsDevice *device,
+                                   bool full);
 
 // What display `display` of the device shows now: the guest's scanout, or the IOSurface its
 // display pipe presents, through the display's colour, drawn as the device's window draws it into
