@@ -973,6 +973,27 @@ command while one ran, over 1,069 to 1,368
 flushes a boot. On NVMe it went on reading and writing during its flushes
 (4,870 to 17,485 commands a boot).
 
+A disk that holds a snapshot of `reims-ctl snapshot take` also has
+`lazy-refcounts=on`, unless a cluster of it is compressed
+(`crates/reims-ctl/src/snapshot.rs`, `counts_lazily`). Without it QEMU flushed
+the image's file twice for each of the guest's writes to a cluster the
+snapshot shares, with the guest's other reads and writes waiting. **Measured**
+on an NVMe SSD under btrfs (2026-12-23), QEMU's storage daemon with the disk
+as reims-ctl gives it, one run a way, the disk without a snapshot first and
+last:
+
+| the disk | 4 KiB writes, one at a time | 512 KiB writes, 8 at a time | longest read beside these |
+|---|---|---|---|
+| no snapshot | 47,467, 34,603 a second | 388, 1,379 MiB/s | 1.2, 1.0 ms |
+| a snapshot | 33 a second | 31 MiB/s | 4.07 s |
+| a snapshot, `lazy-refcounts=on` | 11,546 a second | 374 MiB/s | 1.48 s |
+
+With it QEMU writes how often each cluster is used as it closes the image. An
+image whose QEMU was killed is marked, and the next QEMU counts its clusters
+again before the VM starts: a 100 GiB image with a snapshot answered its first
+read 0.27 s after QEMU's start there, against 0.02 s without the option.
+**Unknown**: how long the count takes on a hard disk.
+
 **Measured** on two hosts (Linux 7.3.3; `/home` on btrfs,
 `compress=zstd:1,ssd,discard=async`), cold boots of macOS 26.7.2 from a
 reflink clone through a Safari page load, a window resize and a scroll

@@ -1712,6 +1712,7 @@ fn context_of(
             bundle,
         }),
         disk_qcow2_version: crate::vm::qcow2_version(&vm.disk()),
+        disk_counts_lazily: crate::snapshot::counts_lazily(&vm.disk()),
         qemu,
     }
 }
@@ -3837,6 +3838,17 @@ fn exited_message(vm: &Vm, log: &str, how: Option<RamRefused>, left_copy: bool) 
             vm.name()
         ));
     }
+    if log.contains(REPAIR_FAILED) && log.contains("No space left on device") {
+        said.push('\n');
+        said.push_str(&format!(
+            "{}: the host's disk is full. QEMU was cut off when the VM last ran, so it first \
+             counts again which parts of the VM's disk image are in use, and that takes a little \
+             room. Free space on the disk that holds {}, then start the VM again: nothing in it is \
+             lost",
+            vm.name(),
+            crate::paths::tilde(&vm.disk())
+        ));
+    }
     if log.contains(NO_GPU_OPENED) || log.contains(NO_DRIVER) {
         said.push_str(&format!(
             "\n{} can't run on this computer as it is: no GPU here has all that VMs need of its \
@@ -3853,6 +3865,11 @@ fn exited_message(vm: &Vm, log: &str, how: Option<RamRefused>, left_copy: bool) 
     }
     said
 }
+
+/// What QEMU ends a start with where it could not count again the clusters of a disk that was
+/// killed with its counts not written ([`crate::snapshot::counts_lazily`]; block/qcow2.c), before
+/// the system's reason.
+const REPAIR_FAILED: &str = "Could not repair dirty image";
 
 /// Whether `log`, the tail of QEMU's log, says that a library QEMU loads isn't there: the last
 /// words of Linux's dynamic loader and of macOS's.
@@ -5398,6 +5415,29 @@ mod tests {
         let other = locked("/vms/mac/opencore.qcow2");
         assert_eq!(
             exited_message(&vm, &other, None, true),
+            format!("QEMU exited:\n{other}")
+        );
+        // A disk killed with its counts unwritten, on a full host disk: that, not damage, is why.
+        let unrepaired = |why: &str| {
+            format!(
+                "qemu-system-x86_64: -drive id=disk,if=none,format=qcow2,file=/vms/mac/disk.qcow2,\
+                 lazy-refcounts=on: Could not repair dirty image: {why}"
+            )
+        };
+        let full = unrepaired("No space left on device");
+        assert_eq!(
+            exited_message(&vm, &full, None, false),
+            format!(
+                "QEMU exited:\n{full}\nmac: the host's disk is full. QEMU was cut off when the VM \
+                 last ran, so it first counts again which parts of the VM's disk image are in \
+                 use, and that takes a little room. Free space on the disk that holds {}, then \
+                 start the VM again: nothing in it is lost",
+                crate::paths::tilde(&vm.disk())
+            )
+        );
+        let other = unrepaired("Input/output error");
+        assert_eq!(
+            exited_message(&vm, &other, None, false),
             format!("QEMU exited:\n{other}")
         );
     }

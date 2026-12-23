@@ -246,6 +246,9 @@ pub struct Ctx {
     /// ([`crate::vm::qcow2_version`]): None for a raw disk or one whose header doesn't read. It
     /// decides whether the disk keeps the clusters the guest TRIMs ([`keeps_trimmed_clusters`]).
     pub disk_qcow2_version: Option<u32>,
+    /// Whether the VM's system disk counts its clusters lazily, qcow2's `lazy-refcounts=on`
+    /// ([`crate::snapshot::counts_lazily`]).
+    pub disk_counts_lazily: bool,
 }
 
 /// Whether the system disk keeps each cluster the guest TRIMs, QEMU's qcow2 `discard-no-unref=on`
@@ -596,6 +599,9 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     // `read_cache_sizes`), so a smaller disk keeps a smaller cache.
     if c.disk_format == crate::vm::ImageFormat::Qcow2 {
         disk.push_str(",l2-cache-size=32M");
+    }
+    if ctx.disk_counts_lazily && c.disk_format == crate::vm::ImageFormat::Qcow2 {
+        disk.push_str(",lazy-refcounts=on");
     }
     match q.controller() {
         // The guest's TRIMs reach the image where it keeps their clusters
@@ -1282,6 +1288,7 @@ pub(crate) mod tests {
             gpu_driver: None,
             arm64: None,
             disk_qcow2_version: Some(3),
+            disk_counts_lazily: false,
         }
     }
 
@@ -3172,6 +3179,45 @@ pub(crate) mod tests {
                 raw,
                 "{at}"
             );
+        }
+    }
+
+    /// A qcow2 system disk that may count its clusters lazily does, on every controller and host,
+    /// so that the guest's writes to what a snapshot shares wait for no flush. Another does not,
+    /// nor does a raw disk, whose driver would refuse the option.
+    #[test]
+    fn a_disk_with_snapshots_counts_its_clusters_lazily() {
+        let windows = Host {
+            os: Os::Windows,
+            arch: crate::host::Arch::X86_64,
+        };
+        let lazy = |host: Host, counts_lazily, controller, raw: bool| {
+            let mut vm = q35_vm();
+            vm.config.q35.as_mut().unwrap().disk_controller = Some(controller);
+            if raw {
+                vm.config.disk = "disk.img".into();
+                vm.config.disk_format = ImageFormat::Raw;
+            }
+            let c = Ctx {
+                disk_counts_lazily: counts_lazily,
+                ..ctx(host)
+            };
+            let a = invocation(&vm, &c).unwrap().args;
+            let disk: Vec<&String> = a.iter().filter(|x| x.starts_with("id=disk,")).collect();
+            assert_eq!(disk.len(), 1, "{a:?}");
+            disk[0].split(',').any(|o| o == "lazy-refcounts=on")
+        };
+        for controller in [
+            DiskController::Ahci,
+            DiskController::Nvme,
+            DiskController::Virtio,
+        ] {
+            for host in [linux(), windows] {
+                let at = format!("{host:?}, {controller:?}");
+                assert!(lazy(host, true, controller, false), "{at}");
+                assert!(!lazy(host, false, controller, false), "{at}");
+                assert!(!lazy(host, true, controller, true), "{at}");
+            }
         }
     }
 

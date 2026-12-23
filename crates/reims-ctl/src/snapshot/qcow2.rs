@@ -19,8 +19,8 @@
 
 use crate::os::FileExt;
 use anyhow::{Context, Result, ensure};
-use std::collections::HashMap;
 use std::collections::hash_map::Entry as Slot;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::path::Path;
 
@@ -63,6 +63,52 @@ pub fn names(path: &Path) -> Result<Vec<String>> {
         Ok(entries(&file, &h)?.into_iter().map(|e| e.name).collect())
     };
     read().with_context(|| format!("read the snapshots inside {}", path.display()))
+}
+
+/// Whether the image at `path` is a qcow2 image of version 3 or later that holds internal
+/// snapshots and no compressed cluster, in the disk itself or in a snapshot. It reads every L2
+/// table, one cluster for each 512 MiB of a disk of 64 KiB clusters, those the disk and its
+/// snapshots share once; and only the header of an image without snapshots.
+pub fn snapshots_and_no_compressed(path: &Path) -> Result<bool> {
+    let file = File::open(path)?;
+    let mut h = [0u8; 104];
+    if file.metadata()?.len() < h.len() as u64 {
+        return Ok(false);
+    }
+    file.read_exact_at(&mut h, 0)?;
+    let features = be64(&h, 72);
+    if h[..4] != *b"QFI\xfb" || be32(&h, 4) < 3 || be32(&h, 60) == 0 || features & 1 << 2 != 0 {
+        return Ok(false);
+    }
+    let cluster_bits = be32(&h, 20);
+    ensure!(
+        (9..=21).contains(&cluster_bits),
+        "qcow2 clusters of 2^{cluster_bits} bytes"
+    );
+    // With extended L2 entries (bit 4) each entry is followed by a word of its subclusters.
+    let step = if features & 1 << 4 != 0 { 2 } else { 1 };
+    let mut l1s = vec![(be64(&h, 40), be32(&h, 36))];
+    l1s.extend(entries(&file, &h)?.iter().map(|s| (s.l1_offset, s.l1_size)));
+    let mut read = HashSet::new();
+    let mut l2 = vec![0u8; 1 << cluster_bits];
+    for (at, entries) in l1s {
+        let bytes = u64::from(entries) * 8;
+        ensure!(bytes <= 1 << 30, "an L1 table of {bytes} bytes");
+        let mut l1 = vec![0u8; bytes as usize];
+        file.read_exact_at(&mut l1, at)?;
+        for e in l1.as_chunks::<8>().0 {
+            let table = u64::from_be_bytes(*e) & OFFSET;
+            if table == 0 || !read.insert(table) {
+                continue;
+            }
+            file.read_exact_at(&mut l2, table)?;
+            let mut words = l2.as_chunks::<8>().0.iter().step_by(step);
+            if words.any(|e| u64::from_be_bytes(*e) & COMPRESSED != 0) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// The snapshot table of the qcow2 image `file`, whose header starts with `h`.

@@ -678,6 +678,95 @@ fn a_take_after_a_cut_off_one_frees_the_clusters_it_left_in_use() {
     assert_eq!(leftovers(&vm), Vec::<String>::new());
 }
 
+/// A disk counts its clusters lazily once it holds a snapshot, and no longer once that is deleted.
+/// One with a compressed cluster never does, whether the disk or only its snapshot reads it, with
+/// extended L2 entries too; nor does one of version 2, a raw one, or one that isn't there.
+#[test]
+fn only_a_disk_with_snapshots_and_nothing_compressed_counts_lazily() {
+    let env = Env::new("snap-lazy");
+    let Some(img) = qemu_img_for(&env, "only_a_disk_with_snapshots") else {
+        return;
+    };
+    let raw = env.root.join("raw.img");
+    raw_image(&raw, b'a');
+    assert!(!counts_lazily(&raw));
+    assert!(!counts_lazily(&env.root.join("gone.qcow2")));
+    let image = |name: &str, args: &[&str]| {
+        let disk = env.root.join(name);
+        let mut a: Vec<&std::ffi::OsStr> = vec!["convert".as_ref()];
+        a.extend(args.iter().map(std::ffi::OsStr::new));
+        a.extend(["-f", "raw", "-O", "qcow2"].map(std::ffi::OsStr::new));
+        a.extend([raw.as_os_str(), disk.as_os_str()]);
+        run(&img, &a);
+        disk
+    };
+    let snapshot = |what: &str, disk: &Path| {
+        let a = ["snapshot".as_ref(), what.as_ref(), "s".as_ref()];
+        run(&img, &[&a[..], &[disk.as_os_str()]].concat());
+    };
+    let plain = image("plain.qcow2", &[]);
+    assert!(!counts_lazily(&plain));
+    snapshot("-c", &plain);
+    assert!(counts_lazily(&plain));
+    snapshot("-d", &plain);
+    assert!(!counts_lazily(&plain));
+    let extended = image("extended.qcow2", &["-o", "extended_l2=on"]);
+    snapshot("-c", &extended);
+    assert!(counts_lazily(&extended));
+    let old = image("old.qcow2", &["-o", "compat=0.10"]);
+    snapshot("-c", &old);
+    assert!(!counts_lazily(&old));
+    for (name, args) in [
+        ("compressed.qcow2", &["-c"][..]),
+        ("both.qcow2", &["-c", "-o", "extended_l2=on"]),
+    ] {
+        let disk = image(name, args);
+        snapshot("-c", &disk);
+        assert!(!counts_lazily(&disk), "{name}");
+        // The disk's own clusters written again: the snapshot alone still has the old ones.
+        write_qcow2(&img, &disk, b'b');
+        assert!(!counts_lazily(&disk), "{name}");
+    }
+}
+
+/// A disk with snapshots counts its clusters lazily ([`counts_lazily`]), so where its QEMU was
+/// killed the image says so and its counts are off. Its snapshots read as before, and
+/// the next qemu-img that writes it puts the counts right first: a take and a restore go as ever.
+#[test]
+fn a_disk_whose_qemu_was_killed_takes_and_restores_snapshots() {
+    use crate::os::FileExt;
+    let env = Env::new("snap-killed");
+    let Some(img) = qemu_img_for(&env, "a_disk_whose_qemu_was_killed") else {
+        return;
+    };
+    let vm = x86_vm(&env, Some(&img));
+    let (cancel, mut quiet) = (AtomicBool::new(false), |_: &str| {});
+    take(&vm, Some("one"), &mut quiet, &cancel).unwrap();
+    write_qcow2(&img, &vm.disk(), b'b');
+    leak_a_cluster(&vm.disk());
+    // The dirty bit, bit 0 of the header's incompatible features.
+    let f = (std::fs::OpenOptions::new().write(true))
+        .open(vm.disk())
+        .unwrap();
+    f.write_all_at(&[1], 79).unwrap();
+    drop(f);
+    assert_eq!(names(&vm), ["one"]);
+    take(&vm, Some("two"), &mut quiet, &cancel).unwrap();
+    let mut feature = [0u8; 1];
+    let f = std::fs::File::open(vm.disk()).unwrap();
+    f.read_exact_at(&mut feature, 79).unwrap();
+    assert_eq!(feature, [0]);
+    let check = Command::new(&img)
+        .args(["check", "-f", "qcow2"])
+        .arg(vm.disk())
+        .status()
+        .unwrap();
+    assert_eq!(check.code(), Some(0));
+    restore(&vm, "one", &mut quiet, &cancel).unwrap();
+    let first = &read_qcow2(&img, &vm.disk())[..2 << 20];
+    assert!(first.iter().all(|&b| b == b'a'));
+}
+
 /// A raw disk is kept as a file of its own, a reflink or clone where the temporary directory's
 /// file system makes one, else a full copy, which says so first, and comes back with its bytes
 /// and holes. A raw disk needs no qemu-img.
