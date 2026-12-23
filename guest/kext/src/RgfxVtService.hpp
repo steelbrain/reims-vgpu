@@ -179,7 +179,8 @@ private:
 	// The service, retained from start until free.
 	AppleVideoToolboxParavirtualizationDriver *service;
 	// Under lock: the message buffer, its capacity, its process mapping and its runs; the queue,
-	// its process mapping and its port; the kept messages; and whether the client let go.
+	// its process mapping, whether its port was given and the port, a reference of the
+	// client's own; the kept messages; and whether the client let go.
 	IOLock *lock;
 	IOBufferMemoryDescriptor *buffer;
 	IOMemoryMap *bufferMap;
@@ -190,6 +191,7 @@ private:
 	IOSharedDataQueue *queue;
 	IOMemoryMap *queueMap;
 	bool portSet;
+	mach_port_t port;
 	OSArray *kept;
 	bool gone;
 	// Under the service's lock: whether the client's routes were let go of, for good

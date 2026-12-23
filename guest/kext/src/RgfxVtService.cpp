@@ -584,6 +584,7 @@ bool AppleVideoToolboxParavirtualizationUserClient::initWithTask(task_t owningTa
 	queue = nullptr;
 	queueMap = nullptr;
 	portSet = false;
+	port = MACH_PORT_NULL;
 	kept = nullptr;
 	gone = false;
 	routesGone = false;
@@ -646,6 +647,10 @@ void AppleVideoToolboxParavirtualizationUserClient::free()
 		letGo();
 	OSSafeReleaseNULL(queueMap);
 	OSSafeReleaseNULL(queue);
+	// The reference registerNotificationPort was given, once the queue sends to it no more.
+	if (port != MACH_PORT_NULL)
+		releaseNotificationPort(port);
+	port = MACH_PORT_NULL;
 	OSSafeReleaseNULL(bufferMap);
 	if (buffer) {
 		buffer->complete();
@@ -667,7 +672,7 @@ void AppleVideoToolboxParavirtualizationUserClient::free()
 }
 
 IOReturn AppleVideoToolboxParavirtualizationUserClient::registerNotificationPort(
-    mach_port_t port, UInt32 type, io_user_reference_t refCon)
+    mach_port_t given, UInt32 type, io_user_reference_t refCon)
 {
 	if (type != 0)
 		return kIOReturnUnsupported;
@@ -675,7 +680,8 @@ IOReturn AppleVideoToolboxParavirtualizationUserClient::registerNotificationPort
 	const bool set = portSet;
 	if (!set) {
 		portSet = true;
-		queue->setNotificationPort(port);
+		port = given;
+		queue->setNotificationPort(given);
 	}
 	IOLockUnlock(lock);
 	return set ? kIOReturnBadArgument : kIOReturnSuccess;
