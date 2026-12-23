@@ -270,8 +270,9 @@
 //! block whose pages have no import yet asks the platform, before it imports them, whether it
 //! would refuse the image (`ApiPlatform::shape_image_refused`): one it would is refused there,
 //! with no import made to be freed unused, and what is kept of the refusal is as above, the
-//! rest, which depends on the place or the block, asked at each make. The make's time is counted,
-//! a move's among them ([`IN_PLACE_MAKE_NS`]).
+//! rest, which depends on the place or the block, asked at each make. A make whose hold would be
+//! refused as `busy` at that moment ("The hold") is refused so before the import too. The make's
+//! time is counted, a move's among them ([`IN_PLACE_MAKE_NS`]).
 //!
 //! **The hold.** On rt, over host memory's import on a device of one memory, a make in place
 //! copies the bytes under its image out, moves the image home and copies them back, in a

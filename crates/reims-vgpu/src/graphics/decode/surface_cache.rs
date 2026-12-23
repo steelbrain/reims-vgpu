@@ -6820,15 +6820,36 @@ impl<P: Platform> SurfaceCaches<P> {
     }
 
     /// Whether a make in place over the pages of the block at `block` would copy their bytes out
-    /// and back, where the guest's driver did not take the hold or the block has no hold word
-    /// ([`shapes`]' "The hold"): every
-    /// import of the pages lies in host memory the platform names before the import
-    /// ([`Self::pages_memory`]: on rt, off Linux, its pointer, which a device of one memory makes
-    /// so), or a make over this block's import ran its fence.
+    /// and back ([`Self::restores`]), where the guest's driver did not take the hold or the block
+    /// has no hold word ([`shapes`]' "The hold").
     fn declines_hold(&self, block: u64) -> bool {
         let cache = self.by_block.get(&block);
         let held = self.hold && cache.is_some_and(|c| c.in_place.hold_at.is_some());
-        !held && (self.pages_memory.is_some() || cache.is_some_and(|c| c.in_place.restores))
+        !held && self.restores(block)
+    }
+
+    /// Whether a make in place over the pages of the block at `block` copies their bytes out and
+    /// back, as far as is known before it: every import of the pages lies in host memory the
+    /// platform names before the import ([`Self::pages_memory`]: on rt, off Linux, its pointer,
+    /// which a device of one memory makes so), or a make over this block's import ran its fence.
+    fn restores(&self, block: u64) -> bool {
+        self.pages_memory.is_some()
+            || (self.by_block.get(&block)).is_some_and(|c| c.in_place.restores)
+    }
+
+    /// Whether a make in place over the block at `block`'s pages, which `pages` makes the import
+    /// of, is refused as `busy` now ([`HoldFence`]'s `before`), counted: the block has other pages
+    /// than those, another make holds it, or its pages may not be copied out and back
+    /// ([`Self::hold_busy`]).
+    fn refuses_busy(&mut self, block: u64, pages: Option<&Arc<Unmade<P>>>) -> bool {
+        let busy = !self.same_pages(block, pages)
+            || self.making.contains_key(&block)
+            || self.hold_busy(block);
+        if busy {
+            self.counts.shapes.hold_busy += 1;
+            reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_BUSY);
+        }
+        busy
     }
 
     /// Whether the block at `block`'s cache lies over the pages an image in place was made over
@@ -10432,10 +10453,7 @@ impl<P: Platform> RestoreFence for HoldFence<'_, P> {
             return Err(NO_LOCK_HOLD);
         };
         self.word = Some(word);
-        let named_again = !st.same_pages(self.block, self.pages);
-        if named_again || st.making.contains_key(&self.block) || st.hold_busy(self.block) {
-            st.counts.shapes.hold_busy += 1;
-            reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_BUSY);
+        if st.refuses_busy(self.block, self.pages) {
             return Err("busy");
         }
         st.making.insert(self.block, Landing::new());
@@ -11335,11 +11353,11 @@ impl<P: Platform> Caches<P> {
     /// the refusal kept where it holds for every buffer of its kind of memory
     /// ([`SurfaceCaches::keep_refusal`]). Where the cache holds no import, the platform is asked
     /// first whether it would refuse the image ([`InPlaceRefusedAhead`]), and the pages of one
-    /// it would are not imported; the import of an image refused only once asked for is let go
-    /// of. A make that copies the pages' bytes out
-    /// and back does so under the block's hold ([`HoldFence`]), the surface's CPU generation
-    /// `generation` and the block's `pages` ([`InPlace::unmade`]) as the make was decided at, and
-    /// is refused for the fence's why where it refuses.
+    /// it would are not imported, nor are those of one whose fence would refuse it as `busy`
+    /// now; the import of an image refused only once asked for is let go of. A make that copies
+    /// the pages' bytes out and back does so under the block's hold ([`HoldFence`]), the
+    /// surface's CPU generation `generation` and the block's `pages` ([`InPlace::unmade`]) as the
+    /// make was decided at, and is refused for the fence's why where it refuses.
     fn make_in_place(
         &self,
         maker: &InPlaceMaker<P>,
@@ -11358,6 +11376,12 @@ impl<P: Platform> Caches<P> {
                 if let Some(refused) = refused {
                     self.lock().keep_refusal(desc, refused);
                     return Err(refused.why);
+                }
+                {
+                    let mut st = self.lock();
+                    if st.restores(block) && st.refuses_busy(block, pages) {
+                        return Err("busy");
+                    }
                 }
                 match unmade.make_import(device) {
                     Ok(Ok(import)) => import,

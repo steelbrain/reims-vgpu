@@ -6962,6 +6962,7 @@ mod tests {
         );
 
         // Another descriptor, 16 by 4, imports the pages and is made in place.
+        complete_staged(&r);
         let mark = r.p.call_log().mark();
         texture_as_image(&mut r, 27, 80, (16, 4), 0x2);
         assert_eq!(imports(&r.p.call_log().since(mark)), 1, "asked");
@@ -7077,6 +7078,34 @@ mod tests {
         );
     }
 
+    /// Where every make in place copies the pages' bytes out and back, one asked while a
+    /// command buffer in flight uses the surface is refused as `busy` before the pages are
+    /// imported, as its hold would be refused after; the next begin once the buffer has finished
+    /// imports them and moves the shape in place (`shapes`, "In place")
+    #[test]
+    fn a_make_over_a_busy_cache_imports_nothing() {
+        let mut r = shaped_staged();
+        let made = in_place_of(&r, Some("host-memory"), |_, _| None);
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, false)]);
+        let code = "rt-shape-in-place-refused-busy";
+        let was = counted(code);
+        let mark = r.p.call_log().mark();
+        writable_at(&mut r, 25, 0);
+        assert_eq!(imports(&r.p.call_log().since(mark)), 0);
+        assert!(made.lock().is_empty(), "no image asked");
+        assert_eq!(counted(code) - was, 1);
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.in_place, shapes.hold_busy), (0, 1));
+
+        complete_staged(&r);
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x102, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        assert_eq!(imports(&r.p.call_log().since(mark)), 1, "at the move");
+        assert_eq!(made.lock().len(), 1);
+        assert_eq!(r.dec.caches().counts().shapes.moved_in_place, 1);
+    }
+
     /// A refusal in place that depends on the buffer or its place (here `alignment`), and one
     /// over a buffer of another kind of memory than every import of the pages lies in (here
     /// `own`, as on rt a copy of pages whose pointer it refused), is not kept: a later make of
@@ -7092,6 +7121,7 @@ mod tests {
             let mut r = shaped_staged();
             let made = in_place_of(&r, Some("host-memory"), move |_, _| Some(refused));
             writable_at(&mut r, 25, 0);
+            complete_staged(&r);
             let mark = r.p.call_log().mark();
             writable_at(&mut r, 26, 2048);
             let calls = r.p.call_log().since(mark);
