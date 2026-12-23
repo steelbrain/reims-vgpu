@@ -8444,13 +8444,17 @@ mod tests {
                 held && !read.is_finished(),
                 "the reader was begun before the decode's planes were said written"
             );
+            // The fake's wait for an event ends each slice on the platform's own clock.
             let named = crate::graphics::tests::eventually(|| {
+                r.p.virtual_clock()
+                    .advance(Duration::from_millis(LANDING_WAIT_SLICE_MS));
                 logged.extend(logs.take());
                 (logged.iter()).any(|(_, _, line)| line.contains("is held at its begin"))
             });
-            assert!(named && !read.is_finished(), "held past 2 s");
+            let held = !read.is_finished();
             planes.set_signaled_value(1).unwrap();
             assert_eq!(read.join().unwrap(), Ok(()));
+            assert!(named && held, "held past 2 s: {logged:?}");
         });
         let waits = |r: &super::super::surface_pages::tests::Rig, mark| {
             (event_calls(r, mark).into_iter())
@@ -13795,15 +13799,22 @@ mod tests {
         commit(150, 80, &[1]);
         p.world().complete_all(CompleteOn::Caller);
         commit(151, 81, &[3, 4]);
-        assert!(open_wait::sleep_owed(open_wait::after(
-            Duration::from_secs(30)
-        )));
-        open_wait::say_owed();
+        // As the counts' thread does: the first look can come just before the wait is due.
+        let mut said: Vec<String> = Vec::new();
+        let mut take = || {
+            let lines = logs.take().into_iter().map(|(_, _, line)| line);
+            said.extend(lines.filter(|line| line.contains("waits for event")));
+            !said.is_empty()
+        };
+        let open = crate::graphics::tests::eventually(|| {
+            if open_wait::sleep_owed(open_wait::after(Duration::ZERO)) {
+                open_wait::say_owed();
+            }
+            take()
+        });
+        assert!(open, "the wait is named");
         p.world().complete_all(CompleteOn::Caller);
-        let said: Vec<String> = (logs.take().into_iter())
-            .map(|(_, _, line)| line)
-            .filter(|line| line.contains("waits for event"))
-            .collect();
+        take();
         let what = "command buffer 0x97 (seqno 81) waits for event 0x7 to reach 3, event 0x7 to \
                     reach 4";
         assert!(
