@@ -100,7 +100,7 @@ impl Nvram {
         };
         format!(
             "{}:{}:{}",
-            as_stored(gpt::APFS_TYPE),
+            as_stored(reims_apfs::ondisk::part::APFS),
             as_stored(self.container),
             self.group.to_string().to_uppercase()
         )

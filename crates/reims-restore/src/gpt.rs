@@ -5,6 +5,7 @@
 use std::io::{Seek, SeekFrom, Write};
 
 use anyhow::{Result, ensure};
+use reims_apfs::ondisk::part;
 use uuid::Uuid;
 
 /// The sector size of the table.
@@ -15,13 +16,6 @@ const ENTRY_LEN: usize = 128;
 const ENTRY_SECTORS: u64 = (ENTRIES * ENTRY_LEN) as u64 / SECTOR;
 /// The first LBA a partition may use.
 const FIRST_USABLE: u64 = 2 + ENTRY_SECTORS;
-
-/// The iBoot system container's type, `Apple_APFS_ISC`.
-pub const ISC_TYPE: Uuid = Uuid::from_u128(0x69646961_6700_11aa_aa11_00306543ecac);
-/// The main container's type, `Apple_APFS`.
-pub const APFS_TYPE: Uuid = Uuid::from_u128(0x7c3457ef_0000_11aa_aa11_00306543ecac);
-/// The recoveryOS container's type, `Apple_APFS_Recovery`.
-pub const RECOVERY_TYPE: Uuid = Uuid::from_u128(0x52637672_7900_11aa_aa11_00306543ecac);
 
 /// The iBoot system container: 500 MiB from LBA 40.
 const ISC_FIRST: u64 = 40;
@@ -102,21 +96,21 @@ impl Table {
             sectors,
             parts: [
                 Partition {
-                    kind: ISC_TYPE,
+                    kind: part::APFS_ISC,
                     guid: guids[0],
                     name: "iBootSystemContainer",
                     first: ISC_FIRST,
                     last: main_first - 1,
                 },
                 Partition {
-                    kind: APFS_TYPE,
+                    kind: part::APFS,
                     guid: guids[1],
                     name: "Container",
                     first: main_first,
                     last: recovery_first - 1,
                 },
                 Partition {
-                    kind: RECOVERY_TYPE,
+                    kind: part::APFS_RECOVERY,
                     guid: guids[2],
                     name: "RecoveryOSContainer",
                     first: recovery_first,
@@ -254,11 +248,10 @@ mod tests {
         t.write(&mut disk).unwrap();
         let read = reims_apfs::gpt::read(&disk).unwrap();
         assert_eq!(read.sector_size, SECTOR);
-        assert_eq!(read.disk_guid, "00000000-0000-0000-0000-00000000D15C");
+        assert_eq!(read.disk_guid, t.disk);
         assert_eq!(read.partitions.len(), 3);
         for (r, p) in read.partitions.iter().zip(&t.parts) {
-            assert_eq!(r.type_guid, p.kind.to_string().to_uppercase());
-            assert_eq!(r.unique_guid, p.guid.to_string().to_uppercase());
+            assert_eq!((r.type_guid, r.unique_guid), (p.kind, p.guid));
             assert_eq!(r.name, p.name);
             assert_eq!((r.first_lba, r.last_lba), (p.first, p.last));
         }

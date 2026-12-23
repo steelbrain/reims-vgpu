@@ -1,10 +1,9 @@
-//! A disk's GUID partition table, read through gptman, which checks its headers' and entry
-//! array's CRC-32s.
-//!
-//! GUIDs here are in their usual string order; on disk, a GPT stores the first three groups
-//! little-endian, which [`guid_from_disk`] converts.
+//! A disk's GUID partition table, its header's and its entries' CRC-32s checked.
 
-use crate::dev::{Cursor, Source};
+use uuid::Uuid;
+
+use crate::dev::Source;
+use crate::le::{u32_at, u64_at, uuid_at};
 use crate::{Error, Result};
 
 /// A partition, as the table records it.
@@ -12,8 +11,8 @@ use crate::{Error, Result};
 pub struct Partition {
     /// The partition's slot, from 1.
     pub index: u32,
-    pub type_guid: String,
-    pub unique_guid: String,
+    pub type_guid: Uuid,
+    pub unique_guid: Uuid,
     pub name: String,
     pub first_lba: u64,
     pub last_lba: u64,
@@ -23,9 +22,10 @@ impl Partition {
     /// The partition's first byte and its length in bytes, for `sector_size`-byte sectors.
     #[must_use]
     pub const fn byte_range(&self, sector_size: u64) -> (u64, u64) {
+        let sectors = (self.last_lba.saturating_add(1)).saturating_sub(self.first_lba);
         (
-            self.first_lba * sector_size,
-            (self.last_lba + 1 - self.first_lba) * sector_size,
+            self.first_lba.saturating_mul(sector_size),
+            sectors.saturating_mul(sector_size),
         )
     }
 }
@@ -34,72 +34,82 @@ impl Partition {
 #[derive(Clone, Debug)]
 pub struct Table {
     pub sector_size: u64,
-    pub disk_guid: String,
+    pub disk_guid: Uuid,
     pub partitions: Vec<Partition>,
 }
 
-/// A GUID's usual string form, from its on-disk byte order.
-#[must_use]
-pub fn guid_from_disk(d: &[u8; 16]) -> String {
-    let mut b = *d;
-    b[0..4].reverse();
-    b[4..6].reverse();
-    b[6..8].reverse();
-    let h: Vec<String> = b.iter().map(|x| format!("{x:02X}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        h[0..4].concat(),
-        h[4..6].concat(),
-        h[6..8].concat(),
-        h[8..10].concat(),
-        h[10..16].concat()
-    )
-}
+/// The CRC-32 a table's header and entries are checked by.
+const CRC32: crc::Crc<u32> = crc::Crc::<u32>::new(&crc::CRC_32_ISO_HDLC);
+
+/// The most bytes of entries read: a disk's table has 128 of 128 bytes, 16 KiB.
+const MOST_ENTRIES: u64 = 1 << 20;
 
 /// Read the partition table of `src`, trying 512- and then 4096-byte sectors.
 ///
 /// # Errors
 ///
-/// Neither sector size finds a valid table.
+/// Neither sector size finds a table, or the one found does not check.
 pub fn read(src: &dyn Source) -> Result<Table> {
-    let mut last = String::new();
-    for ss in [512u64, 4096] {
-        match gptman::GPT::read_from(&mut Cursor::new(src), ss) {
-            Ok(g) => {
-                let partitions = g
-                    .iter()
-                    .filter(|(_, p)| p.is_used())
-                    .map(|(i, p)| Partition {
-                        index: i,
-                        type_guid: guid_from_disk(&p.partition_type_guid),
-                        unique_guid: guid_from_disk(&p.unique_partition_guid),
-                        name: p.partition_name.as_str().to_string(),
-                        first_lba: p.starting_lba,
-                        last_lba: p.ending_lba,
-                    })
-                    .collect();
-                return Ok(Table {
-                    sector_size: ss,
-                    disk_guid: guid_from_disk(&g.header.disk_guid),
-                    partitions,
-                });
-            }
-            Err(e) => last = e.to_string(),
+    for sector_size in [512, 4096] {
+        if let Some(table) = read_with(src, sector_size)? {
+            return Ok(table);
         }
     }
-    Err(Error::Gpt(last))
+    Err(Error::Gpt("no header in the disk's second sector".into()))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn guids_read_in_their_string_order() {
-        let d = [
-            0xef, 0x57, 0x34, 0x7c, 0, 0, 0xaa, 0x11, 0xaa, 0x11, 0x00, 0x30, 0x65, 0x43, 0xec,
-            0xac,
-        ];
-        assert_eq!(guid_from_disk(&d), crate::ondisk::part::APFS);
+/// The partition table of `src`, a disk of `sector_size`-byte sectors: its primary header, in the
+/// second sector, and the entries the header names. `None` where no header is there.
+fn read_with(src: &dyn Source, sector_size: u64) -> Result<Option<Table>> {
+    let bad = |what: String| Err(Error::Gpt(what));
+    let mut h = vec![0u8; sector_size as usize];
+    src.read_at(sector_size, &mut h)?;
+    if &h[..8] != b"EFI PART" {
+        return Ok(None);
     }
+    let (len, sum) = (u32_at(&h, 12) as usize, u32_at(&h, 16));
+    if !(92..=h.len()).contains(&len) {
+        return bad(format!("a header of {len} bytes"));
+    }
+    h[16..20].fill(0);
+    if CRC32.checksum(&h[..len]) != sum {
+        return bad("the header does not match its CRC-32".into());
+    }
+    let (at, count, size) = (u64_at(&h, 72), u32_at(&h, 80), u32_at(&h, 84));
+    let bytes = u64::from(count) * u64::from(size);
+    if !(128..=4096).contains(&size) || bytes > MOST_ENTRIES {
+        return bad(format!("{count} entries of {size} bytes"));
+    }
+    let mut entries = vec![0u8; bytes as usize];
+    src.read_at(at.saturating_mul(sector_size), &mut entries)?;
+    if CRC32.checksum(&entries) != u32_at(&h, 88) {
+        return bad("the entries do not match their CRC-32".into());
+    }
+    let guid = |b: &[u8], at| Uuid::from_bytes_le(uuid_at(b, at));
+    let partitions = (1u32..)
+        .zip(entries.chunks_exact(size as usize))
+        .filter(|(_, e)| !guid(e, 0).is_nil())
+        .map(|(index, e)| Partition {
+            index,
+            type_guid: guid(e, 0),
+            unique_guid: guid(e, 16),
+            name: name(&e[56..128]),
+            first_lba: u64_at(e, 32),
+            last_lba: u64_at(e, 40),
+        })
+        .collect();
+    Ok(Some(Table {
+        sector_size,
+        disk_guid: guid(&h, 56),
+        partitions,
+    }))
+}
+
+/// A partition's name: UTF-16LE, up to a NUL.
+fn name(b: &[u8]) -> String {
+    let units: Vec<u16> = (b.as_chunks::<2>().0.iter())
+        .map(|&u| u16::from_le_bytes(u))
+        .take_while(|&u| u != 0)
+        .collect();
+    String::from_utf16_lossy(&units)
 }

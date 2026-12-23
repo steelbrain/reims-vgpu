@@ -588,12 +588,14 @@ pub mod ino {
     pub const SYSTEM_INO_SPACE_BASE: u64 = 0x0fff_ffff_0000_0000;
 }
 
-/// Partition type GUIDs, in their usual string form.
+/// Partition type GUIDs.
 pub mod part {
+    use uuid::Uuid;
+
     /// An APFS container (`Apple_APFS`).
-    pub const APFS: &str = "7C3457EF-0000-11AA-AA11-00306543ECAC";
+    pub const APFS: Uuid = Uuid::from_u128(0x7c3457ef_0000_11aa_aa11_00306543ecac);
     /// The iBoot system container (`Apple_APFS_ISC`).
-    pub const APFS_ISC: &str = "69646961-6700-11AA-AA11-00306543ECAC";
+    pub const APFS_ISC: Uuid = Uuid::from_u128(0x69646961_6700_11aa_aa11_00306543ecac);
     /// The recoveryOS container (`Apple_APFS_Recovery`).
-    pub const APFS_RECOVERY: &str = "52637672-7900-11AA-AA11-00306543ECAC";
+    pub const APFS_RECOVERY: Uuid = Uuid::from_u128(0x52637672_7900_11aa_aa11_00306543ecac);
 }

@@ -83,40 +83,36 @@ fn decodes_every_compressed_layout() {
     }
 }
 
+/// A disk with a container formatted into the one partition of its table opens at that partition,
+/// in sectors of 512 bytes or 4 KiB; with a bit of the table's header or of its entries flipped,
+/// it is refused.
 #[test]
 fn opens_the_apfs_partition_of_a_gpt_disk() {
-    let ss = 512u64;
-    let first = 2048u64;
-    let mut disk = Sparse::new((first + CONTAINER / ss + 2048) * ss);
-    let mut g = gptman::GPT::new_from(&mut disk, ss, [0x44; 16]).unwrap();
-    g[1] = gptman::GPTPartitionEntry {
-        // 7C3457EF-0000-11AA-AA11-00306543ECAC, on disk.
-        partition_type_guid: [
-            0xef, 0x57, 0x34, 0x7c, 0, 0, 0xaa, 0x11, 0xaa, 0x11, 0x00, 0x30, 0x65, 0x43, 0xec,
-            0xac,
-        ],
-        unique_partition_guid: [0x55; 16],
-        starting_lba: first,
-        ending_lba: first + CONTAINER / ss - 1,
-        attribute_bits: 0,
-        partition_name: "Container".into(),
-    };
-    gptman::GPT::write_protective_mbr_into(&mut disk, ss).unwrap();
-    g.write_into(&mut disk).unwrap();
-    disk.base = first * ss;
-    format_into(&mut disk);
-    disk.base = 0;
-    let c = open(source(disk)).unwrap();
-    assert_eq!(c.base(), first * ss);
-    let v = c.system_volume().unwrap();
-    assert_eq!(v.read_file(BOOTER).unwrap(), noise(300_000, 1));
-    let e = v.lookup(BOOTER).unwrap();
-    assert!(
-        v.extents(&e)
-            .unwrap()
-            .iter()
-            .all(|x| x.offset.unwrap() >= first * ss)
-    );
+    for ss in [512u64, 4096] {
+        let first = 2048u64;
+        let mut disk = Sparse::new((first + CONTAINER / ss + 2048) * ss);
+        write_gpt(&mut disk, ss, first, first + CONTAINER / ss - 1);
+        disk.base = first * ss;
+        format_into(&mut disk);
+        disk.base = 0;
+        for (at, what) in [(ss + 24, "header"), (2 * ss + 32, "entries")] {
+            let mut disk = disk.clone();
+            disk.page(at)[(at % PAGE) as usize] ^= 1;
+            let e = open(source(disk)).unwrap_err().to_string();
+            assert!(e.contains(what), "{e}");
+        }
+        let c = open(source(disk)).unwrap();
+        assert_eq!(c.base(), first * ss);
+        let v = c.system_volume().unwrap();
+        assert_eq!(v.read_file(BOOTER).unwrap(), noise(300_000, 1));
+        let e = v.lookup(BOOTER).unwrap();
+        assert!(
+            v.extents(&e)
+                .unwrap()
+                .iter()
+                .all(|x| x.offset.unwrap() >= first * ss)
+        );
+    }
 }
 
 #[test]

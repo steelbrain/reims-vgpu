@@ -333,3 +333,34 @@ pub fn container() -> Sparse {
 pub fn source(b: Sparse) -> Arc<dyn Source> {
     Arc::new(b)
 }
+
+/// Writes a GUID partition table to `disk`, of `ss`-byte sectors, as the UEFI specification lays
+/// it out: the primary header and 128 entries, the first an APFS partition of the sectors `first`
+/// to `last`.
+pub fn write_gpt(disk: &mut Sparse, ss: u64, first: u64, last: u64) {
+    let crc = |b: &[u8]| crc::Crc::<u32>::new(&crc::CRC_32_ISO_HDLC).checksum(b);
+    let mut entries = vec![0u8; 128 * 128];
+    // 7C3457EF-0000-11AA-AA11-00306543ECAC, on disk.
+    entries[..16].copy_from_slice(&[
+        0xef, 0x57, 0x34, 0x7c, 0, 0, 0xaa, 0x11, 0xaa, 0x11, 0x00, 0x30, 0x65, 0x43, 0xec, 0xac,
+    ]);
+    entries[16..32].fill(0x55);
+    entries[32..40].copy_from_slice(&first.to_le_bytes());
+    entries[40..48].copy_from_slice(&last.to_le_bytes());
+    let mut h = [0u8; 92];
+    h[..8].copy_from_slice(b"EFI PART");
+    h[8..12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+    h[12..16].copy_from_slice(&92u32.to_le_bytes());
+    h[24..32].copy_from_slice(&1u64.to_le_bytes());
+    h[56..72].fill(0x44);
+    h[72..80].copy_from_slice(&2u64.to_le_bytes());
+    h[80..84].copy_from_slice(&128u32.to_le_bytes());
+    h[84..88].copy_from_slice(&128u32.to_le_bytes());
+    h[88..92].copy_from_slice(&crc(&entries).to_le_bytes());
+    let sum = crc(&h);
+    h[16..20].copy_from_slice(&sum.to_le_bytes());
+    for (at, bytes) in [(ss, &h[..]), (2 * ss, &entries[..])] {
+        disk.seek(SeekFrom::Start(at)).unwrap();
+        disk.write_all(bytes).unwrap();
+    }
+}

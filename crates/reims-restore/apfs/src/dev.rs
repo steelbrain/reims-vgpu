@@ -2,7 +2,6 @@
 //! decoded on the fly), and the [`Partition`] of it a container occupies.
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::sync::Arc;
 
 use crate::Result;
@@ -120,42 +119,5 @@ impl Partition {
         }
         self.src.read_at(self.base + off, buf)?;
         Ok(())
-    }
-}
-
-/// A [`Source`] as `Read + Seek`, for readers that want a stream (the GPT's).
-pub struct Cursor<'a> {
-    src: &'a dyn Source,
-    pos: u64,
-}
-
-impl<'a> Cursor<'a> {
-    #[must_use]
-    pub fn new(src: &'a dyn Source) -> Self {
-        Self { src, pos: 0 }
-    }
-}
-
-impl Read for Cursor<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = (self.src.len().saturating_sub(self.pos)).min(buf.len() as u64) as usize;
-        self.src.read_at(self.pos, &mut buf[..n])?;
-        self.pos += n as u64;
-        Ok(n)
-    }
-}
-
-impl Seek for Cursor<'_> {
-    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
-        let end = i128::from(self.src.len());
-        let at = match to {
-            SeekFrom::Start(x) => i128::from(x),
-            SeekFrom::End(x) => end + i128::from(x),
-            SeekFrom::Current(x) => i128::from(self.pos) + i128::from(x),
-        };
-        self.pos = u64::try_from(at).map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::InvalidInput, "seek before the start")
-        })?;
-        Ok(self.pos)
     }
 }
