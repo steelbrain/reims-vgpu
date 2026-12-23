@@ -1,0 +1,45 @@
+#!/bin/bash
+# What Windows+Shift+E runs in Reims OS's session (/etc/sway/config.d/60-reimsos.conf): a bar at the
+# top that asks whether to log out, restart or shut down, and what each of its buttons does. Each
+# ends every VM as a cut of its power does, so where macOS runs in one, a second bar names the VMs
+# and offers to go on anyway or to go back.
+#
+#   reimsos-leave                                   the question
+#   reimsos-leave logout|reboot|poweroff            does it, or asks again where a VM runs
+#   reimsos-leave logout|reboot|poweroff anyway     does it
+#
+# logind lets the person at the machine restart and shut down without a password. It refuses while
+# another program holds the computer on (systemd-inhibit), as reims-ctl does while macOS runs, and
+# systemctl says so on its terminal alone, which a bar's button has not: a bar says it here.
+set -u
+
+me=/usr/lib/reimsos/reimsos-leave
+ask() { exec swaynag -t warning -m "$@"; }
+
+case ${1:-} in
+"") ask 'Log out, restart or shut down?' -Z 'Log out' "$me logout" -Z 'Restart' "$me reboot" \
+        -Z 'Shut down' "$me poweroff" ;;
+logout) label='Log out anyway' ;;
+reboot) label='Restart anyway' ;;
+poweroff) label='Shut down anyway' ;;
+*)
+    echo "usage: reimsos-leave [logout|reboot|poweroff [anyway]]" >&2
+    exit 2
+    ;;
+esac
+back=(-s 'Go back')
+
+if [[ ${2:-} != anyway ]]; then
+    # The table's rows, NAME STATE ...; its notes below have no such second word.
+    vms=$(reims-ctl list 2> /dev/null | awk '$2 ~ /^(running|paused|suspending)$/ { print $1 }')
+    if [[ -n $vms ]]; then
+        names=$(paste -sd , <<< "$vms" | sed 's/\(.*\),/\1 and /; s/,/, /g')
+        ask "macOS is running in $names. What is not saved there is lost." \
+            "${back[@]}" -Z "$label" "$me $1 anyway"
+    fi
+    back+=(-Z "$label" "$me $1 anyway")
+fi
+
+[[ $1 != logout ]] || exec swaymsg exit
+# -i goes on past what holds the computer on.
+said=$(systemctl "$1" ${2:+-i} 2>&1) || ask "The computer stays on: ${said//$'\n'/ }" "${back[@]}"

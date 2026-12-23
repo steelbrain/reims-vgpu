@@ -382,8 +382,13 @@ Arch Linux's configuration, `/etc/sway/config`, which reads reimsos-settings'
   keyboard they go to macOS, until Ctrl+Alt+Super, which the window's title and tab name;
 - Windows+D, which lists the installed apps (wofi), reims-ctl among them, where Arch Linux's
   configuration lists every command;
-- Windows+Shift+E, which asks whether to log out, restart or shut down. logind allows the person
-  at the machine all three without a password (its polkit rules for an active session).
+- Windows+Shift+E, which asks whether to log out, restart or shut down
+  (`/usr/lib/reimsos/reimsos-leave`). logind allows the person at the machine all three without a
+  password (its polkit rules for an active session). Each ends a running VM as a cut of its power
+  does, so where one runs, a second bar names the VMs and offers to go on anyway or to go back.
+  logind itself refuses a restart or shutdown meanwhile, from the menu or a terminal, unless told
+  to go on (`systemctl poweroff -i`): reims-ctl holds one of its locks while macOS runs
+  (`crates/reims-ctl/src/shutdown_lock.rs`).
 
 Anyone at the keyboard has the whole machine: an installed Reims OS starts into the user's session
 and asks for no password there, and no password logs in from the network. The installer asks for

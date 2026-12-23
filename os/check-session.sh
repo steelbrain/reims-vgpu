@@ -181,8 +181,43 @@ keys -M logo -M shift -k q -m shift -m logo
 check "Windows+Shift+Q closes the window" soon count 0
 
 keys -M logo -M shift -k e -m shift -m logo
-check "Windows+Shift+E asks how to end the session" soon pgrep -u check -x swaynag
+# Whether a bar at the top asks $1.
+asks() { pgrep -u check -x -a swaynag | grep -qF -- "-m $1"; }
+unasked() { pkill -u check -x swaynag || true; }
+check "Windows+Shift+E asks how to end the session" soon asks 'Log out, restart or shut down?'
 picture 6-end
+unasked
+
+# Its buttons, with a reims-ctl that lists VMs as the real one does, and in this container no
+# systemd to turn anything off.
+install -d "$run/bin"
+cat > "$run/bin/reims-ctl" << 'EOS'
+#!/bin/bash
+[[ $1 == list && -e ${0%/*}/vms ]] || exit 0
+echo 'NAME                 STATE       CPUS  MEMORY GRAPHICS    DIR
+tahoe                running        8   16 GB reims       ~/vms/tahoe
+sonoma               stopped        8   16 GB reims       ~/vms/sonoma
+sequoia              paused         8   16 GB reims       ~/vms/sequoia
+
+sequoia is paused: it was asked to'
+EOS
+chmod 755 "$run/bin/reims-ctl"
+touch "$run/bin/vms"
+leave() { as env PATH="$run/bin:$PATH" /usr/lib/reimsos/reimsos-leave "$@" > /dev/null 2>&1 & }
+for how in logout reboot poweroff; do
+    leave "$how"
+    check "a $how names the VMs macOS runs in and asks again" soon asks \
+        'macOS is running in tahoe and sequoia. What is not saved there is lost. -s Go back -Z'
+    [[ $how != poweroff ]] || picture 7-end-vms
+    unasked
+done
+rm "$run/bin/vms"
+leave poweroff
+check "a shutdown that does not come is said" soon asks 'The computer stays on: '
+pgrep -u check -a -x swaynag | cut -c1-300
+picture 8-end-refused
+unasked
+check "the session is still there" session
 
 # The bar: waybar, still up, and the keys it names, which the checks above typed.
 check "the bar is waybar" soon pgrep -u check -x waybar

@@ -41,8 +41,8 @@
 #   window at the whole screen's size, with a tab for each; the terminal it starts in, which runs
 #   /usr/lib/reimsos/reimsos-terminal: reims-ctl, then a shell; the bar,
 #   /usr/lib/reimsos/reimsos-bar with waybar.json and waybar.css, which names the keys; the list of apps, in which
-#   /usr/share/applications/reims-ctl.desktop puts reims-ctl; and the question that logs out,
-#   restarts or shuts down.
+#   /usr/share/applications/reims-ctl.desktop puts reims-ctl; and /usr/lib/reimsos/reimsos-leave,
+#   the question that logs out, restarts or shuts down, and names the VMs macOS runs in.
 # - /usr/lib/reimsos/reimsos-no-password, which sets a system up to ask for no password. The
 #   installer runs it; nothing in this package does.
 # The record of the last migration run, /var/lib/reimsos/migration, is the runner's file, not
@@ -105,6 +105,7 @@ package() {
     install -m644 "$here/waybar.json" "$here/waybar.css" "$lib/reimsos/"
     install -Dm755 "$here/reimsos-no-password" "$lib/reimsos/reimsos-no-password"
     install -Dm755 "$here/reimsos-terminal" "$lib/reimsos/reimsos-terminal"
+    install -Dm755 "$here/reimsos-leave" "$lib/reimsos/reimsos-leave"
     install -Dm644 "$here/reims-ctl.desktop" "$pkgdir/usr/share/applications/reims-ctl.desktop"
     install -Dm644 "$here/sway/60-reimsos.conf" "$pkgdir/etc/sway/config.d/60-reimsos.conf"
 }
