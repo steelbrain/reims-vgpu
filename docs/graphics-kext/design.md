@@ -618,37 +618,17 @@ It was built in stages, which the sections are named after:
       caches on a GPU that shares the CPU's memory*, below), and a block the
       kext marks cached (`RGFX_SURFACE_PAGES_CACHED`) gets a device cache on
       the host: a Private buffer of the surface's bytes, which every buffer
-      over the block is, so every texture over the surface, of any shape,
-      plane or format, lies over the same bytes. The
+      over the block is, and an image of its own for each shape of texture
+      the guest makes over the surface, filled from the pages and copied back
+      into them; a texture over the surface is a view of its shape's image,
+      or lies over the buffer where it takes no shape. A write through one
+      shape is copied, at its encoder's end, into the plane's other shapes, so
+      the next encoder reads it through any texture over the plane
+      (`decode::surface_cache::shapes`; dgpu-oracle.md Q37). The
       block's `SURFACE_PAGES` carries the surface's `RgfxSurfacePagesLayout`
-      where the bundle gave it, a deferred block's too, and the host lays
-      the cache out by it: its first plane's first byte where
-      the host's GPU's textures over the cache may start in place, as
-      CoreVideo lays a frame's planes 32 bytes into their surface, past every
-      linear image's alignment measured (128 bytes on an RTX 5080 Laptop
-      GPU, 256 on RADV), so the textures over a decoder's planes are images
-      of the cache's own memory, not the runtime's shadows, which copy them
-      in before each command buffer's use; and its copies into the pages
-      take the surface's texels alone, each plane's rows, so its buffer
-      declares the bytes between a texture's rows unobserved, and a texture
-      whose rows lie with bytes between them may be an image over the
-      cache's memory too, where the runtime makes one (on an RTX 2080 it
-      makes none, for reasons of its own: `decode::surface_cache`). Where a
-      plane's rows lie at another pitch than the GPU's own linear images lay
-      them (CoreAnimation names its backing stores' rows at multiples of 64
-      bytes, and RADV lays its images' at 256), the host lays the cache's
-      planes out at the GPU's pitch instead, each texture over a plane at
-      the same byte of the same row there, and the cache's copies move each
-      row between its place in the pages and its place in the cache
-      (`decode::surface_cache`, "Laid out at the GPU's pitch"). A texture
-      over the surface that does not lie in its plane's texels there (wider
-      than the plane's row, or taller, which Metal makes inside the
-      surface's rows) lies over the block's wide home at the surface's own
-      place and pitch: over its view of the pages where it has one, else a
-      stand-in of their layout; each encoder that writes through either side
-      is followed in its command buffer by a copy of its texel rows into the
-      other (`decode::surface_cache`, "Wider than the plane";
-      dgpu-oracle.md Q37). The
+      where the bundle gave it, a deferred block's too, and the cache's copies
+      into the pages then take the surface's texels alone, each plane's rows,
+      so the bytes beside them stay as the guest's CPU wrote them. The
       answer is that of a message with no layout. Each
       command buffer names the cached surfaces it uses
       (`RGFX_OP_SURFACE_USE`), on the arm64 device those committed to a
@@ -940,13 +920,11 @@ It was built in stages, which the sections are named after:
       unbounded on a 4 GiB Radeon RX 550, the caches were the most of what QEMU
       asked of the card when it asked for more than the card has (a browser's 3D
       page and a video), and two thirds lies under what they hold that no budget
-      can trim there (`reims-vgpu`'s `graphics.rs`, `cache_budget`). A cached
-      block past it gets no cache and lies in place in its pages, its buffers
-      over its view, as where the platform makes no cache; a deferral past it is
-      refused, and the kext names its pages. In the per-shape form, the Vulkan
-      platform's, every block keeps its cache past it, and the budget trims the
-      shapes no texture references instead, least recently used first
-      (`reims-vgpu`'s `decode/surface_cache.rs`, "Within a budget"). The
+      can trim there (`reims-vgpu`'s `graphics.rs`, `cache_budget`). Every cached
+      block keeps its cache past it, and the budget trims the shapes no texture
+      references, least recently used first (`reims-vgpu`'s
+      `decode/surface_cache.rs`, "Within a budget"); a deferral past the
+      deferred blocks' own is refused, and the kext names its pages. The
       device's summary of its caches counts the blocks past the budget and the
       most bytes the caches held.
 
@@ -2627,9 +2605,9 @@ after it. The reset returns only once every command buffer the host committed
 to its GPU before it has completed and run its completed handlers, so none of
 the guest's work from before the reset writes the guest's memory after it, as
 a GPU's reset stops its DMA; a surface's copy into its pages whose bytes the
-host's CPU was still to move moves none, and one on its way ends first; a GPU
-still running that work 30 s on is one no driver recovered, and the process
-ends there (docs/api.md section 1, "Waiting"). The guest then finds what a new device gives it: the ids it picks
+host's CPU was still to move moves none, and one on its way ends first; a GPU still running that work 30 s on is one no
+driver recovered, and the process ends there (docs/api.md section 1,
+"Waiting"). The guest then finds what a new device gives it: the ids it picks
 free from 1 again, every texture resource id and GPU address free (a range a
 buffer of the guest's before the reset still held would refuse the rebooted
 WindowServer's pin of it), a library lookup that misses, and VBLANK counts
@@ -5476,7 +5454,7 @@ device took the feature.
 bit 62), the host's GPU form of every IOSurface is its device cache: it keeps
 one for every block in place named cached, lays no texture over a surface's
 pages, and refuses a block in place named uncached. A host offers it where its
-platform caches every surface (metal2vulkan-runtime's per-shape form) and it offers
+platform caches every surface, as metal2vulkan-runtime's does, and it offers
 `POOL`; both kexts take it, read with `SURFACE_CACHE`. A surface's copy block
 is then a second copy beside the device cache its other holders use, so the
 guest keeps it only as the fallback, counted by why.
@@ -5515,18 +5493,13 @@ guest keeps it only as the fallback, counted by why.
   uncached before; on the host that offers the bit, the host refused such a
   block's pages all the same. A surface whose planes lie at multiples of 16
   bytes but not of the host's alignment is in place where it was a copy.
-- **The host.** A block in place named cached whose pages the host makes no
-  view of, or no buffer over (on metal2vulkan-runtime, whose platform holds no
-  lease of the guest's RAM to map views by, every block), still takes its
-  device cache, answered `OK`: each fill and download
-  of the cache goes through a Shared buffer of its own that the host's CPU
-  fills from the pages, or empties into them once the GPU's copy is done,
-  through its mapping of the guest's RAM, as a deferred block's copied pages
-  do. It was refused, and the kext gave the surface a copy block, whose
-  textures the host lays over no shape. The host counts it
-  (`rt-surface-pages-copied`) and logs the first. Runs that are not the
+- **The host.** It makes no view of a surface's pages, nor a buffer over
+  them, for a block named cached: each fill and download of the cache goes
+  through Shared pieces that the host's CPU fills from the pages, or empties
+  into them once the GPU's copy is done, through its mapping of the guest's
+  RAM (`decode/surface_cache.rs`, "Staged copies"). Runs that are not the
   surface's bytes in whole guest pages, or that the host maps no part of, are
-  refused as before.
+  refused.
 
 **Managed buffers at their copies.** Where the guest took `MANAGED_AT_COPY`
 (feature bit 63), a Managed buffer's `gpuAddress` is its CPU copy's: on a GPU
@@ -6807,9 +6780,9 @@ published behind it); the thread then marks its ring walking (`consumer_idle`
 - **A landed download at ring 0's doorbell.** A write of ring 0's doorbell
   through `Device::mmio_write_taking` answers ring 0's next message on the
   writing thread where it is a `SURFACE_DOWNLOAD` the host has carried out
-  already (`Host::surface_downloaded`), so a CPU lock of a decoder's output
-  whose copy has landed does not wait for the control thread's wake. QEMU takes
-  ring 0's doorbell with an ioeventfd, so under QEMU this applies only once
+  already (`Host::surface_downloaded`), so a CPU lock with nothing left to copy
+  does not wait for the control thread's wake. QEMU takes ring 0's
+  doorbell with an ioeventfd, so under QEMU this applies only once
   `reims-graphics-pci` sends that write through `_mmio_write_taking` too.
 - **The answer at the doorbell.** A queue's doorbell write, on the guest's vCPU,
   may answer `CB_SUBMITTED` to the buffer at the head of the queue's ring before

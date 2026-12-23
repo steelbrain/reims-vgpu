@@ -23,8 +23,8 @@
 //! Each refusal of rt's there is counted under the kind too
 //! (`reims_vgpu_vulkan::answer::refusing_as`, [`Codes::refused`]), beside its own code
 //! (`rt-refused-vulkan` and the others). The device's own makes that import are kinds of their own:
-//! the views of pages blocks ([`Kind::PagesView`]), the views a device cache's copies use
-//! ([`Kind::CacheView`]) and the display's scanout ([`Kind::Scanout`]).
+//! the views of pages blocks ([`Kind::PagesView`]) and the display's scanout
+//! ([`Kind::Scanout`]).
 //!
 //! **Destroys in flight.** An object made at the platform's own address, a pin it did not keep or
 //! none, whose `OBJECT_DESTROY` drops the decoder's handle while a command buffer of its context
@@ -72,18 +72,15 @@ pub(crate) enum Kind {
     /// A buffer the device places that is not Private (`BUFFER_CREATE`).
     Buffer,
     /// The view of a pages block's pages and the buffer over the whole of it (an app's no-copy
-    /// memory, an IOSurface's pages), and a buffer over an IOSurface's view that no device cache
-    /// stands for (`BUFFER_OVER_SURFACE_PAGES`).
+    /// memory).
     PagesView,
-    /// The buffer over an IOSurface's view that a device cache's copies use as their other end.
-    CacheView,
     /// The display's scanout, a no-copy buffer over its pages in the region.
     Scanout,
 }
 
 /// Every kind, in the order of their codes.
 #[cfg(test)]
-pub(crate) const KINDS: [Kind; 12] = [
+pub(crate) const KINDS: [Kind; 11] = [
     Kind::Pool,
     Kind::Private,
     Kind::Managed,
@@ -94,7 +91,6 @@ pub(crate) const KINDS: [Kind; 12] = [
     Kind::Region,
     Kind::Buffer,
     Kind::PagesView,
-    Kind::CacheView,
     Kind::Scanout,
 ];
 
@@ -155,7 +151,6 @@ impl Kind {
             Kind::Region => codes!("region", true),
             Kind::Buffer => codes!("buffer", false),
             Kind::PagesView => codes!("pages-view", true),
-            Kind::CacheView => codes!("cache-view", false),
             Kind::Scanout => codes!("scanout", false),
         }
     }

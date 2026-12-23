@@ -36,10 +36,6 @@ fn host_memory_blocks(
 }
 
 impl ApiPlatform for RtPlatform {
-    /// rt keeps no texture over a device cache's buffer: each is a view of its shape's image
-    /// (`graphics::decode::surface_shapes`), and every surface is cached.
-    const SURFACE_SHAPES: bool = true;
-
     /// rt places a shape's image in a Private block of its own, whose bytes the shape's first
     /// fill writes before anything reads them, rather than clearing an image of its own
     /// ([`ApiPlatform::placed_shape_image`]).
@@ -49,16 +45,6 @@ impl ApiPlatform for RtPlatform {
     /// names (`reims_vgpu_vulkan::rt_platform::buffer`, "A pinned address"), and counts each other
     /// one (`rt-gpu-address-unpinned`), which the decoder counts again by kind.
     const PINS_IN_BLOCKS: bool = true;
-
-    /// Each of rt's imports of the host's memory is a Vulkan allocation of its own while it lives
-    /// (`reims_vgpu_vulkan::rt_platform::buffer`, "Imports"), which a driver may charge each
-    /// submission for: a surface's cache copies its pages through the host's CPU instead.
-    const STAGED_SURFACE_COPIES: bool = true;
-
-    /// rt keeps no view of an IOSurface's pages: a surface is a device image whose bytes the
-    /// device cache's copies move at the guest's events (lock, unlock and the GPU's work that
-    /// uses it), and the views and imports of guest RAM serve an app's own no-copy memory alone.
-    const SURFACE_VIEWS: bool = false;
 
     fn process() -> Arc<RtPlatform> {
         crate::singleton::platform()

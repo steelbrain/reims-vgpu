@@ -20,10 +20,9 @@
 //!   made or not, and of those the bytes of the buffers whose memory is made
 //!   (`cache_buffer_made_bytes`), and of those the bytes of the buffers made deferred that the
 //!   caches copied through exactly once since, by what made them (`cache_buffer_once_fill_bytes`,
-//!   `_download_bytes`, `_other_bytes`), those made for the host's video, their other buffers
-//!   (over their pages' views, and wide homes); their shapes' images and bytes, those a live
-//!   guest texture references and the references, those none does and their bytes, and of those
-//!   the ones past the bound, which only the cache's next new shape sweeps
+//!   `_download_bytes`, `_other_bytes`), those made for the host's video; their shapes' images and
+//!   bytes, those a live guest texture references and the references, those none does and their
+//!   bytes, and of those the ones past the bound, which only the cache's next new shape sweeps
 //!   ([`ShapesLive`]); the caches none of whose shapes a live texture references, with
 //!   the bytes they hold, and those holding shapes past the bound.
 //! - **The caches holding the most**, one by one, in a part of their own, `kept caches: block
@@ -87,8 +86,6 @@ impl Kept {
         a.once_download_bytes += b.once_download_bytes;
         a.once_other_bytes += b.once_other_bytes;
         a.video += b.video;
-        a.view_buffers += b.view_buffers;
-        a.wide += b.wide;
         a.shapes.add(&b.shapes);
         a.unreferenced += b.unreferenced;
         a.unreferenced_bytes += b.unreferenced_bytes;
@@ -200,8 +197,6 @@ pub(crate) fn line(kept: &Kept, rt: Option<(u64, u64)>) -> String {
         ("cache_buffer_once_download_bytes", c.once_download_bytes),
         ("cache_buffer_once_other_bytes", c.once_other_bytes),
         ("video_caches", c.video),
-        ("cache_view_buffers", c.view_buffers),
-        ("wide_homes", c.wide),
         ("shapes", s.shapes),
         ("shape_bytes", s.bytes),
         ("shapes_referenced", s.referenced),

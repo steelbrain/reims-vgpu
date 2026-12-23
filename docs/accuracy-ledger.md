@@ -356,8 +356,8 @@ that format, over a texture that holds its alpha plane, is made too: it takes th
 own levels and slices. Since metal2vulkan 37fb6b7e91, so is a view in that format of a texture over a surface's two planes: it takes both planes of the surface, and rt's copies of them where it copies them. Since metal2vulkan ea3ae5c095, a texture of it over plane 0 of a two-plane
 IOSurface that is not a view of a shape's image of the surface's device cache is rt's texture over
 both planes, its colour words over plane 0 and its alpha bytes over plane 1
-(`Buffer::new_ycbcr_texture`, the `rt-unbuilt-iosurface-texture` row above). In the per-shape
-cache a texture for reading or rendering without storage takes that same path where the alpha
+(`Buffer::new_ycbcr_texture`, the `rt-unbuilt-iosurface-texture` row above). In a
+surface's cache a texture for reading or rendering without storage takes that same path where the alpha
 rows fit, and so does one of usage 0x8 alone, Apple's private usage, which the Vulkan platform
 makes as `ShaderRead` (`rt_platform/descriptor.rs`). A shape's blits move the colour words
 alone. A render over the buffer refreshes the

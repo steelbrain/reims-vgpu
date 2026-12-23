@@ -1,13 +1,10 @@
-//! The per-shape form of a device cache's textures (the rt platform's;
-//! [`super::Caches::set_shapes`]).
+//! The images of a device cache's textures ([`super::Caches::set_shapes`]).
 //!
-//! In the default form every texture over a cached surface is the platform's texture over the
-//! cache's buffer. In the per-shape form, which the rt platform takes
-//! (`ApiPlatform::SURFACE_SHAPES`), no texture lies over the buffer. The buffer stays the device's
-//! copy of the surface's pages, and every fill, download, early copy and release moves bytes
-//! between it and the pages as in the default form, but for the straight fills and downloads,
-//! which move them between the pages and the shapes' images (`super`'s module doc, "Straight
-//! fills" and "Straight downloads"). Each shape of texture the guest makes over the
+//! No texture over a cached surface lies over the cache's buffer, but one that takes no shape
+//! ("Textures over the buffer"). The buffer is the device's copy of the surface's pages, and a
+//! fill, a download and a release move bytes between it and the pages, but for the straight fills
+//! and downloads, which move them between the pages and the shapes' images (`super`'s module doc,
+//! "Straight fills" and "Straight downloads"). Each shape of texture the guest makes over the
 //! surface has an image of its own (a [`Shape`]). The guest's texture is a view of that image at
 //! the guest's resource index, in the guest's own pixel format, so two textures of one shape are
 //! two views of one image.
@@ -117,7 +114,7 @@
 //!   texel ([`ShapeKey::overlap`]).
 //!
 //! **Two shapes of one plane written in one encoder** cannot be ordered: Metal writes the plane's
-//! one memory through both in the order the GPU runs the writes, and the per-shape form holds
+//! one memory through both in the order the GPU runs the writes, and the shapes' images hold
 //! them apart until the encoder ends. Such an encoder is refused ([`UNORDERED_WRITES`], counted
 //! and logged once), and the shape the walk noted last is taken as the plane's write.
 //!
@@ -130,7 +127,7 @@
 //! buffer's finish marks it dirty; where the buffer was counted behind a deferred copy of the
 //! cache, once that copy is made, as the buffer's write follows it
 //! (`SurfaceCaches::shapes_written`). Every copy of the buffer into the pages (a download, a
-//! release, a block named again, an early copy) copies the dirty shapes into the buffer first, in
+//! release, a block named again) copies the dirty shapes into the buffer first, in
 //! its own command buffer, after the same command buffers; they are clean once it is committed
 //! ([`write_back`], [`ShapeTable::written_back`]). A write the walk does not see, through an
 //! argument buffer with no use named (a texture a residency set holds, which the bundle names
@@ -152,7 +149,7 @@
 //!
 //! **Textures over the buffer.** A guest texture that takes no shape (its format is no shape's,
 //! [`texel_bytes`], or the platform refused its shape's image or view), a view of one, or one
-//! made over the buffer, lies over the cache's buffer itself, as in the default form. Each holds
+//! made over the buffer, lies over the cache's buffer itself. Each holds
 //! its cache while it lives (`super::Unshaped`), and while one lives the buffer is kept as
 //! current as the shapes, so a read through it sees the shapes' writes and the shapes see a
 //! write through it, as the Macs' next encoders read a write made through another texture over
@@ -240,7 +237,7 @@
 //! where a command buffer begun and not finished uses the cache, the texture lies over the
 //! buffer instead, counted ([`WIDENED_UNSHAPED`]). A shape is made in place only where its image
 //! would hold all the cache holds and nothing would race the guest's CPU over the pages: the
-//! cache keeps the pages' layout, with no wide home, no carried pages, no texture over its buffer
+//! cache has no carried pages, no texture over its buffer
 //! and no video of the host's; no
 //! shape holds a write the pages lack and the buffer holds no byte they lack; and the surface's
 //! CPU generation is settled, either never moved by a read-write lock (0) or seen unlocked by a
@@ -450,7 +447,7 @@
 //! own, once the oldest shape that waits for the rule has aged, so they go back while the guest
 //! uses no surface as well: a shape comes to wait as its last reference goes or, unreferenced,
 //! as it is made clean ([`Shape::clean`]), and tells the timer so ([`Idle`]), which wakes once
-//! at each age and never while no shape waits. In the per-shape form the shapes' clock is the
+//! at each age and never while no shape waits. The shapes' clock is the
 //! platform's, in nanoseconds.
 //! A shape is used at its make, at a texture made of it, and at each use of its surface while a
 //! texture references it ([`ShapeTable::touch`]); a copy into or out of the cache is no use of an
@@ -477,7 +474,7 @@
 //! **Formats.** A shape is made for a texture of an ordinary colour format ([`texel_bytes`]). A
 //! compressed or 4:2:2 texture reads blocks of texels, a two-plane YCbCr one both of its surface's
 //! planes, which Metal makes no view of, and a depth and stencil one takes only one of its aspects
-//! from a buffer; such a texture lies over the buffer as in the default form, counted.
+//! from a buffer; such a texture lies over the buffer itself, counted.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -548,7 +545,7 @@ pub(crate) const OVERLAP_COPIES: &str = "rt-shape-overlap-copies";
 pub(crate) const OVERLAP_COPY_BYTES: &str = "rt-shape-overlap-copy-bytes";
 
 /// The counts' codes of the dirty shapes a download or a release copied straight into the
-/// surface's pages, or into the staging pieces a copied cache's pages take them from, with no
+/// surface's pages, through the staging pieces the pages take them from, with no
 /// write-back into the buffer (`super`'s module doc, "Straight downloads"; [`download_into`],
 /// [`ShapeTable::downloaded`]): how many, and their bytes. Not a keeper: the path goes with the
 /// batch that lays a Mac's surfaces' shapes in place over their pages, unless another caller is
@@ -730,7 +727,7 @@ pub(crate) const MOVES_A_BEGIN: usize = 8;
 
 /// The degradation code of an encoder that may have written two shapes of one plane: Metal
 /// would write the plane's one texture memory through both in the order the GPU ran them, which
-/// the per-shape form cannot know; the shape the walk noted last is taken as the plane's write
+/// the shapes' images cannot tell; the shape the walk noted last is taken as the plane's write
 /// (rule 1, `SurfaceCaches::reconcile_shapes`).
 pub(crate) const UNORDERED_WRITES: &str = "rt-refused-surface-unordered-writes";
 
@@ -758,7 +755,7 @@ pub(crate) fn texel_bytes(pixel_format: u64, info: &PixelFormatInfo) -> Option<u
     (shaped && info.block_bytes != 0).then_some(info.block_bytes)
 }
 
-/// What decides a texture's image in the per-shape form (the module doc).
+/// What decides a texture's image (the module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ShapeKey {
     /// The surface's plane the texture is over.
@@ -826,6 +823,27 @@ impl ShapeKey {
             .saturating_add((rows - 1).saturating_mul(self.bytes_per_row))
             .saturating_add(row);
         self.offset..end
+    }
+
+    /// Whether the shape's rows cross the end of a staging piece of `piece` bytes only between
+    /// texels, where its bytes are laid from a multiple of its texels'.
+    pub(crate) fn splits_between_texels(&self, piece: u64) -> bool {
+        let texel = self.texel_bytes;
+        texel != 0
+            && piece.is_multiple_of(texel)
+            && self.offset.is_multiple_of(texel)
+            && self.bytes_per_row.is_multiple_of(texel)
+    }
+
+    /// The bytes of each of the shape's rows of texels in the surface, in order, without what
+    /// lies between them.
+    pub(crate) fn rows(&self) -> impl Iterator<Item = std::ops::Range<u64>> + use<> {
+        let (offset, pitch) = (self.offset, self.bytes_per_row);
+        let row = self.width.saturating_mul(self.texel_bytes);
+        (0..self.height).map(move |y| {
+            let start = offset.saturating_add(y.saturating_mul(pitch));
+            start..start.saturating_add(row)
+        })
     }
 }
 
@@ -973,7 +991,7 @@ pub(crate) struct ShapeCounts {
     /// the ones the age rule took out ([`ShapeTable::age_out`]).
     pub(crate) again: u64,
     pub(crate) aged_again: u64,
-    /// Textures over a cache made over the buffer as in the default form, their format no
+    /// Textures over a cache made over the buffer itself, their format no
     /// shape's ([`texel_bytes`]) or their shape's image or view refused.
     pub(crate) unshaped: u64,
     /// Shapes whose image the platform did not make, and views of one it did not make.
@@ -1024,13 +1042,10 @@ pub(crate) struct ShapeCounts {
     /// the buffer there (the module doc, "Textures over the buffer").
     pub(crate) unshaped_out: u64,
     pub(crate) unshaped_in: u64,
-    /// Caches made past the caches' budget, which the per-shape form keeps all the same.
+    /// Caches made past the caches' budget, kept all the same.
     pub(crate) past_budget: u64,
-    /// Uncached blocks refused, the per-shape form taking none (`rt-surface-uncached-copied`).
+    /// Uncached blocks refused, as every surface takes a cache (`rt-surface-uncached-copied`).
     pub(crate) uncached_refused: u64,
-    /// Blocks named cached whose pages the host made no view of, or no buffer over, given their
-    /// caches with the pages copied by the host's CPU (`rt-surface-pages-copied`).
-    pub(crate) pages_copied: u64,
     /// Shapes that took another shape's write at the end of the encoder that wrote it, and the
     /// bytes they took (rule 1, [`copy_overlaps`]).
     pub(crate) overlap_copies: u64,
@@ -2349,8 +2364,8 @@ pub(crate) fn write_back_on<P: Platform>(
 }
 
 /// Encodes on `blit` a copy of each shape of `table` that `pick` picks straight into `targets`,
-/// with none into the cache's buffer (`super`'s module doc, "Straight downloads"): the pages'
-/// view, or the staging pieces a copied cache's pages take its bytes from, each holding the
+/// with none into the cache's buffer (`super`'s module doc, "Straight downloads"): the staging
+/// pieces the cache's pages take its bytes from, each holding the
 /// surface's bytes of its range at its offset there, at the surface's pitch. A shape's rows go in
 /// runs, each of the rows that lie whole in one target, at their places, so the bytes beside them
 /// are left as the target holds them; the caller made sure that each row lies in one target
@@ -3397,7 +3412,7 @@ mod tests {
     }
 
     /// On the Vulkan platform, shapes over one cache's buffer, of three formats, sizes and places,
-    /// each an image of Metal's Unknown usage made as the per-shape form makes it, take the
+    /// each an image of Metal's Unknown usage made as a storage shape's is made, take the
     /// buffer's bytes at their place and the buffer's pitch ([`fill`]), and a view of each at a
     /// guest's resource index reads them; dirty, the two inside the whole go back into a buffer of
     /// zeros at their place and the buffer's pitch ([`write_back`]), and nothing else does; a fill

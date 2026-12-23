@@ -65,7 +65,6 @@ use reims_vgpu_vulkan::core::sync::Mutex;
 
 use super::lane::Lane;
 use super::managed::{ManagedCopy, ManagedPart};
-use super::surface_cache::Repitched;
 use super::surface_cache::Unshaped;
 use super::surface_cache::shapes::ShapeUse;
 use super::surface_order::Marks;
@@ -200,20 +199,10 @@ pub(crate) struct Entry<P: Platform> {
     /// A compute state named by a command buffer whose pre-pass found no dispatch to make
     /// ([`super::prepass`], "Before the buffer is answered"); unset for any other object.
     pub(crate) dispatched: AtomicBool,
-    /// A buffer over a block's device cache that lays its surface's planes out at the GPU's
-    /// pitch: that layout, by which each texture over the buffer is placed in it
-    /// ([`Repitched`]); `None` for any other object.
-    pub(crate) laid_out: Option<Arc<Repitched>>,
-    /// A texture over a plane of a device cache laid out at the GPU's pitch: its block, and
-    /// whether it lies in the cache or in the block's wide home ([`LaidUse`]); `None` for any
-    /// other object.
-    pub(crate) laid_use: Option<LaidUse>,
-    /// A texture, or a view of one, that is a view of a shape's image over a device cache in the
-    /// per-shape form, and the reference it holds to the shape ([`ShapeUse`]); in the default
-    /// form, one over a cache's buffer, and its reference to the shape the per-shape form would
-    /// give it, in the cache's shadow, for the counts alone. `None` for any other object.
+    /// A texture, or a view of one, that is a view of a shape's image over a device cache, and
+    /// the reference it holds to the shape ([`ShapeUse`]). `None` for any other object.
     pub(crate) shape: Option<ShapeUse>,
-    /// An object over a device cache's buffer itself, in the per-shape form not through a
+    /// An object over a device cache's buffer itself, not through a
     /// shape's image: the buffer over a block's surface pages that is its cache, and each
     /// texture or view over it that is no view of a shape's image. The GPU's work through it
     /// writes the cache's buffer, which the cache's record of its written bytes holds none of: a
@@ -222,7 +211,7 @@ pub(crate) struct Entry<P: Platform> {
     ///
     /// [`GraphicsDecoder::note_over_cache`]: super::GraphicsDecoder::note_over_cache
     pub(crate) over_cache: bool,
-    /// In the per-shape form, a texture or view over a device cache's buffer itself: its hold on
+    /// A texture or view over a device cache's buffer itself: its hold on
     /// the cache, which keeps the buffer as current as the shapes while it lives, and what an
     /// encoder's use of it may write ([`Unshaped`]); `None` for any other object.
     pub(crate) unshaped: Option<Unshaped>,
@@ -253,10 +242,9 @@ impl<P: Platform> Entry<P> {
     }
 
     /// Whether it is a texture whose texels lie in a block's device cache: in one of the cache's
-    /// images, in its buffer or in its wide home.
+    /// images or in its buffer.
     pub(crate) fn texels_in_cache(&self) -> bool {
-        matches!(self.handle, ObjHandle::Texture(_))
-            && (self.over_cache || self.shape.is_some() || self.laid_use.is_some())
+        matches!(self.handle, ObjHandle::Texture(_)) && (self.over_cache || self.shape.is_some())
     }
 
     /// An entry of `handle` alone.
@@ -274,8 +262,6 @@ impl<P: Platform> Entry<P> {
             over_view: false,
             icb_dropped: None,
             dispatched: AtomicBool::new(false),
-            laid_out: None,
-            laid_use: None,
             shape: None,
             over_cache: false,
             unshaped: None,
@@ -304,13 +290,6 @@ impl<P: Platform> Entry<P> {
     /// The entry, a buffer over a block's surface view (the field `over_view`).
     pub(crate) fn over_view(mut self) -> Self {
         self.over_view = true;
-        self
-    }
-
-    /// The entry, a buffer over a device cache laid out as `laid_out` says (the field
-    /// `laid_out`).
-    pub(crate) fn laid_out(mut self, laid_out: Option<Arc<Repitched>>) -> Self {
-        self.laid_out = laid_out;
         self
     }
 
@@ -399,18 +378,6 @@ impl TableCounts {
         self.heaps += other.heaps;
         self.managed_copies += other.managed_copies;
     }
-}
-
-/// A texture over a plane of a surface whose device cache lays its planes out at the GPU's pitch
-/// ([`Repitched`]), as a command buffer's walk notes each use of it
-/// ([`super::surface_cache::Caches::reconcile`]): the block, whether the texture lies in the
-/// block's wide home rather than in the cache (`super::surface_cache`, "Wider than the plane"), and
-/// whether the use may write it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct LaidUse {
-    pub(crate) block: u64,
-    pub(crate) wide: bool,
-    pub(crate) writes: bool,
 }
 
 /// An entry the table owns: boxed, and freed only by its drop, so a view's pointer to it stays

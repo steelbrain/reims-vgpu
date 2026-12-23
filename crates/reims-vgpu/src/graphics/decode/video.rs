@@ -65,7 +65,7 @@ use reims_vgpu_graphics::ops::video::{
 };
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_DECODE, RgfxSurfaceFacts,
-    RgfxVideoCodecCaps, RgfxVideoDecodeCaps, RgfxVideoEncodeCaps, RgfxVideoOutputLayout,
+    RgfxVideoCodecCaps, RgfxVideoDecodeCaps, RgfxVideoEncodeCaps,
 };
 use reims_vgpu_video::codec::encode::Coded;
 use reims_vgpu_video::codec::encode::RateControl;
@@ -154,11 +154,6 @@ const LANDING_BUFFER_CODE: &str = "video-landing-buffer";
 pub trait GraphicsVideo<P: Platform>: Send + Sync {
     /// One answer for each codec and direction the hardware takes.
     fn caps(&self) -> Vec<RgfxVideoCodecCaps>;
-    /// How a decode of `codec`, one of [`Self::caps`], lands its pictures in place, in the
-    /// output surfaces' planes; all zero where it lands them by a copy alone.
-    fn layout(&self, _codec: &RgfxVideoCodecCaps) -> RgfxVideoOutputLayout {
-        RgfxVideoOutputLayout::default()
-    }
     /// What an encode of `codec`, one of [`Self::caps`] in the encode direction, takes beyond
     /// it; all zero for a decode entry, which is what a backend that encodes nothing answers.
     fn encode_caps(&self, _codec: &RgfxVideoCodecCaps) -> RgfxVideoEncodeCaps {
@@ -244,12 +239,6 @@ pub trait GraphicsVideo<P: Platform>: Send + Sync {
         Err(VideoError::Unsupported(
             "the arm encodes no guest's frames".to_owned(),
         ))
-    }
-    /// Whether a decode lands its picture in an output surface's device cache, where the
-    /// surface's block has one, as well as in its pages
-    /// ([`RGFX_VIDEO_CAPS_OUTPUT_CACHED`](reims_vgpu_graphics::wire::RGFX_VIDEO_CAPS_OUTPUT_CACHED)).
-    fn lands_in_device_caches(&self) -> bool {
-        false
     }
     /// Whether it writes a picture into a device cache by its own GPU work, through an import of
     /// the cache's memory, where the cache was made exportable: the device's laid-out caches of
@@ -673,14 +662,10 @@ impl Landed {
 pub(crate) struct PlanePlace {
     /// The buffer the texture lies in.
     pub(crate) buffer_obj_id: u64,
-    /// The texture's first byte in the buffer.
+    /// The texture's first byte in the buffer, and in its surface.
     pub(crate) offset: u64,
     /// Bytes from one of its rows to the next.
     pub(crate) bytes_per_row: u64,
-    /// The texture's first byte in its surface and its rows' pitch there, as its message gave
-    /// them: `offset` and `bytes_per_row`, but over a device cache laid out at the GPU's pitch
-    /// ([`super::surface_cache::Repitched`]).
-    pub(crate) in_surface: (u64, u64),
     /// The bytes of one of its rows ([`row_bytes`]): its width in its format's texels, or in its
     /// blocks for a format of blocks, at most `bytes_per_row`, which it is where the format's size
     /// is unknown.
@@ -738,16 +723,6 @@ pub(crate) fn row_bytes(info: &PixelFormatInfo, width: u32, bytes_per_row: u64) 
     across.saturating_mul(info.block_bytes).min(bytes_per_row)
 }
 
-/// The rows of a texture `height` pixels high of the format `info` describes: its texels down,
-/// or its blocks down for a format of blocks ([`BLOCKS`]), `height` where the block's height is
-/// unknown.
-pub(crate) fn texel_rows(info: &PixelFormatInfo, height: u32) -> u64 {
-    match (info.flags & BLOCKS != 0, info.block_height) {
-        (true, 0) | (false, _) => u64::from(height),
-        (true, block_height) => u64::from(height).div_ceil(block_height),
-    }
-}
-
 /// One plane of a picture's output: `height` rows of `width` pixels, `row_bytes` each,
 /// `bytes_per_row` apart, from `offset` in `buffer`: its last byte is the last row's last, which
 /// may lie less than `bytes_per_row` from the buffer's end (a texture at a place inside a plane
@@ -779,13 +754,6 @@ pub struct VideoPlane<'a, P: Platform> {
     /// it and let go of once it ends. `None` for a cache made as any other buffer, which no
     /// device of the host's video reaches in place.
     pub cache: Option<MemoryIdentity>,
-    /// The rows the buffer holds for the plane from its first, where the host laid the plane
-    /// out: in a device cache laid out at the GPU's pitch, the plane's rows there, past which the
-    /// next plane's lie ([`Repitched::rows_from`]). `None` where the buffer keeps the surface's
-    /// own layout, whose rows the op's `output_rows` counts.
-    ///
-    /// [`Repitched::rows_from`]: super::surface_cache::Repitched::rows_from
-    pub rows_room: Option<u64>,
     /// The plane's image in its cache's surface, where the op is an encode that reads the
     /// surface's planes (`surface_cache::exported`'s "Encodes"): the frame there, which the
     /// encode reads rather than the buffer. `None` otherwise.
@@ -1317,7 +1285,6 @@ fn from_pages<'b, P: Platform>(
         cached: false,
         pages: None,
         cache: None,
-        rows_room: None,
         image: None,
         surface: None,
         ..plane
@@ -1493,12 +1460,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         for block in luma_cache.into_iter().chain(chroma_cache) {
             self.wait_for_cache(tag, block, decode)?;
         }
-        // A plane in a cache laid out at the GPU's pitch holds its rows there and no more: the
-        // next plane's lie past them, wherever the surface's own lie.
-        let rows_room = |place: &PlanePlace, cache: Option<u64>| {
-            let laid = self.surface_caches.repitched(cache?)?;
-            Some((laid.rows_from(place.in_surface.0, place.in_surface.1)).unwrap_or(place.height))
-        };
         let [luma_surface, chroma_surface] = match luma_cache.filter(|_| whole) {
             Some(block) => (self.surface_caches.surface_targets(block))
                 .map_or([None, None], |targets| targets.map(Some)),
@@ -1554,7 +1515,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                 .then(|| self.plane_pages(place.buffer_obj_id, buffer))
                 .flatten(),
             cache: cache.and_then(|block| self.surface_caches.identity(block)),
-            rows_room: rows_room(&place, cache),
             image: None,
             surface: None,
             #[cfg(windows)]
@@ -1617,9 +1577,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let done = self
             .surface_caches
             .wait_filled(block, below, &mut over, &now)
-            && self
-                .surface_caches
-                .wait_copied_out(block, below, decode, &mut over)
+            && (!decode || self.surface_caches.wait_copied_out(block, &mut over))
             && (self.surface_caches).wait_users_ended(block, !decode, own, below, &mut over, &now);
         if done {
             Ok(())
@@ -1632,29 +1590,23 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// The memory the buffer `obj_id`, `buffer`, lies in, as the host's video devices take it
-    /// ([`PlanePages`]): its surface's view where it lies over one, its block of the region where
-    /// it lies in one; `None` for a buffer over neither, or whose bytes lie outside it.
+    /// ([`PlanePages`]): its block of the region where it lies in one; `None` for any other
+    /// buffer, or one whose bytes lie outside the block.
     fn plane_pages(&self, obj_id: u64, buffer: &P::Buffer) -> Option<PlanePages> {
         let entry = self.entry(obj_id)?;
         let contents = u64::try_from(buffer.contents().addr()).ok()?;
         let length = buffer.length();
-        let (memory, first) = if entry.over_view {
-            let (block, _) = entry.span?;
-            let view = self.shared.surface_views.lock().view(block)?;
-            (view.memory()?, u64::try_from(view.base().addr()).ok()?)
-        } else {
-            let bytes = entry.bytes.filter(|b| b.ram.is_none())?;
-            // The region asked under the lives' lock: a close that takes the block out of it
-            // finds the life made here, or this finds no block.
-            let mut lives = self.shared.block_lives.lock();
-            let (block, size) = self.region.block_of(bytes.at, bytes.length)?;
-            let identity = lives.entry(block).or_default().identity();
-            drop(lives);
-            let page = self.platform.vm().page_size();
-            let memory = RegionMemory::new(&self.region, block, size, page, identity)?;
-            let first = memory.first;
-            (Arc::new(memory) as Arc<dyn DeviceMemory>, first)
-        };
+        let bytes = entry.bytes.filter(|b| b.ram.is_none())?;
+        // The region asked under the lives' lock: a close that takes the block out of it finds
+        // the life made here, or this finds no block.
+        let mut lives = self.shared.block_lives.lock();
+        let (block, size) = self.region.block_of(bytes.at, bytes.length)?;
+        let identity = lives.entry(block).or_default().identity();
+        drop(lives);
+        let page = self.platform.vm().page_size();
+        let memory = RegionMemory::new(&self.region, block, size, page, identity)?;
+        let first = memory.first;
+        let memory: Arc<dyn DeviceMemory> = Arc::new(memory);
         let buffer_offset = contents.checked_sub(first)?;
         let fits = (buffer_offset.checked_add(length))
             .zip(u64::try_from(memory.length()).ok())
@@ -1691,8 +1643,8 @@ impl<P: Platform> GraphicsDecoder<P> {
             _ => None,
         };
         let plane = |p: PlanePlace| PagesPlane {
-            offset: p.in_surface.0,
-            bytes_per_row: p.in_surface.1,
+            offset: p.offset,
+            bytes_per_row: p.bytes_per_row,
             row_bytes: p.row_bytes,
             rows: p.height,
         };
@@ -1732,7 +1684,11 @@ impl<P: Platform> GraphicsDecoder<P> {
                 continue;
             };
             if let Some((block, _)) = self.span_of(place.buffer_obj_id) {
-                (self.surface_caches).decoded_rows(block, place.in_surface, rows);
+                (self.surface_caches).decoded_rows(
+                    block,
+                    (place.offset, place.bytes_per_row),
+                    rows,
+                );
             }
         }
     }
@@ -1808,7 +1764,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 "video op {tag:#06x}: a source plane out of its pages: {what}"
             ))
         };
-        let (at, pitch) = place.in_surface;
+        let (at, pitch) = (place.offset, place.bytes_per_row);
         let end = (pitch.checked_mul(place.height.saturating_sub(1)))
             .and_then(|before| before.checked_add(place.row_bytes))
             .and_then(|length| at.checked_add(length))

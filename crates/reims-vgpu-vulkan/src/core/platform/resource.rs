@@ -169,8 +169,6 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
 pub enum MemoryFor {
     /// A write one shape of a surface took, reconciled into the others through the buffer.
     Reconcile,
-    /// An early copy of the buffer into a surface's pages, behind its writer.
-    EarlyCopy,
     /// A fill of the buffer from a surface's pages.
     Fill,
     /// A fill of a surface's shapes from the buffer.

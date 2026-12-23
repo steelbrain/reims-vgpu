@@ -150,7 +150,7 @@ pub(super) fn kind<P: Platform>(entry: &Entry<P>) -> &'static str {
             Some(Kind::Private) => "Private buffer",
             Some(Kind::Managed) => "Managed buffer of two copies",
             Some(Kind::ManagedUnified) => "Managed buffer",
-            Some(Kind::PagesView | Kind::CacheView | Kind::Scanout) => "buffer over a surface",
+            Some(Kind::PagesView | Kind::Scanout) => "buffer over a surface",
             Some(Kind::Pool | Kind::Heap | Kind::Buffer) | None => "buffer",
         },
         ObjHandle::Heap(_) => match entry.made_as() {

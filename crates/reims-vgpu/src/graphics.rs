@@ -486,7 +486,7 @@ fn deferred_budget(features: u64, own_memory: u64) -> u64 {
 /// 38034).
 ///
 /// Where the GPU has memory of its own the caches are that memory, beside everything else the
-/// platform places there for the guest. In the per-shape form the budget trims only clean shapes no
+/// platform places there for the guest. The budget trims only clean shapes no
 /// texture references, never a dirty or plane one (`decode::surface_cache`, "Within a budget"): the
 /// caches' buffers and their other shapes are a floor it does not go under. On a 4 GiB Radeon RX
 /// 550 (RADV) with no budget, QEMU asked the card for more than it has in a browser's 3D page (by
@@ -1075,15 +1075,15 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // surface the GPU uses and copies it into the pages at a CPU lock after a GPU write
             // (**measured** on a MacBook Pro's UHD 630, docs/graphics-kext/design.md, Decided
             // 14): its textures over the surfaces the GPU draws and the CPU never locks (the
-            // compositor's) lie in its own memory rather than over the guest's pages. A platform
-            // of the per-shape form, where the pool is offered, tells the guest that every
+            // compositor's) lie in its own memory rather than over the guest's pages. Where the
+            // pool is offered, the guest is told that every
             // surface's GPU form is its device cache (`SURFACE_CACHE_EVERY`, [`cache_every`]).
             let pages_features = if decoder.surface_pages_available() {
                 in_place
                     | u64::from(RGFX_FEATURE_SURFACE_CACHE)
                     | u64::from(RGFX_FEATURE_SURFACE_DEFERRED)
                     | RGFX_FEATURE_SURFACE_DEFERRED_CARRY
-                    | cache_every(P::SURFACE_SHAPES, pool_ledger.is_some())
+                    | cache_every(pool_ledger.is_some())
             } else {
                 0
             };
@@ -1114,67 +1114,51 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             if let Some(imports) = view_imports {
                 decoder.set_view_imports(imports);
             }
-            // One that keeps no view of an IOSurface's pages has its surfaces take device caches
-            // whose copies move their bytes (`decode::surface_pages`, "Surfaces with no views").
-            if !P::SURFACE_VIEWS {
-                decoder.set_surfaces_unviewed();
-            }
-            // A platform of the per-shape form has each texture over a device cache be a view of
-            // its shape's image, the platform's (`ApiPlatform::shape_image`,
-            // `decode::surface_shapes`).
-            if P::SURFACE_SHAPES {
-                let in_place = Arc::clone(&platform);
-                let platform = Arc::clone(&platform);
-                decoder.set_surface_shapes(
+            // Each texture over a device cache is a view of its shape's image, the platform's
+            // (`ApiPlatform::shape_image`, `decode::surface_shapes`).
+            let in_place = Arc::clone(&platform);
+            let images = Arc::clone(&platform);
+            decoder.set_surface_shapes(
+                Arc::new(
+                    move |device: &P::Device, desc: &TextureDesc, placed: bool| match placed {
+                        true => images.placed_shape_image(device, desc),
+                        false => images.shape_image(device, desc),
+                    },
+                ),
+                P::PLACED_SHAPE_IMAGES,
+            );
+            // A platform whose device makes a shape's image in place over its surface's pages
+            // has each new shape ask for one first (`ApiPlatform::shapes_in_place`,
+            // `decode::surface_cache::shapes`, "In place").
+            if in_place.shapes_in_place(&gpu_device) {
+                let memory = in_place.pages_memory_kind(&gpu_device);
+                let (platform, asked) = (Arc::clone(&in_place), in_place);
+                decoder.set_surface_in_place(
                     Arc::new(
-                        move |device: &P::Device, desc: &TextureDesc, placed: bool| match placed {
-                            true => platform.placed_shape_image(device, desc),
-                            false => platform.shape_image(device, desc),
+                        move |device: &P::Device,
+                              over: &P::Buffer,
+                              desc: &TextureDesc,
+                              rows: (u64, u64),
+                              fence: &mut dyn RestoreFence| {
+                            platform.shape_image_in_place(device, over, desc, rows, fence)
                         },
                     ),
-                    P::PLACED_SHAPE_IMAGES,
+                    memory,
                 );
-                // A platform whose device makes a shape's image in place over its surface's pages
-                // has each new shape ask for one first (`ApiPlatform::shapes_in_place`,
-                // `decode::surface_cache::shapes`, "In place").
-                if in_place.shapes_in_place(&gpu_device) {
-                    let memory = in_place.pages_memory_kind(&gpu_device);
-                    let (platform, asked) = (Arc::clone(&in_place), in_place);
-                    decoder.set_surface_in_place(
-                        Arc::new(
-                            move |device: &P::Device,
-                                  over: &P::Buffer,
-                                  desc: &TextureDesc,
-                                  rows: (u64, u64),
-                                  fence: &mut dyn RestoreFence| {
-                                platform.shape_image_in_place(device, over, desc, rows, fence)
-                            },
-                        ),
-                        memory,
-                    );
-                    // Each asks before it imports the pages (`ApiPlatform::shape_image_refused`).
-                    decoder.set_surface_refused_ahead(Arc::new(
-                        move |device: &P::Device,
-                              length: u64,
-                              desc: &TextureDesc,
-                              rows: (u64, u64)| {
-                            asked.shape_image_refused(device, length, desc, rows)
-                        },
-                    ));
-                }
-                // Their age rule runs on a timer too, so the shapes no texture references go
-                // while the guest uses no surface (`decode::surface_cache::shapes`, "The bound").
-                decoder.start_shape_age_timer();
+                // Each asks before it imports the pages (`ApiPlatform::shape_image_refused`).
+                decoder.set_surface_refused_ahead(Arc::new(
+                    move |device: &P::Device, length: u64, desc: &TextureDesc, rows: (u64, u64)| {
+                        asked.shape_image_refused(device, length, desc, rows)
+                    },
+                ));
             }
+            // Their age rule runs on a timer too, so the shapes no texture references go
+            // while the guest uses no surface (`decode::surface_cache::shapes`, "The bound").
+            decoder.start_shape_age_timer();
             // The reset gate ([`GraphicsControl::reset_gate`]), which the video caches' spare
             // surfaces' makes hold shared too.
             let reset_gate: Arc<RwLock<()>> = Arc::default();
-            // A platform whose imports of the host's memory cost each submission stages the
-            // caches' copies through the host's CPU (`ApiPlatform::STAGED_SURFACE_COPIES`).
-            if P::STAGED_SURFACE_COPIES {
-                decoder.set_staged_surface_copies();
-                decoder.make_staging_pieces_ahead();
-            }
+            decoder.make_staging_pieces_ahead();
             // Every device cache fits one budget together, on any GPU (`decode::surface_cache`,
             // "Within a budget"): where the GPU shares the CPU's memory they are host RAM beside
             // the guest's pages, so the copies stay bounded on a small host; where it has memory
@@ -1228,8 +1212,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let mut awaited_video = None;
             let video_runtime = crate::video::runtime::PlatformRuntime::of(&platform);
             if let Some(video) = platform.graphics_video(&gpu_device, video_runtime) {
-                let caps = video_caps(features, P::SURFACE_SHAPES, &*video);
-                let cached = caps.flags & RGFX_VIDEO_CAPS_OUTPUT_CACHED != 0;
+                let caps = video_caps(&*video);
                 debug_assert!(caps.codec_count as usize <= RGFX_VIDEO_CAPS_CODECS);
                 region.write(RGFX_VIDEO_CAPS_OFFSET, caps.as_bytes());
                 // VideoToolbox's decoders are listed where the arm lands their pictures in the
@@ -1262,9 +1245,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                         );
                     }
                 }
-                if cached && config.loads_snapshot {
+                if config.loads_snapshot {
                     awaited_video = Some(Arc::clone(&video));
-                } else if cached {
+                } else {
                     choose_video_caches(&decoder, &*video, &reset_gate);
                 }
                 decoder.set_video(video);
@@ -4848,7 +4831,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let block = pages.block_offset;
         let job = move |mut settle: Settle| -> Option<Job> {
             // Its debug line times ring 0's wait before the begin from it.
-            settle.asked = begun;
+            settle.asked = Some(begun);
             // After the copies of a released block's device cache into the same pages, which would
             // land over what the new block's buffers write. Wait on the surface worker rather than
             // stalling ring 0 for unrelated contexts; runs before `reset_gate` so a reset cannot
@@ -8516,14 +8499,13 @@ fn scanout_sink<P: ApiPlatform>(
     None
 }
 
-/// `SURFACE_CACHE_EVERY` where the platform caches every surface in the per-shape form (`shapes`,
-/// [`ApiPlatform::SURFACE_SHAPES`]) and the device offers the Shared pool (`pool`): the guest's
-/// kext then names every block in place cached, its tables grow rather than refuse, and it and
-/// the bundle count each copy block of a surface, a second copy beside the surface's device
-/// cache. A platform that lays textures over the surfaces' pages, and a device with no pool,
-/// offer it never: their guests keep the surfaces' blocks as before.
-fn cache_every(shapes: bool, pool: bool) -> u64 {
-    if shapes && pool {
+/// `SURFACE_CACHE_EVERY` where the device offers the Shared pool (`pool`), as every surface is
+/// cached: the guest's kext then names every block in place cached, its tables grow rather than
+/// refuse, and it and the bundle count each copy block of a surface, a second copy beside the
+/// surface's device cache. A device with no pool offers it never: its guest keeps the surfaces'
+/// blocks as before.
+fn cache_every(pool: bool) -> u64 {
+    if pool {
         RGFX_FEATURE_SURFACE_CACHE_EVERY
     } else {
         0
@@ -8560,41 +8542,22 @@ fn managed_features(unified: bool) -> u32 {
     }
 }
 
-/// The video caps of the host's hardware video `video` on a device of `features`: its codecs,
-/// each with what an encode takes beyond it, and either the layout a decode lands its pictures in
-/// place in, or `RGFX_VIDEO_CAPS_OUTPUT_CACHED` and no layout, where the guest asks its outputs
-/// cached. Pictures land in device caches only where the kext makes them: of every surface it
-/// asks one for (`SURFACE_CACHE`), and where `video` lands pictures in them. The guest's decoder
-/// then asks a cache for its outputs with their layout, as for any other surface, and a picture
-/// lands in place only in a surface's pages. A platform of the per-shape form (`shapes`,
-/// [`ApiPlatform::SURFACE_SHAPES`]) caches every surface and lays no texture over its pages, so the
-/// guest asks its outputs cached wherever it offers video.
-fn video_caps<P: Platform>(
-    features: u64,
-    shapes: bool,
-    video: &dyn GraphicsVideo<P>,
-) -> RgfxVideoCaps {
-    let caches = features & u64::from(RGFX_FEATURE_SURFACE_CACHE) != 0;
-    let cached = shapes || (caches && video.lands_in_device_caches());
+/// The video caps of the host's hardware video `video`: its codecs, each with what an encode
+/// takes beyond it, and `RGFX_VIDEO_CAPS_OUTPUT_CACHED` with no output layout, as every surface is
+/// cached: the guest asks its outputs cached, with their layout as for any other surface, and a
+/// picture lands in their device caches.
+fn video_caps<P: Platform>(video: &dyn GraphicsVideo<P>) -> RgfxVideoCaps {
     let mut caps = RgfxVideoCaps {
         version: RGFX_VIDEO_CAPS_VERSION,
-        flags: if cached {
-            RGFX_VIDEO_CAPS_OUTPUT_CACHED
-        } else {
-            0
-        },
+        flags: RGFX_VIDEO_CAPS_OUTPUT_CACHED,
         ..RgfxVideoCaps::default()
     };
     let slots = caps
         .codecs
         .iter_mut()
-        .zip(&mut caps.layouts)
         .zip(&mut caps.encode)
         .zip(&mut caps.decode);
-    for ((((slot, layout), encode), decode), codec) in slots.zip(video.caps()) {
-        if !cached {
-            *layout = video.layout(&codec);
-        }
+    for (((slot, encode), decode), codec) in slots.zip(video.caps()) {
         *encode = video.encode_caps(&codec);
         *decode = video.decode_caps(&codec);
         *slot = codec;

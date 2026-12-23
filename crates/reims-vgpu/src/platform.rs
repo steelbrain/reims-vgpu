@@ -114,12 +114,6 @@ pub struct ExportedPlane {
 /// What the API asks of a platform beyond core's: the process's instance, its GPU device, a
 /// texture's pixels, what it holds of the guest's RAM, a graphics device's region and its video.
 pub trait ApiPlatform: Platform {
-    /// Whether a graphics device on the platform keeps the per-shape form of the textures over
-    /// its IOSurface device caches (`graphics::decode::surface_shapes`): each a view of its
-    /// shape's image ([`ApiPlatform::shape_image`]) rather than a texture over the cache's buffer,
-    /// and every surface cached. False by default.
-    const SURFACE_SHAPES: bool = false;
-
     /// Whether the platform places a shape's image in memory of its own whose bytes are as they
     /// are ([`ApiPlatform::placed_shape_image`]): a graphics device on it asks for one where a new
     /// shape takes its first fill with its make (`graphics::decode::surface_cache`'s `shapes`,
@@ -133,19 +127,6 @@ pub trait ApiPlatform: Platform {
     /// kind of object (`graphics::decode::unkept`). False by default: the platform keeps every
     /// pin.
     const PINS_IN_BLOCKS: bool = false;
-
-    /// Whether a graphics device on the platform stages its IOSurface device caches' copies
-    /// (`graphics::decode::surface_cache`, "Staged copies"): through the host's CPU and a Shared
-    /// buffer of each copy's own, with no import of a surface's pages, where an import of the
-    /// host's memory may cost each of the platform's submissions while it lives. False by default.
-    const STAGED_SURFACE_COPIES: bool = false;
-
-    /// Whether a graphics device on the platform makes views of an IOSurface's pages
-    /// (`graphics::decode::surface_pages`): where false, an IOSurface block's `SURFACE_PAGES`, and
-    /// a deferred block's pages, make no view and import nothing, however the guest's RAM is
-    /// mapped, and the surface takes a device cache whose copies move its bytes at the guest's
-    /// events. A pages block, an app's own no-copy memory, still takes its view. True by default.
-    const SURFACE_VIEWS: bool = true;
 
     /// The process's platform, made on first use.
     fn process() -> Arc<Self>;
@@ -212,11 +193,11 @@ pub trait ApiPlatform: Platform {
         crate::entry::no_catch(device.new_texture(OnFault::Die, &descriptor))
     }
 
-    /// A shape's image of `desc` on `device`, in the per-shape form
-    /// ([`ApiPlatform::SURFACE_SHAPES`]): the texture that the guest's textures over one shape of
-    /// an IOSurface plane are views of, each at its own resource index, so that no address or ID
-    /// the guest reads depends on the image. The platform's own texture by default
-    /// ([`ApiPlatform::own_texture`]). `None` where the platform refuses it.
+    /// A shape's image of `desc` on `device` (`graphics::decode::surface_shapes`): the texture that
+    /// the guest's textures over one shape of an IOSurface plane are views of, each at its own
+    /// resource index, so that no address or ID the guest reads depends on the image. The
+    /// platform's own texture by default ([`ApiPlatform::own_texture`]). `None` where the platform
+    /// refuses it.
     fn shape_image(&self, device: &Self::Device, desc: &TextureDesc) -> Option<Self::Texture> {
         self.own_texture(device, desc)
     }

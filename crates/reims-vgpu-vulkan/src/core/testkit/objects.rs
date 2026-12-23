@@ -1094,15 +1094,14 @@ pub struct World {
     /// Whether a command buffer's `split` commits it as a part and answers the next
     /// ([`World::split_command_buffers`]).
     splits: AtomicBool,
-    /// What the devices' [`GpuDevice::copies_guest_ram`] answers ([`World::copy_guest_ram`]).
-    ///
-    /// [`GpuDevice::copies_guest_ram`]: crate::core::platform::device::GpuDevice::copies_guest_ram
-    guest_ram_copies: AtomicBool,
     /// The kernels' stand-ins, by function name ([`World::stand_in`]).
     stand_ins: Mutex<Vec<(String, super::stand_in::StandIn)>>,
     /// Whether the devices' dma-buf buffers hold memory their export hands out
     /// ([`World::give_dma_buf_memory`]).
     dma_buf_memory: AtomicBool,
+    /// Whether the devices' deferred buffers hold their memory from their make
+    /// ([`World::make_deferred_memory`]).
+    deferred_memory_made: AtomicBool,
     /// Whether the devices' `GpuDevice::new_exported_surface` makes a surface
     /// ([`World::give_exported_surfaces`]).
     exported_surfaces: AtomicBool,
@@ -1118,11 +1117,6 @@ pub struct World {
     recoveries: AtomicU64,
     /// Whether the devices' GPU is lost for good ([`World::lose`]).
     lost: AtomicBool,
-    /// The alignment the devices' [`GpuDevice::linear_rows_pitch`] rounds rows up to, 0 for
-    /// none ([`World::lay_linear_rows`]).
-    ///
-    /// [`GpuDevice::linear_rows_pitch`]: crate::core::platform::device::GpuDevice::linear_rows_pitch
-    linear_rows: AtomicU64,
     /// Whether the devices keep no pin of a buffer or heap they make ([`World::drop_pins`]).
     pins_drop: AtomicBool,
     /// Whether the memory over host pages can be taken again at its address
@@ -1248,15 +1242,14 @@ impl World {
             held_submissions: Mutex::new(None),
             notifications: Mutex::new(Vec::new()),
             splits: AtomicBool::new(false),
-            guest_ram_copies: AtomicBool::new(false),
             stand_ins: Mutex::new(Vec::new()),
             dma_buf_memory: AtomicBool::new(false),
+            deferred_memory_made: AtomicBool::new(false),
             exported_surfaces: AtomicBool::new(false),
             exported_surfaces_copied: AtomicBool::new(false),
             gpu_busy: AtomicBool::new(false),
             recoveries: AtomicU64::new(0),
             lost: AtomicBool::new(false),
-            linear_rows: AtomicU64::new(0),
             pins_drop: AtomicBool::new(false),
             captures_imports: AtomicBool::new(false),
             in_place: Mutex::new(None),
@@ -1422,24 +1415,6 @@ impl World {
         self.splits.load(Ordering::SeqCst)
     }
 
-    /// Has the devices copy the guest's RAM by its runs ([`GpuDevice::copies_guest_ram`]), or
-    /// not, as a device of the Vulkan platform handed the guest's RAM whole does; not at first.
-    /// The copies answer as scripted ([`GUEST_RAM_TO_BUFFER`], [`BUFFER_TO_GUEST_RAM`]).
-    ///
-    /// [`GpuDevice::copies_guest_ram`]: crate::core::platform::device::GpuDevice::copies_guest_ram
-    /// [`GUEST_RAM_TO_BUFFER`]: super::impls::blit::GUEST_RAM_TO_BUFFER
-    /// [`BUFFER_TO_GUEST_RAM`]: super::impls::blit::BUFFER_TO_GUEST_RAM
-    pub fn copy_guest_ram(&self, on: bool) {
-        self.guest_ram_copies.store(on, Ordering::SeqCst);
-    }
-
-    /// What the devices' [`GpuDevice::copies_guest_ram`] answers.
-    ///
-    /// [`GpuDevice::copies_guest_ram`]: crate::core::platform::device::GpuDevice::copies_guest_ram
-    pub fn copies_guest_ram(&self) -> bool {
-        self.guest_ram_copies.load(Ordering::SeqCst)
-    }
-
     /// Has each dispatch of a pipeline of the function named `function` run `run` on the CPU
     /// when its command buffer completes ([`super::stand_in`]), in place of any stand-in the
     /// function had. None at first: a dispatch writes nothing.
@@ -1482,6 +1457,19 @@ impl World {
     /// each a buffer as `newBufferWithLength:options:` makes, which exports nothing.
     pub fn give_dma_buf_memory(&self, on: bool) {
         self.dma_buf_memory.store(on, Ordering::SeqCst);
+    }
+
+    /// Has the devices' later deferred buffers (`GpuDevice::new_deferred_buffer_of_length`, and
+    /// an exportable one made deferred) hold their memory from their make, as a platform may make
+    /// it; or, off, as at first, from `Buffer::make_memory` on.
+    pub fn make_deferred_memory(&self, on: bool) {
+        self.deferred_memory_made.store(on, Ordering::SeqCst);
+    }
+
+    /// Whether the devices' deferred buffers hold their memory from their make
+    /// ([`World::make_deferred_memory`]).
+    pub fn makes_deferred_memory(&self) -> bool {
+        self.deferred_memory_made.load(Ordering::SeqCst)
     }
 
     /// Whether the devices' dma-buf buffers hold memory ([`World::give_dma_buf_memory`]).
@@ -1554,20 +1542,6 @@ impl World {
     /// Whether the devices' GPU is lost ([`World::lose`]).
     pub fn is_lost(&self) -> bool {
         self.lost.load(Ordering::SeqCst)
-    }
-
-    /// Has the devices answer [`GpuDevice::linear_rows_pitch`] with a row's bytes rounded up to
-    /// `align`, where given, as a device whose linear images lay rows at that alignment whatever
-    /// their format; `None` (at first) answers no pitch.
-    ///
-    /// [`GpuDevice::linear_rows_pitch`]: crate::core::platform::device::GpuDevice::linear_rows_pitch
-    pub fn lay_linear_rows(&self, align: Option<u64>) {
-        self.linear_rows.store(align.unwrap_or(0), Ordering::SeqCst);
-    }
-
-    /// The alignment [`Self::lay_linear_rows`] set, where it set one.
-    pub fn linear_rows(&self) -> Option<u64> {
-        Some(self.linear_rows.load(Ordering::SeqCst)).filter(|&a| a != 0)
     }
 
     fn arc(&self) -> Arc<World> {

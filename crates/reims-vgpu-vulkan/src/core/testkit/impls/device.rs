@@ -295,7 +295,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
             |w| {
                 let b = new_buffer(w, length, options, Backing::Fresh, None)?;
                 if let Model::Buffer(m) = &mut b.state().model {
-                    m.deferred = Some(false);
+                    m.deferred = Some(w.makes_deferred_memory());
                 }
                 Some(b)
             },
@@ -371,7 +371,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
                 if let Model::Buffer(m) = &mut b.state().model
                     && deferred
                 {
-                    m.deferred = Some(false);
+                    m.deferred = Some(w.makes_deferred_memory());
                 }
                 Some(b)
             },
@@ -439,13 +439,6 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         fatal(self.make(Policy::Fatal, COUNTED_QUEUE, args, |w| {
             Some(w.new_obj::<kind::CommandQueue>(queue_of(max_command_buffer_count)))
         }))
-    }
-
-    /// Unlogged, as the property the platform answers it from: [`World::copy_guest_ram`].
-    ///
-    /// [`World::copy_guest_ram`]: crate::core::testkit::objects::World::copy_guest_ram
-    fn copies_guest_ram(&self) -> bool {
-        self.world().copies_guest_ram()
     }
 
     /// Unlogged, as the world answers it: [`World::recover`].
@@ -674,14 +667,6 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     /// As [`set_integrated`](Fk::set_integrated) set it (yes by default), unlogged.
     fn is_integrated(&self) -> bool {
         self.with_model(|m: &DeviceModel| m.integrated)
-    }
-
-    /// `row_bytes` rounded up to the world's linear rows' alignment where it has one
-    /// ([`World::lay_linear_rows`](super::super::objects::World::lay_linear_rows)), else `None`;
-    /// unlogged.
-    fn linear_rows_pitch(&self, row_bytes: u64, rows: u64) -> Option<u64> {
-        let align = self.world().linear_rows()?;
-        (row_bytes != 0 && rows != 0).then(|| row_bytes.next_multiple_of(align))
     }
 
     /// No: the fake device makes no pipeline of OpenCL mode, unlogged.

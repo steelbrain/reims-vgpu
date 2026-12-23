@@ -1884,8 +1884,8 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     /// [`new_buffer_of_length`](GpuDevice::new_buffer_of_length)'s, a Private one's memory made
     /// at its first use ([`buffer::deferred_of_length`]). A recording holds it as the
     /// `newBufferWithLength:options:` it stands for, a buffer of zeros, as the Vulkan platform's
-    /// is, so the copies and binds that name it (an IOSurface device cache's in the per-shape
-    /// form) name its stream id.
+    /// is, so the copies and binds that name it (an IOSurface device cache's)
+    /// name its stream id.
     fn new_deferred_buffer_of_length(
         &self,
         on: OnFault,
@@ -1998,11 +1998,6 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     /// Its own [`RtDevice::is_lost`].
     fn is_lost(&self) -> bool {
         RtDevice::is_lost(self)
-    }
-
-    /// No: rt copies no guest RAM by its host addresses.
-    fn copies_guest_ram(&self) -> bool {
-        false
     }
 
     /// Suspends its stage fills (`super::stage`): each running ends cancelled and its helper is

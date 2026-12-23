@@ -178,6 +178,7 @@ use reims_vgpu_graphics::wire::{
 };
 use reims_vgpu_vulkan::core::num::ToU64 as _;
 use reims_vgpu_vulkan::core::platform::Encoded;
+use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder};
 use reims_vgpu_vulkan::core::platform::caps::{DeviceCaps, SAMPLE_COUNTS};
 use reims_vgpu_vulkan::core::platform::command::{
@@ -196,7 +197,6 @@ use reims_vgpu_vulkan::core::platform::types::{ClearColor, MtlSamplePosition};
 use reims_vgpu_vulkan::core::platform::values::{
     AttachmentDesc, COLOR_ATTACHMENTS, ComputePassDesc, RenderPassDesc, ResolveDesc,
 };
-use reims_vgpu_vulkan::core::platform::{Handle, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseId, RaiseResult};
 use reims_vgpu_vulkan::core::sync::Mutex;
 use zerocopy::{FromBytes, IntoBytes};
@@ -724,8 +724,8 @@ impl Askable {
 
 /// The most command buffers a queue may hold made and not completed for its next to be answered
 /// on a doorbell's thread ([`Decoders::answer_at_doorbell`]), for a buffer to be cut into parts
-/// (`super::split`), and for an early copy behind one of its buffers ([`OnQueue::place`]): Metal's `commandBuffer`, and the Vulkan platform's, wait while a queue
-/// holds its `maxCommandBufferCount`, which for a guest's queue is the guest's count and this
+/// (`super::split`): Metal's `commandBuffer`, and the Vulkan platform's, wait while a queue holds
+/// its `maxCommandBufferCount`, which for a guest's queue is the guest's count and this
 /// many more (`super::host_queue_count`), and a buffer leaves the count as its completion handler
 /// ends, which may come before the platform lets its place go.
 pub(crate) const TAKE_IN_FLIGHT_MAX: usize = 48;
@@ -786,32 +786,6 @@ impl Drop for InFlight {
     }
 }
 
-/// A guest's queue, for command buffers of the host's own on it behind one of the guest's, and its
-/// counts ([`InFlight`]).
-pub(super) struct OnQueue<'a, P: Platform> {
-    pub(super) queue: &'a P::CommandQueue,
-    in_flight: Arc<AtomicUsize>,
-    out: Arc<AtomicUsize>,
-}
-
-impl<'a, P: Platform> OnQueue<'a, P> {
-    /// `queue`, which holds the command buffer whose place is `beside`.
-    pub(super) fn new(queue: &'a P::CommandQueue, beside: &InFlight) -> OnQueue<'a, P> {
-        OnQueue {
-            queue,
-            in_flight: Arc::clone(&beside.count),
-            out: Arc::clone(&beside.out),
-        }
-    }
-
-    /// A place for one command buffer more, whose make then waits for none; `None` where the
-    /// queue holds [`TAKE_IN_FLIGHT_MAX`] already.
-    pub(super) fn place(&self) -> Option<InFlight> {
-        (self.in_flight.load(Ordering::Acquire) < TAKE_IN_FLIGHT_MAX)
-            .then(|| InFlight::new(&self.in_flight, &self.out))
-    }
-}
-
 /// `handler`, after which the buffer leaves its queue's count (`in_flight`). Where the trip is
 /// timed, the GPU's idle before the buffer and its pickup go by its depth at its commit
 /// ([`trip::idle`]).
@@ -864,9 +838,6 @@ struct Walked<P: Platform> {
     cb: Option<(P::CommandBuffer, Option<InFlight>)>,
     /// The walk's outcome.
     outcome: RaiseResult<Result<(), DecodeError>>,
-    /// The blocks the walk saw written through textures over laid-out device caches or their
-    /// wide homes ([`GraphicsDecoder::reconcile_laid`]).
-    written: Vec<u64>,
     /// The shapes the walk saw written ([`GraphicsDecoder::note_shape`]).
     shapes: Vec<(u64, ShapeRef)>,
     /// The shapes, by block and id, whose views the walk named ([`GraphicsDecoder::note_named`]).
@@ -973,10 +944,6 @@ type ReadAhead<P> = (Option<Ahead<P>>, Option<Arc<()>>);
 pub(crate) struct Begun<P: Platform> {
     /// The queue it runs on.
     queue_obj_id: u64,
-    /// That queue, where it holds a video encoder and uses a device cache: a decoder's output,
-    /// which its client may lock to read each picture, is copied into its pages behind it there
-    /// ([`super::surface_cache::Caches::finish`]).
-    queue: Option<P::CommandQueue>,
     /// The guest's id of the buffer.
     cb_obj_id: u64,
     /// Its message's seqno.
@@ -2433,7 +2400,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             .filter(|blocks| !blocks.is_empty());
         let begun = Begun {
             queue_obj_id: m.queue_obj_id,
-            queue: (take.video && uses.is_some()).then(|| queue.clone_ref()),
             cb_obj_id: m.cb_obj_id,
             seqno: m.header.seqno,
             cb,
@@ -2491,7 +2457,6 @@ impl<P: Platform> GraphicsDecoder<P> {
     ) -> RaiseResult<Result<(), DecodeError>> {
         let Begun {
             queue_obj_id,
-            queue,
             cb_obj_id,
             seqno,
             cb,
@@ -2708,7 +2673,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         // ([`GraphicsDecoder::failed`]).
         self.failed.take().max(failure).fail::<P>(&cb);
         self.name_firsts();
-        let on = (queue.as_ref()).map(|queue| OnQueue::new(queue, &in_flight));
         let commit = || {
             if let Some(submission) = submission {
                 cb.add_submission_handler(ON, submission)?;
@@ -2740,17 +2704,15 @@ impl<P: Platform> GraphicsDecoder<P> {
         };
         match uses {
             // Its end event signalled for the caches' later copies under their lock, committed
-            // with it let go, still among their users, and then the early copies behind it on its
-            // queue ([`super::surface_cache::Caches::finish`]); the blocks its walk saw written
-            // through textures over laid-out caches or their wide homes, the shapes it saw
-            // written, and the blocks whose caches' buffers it named objects over told first.
+            // with it let go, still among their users
+            // ([`super::surface_cache::Caches::finish`]); the shapes its walk saw written, and the
+            // blocks whose caches' buffers it named objects over told first.
             Some(mut uses) => {
-                uses.saw_written(self.laid_written.borrow_mut().drain(..));
                 uses.saw_shapes_written(self.shapes_written.borrow_mut().drain(..));
                 uses.saw_named(self.shapes_named.borrow_mut().drain(..));
                 uses.saw_over_cache(self.over_caches.borrow_mut().drain(..));
                 self.surface_caches
-                    .finish(device, queue_obj_id, on, &cb, uses, commit)?
+                    .finish(device, queue_obj_id, &cb, uses, commit)?
             }
             None => commit()?,
         }
@@ -3684,13 +3646,11 @@ impl<P: Platform> GraphicsDecoder<P> {
 
     /// What a command buffer's walk does once, before its first op, whatever ranges it is
     /// walked in: finds the names of its op stream `ops` ([`Self::find_named`]), and forgets
-    /// what an earlier walk on the handle noted of laid-out device caches.
+    /// what an earlier walk on the handle noted of device caches.
     fn walk_begins(&self, ops: &[u8]) {
         #[cfg(test)]
         (self.shared.walks_begun).fetch_add(1, Ordering::Relaxed);
         self.find_named(ops);
-        self.laid_uses.borrow_mut().clear();
-        self.laid_written.borrow_mut().clear();
         self.shapes_written.borrow_mut().clear();
         self.shapes_named.borrow_mut().clear();
         self.over_caches.borrow_mut().clear();
@@ -3942,7 +3902,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         Walked {
             cb,
             outcome,
-            written: std::mem::take(&mut *self.laid_written.borrow_mut()),
             shapes: std::mem::take(&mut *self.shapes_written.borrow_mut()),
             named: std::mem::take(&mut *self.shapes_named.borrow_mut()),
             over: std::mem::take(&mut *self.over_caches.borrow_mut()),
@@ -3992,7 +3951,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// commit as its commit would ([`Self::wait_to_commit`], [`SplitGate::split`]). The last chunk
     /// is not committed: its command buffer is `cb` from then on, the buffer's last part. The first
     /// chunk in their order whose walk faulted or stopped answers for the walk, nothing at or after
-    /// it committed. What each chunk's walk saw written of laid-out device caches goes to the
+    /// it committed. What each chunk's walk saw written of device caches goes to the
     /// buffer's in their order.
     ///
     /// [`SplitGate::try_split`]: super::split::SplitGate::try_split
@@ -4050,7 +4009,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             let Walked {
                 cb: walked_into,
                 outcome,
-                written,
                 shapes,
                 named,
                 over,
@@ -4072,7 +4030,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             if let Some(names) = self.work_names.borrow().as_ref() {
                 names.note_firsts(compute, render);
             }
-            self.laid_written.borrow_mut().extend(written);
             self.shapes_written.borrow_mut().extend(shapes);
             let mut seen = self.shapes_named.borrow_mut();
             for shape in named {
@@ -4201,7 +4158,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// The platform's answer to the writers' fence update the walk added at a guest encoder's end
-    /// ([`Self::laid_writes_fence`]): refused, the host's copies of the encoder's writes after it
+    /// ([`Self::writes_fence`]): refused, the host's copies of the encoder's writes after it
     /// cannot wait for them, so the command buffer fails with the internal error, counted
     /// ([`FENCE_REFUSED`], the process's first logged; `surface_cache`'s module doc, "Refused
     /// copies").
@@ -4218,13 +4175,11 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// The writers' fence ([`super::surface_cache::Caches::writes_fence`]) where the encoder being
-    /// walked noted a use that may write a laid-out cache or its wide home ([`Self::note_laid`]),
-    /// a shape whose plane has another or whose cache a texture over its buffer lies over
-    /// ([`Self::note_shape`]), or such a texture ([`Self::note_unshaped`]), for it to update as it
-    /// ends; `None` where it noted none.
-    fn laid_writes_fence(&self, cb: &P::CommandBuffer) -> RaiseResult<Option<P::Fence>> {
-        if !self.laid_uses.borrow().iter().any(|u| u.writes)
-            && !(self.surface_caches).shares_plane(&self.encoder_shapes.borrow())
+    /// walked noted a use that may write a shape whose plane has another or whose cache a texture
+    /// over its buffer lies over ([`Self::note_shape`]), or such a texture
+    /// ([`Self::note_unshaped`]), for it to update as it ends; `None` where it noted none.
+    fn writes_fence(&self, cb: &P::CommandBuffer) -> RaiseResult<Option<P::Fence>> {
+        if !(self.surface_caches).shares_plane(&self.encoder_shapes.borrow())
             && self.encoder_unshaped.borrow().is_empty()
         {
             return Ok(None);
@@ -4235,44 +4190,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.surface_caches.writes_fence(&device)
     }
 
-    /// The encoder just ended in `cb` wrote, through textures over the planes of laid-out device
-    /// caches or over their wide homes, the blocks its uses noted ([`Self::note_laid`]): each
-    /// side written is copied into the other in `cb` before the next encoder
-    /// ([`super::surface_cache::Caches::reconcile`]), so it reads the write through either, as
-    /// the Macs' next encoders read it (docs/graphics-kext/dgpu-oracle.md, Q37). An encoder that
-    /// wrote both sides of a block keeps the home's writes in the texels both hold. A copy the
-    /// platform refused a command of fails the command buffer with the internal error
-    /// (`surface_cache`'s module doc, "Refused copies").
-    fn reconcile_laid(&self, cb: &P::CommandBuffer) -> RaiseResult<()> {
-        let uses = std::mem::take(&mut *self.laid_uses.borrow_mut());
-        let mut written: Vec<(u64, bool)> = Vec::new();
-        for u in uses.iter().filter(|u| u.writes) {
-            match written.iter_mut().find(|(block, _)| *block == u.block) {
-                Some((_, from_home)) => *from_home |= u.wide,
-                None => written.push((u.block, u.wide)),
-            }
-        }
-        if written.is_empty() {
-            return Ok(());
-        }
-        let both = written.iter().any(|&(block, from_home)| {
-            from_home && uses.iter().any(|u| u.block == block && u.writes && !u.wide)
-        });
-        if both {
-            log::warn!(
-                target: "reims_vgpu::graphics",
-                "an encoder may write an IOSurface through textures over its device cache laid \
-                 out at the GPU's pitch and over its wide home at once: the home's writes are kept \
-                 in the texels both hold"
-            );
-        }
-        self.laid_written
-            .borrow_mut()
-            .extend(written.iter().map(|&(block, _)| block));
-        self.fail(self.surface_caches.reconcile(cb, &written)?);
-        Ok(())
-    }
-
     /// The guest's `synchronizeResource:` of a texture or `synchronizeTexture:slice:level:`, op
     /// `tag` of body `body`, in its blit encoder `enc` of `cb`: where the texture lies over an
     /// IOSurface whose block has a device cache, the cache's write goes into the surface's pages
@@ -4280,9 +4197,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// it ([`super::surface_cache::Caches::synchronize`]), and `events` keeps what lands a staged
     /// copy's bytes before the buffer's completion is posted. Where the platform refused the copy
     /// the buffer fails (`surface_cache`'s module doc, "Refused copies"). Nothing for any other
-    /// op or resource, nor where the encoder so far may have written the block's wide home, whose
-    /// write reaches the cache only at the encoder's end ([`Self::reconcile_laid`]). A body too
-    /// short is left to the op's own decode, which faults.
+    /// op or resource. A body too short is left to the op's own decode, which faults.
     fn synchronize_surface(
         &self,
         tag: u16,
@@ -4311,8 +4226,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let Some(block) = self.surface_block_of(id) else {
             return Ok(());
         };
-        let wide = (self.laid_uses.borrow().iter()).any(|u| u.block == block && u.writes && u.wide);
-        let Some(device) = cb.device().filter(|_| !wide) else {
+        let Some(device) = cb.device() else {
             return Ok(());
         };
         let written: Vec<u64> = (self.shapes_written.borrow().iter())
@@ -4327,8 +4241,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// The block of the IOSurface texture `id` lies over, where it is one or a view of one: a
-    /// view of a shape's image, a texture over a laid-out cache's plane or its wide home, or one
-    /// over the surface's buffer, whose span is the block's in each.
+    /// view of a shape's image, or a texture over the surface's buffer, whose span is the block's
+    /// in each.
     fn surface_block_of(&self, id: u64) -> Option<u64> {
         let entry = self.entry(id)?;
         if !entry.texels_in_cache() && entry.place.is_none() {
@@ -4337,7 +4251,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         entry.span.map(|(block, _)| block)
     }
 
-    /// In the per-shape form, the encoder just ended in `cb` may have written the shapes its uses
+    /// The encoder just ended in `cb` may have written the shapes its uses
     /// noted ([`Self::note_shape`]), and the caches' buffers through the textures over them its
     /// uses noted ([`Self::note_unshaped`]): each other shape of their planes takes the write in
     /// `cb` before the next encoder ([`super::surface_cache::Caches::reconcile_shapes`]), and a
@@ -4384,7 +4298,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                     }
                     self.framing_op((tag, body, &ops[len..]), cb, encoder, events)?;
                     if tag == RGFX_OP_ENCODER_END {
-                        self.reconcile_laid(cb)?;
                         self.reconcile_shapes(cb)?;
                     }
                     if tag == RGFX_OP_ENCODER_END && len < ops.len() {
@@ -4681,7 +4594,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         match tag {
             RGFX_OP_ENCODER_BEGIN_RENDER => {
                 already_open(encoder, "ENCODER_BEGIN_RENDER")?;
-                self.laid_blit.set(false);
+                self.in_blit.set(false);
                 let built = self.build_render_pass(body, |count| {
                     cb.device()
                         .is_some_and(|d| makes_sample_count(&d.caps(), count))
@@ -4706,7 +4619,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             RGFX_OP_ENCODER_BEGIN_COMPUTE => {
                 already_open(encoder, "ENCODER_BEGIN_COMPUTE")?;
-                self.laid_blit.set(false);
+                self.in_blit.set(false);
                 let desc = compute_pass(body)?;
                 *encoder = Some(match cb.compute_encoder_for_pass(&desc)? {
                     Some(enc) => OpenEncoder::Compute(enc, refused::Marks::default()),
@@ -4715,7 +4628,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             RGFX_OP_ENCODER_BEGIN_BLIT => {
                 already_open(encoder, "ENCODER_BEGIN_BLIT")?;
-                self.laid_blit.set(true);
+                self.in_blit.set(true);
                 *encoder = Some(match cb.blit_encoder(ON)? {
                     Some(enc) => OpenEncoder::Blit(enc),
                     None => unmade(RGFX_OP_GROUP_BLIT),
@@ -4723,7 +4636,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             RGFX_OP_ENCODER_BEGIN_VIDEO => {
                 already_open(encoder, "ENCODER_BEGIN_VIDEO")?;
-                self.laid_blit.set(false);
+                self.in_blit.set(false);
                 let pass = RgfxOpVideoPass::read_from_prefix(body)
                     .map(|(pass, _)| pass)
                     .map_err(|_| op_fault("ENCODER_BEGIN_VIDEO: body too short"))?;
@@ -4737,12 +4650,12 @@ impl<P: Platform> GraphicsDecoder<P> {
                 });
             }
             RGFX_OP_ENCODER_END => {
-                // An encoder that may have written a laid-out cache or its wide home updates the
-                // writers' fence as it ends, which the copies of its writes into the other side
-                // wait for ([`Self::reconcile_laid`]).
+                // An encoder that may have written a shape whose write another shape of its plane
+                // or the cache's buffer takes updates the writers' fence as it ends, which the
+                // copies of its writes wait for ([`Self::reconcile_shapes`]).
                 let fence = match encoder {
                     Some(OpenEncoder::Video(_) | OpenEncoder::Skipped(_)) | None => None,
-                    Some(_) => self.laid_writes_fence(cb)?,
+                    Some(_) => self.writes_fence(cb)?,
                 };
                 let fence = fence.as_ref();
                 match encoder.take() {
@@ -5618,6 +5531,7 @@ mod tests {
     use zerocopy::IntoBytes;
 
     use super::super::split::SPLIT_AFTER;
+    use super::super::surface_cache::tests::{assert_lands, complete_staged, copies};
     use super::super::{
         Decoded, GraphicsVideo, GraphicsVideoSession, Landed, VideoDecode, VideoPlane, body_of,
         no_raise,
@@ -7982,11 +7896,11 @@ mod tests {
     /// A rig whose block at `BLOCK` is a cached 4:2:0 surface of 64 by 12 pixels, coded 64 by 16,
     /// whose `SURFACE_PAGES` carries its layout as CoreVideo lays a decoder's output: luma from
     /// byte 32 in rows of 64 bytes, its 12 rows extended by the coded picture's 4 before chroma's
-    /// at byte 1056, chroma's 6 rows extended to the surface's end; the cache laid out at the
-    /// GPU's 256-byte pitch where `repitched`, else in the pages' layout. With command queue 1,
+    /// at byte 1056, chroma's 6 rows extended to the surface's end; the cache in the pages'
+    /// layout. With command queue 1,
     /// the bitstream buffer 2, the H.264 session 40 of a fake host's video, buffer 6 over the
     /// block and textures 7 and 8 over the whole of its planes, its zeros done.
-    fn coded_video(repitched: bool) -> (super::super::surface_pages::tests::Rig, Arc<VideoSeen>) {
+    fn coded_video() -> (super::super::surface_pages::tests::Rig, Arc<VideoSeen>) {
         use super::super::surface_pages::tests::{BLOCK, rig};
         use reims_vgpu_graphics::wire::{
             RGFX_STATUS_OK, RGFX_SURFACE_FACTS_OFFSET, RGFX_SURFACE_PAGES_CACHED,
@@ -7996,9 +7910,6 @@ mod tests {
 
         let mut r = rig(8);
         let page = r.page;
-        if repitched {
-            r.p.world().lay_linear_rows(Some(256));
-        }
         let mut layout = RgfxSurfacePagesLayout {
             plane_count: 2,
             ..Default::default()
@@ -8020,7 +7931,6 @@ mod tests {
             r.pages_laid_out(BLOCK, 0, &[(1, 1)], page, flags, Some(layout)),
             RGFX_STATUS_OK
         );
-        assert_eq!(r.dec.caches().repitched(BLOCK).is_some(), repitched);
         let queue = RgfxQueueCreate {
             header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: 1,
@@ -8115,86 +8025,45 @@ mod tests {
     /// from then on, as far as the surface holds rows for each plane: the download after it
     /// copies the coded 16 luma rows and 8 chroma rows of a picture of 64 by 12 into the pages, as
     /// a Mac's decoder writes them into the surface, not the crop's 12 and 6 alone; and a fill at a
-    /// newer CPU generation after it moves the same rows in, so the next copy out moves no row
-    /// the cache took from neither. In the pages' layout the rows follow on, one copy out, and a
-    /// fill copies every byte; laid out at the GPU's pitch, each row is copied between its place
-    /// in the pages and its place in the cache, the fill's among them. A decode whose op names no
+    /// newer CPU generation after it moves every byte in, so the next copy out moves no row the
+    /// cache took from neither. A decode whose op names no
     /// rows past the crop (`output_rows` 0) leaves the crop's alone
     /// ([`a_decoders_new_output_takes_no_fill_and_copies_out_its_planes_alone`])
     #[test]
+    #[allow(clippy::single_range_in_vec_init)] // lists of one range
     fn a_decodes_coded_rows_below_its_crop_reach_the_pages() {
         use super::super::surface_pages::tests::BLOCK;
 
-        for repitched in [false, true] {
-            let (mut r, seen) = coded_video(repitched);
-            let cache = video_cache(&r);
-            assert_eq!(
-                r.dec
-                    .decode(&r.device, &coded_video_use(100, 1, Some(16)))
-                    .unwrap(),
-                Ok(()),
-                "repitched {repitched}"
-            );
-            assert_eq!(*seen.cached.lock(), [[true, true]], "into the cache");
-            r.p.world().complete_all(CompleteOn::Caller);
-            let mark = r.p.call_log().mark();
+        let (mut r, seen) = coded_video();
+        let cache = video_cache(&r);
+        assert_eq!(
             r.dec
-                .surface_download(&r.device, BLOCK, Box::new(|| {}), super::super::no_raise());
-            let (into, out) = cache_copies(&r, mark, cache);
-            r.p.world().complete_all(CompleteOn::Caller);
-            // Each plane's 16 and 8 rows, from its first in the cache: 64 bytes apart in the
-            // pages' layout, where they follow on, and 256 apart at the GPU's pitch, chroma's
-            // from the 4 KiB boundary past luma's 16.
-            let rows = |first: u64, pitch: u64, n: u64| (0..n).map(move |row| first + row * pitch);
-            let want: Vec<(u64, u64)> = match repitched {
-                false => vec![(32, (16 + 8) * 64)],
-                true => (rows(0, 256, 16).chain(rows(4096, 256, 8)))
-                    .map(|at| (at, 64))
-                    .collect(),
-            };
-            assert_eq!(
-                (into, out),
-                (0, want),
-                "repitched {repitched}: the coded rows copied out"
-            );
+                .decode(&r.device, &coded_video_use(100, 1, Some(16)))
+                .unwrap(),
+            Ok(())
+        );
+        assert_eq!(*seen.cached.lock(), [[true, true]], "into the cache");
+        complete_staged(&r);
+        // Each plane's 16 and 8 rows, 64 bytes apart from luma's first, which follow on.
+        assert_lands(&r, BLOCK, &[32..32 + (16 + 8) * 64]);
 
-            let mark = r.p.call_log().mark();
-            assert_eq!(
-                r.dec
-                    .decode(&r.device, &coded_video_use(101, 2, None))
-                    .unwrap(),
-                Ok(())
-            );
-            let (into, _) = cache_copies(&r, mark, cache);
-            r.p.world().complete_all(CompleteOn::Caller);
-            let want = if repitched { 16 + 8 } else { 1 };
-            assert_eq!(into, want, "repitched {repitched}: the fill's copies");
-        }
+        let mark = r.p.call_log().mark();
+        assert_eq!(
+            r.dec
+                .decode(&r.device, &coded_video_use(101, 2, None))
+                .unwrap(),
+            Ok(())
+        );
+        let into = copies_into(&r, mark, cache);
+        complete_staged(&r);
+        assert_eq!(into, 1, "the fill's copy");
     }
 
-    /// The copies into `cache` since `mark`, and the copies out of it: each one's source offset
-    /// and size, from the platform's buffer copies.
-    fn cache_copies(
-        r: &super::super::surface_pages::tests::Rig,
-        mark: u64,
-        cache: u64,
-    ) -> (usize, Vec<(u64, u64)>) {
-        const COPY: &str = "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:";
-        let calls = r.p.call_log().since(mark);
-        let id = |a: &Arg| a.as_obj().map_or(0, |o| o.0);
-        let into = (calls.iter())
-            .filter(|c| c.sel == COPY && id(&c.args[2]) == cache)
-            .count();
-        let out = (calls.iter())
-            .filter(|c| c.sel == COPY && id(&c.args[0]) == cache)
-            .map(|c| {
-                (
-                    c.args[1].as_u64().unwrap_or(0),
-                    c.args[4].as_u64().unwrap_or(0),
-                )
-            })
-            .collect();
-        (into, out)
+    /// The copies into `cache` since `mark`, from the platform's buffer copies.
+    fn copies_into(r: &super::super::surface_pages::tests::Rig, mark: u64, cache: u64) -> usize {
+        (copies(&r.p.call_log().since(mark)).iter())
+            .filter(|&&(_, into)| into == cache)
+            .count()
     }
 
     /// The id of [`cached_video`]'s block's cache.
@@ -8639,7 +8508,7 @@ mod tests {
             Ok(())
         );
         seen.events.lock()[0].set_signaled_value(1).unwrap();
-        r.p.world().complete_all(CompleteOn::Caller);
+        complete_staged(&r);
         // A lock's download of that picture: committed, not finished.
         let landed = Arc::new(AtomicBool::new(false));
         let set = Arc::clone(&landed);
@@ -8659,7 +8528,7 @@ mod tests {
                 !handed_within_patience(&seen, 1),
                 "the session was handed the decode while the download still reads its output"
             );
-            r.p.world().complete_all(CompleteOn::Caller);
+            complete_staged(&r);
             assert_eq!(walk.join().unwrap(), Ok(()));
         });
         assert!(landed.load(Ordering::SeqCst), "the lock was answered first");
@@ -8837,7 +8706,7 @@ mod tests {
                 .unwrap(),
             Ok(())
         );
-        r.p.world().complete_all(CompleteOn::Caller);
+        complete_staged(&r);
         // A read of the source, committed and not finished: the encode is handed at once.
         assert_eq!(
             r.dec
@@ -8869,38 +8738,21 @@ mod tests {
                 !encoded_within_patience(&seen, 1),
                 "the session was handed the encode while buffer 101 still writes its source"
             );
-            r.p.world().complete_all(CompleteOn::Caller);
+            complete_staged(&r);
             assert_eq!(walk.join().unwrap(), Ok(()));
         });
         assert_eq!(*seen.encodes.lock(), [0, 1]);
         assert_eq!(r.dec.caches().counts().user_waits, 1);
     }
 
-    /// An encode's wait for an early copy of its source's cache into its pages waits for no copy
-    /// behind a writer begun after its own command buffer: such a writer may wait on the GPU for
-    /// the encode's buffer (another queue's buffer that waits for a shared event the encode's
-    /// buffer signals once the frame is encoded, and then draws the next frame into the source),
-    /// so its copy lands only after the encode's walk, and a wait for it would last until a reset
-    /// of the device. Here the source is read back (a write, then a lock's download), the encode's
-    /// buffer is begun, and queue 3's writer of the source, begun after it, is committed before
-    /// the encode's walk, its early copy behind it in flight: the encode's walk goes on
+    /// An encode only reads its source, as a lock's download of it does, so it does not wait for
+    /// one still in flight.
     #[test]
-    fn an_encode_waits_for_no_early_copy_behind_a_writer_begun_after_its_buffer() {
+    fn an_encode_waits_for_no_download_of_its_source() {
         use super::super::surface_pages::tests::BLOCK;
-        use reims_vgpu_graphics::ops::{
-            RGFX_OP_SURFACE_USE, RGFX_SURFACE_USE_WRITES, RgfxOpSurfaceUse,
-        };
 
         let (mut r, seen) = cached_video_whole();
         with_encode_session(&mut r);
-        let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
-            obj_id: 3,
-            ..RgfxQueueCreate::default()
-        };
-        assert_eq!(r.dec.decode(&r.device, queue.as_bytes()).unwrap(), Ok(()));
-        // A write, then the lock's download, which copies it, the only one since the cache's
-        // last copy: the source is read back, its next lone writer copied out behind it.
         assert_eq!(
             r.dec
                 .decode(&r.device, &writes_cached_video(100, 1, false))
@@ -8916,64 +8768,18 @@ mod tests {
             Box::new(move || set.store(true, Ordering::SeqCst)),
             super::super::no_raise(),
         );
-        r.p.world().complete_all(CompleteOn::Caller);
-        assert!(done.load(Ordering::SeqCst), "the lock's download");
-        let device = r.p.device();
-        let mut first = r.dec.sender(None, super::super::Sinks::default());
-        let mut second = r.dec.sender(None, super::super::Sinks::default());
-        let encoding = encodes_cached_video(300, 2, 0);
-        let encode = (first
-            .begin_taken(&device, &encoding, Some(1), false)
-            .unwrap())
-        .expect("the encode is begun");
-        let writes = RgfxOpSurfaceUse {
-            block_offset: BLOCK,
-            cpu_gen: 0,
-            flags: RGFX_SURFACE_USE_WRITES,
-            reserved_14: 0,
-        };
-        let mut writer =
-            command_buffer_message(400, 1, &op(RGFX_OP_SURFACE_USE, writes.as_bytes()));
-        let (mut m, _) = RgfxCommandBuffer::read_from_prefix(&writer).unwrap();
-        m.queue_obj_id = 3;
-        writer[..size_of::<RgfxCommandBuffer>()].copy_from_slice(m.as_bytes());
-        let wrote = (second
-            .begin_taken(&device, &writer, Some(3), false)
-            .unwrap())
-        .expect("the writer is begun");
-        let early = r.dec.caches().counts().early;
-        let done = second.finish_command_buffer(&device, &writer, wrote);
-        assert_eq!(done.unwrap(), Ok(()));
-        second.end_message();
-        assert_eq!(
-            r.dec.caches().counts().early,
-            early + 1,
-            "the writer's early copy, in flight"
-        );
+        r.dec.end_message();
+        let encode = encodes_cached_video(300, 2, 0);
+        let mut walker = r.dec.sender(None, super::super::Sinks::default());
         std::thread::scope(|scope| {
-            let (device, first, encoding) = (&device, &mut first, &encoding);
-            let walk = scope.spawn(move || {
-                let done = first
-                    .finish_command_buffer(device, encoding, encode)
-                    .unwrap();
-                first.end_message();
-                done
-            });
-            let walked = crate::graphics::tests::eventually(|| walk.is_finished());
-            if !walked {
-                // The writer's end, and its copy's landing, which the GPU reaches only after the
-                // encode's buffer, end the wait, so the test ends.
-                r.p.world().complete_all(CompleteOn::Caller);
-            }
-            let done = walk.join().unwrap();
+            let walk = scope.spawn(|| walker.decode(&r.p.device(), &encode).unwrap());
             assert!(
-                walked,
-                "the encode's walk waited for the early copy behind the writer begun after its \
-                 buffer: {done:?}"
+                encoded_within_patience(&seen, 0),
+                "the encode waited for a copy that only reads its source"
             );
-            assert_eq!(done, Ok(()));
+            assert_eq!(walk.join().unwrap(), Ok(()));
         });
-        assert_eq!(*seen.encodes.lock(), [0], "the encode is handed over");
+        assert!(!done.load(Ordering::SeqCst), "the copy is still in flight");
         r.p.world().complete_all(CompleteOn::Caller);
     }
 
@@ -9012,7 +8818,7 @@ mod tests {
             "the copy waits for the decode's buffer's end: {waits:?} {signals:?}"
         );
         assert!(!done.load(Ordering::SeqCst));
-        r.p.world().complete_all(CompleteOn::Caller);
+        complete_staged(&r);
         assert!(done.load(Ordering::SeqCst));
     }
 
@@ -9153,6 +8959,7 @@ mod tests {
     /// 1568, so every other byte of the pages, the surface's header among them, stays as the
     /// guest's CPU wrote it
     #[test]
+    #[allow(clippy::single_range_in_vec_init)] // lists of one range
     fn a_decoders_new_output_takes_no_fill_and_copies_out_its_planes_alone() {
         use super::super::surface_pages::tests::BLOCK;
 
@@ -9166,27 +8973,15 @@ mod tests {
             Ok(())
         );
         assert_eq!(*seen.cached.lock(), [[true, true]], "into the cache");
-        let (into, _) = cache_copies(&r, mark, cache);
+        let into = copies_into(&r, mark, cache);
         assert_eq!(into, 0, "no fill");
         let counts = r.dec.caches().counts();
         assert_eq!(
             (counts.fills, counts.made_fills, counts.decode_firsts),
             (0, 0, 1)
         );
-        r.p.world().complete_all(CompleteOn::Caller);
-        let mark = r.p.call_log().mark();
-        let done = Arc::new(AtomicBool::new(false));
-        let set = Arc::clone(&done);
-        r.dec.surface_download(
-            &r.device,
-            BLOCK,
-            Box::new(move || set.store(true, Ordering::SeqCst)),
-            super::super::no_raise(),
-        );
-        let (into, out) = cache_copies(&r, mark, cache);
-        assert_eq!((into, out), (0, vec![(32, 1536)]), "the planes' rows alone");
-        r.p.world().complete_all(CompleteOn::Caller);
-        assert!(done.load(Ordering::SeqCst));
+        complete_staged(&r);
+        assert_lands(&r, BLOCK, &[32..32 + 1536]);
     }
 
     /// A decoder's new output deferred carrying a page its process wrote without a lock, a
@@ -9206,7 +9001,7 @@ mod tests {
             Ok(())
         );
         assert_eq!(*seen.cached.lock(), [[true, true]], "into the cache");
-        let (into, _) = cache_copies(&r, mark, cache);
+        let into = copies_into(&r, mark, cache);
         assert_eq!(into, 0, "no fill");
         let counts = r.dec.caches().counts();
         assert_eq!(
@@ -9226,7 +9021,7 @@ mod tests {
                 .unwrap(),
             Ok(())
         );
-        let (into, _) = cache_copies(&r, mark, cache);
+        let into = copies_into(&r, mark, cache);
         assert_eq!(into, 0, "generation 0 held");
     }
 
@@ -9236,6 +9031,7 @@ mod tests {
     /// copied into it. The command buffer completes failed, and the lock's download copies the
     /// planes' rows alone
     #[test]
+    #[allow(clippy::single_range_in_vec_init)] // lists of one range
     fn a_failed_landing_into_a_new_output_leaves_zeros_and_no_host_bytes() {
         use super::super::surface_pages::tests::BLOCK;
 
@@ -9255,20 +9051,10 @@ mod tests {
                 .unwrap(),
             Ok(())
         );
-        r.p.world().complete_all(CompleteOn::Caller);
-        let done = Arc::new(AtomicBool::new(false));
-        let set = Arc::clone(&done);
-        r.dec.surface_download(
-            &r.device,
-            BLOCK,
-            Box::new(move || set.store(true, Ordering::SeqCst)),
-            super::super::no_raise(),
-        );
-        r.p.world().complete_all(CompleteOn::Caller);
-        let (into, out) = cache_copies(&r, mark, cache);
+        complete_staged(&r);
+        assert_lands(&r, BLOCK, &[32..32 + 1536]);
+        let into = copies_into(&r, mark, cache);
         assert_eq!(into, 0, "nothing copied into the cache");
-        assert_eq!(out, [(32, 1536)], "the planes' rows alone copied out");
-        assert!(done.load(Ordering::SeqCst));
     }
 
     /// A decode into a new output that answers no picture (one the stream's random access skips)
@@ -9286,7 +9072,7 @@ mod tests {
                 .unwrap(),
             Ok(())
         );
-        let (into, _) = cache_copies(&r, mark, cache);
+        let into = copies_into(&r, mark, cache);
         assert_eq!(into, 1, "the first fill");
         let counts = r.dec.caches().counts();
         assert_eq!(
@@ -9307,7 +9093,7 @@ mod tests {
                 .unwrap(),
             Ok(())
         );
-        assert_eq!(cache_copies(&r, mark, cache).0, 0);
+        assert_eq!(copies_into(&r, mark, cache), 0);
     }
 
     /// A video output whose surface's block has a device cache is handed to the session as in
@@ -9323,7 +9109,7 @@ mod tests {
                 .unwrap(),
             Ok(())
         );
-        r.p.world().complete_all(CompleteOn::Caller);
+        complete_staged(&r);
         assert_eq!(
             r.dec
                 .decode(&r.device, &writes_cached_video(101, 2, true))
@@ -9863,110 +9649,6 @@ mod tests {
             "the reader committed at {committed}, the planes said written at {written}"
         );
         p.world().complete_all(CompleteOn::Caller);
-    }
-
-    /// A decoder's output that its client locks to read each picture is copied into its pages
-    /// behind the next decode into it, by a command buffer of the host's committed on the
-    /// decode's own queue right after it, and the lock's download that follows copies nothing
-    /// more, answered once that copy lands. A command buffer that writes the surface and holds no
-    /// video encoder has its copy on the host's read-back queue instead, so its own queue is not
-    /// held behind it, and its lock too copies nothing more
-    #[test]
-    fn a_decode_read_back_is_copied_out_behind_the_next_decode() {
-        use super::super::surface_pages::tests::{BLOCK, Rig};
-        use reims_vgpu_graphics::ops::{RGFX_OP_SURFACE_USE, RgfxOpSurfaceUse};
-        use std::sync::atomic::AtomicBool;
-
-        const COPY: &str = "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:";
-        /// The source of each copy since `mark`.
-        fn copied_since(r: &Rig, mark: u64) -> Vec<u64> {
-            (r.p.call_log().since(mark).iter())
-                .filter(|c| c.sel == COPY)
-                .map(|c| c.args[0].as_obj().map_or(0, |o| o.0))
-                .collect()
-        }
-        /// A `SURFACE_DOWNLOAD` of the block, and whether it was answered.
-        fn download(r: &Rig) -> Arc<AtomicBool> {
-            let done = Arc::new(AtomicBool::new(false));
-            let set = Arc::clone(&done);
-            r.dec.surface_download(
-                &r.device,
-                BLOCK,
-                Box::new(move || set.store(true, Ordering::SeqCst)),
-                super::super::no_raise(),
-            );
-            done
-        }
-        /// Carries out `message`.
-        fn run(r: &mut Rig, message: Vec<u8>) {
-            assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
-        }
-        let (mut r, _seen) = cached_video();
-        let cache = Arg::obj(r.dec.caches().buffer(BLOCK).unwrap())
-            .as_obj()
-            .unwrap()
-            .0;
-
-        // A read fills the cache first, so the decodes find it filled.
-        let read = RgfxOpSurfaceUse {
-            block_offset: BLOCK,
-            cpu_gen: 0,
-            flags: 0,
-            reserved_14: 0,
-        };
-        let read = op(RGFX_OP_SURFACE_USE, read.as_bytes());
-        run(&mut r, command_buffer_message(99, 1, &read));
-        r.p.world().complete_all(CompleteOn::Caller);
-        run(&mut r, writes_cached_video(100, 2, true));
-        r.p.world().complete_all(CompleteOn::Caller);
-        let mark = r.p.call_log().mark();
-        let done = download(&r);
-        assert_eq!(
-            copied_since(&r, mark),
-            [cache],
-            "the lock downloads the first"
-        );
-        r.p.world().complete_all(CompleteOn::Caller);
-        assert!(done.load(Ordering::SeqCst));
-
-        let mark = r.p.call_log().mark();
-        run(&mut r, writes_cached_video(101, 3, true));
-        let calls = r.p.call_log().since(mark);
-        let commits: Vec<usize> = (calls.iter().enumerate())
-            .filter(|(_, c)| c.sel == "commit")
-            .map(|(i, _)| i)
-            .collect();
-        let copy = calls.iter().position(|c| c.sel == COPY);
-        assert_eq!(
-            copied_since(&r, mark),
-            [cache],
-            "copied out behind the decode"
-        );
-        assert!(commits.len() == 2 && copy.is_some_and(|at| commits[0] < at && at < commits[1]));
-        let mark = r.p.call_log().mark();
-        let done = download(&r);
-        assert!(copied_since(&r, mark).is_empty(), "nothing more");
-        assert!(!done.load(Ordering::SeqCst), "answered as the copy lands");
-        r.p.world().complete_all(CompleteOn::Caller);
-        assert!(done.load(Ordering::SeqCst));
-
-        let mark = r.p.call_log().mark();
-        run(&mut r, writes_cached_video(102, 4, false));
-        assert_eq!(
-            copied_since(&r, mark),
-            [cache],
-            "copied out on the read-back queue"
-        );
-        r.p.world().complete_all(CompleteOn::Caller);
-        let mark = r.p.call_log().mark();
-        let done = download(&r);
-        assert!(
-            copied_since(&r, mark).is_empty(),
-            "its lock copies nothing more"
-        );
-        assert!(done.load(Ordering::SeqCst));
-        let counts = r.dec.caches().counts();
-        assert_eq!((counts.early, counts.early_aside), (2, 1));
     }
 
     /// A command buffer opens a render encoder for its pass, sends each reference

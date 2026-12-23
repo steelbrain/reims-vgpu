@@ -535,40 +535,6 @@ fn a_4_2_0_stream_outside_the_drivers_sizes_is_declined_at_its_start() {
     );
 }
 
-/// The layout is granularity [2, 2] at the largest alignment the import check found for the
-/// codec's formats, and zero where it found none
-#[test]
-fn the_layout_is_the_import_check_s_alignment() {
-    let hevc = RgfxVideoCodecCaps {
-        codec: RGFX_VIDEO_CODEC_HEVC,
-        direction: RGFX_VIDEO_DECODE,
-        formats: RGFX_VIDEO_FORMAT_NV12 | RGFX_VIDEO_FORMAT_P010,
-        ..RgfxVideoCodecCaps::default()
-    };
-    let h264 = RgfxVideoCodecCaps {
-        formats: RGFX_VIDEO_FORMAT_NV12,
-        ..hevc
-    };
-    let writes = ImportWrites::of_answers(Ok(ImportWrite::at(64)), Ok(ImportWrite::at(256)));
-    assert_eq!(
-        (
-            layout(&hevc, &writes).granularity,
-            layout(&hevc, &writes).alignment
-        ),
-        ([2, 2], 256)
-    );
-    assert_eq!(layout(&h264, &writes).alignment, 64);
-    let p010_only = ImportWrites::of_answers(Err("refused".to_owned()), Ok(ImportWrite::at(128)));
-    assert_eq!(layout(&hevc, &p010_only).alignment, 128);
-    assert_eq!(layout(&h264, &p010_only), RgfxVideoOutputLayout::default());
-    // An encode's sources are read by the CPU: no layout is asked of them.
-    let encode = RgfxVideoCodecCaps {
-        direction: RGFX_VIDEO_ENCODE,
-        ..hevc
-    };
-    assert_eq!(layout(&encode, &writes), RgfxVideoOutputLayout::default());
-}
-
 fn place(
     offset: u64,
     bytes_per_row: u64,
@@ -758,7 +724,6 @@ fn the_rt_platforms_va_api_arm_answers_the_drivers_decoders_and_encoders() {
         let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
         let video = open_on_rt(&device, runtime).expect("VA-API on the rt device's GPU");
         assert!(video.guest_decodes());
-        assert!(video.lands_in_device_caches());
         let gpu = device.host_gpu();
         let node = reims_vgpu_vulkan::host_gpus::render_node_at(gpu.render, gpu.pci)
             .expect("a render node");
@@ -874,7 +839,6 @@ fn a_session_made_again_from_a_save_decodes_the_rest_of_its_stream() {
                 cached: false,
                 pages: None,
                 cache: None,
-                rows_room: None,
                 image: None,
                 surface: None,
                 #[cfg(windows)]
@@ -1200,7 +1164,7 @@ fn a_picture_in_a_bottom_row_tile_right_of_the_first_column_lands_in_place_in_a_
                     rows: rows / 2,
                 },
             ];
-            let len = video_cache_length(surface, &planes, None);
+            let len = video_cache_length(surface, &planes);
             let cache = (device.new_exportable_buffer_of_length(
                 OnFault::Return,
                 len,

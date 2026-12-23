@@ -2806,7 +2806,7 @@ mod tests {
     /// On the GPU the test holds: an image for views (a shape's image of the platform's own,
     /// `reims_vgpu`'s `ApiPlatform::shape_image`) reads zero before any write, through a blit and
     /// through a view at a guest's index that a kernel samples, though an image of its descriptor
-    /// held other bytes just before it, read back so and let go of: the per-shape form takes such
+    /// held other bytes just before it, read back so and let go of: a surface's cache takes such
     /// an image's fill from a buffer with no memory as made (`shapes`, "Zeros"), which a runtime
     /// that left a new image's bytes as its memory held them would break here, not in a guest
     #[test]

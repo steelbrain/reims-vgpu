@@ -306,7 +306,7 @@ pub(crate) use surface_pages::count_create_answered;
 #[cfg(test)]
 pub(crate) use surface_pages::{CREATES_ANSWERED, CREATES_ANSWERED_REFUSED};
 pub(crate) use tables::TableCounts;
-use tables::{Context, Entry, GuestBytes, LaidUse, QueueCounts, View};
+use tables::{Context, Entry, GuestBytes, QueueCounts, View};
 
 /// What follows a record handed to a [`CompletionSink`] or a [`SignalSink`], which the sink runs
 /// once the record is on the ring, or dropped, on the thread that posted it.
@@ -1016,8 +1016,7 @@ pub(crate) struct SurfacePresent<P: Platform> {
     /// command buffers), of a cache whose memory was not made for the host's video, which writes
     /// its pictures on GPU work of its own ([`surface_cache::SurfaceCaches::identity`]). Not one
     /// over a block that has no cache (the bundle's copy of the surface in the region, or its
-    /// pages), nor one over the block's view of its pages (a wide home there): the guest's CPU
-    /// writes those.
+    /// pages): the guest's CPU writes those.
     pub(crate) queued: bool,
 }
 
@@ -1827,12 +1826,7 @@ pub struct GraphicsDecoder<P: Platform> {
     recent: Recent<P>,
     /// What the message leaves for the record of what it makes ([`record`]).
     recording: record::Recording<P>,
-    /// The uses of textures over laid-out device caches or their wide homes by the encoder its
-    /// command buffer's walk is in ([`Self::note_laid`]), and the blocks the walk saw written so
-    /// far ([`Self::reconcile_laid`]).
-    laid_uses: RefCell<Vec<LaidUse>>,
-    laid_written: RefCell<Vec<u64>>,
-    /// In the per-shape form, the shapes the command buffer's walk saw written so far, each by
+    /// The shapes the command buffer's walk saw written so far, each by
     /// its block and once, each held until the buffer's finish marks it dirty
     /// ([`Self::note_shape`]).
     shapes_written: RefCell<Vec<(u64, surface_cache::shapes::ShapeRef)>>,
@@ -1860,16 +1854,16 @@ pub struct GraphicsDecoder<P: Platform> {
     /// fails nothing of the platform's: the buffer's work, signals and staged copies all run as
     /// they would, and only its completion's status and error change.
     told: Cell<Option<refused::Cause>>,
-    /// In the per-shape form, the shapes the encoder being walked may write, each by its block
+    /// The shapes the encoder being walked may write, each by its block
     /// and once, in the order the walk last noted them ([`Self::note_shape`]): at the encoder's
     /// end each other shape of their planes takes their write ([`Self::reconcile_shapes`]).
     encoder_shapes: RefCell<Vec<(u64, surface_cache::shapes::ShapeRef)>>,
-    /// In the per-shape form, the bytes of device caches' buffers, each by its block and once,
+    /// The bytes of device caches' buffers, each by its block and once,
     /// that the encoder being walked may write through textures over the buffers themselves
     /// ([`Self::note_unshaped`]): at the encoder's end the shapes over them take the write
     /// ([`Self::reconcile_shapes`]).
     encoder_unshaped: RefCell<Vec<(u64, std::ops::Range<u64>)>>,
-    /// In the per-shape form, the views of shapes' images bound at slots of the encoder being
+    /// The views of shapes' images bound at slots of the encoder being
     /// walked that their usage lets a shader write, each by its slot, while no pipeline bound
     /// with them may write the slot ([`Self::note_slot_shape`]); and the pipeline the encoder
     /// has bound, 0 for none ([`Self::pipeline_bound`]).
@@ -1877,7 +1871,7 @@ pub struct GraphicsDecoder<P: Platform> {
     slot_pipeline: Cell<u64>,
     /// The encoder being walked is a blit encoder, which writes only the destinations its ops
     /// name ([`Self::texture_written`]), whatever its textures' usage.
-    laid_blit: Cell<bool>,
+    in_blit: Cell<bool>,
     /// The names of the work of the command buffer the message walks, from its begin, which a
     /// lost device gives where it loses it in flight ([`WorkNames`]); none on a twin, whose
     /// walk's chunks the message's walk notes in their order.
@@ -2080,7 +2074,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     Arc::clone(&views_resets),
                     Arc::clone(&views_now),
                 ),
-                views_now,
+                Arc::clone(&views_now),
             ),
             views_resets,
             guest_memory: OnceLock::new(),
@@ -2099,7 +2093,10 @@ impl<P: Platform> GraphicsDecoder<P> {
             views_let_go,
             close_worker: worker::Worker::new("reims-vgpu.graphics-closes"),
             video_worker: Arc::new(worker::Worker::new("reims-vgpu.graphics-video")),
-            surface_caches: Arc::new(Caches::new(Arc::clone(&commit_cancel))),
+            surface_caches: Arc::new(Caches::new(
+                Arc::clone(&commit_cancel),
+                Arc::clone(&views_now),
+            )),
             sequencer: Arc::default(),
             split_gate: Arc::default(),
             surface_order: Mutex::new(surface_order::SurfaceOrder::new()),
@@ -2183,8 +2180,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             committed: RefCell::new(None),
             recent: Recent::new(),
             recording: record::Recording::default(),
-            laid_uses: RefCell::new(Vec::new()),
-            laid_written: RefCell::new(Vec::new()),
             shapes_written: RefCell::new(Vec::new()),
             shapes_named: RefCell::new(Vec::new()),
             over_caches: RefCell::new(Vec::new()),
@@ -2194,7 +2189,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             encoder_unshaped: RefCell::new(Vec::new()),
             slot_shapes: RefCell::new(Vec::new()),
             slot_pipeline: Cell::new(0),
-            laid_blit: Cell::new(false),
+            in_blit: Cell::new(false),
             work_names: RefCell::new(None),
             firsts: Cell::new((0, 0)),
             untaken: RefCell::new(None),
@@ -2523,45 +2518,23 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.surface_caches.set_deferred_carries();
     }
 
-    /// Whether a cached block on `device` is named by its runs, with no view: the device copies
-    /// the guest's RAM by them (`surface_pages`, "By runs"), or the caches' copies are staged
-    /// ([`Self::set_staged_surface_copies`]).
-    fn copies_by_runs(&self, device: &P::Device) -> bool {
-        device.copies_guest_ram() || self.surface_caches.staged()
-    }
-
-    /// Stages the IOSurface device caches' copies from now on (`surface_cache`, "Staged
-    /// copies"): no surface's view takes an import of its pages, and every cache copies them
-    /// through the host's CPU, timed by the platform's clock. Set once, at the device's make,
+    /// Has the pieces the IOSurface device caches' staged copies keep made ahead of the copies, on
+    /// a thread of their own (`surface_cache`, "Staged copies"): set once, at the device's make,
     /// before any surface is named.
-    pub(crate) fn set_staged_surface_copies(&self) {
-        self.shared.surface_views.lock().set_staged();
-        let platform = Arc::clone(&self.platform);
-        let now = Arc::new(move || platform.clock().now_mono());
-        self.surface_caches.set_staged(now);
-    }
-
-    /// Has the pieces those staged copies keep made ahead of the copies, on a thread of their own
-    /// (`surface_cache`, "Staged copies"): set once, at the device's make, after
-    /// [`Self::set_staged_surface_copies`] and before any surface is named.
     pub(crate) fn make_staging_pieces_ahead(&self) {
         self.surface_caches.make_pieces_ahead();
     }
 
-    /// Where the caches' copies are staged, the platform's clock as a `SURFACE_PAGES` begins on
-    /// ring 0, which the time to its answer is counted from ([`Self::surface_pages_answered`]);
-    /// `None` elsewhere.
-    pub(crate) fn surface_pages_begun(&self) -> Option<MonoTime> {
-        (self.surface_caches.staged()).then(|| self.platform.clock().now_mono())
+    /// The platform's clock as a `SURFACE_PAGES` begins on ring 0, which the time to its answer
+    /// is counted from ([`Self::surface_pages_answered`]).
+    pub(crate) fn surface_pages_begun(&self) -> MonoTime {
+        self.platform.clock().now_mono()
     }
 
     /// The `SURFACE_PAGES` begun at `begun` ([`Self::surface_pages_begun`]) is answered now:
     /// the time from its begin on ring 0 to its answer, what the guest's thread that sent it
     /// waited, counted ([`SURFACE_PAGES_ANSWERS`]).
-    pub(crate) fn surface_pages_answered(&self, begun: Option<MonoTime>) {
-        let Some(begun) = begun else {
-            return;
-        };
+    pub(crate) fn surface_pages_answered(&self, begun: MonoTime) {
         let took = self
             .platform
             .clock()
@@ -2814,13 +2787,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.shared.surface_views.lock().set_view_imports(imports);
     }
 
-    /// The platform keeps no view of an IOSurface's pages (`ApiPlatform::SURFACE_VIEWS`): an
-    /// IOSurface block's `SURFACE_PAGES`, and a deferred block's pages, make no view
-    /// ([`surface_pages::PagesRefusal::Unviewed`]).
-    pub(crate) fn set_surfaces_unviewed(&self) {
-        self.shared.surface_views.lock().set_surfaces_unviewed();
-    }
-
     /// Carries out the `SURFACE_PAGES` `settle` began: the view of `runs` for the block `pages`
     /// names, which its `BUFFER_OVER_SURFACE_PAGES` buffers lie over, with a buffer over it on
     /// `device` that holds its import: [`RGFX_STATUS_OK`], else [`RGFX_STATUS_REFUSED`] with
@@ -2866,7 +2832,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         } else if flags & (RGFX_SURFACE_PAGES_DEFERRED | RGFX_SURFACE_PAGES_ATTACH) != 0 {
             self.deferred_surface_pages(device, pages, runs, flags, layout.as_ref(), settle)?
         } else {
-            self.view_surface_pages(device, pages, runs, flags, layout.as_ref(), settle)?
+            self.name_surface_pages(device, pages, runs, flags, layout.as_ref(), settle)?
         };
         // A cached block's cache takes its hold word before the answer, so before any process
         // holds the block (`shapes`' "The hold").
@@ -2926,10 +2892,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                      them written since their last copy, dropped uncopied ({} MiB), {} copied \
                      as taken again; {} copies out not made, the CPU's generation past the \
                      cache's; {} \
-                     deferred ({} carrying pages), {} refused, {} named their pages ({} copied), \
-                     {} released unnamed; {} early copies of {} MiB ({} on the read-back queue), {} \
-                     downloads they answered, {} unread; {} copy by runs, {} copies by runs \
-                     refused; {} downloads or releases answered {} ms or more after they were \
+                     deferred ({} carrying pages), {} refused, {} named their pages, \
+                     {} released unnamed; {} downloads or releases answered {} ms or more after they were \
                      asked; {} fills made behind the command buffers they followed, {} waits on \
                      the CPU for other command buffers' uses; {} waits of the host's video \
                      on the CPU for the ends of the buffers that used its cache before it, {} us \
@@ -2938,14 +2902,14 @@ impl<P: Platform> GraphicsDecoder<P> {
                      cache waited for no copy of it, {} for one; {} made exportable for the \
                      host's video, {} not; {} made a dma-buf for the host's video to decode \
                      into, {} not; {} made with their surface's first plane on 256 bytes of \
-                     their memory; {} laid out at the GPU's pitch; {} decodes whose coded \
+                     their memory; {} decodes whose coded \
                      rows below a plane's own the copies moved from then on; {} synchronizes \
                      whose write went into the pages in the guest's encoder; the GPU's time in the \
                      fills {} ms, in the copies out {} ms; {} MiB held at most ({} MiB of \
                      surfaces a texture's shape referenced, {} MiB of surfaces none did, {} MiB \
-                     for the host's video), the per-shape form's bound {} MiB at most (its \
+                     for the host's video), the shapes' bound {} MiB at most (its \
                      referenced shapes and 4 unreferenced a cache, the host's video's left out); \
-                     {} blocks of {} MiB in place past the caches' budget; {} releases' copies \
+                     {} releases' copies \
                      waited for their turns, {} ms in all, {} ms at most",
                     d.made, d.fills, d.filled_bytes >> 20, d.made_fills, d.decode_firsts,
                     d.downloads,
@@ -2953,19 +2917,16 @@ impl<P: Platform> GraphicsDecoder<P> {
                     d.unread,
                     d.unheld_released, d.unheld, d.unheld_bytes >> 20, d.retaken, d.behind,
                     d.deferred, d.carried, d.deferred_refused, d.attached,
-                    d.attached_copied, d.unattached,
-                    d.early, d.early_bytes >> 20, d.early_aside, d.early_read, d.early_unread,
-                    d.by_runs, d.runs_refused,
+                    d.unattached,
                     self.shared.slow_answers.load(Ordering::Relaxed), SLOW_ANSWER.as_millis(),
                     d.fills_deferred, d.cpu_waits, d.user_waits,
                     d.user_wait_longest_us, d.user_waits_other_queues, d.doorbell_free,
                     d.doorbell_waits,
                     d.exportable, d.unexportable, d.dma_buf, d.no_dma_buf, d.aligned,
-                    d.repitched, d.coded_rows, d.synchronized, d.fill_gpu_ns / 1_000_000,
+                    d.coded_rows, d.synchronized, d.fill_gpu_ns / 1_000_000,
                     d.out_gpu_ns / 1_000_000,
                     d.held_most >> 20, d.held_referenced >> 20, d.held_kept >> 20,
-                    d.held_video >> 20, d.shape_bound_most >> 20, d.past_budget,
-                    d.past_budget_bytes >> 20, d.paced,
+                    d.held_video >> 20, d.shape_bound_most >> 20, d.paced,
                     d.paced_us / 1000, d.paced_most_us / 1000
                 );
             }
@@ -2973,8 +2934,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         Some(status)
     }
 
-    /// [`Self::carry_out_surface_pages`] of a block with pages, which it maps.
-    fn view_surface_pages(
+    /// [`Self::carry_out_surface_pages`] of a block with pages: a pages block's, or those of a
+    /// surface's block, which takes its device cache.
+    fn name_surface_pages(
         &self,
         device: &P::Device,
         pages: &RgfxSurfacePages,
@@ -3022,122 +2984,71 @@ impl<P: Platform> GraphicsDecoder<P> {
             _ => None,
         };
         let views = &self.shared.surface_views;
-        // In the per-shape form every surface takes a device cache (`surface_shapes`): a block
-        // named uncached is refused, counted.
-        if self.surface_caches.shaped() && !private && !cached {
-            return Some(self.refuse_uncached(device, pages.block_offset));
+        let block = pages.block_offset;
+        // Every surface takes a device cache (`surface_shapes`): a block named uncached is
+        // refused, counted.
+        if !private && !cached {
+            return Some(self.refuse_uncached(device, block));
         }
-        let by_runs = cached && self.copies_by_runs(device);
         let made = if private {
-            Ok(surface_pages::SurfaceViews::private_pages(
+            surface_pages::SurfaceViews::private_pages(
                 views,
                 &self.platform,
                 pages,
                 runs,
                 (access, surface_pages::whys::of_flags(flags)),
                 settle,
-            ))
-        } else {
-            surface_pages::SurfaceViews::surface_pages(
-                views,
-                &self.platform,
-                device,
-                pages,
-                runs,
-                settle,
-                by_runs,
             )
+        } else {
+            surface_pages::SurfaceViews::surface_pages(views, &self.platform, pages, runs, settle)
         };
-        let status = match made {
-            Ok(None) => return None,
-            Ok(Some(Ok(()))) if private => {
-                self.record_pages(pages.block_offset);
-                self.uncache_surface(device, pages.block_offset);
+        Some(match made? {
+            Ok(()) if private => {
+                self.record_pages(block);
+                self.uncache_surface(device, block);
                 RGFX_STATUS_OK
             }
-            Ok(Some(Ok(()))) => {
-                self.cache_surface(device, pages.block_offset, runs, cached, carried);
-                // In the per-shape form a block the platform made no cache for is refused, as one
-                // named uncached is (`surface_shapes`).
-                if self.surface_caches.shaped() && !self.surface_caches.has(pages.block_offset) {
-                    self.refuse_uncached(device, pages.block_offset)
-                } else {
-                    RGFX_STATUS_OK
+            Ok(()) => {
+                self.cache_surface(device, block, runs, carried);
+                // A block the platform made no cache for is refused, as one named uncached is
+                // (`surface_shapes`).
+                match self.surface_caches.has(block) {
+                    true => RGFX_STATUS_OK,
+                    // The device was reset since the block's pages were named, which lets go of
+                    // them: nothing is owed.
+                    false if self.shared.views_resets.load(Ordering::Acquire) > settle.resets => {
+                        return None;
+                    }
+                    false => self.refuse_uncached(device, block),
                 }
             }
-            Ok(Some(Err(why))) => {
-                // In the per-shape form a block named cached takes its cache with its pages
-                // copied where the host has them mapped, rather than a copy block whose textures
-                // would be no shape's (`surface_shapes`); runs that are not the surface's bytes
-                // in whole guest pages, or with no guest RAM to map, are refused still.
-                let copyable = !matches!(
-                    why,
-                    surface_pages::PagesRefusal::NoMemoryMap
-                        | surface_pages::PagesRefusal::PageSize
-                        | surface_pages::PagesRefusal::Unaligned
-                        | surface_pages::PagesRefusal::Length
-                );
-                if self.surface_caches.shaped()
-                    && cached
-                    && !private
-                    && copyable
-                    && let Some(status) =
-                        self.cache_copied(device, pages, runs, carried, &format!("{why:?}"))
-                {
-                    return Some(status);
-                }
-                self.uncache_surface(device, pages.block_offset);
+            Err(why) => {
+                self.uncache_surface(device, block);
                 log::warn!(
                     target: "reims_vgpu::graphics", kind:? = why;
-                    "the IOSurface block of {:#x} bytes at {:#x}: no view of its {:#x} bytes in \
-                     {} runs ({why:?}); the surface takes a copy block",
-                    pages.block_size, pages.block_offset, pages.length, runs.len()
+                    "the IOSurface block of {:#x} bytes at {block:#x}: its {:#x} bytes not named \
+                     by its {} runs ({why:?}); the surface takes a copy block",
+                    pages.block_size, pages.length, runs.len()
                 );
                 RGFX_STATUS_REFUSED
             }
-            Err(raise) => {
-                if self.surface_caches.shaped()
-                    && cached
-                    && !private
-                    && let Some(status) = self.cache_copied(
-                        device,
-                        pages,
-                        runs,
-                        carried,
-                        &format!("the platform raised at the buffer over its view: {raise:?}"),
-                    )
-                {
-                    return Some(status);
-                }
-                self.uncache_surface(device, pages.block_offset);
-                log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = raise;
-                    "the IOSurface block of {:#x} bytes at {:#x}: the platform raised at the \
-                     buffer over its view ({raise:?}); the surface takes a copy block",
-                    pages.block_size, pages.block_offset
-                );
-                RGFX_STATUS_REFUSED
-            }
-        };
-        Some(status)
+        })
     }
 
     /// [`Self::carry_out_surface_pages`] of a deferred block ([`RGFX_SURFACE_PAGES_DEFERRED`]) or
     /// of its pages ([`RGFX_SURFACE_PAGES_ATTACH`]), each marked [`RGFX_SURFACE_PAGES_CACHED`] too
     /// ([`surface_cache`]):
-    /// - a deferred block, with no runs, gets a device cache of zeros and no view, any view it had
+    /// - a deferred block, with no runs, gets a device cache of zeros and no pages, any it had
     ///   going, made and its surface's first plane placed as the `layout` the message carries
     ///   gives it ([`carried_layout`]): [`RGFX_STATUS_OK`], else [`RGFX_STATUS_REFUSED`] with no
-    ///   cache and no view, where the deferred caches' budget has no room or the platform made
+    ///   cache and no pages, where the deferred caches' budget has no room or the platform made
     ///   none, and the kext then names the block's pages as any block's;
     /// - its pages, found by the block whatever context sends them (the maker's may have closed),
-    ///   get a view, which the cache takes, keeping its bytes: [`RGFX_STATUS_OK`]. Where the host
-    ///   makes no view of them, or no buffer over it, the cache takes them copied, through the
-    ///   host's mapping of the guest's RAM ([`surface_cache`]'s module doc): [`RGFX_STATUS_OK`]
-    ///   too. [`RGFX_STATUS_REFUSED`], with the cache as it was and its pages not named, only
+    ///   are taken by the cache, which keeps its bytes: [`RGFX_STATUS_OK`].
+    ///   [`RGFX_STATUS_REFUSED`], with the cache as it was and its pages not named, only
     ///   where the runs are not the surface's bytes of guest RAM the host maps;
     ///   [`RGFX_STATUS_INVALID_ARGUMENT`] for a block with no deferred cache whose pages are not
-    ///   named, with no view made.
+    ///   named.
     ///
     /// A deferral may carry its surface's resident pages, where the device offers
     /// `SURFACE_DEFERRED_CARRY`: its runs are the surface's bytes in order, those of pages that
@@ -3229,76 +3140,26 @@ impl<P: Platform> GraphicsDecoder<P> {
             );
             return Some(RGFX_STATUS_INVALID_ARGUMENT);
         }
-        let made = surface_pages::SurfaceViews::surface_pages(
-            views,
-            &self.platform,
-            device,
-            pages,
-            runs,
-            settle,
-            self.copies_by_runs(device),
-        );
-        // Runs that are not whole guest pages summing to the surface, or with no guest RAM to map,
-        // are refused; pages the host made no view of, or no buffer over, are copied instead.
-        let copyable = !matches!(
-            made,
-            Ok(Some(Err(surface_pages::PagesRefusal::NoMemoryMap
-                | surface_pages::PagesRefusal::PageSize
-                | surface_pages::PagesRefusal::Unaligned
-                | surface_pages::PagesRefusal::Length)))
-        );
-        let why = match made {
-            Ok(None) => return None,
-            Ok(Some(Ok(()))) => {
+        let made =
+            surface_pages::SurfaceViews::surface_pages(views, &self.platform, pages, runs, settle);
+        let why = match made? {
+            Ok(()) => {
                 let (named, host_pages) = {
                     let views = views.lock();
-                    let named = match (views.view(block), views.by_runs(block)) {
-                        (Some(view), _) => Some(surface_cache::Named::View(view)),
-                        (None, Some((runs, unmade))) => {
-                            Some(surface_cache::Named::Runs(runs, unmade))
-                        }
-                        (None, None) => None,
-                    };
-                    (named, views.host_runs(runs))
+                    (views.by_runs(block), views.host_runs(runs))
                 };
                 let attached = match named {
-                    Some(named) => self.surface_caches.attach(device, block, named, host_pages),
-                    None => Ok(Some(false)),
+                    Some(named) => self.surface_caches.attach(block, named, host_pages),
+                    None => Some(false),
                 };
                 match attached {
-                    Ok(Some(true)) => return Some(RGFX_STATUS_OK),
-                    Ok(Some(false)) => {
-                        "no buffer over its view, or a view shorter than the cache".into()
-                    }
-                    Ok(None) => return Some(RGFX_STATUS_INVALID_ARGUMENT),
-                    Err(raise) => {
-                        format!("the platform raised at the buffer over its view ({raise:?})")
-                    }
+                    Some(true) => return Some(RGFX_STATUS_OK),
+                    Some(false) => "pages fewer than the cache's bytes".into(),
+                    None => return Some(RGFX_STATUS_INVALID_ARGUMENT),
                 }
             }
-            Ok(Some(Err(why))) => format!("no view of its pages ({why:?})"),
-            Err(raise) => format!("the platform raised at its view ({raise:?})"),
+            Err(why) => format!("{why:?}"),
         };
-        if copyable {
-            let (copied, host_pages) = {
-                let views = views.lock();
-                (views.host_pages_in_order(runs), views.host_runs(runs))
-            };
-            let taken = copied.map(|c| self.surface_caches.attach_copied(block, &c, host_pages));
-            match taken {
-                Some(Some(true)) => {
-                    log::warn!(
-                        target: "reims_vgpu::graphics", kind:% = why;
-                        "the IOSurface block at {block:#x}: its deferred device cache took its {} \
-                         runs copied, the host's CPU moving its bytes: {why}",
-                        runs.len()
-                    );
-                    return Some(RGFX_STATUS_OK);
-                }
-                Some(None) => return Some(RGFX_STATUS_INVALID_ARGUMENT),
-                Some(Some(false)) | None => {}
-            }
-        }
         log::warn!(
             target: "reims_vgpu::graphics", kind:% = why;
             "the IOSurface block at {block:#x}: its deferred device cache took none of its {} \
@@ -3363,94 +3224,38 @@ impl<P: Platform> GraphicsDecoder<P> {
         ))
     }
 
-    /// Gives the block at `block`, whose view of `runs` was just made, or which is named by its
-    /// runs, a device cache where the kext marked it `cached` ([`surface_cache`]); else the block
-    /// keeps its view alone, and its buffers lie over the pages. A block named by its runs that gets no cache takes its view now.
-    /// The cache is laid out as `layout`, what its message's layout gave ([`carried_layout`]).
+    /// Gives the block at `block`, just named by `runs`, its device cache ([`surface_cache`]), laid
+    /// out as `layout`, what its message's layout gave ([`carried_layout`]). One the platform
+    /// makes none for is left with none, for the caller's refusal.
     fn cache_surface(
         &self,
         device: &P::Device,
         block: u64,
         runs: &[RgfxPageRun],
-        cached: bool,
         layout: Option<Vec<PagesPlane>>,
     ) {
-        if !cached {
-            self.uncache_surface(device, block);
-            return;
-        }
-        let (view, by_runs, pages) = {
+        let (named, pages) = {
             let views = self.shared.surface_views.lock();
-            (
-                views.view(block),
-                views.by_runs(block),
-                views.host_runs(runs),
-            )
+            (views.by_runs(block), views.host_runs(runs))
         };
+        let Some(named) = named else {
+            return;
+        };
+        let length = named.1.length();
         // The CPU's generation the kext wrote into the block's header as it cached the block, or
         // since, which the cache's first fill is of.
         let generation = surface_cache::cpu_generation(&self.shared.region, block).unwrap_or(0);
-        let (made, length) = match (view, by_runs) {
-            (Some(view), _) => (
-                (self.surface_caches).make(device, block, &view, pages, generation, layout),
-                view.length(),
-            ),
-            (None, Some((runs, unmade))) => {
-                let length = unmade.length();
-                let made = self.surface_caches.make_by_runs(
-                    device,
-                    block,
-                    runs,
-                    Arc::clone(&unmade),
-                    pages,
-                    generation,
-                    layout,
-                );
-                if !matches!(made, Ok(true)) {
-                    self.view_by_runs(device, block, &unmade);
-                }
-                (made, length)
-            }
-            (None, None) => return,
-        };
-        match made {
+        match (self.surface_caches).make(device, block, named, pages, generation, layout) {
             Ok(true) => {}
             Ok(false) => log::warn!(
                 target: "reims_vgpu::graphics",
-                "the IOSurface block at {block:#x}: no device cache of its {length:#x} bytes \
-                 (none made, or past the caches' budget); its buffers lie over its pages"
+                "the IOSurface block at {block:#x}: the platform made no device cache of its \
+                 {length:#x} bytes"
             ),
             Err(raise) => log::warn!(
                 target: "reims_vgpu::graphics", kind:% = raise;
                 "the IOSurface block at {block:#x}: the platform raised at its device cache \
-                 ({raise:?}); its buffers lie over its pages"
-            ),
-        }
-    }
-
-    /// The block at `block`, named by its runs and given no device cache, takes the view
-    /// `unmade` makes, which its buffers then lie over; one not made leaves the block with
-    /// none, and its buffers are refused.
-    fn view_by_runs(&self, device: &P::Device, block: u64, unmade: &surface_pages::Unmade<P>) {
-        match unmade.make(device) {
-            Ok(Ok((view, import))) => {
-                self.shared.surface_views.lock().viewed(block, view);
-                // The view's buffers hold it; the import's buffer goes on the views' let-go
-                // worker, where it may be the last hold of the import (none where the caches'
-                // copies are staged).
-                if let Some(import) = import {
-                    (self.shared.views_let_go).drop_later_unbounded(block, block, import);
-                }
-            }
-            Ok(Err(why)) => log::warn!(
-                target: "reims_vgpu::graphics", kind:? = why;
-                "the IOSurface block at {block:#x}: no device cache, and no view of its pages \
-                 ({why:?}); its buffers are refused"
-            ),
-            Err(raise) => log::warn!(
-                target: "reims_vgpu::graphics", kind:% = raise;
-                "the IOSurface block at {block:#x}: no device cache, and the platform raised at \
-                 the buffer over its view ({raise:?}); its buffers are refused"
+                 ({raise:?})"
             ),
         }
     }
@@ -5838,8 +5643,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 };
                 let info = device.pixel_format_info(u64::from(m.desc.pixel_format));
                 let row_bytes = video::row_bytes(&info, m.desc.width, m.bytes_per_row);
-                // In the per-shape form a texture over a cache is a view of its shape's image
-                // (`surface_shapes`).
+                // A texture over a cache is a view of its shape's image (`surface_shapes`).
                 let shaped = self.shaped_surface_texture(
                     device,
                     &m,
@@ -5847,65 +5651,14 @@ impl<P: Platform> GraphicsDecoder<P> {
                     &info,
                     alpha.is_some(),
                 )?;
-                // Over a device cache laid out at the GPU's pitch the texture lies at the same
-                // byte of the same row of its plane in the cache, its rows at the cache's pitch
-                // (`surface_cache::Repitched`); one past its plane's texels there lies over the
-                // block's wide home, at the surface's own place (`surface_cache`, "Wider than
-                // the plane").
-                let laid_out = self.entry(m.buffer_obj_id).and_then(|e| e.laid_out.clone());
-                let laid = laid_out.as_deref().map(|laid| {
-                    let rows = video::texel_rows(&info, m.desc.height);
-                    laid_plane(laid, plane, row_bytes, rows)
-                });
-                let wide = match (laid, span) {
-                    (Some(None), Some((block, _))) => {
-                        let Some(home) = self.surface_caches.wide_home(device, block)? else {
-                            log::warn!(
-                                target: "reims_vgpu::graphics",
-                                "the texture {:#x} over plane {} of the IOSurface {} passes its \
-                                 plane's texels in its device cache laid out at the GPU's pitch, \
-                                 and no wide home was made for it",
-                                m.obj_id, m.plane, m.iosurface_id
-                            );
-                            return Err(DecodeError::Refused.into());
-                        };
-                        Some(home)
-                    }
-                    _ => None,
-                };
-                let laid_use = match (laid, span) {
-                    (Some(_), Some((block, _))) => Some(LaidUse {
-                        block,
-                        wide: wide.is_some(),
-                        writes: m.desc.usage == 0
-                            || u64::from(m.desc.usage) & TEXTURE_USAGE_WRITES != 0,
-                    }),
-                    _ => None,
-                };
-                let plane = match laid {
-                    Some(Some(laid)) => laid,
-                    _ => plane,
-                };
-                // Over a home over the pages the texture is Shared, as the buffer over them is.
-                let descriptor = match &wide {
-                    Some((_, true)) => {
-                        desc.resource_options =
-                            Some(desc.resource_options.unwrap_or(0) & !surface_cache::STORAGE_MASK);
-                        self.platform.texture_descriptor(&desc)
-                    }
-                    _ => descriptor,
-                };
                 let at = (plane.offset, plane.bytes_per_row);
                 let (made, shape) = match shaped {
                     Some((texture, shape)) => (Some(texture), Some(shape)),
                     None => {
-                        if wide.is_none() {
-                            self.texture_over_cache(device, m.buffer_obj_id)?;
-                        }
-                        let Some(ObjHandle::Buffer(cache)) = self.named(m.buffer_obj_id) else {
+                        self.texture_over_cache(device, m.buffer_obj_id)?;
+                        let Some(ObjHandle::Buffer(buffer)) = self.named(m.buffer_obj_id) else {
                             return Err(DecodeError::BadReference.into());
                         };
-                        let buffer = wide.as_ref().map_or(cache, |(home, _)| home);
                         let made = buffer.new_texture_over_surface_plane(
                             OnFault::Return,
                             &descriptor,
@@ -5923,12 +5676,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                                 surface: Some((m.iosurface_id, m.plane, facts)),
                             });
                         }
-                        // Over a cache in the default form, the shape the per-shape form would
-                        // make, for its counts alone (`surface_shapes`).
-                        let shadow = made.as_ref().filter(|_| alpha.is_none()).and_then(|_| {
-                            self.shadow_surface_shape(&m, span.map(|(at, _)| at), &info)
-                        });
-                        (made, shadow)
+                        (made, None)
                     }
                 };
                 match made {
@@ -5941,14 +5689,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                         // An id made again names only its new texture's surface.
                         self.forget_surface_texture(m.obj_id);
                         let mut entry = Entry::of(ObjHandle::Texture(texture)).over(span);
-                        // A texture over a wide home lies in no place of the buffer a video op
-                        // writes a picture through; one over the pages' view is let go of as a
-                        // buffer over it is, on the surface worker.
-                        entry.place = wide.is_none().then(|| video::PlanePlace {
+                        entry.place = Some(video::PlanePlace {
                             buffer_obj_id: m.buffer_obj_id,
                             offset: at.0,
                             bytes_per_row: at.1,
-                            in_surface: (m.offset, m.bytes_per_row),
                             row_bytes,
                             width: u64::from(m.desc.width),
                             height: u64::from(m.desc.height),
@@ -5959,8 +5703,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                                 m.desc.height,
                             ),
                         });
-                        // One that is no view of a shape's image lies over the buffer, or the
-                        // wide home its writes are copied into the buffer from.
+                        // One that is no view of a shape's image lies over the buffer.
                         entry.over_cache = shape.is_none() && self.over_cache_of(m.buffer_obj_id);
                         entry.unshaped = self.unshaped_hold(
                             entry.over_cache,
@@ -5977,9 +5720,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                                 );
                             }
                         }
-                        entry.laid_use = laid_use;
                         entry.shape = shape;
-                        entry.over_view = matches!(wide, Some((_, true)));
                         // A present shows the texture over plane 0: the display's view of it
                         // lives with its entry (`ShownView`).
                         entry.shown_view = (m.plane == 0).then(Arc::default);
@@ -6444,10 +6185,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.entry(obj_id).is_some_and(|e| e.over_cache)
     }
 
-    /// In the per-shape form, the hold on its cache of a texture `desc` describes made over a
+    /// The hold on its cache of a texture `desc` describes made over a
     /// device cache's buffer itself (`over_cache`, the buffer's `span`), covering the `length`
     /// bytes of the buffer at `offset` ([`surface_cache::Unshaped`]): while it lives, the buffer is
-    /// kept as current as the shapes. `None` for any other texture, and in the default form.
+    /// kept as current as the shapes. `None` for any other texture.
     fn unshaped_hold(
         &self,
         over_cache: bool,
@@ -8170,10 +7911,9 @@ macro_rules! resolvers {
 }
 
 impl<P: Platform> GraphicsDecoder<P> {
-    /// The texture `id` names; an exec fault when `id` is 0 or names no texture. A texture over
-    /// a plane of a laid-out device cache, or over its wide home, is noted among the uses of the
-    /// encoder being walked ([`Self::note_laid`]), and a view of a shape's image that the use
-    /// may write among the shapes the walk saw written ([`Self::note_shape`]).
+    /// The texture `id` names; an exec fault when `id` is 0 or names no texture. A view
+    /// of a shape's image that the use may write is noted among the shapes the walk saw written
+    /// ([`Self::note_shape`]).
     pub(crate) fn require_texture(&self, id: u64) -> RaiseResult<&P::Texture> {
         let (entry, texture) = self.texture_entry(id)?;
         if let Some(used) = &entry.shape {
@@ -8192,9 +7932,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                     ..
                 },
             ) => {
-                if let Some(used) = entry.laid_use {
-                    self.note_laid(used, false);
-                }
                 self.note_over_cache(entry);
                 self.note_unshaped(entry, false);
                 Ok((entry, h))
@@ -8292,7 +8029,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         Some(pipeline.texture_slot_writes(function, index))
     }
 
-    /// In the per-shape form, the use `used` of a view of a shape's image (`None` for any other
+    /// The use `used` of a view of a shape's image (`None` for any other
     /// texture, or nil) is bound at slot `index` of `stage`'s textures in the encoder being
     /// walked, in place of what the slot held. A shader writes a texture where the slot's access
     /// in its function's interface is write or read-write, not where it is read or sample, so
@@ -8325,9 +8062,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         let Some(used) = used.filter(|u| u.writes) else {
             return;
         };
-        if !self.surface_caches.shaped() {
-            return;
-        }
         match self.slot_access((stage, index)) {
             Some(Some(false)) | None => {
                 (self.slot_shapes.borrow_mut()).push((stage, index, used.clone_ref()));
@@ -8350,14 +8084,11 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// The texture `id` names is a blit's destination or a render pass's attachment: noted as
-    /// written, whatever its usage ([`Self::note_laid`], [`Self::note_shape`]). Nothing for 0.
+    /// written, whatever its usage ([`Self::note_shape`]). Nothing for 0.
     pub(crate) fn texture_written(&self, id: u64) {
         let Some(entry) = self.entry(id) else {
             return;
         };
-        if let Some(used) = entry.laid_use {
-            self.note_laid(used, true);
-        }
         if let Some(used) = &entry.shape {
             self.note_shape(used, true);
         }
@@ -8519,19 +8250,18 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
     }
 
-    /// In the per-shape form, notes the use `used` of a view of a shape's image by the encoder
+    /// Notes the use `used` of a view of a shape's image by the encoder
     /// being walked where it may write the shape: `written` (a blit's destination, a render
     /// pass's attachment, a slot a pipeline bound with it may write) or, outside a blit encoder,
     /// where the texture's usage lets a shader write it and nothing says more, counted
     /// ([`ShapeCounts::usage_writes`]). The shape is held, once, until the command buffer's
     /// finish marks it dirty ([`surface_cache::Caches::finish`]), and noted among the encoder's,
-    /// last ([`Self::reconcile_shapes`]). In the default form the use's shape is the shadow's,
-    /// which holds no image: nothing is noted.
+    /// last ([`Self::reconcile_shapes`]).
     ///
     /// [`ShapeCounts::usage_writes`]: surface_cache::shapes::ShapeCounts::usage_writes
     fn note_shape(&self, used: &surface_cache::shapes::ShapeUse, written: bool) {
         self.note_named(used);
-        if !(written || (used.writes && !self.laid_blit.get())) || !self.surface_caches.shaped() {
+        if !(written || (used.writes && !self.in_blit.get())) {
             return;
         }
         if !written {
@@ -8554,7 +8284,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
     }
 
-    /// In the per-shape form, notes the use of a texture over a device cache's buffer itself,
+    /// Notes the use of a texture over a device cache's buffer itself,
     /// `entry` ([`Entry::unshaped`]), by the encoder being walked where it may write the buffer:
     /// `written` (a blit's destination, a render pass's attachment) or, outside a blit encoder,
     /// where the texture's usage lets a shader write it. Its bytes are noted once, for the
@@ -8563,13 +8293,13 @@ impl<P: Platform> GraphicsDecoder<P> {
         let Some(u) = &entry.unshaped else {
             return;
         };
-        if !(written || (u.writes && !self.laid_blit.get())) {
+        if !(written || (u.writes && !self.in_blit.get())) {
             return;
         }
         // A blit into RGB10A8_2P_XR10 copies only the colour words. A render pass
         // writes both planes (read from code, `surface_shapes`' module doc). Shapes
         // between them must see no write.
-        let alpha = u.alpha.as_ref().filter(|_| !self.laid_blit.get());
+        let alpha = u.alpha.as_ref().filter(|_| !self.in_blit.get());
         let mut encoder = self.encoder_unshaped.borrow_mut();
         for span in std::iter::once(&u.span).chain(alpha) {
             let noted = (u.block, span.clone());
@@ -8579,32 +8309,14 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
     }
 
-    /// In the per-shape form, notes that the command buffer being walked named a view of the
+    /// Notes that the command buffer being walked named a view of the
     /// shape of `used`, once ([`Self::shapes_named`]).
     fn note_named(&self, used: &surface_cache::shapes::ShapeUse) {
-        if !self.surface_caches.shaped() {
-            return;
-        }
         let named = (used.block, used.reference.id());
         let mut noted = self.shapes_named.borrow_mut();
         if !noted.contains(&named) {
             noted.push(named);
         }
-    }
-
-    /// Notes the use `used` of a texture over a plane of a laid-out device cache or its wide home
-    /// by the encoder being walked, written where `written` (a blit's destination, a render
-    /// pass's attachment) or, outside a blit encoder, where its usage lets a shader write it: at
-    /// the encoder's end the side written is copied into the other ([`Self::reconcile_laid`]). A
-    /// blit's source is no write: counted as one, its stale side was copied over the other's
-    /// write (oracle_surftex `alias.narrow-clear.wide.fence` on RADV, its surface left without
-    /// the clear).
-    fn note_laid(&self, mut used: LaidUse, written: bool) {
-        if !self.surface_caches.any_home() {
-            return;
-        }
-        used.writes = written || (used.writes && !self.laid_blit.get());
-        self.laid_uses.borrow_mut().push(used);
     }
 }
 
@@ -8916,46 +8628,6 @@ fn surface_plane(
 /// `MTLTextureUsageShaderWrite`: a texture of it may be written by a shader wherever it is bound.
 /// A render pass writes its attachments alone, which it names ([`GraphicsDecoder::texture_written`]).
 const TEXTURE_USAGE_WRITES: u64 = 0x2;
-
-/// The plane `plane` of the texture `m` makes over a buffer of a device cache laid out at the
-/// GPU's pitch, `laid`: its first byte, and its chroma plane's where its facts name a second
-/// plane, at the same byte of the same row of the same plane of the cache, its rows at the
-/// cache's pitch ([`surface_cache::Repitched::place`]). `None` where the texture does not lie
-/// in its plane's texels there: its first byte, or its chroma plane's, in no plane's texels, or
-/// its texels, `row_bytes` by `rows` from its first, past its plane's. Such a texture lies over the
-/// block's wide home at the surface's own place instead (`surface_cache`, "Wider than the
-/// plane"), as all three Macs make it: an RG8 texture of 128-byte rows over a 64-wide L008
-/// surface of 128-byte rows (oracle_surftex `l008.fmt.rg8`), or one 128 texels wide over a BGRA
-/// surface of 512-byte rows (`bgrapad.128x64`).
-fn laid_plane(
-    laid: &surface_cache::Repitched,
-    plane: SurfacePlane,
-    row_bytes: u64,
-    rows: u64,
-) -> Option<SurfacePlane> {
-    let chroma = match (plane.facts).filter(|f| f.plane_count >= 2) {
-        Some(f) => Some(laid.place(f.chroma_offset, f.chroma_bytes_per_row)?),
-        None => None,
-    };
-    let placed = laid.place(plane.offset, plane.bytes_per_row)?;
-    if row_bytes > placed.room.0 || rows > placed.room.1 {
-        return None;
-    }
-    let facts = plane.facts.map(|f| match chroma {
-        Some(c) => SurfaceFacts {
-            chroma_offset: c.offset,
-            chroma_bytes_per_row: c.bytes_per_row,
-            ..f
-        },
-        None => f,
-    });
-    Some(SurfacePlane {
-        offset: placed.offset,
-        bytes_per_row: placed.bytes_per_row,
-        facts,
-        ..plane
-    })
-}
 
 /// An OSType as its four characters, quoted, where each is printable ASCII; else its value in hex.
 fn four_characters(code: u32) -> String {
@@ -9663,10 +9335,9 @@ mod tests {
     /// (`a_queue_create_makes_a_host_queue_of_the_guest_s_count_and_the_host_s_room`), whatever
     /// its tail's flags, `RGFX_QUEUE_UNSHARED` among them, stored under its id, and then its
     /// surface timeline and its device caches' end event, the first queue's followed by the
-    /// caches' transfer queue and its event, their read-back queue, the queue of their long
-    /// copies' later rounds and the read-back's end event, the caches' queues each of a count no
-    /// make reaches. A queue the platform makes nothing of is refused, and stores and makes
-    /// nothing more.
+    /// caches' transfer queue and its event and the queue of their long copies' later rounds, the
+    /// caches' queues each of a count no make reaches. A queue the platform makes nothing of is
+    /// refused, and stores and makes nothing more.
     #[test]
     fn a_queue_create_makes_its_queue_and_its_events() {
         use reims_vgpu_graphics::wire::{RGFX_QUEUE_QUIET_SCHEDULED, RGFX_QUEUE_UNSHARED};
@@ -9693,13 +9364,7 @@ mod tests {
         // A made queue's calls: the queue, its surface timeline and its end event, both shared.
         let made = vec![COUNTED_QUEUE, "newSharedEvent", "newSharedEvent"];
         let mut first = made.clone();
-        first.extend([
-            COUNTED_QUEUE,
-            "newEvent",
-            COUNTED_QUEUE,
-            COUNTED_QUEUE,
-            "newSharedEvent",
-        ]);
+        first.extend([COUNTED_QUEUE, "newEvent", COUNTED_QUEUE]);
         assert_eq!(decode(&mut dec, &create(1, None)), (Ok(()), first));
         for (obj_id, flags) in [
             (2, 0),
@@ -10495,12 +10160,12 @@ mod tests {
         assert_eq!(log.calls_to("newEvent").len(), 2);
         assert_eq!(log.calls_to("newFence").len(), 1);
         // The guest's shared event, the queue's surface timeline, and its device caches' end
-        // event and their read-back queue's, made with the queue.
-        assert_eq!(log.calls_to("newSharedEvent").len(), 4);
-        // The guest's queue, and the caches' transfer, read-back and rounds' queues, made with it,
-        // each of its count.
+        // event, made with the queue.
+        assert_eq!(log.calls_to("newSharedEvent").len(), 3);
+        // The guest's queue, and the caches' transfer and rounds' queues, made with it, each of its
+        // count.
         let counted = reims_vgpu_vulkan::core::testkit::impls::device::COUNTED_QUEUE;
-        assert_eq!(log.calls_to(counted).len(), 4);
+        assert_eq!(log.calls_to(counted).len(), 3);
         assert_eq!(log.calls_to("newCommandQueue").len(), 0);
         assert_eq!(log.calls_to("newLibraryWithData:error:").len(), 1);
         assert_eq!(log.calls_to("newSamplerStateWithDescriptor:").len(), 1);
@@ -13822,16 +13487,6 @@ lacks {part}"
     const SHARED_BLOCK: u64 = 0x4000;
     const COMPOSITE_SIZE: u64 = 8;
 
-    /// Where the shared surface's bytes lie ([`shared_surface_composites`]): in a block of the
-    /// region both contexts hold, the bundle's copy of the surface; or in guest RAM, the surface's
-    /// own pages, which a block both hold names (`SURFACE_PAGES`) and each lies over
-    /// (`BUFFER_OVER_SURFACE_PAGES`).
-    #[derive(Clone, Copy, Debug)]
-    enum SharedPath {
-        Copy,
-        InPlace,
-    }
-
     /// Context `context`'s object `n`.
     const fn object_of(context: u64, n: u64) -> u64 {
         (context << RGFX_CONTEXT_OBJ_ID_SHIFT) | n
@@ -14143,34 +13798,27 @@ lacks {part}"
 
     /// A surface drawn on one context's queue and composited on another's, as an app's layer or
     /// WindowServer's own capture is drawn and then read as a backdrop, through the decoder on
-    /// `P`, of `format` over a surface of `ostype`, its bytes where `path` lays them: each context
-    /// has its own buffer over them (`BUFFER_OVER_HOST_MEMORY` over the copy's block, or
-    /// `BUFFER_OVER_SURFACE_PAGES` over the block that names its pages) and its own texture over
-    /// the buffer (`TEXTURE_FROM_IOSURFACE`), the first's a render target. At each step the
+    /// `P`, of `format` over a surface of `ostype`, its bytes in a block of the region both
+    /// contexts hold, the bundle's copy of the surface: each context has its own buffer over them
+    /// (`BUFFER_OVER_HOST_MEMORY`) and its own texture over the buffer (`TEXTURE_FROM_IOSURFACE`),
+    /// the first's a render target. At each step the
     /// surface takes new contents (the guest's CPU writes its bytes, or the first context draws
     /// it and its command buffer completes), and then the second context's command buffer
     /// composites it: a linear, minified read of the whole surface, clamped at its edges, over a
     /// target cleared to another colour, the target's border left uncovered. The same composite
     /// of a texture over a block the CPU wrote with what the surface should hold, made fresh for
-    /// the step, is the reference. In place, the surface's pages are whole host pages, and the
-    /// bytes past its own must stay as they were. `Err` says the first difference.
+    /// the step, is the reference. `Err` says the first difference.
     fn shared_surface_composites<P: crate::platform::ApiPlatform>(
         format: u32,
         ostype: &[u8; 4],
-        path: SharedPath,
     ) -> Result<(), String> {
         use std::sync::mpsc;
         use std::time::Duration;
 
         use reims_vgpu_graphics::wire::{
-            RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, RGFX_CMD_SURFACE_PAGES,
-            RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN, RGFX_STATUS_OK,
-            RgfxBufferOverSurfacePages, RgfxPageRun, RgfxSurfaceFacts, RgfxSurfacePages,
+            RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN, RgfxSurfaceFacts,
         };
-        use reims_vgpu_vulkan::core::memory::map::MemoryMap as CoreMemoryMap;
         use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
-
-        use super::surface_pages::guest_ram::{RAM, guest_ram};
 
         const STEPS: usize = 4;
         let blocks = RGFX_CONTEXT_ALLOCATIONS_OFFSET;
@@ -14182,9 +13830,6 @@ lacks {part}"
         let region = Arc::new(crate::platform::test_region(&*platform, size as usize));
         let device = platform.metal_device(None).unwrap();
         crate::graphics::reserve_guest_texture_ids(platform.as_ref(), &device, true);
-        // The guest's RAM, where the surface lies in place: mapped until it and the last lease on
-        // it, which the decoder, its views and the platform's imports hold, have gone.
-        let mut ram = None;
         let mut dec = GraphicsDecoder::<P>::new(Arc::clone(&platform), Arc::clone(&region));
         let (tx, completed) = mpsc::channel();
         let tx = reims_vgpu_vulkan::core::sync::Mutex::new(tx);
@@ -14202,31 +13847,10 @@ lacks {part}"
         for k in 0..STEPS as u64 {
             region.grant(compositor as u32, block_at(1 + k), SHARED_BLOCK);
         }
-        // Where the surface's bytes lie: in the shared block, a copy; or in guest RAM, which the
-        // shared block names, in place: three host pages into the RAM, the surface's whole pages,
-        // the bytes past its own a sentinel no step may change.
-        let page = platform.vm().page_size().max(4096);
-        let own = SHARED_ROW * SHARED_SIZE.1;
-        let length = own.next_multiple_of(page);
-        // Every byte of the RAM is this until written.
-        const SENTINEL: u8 = 0x5a;
-        let surface: *mut u8 = match path {
-            // SAFETY: the shared block's bytes, in the region, which outlives every use here.
-            SharedPath::Copy => unsafe { region.base().add(block_at(0) as usize) },
-            SharedPath::InPlace => {
-                let r = ram.insert(guest_ram(16 * page, true));
-                let lease = r.lease(platform.guest_memory(&r.map));
-                let core = CoreMemoryMap::new(Arc::clone(&platform), &r.map.to_core())
-                    .expect("a memory map");
-                dec.set_guest_memory(core, lease);
-                if !dec.surface_pages_available() {
-                    return Err(format!("no views of guest RAM on a host page of {page:#x}"));
-                }
-                // SAFETY: three pages into the RAM's `16 * page` bytes, which `ram` keeps mapped.
-                unsafe { r.at.add((3 * page) as usize) }
-            }
-        };
-        // SAFETY: `length` bytes at `surface`, which no command uses yet.
+        // The surface's bytes, in the shared block.
+        // SAFETY: the shared block's bytes, in the region, which outlives every use here.
+        let surface: *mut u8 = unsafe { region.base().add(block_at(0) as usize) };
+        // SAFETY: the surface's bytes at `surface`, which no command uses yet.
         let write_surface = |bytes: &[u8]| unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), surface, bytes.len())
         };
@@ -14234,28 +13858,6 @@ lacks {part}"
         let read_surface =
             |n: u64| unsafe { std::slice::from_raw_parts(surface, n as usize).to_vec() };
         write_surface(&shared_bytes(format, 0));
-        if let SharedPath::InPlace = path {
-            let blocks = RgfxSurfacePages {
-                header: RgfxMsgHeader::of(RGFX_CMD_SURFACE_PAGES, 0, 0),
-                context: compositor as u32,
-                run_count: 1,
-                block_offset: block_at(0),
-                block_size: SHARED_BLOCK,
-                runs_offset: block_at(0) + SHARED_BLOCK / 2,
-                length,
-            };
-            let runs = [RgfxPageRun {
-                address: RAM + 3 * page,
-                length,
-            }];
-            dec.set_context(None);
-            let answer = dec.surface_pages(&device, &blocks, &runs, 0);
-            if answer != RGFX_STATUS_OK {
-                return Err(format!(
-                    "the surface's pages in place were answered {answer}"
-                ));
-            }
-        }
 
         let decode = |dec: &mut GraphicsDecoder<P>, context: u64, message: &[u8]| {
             dec.set_context(Some(context as u32));
@@ -14329,27 +13931,8 @@ lacks {part}"
                 ..RgfxQueueCreate::default()
             };
             decode(&mut dec, context, queue.as_bytes());
-            match path {
-                SharedPath::Copy => {
-                    let buffer = over_block(object_of(context, 10), block_at(0));
-                    decode(&mut dec, context, buffer.as_bytes());
-                }
-                SharedPath::InPlace => {
-                    let buffer = RgfxBufferOverSurfacePages {
-                        header: RgfxMsgHeader::of(
-                            RGFX_CMD_BUFFER_OVER_SURFACE_PAGES,
-                            size_of::<RgfxBufferOverSurfacePages>(),
-                            0,
-                        ),
-                        obj_id: object_of(context, 10),
-                        block_offset: block_at(0),
-                        block_size: SHARED_BLOCK,
-                        length,
-                        ..RgfxBufferOverSurfacePages::default()
-                    };
-                    decode(&mut dec, context, buffer.as_bytes());
-                }
-            }
+            let buffer = over_block(object_of(context, 10), block_at(0));
+            decode(&mut dec, context, buffer.as_bytes());
             let usage = if context == drawer { target } else { sampled };
             decode(
                 &mut dec,
@@ -14578,32 +14161,7 @@ lacks {part}"
                 ));
             }
         }
-        // In place, nothing wrote past the surface's own bytes in its last page.
-        if ram.is_some() {
-            let tail = read_surface(length);
-            if let Some(at) = tail[own as usize..].iter().position(|&b| b != SENTINEL) {
-                return Err(format!(
-                    "the byte {:#x} past the surface's own {own:#x} in its page is {:#04x}",
-                    own as usize + at,
-                    tail[own as usize + at]
-                ));
-            }
-        }
         Ok(())
-    }
-
-    /// [`shared_surface_composites`] on the Vulkan platform by `path`, of BGRA8 and of RGBA16F:
-    /// every difference.
-    fn shared_cases(path: SharedPath) {
-        let mut failed = Vec::new();
-        for &(format, ostype, _) in &PIN_CASES {
-            let done =
-                shared_surface_composites::<reims_vgpu_vulkan::RtPlatform>(format, ostype, path);
-            if let Err(e) = done {
-                failed.push(format!("{path:?} {format}: {e}"));
-            }
-        }
-        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 
     /// On the Vulkan platform, a surface's copy that one context draws and another composites
@@ -14612,16 +14170,14 @@ lacks {part}"
     /// another colour with its edge rows and columns clamped into the corners
     #[test]
     fn on_vulkan_another_context_composites_a_surface_copy_as_it_was_drawn() {
-        shared_cases(SharedPath::Copy);
-    }
-
-    /// On the Vulkan platform, a surface in place, its own pages of guest RAM, that one context
-    /// draws and another composites reads in the second as the first drew it, and as the guest's
-    /// CPU wrote its pages, as the copy does; and nothing lands past the surface's own bytes in its
-    /// last page
-    #[test]
-    fn on_vulkan_another_context_composites_a_surface_in_place_as_it_was_drawn() {
-        shared_cases(SharedPath::InPlace);
+        let mut failed = Vec::new();
+        for &(format, ostype, _) in &PIN_CASES {
+            let done = shared_surface_composites::<reims_vgpu_vulkan::RtPlatform>(format, ostype);
+            if let Err(e) = done {
+                failed.push(format!("{format}: {e}"));
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 
     /// WindowServer's mipmapped tiled texture under the x86 Macs' feature profile (macOS 26): 54

@@ -219,7 +219,7 @@
 //! A `DOORBELL` write of ring 0 through [`Device::mmio_write_taking`] answers ring 0's next
 //! message on the writing thread where it is a `SURFACE_DOWNLOAD` the host has carried out
 //! already ([`Host::surface_downloaded`]: a CPU lock of a surface whose pages hold its device
-//! cache, a decoder's output whose early copy has landed, or a cache nothing wrote), and the
+//! cache, as where nothing wrote it since its last copy out landed), and the
 //! control thread sleeps with every answer of what it took posted: the doorbell's thread takes
 //! the download, posts its `COMPLETE` and raises the control vector, so the lock's answer no
 //! longer waits for the control thread's wake. In every other case, and where any lock it tries

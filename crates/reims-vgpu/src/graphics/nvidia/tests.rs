@@ -176,8 +176,7 @@ fn the_rt_platforms_caps_name_what_nvdec_decodes_and_nvenc_encodes() {
 
         let video = (crate::graphics::rt_graphics_video(&device, Arc::clone(&runtime)))
             .expect("the rt platform's video on the NVIDIA GPU");
-        let shapes = <RtPlatform as crate::platform::ApiPlatform>::SURFACE_SHAPES;
-        let caps = super::super::video_caps(0, shapes, &*video);
+        let caps = super::super::video_caps(&*video);
         assert_ne!(caps.flags & RGFX_VIDEO_CAPS_OUTPUT_CACHED, 0);
         assert!(video.imports_device_caches(), "CUDA imports no rt export");
         let named = &caps.codecs[..usize::try_from(caps.codec_count).expect("a count")];

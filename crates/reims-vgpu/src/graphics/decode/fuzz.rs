@@ -482,7 +482,11 @@ fn setup_over(
     };
     pages(ONE_RUN, &[(0, 8)], RGFX_SURFACE_PAGES_PRIVATE);
     pages(TWO_RUNS, &[(8, 2), (11, 2)], RGFX_SURFACE_PAGES_PRIVATE);
-    pages(SURFACE, &[(14, SURFACE_BUFFER_PAGES)], 0);
+    pages(
+        SURFACE,
+        &[(14, SURFACE_BUFFER_PAGES)],
+        RGFX_SURFACE_PAGES_CACHED,
+    );
     let mut made = |bytes: &[u8]| {
         let kind = u32::from_le_bytes(bytes[..4].try_into().unwrap());
         assert_eq!(dec.decode(&device, bytes).unwrap(), Ok(()), "{kind:#x}");

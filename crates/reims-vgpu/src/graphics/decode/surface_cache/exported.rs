@@ -545,11 +545,11 @@ pub(super) fn planes_filled<P: Platform>(surface: &CacheSurface<P>) {
 
 impl<P: Platform> Caches<P> {
     /// Whether the block at `block`'s cache was made for the host's video with the two planes a
-    /// surface of it has, in the per-shape form: a decode into it that is given no surface lands
+    /// surface of it has: a decode into it that is given no surface lands
     /// in the buffer.
     pub(crate) fn made_for_video(&self, block: u64) -> bool {
         let state = self.state.lock();
-        state.shaped && (state.by_block.get(&block)).is_some_and(|c| c.surface.video.is_some())
+        (state.by_block.get(&block)).is_some_and(|c| c.surface.video.is_some())
     }
 }
 
@@ -816,7 +816,7 @@ impl<P: Platform> Caches<P> {
     /// shape of `key`'s extent, made with its surface where the cache asks it now
     /// ([`Self::plane_shape`]), where its image takes every use `usage` declares: a reference to
     /// it and its image. `None` otherwise, for the caller to take the storage shape of `key` as
-    /// before: in the default form, where the cache holds the storage shape of `key`'s extent,
+    /// before: where the cache holds the storage shape of `key`'s extent,
     /// which serves every texture of it, where the plane image lacks `ShaderWrite` (such as
     /// Windows Direct3D 11 drawn planes), and where `key`'s extent is no plane's whole.
     pub(crate) fn writable_plane(
@@ -1474,7 +1474,7 @@ mod drawn_tests {
         assert!(drawn.owes_zeros(), "the textures owe zeros");
         drop(caches.drawn_targets(BLOCK).expect("the decode's targets"));
         caches.decoded(Some(&r.device), BLOCK, true).unwrap();
-        (caches.finish(&r.device, 7, None, &cb, uses.unwrap(), || cb.commit(ON))).unwrap();
+        (caches.finish(&r.device, 7, &cb, uses.unwrap(), || cb.commit(ON))).unwrap();
         assert_eq!(fills_since(&r, mark), 0, "nothing filled");
         assert!(drawn.owes_zeros(), "the picture's draw writes them");
     }
@@ -1589,7 +1589,7 @@ mod drawn_tests {
                 told.set(Some(memory.times()));
                 cb.commit(ON)
             };
-            (caches.finish(&r.device, 7, None, &cb, uses.unwrap(), commit)).unwrap();
+            (caches.finish(&r.device, 7, &cb, uses.unwrap(), commit)).unwrap();
             assert!(!drawn.owes_zeros(), "{answer:?}: owed after the finish");
             let cleared = usize::from(answer.is_none());
             assert_eq!(

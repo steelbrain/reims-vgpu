@@ -121,10 +121,9 @@ impl<P: Platform> SurfaceViews<P> {
         }
     }
 
-    /// The IOSurface blocks whose pages the guest named: by a view of them, or by their runs with
-    /// no view.
+    /// The IOSurface blocks whose pages the guest named, by their runs.
     pub(crate) fn surface_blocks(&self) -> impl Iterator<Item = u64> + '_ {
-        self.by_block.keys().chain(self.by_runs.keys()).copied()
+        self.by_runs.keys().copied()
     }
 
     /// Makes the view `saved` of the pages block at `block`, whose `SURFACE_PAGES` a load carried

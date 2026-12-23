@@ -76,9 +76,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         // it is of the levels and slices of the texture it shows.
         let shows = subrange.then_some((levels, slices));
         let managed_part = self.managed_part_of_view(m.parent_obj_id, shows);
-        // A view of a texture over a plane of a laid-out device cache, or over its wide home,
-        // lies where its parent does, and its uses are noted as the parent's are.
-        let laid_use = self.entry(m.parent_obj_id).and_then(|e| e.laid_use);
         // A view of a view of a shape's image is one too, and holds a reference to the shape.
         let shape =
             (self.entry(m.parent_obj_id)).and_then(|e| e.shape.as_ref().map(|s| s.clone_ref()));
@@ -97,7 +94,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                 }
                 let mut entry = Entry::of(ObjHandle::Texture(view)).over(span);
                 entry.managed_part = managed_part.map(Box::new);
-                entry.laid_use = laid_use;
                 entry.shape = shape;
                 entry.over_cache = over_cache;
                 entry.unshaped = unshaped;

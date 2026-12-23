@@ -70,12 +70,9 @@ fn layout_of(planes: &[PagesPlane]) -> Option<RgfxSurfacePagesLayout> {
 impl<P: Platform> SurfaceCache<P> {
     /// The block as a snapshot carries it; `None`
     /// where a load would give it another cache than the guest's work left: one whose make no
-    /// record holds, or whose wide home is a stand-in, which holds bytes the pages lack.
+    /// record holds.
     fn saved(&self) -> Option<(u64, SurfacePagesRecord)> {
         let named = self.named.as_ref()?;
-        if self.wide.as_ref().is_some_and(|home| !home.pages) {
-            return None;
-        }
         let layout = match &self.layout {
             None => None,
             Some(planes) => Some(layout_of(planes)?),

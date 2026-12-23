@@ -287,7 +287,7 @@
 //! it ran, and nothing at or after it is committed. Chunks no helper has started by the end of the
 //! lane's first are taken back and walked by the lane's thread into the buffer's current part, as a
 //! walk goes on, so a walk never waits for a helper to come free. Each op is walked once, on one
-//! thread or the other: what a walk does once a buffer (its names found, its uses of laid-out
+//! thread or the other: what a walk does once a buffer (its names found, its uses of
 //! device caches told at the commit, in the chunks' order) is done once. A `cbpar` trace event
 //! gives each buffer's chunks and their walks, and a `cbdeal` event each chunk's.
 //!

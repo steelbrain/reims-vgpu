@@ -23,8 +23,7 @@ pub mod stand_in {
 /// Metal's `minimumLinearTextureAlignmentForPixelFormat:` on an Apple GPU, the M3 Max's and the
 /// M4's, for every pixel format a buffer backs (measured): a stand-in (the module docs). It is
 /// also the alignment Metal holds a texture's rows over a buffer or a plane of an IOSurface
-/// without planes to, which a device cache laid out at the GPU's pitch has its rows meet
-/// (`GpuDevice::linear_rows_pitch`).
+/// without planes to.
 pub(crate) const METAL_LINEAR_ALIGNMENT: u64 = 16;
 
 const _: () = assert!(FAMILIES.len() == stand_in::FAMILIES.len());

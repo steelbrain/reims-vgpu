@@ -125,9 +125,6 @@
 //!   where the driver encodes it and the runtime device's GPU repacks a frame
 //!   (`repacked_profiles`): each frame is repacked into the encoder's input of one Y210 plane
 //!   (`fill`'s `videoEncodeFillY210`), and none is uploaded, so a frame the repack declines fails.
-//! - **The layout** ([`layout`]) is granularity [2, 2], so that each plane holds the crop's
-//!   even rows and columns, and the alignment the import check found for the codec's formats;
-//!   all zero where it found none.
 
 #[cfg(unix)]
 use std::os::fd::{AsFd as _, OwnedFd};
@@ -139,7 +136,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE,
     RGFX_VIDEO_ENCODE, RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010, RGFX_VIDEO_H264_BASELINE,
     RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10,
-    RgfxVideoCodecCaps, RgfxVideoEncodeCaps, RgfxVideoOutputLayout,
+    RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
 };
 #[cfg(unix)]
 use reims_vgpu_video::codec::PictureRole;
@@ -559,18 +556,8 @@ impl<P: Platform> GraphicsVideo<P> for VaapiVideo<P> {
         self.caps.clone()
     }
 
-    fn layout(&self, codec: &RgfxVideoCodecCaps) -> RgfxVideoOutputLayout {
-        layout(codec, &self.writes_imports)
-    }
-
     fn encode_caps(&self, codec: &RgfxVideoCodecCaps) -> RgfxVideoEncodeCaps {
         encode::encode_caps(codec, &self.encoders)
-    }
-
-    /// Every host's: a picture lands in an output's device cache by the GPU's copy, or by the
-    /// CPU's into the session's staging and the staging's copy into the cache (module docs).
-    fn lands_in_device_caches(&self) -> bool {
-        true
     }
 
     /// Where the platform makes caches of dma-bufs and the driver's checks passed anything
@@ -1028,31 +1015,6 @@ fn vp9_caps(caps: &Capabilities) -> Option<RgfxVideoCodecCaps> {
     let configs: Vec<&ConfigCapabilities> = [zero, two].into_iter().flatten().collect();
     let entry = decode_caps(RGFX_VIDEO_CODEC_VP9, &configs)?;
     Some(vp9_entry(entry, zero.is_some(), two.is_some()))
-}
-
-/// How `codec`'s decode lands in place (module doc): granularity [2, 2], at the largest of the
-/// alignments the import check found for the codec's formats; all zero where it found none, and
-/// for an encode, whose sources the CPU reads.
-pub(crate) fn layout(codec: &RgfxVideoCodecCaps, writes: &ImportWrites) -> RgfxVideoOutputLayout {
-    if codec.direction != RGFX_VIDEO_DECODE {
-        return RgfxVideoOutputLayout::default();
-    }
-    let alignments = [
-        (RGFX_VIDEO_FORMAT_NV12, writes.nv12()),
-        (RGFX_VIDEO_FORMAT_P010, writes.p010()),
-    ];
-    let alignment = (alignments.into_iter())
-        .filter(|(format, _)| codec.formats & format != 0)
-        .filter_map(|(_, write)| Some(write.ok()?.alignment))
-        .max();
-    match alignment.and_then(|a| u32::try_from(a).ok()) {
-        Some(alignment) => RgfxVideoOutputLayout {
-            granularity: [2, 2],
-            alignment,
-            reserved_0c: 0,
-        },
-        None => RgfxVideoOutputLayout::default(),
-    }
 }
 
 /// The bytes of the cache the open makes to learn whether the platform makes caches of dma-bufs:

@@ -17,7 +17,7 @@
 //!   other `newTextureWithDescriptor:`, of a descriptor whose `m2v.textureDescriptor` map holds
 //!   [`OUTSIDE`] (`outside: true`) so a player places it outside the guest's texture indices, and a
 //!   buffer whose memory the platform makes at its first use (the rt platform's
-//!   `new_deferred_buffer_of_length`, an IOSurface device cache's in the per-shape form) as the
+//!   `new_deferred_buffer_of_length`, an IOSurface device cache's) as the
 //!   `newBufferWithLength:options:` of its length and options; an object's last reference going
 //!   (`RtObj`'s drop) is its `release` record.
 //! - **Indirect command buffers' commands.** What the CPU encodes into an indirect command buffer
@@ -1492,14 +1492,6 @@ fn release_completions(state: &State) {
         if let Some(writes) = sync.held.remove(&id) {
             writes.into_iter().for_each(|w| state.push(Item::Write(w)));
         }
-    }
-}
-
-/// The call `active` opened encoded nothing, so the stream holds no record of it: a copy between
-/// a buffer and the guest's RAM that the platform did not make (it answered false, or a refusal).
-pub fn unmade(active: &mut Option<Active>) {
-    if let Some(a) = active {
-        a.pending = None;
     }
 }
 
@@ -3453,21 +3445,6 @@ fn blit_writes(call: &Call, named: &[u64]) -> Vec<(u64, Option<(u64, u64)>)> {
             Value::Object(b) => Some(vec![(*b, range(*at, *len))]),
             _ => Some(Vec::new()),
         },
-        (
-            "m2v.copyFromGuestRam" | "m2v.copyFromGuestRamAt",
-            [Value::Object(b), Value::List(runs)],
-        ) => (runs.iter())
-            .map(|run| match run {
-                Value::List(r) => match r.as_slice() {
-                    [Value::Uint(at), Value::Bytes(data)] => {
-                        Some((*b, range(*at, data.len() as u64)))
-                    }
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect(),
-        ("m2v.copyToGuestRam", _) => Some(Vec::new()),
         _ => None,
     };
     ranged.unwrap_or_else(|| {
@@ -3656,16 +3633,6 @@ mod tests {
                 .all(|n| !n.is_empty() && !n.contains(char::is_whitespace)),
             "{out}"
         );
-    }
-
-    /// A copy the platform did not make leaves its call nothing to record.
-    #[test]
-    fn an_unmade_copy_is_not_recorded() {
-        let token = enter_recording();
-        let mut active = Some(begin(token, || ("m2v.copyFromGuestRam", 3, Vec::new())));
-        assert!(active.as_ref().is_some_and(Active::recorded));
-        unmade(&mut active);
-        assert!(!active.as_ref().is_some_and(Active::recorded));
     }
 
     /// The chunk hash tells changed bytes apart, and is never the "never held" 0
@@ -5096,8 +5063,8 @@ mod tests {
     const STORAGE_PRIVATE: u64 = 0x20;
 
     /// A page-long buffer of each make of `device`'s by which the host makes buffers of its own
-    /// (an IOSurface device cache, a cache in the per-shape form, a staged copy's piece, a
-    /// cache for the host's video), Private where the make takes a storage mode, by the make's
+    /// (a plain one, an IOSurface device cache, a staged copy's piece, a cache for the host's
+    /// video), Private where the make takes a storage mode, by the make's
     /// name: those the device makes. The first three make one on every device.
     fn host_buffers<P: crate::core::platform::Platform>(
         device: &P::Device,
@@ -5188,7 +5155,7 @@ mod tests {
     ];
 
     /// On rt, a buffer whose memory is made at its first use (`new_deferred_buffer_of_length`, an
-    /// IOSurface device cache's in the per-shape form) is in the stream as the
+    /// IOSurface device cache's) is in the stream as the
     /// `newBufferWithLength:options:` of its length and options it stands for, and a host copy
     /// out of it into a shape's image, as a fill of the cache's shapes is,
     /// names its stream id; every other buffer the host makes of its own is in the stream from

@@ -123,7 +123,7 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// No Metal counterpart: a Private buffer as [`new_buffer_of_length`](GpuDevice::new_buffer_of_length)'s,
     /// the host's own, whose memory the platform may make only at its first use, as zeros
     /// ([`Buffer::make_memory`](super::resource::Buffer::make_memory)): the graphics lane's
-    /// device caches in the per-shape form, whose bytes the guest's textures hold in images of
+    /// device caches, whose bytes the guest's textures hold in images of
     /// their own, so that a cache no copy reaches holds no memory of it (`decode::surface_cache`,
     /// "Deferred memory"). Until then its length and options are its own, its contents NULL and
     /// its GPU address 0; nothing the guest names lies at that address. The default makes the
@@ -151,7 +151,7 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// Where `deferred`, the platform may make the memory only at the buffer's first use, as a
     /// deferred buffer's
     /// ([`new_deferred_buffer_of_length`](GpuDevice::new_deferred_buffer_of_length)): the graphics
-    /// lane's device caches for the host's video in the per-shape form, whose pictures land in a
+    /// lane's device caches for the host's video, whose pictures land in a
     /// surface of their own as a rule, so that a cache whose buffer no decode and no copy reaches
     /// holds no memory of it (`decode::surface_cache`, "Deferred memory"). Its memory is zeros as
     /// the platform makes it, ahead of the platform's next work; another API's write ahead of
@@ -266,15 +266,6 @@ pub trait GpuDevice<P: Platform>: Handle {
         bounds: SettleBounds,
         waiting: &mut dyn FnMut(usize),
     ) -> Result<Settled, String>;
-    /// No Metal counterpart: whether the device copies between its buffers and the guest's RAM
-    /// by the RAM's host addresses ([`BlitEncoder::copy_from_guest_ram`],
-    /// [`BlitEncoder::copy_to_guest_ram`]), so a copy of guest pages needs no view of them.
-    /// False where the platform has no such copy; where true, a copy may still be refused, and
-    /// the caller copies another way.
-    ///
-    /// [`BlitEncoder::copy_from_guest_ram`]: super::blit::BlitEncoder::copy_from_guest_ram
-    /// [`BlitEncoder::copy_to_guest_ram`]: super::blit::BlitEncoder::copy_to_guest_ram
-    fn copies_guest_ram(&self) -> bool;
     /// No Metal counterpart: the bytes the device aligns the offset and rows of a linear BGRA8
     /// image to, to make one over host pages in place there, as the platform answers; 0 where it
     /// does not. The graphics lane has the guest align its surfaces' rows and plane offsets to
@@ -289,20 +280,6 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// The default is no.
     fn is_integrated(&self) -> bool {
         false
-    }
-    /// No Metal counterpart: the bytes apart the device's own linear 2D images of one level lay
-    /// `rows` rows of `row_bytes` bytes of texels each, as the platform answers, where it lays
-    /// them alike for every format a buffer backs whose texel size divides `row_bytes`: a texture
-    /// over a buffer of the device's own memory whose rows lie that far apart is the device's
-    /// image over the buffer, not a copy of its own. Where Metal makes no texture over a buffer
-    /// with rows that far apart (a pitch off its linear alignment), that pitch rounded up to the
-    /// device's line of memory and to Metal's alignment, at which rows to their pitch fill whole
-    /// lines and the texture lies over the buffer's memory at that pitch. `None` where two such
-    /// formats' images lay them apart otherwise, the device makes no linear image of any of them,
-    /// or the platform does not know. The default is `None`.
-    fn linear_rows_pitch(&self, row_bytes: u64, rows: u64) -> Option<u64> {
-        let _ = (row_bytes, rows);
-        None
     }
     /// sel: newComputePipelineStateWithFunction:error:
     /// The function may be nil (a library with no such function); core asserts on nil in the

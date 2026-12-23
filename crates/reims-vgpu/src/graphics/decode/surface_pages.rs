@@ -1,25 +1,24 @@
-//! IOSurfaces whose GPU view is their own guest pages (`SURFACE_PAGES`,
-//! `BUFFER_OVER_SURFACE_PAGES`; docs/graphics-kext/design.md, Decided 14).
+//! The guest pages a `SURFACE_PAGES` names, an IOSurface's and an app's own
+//! (docs/graphics-kext/design.md, Decided 14).
 //!
 //! The accelerator kext wires an IOSurface's allocation while a process holds the surface's
-//! shared block, and lists its guest RAM runs in the block (`SURFACE_PAGES`). The host maps the
-//! runs as one view through the memory map ([`MemoryMap::new_range_mapping`]), and a `BUFFER_OVER_SURFACE_PAGES` buffer lies over the
-//! view, so the GPU reads and writes the surface's own pages in place: no copy of them is made
-//! or synced. The view is the block's until its `BLOCK_RELEASE`; each buffer over it holds it
+//! shared block, and lists its guest RAM runs in the block (`SURFACE_PAGES`). The host makes no
+//! view of them: it finds the pages' host addresses in the guest's RAM, in the surface's order
+//! ("By runs" below), and the surface's device cache ([`super::surface_cache`]) copies the pages
+//! by those at the guest's events and is what its `BUFFER_OVER_SURFACE_PAGES` buffers are. A
+//! pages block, an app's own no-copy memory, is mapped as one view through the memory map
+//! ([`MemoryMap::new_range_mapping`]), and its buffers lie over the view, so the GPU reads and
+//! writes the app's own pages in place ("Pages blocks" below). Each buffer over a view holds it
 //! until the platform frees the buffer.
 //!
-//! **The cache.** WindowServer lets a surface's last texture go and makes one again every frame, so
-//! the kext gives the surface a fresh block each time (measured on an RTX 5080 Laptop, macOS 26
-//! guest, a window dragged: 975 fresh blocks in 30 s, 729 of them one 8 MiB surface's). The views
-//! made or taken last are kept, by their runs, each with a platform buffer over the whole view that
-//! holds the runtime's import of its pages: a block over the same pages takes that view, and
-//! buffers over it the live import, with no mapping or import made again. A view maps the guest's
-//! pages themselves, so it never goes stale: the memory map's pages stay the guest's RAM while the
-//! device lives (`GraphicsConfig::memory_map`). A pages block's view is kept so too, at its
-//! block's release (below, "Pages blocks"). On metal2vulkan-runtime's platform the cache holds
-//! pages blocks' views alone: the platform keeps no view of an IOSurface's pages (below, "Surfaces
-//! with no views"), so no surface block's `SURFACE_PAGES` makes one to keep. What can outlive a
-//! surface block's
+//! **The cache.** The guest names the same pages again and again, each time by a fresh block. The
+//! pages blocks' views let go of last are kept, by their runs, each with a platform buffer over
+//! the whole view that holds the runtime's import of its pages: a block over the same pages takes
+//! that view, and buffers over it the live import, with no mapping or import made again. A view
+//! maps the guest's pages themselves, so it never goes stale: the memory map's pages stay the
+//! guest's RAM while the device lives (`GraphicsConfig::memory_map`). A block's view goes into the
+//! cache at its release (below, "Pages blocks"). No surface's block has a view to keep. What can
+//! outlive a surface block's
 //! `BLOCK_RELEASE` answer there is the platform's import of the block's pages under its device
 //! cache (`surface_cache`): on a GPU whose memory is the host's (`ApiPlatform::shapes_in_place`), a
 //! shape of the cache in place over the pages holds that import, and each texture over the shape
@@ -169,8 +168,8 @@
 //! layout. The hash, the counts and the steps' times are computed only where the lines are on.
 //!
 //! The runs are the guest's: each must be whole pages of the guest's (4 KiB) and of the host's
-//! from a page, lie in guest RAM, and the runs must sum to the surface's length; else the block
-//! gets no view, `SURFACE_PAGES` is refused, and the kext gives the surface a copy block instead.
+//! from a page, lie in guest RAM, and the runs must sum to the surface's length; else
+//! `SURFACE_PAGES` is refused, and the kext gives the surface a copy block instead.
 //! On a host of 16 KiB pages (a Mac, or Linux on Apple silicon) the runs are whole 16 KiB pages,
 //! which only a guest that takes `RGFX_FEATURE_PAGES_16K` lays out: the device offers the in-place
 //! features to no other guest there (`reims_vgpu_graphics::device`). On an arm64 Linux host of
@@ -341,15 +340,6 @@
 //! block not marked unchanging may carry why not (`RGFX_SURFACE_PAGES_WHY_SHIFT`), a diagnostic:
 //! the decoder counts the textures made over such blocks by it ([`whys`]).
 //!
-//! **Surfaces with no views** (`ApiPlatform::SURFACE_VIEWS`). A platform may keep no view of an
-//! IOSurface's pages (metal2vulkan-runtime, whose surfaces are device images that the device
-//! cache's copies sync at the guest's events): an IOSurface block's `SURFACE_PAGES`, and a deferred
-//! block's pages, then make no view and import nothing, however the guest's RAM is mapped, its
-//! runs checked as a view's are ([`PagesRefusal::Unviewed`], counted), and a block named by its
-//! runs that gets no device cache makes none either ([`Unmade::make`]). The surface takes a copy
-//! of its pages as it does where the host makes no view. A pages block, an app's no-copy memory,
-//! still takes its view and its import, where the GPU must see the app's later writes.
-//!
 //! **One import a view.** Each pages block's view is one import of its own. On
 //! metal2vulkan-runtime's platform, where the guest took `IMPORT_ADDRESSES`, it is made at the
 //! block's `SURFACE_PAGES` answer ("Addresses the host gives"); else at the block's first
@@ -363,19 +353,13 @@
 //! held (about 605 of them the runtime's own memory), and `vkQueueSubmit` took about 494 us a
 //! batch.
 //!
-//! **By runs.** A cached block (`RGFX_SURFACE_PAGES_CACHED`) on a device that copies the guest's
-//! RAM by its runs ([`GpuDevice::copies_guest_ram`]) takes no view: its `SURFACE_PAGES` checks
-//! its runs and finds their pages' host addresses in the guest's RAM, in the surface's order, and
-//! its device cache copies by those ([`super::surface_cache`]), so the block costs no mapping and
-//! no import. What would make its view is kept with it ([`Unmade`]): the cache makes the view
-//! where the platform refuses a copy, or where it makes no cache, and the block then lies over
-//! the view as any other. A block whose runs leave the RAM's mapping takes its view as before.
-//! Where the device caches' copies are staged ([`SurfaceViews::set_staged`]), every cached block
-//! is named by its runs too, and its cache copies their pages through the host's CPU
-//! (`super::surface_cache`, "Staged copies"); a surface's view, where one is made, takes no
-//! import of its pages.
-//!
-//! [`GpuDevice::copies_guest_ram`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::copies_guest_ram
+//! **By runs.** A surface's `SURFACE_PAGES` checks its runs and finds their pages' host addresses
+//! in the guest's RAM, in the surface's order, and its device cache copies by those
+//! ([`super::surface_cache`]), so the block costs no mapping and no import. What makes a view of
+//! them is kept with it ([`Unmade`]), for the import of the images of the surface that lie in
+//! place over its pages (`super::surface_cache::shapes`, "In place"). Runs that are not the
+//! surface's bytes in whole pages, or that leave the RAM's mapping, name nothing, and the
+//! `SURFACE_PAGES` is refused.
 //!
 //! **Off ring 0's threads.** A view costs a kernel mapping per run, and the runtime's import of
 //! them: real surfaces' runs are single 4 KiB pages, most laid right below the run before (measured
@@ -908,7 +892,7 @@ impl<P: Platform> SurfaceView<P> {
     }
 }
 
-/// Why a `SURFACE_PAGES` left its block with no view.
+/// Why a `SURFACE_PAGES` left its block with no pages named.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PagesRefusal {
     /// The device has no memory map: the host was given no guest RAM.
@@ -923,28 +907,20 @@ pub(crate) enum PagesRefusal {
     NotMapped,
     /// The platform made no buffer over the view.
     NoBuffer,
-    /// The platform keeps no view of an IOSurface's pages (`ApiPlatform::SURFACE_VIEWS`, the
-    /// module doc, "Surfaces with no views"): the block's runs are good, and no view is made.
-    Unviewed,
 }
 
 /// What the views did ([`SurfaceViews::counts`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ViewCounts {
-    /// Views made.
-    pub(crate) made: u64,
-    /// Blocks given a cached view.
-    pub(crate) reused: u64,
     /// `SURFACE_PAGES` refused for runs that are not whole pages, or do not sum to the length.
     pub(crate) bad_runs: u64,
     /// `SURFACE_PAGES` refused for runs outside guest RAM, or a view or buffer the host did not
     /// make.
     pub(crate) not_mapped: u64,
     /// Pages blocks' views made (`RGFX_SURFACE_PAGES_PRIVATE`), each at its block's first
-    /// `BUFFER_OVER_PAGES`, which `made` does not count.
+    /// `BUFFER_OVER_PAGES`.
     pub(crate) private: u64,
-    /// Pages blocks given a cached view at their first `BUFFER_OVER_PAGES`, which `reused` does
-    /// not count.
+    /// Pages blocks given a cached view at their first `BUFFER_OVER_PAGES`.
     pub(crate) private_reused: u64,
     /// Cached views no block held let go of as their mappings passed the platform's bound for
     /// them (the module doc).
@@ -961,11 +937,8 @@ pub(crate) struct ViewCounts {
     /// Cached views let go of as no block held them for [`CACHED_IDLE_FOR`] (the module doc,
     /// "The cache", Age).
     pub(crate) aged: u64,
-    /// Cached blocks named by their runs, with no view (the module doc).
+    /// Surfaces' blocks named by their runs (the module doc, "By runs").
     pub(crate) by_runs: u64,
-    /// IOSurface blocks and deferred blocks' pages given no view, the platform keeping none of a
-    /// surface's pages ([`PagesRefusal::Unviewed`]).
-    pub(crate) unviewed: u64,
 }
 
 /// The planes of the surface `layout` gives ([`RgfxSurfacePagesLayout`]), where it has 1 to
@@ -1223,12 +1196,6 @@ pub(crate) struct Unmade<P: Platform> {
     teardown: Arc<ViewsLetGo>,
     key: Vec<(u64, u64)>,
     length: u64,
-    /// Whether the view takes a buffer over the whole of it, which holds the runtime's import of
-    /// its pages: none where the device caches' copies are staged ([`SurfaceViews::set_staged`]).
-    import: bool,
-    /// Whether the platform keeps no view of a surface's pages, so none is made
-    /// ([`PagesRefusal::Unviewed`]).
-    unviewed: bool,
     /// The block and the runs the trail names the view's import by ([`crate::trail`]).
     held: trail::Held,
 }
@@ -1244,36 +1211,7 @@ impl<P: Platform> Unmade<P> {
         &self.key
     }
 
-    /// The view, mapped now, and a Shared buffer over the whole of it on `device`, which holds
-    /// the view and the runtime's import of its pages, where the view takes one; the refusal
-    /// where either is not made, [`PagesRefusal::Unviewed`] on a platform that keeps no view of a
-    /// surface's pages.
-    pub(crate) fn make(&self, device: &P::Device) -> RaiseResult<Result<Made<P>, PagesRefusal>> {
-        if self.unviewed {
-            return Ok(Err(PagesRefusal::Unviewed));
-        }
-        let view = match map_view(
-            &self.memory,
-            Arc::clone(&self.lease),
-            Arc::clone(&self.teardown),
-            &self.key,
-            self.length,
-        ) {
-            Ok(view) => view,
-            Err(why) => return Ok(Err(why)),
-        };
-        if !self.import {
-            return Ok(Ok((view, None)));
-        }
-        match import_over(device, &view, self.held)? {
-            Some(import) => Ok(Ok((view, Some(import)))),
-            None => Ok(Err(PagesRefusal::NoBuffer)),
-        }
-    }
-}
-
-impl<P: Platform> Unmade<P> {
-    /// The view, mapped now, made whatever [`Self::make`] would take: for the import of the images
+    /// The view, mapped now: for the import of the images
     /// that lie in place over a surface's pages, its device cache's (`surface_cache::shapes`, "In
     /// place"), which [`Self::import`] makes. Mapping touches no byte of the pages. The refusal
     /// where it is not made.
@@ -1338,9 +1276,7 @@ pub(crate) struct SurfaceViews<P: Platform> {
     memory: Option<(Arc<MemoryMap<P>>, Lease)>,
     /// Where each view's mapping is let go of ([`SurfaceView`]): the views' let-go worker.
     teardown: Arc<ViewsLetGo>,
-    /// Each block's view, and the size of the block's part its holders map.
-    by_block: HashMap<u64, (Arc<SurfaceView<P>>, u64)>,
-    /// Each block named by its runs, with no view.
+    /// Each surface's block, named by its runs.
     by_runs: HashMap<u64, ByRuns<P>>,
     /// Each pages block's view, by block offset.
     private: HashMap<u64, Private<P>>,
@@ -1364,44 +1300,15 @@ pub(crate) struct SurfaceViews<P: Platform> {
     /// such block's view is made at its `SURFACE_PAGES`, and its address is its import's
     /// ([`Self::pages_address`]).
     known_imports: Option<ViewImports<P>>,
-    /// The device caches' copies are staged ([`Self::set_staged`]): a surface's view takes no
-    /// import of its pages.
-    staged: bool,
-    /// Whether the platform keeps no view of an IOSurface's pages ([`PagesRefusal::Unviewed`]).
-    surfaces_unviewed: bool,
     /// The age's timer, told as a view is cached ([`Self::set_age`]).
     age: Option<Arc<AgeTimer>>,
     /// The platform's clock, which times a known import's switch ([`Self::switched`]).
     now: Now,
 }
 
-/// What a `SURFACE_PAGES` found under the views' lock ([`SurfaceViews::surface_pages`]).
-enum Found<P: Platform> {
-    /// The block's view, the cache's, or the refusal.
-    Done(Result<Arc<SurfaceView<P>>, PagesRefusal>),
-    /// A view to make of the runs `key` outside the lock, through `memory`, with a buffer over
-    /// it that holds the runtime's import of its pages where `import`.
-    Make {
-        memory: Arc<MemoryMap<P>>,
-        lease: Lease,
-        teardown: Arc<ViewsLetGo>,
-        key: Vec<(u64, u64)>,
-        import: bool,
-    },
-    /// The cache's view whose import was dropped (the module doc, "The cache"), its pages to
-    /// import again outside the lock, the import's making and its free events of the trail
-    /// naming `held`, boxed: its runs make it 304 bytes, where the other variants take at most
-    /// 64, and a block takes it only at a cache hit whose import was dropped.
-    Import {
-        view: Arc<SurfaceView<P>>,
-        held: Box<trail::Held>,
-    },
-}
-
 /// What a block's `BLOCK_RELEASE` takes out of the views ([`SurfaceViews::released`]): its hold
 /// of its view, or its pages block, for the caller to let go of with no lock held.
 pub(crate) struct Released<P: Platform> {
-    _view: Option<Arc<SurfaceView<P>>>,
     _private: Option<Private<P>>,
     _by_runs: Option<ByRuns<P>>,
     /// What left the cache as the block's view went into it.
@@ -1430,7 +1337,6 @@ impl<P: Platform> SurfaceViews<P> {
         SurfaceViews {
             memory: None,
             teardown,
-            by_block: HashMap::new(),
             by_runs: HashMap::new(),
             private: HashMap::new(),
             cache: cache::Cache::default(),
@@ -1441,8 +1347,6 @@ impl<P: Platform> SurfaceViews<P> {
             resets,
             view_addresses: Arc::new(Mutex::new(HostAddresses::imports())),
             known_imports: None,
-            staged: false,
-            surfaces_unviewed: false,
             age: None,
             now,
         }
@@ -1474,12 +1378,6 @@ impl<P: Platform> SurfaceViews<P> {
         self.known_imports = Some(imports);
     }
 
-    /// The platform keeps no view of an IOSurface's pages: [`Self::surface_pages`] makes none
-    /// ([`PagesRefusal::Unviewed`]).
-    pub(crate) fn set_surfaces_unviewed(&mut self) {
-        self.surfaces_unviewed = true;
-    }
-
     /// Whether the platform knows a pages block's view's import as a block ([`ViewImports`]).
     pub(crate) fn imports_known(&self) -> bool {
         self.known_imports.is_some()
@@ -1490,16 +1388,6 @@ impl<P: Platform> SurfaceViews<P> {
     /// (the module doc, "Read-only pages blocks").
     fn over_copies(&self, read_only: bool) -> bool {
         read_only && self.known_imports.is_none()
-    }
-
-    /// Has the views of the surfaces' blocks take no import of their pages from now on, where
-    /// the device caches' copies are staged, through the host's CPU and a Shared buffer of each
-    /// copy's own ([`super::surface_cache`], "Staged copies"): a surface's buffers then lie over
-    /// its cache alone, and its cache copies by the pages' host bytes, so an import of them would
-    /// serve nothing and might cost each of the platform's submissions while it lived. A pages
-    /// block's view is made as before. Set once, at the device's make.
-    pub(crate) fn set_staged(&mut self) {
-        self.staged = true;
     }
 
     /// The GPU address of the view of the pages block at `block`, for its `SURFACE_PAGES`
@@ -1618,7 +1506,7 @@ impl<P: Platform> SurfaceViews<P> {
     pub(crate) fn live(&self) -> (u64, u64, u64) {
         let count = |n: usize| n as u64;
         (
-            count(self.by_block.len()),
+            count(self.by_runs.len()),
             count(self.private.len()),
             count(self.cache.len()),
         )
@@ -1663,131 +1551,40 @@ impl<P: Platform> SurfaceViews<P> {
         })
     }
 
-    /// `SURFACE_PAGES`: the view of `runs` for the block `pages` names, in place of any it had:
-    /// the cache's over the same runs, else one made, with a buffer over it on `device`; or, where
-    /// `by_runs`, no view, the block named by its runs (the module doc), where every page lies in
-    /// the guest RAM's mapping. The
-    /// mapping and the import are made with `views` unlocked, so a message that asks of the
-    /// views meanwhile does not wait for them; the views and the cache are changed only here,
-    /// by one `SURFACE_PAGES` of a block at a time (the surface [`Worker`]), and at a release,
-    /// which names another block, and a reset, which waits for it. Two blocks' at once change
-    /// only their own entries, and two views made at once over the same runs are both cached.
-    /// What leaves the views goes once the lock is let go, on this thread. On a platform that keeps
-    /// no view of a surface's pages, no block gets one, its runs checked
-    /// ([`PagesRefusal::Unviewed`]). `None` where the device was reset since `settle` began it.
+    /// `SURFACE_PAGES` of a surface's block: the block `pages` names is named by `runs`, in place
+    /// of what it had (the module doc, "By runs"), where they are the surface's bytes in whole
+    /// guest pages, every one of them in the guest RAM's mapping. The blocks are changed only
+    /// here, by one `SURFACE_PAGES` of a block at a time (the surface [`Worker`]), and at a
+    /// release, which names another block, and a reset, which waits for it. What the block had
+    /// goes once the lock is let go, on this thread. `None` where the device was reset since
+    /// `settle` began it.
     ///
     /// [`Worker`]: super::worker::Worker
     pub(crate) fn surface_pages(
         views: &ViewsLock<P>,
         platform: &P,
-        device: &P::Device,
         pages: &RgfxSurfacePages,
         runs: &[RgfxPageRun],
         settle: &Settle,
-        by_runs: bool,
-    ) -> RaiseResult<Option<Result<(), PagesRefusal>>> {
-        let (old, found) = {
-            let mut v = views.lock();
-            if v.resets() != settle.resets {
-                return Ok(None);
-            }
-            let old = (
-                v.by_block.remove(&pages.block_offset),
-                v.private.remove(&pages.block_offset),
-                v.by_runs.remove(&pages.block_offset),
-            );
-            if by_runs && v.name_by_runs(platform, pages, runs) {
-                drop(v);
-                drop(old);
-                return Ok(Some(Ok(())));
-            }
-            if v.surfaces_unviewed {
-                let why = match v.checked_runs(platform, pages, runs) {
-                    Ok(_) => PagesRefusal::Unviewed,
-                    Err(why) => why,
-                };
-                let why = v.refused(why);
-                drop(v);
-                drop(old);
-                return Ok(Some(Err(why)));
-            }
-            (old, v.find(platform, pages, runs))
-        };
-        drop(old);
-        let made = match found {
-            Found::Done(view) => view,
-            Found::Make {
-                memory,
-                lease,
-                teardown,
-                key,
-                import,
-            } => {
-                let bytes = (key.iter()).map(|&(_, length)| length).sum();
-                Self::make_room_for(views, platform, key.len(), bytes);
-                let on = (&*memory, lease, teardown);
-                match make_view(platform, device, pages, runs, on, &key, import)? {
-                    Ok((view, import)) => {
-                        let evicted = views.lock().keep(key, &view, import);
-                        drop(evicted);
-                        Ok(view)
-                    }
-                    Err(why) => Err(why),
-                }
-            }
-            Found::Import { view, held } => {
-                let clock = platform.clock();
-                let begun = views_debug().then(|| clock.now_mono());
-                let import = match import_over(device, &view, *held) {
-                    Ok(import) => import,
-                    Err(raise) => {
-                        views.lock().not_imported_again(&view);
-                        return Err(raise);
-                    }
-                };
-                if let Some(begun) = begun {
-                    log::debug!(
-                        target: VIEWS_TARGET,
-                        "the block at {:#x}: a view of {:#x} bytes at {:#x} taken from the \
-                         cache, a cache hit: {} in {} us",
-                        pages.block_offset,
-                        pages.length,
-                        view.base().addr(),
-                        match import {
-                            Some(_) => "imported",
-                            None => "its import not made",
-                        },
-                        clock.now_mono().saturating_duration_since(begun).as_micros()
-                    );
-                }
-                let mut v = views.lock();
-                match import {
-                    Some(import) => {
-                        let left = v.imported_again(&view, import, (false, None));
-                        drop(v);
-                        drop(left);
-                        Ok(view)
-                    }
-                    None => {
-                        v.not_imported_again(&view);
-                        Err(PagesRefusal::NoBuffer)
-                    }
-                }
-            }
-        };
+    ) -> Option<Result<(), PagesRefusal>> {
         let mut v = views.lock();
-        Ok(Some(match made {
-            Ok(view) => {
-                v.by_block
-                    .insert(pages.block_offset, (view, pages.block_size));
-                Ok(())
-            }
-            Err(why) => Err(v.refused(why)),
-        }))
+        if v.resets() != settle.resets {
+            return None;
+        }
+        let old = (
+            v.private.remove(&pages.block_offset),
+            v.by_runs.remove(&pages.block_offset),
+        );
+        let named = v
+            .name_by_runs(platform, pages, runs)
+            .map_err(|why| v.refused(why));
+        drop(v);
+        drop(old);
+        Some(named)
     }
 
     /// `SURFACE_PAGES` of a deferred block (`RGFX_SURFACE_PAGES_DEFERRED`), which has no pages
-    /// yet, and so no view: any view the block had goes, once the lock is let go, on this thread.
+    /// yet: what the block had goes, once the lock is let go, on this thread.
     /// False where the device was reset since `settle` began it.
     pub(crate) fn deferred(views: &ViewsLock<P>, block: u64, settle: &Settle) -> bool {
         let old = {
@@ -1795,11 +1592,7 @@ impl<P: Platform> SurfaceViews<P> {
             if v.resets() != settle.resets {
                 return false;
             }
-            (
-                v.by_block.remove(&block),
-                v.private.remove(&block),
-                v.by_runs.remove(&block),
-            )
+            (v.private.remove(&block), v.by_runs.remove(&block))
         };
         drop(old);
         true
@@ -1825,7 +1618,7 @@ impl<P: Platform> SurfaceViews<P> {
             return None;
         }
         let old = (
-            v.by_block.remove(&pages.block_offset),
+            v.by_runs.remove(&pages.block_offset),
             v.private.remove(&pages.block_offset),
         );
         let checked = match v.checked_runs(platform, pages, runs) {
@@ -1900,32 +1693,26 @@ impl<P: Platform> SurfaceViews<P> {
     fn refused(&mut self, why: PagesRefusal) -> PagesRefusal {
         if matches!(why, PagesRefusal::Unaligned | PagesRefusal::Length) {
             self.counts.bad_runs += 1;
-        } else if why == PagesRefusal::Unviewed {
-            self.counts.unviewed += 1;
         } else {
             self.counts.not_mapped += 1;
         }
         why
     }
 
-    /// Names the block `pages` names by `runs` (the module doc), with no view: false, naming
-    /// nothing, where the runs are refused or a page is not in the guest RAM's mapping, for the
-    /// caller to make its view (whose refusal is counted there).
+    /// Names the block `pages` names by `runs` (the module doc, "By runs"); the refusal, naming
+    /// nothing, where they are not the surface's whole pages, or a page is not in the guest RAM's
+    /// mapping.
     fn name_by_runs(
         &mut self,
         platform: &P,
         pages: &RgfxSurfacePages,
         runs: &[RgfxPageRun],
-    ) -> bool {
-        let Ok(key) = self.checked_runs(platform, pages, runs) else {
-            return false;
-        };
+    ) -> Result<(), PagesRefusal> {
+        let key = self.checked_runs(platform, pages, runs)?;
         let Some((memory, lease)) = self.memory.as_ref() else {
-            return false;
+            return Err(PagesRefusal::NoMemoryMap);
         };
-        let Some(host) = in_order(memory, &key) else {
-            return false;
-        };
+        let host = in_order(memory, &key).ok_or(PagesRefusal::NotMapped)?;
         let held = trail::Held::over(
             Some(pages.context),
             Some(pages.block_offset),
@@ -1937,8 +1724,6 @@ impl<P: Platform> SurfaceViews<P> {
             teardown: Arc::clone(&self.teardown),
             key,
             length: pages.length,
-            import: !self.staged,
-            unviewed: self.surfaces_unviewed,
             held,
         };
         let block = ByRuns {
@@ -1948,7 +1733,7 @@ impl<P: Platform> SurfaceViews<P> {
         };
         self.by_runs.insert(pages.block_offset, block);
         self.counts.by_runs += 1;
-        true
+        Ok(())
     }
 
     /// The runs of `pages`, checked (the module doc), as (address, length) pairs.
@@ -1980,68 +1765,6 @@ impl<P: Platform> SurfaceViews<P> {
             return Err(PagesRefusal::Length);
         }
         Ok(runs.iter().map(|r| (r.address, r.length)).collect())
-    }
-
-    /// The cache's view of `runs`, taken to the back, the refusal of runs that cannot be one,
-    /// or what the view to make takes.
-    fn find(&mut self, platform: &P, pages: &RgfxSurfacePages, runs: &[RgfxPageRun]) -> Found<P> {
-        let key = match self.checked_runs(platform, pages, runs) {
-            Ok(key) => key,
-            Err(why) => return Found::Done(Err(why)),
-        };
-        // A read-only pages block's view, which has no import, serves no surface's block, but
-        // where the caches' copies are staged, whose surfaces' views take none; a writable view
-        // whose import was dropped serves one that imports its pages again.
-        let staged = self.staged;
-        let hit = (self.cache).find(&key, runs_hash(&key), |c| {
-            c.import.is_some() || staged || (c.dropped && c.access == PagesAccess::Writable)
-        });
-        if let Some(mut cached) = hit.and_then(|turn| self.cache.remove(turn)) {
-            cached.unheld_since = None;
-            let view = Arc::clone(&cached.view);
-            let (context, block) = (Some(pages.context), Some(pages.block_offset));
-            let held = trail::Held::over(context, block, key.iter().copied());
-            if cached.import.is_some() {
-                trail::record(trail::Kind::ImportTaken, held);
-            }
-            // Its import made again for this block: no other block takes it meanwhile.
-            let again = cached.dropped && !staged;
-            cached.dropped &= !again;
-            self.cache.push(cached);
-            self.counts.reused += 1;
-            if again {
-                return Found::Import {
-                    view,
-                    held: Box::new(held),
-                };
-            }
-            return Found::Done(Ok(view));
-        }
-        let Some((memory, lease)) = self.memory.as_ref() else {
-            return Found::Done(Err(PagesRefusal::NoMemoryMap));
-        };
-        Found::Make {
-            memory: Arc::clone(memory),
-            lease: Arc::clone(lease),
-            teardown: Arc::clone(&self.teardown),
-            key,
-            import: !staged,
-        }
-    }
-
-    /// Caches `view`, just made of the runs `key` with `import` over it where it took one, at
-    /// the back ([`Self::cache_view`]), counted as made.
-    fn keep(
-        &mut self,
-        key: Vec<(u64, u64)>,
-        view: &Arc<SurfaceView<P>>,
-        import: Option<P::Buffer>,
-    ) -> Vec<Cached<P>> {
-        self.counts.made += 1;
-        let kinds = (false, PagesAccess::Writable, None);
-        let evicted = self.cache_view(key, Arc::clone(view), import, kinds);
-        self.cache.rise();
-        evicted
     }
 
     /// Caches `view` of the runs `key`, with `import` over it where it has one, a block the
@@ -2294,41 +2017,18 @@ impl<P: Platform> SurfaceViews<P> {
         self.resets.load(Ordering::Acquire)
     }
 
-    /// Whether the block at `m.block_offset` is named, by a view or by its runs, where its
+    /// Whether the block at `m.block_offset` is named by its runs, where its
     /// holders' part holds the `m.block_size` bytes `m` names and its pages at least `m.length`
     /// bytes.
     pub(crate) fn names(&self, m: &RgfxBufferOverSurfacePages) -> bool {
         let fits =
             |size: u64, length: u64| m.block_size <= size && m.length != 0 && m.length <= length;
-        self.view_for(m).is_some()
-            || (self.by_runs.get(&m.block_offset)).is_some_and(|b| fits(b.size, b.unmade.length()))
+        (self.by_runs.get(&m.block_offset)).is_some_and(|b| fits(b.size, b.unmade.length()))
     }
 
     /// The runs and the view's maker of the block at `block`, where it is named by its runs.
     pub(crate) fn by_runs(&self, block: u64) -> Option<NamedByRuns<P>> {
         (self.by_runs.get(&block)).map(|b| (b.runs.clone(), Arc::clone(&b.unmade)))
-    }
-
-    /// The block at `block`, named by its runs, lies over `view` from now on: its cache made no
-    /// copy by runs, or none was made.
-    pub(crate) fn viewed(&mut self, block: u64, view: Arc<SurfaceView<P>>) {
-        if let Some(b) = self.by_runs.remove(&block) {
-            self.by_block.insert(block, (view, b.size));
-        }
-    }
-
-    /// The view of the block at `m.block_offset`, where its holders' part holds the
-    /// `m.block_size` bytes `m` names and the view at least `m.length` bytes.
-    pub(crate) fn view_for(&self, m: &RgfxBufferOverSurfacePages) -> Option<Arc<SurfaceView<P>>> {
-        self.by_block
-            .get(&m.block_offset)
-            .filter(|(v, size)| m.block_size <= *size && m.length != 0 && m.length <= v.length())
-            .map(|(v, _)| Arc::clone(v))
-    }
-
-    /// The view of the block at `block`.
-    pub(crate) fn view(&self, block: u64) -> Option<Arc<SurfaceView<P>>> {
-        self.by_block.get(&block).map(|(v, _)| Arc::clone(v))
     }
 
     /// The view of the pages block at `block`, where it was made for `context` (any context
@@ -2931,14 +2631,11 @@ impl<P: Platform> SurfaceViews<P> {
     /// making ([`Self::cache_view`]); what the block held of its view, and what left the cache,
     /// is returned, for the caller to let go of with no lock held.
     pub(crate) fn released(&mut self, offset: u64) -> Option<Released<P>> {
-        let view = self.by_block.remove(&offset).map(|(view, _)| view);
         let mut private = self.private.remove(&offset);
         let by_runs = self.by_runs.remove(&offset);
         let mut evicted = Vec::new();
         // The views the release may be the last hold of, for the views' let-go worker's bound.
-        let mut bytes = (view.as_ref())
-            .filter(|&v| !self.cache.holds(v))
-            .map_or(0, |v| v.length());
+        let mut bytes = 0u64;
         if let Some(p) = private.as_mut()
             && let Some((made, import)) = p.view.take()
         {
@@ -2983,9 +2680,8 @@ impl<P: Platform> SurfaceViews<P> {
         let bytes = (evicted.iter()).fold(bytes, |b, c| b.saturating_add(c.view.length()));
         let imports = self.imports_past_kept();
         self.cache.rise();
-        let any = view.is_some() || private.is_some() || by_runs.is_some() || !imports.is_empty();
+        let any = private.is_some() || by_runs.is_some() || !imports.is_empty();
         any.then_some(Released {
-            _view: view,
             _private: private,
             _by_runs: by_runs,
             _evicted: evicted,
@@ -3060,11 +2756,10 @@ impl<P: Platform> SurfaceViews<P> {
         // Raised under the views' lock, before the views go: a `SURFACE_PAGES` begun before it
         // makes nothing, whichever thread read the count.
         self.resets.fetch_add(1, Ordering::Release);
-        let views = std::mem::take(&mut self.by_block);
         let private = std::mem::take(&mut self.private);
         let cache = self.cache.take();
         self.by_runs.clear();
-        let all = (views, private, cache);
+        let all = (private, cache);
         if let Err(refusal) = refusals::refusing(move || drop(all)) {
             log::warn!(
                 target: "reims_vgpu::graphics", kind:% = refusal;
@@ -3074,16 +2769,16 @@ impl<P: Platform> SurfaceViews<P> {
         }
     }
 
-    /// Whether the guest has registered any block's IOSurface pages: a view of them, their runs
-    /// with no view, or a pages block's view.
+    /// Whether the guest has registered any block's pages: a surface's, or a pages block's.
     pub(crate) fn any_registered(&self) -> bool {
-        !self.by_block.is_empty() || !self.by_runs.is_empty() || !self.private.is_empty()
+        !self.by_runs.is_empty() || !self.private.is_empty()
     }
 
-    /// How many blocks have a view, and how many views the cache keeps (for the tests).
+    /// How many surfaces' blocks are named by their runs, and how many views the cache keeps (for
+    /// the tests).
     #[cfg(test)]
     pub(crate) fn len(&self) -> (usize, usize) {
-        (self.by_block.len(), self.cache.len())
+        (self.by_runs.len(), self.cache.len())
     }
 
     /// How many pages blocks have a view (for the tests).
@@ -3092,10 +2787,6 @@ impl<P: Platform> SurfaceViews<P> {
         self.private.len()
     }
 }
-
-/// A view just made, and the buffer over the whole of it that holds its import, where it took
-/// one.
-pub(crate) type Made<P> = (Arc<SurfaceView<P>>, Option<<P as Platform>::Buffer>);
 
 /// The host addresses of the guest pages of `key` in `memory`'s mapping of the guest's RAM, in
 /// their order, as runs, each page that follows the last one's end in the same run; `None` where
@@ -3145,52 +2836,6 @@ fn map_view<P: Platform>(
         lease,
         teardown,
     )))
-}
-
-/// The view of the runs `key` of the block `pages` names, through `on`'s memory, which holds its
-/// lease, let go of on its teardown, with a buffer over the whole of it on `device`, which holds
-/// the runtime's import of its pages, where `import` (none where the caches' copies are staged,
-/// [`SurfaceViews::set_staged`]); logs what each cost.
-fn make_view<P: Platform>(
-    platform: &P,
-    device: &P::Device,
-    pages: &RgfxSurfacePages,
-    runs: &[RgfxPageRun],
-    (memory, lease, teardown): (&MemoryMap<P>, Lease, Arc<ViewsLetGo>),
-    key: &[(u64, u64)],
-    import: bool,
-) -> RaiseResult<Result<Made<P>, PagesRefusal>> {
-    let clock = platform.clock();
-    let start = clock.now_mono();
-    let view = match map_view(memory, lease, teardown, key, pages.length) {
-        Ok(view) => view,
-        Err(why) => return Ok(Err(why)),
-    };
-    let mapped = clock.now_mono();
-    let import = match import {
-        true => {
-            let (context, block) = (Some(pages.context), Some(pages.block_offset));
-            let held = trail::Held::over(context, block, key.iter().copied());
-            match import_over(device, &view, held)? {
-                Some(import) => Some(import),
-                None => return Ok(Err(PagesRefusal::NoBuffer)),
-            }
-        }
-        false => None,
-    };
-    let imported = clock.now_mono();
-    log::debug!(
-        target: "reims_vgpu::graphics::surface_pages",
-        "the block at {:#x}: a view of {:#x} bytes at {:#x} in {}; mapped in {} us, imported in \
-         {} us",
-        pages.block_offset,
-        pages.length,
-        view.base().addr(),
-        Layout::of(runs.iter().map(|r| (r.address, r.length)), GUEST_PAGE),
-        mapped.saturating_duration_since(start).as_micros(),
-        imported.saturating_duration_since(mapped).as_micros()
-    );
-    Ok(Ok((view, import)))
 }
 
 /// `MTLResourceOptions` bit 24, Metal's private bit, which the platform takes as memory whose GPU
@@ -3353,10 +2998,10 @@ fn known_import_over<P: Platform>(
 }
 
 impl<P: Platform> super::GraphicsDecoder<P> {
-    /// `BUFFER_OVER_SURFACE_PAGES`: a Shared buffer over the view of the surface whose shared
+    /// `BUFFER_OVER_SURFACE_PAGES`: the device cache of the surface whose shared
     /// block the sender holds, lying over the block's part the holders map (`spans`), as a
     /// buffer over host memory lies over its block. A block the sender does not hold is a guest
-    /// protocol error; one with no view, or a length past it, is refused.
+    /// protocol error; one with no cache, or a length past it, is refused.
     pub(super) fn buffer_over_surface_pages(
         &self,
         device: &P::Device,
@@ -3385,43 +3030,27 @@ impl<P: Platform> super::GraphicsDecoder<P> {
             return Err(super::DecodeError::BadReference.into());
         }
         self.settle_surface(m.block_offset);
-        let (names, view) = {
-            let views = self.shared.surface_views.lock();
-            (views.names(&m), views.view_for(&m))
-        };
-        // A block with a device cache: the buffer is the cache, over the surface's bytes in the
-        // pages' layout (`surface_cache`); a block named by its runs has one, or took its view. A
-        // deferred block whose pages are not named, or a block whose cache copies its pages, has
-        // its cache, and neither.
-        // The buffer keeps the cache's layout, by which the textures over it are placed.
+        let names = self.shared.surface_views.lock().names(&m);
+        // The buffer is the block's device cache, over the surface's bytes in the pages' layout
+        // (`surface_cache`). A deferred block whose pages are not named has its cache alone.
         let cache = {
             let caches = self.surface_caches.lock();
             match names {
                 true => caches.buffer(m.block_offset),
-                false => caches.unviewed_buffer(&m),
+                false => caches.unnamed_buffer(&m),
             }
-            .map(|c| (c.clone_ref(), caches.repitched(m.block_offset)))
+            .map(|c| c.clone_ref())
         };
-        let (buffer, laid_out, over_cache) = match (cache, view) {
-            (Some((cache, laid_out)), _) => {
-                // The first buffer over a new cache names the context that owns its first fill;
-                // another context's makes it (`SurfaceCaches::buffer_made`).
-                (self.surface_caches).buffer_made(device, m.block_offset, self.context)?;
-                (cache, laid_out, true)
-            }
-            (None, Some(view)) => {
-                match buffer_over(device, &view, 0, m.length, m.options.into(), None)? {
-                    Some(buffer) => (buffer, None, false),
-                    None => return Err(super::DecodeError::Refused.into()),
-                }
-            }
-            (None, None) => return Err(super::DecodeError::Refused.into()),
+        let Some(buffer) = cache else {
+            return Err(super::DecodeError::Refused.into());
         };
+        // The first buffer over a new cache names the context that owns its first fill;
+        // another context's makes it (`SurfaceCaches::buffer_made`).
+        (self.surface_caches).buffer_made(device, m.block_offset, self.context)?;
         let span = Some((m.block_offset, m.block_size));
         let entry = (super::tables::Entry::of(super::ObjHandle::Buffer(buffer)))
             .over(span)
-            .laid_out(laid_out)
-            .over_cache(over_cache);
+            .over_cache(true);
         self.store(m.obj_id, entry.over_view());
         Ok(())
     }
@@ -3858,13 +3487,15 @@ pub(super) mod tests {
         }
         let map = MemoryMap::new(Arc::clone(&p), &desc).unwrap();
         dec.set_guest_memory(map, lease);
-        Rig {
+        let r = Rig {
             p,
             device,
             ram,
             dec,
             page,
-        }
+        };
+        r.over_buffers(true);
+        r
     }
 
     fn header(r#type: u32) -> RgfxMsgHeader {
@@ -3872,6 +3503,16 @@ pub(super) mod tests {
     }
 
     impl Rig {
+        /// Whether the caches' copies go through their buffers, as while the guest's textures over
+        /// them take no shape: each buffer holds its memory from its make, and each command buffer
+        /// may write all of it ([`Caches::set_over_buffers`](super::super::surface_cache::Caches));
+        /// so a rig is made, for the tests of the copies through the buffer. Off, the buffers are
+        /// deferred and only what a walk names writes them, as on a device.
+        pub(crate) fn over_buffers(&self, over: bool) {
+            self.p.world().make_deferred_memory(over);
+            self.dec.surface_caches.set_over_buffers(over);
+        }
+
         /// A `SURFACE_PAGES` for the block at `block` of `runs`, given as (page, pages) of guest
         /// RAM, over `length` bytes; its answer.
         pub(crate) fn pages(&mut self, block: u64, runs: &[(u64, u64)], length: u64) -> u32 {
@@ -3994,9 +3635,19 @@ pub(super) mod tests {
             self.dec.decode(&self.device, m.as_bytes()).unwrap()
         }
 
-        /// The view the block at `block` has.
-        pub(crate) fn view(&self, block: u64) -> Arc<SurfaceView<FakePlatform>> {
-            Arc::clone(&self.dec.views_of_surfaces().by_block[&block].0)
+        /// A pages block at `block` of `runs` (as [`Self::pages`]) over `length` bytes, its view
+        /// made as its first buffer makes it; its answer, a refusal where it has none.
+        fn app_pages(&mut self, block: u64, runs: &[(u64, u64)], length: u64) -> u32 {
+            let flags = RGFX_SURFACE_PAGES_PRIVATE;
+            let named = self.pages_flagged(block, 0, runs, length, flags);
+            if named != RGFX_STATUS_OK {
+                return named;
+            }
+            let views = &self.dec.shared.surface_views;
+            match SurfaceViews::private_view(views, &*self.p, &self.device, block, 0, None) {
+                Ok(Some(_)) => RGFX_STATUS_OK,
+                _ => RGFX_STATUS_REFUSED,
+            }
         }
 
         /// The view the pages block at `block` has: its first buffer made it.
@@ -4056,75 +3707,23 @@ pub(super) mod tests {
         }
     }
 
-    /// A surface's runs, scattered and out of order in guest RAM, are one view in their order,
-    /// over the guest's own pages: a buffer over the block lies over it, and over the block's
-    /// part its holders map, so the block is not released while it lives
-    #[test]
-    fn a_surface_s_runs_are_one_view_its_buffers_lie_over() {
-        let mut r = rig(8);
-        let page = r.page;
-        // Pages 5 and 6, then page 1.
-        assert!(r.ram.write(RAM + 5 * page, b"fifth"));
-        assert!(r.ram.write(RAM + page, b"first"));
-        assert_eq!(r.pages(BLOCK, &[(5, 2), (1, 1)], 3 * page), RGFX_STATUS_OK);
-        let view = r.view(BLOCK);
-        assert_eq!(view.length(), 3 * page);
-        let fake = r.p.fake_vm();
-        assert_eq!(fake.read(view.base(), 5).unwrap(), b"fifth");
-        assert_eq!(
-            fake.read(view.base().wrapping_add(2 * page), 5).unwrap(),
-            b"first"
-        );
-        // Writes through the view reach the guest's page.
-        assert!(fake.write(view.base().wrapping_add(2 * page), b"GPU"));
-        fake.sync();
-        let mut got = [0u8; 3];
-        assert!(r.ram.read(RAM + page, &mut got));
-        assert_eq!(&got, b"GPU");
-
-        let mark = r.p.call_log().mark();
-        assert_eq!(r.buffer(10, BLOCK, 3 * page), Ok(()));
-        assert_eq!(
-            r.p.call_log().sels_since(mark),
-            ["newBufferWithDescriptor:"]
-        );
-        assert!(r.dec.span_in_use(BLOCK, 0x1000));
-        // Past the view, or a block with none: refused.
-        assert_eq!(r.buffer(11, BLOCK, 3 * page + 1), Err(DecodeError::Refused));
-        assert_eq!(
-            r.buffer(12, BLOCK + 0x10000, page),
-            Err(DecodeError::Refused)
-        );
-        // The buffer holds the view after the block's release.
-        r.dec
-            .block_released(&r.device, BLOCK, 0, || (), Box::new(|| ()), no_raise());
-        assert_eq!(r.buffer(13, BLOCK, page), Err(DecodeError::Refused));
-        assert!(
-            Arc::strong_count(&view) > 2,
-            "the buffer and the cache hold it"
-        );
-        let destroy = RgfxObjectDestroy {
-            header: header(RGFX_CMD_OBJECT_DESTROY),
-            obj_id: 10,
-        };
-        assert_eq!(r.dec.decode(&r.device, destroy.as_bytes()).unwrap(), Ok(()));
-        assert!(!r.dec.span_in_use(BLOCK, 0x1000));
-    }
-
-    /// Two live blocks whose runs share a page of guest RAM, as two surfaces' would where each is
-    /// named to the end of its last page and the two met in one, each get a view and a buffer of
+    /// Two live blocks whose runs share a page of guest RAM, as two of an app's no-copy buffers
+    /// whose memory meets in a page have, each get a view and a buffer of
     /// their own, and the shared page is one memory under both: a write through either view is in
     /// the RAM and read through the other, and neither's write takes the other's away
     #[test]
     fn blocks_whose_runs_share_a_page_both_lie_over_it() {
         let mut r = rig(8);
         let page = r.page;
-        assert_eq!(r.pages(BLOCK, &[(1, 2)], 2 * page), RGFX_STATUS_OK);
-        assert_eq!(r.pages(BLOCK + 0x8000, &[(2, 2)], 2 * page), RGFX_STATUS_OK);
-        let (first, second) = (r.view(BLOCK), r.view(BLOCK + 0x8000));
+        assert_eq!(r.app_pages(BLOCK, &[(1, 2)], 2 * page), RGFX_STATUS_OK);
+        assert_eq!(
+            r.app_pages(BLOCK + 0x8000, &[(2, 2)], 2 * page),
+            RGFX_STATUS_OK
+        );
+        let (first, second) = (r.private_view(BLOCK), r.private_view(BLOCK + 0x8000));
         assert!(!Arc::ptr_eq(&first, &second), "a view each");
-        assert_eq!(r.buffer(10, BLOCK, 2 * page), Ok(()));
-        assert_eq!(r.buffer(11, BLOCK + 0x8000, 2 * page), Ok(()));
+        assert_eq!(r.pages_buffer(10, 0, BLOCK, 0, 2 * page), Ok(()));
+        assert_eq!(r.pages_buffer(11, 0, BLOCK + 0x8000, 0, 2 * page), Ok(()));
         // The first view's second page is the second's first: the RAM's page 2.
         let fake = r.p.fake_vm();
         assert!(fake.write(first.base().wrapping_add(page), b"first"));
@@ -4141,51 +3740,6 @@ pub(super) mod tests {
         assert_eq!(&got[8..], b"second");
     }
 
-    /// A block made again over the same runs takes the cached view, with no mapping made; past
-    /// its bytes the cache lets the oldest go, held by a block or not
-    #[test]
-    fn a_block_over_the_same_runs_takes_the_cached_view() {
-        let mut r = rig(64);
-        let page = r.page;
-        assert_eq!(r.pages(BLOCK, &[(3, 1), (0, 1)], 2 * page), RGFX_STATUS_OK);
-        let first = r.view(BLOCK);
-        r.dec
-            .block_released(&r.device, BLOCK, 0, || (), Box::new(|| ()), no_raise());
-        let mark = r.p.call_log().mark();
-        assert_eq!(
-            r.pages(BLOCK + 0x8000, &[(3, 1), (0, 1)], 2 * page),
-            RGFX_STATUS_OK
-        );
-        assert!(
-            r.p.call_log().sels_since(mark).is_empty(),
-            "no mapping or buffer made"
-        );
-        assert!(Arc::ptr_eq(&first, &r.view(BLOCK + 0x8000)));
-        assert_eq!(r.dec.views_of_surfaces().counts().reused, 1);
-        // The same pages in another order are another view.
-        assert_eq!(r.pages(BLOCK, &[(0, 1), (3, 1)], 2 * page), RGFX_STATUS_OK);
-        assert!(!Arc::ptr_eq(&first, &r.view(BLOCK)));
-        // Past its bytes the two oldest go from the cache, the first held by its block.
-        fill_the_cache(&mut r, BLOCK, 10);
-        assert_eq!(r.dec.views_of_surfaces().len().1, FILL.to_usize());
-        assert_eq!(r.dec.views_of_surfaces().counts().past_bytes, 2);
-        r.dec.block_released(
-            &r.device,
-            BLOCK + 0x8000,
-            0,
-            || (),
-            Box::new(|| ()),
-            no_raise(),
-        );
-        // The block's hold goes on the views' let-go worker.
-        r.dec.flush_surfaces();
-        assert_eq!(
-            Arc::strong_count(&first),
-            1,
-            "only the test holds the first view"
-        );
-    }
-
     /// No cached view is let go of at a release for room, whatever room the platform answers for
     /// views' mappings: the views no block holds stay, with their mappings, until a view being
     /// made lacks the room, their age or the cache's bytes
@@ -4199,10 +3753,10 @@ pub(super) mod tests {
         let mut unheld = Vec::new();
         for (at, runs) in (1u64..).map(block).zip(sets) {
             assert_eq!(
-                r.pages(at, runs, runs.len().to_u64() * page),
+                r.app_pages(at, runs, runs.len().to_u64() * page),
                 RGFX_STATUS_OK
             );
-            unheld.push(Arc::downgrade(&r.view(at)));
+            unheld.push(Arc::downgrade(&r.private_view(at)));
             r.dec
                 .block_released(&r.device, at, 0, || (), Box::new(|| ()), no_raise());
         }
@@ -4233,17 +3787,17 @@ pub(super) mod tests {
         let block = |i: u64| BLOCK + i * 0x8000;
         // A view its block holds throughout, of two runs.
         assert_eq!(
-            r.pages(block(0), &[(0, 1), (2, 1)], 2 * page),
+            r.app_pages(block(0), &[(0, 1), (2, 1)], 2 * page),
             RGFX_STATUS_OK
         );
-        let held = Arc::downgrade(&r.view(block(0)));
+        let held = Arc::downgrade(&r.private_view(block(0)));
         // Five more of two runs each, whose blocks go: ten mappings unheld, four left.
         let runs = |i: u64| [(4 + 4 * i, 1), (6 + 4 * i, 1)];
         let mut unheld = Vec::new();
         for i in 0..5 {
             let at = block(1 + i);
-            assert_eq!(r.pages(at, &runs(i), 2 * page), RGFX_STATUS_OK);
-            unheld.push(Arc::downgrade(&r.view(at)));
+            assert_eq!(r.app_pages(at, &runs(i), 2 * page), RGFX_STATUS_OK);
+            unheld.push(Arc::downgrade(&r.private_view(at)));
             r.dec
                 .block_released(&r.device, at, 0, || (), Box::new(|| ()), no_raise());
         }
@@ -4254,13 +3808,13 @@ pub(super) mod tests {
 
         // A block over the oldest's pages takes its view again, nothing mapped.
         let mark = r.p.call_log().mark();
-        assert_eq!(r.pages(block(6), &runs(0), 2 * page), RGFX_STATUS_OK);
+        assert_eq!(r.app_pages(block(6), &runs(0), 2 * page), RGFX_STATUS_OK);
         assert!(
             !(r.p.call_log().sels_since(mark)).contains(&"mach_vm_allocate"),
             "nothing mapped"
         );
         let again = unheld[0].upgrade().expect("cached");
-        assert!(Arc::ptr_eq(&again, &r.view(block(6))));
+        assert!(Arc::ptr_eq(&again, &r.private_view(block(6))));
         drop(again);
 
         // A view of five runs of two pages adds up to seven mappings, three past the budget, at
@@ -4268,7 +3822,7 @@ pub(super) mod tests {
         // views go, four mappings, torn down before it is mapped; none more as it is cached.
         let mark = r.p.call_log().mark();
         let five = [(40, 2), (43, 2), (46, 2), (49, 2), (52, 2)];
-        assert_eq!(r.pages(block(7), &five, 10 * page), RGFX_STATUS_OK);
+        assert_eq!(r.app_pages(block(7), &five, 10 * page), RGFX_STATUS_OK);
         r.dec.flush_surfaces();
         let sels = r.p.call_log().sels_since(mark);
         let made_at = sels.iter().position(|&s| s == "mach_vm_allocate");
@@ -4311,8 +3865,8 @@ pub(super) mod tests {
         for (i, runs) in [&wide[..], &narrow[..]].into_iter().enumerate() {
             let at = block(i.to_u64());
             let length = runs.iter().map(|&(_, pages)| pages).sum::<u64>() * page;
-            assert_eq!(r.pages(at, runs, length), RGFX_STATUS_OK);
-            unheld.push(Arc::downgrade(&r.view(at)));
+            assert_eq!(r.app_pages(at, runs, length), RGFX_STATUS_OK);
+            unheld.push(Arc::downgrade(&r.private_view(at)));
             r.dec
                 .block_released(&r.device, at, 0, || (), Box::new(|| ()), no_raise());
         }
@@ -4322,7 +3876,7 @@ pub(super) mod tests {
         // Three runs of a page, five mappings for three pages: fewer bytes a mapping than either
         // view's, so none goes. Its block keeps it.
         let thin = [(20, 1), (22, 1), (24, 1)];
-        assert_eq!(r.pages(block(2), &thin, 3 * page), RGFX_STATUS_OK);
+        assert_eq!(r.app_pages(block(2), &thin, 3 * page), RGFX_STATUS_OK);
         assert!(unheld.iter().all(|v| v.upgrade().is_some()), "none went");
         assert_eq!(r.dec.views_of_surfaces().counts().idle_returned, 0);
 
@@ -4332,7 +3886,7 @@ pub(super) mod tests {
         vm.set_view_budget(Some(base + 10));
         assert_eq!(vm.view_room(), Some(3));
         let mid = [(30, 2), (33, 2), (36, 2)];
-        assert_eq!(r.pages(block(3), &mid, 6 * page), RGFX_STATUS_OK);
+        assert_eq!(r.app_pages(block(3), &mid, 6 * page), RGFX_STATUS_OK);
         assert!(unheld[0].upgrade().is_some(), "the older, wider view stays");
         assert!(
             unheld[1].upgrade().is_none(),
@@ -4359,38 +3913,41 @@ pub(super) mod tests {
         // Four runs of a page, six mappings past the room of three: through dma-bufs, two
         // mappings, then unheld.
         let through = [(0, 1), (2, 1), (4, 1), (6, 1)];
-        assert_eq!(r.pages(block(0), &through, 4 * page), RGFX_STATUS_OK);
-        let first = Arc::downgrade(&r.view(block(0)));
+        assert_eq!(r.app_pages(block(0), &through, 4 * page), RGFX_STATUS_OK);
+        let first = Arc::downgrade(&r.private_view(block(0)));
         r.dec
             .block_released(&r.device, block(0), 0, || (), Box::new(|| ()), no_raise());
         r.dec.flush_surfaces();
         assert_eq!(vm.view_room(), Some(1));
         // Two runs of eight pages, four mappings: eight times its bytes a mapping, yet it stays.
         let wide = [(10, 8), (20, 8)];
-        assert_eq!(r.pages(block(1), &wide, 16 * page), RGFX_STATUS_OK);
+        assert_eq!(r.app_pages(block(1), &wide, 16 * page), RGFX_STATUS_OK);
         assert!(first.upgrade().is_some(), "the view through dma-bufs stays");
         assert_eq!(r.dec.views_of_surfaces().counts().idle_returned, 0);
         // Taken again, nothing mapped.
         let mark = r.p.call_log().mark();
-        assert_eq!(r.pages(block(2), &through, 4 * page), RGFX_STATUS_OK);
+        assert_eq!(r.app_pages(block(2), &through, 4 * page), RGFX_STATUS_OK);
         assert!(
             !(r.p.call_log().sels_since(mark)).contains(&"mach_vm_allocate"),
             "nothing mapped"
         );
         let again = first.upgrade().expect("cached");
-        assert!(Arc::ptr_eq(&again, &r.view(block(2))));
+        assert!(Arc::ptr_eq(&again, &r.private_view(block(2))));
     }
 
     /// The views of the cache's bytes, set to [`FILL`] pages while it fills: the views of `FILL`
-    /// blocks at `block`, each over one page from `first` on, so every view the cache kept before
-    /// them goes from it, held by a block or not; its bytes then [`CACHED_BYTES`] again.
+    /// pages blocks at `block`, each released, over one page from `first` on, so every view the
+    /// cache kept before them goes from it, held by a block or not; its bytes then [`CACHED_BYTES`]
+    /// again.
     fn fill_the_cache(r: &mut Rig, block: u64, first: u64) {
         let page = r.page;
         r.dec
             .views_of_surfaces()
             .set_cache_bounds(FILL * page, KEPT_IMPORTS);
         for i in 0..FILL {
-            assert_eq!(r.pages(block, &[(first + i, 1)], page), RGFX_STATUS_OK);
+            assert_eq!(r.app_pages(block, &[(first + i, 1)], page), RGFX_STATUS_OK);
+            r.dec
+                .block_released(&r.device, block, 0, || (), Box::new(|| ()), no_raise());
         }
         r.dec
             .views_of_surfaces()
@@ -4580,15 +4137,22 @@ pub(super) mod tests {
         r.dec.views_of_surfaces().set_cache_bounds(bound, KEPT);
         // A block the guest releases once the age began: its view is in the cache, held.
         let released = BLOCK + 0x8000;
-        assert_eq!(r.pages(released, &[(VIEWS + 1, 1)], page), RGFX_STATUS_OK);
+        for _ in 0..2 {
+            r.dec
+                .block_released(&r.device, released, 0, || (), Box::new(|| ()), no_raise());
+            assert_eq!(
+                r.app_pages(released, &[(VIEWS + 1, 1)], page),
+                RGFX_STATUS_OK
+            );
+        }
         // The views the age lets go of: each the block's in turn, none held once it is released.
         let mut aged = Vec::new();
         for i in 0..VIEWS {
-            assert_eq!(r.pages(BLOCK, &[(i, 1)], page), RGFX_STATUS_OK);
-            aged.push(Arc::downgrade(&r.view(BLOCK)));
+            assert_eq!(r.app_pages(BLOCK, &[(i, 1)], page), RGFX_STATUS_OK);
+            aged.push(Arc::downgrade(&r.private_view(BLOCK)));
+            r.dec
+                .block_released(&r.device, BLOCK, 0, || (), Box::new(|| ()), no_raise());
         }
-        r.dec
-            .block_released(&r.device, BLOCK, 0, || (), Box::new(|| ()), no_raise());
         r.dec.flush_surfaces();
         assert_eq!(r.dec.views_of_surfaces().len().1, (VIEWS + 1) as usize);
         let at = 1_000_000_000;
@@ -4602,7 +4166,7 @@ pub(super) mod tests {
             .push("mach_vm_deallocate", Step::Hold(unmap.clone()));
         let codes = [DEFERRED_JOBS, DEFERRED_BYTES];
         let before = codes.map(counted);
-        let reused = r.dec.views_of_surfaces().counts().reused;
+        let reused = r.dec.views_of_surfaces().counts().private_reused;
         let shared = Arc::clone(&r.dec.shared);
         let (looked, look) = mpsc::channel();
         std::thread::Builder::new()
@@ -4643,10 +4207,10 @@ pub(super) mod tests {
         // A block over the newest aged view's runs, which the age has not handed over yet.
         let newest = VIEWS - 1;
         assert_eq!(
-            r.pages(BLOCK + 0x10000, &[(newest, 1)], page),
+            r.app_pages(BLOCK + 0x10000, &[(newest, 1)], page),
             RGFX_STATUS_OK
         );
-        let taken = r.dec.views_of_surfaces().counts().reused - reused;
+        let taken = r.dec.views_of_surfaces().counts().private_reused - reused;
 
         unmap.open();
         let more = look.recv_timeout(Duration::from_secs(30));
@@ -4697,23 +4261,27 @@ pub(super) mod tests {
         let mut r = rig(16);
         let page = r.page;
         let runs = [(0, 1), (2, 1)];
-        assert_eq!(r.pages(BLOCK, &runs, 2 * page), RGFX_STATUS_OK);
-        let view = Arc::downgrade(&r.view(BLOCK));
-        let at = 1_000_000_000;
-        assert!(age_at(&r, at));
-        assert!(age_at(&r, at + 100 * CACHED_IDLE_FOR), "held, it stays");
+        assert_eq!(r.app_pages(BLOCK, &runs, 2 * page), RGFX_STATUS_OK);
+        let view = Arc::downgrade(&r.private_view(BLOCK));
         let release = |r: &mut Rig, block: u64| {
             r.dec
                 .block_released(&r.device, block, 0, || (), Box::new(|| ()), no_raise());
             r.dec.flush_surfaces();
         };
+        // Its release caches it, and a block over the same pages takes it.
+        release(&mut r, BLOCK);
+        assert_eq!(r.app_pages(BLOCK, &runs, 2 * page), RGFX_STATUS_OK);
+        assert!(view.ptr_eq(&Arc::downgrade(&r.private_view(BLOCK))));
+        let at = 1_000_000_000;
+        assert!(age_at(&r, at));
+        assert!(age_at(&r, at + 100 * CACHED_IDLE_FOR), "held, it stays");
         release(&mut r, BLOCK);
         let unheld = at + 101 * CACHED_IDLE_FOR;
         assert!(age_at(&r, unheld), "unheld from here");
         assert!(age_at(&r, unheld + CACHED_IDLE_FOR - 1));
         // A block over the same pages takes it, and goes.
-        assert_eq!(r.pages(BLOCK + 0x8000, &runs, 2 * page), RGFX_STATUS_OK);
-        assert!(view.ptr_eq(&Arc::downgrade(&r.view(BLOCK + 0x8000))));
+        assert_eq!(r.app_pages(BLOCK + 0x8000, &runs, 2 * page), RGFX_STATUS_OK);
+        assert!(view.ptr_eq(&Arc::downgrade(&r.private_view(BLOCK + 0x8000))));
         release(&mut r, BLOCK + 0x8000);
         let again = unheld + CACHED_IDLE_FOR;
         assert!(age_at(&r, again), "taken, its age starts again here");
@@ -4723,7 +4291,10 @@ pub(super) mod tests {
         r.dec.flush_surfaces();
         assert!(view.upgrade().is_none(), "let go of");
         let counts = r.dec.views_of_surfaces().counts();
-        assert_eq!((counts.made, counts.reused, counts.aged), (1, 1, 1));
+        assert_eq!(
+            (counts.private, counts.private_reused, counts.aged),
+            (1, 2, 1)
+        );
     }
 
     /// The age's timer: with no view cached no look is due; the first view cached sets one
@@ -4740,11 +4311,12 @@ pub(super) mod tests {
         let p = Arc::clone(&r.p);
         let clock = p.virtual_clock();
         let start = clock.elapsed_nanos();
-        assert_eq!(r.pages(BLOCK, &[(0, 1)], page), RGFX_STATUS_OK);
-        let view = Arc::downgrade(&r.view(BLOCK));
-        assert_eq!(r.dec.views_age(), Some((Some(start + AGE_LOOK), 0)));
+        assert_eq!(r.app_pages(BLOCK, &[(0, 1)], page), RGFX_STATUS_OK);
+        let view = Arc::downgrade(&r.private_view(BLOCK));
+        assert_eq!(r.dec.views_age(), Some((None, 0)), "its block's alone");
         r.dec
             .block_released(&r.device, BLOCK, 0, || (), Box::new(|| ()), no_raise());
+        assert_eq!(r.dec.views_age(), Some((Some(start + AGE_LOOK), 0)));
         r.dec.flush_surfaces();
         let wait = |what: &str, done: &dyn Fn() -> bool| {
             let mut looks = 0;
@@ -4776,8 +4348,7 @@ pub(super) mod tests {
     /// then one a device's import holds, torn down on that device's thread before the new view is
     /// mapped. A view its block holds stays, however old. Where the unheld views hold too few
     /// mappings to cover it (a view the platform mapped another way holds fewer than its runs),
-    /// none goes, and the view is made all the same, as the platform maps it. A pages block's view
-    /// makes room alike
+    /// none goes, and the view is made all the same, as the platform maps it.
     #[test]
     fn a_view_short_of_room_lets_unheld_cached_views_go_by_the_mappings_they_hold() {
         let mut r = rig(64);
@@ -4785,10 +4356,10 @@ pub(super) mod tests {
         let block = |i: u64| BLOCK + i * 0x8000;
         // The oldest, of three runs, its block held throughout.
         assert_eq!(
-            r.pages(block(0), &[(0, 1), (2, 1), (4, 1)], 3 * page),
+            r.app_pages(block(0), &[(0, 1), (2, 1), (4, 1)], 3 * page),
             RGFX_STATUS_OK
         );
-        let held = Arc::downgrade(&r.view(block(0)));
+        let held = Arc::downgrade(&r.private_view(block(0)));
         // Three more, of two runs each, whose blocks go: the first two pages a mapping, the
         // others one.
         let sets: [&[(u64, u64)]; 3] =
@@ -4796,8 +4367,8 @@ pub(super) mod tests {
         let mut unheld = Vec::new();
         for (at, runs) in (1u64..).map(block).zip(sets) {
             let pages: u64 = runs.iter().map(|&(_, n)| n).sum();
-            assert_eq!(r.pages(at, runs, pages * page), RGFX_STATUS_OK);
-            unheld.push(Arc::downgrade(&r.view(at)));
+            assert_eq!(r.app_pages(at, runs, pages * page), RGFX_STATUS_OK);
+            unheld.push(Arc::downgrade(&r.private_view(at)));
             r.dec
                 .block_released(&r.device, at, 0, || (), Box::new(|| ()), no_raise());
         }
@@ -4839,7 +4410,7 @@ pub(super) mod tests {
         r.p.fake_vm().set_view_room(Some(2));
         let mark = r.p.call_log().mark();
         assert_eq!(
-            r.pages(block(4), &[(20, 2), (23, 2), (26, 2)], 6 * page),
+            r.app_pages(block(4), &[(20, 2), (23, 2), (26, 2)], 6 * page),
             RGFX_STATUS_OK
         );
         assert!(held.upgrade().is_some(), "the view its block holds stays");
@@ -4862,7 +4433,7 @@ pub(super) mod tests {
         r.dec.flush_surfaces();
         r.p.fake_vm().set_view_room(Some(0));
         let mark = r.p.call_log().mark();
-        assert_eq!(r.pages(block(5), &[(30, 6)], 6 * page), RGFX_STATUS_OK);
+        assert_eq!(r.app_pages(block(5), &[(30, 6)], 6 * page), RGFX_STATUS_OK);
         assert!(held.upgrade().is_some(), "the view its block holds stays");
         assert!(
             unheld[0].upgrade().is_some(),
@@ -4875,7 +4446,7 @@ pub(super) mod tests {
         // the one a device holds, two mappings of two pages, and the view of block 5, one of
         // six, go, the first's mapping torn down on the device's thread before the view is
         // mapped.
-        let last = Arc::downgrade(&r.view(block(5)));
+        let last = Arc::downgrade(&r.private_view(block(5)));
         r.dec
             .block_released(&r.device, block(5), 0, || (), Box::new(|| ()), no_raise());
         r.dec.flush_surfaces();
@@ -4899,22 +4470,22 @@ pub(super) mod tests {
         // An unheld view of three runs mapped another way, holding one mapping: too few for
         // the three a view of one run lacks, so it stays, and the view is made.
         assert_eq!(
-            r.pages(block(7), &[(58, 1), (60, 1), (62, 1)], 3 * page),
+            r.app_pages(block(7), &[(58, 1), (60, 1), (62, 1)], 3 * page),
             RGFX_STATUS_OK
         );
-        let other = r.view(block(7));
+        let other = r.private_view(block(7));
         r.p.fake_vm().set_view_mappings(other.base(), Some(1));
         let other = Arc::downgrade(&other);
         r.dec
             .block_released(&r.device, block(7), 0, || (), Box::new(|| ()), no_raise());
         r.dec.flush_surfaces();
         let mark = r.p.call_log().mark();
-        assert_eq!(r.pages(block(8), &[(63, 1)], page), RGFX_STATUS_OK);
+        assert_eq!(r.app_pages(block(8), &[(63, 1)], page), RGFX_STATUS_OK);
         assert!(
             other.upgrade().is_some(),
             "the view mapped another way stays"
         );
-        assert!(r.dec.views_of_surfaces().view(block(8)).is_some());
+        assert!(r.has_private_view(block(8)));
         assert_eq!(torn_down(&r, mark), Vec::<bool>::new());
         assert_eq!(r.dec.views_of_surfaces().counts().idle_returned, 5);
     }
@@ -4958,19 +4529,25 @@ pub(super) mod tests {
                 "flags {flags:#x}"
             );
         }
-        assert!(r.dec.views_of_surfaces().view(BLOCK).is_none());
+        assert!(r.dec.views_of_surfaces().by_runs(BLOCK).is_none());
         assert!(!r.dec.caches().has(BLOCK));
     }
 
     /// Runs that are not whole pages, that do not sum to the surface's length, or that lie
-    /// outside guest RAM make no view, are refused, and are counted
+    /// outside guest RAM name no block, are refused, and are counted
     #[test]
-    fn bad_runs_make_no_view() {
+    fn bad_runs_name_no_block() {
         let mut r = rig(8);
         let page = r.page;
-        assert_eq!(r.pages(BLOCK, &[], 0), RGFX_STATUS_REFUSED);
-        assert_eq!(r.pages(BLOCK, &[(1, 1)], 2 * page), RGFX_STATUS_REFUSED);
-        assert_eq!(r.pages(BLOCK, &[(100, 1)], page), RGFX_STATUS_REFUSED);
+        assert_eq!(r.pages_cached(BLOCK, &[], 0, true), RGFX_STATUS_REFUSED);
+        assert_eq!(
+            r.pages_cached(BLOCK, &[(1, 1)], 2 * page, true),
+            RGFX_STATUS_REFUSED
+        );
+        assert_eq!(
+            r.pages_cached(BLOCK, &[(100, 1)], page, true),
+            RGFX_STATUS_REFUSED
+        );
         let runs = [RgfxPageRun {
             address: RAM + 0x800,
             length: page,
@@ -4985,55 +4562,15 @@ pub(super) mod tests {
             ..RgfxSurfacePages::default()
         };
         assert_eq!(
-            r.dec.surface_pages(&r.device, &m, &runs, 0),
+            (r.dec).surface_pages(&r.device, &m, &runs, RGFX_SURFACE_PAGES_CACHED),
             RGFX_STATUS_REFUSED
         );
         let c = r.dec.views_of_surfaces().counts();
-        assert_eq!((c.made, c.bad_runs, c.not_mapped), (0, 3, 1));
+        assert_eq!((c.by_runs, c.bad_runs, c.not_mapped), (0, 3, 1));
         assert_eq!(r.buffer(10, BLOCK, page), Err(DecodeError::Refused));
-        // A good one after them has its view.
-        assert_eq!(r.pages(BLOCK, &[(1, 1)], page), RGFX_STATUS_OK);
+        // A good one after them is named.
+        assert_eq!(r.pages_cached(BLOCK, &[(1, 1)], page, true), RGFX_STATUS_OK);
         assert_eq!(r.buffer(10, BLOCK, page), Ok(()));
-    }
-
-    /// What may be the last hold of a view's import or mapping goes on the views' let-go worker:
-    /// a buffer over the view at its `OBJECT_DESTROY` and the block's own hold at its
-    /// `BLOCK_RELEASE`; and, as the surface worker makes the views, the cache's as it leaves the
-    /// cache
-    #[test]
-    fn a_view_s_last_holds_go_on_the_worker() {
-        let mut r = rig(64);
-        let page = r.page;
-        assert_eq!(r.pages(BLOCK, &[(1, 1)], page), RGFX_STATUS_OK);
-        let view = r.view(BLOCK);
-        assert_eq!(r.buffer(10, BLOCK, page), Ok(()));
-        let held = Arc::strong_count(&view);
-        r.dec.views_let_go().hold();
-        let destroy = RgfxObjectDestroy {
-            header: header(RGFX_CMD_OBJECT_DESTROY),
-            obj_id: 10,
-        };
-        assert_eq!(r.dec.decode(&r.device, destroy.as_bytes()).unwrap(), Ok(()));
-        assert!(
-            !r.dec.span_in_use(BLOCK, 0x1000),
-            "the object is gone at once"
-        );
-        r.dec
-            .block_released(&r.device, BLOCK, 0, || (), Box::new(|| ()), no_raise());
-        assert_eq!(
-            Arc::strong_count(&view),
-            held,
-            "its holds wait for the worker"
-        );
-        r.dec.views_let_go().release();
-        r.dec.flush_surfaces();
-        assert_eq!(
-            Arc::strong_count(&view),
-            held - 2,
-            "the buffer's and the block's holds went there"
-        );
-        fill_the_cache(&mut r, BLOCK + 0x8000, 10);
-        assert_eq!(Arc::strong_count(&view), 1, "the cache let it go");
     }
 
     /// A `SURFACE_PAGES` handed over during a burst of views let go of is carried out without
@@ -5049,17 +4586,24 @@ pub(super) mod tests {
         let page = r.page;
         let burst = 2 * POOL_THREADS as u64;
         let blocks: Vec<u64> = (1..=burst).map(|i| BLOCK + 0x8000 * i).collect();
-        let mut views = Vec::new();
+        // What each release keeps until its block's hold of its view is let go of.
+        let mut kept = Vec::new();
         for (&block, at) in blocks.iter().zip(10..) {
-            assert_eq!(r.pages(block, &[(at, 1)], page), RGFX_STATUS_OK);
-            views.push(r.view(block));
+            assert_eq!(r.app_pages(block, &[(at, 1)], page), RGFX_STATUS_OK);
+            kept.push(Arc::new(()));
         }
-        let held: Vec<usize> = views.iter().map(Arc::strong_count).collect();
         let hits = r.dec.surface_worker().cap_hits();
         r.dec.views_let_go().hold();
-        for &block in &blocks {
-            r.dec
-                .block_released(&r.device, block, 0, || (), Box::new(|| ()), no_raise());
+        for (&block, kept) in blocks.iter().zip(&kept) {
+            r.dec.block_released_keeping(
+                &r.device,
+                block,
+                0,
+                || (),
+                Box::new(|| ()),
+                no_raise(),
+                Box::new(Arc::clone(kept)),
+            );
         }
         assert!(
             r.dec.views_let_go().cap_hits() > 0,
@@ -5078,13 +4622,11 @@ pub(super) mod tests {
             hits,
             "it waited for no thread of the surface worker"
         );
-        let now: Vec<usize> = views.iter().map(Arc::strong_count).collect();
-        assert_eq!(now, held, "the blocks' holds still wait to go");
+        let waits = |kept: &Arc<()>| Arc::strong_count(kept) == 2;
+        assert!(kept.iter().all(waits), "the blocks' holds still wait to go");
         r.dec.views_let_go().release();
         r.dec.flush_surfaces();
-        let after: Vec<usize> = views.iter().map(Arc::strong_count).collect();
-        let less: Vec<usize> = held.iter().map(|h| h - 1).collect();
-        assert_eq!(after, less, "each block's hold went there");
+        assert!(!kept.iter().any(waits), "each block's hold went there");
     }
 
     /// At the views' let-go worker's bound a block's release on ring 0 is deferred, and ring 0
@@ -5110,7 +4652,7 @@ pub(super) mod tests {
 
         let mut r = rig(64);
         let page = r.page;
-        assert_eq!(r.pages(BLOCK, &[(1, 1)], page), RGFX_STATUS_OK);
+        assert_eq!(r.app_pages(BLOCK, &[(1, 1)], page), RGFX_STATUS_OK);
         let before = [DEFERRED_JOBS, DEFERRED_BYTES].map(counted);
         r.dec.views_let_go().hold();
         for i in 0..MOST_WAITING as u64 {
@@ -5132,12 +4674,12 @@ pub(super) mod tests {
             "the release is deferred, and ring 0 went on"
         );
         assert_eq!(
-            r.pages(BLOCK + 0x8000, &[(2, 1)], page),
+            r.app_pages(BLOCK + 0x8000, &[(2, 1)], page),
             RGFX_STATUS_OK,
             "another block's SURFACE_PAGES is carried out"
         );
         assert_eq!(
-            r.pages(BLOCK + 0x10000, &[(1, 1)], page),
+            r.app_pages(BLOCK + 0x10000, &[(1, 1)], page),
             RGFX_STATUS_OK,
             "and one over the released block's pages"
         );
@@ -5169,8 +4711,8 @@ pub(super) mod tests {
     fn a_view_s_host_view_holds_its_pages_as_mapped_while_it_lives() {
         let mut r = rig(64);
         let page = r.page;
-        assert_eq!(r.pages(BLOCK, &[(1, 1)], page), RGFX_STATUS_OK);
-        let view = r.view(BLOCK);
+        assert_eq!(r.app_pages(BLOCK, &[(1, 1)], page), RGFX_STATUS_OK);
+        let view = r.private_view(BLOCK);
         let memory = view.memory().expect("a view's memory");
         let host = memory.host_view().expect("the view's host view");
         let (first, size) = (host.first, host.size.to_u64());
@@ -5196,8 +4738,8 @@ pub(super) mod tests {
 
         let mut r = rig(64);
         let page = r.page;
-        assert_eq!(r.pages(BLOCK, &[(1, 1)], page), RGFX_STATUS_OK);
-        let view = r.view(BLOCK);
+        assert_eq!(r.app_pages(BLOCK, &[(1, 1)], page), RGFX_STATUS_OK);
+        let view = r.private_view(BLOCK);
         let at = view.base().addr();
         let memory = view.memory().expect("a view's memory");
         let identity = memory.identity();
@@ -5234,16 +4776,16 @@ pub(super) mod tests {
     }
 
     /// A destroy that gives back a name the guest picked lets go of its object at once, though the
-    /// block it lies over has a view and the views' let-go worker is held: a texture over the
-    /// view's buffer (its resource id) and a buffer over the block's host memory (its GPU address),
-    /// which the guest's next create may take at once. The view's buffer waits for the worker
+    /// block it lies over is a surface's and the views' let-go worker is held: a texture over the
+    /// surface's buffer (its resource id) and a buffer over the block's host memory (its GPU
+    /// address), which the guest's next create may take at once.
     #[test]
     fn a_destroy_that_gives_back_a_guest_s_name_waits_for_no_worker() {
         let mut r = rig(64);
         let page = r.page;
         let world = Arc::clone(r.p.world());
         r.dec.hold_resource_ids(0, 1);
-        assert_eq!(r.pages(BLOCK, &[(1, 1)], page), RGFX_STATUS_OK);
+        assert_eq!(r.pages_cached(BLOCK, &[(1, 1)], page, true), RGFX_STATUS_OK);
         assert_eq!(r.buffer(10, BLOCK, page), Ok(()));
         r.dec.views_let_go().hold();
         let send = |r: &mut Rig, bytes: &[u8]| r.dec.decode(&r.device, bytes).unwrap();
@@ -5309,21 +4851,14 @@ pub(super) mod tests {
             "at the same address"
         );
         assert_eq!(send(&mut r, destroy(12).as_bytes()), Ok(()));
-        let buffers = world.live("MTLBuffer").len();
         assert_eq!(send(&mut r, destroy(10).as_bytes()), Ok(()));
-        assert_eq!(
-            world.live("MTLBuffer").len(),
-            buffers,
-            "the view's buffer waits"
-        );
         r.dec.views_let_go().release();
         r.dec.flush_surfaces();
-        assert_eq!(world.live("MTLBuffer").len(), buffers - 1);
     }
 
     /// A view's mapping goes on the views' let-go worker wherever its last hold goes: a texture
-    /// over a surface's buffer and a pages block's buffer, each the last hold of its view once the
-    /// buffer, the blocks and the cache let theirs go, are let go of at once at their
+    /// over a pages block's buffer and another pages block's buffer, each the last hold of its view
+    /// once the buffer, the blocks and the cache let theirs go, are let go of at once at their
     /// `OBJECT_DESTROY`, on ring 0's thread, and the views' mappings wait for the worker
     #[test]
     fn a_view_s_mapping_goes_on_the_worker_from_a_destroy_on_ring_0() {
@@ -5336,10 +4871,10 @@ pub(super) mod tests {
             header: header(RGFX_CMD_OBJECT_DESTROY),
             obj_id,
         };
-        // A surface's view, a buffer over it and a texture over the buffer.
-        assert_eq!(r.pages(BLOCK, &[(1, 1)], page), RGFX_STATUS_OK);
-        let surface = Arc::downgrade(&r.view(BLOCK));
-        assert_eq!(r.buffer(10, BLOCK, page), Ok(()));
+        // A pages block's view, a buffer over it and a texture over the buffer.
+        assert_eq!(r.app_pages(BLOCK, &[(1, 1)], page), RGFX_STATUS_OK);
+        let textured = Arc::downgrade(&r.private_view(BLOCK));
+        assert_eq!(r.pages_buffer(10, 0, BLOCK, 0, page), Ok(()));
         let texture = RgfxTextureFromBuffer {
             header: header(RGFX_CMD_TEXTURE_FROM_BUFFER),
             obj_id: 11,
@@ -5361,7 +4896,7 @@ pub(super) mod tests {
             },
         };
         assert_eq!(send(&mut r, texture.as_bytes()), Ok(()));
-        // A pages block's view, which its buffer made.
+        // Another's, with a buffer alone.
         const PAGES: u64 = BLOCK + 0x8000;
         assert_eq!(
             r.pages_flagged(PAGES, 0, &[(3, 1)], page, RGFX_SURFACE_PAGES_PRIVATE),
@@ -5369,7 +4904,7 @@ pub(super) mod tests {
         );
         assert_eq!(r.pages_buffer(20, 0x1_0000_0000, PAGES, 0, page), Ok(()));
         let private = Arc::downgrade(&r.private_view(PAGES));
-        // Every other hold goes: the surface's buffer, both blocks, and the cache's.
+        // Every other hold goes: the first's buffer, both blocks, and the cache's.
         assert_eq!(send(&mut r, destroy(10).as_bytes()), Ok(()));
         for block in [BLOCK, PAGES] {
             r.dec
@@ -5377,9 +4912,9 @@ pub(super) mod tests {
         }
         fill_the_cache(&mut r, BLOCK + 0x10000, 10);
         r.dec.flush_surfaces();
-        let bases = [&surface, &private].map(|v| v.upgrade().expect("the view lives").base());
+        let bases = [&textured, &private].map(|v| v.upgrade().expect("the view lives").base());
         assert_eq!(
-            surface.strong_count(),
+            textured.strong_count(),
             1,
             "the texture's buffer alone holds it"
         );
@@ -5416,7 +4951,7 @@ pub(super) mod tests {
             buffers - 2,
             "so did both buffers"
         );
-        assert_eq!((surface.strong_count(), private.strong_count()), (0, 0));
+        assert_eq!((textured.strong_count(), private.strong_count()), (0, 0));
         assert!(
             unmaps(&r, mark).is_empty(),
             "the mappings wait for the worker"
@@ -5430,7 +4965,7 @@ pub(super) mod tests {
         assert_eq!(unmapped, want, "each view's mapping went on the worker");
     }
 
-    /// A block named again, or released and its offset given to another surface, lies over its
+    /// A block named again, or released and its offset given to other pages, lies over its
     /// new runs' view from then on, never over the view of the pages it named before; a buffer
     /// made before keeps the view it was made over
     #[test]
@@ -5441,12 +4976,12 @@ pub(super) mod tests {
         assert!(r.ram.write(RAM + 2 * page, b"new"));
         let p = Arc::clone(&r.p);
         let fake = p.fake_vm();
-        assert_eq!(r.pages(BLOCK, &[(1, 1)], page), RGFX_STATUS_OK);
-        let old = r.view(BLOCK);
-        assert_eq!(r.buffer(10, BLOCK, page), Ok(()));
+        assert_eq!(r.app_pages(BLOCK, &[(1, 1)], page), RGFX_STATUS_OK);
+        let old = r.private_view(BLOCK);
+        assert_eq!(r.pages_buffer(10, 0, BLOCK, 0, page), Ok(()));
         // Named again, over other pages.
-        assert_eq!(r.pages(BLOCK, &[(2, 1)], page), RGFX_STATUS_OK);
-        let new = r.view(BLOCK);
+        assert_eq!(r.app_pages(BLOCK, &[(2, 1)], page), RGFX_STATUS_OK);
+        let new = r.private_view(BLOCK);
         assert!(!Arc::ptr_eq(&old, &new));
         assert_eq!(fake.read(new.base(), 3).unwrap(), b"new");
         assert_eq!(
@@ -5455,9 +4990,12 @@ pub(super) mod tests {
             "buffer 10 keeps its view"
         );
         // Refused: the block keeps no view, not its last.
-        assert_eq!(r.pages(BLOCK, &[(100, 1)], page), RGFX_STATUS_REFUSED);
-        assert_eq!(r.buffer(11, BLOCK, page), Err(DecodeError::Refused));
-        // Released, and given to a surface of other pages.
+        assert_eq!(r.app_pages(BLOCK, &[(100, 1)], page), RGFX_STATUS_REFUSED);
+        assert_eq!(
+            r.pages_buffer(11, 0, BLOCK, 0, page),
+            Err(DecodeError::Refused)
+        );
+        // Released, and given to other pages.
         let destroy = RgfxObjectDestroy {
             header: header(RGFX_CMD_OBJECT_DESTROY),
             obj_id: 10,
@@ -5465,11 +5003,14 @@ pub(super) mod tests {
         assert_eq!(r.dec.decode(&r.device, destroy.as_bytes()).unwrap(), Ok(()));
         r.dec
             .block_released(&r.device, BLOCK, 0, || (), Box::new(|| ()), no_raise());
-        assert_eq!(r.buffer(12, BLOCK, page), Err(DecodeError::Refused));
-        assert_eq!(r.pages(BLOCK, &[(3, 1)], page), RGFX_STATUS_OK);
-        let next = r.view(BLOCK);
+        assert_eq!(
+            r.pages_buffer(12, 0, BLOCK, 0, page),
+            Err(DecodeError::Refused)
+        );
+        assert_eq!(r.app_pages(BLOCK, &[(3, 1)], page), RGFX_STATUS_OK);
+        let next = r.private_view(BLOCK);
         assert!(!Arc::ptr_eq(&next, &old) && !Arc::ptr_eq(&next, &new));
-        assert_eq!(r.buffer(13, BLOCK, page), Ok(()));
+        assert_eq!(r.pages_buffer(13, 0, BLOCK, 0, page), Ok(()));
     }
 
     /// A pages block's runs are one view, made at its first `BUFFER_OVER_PAGES` and kept for the
@@ -5483,9 +5024,9 @@ pub(super) mod tests {
     fn a_pages_block_s_buffers_lie_over_its_view_at_their_offsets() {
         let mut r = rig(8);
         let page = r.page;
-        // A surface's view in the cache, over page 5 as the pages block's.
-        assert_eq!(r.pages(BLOCK + 0x8000, &[(5, 1)], page), RGFX_STATUS_OK);
-        assert_eq!(r.dec.views_of_surfaces().len(), (1, 1));
+        // Another pages block's view in the cache, over page 5 as this one's.
+        pages_cycle(&mut r, BLOCK + 0x8000, &[(5, 1)], 9);
+        assert_eq!(r.dec.views_of_surfaces().len(), (0, 1));
         // The app's bytes, 0x123 into page 5, the first of the block's.
         assert!(r.ram.write(RAM + 5 * page + 0x123, b"app"));
         let mark = r.p.call_log().mark();
@@ -5506,9 +5047,9 @@ pub(super) mod tests {
         );
         assert!(!r.has_private_view(BLOCK));
         let views = r.dec.views_of_surfaces();
-        assert_eq!((views.len(), views.private_len()), ((1, 1), 1));
+        assert_eq!((views.len(), views.private_len()), ((0, 1), 1));
         let c = views.counts();
-        assert_eq!((c.made, c.reused, c.private), (1, 0, 0));
+        assert_eq!((c.private, c.private_reused), (1, 0));
         drop(views);
 
         let pin = 0x1_0000_0123;
@@ -5527,7 +5068,7 @@ pub(super) mod tests {
             "the first buffer: a view of the block's two runs and its import, made anew, not the \
              cache's of page 5, then the buffer"
         );
-        assert_eq!(r.dec.views_of_surfaces().counts().private, 1);
+        assert_eq!(r.dec.views_of_surfaces().counts().private, 2);
         let view = r.private_view(BLOCK);
         assert_eq!(view.length(), 3 * page);
         let (gpu_address, contents) = r.buffer_at(10);
@@ -5543,7 +5084,7 @@ pub(super) mod tests {
             r.p.call_log().sels_since(mark),
             ["newBufferWithDescriptor:"]
         );
-        assert_eq!(r.dec.views_of_surfaces().counts().private, 1);
+        assert_eq!(r.dec.views_of_surfaces().counts().private, 2);
         assert_eq!(
             r.pages_buffer(12, 0, BLOCK, page, 2 * page + 1),
             Err(DecodeError::Refused)
@@ -5561,7 +5102,7 @@ pub(super) mod tests {
         r.dec
             .block_released(&r.device, BLOCK, 0, || (), Box::new(|| ()), no_raise());
         let views = r.dec.views_of_surfaces();
-        assert_eq!((views.len(), views.private_len()), ((1, 2), 0));
+        assert_eq!((views.len(), views.private_len()), ((0, 2), 0));
         drop(views);
         assert_eq!(
             r.pages_buffer(13, 0, BLOCK, 0, page),
@@ -5679,73 +5220,6 @@ pub(super) mod tests {
         assert_eq!(r.dec.views_of_surfaces().view_addresses_held(), 1);
         r.dec.reset(&r.device);
         assert_eq!(r.dec.views_of_surfaces().view_addresses_held(), 0);
-    }
-
-    /// On a platform that keeps no view of an IOSurface's pages (`ApiPlatform::SURFACE_VIEWS`
-    /// false, metal2vulkan-runtime's), an IOSurface block's `SURFACE_PAGES` makes no view and
-    /// imports nothing, though the guest's RAM is mapped, counted as kept unviewed, and bad runs
-    /// are still refused as bad runs; a pages block, an app's no-copy memory, still takes its view
-    /// and its known import, at its `SURFACE_PAGES` answer
-    #[test]
-    fn surfaces_take_no_view_where_the_platform_keeps_none_but_pages_blocks_do() {
-        const IMPORTS: u64 = 0x6_0000_0000;
-        let mut r = rig(16);
-        let page = r.page;
-        // The lengths of the known imports made.
-        let log: Arc<Mutex<Vec<u64>>> = Arc::default();
-        let made = Arc::clone(&log);
-        let imports: ViewImports<FakePlatform> = Arc::new(move |_, _, length, _, then| {
-            let at = IMPORTS + made.lock().len().to_u64() * 0x100_0000;
-            made.lock().push(length);
-            Some((at, then, crate::platform::fake_known_switch()))
-        });
-        r.dec.set_view_imports(imports);
-        r.dec.set_surfaces_unviewed();
-        let surface = BLOCK + 0x8000;
-        let mark = r.p.call_log().mark();
-        assert_eq!(
-            r.pages_cached(surface, &[(1, 2)], 2 * page, true),
-            RGFX_STATUS_REFUSED,
-            "no view: the surface takes a copy"
-        );
-        assert!(r.dec.views_of_surfaces().view(surface).is_none());
-        let made_buffers = r.p.call_log().sels_since(mark);
-        assert!(
-            !made_buffers.iter().any(|sel| sel.starts_with("newBuffer")),
-            "no buffer over a view: {made_buffers:?}"
-        );
-        assert_eq!(
-            r.pages_cached(surface, &[(1, 1)], 2 * page, true),
-            RGFX_STATUS_REFUSED,
-            "runs short of the surface"
-        );
-        let c = r.dec.views_of_surfaces().counts();
-        assert_eq!((c.made, c.unviewed, c.bad_runs, c.not_mapped), (0, 1, 1, 0));
-        assert!(log.lock().is_empty(), "no import of a surface's pages");
-        // The app's pages block: its view and its known import at the answer.
-        let private = RGFX_SURFACE_PAGES_PRIVATE;
-        assert_eq!(
-            r.pages_flagged(BLOCK, 0, &[(5, 2), (1, 1)], 3 * page, private),
-            RGFX_STATUS_OK
-        );
-        assert_eq!(r.dec.pages_address(&r.device, BLOCK), IMPORTS);
-        assert!(r.has_private_view(BLOCK), "made at the answer");
-        assert_eq!(*log.lock(), [3 * page], "the view's import");
-        assert_eq!(r.dec.views_of_surfaces().counts().unviewed, 1);
-        // Where the caches' copies are staged, a cached block is named by its runs, and what
-        // would make its view, where it got no device cache, makes none.
-        r.dec.set_staged_surface_copies();
-        let named = BLOCK + 0x10000;
-        r.pages_cached(named, &[(9, 2)], 2 * page, true);
-        let unmade = r
-            .dec
-            .views_of_surfaces()
-            .by_runs(named)
-            .map(|(_, unmade)| unmade);
-        let made = unmade.expect("named by its runs").make(&r.device);
-        assert!(matches!(made, Ok(Err(PagesRefusal::Unviewed))));
-        assert!(r.dec.views_of_surfaces().view(named).is_none());
-        assert_eq!(*log.lock(), [3 * page], "no import of a surface's pages");
     }
 
     /// Where the platform knows a view's import as a block (metal2vulkan-runtime's,
@@ -6107,7 +5581,7 @@ pub(super) mod tests {
         );
         assert!(Arc::ptr_eq(&first, &r.private_view(again)));
         let c = r.dec.views_of_surfaces().counts();
-        assert_eq!((c.private, c.private_reused, c.reused), (1, 1, 0));
+        assert_eq!((c.private, c.private_reused), (1, 1));
 
         // The same pages in another order: a view of their own.
         let other = BLOCK + 0x10000;
@@ -6724,7 +6198,7 @@ pub(super) mod tests {
     /// buffer alone. At the release the cache keeps the view as it is, which a later read-only
     /// block over the same runs takes, where a writable block over them, whose buffers lie in the
     /// view's import, makes a view of its own; and a writable block's view, with its import,
-    /// serves a writable block and a surface's block again, where the read-only one does not
+    /// serves a writable block again, where the read-only one does not
     #[test]
     fn a_read_only_pages_block_s_view_holds_no_import() {
         let mut r = rig(16);
@@ -6833,12 +6307,6 @@ pub(super) mod tests {
         assert!(Arc::ptr_eq(&own, &r.private_view(later)));
         let c = r.dec.views_of_surfaces().counts();
         assert_eq!((c.private, c.private_reused), (2, 2));
-        // A surface's block over them takes the cached view with an import, ahead of whose place
-        // in the cache the read-only one lies.
-        let surface = BLOCK + 0x10000;
-        assert_eq!(r.pages(surface, &runs, 3 * page), RGFX_STATUS_OK);
-        assert!(Arc::ptr_eq(&own, &r.view(surface)));
-        assert_eq!(r.dec.views_of_surfaces().counts().reused, 1);
     }
 
     /// A `BUFFER_OVER_PAGES` is the sender's own pages block's alone: a block the sender does not
@@ -7095,38 +6563,40 @@ pub(super) mod tests {
     /// A `SURFACE_PAGES` begun before the device's reset, whose count ring 0 reads with no lock
     /// held, makes nothing and answers nothing, as when its begin took the views' lock: its
     /// carry-out after the reset finds the count raised. One begun after the reset reads it
-    /// raised, and makes its view
+    /// raised, and names its pages
     #[test]
-    fn a_pages_begun_before_a_reset_makes_nothing_and_one_after_makes_its_view() {
+    fn a_pages_begun_before_a_reset_makes_nothing_and_one_after_names_its_pages() {
         let r = rig(64);
         let (m, runs) = one_page_pages(r.page);
+        let cached = RGFX_SURFACE_PAGES_CACHED;
         let settle = r.dec.begin_surface_pages(BLOCK);
         r.dec.shared.surface_views.lock().reset();
         assert_eq!(
-            (r.dec).carry_out_surface_pages(&r.device, &m, &runs, 0, None, &settle),
+            (r.dec).carry_out_surface_pages(&r.device, &m, &runs, cached, None, &settle),
             None,
             "nothing is owed: the device was reset since its begin"
         );
         drop(settle);
         assert!(
-            !r.dec.views_of_surfaces().by_block.contains_key(&BLOCK),
+            r.dec.views_of_surfaces().by_runs(BLOCK).is_none(),
             "and nothing made"
         );
         let settle = r.dec.begin_surface_pages(BLOCK);
         assert_eq!(
-            (r.dec).carry_out_surface_pages(&r.device, &m, &runs, 0, None, &settle),
+            (r.dec).carry_out_surface_pages(&r.device, &m, &runs, cached, None, &settle),
             Some(RGFX_STATUS_OK)
         );
         drop(settle);
-        assert!(r.dec.views_of_surfaces().by_block.contains_key(&BLOCK));
+        assert!(r.dec.views_of_surfaces().by_runs(BLOCK).is_some());
     }
 
-    /// Ring 0's begins racing the device's resets on another thread: each `SURFACE_PAGES` makes
-    /// its view and answers, or, only where a reset came since its begin, makes nothing and
+    /// Ring 0's begins racing the device's resets on another thread: each `SURFACE_PAGES` names
+    /// its pages and answers, or, only where a reset came since its begin, makes nothing and
     /// answers nothing; after the resets one answers as before
     #[test]
     fn pages_begun_while_resets_race_answer_or_owe_nothing_after_one() {
         const ROUNDS: u64 = 200;
+        let cached = RGFX_SURFACE_PAGES_CACHED;
         let r = rig(64);
         let (m, runs) = one_page_pages(r.page);
         let shared = Arc::clone(&r.dec.shared);
@@ -7141,7 +6611,8 @@ pub(super) mod tests {
             .expect("a test thread");
         for _ in 0..ROUNDS {
             let settle = r.dec.begin_surface_pages(BLOCK);
-            let status = (r.dec).carry_out_surface_pages(&r.device, &m, &runs, 0, None, &settle);
+            let status =
+                (r.dec).carry_out_surface_pages(&r.device, &m, &runs, cached, None, &settle);
             let now = r.dec.shared.views_resets.load(Ordering::Acquire);
             match status {
                 Some(status) => assert_eq!(status, RGFX_STATUS_OK),
@@ -7155,7 +6626,7 @@ pub(super) mod tests {
         resets.join().expect("the resets ended");
         let settle = r.dec.begin_surface_pages(BLOCK);
         assert_eq!(
-            (r.dec).carry_out_surface_pages(&r.device, &m, &runs, 0, None, &settle),
+            (r.dec).carry_out_surface_pages(&r.device, &m, &runs, cached, None, &settle),
             Some(RGFX_STATUS_OK)
         );
     }

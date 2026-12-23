@@ -746,10 +746,6 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
         Some(Arc::new(session))
     }
 
-    fn lands_in_device_caches(&self) -> bool {
-        self.0.imports.is_some()
-    }
-
     fn imports_device_caches(&self) -> bool {
         self.0.imports.is_some()
     }

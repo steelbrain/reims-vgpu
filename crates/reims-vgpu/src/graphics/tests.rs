@@ -11245,7 +11245,7 @@ fn a_release_of_a_block_the_display_showed_before_is_answered_with_no_frame_draw
     taken_off_then_drawn_by_the_window(&stand_in, &mut route, now);
 }
 
-/// On the Vulkan platform, whose caches take the per-shape form, a release of a cached surface's
+/// On the Vulkan platform a release of a cached surface's
 /// block whose texture the display shows is answered with no present after it. The shown texture
 /// is a view of its shape's image, which lies in place over the surface's pages where the GPU's
 /// memory is the host's (`ApiPlatform::shapes_in_place`) and is an image of the platform's own on
@@ -14293,6 +14293,18 @@ fn surface_pages<P: ApiPlatform>(
     .to_vec()
 }
 
+/// `pages`, a `SURFACE_PAGES`, naming its block cached, as every surface's is.
+fn named_cached(mut pages: Vec<u8>) -> Vec<u8> {
+    pages.extend_from_slice(
+        RgfxSurfacePagesCache {
+            flags: RGFX_SURFACE_PAGES_CACHED,
+            reserved_04: 0,
+        }
+        .as_bytes(),
+    );
+    pages
+}
+
 /// A `BUFFER_OVER_SURFACE_PAGES` of `length` bytes over the block at [`SURFACE_BLOCK`].
 fn buffer_over_surface_pages(obj_id: u64, length: u64) -> Vec<u8> {
     RgfxBufferOverSurfacePages {
@@ -14320,14 +14332,14 @@ fn complete_of(bytes: &[u8]) -> (u64, u32) {
     (complete.header.seqno, complete.status)
 }
 
-/// A `SURFACE_PAGES`' view is made off ring 0's threads: while it is being made, ring 0 goes
-/// on with a message that does not name the block, and holds the messages that do, a
+/// A `SURFACE_PAGES`' device cache is made off ring 0's threads: while it is being made, ring 0
+/// goes on with a message that does not name the block, and holds the messages that do, a
 /// `BUFFER_OVER_SURFACE_PAGES` and an `OBJECT_DESTROY` of its buffer posted right after it, and
 /// the block's `BLOCK_RELEASE`. Each is then carried out as right after the `SURFACE_PAGES`,
-/// whose answer comes first: the buffer lies over the view, the release is answered after it,
-/// and the decoder holds what it would have
+/// whose answer comes first: the buffer is the cache's, the release is answered after it, and
+/// the decoder holds what it would have
 #[test]
-fn a_surface_s_view_is_made_off_ring_0_and_the_messages_naming_it_wait_for_it() {
+fn a_surface_s_cache_is_made_off_ring_0_and_the_messages_naming_it_wait_for_it() {
     let (device, platform, _ram, page) = surface_device(8);
     let mut guest = Guest::new(&device);
     guest.send(&device, block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
@@ -14335,7 +14347,8 @@ fn a_surface_s_view_is_made_off_ring_0_and_the_messages_naming_it_wait_for_it() 
     worker.surface_worker().hold();
     let mark = platform.call_log().mark();
 
-    guest.send(&device, surface_pages(&device, page, &[(5, 2), (1, 1)]));
+    let pages = surface_pages(&device, page, &[(5, 2), (1, 1)]);
+    guest.send(&device, named_cached(pages));
     let pages_seqno = guest.seqno;
     guest.send(&device, event_create(obj(1, 10)));
     assert!(objects_become(&device, 1), "ring 0 went on past it");
@@ -14348,17 +14361,13 @@ fn a_surface_s_view_is_made_off_ring_0_and_the_messages_naming_it_wait_for_it() 
     assert_eq!(
         device.decoder_object_count(),
         1,
-        "the messages naming the block wait for its view, and their context's behind them"
+        "the messages naming the block wait for its cache, and their context's behind them"
     );
-    let buffers = |sels: &[&str]| {
-        sels.iter()
-            .filter(|&&s| s == "newBufferWithDescriptor:")
-            .count()
-    };
+    let buffers = |sels: &[&str]| sels.iter().filter(|s| s.starts_with("newBuffer")).count();
     assert_eq!(
         buffers(&platform.call_log().sels_since(mark)),
         0,
-        "no view made yet"
+        "no cache made yet"
     );
 
     worker.surface_worker().release();
@@ -14371,8 +14380,8 @@ fn a_surface_s_view_is_made_off_ring_0_and_the_messages_naming_it_wait_for_it() 
     let made = platform.call_log().sels_since(mark);
     assert_eq!(
         buffers(&made),
-        2,
-        "the view's import and the buffer over it: {made:?}"
+        1,
+        "the cache's alone, which the buffer over the surface is: {made:?}"
     );
     assert!(guest.event_now().is_none(), "nothing else answered");
 }
@@ -14386,7 +14395,8 @@ fn a_reset_drops_a_surface_pages_not_yet_carried_out() {
     let worker = device.control.decoder();
     worker.surface_worker().hold();
     let mark = platform.call_log().mark();
-    guest.send(&device, surface_pages(&device, page, &[(1, 1)]));
+    let pages = surface_pages(&device, page, &[(1, 1)]);
+    guest.send(&device, named_cached(pages));
     std::thread::sleep(Duration::from_millis(20));
     device.reset();
     let reset = eventually(|| worker.views_of_surfaces().resets() == 1);
@@ -15481,15 +15491,17 @@ fn block_buffer_on_a_queue(
     ring.arm();
     guest.send(&device, block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
     let mut message = surface_pages(&device, page, &[(5, 2), (1, 1)]);
-    if pages {
-        message.extend_from_slice(
-            RgfxSurfacePagesCache {
-                flags: RGFX_SURFACE_PAGES_PRIVATE,
-                reserved_04: 0,
-            }
-            .as_bytes(),
-        );
-    }
+    let flags = match pages {
+        true => RGFX_SURFACE_PAGES_PRIVATE,
+        false => RGFX_SURFACE_PAGES_CACHED,
+    };
+    message.extend_from_slice(
+        RgfxSurfacePagesCache {
+            flags,
+            reserved_04: 0,
+        }
+        .as_bytes(),
+    );
     guest.send(&device, message);
     let pages_seqno = guest.seqno;
     let answer = complete_of(&guest.event().expect("the SURFACE_PAGES' answer"));
@@ -15726,7 +15738,7 @@ fn a_close_s_slow_release_of_a_pages_view_holds_up_no_other_context_s_pages() {
     );
     guest.send(
         &device,
-        surface_pages_of(&device, 2, OTHER, page, &[(3, 1)]),
+        named_cached(surface_pages_of(&device, 2, OTHER, page, &[(3, 1)])),
     );
     let other = guest.seqno;
     let answer = complete_of(
@@ -16707,11 +16719,8 @@ fn a_read_of_the_display_calls_nothing_back_and_waits_for_no_full_ring() {
     platform.world().complete_all(CompleteOn::Thread);
 }
 
-/// A host's hardware video for [`video_caps`]: one HEVC decode, landing its pictures in place at
-/// a layout of its own, and in device caches where `cached`.
-struct CapsVideo {
-    cached: bool,
-}
+/// A host's hardware video for [`video_caps`]: one HEVC decode.
+struct CapsVideo;
 
 impl GraphicsVideo<FakePlatform> for CapsVideo {
     fn caps(&self) -> Vec<RgfxVideoCodecCaps> {
@@ -16722,14 +16731,6 @@ impl GraphicsVideo<FakePlatform> for CapsVideo {
         }]
     }
 
-    fn layout(&self, _codec: &RgfxVideoCodecCaps) -> RgfxVideoOutputLayout {
-        RgfxVideoOutputLayout {
-            granularity: [2, 2],
-            alignment: 256,
-            reserved_0c: 0,
-        }
-    }
-
     fn session(
         &self,
         _codec: u32,
@@ -16737,50 +16738,22 @@ impl GraphicsVideo<FakePlatform> for CapsVideo {
     ) -> Option<Arc<dyn GraphicsVideoSession<FakePlatform>>> {
         None
     }
-
-    fn lands_in_device_caches(&self) -> bool {
-        self.cached
-    }
 }
 
-/// A video that lands pictures in device caches has the guest ask its outputs cached, with no
-/// layout in place, on a device whose kext makes caches of every surface it asks one for
-/// (`SURFACE_CACHE`); a device that makes no cache,
-/// or a video that lands none, answers the layout its pictures land in place at. A platform of
-/// the per-shape form caches every surface, so it has the guest ask its outputs cached whatever
-/// the features and the video. Either way the decode entry carries the codec crate's bounds
-/// beyond it, HEVC's narrowest tile column.
+/// The guest is to ask a decode's outputs cached, as it caches every surface, and is given no
+/// layout to lay them out by. The decode entry carries the codec crate's bounds beyond it, HEVC's
+/// narrowest tile column.
 #[test]
-fn outputs_are_cached_where_the_kext_makes_caches_and_the_video_lands_in_them() {
-    let all = u64::from(RGFX_FEATURE_SURFACE_PAGES | RGFX_FEATURE_SURFACE_CACHE);
-    let in_place = u64::from(RGFX_FEATURE_SURFACE_PAGES);
-    for (features, shapes, lands, cached) in [
-        (all, false, true, true),
-        (in_place, false, true, false),
-        (0, false, true, false),
-        (all, false, false, false),
-        (all, true, true, true),
-        (all, true, false, true),
-        (in_place, true, false, true),
-    ] {
-        let caps = video_caps(features, shapes, &CapsVideo { cached: lands });
-        let what =
-            format!("features {features:#x}, per-shape form: {shapes}, landing in caches: {lands}");
-        assert_eq!(caps.codec_count, 1, "{what}");
-        assert_eq!(caps.codecs[0].codec, RGFX_VIDEO_CODEC_HEVC, "{what}");
-        assert_eq!(
-            caps.decode[0].min_tile_width,
-            reims_vgpu_video::codec::hevc::MIN_TILE_COLUMN_WIDTH,
-            "{what}"
-        );
-        if cached {
-            assert_eq!(caps.flags, RGFX_VIDEO_CAPS_OUTPUT_CACHED, "{what}");
-            assert_eq!(caps.layouts[0], RgfxVideoOutputLayout::default(), "{what}");
-        } else {
-            assert_eq!(caps.flags, 0, "{what}");
-            assert_eq!(caps.layouts[0].alignment, 256, "{what}");
-        }
-    }
+fn a_video_s_outputs_are_cached_with_no_layout() {
+    let caps = video_caps(&CapsVideo);
+    assert_eq!(caps.codec_count, 1);
+    assert_eq!(caps.codecs[0].codec, RGFX_VIDEO_CODEC_HEVC);
+    assert_eq!(
+        caps.decode[0].min_tile_width,
+        reims_vgpu_video::codec::hevc::MIN_TILE_COLUMN_WIDTH
+    );
+    assert_eq!(caps.flags, RGFX_VIDEO_CAPS_OUTPUT_CACHED);
+    assert_eq!(caps.layouts[0], RgfxVideoOutputLayout::default());
 }
 
 /// The display's scale goes to the guest in 120ths of a pixel a point, rounded to nearest, and as
@@ -17777,33 +17750,12 @@ fn a_quiesce_s_end_lets_the_pool_s_pieces_go_back_again() {
     assert!(!still(), "after a save of a device that ran");
 }
 
-/// `SURFACE_CACHE_EVERY` is offered only where the platform caches every surface in the
-/// per-shape form and the device offers the Shared pool: the platform that lays textures over the
-/// surfaces' pages offers it never, with the pool or without, and the per-shape form without the
-/// pool (a Windows host's) offers it never either
+/// `SURFACE_CACHE_EVERY` is offered only where the device offers the Shared pool: not without it
+/// (a Windows host's)
 #[test]
-fn surface_cache_every_is_offered_only_with_the_per_shape_form_and_the_pool() {
-    assert_eq!(cache_every(true, true), RGFX_FEATURE_SURFACE_CACHE_EVERY);
-    assert_eq!(cache_every(true, false), 0);
-    assert_eq!(cache_every(false, true), 0);
-    assert_eq!(cache_every(false, false), 0);
-    // The fake platform lays textures over the pages: with the pool, it offers no such bit.
-    let config = GraphicsConfig {
-        callbacks: GraphicsCallbacks {
-            pool_add: Some(Arc::new(|_, _, _| {})),
-            pool_remove: Some(Arc::new(|_, _| {})),
-            ..GraphicsCallbacks::default()
-        },
-        pool: Some(PoolConfig {
-            physical_address: 52 << 30,
-            physical_length: 4 << 30,
-        }),
-        guest_arch: GuestArch::X86_64,
-        ..GraphicsConfig::default()
-    };
-    let device = GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config).unwrap();
-    let offered = u64::from(device.mmio_read(RGFX_REG_FEATURES_HI.into())) << 32;
-    assert_eq!(offered & RGFX_FEATURE_SURFACE_CACHE_EVERY, 0);
+fn surface_cache_every_is_offered_only_with_the_pool() {
+    assert_eq!(cache_every(true), RGFX_FEATURE_SURFACE_CACHE_EVERY);
+    assert_eq!(cache_every(false), 0);
 }
 
 /// `MANAGED_AT_COPY` is offered only where the GPU shares the CPU's memory, the platform keeps a
@@ -18429,15 +18381,18 @@ fn bytes_of(snap: &snapshot::VgpuSnapshot) -> Vec<u8> {
 const COPY_INTO_PAGES: &str = "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:";
 
 /// [`unrefreshed_surface_device`] with context 1's cached IOSurface shown
-/// ([`show_cached_surface`]) and then written by a command buffer that has completed, so its cache
-/// holds bytes the guest's pages lack; with the platform and the RAM.
+/// ([`show_cached_surface`]) and then written by a command buffer that has completed, a blit into
+/// the buffer over the surface, so its cache holds bytes the guest's pages lack; with the
+/// platform and the RAM.
 fn written_cached_surface() -> (
     GraphicsDevice<FakePlatform>,
     Arc<FakePlatform>,
     reims_vgpu_vulkan::core::testkit::GuestRam,
 ) {
+    use reims_vgpu_graphics::ops::blit::{RGFX_OP_BLIT_FILL_BUFFER, RgfxBlitOpFillBuffer};
     use reims_vgpu_graphics::ops::{
-        RGFX_OP_SURFACE_USE, RGFX_SURFACE_USE_WRITES, RgfxOpSurfaceUse,
+        RGFX_OP_ENCODER_BEGIN_BLIT, RGFX_OP_ENCODER_END, RGFX_OP_SURFACE_USE,
+        RGFX_SURFACE_USE_WRITES, RgfxOpSurfaceUse,
     };
 
     let (device, platform, ram, mut guest, page) = unrefreshed_surface_device();
@@ -18453,7 +18408,19 @@ fn written_cached_surface() -> (
         flags: RGFX_SURFACE_USE_WRITES,
         reserved_14: 0,
     };
-    let ops = [(RGFX_OP_SURFACE_USE, writes.as_bytes())];
+    let fill = RgfxBlitOpFillBuffer {
+        buffer_obj_id: obj(1, 2),
+        range_location: 0,
+        range_length: page,
+        value: 7,
+        ..RgfxBlitOpFillBuffer::default()
+    };
+    let ops: [(u16, &[u8]); 4] = [
+        (RGFX_OP_SURFACE_USE, writes.as_bytes()),
+        (RGFX_OP_ENCODER_BEGIN_BLIT, &[]),
+        (RGFX_OP_BLIT_FILL_BUFFER, fill.as_bytes()),
+        (RGFX_OP_ENCODER_END, &[]),
+    ];
     ring.send(&device, command_buffer_of(obj(1, 1), 100, &ops));
     ring.event().expect("the command buffer's CB_COMPLETE");
     (device, platform, ram)

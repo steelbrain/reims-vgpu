@@ -34,8 +34,6 @@
 //! - **Unbuilt**: a copy between a buffer and a texture with blit options other than one plane's
 //!   (`MTLBlitOptionRowLinearPVRTC`, as rt makes no PVRTC texture, or more than one option)
 //!   ([`Unbuilt::Blit`]). It encodes nothing, counted.
-//! - **The guest's RAM** is copied by no blit: the device copies none
-//!   (`GpuDevice::copies_guest_ram`), so each copy of it answers false.
 //! - **Its names for a lost device's lines** (`super::fault`'s docs, "The command buffers in
 //!   flight"): its kind, and, in a command buffer of the host's own, what its copies read and what
 //!   its copies, fills and mipmap generations write, by the guest's ids and the host's roles; they
@@ -53,7 +51,6 @@ use metal2vulkan::metal::format;
 use metal2vulkan_runtime as rt;
 
 use crate::core::platform::Encoded;
-use crate::core::platform::Platform;
 use crate::core::platform::blit::{BlitCmd, BlitEncoder, ResourceRef};
 use crate::core::platform::types::{MtlOrigin, MtlSize, NsRange};
 use crate::core::raise::{OnFault, RaiseResult};
@@ -974,40 +971,6 @@ impl BlitEncoder<RtPlatform> for RtObj<RtBlitEncoder> {
             }
         )
     }
-
-    /// False: the device copies none of the guest's RAM.
-    fn copy_from_guest_ram(
-        &self,
-        on: OnFault,
-        runs: &[Range<u64>],
-        destination: &<RtPlatform as Platform>::Buffer,
-        destination_offset: u64,
-    ) -> RaiseResult<bool> {
-        let _ = (on, runs, destination, destination_offset);
-        Ok(false)
-    }
-
-    /// False: the device copies none of the guest's RAM.
-    fn copy_from_guest_ram_at(
-        &self,
-        on: OnFault,
-        runs: &[(u64, Range<u64>)],
-        destination: &<RtPlatform as Platform>::Buffer,
-    ) -> RaiseResult<bool> {
-        let _ = (on, runs, destination);
-        Ok(false)
-    }
-
-    /// False: the device copies none of the guest's RAM.
-    fn copy_to_guest_ram(
-        &self,
-        on: OnFault,
-        source: &<RtPlatform as Platform>::Buffer,
-        runs: &[(u64, Range<u64>)],
-    ) -> RaiseResult<bool> {
-        let _ = (on, source, runs);
-        Ok(false)
-    }
 }
 
 #[cfg(test)]
@@ -1015,6 +978,7 @@ mod tests {
     use super::*;
     use crate::answer::counted;
     use crate::core::num::{ToU64 as _, ToUsize as _};
+    use crate::core::platform::Platform as _;
     use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _};
     use crate::core::platform::device::GpuDevice as _;
     use crate::core::platform::resource::Buffer as _;
@@ -1516,7 +1480,7 @@ mod tests {
     /// a Managed buffer filled on the GPU and synchronized, and a Managed texture's
     /// synchronizes; optimizes; fences between two encoders. Each encodes nothing, counted: a
     /// blit option of no plane, a nil argument, a second encoder while one is open and a command
-    /// after `endEncoding`. No blit copies the guest's RAM.
+    /// after `endEncoding`.
     #[test]
     fn blits_on_vulkan() {
         let platform = RtPlatform::new();
@@ -1732,8 +1696,8 @@ mod tests {
         let after = [counted(metal), counted(unbuilt)];
         assert_eq!(after, [before[0] + 2, before[1] + 1]);
 
-        // Fences between two encoders; a second encoder while one is open, a command after
-        // `endEncoding` and the guest's RAM.
+        // Fences between two encoders; a second encoder while one is open, and a command
+        // after `endEncoding`.
         let fence = device.new_fence().expect("never a raise");
         let fence = fence.expect("a fence");
         let made = queue.command_buffer(on).expect("never a raise");
@@ -1756,16 +1720,6 @@ mod tests {
             );
             // A command after `endEncoding`: Metal's refusal.
             assert_eq!(sent(&encoder, BlitCmd::EndEncoding), Encoded::REFUSED);
-            let run = 0..64;
-            assert_eq!(
-                encoder.copy_from_guest_ram(on, std::slice::from_ref(&run), &a, 0),
-                Ok(false)
-            );
-            assert_eq!(
-                encoder.copy_from_guest_ram_at(on, &[(0, 0..64)], &a),
-                Ok(false)
-            );
-            assert_eq!(encoder.copy_to_guest_ram(on, &a, &[(0, 0..64)]), Ok(false));
         }
         assert_eq!(counted(metal), before + 4);
         assert_eq!(made.commit(on), Ok(()));
