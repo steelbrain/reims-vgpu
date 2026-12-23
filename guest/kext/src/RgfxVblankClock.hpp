@@ -8,27 +8,19 @@
 // differ by an offset, and each refresh maps to its host time + that offset: a refresh's time is
 // when it happened, not when its interrupt was taken.
 //
-// Where the device has HOST_TIME, the kext reads the host's clock between two reads of its own at
-// each VBLANK (reading): the offset lies within half that round trip of the reading's midpoint
-// less the host's time, its bound. The clock maps by the reading of the least bound, a bound that
-// widens by kAgePpm of the reading's age, so a newer reading takes over within a few refreshes and
-// a drift of the clocks is followed. The offset is then the clocks' own, whatever the VBLANKs'
-// delivery takes.
+// The kext reads the host's clock (HOST_TIME) between two reads of its own at each VBLANK
+// (reading): the offset lies within half that round trip of the reading's midpoint less the host's
+// time, its bound. The clock maps by the reading of the least bound, a bound that widens by kAgePpm
+// of the reading's age, so a newer reading takes over within a few refreshes and a drift of the
+// clocks is followed. The offset is then the clocks' own, whatever the VBLANKs' delivery takes.
 //
-// Without it (a host built before HOST_TIME), the offset is inferred from the VBLANKs' delivery:
-// a VBLANK's receipt shows the offset plus the event's delivery, and the clock keeps the least
-// (receipt - host time) seen, the offset with the shortest delivery. That offset may rise by
-// kDriftNs a refresh, so it follows the clocks if they drift apart (at most 0.24 ms a second at
-// 120 Hz). It moves with the delivery: a quicker one pulls it down at once and slower ones let it
-// creep back, so under load the mapped times wander (measured: Safari's 1080p60 playback put the
-// display link's times 38 to 76 us rms off a straight line, against 0 idle).
+// No mapped time lies after its receipt, which a VBLANK before any reading maps to, and a mapped
+// time never goes back.
 //
-// Either way no mapped time lies after its receipt, and a mapped time never goes back.
-//
-// A VM that was suspended and has come back may run on a host whose monotonic clock began again,
-// at a restart, and its own clock counted none of the time away: what was learnt of the offset
-// before the suspension, by reading or by delivery, says nothing of it now. The clock forgets it at
-// the host's RESUMED (resumed), and learns it from the next reading and VBLANK.
+// A VM that was suspended and has come back may run on a host whose monotonic clock began again, at
+// a restart, and its own clock counted none of the time away: what was learnt of the offset before
+// the suspension says nothing of it now. The clock forgets it at the host's RESUMED (resumed), and
+// learns it from the next reading.
 //
 // Where the bundle stamps its command buffers with the guest's clock (GUEST_TIMES), the kext
 // hands the host the held reading's offset (offsetAt) in ring 0's header after each reading, its
@@ -60,8 +52,6 @@ public:
 	// The gaps taken as the period.
 	static constexpr uint64_t kMinPeriodNs = 1000000;
 	static constexpr uint64_t kMaxPeriodNs = 100000000;
-	// How far the offset inferred from delivery may rise a refresh.
-	static constexpr uint64_t kDriftNs = 2000;
 	// How fast a held reading's bound widens with its age, in parts per million of it: 1 us in
 	// 20 ms, so a newer reading takes over within a few refreshes from a held one a microsecond
 	// tighter, and the offset follows the clocks' drift (measured on an x86-64 guest: 0.7 ppm
@@ -96,7 +86,7 @@ public:
 		readingAt_ = before;
 	}
 
-	// The VM has come back from a suspension: the offsets held and the last VBLANK's stamp go.
+	// The VM has come back from a suspension: the reading held and the last VBLANK's stamp go.
 	// The last refresh's time stays, so none goes back, and so does the period.
 	void resumed()
 	{
@@ -105,17 +95,11 @@ public:
 	}
 
 	// The VBLANK of refresh `count`, stamped `hostNs` by the host, taken at `receipt` (the
-	// guest's clock): the refresh's time in the guest's clock, by the held reading's offset where
-	// one came, else by the offset with the shortest delivery.
+	// guest's clock): the refresh's time in the guest's clock, by the held reading's offset, or its
+	// receipt where no reading came yet.
 	uint64_t vblank(uint64_t count, uint64_t hostNs, uint64_t receipt)
 	{
-		int64_t sample = static_cast<int64_t>(receipt - hostNs);
-		if (!have_ || fresh_ || sample < offset_ + static_cast<int64_t>(kDriftNs))
-			offset_ = sample;
-		else
-			offset_ += static_cast<int64_t>(kDriftNs);
-		int64_t offset = haveReading_ ? readingOffset_ : offset_;
-		uint64_t time = hostNs + static_cast<uint64_t>(offset);
+		uint64_t time = haveReading_ ? hostNs + static_cast<uint64_t>(readingOffset_) : receipt;
 		if (time > receipt)
 			time = receipt;
 		if (have_ && time <= time_)
@@ -181,7 +165,6 @@ private:
 	bool have_ = false;
 	// No VBLANK came since resumed().
 	bool fresh_ = false;
-	int64_t offset_ = 0;
 	uint64_t count_ = 0;
 	uint64_t hostNs_ = 0;
 	uint64_t time_ = 0;

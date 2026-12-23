@@ -3629,13 +3629,12 @@ of the host's video) it ends once the draw has finished. The surface's block
 waits for the draw to finish either way (`BLOCK_RELEASE`, below). The kext
 maps each `VBLANK`'s
 host time into the guest's `mach_absolute_time` by the clocks' offset
-(`guest/kext/src/RgfxVblankClock.hpp`). Where it took `HOST_TIME`, it reads
-the host's clock at each `VBLANK`, `HOST_TIME_LO` between two reads of its
-own, and maps by the reading whose round trip bounds the offset closest, that
-bound widening by 50 ppm of the reading's age. Without the feature it maps by
-the offset with the shortest delivery, which moves with the delivery: under
-Safari's 1080p60 playback the display link's times sat 38 to 76 us rms off a
-straight line (measured), against 0 idle. A
+(`guest/kext/src/RgfxVblankClock.hpp`): it reads the host's clock at each
+`VBLANK`, `HOST_TIME_LO` between two reads of its own, and maps by the reading
+whose round trip bounds the offset closest, that bound widening by 50 ppm of
+the reading's age. (Inferred from the `VBLANK`s' delivery alone, the offset
+moved with it: under Safari's 1080p60 playback the display link's times sat 38
+to 76 us rms off a straight line, measured, against 0 idle.) A
 display pipe transaction completes with the time of the refresh it was
 answered in (or the answer's own time where no `VBLANK` came within a period),
 and a display pipe VBL request is answered once, at the next refresh, with that
