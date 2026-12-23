@@ -496,7 +496,7 @@ pub fn create_with(
 /// What a create says first, before a download that can be 25 GB, where the host's `kernel` runs
 /// no VM on reims-vgpu's GPU, which `name`'s start then refuses ([`crate::runtime::MIN_LINUX`]).
 /// The VM is made all the same: it starts once the kernel is newer.
-fn old_kernel_note(
+pub fn old_kernel_note(
     name: &str,
     host: Host,
     graphics: Graphics,

@@ -871,6 +871,20 @@ fn sata_disk(vm: &Vm, q: &Q35, installer: &Path) -> String {
     }
 }
 
+/// What is known to be wrong with `vm` on this host, as the interface's view of it and
+/// `reims-ctl show` list it: the host's kernel, which keeps it from starting, what in its
+/// settings its guest does not work with, then what starting it warns of.
+pub fn problems(vm: &Vm, host: Host) -> Vec<String> {
+    let graphics = vm.config.graphics();
+    crate::create::old_kernel_note(vm.name(), host, graphics, host_kernel())
+        .into_iter()
+        .chain(vm.config.incompatibilities())
+        .chain(warnings(vm, host))
+        .chain(crate::usb::problems(vm))
+        .chain(crate::disks::problems(vm))
+        .collect()
+}
+
 /// Warnings about the host, or the guest's last boot, for a start that would still work, which a
 /// start prints before it runs QEMU, the interface shows in the VM's view and a report lists
 /// (`reims-ctl report` prints the AES one in the terminal too):

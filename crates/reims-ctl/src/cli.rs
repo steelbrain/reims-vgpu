@@ -1193,7 +1193,13 @@ pub fn main(cli: Cli) -> Result<i32> {
             "{}",
             runtime::displays(&Registry::load()?.open(&name)?, &connect, &disconnect)?
         ),
-        Cmd::Show { name } => show(&Registry::load()?.open(&name)?, host),
+        Cmd::Show { name } => {
+            let vm = Registry::load()?.open(&name)?;
+            show(&vm, host);
+            for line in still_to_do(&vm, host) {
+                println!("{line}");
+            }
+        }
         Cmd::Set(a) => set(*a, host)?,
         Cmd::View {
             name,
@@ -2193,16 +2199,21 @@ pub fn describe(vm: &Vm, host: Host, full: Option<&runtime::DiskFull>) -> Vec<(S
     v
 }
 
+/// What `reims-ctl show` says below a VM's settings, as the interface's view of it does: what is
+/// wrong with it, and how to install macOS while its installer is in it.
+fn still_to_do(vm: &Vm, host: Host) -> Vec<String> {
+    let problems = runtime::problems(vm, host).into_iter();
+    problems
+        .map(|w| format!("  warning: {w}"))
+        .chain(runtime::install_steps(vm))
+        .collect()
+}
+
 fn show(vm: &Vm, host: Host) {
     println!("{}", vm.name());
     let full = runtime::running(vm).then(|| disk_full(vm)).flatten();
     for (k, v) in describe(vm, host, full.as_ref()) {
         println!("  {k:<13} {v}");
-    }
-    if vm.config.graphics() == vm::Graphics::ReimsVgpu {
-        for w in runtime::guest_drivers_warning(vm) {
-            println!("  warning: {w}");
-        }
     }
 }
 

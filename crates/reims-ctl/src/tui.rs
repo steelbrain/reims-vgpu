@@ -2945,9 +2945,15 @@ impl App {
             self.draw_list(f, list);
             self.draw_detail(f, detail);
         } else {
+            // A short list leaves its rows to the details below it: its borders and header row
+            // are 3.
+            let most = body.height * 45 / 100;
+            let list = match self.rows.len() {
+                0 => most,
+                n => most.min(u16::try_from(n + 3).unwrap_or(u16::MAX)),
+            };
             let [list, detail] =
-                Layout::vertical([Constraint::Percentage(45), Constraint::Percentage(55)])
-                    .areas(body);
+                Layout::vertical([Constraint::Length(list), Constraint::Min(0)]).areas(body);
             self.draw_list(f, list);
             self.draw_detail(f, detail);
         }
@@ -3136,17 +3142,19 @@ impl App {
                     Line::from(format!("directory {}", paths::tilde(&r.dir))),
                 ],
                 Ok(vm) => {
-                    let mut lines: Vec<Line> = describe(vm, self.host, r.paused.as_ref())
-                        .into_iter()
-                        .map(|(k, v)| {
-                            Line::from(vec![
-                                Span::styled(format!("{k:<13} "), Style::new().dim()),
-                                Span::raw(v),
-                            ])
-                        })
-                        .collect();
+                    let mut settings =
+                        describe(vm, self.host, r.paused.as_ref())
+                            .into_iter()
+                            .map(|(k, v)| {
+                                Line::from(vec![
+                                    Span::styled(format!("{k:<13} "), Style::new().dim()),
+                                    Span::raw(v),
+                                ])
+                            });
+                    // Its state first, then what there is to do or to know, and its other
+                    // settings last: a small terminal shows only the first lines.
+                    let mut lines: Vec<Line> = settings.by_ref().take(1).collect();
                     if r.pid.is_some() {
-                        lines.push(Line::from(""));
                         lines.push(Line::from(Span::styled(
                             "v shows its screen here, in the terminal",
                             Style::new().dim(),
@@ -3163,18 +3171,14 @@ impl App {
                         lines.push(Line::from(""));
                         lines.push(Line::from(steps));
                     }
-                    // Below its settings, what in them its guest does not work with, then
-                    // what starting it warns of on this host.
-                    let incompatible = vm.config.incompatibilities();
-                    for w in incompatible
-                        .into_iter()
-                        .chain(runtime::warnings(vm, self.host))
-                        .chain(usb::problems(vm))
-                        .chain(disks::problems(vm))
-                    {
+                    for w in runtime::problems(vm, self.host) {
                         lines.push(Line::from(""));
                         lines.push(Line::from(Span::styled(w, Style::new().fg(Color::Yellow))));
                     }
+                    if lines.len() > 1 {
+                        lines.push(Line::from(""));
+                    }
+                    lines.extend(settings);
                     lines
                 }
             },
@@ -5106,6 +5110,40 @@ mod tests {
         os: Os::Linux,
         arch: Arch::X86_64,
     };
+
+    /// The text of `area`, its rows joined and its runs of blanks one space.
+    fn text_of(buf: &ratatui::buffer::Buffer, area: Rect) -> String {
+        let text: String = area
+            .rows()
+            .flat_map(|row| {
+                let cells = row.positions().map(|p| buf[p].symbol());
+                cells.chain([" "]).collect::<Vec<_>>()
+            })
+            .collect();
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// In a terminal of 80 x 24, a new VM's view shows its state and the whole of how to install
+    /// macOS in it, of an installer that holds the whole release too, whose steps are the
+    /// longest. The settings follow as far as they fit.
+    #[test]
+    fn how_to_install_macos_shows_whole_in_a_small_terminal() {
+        for installer in ["installer.img", "macos-offline-installer.img"] {
+            let mut row = vm_row("mac");
+            let vm = row.vm.as_mut().unwrap();
+            vm.config.q35.as_mut().unwrap().installer = Some(installer.into());
+            let steps = runtime::install_steps(vm).unwrap();
+            let mut app = test_app(vec![row]);
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+            terminal.draw(|f| app.draw(f)).unwrap();
+            let buf = terminal.backend().buffer();
+            let inside = buf.area.inner(Margin::new(1, 1));
+            let shown = text_of(buf, inside);
+            assert!(shown.contains("state stopped"), "{shown}");
+            assert!(shown.contains(&steps), "{steps}\nis not in\n{shown}");
+        }
+    }
 
     /// A start's error ends in what to do about it, past what the status line shows: it opens
     /// whole, once the view the user is in is closed. A short one stays on the status line.
