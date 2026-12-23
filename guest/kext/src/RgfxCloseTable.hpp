@@ -21,6 +21,11 @@
 
 #include <stdint.h>
 
+// The most closes in flight, late ones included. A close that finds no entry and is not answered
+// in time keeps what its context held until the guest restarts, so there are more than a logout
+// closes at once: each of the user's processes that opened the GPU, some 70 (an estimate).
+constexpr uint32_t kRgfxMaxCloses = 128;
+
 enum RgfxCloseState : uint8_t {
 	kRgfxCloseFree = 0,
 	// Posted, or being posted: its seqno is written before the message is published.

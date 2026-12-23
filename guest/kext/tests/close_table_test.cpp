@@ -241,6 +241,31 @@ int main()
 		rgfxCloseUnposted(c.t, 2);
 		check(rgfxCloseReserve(c.t, 9, 9, 1) == 2, "a close not posted frees its entry");
 	}
+	{
+		// A logout's closes, 100 at once and all late, each have an entry of the kext's table, and
+		// each goes at its answer.
+		RgfxCloseEntry entries[kRgfxMaxCloses] = {};
+		RgfxCloseTable t = {entries, kRgfxMaxCloses};
+		const uint32_t n = 100;
+		for (uint32_t i = 0; i < n; i++) {
+			const int32_t at = rgfxCloseReserve(t, i + 1, i, 1);
+			check(at >= 0, "a logout's close has an entry");
+			entries[at].seqno = i + 1;
+			uint32_t status = 0;
+			check(!rgfxCloseInTime(t, static_cast<uint32_t>(at), &status) &&
+			          !rgfxClosePark(t, static_cast<uint32_t>(at)),
+			      "late and parked");
+		}
+		check(rgfxCloseLateCount(t) == n, "every one is late");
+		for (uint32_t i = 0; i < n; i++) {
+			uint32_t at = 0;
+			check(rgfxCloseAnswer(t, i + 1, 0) && rgfxCloseTakeLate(t, &at) &&
+			          entries[at].context == i + 1,
+			      "its late answer lets the worker take it");
+			rgfxCloseRetired(t, at);
+		}
+		check(rgfxCloseLateCount(t) == 0, "none is left");
+	}
 	std::printf("close_table_test: OK (%d checks)\n", checks);
 	return 0;
 }

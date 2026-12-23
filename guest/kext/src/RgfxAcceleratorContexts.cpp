@@ -106,8 +106,6 @@ constexpr UInt32 kRingConsumer = 0x40;
 // with no deadline (kLifecycleUntilAnswered): the host answers each on the context's lane,
 // behind whatever pipeline compiles were posted before them.
 constexpr UInt32 kCloseAnswerMs = 10000;
-// The most closes in flight, late ones included (RgfxCloseTable.hpp).
-constexpr UInt32 kMaxCloses = 32;
 // How long a BLOCK_RELEASE waits for its answer, which comes once the context's command buffers
 // committed before it have finished, before it is logged as late. A late one stays in flight,
 // its block, pages and surface the device's, until its answer.
@@ -687,8 +685,8 @@ bool releaseHooked = false;
 // The closes in flight (RgfxCloseTable.hpp), under releaseLock: their answers come through the
 // same hook as the releases'. Its entries' addresses are their late holdings' owners, so it is
 // never moved.
-RgfxCloseEntry closeEntries[kMaxCloses] = {};
-RgfxCloseTable closeTable = {closeEntries, kMaxCloses};
+RgfxCloseEntry closeEntries[kRgfxMaxCloses] = {};
+RgfxCloseTable closeTable = {closeEntries, kRgfxMaxCloses};
 
 // The framebuffer's work loop hands this worker's hook each COMPLETE no lifecycle waiter takes:
 // named once, before the first release or close is posted.
@@ -1674,7 +1672,7 @@ RgfxAccelerator::CloseAnswer RgfxAccelerator::closeContext(UInt32 context, UInt3
 
 void RgfxAccelerator::parkClose(const void *client, int32_t late)
 {
-	if (late < 0 || static_cast<uint32_t>(late) >= kMaxCloses || !contextLock)
+	if (late < 0 || static_cast<uint32_t>(late) >= kRgfxMaxCloses || !contextLock)
 		return;
 	const void *token = rgfxCloseToken(closeTable, static_cast<uint32_t>(late));
 	lockContexts();
