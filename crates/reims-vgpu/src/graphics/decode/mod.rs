@@ -141,9 +141,9 @@ use reims_vgpu_graphics::wire::{
     RGFX_RESOURCE_ID_CHUNK, RGFX_RESOURCE_ID_LIMIT, RGFX_RESOURCE_ID_SMALL_CHUNK,
     RGFX_RESOURCE_ID_SMALL_CHUNKS, RGFX_SAMPLER_CREATE_EXT_OFFSET, RGFX_STATUS_INVALID_ARGUMENT,
     RGFX_STATUS_OK, RGFX_STATUS_REFUSED, RGFX_SURFACE_FACTS_OFFSET, RGFX_SURFACE_NO_WRITERS,
-    RGFX_SURFACE_PAGES_ASK_CACHE, RGFX_SURFACE_PAGES_ATTACH, RGFX_SURFACE_PAGES_CACHED,
+    RGFX_SURFACE_PAGES_ATTACH, RGFX_SURFACE_PAGES_CACHED,
     RGFX_SURFACE_PAGES_COPY_ON_WRITE, RGFX_SURFACE_PAGES_DEFERRED, RGFX_SURFACE_PAGES_PRIVATE,
-    RGFX_SURFACE_PAGES_READ_ONLY, RGFX_SURFACE_PAGES_UNCHANGING, RGFX_YCBCR_MATRIX_DCI_P3,
+    RGFX_SURFACE_PAGES_READ_ONLY, RGFX_SURFACE_PAGES_UNCHANGING, RGFX_SURFACE_PAGES_WHY_MASK, RGFX_YCBCR_MATRIX_DCI_P3,
     RGFX_YCBCR_MATRIX_ITU_R_601_4, RGFX_YCBCR_MATRIX_ITU_R_709_2, RGFX_YCBCR_MATRIX_ITU_R_2020,
     RGFX_YCBCR_MATRIX_NONE, RGFX_YCBCR_MATRIX_OTHER, RGFX_YCBCR_MATRIX_P3_D65,
     RGFX_YCBCR_MATRIX_SMPTE_240M_1995, RgfxBufferAtOffset, RgfxBufferCreate,
@@ -191,6 +191,16 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 /// Metal's page on Apple silicon, to which a Shared heap's memory is rounded up: the guest's
 /// block holds it whole ([`RGFX_CMD_HEAP_OVER_HOST_MEMORY`]).
 const HEAP_PAGE: u64 = 0x4000;
+
+/// The flags of a `SURFACE_PAGES` that have a meaning: one with any other is refused.
+const SURFACE_PAGES_FLAGS: u32 = RGFX_SURFACE_PAGES_CACHED
+    | RGFX_SURFACE_PAGES_PRIVATE
+    | RGFX_SURFACE_PAGES_DEFERRED
+    | RGFX_SURFACE_PAGES_ATTACH
+    | RGFX_SURFACE_PAGES_READ_ONLY
+    | RGFX_SURFACE_PAGES_UNCHANGING
+    | RGFX_SURFACE_PAGES_COPY_ON_WRITE
+    | RGFX_SURFACE_PAGES_WHY_MASK;
 
 /// Where a heap over a block of the Shared pool lies, as its entry's span names it: this plus its
 /// offset in the pool ([`RGFX_CMD_HEAP_OVER_POOL`]). Past any offset in the region, so no region
@@ -2842,10 +2852,9 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// [`RGFX_STATUS_INVALID_ARGUMENT`]); else
     /// one marked [`RGFX_SURFACE_PAGES_CACHED`] may be given a device cache, and with it one
     /// marked [`RGFX_SURFACE_PAGES_DEFERRED`] or [`RGFX_SURFACE_PAGES_ATTACH`] is a deferred
-    /// block or its pages ([`Self::deferred_surface_pages`]); and one marked
-    /// [`RGFX_SURFACE_PAGES_ASK_CACHE`], which only a guest that took a feature no host offers
-    /// sends, is [`RGFX_STATUS_INVALID_ARGUMENT`]. A summary of what the views did is logged at the
-    /// first
+    /// block or its pages ([`Self::deferred_surface_pages`]); and one with a flag outside
+    /// [`SURFACE_PAGES_FLAGS`] is [`RGFX_STATUS_INVALID_ARGUMENT`], with nothing made. A summary of
+    /// what the views did is logged at the first
     /// [`VIEWS_LOGGED_AFTER`] after the last ([`views_log_due`]). It returns once the device
     /// caches' reads of the pages the block had are made, the guest taking them back at the
     /// answer ([`surface_cache::Caches::wait_reads`]).
@@ -2861,7 +2870,15 @@ impl<P: Platform> GraphicsDecoder<P> {
         let clock = self.platform.clock();
         let start = clock.now_mono();
         let private = flags & RGFX_SURFACE_PAGES_PRIVATE != 0;
-        let status = if flags & (RGFX_SURFACE_PAGES_DEFERRED | RGFX_SURFACE_PAGES_ATTACH) != 0 {
+        let status = if flags & !SURFACE_PAGES_FLAGS != 0 {
+            log::warn!(
+                target: "reims_vgpu::graphics",
+                "the block at {:#x}: a SURFACE_PAGES with flags {flags:#x}, some of which mean \
+                 nothing: refused",
+                pages.block_offset
+            );
+            RGFX_STATUS_INVALID_ARGUMENT
+        } else if flags & (RGFX_SURFACE_PAGES_DEFERRED | RGFX_SURFACE_PAGES_ATTACH) != 0 {
             self.deferred_surface_pages(device, pages, runs, flags, layout.as_ref(), settle)?
         } else {
             self.view_surface_pages(device, pages, runs, flags, layout.as_ref(), settle)?
@@ -3012,15 +3029,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             (true, false) => PagesAccess::ReadOnly,
             (true, true) => PagesAccess::Unchanging { copy_on_write },
         };
-        if flags & RGFX_SURFACE_PAGES_ASK_CACHE != 0 {
-            log::warn!(
-                target: "reims_vgpu::graphics",
-                "the IOSurface block at {:#x}: asked whether it needs a device cache with flags \
-                 {flags:#x}, which this device did not offer: refused",
-                pages.block_offset
-            );
-            return Some(RGFX_STATUS_INVALID_ARGUMENT);
-        }
         // A cached block's own layout lays out its cache.
         let carried = match layout {
             Some(layout) if cached && !private => {
@@ -3154,9 +3162,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// A message with both flags, or without `CACHED`, or a deferred block's with runs where the
     /// device offers no `SURFACE_DEFERRED_CARRY`, or with runs that are not whole guest pages
     /// summing to the surface, in the guest's RAM the host maps, or that carry none, is
-    /// [`RGFX_STATUS_INVALID_ARGUMENT`], and changes nothing; so is one that asks
-    /// ([`RGFX_SURFACE_PAGES_ASK_CACHE`]). `None`, with nothing made, where the device was reset
-    /// since `settle` began it.
+    /// [`RGFX_STATUS_INVALID_ARGUMENT`], and changes nothing. `None`, with nothing made, where the
+    /// device was reset since `settle` began it.
     fn deferred_surface_pages(
         &self,
         device: &P::Device,
@@ -3171,13 +3178,11 @@ impl<P: Platform> GraphicsDecoder<P> {
         let attach = flags & RGFX_SURFACE_PAGES_ATTACH != 0;
         let cached = flags & RGFX_SURFACE_PAGES_CACHED != 0;
         let private = flags & RGFX_SURFACE_PAGES_PRIVATE != 0;
-        let ask = flags & RGFX_SURFACE_PAGES_ASK_CACHE != 0;
         let carries = self.surface_caches.lock().deferred_carries();
         if !cached
             || private
             || (deferred && attach)
             || (deferred && !runs.is_empty() && !carries)
-            || ask
         {
             log::warn!(
                 target: "reims_vgpu::graphics",

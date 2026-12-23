@@ -12441,8 +12441,7 @@ fn a_release_the_platform_dies_at_is_refused() {
 /// guest's stamps of its command buffers (`GUEST_TIMES`, `FEATURES_HI` bit 12). The fake's GPU
 /// shares the CPU's memory, and a device with `SURFACE_PAGES` keeps a device cache of each surface
 /// the kext caches all the same (`SURFACE_CACHE`), as a Mac on an Intel GPU keeps its own copy of
-/// each surface, never answering which need one (no `SURFACE_CACHE_REFUSED`); defers fresh ones
-/// (`SURFACE_DEFERRED`, never `SURFACE_DEFERRED_ASK`) within a quarter of its GPU's own memory's
+/// each surface; defers fresh ones (`SURFACE_DEFERRED`) within a quarter of its GPU's own memory's
 /// budget, the few pages a process wrote of one without a lock carried in
 /// (`SURFACE_DEFERRED_CARRY`, `FEATURES_HI` bit 0); and has the guest align the surfaces' rows as
 /// its GPU's images take them in place (the device info's `linear_row_alignment`), which a device
@@ -12749,8 +12748,7 @@ fn a_gpu_of_its_own_memory_has_the_guest_align_its_surfaces_rows_too() {
         | RGFX_FEATURE_PAGES_BUFFERS
         | RGFX_FEATURE_SURFACE_CACHE
         | RGFX_FEATURE_SURFACE_DEFERRED;
-    let asking = RGFX_FEATURE_SURFACE_CACHE_REFUSED | RGFX_FEATURE_SURFACE_DEFERRED_ASK;
-    assert_eq!(low & (pages | asking), if sixteen { 0 } else { pages });
+    assert_eq!(low & pages, if sixteen { 0 } else { pages });
     assert_eq!(
         high & RGFX_FEATURE_SURFACE_DEFERRED_CARRY != 0,
         !sixteen,

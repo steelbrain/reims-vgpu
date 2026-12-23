@@ -83,16 +83,16 @@ pub const RGFX_REG_VERSION: u32 = 0x004;
 /// [`RGFX_FEATURE_SURFACE_PAGES`], [`RGFX_FEATURE_SURFACE_CACHE`] and
 /// [`RGFX_FEATURE_CB_SUBMITTED`], and from bit 3 the ones the guest takes through
 /// [`RGFX_REG_DRIVER_FEATURES_LO`] ([`RGFX_FEATURE_QUIET_SCHEDULED`] to
-/// [`RGFX_FEATURE_QUEUE_VECTORS`], [`RGFX_FEATURE_IMPORT_ADDRESSES_LATER`],
+/// [`RGFX_FEATURE_PAGES_BUFFERS`], [`RGFX_FEATURE_IMPORT_ADDRESSES_LATER`],
 /// [`RGFX_FEATURE_SURFACE_ORDER`], [`RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS`],
 /// [`RGFX_FEATURE_UNSHARED_QUEUES`], [`RGFX_FEATURE_SUBMIT_ROOM`], [`RGFX_FEATURE_ICB_SLOTS`],
 /// [`RGFX_FEATURE_COMMIT_ORDER`], [`RGFX_FEATURE_SURFACE_DEFERRED`], [`RGFX_FEATURE_HOST_TIME`],
 /// [`RGFX_FEATURE_MANAGED_TEXTURE_SLABS`], [`RGFX_FEATURE_MANAGED_BUFFER_SLABS`],
 /// [`RGFX_FEATURE_SMALL_ID_CHUNKS`], [`RGFX_FEATURE_DISPLAY_COLOR`],
 /// [`RGFX_FEATURE_MESH_PIPELINES`], [`RGFX_FEATURE_SHARED_EVENT_NAMES`],
-/// [`RGFX_FEATURE_OPENCL_MODE`], [`RGFX_FEATURE_PRIVATE_RENDER_STATE`],
-/// [`RGFX_FEATURE_SURFACE_CACHE_REFUSED`], [`RGFX_FEATURE_SURFACE_DEFERRED_ASK`] and
-/// [`RGFX_FEATURE_UNCHANGING_PAGES`]). Bits 10, 14 and 15 are reserved.
+/// [`RGFX_FEATURE_OPENCL_MODE`], [`RGFX_FEATURE_PRIVATE_RENDER_STATE`] and
+/// [`RGFX_FEATURE_UNCHANGING_PAGES`]). Bits 10, 14 and 15 are reserved. Bits 4, 6, 8, 29 and 30,
+/// which had names once, are never given another meaning.
 pub const RGFX_REG_FEATURES_LO: u32 = 0x008;
 /// `FEATURES_HI`, RO: feature bits 32 to 63, the ones the host offers, which the guest takes
 /// through [`RGFX_REG_DRIVER_FEATURES_HI`]: [`RGFX_FEATURE_SURFACE_DEFERRED_CARRY`],
@@ -141,27 +141,14 @@ pub const RGFX_FEATURE_CB_SUBMITTED: u32 = 1 << 2;
 /// not taken every record, and posts nothing more. Any other `CB_SCHEDULED` of the queue leaves
 /// the ring's `armed` as it was.
 pub const RGFX_FEATURE_QUIET_SCHEDULED: u32 = 1 << 3;
-/// `FEATURES_LO` bit 4, `CONSUMED_DOORBELL`, which the guest takes through
-/// [`RGFX_REG_DRIVER_FEATURES_LO`]: a host that finds a completion ring full sets the ring's
-/// `producer_waiting` and waits for a [`RGFX_REG_CONSUMED`] write of the ring's offset, on ring 0's
-/// completion ring and on a queue's created with [`RGFX_QUEUE_CONSUMED_DOORBELL`]. No host offers
-/// it yet.
-pub const RGFX_FEATURE_CONSUMED_DOORBELL: u32 = 1 << 4;
 /// `FEATURES_LO` bit 5, `QUEUE_BARRIER`, which the guest takes through
 /// [`RGFX_REG_DRIVER_FEATURES_LO`]: the host decodes
 /// [`RGFX_OP_QUEUE_BARRIER`](crate::ops::RGFX_OP_QUEUE_BARRIER). Every host offers it.
 pub const RGFX_FEATURE_QUEUE_BARRIER: u32 = 1 << 5;
-/// `FEATURES_LO` bit 6, `CB_PARTS`: a queue's ring carries [`RGFX_CMD_COMMAND_BUFFER_PART`], and
-/// the host decodes [`RGFX_OP_RENDER_RESET_STATE`](crate::ops::render::RGFX_OP_RENDER_RESET_STATE).
-/// No host offers it yet.
-pub const RGFX_FEATURE_CB_PARTS: u32 = 1 << 6;
 /// `FEATURES_LO` bit 7, `PAGES_BUFFERS`: ring 0 carries [`RGFX_CMD_BUFFER_OVER_PAGES`], and a
 /// `SURFACE_PAGES` may carry [`RGFX_SURFACE_PAGES_PRIVATE`]. A host offers it where it offers
 /// [`RGFX_FEATURE_SURFACE_PAGES`].
 pub const RGFX_FEATURE_PAGES_BUFFERS: u32 = 1 << 7;
-/// `FEATURES_LO` bit 8, `QUEUE_VECTORS`: the device has an MSI-X vector for each context slot
-/// after vector 0, and a queue's completion ring raises its context's. No host offers it yet.
-pub const RGFX_FEATURE_QUEUE_VECTORS: u32 = 1 << 8;
 /// `FEATURES_LO` bit 9, `IMPORT_ADDRESSES_LATER`, which the guest takes through
 /// [`RGFX_REG_DRIVER_FEATURES_LO`] beside [`RGFX_FEATURE_IMPORT_ADDRESSES`] and
 /// [`RGFX_FEATURE_PAGES_BUFFERS`]: a pages block's `SURFACE_PAGES` ([`RGFX_SURFACE_PAGES_PRIVATE`])
@@ -296,31 +283,6 @@ pub const RGFX_FEATURE_OPENCL_MODE: u32 = 1 << 27;
 /// it only where its platform takes that state. A host without it reads the flag as no flag and
 /// the record as tail no offset names, so the guest sends them only where it took the bit.
 pub const RGFX_FEATURE_PRIVATE_RENDER_STATE: u32 = 1 << 28;
-/// `FEATURES_LO` bit 29, `SURFACE_CACHE_REFUSED`, which the guest takes through
-/// [`RGFX_REG_DRIVER_FEATURES_LO`], beside [`RGFX_FEATURE_SURFACE_PAGES`]: the host's GPU shares
-/// the CPU's memory, and keeps a device cache only of the IOSurfaces whose pages its textures
-/// cannot use in place, which it answers surface by surface. A kext that took it asks a new block
-/// in place with [`RGFX_SURFACE_PAGES_ASK_CACHE`] and the surface's layout
-/// ([`RgfxSurfacePagesLayout`]); the host answers [`RGFX_STATUS_CACHE`] where its textures over
-/// those pages, for any access a texture over the surface may take, would not lie in place, and
-/// the kext then names the block cached ([`RGFX_SURFACE_PAGES_CACHED`]), the host keeping its
-/// device cache as [`RGFX_FEATURE_SURFACE_CACHE`] says. Every other block stays in place as on a
-/// host without it. No host offers it now: one whose GPU shares the CPU's memory offers
-/// `SURFACE_CACHE` and [`RGFX_FEATURE_SURFACE_DEFERRED`], as every other does.
-pub const RGFX_FEATURE_SURFACE_CACHE_REFUSED: u32 = 1 << 29;
-/// `FEATURES_LO` bit 30, `SURFACE_DEFERRED_ASK`, which the guest takes through
-/// [`RGFX_REG_DRIVER_FEATURES_LO`], beside [`RGFX_FEATURE_SURFACE_CACHE_REFUSED`]: a kext that took
-/// both may defer a new block in place of a fresh surface ([`RGFX_SURFACE_PAGES_DEFERRED`]), as
-/// [`RGFX_FEATURE_SURFACE_DEFERRED`] lets it on a host that keeps caches, asking with the
-/// surface's layout ([`RGFX_SURFACE_PAGES_ASK_CACHE`]). The host defers it, a device cache with no
-/// pages, only where the block would take a device cache whatever pages the surface comes to
-/// have: textures over them would lie in place over no import of them the host makes. It refuses
-/// every other, whose pages the kext then names asking, as without the feature. Such a surface's
-/// pages are wired, and copied into its cache, only once a CPU lock needs them, as on a GPU of its
-/// own memory, not at its first texture. The host says in [`RGFX_REG_DEFERRED_BUDGET_LO`] how many
-/// bytes of its GPU's memory such caches may hold. A host offers it where it offers
-/// `SURFACE_CACHE_REFUSED`.
-pub const RGFX_FEATURE_SURFACE_DEFERRED_ASK: u32 = 1 << 30;
 /// `FEATURES_LO` bit 31, `UNCHANGING_PAGES`, which the guest takes through
 /// [`RGFX_REG_DRIVER_FEATURES_LO`], and which means nothing without
 /// [`RGFX_FEATURE_READ_ONLY_PAGES`]: a read-only pages block's `SURFACE_PAGES` may carry
@@ -335,7 +297,7 @@ pub const RGFX_FEATURE_SURFACE_DEFERRED_ASK: u32 = 1 << 30;
 pub const RGFX_FEATURE_UNCHANGING_PAGES: u64 = 0x8000_0000;
 /// `FEATURES_HI` bit 0, feature bit 32, `SURFACE_DEFERRED_CARRY`, which the guest takes through
 /// [`RGFX_REG_DRIVER_FEATURES_HI`], and which means nothing without
-/// [`RGFX_FEATURE_SURFACE_DEFERRED`] or [`RGFX_FEATURE_SURFACE_DEFERRED_ASK`]: a deferral
+/// [`RGFX_FEATURE_SURFACE_DEFERRED`]: a deferral
 /// ([`RGFX_SURFACE_PAGES_DEFERRED`]) of a surface no CPU lock has touched, a few of whose pages
 /// are resident all the same (written by a process without a lock), may carry those pages, its
 /// runs the surface's bytes in order, each run of pages that are not resident
@@ -344,7 +306,7 @@ pub const RGFX_FEATURE_UNCHANGING_PAGES: u64 = 0x8000_0000;
 /// what reads the cache next, or never where a decode writes the surface's planes whole first.
 /// The kext keeps the carried pages wired until their block's pages are named
 /// ([`RGFX_SURFACE_PAGES_ATTACH`]) or its release is answered. A host offers it where it offers
-/// either deferral; one that does not never gets a deferral with runs.
+/// `SURFACE_DEFERRED`; one that does not never gets a deferral with runs.
 pub const RGFX_FEATURE_SURFACE_DEFERRED_CARRY: u64 = 0x1_0000_0000;
 /// `FEATURES_HI` bit 1, feature bit 33, `SCHEDULED_ASK`, which the guest takes through
 /// [`RGFX_REG_DRIVER_FEATURES_HI`]: a queue's ring carries [`RGFX_CMD_SCHEDULED_ASK`], a thread
@@ -659,15 +621,11 @@ pub const RGFX_DOORBELL_ASKS: u32 = 1;
 /// halves. Bits 0 to 2 need no write: the host acts on them as it offers them. A guest that never
 /// writes it (the option ROM, a kext built before it) gets the wire it had before.
 pub const RGFX_REG_DRIVER_FEATURES_LO: u32 = 0x024;
-/// `DRIVER_FEATURES_HI`, RW: feature bits 32 to 63, as [`RGFX_REG_DRIVER_FEATURES_LO`].
+/// `DRIVER_FEATURES_HI`, RW: feature bits 32 to 63, as [`RGFX_REG_DRIVER_FEATURES_LO`]. The
+/// register after it, 0x02c, is given no meaning: it reads 0 and ignores a write.
 pub const RGFX_REG_DRIVER_FEATURES_HI: u32 = 0x028;
-/// `CONSUMED`, WO: writing a completion ring's region offset wakes that ring's producer waiting
-/// for room ([`RGFX_FEATURE_CONSUMED_DOORBELL`]). The host does not handle it yet: it reads 0 and
-/// ignores a write, as at any offset it does not know.
-pub const RGFX_REG_CONSUMED: u32 = 0x02c;
 /// `DEFERRED_BUDGET_LO`, RO: the bytes of the host GPU's memory the device caches of deferred
-/// blocks ([`RGFX_FEATURE_SURFACE_DEFERRED`], [`RGFX_FEATURE_SURFACE_DEFERRED_ASK`]) may hold at
-/// once, held and dormant, its low 32 bits:
+/// blocks ([`RGFX_FEATURE_SURFACE_DEFERRED`]) may hold at once, held and dormant, its low 32 bits:
 /// a quarter of the budget of the GPU's device-local memory (`VK_EXT_memory_budget`'s heap budget
 /// where the device has it, else a quarter of the heap's size), read once at the device's start
 /// and the same for its life, so the kext's one read at its start holds. The kext defers no block
@@ -1100,10 +1058,9 @@ pub struct RgfxRingHeader {
     /// kext reads it to let the CPU locks of IOSurfaces drawn in place go on
     /// (docs/graphics-kext/design.md, "Surface locks").
     pub completed_seqno: u64,
-    /// 1 while the host waits for room on a completion ring created to wake it
-    /// ([`RGFX_FEATURE_CONSUMED_DOORBELL`]), written by the host; on a submission ring, 1 while a
-    /// guest producer waits for room ([`RGFX_FEATURE_SUBMIT_ROOM`]), written 1 by the guest and 0
-    /// by the host as it posts the ring's [`RGFX_EVT_SUBMIT_ROOM`]; 0 on every other ring.
+    /// On a submission ring, 1 while a guest producer waits for room
+    /// ([`RGFX_FEATURE_SUBMIT_ROOM`]), written 1 by the guest and 0 by the host as it posts the
+    /// ring's [`RGFX_EVT_SUBMIT_ROOM`]; 0 on every other ring.
     pub producer_waiting: u32,
     /// Zero.
     pub reserved_14: u32,
@@ -1234,11 +1191,6 @@ pub const RGFX_STATUS_REFUSED: u32 = 5;
 /// bytes now say how many it needs ([`RgfxArgumentLayoutReply::needed`]); nothing else was
 /// written.
 pub const RGFX_STATUS_TOO_SMALL: u32 = 6;
-/// `COMPLETE`'s status, to a `SURFACE_PAGES` that asks whether its block needs a device cache
-/// ([`RGFX_SURFACE_PAGES_ASK_CACHE`]): the host's textures over the surface's pages would not lie
-/// in place for every access, so the kext names the block cached
-/// ([`RGFX_SURFACE_PAGES_CACHED`]) before any process holds it; the block has no view meanwhile.
-pub const RGFX_STATUS_CACHE: u32 = 7;
 
 /// Scanout pixels: 32-bit BGRA8, `kIO32BGRAPixelFormat`, the one format there is.
 pub const RGFX_SCANOUT_BYTES_PER_PIXEL: u32 = 4;
@@ -1754,18 +1706,7 @@ pub const RGFX_PRIVATE_TAKE_MAX: u64 = 0x100_0000_0000;
 /// made no cache, and the kext then names the block's pages as above. The kext keeps the surface's
 /// pages unwired meanwhile. Its first CPU lock that needs the pages posts a second `SURFACE_PAGES`
 /// of the block, [`RGFX_SURFACE_PAGES_ATTACH`], with the runs, and the host takes them for the
-/// cache, which keeps its bytes and the CPU's generation it holds. Where the guest took
-/// [`RGFX_FEATURE_SURFACE_DEFERRED_ASK`] instead, the deferred block asks too
-/// ([`RGFX_SURFACE_PAGES_ASK_CACHE`], with the layout), and the host answers [`RGFX_STATUS_OK`]
-/// only where the block would take a device cache whatever its pages, else
-/// [`RGFX_STATUS_REFUSED`], with nothing made; the kext then names its pages asking, as below.
-///
-/// Where the guest took [`RGFX_FEATURE_SURFACE_CACHE_REFUSED`], a block not cached may ask
-/// whether it needs a device cache ([`RGFX_SURFACE_PAGES_ASK_CACHE`]), with the surface's layout
-/// after the cache part ([`RgfxSurfacePagesLayout`] at [`RGFX_SURFACE_PAGES_LAYOUT_OFFSET`]). The
-/// host maps the pages, and answers [`RGFX_STATUS_OK`], the block in place as any, or
-/// [`RGFX_STATUS_CACHE`], with no view kept for the block, where its textures over the pages
-/// would not lie in place: the kext then posts the block's `SURFACE_PAGES` again, cached.
+/// cache, which keeps its bytes and the CPU's generation it holds.
 ///
 /// Where the guest took [`RGFX_FEATURE_IMPORT_ADDRESSES`], a pages block's `SURFACE_PAGES`
 /// ([`RGFX_SURFACE_PAGES_PRIVATE`]) is answered [`RgfxPagesAnswer`], an [`RGFX_EVT_COMPLETE`] of 32
@@ -1834,20 +1775,6 @@ pub const RGFX_CMD_COMMAND_BUFFER: u32 = 0x300;
 /// completion names that seqno. The process keeps the block until the buffer completes.
 pub const RGFX_CMD_COMMAND_BUFFER_IN_REGION: u32 = 0x301;
 
-/// Command `COMMAND_BUFFER_PART` ([`RgfxCommandBufferPart`], a per-queue submission ring), where
-/// the host offers [`RGFX_FEATURE_CB_PARTS`]: one part of a command buffer's ops, in a block of the
-/// process's own; the part flagged [`RGFX_CB_PART_LAST`] commits the buffer, and its seqno is the
-/// one the completion names. No host offers the feature yet, and a host without it refuses the
-/// message as one the ring may not carry.
-pub const RGFX_CMD_COMMAND_BUFFER_PART: u32 = 0x302;
-/// [`RgfxCommandBufferPart::flags`]: the last part; the host commits the buffer after it.
-pub const RGFX_CB_PART_LAST: u32 = 1 << 0;
-/// [`RgfxCommandBufferPart::flags`]: drop the buffer uncommitted, with no completion;
-/// `region_offset` and `byte_length` are 0.
-pub const RGFX_CB_PART_ABORT: u32 = 1 << 1;
-/// How many buffers a queue holds sent in part but not yet committed, under
-/// [`RGFX_FEATURE_CB_PARTS`]: a part past it fails its buffer at its last part.
-pub const RGFX_CB_PARTS_MAX_PARTIAL: u32 = 64;
 /// Command `SCHEDULED_ASK` ([`RgfxScheduledAsk`], a per-queue submission ring), where the guest
 /// took [`RGFX_FEATURE_SCHEDULED_ASK`]: a thread of the queue's process waits for the queue's
 /// command buffer `cb_obj_id`, posted on the ring before the ask at `cb_seqno`, to be scheduled
@@ -3040,12 +2967,9 @@ pub const RGFX_QUEUE_CREATE_FLAGS_OFFSET: u32 = 56;
 /// [`RgfxQueueCreateFlags::flags`]: the queue's `CB_SCHEDULED` raises only where asked
 /// ([`RGFX_FEATURE_QUIET_SCHEDULED`]).
 pub const RGFX_QUEUE_QUIET_SCHEDULED: u32 = 1 << 0;
-/// [`RgfxQueueCreateFlags::flags`]: the host waits for room on the queue's completion ring until a
-/// [`RGFX_REG_CONSUMED`] write ([`RGFX_FEATURE_CONSUMED_DOORBELL`]).
-pub const RGFX_QUEUE_CONSUMED_DOORBELL: u32 = 1 << 1;
 /// [`RgfxQueueCreateFlags::flags`]: the queue shares its GPU queue with no other command queue
 /// ([`RGFX_FEATURE_UNSHARED_QUEUES`]). The kext sets it itself, for every queue of
-/// WindowServer's, and never for a process that asks for it. Bit 2 is reserved.
+/// WindowServer's, and never for a process that asks for it. Bits 1 and 2 are reserved.
 pub const RGFX_QUEUE_UNSHARED: u32 = 1 << 3;
 /// [`RgfxQueueCreateFlags::flags`]: the tail's [`RgfxQueueCreateFlags::max_command_buffer_count`]
 /// is the queue's `maxCommandBufferCount` ([`RGFX_FEATURE_EXT_QUEUE_COUNT`]). The kext sets it for
@@ -3062,8 +2986,8 @@ pub const RGFX_QUEUE_COUNT: u32 = 1 << 4;
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
 )]
 pub struct RgfxQueueCreateFlags {
-    /// `RGFX_QUEUE_*`: [`RGFX_QUEUE_QUIET_SCHEDULED`], [`RGFX_QUEUE_CONSUMED_DOORBELL`],
-    /// [`RGFX_QUEUE_UNSHARED`] and [`RGFX_QUEUE_COUNT`].
+    /// `RGFX_QUEUE_*`: [`RGFX_QUEUE_QUIET_SCHEDULED`], [`RGFX_QUEUE_UNSHARED`] and
+    /// [`RGFX_QUEUE_COUNT`].
     pub flags: u32,
     /// With [`RGFX_QUEUE_COUNT`]: the queue's `maxCommandBufferCount`, as the bundle holds its
     /// command buffers to it (64 for a queue made with 0, as Metal's `newCommandQueue`), any count of
@@ -3100,30 +3024,6 @@ pub struct RgfxCommandBufferInRegion {
     /// Where the message starts in the device's region: 8-aligned.
     pub region_offset: u64,
     /// The message's length: a multiple of 8.
-    pub byte_length: u64,
-}
-
-/// `COMMAND_BUFFER_PART`: part `part` of command buffer `cb_obj_id`'s ops, the `byte_length` bytes
-/// at region offset `region_offset`, in one block of the process's own. Its header's `seqno` is
-/// the ring's; the completion names the last part's.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxCommandBufferPart {
-    /// [`RGFX_CMD_COMMAND_BUFFER_PART`].
-    pub header: RgfxMsgHeader,
-    /// The queue's id.
-    pub queue_obj_id: u64,
-    /// The command buffer's guest-picked id.
-    pub cb_obj_id: u64,
-    /// The part's number within its buffer, from 0.
-    pub part: u32,
-    /// `RGFX_CB_PART_*`: [`RGFX_CB_PART_LAST`] and [`RGFX_CB_PART_ABORT`].
-    pub flags: u32,
-    /// Where the part's ops start in the device's region: 8-aligned.
-    pub region_offset: u64,
-    /// The part's length: a multiple of 8.
     pub byte_length: u64,
 }
 
@@ -3245,9 +3145,9 @@ pub const RGFX_SURFACE_PAGES_CACHE_OFFSET: u32 = 56;
 /// [`RGFX_FEATURE_SURFACE_CACHE`]: its `BUFFER_OVER_SURFACE_PAGES` buffers lie over the cache, every
 /// command buffer that uses the surface names it in an `RGFX_OP_SURFACE_USE` with the CPU's
 /// generation of the surface, and the kext asks a [`RGFX_CMD_SURFACE_DOWNLOAD`] before a CPU lock
-/// that follows a GPU write. Without the feature the host gives the block none. Where the guest
-/// took no [`RGFX_FEATURE_SURFACE_CACHE_REFUSED`], the message may carry the surface's layout, as
-/// an ask does ([`RgfxSurfacePagesLayout`] at [`RGFX_SURFACE_PAGES_LAYOUT_OFFSET`]), a deferred
+/// that follows a GPU write. Without the feature the host gives the block none. The message may
+/// carry the surface's layout
+/// ([`RgfxSurfacePagesLayout`] at [`RGFX_SURFACE_PAGES_LAYOUT_OFFSET`]), a deferred
 /// block's ([`RGFX_SURFACE_PAGES_DEFERRED`]) among them: the host places the cache by it alone, its
 /// surface's first plane's first byte where the host's GPU's textures over the cache may start in
 /// place (as CoreVideo lays a frame's planes 32 bytes into their surface), and answers the
@@ -3261,8 +3161,7 @@ pub const RGFX_SURFACE_PAGES_CACHED: u32 = 1 << 0;
 /// the kext wired for the block's context, and the host takes no device cache for it.
 pub const RGFX_SURFACE_PAGES_PRIVATE: u32 = 1 << 1;
 /// [`RgfxSurfacePagesCache::flags`], with [`RGFX_SURFACE_PAGES_CACHED`], where the guest took
-/// [`RGFX_FEATURE_SURFACE_DEFERRED`], or [`RGFX_FEATURE_SURFACE_DEFERRED_ASK`] and then with
-/// [`RGFX_SURFACE_PAGES_ASK_CACHE`]: the block's surface has no pages yet (a fresh surface no CPU
+/// [`RGFX_FEATURE_SURFACE_DEFERRED`]: the block's surface has no pages yet (a fresh surface no CPU
 /// lock and no other device has touched), and its contents live in the device cache alone, as a
 /// GPU of its own memory keeps a surface only the GPU uses. The message has `run_count` 0, or,
 /// where the guest took [`RGFX_FEATURE_SURFACE_DEFERRED_CARRY`], runs of the surface's bytes in
@@ -3271,12 +3170,9 @@ pub const RGFX_SURFACE_PAGES_PRIVATE: u32 = 1 << 1;
 /// the carried pages' fill, as a new cache owes its first), and makes no view and watches no
 /// pages but the carried ones. Its `BLOCK_RELEASE` copies nothing, there being no pages
 /// (the kext names them first where the surface still lives). Answered [`RGFX_STATUS_REFUSED`]
-/// where the host made no cache (its GPU's memory, or its budget, is spent), and, asking, where
-/// the surface's textures might lie in place over its pages. One with `ASK_CACHE` where the host
-/// does not offer `SURFACE_DEFERRED_ASK`, or without it where it does, is
-/// [`RGFX_STATUS_INVALID_ARGUMENT`], and so is one with runs where the host does not offer
-/// `SURFACE_DEFERRED_CARRY`, or whose runs are not whole pages summing to the surface's bytes, or
-/// carry none.
+/// where the host made no cache (its GPU's memory, or its budget, is spent). One with runs where
+/// the host does not offer `SURFACE_DEFERRED_CARRY`, or whose runs are not whole pages summing to
+/// the surface's bytes, or carry none, is [`RGFX_STATUS_INVALID_ARGUMENT`].
 pub const RGFX_SURFACE_PAGES_DEFERRED: u32 = 1 << 2;
 /// [`RgfxSurfacePagesCache::flags`], with [`RGFX_SURFACE_PAGES_CACHED`]: the pages of a deferred
 /// block ([`RGFX_SURFACE_PAGES_DEFERRED`]), which the kext wired at the surface's first CPU lock
@@ -3285,15 +3181,6 @@ pub const RGFX_SURFACE_PAGES_DEFERRED: u32 = 1 << 2;
 /// so the `SURFACE_DOWNLOAD` that follows copies what the GPU wrote. Answered
 /// [`RGFX_STATUS_INVALID_ARGUMENT`] for a block with no deferred cache.
 pub const RGFX_SURFACE_PAGES_ATTACH: u32 = 1 << 3;
-/// [`RgfxSurfacePagesCache::flags`], without [`RGFX_SURFACE_PAGES_CACHED`], where the guest took
-/// [`RGFX_FEATURE_SURFACE_CACHE_REFUSED`]: the kext asks whether the block's surface needs a
-/// device cache. The message carries the surface's layout ([`RgfxSurfacePagesLayout`] at
-/// [`RGFX_SURFACE_PAGES_LAYOUT_OFFSET`]); a message too short for it is
-/// [`RGFX_STATUS_INVALID_ARGUMENT`]. Answered [`RGFX_STATUS_OK`], the block in place, or
-/// [`RGFX_STATUS_CACHE`] (the command's doc). With [`RGFX_SURFACE_PAGES_CACHED`] and
-/// [`RGFX_SURFACE_PAGES_DEFERRED`], where the guest took [`RGFX_FEATURE_SURFACE_DEFERRED_ASK`], a
-/// fresh surface's block asks to be deferred, carrying the layout the same way.
-pub const RGFX_SURFACE_PAGES_ASK_CACHE: u32 = 1 << 4;
 /// [`RgfxSurfacePagesCache::flags`], with [`RGFX_SURFACE_PAGES_PRIVATE`], where the guest took
 /// [`RGFX_FEATURE_READ_ONLY_PAGES`]: the pages block's pages are ones its process maps read-only,
 /// which the kext wired for reading alone. Their memory may be a file's, or another process's that
@@ -3384,9 +3271,9 @@ pub struct RgfxSurfacePlaneLayout {
     pub rows: u64,
 }
 
-/// The layout of an IOSurface whose block asks whether it needs a device cache
-/// ([`RGFX_SURFACE_PAGES_ASK_CACHE`]), after the [`RgfxSurfacePagesCache`] at
-/// [`RGFX_SURFACE_PAGES_LAYOUT_OFFSET`]: its planes, as every texture over it lies over them.
+/// The layout of an IOSurface whose block takes a device cache ([`RGFX_SURFACE_PAGES_CACHED`]),
+/// after the [`RgfxSurfacePagesCache`] at [`RGFX_SURFACE_PAGES_LAYOUT_OFFSET`]: its planes, as
+/// every texture over it lies over them.
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
@@ -3410,9 +3297,10 @@ pub struct RgfxSurfacePagesLayout {
 pub struct RgfxSurfacePagesCache {
     /// `RGFX_SURFACE_PAGES_*`: [`RGFX_SURFACE_PAGES_CACHED`], [`RGFX_SURFACE_PAGES_PRIVATE`],
     /// [`RGFX_SURFACE_PAGES_DEFERRED`], [`RGFX_SURFACE_PAGES_ATTACH`],
-    /// [`RGFX_SURFACE_PAGES_ASK_CACHE`], [`RGFX_SURFACE_PAGES_READ_ONLY`],
-    /// [`RGFX_SURFACE_PAGES_UNCHANGING`] and [`RGFX_SURFACE_PAGES_COPY_ON_WRITE`]; and a why
-    /// ([`RGFX_SURFACE_PAGES_WHY_SHIFT`]).
+    /// [`RGFX_SURFACE_PAGES_READ_ONLY`], [`RGFX_SURFACE_PAGES_UNCHANGING`] and
+    /// [`RGFX_SURFACE_PAGES_COPY_ON_WRITE`]; and a why ([`RGFX_SURFACE_PAGES_WHY_SHIFT`]). Bit 4 is
+    /// never given a meaning: a message with it, or with any other bit that has none, is
+    /// [`RGFX_STATUS_INVALID_ARGUMENT`], and changes nothing.
     pub flags: u32,
     /// Zero.
     pub reserved_04: u32,
@@ -6398,7 +6286,6 @@ pub struct RgfxPipelineReflection {
 const _: () = {
     use core::mem::size_of;
     assert!(RGFX_QUEUE_CREATE_FLAGS_OFFSET as usize == size_of::<RgfxQueueCreate>());
-    assert!(core::mem::offset_of!(RgfxCommandBufferPart, region_offset) == 40);
     assert!(RGFX_TEXTURE_FROM_BUFFER_CREATOR_OFFSET as usize == size_of::<RgfxTextureFromBuffer>());
     assert!(RGFX_SURFACE_FACTS_OFFSET as usize == size_of::<RgfxTextureFromIOSurface>());
     assert!(core::mem::offset_of!(RgfxSurfaceFacts, chroma_offset) == 0x10);

@@ -2035,13 +2035,11 @@ fn render_pass() -> Vec<u8> {
 const SEEDED_GROUPS: [u16; 4] = [1, 2, 3, 4];
 
 /// The ops of `group` the wire names, which [`seeded_op`] makes well-formed where the group is
-/// one of [`SEEDED_GROUPS`]: all but `RENDER_RESET_STATE`, which every host faults, since none
-/// offers its feature yet.
+/// one of [`SEEDED_GROUPS`].
 fn seeded_tags(group: u16) -> Vec<u16> {
-    use reims_vgpu_graphics::ops::render::RGFX_OP_RENDER_RESET_STATE;
     (named_tags().iter())
         .map(|&(tag, _)| tag)
-        .filter(|&tag| tag >> 12 == group && tag != RGFX_OP_RENDER_RESET_STATE)
+        .filter(|&tag| tag >> 12 == group)
         .collect()
 }
 

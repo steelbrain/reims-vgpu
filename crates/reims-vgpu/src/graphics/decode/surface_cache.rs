@@ -16196,7 +16196,7 @@ pub(super) mod tests {
     use reims_vgpu_graphics::wire::{
         RGFX_CMD_COMMAND_BUFFER, RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_QUEUE_CREATE,
         RGFX_PAGE_RUN_ZEROS, RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_OK, RGFX_STATUS_REFUSED,
-        RGFX_SURFACE_PAGES_ASK_CACHE, RGFX_SURFACE_PAGES_ATTACH, RGFX_SURFACE_PAGES_CACHED,
+        RGFX_SURFACE_PAGES_ATTACH, RGFX_SURFACE_PAGES_CACHED,
         RGFX_SURFACE_PAGES_DEFERRED, RgfxMsgHeader, RgfxObjectDestroy, RgfxPageRun,
         RgfxQueueCreate, RgfxSurfacePages, RgfxSurfacePagesLayout,
     };
@@ -22760,8 +22760,8 @@ pub(super) mod tests {
 
     /// Pages named for a block with no deferred cache whose pages are not named (none, one
     /// with pages, or a deferred one named already) are an invalid argument, and make no view
-    /// and change no cache; so is a message with both flags, a deferred block's without `CACHED`,
-    /// with runs, or that asks whether it needs a cache, which no host offers to answer
+    /// and change no cache; so is a message with both flags, and a deferred block's without
+    /// `CACHED` or with runs
     #[test]
     fn a_stray_attach_is_an_invalid_argument() {
         let mut r = deferring(8);
@@ -22801,9 +22801,6 @@ pub(super) mod tests {
             r.pages_flagged(third, 0, &[(6, 1)], page, deferred),
             invalid
         );
-        let asks = deferred | RGFX_SURFACE_PAGES_ASK_CACHE;
-        let layout = Some(short_rows(page));
-        assert_eq!(r.pages_laid_out(third, 0, &[], page, asks, layout), invalid);
         assert!(!r.dec.caches().has(third));
     }
 

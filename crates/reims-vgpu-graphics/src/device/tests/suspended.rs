@@ -327,7 +327,6 @@ const COMMANDS: &[(&[&str], Leaves)] = &[
         &[
             "COMMAND_BUFFER",
             "COMMAND_BUFFER_IN_REGION",
-            "COMMAND_BUFFER_PART",
             "SCHEDULED_ASK",
         ],
         Leaves::Elsewhere("the queue's counts: a save waits for each buffer's completion"),

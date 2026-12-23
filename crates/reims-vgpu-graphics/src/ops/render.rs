@@ -10,9 +10,8 @@
 //! `f64`/`f32`, so the schema stays all-integer and comparable, as the sampler's
 //! LOD clamps do in [`crate::wire`].
 //!
-//! Each tag here has its arm in that decoder but [`RGFX_OP_RENDER_RESET_STATE`],
-//! which no host offers yet. A new selector takes a new tag in the `0x1xxx` range
-//! and, where it has arguments, a body struct of its own.
+//! Each tag here has its arm in that decoder. A new selector takes a new tag in
+//! the `0x1xxx` range and, where it has arguments, a body struct of its own.
 
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
@@ -211,11 +210,6 @@ pub const RGFX_OP_RENDER_USE_RESOURCES_STAGES: u16 = 0x104e;
 /// Op `SET_DEPTH_STORE_ACTION_OPTIONS` ([`RgfxOpSetDepthStoreActionOptions`]):
 /// `setDepthStoreActionOptions:`.
 pub const RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION_OPTIONS: u16 = 0x104f;
-/// Op `RESET_STATE` (no body), where the host offers
-/// [`RGFX_FEATURE_CB_PARTS`](crate::wire::RGFX_FEATURE_CB_PARTS): the open render encoder's state
-/// becomes a new encoder's for its pass, its bindings kept. No host offers the feature yet, and a
-/// host without it faults the buffer at the op, as at any tag it does not know.
-pub const RGFX_OP_RENDER_RESET_STATE: u16 = 0x1050;
 
 // The object and mesh stages' bindings and the mesh draws, where the guest took
 // [`RGFX_FEATURE_MESH_PIPELINES`](crate::wire::RGFX_FEATURE_MESH_PIPELINES): a host without the

@@ -3793,7 +3793,7 @@ pub(super) mod tests {
         RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_SURFACE_PAGES, RGFX_CMD_TEXTURE_FROM_BUFFER,
         RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_CURSOR_SPAN,
         RGFX_PAGES_WHY_SHADOWED, RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_OK, RGFX_STATUS_REFUSED,
-        RGFX_SURFACE_PAGES_ASK_CACHE, RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_COPY_ON_WRITE,
+        RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_COPY_ON_WRITE, RGFX_SURFACE_PAGES_DEFERRED,
         RGFX_SURFACE_PAGES_PRIVATE, RGFX_SURFACE_PAGES_READ_ONLY, RGFX_SURFACE_PAGES_UNCHANGING,
         RGFX_SURFACE_PAGES_WHY_SHIFT, RgfxBufferOverHostMemory, RgfxManagedBufferCreate,
         RgfxMsgHeader, RgfxObjectDestroy, RgfxSurfacePagesLayout, RgfxSurfacePlaneLayout,
@@ -4943,18 +4943,24 @@ pub(super) mod tests {
         layout
     }
 
-    /// A block that asks whether it needs a device cache, which no host offers to answer, is an
-    /// invalid argument, cached or not, and makes nothing
+    /// A `SURFACE_PAGES` with a flag that means nothing, one given up (bit 4) or one never given
+    /// (bit 12), is an invalid argument, whatever else marks its block, and makes nothing
     #[test]
-    fn a_block_asking_for_a_device_cache_is_refused() {
+    fn a_flag_that_means_nothing_refuses_the_block() {
         let mut r = rig(16);
         let page = r.page;
         let layout = Some(one_plane(page, page - 16, 2));
-        for flags in [0, RGFX_SURFACE_PAGES_CACHED] {
-            let flags = flags | RGFX_SURFACE_PAGES_ASK_CACHE;
+        for flags in [
+            1 << 4,
+            1 << 12,
+            RGFX_SURFACE_PAGES_CACHED | (1 << 4),
+            RGFX_SURFACE_PAGES_PRIVATE | (1 << 4),
+            RGFX_SURFACE_PAGES_CACHED | RGFX_SURFACE_PAGES_DEFERRED | (1 << 4),
+        ] {
             assert_eq!(
                 r.pages_laid_out(BLOCK, 0, &[(1, 2)], 2 * page, flags, layout),
-                RGFX_STATUS_INVALID_ARGUMENT
+                RGFX_STATUS_INVALID_ARGUMENT,
+                "flags {flags:#x}"
             );
         }
         assert!(r.dec.views_of_surfaces().view(BLOCK).is_none());

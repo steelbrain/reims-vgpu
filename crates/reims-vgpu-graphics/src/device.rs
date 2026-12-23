@@ -369,8 +369,7 @@ const ROOM_POLL: Duration = Duration::from_millis(1);
 /// the control thread (a compile's reflection, an answer given on a GPU thread) when the kext posts
 /// while the control thread sleeps. The guest's take of a full ring rings nothing, so the control
 /// thread's own post, and any post while its ring's consumer is awake, looks again only at the
-/// poll. The wake for that take is the wire's version 3 `CONSUMED` doorbell, which the guest
-/// writes after it takes from a ring the host waits on.
+/// poll.
 #[derive(Default)]
 struct Room {
     /// Moved on at each wake, so a wake between a post's look and its wait ends the wait.
@@ -421,16 +420,13 @@ pub(crate) const TAKEN_EXT_FEATURES: u32 = RGFX_FEATURE_EXT_SURFACE_HOLD
     | RGFX_FEATURE_EXT_MANAGED_PLACE;
 
 /// The feature bits whose meaning the host knows, which a `DRIVER_FEATURES` write may take:
-/// `RGFX_FEATURE_*`, bits 0 to 9, 11 to 13, 16 to 46 and 48 to 63.
+/// `RGFX_FEATURE_*`, bits 0 to 3, 5, 7, 9, 11 to 13, 16 to 28, 31 to 46 and 48 to 63.
 const KNOWN_FEATURES: u64 = (RGFX_FEATURE_SURFACE_PAGES
     | RGFX_FEATURE_SURFACE_CACHE
     | RGFX_FEATURE_CB_SUBMITTED
     | RGFX_FEATURE_QUIET_SCHEDULED
-    | RGFX_FEATURE_CONSUMED_DOORBELL
     | RGFX_FEATURE_QUEUE_BARRIER
-    | RGFX_FEATURE_CB_PARTS
     | RGFX_FEATURE_PAGES_BUFFERS
-    | RGFX_FEATURE_QUEUE_VECTORS
     | RGFX_FEATURE_IMPORT_ADDRESSES_LATER
     | RGFX_FEATURE_SURFACE_ORDER
     | RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS
@@ -447,9 +443,7 @@ const KNOWN_FEATURES: u64 = (RGFX_FEATURE_SURFACE_PAGES
     | RGFX_FEATURE_MESH_PIPELINES
     | RGFX_FEATURE_SHARED_EVENT_NAMES
     | RGFX_FEATURE_OPENCL_MODE
-    | RGFX_FEATURE_PRIVATE_RENDER_STATE
-    | RGFX_FEATURE_SURFACE_CACHE_REFUSED
-    | RGFX_FEATURE_SURFACE_DEFERRED_ASK) as u64
+    | RGFX_FEATURE_PRIVATE_RENDER_STATE) as u64
     | RGFX_FEATURE_UNCHANGING_PAGES
     | RGFX_FEATURE_SURFACE_DEFERRED_CARRY
     | RGFX_FEATURE_SCHEDULED_ASK
@@ -740,12 +734,10 @@ pub trait Host: Send + Sync + 'static {
     /// placed by the surface's `layout` where the message carries one, and
     /// with it [`RGFX_SURFACE_PAGES_DEFERRED`], no runs and a cache of zeros alone, or
     /// [`RGFX_SURFACE_PAGES_ATTACH`], the runs of such a block's pages
-    /// ([`RGFX_FEATURE_SURFACE_DEFERRED`]); [`RGFX_SURFACE_PAGES_PRIVATE`], where the block is a process's pages block, whose view a
-    /// host that carries out [`RGFX_FEATURE_PAGES_BUFFERS`] keeps for its `BUFFER_OVER_PAGES`
-    /// buffers alone; and [`RGFX_SURFACE_PAGES_ASK_CACHE`], with the surface's `layout`, where a
-    /// host that carries out [`RGFX_FEATURE_SURFACE_CACHE_REFUSED`] answers
-    /// [`RGFX_STATUS_CACHE`] for a surface whose pages its textures cannot use in place. The host
-    /// gives `answer` from any thread once it has carried the message
+    /// ([`RGFX_FEATURE_SURFACE_DEFERRED`]); and [`RGFX_SURFACE_PAGES_PRIVATE`], where the block is
+    /// a process's pages block, whose view a host that carries out [`RGFX_FEATURE_PAGES_BUFFERS`]
+    /// keeps for its `BUFFER_OVER_PAGES` buffers alone. The host refuses a flag it does not know.
+    /// It gives `answer` from any thread once it has carried the message
     /// out, and carries out every later message that names the block as if after it. Called on
     /// the block's lane (on one of ring 0's threads), in ring order, after the messages of
     /// its context's published before it that name the block. The default maps nothing, and
@@ -3063,9 +3055,9 @@ impl Device {
     /// host offers and knows; `DOORBELL` with a ring's id wakes its consumer;
     /// `DOORBELL_PAGE_BIND` binds a doorbell page to a context where the driver took
     /// [`RGFX_FEATURE_DOORBELL_PAGES`]; `GUEST_BUNDLE` tells the host what the accelerator found
-    /// of its Metal bundle ([`Host::guest_bundle`]). Other values and offsets (`CONSUMED` among
-    /// them) are ignored. A reset waits for the message the control thread is taking from the
-    /// ring, and for the host's settle of the GPU work committed before it
+    /// of its Metal bundle ([`Host::guest_bundle`]). Other values and offsets are ignored. A reset
+    /// waits for the message the control thread is taking from the ring, and for the host's settle
+    /// of the GPU work committed before it
     /// ([`Host::reset_settles`]); no write waits for the host's decoder.
     pub fn mmio_write(&self, offset: u64, value: u32) {
         let _call = HostCall::enter();
@@ -5141,13 +5133,10 @@ impl Shared {
             && self.region.contains(offset, len)
     }
 
-    /// What `DEFERRED_BUDGET_LO` and `_HI` read: the host's budget where the device offers a
-    /// deferral ([`RGFX_FEATURE_SURFACE_DEFERRED`] or [`RGFX_FEATURE_SURFACE_DEFERRED_ASK`]),
-    /// else 0, as the host answers where it offers neither.
+    /// What `DEFERRED_BUDGET_LO` and `_HI` read: the host's budget where the device offers
+    /// [`RGFX_FEATURE_SURFACE_DEFERRED`], else 0.
     fn deferred_budget(&self) -> u64 {
-        let deferrals =
-            u64::from(RGFX_FEATURE_SURFACE_DEFERRED | RGFX_FEATURE_SURFACE_DEFERRED_ASK);
-        if self.offered() & deferrals != 0 {
+        if self.offered() & u64::from(RGFX_FEATURE_SURFACE_DEFERRED) != 0 {
             self.host.deferred_budget()
         } else {
             0

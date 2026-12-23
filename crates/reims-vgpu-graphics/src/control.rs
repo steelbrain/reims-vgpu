@@ -170,18 +170,13 @@ fn lifecycle(shared: &Shared, message: &Message, epoch: u64) -> Option<Vec<u8>> 
         RGFX_CMD_SURFACE_PAGES => {
             let flags = read_at::<RgfxSurfacePagesCache>(message, RGFX_SURFACE_PAGES_CACHE_OFFSET)
                 .map_or(0, |c| c.flags);
-            // A block that asks whether it needs a device cache carries its surface's layout; a
-            // cached one may, a message long enough for it.
+            // A cached block may carry its surface's layout, a message long enough for it.
             let layout =
-                read_at::<RgfxSurfacePagesLayout>(message, RGFX_SURFACE_PAGES_LAYOUT_OFFSET);
-            let ask = flags & RGFX_SURFACE_PAGES_ASK_CACHE != 0;
-            let cached = flags & RGFX_SURFACE_PAGES_CACHED != 0;
-            let status = match (read::<RgfxSurfacePages>(message), ask, layout) {
-                (None, _, _) | (_, true, None) => Some(RGFX_STATUS_INVALID_ARGUMENT),
-                (Some(pages), ask, layout) => {
-                    let layout = layout.filter(|_| ask || cached);
-                    shared.surface_pages(&pages, flags, layout, seqno, epoch)
-                }
+                read_at::<RgfxSurfacePagesLayout>(message, RGFX_SURFACE_PAGES_LAYOUT_OFFSET)
+                    .filter(|_| flags & RGFX_SURFACE_PAGES_CACHED != 0);
+            let status = match read::<RgfxSurfacePages>(message) {
+                None => Some(RGFX_STATUS_INVALID_ARGUMENT),
+                Some(pages) => shared.surface_pages(&pages, flags, layout, seqno, epoch),
             };
             // A pages block's answer carries its address where the guest took them, a refusal's
             // too, so every answer to such a block reads alike.

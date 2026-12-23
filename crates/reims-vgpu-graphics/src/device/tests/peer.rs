@@ -46,11 +46,8 @@ struct Raised {
 /// Every feature bit the wire names, which a host offering all of them offers.
 const EVERY_FEATURE: u64 = PEER_FEATURES
     | (RGFX_FEATURE_QUIET_SCHEDULED
-        | RGFX_FEATURE_CONSUMED_DOORBELL
         | RGFX_FEATURE_QUEUE_BARRIER
-        | RGFX_FEATURE_CB_PARTS
         | RGFX_FEATURE_PAGES_BUFFERS
-        | RGFX_FEATURE_QUEUE_VECTORS
         | RGFX_FEATURE_UNSHARED_QUEUES
         | RGFX_FEATURE_SUBMIT_ROOM) as u64;
 
@@ -114,7 +111,6 @@ fn register_name(offset: u32) -> String {
         RGFX_REG_DOORBELL => "DOORBELL".into(),
         RGFX_REG_DRIVER_FEATURES_LO => "DRIVER_FEATURES_LO".into(),
         RGFX_REG_DRIVER_FEATURES_HI => "DRIVER_FEATURES_HI".into(),
-        RGFX_REG_CONSUMED => "CONSUMED".into(),
         other => format!("{other:#05x}"),
     }
 }
@@ -853,7 +849,7 @@ fn driver_features_take_what_is_written_offered_and_known() {
             | RGFX_FEATURE_READ_ONLY_PAGES
     );
     assert_eq!(
-        guest.write_driver_features(u64::from(RGFX_FEATURE_CONSUMED_DOORBELL)),
+        guest.write_driver_features(u64::from(RGFX_FEATURE_SUBMIT_ROOM)),
         0,
         "a bit not offered is not taken, and the write replaces the last"
     );
@@ -921,7 +917,7 @@ fn a_snapshot_loads_only_where_the_device_offers_every_feature_its_guest_took() 
 #[test]
 fn driver_features_are_fixed_while_ready_and_cleared_by_a_reset() {
     let mut guest = FakeGuest::offered(EVERY_FEATURE);
-    let wanted = u64::from(RGFX_FEATURE_QUIET_SCHEDULED | RGFX_FEATURE_CB_PARTS);
+    let wanted = u64::from(RGFX_FEATURE_QUIET_SCHEDULED | RGFX_FEATURE_QUEUE_BARRIER);
     assert_eq!(guest.start_taking(Some(wanted)), wanted);
     assert_eq!(guest.write_driver_features(EVERY_FEATURE), wanted);
     assert_eq!(guest.write_driver_features(0), wanted);
@@ -934,25 +930,20 @@ fn driver_features_are_fixed_while_ready_and_cleared_by_a_reset() {
 }
 
 /// A `QUEUE_CREATE` whose tail asks for a flag the host does not carry out for the features the
-/// driver took is refused, making no rings, whether or not the driver took the flag's feature:
-/// the host carries out no `CONSUMED_DOORBELL`, and `RGFX_QUEUE_QUIET_SCHEDULED` only where the
-/// driver took `QUIET_SCHEDULED`, which then makes the queue. A tail of no flag makes the queue,
+/// driver took is refused, making no rings: the host carries out no flag of bit 1, which has no
+/// meaning, nor of bit 5, and `RGFX_QUEUE_QUIET_SCHEDULED` only where the driver took `QUIET_SCHEDULED`, which then makes the queue. A tail of no flag makes the queue,
 /// as a create without one.
 #[test]
 fn a_queue_flag_the_host_does_not_carry_out_refuses_the_create() {
     const CONTEXT: u32 = 7;
     const QUEUE: u64 = ((CONTEXT as u64) << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
-    let taken = u64::from(RGFX_FEATURE_QUIET_SCHEDULED | RGFX_FEATURE_CONSUMED_DOORBELL);
+    let taken = u64::from(RGFX_FEATURE_QUIET_SCHEDULED);
     for wanted in [None, Some(taken)] {
         let mut guest = FakeGuest::offered(EVERY_FEATURE);
         assert_eq!(guest.start_taking(wanted), wanted.unwrap_or(0));
         guest.arm_control();
         guest.grant_queue_rings(CONTEXT);
-        for flags in [
-            RGFX_QUEUE_CONSUMED_DOORBELL,
-            RGFX_QUEUE_QUIET_SCHEDULED | RGFX_QUEUE_CONSUMED_DOORBELL,
-            1 << 5,
-        ] {
+        for flags in [1 << 1, RGFX_QUEUE_QUIET_SCHEDULED | (1 << 1), 1 << 5] {
             assert_eq!(
                 guest.create_queue_flagged(QUEUE, flags),
                 RGFX_STATUS_INVALID_ARGUMENT,

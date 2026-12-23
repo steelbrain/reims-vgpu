@@ -74,7 +74,6 @@ include = [
     "RgfxColorEntry",
     "RgfxCommandBuffer",
     "RgfxCommandBufferInRegion",
-    "RgfxCommandBufferPart",
     "RgfxComplete",
     "RgfxComputeBufferBinding",
     "RgfxComputeBufferStrideBinding",

@@ -3856,8 +3856,8 @@ fn the_pages_16k_features_are_offered_only_once_taken() {
     const PLAIN: u64 = RGFX_FEATURE_SCHEDULED_ASK | RGFX_FEATURE_PAGES_16K;
     const OVER_RAM: u64 = (RGFX_FEATURE_SURFACE_PAGES
         | RGFX_FEATURE_PAGES_BUFFERS
-        | RGFX_FEATURE_SURFACE_CACHE_REFUSED
-        | RGFX_FEATURE_SURFACE_DEFERRED_ASK) as u64
+        | RGFX_FEATURE_SURFACE_CACHE
+        | RGFX_FEATURE_SURFACE_DEFERRED) as u64
         | RGFX_FEATURE_SURFACE_DEFERRED_CARRY;
     struct Mac;
     impl Host for Mac {
@@ -4003,11 +4003,10 @@ fn the_host_time_reads_the_vblank_clock_once_taken() {
 }
 
 /// The device's feature bits are its host's; a `SURFACE_PAGES` hands the host the runs it lists
-/// in its block, read out of the region, the flags the message gives the block, and, where it
-/// asks whether the block needs a device cache, the surface's layout, and is answered with the
-/// host's answer; one whose runs lie past the block, a block outside the processes' blocks, or an
-/// ask with no layout, hands nothing and is refused. A `SURFACE_DOWNLOAD` hands the host its block
-/// and is answered with the host's answer
+/// in its block, read out of the region, the flags the message gives the block, and, where they
+/// mark it cached, the surface's layout, and is answered with the host's answer; one whose runs lie
+/// past the block, or a block outside the processes' blocks, hands nothing and is refused. A
+/// `SURFACE_DOWNLOAD` hands the host its block and is answered with the host's answer
 #[test]
 fn surface_pages_hand_the_host_their_runs() {
     type Seen = Arc<
@@ -4034,11 +4033,9 @@ fn surface_pages_hand_the_host_their_runs() {
             layout: Option<RgfxSurfacePagesLayout>,
             answer: CompleteAnswer,
         ) {
-            let cache = flags & RGFX_SURFACE_PAGES_ASK_CACHE != 0
-                && layout.is_some_and(|l| l.planes[0].bytes_per_row == 0x1100);
             self.0.lock().push((*pages, runs, flags, layout));
-            answer.answer(if cache {
-                RGFX_STATUS_CACHE
+            answer.answer(if layout.is_some() {
+                RGFX_STATUS_REFUSED
             } else {
                 RGFX_STATUS_OK
             });
@@ -4110,7 +4107,8 @@ fn surface_pages_hand_the_host_their_runs() {
     );
     let seqno = rig.send(private);
     assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
-    // An ask whether the block needs a cache: its layout handed with it, and the host's answer.
+    // A cached block's message that carries its surface's layout: the layout handed with it, and
+    // the host's answer. One not cached: its layout not handed.
     let mut layout = RgfxSurfacePagesLayout {
         plane_count: 1,
         ..Default::default()
@@ -4121,33 +4119,18 @@ fn surface_pages_hand_the_host_their_runs() {
         row_bytes: 0x10f0,
         rows: 2,
     };
-    let ask = |layout: Option<&RgfxSurfacePagesLayout>| {
-        let mut message = pages(BLOCK, BLOCK + 0x1000, 2).as_bytes().to_vec();
-        message.extend_from_slice(
-            RgfxSurfacePagesCache {
-                flags: RGFX_SURFACE_PAGES_ASK_CACHE,
-                reserved_04: 0,
-            }
-            .as_bytes(),
-        );
-        if let Some(layout) = layout {
-            message.extend_from_slice(layout.as_bytes());
-        }
-        message
-    };
-    let seqno = rig.send(ask(Some(&layout)));
-    assert_eq!(
-        rig.complete(),
-        (seqno, RGFX_STATUS_CACHE),
-        "the host's answer"
-    );
-    // Asked with no layout: refused, nothing handed.
-    let seqno = rig.send(ask(None));
-    assert_eq!(rig.complete(), (seqno, RGFX_STATUS_INVALID_ARGUMENT));
-    // A cached block's message that carries its surface's layout: the layout handed with it.
     let mut laid_out = cached.clone();
     laid_out.extend_from_slice(layout.as_bytes());
     let seqno = rig.send(laid_out);
+    assert_eq!(
+        rig.complete(),
+        (seqno, RGFX_STATUS_REFUSED),
+        "the host's answer"
+    );
+    let mut uncached = pages(BLOCK, BLOCK + 0x1000, 2).as_bytes().to_vec();
+    uncached.extend_from_slice(RgfxSurfacePagesCache::default().as_bytes());
+    uncached.extend_from_slice(layout.as_bytes());
+    let seqno = rig.send(uncached);
     assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
     let seqno = rig.send(
         RgfxSurfaceDownload {
@@ -4178,8 +4161,7 @@ fn surface_pages_hand_the_host_their_runs() {
     assert_eq!(
         seen.len(),
         6,
-        "only the SURFACE_PAGES whose runs lie in its block and asks with a layout, and the \
-         download"
+        "only the SURFACE_PAGES whose runs lie in its block, and the download"
     );
     assert_eq!(seen[0].0.block_offset, BLOCK);
     assert_eq!(seen[0].0.context, 3);
@@ -4199,12 +4181,13 @@ fn surface_pages_hand_the_host_their_runs() {
     );
     assert_eq!(
         (seen[3].1.as_slice(), seen[3].2, seen[3].3),
-        (&runs[..], RGFX_SURFACE_PAGES_ASK_CACHE, Some(layout))
+        (&runs[..], RGFX_SURFACE_PAGES_CACHED, Some(layout)),
+        "a cached block's layout"
     );
     assert_eq!(
         (seen[4].1.as_slice(), seen[4].2, seen[4].3),
-        (&runs[..], RGFX_SURFACE_PAGES_CACHED, Some(layout)),
-        "a cached block's layout"
+        (&runs[..], 0, None),
+        "the layout of a block not cached"
     );
     assert_eq!((seen[5].0.block_offset, seen[5].1.len()), (BLOCK, 0));
 }

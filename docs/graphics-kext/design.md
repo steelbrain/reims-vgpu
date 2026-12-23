@@ -975,12 +975,10 @@ It was built in stages, which the sections are named after:
 
       Before 2026-11-16 such a host offered another mode instead, a cache
       only of the surfaces whose pages its textures could not use in place,
-      which the kext asked surface by surface (`SURFACE_CACHE_REFUSED`, and
-      `SURFACE_DEFERRED_ASK` for the fresh ones). No host offers it or
-      carries it out any more. The two bits, the ask's flag
-      (`RGFX_SURFACE_PAGES_ASK_CACHE`) and the answer `RGFX_STATUS_CACHE` stay
-      taken in the wire, and a host answers an ask
-      `RGFX_STATUS_INVALID_ARGUMENT`.
+      which the kext asked surface by surface. No host offers it or carries it
+      out any more. Its feature bits, 29 and 30, the ask's flag (bit 4 of a
+      `SURFACE_PAGES`' flags) and the answer's status, 7, are not given again,
+      and a host answers an ask `RGFX_STATUS_INVALID_ARGUMENT`.
       The guest lays its surfaces' rows out as the GPU's images take them
       in place: where the host's GPU aligns a linear image's rows to more
       than IOSurface's 64 bytes (256 on RADV), the host says so in the
@@ -1861,7 +1859,7 @@ sit in BAR0 from 0x800.
 | 0x020 | `DOORBELL` | WO | writing a ring's id wakes its consumer (an `ioeventfd`); under `DOORBELL_ASKS` bit 0 set asks for the answer at the doorbell |
 | 0x024 | `DRIVER_FEATURES_LO` | RW | feature bits 0-31 the guest's driver takes; reads back the ones the host took ("Negotiated features", below) |
 | 0x028 | `DRIVER_FEATURES_HI` | RW | feature bits 32-63, likewise |
-| 0x02c | `CONSUMED` | WO | writing a completion ring's offset wakes its producer waiting for room, under `CONSUMED_DOORBELL`; no host handles it yet, so it reads 0 and a write is ignored |
+| 0x02c | | | given no meaning: it reads 0 and a write is ignored |
 | 0x030 | `DEFERRED_BUDGET_LO` | RO | under `SURFACE_DEFERRED`, the bytes of the host GPU's memory deferred blocks' device caches may hold, low 32 bits: a quarter of the device-local heap's budget, the same for the device's life; 0 without the feature |
 | 0x034 | `DEFERRED_BUDGET_HI` | RO | its high 32 bits |
 | 0x038 | `HOST_TIME_LO` | RO | under `HOST_TIME`, the host's monotonic clock at the read in ns, low 32 bits, at the rate the guest's clock runs ("Refresh times"): the clock `VBLANK`s are stamped on; nothing is latched, so the guest reads `HI`, `LO`, `HI` and takes the second `HI` where `LO` is below 2^31, else the first; 0 where the guest did not take the feature |
@@ -2146,10 +2144,9 @@ only where no negotiation can carry it.
   not say: which section here describes it, what the kext and the bundle do
   with it, and what was measured. The kext takes every bit but those said
   otherwise.
-- Bits 3-8 are `QUIET_SCHEDULED`, `CONSUMED_DOORBELL`, `QUEUE_BARRIER`,
-  `CB_PARTS`, `PAGES_BUFFERS` and `QUEUE_VECTORS`. No host offers bits 4, 6
-  and 8 yet, the kext takes none of them, and the host carries out none of
-  their queue flags: each lands with its feature.
+- Bits 3, 5 and 7 are `QUIET_SCHEDULED`, `QUEUE_BARRIER` and
+  `PAGES_BUFFERS`. Bits 4, 6 and 8 had names that no host offered, and none
+  of the three is given again.
   - `QUIET_SCHEDULED` (`ring.rs`'s module doc): both kexts grant its queue
     flag. The bundle asks it for each queue where the word also holds
     `SCHEDULED_ASK`, writes `RGFX_OP_SCHEDULED_WANTED` before a buffer's ask
@@ -2239,7 +2236,7 @@ only where no negotiation can carry it.
   the runtime no longer takes). x86 guests draw the
   case right on the 780M (RADV), the 3090 (NVIDIA) and the Iris Xe (ANV),
   whose devices have `logicOp`.
-- Bits 29 and 30, `SURFACE_CACHE_REFUSED` and `SURFACE_DEFERRED_ASK`: Decided
+- Bits 29 and 30 were for asking which surfaces need a device cache: Decided
   14, "Device caches on a GPU that shares the CPU's memory". No host offers
   them, and neither number is given again.
 - Bit 31, `UNCHANGING_PAGES`: "Unchanging pages", under "No-copy buffers". The
@@ -3257,7 +3254,7 @@ own 64-byte line:
 |---|---|---|
 | 0x00 | `producer`: u64, free-running byte count | producer |
 | 0x08 | `completed_seqno`: u64, on a queue's completion ring the seqno of the last command buffer that finished OK, 0 before one has | host (queue completion rings) |
-| 0x10 | `producer_waiting`: u32, 1 while a producer waits for room (`SUBMIT_ROOM`, `CONSUMED_DOORBELL`) | the waiting side; host 0 |
+| 0x10 | `producer_waiting`: u32, 1 while a guest producer waits for a submission ring's room (`SUBMIT_ROOM`) | guest 1; host 0 |
 | 0x18 | `guest_clock_offset_ns`: i64, on ring 0 where the guest took `GUEST_TIMES`, the guest's clock less the host's | guest (ring 0) |
 | 0x20 | `guest_clock_bound_ns`: u32, how far that offset may be off; 0 while the guest holds none, stored after it with release | guest (ring 0) |
 | 0x40 | `consumer`: u64, free-running byte count | consumer |
