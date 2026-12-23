@@ -1385,7 +1385,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   no room on the host's disk, a save) lets it go too, and a game's lock with
   it, until it goes on: a full screen that answers nothing then leaves the
   person the shell's shortcuts. So it is while the display's next frame has
-  waited 3 s for the work that draws it, which the title then says. Win+L and Ctrl+Alt+Del stay Windows' own.
+  waited 3 s for the work that draws it, which the title then says. Win+L and
+  Ctrl+Alt+Del stay Windows' own.
   On GNOME, its own Super+Escape, the key its question names, also gives
   the shell its shortcuts back until the window next gains the keyboard;
   SDL passes over the inhibitor's `inactive` event, so the title keeps

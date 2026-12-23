@@ -620,8 +620,8 @@ impl<P: Platform> PresentQueue<P> {
     }
 
     /// The device's reset: the presents waiting are dropped unshown, their answers owed to no
-    /// one, no window waits for them, and every queue's progress is forgotten. Their textures are let go of in a refusal
-    /// scope.
+    /// one, no window waits for them, and every queue's progress is forgotten. Their textures are
+    /// let go of in a refusal scope.
     pub(crate) fn reset(&self) {
         let waiting = {
             let mut state = self.state.lock();

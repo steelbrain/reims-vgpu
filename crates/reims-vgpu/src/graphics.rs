@@ -3847,7 +3847,8 @@ impl<P: Platform> Presented<P> {
     /// The display's next frame has waited for some seconds, or waits no more: its window is told
     /// ([`Window::await_frame`]), where it has one.
     fn await_frame(&self, waits: bool) {
-        if let Some(window) = &*self.window.lock() {
+        let window = self.window.lock().clone();
+        if let Some(window) = window {
             window.await_frame(waits);
         }
     }
