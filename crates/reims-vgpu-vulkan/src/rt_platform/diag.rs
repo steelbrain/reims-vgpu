@@ -70,7 +70,8 @@
 //!   held rt's completion thread, timed (`super::handler_times`): how many, their p50, p99 and
 //!   longest, those over 1 ms and over 16 ms, and the longest one's releases by kind and bytes.
 //! - **rt's timed take parts.** rt's `Timed` metrics of its block takes and makes (`takes`,
-//!   `take_lock_waits`, `take_makes`, `take_maps`, `maker_makes`, `zero_writes`,
+//!   `take_lock_waits`, `take_makes`, `take_maps`, `take_unit_waits`, a take's wait for the unit
+//!   the block-maker thread was making already, `maker_makes`, `zero_writes`,
 //!   `long_take_zero_writes`): for each, its calls, those over 5 ms, its longest call with that
 //!   call's bytes and whether it made an allocation of its own, then the calls' milliseconds in
 //!   all and those over 1 ms and over 20 ms; then rt's `maker_allocation_nanos`, the milliseconds
@@ -1134,6 +1135,7 @@ fn timed_parts_line(m: &rt::Metrics, q: &QueueRoutes) -> String {
         ("take-lock-waits", m.take_lock_waits),
         ("take-makes", m.take_makes),
         ("take-maps", m.take_maps),
+        ("take-unit-waits", m.take_unit_waits),
         ("maker-makes", m.maker_makes),
         ("zero-writes", m.zero_writes),
         ("long-take-zero-writes", m.long_take_zero_writes),
@@ -2669,13 +2671,14 @@ mod tests {
              calls 0 over 5 ms longest 0.000 ms of 0 bytes total 0.000 ms 0 over 1 ms 0 over 20 \
              ms, take-makes 0 calls 0 over 5 ms longest 0.000 ms of 0 bytes total 0.000 ms 0 over \
              1 ms 0 over 20 ms, take-maps 0 calls 0 over 5 ms longest 0.000 ms of 0 bytes total \
-             0.000 ms 0 over 1 ms 0 over 20 ms, maker-makes 0 calls 0 over 5 ms longest 0.000 ms \
-             of 0 bytes total 0.000 ms 0 over 1 ms 0 over 20 ms, zero-writes 2 calls 0 over 5 ms \
-             longest 0.001 ms of 4096 bytes total 0.002 ms 0 over 1 ms 0 over 20 ms, \
-             long-take-zero-writes 0 calls 0 over 5 ms longest 0.000 ms of 0 bytes total 0.000 ms \
-             0 over 1 ms 0 over 20 ms, maker allocations 31.250 ms, maker yields 1.500 ms, \
-             queue-routes 5 routed 1 unrouted, doorbells before a route 14 in all, most 9 of one \
-             queue"
+             0.000 ms 0 over 1 ms 0 over 20 ms, take-unit-waits 0 calls 0 over 5 ms longest 0.000 \
+             ms of 0 bytes total 0.000 ms 0 over 1 ms 0 over 20 ms, maker-makes 0 calls 0 over 5 \
+             ms longest 0.000 ms of 0 bytes total 0.000 ms 0 over 1 ms 0 over 20 ms, zero-writes \
+             2 calls 0 over 5 ms longest 0.001 ms of 4096 bytes total 0.002 ms 0 over 1 ms 0 over \
+             20 ms, long-take-zero-writes 0 calls 0 over 5 ms longest 0.000 ms of 0 bytes total \
+             0.000 ms 0 over 1 ms 0 over 20 ms, maker allocations 31.250 ms, maker yields 1.500 \
+             ms, queue-routes 5 routed 1 unrouted, doorbells before a route 14 in all, most 9 of \
+             one queue"
         );
     }
 
