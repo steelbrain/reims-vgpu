@@ -457,8 +457,12 @@ fn a_switch_holds_and_never_goes_back_to_an_older_build() {
     assert_eq!(back, Outcome::Current);
     let tree = tree_at(&tree.root, NEW);
     assert_eq!(tree.follows().unwrap(), Kind::Weekly);
-    let note = older_note(Kind::Weekly, OLD, NEW);
+    let note = super::archive::older_note(Kind::Weekly, OLD, NEW);
     assert!(note.contains("which stays"), "{note}");
+    // A nightly that is bad is left by the weekly's own archive.
+    assert!(note.contains(&format!("/releases/tag/{OLD} ")), "{note}");
+    let note = super::archive::older_note(Kind::Nightly, OLD, NEW);
+    assert!(note.ends_with("release is out."), "{note}");
 
     std::fs::write(tree.root.join("update-channel"), "beta\n").unwrap();
     let e = update(&tree, &site, None, &PLENTY).unwrap_err();

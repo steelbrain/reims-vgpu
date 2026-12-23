@@ -175,7 +175,7 @@ pub fn update(tree: &Tree, site: &Site, kind: Option<Kind>, host: &Host) -> Resu
                 "reims-ctl and its QEMU are up to date: {version} is the newest {noun} release."
             ));
         }
-        Age::Older => return stays(super::older_note(kind, &version, &tree.version)),
+        Age::Older => return stays(older_note(kind, &version, &tree.version)),
         Age::SameDay | Age::Newer => {}
     }
 
@@ -186,7 +186,7 @@ pub fn update(tree: &Tree, site: &Site, kind: Option<Kind>, host: &Host) -> Resu
         &tree.committed,
     ) && theirs <= *ours
     {
-        return stays(super::older_note(kind, &version, &tree.version));
+        return stays(older_note(kind, &version, &tree.version));
     }
     if let Err(why) = (host.runs)(&new, &version) {
         remove(&work)?;
@@ -214,6 +214,22 @@ pub fn update(tree: &Tree, site: &Site, kind: Option<Kind>, host: &Host) -> Resu
     }
     remove(&work)?;
     Ok(Outcome::Updated)
+}
+
+/// [`super::older_note`], with the way back from a nightly to the weekly release: beside it, as an
+/// update changes no install to an older build. Both reims-ctls have the same VMs, whose files are
+/// in neither directory.
+pub(super) fn older_note(kind: Kind, offered: &str, installed: &str) -> String {
+    let mut note = super::older_note(kind, offered, installed);
+    if kind == Kind::Weekly {
+        note += &format!(
+            " To go back to {offered} now, shut macOS down in every VM, suspended ones too, \
+             unpack the archive from {}/tag/{offered} into another folder, and run the reims-ctl \
+             in its bin folder: it has the same VMs.",
+            super::RELEASES
+        );
+    }
+    note
 }
 
 /// The lock an update of the install at `root` holds, until the file closes.
