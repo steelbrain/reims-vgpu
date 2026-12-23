@@ -1865,32 +1865,14 @@ What you see with an iPhone or iPad given to a VM on a Linux host:
   of it, the rule file and the markers below, ran on a Linux host with no
   iPhone plugged in.
 
-Apple's iOS devices on a Linux host, read from reims-ctl's code (usb.rs)
-and usbmuxd's udev rule; no x86-64 guest has been given one:
-- usbmuxd's rule, `39-usbmuxd.rules`, unconfigures each one as it arrives
-  and starts usbmuxd, which claims its interface through usbfs, so the
-  guest lists it and can't use it (measured on an arm64 guest, "arm64
-  guests: USB passthrough"). reims-ctl says so in one line at `usb --add`
-  and at a start (`usb::kept_from_guest`).
-- The install's rule file, `70-reims-ctl-usb.rules`, has a second line
-  (`usb::UDEV_HOLD_RULE`) that takes back what usbmuxd's rule set,
-  `SYSTEMD_WANTS` and `USBMUX_SUPPORTED`, for a device whose serial number
-  names a marker in a user's runtime directory,
-  `/run/user/<uid>/reims-ctl/usb-hold/<serial>`. reims-ctl writes the
-  markers of a VM's iOS devices as it starts the VM or gives it one, and
-  removes them as it stops the VM or takes one back; every other run of
-  reims-ctl removes those of VMs that no longer run, once a minute old
-  (`usb::hold_ios`). A device's `[[usb]]` table keeps its serial number
-  for this. A usbmuxd that runs for another Apple device still takes it;
-  one that holds it alone gives it up as it is unplugged (`usbmuxd -x`),
-  and the line keeps usbmuxd off it as it comes back.
-  `scripts/install-ctl.sh --remove-usb-rule` removes the file, applies
-  udev's rules again to the USB devices plugged in (`udevadm trigger
-  --subsystem-match=usb --action=change`), and removes the user's markers.
-- None of this has run on a device. The line takes back the two keys that
-  a rule for an iPhone's serial number took back on the arm64 guest's
-  host, where usbmuxd then never started.
-
+Behind it, usbmuxd's udev rule (`39-usbmuxd.rules`) starts usbmuxd for each
+of Apple's iOS devices as it arrives, which keeps the device from the guest
+(measured on an arm64 guest, "arm64 guests: USB passthrough"). The install's
+rule file, `70-reims-ctl-usb.rules`, takes that back for the devices of a VM
+that runs, which reims-ctl marks by serial number; a usbmuxd that runs for
+another Apple device still takes them. `crates/reims-ctl/src/usb.rs`
+(`UDEV_HOLD_RULE`, `hold_ios`) says how. None of this has run on a device,
+and no x86-64 guest has been given one.
 **Unknown**: a guest's view of a device on a USB 3 port, on any
 controller; whether macOS 12 to 15 guests drive a controller with 14 ports
 as 11.7.11 and 26.7.2 do (above); a guest's boot with more than two
@@ -3273,127 +3255,52 @@ under KVM on an M1 Pro, with a macOS 27.2.1 (26B131) guest:
 ### arm64 guests: USB passthrough
 
 On a Linux host, an arm64 VM takes the host's USB devices as an x86-64 VM
-does ("x86-64 macOS guests: USB passthrough", above): `usb-host` by
-`vendorid` and `productid`, with `hostbus` and `hostport` where the device
-was chosen beside a twin, attached at start and by QMP's `device_add` while
-the VM runs. The controller is `vmapple`'s own `qemu-xhci`, which the machine
-makes with its keyboard and tablet (hw/vmapple/vmapple.c,
-`create_pcie`). It has no id, so its bus is named from its type,
-`usb-bus.0`, and reims-ctl gives it the x86-64 VM's seven ports with
-`-global`:
+does ("x86-64 macOS guests: USB passthrough", above), on `vmapple`'s own
+`qemu-xhci`, which the machine makes with its keyboard and tablet
+(hw/vmapple/vmapple.c, `create_pcie`). It has no id, so its bus is named
+from its type, `usb-bus.0`, and reims-ctl gives it the x86-64 VM's seven
+ports with `-global`:
 
 ```sh
 -global qemu-xhci.p2=7 -global qemu-xhci.p3=7 \
 -device usb-host,id=usb-1050-0407,bus=usb-bus.0,vendorid=0x1050,productid=0x0407
 ```
 
-An arm64 VM takes four devices at most, all on that controller, where an
-x86-64 VM takes 96 on controllers reims-ctl adds: reims-ctl adds none to
-`vmapple`, as no arm64 Linux host with KVM is at hand to boot a guest with
-a second controller on. The limit is known, and lifts once a guest boots
-with one there.
+An arm64 VM takes four devices at most, all on that controller: with the
+keyboard and the tablet they take ports 1 to 6 (measured, paused). reims-ctl
+adds no controller to `vmapple`, as no arm64 Linux host with KVM is at hand
+to boot a guest with a second one on. A macOS host gives no VM its USB
+devices, and a Windows host gives them to x86-64 VMs alone
+(`usb::available`).
 
 **Measured** 2026-11-24 on an M1 Pro under Fedora Asahi Remix 45 (Linux
-7.3.4, 16 KiB pages), with QEMU built from `development` at `5347f649f` with
-the KVM and audio branches merged (#166, #168), realizing `vmapple` paused
-(`-S`, TCG) and `info usb` over QMP: the keyboard and the tablet take ports 1
-and 2, and four `usb-host` devices take ports 3 to 6. At QEMU's default of
-four ports, the fourth device's port took a full-speed `usb-hub` and the
-second to fourth devices went on it (ports 4.1 to 4.3). A `usb-host`
-`device_add` without a bus went on `usb-bus.0`, and its `device_del` ended in
-`DEVICE_DELETED`.
+7.3.4, KVM), a macOS 27.2.1 guest given an iPhone (05ac:12a8, high speed):
+- **usbmuxd keeps an iPhone from the guest.** The guest lists it, and each
+  of its SET_CONFIGURATIONs fails (`libusb_set_configuration: -6 [BUSY]`):
+  the host's usbmuxd has claimed an interface through usbfs, which
+  `usb-host` does not detach as it does a kernel driver. With usbmuxd kept
+  off it by a udev rule for its serial number, QEMU claimed all its
+  interfaces, and the guest's own drivers took them, the network pair among
+  them (`en1`). reims-ctl's rule does the same for each VM's devices (the
+  x86-64 section, above).
+- **A reset makes an iPhone leave the bus and come back as a new device**,
+  and so does the mode switch macOS asks of a new one (vendor request
+  0xc052). With QEMU's default, which passes the guest's port resets on
+  (`libusb_reset_device`), it left the bus for good after the second mode
+  switch, until it was plugged in again. With `guest-reset=off` it came back
+  once and stayed, across a guest restart too.
+- **QEMU's own reset as it exits** (`usb_host_exit_notifier`) did the same to
+  the next start's guest. So reims-ctl gives Apple's iOS devices
+  `guest-reset=off` and vendor/qemu's `reset-on-close=off`
+  (`usb::never_reset`), for x86-64 VMs too.
+- Taken back while the VM ran (`reims-ctl usb --remove`), the iPhone left
+  the guest's USB tree within a second, and the host's drivers took it.
+- QEMU in a rootless container (distrobox) sees only the USB devices plugged
+  in as it starts, so a device that re-enumerates does not come back to the
+  guest ([lessons.md](lessons.md)). Run on the host itself, it does.
 
-**Measured** 2026-11-24 on the same host under KVM, booting a reflink clone
-of a macOS 27.2.1 (26B131) guest with this change's reims-ctl, given an
-iPhone (05ac:12a8, high speed), with the QEMU above run in a rootless
-distrobox (Fedora 45), as that host runs it, and `usb_host_*` traced:
-- The guest lists the controller's 14 ports, `AppleUSB20XHCIPort` at
-  `port` 8 to 14 and `AppleUSB30XHCIPort` at 1 to 7, and keeps the keyboard
-  and the tablet on the first two, under `AppleUSBXHCIPCI`.
-- At the second start, the guest addressed the iPhone, read its
-  descriptors and strings, and listed it as an `IOUSBHostDevice` at
-  0x01a00000 (port 3), 480 Mb/s, with its serial number. Each of its
-  SET_CONFIGURATION 4 then failed, `libusb_set_configuration: -6 [BUSY]`,
-  about three a second: the host's usbmuxd keeps the iPhone's interface 1
-  claimed through usbfs, which `usb-host` does not detach as it does a
-  kernel driver (QEMU detached `cdc_ncm`). The iPhone stays unusable in the
-  guest while usbmuxd runs. This does not depend on the guest's
-  architecture.
-- Taken back while the VM ran (`reims-ctl usb --remove`), it left the
-  guest's USB tree within a second, and the host's drivers took it again.
-- QEMU in the container sees only the USB devices plugged in as it starts.
-  An iPhone reset re-enumerates as a new device (number 2 to 3 at the first
-  start, as QEMU took it from `ipheth`; 3 to 4 as `usb_host_close` reset
-  it): each time QEMU's `info usbhost` did not list the new number, though
-  its file was there and the user could open it, so QEMU did not open it
-  again, and the guest did not get it back when it was given again.
-  `info usbhost` never listed a new device, and once one had gone it
-  listed none at all, an enclosure on another bus that nobody touched
-  among them. Why the arrivals never reach libusb there is **unknown**. In a
-  container like that one, a USB device given to a VM must be plugged in
-  before the VM starts, and keep its device number while the VM runs.
-- With usbmuxd stopped and masked for the boot (`systemctl mask
-  --runtime`), so that nothing on the host held the iPhone, the guest sent
-  the vendor requests 0xc045, 0x4040 and 0xc045, then 0xc052 with wIndex 3;
-  4 ms later the iPhone disconnected and came back as a new device, which
-  QEMU in the container did not see.
-- With the same QEMU run on the host itself, its libraries installed there,
-  and usbmuxd still stopped, the guest set the iPhone's configuration 5;
-  QEMU detached `cdc_ncm` from interfaces 2 and 4, claimed all six, and bulk
-  transfers ran on endpoints 4 and 5, with the iPhone at 0x01a00000 in the
-  guest's USB tree. When the host's usbmuxd started again, it took the
-  iPhone from the VM. As the iPhone re-enumerated after that (device numbers
-  2 to 6, across a reset of the host's controller), QEMU on the host opened
-  each new device (`usb_host_open_success`).
-- What keeps usbmuxd off one iPhone for good, read from its udev rule
-  (`39-usbmuxd.rules`, which unconfigures the device, makes it usbmuxd's and
-  starts usbmuxd): a rule in a file that sorts after it, matching that
-  iPhone's `serial`, that sets `ENV{SYSTEMD_WANTS}=""` and
-  `ENV{USBMUX_SUPPORTED}=""`. A usbmuxd already running for another Apple
-  device still takes it.
-
-**Measured** 2026-11-24 on the same host and guest, the VM started by
-reims-ctl on the host, and that rule installed, so that usbmuxd never
-started:
-- With QEMU's default, which makes each port reset the guest asks for a
-  reset of the device (`usb_host_reset`, `libusb_reset_device`), the iPhone
-  left the guest for good. Each reset made it leave the bus and come back
-  as a new device. The guest reset it as QEMU attached it; addressed it
-  and sent 0xc045, 0x4040, 0xc045 and 0xc052 with wIndex 3, after which it
-  came back as a new device; reset that one, which came back again; and
-  sent the same requests to the third, which left the bus 1 s after its
-  0xc052 and did not come back while it stayed plugged in, the Type-C port
-  still reporting its partner. Plugged in again, it went the same way.
-- With `guest-reset=off` on its `usb-host` device, given again over QMP,
-  and the iPhone plugged in again, it came back as a new device once, after
-  the 0xc052, and stayed. The guest set its configuration and the
-  alternate setting 1 of its two NCM data interfaces, and its own drivers
-  took every interface: `usbmuxd` (`AppleUSBHostInterfaceUserClient`) the
-  multiplexor, and `AppleUSBNCM11Control` and `AppleUSBNCM11Data` the two NCM
-  pairs, as `en1` (up, with a link-local IPv6 address) and `anri0`.
-  `system_profiler SPUSBHostDataType` listed it at 480 Mb/s with its serial
-  number.
-- With `guest-reset=off` given by reims-ctl, the VM stopped and started
-  again with the iPhone left plugged in: as QEMU exited it reset the iPhone
-  (`usb_host_exit_notifier`), which came back as a new device. The next
-  VM's guest addressed it, sent 0xc045, 0x4040, 0xc045 and 0xc052 with
-  wIndex 3, and it left the bus 1 s later and did not come back, unlocked
-  or not, until it was plugged in again. Plugged in again, it re-enumerated
-  once after the 0xc052 and the guest drove it.
-- A guest restart, in which QEMU runs on and, with `guest-reset=off`, does
-  not reset the iPhone: the rebooted guest addressed it, sent 0xc045 and
-  0x4040, and, with no 0xc052, set its configuration 5 at once. The iPhone
-  stayed on the bus as the same device, and the guest drove it.
-- So reims-ctl gives Apple's iOS devices, the IDs usbmuxd's rule names,
-  `guest-reset=off` and vendor/qemu's `reset-on-close=off`, which leaves
-  the device unreset as QEMU lets go of it (`usb::never_reset`), at a start
-  and over QMP, for x86-64 VMs too.
-- A VM stopped and started again with `reset-on-close=off`, which leaves the
-  iPhone unreset as QEMU exits, is **unknown**: no run has stopped one.
-
-A macOS host gives no VM its USB devices, and a Windows host gives them to
-x86-64 VMs alone (`usb::available`).
-
+**Unknown**: a VM stopped and started again with `reset-on-close=off`, which
+no run has done.
 ### arm64 guests: the boot check of our configuration
 
 Ambrosia's done list has 10 boots of our configuration: macOS 13.6, 14.6.1,
