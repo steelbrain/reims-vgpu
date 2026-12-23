@@ -1991,7 +1991,7 @@ mod tests {
             on_ui(move || {
                 // Made with no Vulkan surface: the presenter draws nothing.
                 let none = SDL_WindowFlags(0);
-                let opened = super::super::sdl::open_for(&opening, false, none).unwrap();
+                let opened = super::super::sdl::open_for(&opening, false, &[], none).unwrap();
                 shell::keep(&opening, false, opened);
             });
             super::super::render::start(Arc::clone(&window));
