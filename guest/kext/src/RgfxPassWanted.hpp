@@ -18,7 +18,8 @@
 // - wake the CPU locks waiting on the GPU's writes to a surface, or on a raised hold word: wanted
 //   while one is counted waiting (rgfxPassWaitBegin);
 // - retry a post of its own that found the ring full (SET_VBLANK, SET_DISPLAY_POWER,
-//   GET_DISPLAYS): wanted while `retry` is set.
+//   GET_DISPLAYS, and what a display keeps for want of room, RgfxKeptPosts.hpp): wanted while
+//   `retry` is set.
 //
 // Each wait pairs a store with a load against the filter's, both sequentially consistent, with a
 // full fence after the store where a plain load follows it:

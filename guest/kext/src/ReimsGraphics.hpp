@@ -67,6 +67,7 @@ typedef graft_iomfb_word RgfxIOMFBWord;
 #include "RgfxDisplayPlaces.hpp"
 #include "RgfxDisplayTable.hpp"
 #include "RgfxHiddenCursor.hpp"
+#include "RgfxKeptPosts.hpp"
 #include "RgfxPipeClients.hpp"
 #include "RgfxPointerOver.hpp"
 #include "RgfxPassWanted.hpp"
@@ -322,6 +323,13 @@ public:
 	// `flags` RGFX_PRESENT_KEEP, with `surfaceId` 0, keeps what the display shows: the present
 	// shows only the colour posted before it.
 	IOReturn postPresent(UInt32 surfaceId, UInt32 transactionId, UInt32 flags, UInt64 *seqno);
+#if defined(__arm64e__)
+	// The mobile front end's present, whose caller, in the class's gate, may not wait: as
+	// postPresent, its seqno in mobilePresentSeqno, but where the ring has no room it is kept
+	// (*kept), the display's newest alone, and the work loop posts it once there is some
+	// (RgfxKeptPosts.hpp). kIOReturnNotReady where the device is stopped.
+	IOReturn presentOrKeep(UInt32 surfaceId, UInt32 transactionId, bool *kept);
+#endif
 	// The display pipe's colour (RgfxPipeColor.hpp): displayColor is whether the host took
 	// RGFX_FEATURE_DISPLAY_COLOR; postDisplayColor puts stage `stage`'s `count` entries (16
 	// bytes each at `entries`) for transaction `transactionId` on the control ring as
@@ -578,11 +586,23 @@ private:
 	static bool filterAction(OSObject *owner, IOFilterInterruptEventSource *sender);
 	void service();
 	// What service() sends for one display's framebuffer `fb`: the connect interrupt a change
-	// waited with, its SET_VBLANK and its SET_DISPLAY_POWER. Answers kServiceDid where it fired or
-	// tried to post anything, and kServiceNoRoom where a post found no room.
+	// waited with, its SET_VBLANK, its SET_DISPLAY_POWER and what it keeps for want of room
+	// (postKept). Answers kServiceDid where it fired or tried to post anything, and
+	// kServiceNoRoom where a post found no room.
 	static constexpr UInt32 kServiceDid = 1u << 0;
 	static constexpr UInt32 kServiceNoRoom = 1u << 1;
 	UInt32 serviceDisplay(ReimsGraphics *fb);
+	UInt32 postKept(ReimsGraphics *fb);
+	// A PRESENT_SURFACE, with the surface's CPU generation where it is `cached`; makePresent makes
+	// it of this display, and sendPresent puts it on the ring where it fits, and counts its
+	// surface shown.
+	struct Present {
+		RgfxPresentSurface present;
+		RgfxPresentSurfaceGen gen;
+		bool cached;
+	};
+	Present makePresent(UInt32 surfaceId, UInt32 transactionId, UInt32 flags) const;
+	bool sendPresent(const Present &p, UInt64 *seqno);
 	// Display 0's framebuffer and the heads, each retained, into `out` (RGFX_DISPLAYS_MAX of room),
 	// by display: their count. releaseDisplays lets them go.
 	UInt32 copyDisplays(ReimsGraphics **out);
@@ -792,6 +812,14 @@ private:
 	QueueInterruptHook queueFilter;
 	OSObject *releaseTarget;
 	ReleaseAnswerHook releaseHook;
+
+	// Display 0's alone, held across the post of what a display keeps for want of room on ring 0
+	// (RgfxKeptPosts.hpp), before interruptLock and the ring's submitLock where they are taken.
+	IOSimpleLock *keptLock;
+#if defined(__arm64e__)
+	// Under it: this display's present that found no room (presentOrKeep).
+	RgfxKeptPost<Present> keptPresent;
+#endif
 
 	// The display's panel (RgfxDisplayPower.hpp): on x86-64, the notification of the display
 	// wrangler's publication and the general interest in it the framebuffer registers, under

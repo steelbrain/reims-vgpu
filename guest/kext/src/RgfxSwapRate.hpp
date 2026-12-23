@@ -1,9 +1,9 @@
 // RgfxSwapRate: what an arm64 display's swaps did over each window they ran (the caller's
 // length, a minute), for one log line a window while swaps happen and none while the display is
-// idle: the swaps begun, completed and dropped, those with no present, the distinct layer-0
-// surfaces shown with their counts, and the swaps with a layer-1 surface, which is not shown. It
-// tells a log reader the swap rate while an app runs and whether the app's own surface reaches a
-// swap. Header-only and free of the
+// idle: the swaps begun, completed and dropped, those with no present, those whose present waited
+// for room on ring 0 (RgfxKeptPosts.hpp), the distinct layer-0 surfaces shown with their counts,
+// and the swaps with a layer-1 surface, which is not shown. It tells a log reader the swap rate
+// while an app runs and whether the app's own surface reaches a swap. Header-only and free of the
 // kernel's headers, so its native test (tests/swap_rate_test.cpp) builds it as the kext does.
 // The caller holds the display's gate around every call.
 //
@@ -23,6 +23,7 @@ struct RgfxSwapRate {
 	uint32_t completed;  // swaps completed, shown or not
 	uint32_t dropped;    // swaps dropped at their state, never begun
 	uint32_t unshown;    // swaps begun with no layer-0 surface or a present that failed
+	uint32_t kept;       // swaps whose present found ring 0 full, kept until there was room
 	uint32_t layer1;     // swaps with a layer-1 surface
 	uint32_t ids[kRgfxSwapRateSurfaces];
 	uint32_t counts[kRgfxSwapRateSurfaces];
@@ -35,13 +36,15 @@ struct RgfxSwapRate {
 			start = now ? now : 1;
 	}
 	// A swap begun at `now`, of layer-0 surface `id` (0 for none) and with a layer-1 surface
-	// where `layer1Surface`; `shown` where its present was posted.
-	void begin(uint64_t now, uint32_t id, bool layer1Surface, bool shown)
+	// where `layer1Surface`; `shown` where its present was posted, or `forRoom` where it was kept
+	// for the work loop to post (RgfxKeptPosts.hpp).
+	void begin(uint64_t now, uint32_t id, bool layer1Surface, bool shown, bool forRoom = false)
 	{
 		touch(now);
 		begun++;
 		layer1 += layer1Surface;
 		unshown += !shown;
+		kept += forRoom;
 		if (!id)
 			return;
 		for (uint32_t i = 0; i < kRgfxSwapRateSurfaces; i++) {

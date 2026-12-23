@@ -918,26 +918,34 @@ void ReimsGraphics::service()
 		queues->release();
 	}
 
-	// Each display's, display 0's first.
+	// Each display's, display 0's first, then the refresh.
 	ReimsGraphics *fbs[RGFX_DISPLAYS_MAX];
 	const UInt32 n = copyDisplays(fbs);
-	UInt32 served = 0;
-	for (UInt32 i = 0; i < n; i++)
-		served |= serviceDisplay(fbs[i]);
+	UInt32 last = 0;
+	const UInt32 served = rgfxPassPosts(
+	    kServiceNoRoom,
+	    [this, &fbs, n] {
+		    UInt32 tried = 0;
+		    for (UInt32 i = 0; i < n; i++)
+			    tried |= serviceDisplay(fbs[i]);
+		    if (refreshes.wanted()) {
+			    UInt64 seqno = 0;
+			    RgfxGetDisplays getDisplays = {};
+			    tried |= kServiceDid;
+			    if (tryPost(RGFX_CMD_GET_DISPLAYS, &getDisplays, sizeof(getDisplays), &seqno))
+				    refreshes.posted(seqno);
+			    else
+				    tried |= kServiceNoRoom;
+		    }
+		    return tried;
+	    },
+	    [this] { return askForRoom(); }, &last);
 	releaseDisplays(fbs, n);
-	if (refreshes.wanted()) {
-		UInt64 seqno = 0;
-		RgfxGetDisplays getDisplays = {};
-		served |= kServiceDid;
-		if (tryPost(RGFX_CMD_GET_DISPLAYS, &getDisplays, sizeof(getDisplays), &seqno))
-			refreshes.posted(seqno);
-		else
-			served |= kServiceNoRoom;
-	}
 	// A post that found no room is tried again at the next pass: the next interrupt's filter
-	// finds `retry` set, or, where one was counted since the mark and may have read it clear, the
-	// work loop makes one more pass at once (RgfxPassWanted.hpp).
-	if ((served & kServiceNoRoom) && rgfxPassRetry(passWords, room, mark)) {
+	// finds `retry` set, the host's SUBMIT_ROOM's among them, or, where one was counted since the
+	// mark and may have read it clear, the work loop makes one more pass at once
+	// (RgfxPassWanted.hpp).
+	if ((last & kServiceNoRoom) && rgfxPassRetry(passWords, room, mark)) {
 		rgfxVectorCount(gRgfxVectorCounts.retryKicks);
 		kickWorkLoop();
 	}
@@ -1006,7 +1014,23 @@ UInt32 ReimsGraphics::serviceDisplay(ReimsGraphics *fb)
 		else
 			served |= kServiceNoRoom;
 	}
-	return served;
+	return served | postKept(fb);
+}
+
+// What display `fb` keeps for want of room (RgfxKeptPosts.hpp), posted again.
+UInt32 ReimsGraphics::postKept(ReimsGraphics *fb)
+{
+	RgfxKeptAgain again = RgfxKeptAgain::Nothing;
+#if defined(__arm64e__)
+	IOSimpleLockLock(keptLock);
+	again = rgfxPostKept(fb->keptPresent, [fb](const Present &p) {
+		return fb->sendPresent(p, &fb->mobilePresentSeqno);
+	});
+	IOSimpleLockUnlock(keptLock);
+#endif
+	return again == RgfxKeptAgain::Nothing  ? 0
+	       : again == RgfxKeptAgain::Posted ? kServiceDid
+	                                        : kServiceDid | kServiceNoRoom;
 }
 
 UInt32 ReimsGraphics::copyDisplays(ReimsGraphics **out)
@@ -2121,11 +2145,12 @@ bool ReimsGraphics::start(IOService *provider)
 	submitLock = IOSimpleLockAlloc();
 	interruptLock = IOSimpleLockAlloc();
 	queueFilterLock = IOSimpleLockAlloc();
+	keptLock = IOSimpleLockAlloc();
 	stateLock = IOLockAlloc();
 	presentsLock = IOLockAlloc();
 	cursorLock = IOLockAlloc();
-	if (!submitLock || !interruptLock || !queueFilterLock || !stateLock || !presentsLock ||
-	    !cursorLock)
+	if (!submitLock || !interruptLock || !queueFilterLock || !keptLock || !stateLock ||
+	    !presentsLock || !cursorLock)
 		return false;
 #if defined(__x86_64__)
 	if (!hiddenLock)
@@ -2964,6 +2989,10 @@ void ReimsGraphics::free()
 		IOSimpleLockFree(hiddenLock);
 	hiddenLock = nullptr;
 #endif
+	// Display 0's alone: a head posts under it, and is gone.
+	if (keptLock)
+		IOSimpleLockFree(keptLock);
+	keptLock = nullptr;
 	if (submitLock)
 		IOSimpleLockFree(submitLock);
 	if (interruptLock)
@@ -3755,42 +3784,74 @@ IOReturn ReimsGraphics::setInterruptState(void *interruptRef, UInt32 state)
 
 // MARK: - The display pipe
 
-IOReturn ReimsGraphics::postPresent(UInt32 surfaceId, UInt32 transactionId, UInt32 flags,
-                                   UInt64 *seqno)
+ReimsGraphics::Present ReimsGraphics::makePresent(UInt32 surfaceId, UInt32 transactionId,
+                                                  UInt32 flags) const
 {
-	// A surface whose GPU copy is the host's device cache carries its CPU generation, so the
-	// display shows what the CPU wrote under its read-write locks too.
-	struct {
-		RgfxPresentSurface present;
-		RgfxPresentSurfaceGen gen;
-	} p = {};
-	static_assert(sizeof(RgfxPresentSurface) == RGFX_PRESENT_SURFACE_GEN_OFFSET,
+	static_assert(__builtin_offsetof(Present, gen) == RGFX_PRESENT_SURFACE_GEN_OFFSET,
 	              "the generation follows the present");
+	Present p = {};
 	p.present.display = displayId;
 	p.present.iosurface_id = surfaceId;
 	p.present.transaction_id = transactionId;
 	p.present.flags = flags;
-	const bool kept = (flags & RGFX_PRESENT_KEEP) != 0;
-	const bool cached = !kept && rgfxSurfaceCacheGeneration(surfaceId, &p.gen.cpu_gen);
+	// A surface whose GPU copy is the host's device cache carries its CPU generation, so the
+	// display shows what the CPU wrote under its read-write locks too.
+	p.cached = !(flags & RGFX_PRESENT_KEEP) && rgfxSurfaceCacheGeneration(surfaceId, &p.gen.cpu_gen);
+	return p;
+}
+
+bool ReimsGraphics::sendPresent(const Present &p, UInt64 *seqno)
+{
+	const bool kept = (p.present.flags & RGFX_PRESENT_KEEP) != 0;
 	// Until the boot screen is cleared, a surface's present takes the clear's seqno, written
 	// before the host can answer it (handleEvent).
 	UInt64 *clearsBootScreen =
-	    !isHead() && !kept && surfaceId != 0 &&
+	    !isHead() && !kept && p.present.iosurface_id != 0 &&
 	            !__atomic_load_n(&bootScreenCleared, __ATOMIC_ACQUIRE)
 	        ? &bootScreenSeqno
 	        : nullptr;
-	// Never waits for room: the caller does, with its lock let go (waitForRoom).
-	IOReturn r = kIOReturnSuccess;
-	if (!tryPost(RGFX_CMD_PRESENT_SURFACE, &p, cached ? sizeof(p) : sizeof(p.present), seqno,
-	             clearsBootScreen))
-		r = device && device->ready ? kIOReturnNoSpace : kIOReturnNotReady;
-	if (r == kIOReturnSuccess && !kept) {
+	if (!tryPost(RGFX_CMD_PRESENT_SURFACE, &p,
+	             p.cached ? RGFX_PRESENT_SURFACE_GEN_OFFSET + sizeof(p.gen) : sizeof(p.present),
+	             seqno, clearsBootScreen))
+		return false;
+	if (!kept) {
 		IOSimpleLockLock(interruptLock);
-		pipes.shows(surfaceId);
+		pipes.shows(p.present.iosurface_id);
 		IOSimpleLockUnlock(interruptLock);
 	}
-	return r;
+	return true;
 }
+
+IOReturn ReimsGraphics::postPresent(UInt32 surfaceId, UInt32 transactionId, UInt32 flags,
+                                   UInt64 *seqno)
+{
+	// Never waits for room: the caller does, with its lock let go (waitForRoom).
+	if (sendPresent(makePresent(surfaceId, transactionId, flags), seqno))
+		return kIOReturnSuccess;
+	return device && device->ready ? kIOReturnNoSpace : kIOReturnNotReady;
+}
+
+#if defined(__arm64e__)
+IOReturn ReimsGraphics::presentOrKeep(UInt32 surfaceId, UInt32 transactionId, bool *kept)
+{
+	*kept = false;
+	if (!device || !device->ready)
+		return kIOReturnNotReady;
+	const Present p = makePresent(surfaceId, transactionId, 0);
+	IOSimpleLockLock(device->keptLock);
+	if (!rgfxPostOrKeep(keptPresent, p, [this](const Present &m) {
+		    return sendPresent(m, &mobilePresentSeqno);
+	    })) {
+		*kept = true;
+		// An older present's answer is not this one's.
+		__atomic_store_n(&mobilePresentSeqno, 0, __ATOMIC_RELEASE);
+	}
+	IOSimpleLockUnlock(device->keptLock);
+	if (*kept)
+		kickWorkLoop();
+	return kIOReturnSuccess;
+}
+#endif
 
 IOReturn ReimsGraphics::postDisplayColor(UInt32 transactionId, UInt32 stage, UInt32 count,
                                          const UInt8 *entries)

@@ -219,6 +219,7 @@ bool logged(MobileCall call)
 bool ReimsGraphics::startMobile()
 {
 	mobilePresentSeqno = 0;
+	keptPresent = {};
 	mobileTransaction = 0;
 	mobileSwapShowing = nullptr;
 	mobileSwapRate.clear();
@@ -1060,7 +1061,10 @@ void ReimsGraphics::beginMobileSwaps()
 		queue.removeFirst();
 		// Layer 0's surface, by its IOSurface ID. The swap completes when the host answers its
 		// present (mobilePresented), or here where nothing is presented or no answer can reach
-		// the gate. The present's seqno is written before the host can answer it. Layer 1, where
+		// the gate. The present's seqno is written before the host can answer it. A present that
+		// finds the control ring full is kept, and the swap waits for its answer as for any
+		// other's: the device's work loop posts it once there is room (presentOrKeep). Nothing
+		// waits for room here, in the gate, which is every swap's. Layer 1, where
 		// the swap gives it, is the display's cursor; a layer-1 surface with no image is shown in
 		// place of layer 0's, as the paravirtual display's program_hardware_gated has it
 		// (RgfxMobileCursor.hpp). The cursor layer's colour chain, where it changed, goes to the
@@ -1076,20 +1080,22 @@ void ReimsGraphics::beginMobileSwaps()
 		}
 		const uint32_t id = surface ? rgfxIOSurfaceSurfaceID(surface) : 0;
 		IOReturn presented = kIOReturnNotReady;
+		bool kept = false;
 		if (id) {
 			const UInt32 transaction = ++mobileTransaction;
 			mobileSwapShowing = mobileSwapAnswer ? swap : nullptr;
-			presented = postPresent(id, transaction, 0, &mobilePresentSeqno);
+			presented = presentOrKeep(id, transaction, &kept);
 			if (presented != kIOReturnSuccess)
 				mobileSwapShowing = nullptr;
 		}
 		if (logged(kSwapShown))
-			IOLog("ReimsGraphics: swap %p begun: surface %u, present 0x%x seqno %llu\n", swap, id,
-			      presented, __atomic_load_n(&mobilePresentSeqno, __ATOMIC_RELAXED));
+			IOLog("ReimsGraphics: swap %p begun: surface %u, present 0x%x seqno %llu%s\n", swap, id,
+			      presented, __atomic_load_n(&mobilePresentSeqno, __ATOMIC_RELAXED),
+			      kept ? ", kept for room" : "");
 		const UInt64 now = mach_absolute_time();
 		noteMobileSwapRate(now);
 		mobileSwapRate.begin(now, id, queue.surface(swap, 1) != nullptr,
-		                     presented == kIOReturnSuccess);
+		                     presented == kIOReturnSuccess, kept);
 		if (mobileSwapShowing)
 			return;
 		// Nothing was shown: its frame info says so (notify_swap_done_gated).
@@ -1259,9 +1265,10 @@ void ReimsGraphics::noteMobileSwapRate(UInt64 now)
 	uint64_t ns = 0;
 	absolutetime_to_nanoseconds(now - r.start, &ns);
 	IOLog("ReimsGraphics: swaps over %llu ms: %u begun, %u completed, %u dropped, %u not shown, "
-	      "%u with layer 1; layer 0: %u x%u, %u x%u, %u x%u, %u x%u, others x%u\n",
-	      ns / 1000000, r.begun, r.completed, r.dropped, r.unshown, r.layer1, r.ids[0], r.counts[0],
-	      r.ids[1], r.counts[1], r.ids[2], r.counts[2], r.ids[3], r.counts[3], r.others);
+	      "%u kept for room, %u with layer 1; layer 0: %u x%u, %u x%u, %u x%u, %u x%u, others x%u\n",
+	      ns / 1000000, r.begun, r.completed, r.dropped, r.unshown, r.kept, r.layer1, r.ids[0],
+	      r.counts[0], r.ids[1], r.counts[1], r.ids[2], r.counts[2], r.ids[3], r.counts[3],
+	      r.others);
 	mobileSwapRate.clear();
 }
 

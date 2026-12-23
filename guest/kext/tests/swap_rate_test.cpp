@@ -37,6 +37,7 @@ int main()
 	check(r.start == 100, "the window opens at its first swap");
 	check(r.begun == 81 && r.completed == 60 && r.dropped == 1, "begun, completed and dropped");
 	check(r.unshown == 1 && r.layer1 == 20, "a swap with no surface, and layer-1 swaps");
+	check(r.kept == 0, "no present found the ring full");
 	check(r.ids[0] == 4 && r.counts[0] == 60 && r.ids[1] == 9 && r.counts[1] == 20 &&
 	          r.ids[2] == 0 && r.others == 0,
 	      "the distinct layer-0 surfaces with their counts");
@@ -45,6 +46,9 @@ int main()
 
 	// Past four surfaces, the rest are counted together.
 	RgfxSwapRate m = {};
+	m.begin(9, 1, false, true, true);
+	check(m.kept == 1 && m.unshown == 0, "a present kept for room counts apart, and is shown");
+	m.clear();
 	for (uint32_t id = 1; id <= 6; id++)
 		m.begin(10, id, false, true);
 	m.begin(11, 6, false, true);
