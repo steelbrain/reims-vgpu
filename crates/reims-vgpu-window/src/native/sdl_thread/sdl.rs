@@ -30,10 +30,10 @@
 //! the same full screen, or to leave it, by what SDL says the window system has the window in then
 //! (`toggle_full_screen`): the chord takes a window out that the window system took in, and a
 //! borderless one too. Wayland's compositor and X11's window manager answer in their own time, and
-//! may refuse, so what follows a change waits for SDL's word of it ([`full_screen_changed`]). SDL
-//! gives a window that leaves full screen the size and place it had before, a borderless one the
-//! size a titled one opens at, so it is made with that size and its shape's steps too. The
-//! keyboard's grab stays as it was.
+//! may refuse, so what follows a change waits for SDL's word of it (`crate::sdl::shell`, "Full
+//! screen"). SDL gives a window that leaves full screen the size and place it had before, a
+//! borderless one the size a titled one opens at, so it is made with that size and its shape's
+//! steps too. The keyboard's grab stays as it was.
 //!
 //! **The surface.** The window is made for Vulkan: its render thread makes the window's Vulkan
 //! surface of SDL's window (`super::render`), so SDL's window goes only once that thread has let
@@ -77,16 +77,16 @@ use std::sync::{Arc, OnceLock};
 
 use sdl3_sys::everything::*;
 
+pub(crate) use super::input::Input;
 use super::input::{self, At, Wheel};
 use super::keymap;
 use super::render::Target;
 pub(crate) use super::ui::no_screens;
 use crate::beyond::Hold;
 use crate::close::{self, Answer};
-use crate::geometry::{Insets, Lead, Rect, Shape};
+use crate::geometry::{Lead, Rect, Shape};
 use crate::grab::{self, KeyboardChange};
 use crate::handle::Window;
-use crate::keys::CAPS_LOCK;
 use crate::screens;
 use crate::sdl::shell::{self, DEFAULT_MODE, Opened, Shell};
 use crate::sdl::units::{self, Units};
@@ -153,95 +153,6 @@ pub(crate) struct State {
     /// How SDL's driver reports the pointer and places a warped one ([`Pixels`]), answered once
     /// as the window opened.
     pixels: Pixels,
-}
-
-/// A window's input: SDL's events, queued until the shell sends them (`super::input`).
-pub(crate) struct Input(input::Input);
-
-impl Input {
-    /// The window is closing: every key and button held is lifted.
-    pub(crate) fn closing(&mut self) {
-        self.0.closing();
-    }
-
-    /// The person closed the window: every key and button held goes up before the person is asked
-    /// whether to turn the VM off, as on macOS.
-    pub(crate) fn close_requested(&mut self) {
-        self.0.closing();
-    }
-
-    /// The window gained the keyboard: whether the keyboard's grab or the title follows.
-    pub(crate) fn focus_gained(&mut self) -> bool {
-        let held_changed = self.0.focus_gained().held_changed;
-        self.0.host_caps_lock(caps_lock());
-        held_changed
-    }
-
-    /// The window lost the keyboard: whether the title follows.
-    pub(crate) fn focus_lost(&mut self) -> bool {
-        CAPS_LOCK.left(caps_lock());
-        self.0.focus_lost().held_changed
-    }
-
-    /// The compositor took the keyboard while the window keeps its focus (the module doc): every
-    /// key and button held is lifted.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn keyboard_taken(&mut self) {
-        self.0.keyboard_taken();
-    }
-
-    /// The pointer left the window ([`input::Input::pointer_left`]).
-    pub(crate) fn pointer_left(&mut self) {
-        self.0.pointer_left();
-    }
-
-    /// A touchpad's fingers lifted, at `at` in ns ([`input::Input::fingers_lifted`]).
-    #[cfg(target_os = "linux")]
-    pub(crate) fn fingers_lifted(&mut self, at: u64) {
-        self.0.fingers_lifted(at);
-    }
-
-    /// How long the UI thread may wait at `now` for a gesture's end
-    /// ([`input::Input::swipe_wait`]).
-    #[cfg(target_os = "linux")]
-    pub(crate) fn swipe_wait(&self, now: u64) -> Option<i32> {
-        self.0.swipe_wait(now)
-    }
-
-    /// A modal loop of Windows' started over the window ([`modal_loop_started`]): every key and
-    /// button held is lifted.
-    #[cfg(target_os = "windows")]
-    pub(crate) fn modal_loop_started(&mut self) {
-        self.0.modal_loop_started();
-    }
-
-    /// The VM or its picture stands, or goes on ([`input::Input::stands`]).
-    pub(crate) fn stands(&mut self, stands: bool) {
-        self.0.stands(stands);
-    }
-
-    /// Whether the window asks for the keyboard grab ([`input::Input::holds_keyboard`]).
-    pub(crate) fn holds_keyboard(&self) -> bool {
-        self.0.holds_keyboard()
-    }
-
-    /// What the title ends with: the release chord while something holds
-    /// ([`input::Input::title_suffix`]).
-    pub(crate) fn title_suffix(&self) -> &'static str {
-        self.0.title_suffix()
-    }
-
-    /// Sends what the input queued to `window`'s callbacks, while the window lives
-    /// ([`Window::send_each`]), each pointer event telling the window first
-    /// ([`Window::pointer_sent`]).
-    pub(crate) fn flush(&mut self, window: &Window) {
-        window.send_each(self.0.take(), |callbacks, event| {
-            if matches!(event, input::ToHost::Pointer(_)) {
-                window.pointer_sent();
-            }
-            crate::input::send(callbacks, event);
-        });
-    }
 }
 
 /// Windows started a modal loop over the window whose handle is `hwnd` (moving or sizing it, its
@@ -395,15 +306,13 @@ pub(super) fn open_for(
     Some(Opened {
         sdl,
         asked: size,
-        input: Input(
-            input::Input::with_links(
-                callbacks
-                    .as_ref()
-                    .and_then(|callbacks| callbacks.beyond.clone()),
-                callbacks.and_then(|callbacks| callbacks.motion),
-            )
-            .staying_away_after_drops(!warps),
-        ),
+        input: Input::with_links(
+            callbacks
+                .as_ref()
+                .and_then(|callbacks| callbacks.beyond.clone()),
+            callbacks.and_then(|callbacks| callbacks.motion),
+        )
+        .staying_away_after_drops(!warps),
         state: State {
             #[cfg(target_os = "linux")]
             question: None,
@@ -836,14 +745,6 @@ pub(crate) fn screen_scale(shell: &Shell, density: f64) -> f64 {
     units::pixels_per_point(density, display_scale)
 }
 
-/// The room the window keeps clear around the image: none.
-pub(crate) fn insets(_shell: &Shell) -> Insets {
-    Insets::default()
-}
-
-/// The screens changed: nothing more than the layout.
-pub(crate) fn screens_changed(_shell: &mut Shell) {}
-
 /// What the window knows for an event at `point` (SDL's, in points).
 fn at(shell: &Shell, point: (f32, f32)) -> At {
     let at = at_no_point(shell);
@@ -931,7 +832,7 @@ fn at_no_point(shell: &Shell) -> At {
 /// mouse ([`input::Input::cursor_changed`]).
 pub(crate) fn cursor_changed(shell: &mut Shell) {
     let at = at_no_point(shell);
-    shell.input.0.cursor_changed(&at);
+    shell.input.cursor_changed(&at);
     apply_hold(shell);
 }
 
@@ -962,10 +863,9 @@ fn toggle_full_screen(shell: &Shell) {
 
 /// SDL said the window went full screen (`entered`) or left it, at the chord
 /// ([`toggle_full_screen`]), at a borderless window's opening or as the window system did it on its
-/// own: on Windows the shell's mark follows. Answers that the window fills its screen from now on
-/// where it `entered`, as a borderless one does.
-pub(crate) fn full_screen_changed(shell: &mut Shell, entered: bool) -> bool {
-    #[cfg(target_os = "windows")]
+/// own: the shell's mark follows.
+#[cfg(target_os = "windows")]
+pub(crate) fn full_screen_changed(shell: &mut Shell, entered: bool) {
     if !entered {
         drop(shell.os.full_screen.take());
     } else if shell.os.full_screen.is_none() {
@@ -973,9 +873,6 @@ pub(crate) fn full_screen_changed(shell: &mut Shell, entered: bool) -> bool {
         shell.os.full_screen =
             unsafe { super::super::windows::FullScreenMark::of(shell.sdl, shell.window.title()) };
     }
-    #[cfg(not(target_os = "windows"))]
-    let _ = (shell, entered);
-    true
 }
 
 /// Whether the wheel event handed over now is a touchpad's fingers', where the host says so
@@ -1002,12 +899,12 @@ pub(crate) fn input_event(shell: &mut Shell, kind: u32, event: &SDL_Event) -> bo
             let motion = unsafe { event.motion };
             let point = (motion.x, motion.y);
             let at = at(shell, point);
-            if shell.input.0.is_locked() {
+            if shell.input.is_locked() {
                 // The pointer is locked: SDL reports its motion alone.
                 let by = (f64::from(motion.xrel), f64::from(motion.yrel));
-                shell.input.0.moved_by(by, &at);
+                shell.input.moved_by(by, &at);
             } else {
-                shell.input.0.moved(&at);
+                shell.input.moved(&at);
                 shell.pointer_over((f64::from(point.0), f64::from(point.1)));
             }
             false
@@ -1018,9 +915,9 @@ pub(crate) fn input_event(shell: &mut Shell, kind: u32, event: &SDL_Event) -> bo
             let at = at(shell, (b.x, b.y));
             let bit = input::button_bit(b.button);
             if b.down {
-                shell.input.0.button_down(bit, &at);
+                shell.input.button_down(bit, &at);
             } else {
-                shell.input.0.button_up(bit, &at);
+                shell.input.button_up(bit, &at);
             }
             false
         }
@@ -1035,17 +932,17 @@ pub(crate) fn input_event(shell: &mut Shell, kind: u32, event: &SDL_Event) -> bo
                 at: w.timestamp,
                 fingers: fingers_scrolled(),
             };
-            shell.input.0.wheel(wheel, &at);
+            shell.input.wheel(wheel, &at);
             false
         }
         k if k == SDL_EVENT_KEY_DOWN.0 || k == SDL_EVENT_KEY_UP.0 => {
             // SAFETY: a key event.
             let key = unsafe { event.key };
             if key.down && !key.repeat && key.scancode != SDL_SCANCODE_CAPSLOCK {
-                (shell.input.0).host_caps_lock((key.r#mod & SDL_KMOD_CAPS) != SDL_KMOD_NONE);
+                shell.input.host_caps_lock((key.r#mod & SDL_KMOD_CAPS) != SDL_KMOD_NONE);
             }
             let reaction = keymap::usb_usage(key.scancode.0)
-                .map(|usage| shell.input.0.key(usage, key.down, key.repeat))
+                .map(|usage| shell.input.key(usage, key.down, key.repeat))
                 .unwrap_or_default();
             if reaction.full_screen {
                 toggle_full_screen(shell);
@@ -1059,7 +956,7 @@ pub(crate) fn input_event(shell: &mut Shell, kind: u32, event: &SDL_Event) -> bo
 /// Whether the host's Caps Lock is on, as SDL last heard of it: its window systems tell it as the
 /// window gains the keyboard, and SDL keeps it as the window loses it (read from SDL 3.4.22's
 /// code).
-fn caps_lock() -> bool {
+pub(crate) fn caps_lock() -> bool {
     // SAFETY: SDL's video runs on this thread.
     (unsafe { SDL_GetModState() } & SDL_KMOD_CAPS) != SDL_KMOD_NONE
 }
@@ -1078,7 +975,7 @@ fn caps_lock() -> bool {
 /// it is the device's own counts (0: on Wayland relative-pointer's unaccelerated motion), which
 /// the guest scales as it scales a mouse's.
 pub(crate) fn apply_hold(shell: &mut Shell) {
-    let Some(hold) = shell.input.0.take_hold() else {
+    let Some(hold) = shell.input.take_hold() else {
         return;
     };
     match hold {
@@ -1110,7 +1007,7 @@ pub(crate) fn apply_hold(shell: &mut Shell) {
                     },
                     shell.window.title(),
                 );
-                shell.input.0.lock_refused();
+                shell.input.lock_refused();
                 apply_hold(shell);
             }
         }
@@ -1178,7 +1075,7 @@ pub(crate) fn put_pointer(shell: &mut Shell, point: (f64, f64)) {
 }
 
 /// SDL's video driver's name: `wayland` or `x11` on Linux, `windows` on Windows.
-fn video_driver() -> String {
+pub(super) fn video_driver() -> String {
     // SAFETY: SDL's video runs on this thread; the driver's name is a string SDL keeps.
     let name = unsafe { SDL_GetCurrentVideoDriver() };
     if name.is_null() {
@@ -1257,7 +1154,7 @@ pub(crate) fn grab_keyboard(shell: &mut Shell, wanted: bool) {
     // SAFETY: as above.
     let held = unsafe { SDL_GetWindowKeyboardGrab(shell.sdl) };
     let outcome = grab_outcome(wanted, held, refused.as_deref());
-    let chord = shell.input.0.take_chord();
+    let chord = shell.input.take_chord();
     let change = KeyboardChange::Grab {
         outcome: &outcome,
         chord: &chord,
@@ -1299,10 +1196,6 @@ pub(crate) fn keys_follow(shell: &Shell) {
     unsafe { SDL_SetHint(c"SDL_WINDOWS_CLOSE_ON_ALT_F4".as_ptr(), close.as_ptr()) };
 }
 
-/// Nothing: SDL acts on no key of its own on Linux.
-#[cfg(not(target_os = "windows"))]
-pub(crate) fn keys_follow(_shell: &Shell) {}
-
 /// What asking for the keyboard grab (`wanted`) or letting it go left: whether SDL then holds it
 /// (`held`), and the error where SDL refused it.
 fn grab_outcome(wanted: bool, held: bool, refused: Option<&str>) -> String {
@@ -1338,7 +1231,7 @@ const CANCEL_ID: c_int = 0;
 /// went down after the close's lift among them, the keys and clicks the question takes, and the
 /// ups of the keys a dialog takes.
 pub(crate) fn ask(shell: &mut Shell, ids: Vec<u64>) {
-    shell.input.0.question_opened();
+    shell.input.question_opened();
     #[cfg(target_os = "linux")]
     let Err(ids) = ask_in_the_window(shell, ids) else {
         return;
@@ -1422,7 +1315,7 @@ fn answered_in_the_window(shell: &mut Shell, answer: Answer) {
         return;
     };
     shell.window.surface().set_overlay(None);
-    shell.input.0.question_answered();
+    shell.input.question_answered();
     shell.refresh_cursor();
     let ids = question.ids;
     super::ui::post(move || shell::answered(&ids, answer));
@@ -1472,10 +1365,6 @@ pub(crate) fn laid_out(shell: &mut Shell) {
     }
 }
 
-/// The window was laid out again: nothing more on Windows, whose question is a dialog.
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn laid_out(_shell: &mut Shell) {}
-
 /// Asks the question for windows `ids` in a dialog over window `id`, posted to run after the
 /// events at hand with no window borrowed: the OS's own on a thread of its own (`super::dialog`),
 /// so the UI thread runs on while it is up, its answer posted back to [`finish`]. A window whose
@@ -1492,7 +1381,7 @@ fn ask_in_a_dialog(id: u64, ids: Vec<u64>) {
 /// The question for windows `ids`, asked over window `id`, has `answer`: the window's input goes
 /// on, and the answer goes to [`shell::answered`], on the UI thread.
 pub(super) fn finish(id: u64, ids: &[u64], answer: Answer) {
-    shell::with_shell(id, |s| s.input.0.question_answered());
+    shell::with_shell(id, |s| s.input.question_answered());
     shell::answered(ids, answer);
 }
 
@@ -1894,12 +1783,12 @@ mod tests {
         assert_eq!(warp_point((10.5, 3.5), wayland), (10.5, 3.5));
     }
 
-    /// The person's close lets the input go before the shell tells the host
+    /// The input lets go before the shell tells the host of a close the person asks for
     /// (`shell::Shell::close_requested`): a held key and button go up, queued for the host, and
     /// the keyboard's grab stays asked for, so the input goes on as before after a cancel
     #[test]
     fn a_close_the_person_asks_for_lifts_every_key_and_keeps_the_grab() {
-        let mut input = Input(input::Input::new());
+        let mut input = Input::new();
         input.focus_gained();
         let at = At {
             point: Some((10.0, 10.0)),
@@ -1912,21 +1801,18 @@ mod tests {
             guest: Some((200, 100)),
             cursor: None,
         };
-        input.0.button_down(crate::config::BUTTON_LEFT, &at);
-        input.0.key(0x04, true, false);
-        input.0.take();
+        input.button_down(crate::config::BUTTON_LEFT, &at);
+        input.key(0x04, true, false);
+        input.take();
         let grabbed = input.holds_keyboard();
-        input.close_requested();
+        input.closing();
         assert_eq!(input.holds_keyboard(), grabbed);
         let pointer = ToHost::Pointer(PointerAt {
             at: (20, 20),
             mode: (200, 100),
             buttons: 0,
         });
-        assert_eq!(
-            input.0.take(),
-            vec![ToHost::Key(KeyEvent::up(0x04)), pointer]
-        );
+        assert_eq!(input.take(), vec![ToHost::Key(KeyEvent::up(0x04)), pointer]);
     }
 
     /// The question's default, for Return and for Escape, is Cancel, and Turn Off is no default

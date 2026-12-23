@@ -394,15 +394,7 @@ fn start_video_through(choice: Choice) -> bool {
     // SAFETY: SDL's video runs.
     let kind = unsafe { SDL_RegisterEvents(1) };
     WAKE.store(kind, Ordering::Release);
-    // SAFETY: SDL's video runs; the driver's name is a string SDL keeps.
-    let driver = unsafe {
-        let name = SDL_GetCurrentVideoDriver();
-        if name.is_null() {
-            String::new()
-        } else {
-            CStr::from_ptr(name).to_string_lossy().into_owned()
-        }
-    };
+    let driver = super::sdl::video_driver();
     log::info!(
         target: "reims_vgpu_window",
         "windows open through SDL's {driver} driver{}",

@@ -241,7 +241,6 @@ mod tests {
     use reims_vgpu_vulkan::core::sync::Mutex;
 
     use super::*;
-    use crate::geometry::Insets;
     use crate::handle::ImagePlace;
     use crate::present::{Drawn, Presenter};
 
@@ -303,7 +302,6 @@ mod tests {
             let layout = crate::sdl::shell::window_layout(
                 (1829.0, 1000.0),
                 density,
-                Insets::default(),
                 Some((2560, 1600)),
                 None,
                 false,

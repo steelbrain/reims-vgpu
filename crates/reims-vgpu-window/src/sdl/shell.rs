@@ -13,12 +13,11 @@
 //! screen SDL has it on, titled or borderless (a borderless one at its opening too), and its
 //! display offers that screen's rate (`tell_screen`).
 //!
-//! **Full screen** on Linux and Windows is what borderless is there: SDL's full screen, entered
-//! and left at the full-screen chord ([`grab::full_screen_chord`]) or as the window system does
-//! it on its own. The window follows SDL's word of it (`SDL_EVENT_WINDOW_ENTER_FULLSCREEN` and
-//! `SDL_EVENT_WINDOW_LEAVE_FULLSCREEN`, [`os::full_screen_changed`]): full screen, it fills its
-//! screen, whose rates its display offers, and out of it, it is a titled window on that screen, at
-//! the size it had before.
+//! **Full screen** on Linux and Windows is what borderless is there: SDL's full screen, entered and
+//! left at the full-screen chord ([`grab::full_screen_chord`]) or as the window system does it on
+//! its own. The window follows SDL's word of it (`SDL_EVENT_WINDOW_ENTER_FULLSCREEN` and
+//! `SDL_EVENT_WINDOW_LEAVE_FULLSCREEN`): full screen, it fills its screen, whose rates its display
+//! offers, and out of it, it is a titled window on that screen, at the size it had before.
 //!
 //! **The size.** From its opening on a window keeps its size, or takes the one the person or the
 //! window system gives it: the display offers its guest the window's pixels as its mode, and a mode
@@ -26,10 +25,10 @@
 //!
 //! **The layout.** Whenever the window's size, its scale or the guest's mode changes, the image is
 //! laid out again ([`geometry::layout`]) over the window's points at its pixels per point
-//! ([`os::metrics`]), inside the room the OS keeps clear ([`os::insets`]), on a screen of the scale
-//! the guest is told ([`os::screen_scale`]: the window's pixels a point where SDL's sizes are
-//! points, else its screen's content scale), and the render thread draws a changed one: the
-//! drawable is the window's size in pixels, one pixel per screen pixel at any scale.
+//! ([`os::metrics`]), on a screen of the scale the guest is told ([`os::screen_scale`]: the
+//! window's pixels a point where SDL's sizes are points, else its screen's content scale), and the
+//! render thread draws a changed one: the drawable is the window's size in pixels, one pixel per
+//! screen pixel at any scale.
 //!
 //! **Events.** Closing the window (its close button, or the keyboard's or the window system's
 //! close) lets its input go and asks the person, in the OS's own dialog over the window
@@ -66,10 +65,12 @@ use super::cursor::CursorCache;
 use super::os::{self, Input};
 use super::{c_string, sdl_error};
 use crate::close::{self, Answer, Step};
-use crate::geometry::{self, Layout, Shape};
+use crate::geometry::{self, Insets, Layout, Shape};
 use crate::grab::{self, KeyboardChange};
 use crate::handle::Window;
 use crate::host_drop::{DropBatch, DropPayload};
+use crate::input::ToHost;
+use crate::keys::CAPS_LOCK;
 
 /// The guest's mode a window is sized for before the guest sets one or the display offers one.
 pub(crate) const DEFAULT_MODE: (u16, u16) = (1920, 1080);
@@ -86,7 +87,7 @@ pub(crate) struct Shell {
     /// SDL's ID of it, which its events name.
     sdl_id: u32,
     /// Whether it fills its screen: opened borderless, or on Linux and Windows full screen, as SDL
-    /// last said ([`os::full_screen_changed`]).
+    /// last said.
     pub(crate) fills: bool,
     /// The layout, once laid out.
     pub(crate) layout: Layout,
@@ -162,23 +163,21 @@ fn window_of(sdl_id: u32) -> Option<u64> {
         .copied()
 }
 
-/// The layout of a window of `bounds` points at `density` pixels a point, inside `insets`, for
-/// the guest's `mode` ([`geometry::layout`]), on a screen of the scale `screen_scale` answers for
-/// that density ([`os::screen_scale`]), which the guest is told. A window that `fills` its screen,
-/// with no insets and no shape, cuts a mode a point's pixels larger than it instead of scaling it
-/// ([`Layout::filling`]).
+/// The layout of a window of `bounds` points at `density` pixels a point, for the guest's `mode`
+/// ([`geometry::layout`]), on a screen of the scale `screen_scale` answers for that density
+/// ([`os::screen_scale`]), which the guest is told. A window that `fills` its screen, with no
+/// shape, cuts a mode a point's pixels larger than it instead of scaling it ([`Layout::filling`]).
 pub(crate) fn window_layout(
     bounds: (f64, f64),
     density: f64,
-    insets: geometry::Insets,
     mode: Option<(u16, u16)>,
     shape: Option<Shape>,
     fills: bool,
     screen_scale: impl FnOnce(f64) -> f64,
 ) -> Layout {
-    let layout = geometry::layout_shaped(bounds, density, insets, mode, shape)
+    let layout = geometry::layout_shaped(bounds, density, Insets::default(), mode, shape)
         .on_screen_of(screen_scale(density));
-    if fills && shape.is_none() && insets == geometry::Insets::default() {
+    if fills && shape.is_none() {
         layout.filling(mode)
     } else {
         layout
@@ -323,15 +322,11 @@ pub(crate) fn pointer_dropped(id: u64, at: (u16, u16), mode: (u16, u16)) {
     });
 }
 
-/// The screens changed: every window takes its OS's say ([`os::screens_changed`]) and lays out
-/// again.
+/// The screens changed: every window lays out again.
 pub(crate) fn screens_changed() {
     let ids = each_open(|s| Some(s.window.id()));
     for id in ids {
         with_shell(id, |shell| {
-            if !shell.closed {
-                os::screens_changed(shell);
-            }
             shell.relayout();
             shell.tell_screen();
         });
@@ -415,11 +410,7 @@ impl Shell {
                 // On Windows a size of the person's becomes the next the guest is offered whole
                 // first, and on Linux and Windows a window that keeps a shape takes whole steps
                 // of it: the window is laid out at that size, as SDL tells it.
-                #[cfg(any(target_os = "linux", target_os = "windows"))]
-                let refitted = os::resized(self, size);
-                #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-                let refitted = false;
-                if !refitted {
+                if !os::resized(self, size) {
                     self.relayout();
                 }
                 false
@@ -444,11 +435,11 @@ impl Shell {
                 || k == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN.0 =>
             {
                 let entered = k == SDL_EVENT_WINDOW_ENTER_FULLSCREEN.0;
-                if os::full_screen_changed(self, entered) {
-                    self.fills = entered;
-                    self.relayout();
-                    self.tell_screen();
-                }
+                #[cfg(windows)]
+                os::full_screen_changed(self, entered);
+                self.fills = entered;
+                self.relayout();
+                self.tell_screen();
                 false
             }
             k if shows(k).is_some() => {
@@ -459,8 +450,15 @@ impl Shell {
                 self.close_requested();
                 false
             }
-            k if k == SDL_EVENT_WINDOW_FOCUS_GAINED.0 => self.input.focus_gained(),
-            k if k == SDL_EVENT_WINDOW_FOCUS_LOST.0 => self.input.focus_lost(),
+            k if k == SDL_EVENT_WINDOW_FOCUS_GAINED.0 => {
+                let held_changed = self.input.focus_gained().held_changed;
+                self.input.host_caps_lock(os::caps_lock());
+                held_changed
+            }
+            k if k == SDL_EVENT_WINDOW_FOCUS_LOST.0 => {
+                CAPS_LOCK.left(os::caps_lock());
+                self.input.focus_lost().held_changed
+            }
             k if k == SDL_EVENT_WINDOW_MOUSE_ENTER.0 || k == SDL_EVENT_WINDOW_MOUSE_LEAVE.0 => {
                 if kind == SDL_EVENT_WINDOW_MOUSE_LEAVE.0 {
                     self.input.pointer_left();
@@ -471,7 +469,7 @@ impl Shell {
                 false
             }
             k if k == SDL_EVENT_DROP_BEGIN.0 => {
-                self.drop_begin();
+                self.batch.begin();
                 false
             }
             k if k == SDL_EVENT_DROP_FILE.0 => {
@@ -509,21 +507,10 @@ impl Shell {
         );
     }
 
-    /// A drop of files onto this window begins: the batch starts empty (`crate::host_drop`),
-    /// where host-drop has an endpoint; without one the drop is ignored, as it was before.
-    fn drop_begin(&mut self) {
-        if crate::env::settings().host_drop_url.is_some() {
-            self.batch.begin();
-        }
-    }
-
     /// A file fell on this window at the event's point: its path joins the batch. SDL owns the
     /// event's string only until the next event (`event.drop.data`), so it is copied here, at
     /// once; a path that is not UTF-8 is taken lossily.
     fn drop_file(&mut self, event: &SDL_Event) {
-        if crate::env::settings().host_drop_url.is_none() {
-            return;
-        }
         // SAFETY: a DROP_FILE event; its point and its path are SDL's, valid for this call.
         let (x, y, data) = unsafe {
             (
@@ -542,32 +529,30 @@ impl Shell {
         self.batch.file(x, y, path);
     }
 
-    /// A drop of files onto this window completed at the event's point: where the batch holds
-    /// files and host-drop has an endpoint, they are queued for host-drop's one worker to post
-    /// (`crate::host_drop::post`, which neither connects nor writes here), at their place over
-    /// this window's image now. A failed post is logged with the endpoint's status or I/O fault
-    /// alone: no token, no path.
+    /// A drop of files onto this window completed at the event's point: where the batch holds files
+    /// and host-drop's endpoint can be read, they are queued for host-drop's one worker to post
+    /// (`crate::host_drop::post`, which neither connects nor writes here), at their place over this
+    /// window's image now. A failed post is logged with the endpoint's status or I/O fault alone:
+    /// no token, no path.
     fn drop_complete(&mut self, event: &SDL_Event) {
-        let settings = crate::env::settings();
-        let Some(url) = settings.host_drop_url.clone() else {
-            return;
-        };
         // SAFETY: a DROP_COMPLETE event; its point is SDL's, valid for this call.
         let (x, y) = unsafe { (f64::from(event.drop.x), f64::from(event.drop.y)) };
         let Some(completed) = self.batch.complete(x, y) else {
             return;
         };
-        let Some(url) = crate::host_drop::parse_host_drop_url(&url) else {
+        let settings = crate::env::settings();
+        let url = settings.host_drop_url.as_deref();
+        let Some(url) = url.and_then(crate::host_drop::parse_host_drop_url) else {
             return;
         };
         let payload = DropPayload::at(completed, &self.layout.image);
         crate::host_drop::post(url, settings.host_drop_token.clone(), payload);
     }
 
-    /// The person closed the window: the input lets go ([`os::Input::close_requested`]), and the
-    /// person is asked whether to turn the VM off ([`close_asked`]), where the host would hear of
-    /// it; Turn Off tells the host, which ends the VM ([`answered`]). The window stays until the
-    /// display's release closes it.
+    /// The person closed the window: the input lets go ([`Input::closing`]), and the person is
+    /// asked whether to turn the VM off ([`close_asked`]), where the host would hear of it; Turn
+    /// Off tells the host, which ends the VM ([`answered`]). The window stays until the display's
+    /// release closes it.
     pub(crate) fn close_requested(&mut self) {
         log::info!(
             target: "reims_vgpu_window",
@@ -577,23 +562,32 @@ impl Shell {
         close_asked(self, close::request);
     }
 
-    /// Sends what the input queued to the host's callbacks, while the window has them, and has
-    /// the OS hold the host's pointer as the input asks (`os::apply_hold`).
+    /// Sends what the input queued to the host's callbacks, while the window has them
+    /// ([`Window::send_each`]), each pointer event telling the window first
+    /// ([`Window::pointer_sent`]), and has the OS hold the host's pointer as the input asks
+    /// (`os::apply_hold`).
     pub(crate) fn flush(&mut self) {
-        self.input.flush(&self.window);
+        self.window.send_each(self.input.take(), |callbacks, event| {
+            if matches!(event, ToHost::Pointer(_)) {
+                self.window.pointer_sent();
+            }
+            crate::input::send(callbacks, event);
+        });
         os::apply_hold(self);
     }
 
     /// The keyboard's grab or the window's focus changed: the OS asks for the grab or lets it go
     /// where the input's ask changed ([`os::grab_keyboard`]: as the window opens, at the release
     /// chord, as the window next gains the keyboard, and as the VM stands and goes on), the keys
-    /// the OS's side acts on itself follow ([`os::keys_follow`]), and the title follows.
+    /// the OS's side acts on itself follow (Windows' Alt+F4, `os::keys_follow`), and the title
+    /// follows.
     pub(crate) fn held_changed(&mut self) {
         let wanted = self.input.holds_keyboard();
         if wanted != self.grab_asked {
             self.grab_asked = wanted;
             os::grab_keyboard(self, wanted);
         }
+        #[cfg(windows)]
         os::keys_follow(self);
         self.refresh_title();
     }
@@ -656,12 +650,10 @@ impl Shell {
         let Some((bounds, density)) = os::metrics(self) else {
             return;
         };
-        let insets = os::insets(self);
         let (mode, shape) = (self.window.mode(), self.window.shape());
         let layout = window_layout(
             bounds,
             density,
-            insets,
             mode,
             shape,
             self.fills,
@@ -670,14 +662,14 @@ impl Shell {
         if layout != self.layout || density.to_bits() != self.density.to_bits() {
             log::debug!(
                 target: "reims_vgpu_window",
-                "layout: {bounds:?} points at {density} pixels a point, insets {insets:?}: \
-                 {layout:?}"
+                "layout: {bounds:?} points at {density} pixels a point: {layout:?}"
             );
             self.layout = layout;
             self.density = density;
             self.refresh_cursor();
         }
         self.window.surface().set_layout(layout);
+        #[cfg(target_os = "linux")]
         os::laid_out(self);
     }
 
@@ -798,10 +790,8 @@ fn shows(kind: u32) -> Option<bool> {
 /// The steps of a close the person asks for ([`close_asked`]) and of the display's end
 /// ([`ended`]).
 trait Closing {
-    /// The person closed the window: the input lets go, every key and button held going up.
+    /// The input lets go, every key and button held going up.
     fn let_go(&mut self);
-    /// The display ended: the input lets go as for [`Closing::let_go`].
-    fn let_go_at_the_end(&mut self);
     /// What the input queued goes to the host.
     fn flush(&mut self);
     /// The keyboard's grab goes, where the window asked for it.
@@ -817,10 +807,6 @@ trait Closing {
 
 impl Closing for Shell {
     fn let_go(&mut self) {
-        self.input.close_requested();
-    }
-
-    fn let_go_at_the_end(&mut self) {
         self.input.closing();
     }
 
@@ -944,7 +930,7 @@ fn follow(step: Step, ids: &[u64]) {
 /// the window as it hides. The title and the cursor are left: the window no longer shows, and
 /// SDL's cursor is the process's, which another window sets as the pointer enters it.
 fn ended(c: &mut impl Closing) {
-    c.let_go_at_the_end();
+    c.let_go();
     c.flush();
     c.ungrab();
 }
@@ -1046,10 +1032,6 @@ mod tests {
             self.steps.push("let go");
         }
 
-        fn let_go_at_the_end(&mut self) {
-            self.steps.push("let go at the end");
-        }
-
         fn flush(&mut self) {
             self.steps.push("flush");
         }
@@ -1111,7 +1093,7 @@ mod tests {
     fn the_end_lets_go_of_the_grab() {
         let mut window = Recorded::new();
         ended(&mut window);
-        assert_eq!(window.steps, ["let go at the end", "flush", "ungrab"]);
+        assert_eq!(window.steps, ["let go", "flush", "ungrab"]);
     }
 
     /// A window hidden, minimized or covered (a Wayland compositor's suspended one) stops
