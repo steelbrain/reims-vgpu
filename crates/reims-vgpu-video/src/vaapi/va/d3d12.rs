@@ -352,6 +352,105 @@ impl Copies {
             _ => Completed::Not,
         }
     }
+
+    /// Resets the allocator and the list, to record.
+    ///
+    /// # Safety
+    ///
+    /// The list is closed, and the GPU is done with what it last executed.
+    unsafe fn reset(&self) -> Result<(), String> {
+        // SAFETY: the methods are ID3D12CommandAllocator's and ID3D12GraphicsCommandList's
+        // `Reset`, of objects the caller says may be reset; no initial pipeline state.
+        let (allocator, list) = unsafe {
+            let allocator: unsafe extern "system" fn(*mut c_void) -> Hresult =
+                self.allocator.method(ALLOCATOR_RESET);
+            let list: unsafe extern "system" fn(
+                *mut c_void,
+                *mut c_void,
+                *mut c_void,
+            ) -> Hresult = self.list.method(LIST_RESET);
+            (allocator, list)
+        };
+        // SAFETY: as above.
+        let result = unsafe { allocator(self.allocator.raw()) };
+        check("ID3D12CommandAllocator::Reset", result)?;
+        // SAFETY: as above.
+        let result = unsafe { list(self.list.raw(), self.allocator.raw(), null_mut()) };
+        check("ID3D12GraphicsCommandList::Reset", result)
+    }
+
+    /// Closes the list, done recording.
+    fn close(&self) -> Result<(), String> {
+        close(&self.list)
+    }
+
+    /// Executes the list on the queue, and signals the fence's value after it.
+    ///
+    /// # Safety
+    ///
+    /// The list is closed, and what it names lives until the fence passes.
+    unsafe fn send(&self) -> Result<(), String> {
+        // SAFETY: the methods are ID3D12CommandQueue's, on objects of one device's, the list the
+        // caller's to execute.
+        let result = unsafe {
+            let execute: unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void) =
+                self.queue.method(QUEUE_EXECUTE_COMMAND_LISTS);
+            let lists = [self.list.raw()];
+            execute(self.queue.raw(), 1, lists.as_ptr());
+            let signal: unsafe extern "system" fn(*mut c_void, *mut c_void, u64) -> Hresult =
+                self.queue.method(QUEUE_SIGNAL);
+            signal(self.queue.raw(), self.fence.raw(), self.value)
+        };
+        check("ID3D12CommandQueue::Signal", result)
+    }
+
+    /// Waits up to `milliseconds` for the fence's value: whether the event was set by then.
+    fn wait(&self, milliseconds: u32) -> Result<bool, String> {
+        // SAFETY: the method is ID3D12Fence's `SetEventOnCompletion`, of an event the copies hold.
+        let result = unsafe {
+            let on_completion: unsafe extern "system" fn(*mut c_void, u64, *mut c_void) -> Hresult =
+                self.fence.method(FENCE_SET_EVENT_ON_COMPLETION);
+            on_completion(self.fence.raw(), self.value, self.event.0.as_ptr())
+        };
+        check("ID3D12Fence::SetEventOnCompletion", result)?;
+        // SAFETY: the event is the copies' own.
+        Ok(unsafe { WaitForSingleObject(self.event.0.as_ptr(), milliseconds) } == WAIT_OBJECT_0)
+    }
+}
+
+/// Closes `list`, an ID3D12GraphicsCommandList.
+fn close(list: &Com) -> Result<(), String> {
+    // SAFETY: the method is ID3D12GraphicsCommandList's `Close`.
+    let result = unsafe {
+        let close: unsafe extern "system" fn(*mut c_void) -> Hresult = list.method(LIST_CLOSE);
+        close(list.raw())
+    };
+    check("ID3D12GraphicsCommandList::Close", result)
+}
+
+/// A description of a pool's texture of `format`, `width` by `height` (module doc).
+fn texture_desc(
+    format: SurfaceFormat,
+    (width, height): (u32, u32),
+) -> Result<ResourceDesc, String> {
+    let format = match format {
+        SurfaceFormat::Nv12 => DXGI_FORMAT_NV12,
+        SurfaceFormat::P010 => DXGI_FORMAT_P010,
+        format => return Err(format!("no shared texture of {}", format.name())),
+    };
+    Ok(ResourceDesc {
+        dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        alignment: 0,
+        width: u64::from(width),
+        height,
+        depth_or_array_size: 1,
+        mip_levels: 1,
+        format,
+        sample_count: 1,
+        sample_quality: 0,
+        layout: 0,
+        flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+    })
 }
 
 /// What a fence answers of the last copy's ([`Copies::completed`]).
@@ -527,30 +626,34 @@ impl Device {
         width: u32,
         height: u32,
     ) -> Result<SharedTexture, String> {
-        let dxgi_format = match format {
-            SurfaceFormat::Nv12 => DXGI_FORMAT_NV12,
-            SurfaceFormat::P010 => DXGI_FORMAT_P010,
-            format => return Err(format!("no shared texture of {}", format.name())),
-        };
+        let resource = self.committed(
+            D3D12_HEAP_TYPE_DEFAULT,
+            &texture_desc(format, (width, height))?,
+            D3D12_RESOURCE_STATE_COMMON,
+        )?;
+        Ok(SharedTexture {
+            resource,
+            device: self.device.raw().addr(),
+            format,
+            size: (width, height),
+            life: Arc::new(()),
+            let_go: LetGoes::default(),
+        })
+    }
+
+    /// The resource `desc` describes, committed on a heap of `heap_type` in `state`.
+    fn committed(
+        &self,
+        heap_type: u32,
+        desc: &ResourceDesc,
+        state: u32,
+    ) -> Result<Com, String> {
         let heap = HeapProperties {
-            type_: D3D12_HEAP_TYPE_DEFAULT,
+            type_: heap_type,
             cpu_page_property: 0,
             memory_pool_preference: 0,
             creation_node_mask: 0,
             visible_node_mask: 0,
-        };
-        let desc = ResourceDesc {
-            dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-            alignment: 0,
-            width: u64::from(width),
-            height,
-            depth_or_array_size: 1,
-            mip_levels: 1,
-            format: dxgi_format,
-            sample_count: 1,
-            sample_quality: 0,
-            layout: 0,
-            flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
         };
         let mut resource = null_mut();
         // SAFETY: the method is `CreateCommittedResource`, with valid descriptions, no clear
@@ -570,22 +673,14 @@ impl Device {
                 self.device.raw(),
                 &heap,
                 D3D12_HEAP_FLAG_NONE,
-                &desc,
-                D3D12_RESOURCE_STATE_COMMON,
+                desc,
+                state,
                 null(),
                 &IID_ID3D12_RESOURCE,
                 &mut resource,
             )
         };
-        let resource = Com::made("CreateCommittedResource", result, resource)?;
-        Ok(SharedTexture {
-            resource,
-            device: self.device.raw().addr(),
-            format,
-            size: (width, height),
-            life: Arc::new(()),
-            let_go: LetGoes::default(),
-        })
+        Com::made("CreateCommittedResource", result, resource)
     }
 
     /// Copies the whole of `from` into `to`, textures of the same format and size, on the
@@ -606,36 +701,16 @@ impl Device {
             Some(copies) => copies,
             None => self.copies().map_err(|why| CopyError::Failed(why, None))?,
         };
-        // SAFETY: each method is the named one of its object's interface, called on objects of
-        // this device's: the allocator and list are reset once the last copy's fence completed
-        // (the wait below; a copy not seen done takes the objects with it), the list records one
-        // copy between two resources of this device's, which are in the common state, promoted
-        // to the copy's states and back on a copy queue.
+        // SAFETY: the objects are of this device's: the allocator and list are reset once the last
+        // copy's fence completed (the wait below; a copy not seen done takes the objects with it),
+        // the list records one copy between two resources of this device's, which are in the
+        // common state, promoted to the copy's states and back on a copy queue.
         let sent = unsafe {
-            let reset: unsafe extern "system" fn(*mut c_void) -> Hresult =
-                copies.allocator.method(ALLOCATOR_RESET);
-            let reset_list: unsafe extern "system" fn(
-                *mut c_void,
-                *mut c_void,
-                *mut c_void,
-            ) -> Hresult = copies.list.method(LIST_RESET);
             let copy: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void) =
                 copies.list.method(LIST_COPY_RESOURCE);
-            let close: unsafe extern "system" fn(*mut c_void) -> Hresult =
-                copies.list.method(LIST_CLOSE);
-            check(
-                "ID3D12CommandAllocator::Reset",
-                reset(copies.allocator.raw()),
-            )
-            .and_then(|()| {
-                check(
-                    "ID3D12GraphicsCommandList::Reset",
-                    reset_list(copies.list.raw(), copies.allocator.raw(), null_mut()),
-                )
-            })
-            .and_then(|()| {
+            copies.reset().and_then(|()| {
                 copy(copies.list.raw(), to.resource.raw(), from.resource.raw());
-                check("ID3D12GraphicsCommandList::Close", close(copies.list.raw()))
+                copies.close()
             })
         };
         // Nothing is sent yet: the objects go with the error.
@@ -645,33 +720,13 @@ impl Device {
             copies,
             _textures: [Arc::clone(from), Arc::clone(to)],
         };
-        // SAFETY: as above; the list is closed, the fence and event are the copies'.
-        let done = unsafe {
-            let execute: unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void) =
-                copies.queue.method(QUEUE_EXECUTE_COMMAND_LISTS);
-            let lists = [copies.list.raw()];
-            execute(copies.queue.raw(), 1, lists.as_ptr());
-            let signal: unsafe extern "system" fn(*mut c_void, *mut c_void, u64) -> Hresult =
-                copies.queue.method(QUEUE_SIGNAL);
-            let on_completion: unsafe extern "system" fn(*mut c_void, u64, *mut c_void) -> Hresult =
-                copies.fence.method(FENCE_SET_EVENT_ON_COMPLETION);
-            check(
-                "ID3D12CommandQueue::Signal",
-                signal(copies.queue.raw(), copies.fence.raw(), copies.value),
-            )
-            .and_then(|()| match copies.completed() {
-                Completed::Done => Ok(true),
-                Completed::Removed => Err("the device was removed".to_owned()),
-                Completed::Not => check(
-                    "ID3D12Fence::SetEventOnCompletion",
-                    on_completion(copies.fence.raw(), copies.value, copies.event.0.as_ptr()),
-                )
-                .map(|()| {
-                    let millis = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX - 1);
-                    WaitForSingleObject(copies.event.0.as_ptr(), millis) == WAIT_OBJECT_0
-                }),
-            })
-        };
+        // SAFETY: the list is closed, and its textures live until the copy is seen done, here or
+        // by who keeps it (`InFlight`).
+        let done = unsafe { copies.send() }.and_then(|()| match copies.completed() {
+            Completed::Done => Ok(true),
+            Completed::Removed => Err("the device was removed".to_owned()),
+            Completed::Not => copies.wait(u32::try_from(wait.as_millis()).unwrap_or(u32::MAX - 1)),
+        });
         match done {
             Ok(true) if copies.completed() == Completed::Done => {
                 let mut kept = self.copies.lock();
@@ -741,8 +796,7 @@ impl Device {
             );
             let list = Com::made("CreateCommandList", result, out)?;
             // A list is made open: closed, so that each copy resets it.
-            let close: unsafe extern "system" fn(*mut c_void) -> Hresult = list.method(LIST_CLOSE);
-            check("ID3D12GraphicsCommandList::Close", close(list.raw()))?;
+            close(&list)?;
             let mut out = null_mut();
             let create_fence: unsafe extern "system" fn(
                 *mut c_void,
@@ -807,24 +861,7 @@ impl Device {
         if to.device != self.device.raw().addr() {
             return Err("a texture of another Direct3D 12 device".to_owned());
         }
-        let format = match to.format {
-            SurfaceFormat::Nv12 => DXGI_FORMAT_NV12,
-            SurfaceFormat::P010 => DXGI_FORMAT_P010,
-            format => return Err(format!("no shared texture of {}", format.name())),
-        };
-        let desc = ResourceDesc {
-            dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-            alignment: 0,
-            width: u64::from(to.size.0),
-            height: to.size.1,
-            depth_or_array_size: 1,
-            mip_levels: 1,
-            format,
-            sample_count: 1,
-            sample_quality: 0,
-            layout: 0,
-            flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-        };
+        let desc = texture_desc(to.format, to.size)?;
         let mut layouts = [PlacedFootprint::default(); 2];
         let mut rows = [0_u32; 2];
         let mut row_sizes = [0_u64; 2];
@@ -866,13 +903,6 @@ impl Device {
                 ));
             }
         }
-        let heap = HeapProperties {
-            type_: D3D12_HEAP_TYPE_UPLOAD,
-            cpu_page_property: 0,
-            memory_pool_preference: 0,
-            creation_node_mask: 0,
-            visible_node_mask: 0,
-        };
         let buffer_desc = ResourceDesc {
             dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
             alignment: 0,
@@ -886,32 +916,12 @@ impl Device {
             layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
             flags: 0,
         };
-        let mut out = null_mut();
-        // SAFETY: the method is `CreateCommittedResource`, with valid descriptions of a buffer
-        // on an upload heap, in the state such a buffer is made in, and ID3D12Resource's IID.
-        let result = unsafe {
-            let create: unsafe extern "system" fn(
-                *mut c_void,
-                *const HeapProperties,
-                u32,
-                *const ResourceDesc,
-                u32,
-                *const c_void,
-                *const Guid,
-                *mut *mut c_void,
-            ) -> Hresult = self.device.method(DEVICE_CREATE_COMMITTED_RESOURCE);
-            create(
-                self.device.raw(),
-                &heap,
-                D3D12_HEAP_FLAG_NONE,
-                &buffer_desc,
-                D3D12_RESOURCE_STATE_GENERIC_READ,
-                null(),
-                &IID_ID3D12_RESOURCE,
-                &mut out,
-            )
-        };
-        let buffer = Com::made("CreateCommittedResource", result, out)?;
+        // A buffer on an upload heap is made in this state.
+        let buffer = self.committed(
+            D3D12_HEAP_TYPE_UPLOAD,
+            &buffer_desc,
+            D3D12_RESOURCE_STATE_GENERIC_READ,
+        )?;
         let mut data = null_mut::<c_void>();
         // SAFETY: the methods are ID3D12Resource's `Map` and `Unmap`, of the buffer's one
         // subresource, which holds `total` bytes: each plane's rows are written at its
@@ -941,21 +951,13 @@ impl Device {
         }
         let mut copies = self.copies()?;
         copies.value = 1;
-        // SAFETY: each method is the named one of its object's interface, on objects of this
-        // device's: the list, made closed, is reset on its allocator, records a copy of each
-        // plane from its footprint in the buffer into the texture's subresource of that plane
-        // (the texture in the common state, promoted to the copy's and back on a copy queue),
-        // and is closed, then executed, and the fence signalled after it; the buffer lives until
-        // the wait below has seen the fence pass, or the copies' objects and it are let go with
-        // the error.
+        // SAFETY: the objects are of this device's: the list, made closed, is reset on its
+        // allocator, records a copy of each plane from its footprint in the buffer into the
+        // texture's subresource of that plane (the texture in the common state, promoted to the
+        // copy's and back on a copy queue), and is closed, then executed, and the fence signalled
+        // after it; the buffer lives until the wait below has seen the fence pass, or the copies'
+        // objects and it are let go with the error.
         let done = unsafe {
-            let reset: unsafe extern "system" fn(*mut c_void) -> Hresult =
-                copies.allocator.method(ALLOCATOR_RESET);
-            let reset_list: unsafe extern "system" fn(
-                *mut c_void,
-                *mut c_void,
-                *mut c_void,
-            ) -> Hresult = copies.list.method(LIST_RESET);
             let copy: unsafe extern "system" fn(
                 *mut c_void,
                 *const CopyLocation,
@@ -965,22 +967,7 @@ impl Device {
                 *const CopyLocation,
                 *const c_void,
             ) = copies.list.method(LIST_COPY_TEXTURE_REGION);
-            let close: unsafe extern "system" fn(*mut c_void) -> Hresult =
-                copies.list.method(LIST_CLOSE);
-            let execute: unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void) =
-                copies.queue.method(QUEUE_EXECUTE_COMMAND_LISTS);
-            let signal: unsafe extern "system" fn(*mut c_void, *mut c_void, u64) -> Hresult =
-                copies.queue.method(QUEUE_SIGNAL);
-            let on_completion: unsafe extern "system" fn(*mut c_void, u64, *mut c_void) -> Hresult =
-                copies.fence.method(FENCE_SET_EVENT_ON_COMPLETION);
-            check(
-                "ID3D12CommandAllocator::Reset",
-                reset(copies.allocator.raw()),
-            )?;
-            check(
-                "ID3D12GraphicsCommandList::Reset",
-                reset_list(copies.list.raw(), copies.allocator.raw(), null_mut()),
-            )?;
+            copies.reset()?;
             for (plane, layout) in layouts.iter().enumerate() {
                 let into = CopyLocation {
                     resource: to.resource.raw(),
@@ -997,18 +984,9 @@ impl Device {
                 };
                 copy(copies.list.raw(), &into, 0, 0, 0, &from, null());
             }
-            check("ID3D12GraphicsCommandList::Close", close(copies.list.raw()))?;
-            let lists = [copies.list.raw()];
-            execute(copies.queue.raw(), 1, lists.as_ptr());
-            check(
-                "ID3D12CommandQueue::Signal",
-                signal(copies.queue.raw(), copies.fence.raw(), copies.value),
-            )?;
-            check(
-                "ID3D12Fence::SetEventOnCompletion",
-                on_completion(copies.fence.raw(), copies.value, copies.event.0.as_ptr()),
-            )?;
-            WaitForSingleObject(copies.event.0.as_ptr(), 10_000) == WAIT_OBJECT_0
+            copies.close()?;
+            copies.send()?;
+            copies.wait(10_000)?
         };
         match copies.completed() {
             Completed::Done if done => Ok(()),
