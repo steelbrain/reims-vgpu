@@ -682,7 +682,6 @@ jobs:
           path-type: inherit
           install: >-
             make diffutils mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-lld
-            mingw-w64-clang-x86_64-qemu-image-util
       - name: Install Rust
         run: *install-rust-windows
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -693,11 +692,26 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/development' }}
       - name: Fetch crates
         run: *fetch-ctl-crates
+      # The tests' qemu-img, as in linux-ctl: a release's, which is what reims-ctl runs on Windows.
+      # A start keeps other programs from writing a disk's file while qemu-img reads it, and
+      # upstream's, as MSYS2 builds it, opens no file held so.
+      - name: Get a release's qemu-img
+        run: |
+          . .github/retry.sh
+          tmp=$(cygpath -u "$RUNNER_TEMP")
+          name=reims-vgpu-2026-12-22.6f5b0c8-windows-x86_64
+          retry curl -fsSL -o "$tmp/release.zip" \
+            "https://github.com/steelbrain/reims-vgpu/releases/download/2026-12-22.6f5b0c8/$name.zip"
+          echo "97acb3bb49e17a51a483af4284364641e787863e3dfd049dc823bae6da77c2a3 *$tmp/release.zip" | sha256sum -c -
+          mkdir "$tmp/release"
+          "$(cygpath -S)/tar.exe" -xf "$(cygpath -w "$tmp/release.zip")" -C "$(cygpath -w "$tmp/release")" "$name/qemu/bin"
+          rm "$tmp/release.zip"
+          "$tmp/release/$name/qemu/bin/qemu-img.exe" --version
+          echo "REIMS_CTL_TEST_QEMU_IMG=$(cygpath -w "$tmp/release/$name/qemu/bin/qemu-img.exe")" >> "$GITHUB_ENV"
       # rustfmt, clippy (this host's, x86_64-pc-windows-gnullvm) and the tests, in each of
-      # reims-ctl's two workspaces. REIMS_CTL_TEST_QEMU_IMG names the tests' qemu-img, as in
-      # linux-ctl.
+      # reims-ctl's two workspaces.
       - name: make check-ctl
-        run: REIMS_CTL_TEST_QEMU_IMG="$(cygpath -w /clang64/bin/qemu-img.exe)" make check-ctl
+        run: make check-ctl
       - name: Bound the cache
         if: ${{ !cancelled() }}
         shell: bash
