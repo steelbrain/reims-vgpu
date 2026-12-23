@@ -10137,6 +10137,8 @@ fn a_present_that_stands_is_said_in_the_log() {
     ));
     let (device, platform) = headless_on(&Arc::new(AtomicU32::new(0)));
     let (mut guest, mut ring) = surface_and_queue(&device);
+    // A copy: an assertion that fails with the lines locked would lock them again to print them.
+    let said = || lines.lock().clone();
     let refresh = || device.control.presents.say_standing(0);
     for seqno in [5, 6] {
         ring.publish(command_buffer_at(obj(1, 1), 100 + seqno, seqno));
@@ -10148,7 +10150,8 @@ fn a_present_that_stands_is_said_in_the_log() {
             std::thread::sleep(Duration::from_millis(2100));
             refresh();
             refresh();
-            assert_eq!(lines.lock().len(), 1, "{:?}", lines.lock());
+            let open = said();
+            assert_eq!(open.len(), 1, "{open:?}");
         }
         device.mmio_write(RGFX_REG_DOORBELL.into(), SUBMIT as u32);
         let id = *committed(&platform, 1).last().expect("a buffer");
@@ -10158,11 +10161,12 @@ fn a_present_that_stands_is_said_in_the_log() {
         let asked = guest.seqno;
         assert_eq!(answer_of(&mut guest, asked), RGFX_STATUS_OK);
         if seqno == 5 {
-            assert_eq!(lines.lock().len(), 0, "{:?}", lines.lock());
+            let open = said();
+            assert_eq!(open.len(), 0, "{open:?}");
         }
     }
     logging::clear_hook();
-    let lines = lines.lock().clone();
+    let lines = said();
     let what = format!(
         "display 0's present waits for queue {:#x}'s buffer 6, finished through 5",
         obj(1, 1)
