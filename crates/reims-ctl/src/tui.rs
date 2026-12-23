@@ -4158,7 +4158,7 @@ fn draw_usb(
         .min(inner_w.saturating_sub(24).clamp(12, 44));
     let mut closed = false;
     for (i, r) in rows.iter().enumerate() {
-        let name = cut(&r.name(), name_w);
+        let name = cut(r.name(), name_w);
         let notes = r.notes(devices);
         // The hint below is for devices QEMU can't open, not for one holding a disk the host uses,
         // which the guard refuses whatever its driver.
