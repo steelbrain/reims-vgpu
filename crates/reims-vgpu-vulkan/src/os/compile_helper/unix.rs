@@ -72,6 +72,12 @@ pub(super) fn unresident(ranges: &[(u64, u64)]) -> u64 {
     out
 }
 
+/// No limit: these hosts charge a process for no memory it has not touched, but for a Linux
+/// host set to (`vm.overcommit_memory` 2), whose limit is not read. Windows has one.
+pub(super) fn committable() -> Option<u64> {
+    Some(u64::MAX)
+}
+
 /// Blocks `SIGPIPE` on the calling thread, the talk's, so its write to a helper that has ended
 /// fails with `EPIPE`, and the signal, pending on the thread alone, goes with it: the host's
 /// process need not ignore it.

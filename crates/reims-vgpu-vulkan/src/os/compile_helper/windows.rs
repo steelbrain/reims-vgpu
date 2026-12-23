@@ -17,12 +17,19 @@ use windows_sys::Win32::System::JobObjects::{
     SetInformationJobObject,
 };
 use windows_sys::Win32::System::ProcessStatus::{
-    K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    K32GetProcessMemoryInfo, K32QueryWorkingSetEx, PROCESS_MEMORY_COUNTERS,
+    PROCESS_MEMORY_COUNTERS_EX, PSAPI_WORKING_SET_EX_BLOCK, PSAPI_WORKING_SET_EX_INFORMATION,
 };
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{
-    ALL_PROCESSOR_GROUPS, CREATE_NO_WINDOW, GetActiveProcessorCount,
+    ALL_PROCESSOR_GROUPS, CREATE_NO_WINDOW, GetActiveProcessorCount, GetCurrentProcess,
 };
+
+use crate::core::num::{ToU64 as _, ToUsize as _};
+use crate::core::platform::os::vm::HostVm as _;
+
+/// The most pages `QueryWorkingSetEx` is asked of at once: 16 MiB of 4 KiB pages.
+const PAGES_ASKED: u64 = 4096;
 
 /// The host's memory status; `None` where Windows does not say.
 fn memory_status() -> Option<MEMORYSTATUSEX> {
@@ -38,22 +45,54 @@ pub(super) fn host_memory() -> Option<u64> {
     memory_status().map(|status| status.ullTotalPhys)
 }
 
-/// What the host can give now, in bytes: the smaller of its available physical memory and the
-/// physical memory no commit charge has taken, as a helper's footprint is its commit; `None`
-/// where Windows does not say.
+/// What the host can give now, in bytes: its available physical memory, the free, zeroed and
+/// standby pages; `None` where Windows does not say.
 pub(super) fn free_memory() -> Option<u64> {
-    memory_status().map(|status| {
-        let charged = status
-            .ullTotalPageFile
-            .saturating_sub(status.ullAvailPageFile);
-        (status.ullAvailPhys).min(status.ullTotalPhys.saturating_sub(charged))
-    })
+    memory_status().map(|status| status.ullAvailPhys)
 }
 
-/// Nothing: the guest's RAM is a pagefile-backed section, charged in full at its creation, which
-/// the free memory ([`free_memory`]) leaves out already.
-pub(super) fn unresident(_: &[(u64, u64)]) -> u64 {
-    0
+/// What this process may still commit, in bytes: the least of what the system's commit limit,
+/// its physical memory and page files, leaves, and a job's; `None` where Windows does not say.
+pub(super) fn committable() -> Option<u64> {
+    memory_status().map(|status| status.ullAvailPageFile)
+}
+
+/// How many bytes of `ranges` (each a host address and a length) are not resident in this
+/// process, by `QueryWorkingSetEx`, page by page: what the guest takes as it touches them, or as
+/// they come back from the page file. The guest's RAM is a section the page files back, charged
+/// in full at its creation, which takes physical memory page by page as it is touched. A range it
+/// cannot read counts as resident.
+pub(super) fn unresident(ranges: &[(u64, u64)]) -> u64 {
+    let page = crate::os::OsVm::new().page_size();
+    let mut asked = Vec::new();
+    let mut out = 0_u64;
+    for &(host, length) in ranges {
+        let end = host.saturating_add(length);
+        let mut at = host - host % page;
+        while at < end {
+            let count = (end - at).div_ceil(page).min(PAGES_ASKED);
+            asked.clear();
+            asked.extend((0..count).map(|n| PSAPI_WORKING_SET_EX_INFORMATION {
+                VirtualAddress: std::ptr::without_provenance_mut((at + n * page).to_usize()),
+                VirtualAttributes: PSAPI_WORKING_SET_EX_BLOCK { Flags: 0 },
+            }));
+            let size = u32::try_from(size_of_val(asked.as_slice())).unwrap_or(0);
+            // SAFETY: the pseudo-handle of this process, and a live buffer of `size` bytes, whose
+            // attributes the call writes; it reads no memory at the addresses.
+            let read = unsafe {
+                K32QueryWorkingSetEx(GetCurrentProcess(), asked.as_mut_ptr().cast(), size)
+            };
+            if read != 0 {
+                let not = (asked.iter())
+                    // SAFETY: every form of the union is the same bits. The lowest is `Valid`.
+                    .filter(|page| unsafe { page.VirtualAttributes.Flags } & 1 == 0)
+                    .count();
+                out = out.saturating_add(not.to_u64().saturating_mul(page));
+            }
+            at += count * page;
+        }
+    }
+    out
 }
 
 /// The host's logical CPUs, in every processor group; `None` where Windows does not say.

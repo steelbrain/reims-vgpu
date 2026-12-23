@@ -42,9 +42,11 @@
 //!   (`prealloc=on`), all of it resident from the VM's start.
 //! - macOS: the free (less the speculative), file-backed and purgeable pages of
 //!   `host_statistics64`, less the guest's pages `mincore` finds not resident.
-//! - Windows: the smaller of the available physical memory and the physical memory no commit
-//!   charge has taken (`GlobalMemoryStatusEx`): the guest's pagefile-backed section is charged in
-//!   full at its creation, so nothing of the guest's is taken off again.
+//! - Windows: the available physical memory (`GlobalMemoryStatusEx`), less the guest's pages
+//!   `QueryWorkingSetEx` finds not resident; and no more than the commit charge the system still
+//!   grants, as a helper's footprint is its commit. What programs have committed and not touched
+//!   takes no physical memory, and is left out, as on the other hosts: a desktop's commit charge
+//!   is past its physical memory while gigabytes of that are available.
 //!
 //! Where the OS does not say, there is no room: one helper runs at a time, at the ceiling.
 //!
@@ -172,7 +174,7 @@ pub(crate) const POLL: Duration = Duration::from_millis(100);
 const GAP_MOST: Duration = Duration::from_secs(1);
 
 /// How often the first helper that waits reads the host's room again while the room keeps it
-/// waiting: a read walks the guest's RAM's pages (`mincore`).
+/// waiting: a read walks the guest's RAM's pages (`mincore`, `QueryWorkingSetEx`).
 const ROOM_POLL: Duration = Duration::from_secs(1);
 
 /// The exit code of a helper that ends of its own accord having served no reply: the helper's
@@ -350,8 +352,8 @@ impl Drop for GuestRamHeld {
 }
 
 /// The host's room beside the guest's RAM, in bytes (the module's doc): what the OS says it can
-/// give now, less what of the guest's RAM named to it is not resident; `None` where the OS does
-/// not say.
+/// give now, less what of the guest's RAM named to it is not resident, and no more than it lets
+/// processes commit; `None` where the OS does not say.
 pub(crate) fn room_of_host() -> Option<u64> {
     let free = host::free_memory()?;
     let mut ranges: Ranges = (GUEST_RAM.lock().iter())
@@ -360,7 +362,18 @@ pub(crate) fn room_of_host() -> Option<u64> {
     // Two devices over one guest's RAM name its ranges twice.
     ranges.sort_unstable();
     ranges.dedup();
-    Some(free.saturating_sub(host::unresident(&ranges)))
+    Some(room_of(
+        free,
+        host::unresident(&ranges),
+        host::committable()?,
+    ))
+}
+
+/// The room of a host with `free` bytes to give, `unresident` bytes of the guest's RAM still to
+/// come out of them, and `committable` more bytes to charge processes for, the guest's RAM being
+/// charged already.
+fn room_of(free: u64, unresident: u64, committable: u64) -> u64 {
+    free.saturating_sub(unresident).min(committable)
 }
 
 /// This process's helpers on one host's seats ([`Seats::guard`]): those that wait for a seat, in

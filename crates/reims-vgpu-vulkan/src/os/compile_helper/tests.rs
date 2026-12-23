@@ -11,7 +11,7 @@ use std::time::Duration;
 use super::{
     Awake, Beside, Footprints, GAP_MOST, GUEST_RAM, Helper, HelperEnd, HelperRun, Limits,
     MEMORY_MOST, POLL, SERVED_NONE, Seats, TIME_MOST, admits, end_with_parent, hold_guest_ram,
-    host, seat_cap,
+    host, room_of, seat_cap,
 };
 use crate::core::platform::os::{Clock, MonoTime};
 use crate::os::OsClock;
@@ -595,6 +595,75 @@ fn the_guests_untouched_pages_are_unresident() {
     assert!((len / 2 - (2 << 20)..=len / 2).contains(&left), "{left}");
     // SAFETY: the mapping made above, which nothing refers to past here.
     assert_eq!(unsafe { libc::munmap(at, LEN) }, 0);
+}
+
+/// On Windows too: of a section's view the pages it has not touched are not resident, and those
+/// it has touched are.
+#[cfg(windows)]
+#[test]
+fn the_guests_untouched_pages_are_unresident_on_windows() {
+    use crate::core::num::ToU64 as _;
+    use crate::core::platform::os::vm::{HostVm as _, KernReturn};
+    const LEN: u64 = 64 << 20;
+    let vm = crate::os::OsVm::new();
+    let at = vm.allocate_anywhere(LEN).expect("a section's view");
+    let range = [(at.addr().to_u64(), LEN)];
+    assert_eq!(host::unresident(&range), LEN);
+    // SAFETY: the first half lies in the view, which nothing else holds.
+    unsafe { std::ptr::write_bytes(at.as_ptr::<u8>(), 1, usize::try_from(LEN / 2).unwrap()) };
+    // Windows may bring in a few pages past the touched half.
+    let left = host::unresident(&range);
+    assert!((LEN / 2 - (2 << 20)..=LEN / 2).contains(&left), "{left}");
+    assert_eq!(vm.deallocate(at, LEN), KernReturn::SUCCESS);
+}
+
+/// The room is what the host has free less what the guest has still to touch, and no more than
+/// processes may still commit, out of which the guest's untouched RAM does not come again.
+#[test]
+fn the_room_leaves_the_guest_its_untouched_ram_and_keeps_to_the_commit_limit() {
+    const GIB: u64 = 1 << 30;
+    assert_eq!(room_of(6 * GIB, 2 * GIB, u64::MAX), 4 * GIB);
+    assert_eq!(room_of(6 * GIB, 2 * GIB, 5 * GIB), 4 * GIB);
+    assert_eq!(room_of(6 * GIB, 2 * GIB, 3 * GIB), 3 * GIB);
+    assert_eq!(room_of(2 * GIB, 6 * GIB, 3 * GIB), 0);
+}
+
+/// Memory a program commits and does not touch takes no physical memory from the host, so it is
+/// free still, though it is charged. Other processes' memory moves meanwhile: one try of a few
+/// has to see none of it gone.
+#[cfg(windows)]
+#[test]
+fn memory_committed_and_not_touched_is_free_still_on_windows() {
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+    };
+    const LEN: usize = 2 << 30;
+    let took = |_| {
+        let (free, committable) = (host::free_memory()?, host::committable()?);
+        // SAFETY: a new private allocation, released below, that nothing touches.
+        let at = unsafe {
+            VirtualAlloc(
+                std::ptr::null(),
+                LEN,
+                MEM_RESERVE | MEM_COMMIT,
+                PAGE_READWRITE,
+            )
+        };
+        assert!(!at.is_null(), "{}", std::io::Error::last_os_error());
+        let now = (host::free_memory()?, host::committable()?);
+        // SAFETY: the allocation made above, whole.
+        assert_ne!(unsafe { VirtualFree(at, 0, MEM_RELEASE) }, 0);
+        Some((
+            free.saturating_sub(now.0),
+            committable.saturating_sub(now.1),
+        ))
+    };
+    let tries: Vec<_> = (0..5).map_while(took).collect();
+    let half = u64::try_from(LEN / 2).unwrap();
+    assert!(
+        (tries.iter()).any(|&(free, charged)| free < half && charged > half),
+        "{tries:?}"
+    );
 }
 
 /// A helper ends with the process that started it, which exits without a word to it: on Linux
