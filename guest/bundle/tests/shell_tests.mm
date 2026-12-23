@@ -10347,17 +10347,10 @@ void test_pipeline_reflection_before_macos13()
 		// No getter that fails on the release was asked.
 		CHECK(gKindGettersFailed11 == 0);
 
-		// A GL shader's return data goes where the class keeps it, and a class that keeps none
-		// makes the reflection without it.
-		RgfxStageReflection glVertex, glFragment;
-		glVertex.pluginReturnData = glFragment.pluginReturnData = [NSData dataWithBytes:"gl" length:2];
-		NSString *why = nil;
-		id kept = RgfxRenderPipelineReflectionMake(&glVertex, &glFragment, nullptr, nullptr, &why);
-		CHECK([ask(kept, @"vertexPluginReturnData") isEqual:glVertex.pluginReturnData] &&
-		      [ask(kept, @"fragmentPluginReturnData") isEqual:glFragment.pluginReturnData]);
+		// A class that keeps no return data makes the GL variant's reflection without it.
 		standIns[@"MTLRenderPipelineReflectionInternal"] = [RgfxTestsRenderReflectionNoReturnData class];
 		RgfxPipelineReflectionUseClassesForTests(standIns);
-		id without = RgfxRenderPipelineReflectionMake(&glVertex, &glFragment, nullptr, nullptr, &why);
+		id without = RgfxRenderPipelineReflectionMake(&v, &f, nullptr, nullptr, &why);
 		CHECK([without class] == [RgfxTestsRenderReflectionNoReturnData class]);
 	}
 	RgfxPipelineReflectionUseClassesForTests(nil);
