@@ -24,9 +24,6 @@
 //!   attachment a translator's refusal is tied to) ([`RefusalKeys`], which gives the line's form):
 //!   the 64 keys of the most refusals with their counts, and the rest in one tail. A log names
 //!   every function refused this way, where a first line names one a kind.
-//! - **Imageblock asks.** Each distinct combination of colour attachment formats (every index)
-//!   and sample count of the render states asked `imageblockSampleLength`, with its asks and rt's
-//!   answer, or its refusal ([`imageblock`]); its first ask writes its line.
 //! - **Over-copies a presented frame.** rt's over-copies, their bytes and its submissions between
 //!   two of the display's presents ([`presented`]): mean, worst, and how many frames copied none,
 //!   1 to 9, 10 to 99 and 100 or more.
@@ -50,15 +47,10 @@
 //!   decoder's message the import was made under, the thread's name without its number, and
 //!   whether rt took the pages themselves or a copy of them, `pages` or `copy`: [`imported`]).
 //!   For each kind, the textures made, and their uses in submissions
-//!   ([`Uses::submitted`]): their bytes, how many sampled, rendered or blitted it, and the kinds
-//!   of encoder that used it: a compute encoder (a slot of its kernel), a render encoder (a slot
-//!   of a stage or an attachment of its pass) and a blit encoder, each counted once a submission
-//!   ([`OVER_TEXTURE_USES_DISPATCH_CODE`], [`OVER_TEXTURE_USES_DRAW_CODE`] and
-//!   [`OVER_TEXTURE_USES_BLIT_CODE`], also on the counts line, the three summed over the kinds).
+//!   ([`Uses::submitted`]): their bytes, and how many sampled, rendered or blitted it.
 //!   A use is the texture's binding in the encoder, as the encoder's call names it: one bound and
 //!   reached by no dispatch or draw counts too. Their bytes are not read: the committing thread
 //!   runs the guest's call, and a hash of them at each commit held it in proportion to them.
-//! - **Imports by origin**, as the textures' kinds name it.
 //! - **Imports by path.** Each import of the host's pages a no-copy buffer or heap asked
 //!   (`super::buffer::import_pages`), by the kind of the make that asked it
 //!   (`crate::answer::making_as`): how many were made by their pointer and as a dma-buf of the
@@ -70,9 +62,6 @@
 //!   files as they were made, as more than one dma-buf holds where its device imports no several
 //!   dma-bufs behind one buffer, with the most runs of one (`crate::os`'s
 //!   `views_past_one_dma_buf`); their imports count by the path each took.
-//! - **Sampler states by border.** Each sampler state made (`newSamplerStateWithDescriptor:`), and
-//!   of them each that clamps to its border colour in some direction, by its border colour
-//!   ([`sampler`]). A function's constexpr samplers are not counted.
 //! - **Exported block makes.** Each of rt's `Device::new_exported_block` calls the platform made
 //!   (`super::export`, on Unix; Windows makes none), timed alone with rt's host clock
 //!   (`exported_block_made`): their count, those over 5 ms, and the longest with its bytes. Each
@@ -432,9 +421,6 @@ struct Imported {
 /// so the record holds the imports live now and does not grow with each one a session makes.
 static IMPORTED: Mutex<BTreeMap<rt::BlockId, Imported>> = Mutex::new(BTreeMap::new());
 
-/// The imports by origin.
-static IMPORTS: Mutex<BTreeMap<Origin, u64>> = Mutex::new(BTreeMap::new());
-
 /// The blocks made as copies of an import's pages ([`copy_made`]) whose import is yet to be
 /// noted ([`imported`]).
 static COPIES: Mutex<BTreeSet<rt::BlockId>> = Mutex::new(BTreeSet::new());
@@ -465,12 +451,10 @@ pub fn imported(block: &rt::BlockInfo, sel: &'static str) {
         };
         IMPORTED.lock().insert(block.id, imported);
     }
-    *IMPORTS.lock().entry(origin).or_insert(0) += 1;
 }
 
 /// Lets go of the record of block `block` as an import ([`imported`]), at rt's release of the
-/// import (`super::buffer::import_pages`), once rt freed it or its copy went. The imports by origin
-/// keep their count.
+/// import (`super::buffer::import_pages`), once rt freed it or its copy went.
 pub fn import_released(block: rt::BlockId) {
     IMPORTED.lock().remove(&block);
 }
@@ -555,9 +539,6 @@ struct OverTotals {
     sampled: AtomicU64,
     rendered: AtomicU64,
     blitted: AtomicU64,
-    /// Of its submissions, those whose command buffer used it in a compute encoder, a render
-    /// encoder and a blit encoder, in that order ([`How::encoders`]).
-    encoders: [AtomicU64; 3],
 }
 
 /// The kinds' totals.
@@ -585,61 +566,28 @@ impl Over {
         Some(Over { len, totals })
     }
 
-    /// A submission used it as `how` says: counts it under its kind, and each kind of encoder
-    /// that used it under its code ([`OVER_TEXTURE_USES`]).
+    /// A submission used it as `how` says: counts it under its kind.
     fn submitted(&self, how: How) {
         let t = &self.totals;
         t.submissions.fetch_add(1, Relaxed);
         t.bytes.fetch_add(self.len, Relaxed);
         for (used, count) in [
-            (how.dispatched || how.drawn, &t.sampled),
+            (how.sampled, &t.sampled),
             (how.rendered, &t.rendered),
-            (how.blitted || how.blitted_into, &t.blitted),
+            (how.blitted, &t.blitted),
         ] {
             if used {
                 count.fetch_add(1, Relaxed);
             }
         }
-        let encoders = t.encoders.iter().zip(&OVER_TEXTURE_USES);
-        for (used, (count, code)) in how.encoders().into_iter().zip(encoders) {
-            if used {
-                count.fetch_add(1, Relaxed);
-                code.count();
-            }
-        }
     }
 }
-
-/// The code of the submissions that used a texture over an imported block in a compute encoder,
-/// bound to a slot of its kernel: one for each such texture a committed command buffer bound so
-/// ([`Uses::submitted`]). A diagnostic, no degradation: with [`OVER_TEXTURE_USES_DRAW_CODE`] and
-/// [`OVER_TEXTURE_USES_BLIT_CODE`] it says which kinds of encoder use the textures rt copies at
-/// each submission, a submission that used one in two kinds of encoder counted under both.
-pub const OVER_TEXTURE_USES_DISPATCH_CODE: &str = "rt-over-texture-uses-dispatch";
-
-/// The code of the submissions that used a texture over an imported block in a render encoder,
-/// bound to a slot of a stage or as an attachment of its pass, one for each such texture.
-pub const OVER_TEXTURE_USES_DRAW_CODE: &str = "rt-over-texture-uses-draw";
-
-/// The code of the submissions that used a texture over an imported block in a blit encoder, as
-/// a blit's source or its destination, one for each such texture.
-pub const OVER_TEXTURE_USES_BLIT_CODE: &str = "rt-over-texture-uses-blit";
-
-/// The counters of the three codes above, in [`How::encoders`]' order, counted at each commit
-/// with no lock (`crate::answer::Counter`).
-static OVER_TEXTURE_USES: [crate::answer::Counter; 3] = crate::answer::Counter::each([
-    OVER_TEXTURE_USES_DISPATCH_CODE,
-    OVER_TEXTURE_USES_DRAW_CODE,
-    OVER_TEXTURE_USES_BLIT_CODE,
-]);
 
 /// How a command buffer used a texture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Use {
-    /// Bound to a slot of a compute encoder's kernel.
-    DispatchSlot,
-    /// Bound to a slot of a render encoder's stage.
-    DrawSlot,
+    /// Bound to a slot of a kernel or of a render encoder's stage.
+    Slot,
     /// Rendered into, an attachment of a pass.
     Rendered,
     /// A blit's source.
@@ -651,23 +599,9 @@ pub enum Use {
 /// A submission's uses of one texture.
 #[derive(Clone, Copy, Default)]
 struct How {
-    dispatched: bool,
-    drawn: bool,
+    sampled: bool,
     rendered: bool,
     blitted: bool,
-    blitted_into: bool,
-}
-
-impl How {
-    /// Whether a compute encoder, a render encoder and a blit encoder used the texture, in that
-    /// order.
-    fn encoders(self) -> [bool; 3] {
-        [
-            self.dispatched,
-            self.drawn || self.rendered,
-            self.blitted || self.blitted_into,
-        ]
-    }
 }
 
 /// A texture a command buffer used, and how.
@@ -705,11 +639,9 @@ impl Uses {
                 .entry(made.id)
                 .or_insert_with(|| (Arc::clone(&made), How::default()));
             match used {
-                Use::DispatchSlot => how.dispatched = true,
-                Use::DrawSlot => how.drawn = true,
+                Use::Slot => how.sampled = true,
                 Use::Rendered => how.rendered = true,
-                Use::Blitted => how.blitted = true,
-                Use::BlittedInto => how.blitted_into = true,
+                Use::Blitted | Use::BlittedInto => how.blitted = true,
             }
         }
         let (mut plane_copies, mut plane_bytes) = (0, 0);
@@ -1108,24 +1040,6 @@ pub struct Target {
     pub name: super::fault::Name,
     /// Its texture.
     pub made: Arc<Made>,
-}
-
-// ----- Sampler states by border.
-
-/// The sampler states made, and of them those that clamp to their border colour in some direction,
-/// by border colour: transparent black, opaque black, opaque white, and any other.
-static SAMPLERS: Mutex<(u64, [u64; 4])> = Mutex::new((0, [0; 4]));
-
-/// Counts a sampler state made of `d` (the module's docs).
-pub fn sampler(d: &rt::SamplerDescriptor) {
-    let border = [d.s_address_mode, d.t_address_mode, d.r_address_mode]
-        .contains(&rt::SamplerAddressMode::ClampToBorderColor);
-    let mut samplers = SAMPLERS.lock();
-    samplers.0 += 1;
-    if border {
-        let at = usize::try_from(d.border_color.as_raw()).map_or(3, |raw| raw.min(3));
-        samplers.1[at] += 1;
-    }
 }
 
 // ----- Exported block makes.
@@ -1797,35 +1711,6 @@ fn mesh_fields(d: &rt::MeshPipelineDescriptor) -> Vec<String> {
     )
 }
 
-// ----- Imageblock asks.
-
-/// Imageblock asks by colour formats and sample count: how many, and rt's answer.
-type Asks = BTreeMap<([u32; 8], u32), (u64, Option<u32>)>;
-
-/// The render states' imageblock asks.
-static IMAGEBLOCKS: Mutex<Asks> = Mutex::new(BTreeMap::new());
-
-/// Counts an ask of `imageblockSampleLength` of a render state of colour formats `formats` and
-/// sample count `samples`, which rt answered `answer`, `None` where it refused; the first of the
-/// combination writes its line.
-pub fn imageblock(formats: [u32; 8], samples: u32, answer: Option<u32>) {
-    let mut asks = IMAGEBLOCKS.lock();
-    let (n, _) = asks.entry((formats, samples)).or_insert((0, answer));
-    *n += 1;
-    if *n == 1 {
-        drop(asks);
-        say(&format!(
-            "reims-vgpu: rt-diag imageblock first: formats {formats:?} samples {samples}: {}\n",
-            answered(answer)
-        ));
-    }
-}
-
-/// rt's imageblock answer `answer` as a line gives it.
-fn answered(answer: Option<u32>) -> String {
-    answer.map_or_else(|| "refused".to_owned(), |n| format!("{n} bytes"))
-}
-
 // ----- Import paths.
 
 /// How an import of the host's pages was made, or why it was refused
@@ -2021,15 +1906,6 @@ pub fn write() {
     if let Some(line) = KEYS.lock().line(KEYS_SHOWN) {
         let _ = writeln!(out, "{line}");
     }
-    let (made, borders) = *SAMPLERS.lock();
-    if made != 0 {
-        let _ = writeln!(
-            out,
-            "reims-vgpu: rt-diag samplers: {made} made; clamping to the border colour, by it: \
-             transparent-black {}, opaque-black {}, opaque-white {}, other {}",
-            borders[0], borders[1], borders[2], borders[3]
-        );
-    }
     let kept = KEPT_AIR.lock();
     if !kept.refusals.is_empty() {
         let _ = writeln!(
@@ -2041,13 +1917,6 @@ pub fn write() {
         );
     }
     drop(kept);
-    for ((formats, samples), (n, answer)) in IMAGEBLOCKS.lock().iter() {
-        let _ = writeln!(
-            out,
-            "reims-vgpu: rt-diag imageblock: formats {formats:?} samples {samples}: {n} asks, {}",
-            answered(*answer)
-        );
-    }
     let f = FRAMES.lock();
     if f.frames != 0 {
         let mean = |i: usize| f.sums[i] as f64 / f.frames as f64;
@@ -2125,13 +1994,6 @@ pub fn write() {
     let _ = writeln!(out, "reims-vgpu: rt-diag {handlers}");
     for (kind, t) in OVERS.lock().iter() {
         let _ = writeln!(out, "{}", over_texture_line(kind, t));
-    }
-    for (origin, n) in IMPORTS.lock().iter() {
-        let _ = writeln!(
-            out,
-            "reims-vgpu: rt-diag imports: {}: {n}",
-            origin_name(origin)
-        );
     }
     let views = views_past_one_dma_buf();
     for (kind, t) in PATHS.lock().iter() {
@@ -2218,16 +2080,13 @@ fn origin_name(origin: &Origin) -> String {
 }
 
 /// The over-texture line of `kind` with its totals `t` (the module's docs, "Textures over an
-/// imported block"): the kind's fields, the textures made, their submissions and bytes, the
-/// submissions that sampled, rendered and blitted them, and those that used them in each kind of
-/// encoder.
+/// imported block"): the kind's fields, the textures made, their submissions and bytes, and the
+/// submissions that sampled, rendered and blitted them.
 fn over_texture_line(kind: &OverKind, t: &OverTotals) -> String {
     let n = |a: &AtomicU64| a.load(Relaxed);
-    let [dispatch, draw, blit] = &t.encoders;
     format!(
         "reims-vgpu: rt-diag over-texture: format {} {}x{} rows {} usage {:#x} storage {} over {}: \
-         made {}, submissions {} ({} bytes), sampled {}, rendered {}, blitted {}, encoders: \
-         dispatch {}, draw {}, blit {}",
+         made {}, submissions {} ({} bytes), sampled {}, rendered {}, blitted {}",
         kind.format,
         kind.width,
         kind.height,
@@ -2241,9 +2100,6 @@ fn over_texture_line(kind: &OverKind, t: &OverTotals) -> String {
         n(&t.sampled),
         n(&t.rendered),
         n(&t.blitted),
-        n(dispatch),
-        n(draw),
-        n(blit),
     )
 }
 
@@ -2256,13 +2112,6 @@ fn say(line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The count of `code` on the counts lines.
-    fn counted(code: &str) -> u64 {
-        (crate::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    }
 
     /// A kind of textures over an imported block, for the census tests.
     fn over_kind() -> OverKind {
@@ -2282,54 +2131,41 @@ mod tests {
         }
     }
 
-    /// A submission's use of a texture over an imported block counts once under each kind of
-    /// encoder that used it, in the kind's totals and under the encoder's code: a compute
-    /// encoder's slot as a dispatch, a stage's slot or a pass's attachment as a draw, a blit's
-    /// source or destination as a blit; a submission that used it in two kinds of encoder counts
-    /// under both, and two uses in one kind count once.
+    /// A submission's uses of a texture over an imported block count once in its kind's totals
+    /// under each way it used the texture: bound to a slot, rendered, and a blit's source or
+    /// destination.
     #[test]
-    fn an_over_texture_use_counts_under_its_encoder_kind() {
-        let codes = [
-            OVER_TEXTURE_USES_DISPATCH_CODE,
-            OVER_TEXTURE_USES_DRAW_CODE,
-            OVER_TEXTURE_USES_BLIT_CODE,
-        ];
-        let before = codes.map(counted);
+    fn an_over_texture_use_counts_once_a_submission() {
         let over = Over {
             len: 8192,
             totals: Arc::default(),
         };
-        let how = |uses: &[Use]| {
-            let mut how = How::default();
-            for used in uses {
-                match used {
-                    Use::DispatchSlot => how.dispatched = true,
-                    Use::DrawSlot => how.drawn = true,
-                    Use::Rendered => how.rendered = true,
-                    Use::Blitted => how.blitted = true,
-                    Use::BlittedInto => how.blitted_into = true,
-                }
+        let made = Arc::new(Made {
+            over: Some(over),
+            ..Arc::into_inner(Made::new(Call::OverBuffer)).expect("the only hold")
+        });
+        for uses in [
+            &[Use::Slot, Use::Slot][..],
+            &[Use::Slot, Use::Rendered],
+            &[Use::Blitted, Use::BlittedInto, Use::Slot],
+        ] {
+            let buffer = Uses::default();
+            for &used in uses {
+                buffer.add_made(&made, used);
             }
-            how
-        };
-        over.submitted(how(&[Use::DispatchSlot]));
-        over.submitted(how(&[Use::DrawSlot, Use::Rendered]));
-        over.submitted(how(&[Use::Rendered, Use::BlittedInto]));
-        over.submitted(how(&[Use::Blitted, Use::BlittedInto, Use::DispatchSlot]));
-        let t = &over.totals;
+            buffer.submitted();
+            buffer.submitted();
+        }
+        let t = &made.over.as_ref().expect("over a block").totals;
         let n = |a: &AtomicU64| a.load(Relaxed);
-        assert_eq!(t.encoders.each_ref().map(n), [2, 2, 2]);
-        assert_eq!((n(&t.submissions), n(&t.bytes)), (4, 4 * 8192));
-        assert_eq!((n(&t.sampled), n(&t.rendered), n(&t.blitted)), (3, 2, 2));
-        let after = codes.map(counted);
-        let rose: Vec<u64> = after.iter().zip(before).map(|(a, b)| a - b).collect();
-        assert_eq!(rose, [2, 2, 2]);
+        assert_eq!((n(&t.submissions), n(&t.bytes)), (3, 3 * 8192));
+        assert_eq!((n(&t.sampled), n(&t.rendered), n(&t.blitted)), (3, 1, 1));
     }
 
-    /// The over-texture line names the kind, its textures, submissions and bytes, the uses by how
-    /// they used it, and then by the kind of encoder that used it.
+    /// The over-texture line names the kind, its textures, submissions and bytes, and the uses by
+    /// how they used it.
     #[test]
-    fn over_texture_line_names_its_encoders() {
+    fn over_texture_line_names_its_uses() {
         let t = OverTotals::default();
         for (count, value) in [
             (&t.made, 3),
@@ -2341,15 +2177,12 @@ mod tests {
         ] {
             count.store(value, Relaxed);
         }
-        for (count, value) in t.encoders.iter().zip([5, 3, 2]) {
-            count.store(value, Relaxed);
-        }
         assert_eq!(
             over_texture_line(&over_kind(), &t),
             "reims-vgpu: rt-diag over-texture: format 70 64x32 rows 256 usage 0x1 storage 0 over \
              newBufferWithBytesNoCopy:length:options:deallocator: message 0x10 thread \
              reims-vgpu.graphics-lane, pages: made 3, submissions 9 (73728 bytes), sampled 7, \
-             rendered 1, blitted 2, encoders: dispatch 5, draw 3, blit 2"
+             rendered 1, blitted 2"
         );
     }
 
@@ -2779,26 +2612,6 @@ mod tests {
         assert_eq!(KeyFunction::of("vertex", &name), key);
     }
 
-    /// Each sampler state made is counted, and one that clamps to its border colour in some
-    /// direction by its border colour.
-    #[test]
-    fn samplers_count_by_their_border() {
-        let (made, borders) = *SAMPLERS.lock();
-        let mut d = rt::SamplerDescriptor::new();
-        sampler(&d);
-        d.t_address_mode = rt::SamplerAddressMode::ClampToBorderColor;
-        d.border_color = rt::SamplerBorderColor::OpaqueBlack;
-        sampler(&d);
-        d.t_address_mode = rt::SamplerAddressMode::Repeat;
-        d.r_address_mode = rt::SamplerAddressMode::ClampToBorderColor;
-        d.border_color = rt::SamplerBorderColor::OpaqueWhite;
-        sampler(&d);
-        let (now, by) = *SAMPLERS.lock();
-        assert_eq!(now - made, 3);
-        let added: Vec<u64> = by.iter().zip(borders).map(|(n, was)| n - was).collect();
-        assert_eq!(added, [0, 1, 1, 0]);
-    }
-
     /// The exported block makes keep the longest call's bytes and count those over 5 ms; the
     /// line says each.
     #[test]
@@ -3098,7 +2911,7 @@ mod tests {
     /// buffer over it lives and goes at its release, before the buffer's deallocator runs: for an
     /// import of the host's pages as rt takes them (by their pointer where it can) and for a
     /// read-only one's copy. The record holds the live imports alone, and does not grow with each
-    /// import a session makes; the imports by origin keep their count.
+    /// import a session makes.
     #[test]
     fn an_import_s_record_goes_at_its_release_on_vulkan() {
         use std::alloc::Layout;
@@ -3125,8 +2938,6 @@ mod tests {
             }
             done()
         };
-        let origins = || IMPORTS.lock().values().sum::<u64>();
-        let counted = origins();
         let layout = Layout::from_size_align(0x20000, 0x10000).expect("a layout");
         // SAFETY: the layout's size is not 0.
         let memory = unsafe { std::alloc::alloc_zeroed(layout) };
@@ -3185,10 +2996,6 @@ mod tests {
         assert!(
             import_range(block).is_none(),
             "the released copy's record stayed"
-        );
-        assert!(
-            origins() >= counted + 2,
-            "the imports by origin lost their count"
         );
         // SAFETY: both deallocators ran: rt holds no import of the memory.
         unsafe { std::alloc::dealloc(memory, layout) };

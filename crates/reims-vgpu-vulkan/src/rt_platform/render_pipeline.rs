@@ -112,9 +112,6 @@ pub struct RtRenderPipeline {
     mesh_written: Box<[u32]>,
     /// Whether it is a mesh state, which has a mesh function and no vertex function.
     mesh: bool,
-    /// Its colour attachments' pixel formats, by index, and its sample count, as the guest's
-    /// descriptor gave them: what the boot diagnostics key its `imageblockSampleLength` asks by.
-    colors: ([u32; 8], u32),
     /// Its rasterization fields, for the first line of each kind of rt's refusals of a draw of it
     /// (`super::render`).
     raster: Raster,
@@ -352,9 +349,7 @@ pub fn of_value(
     };
     d.color_attachments[0] =
         color_attachment(&color0).map_err(|why| refused(WITH_DESCRIPTOR, &why))?;
-    let mut formats = [0; 8];
-    formats[0] = u32::try_from(desc.color0_pixel_format).unwrap_or(u32::MAX);
-    make(device, &d, (formats, 1))
+    make(device, &d)
 }
 
 /// The state of core's whole descriptor `desc` (the module's docs).
@@ -377,24 +372,7 @@ pub fn of_descriptor(
     let mut d = rt::RenderPipelineDescriptor::new(rt::StageSource::Function(vertex));
     d.fragment = fragment;
     fields(&mut d, desc).map_err(|why| refused(WITH_DESCRIPTOR, &why))?;
-    make(
-        device,
-        &d,
-        raw_colors(&desc.colors, desc.raster_sample_count),
-    )
-}
-
-/// The raw pixel formats of `colors`, by index, and the sample count `samples`, as
-/// [`RtRenderPipeline::colors`] holds them.
-fn raw_colors(colors: &[(u64, ColorAttachmentDesc)], samples: u64) -> ([u32; 8], u32) {
-    let mut formats = [0; 8];
-    for (index, c) in colors {
-        let slot = usize::try_from(*index).ok();
-        if let Some(format) = slot.and_then(|i| formats.get_mut(i)) {
-            *format = u32::try_from(c.pixel_format).unwrap_or(u32::MAX);
-        }
-    }
-    (formats, u32::try_from(samples).unwrap_or(u32::MAX))
+    make(device, &d)
 }
 
 /// The mesh state of core's whole descriptor `desc` (the module's docs).
@@ -410,11 +388,7 @@ pub fn of_mesh_descriptor(
         d.fragment = Some(mesh_stage(fragment, &desc.fragment_linked)?);
     }
     mesh_fields(&mut d, desc).map_err(|why| refused(WITH_MESH_DESCRIPTOR, &why))?;
-    make_mesh(
-        device,
-        &d,
-        raw_colors(&desc.colors, desc.raster_sample_count),
-    )
+    make_mesh(device, &d)
 }
 
 /// `function` as a stage of a mesh descriptor, with the functions the stage links.
@@ -655,14 +629,12 @@ fn tessellation(t: &TessellationDesc) -> Result<Option<TessellationDescriptor>, 
     Ok(Some(d))
 }
 
-/// rt's state of `descriptor`, its samplers' indices taken (the module's docs), of colour formats
-/// and sample count `colors` ([`RtRenderPipeline::colors`]). `Err` is the creator's `NSError`,
-/// counted under the refusal's kind, the first line of each kind naming its functions
-/// (`super::unbuilt::naming_functions`).
+/// rt's state of `descriptor`, its samplers' indices taken (the module's docs). `Err` is the
+/// creator's `NSError`, counted under the refusal's kind, the first line of each kind naming its
+/// functions (`super::unbuilt::naming_functions`).
 fn make(
     device: &RtObj<RtDevice>,
     descriptor: &rt::RenderPipelineDescriptor,
-    colors: ([u32; 8], u32),
 ) -> Result<RtObj<RtRenderPipeline>, NsErrorText> {
     let mut taking = Taking::new(device);
     let made = timed(|| (device.rt()).new_render_pipeline_state(descriptor, |all| taking.ids(all)));
@@ -671,7 +643,6 @@ fn make(
     }
     let shape = Shape {
         mesh: false,
-        colors,
         raster: Raster::of(descriptor),
         formats: Formats::of(descriptor),
         functions: names([
@@ -686,7 +657,6 @@ fn make(
 fn make_mesh(
     device: &RtObj<RtDevice>,
     descriptor: &rt::MeshPipelineDescriptor,
-    colors: ([u32; 8], u32),
 ) -> Result<RtObj<RtRenderPipeline>, NsErrorText> {
     let mut taking = Taking::new(device);
     let made =
@@ -696,7 +666,6 @@ fn make_mesh(
     }
     let shape = Shape {
         mesh: true,
-        colors,
         raster: Raster::of_mesh(descriptor),
         formats: Formats::of_mesh(descriptor),
         functions: names([
@@ -729,7 +698,6 @@ fn names<const N: usize>(stages: [(&'static str, Option<&rt::StageSource>); N]) 
 /// What a state keeps of its descriptor.
 struct Shape {
     mesh: bool,
-    colors: ([u32; 8], u32),
     raster: Raster,
     formats: Formats,
     functions: Named,
@@ -760,7 +728,6 @@ fn state(
         lease,
         unique_identifier: next_identifier(),
         mesh: shape.mesh,
-        colors: shape.colors,
         raster: shape.raster,
         formats: shape.formats,
         functions: shape.functions,
@@ -784,13 +751,9 @@ impl RenderPipeline for RtObj<RtRenderPipeline> {
         }))
     }
 
-    /// rt's answer; 0 where rt refuses it, counted (`rt_refused_imageblock`). The ask is noted by
-    /// its colour formats and sample count, with the answer (`super::diag::imageblock`).
+    /// rt's answer; 0 where rt refuses it, counted (`rt_refused_imageblock`).
     fn imageblock_sample_length(&self) -> u64 {
-        let made = self.rt.imageblock_sample_length();
-        let (formats, samples) = self.colors;
-        super::diag::imageblock(formats, samples, made.as_ref().ok().copied());
-        made.map_or_else(
+        self.rt.imageblock_sample_length().map_or_else(
             |error| {
                 rt_refused_imageblock(IMAGEBLOCK_SAMPLE_LENGTH, &error);
                 0

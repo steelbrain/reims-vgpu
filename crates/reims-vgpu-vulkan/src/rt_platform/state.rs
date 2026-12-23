@@ -193,7 +193,6 @@ pub fn new_sampler_state(device: &RtObj<RtDevice>, desc: &SamplerDesc) -> Option
     };
     match device.rt().new_sampler_state(&descriptor, index) {
         Ok(made) => {
-            super::diag::sampler(&descriptor);
             super::precision::noted(SAMPLER, made.precision_note());
             Some(RtObj::new(RtSampler {
                 rt: made,

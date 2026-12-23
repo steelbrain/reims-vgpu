@@ -1190,7 +1190,7 @@ impl Kept {
         self.1.add(texture, how);
         self.2.used(texture);
         let writes = match how {
-            Use::DispatchSlot | Use::DrawSlot => texture.shader_writes(),
+            Use::Slot => texture.shader_writes(),
             Use::Blitted => false,
             Use::Rendered | Use::BlittedInto => true,
         };

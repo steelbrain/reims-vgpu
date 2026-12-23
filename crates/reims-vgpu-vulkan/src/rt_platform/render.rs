@@ -339,7 +339,7 @@ impl RtRenderEncoder {
     /// texture's take among them (`super::tiled`).
     fn bound(&self, texture: Option<&RtObj<RtTexture>>) {
         if let Some(t) = texture {
-            self.kept.used(t, Use::DrawSlot);
+            self.kept.used(t, Use::Slot);
         }
     }
 
