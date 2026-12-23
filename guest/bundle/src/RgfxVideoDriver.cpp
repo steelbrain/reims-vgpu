@@ -40,6 +40,7 @@
 #include <initializer_list>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <utility>
 #include <vector>
 
@@ -801,6 +802,33 @@ void freePool(BitstreamBuffers &b)
 	b = {};
 }
 
+// `count` buffers of `size` bytes, in whole pages, as the pool of type `pool` among `pools`, in
+// place of the one of that type; null where no pool is free or no memory is.
+const BitstreamBuffers *allocatePool(BitstreamBuffers (&pools)[kMaxPools], uint32_t pool, uint64_t size,
+                                     uint32_t count)
+{
+	BitstreamBuffers *slot = nullptr;
+	for (BitstreamBuffers &b : pools)
+		if (b.count && b.pool == pool)
+			freePool(*(slot = &b));
+	for (BitstreamBuffers &b : pools)
+		if (!slot && !b.count)
+			slot = &b;
+	if (!slot)
+		return nullptr;
+	slot->pool = pool;
+	slot->bytes = (size + pageSize() - 1) & ~(pageSize() - 1);
+	for (uint32_t i = 0; i < count; i++) {
+		void *cpu = mmap(nullptr, slot->bytes, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+		if (cpu == MAP_FAILED) {
+			freePool(*slot);
+			return nullptr;
+		}
+		slot->buffers[slot->count++] = (uint8_t *)cpu;
+	}
+	return slot;
+}
+
 // Tokens of scheduled commands; AppleGVA holds a token only until its command is done. Each
 // holds its work on the host, if any, until it is answered done or the slot comes round again.
 struct Token {
@@ -820,6 +848,12 @@ uint64_t g_seqno;
 constexpr uint32_t kOk = 0, kUnsupported = 1, kUnsupportedFormat = 3, kBadArgument = 5,
 		   kNoMemory = 7;
 
+// The codec AppleGVA's decode function of sub-ID `sub` decodes; 0 where it is neither of ours.
+uint32_t decodedCodec(uint64_t sub)
+{
+	return sub == kCodecH264 ? RGFX_VIDEO_CODEC_H264 : sub == kCodecHevc ? RGFX_VIDEO_CODEC_HEVC : 0;
+}
+
 // The alignment the host's decoder of AppleGVA's function sub-ID `sub` reads an access unit in
 // place at (RgfxVideoCodecCaps::bitstream_alignment), the larger of the two decoders' for a
 // function of neither; 1 where the host answers none.
@@ -827,9 +861,7 @@ uint32_t bitstreamAlignment(uint64_t sub)
 {
 	uint32_t alignment = 1;
 	for (uint32_t codec : {RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC}) {
-		const bool its = (codec == RGFX_VIDEO_CODEC_H264 && sub == kCodecH264) ||
-		                 (codec == RGFX_VIDEO_CODEC_HEVC && sub == kCodecHevc);
-		if ((sub == kCodecH264 || sub == kCodecHevc) && !its)
+		if (decodedCodec(sub) != 0 && decodedCodec(sub) != codec)
 			continue;
 		const RgfxVideoCodecCaps *caps = rgfx::video::hostCodec(codec, RGFX_VIDEO_DECODE);
 		if (caps && caps->bitstream_alignment > alignment)
@@ -2186,6 +2218,16 @@ uint64_t answer(int entry, uint64_t a0, uint64_t a1, uint64_t a2)
 		ContextInit *ci = (ContextInit *)a1;
 		if (!ci || !ci->info || (ci->info->count && (!ci->info->functions || !ci->info->contexts)))
 			return kBadArgument;
+		// The contexts made before the refused one go with their sessions, which leave the live
+		// ones.
+		const auto refuse = [ci](uint32_t made, Context *refused) {
+			for (uint32_t i = 0; i < made; i++) {
+				deleteContext((Context *)ci->info->contexts[i]);
+				ci->info->contexts[i] = nullptr;
+			}
+			delete refused;
+			return kUnsupported;
+		};
 		for (uint32_t i = 0; i < ci->info->count; i++) {
 			const FunctionInfo *fi = ci->info->functions[i];
 			Context *context = fi ? new Context{(Driver *)a0, fi->function_id, fi->sub_id,
@@ -2197,10 +2239,9 @@ uint64_t answer(int entry, uint64_t a0, uint64_t a1, uint64_t a2)
 			                                     ? RGFX_VIDEO_CODEC_H264
 			                                 : fi->sub_id == kEncodeHevc ? RGFX_VIDEO_CODEC_HEVC
 			                                                             : 0)
-			                       : !context || fi->function_id != kFunctionDecode ? 0
-			                       : fi->sub_id == kCodecH264                       ? RGFX_VIDEO_CODEC_H264
-			                       : fi->sub_id == kCodecHevc                       ? RGFX_VIDEO_CODEC_HEVC
-			                                                                        : 0;
+			                       : context && fi->function_id == kFunctionDecode
+			                           ? decodedCodec(fi->sub_id)
+			                           : 0;
 			if (encode) {
 				// An encode of a coded size the host does not encode is refused here, where
 				// VideoToolbox hears of it at its session's create.
@@ -2224,12 +2265,7 @@ uint64_t answer(int entry, uint64_t a0, uint64_t a1, uint64_t a2)
 						             !caps    ? "the host has no encoder the driver drives"
 						             : !sized ? "the host encodes no picture of its size"
 						                      : "no session opened");
-					for (uint32_t j = 0; j < i; j++) {
-						deleteContext((Context *)ci->info->contexts[j]);
-						ci->info->contexts[j] = nullptr;
-					}
-					delete context;
-					return kUnsupported;
+					return refuse(i, context);
 				}
 				std::lock_guard<std::mutex> hold(g_sessionLock);
 				g_sessions.push_back(context);
@@ -2251,14 +2287,7 @@ uint64_t answer(int entry, uint64_t a0, uint64_t a1, uint64_t a2)
 					context->session = rgfx::video::openSession(codec, RGFX_VIDEO_DECODE);
 				}
 				if (!context->session) {
-					// The contexts made before it go with their sessions, which leave the
-					// live ones.
-					for (uint32_t j = 0; j < i; j++) {
-						deleteContext((Context *)ci->info->contexts[j]);
-						ci->info->contexts[j] = nullptr;
-					}
-					delete context;
-					return kUnsupported;
+					return refuse(i, context);
 				}
 				std::lock_guard<std::mutex> hold(g_sessionLock);
 				g_sessions.push_back(context);
@@ -2295,27 +2324,11 @@ uint64_t answer(int entry, uint64_t a0, uint64_t a1, uint64_t a2)
 		Driver *driver = liveDriver(a0);
 		if (!driver)
 			return kBadArgument;
-		BitstreamBuffers *slot = nullptr;
-		for (BitstreamBuffers &b : driver->pools)
-			if (b.count && b.pool == p->pool)
-				freePool(*(slot = &b));
-		for (BitstreamBuffers &b : driver->pools)
-			if (!slot && !b.count)
-				slot = &b;
-		if (!slot)
+		const BitstreamBuffers *made = allocatePool(driver->pools, p->pool, p->size, p->count);
+		if (!made)
 			return kNoMemory;
-		slot->pool = p->pool;
-		slot->bytes = (p->size + pageSize() - 1) & ~(pageSize() - 1);
-		for (uint32_t i = 0; i < p->count; i++) {
-			void *cpu = mmap(nullptr, slot->bytes, PROT_READ | PROT_WRITE,
-					 MAP_ANON | MAP_PRIVATE, -1, 0);
-			if (cpu == MAP_FAILED) {
-				freePool(*slot);
-				return kNoMemory;
-			}
-			slot->buffers[slot->count++] = (uint8_t *)cpu;
-			p->addresses[i] = (uint64_t)cpu;
-		}
+		for (uint32_t i = 0; i < p->count; i++)
+			p->addresses[i] = (uint64_t)made->buffers[i];
 		return kOk;
 	}
 	case 6: { // FreeBitstreamBufferPool
@@ -2337,10 +2350,7 @@ uint64_t answer(int entry, uint64_t a0, uint64_t a1, uint64_t a2)
 		// as AMD's driver on a Mac answers (rows of whole macroblocks, at 256 bytes): the planes'
 		// rows those, the frame's width as it is, and AppleGVA extends the planes below the
 		// frame by the rows past it.
-		const uint32_t codec = r->function_id == kFunctionEncode ? 0
-		                       : r->sub_id == kCodecHevc         ? RGFX_VIDEO_CODEC_HEVC
-		                       : r->sub_id == kCodecH264         ? RGFX_VIDEO_CODEC_H264
-		                                                         : 0;
+		const uint32_t codec = r->function_id == kFunctionEncode ? 0 : decodedCodec(r->sub_id);
 		const RgfxVideoOutputLayout layout = rgfx::video::outputLayout(codec);
 		// Two planes, of a byte a sample (NV12) or two (P010).
 		uint32_t sampleBytes;
@@ -2374,13 +2384,7 @@ uint64_t answer(int entry, uint64_t a0, uint64_t a1, uint64_t a2)
 			codedWidth = roundUp(r->width, layout.granularity[0]);
 			codedHeight = roundUp(r->height, layout.granularity[1]);
 			// A multiple of both: the textures' and the host's.
-			uint32_t a = alignment, b = layout.alignment;
-			while (b != 0) {
-				const uint32_t t = a % b;
-				a = b;
-				b = t;
-			}
-			alignment = alignment / a * layout.alignment;
+			alignment = std::lcm(alignment, layout.alignment);
 		}
 		const uint32_t chromaWidth = (r->width + 1) / 2, chromaHeight = (codedHeight + 1) / 2;
 		const uint32_t codedChroma = (codedWidth + 1) / 2;
@@ -2540,27 +2544,11 @@ uint64_t answer(int entry, uint64_t a0, uint64_t a1, uint64_t a2)
 		Driver *driver = liveDriver(a0);
 		if (!driver)
 			return kBadArgument;
-		BitstreamBuffers *slot = nullptr;
-		for (BitstreamBuffers &b : driver->pixelPools)
-			if (b.count && b.pool == p->pool)
-				freePool(*(slot = &b));
-		for (BitstreamBuffers &b : driver->pixelPools)
-			if (!slot && !b.count)
-				slot = &b;
-		if (!slot)
+		const BitstreamBuffers *made = allocatePool(driver->pixelPools, p->pool, asked, p->count);
+		if (!made)
 			return kNoMemory;
-		slot->pool = p->pool;
-		slot->bytes = (asked + pageSize() - 1) & ~(pageSize() - 1);
-		for (uint32_t i = 0; i < p->count; i++) {
-			void *cpu = mmap(nullptr, slot->bytes, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
-			if (cpu == MAP_FAILED) {
-				freePool(*slot);
-				return kNoMemory;
-			}
-			slot->buffers[slot->count++] = (uint8_t *)cpu;
-		}
 		for (uint32_t i = 0; i < p->count; i++)
-			*p->records[i].address = (uint64_t)slot->buffers[i];
+			*p->records[i].address = (uint64_t)made->buffers[i];
 		return kOk;
 	}
 	case 15: { // GetDriverParameter
@@ -2602,9 +2590,7 @@ uint64_t answer(int entry, uint64_t a0, uint64_t a1, uint64_t a2)
 			// 2026-12-03).
 			if (param.id != kParamTileInfo)
 				continue;
-			const uint32_t codec = param.sub_id == kCodecH264   ? RGFX_VIDEO_CODEC_H264
-			                       : param.sub_id == kCodecHevc ? RGFX_VIDEO_CODEC_HEVC
-			                                                    : 0;
+			const uint32_t codec = decodedCodec(param.sub_id);
 			// The tile parameter is refused where the driver cannot write it whole: not a
 			// decoder's, no record, or no decoder of the codec on the host (no device of ours in
 			// the process, or caps without it).
