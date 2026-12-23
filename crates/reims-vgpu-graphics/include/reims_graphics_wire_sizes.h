@@ -2,9 +2,10 @@
  * reims_graphics_wire_sizes.h: the size of each record of the reims-graphics device's wire
  * (reims_graphics_wire.h) at the wire's version RGFX_WIRE_SIZES_VERSION, one
  * RGFX_WIRE_SIZE(record, bytes) row a record, which the includer defines. The wire crate's tests
- * (crates/reims-vgpu-graphics/tests/wire_sizes.rs) and the guest's (guest/kext/tests/
- * wire_sizes_test.cpp) check each row against the header as each side compiles it, and that
- * RGFX_WIRE_SIZES_VERSION is RGFX_VERSION.
+ * (crates/reims-vgpu-graphics/tests/wire_sizes.rs), the guest's (guest/kext/tests/
+ * wire_sizes_test.cpp) and the bundle's build (guest/bundle/src/RgfxWireLayout.cpp) check each
+ * row against the header as each side compiles it, and that RGFX_WIRE_SIZES_VERSION is
+ * RGFX_VERSION.
  *
  * A record's size changes only with the version (docs/graphics-kext/design.md, "The wire's
  * version"): a guest built at a version lays out and reads each record at the size this table

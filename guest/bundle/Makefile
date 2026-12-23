@@ -201,6 +201,9 @@ $(BUILD)/obj/$(ARCH)/core/%.o: src/%.cpp $(HEADERS) $(WIRE)/reims_graphics_wire.
 	@mkdir -p $(@D)
 	$(CXX) -arch $(ARCH) $(CXXFLAGS) -c $< -o $@
 
+$(sort $(BUILD)/obj/$(ARCH)/core/RgfxWireLayout.o $(BUILD)/obj/$(NATIVE)/core/RgfxWireLayout.o): \
+		$(WIRE)/reims_graphics_wire_sizes.h
+
 $(BUILD)/obj/$(ARCH)/shell/%.o: src/%.mm $(HEADERS) $(WIRE)/reims_graphics_wire.h Makefile
 	@mkdir -p $(@D)
 	$(CXX) -arch $(ARCH) $(CXXFLAGS) $(OBJCXXFLAGS) $(SDK_COMPAT) $(PROTOCOL_FLAGS) -c $< -o $@
