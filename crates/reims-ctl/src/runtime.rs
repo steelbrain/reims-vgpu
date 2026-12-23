@@ -509,8 +509,8 @@ impl State {
 /// A VM's state, as its summary states it: running, with QEMU's pid `pid`, headless where its
 /// start was ([`started_headless`]), with the command that shows its screen; or being suspended;
 /// or paused, and why (`paused`); or stopped, with why where its QEMU log tells
-/// ([`stopped_why`]), or, for an arm64 VM whose first boot is left, that its start finishes it; or
-/// suspended ([`crate::suspend`]).
+/// ([`stopped_why`]), or, for an arm64 VM whose first boot is left, that its start finishes it
+/// ([`first_boot_left`]); or suspended ([`crate::suspend`]).
 pub fn state_line(vm: &Vm, pid: Option<i32>, paused: Option<&Paused>) -> String {
     match (pid, paused) {
         (Some(p), _) if crate::suspend::under_way(vm) => {
@@ -528,12 +528,9 @@ pub fn state_line(vm: &Vm, pid: Option<i32>, paused: Option<&Paused>) -> String 
             vm.name(),
             crate::suspend::before_an_update(vm)
         ),
-        // Its first boot ends at the guest's reset, which QEMU does not trace, so its log alone
-        // would say QEMU ended without shutting it down.
-        (None, _) if crate::first_boot::left(vm) => format!(
-            "stopped, its first boot unfinished: reims-ctl start {} finishes it",
-            vm.name()
-        ),
+        (None, _) if crate::first_boot::left(vm) => {
+            format!("stopped, its first boot {}", first_boot_left(vm))
+        }
         (None, _) => match ended(vm, &run_log(&vm.qemu_log())) {
             Some(end) => match end.next(vm.name()) {
                 Some(next) => format!("stopped: {}. {next}", end.why),
@@ -595,6 +592,20 @@ pub fn fatal_line(log: &str) -> Option<String> {
 /// Why the stopped `vm` stopped ([`ended`]).
 pub fn stopped_why(vm: &Vm) -> Option<String> {
     ended(vm, &run_log(&vm.qemu_log())).map(|s| s.why)
+}
+
+/// What the lists say of the first boot of the stopped `vm`, which is left
+/// ([`crate::first_boot::left`]): that a start finishes it, and what ended its last run where that
+/// was reims-vgpu's fatal error or want of memory. That boot ends at the guest's reset, which QEMU
+/// does not trace, so a log that tells no end is no sign of a crash there.
+pub fn first_boot_left(vm: &Vm) -> String {
+    let finishes = format!("unfinished: reims-ctl start {} finishes it", vm.name());
+    match ended(vm, &run_log(&vm.qemu_log())) {
+        Some(end) if matches!(end.end, End::Fault | End::OutOfMemory) => {
+            format!("{finishes}. Its last run: {}", end.why)
+        }
+        _ => finishes,
+    }
 }
 
 /// What to do after the VM `name` ended by a fault ([`End::Fault`]).

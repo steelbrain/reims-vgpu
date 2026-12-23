@@ -1592,13 +1592,12 @@ fn paused(vm: &Vm) -> Option<runtime::Paused> {
 }
 
 /// Why the stopped `vm` stands as it does, for `list --json`: what its last run's log tells, or
-/// that its first boot is left. That boot ends at the guest's reset, which QEMU does not trace, so
-/// the log alone would say QEMU ended without shutting it down.
+/// that its first boot is left ([`runtime::first_boot_left`]).
 fn stopped_why(vm: &Vm) -> Option<String> {
     if crate::first_boot::left(vm) {
         return Some(format!(
-            "its first boot is unfinished: reims-ctl start {} finishes it",
-            vm.name()
+            "its first boot is {}",
+            runtime::first_boot_left(vm)
         ));
     }
     runtime::stopped_why(vm)
@@ -3499,6 +3498,15 @@ mod tests {
         assert_eq!(
             stopped_why(&vm).as_deref(),
             Some("its first boot is unfinished: reims-ctl start t finishes it")
+        );
+        // What the library died of is told beside it, as in a report.
+        let fatal = format!("{}rt-device-lost", runtime::FATAL);
+        std::fs::write(vm.qemu_log(), format!("{log}{fatal}\n")).unwrap();
+        let left = format!("unfinished: reims-ctl start t finishes it. Its last run: {fatal}");
+        assert_eq!(stopped_why(&vm), Some(format!("its first boot is {left}")));
+        assert_eq!(
+            runtime::state_line(&vm, None, None),
+            format!("stopped, its first boot {left}")
         );
     }
 
