@@ -128,14 +128,16 @@ void macos_leaves_by_itself_at_a_login_and_a_wake()
 	check(!d.link.consoleIs(0, d.now), "nobody at the console, as before");
 	d.now += 3600000;
 	check(d.link.consoleIs(2 * 257, d.now), "a user's session has the console");
-	for (uint32_t i = 0; i < RwlnLink::kSpared; i++) {
+	constexpr uint32_t kMany = 20;
+	for (uint32_t i = 0; i < kMany; i++) {
 		d.now += 1000;
 		check(!d.link.consoleIs(2 * 257, d.now), "the same session");
 		leaves();
 		check(d.leaves == 0 && d.link.told, "a leave at a login ends in the driver, which offers the link again");
 	}
+	d.now += RwlnLink::kSettleMs;
 	leaves();
-	check(d.leaves == 1 && !d.link.told, "the next one is a person's, and the link stays away");
+	check(d.leaves == 1 && !d.link.told, "a later one is a person's, and the link stays away");
 
 	comes(false);
 	d.link.consoleIs(2 * 257 + 1, d.now); // the login is done
@@ -169,7 +171,7 @@ void macos_leaves_by_itself_at_a_login_and_a_wake()
 	d.now += RwlnLink::kSettleMs;
 	leaves();
 	check(d.leaves == 6 && !d.link.told, "one long after is not");
-	check(d.link.spared == RwlnLink::kSpared + 4, "each one spared is counted");
+	check(d.link.spared == kMany + 4, "each one spared is counted");
 }
 
 } // namespace

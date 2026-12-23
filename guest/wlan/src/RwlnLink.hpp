@@ -9,9 +9,9 @@
  * and at once.
  *
  * macOS leaves by itself again as a user logs in, more than once, in the words and with the reason
- * of a person's own disconnect, and as the machine wakes. So the first leaves of a link of the
- * host's own soon after a login or a wake end in the driver, which offers the link again; the next
- * one is a person's.
+ * of a person's own disconnect, and as the machine wakes. So for a while after a login or a wake no
+ * leave of a link of the host's own is taken for a person's: it ends in the driver, which offers
+ * the link again.
  */
 
 #pragma once
@@ -21,11 +21,10 @@
 struct RwlnLink {
 	// How often macOS is made to ask for one link.
 	static constexpr uint32_t kAsks = 8;
-	// How long after a login or a wake macOS may leave by itself, in ms, and how often: at a login
-	// airportd looks at the link anew as the user's Wi-Fi agent starts and at up to two events of the
-	// sharing service.
+	// How long after a login or a wake macOS may leave by itself, in ms. At a login airportd looks at
+	// the link anew as the user's Wi-Fi agent starts and at events of the sharing service: two and
+	// three leaves were seen, the last 6.4 s after the login, and nothing bounds how many there are.
 	static constexpr uint64_t kSettleMs = 30000;
-	static constexpr uint32_t kSpared = 3;
 
 	bool up;       // the host has a link that macOS has, or is to be told of
 	bool told;     // macOS was told of it, and not of its end
@@ -36,7 +35,6 @@ struct RwlnLink {
 	uint32_t asked;   // how often macOS was made to ask for this link
 	uint32_t session; // the login session at the console, 0 for none
 	uint64_t settles; // until when a leave is taken for macOS's own
-	uint32_t spares;  // how many more are
 	uint32_t spared;  // how many were
 
 	// The device has a link, the answer to a join or not. One told again is as it was.
@@ -68,15 +66,10 @@ struct RwlnLink {
 			return false;
 		session = id;
 		settles = id != 0 ? now + kSettleMs : 0;
-		spares = kSpared;
 		return true;
 	}
 	// The machine woke at `at`.
-	void woke(uint64_t at)
-	{
-		settles = at + kSettleMs;
-		spares = kSpared;
-	}
+	void woke(uint64_t at) { settles = at + kSettleMs; }
 
 	// macOS leaves, with or without a join under way. Whether that is anybody's wish, which the
 	// host's station is to hear: it would keep the host's connection from the guest for a leave of
@@ -85,8 +78,7 @@ struct RwlnLink {
 	{
 		leaving = told;
 		wished = joining || (told && (shown || !fromHost));
-		if (wished && !joining && fromHost && now < settles && spares != 0) {
-			spares--;
+		if (wished && !joining && fromHost && now < settles) {
 			asked = 0; // a link that came up again, to macOS
 			spared++;
 			wished = false;
