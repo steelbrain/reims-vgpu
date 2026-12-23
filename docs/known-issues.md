@@ -738,6 +738,8 @@ resuming a suspended VM. Before you install one, shut the VM down and run `reims
 NAME`, as only a snapshot, not a suspend, lets you go back to the macOS you had.
 
 We've installed updates this way on macOS 15 and macOS 26, and haven't tried it on macOS 13 and 14.
+Software Update can also offer such a VM the next macOS, as it offers macOS 26 on macOS 15. We
+haven't tried that step yet.
 
 ## An Intel Mac VM on vmware-svga isn't offered macOS updates
 
