@@ -90,10 +90,6 @@ $(filter-out %/GraftStart.o,$(OBJS)): $(BUILD)/obj/%.o: src/%.cpp | $(PAYLOAD)
 	@mkdir -p $(BUILD)/obj
 	xcrun --sdk macosx clang++ $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/obj/RgfxGateVmPresent.o: src/RgfxGateVmPresent.cpp src/RgfxGate.hpp src/rgfx_vm_present.h src/rgfx_free_order.h src/rgfx_gpu_stat.h
-	@mkdir -p $(BUILD)/obj
-	xcrun --sdk macosx clang++ $(CXXFLAGS) -c $< -o $@
-
 $(BUILD)/obj/GraftStart.o: $(GRAFT)/sdk/Start.cpp
 	@mkdir -p $(BUILD)/obj
 	xcrun --sdk macosx clang++ $(CXXFLAGS) -c $< -o $@
