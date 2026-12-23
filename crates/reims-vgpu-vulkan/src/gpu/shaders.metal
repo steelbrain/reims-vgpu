@@ -1,7 +1,6 @@
 // The display's present shaders, compiled into the Vulkan platform's shaders.metallib (build.rs),
-// which gpu/shaders.rs loads once per device. Core's display/pipeline.rs and reims-vgpu's
-// graphics/sink.rs make their pipelines and bind their arguments; reims-vgpu's
-// graphics/vaapi/fill.rs makes the video encoder's input fill's.
+// which gpu/shaders.rs loads once per device. reims-vgpu's graphics/sink.rs makes their pipelines
+// and binds their arguments; its graphics/vaapi/fill.rs makes the video encoder's input fill's.
 
 #include <metal_stdlib>
 using namespace metal;
@@ -28,59 +27,11 @@ vertex PresentVertex displayPresentVertex(constant float4 *positions [[buffer(0)
 // The frame, filtered where the host's region scales it.
 constexpr sampler frame_sampler(coord::normalized, address::clamp_to_edge, filter::linear);
 
-// Without a gamma table: the frame as it is, alpha included. The colour is neither
+// The frame as it is, alpha included. The colour is neither
 // premultiplied nor blended, and the render target's format converts it.
 fragment float4 displayPresentFragment(PresentVertex in [[stage_in]],
                                        texture2d<float> frame [[texture(0)]]) {
     return frame.sample(frame_sampler, in.tex);
-}
-
-// The display's fragment property buffer (96 bytes, written by display/render.rs): the colour
-// matrix as four columns of three floats, each column padded to 16 bytes, then the gamma table's
-// slopes at 0 and at 1, three packed floats each.
-struct DisplayFragmentProperties {
-    float4x3 color_matrix;
-    packed_float3 gamma_slope_at_zero;
-    packed_float3 gamma_slope_at_one;
-};
-
-static_assert(sizeof(DisplayFragmentProperties) == 96, "the property buffer's length");
-
-// The gamma table's entries, one slice per channel: the entry whose span holds the value, not
-// an interpolation between entries (a two-entry ramp is a threshold at 0.5).
-constexpr sampler gamma_sampler(coord::normalized, address::clamp_to_edge, filter::nearest);
-
-// Channel `channel` of `v` through its table. Inside [0, 1] the table's entry; outside it the
-// table's end entry, extended by the table's slope at that end, since nothing clamps a surface's
-// components (an 'RGhA' frame holds values below 0 and above 1).
-static float gamma_lookup(texture1d_array<float> table, uint channel, float v, float slope_at_zero,
-                          float slope_at_one) {
-    float inside = table.sample(gamma_sampler, clamp(v, 0.0f, 1.0f), channel).r;
-    float at_zero = table.sample(gamma_sampler, 0.0f, channel).r;
-    float at_one = table.sample(gamma_sampler, 1.0f, channel).r;
-    if (v < 0.0f) {
-        return at_zero + v * slope_at_zero;
-    }
-    if (v > 1.0f) {
-        return at_one + (v - 1.0f) * slope_at_one;
-    }
-    return inside;
-}
-
-// With a gamma table: each channel through its table, then row c of the colour matrix gives
-// output c = m[c][0] r + m[c][1] g + m[c][2] b + m[c][3]. Alpha is 1, whatever the frame holds.
-fragment float4 displayPresentFragmentWithGammaTableAndColorMatrix(
-    PresentVertex in [[stage_in]], texture2d<float> frame [[texture(0)]],
-    texture1d_array<float> gamma_table [[texture(1)]],
-    constant DisplayFragmentProperties &properties [[buffer(0)]]) {
-    float3 color = frame.sample(frame_sampler, in.tex).rgb;
-    float3 slope_at_zero = properties.gamma_slope_at_zero;
-    float3 slope_at_one = properties.gamma_slope_at_one;
-    float3 looked_up;
-    for (uint c = 0; c < 3; c++) {
-        looked_up[c] = gamma_lookup(gamma_table, c, color[c], slope_at_zero[c], slope_at_one[c]);
-    }
-    return float4(properties.color_matrix * float4(looked_up, 1.0f), 1.0f);
 }
 
 // ---- The graphics device's display pipe colour ----
@@ -143,34 +94,9 @@ fragment float4 displayPipeColorFragment(PresentVertex in [[stage_in]],
     return float4(display_pipe_color(v, color, plane_gamma, pre_gamma, post_gamma), 1.0f);
 }
 
-// Where the guest's scanout lies (graphics/sink.rs): the drawable pixel its top left is drawn
-// at, its bytes per row, and where its first pixel is in the buffer, both in 4-byte words.
-struct DisplayPipeScanout {
-    uint2 origin;
-    uint stride;
-    uint first;
-};
-
-static_assert(sizeof(DisplayPipeScanout) == 16, "the scanout's buffer length");
-
-// The guest's scanout, read in place from its buffer (BGRA8, one pixel of the drawable per pixel
-// of the scanout), through the display pipe's colour. Alpha is 1, whatever the scanout holds.
-fragment float4 displayPipeColorScanoutFragment(PresentVertex in [[stage_in]],
-                                                constant DisplayPipeColor &color [[buffer(0)]],
-                                                device const float4 *plane_gamma [[buffer(1)]],
-                                                device const float4 *pre_gamma [[buffer(2)]],
-                                                device const float4 *post_gamma [[buffer(3)]],
-                                                device const uchar4 *scanout [[buffer(4)]],
-                                                constant DisplayPipeScanout &at [[buffer(5)]]) {
-    uint2 p = uint2(in.position.xy) - at.origin;
-    uchar4 bgra = scanout[at.first + p.y * at.stride + p.x];
-    float3 v = float3(bgra.z, bgra.y, bgra.x) / 255.0f;
-    return float4(display_pipe_color(v, color, plane_gamma, pre_gamma, post_gamma), 1.0f);
-}
-
 // The display pipe's colour as a table of every input value (graphics/sink.rs): for a colour with
 // no matrix, each output channel depends only on the same channel's input, and a frame whose
-// channels take `n` values (an 8-bit or 10-bit unorm surface, or the scanout's bytes) has `n`
+// channels take `n` values (an 8-bit or 10-bit unorm surface, the scanout among them) has `n`
 // inputs per channel. Entry k of `lut` (n × 1, in the drawable's format) is what the colour's
 // function above drew for a pixel of value k in every channel, so each channel is looked up at
 // its own value, and a pixel comes out as the colour's function would draw it. Alpha is 1, as
@@ -185,18 +111,6 @@ fragment float4 displayPipeLutFragment(PresentVertex in [[stage_in]],
     uint3 k = uint3(rint(clamp(v, 0.0f, 1.0f) * float(lut.get_width() - 1)));
     return float4(lut.read(uint2(k.r, 0)).r, lut.read(uint2(k.g, 0)).g, lut.read(uint2(k.b, 0)).b,
                   1.0f);
-}
-
-// The guest's scanout, read in place as `displayPipeColorScanoutFragment` reads it: each byte is
-// its channel's entry.
-fragment float4 displayPipeLutScanoutFragment(PresentVertex in [[stage_in]],
-                                              device const uchar4 *scanout [[buffer(4)]],
-                                              constant DisplayPipeScanout &at [[buffer(5)]],
-                                              texture2d<float, access::read> lut [[texture(1)]]) {
-    uint2 p = uint2(in.position.xy) - at.origin;
-    uchar4 bgra = scanout[at.first + p.y * at.stride + p.x];
-    return float4(lut.read(uint2(bgra.z, 0)).r, lut.read(uint2(bgra.y, 0)).g,
-                  lut.read(uint2(bgra.x, 0)).b, 1.0f);
 }
 
 // ---- The host's video encoder's input ----

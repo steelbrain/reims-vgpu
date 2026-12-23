@@ -327,9 +327,9 @@ frame unwinds, and the closure borrows its receiver and arguments and owns nothi
 ### 4.7 The library's shaders
 
 `crates/reims-vgpu-vulkan/src/gpu/shaders.metal` holds the library's own shaders, in Metal Shading
-Language: the display's present functions (`displayPresentVertex`, `displayPresentFragment`,
-`displayPresentFragmentWithGammaTableAndColorMatrix`) and the display pipe's colour stages
-(`displayPipeColor*`, `displayPipeLut*`). What each computes is written beside it in the source.
+Language: the display's present functions (`displayPresentVertex`, `displayPresentFragment`) and
+the display pipe's colour (`displayPipeColorFragment`, `displayPipeLutFragment`). What each
+computes is written beside it in the source.
 
 `cargo xtask metallibs` compiles it, and the Vulkan crate's other `.metal` sources, with
 Apple's tools on a Mac into `crates/reims-vgpu-vulkan/metallibs`, which a build copies
