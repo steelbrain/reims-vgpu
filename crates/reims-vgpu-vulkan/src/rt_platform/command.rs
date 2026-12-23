@@ -181,7 +181,7 @@ use std::sync::{Arc, OnceLock};
 
 use metal2vulkan_runtime as rt;
 
-use crate::core::collections::hasher::KeyBuild;
+use crate::core::collections::KeyBuild;
 use crate::core::platform::command::{
     CommandBuffer, CompletedHandler, CompletedInfo, EscapedCopies, PassMoved, PassWhole,
     ScheduledHandler, WorkNames, run_completed,

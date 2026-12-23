@@ -1481,15 +1481,13 @@ mod tests {
         assert_eq!(named, names);
     }
 
-    /// The display's present pipeline, on the GPU the test holds, is made in both of its steps
-    /// at its cache's miss (`core::display::pipeline`): the miss creates its main `VkPipeline`
-    /// (one for each form of the render pass object without the feedback loop:
-    /// [`pipelines_a_finish_makes`]), counted as one finished, so the display's first draw with
-    /// it waits for no make; a hit, and a finish of the pipeline it answered, make nothing
+    /// The display's present pipeline, on the GPU the test holds: its finish, which the display
+    /// asks for as it makes it, creates its main `VkPipeline` (one for each form of the render
+    /// pass object without the feedback loop: [`pipelines_a_finish_makes`]), counted as one
+    /// finished, so the display's first draw with it waits for no make; a second finish makes
+    /// nothing
     #[test]
-    fn the_display_s_pipeline_is_finished_at_its_make_on_vulkan() {
-        use crate::core::display::pipeline::DisplayPipelineCache;
-        use crate::core::platform::Handle as _;
+    fn the_display_s_pipeline_is_whole_once_finished_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let counters = device.rt().counters();
@@ -1498,15 +1496,25 @@ mod tests {
             let m = counters.metrics();
             (m.pipelines_created, m.finished_pipelines)
         };
-        let cache = DisplayPipelineCache::<RtPlatform>::new(device.clone_ref());
-        let cache = cache.expect("the display's functions");
+        let library = device.new_shader_library().expect("our shaders");
+        let library = library.expect("a library");
+        let function = |name: &str| {
+            let made = library.new_function(OnFault::Die, name);
+            made.expect("never a raise").expect("a function")
+        };
         let finish = pipelines_a_finish_makes(device.rt());
         let before = made();
-        let pipeline = cache.pipeline_for(80).expect("the display's pipeline");
-        assert_eq!(made(), (before.0 + finish, before.1 + 1));
-        let again = cache.pipeline_for(80).expect("the display's pipeline");
-        assert_eq!(pipeline.id(), again.id());
-        assert_eq!(pipeline.finish(), Ok(()));
-        assert_eq!(made(), (before.0 + finish, before.1 + 1));
+        let pipeline = device.new_render_pipeline_state(&RenderPipelineDesc {
+            label: None,
+            vertex: &function("displayPresentVertex"),
+            fragment: &function("displayPresentFragment"),
+            color0_pixel_format: 80,
+            resource_index: None,
+        });
+        let pipeline = pipeline.expect("a render state").expect("a render state");
+        for _ in 0..2 {
+            assert_eq!(pipeline.finish(), Ok(()));
+            assert_eq!(made(), (before.0 + finish, before.1 + 1));
+        }
     }
 }

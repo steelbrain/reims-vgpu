@@ -617,7 +617,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_SURFACE_HOLD_ROOM, RGFX_SURFACE_HOLD_WAITED, RgfxBufferOverSurfacePages, RgfxSurfacePages,
 };
 use reims_vgpu_video::core::device_memory::{MemoryIdentity, MemoryLife};
-use reims_vgpu_vulkan::core::collections::hasher::KeyBuild;
+use reims_vgpu_vulkan::core::collections::KeyBuild;
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::num::{ToU64 as _, ToUsize as _};
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder};

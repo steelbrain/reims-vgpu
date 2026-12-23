@@ -14,9 +14,9 @@ where core may use `unsafe` and which lints it denies.
     `reims-vgpu.display-present`).
     They are diagnostics: no host or guest reads them.
 - **Modules** are named by responsibility (`graphics/decode/cmdbuf.rs`,
-  `memory/mapping.rs`, `display/pipeline.rs`), never after `-init` or an
-  Objective-C class. One module style: `foo.rs` beside `foo/`
-  ([architecture.md](architecture.md), D44).
+  `memory/mapping.rs`), never after `-init` or an Objective-C class. One
+  module style: `foo.rs` beside `foo/` ([architecture.md](architecture.md),
+  D44).
 - **Code for one OS** goes in files of its own (the window crate's
   `native/macos/`, `native/linux/` and `native/windows.rs`, the Vulkan
   crate's `os/macos.rs`, `os/linux.rs` and `os/windows.rs`, the graphics

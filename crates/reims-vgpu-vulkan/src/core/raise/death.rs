@@ -85,8 +85,6 @@ pub enum DeathId {
     },
     /// Memory's (`crate::core::memory::DeathKind`).
     Memory(crate::core::memory::DeathKind),
-    /// A display's pipelines'.
-    Display(crate::core::display::DeathKind),
     /// A panic in a refusal scope, which the scope refuses as a death there
     /// ([`crate::core::raise::refusals`], "Panics"): no death site raises it.
     Panic,
@@ -136,11 +134,6 @@ impl DeathId {
                 line: 0,
             },
             DeathId::Memory(k) => k.site(),
-            DeathId::Display(k) => DeathSite {
-                kind: k.class(),
-                file: k.id(),
-                line: 0,
-            },
             // A panic outside every scope ends the process in the panic hook's `abort()` (6.5).
             DeathId::Panic => DeathSite {
                 kind: DeathKind::Abort,
@@ -167,7 +160,6 @@ impl fmt::Display for DeathId {
             DeathId::Test { kind, name } => write!(f, "test.{kind:?}.{name}"),
             DeathId::HostRaised { call } => write!(f, "the host raised out of {call}"),
             DeathId::Memory(k) => k.fmt(f),
-            DeathId::Display(k) => write!(f, "{k}"),
             DeathId::Panic => f.write_str("a panic"),
         }
     }
@@ -285,10 +277,10 @@ mod tests {
             message(&raised, Some("the reason")),
             "reims-vgpu: fatal: uncaught raise platform.raised at setPurgeableState:: the reason"
         );
-        let area = DeathId::from(crate::core::display::DeathKind::NoLibrary);
+        let area = DeathId::from(crate::core::memory::DeathKind::MappingLengthUnaligned);
         assert_eq!(
             message(&area, None),
-            "reims-vgpu: fatal: display.pipeline.no_library"
+            "reims-vgpu: fatal: memory.map.mapping_length_unaligned"
         );
     }
 }

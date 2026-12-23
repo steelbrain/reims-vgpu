@@ -39,19 +39,16 @@
 
 use std::sync::Arc;
 
-use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::resource::Texture as _;
 use reims_vgpu_vulkan::core::platform::types::{
     MtlOrigin, MtlRegion, MtlScissorRect, MtlSize, MtlViewport,
 };
-use reims_vgpu_vulkan::core::platform::values::{
-    ColorAttachmentDesc, FullRenderPipelineDesc, TextureDesc,
-};
+use reims_vgpu_vulkan::core::platform::values::TextureDesc;
 use reims_vgpu_vulkan::core::platform::{Handle as _, HostRange, Platform};
 use reims_vgpu_vulkan::rt_platform::fault::Role;
 use reims_vgpu_window::{DrawnCursor, DrawnOverlay, Glyph, PixelRect};
 
-use super::Converter;
+use super::{Converter, Drawn};
 use crate::entry::no_catch;
 use crate::graphics::fault_walk::{HostObject, name_role};
 use crate::platform::ApiPlatform;
@@ -65,22 +62,16 @@ const VIEWPORT_DIMENSION: f64 = 4096.0;
 const GLYPH_FORMAT: u64 = 70;
 /// `MTLTextureUsageShaderRead`.
 const GLYPH_USAGE: u64 = 1;
-/// The cursor's pipelines' label.
-pub(super) const CURSOR_PIPELINE_LABEL: &str = "reims-vgpu.display-cursor";
-/// The overlay's pipelines' label.
-pub(super) const OVERLAY_PIPELINE_LABEL: &str = "reims-vgpu.display-overlay";
 
 /// What a sink keeps to draw the guest's cursor, or the window's overlay, from one frame to the
 /// next.
 pub(super) struct CursorPass<P: Platform> {
-    /// Its pipelines' label.
-    label: &'static str,
+    /// Which it draws, and so its pipeline.
+    drawn: Drawn,
     /// What it draws, for its refusals' lines.
     draws: &'static str,
     /// Its glyph's texture's name on a lost device's lines (`fault_walk::name_role`).
     role: Role,
-    /// The blending pipelines made so far, by the drawable's pixel format.
-    pipelines: Vec<(u64, P::RenderPipeline)>,
     /// The glyph last drawn, and its texture.
     glyph: Option<(Arc<Glyph>, P::Texture)>,
 }
@@ -88,22 +79,21 @@ pub(super) struct CursorPass<P: Platform> {
 impl<P: Platform> CursorPass<P> {
     /// The guest's cursor's pass.
     pub(super) fn cursor() -> Self {
-        CursorPass::new(CURSOR_PIPELINE_LABEL, "guest cursor", Role::CursorGlyph)
+        CursorPass::new(Drawn::Cursor, "guest cursor", Role::CursorGlyph)
     }
 
     /// The window's overlay's pass.
     pub(super) fn overlay() -> Self {
-        CursorPass::new(OVERLAY_PIPELINE_LABEL, "overlay", Role::OverlayImage)
+        CursorPass::new(Drawn::Overlay, "overlay", Role::OverlayImage)
     }
 
-    /// A pass whose pipelines are labelled `label`, drawing what `draws` names, its glyph's
-    /// texture named `role` on a lost device's lines.
-    fn new(label: &'static str, draws: &'static str, role: Role) -> Self {
+    /// A pass that draws `drawn`, which `draws` names, its glyph's texture named `role` on a lost
+    /// device's lines.
+    fn new(drawn: Drawn, draws: &'static str, role: Role) -> Self {
         CursorPass {
-            label,
+            drawn,
             draws,
             role,
-            pipelines: Vec::new(),
             glyph: None,
         }
     }
@@ -124,10 +114,10 @@ pub(super) struct Prepared<P: Platform> {
 
 impl<P: ApiPlatform> CursorPass<P> {
     /// What drawing `glyph` over the frame drawn into `target` binds, at `placed` (its viewport
-    /// and scissor: [`placement`], [`overlay_placement`]), with `converter`'s functions on
-    /// `device` of `platform`: the pipeline for the target's format, made the first time, and the
-    /// glyph's texture, made again only for a new glyph. `None` where the platform refuses the
-    /// pipeline or the texture (logged).
+    /// and scissor: [`placement`], [`overlay_placement`]), on `device` of `platform`: `converter`'s
+    /// pipeline for the target's format, made the first time, and the glyph's texture, made again
+    /// only for a new glyph. `None` where the platform refuses the pipeline or the texture
+    /// (logged).
     pub(super) fn prepare(
         &mut self,
         platform: &Arc<P>,
@@ -138,27 +128,8 @@ impl<P: ApiPlatform> CursorPass<P> {
         glyph: &Arc<Glyph>,
     ) -> Option<Prepared<P>> {
         let (viewport, scissor) = placed;
-        let format = target.pixel_format();
-        let pipeline = match self.pipelines.iter().find(|(f, _)| *f == format) {
-            Some((_, pipeline)) => pipeline.clone_ref(),
-            None => {
-                let made = device
-                    .new_render_pipeline_state_full(&FullRenderPipelineDesc {
-                        label: Some(self.label),
-                        colors: vec![(0, over(format))],
-                        ..FullRenderPipelineDesc::new(
-                            &converter.pipelines.vertex_function,
-                            Some(&converter.pipelines.fragment_function),
-                        )
-                    })
-                    .ok()
-                    .flatten();
-                let Some(pipeline) = made else {
-                    return refused(self.draws, "a pipeline for the drawable's format");
-                };
-                self.pipelines.push((format, pipeline.clone_ref()));
-                pipeline
-            }
+        let Some(pipeline) = converter.pipeline(device, self.drawn, target.pixel_format()) else {
+            return refused(self.draws, "a pipeline for the drawable's format");
         };
         let texture = match &self.glyph {
             Some((drawn, texture)) if Arc::ptr_eq(drawn, glyph) => texture.clone_ref(),
@@ -189,21 +160,6 @@ fn refused<T>(draws: &str, what: &str) -> Option<T> {
         "the window draws no {draws}: the platform refused {what}"
     );
     None
-}
-
-/// A colour attachment of `pixel_format` that blends each fragment, its colour premultiplied,
-/// over the target by its alpha: both source factors `one` (1), both destination factors
-/// `oneMinusSourceAlpha` (5).
-fn over(pixel_format: u64) -> ColorAttachmentDesc {
-    ColorAttachmentDesc {
-        pixel_format,
-        blending_enabled: true,
-        source_rgb_blend_factor: 1,
-        destination_rgb_blend_factor: 5,
-        source_alpha_blend_factor: 1,
-        destination_alpha_blend_factor: 5,
-        ..ColorAttachmentDesc::default()
-    }
 }
 
 /// Where `cursor` draws over `region` of a target of `size` pixels: the viewport, the glyph's

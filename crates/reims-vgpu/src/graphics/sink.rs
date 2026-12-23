@@ -14,16 +14,16 @@
 //! most short of it, the screen's size, drawn the same way and cut at the drawable's edge where
 //! the layout says so ([`ImagePlace::cut`], `geometry::offered_mode_filling`); or a smaller mode
 //! of its ratio, or on a screen above 1x a larger one, a HiDPI mode's backing
-//! (`reims-vgpu-graphics`' `display::offered_modes`), which the layout scales to fill the
-//! drawable, the window keeping its size. One rule draws what the display shows, the scanout or a presented surface: a draw of the display's present shaders
-//! (core's [`DisplayPipelineCache`]), which sample it over the whole image's place (the layout's
-//! region), filtering linearly, so it fills the region whatever its size: its own, a smaller
-//! mode, a larger one, and the guest's last mode while the window is resized and the guest not
-//! yet following. At its own size each drawable pixel samples one texel at its centre, so the
-//! drawable takes the texel's bytes. The scanout's draw samples a texture over the scanout's
-//! pixels in its import (below), made at its first draw and kept with the import; where the
-//! platform refuses it the draw is `None`, counted as the display's refused view is ("The
-//! display's view").
+//! (`reims-vgpu-graphics`' `display::offered_modes`), which the layout scales to fill the drawable,
+//! the window keeping its size. One rule draws what the display shows, the scanout or a presented
+//! surface: a draw of the display's present shaders ([`Drawn::Frame`]), which sample it over the
+//! whole image's place (the layout's region), filtering linearly, so it fills the region whatever
+//! its size: its own, a smaller mode, a larger one, and the guest's last mode while the window is
+//! resized and the guest not yet following. At its own size each drawable pixel samples one texel
+//! at its centre, so the drawable takes the texel's bytes. The scanout's draw samples a texture
+//! over the scanout's pixels in its import (below), made at its first draw and kept with the
+//! import; where the platform refuses it the draw is `None`, counted as the display's refused view
+//! is ("The display's view").
 //!
 //! **A presented surface.** While the display pipe shows an IOSurface (`PRESENT_SURFACE`), the
 //! draw puts the texture the decoder made over it into the drawable instead, on the GPU, by the
@@ -130,8 +130,8 @@
 //! its lost `VkDevice` made again, `device-recovered`), the textures, pipelines and pooled
 //! buffers made before it do not carry the draws' work on: the runtime refuses them on the new
 //! device, or reads a `Private` one's contents as zero. So a draw that finds the device's count
-//! of recoveries changed since the draws made what they keep lets go of it all (the converter, the
-//! colour's functions, pipelines, buffers and table, and the ramps), and makes each again as it
+//! of recoveries changed since the draws made what they keep lets go of it all (the converter, its
+//! pipelines, the colour's buffers and table, and the ramps), and makes each again as it
 //! needs it ([`ScanoutDraw::forget_if_recovered`]): the window shows the guest's frames through
 //! the display's colour as before the recovery, where the kept objects would otherwise refuse
 //! every draw, or draw the colour's table from a zero ramp.
@@ -146,8 +146,8 @@
 //! answered at the next refresh, as for a draw that shows nothing, and the next draw is tried as
 //! any is. The first refusal is logged at WARN, later ones at debug.
 //!
-//! **A refused make.** What a draw makes once and keeps (the converter's buffers, the colour's
-//! functions, the scanout's import) the platform may refuse for want of
+//! **A refused make.** What a draw makes once and keeps (the converter's
+//! functions and buffers, the scanout's import) the platform may refuse for want of
 //! memory, which comes back as something is let go of. The refusal is kept for [`ASK_AGAIN`], so
 //! a window that draws at every refresh does not ask at each, and the first draw after it asks
 //! again: the window shows the guest's frames from then on.
@@ -224,7 +224,6 @@ use reims_vgpu_vulkan::os::OsVm;
 use reims_vgpu_vulkan::swapchain::Frame;
 use reims_vgpu_window::{DrawnCursor, DrawnOverlay, ImagePlace, PixelRect};
 
-use reims_vgpu_vulkan::core::display::pipeline::DisplayPipelineCache;
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::platform::types::{MtlScissorRect, MtlViewport};
 
@@ -238,8 +237,10 @@ use crate::platform::{ApiPlatform, ViewImports};
 use reims_vgpu_graphics::wire::{
     RGFX_COLOR_MATRIX, RGFX_COLOR_PLANE_GAMMA, RGFX_COLOR_POST_GAMMA, RGFX_COLOR_PRE_GAMMA,
 };
-use reims_vgpu_vulkan::core::platform::resource::Library as _;
-use reims_vgpu_vulkan::core::platform::values::RenderPipelineDesc;
+use reims_vgpu_vulkan::core::platform::resource::{Library as _, RenderPipeline as _};
+use reims_vgpu_vulkan::core::platform::values::{
+    ColorAttachmentDesc, FullRenderPipelineDesc, RenderPipelineDesc,
+};
 use reims_vgpu_vulkan::rt_platform::fault::Role;
 
 mod cursor;
@@ -315,26 +316,20 @@ pub(crate) struct ScanoutDraw<P: Platform> {
     ///
     /// [`GpuDevice::recoveries`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::recoveries
     made_at: AtomicU64,
-    /// The present shaders' pipelines and the strip's two buffers, made at the first draw that
-    /// samples what the display shows.
+    /// The display's functions and pipelines and the strip's two buffers, made at the first draw
+    /// that samples what the display shows.
     converter: Kept<Converter<P>>,
-    /// The colour's fragment functions ([`COLOR_FRAGMENTS`]), made at the first draw through a
-    /// colour.
-    color_functions: Kept<[P::Function; 2]>,
-    /// The colour's pipelines, by whether they draw through its table and the drawable's pixel
-    /// format.
-    color_pipelines: Mutex<Vec<((bool, u64), P::RenderPipeline)>>,
     /// The colour's buffers, made for the colour of that count of changes.
     color_buffers: Mutex<Option<(u64, ColorBuffers<P>)>>,
     /// The colour's table last drawn (the module doc).
     color_table: Mutex<Option<ColorTable<P>>>,
     /// The ramps the tables are drawn from, by pixel format, made at their first use.
     ramps: Mutex<Vec<(u64, P::Texture)>>,
-    /// What draws the guest's cursor where the window draws it (`cursor`): its pipelines and its
-    /// glyph's texture, made at their first use.
+    /// What draws the guest's cursor where the window draws it (`cursor`): its glyph's
+    /// texture, made at its first use.
     cursor: Mutex<CursorPass<P>>,
-    /// What draws the window's overlay (the module doc): its pipelines and its image's texture,
-    /// made at their first use.
+    /// What draws the window's overlay (the module doc): its image's texture, made at its first
+    /// use.
     overlay: Mutex<CursorPass<P>>,
     /// For the tests: every colour takes the pass, with no table.
     #[cfg(test)]
@@ -547,9 +542,6 @@ impl<P: Platform> ColorBuffers<P> {
     }
 }
 
-/// The colour's fragment functions: the pass's, then its twin that looks the colour up in its
-/// table.
-const COLOR_FRAGMENTS: [&str; 2] = ["displayPipeColorFragment", "displayPipeLutFragment"];
 /// The drawables' pixel formats a colour's table is drawn in: `MTLPixelFormatRGBA8Unorm` and
 /// `MTLPixelFormatBGRA8Unorm`, whose bytes a draw reads back as it wrote them.
 const TABLE_DRAWABLES: [u64; 2] = [70, 80];
@@ -579,8 +571,6 @@ fn table_values(format: u64) -> Option<(u64, RampPixel)> {
         _ => None,
     }
 }
-/// The colour pipelines' label.
-const COLOR_LABEL: &str = "reims-vgpu.display-pipe-color";
 
 /// The region's pages under a scanout, imported (the module doc).
 pub(crate) struct ScanoutImport<P: Platform> {
@@ -605,15 +595,110 @@ const SCANOUT_TEXTURE_USAGE: u64 = 0x1;
 /// `MTLResourceStorageModeShared`, the CPU's pages.
 const IMPORT_OPTIONS: u64 = 0;
 
-/// What draws the scanout or a presented surface into the drawable: core's display pipelines
-/// and the full-viewport strip they draw (positions at vertex buffer 0, texture coordinates at 1).
+/// What a pass of the display draws, and so the pipeline it takes ([`Converter::pipeline`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Drawn {
+    /// What the display shows, through no colour.
+    Frame,
+    /// What it shows, through the display pipe's colour.
+    Color,
+    /// What it shows, through the colour's table.
+    Table,
+    /// The guest's cursor, over the frame.
+    Cursor,
+    /// The window's overlay, over that.
+    Overlay,
+}
+
+impl Drawn {
+    /// Its pipelines' label.
+    fn label(self) -> &'static str {
+        match self {
+            Drawn::Frame => "reims-vgpu.display-present",
+            Drawn::Color | Drawn::Table => "reims-vgpu.display-pipe-color",
+            Drawn::Cursor => "reims-vgpu.display-cursor",
+            Drawn::Overlay => "reims-vgpu.display-overlay",
+        }
+    }
+}
+
+/// The display's functions in the platform's shader library: the vertex function every pipeline
+/// of the display takes, and its fragment functions, a frame's (and the cursor's and the
+/// overlay's), the colour's and its table's.
+const VERTEX: &str = "displayPresentVertex";
+const FRAGMENTS: [&str; 3] = [
+    "displayPresentFragment",
+    "displayPipeColorFragment",
+    "displayPipeLutFragment",
+];
+
+/// What the display's passes draw with: the pipelines, and the full-viewport strip they draw
+/// (positions at vertex buffer 0, texture coordinates at 1).
 struct Converter<P: Platform> {
-    /// The display's present pipelines, by the drawable's format.
-    pipelines: DisplayPipelineCache<P>,
+    /// [`VERTEX`].
+    vertex: P::Function,
+    /// [`FRAGMENTS`].
+    fragments: [P::Function; 3],
+    /// The pipelines made so far, by what they draw and the drawable's pixel format.
+    pipelines: Mutex<Vec<((Drawn, u64), P::RenderPipeline)>>,
     /// The strip's positions, float4 × 4.
     positions: P::Buffer,
     /// Its texture coordinates, float2 × 4, the surface's top row at the top.
     coordinates: P::Buffer,
+}
+
+impl<P: Platform> Converter<P> {
+    /// The pipeline on `device` that draws `drawn` into a drawable of `format`, made and kept at
+    /// its first use, in both of its steps, its creation and its finish
+    /// ([`finish`](reims_vgpu_vulkan::core::platform::resource::RenderPipeline::finish)), so the
+    /// draw that asked makes nothing more. `None`, nothing kept, where the platform refuses either.
+    fn pipeline(&self, device: &P::Device, drawn: Drawn, format: u64) -> Option<P::RenderPipeline> {
+        let mut pipelines = self.pipelines.lock();
+        if let Some((_, pipeline)) = pipelines.iter().find(|(key, _)| *key == (drawn, format)) {
+            return Some(pipeline.clone_ref());
+        }
+        let label = Some(drawn.label());
+        let [frame, color, table] = &self.fragments;
+        let plain = |fragment| {
+            device.new_render_pipeline_state(&RenderPipelineDesc {
+                label,
+                vertex: &self.vertex,
+                fragment,
+                color0_pixel_format: format,
+                resource_index: None,
+            })
+        };
+        let made = match drawn {
+            Drawn::Frame => plain(frame),
+            Drawn::Color => plain(color),
+            Drawn::Table => plain(table),
+            Drawn::Cursor | Drawn::Overlay => {
+                device.new_render_pipeline_state_full(&FullRenderPipelineDesc {
+                    label,
+                    colors: vec![(0, over(format))],
+                    ..FullRenderPipelineDesc::new(&self.vertex, Some(frame))
+                })
+            }
+        };
+        let made = made.ok().flatten().filter(|p| p.finish().is_ok())?;
+        pipelines.push(((drawn, format), made.clone_ref()));
+        Some(made)
+    }
+}
+
+/// A colour attachment of `pixel_format` that blends each fragment, its colour premultiplied,
+/// over the target by its alpha: both source factors `one` (1), both destination factors
+/// `oneMinusSourceAlpha` (5).
+fn over(pixel_format: u64) -> ColorAttachmentDesc {
+    ColorAttachmentDesc {
+        pixel_format,
+        blending_enabled: true,
+        source_rgb_blend_factor: 1,
+        destination_rgb_blend_factor: 5,
+        source_alpha_blend_factor: 1,
+        destination_alpha_blend_factor: 5,
+        ..ColorAttachmentDesc::default()
+    }
 }
 
 /// What a display's pass draws ([`ScanoutDraw::strip_pass`]): the converter's strip, by a
@@ -625,7 +710,7 @@ struct Strip<'a, P: Platform> {
     binds: Vec<RenderCmd<'a, P>>,
 }
 
-/// The strip's positions and texture coordinates, as core's display draws them.
+/// The strip's positions and texture coordinates.
 const STRIP_POSITIONS: [f32; 16] = [
     -1.0, -1.0, 0.0, 1.0, -1.0, 1.0, 0.0, 1.0, 1.0, -1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0,
 ];
@@ -830,8 +915,6 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             presented: Arc::clone(presented),
             made_at,
             converter: Kept::new(),
-            color_functions: Kept::new(),
-            color_pipelines: Mutex::default(),
             color_buffers: Mutex::default(),
             color_table: Mutex::new(None),
             ramps: Mutex::default(),
@@ -848,10 +931,9 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         self.tables_off.store(true, Ordering::Relaxed);
     }
 
-    /// Lets go of the objects the draws made and keep (the converter, the colour's functions,
-    /// pipelines, buffers and table, the ramps, the texture over the scanout's import, and the
-    /// cursor's and the overlay's pipelines and textures)
-    /// where the device recovered since they were made ([`GpuDevice::recoveries`], the module
+    /// Lets go of the objects the draws made and keep (the converter, its pipelines, the
+    /// colour's buffers and table, the ramps, the texture over the scanout's import, and the
+    /// cursor's and the overlay's textures) where the device recovered since they were made ([`GpuDevice::recoveries`], the module
     /// doc, "A recovered device"): the next draw that needs one makes it again on the device's
     /// new GPU device. The scanout's import is a no-copy buffer over the region's pages, which a
     /// recovery carries.
@@ -868,8 +950,6 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
              ramps, cursor and overlay again"
         );
         self.converter.forget();
-        self.color_functions.forget();
-        self.color_pipelines.lock().clear();
         *self.color_buffers.lock() = None;
         *self.color_table.lock() = None;
         self.ramps.lock().clear();
@@ -1402,9 +1482,8 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     }
 
     /// A debug line where the draw of what the display shows takes another `route` than the last,
-    /// or draws a `frame` of another size, or into a `place` of another size: a pass that samples
-    /// the frame, or the colour's twin (the module doc, "Sizes"). The window's draws and the host's
-    /// reads of the display each name theirs.
+    /// or draws a `frame` of another size, or into a `place` of another size (the module doc,
+    /// "Sizes"). The window's draws and the host's reads of the display each name theirs.
     fn note_route(&self, route: &'static str, frame: (u64, u64), place: PixelRect) {
         let now = Some((route, frame, (place.width, place.height)));
         let mut last = self.route.lock();
@@ -1518,7 +1597,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             let converter = self.converter()?;
             let strip = Strip {
                 converter: &converter,
-                pipeline: &converter.pipelines.pipeline_for(texture.pixel_format())?,
+                pipeline: &converter.pipeline(&self.device, Drawn::Frame, texture.pixel_format())?,
                 binds: vec![RenderCmd::SetFragmentTexture {
                     texture: Some(surface),
                     index: 0,
@@ -1539,43 +1618,6 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             recorded,
         )?;
         Some(command_buffer)
-    }
-
-    /// The colour's pipeline into a drawable of `format`, through its table where `tabled`, made
-    /// and kept at its first use; `None` where the platform's library holds not the colour's
-    /// functions, or refuses the pipeline.
-    fn color_pipeline(
-        &self,
-        converter: &Converter<P>,
-        tabled: bool,
-        format: u64,
-    ) -> Option<P::RenderPipeline> {
-        let functions = self.color_functions.get_or_make(
-            || self.now(),
-            || {
-                let library = self.device.new_shader_library().ok().flatten()?;
-                let function = |name| no_catch(library.new_function(OnFault::Die, name));
-                let [pass, table] = COLOR_FRAGMENTS;
-                Some([function(pass)?, function(table)?])
-            },
-        )?;
-        let mut pipelines = self.color_pipelines.lock();
-        if let Some((_, pipeline)) = pipelines.iter().find(|(key, _)| *key == (tabled, format)) {
-            return Some(pipeline.clone_ref());
-        }
-        let made = self
-            .device
-            .new_render_pipeline_state(&RenderPipelineDesc {
-                label: Some(COLOR_LABEL),
-                vertex: &converter.pipelines.vertex_function,
-                fragment: &functions[usize::from(tabled)],
-                color0_pixel_format: format,
-                resource_index: None,
-            })
-            .ok()
-            .flatten()?;
-        pipelines.push(((tabled, format), made.clone_ref()));
-        Some(made)
     }
 
     /// The colour's buffers for `color`, the colour of `changes` changes, made again where the
@@ -1820,8 +1862,11 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         recorded: &mut Encoded,
     ) -> Option<()> {
         let converter = self.converter()?;
-        let format = texture.pixel_format();
-        let pipeline = self.color_pipeline(&converter, table.is_some(), format)?;
+        let drawn = match table {
+            None => Drawn::Color,
+            Some(_) => Drawn::Table,
+        };
+        let pipeline = converter.pipeline(&self.device, drawn, texture.pixel_format())?;
         let buffers = match table {
             None => Some(self.color_buffers(color.0, &color.1)?),
             Some(_) => None,
@@ -1920,12 +1965,14 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     }
 
     /// The converter, made at its first use; `None` where the platform refuses its library, a
-    /// pipeline or a buffer.
+    /// function or a buffer.
     fn converter(&self) -> Option<Arc<Converter<P>>> {
         self.converter.get_or_make(
             || self.now(),
             || {
-                let pipelines = DisplayPipelineCache::new(self.device.clone_ref())?;
+                let library = self.device.new_shader_library().ok().flatten()?;
+                let function = |name| no_catch(library.new_function(OnFault::Die, name));
+                let [frame, color, table] = FRAGMENTS;
                 let buffer = |floats: &[f32]| {
                     let bytes: Vec<u8> = floats.iter().flat_map(|f| f.to_le_bytes()).collect();
                     self.buffer_of(&bytes)
@@ -1933,7 +1980,9 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 Some(Converter {
                     positions: buffer(&STRIP_POSITIONS)?,
                     coordinates: buffer(&STRIP_COORDINATES)?,
-                    pipelines,
+                    vertex: function(VERTEX)?,
+                    fragments: [function(frame)?, function(color)?, function(table)?],
+                    pipelines: Mutex::default(),
                 })
             },
         )
@@ -3210,8 +3259,18 @@ mod tests {
         draw.without_tables();
         let log = platform.call_log();
 
+        // The first draw names the display's functions.
         let mark = log.mark();
         let _ = draw.encode(&drawable, WHOLE, None, None).unwrap();
+        let named: Vec<_> = (log.since(mark).iter())
+            .filter(|c| c.sel == NAMED)
+            .map(|c| c.args[0].clone())
+            .collect();
+        let [frame, color, table] = FRAGMENTS;
+        assert_eq!(
+            named,
+            [VERTEX, frame, color, table].map(|f| Arg::Str(f.to_owned()))
+        );
         assert_eq!(count_since(&platform, mark, BLIT), 0);
         assert_eq!(count_since(&platform, mark, DRAW), 1);
         let read = scanout_read(&draw);
@@ -3221,13 +3280,7 @@ mod tests {
         set_color(&presented, 1, [None, None, None, Some(Arc::clone(&post))]);
         let mark = log.mark();
         let _ = draw.encode(&drawable, WHOLE, None, None).unwrap();
-        let calls = log.since(mark);
-        let named: Vec<_> = calls
-            .iter()
-            .filter(|c| c.sel == NAMED)
-            .map(|c| c.args[0].clone())
-            .collect();
-        assert_eq!(named, COLOR_FRAGMENTS.map(|f| Arg::Str(f.to_owned())));
+        assert_eq!(count_since(&platform, mark, NEW_PIPELINE), 1);
         assert_eq!(count_since(&platform, mark, BLIT), 0);
         assert_eq!(count_since(&platform, mark, NEW_TEXTURE), 0);
         assert_eq!(count_since(&platform, mark, NEW_OVER_BUFFER), 0);
@@ -4449,6 +4502,31 @@ mod tests {
         platform.virtual_clock().advance(Duration::from_millis(1));
         assert_eq!(drawn(&platform), (true, 2), "both made");
         assert_eq!(drawn(&platform), (true, 0), "and kept");
+    }
+
+    /// A pipeline is made and finished once, by the first draw that takes it, on its thread. One
+    /// the platform refuses, at its creation or at its finish, is not kept: that draw answers
+    /// nothing, and the next makes it and draws
+    #[test]
+    fn a_refused_pipeline_is_made_again_at_the_next_draw() {
+        use reims_vgpu_vulkan::core::testkit::Step;
+        use reims_vgpu_vulkan::core::testkit::impls::resource::FINISH;
+        for (at, finished) in [(NEW_PIPELINE, 1), (FINISH, 2)] {
+            let (platform, draw, _presented, drawable) = rig();
+            let drawn = || {
+                let mark = platform.call_log().mark();
+                let drawn = draw.encode(&drawable, WHOLE, None, None).is_some();
+                (drawn, count_since(&platform, mark, NEW_PIPELINE))
+            };
+            platform.script().push(at, Step::Error(Default::default()));
+            assert_eq!(drawn(), (false, 1), "{at}: refused");
+            assert_eq!(drawn(), (true, 1), "{at}: made");
+            assert_eq!(drawn(), (true, 0), "{at}: and kept");
+            let finishes = platform.world().finished();
+            assert_eq!(finishes.len(), finished, "{at}: {finishes:?}");
+            let here = std::thread::current().name().map(str::to_owned);
+            assert!(finishes.iter().all(|f| f.thread == here), "{finishes:?}");
+        }
     }
 
     /// A scanout whose pages the platform refuses to import is asked for again by the first draw a

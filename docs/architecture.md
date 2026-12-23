@@ -218,13 +218,12 @@ keeps, each naming its test.
 | `logging` | the library's `log` logger: silent by default, stderr with `REIMS_VGPU_LOG` (14) |
 | `trace` | the Vulkan platform's timeline of the device's work, with `REIMS_VGPU_TRACE` |
 | `num` | integer operations std has no single spelling for (17.4) |
-| `collections` | the containers, named by the order they give (8) |
+| `collections` | the fixed hasher of the maps keyed by the guest's IDs (8) |
 | `rt` | `SerialQueue`, `BlockEnv`, `Pool`, `Held` and `Hold`, named threads (7) |
 | `sync` | `parking_lot` re-exports, `WriterPrefRwLock` (7) |
 | `platform`, `platform/*` | the `Platform` trait, handle traits, the command enums, descriptor values, device caps, `HostRange`, the OS services (4) |
 | `host` | the host's opaque values |
 | `memory` | the guest's RAM as the host maps it (`MemoryMap`), mappings of it, and its descriptor reads |
-| `display` | the display's present pipelines, by pixel format (`DisplayPipelineCache`) |
 | `testkit` | (tests only) the fake platform, harnesses and models (13.2) |
 
 `pub(crate)` is the default; stateful types have no `pub` fields except where a sibling area
@@ -553,10 +552,9 @@ or `SystemTime::now` outside the clock (`clippy.toml` disallows them).
 
 ## 8. Containers
 
-`collections/`, over std's containers, each named by the order it gives. `LookupMap<K, V>` holds
-what is only looked up (the display's pipeline cache): it has no iteration API, and a fixed hasher,
-so its drop order is the same in every run. Drain APIs return values, so callers choose their drop
-points inside or outside their locks.
+The maps the decoder keys by the guest's IDs are std's with a fixed hasher (`collections`'
+`KeyBuild`), so their order, and what a drop of one releases first, is the same in every run. Drain
+APIs return values, so callers choose their drop points inside or outside their locks.
 
 ---
 
