@@ -604,7 +604,7 @@
 use std::any::Any;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, VecDeque};
-use std::ops::{Deref, DerefMut, Range};
+use std::ops::{ControlFlow, Deref, DerefMut, Range};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -637,6 +637,7 @@ use reims_vgpu_vulkan::core::sync::{
 use reims_vgpu_vulkan::first_time;
 use reims_vgpu_vulkan::rt_platform::RestoreFence;
 
+use super::age_timer::{AgeStop, AgeTimer};
 use super::cmdbuf::OnQueue;
 use super::refusing;
 use super::surface_pages::{PagesOf, PagesRefusal, SurfaceView, Unmade, buffer_over};
@@ -2101,125 +2102,9 @@ struct BudgetSource {
 const SHAPE_AGE_THREAD: &str = "reims-vgpu.graphics-shape-age";
 
 /// How much later than its shape's age a deadline the timer sets as a shape comes to wait is
-/// ([`AgeTimer::idle`]): the shapes' clock, which the age is of, steps a tick past the platform's
+/// ([`Caches::start_age_timer`]): the shapes' clock, which the age is of, steps a tick past the platform's
 /// at each use where the platform's has not moved ([`tick`]).
 pub(super) const AGE_SLACK: u64 = 1_000_000;
-
-/// The age rule's timer, in the per-shape form (`shapes`' module doc, "The bound"): a thread of
-/// its own runs the rule's pass once the least recently used shape that waits for the rule, an
-/// unreferenced one that is not dirty, has aged ([`SurfaceCaches::age_on_timer`]), so a guest
-/// that uses no surface still gives back the shapes no texture references. While no shape waits
-/// it waits with no deadline; the first shape to come to wait tells it ([`shapes::Idle`]), and
-/// its deadline is a period on ([`Self::idle`]), no earlier than that shape's age; each pass
-/// sets the next, the age of the oldest shape left waiting. So it wakes once at each such age,
-/// and never while no shape waits. Before its pass it reads the caches' budget again where that is
-/// due ([`Caches::read_cache_budget_again`]): the budget trims the shapes that wait and no other,
-/// so it is read while there is any. A shape that comes to wait while a deadline is set leaves it,
-/// as that shape ages no earlier than the shapes already waiting unless it went unused while a
-/// texture referenced it: it then goes at the next pass, a period late at most. Times are the
-/// platform's monotonic clock's, in nanoseconds.
-struct AgeTimer {
-    state: Mutex<AgeState>,
-    /// `state`'s deadline is set: a shape that comes to wait leaves it ([`Self::idle`]).
-    armed: AtomicBool,
-    moved: Condvar,
-    /// The platform's clock, for a deadline set as a shape comes to wait.
-    now: Now,
-    /// The passes the timer ran ([`SurfaceCaches::age_on_timer`]).
-    passes: AtomicU64,
-}
-
-/// [`AgeTimer`]'s state.
-struct AgeState {
-    /// When the next pass runs, where a shape waits for one.
-    due: Option<u64>,
-    /// The caches went ([`AgeStop`]): the timer's thread ends.
-    stopped: bool,
-}
-
-/// Stops the age rule's timer as the caches go ([`Caches::start_age_timer`]): its thread ends
-/// at its next look, which this wakes it for.
-struct AgeStop(Arc<AgeTimer>);
-
-impl Drop for AgeStop {
-    fn drop(&mut self) {
-        self.0.state.lock().stopped = true;
-        self.0.moved.notify_all();
-    }
-}
-
-impl AgeTimer {
-    fn new(now: Now) -> AgeTimer {
-        AgeTimer {
-            state: Mutex::new(AgeState {
-                due: None,
-                stopped: false,
-            }),
-            armed: AtomicBool::new(false),
-            moved: Condvar::new(),
-            now,
-            passes: AtomicU64::new(0),
-        }
-    }
-
-    /// A shape came to wait for the age rule ([`shapes::Idle`]): where no deadline is set, one a
-    /// period on, with [`AGE_SLACK`], by when that shape has aged if nothing used it, its thread
-    /// told. Called with any lock held, the caches' among them: it takes the timer's alone.
-    fn idle(&self) {
-        if self.armed.load(Ordering::Acquire) {
-            return;
-        }
-        let at = (self.now)().as_nanos();
-        let mut state = self.state.lock();
-        if state.due.is_some() || state.stopped {
-            return;
-        }
-        state.due = Some(at.saturating_add(AGE_PERIOD).saturating_add(AGE_SLACK));
-        self.armed.store(true, Ordering::Release);
-        drop(state);
-        self.moved.notify_all();
-    }
-
-    /// The timer's thread: waits for each deadline on `platform`'s clock and runs the rule's pass
-    /// on `caches` then, while they live, its next deadline the one the pass gives; ends once
-    /// they went ([`AgeStop`]).
-    fn run<P: Platform>(&self, caches: &Weak<Caches<P>>, platform: &P) {
-        use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, Deadline};
-        let clock = platform.clock();
-        let mut state = self.state.lock();
-        loop {
-            if state.stopped {
-                return;
-            }
-            let Some(due) = state.due else {
-                clock.wait(&self.moved, &mut state);
-                continue;
-            };
-            if clock.now_mono().as_nanos() < due {
-                let deadline = Deadline::Mono(MonoTime::from_nanos(due));
-                let _ = clock.wait_until(&self.moved, &mut state, deadline);
-                continue;
-            }
-            state.due = None;
-            self.armed.store(false, Ordering::Release);
-            let next = MutexGuard::unlocked(&mut state, || {
-                crate::entry::run(|| {
-                    let caches = caches.upgrade()?;
-                    self.passes.fetch_add(1, Ordering::Relaxed);
-                    caches.read_cache_budget_again();
-                    let next = caches.lock().age_on_timer();
-                    drop(caches);
-                    next
-                })
-            });
-            if let Some(next) = next {
-                let at = state.due.map_or(next, |due| due.min(next));
-                state.due = Some(at);
-                self.armed.store(true, Ordering::Release);
-            }
-        }
-    }
-}
 
 /// The longest a release waits for its turn ([`ReleasePace`]), from its ask: past it, its copy is
 /// made at once, beside any other. The kext waits for a release's answer with no deadline, at a
@@ -11051,28 +10936,37 @@ impl<P: Platform> Caches<P> {
         self.shape_maker.get().is_some()
     }
 
-    /// Runs the age rule on its timer from now on ([`AgeTimer`]), on a thread of its own that
-    /// waits on `platform`'s clock, beside its pass at a use: in the per-shape form, set once,
-    /// after [`Self::set_shapes`] and before any cache, whose shapes alone tell the timer as they
-    /// come to wait; a second is ignored. Where the thread cannot be made the rule runs at the
-    /// uses alone, logged.
+    /// Runs the age rule on its timer from now on ([`AgeTimer`]), beside its pass at a use
+    /// (`shapes`' module doc, "The bound"): in the per-shape form, set once, after
+    /// [`Self::set_shapes`] and before any cache, whose shapes alone tell the timer as they come to
+    /// wait ([`shapes::Idle`]); a second is ignored. Where the thread cannot be made the rule runs
+    /// at the uses alone, logged.
+    ///
+    /// The first shape to wait sets a pass a period on, with [`AGE_SLACK`], by when it has aged if
+    /// nothing used it; each pass sets the next, the age of the oldest shape left waiting
+    /// ([`SurfaceCaches::age_on_timer`]). A shape that comes to wait while a pass is due ages no
+    /// earlier than those already waiting unless it went unused while a texture referenced it: it
+    /// then goes at the next pass, a period late at most. A pass first reads the caches' budget
+    /// again where that is due ([`Self::read_cache_budget_again`]): the budget trims the shapes
+    /// that wait and no other, so it is read while there is any.
     pub(crate) fn start_age_timer(self: &Arc<Self>, platform: Arc<P>) {
         let Some(now) = self.lock().shape_now.clone() else {
             return;
         };
-        let timer = Arc::new(AgeTimer::new(now));
+        let timer = Arc::new(AgeTimer::new(now, AGE_PERIOD.saturating_add(AGE_SLACK)));
         if self.age_timer.set(AgeStop(Arc::clone(&timer))).is_err() {
             return;
         }
-        let spawned = {
-            let caches = Arc::downgrade(self);
-            let timer = Arc::clone(&timer);
-            reims_vgpu_vulkan::core::rt::spawn_driver(SHAPE_AGE_THREAD, move || {
-                reims_vgpu_vulkan::pacing::name_this_thread();
-                timer.run(&caches, &platform)
-            })
-        };
-        if let Err(error) = spawned {
+        let caches = Arc::downgrade(self);
+        let started = timer.start(SHAPE_AGE_THREAD, platform, move |_| {
+            let Some(caches) = caches.upgrade() else {
+                return ControlFlow::Break(());
+            };
+            caches.read_cache_budget_again();
+            let next = caches.lock().age_on_timer();
+            ControlFlow::Continue(next)
+        });
+        if let Err(error) = started {
             log::warn!(
                 target: "reims_vgpu::graphics", kind:% = "shape-age";
                 "the shapes' age rule has no timer ({error}): it runs at the surfaces' uses alone"
@@ -11082,19 +10976,17 @@ impl<P: Platform> Caches<P> {
         let timer = Arc::downgrade(&timer);
         let idle: shapes::Idle = Arc::new(move || {
             if let Some(timer) = timer.upgrade() {
-                timer.idle();
+                timer.wanted();
             }
         });
         self.lock().shape_idle = Some(idle);
     }
 
-    /// The age rule's timer's deadline, and the passes it ran, where it runs
+    /// The age rule's timer's next pass, and the passes it ran, where it runs
     /// ([`Self::start_age_timer`]).
     #[cfg(test)]
     pub(crate) fn age_timer(&self) -> Option<(Option<u64>, u64)> {
-        let timer = &self.age_timer.get()?.0;
-        let due = timer.state.lock().due;
-        Some((due, timer.passes.load(Ordering::Relaxed)))
+        Some(self.age_timer.get()?.0.due_and_passes())
     }
 
     /// Stages every cache's copies from now on (the module doc, "Staged copies"), the host's

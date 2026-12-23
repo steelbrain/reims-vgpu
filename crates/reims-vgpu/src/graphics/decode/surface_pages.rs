@@ -86,7 +86,7 @@
 //! - **Age.** A view no block holds goes once it stayed so for [`CACHED_IDLE_FOR`], so a guest
 //!   that makes no new view, which no other bound acts on, still gives back the imports and
 //!   mappings of the views it no longer takes. A thread of its own looks at the cache every
-//!   [`AGE_LOOK`] while it keeps a view ([`age`]), off every guest message's thread: each look
+//!   [`AGE_LOOK`] while it keeps a view ([`AgeTimer`]), off every guest message's thread: each look
 //!   marks the views it finds unheld and not yet marked, clears the mark of those a block holds
 //!   (a take clears it too), and lets go of those marked [`CACHED_IDLE_FOR`] or longer before,
 //!   on the views' let-go worker ([`AGED`]), as a released block's views go. So a view goes no
@@ -446,6 +446,7 @@ use crate::platform::{KnownSwitch, ViewImports};
 use crate::pool::HostAddresses;
 use crate::trail;
 
+use super::age_timer::AgeTimer;
 use super::surface_cache::Now;
 use super::views_let_go::ViewsLetGo;
 use super::worker::Settle;
@@ -502,9 +503,12 @@ pub(crate) const KEPT_IMPORTS: u64 = 96;
 /// view after its last block's release in the walk the module doc gives, 7.95 s, and 2.05 s more.
 pub(crate) const CACHED_IDLE_FOR: u64 = 10_000_000_000;
 
-/// How often the age's thread looks at the cache while it keeps a view ([`age`]), in the
+/// How often the age's thread looks at the cache while it keeps a view, in the
 /// platform clock's nanoseconds.
 pub(crate) const AGE_LOOK: u64 = 1_000_000_000;
+
+/// The name of the age's thread ([`AgeTimer`]).
+pub(crate) const VIEWS_AGE_THREAD: &str = "reims-vgpu.graphics-views-age";
 
 /// The views' let-go worker's key of the cached views the age lets go of ([`SurfaceViews::age`]):
 /// no block's offset, nor [`TEARDOWN`], so they wait behind no block's jobs, and no view's
@@ -1373,7 +1377,7 @@ pub(crate) struct SurfaceViews<P: Platform> {
     /// Whether the platform keeps no view of an IOSurface's pages ([`PagesRefusal::Unviewed`]).
     surfaces_unviewed: bool,
     /// The age's timer, told as a view is cached ([`Self::set_age`]).
-    age: Option<Arc<age::ViewsAge>>,
+    age: Option<Arc<AgeTimer>>,
     /// The platform's clock, which times a known import's switch ([`Self::switched`]).
     now: Now,
 }
@@ -1467,7 +1471,7 @@ impl<P: Platform> SurfaceViews<P> {
 
     /// Tells `timer` as each view is cached from now on, so it looks at the cache while it keeps
     /// one (the module doc, "The cache", Age).
-    pub(crate) fn set_age(&mut self, timer: Arc<age::ViewsAge>) {
+    pub(crate) fn set_age(&mut self, timer: Arc<AgeTimer>) {
         self.age = Some(timer);
     }
 
@@ -2085,7 +2089,7 @@ impl<P: Platform> SurfaceViews<P> {
             unheld_since: None,
         });
         if let Some(age) = &self.age {
-            age.cached();
+            age.wanted();
         }
         let mut evicted = Vec::new();
         let bounds = self.bounds;
@@ -3788,7 +3792,6 @@ pub(crate) fn count_create_answered(ns: u64, made: bool) {
     }
 }
 
-pub(crate) mod age;
 pub(crate) mod cache;
 #[cfg(test)]
 pub(in crate::graphics) mod costs;

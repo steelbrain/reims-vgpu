@@ -101,6 +101,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
+use std::ops::ControlFlow;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -196,6 +197,7 @@ const HEAP_PAGE: u64 = 0x4000;
 /// block's release finds it, and a `POOL_GIVE` finds it where it asks for the block's span.
 pub(crate) const POOL_SPANS: u64 = 1 << 62;
 
+mod age_timer;
 mod argument;
 mod blit;
 mod census;
@@ -261,6 +263,7 @@ pub use video::{
     GuestSource, Landed, PlanePages, VideoDecode, VideoEncode, VideoPlane,
 };
 
+use age_timer::{AgeStop, AgeTimer};
 pub(crate) use census::Census;
 pub(crate) use cmdbuf::Begun;
 pub(crate) use function_table::named_pipeline as function_table_pipeline;
@@ -1280,7 +1283,7 @@ pub(crate) struct Shared<P: Platform> {
     guest_memory: OnceLock<Arc<MemoryMap<P>>>,
     /// The timer of the views' cache's age, where it runs ([`GraphicsDecoder::start_views_age`]),
     /// stopped as the decoder goes.
-    views_age: OnceLock<surface_pages::age::AgeStop>,
+    views_age: OnceLock<AgeStop>,
     /// The life of each block of the region a video decode's output lay in, by its offset, as the
     /// host's video devices take its memory: made at the first such decode and ended at the
     /// block's `BLOCK_RELEASE`, at the close of the last context that held it
@@ -2377,29 +2380,24 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// after [`Self::set_guest_memory`] and before any view is made; a second is ignored. Where
     /// the thread cannot be made the cache keeps its other bounds alone, logged.
     pub(crate) fn start_views_age(&self) {
-        use surface_pages::age::{AgeStop, VIEWS_AGE_THREAD, ViewsAge};
         let now: surface_cache::Now = {
             let platform = Arc::clone(&self.platform);
             Arc::new(move || platform.clock().now_mono())
         };
-        let timer = Arc::new(ViewsAge::new(now));
-        let stop = AgeStop(Arc::clone(&timer));
-        if self.shared.views_age.set(stop).is_err() {
+        let timer = Arc::new(AgeTimer::new(now, surface_pages::AGE_LOOK));
+        if (self.shared.views_age.set(AgeStop(Arc::clone(&timer)))).is_err() {
             return;
         }
-        let spawned = {
-            let shared = Arc::downgrade(&self.shared);
-            let platform = Arc::clone(&self.platform);
-            let timer = Arc::clone(&timer);
-            reims_vgpu_vulkan::core::rt::spawn_driver(VIEWS_AGE_THREAD, move || {
-                timer.run(platform.as_ref(), |now| {
-                    let shared = shared.upgrade()?;
-                    let views = &shared.surface_views;
-                    Some(surface_pages::SurfaceViews::age(views, now))
-                });
-            })
-        };
-        if let Err(error) = spawned {
+        let shared = Arc::downgrade(&self.shared);
+        let platform = Arc::clone(&self.platform);
+        let started = timer.start(surface_pages::VIEWS_AGE_THREAD, platform, move |now| {
+            let Some(shared) = shared.upgrade() else {
+                return ControlFlow::Break(());
+            };
+            let keeps = surface_pages::SurfaceViews::age(&shared.surface_views, now);
+            ControlFlow::Continue(keeps.then(|| now.saturating_add(surface_pages::AGE_LOOK)))
+        });
+        if let Err(error) = started {
             log::warn!(
                 target: "reims_vgpu::graphics", kind:% = "views-age";
                 "the IOSurface views' cache has no timer for its age ({error}): it keeps its \
@@ -2414,7 +2412,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// ([`Self::start_views_age`]; for the tests).
     #[cfg(test)]
     pub(crate) fn views_age(&self) -> Option<(Option<u64>, u64)> {
-        Some(self.shared.views_age.get()?.0.due_and_looks())
+        Some(self.shared.views_age.get()?.0.due_and_passes())
     }
 
     /// Sets the bytes deferred blocks' device caches may hold at once ([`surface_cache`], the

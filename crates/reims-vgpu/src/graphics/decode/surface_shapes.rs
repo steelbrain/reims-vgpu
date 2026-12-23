@@ -2213,9 +2213,9 @@ mod tests {
         clock.advance(period / 2 + Duration::from_millis(2));
         let row = 8 * 4;
         let mut looks = 0;
-        while r.dec.caches().counts().shapes.aged == 0 {
+        while timer(&r) != Some((None, 1)) {
             looks += 1;
-            assert!(looks < 20_000, "the timer's pass ran within 20 s");
+            assert!(looks < 20_000, "one pass within 20 s, no shape left waiting");
             std::thread::sleep(Duration::from_millis(1));
         }
         let counts = r.dec.caches().counts().shapes;
@@ -2223,7 +2223,6 @@ mod tests {
         assert_eq!((counts.aged, counts.dropped), (1, 1));
         assert_eq!(counts.aged_bytes, 4 * row);
         assert_eq!(r.dec.caches().live().cache_bytes, 32 * row);
-        assert_eq!(timer(&r), Some((None, 1)), "one pass; no shape waits");
     }
 
     /// Past the caches' budget the shapes no texture references are trimmed least recently used
