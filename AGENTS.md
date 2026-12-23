@@ -60,7 +60,7 @@ The Makefile's header lists every target. README.md lists the requirements.
 |---|---|
 | the Cargo workspace: nine crates and `xtask` | `Cargo.toml`, `crates/`, `xtask/` |
 | `reims-ctl`, the VM manager users run, and its installer | `crates/reims-ctl` (a workspace of its own, linking nothing of the library), `scripts/install-ctl.sh`, and on Windows `scripts/install.ps1`, which runs it in MSYS2's CLANG64 shell; reims-util, which it runs to make an x86-64 VM's OpenCore image and download its installer, is pinned in `crates/reims-ctl/src/reims_util.rs` |
-| the C API | `crates/reims-vgpu-c/include/reims_vgpu.h`, whose comments specify it; [docs/api.md](docs/api.md) has the rules across them, the library's lines and its settings |
+| the C API | `crates/reims-vgpu-c/include/reims_vgpu.h`, specified in [docs/api.md](docs/api.md) |
 | the device: its wire, rings and transport | `crates/reims-vgpu-graphics`, whose `include/reims_graphics_wire.h` the guest's kexts and the option ROM compile; its design and protocol are [docs/graphics-kext](docs/graphics-kext) |
 | the device over the platform: the Metal-call decoder, the display and its window, the host's read-back | `crates/reims-vgpu/src/graphics.rs` and `graphics/` |
 | the display's shaders | `crates/reims-vgpu-vulkan/src/gpu/shaders.metal` |
@@ -89,7 +89,7 @@ host drives the library through its C API, as QEMU's `reims-graphics-pci`
 does. What the guest and the host observe is the contract, in its order:
 - C API results: every status, returned value and refusal;
 - host callbacks, with their arguments and their order, on the threads the
-  header names for each;
+  header names for each ([docs/api.md](docs/api.md) section 5);
 - guest memory and MMIO reads, and what the device writes into its region:
   its rings' messages and events;
 - interrupts, and their order relative to guest-visible writes;
