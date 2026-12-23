@@ -105,9 +105,15 @@ pub const MIN_DISK: u64 = 32 << 30;
 /// (`write/space.rs`).
 pub const MAX_DISK: u64 = 1359 << 30;
 
-/// Refuses a disk of `size` bytes above [`MAX_DISK`]: for a restore, and for a caller to ask
-/// before it downloads an IPSW.
-pub fn check_max_disk(size: u64) -> Result<()> {
+/// Refuses a disk of `size` bytes below [`MIN_DISK`] or above [`MAX_DISK`]: for a restore, and for
+/// a caller to ask before it downloads an IPSW.
+pub fn check_disk(size: u64) -> Result<()> {
+    ensure!(
+        size >= MIN_DISK,
+        "a {} disk is too small for macOS: give it at least {}",
+        gib(size),
+        gib(MIN_DISK)
+    );
     ensure!(
         size <= MAX_DISK,
         "a {} disk is too large: the largest disk an arm64 VM can be made with is {}",
@@ -156,13 +162,7 @@ pub fn run(r: &Restore, events: &mut dyn FnMut(Event), cancel: &AtomicBool) -> R
     ));
 
     check_dir(&r.dir)?;
-    ensure!(
-        r.disk_size >= MIN_DISK,
-        "a {} disk is too small for macOS: give it at least {}",
-        gib(r.disk_size),
-        gib(MIN_DISK)
-    );
-    check_max_disk(r.disk_size)?;
+    check_disk(r.disk_size)?;
     let table = Table::layout(r.disk_size)?;
     let secrets = Secrets::generate(r.ecid, &table)?;
     cancelled(cancel)?;
@@ -1928,9 +1928,9 @@ mod tests {
         };
         assert_eq!(bitmaps(MAX_DISK), [1, 1, 1]);
         assert_eq!(bitmaps(MAX_DISK + (1 << 30)), [1, 2, 1]);
-        check_max_disk(MAX_DISK).unwrap();
+        check_disk(MAX_DISK).unwrap();
         assert_eq!(
-            check_max_disk(2 << 40).unwrap_err().to_string(),
+            check_disk(2 << 40).unwrap_err().to_string(),
             "a 2048.0 GiB disk is too large: the largest disk an arm64 VM can be made with is \
              1359.0 GiB"
         );
