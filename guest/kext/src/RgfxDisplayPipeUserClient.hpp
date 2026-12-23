@@ -148,7 +148,7 @@ private:
 	UInt32 begun;
 	UInt32 completed;
 	UInt32 completionWords;
-	UInt32 logged;
+	UInt32 notShownLogged;
 	UInt32 unnotifiedLogged;
 	Transactions transactions;
 

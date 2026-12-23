@@ -39,9 +39,6 @@ constexpr UInt16 kDescriptionDevice = 0x5247;
 // to IOPresentment.
 constexpr UInt32 kDescriptionKind = 2;
 
-
-constexpr SInt32 kLoggedCalls = 256;
-
 struct Description {
 	UInt32 field_00;     // kDescriptionVersion
 	char field_04[0x20]; // kDescriptionName, NUL-padded
@@ -177,18 +174,7 @@ IOReturn RgfxDeviceControl::vendor_doDeviceAttribute(UInt32 attribute, uintptr_t
 	size_t capacity = output && outputSize ? *outputSize : 0;
 	if (!input)
 		inputSize = 0;
-	IOReturn r = answer(attribute, input, inputSize, capacity ? output : nullptr, capacity);
-	if (OSIncrementAtomic(&loggedCalls) < kLoggedCalls) {
-		// A display's attributes name it, and 0x711 its request, in the
-		// input's first two words.
-		UInt32 words[2] = {};
-		if (inputSize >= sizeof words)
-			memcpy(words, input, sizeof words);
-		IOLog("RgfxDeviceControl: attribute 0x%x in %lu [0x%x 0x%x] out %lu: 0x%x\n", attribute,
-		      static_cast<unsigned long>(inputSize), words[0], words[1],
-		      static_cast<unsigned long>(capacity), r);
-	}
-	return r;
+	return answer(attribute, input, inputSize, capacity ? output : nullptr, capacity);
 }
 
 ReimsGraphics *RgfxDeviceControl::copyDevice() const

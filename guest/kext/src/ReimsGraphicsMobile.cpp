@@ -173,20 +173,9 @@ namespace {
 enum MobileCall : unsigned {
 	kSetNotifyTagMask,
 	kSupportedFrameInfo,
-	kFactoryPortal,
-	kExecuteFactoryConfigurations,
-	kSetFrameInfoNotificationState,
 	kDoSwapInfoNotify,
 	kNotifySwapDone,
-	kNotifyCrcReady,
-	kAreTimingsEnabled,
-	kStartHardware,
-	kStopHardware,
 	kSwapBegin,
-	kVerifySwap,
-	kSwapLayerMap,
-	kSurfaceLayerMap,
-	kSurfaceLayerUnmap,
 	kGetDotPitch,
 	kSetDigitalOutMode,
 	kSwapSetColorMatrix,
@@ -1352,23 +1341,17 @@ RgfxIOMFBWord ReimsGraphics::supported_frame_info(uint32_t index, uint32_t *coun
 
 RgfxIOMFBWord ReimsGraphics::factory_portal(void *field_0, task *owner)
 {
-	if (logged(kFactoryPortal))
-		IOLog("ReimsGraphics: factory_portal(%p, %p)\n", field_0, owner);
 	return word(kIOReturnUnsupported);
 }
 
 RgfxIOMFBWord ReimsGraphics::executeFactoryConfigurations_gated()
 {
-	if (logged(kExecuteFactoryConfigurations))
-		IOLog("ReimsGraphics: executeFactoryConfigurations_gated()\n");
 	return word(kIOReturnSuccess);
 }
 
 RgfxIOMFBWord ReimsGraphics::set_frame_info_notification_state_gated(IOMFBNotifyRequest *request,
                                                                      bool on)
 {
-	if (logged(kSetFrameInfoNotificationState))
-		IOLog("ReimsGraphics: set_frame_info_notification_state_gated(%p, %d)\n", request, on);
 	return word(kIOReturnSuccess);
 }
 
@@ -1433,15 +1416,11 @@ RgfxIOMFBWord ReimsGraphics::notify_swap_done_gated(uint32_t field_0, ::SwapInfo
 
 RgfxIOMFBWord ReimsGraphics::notify_crc_ready_gated(uint32_t field_0)
 {
-	if (logged(kNotifyCrcReady))
-		IOLog("ReimsGraphics: notify_crc_ready_gated(%u)\n", field_0);
 	return word(kIOReturnSuccess);
 }
 
 bool ReimsGraphics::are_timings_enabled() const
 {
-	if (logged(kAreTimingsEnabled))
-		IOLog("ReimsGraphics: are_timings_enabled()\n");
 	return true;
 }
 
@@ -1469,6 +1448,8 @@ RgfxIOMFBWord ReimsGraphics::start_hardware()
 		provider->joinPMtree(this);
 	const IOReturn power = registerPowerDriver(this, mobilePowerStates,
 	                                           sizeof(mobilePowerStates) / sizeof(mobilePowerStates[0]));
+	if (power != kIOReturnSuccess)
+		IOLog("ReimsGraphics: power management took no power driver: 0x%x\n", power);
 	mobilePowerJoined = true;
 	// The present's answer reaches the class's gate through an event source on its work loop.
 	if (!mobileSwapAnswer && mobileSwapLayout) {
@@ -1505,8 +1486,6 @@ RgfxIOMFBWord ReimsGraphics::start_hardware()
 		setPipeVblankEnabled(this, true);
 	rgfxLegacyHotPlugNotify(this, 1);
 	mobileHotPlugged = true;
-	if (logged(kStartHardware))
-		IOLog("ReimsGraphics: start_hardware(): power driver 0x%x, vblanks on\n", power);
 	return 1;
 }
 
@@ -1517,8 +1496,6 @@ RgfxIOMFBWord ReimsGraphics::stop_hardware_gated()
 	if (mobilePowerJoined)
 		PMstop();
 	mobilePowerJoined = false;
-	if (logged(kStopHardware))
-		IOLog("ReimsGraphics: stop_hardware_gated()\n");
 	return 0;
 }
 
@@ -1532,15 +1509,11 @@ RgfxIOMFBWord ReimsGraphics::swap_begin_gated()
 
 RgfxIOMFBWord ReimsGraphics::verify_swap(IOMFBSwapIORequest *request)
 {
-	if (logged(kVerifySwap))
-		IOLog("ReimsGraphics: verify_swap(%p) = 1\n", request);
 	return 1;
 }
 
 RgfxIOMFBWord ReimsGraphics::swap_layer_map(IOMFBSwapIORequest *request, uint32_t layer)
 {
-	if (logged(kSwapLayerMap))
-		IOLog("ReimsGraphics: swap_layer_map(%p, %u)\n", request, layer);
 	return word(kIOReturnSuccess);
 }
 
@@ -1548,18 +1521,11 @@ RgfxIOMFBWord ReimsGraphics::surface_layer_map(IOMFB::AP::DisplayedData *data, u
                                                IOSurface *surface)
 {
 	// Nothing to map: the swap's begin presents its surface by ID.
-	const RgfxIOMFBWord r = word(kIOReturnSuccess);
-	if (logged(kSurfaceLayerMap))
-		IOLog("ReimsGraphics: surface_layer_map(%p, %u, %p: surface %u) = 0x%llx\n", data, layer,
-		      surface, surface ? rgfxIOSurfaceSurfaceID(reinterpret_cast<const OSObject *>(surface)) : 0,
-		      r);
-	return r;
+	return word(kIOReturnSuccess);
 }
 
 RgfxIOMFBWord ReimsGraphics::surface_layer_unmap(IOMFB::AP::DisplayedData *data, uint32_t layer)
 {
-	if (logged(kSurfaceLayerUnmap))
-		IOLog("ReimsGraphics: surface_layer_unmap(%p, %u)\n", data, layer);
 	return 0;
 }
 

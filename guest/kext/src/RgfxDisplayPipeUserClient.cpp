@@ -31,12 +31,9 @@ constexpr UInt32 kScalerSize = 24;
 // Inside a notification registration: its kind.
 constexpr UInt32 kNotifyKind = 0x10;
 
-// Inside a transaction: its dirty mask, the time it asks to be shown at (where the mask has
-// kDirtyTimestamp; read only for the log), its id and options, plane 0 (0x40 bytes), and the
-// cookie its completion carries back.
+// Inside a transaction: its dirty mask, its id and options, plane 0 (0x40 bytes), and the cookie
+// its completion carries back.
 constexpr UInt32 kTxnDirty = 0x0;
-constexpr UInt32 kTxnTimestamp = 0x8;
-constexpr UInt64 kDirtyTimestamp = 0x100;
 constexpr UInt32 kTxnId = 0x10;
 constexpr UInt32 kTxnOptions = 0x14;
 constexpr UInt32 kTxnPlane0 = 0x18;
@@ -58,9 +55,8 @@ const char *const kEntitlement = "com.apple.private.hid.client.event-monitor";
 // The accelerator id the association returns: our one accelerator.
 constexpr UInt64 kAcceleratorId = 1;
 
-// The calls logged in full (sizes, the registrations' and transactions' fields), the first a boot:
-// a transaction comes at every frame, so none after them is logged (docs/conventions.md).
-constexpr UInt32 kLogFirst = 48;
+// The transactions whose surface the host did not show logged, per client.
+constexpr UInt32 kLogNotShown = 48;
 // The transactions with no cookie logged, per client.
 constexpr UInt32 kLogUnnotified = 8;
 // The colour calls logged in full (header fields, first and last entries), per client.
@@ -116,7 +112,7 @@ bool RgfxDisplayPipeUserClient::initWithTask(task_t owningTask, void *securityID
 	begun = 0;
 	completed = 0;
 	completionWords = 0;
-	logged = 0;
+	notShownLogged = 0;
 	unnotifiedLogged = 0;
 	transactions = Transactions();
 	displayColor = false;
@@ -211,18 +207,6 @@ IOReturn RgfxDisplayPipeUserClient::externalMethod(uint32_t selector,
 		/* 8 */ { &RgfxDisplayPipeUserClient::sSubmit, 0, kIOUCVariableStructureSize, 0, 0 },
 		/* 9 */ { &RgfxDisplayPipeUserClient::sWait, 0, kWaitSize, 0, 0 },
 	};
-	if (logged < kLogFirst) {
-		logged++;
-		IOLog("RGFX pipe: selector %u scalarIn %u structIn %u inDesc %llu scalarOut %u structOut %u "
-		      "outDesc %u async %u\n",
-		      selector, arguments->scalarInputCount, arguments->structureInputSize,
-		      arguments->structureInputDescriptor
-		          ? static_cast<UInt64>(arguments->structureInputDescriptor->getLength())
-		          : 0ull,
-		      arguments->scalarOutputCount, arguments->structureOutputSize,
-		      arguments->structureOutputDescriptor ? arguments->structureOutputDescriptorSize : 0,
-		      arguments->asyncWakePort != MACH_PORT_NULL ? 1u : 0u);
-	}
 	// The gamma selectors, where the host shows the display's colour (RgfxPipeColor.hpp).
 	static const IOExternalMethodDispatch gamma = {
 		&RgfxDisplayPipeUserClient::sGamma, 0, kIOUCVariableStructureSize, 0, 0
@@ -379,17 +363,8 @@ IOReturn RgfxDisplayPipeUserClient::sRequestNotify(OSObject *target, void *,
 		r.refcon = rd64(in, kNotifyRefcon);
 		self->framebuffer->setPipeVblankEnabled(self, true);
 		IOLockUnlock(self->lock);
-		if (self->logged < kLogFirst) {
-			self->logged++;
-			IOLog("RGFX pipe: VBL request: callback %016llx refcon %016llx\n", r.callback,
-			      r.refcon);
-		}
 		return kIOReturnSuccess;
 	}
-	static char notifySite;
-	if (rgfxFirstCalls(&notifySite, kind, 1))
-		IOLog("RGFX pipe: notify kind %u: %016llx %016llx %016llx\n", kind, rd64(in, 0),
-		      rd64(in, 8), rd64(in, 16));
 	IOLockLock(self->lock);
 	if (self->registered) {
 		IOLockUnlock(self->lock);
@@ -565,19 +540,6 @@ IOReturn RgfxDisplayPipeUserClient::sSubmit(OSObject *target, void *, IOExternal
 	UInt32 planeType = rd32(t, kTxnPlane0 + kPlaneType);
 	UInt32 surface = rd32(t, kTxnPlane0 + kPlaneSurface);
 	UInt64 cookie = rd64(t, kTxnCookie);
-	bool log = id <= kLogFirst / 4;
-	if (log) {
-		UInt64 dirty = rd64(t, kTxnDirty);
-		// The time asked for, in microseconds from now (0 where it asks for none).
-		long long at = (dirty & kDirtyTimestamp)
-		                   ? (static_cast<long long>(rd64(t, kTxnTimestamp)) -
-		                      static_cast<long long>(mach_absolute_time())) / 1000
-		                   : 0;
-		IOLog("RGFX pipe: transaction %u (begun %u): dirty %llx at %lld us options %x plane0 "
-		      "type %u ids %u %u cookie %llx\n",
-		      id, self->begun, dirty, at, rd32(t, kTxnOptions), planeType, surface,
-		      rd32(t, kTxnPlane0 + kPlaneSurface + 4), cookie);
-	}
 	// One submit at a time, in their order, under a lock the work loop never takes.
 	IOLockLock(self->submitLock);
 	IOReturn r = self->submit(t, id, planeType, surface, cookie);
@@ -815,8 +777,8 @@ void RgfxDisplayPipeUserClient::presented(UInt64 seqno, UInt32 status, UInt64 ti
 		IOLockUnlock(lock);
 		return;
 	}
-	if (status != 0 && logged < kLogFirst) {
-		logged++;
+	if (status != 0 && notShownLogged < kLogNotShown) {
+		notShownLogged++;
 		IOLog("RGFX pipe: transaction %u: the host did not show its IOSurface (status %u)\n",
 		      done[n - 1].id, status);
 	}

@@ -89,7 +89,6 @@ private:
 	IOReturn answerQuery(const void *input, size_t inputSize, void *output, size_t outputSize);
 	IOReturn answerEdid(const void *input, size_t inputSize, void *output, size_t outputSize);
 
-	SInt32 loggedCalls;
 	UInt32 initFlags;
 };
 

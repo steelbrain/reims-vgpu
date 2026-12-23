@@ -856,7 +856,6 @@ IOReturn RgfxAccelerator::newUserClient(task_t owningTask, void *securityID, UIn
 	// are among them: CoreDisplay opens them at display start for its display surface, and maps
 	// the framebuffer's memory for it when they are refused.
 	RgfxCaller caller;
-	IOLog("RGFX: newUserClient type=%u from %s[%d]\n", type, caller.name, caller.pid);
 	// Unregistered, without its bundle, the accelerator is no GPU ("The bundle"): a task that
 	// reaches it by path (the framebuffer's IOAccelTypes) is refused, logged once per type.
 	UInt32 standing = bundleState();
