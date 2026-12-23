@@ -4697,7 +4697,11 @@ mod tests {
             format!("macOS {}, to download ({gb:.1} GB)", e.release())
         };
         let mut table: Vec<String> = older.iter().map(|e| to_download(&e.build)).collect();
-        let labels = |c| -> Vec<String> { ipsw_options(c).into_iter().map(|o| o.1).collect() };
+        fn labels(
+            read: Option<&Result<Vec<reims_restore::catalog::Entry>, String>>,
+        ) -> Vec<String> {
+            ipsw_options(read).into_iter().map(|o| o.1).collect()
+        }
         let expect = |first: &[&str], rest: &[String]| {
             let mut v: Vec<String> = first.iter().map(|s| s.to_string()).collect();
             v.extend_from_slice(rest);

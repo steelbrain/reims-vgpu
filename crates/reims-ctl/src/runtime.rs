@@ -4412,7 +4412,7 @@ mod tests {
             if let Some(ended) = child.try_wait().unwrap() {
                 break Err(format!("QEMU ended, {ended}"));
             }
-            let asked = Qmp::connect(&vm.qmp_socket_made(), Duration::from_secs(2))
+            let asked = qmp::Qmp::connect(&vm.qmp_socket_made(), Duration::from_secs(2))
                 .and_then(|mut q| q.execute("query-version", None));
             match asked {
                 Ok(_) => break Ok(()),
