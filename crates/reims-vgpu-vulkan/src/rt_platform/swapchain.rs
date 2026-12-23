@@ -975,7 +975,7 @@ impl RtSwapchain {
         }
         let api = &self.swapchain_api;
         let counted = window_times::on();
-        let mailbox = self.is_mailbox();
+        let mailbox = self.mode == vk::PresentModeKHR::MAILBOX;
         let mut called = 0;
         let mut call_returned = 0;
         let mut held = None;
