@@ -297,7 +297,8 @@ IOReturn ReimsWlanInterface::setWCL_LEAVE_NETWORK(apple80211_leave_network *)
 {
 	counted(kRequest_setWCL_LEAVE_NETWORK);
 	return gated([this] {
-		const bool wished = hostLink.leave(joinId != 0);
+		lookAtConsole();
+		const bool wished = hostLink.leave(joinId != 0, uptimeMs());
 		joinId = 0;
 		taking = taken = false;
 		joinTimer->cancelTimeout();

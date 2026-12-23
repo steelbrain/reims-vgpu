@@ -138,6 +138,8 @@ private:
 	void onJoinFailed(uint32_t reason);
 	void onLink(const RwlHeader &header, uint32_t length);
 	void onQuality(const RwlQuality &quality);
+	void lookAtConsole();
+	static uint64_t uptimeMs();
 	void onReady();
 	// Tells macOS of the link the host has, once the data path is up.
 	void announce();

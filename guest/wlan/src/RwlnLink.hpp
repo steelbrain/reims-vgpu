@@ -7,6 +7,10 @@
  * do: a few times for each link and never more, or the two would go round for good. And the family
  * panics on a link that comes up between its leave and that link's end, so the end is told first,
  * and at once.
+ *
+ * macOS leaves by itself again as a user logs in, in the words and with the reason of a person's
+ * own disconnect. So one leave of a link of the host's own soon after a login, or after Wi-Fi came
+ * on, ends in the driver, which offers the link again; the next one is a person's.
  */
 
 #pragma once
@@ -16,6 +20,8 @@
 struct RwlnLink {
 	// How often macOS is made to ask for one link.
 	static constexpr uint32_t kAsks = 8;
+	// How long after a login or a power-on macOS may leave by itself, in ms.
+	static constexpr uint64_t kSettleMs = 30000;
 
 	bool up;       // the host has a link that macOS has, or is to be told of
 	bool told;     // macOS was told of it, and not of its end
@@ -23,7 +29,10 @@ struct RwlnLink {
 	bool shown;    // macOS took it, by its own account
 	bool leaving;  // macOS left it, and is owed its end
 	bool wished;   // by somebody's wish, so the device's link is over for the guest
-	uint32_t asked; // how often macOS was made to ask for this link
+	uint32_t asked;   // how often macOS was made to ask for this link
+	uint32_t session; // the login session at the console, 0 for none
+	uint64_t settles; // until when one leave is taken for macOS's own, 0 once one was
+	uint32_t spared;  // how many were
 
 	// The device has a link, the answer to a join or not. One told again is as it was.
 	void came(bool joined)
@@ -46,13 +55,29 @@ struct RwlnLink {
 	// macOS was told of its end.
 	void ended() { told = shown = leaving = false; }
 
+	// Wi-Fi came on.
+	void cameOn(uint64_t now) { settles = now + kSettleMs; }
+	// The login session at the console now: another one is a login, or a switch of users.
+	void consoleIs(uint32_t id, uint64_t now)
+	{
+		if (id != 0 && id != session)
+			settles = now + kSettleMs;
+		session = id;
+	}
+
 	// macOS leaves, with or without a join under way. Whether that is anybody's wish, which the
 	// host's station is to hear: it would keep the host's connection from the guest for a leave of
-	// the family's own.
-	bool leave(bool joining)
+	// the family's own, or macOS's at a login.
+	bool leave(bool joining, uint64_t now)
 	{
 		leaving = told;
 		wished = joining || (told && (shown || !fromHost));
+		if (wished && !joining && fromHost && now < settles) {
+			settles = 0;
+			asked = 0; // a link that came up again, to macOS
+			spared++;
+			wished = false;
+		}
 		return wished;
 	}
 	// The driver's next pass: whether macOS is owed the end of what it left.

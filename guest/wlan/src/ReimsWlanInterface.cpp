@@ -37,12 +37,24 @@ template <typename T> void drop(T *&object)
 // The block the network stack takes an Ethernet interface by, whose layout no header gives.
 constexpr size_t kRegistrationSize = 0x130;
 
-uint64_t uptimeMs()
+// The login session that has the console, 0 where nobody is logged in there. IOKit keeps the
+// sessions at the registry's root; the ID is all that is read of one.
+uint32_t consoleSession()
 {
-	uint64_t now = 0, ns = 0;
-	clock_get_uptime(&now);
-	absolutetime_to_nanoseconds(now, &ns);
-	return ns / 1000000;
+	OSObject *const property = IORegistryEntry::getRegistryRoot()->copyProperty("IOConsoleUsers");
+	uint32_t id = 0;
+	if (auto *const users = OSDynamicCast(OSArray, property)) {
+		for (unsigned int i = 0; i < users->getCount() && id == 0; i++) {
+			auto *const user = OSDynamicCast(OSDictionary, users->getObject(i));
+			if (!user || user->getObject("kCGSSessionOnConsoleKey") != kOSBooleanTrue ||
+			    user->getObject("kCGSessionLoginDoneKey") != kOSBooleanTrue)
+				continue;
+			if (auto *const number = OSDynamicCast(OSNumber, user->getObject("kCGSSessionIDKey")))
+				id = number->unsigned32BitValue();
+		}
+	}
+	OSSafeReleaseNULL(property);
+	return id;
 }
 
 // The family's request to join a network (APPLE80211_IOC_ASSOCIATE), as a set.
@@ -64,6 +76,14 @@ bool stationAddress(const uint8_t address[6])
 }
 
 } // namespace
+
+uint64_t ReimsWlanInterface::uptimeMs()
+{
+	uint64_t now = 0, ns = 0;
+	clock_get_uptime(&now);
+	absolutetime_to_nanoseconds(now, &ns);
+	return ns / 1000000;
+}
 
 // --- Making it ----------------------------------------------------------------------------------
 
@@ -855,10 +875,15 @@ void ReimsWlanInterface::withdraw()
 	reportSoon();
 }
 
+// Tells hostLink of the login session at the console. Looked at with each report and each word of
+// the link's quality, so within seconds of a login, and as macOS leaves.
+void ReimsWlanInterface::lookAtConsole() { hostLink.consoleIs(consoleSession(), uptimeMs()); }
+
 void ReimsWlanInterface::onQuality(const RwlQuality &now)
 {
 	if (!hostLink.up)
 		return;
+	lookAtConsole();
 	quality = now;
 	IOLockLock(linkLock);
 	network.signal = now.signal;
@@ -983,6 +1008,7 @@ void ReimsWlanInterface::setPower(bool on)
 		else
 			postPower();
 		if (came) {
+			hostLink.cameOn(uptimeMs());
 			readyDue = true;
 			serviceSoon();
 		}
@@ -1047,6 +1073,7 @@ void ReimsWlanInterface::report()
 {
 	__atomic_store_n(&reporting, false, __ATOMIC_RELAXED);
 	controller->reportRefused();
+	lookAtConsole();
 	constexpr size_t kSize = 4096;
 	auto *text = static_cast<char *>(IOMallocZero(kSize));
 	if (!text)
@@ -1071,9 +1098,10 @@ void ReimsWlanInterface::report()
 	         c.unreadSecurity, c.unreadCipher);
 	setProperty("Keys", text);
 	snprintf(text, kSize,
-	         "way-in %u tries %u refused %u last 0x%x waited-ms %u asked-by-macOS %u due %u waiting %u",
+	         "way-in %u tries %u refused %u last 0x%x waited-ms %u asked-by-macOS %u due %u waiting %u "
+	         "spared %u",
 	         hasWayToFamily(), c.takes, c.takesRefused, c.takeResult,
-	         c.takeWaited, c.takesAsked, takeDue, taking);
+	         c.takeWaited, c.takesAsked, takeDue, taking, hostLink.spared);
 	setProperty("Host link", text);
 	size_t at = 0;
 	text[0] = 0;
