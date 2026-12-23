@@ -200,9 +200,10 @@ void a_slow_machine_gets_the_time_it_needs()
 	d.comes(false);
 	d.link.taken();
 	// The leaves of a slow machine's login, as a guest had them, and twice as slow.
+	constexpr uint64_t kSlow[] = {9025, 12576, 1993};
 	for (uint32_t slower = 1; slower <= 2; slower++) {
 		d.link.consoleIs(2 * (256 + slower) + 1, d.now += 3600000);
-		for (const uint64_t ms : {9025ull, 12576ull, 1993ull})
+		for (const uint64_t ms : kSlow)
 			leaves_after(slower * ms);
 		check(d.leaves == 0 && d.link.told, "each leave of macOS's own gives the next one its time");
 	}
