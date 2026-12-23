@@ -151,19 +151,6 @@ pub fn open_apfs(ipsw: &Ipsw, name: &str, keys: &dyn KeyService) -> Result<(Sour
     }
 }
 
-/// An APFS reader's view of one of our sources.
-struct Adapt(Source);
-
-impl reims_apfs::dev::Source for Adapt {
-    fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
-        self.0.read_exact_at(off, buf)
-    }
-
-    fn len(&self) -> u64 {
-        self.0.len()
-    }
-}
-
 /// Opens member `name`'s APFS container for reading files out of it.
 pub fn open_container(
     ipsw: &Ipsw,
@@ -171,7 +158,7 @@ pub fn open_container(
     keys: &dyn KeyService,
 ) -> Result<reims_apfs::Container> {
     let (src, _) = open_apfs(ipsw, name, keys)?;
-    reims_apfs::open(Arc::new(Adapt(src))).with_context(|| format!("open {name}'s APFS container"))
+    reims_apfs::open(src).with_context(|| format!("open {name}'s APFS container"))
 }
 
 /// Opens member `name`'s APFS container for reading files and records out of it, with the
@@ -183,7 +170,7 @@ pub fn open_container_source(
     keys: &dyn KeyService,
 ) -> Result<(Source, reims_apfs::Container)> {
     let (src, _) = open_apfs(ipsw, name, keys)?;
-    let c = reims_apfs::open(Arc::new(Adapt(src.clone())))
+    let c = reims_apfs::open(src.clone())
         .with_context(|| format!("open {name}'s APFS container"))?;
     Ok((src, c))
 }

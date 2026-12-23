@@ -235,8 +235,8 @@ mod tests {
         }
     }
 
-    impl crate::dev::Source for SparseBlocks {
-        fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
+    impl crate::source::ReadAt for SparseBlocks {
+        fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<usize> {
             let bs = super::geometry::BLOCK_SIZE as usize;
             let mut done = 0usize;
             while done < buf.len() {
@@ -249,7 +249,7 @@ mod tests {
                 }
                 done += n;
             }
-            Ok(())
+            Ok(done)
         }
         fn len(&self) -> u64 {
             self.len

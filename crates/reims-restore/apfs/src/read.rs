@@ -7,9 +7,9 @@
 //! no lower than its parent's key for it.
 
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 use crate::btree::Node;
-use crate::dev::Partition;
 use crate::fs;
 use crate::le::{u16_at, u32_at, u64_at};
 use sha2::{Digest, Sha256};
@@ -18,6 +18,7 @@ use crate::ondisk::{
     ApfsSuperblock, BtreeInfo, NX_MAGIC, NxSuperblock, ObjHeader, OmapPhys, apfs, btree, cpm, im,
     obj, omap,
 };
+use crate::source::{ReadAt, SubRange};
 use crate::{Error, Result, corrupt, fletcher};
 
 /// An object map entry's value: its flags, size and block address.
@@ -56,7 +57,8 @@ pub(crate) type Record = (Vec<u8>, Vec<u8>);
 
 /// An opened container, at its newest valid checkpoint.
 pub struct Container {
-    dev: Partition,
+    /// Its range of the source it was opened on.
+    dev: SubRange<Arc<dyn ReadAt>>,
     block_size: u32,
     /// The newest valid checkpoint's superblock.
     nx: NxSuperblock,
@@ -74,15 +76,18 @@ impl std::fmt::Debug for Container {
 }
 
 impl Container {
-    /// Open the container on `dev`, at the newest checkpoint whose superblock and maps check.
+    /// Open the container in the `len` bytes of `src` from `at`, at the newest checkpoint whose
+    /// superblock and maps check.
     ///
     /// # Errors
     ///
-    /// Block 0 is not a container superblock, no checkpoint is valid, or the container is of a
-    /// kind this crate does not read (Fusion, a checkpoint area in pieces).
-    pub fn open(dev: Partition) -> Result<Self> {
+    /// The range is not in `src`, block 0 is not a container superblock, no checkpoint is valid,
+    /// or the container is of a kind this crate does not read (Fusion, a checkpoint area in
+    /// pieces).
+    pub fn open(src: Arc<dyn ReadAt>, at: u64, len: u64) -> Result<Self> {
+        let dev = SubRange::new(src, at, len)?;
         let mut head = vec![0u8; 4096];
-        dev.read_at(0, &mut head)?;
+        dev.read_exact_at(0, &mut head)?;
         if u32_at(&head, 32) != NX_MAGIC {
             return Err(corrupt(0, "not an APFS container (no NXSB magic)"));
         }
@@ -91,7 +96,7 @@ impl Container {
             return Err(corrupt(0, format!("block size {block_size}")));
         }
         let mut b0 = vec![0u8; block_size as usize];
-        dev.read_at(0, &mut b0)?;
+        dev.read_exact_at(0, &mut b0)?;
         check_object(&b0, 0, None, Some(obj::NX_SUPERBLOCK), u64::MAX)?;
         let nx0 = NxSuperblock::parse(&b0);
         if nx0.incompat & crate::ondisk::nx::INCOMPAT_FUSION != 0 {
@@ -197,7 +202,7 @@ impl Container {
     /// Where the container starts in the source it was opened on, in bytes.
     #[must_use]
     pub const fn base(&self) -> u64 {
-        self.dev.base()
+        self.dev.start()
     }
 
     /// The newest checkpoint's superblock.
@@ -220,7 +225,9 @@ impl Container {
         let start = paddr.checked_mul(bs).and_then(|s| s.checked_add(off));
         let end = start.and_then(|s| s.checked_add(buf.len() as u64));
         match (start, end) {
-            (Some(s), Some(e)) if e <= self.nx.block_count * bs => self.dev.read_at(s, buf),
+            (Some(s), Some(e)) if e <= self.nx.block_count * bs => {
+                Ok(self.dev.read_exact_at(s, buf)?)
+            }
             _ => Err(corrupt(
                 paddr,
                 format!("a read past the container's {} blocks", self.nx.block_count),

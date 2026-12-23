@@ -327,10 +327,10 @@ mod tests {
         }
     }
 
-    impl reims_apfs::dev::Source for Sparse {
-        fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
+    impl reims_apfs::source::ReadAt for Sparse {
+        fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<usize> {
             buf.copy_from_slice(&self.bytes_at(off, buf.len()));
-            Ok(())
+            Ok(buf.len())
         }
         fn len(&self) -> u64 {
             self.len

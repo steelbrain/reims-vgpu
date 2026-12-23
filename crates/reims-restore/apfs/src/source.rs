@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io;
 use std::sync::Arc;
 
-use reims_apfs::file_at::FileAt;
+use crate::file_at::FileAt;
 
 /// Bytes read at offsets, from any thread.
 pub trait ReadAt: Send + Sync {
@@ -20,10 +20,14 @@ pub trait ReadAt: Send + Sync {
         self.len() == 0
     }
 
-    /// Fills `buf` from `offset`, or fails with `UnexpectedEof`.
+    /// Fills `buf` from `offset`, reading again where a signal cuts a read short, or fails with
+    /// `UnexpectedEof`.
     fn read_exact_at(&self, mut offset: u64, mut buf: &mut [u8]) -> io::Result<()> {
         while !buf.is_empty() {
-            let n = self.read_at(offset, buf)?;
+            let n = match self.read_at(offset, buf) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                n => n?,
+            };
             if n == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -81,36 +85,12 @@ impl ReadAt for Vec<u8> {
     }
 }
 
-/// A range of a file: `len` bytes from `start`.
-pub struct FileRange {
-    file: Arc<File>,
-    start: u64,
-    len: u64,
-}
-
-impl FileRange {
-    /// The range `start..start + len` of `file`.
-    pub fn new(file: Arc<File>, start: u64, len: u64) -> Self {
-        Self { file, start, len }
-    }
-
-    /// The whole of `file`.
-    pub fn whole(file: File) -> io::Result<Self> {
-        let len = file.metadata()?.len();
-        Ok(Self::new(Arc::new(file), 0, len))
-    }
-}
-
-impl ReadAt for FileRange {
+impl ReadAt for File {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
-        if offset >= self.len {
-            return Ok(0);
-        }
-        let n = (buf.len() as u64).min(self.len - offset) as usize;
-        self.file.read_at(&mut buf[..n], self.start + offset)
+        FileAt::read_at(self, buf, offset)
     }
     fn len(&self) -> u64 {
-        self.len
+        self.metadata().map_or(0, |m| m.len())
     }
 }
 
@@ -131,6 +111,20 @@ impl<S: ReadAt> SubRange<S> {
             ));
         }
         Ok(Self { inner, start, len })
+    }
+
+    /// Where the range starts in its source.
+    pub const fn start(&self) -> u64 {
+        self.start
+    }
+}
+
+impl<S> std::fmt::Debug for SubRange<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubRange")
+            .field("start", &self.start)
+            .field("len", &self.len)
+            .finish_non_exhaustive()
     }
 }
 
@@ -200,6 +194,31 @@ mod tests {
     fn sub_range_outside_its_source_is_refused() {
         let data = vec![0u8; 10];
         assert!(SubRange::new(data, 5, 6).is_err());
+    }
+
+    /// A source each read of which gives one byte, every other one cut short by a signal.
+    struct Slow(Vec<u8>, std::sync::atomic::AtomicBool);
+
+    impl ReadAt for Slow {
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+            if self.1.fetch_xor(true, std::sync::atomic::Ordering::Relaxed) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            self.0.read_at(offset, &mut buf[..1])
+        }
+        fn len(&self) -> u64 {
+            ReadAt::len(&self.0)
+        }
+    }
+
+    #[test]
+    fn an_exact_read_goes_on_until_it_has_every_byte() {
+        let slow = Slow((0..10).collect(), true.into());
+        let mut buf = [0u8; 4];
+        slow.read_exact_at(3, &mut buf).unwrap();
+        assert_eq!(buf, [3, 4, 5, 6]);
+        let e = slow.read_exact_at(8, &mut buf).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof);
     }
 
     #[test]

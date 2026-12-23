@@ -2,7 +2,7 @@
 //! file's content by path, compressed files decoded.
 //!
 //! reims-restore reads files out of an IPSW's system image with it, the image decoded by its own
-//! readers into a [`dev::Source`]. A path is resolved by searching the volume's trees from their
+//! readers into a [`source::ReadAt`]. A path is resolved by searching the volume's trees from their
 //! roots, so a read touches only the nodes on its way. Everything read is checked: each object's
 //! Fletcher-64 checksum, and its identifier, type and transaction against what led to it; each
 //! node's keys ascend, and sit under its parent's key for it.
@@ -18,7 +18,6 @@
 
 pub mod canon;
 pub mod decmpfs;
-pub mod dev;
 pub mod file;
 pub mod file_at;
 pub mod fletcher;
@@ -28,6 +27,7 @@ pub mod names;
 pub mod ondisk;
 pub mod read;
 pub mod seal;
+pub mod source;
 pub mod write;
 
 mod btree;

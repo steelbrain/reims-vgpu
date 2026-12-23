@@ -3,11 +3,11 @@
 
 use std::sync::Arc;
 
-use crate::dev::{Partition, Source};
 use crate::fs::{self, DirEntry, Inode, XattrData};
 use crate::le::u64_at;
 use crate::ondisk::{NX_MAGIC, apfs, ino, part, rec};
 use crate::read::{Container, Volume};
+use crate::source::ReadAt;
 use crate::{Error, Result, corrupt, decmpfs, gpt, names};
 
 /// The attribute a symbolic link's target is held in.
@@ -26,11 +26,12 @@ const S_IFREG: u16 = 0o100_000;
 ///
 /// `src` is neither a container nor a disk with an APFS partition, or the container fails its
 /// checks.
-pub fn open(src: Arc<dyn Source>) -> Result<Container> {
+pub fn open(src: Arc<dyn ReadAt>) -> Result<Container> {
     let mut head = [0u8; 36];
-    src.read_at(0, &mut head)?;
+    src.read_exact_at(0, &mut head)?;
     if u32::from_le_bytes(head[32..36].try_into().unwrap()) == NX_MAGIC {
-        return Container::open(Partition::whole(src));
+        let len = src.len();
+        return Container::open(src, 0, len);
     }
     let table = gpt::read(src.as_ref())
         .map_err(|e| Error::Invalid(format!("neither an APFS container nor a GPT disk ({e})")))?;
@@ -46,7 +47,7 @@ pub fn open(src: Arc<dyn Source>) -> Result<Container> {
             p.index
         )));
     }
-    Container::open(Partition::new(src, base, len))
+    Container::open(src, base, len)
 }
 
 /// A file-system object found by path: its inode number and inode.

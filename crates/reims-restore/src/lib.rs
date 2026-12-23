@@ -27,11 +27,12 @@ pub mod policy;
 pub mod policy_nonce;
 pub mod releases;
 pub mod signed;
-pub mod source;
 pub mod sys;
 pub mod tss;
 pub mod udif;
 pub mod xml_plist;
+
+pub use reims_apfs::source;
 
 /// The User-Agent of every request the tool makes (Apple's TSS, key service and CDN): the one
 /// community restore tools send to these endpoints, fixed, naming nothing of the host, its user

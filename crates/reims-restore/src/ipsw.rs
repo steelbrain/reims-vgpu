@@ -75,7 +75,7 @@ impl Ipsw {
     /// Opens `path` and reads its zip directory.
     pub fn open(path: &Path) -> Result<Self> {
         let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
-        Self::from_source(Arc::new(crate::source::FileRange::whole(file)?), path)
+        Self::from_source(Arc::new(file), path)
     }
 
     /// Reads the zip directory of an IPSW whose bytes `src` gives, such as a ranged download.

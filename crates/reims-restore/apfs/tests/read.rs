@@ -5,8 +5,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use reims_apfs::dev::Source;
 use reims_apfs::ondisk::apfs;
+use reims_apfs::source::ReadAt;
 use reims_apfs::{Error, open};
 
 mod common;
@@ -152,13 +152,13 @@ fn refuses_what_is_not_there_or_does_not_check() {
 
 /// A source that counts the reads made after `stopped` is set.
 struct Counting {
-    inner: Arc<dyn Source>,
+    inner: Arc<dyn ReadAt>,
     stopped: Arc<AtomicBool>,
     after: Arc<AtomicUsize>,
 }
 
-impl Source for Counting {
-    fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
+impl ReadAt for Counting {
+    fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<usize> {
         if self.stopped.load(Ordering::SeqCst) {
             self.after.fetch_add(1, Ordering::SeqCst);
         }
@@ -172,21 +172,21 @@ impl Source for Counting {
 
 /// A source whose 4 KiB pages at `pages` (their offsets) read as zeros.
 struct Zeroed {
-    inner: Arc<dyn Source>,
+    inner: Arc<dyn ReadAt>,
     pages: Vec<u64>,
 }
 
-impl Source for Zeroed {
-    fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
-        self.inner.read_at(off, buf)?;
-        let end = off + buf.len() as u64;
+impl ReadAt for Zeroed {
+    fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read_at(off, buf)?;
+        let end = off + n as u64;
         for &p in &self.pages {
             let (s, e) = (p.max(off), (p + PAGE).min(end));
             if s < e {
                 buf[(s - off) as usize..(e - off) as usize].fill(0);
             }
         }
-        Ok(())
+        Ok(n)
     }
 
     fn len(&self) -> u64 {
@@ -247,12 +247,12 @@ fn fork_at(image: &Sparse, v: &reims_apfs::Volume, e: &reims_apfs::file::Entry) 
 
 /// A source that lists where each read of it starts.
 struct Listing {
-    inner: Arc<dyn Source>,
+    inner: Arc<dyn ReadAt>,
     reads: Arc<std::sync::Mutex<Vec<u64>>>,
 }
 
-impl Source for Listing {
-    fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
+impl ReadAt for Listing {
+    fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<usize> {
         self.reads.lock().unwrap().push(off);
         self.inner.read_at(off, buf)
     }

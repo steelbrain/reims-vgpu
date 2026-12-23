@@ -2,8 +2,8 @@
 
 use uuid::Uuid;
 
-use crate::dev::Source;
 use crate::le::{u32_at, u64_at, uuid_at};
+use crate::source::ReadAt;
 use crate::{Error, Result};
 
 /// A partition, as the table records it.
@@ -49,7 +49,7 @@ const MOST_ENTRIES: u64 = 1 << 20;
 /// # Errors
 ///
 /// Neither sector size finds a table, or the one found does not check.
-pub fn read(src: &dyn Source) -> Result<Table> {
+pub fn read(src: &dyn ReadAt) -> Result<Table> {
     for sector_size in [512, 4096] {
         if let Some(table) = read_with(src, sector_size)? {
             return Ok(table);
@@ -60,10 +60,10 @@ pub fn read(src: &dyn Source) -> Result<Table> {
 
 /// The partition table of `src`, a disk of `sector_size`-byte sectors: its primary header, in the
 /// second sector, and the entries the header names. `None` where no header is there.
-fn read_with(src: &dyn Source, sector_size: u64) -> Result<Option<Table>> {
+fn read_with(src: &dyn ReadAt, sector_size: u64) -> Result<Option<Table>> {
     let bad = |what: String| Err(Error::Gpt(what));
     let mut h = vec![0u8; sector_size as usize];
-    src.read_at(sector_size, &mut h)?;
+    src.read_exact_at(sector_size, &mut h)?;
     if &h[..8] != b"EFI PART" {
         return Ok(None);
     }
@@ -81,7 +81,7 @@ fn read_with(src: &dyn Source, sector_size: u64) -> Result<Option<Table>> {
         return bad(format!("{count} entries of {size} bytes"));
     }
     let mut entries = vec![0u8; bytes as usize];
-    src.read_at(at.saturating_mul(sector_size), &mut entries)?;
+    src.read_exact_at(at.saturating_mul(sector_size), &mut entries)?;
     if CRC32.checksum(&entries) != u32_at(&h, 88) {
         return bad("the entries do not match their CRC-32".into());
     }

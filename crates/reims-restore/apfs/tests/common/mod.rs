@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use ferrosys::apfs::{FormatOptions, VolumeGroup, VolumeName, VolumeRequest, format_to};
 use ferrosys::{CompressedFile, Darwin, EntryKind, Metadata, SourceEntry, Timestamp};
-use reims_apfs::dev::Source;
+use reims_apfs::source::ReadAt;
 
 pub const FRAMEWORK: &str = "/System/Library/Frameworks/Virtualization.framework";
 pub const BOOTER: &str = "/System/Library/Frameworks/Virtualization.framework/Versions/A/Resources/AVPBooter.vmapple2.bin";
@@ -241,7 +241,7 @@ impl Sparse {
 
     pub fn get(&self, off: u64, len: usize) -> Vec<u8> {
         let mut b = vec![0; len];
-        self.read_at(off, &mut b).unwrap();
+        self.read_exact_at(off, &mut b).unwrap();
         b
     }
 }
@@ -265,7 +265,7 @@ impl Read for Sparse {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let at = self.base + self.pos;
         let n = buf.len().min(self.len.saturating_sub(at) as usize);
-        self.read_at(at, &mut buf[..n])?;
+        self.read_exact_at(at, &mut buf[..n])?;
         self.pos += n as u64;
         Ok(n)
     }
@@ -282,19 +282,17 @@ impl Seek for Sparse {
     }
 }
 
-impl Source for Sparse {
-    fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
-        if off + buf.len() as u64 > self.len {
-            return Err(std::io::ErrorKind::UnexpectedEof.into());
-        }
-        for (i, b) in buf.iter_mut().enumerate() {
+impl ReadAt for Sparse {
+    fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = buf.len().min(self.len.saturating_sub(off) as usize);
+        for (i, b) in buf[..n].iter_mut().enumerate() {
             let at = off + i as u64;
             *b = self
                 .pages
                 .get(&(at / PAGE))
                 .map_or(0, |p| p[(at % PAGE) as usize]);
         }
-        Ok(())
+        Ok(n)
     }
 
     fn len(&self) -> u64 {
@@ -330,7 +328,7 @@ pub fn container() -> Sparse {
     disk
 }
 
-pub fn source(b: Sparse) -> Arc<dyn Source> {
+pub fn source(b: Sparse) -> Arc<dyn ReadAt> {
     Arc::new(b)
 }
 

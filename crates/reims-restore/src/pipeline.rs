@@ -958,7 +958,7 @@ fn isc_holds(disk: &Path, path: &str) -> Result<bool> {
     use reims_apfs::ondisk::apfs::ROLE_PREBOOT;
     let f = File::open(disk).with_context(|| format!("open {}", disk.display()))?;
     let (at, len) = isc_range(&f)?;
-    let c = reims_apfs::Container::open(reims_apfs::dev::Partition::new(Arc::new(f), at, len))
+    let c = reims_apfs::Container::open(Arc::new(f), at, len)
         .context("open the disk's iBoot system container")?;
     let volumes = c
         .volumes()
@@ -986,8 +986,7 @@ fn restored_release(dir: &Path) -> Option<(String, String)> {
     use reims_apfs::ondisk::apfs::ROLE_PREBOOT;
     let f = File::open(dir.join(EACS_ISC)).ok()?;
     let len = f.metadata().ok()?.len();
-    let dev = reims_apfs::dev::Partition::new(Arc::new(f), 0, len);
-    let c = reims_apfs::Container::open(dev).ok()?;
+    let c = reims_apfs::Container::open(Arc::new(f), 0, len).ok()?;
     let volumes = c.volumes().ok()?;
     let preboot = volumes.iter().find(|v| v.role() == ROLE_PREBOOT)?;
     let bytes = preboot.read_file("SFR/current/SystemVersion.plist").ok()?;
