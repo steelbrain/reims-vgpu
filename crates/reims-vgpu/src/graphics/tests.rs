@@ -14678,39 +14678,6 @@ fn a_texture_over_a_pages_buffer_is_answered_where_the_driver_took_the_hold() {
     }
 }
 
-/// A stale install's pair (a): a kext from before the hold word left the block's header, which
-/// takes `FEATURES_EXT` bit 1 where it is offered, on this host, which offers the hold at bit 2
-/// alone. Such a kext takes nothing of this host's offer, and a write of bit 1 takes nothing
-/// either: the kext reads back no bit 1, so it waits on no hold word and its own word answers no
-/// create (it takes the hold, and the answered creates with it, only where it reads bit 1 back);
-/// and the host takes no hold, so it makes no image in place by a copy over a cached surface's
-/// pages and answers no create over pages. Both halves are off, as before the hold existed, never
-/// one alone
-#[test]
-fn an_older_kext_on_this_host_takes_no_hold_and_gets_no_answered_create() {
-    const OLDER_HOLD: u32 = 1 << 1;
-    // The older kext's take, bit 1 of what is offered; and bit 1 written whatever is offered,
-    // with the names, the one other bit that kext knows.
-    let takes: [fn(u32) -> u32; 2] = [
-        |offered| offered & OLDER_HOLD,
-        |_| OLDER_HOLD | RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES,
-    ];
-    for take in takes {
-        let (offered, taken) = creates_over_pages_after_take(take, false);
-        assert_eq!(
-            offered & (OLDER_HOLD | RGFX_FEATURE_EXT_SURFACE_HOLD),
-            RGFX_FEATURE_EXT_SURFACE_HOLD,
-            "this host offers the hold at bit 2 alone"
-        );
-        assert_eq!(
-            taken & OLDER_HOLD,
-            0,
-            "(a) the older kext reads back no bit 1: it takes no hold and answers no create"
-        );
-        assert_eq!(taken, 0, "(a) nothing taken");
-    }
-}
-
 /// Starts a device whose driver writes `take` of what `FEATURES_EXT` offers into
 /// `DRIVER_FEATURES_EXT`, as the kexts do, checks that the host took the hold where `hold` says,
 /// then makes a `TEXTURE_FROM_BUFFER` and a `LINEAR_TEXTURE_FROM_BUFFER` over a buffer a

@@ -1018,59 +1018,6 @@ fn features_ext_reads_the_host_s_bits_with_no_take() {
     assert_eq!(read(), RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES);
 }
 
-/// A guest built before `FEATURES_EXT`, which never reads it, meets a host that offers shared
-/// textures there as it meets one that offers nothing there: every register it reads, and every
-/// feature it takes, read the same on both, before its start, after it and after a reset
-#[test]
-fn an_old_guest_reads_the_same_device_where_features_ext_offers_more() {
-    struct Ext;
-    impl Host for Ext {
-        fn raise_interrupt(&self, _vector: u32) {}
-        fn features_ext(&self) -> u32 {
-            RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES
-        }
-    }
-    struct Plain;
-    impl Host for Plain {
-        fn raise_interrupt(&self, _vector: u32) {}
-    }
-    // An old guest's start: its reads of the registers it knows, its take of every offered bit,
-    // then the reads again after the device starts and after a reset.
-    let walk = |rig: &Rig| -> Vec<u32> {
-        let read = |at: u32| rig.device.mmio_read(at.into());
-        let known = [
-            RGFX_REG_MAGIC,
-            RGFX_REG_VERSION,
-            RGFX_REG_FEATURES_LO,
-            RGFX_REG_FEATURES_HI,
-            RGFX_REG_STATUS,
-            RGFX_REG_REGION_SIZE_LO,
-            RGFX_REG_REGION_SIZE_HI,
-            RGFX_REG_DRIVER_FEATURES_LO,
-            RGFX_REG_DRIVER_FEATURES_HI,
-        ];
-        let mut seen: Vec<u32> = known.iter().map(|&at| read(at)).collect();
-        rig.device.mmio_write(
-            RGFX_REG_DRIVER_FEATURES_LO.into(),
-            read(RGFX_REG_FEATURES_LO),
-        );
-        rig.device.mmio_write(
-            RGFX_REG_DRIVER_FEATURES_HI.into(),
-            read(RGFX_REG_FEATURES_HI),
-        );
-        rig.start();
-        seen.extend(known.iter().map(|&at| read(at)));
-        rig.device
-            .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
-        seen.extend(known.iter().map(|&at| read(at)));
-        seen
-    };
-    let ext = Rig::with_host(Box::new(Ext));
-    let plain = Rig::with_host(Box::new(Plain));
-    assert_eq!(walk(&ext), walk(&plain));
-    assert_eq!(plain.device.mmio_read(RGFX_REG_FEATURES_EXT.into()), 0);
-}
-
 /// `GET_DISPLAYS` answers display 0, connected, with the screen's mode first, which it prefers,
 /// then its smaller modes (`display::offered_modes`), each at the screen's rate; the interrupt is
 /// raised only where the guest armed the ring, and clears `armed`
@@ -1802,11 +1749,11 @@ fn a_display_s_refreshes_run_at_the_rate_the_guest_set() {
     assert_eq!(refresh_period(&rig), AT_120);
 }
 
-/// A kext built before `DISPLAY_RATE`, which never takes it, meets this host as it met one before
-/// it: each size at the screen's rate alone, whatever other rates the screen lists, and its
-/// display's refreshes at the screen's rate
+/// The option ROM and Ambrosia's module, which never take `DISPLAY_RATE`, are offered each size at
+/// the screen's rate alone, whatever other rates the screen lists, and their display refreshes at
+/// the screen's rate
 #[test]
-fn an_older_kext_on_this_host_is_offered_the_screen_s_rate_alone() {
+fn a_firmware_driver_is_offered_the_screen_s_rate_alone() {
     let mut rig = rig_of_rates(false);
     *rig.rates.lock() = vec![60_000];
     assert_eq!(rig.device.mmio_read(RGFX_REG_DRIVER_FEATURES_EXT.into()), 0);
@@ -1874,41 +1821,15 @@ fn a_set_rate_above_the_screen_s_is_lowered_to_it() {
     assert_eq!(fixed_rate_mode(unknown, 50_000).0.refresh_mhz, 50_000);
 }
 
-/// A kext built before `DISPLAY_RATE` sends no rate, so its display's refreshes run at the
-/// screen's: a set rate leaves its modes at the screen's rate alone, as before
+/// The option ROM and Ambrosia's module send no rate, so their display's refreshes run at the
+/// screen's: a set rate leaves its modes at the screen's rate alone
 #[test]
-fn an_older_kext_is_offered_the_screen_s_rate_whatever_rate_is_set() {
+fn a_firmware_driver_is_offered_the_screen_s_rate_whatever_rate_is_set() {
     let mut rig = rig_of_rates(false);
     *rig.fixed.lock() = Some(60_000);
     rig.send(get_displays());
     let modes = modes_of_display_0(&rig.event().unwrap());
     assert!(!modes.is_empty());
-    assert!(modes.iter().all(|m| m[2] == 120_000), "{modes:?}");
-}
-
-/// A kext that takes `DISPLAY_RATE` meets a host older than it, which offers no such bit, as
-/// before: its take takes nothing, and its display offers each size at the screen's rate alone
-#[test]
-fn a_kext_that_takes_display_rate_on_an_older_host_takes_nothing() {
-    let mut rig = Rig::new();
-    *rig.mode.lock() = Mode {
-        refresh_mhz: 120_000,
-        ..MODE
-    };
-    *rig.rates.lock() = vec![60_000];
-    rig.device.mmio_write(
-        RGFX_REG_DRIVER_FEATURES_EXT.into(),
-        RGFX_FEATURE_EXT_DISPLAY_RATE,
-    );
-    rig.start();
-    assert_eq!(rig.device.mmio_read(RGFX_REG_FEATURES_EXT.into()), 0);
-    assert_eq!(
-        rig.device.mmio_read(RGFX_REG_DRIVER_FEATURES_EXT.into()),
-        0,
-        "nothing taken"
-    );
-    rig.send(get_displays());
-    let modes = modes_of_display_0(&rig.event().unwrap());
     assert!(modes.iter().all(|m| m[2] == 120_000), "{modes:?}");
 }
 
