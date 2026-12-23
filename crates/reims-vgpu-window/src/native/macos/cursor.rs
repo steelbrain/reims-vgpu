@@ -3,11 +3,12 @@
 //!
 //! The glyph's pixels are an `NSBitmapImageRep`'s own copy of its RGBA bytes: 8 bits a sample,
 //! four samples, alpha last, as the guest's glyph comes, tagged sRGB as the window's layer is, so
-//! a coloured cursor looks as the image under it does. The alpha is straight, not premultiplied: a guest's cursor then looks as it does under Virtualization.framework and in
-//! QEMU's own displays, which both draw the glyph's colour and alpha as they are. The
-//! representation's image is sized in points at the image's scale ([`geometry::cursor_size`]),
-//! and keeps its pixels: AppKit draws the cursor from them at the screen's scale, so on a Retina
-//! screen that shows the guest one to one, each glyph pixel is one screen pixel.
+//! a coloured cursor looks as the image under it does. The alpha is straight, not premultiplied: a
+//! guest's cursor then looks as it does under Virtualization.framework and in QEMU's own displays,
+//! which both draw the glyph's colour and alpha as they are. The representation's image is sized in
+//! points at the image's scale ([`geometry::cursor_size`]), and keeps its pixels: AppKit draws the
+//! cursor from them at the screen's scale, so on a Retina screen that shows the guest one to one,
+//! each glyph pixel is one screen pixel.
 
 use objc2::rc::Retained;
 use objc2::{AllocAnyThread, MainThreadMarker};
