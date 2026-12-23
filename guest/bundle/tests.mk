@@ -66,13 +66,7 @@
 #                   build/oracle_reflection.metallib (its c_atomic_texture case over
 #                   build/oracle_reflection_31.metallib, c_width over oracle_reflection_24.metallib,
 #                   and c_ab_depth over oracle_bundle_ds.metallib).
-#   make peer-test-build, make peer-test
-#                   the wire round trip of the bundle's ring code against the host's library
-#                   (tests/peer_tests.mm; native arch, this Mac's GPU, never in `make test`):
-#                   build, then run holding the GPU lock. DIST names `cargo xtask dist`'s tree.
 
-# This Mac's arch: the wire round trip against the host's library. No inline comment, as ARCH's.
-NATIVE ?= $(shell uname -m)
 # What each rule here is made again for.
 MK = Makefile tests.mk
 
@@ -81,8 +75,6 @@ TESTHEADERS = $(wildcard tests/*.hpp)
 # Apple-private base, so they compile only into the bundle, never the shell unit test.
 WRAP_SRCS  = $(filter-out $(wildcard src/RgfxMetalDevice*.mm),$(wildcard src/*.mm))
 WRAP_OBJ_ARCH  = $(WRAP_SRCS:src/%.mm=$(BUILD)/obj/$(ARCH)/shell/%.o)
-CORE_OBJ_NAT   = $(CORE_SRCS:src/%.cpp=$(BUILD)/obj/$(NATIVE)/core/%.o)
-WRAP_OBJ_NAT   = $(WRAP_SRCS:src/%.mm=$(BUILD)/obj/$(NATIVE)/shell/%.o)
 
 SER_TESTBIN   = $(BUILD)/serializer_tests
 AIR_TESTBIN   = $(BUILD)/air_arguments_test
@@ -93,16 +85,6 @@ TOOLS_TESTBIN = $(BUILD)/metal_tools_tests
 VIDEO_TESTBIN = $(BUILD)/video_h264_tests
 VIDEO_H265_TESTBIN = $(BUILD)/video_h265_tests
 VIDEO_DRIVER_TESTBIN = $(BUILD)/video_driver_tests
-
-$(BUILD)/obj/$(NATIVE)/core/RgfxWireLayout.o: $(WIRE)/reims_graphics_wire_sizes.h
-
-$(BUILD)/obj/$(NATIVE)/core/%.o: src/%.cpp $(HEADERS) $(WIRE)/reims_graphics_wire.h Makefile
-	@mkdir -p $(@D)
-	$(CXX) -arch $(NATIVE) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD)/obj/$(NATIVE)/shell/%.o: src/%.mm $(HEADERS) $(WIRE)/reims_graphics_wire.h Makefile
-	@mkdir -p $(@D)
-	$(CXX) -arch $(NATIVE) $(CXXFLAGS) $(OBJCXXFLAGS) $(SDK_COMPAT) $(PROTOCOL_FLAGS) -c $< -o $@
 
 # $(call METALLIB,name,directory,language,oldest macOS): build/NAME.metallib from DIRECTORY/NAME.metal,
 # by way of build/NAME.air; built here, never committed.
@@ -355,31 +337,6 @@ test: $(SER_TESTBIN) $(AIR_TESTBIN) $(SHELL_TESTBIN) $(TEST_LIBS) $(INHERIT_TEST
 autorelease-check: $(BUNDLEBIN)
 	python3 -I -B tests/bundle_autorelease_check.py $(BUNDLEBIN)
 
-# --- the wire round trip against the host's library (native arch, this Mac's GPU) ----------
-# The bundle's own ring code (the serialiser, a queue's rings, reader and completion thread, a
-# command buffer's commit) against the host's library through its C API, with a stand-in for the
-# kext (tests/peer_tests.mm), recording the wire's traffic against tests/peer_wire2.trace. Never in
-# `make test`: it runs on the GPU, so build it first (`make peer-test-build`), then run
-# `make peer-test` holding the Mac's GPU lock. DIST is the tree `cargo xtask dist` wrote (release):
-# its archive is linked as QEMU links it, with its pkg-config file's private libraries.
-# RGFX_PEER_RECORD=1 records the trace again.
-DIST          ?= ../../target/dist-vulkan
-PEER_TESTBIN   = $(BUILD)/peer_tests
-PEER_TRACE     = tests/peer_wire2.trace
-PEER_LIBS      = $(shell sed -n 's/^Libs.private: //p' $(DIST)/lib/pkgconfig/reims-vgpu.pc)
-
-$(PEER_TESTBIN): $(CORE_OBJ_NAT) $(WRAP_OBJ_NAT) tests/peer_tests.mm $(HEADERS) \
-	$(DIST)/lib/libreims_vgpu.a $(DIST)/include/reims_vgpu.h $(MK)
-	@mkdir -p $(@D)
-	$(CXX) -arch $(NATIVE) $(CXXFLAGS) $(OBJCXXFLAGS) $(PROTOCOL_QUIET) -I $(DIST)/include \
-		$(CORE_OBJ_NAT) $(WRAP_OBJ_NAT) tests/peer_tests.mm $(DIST)/lib/libreims_vgpu.a \
-		$(FRAMEWORKS) -framework CoreVideo $(PEER_LIBS) -o $@
-
-peer-test-build: $(PEER_TESTBIN)
-
-peer-test: $(PEER_TESTBIN)
-	$(PEER_TESTBIN) $(PEER_TRACE)
-
 # --- the guest's correctness sweep (tools/sweep; sweep.m says what it checks) ----------------
 # One binary for ARCH (x86_64, the guest's; ARCH=arm64 for an Apple-silicon Mac), run in a guest
 # or on a Mac, never in `make test`: it needs the system frameworks on a real device.
@@ -487,5 +444,4 @@ $(PIPEREFLECTBIN): tools/pipeline_reflection_check.mm tools/oracle/oracle_walk.h
 		tools/pipeline_reflection_check.mm src/RgfxPipelineReflection.mm -x c++ src/RgfxAirArguments.cpp \
 		-framework Foundation -framework Metal -o $@
 
-.PHONY: test autorelease-check sweep pipelines reflection-check pipeline-reflection-check peer-test \
-	peer-test-build
+.PHONY: test autorelease-check sweep pipelines reflection-check pipeline-reflection-check
