@@ -288,7 +288,7 @@ pub type RvgGraphicsPoolRemoveFn =
 /// one). The display's window draws the scanout again at a refresh only where it answered true
 /// since the scanout last drew, and at most 60 times a second whatever the refresh rate. The
 /// first call of a watch starts the host's log and answers true; so does a call the host cannot
-/// tell (QEMU under WHPX, whose log marks every page written), and false is only a log that saw no
+/// tell (QEMU under WHPX where Hyper-V tracks no writes), and false is only a log that saw no
 /// write. With `length` 0 (`bar` and `offset` 0) the display's watch ends and the host stops its
 /// log; the answer is not read. The device ends a watch once the display's window shows a
 /// presented surface, its panel goes off or the guest blanks the scanout, so an accelerated

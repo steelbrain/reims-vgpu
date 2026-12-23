@@ -284,7 +284,7 @@ pub type GraphicsRouteDoorbellPageFn =
 /// window draws the scanout again at a refresh only where it answered true since the scanout last
 /// drew, and at most 60 times a second whatever the refresh rate. The first ask of a
 /// watch starts the host's log and answers true, as does an ask the host cannot tell (QEMU under
-/// WHPX, which tracks no writes); false is a log that saw no write. With `None`, the display's
+/// WHPX where Hyper-V tracks no writes); false is a log that saw no write. With `None`, the display's
 /// watch ends, and the host stops its log: the device asks it once the window shows a presented
 /// surface or its panel is off, or the guest blanks the scanout, so an accelerated desktop's
 /// refreshes keep no log, and asks again, starting a new watch, once the window shows the

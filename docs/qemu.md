@@ -1189,6 +1189,17 @@ path, and the binary imports no DLL of the library.
 - **`ssd` stays at its default.** `ssd=off` would give the partition no
   separate security domain and the guest none of the processor features
   IBRS, STIBP, IBPB, SSBD, IBRS_ALL and PSFD (`target/i386/whpx/whpx-all.c`).
+- **The pages a display's guest writes.** In a region a display logs
+  (`DIRTY_MEMORY_VGA`, the log the scanout's watch reads) Hyper-V tracks the
+  guest's writes (`WHvMapGpaRangeFlagTrackDirtyPages`,
+  `WHvQueryGpaRangeDirtyBitmap`; Windows 10 version 1809 and later). The
+  log's start and stop map the region again in place, with no vCPU inside
+  `WHvRunVirtualProcessor` meanwhile, and each sync marks the pages the query
+  answers. No other memory is tracked. Where the host lacks the tracking or
+  refuses it, a sync marks every page written, as upstream's does, with one
+  warning. A query runs on the main loop under the BQL, so where two within
+  10 s take 8 ms or more each, the VM asks no more and marks every page
+  written, with one warning (`whpx_dirty_query_too_slow`).
 - **An AMD host.** Hyper-V on a Ryzen 5 5600G (Windows 11 Pro 26200, an
   RTX 3060 beside its Radeon iGPU) answers with #GP what an Intel guest
   does there that AMD's CPU does not, and macOS stopped at the Apple logo
