@@ -2374,6 +2374,12 @@ neither option and drops the guest's TRIMs:
 -device nvme,drive=disk,serial=reims-ctl,addr=0xa
 ```
 
+QEMU frees at most 8 MiB of a TRIM at a time (`QCOW2_MAX_FREED_AT_ONCE`,
+`block/qcow2.h`), so the guest's reads and writes go on beside a large one.
+**Measured** on an NVMe SSD under btrfs (2026-12-23), two TRIMs of 2 GiB over
+clusters scattered in the image's file: a read beside them waited 2.5 s before
+that limit, and 5 ms with it.
+
 macOS's IONVMeFamily drives it in Recovery and once installed. Disk Utility
 names the disk `QEMU NVMe Ctrl Media` there, and `QEMU HARDDISK Media` on
 AHCI.
