@@ -1720,7 +1720,8 @@ guest's other vCPUs faulted the rest of the process back too.
   last row's cost. QEMU's quota was Windows' default soft pair throughout
   (200 KiB and 1.38 MiB), and potluck's job object sets no working-set
   limit. A Windows job that boots a guest or times anything sets its shell
-  to memory priority 5 first ([lessons.md](lessons.md)).
+  to memory priority 5 first (`SetProcessInformation` with
+  `ProcessMemoryPriority`), as what it starts takes its priority.
 - **Not touched at start.** reims-ctl asks no `prealloc` of the RAM
   backend on Windows, so the first touches above run on the guest's vCPUs.
   A `prealloc` would touch the pages as QEMU starts, on one thread, and
@@ -4107,17 +4108,12 @@ that what it shows is the change's:
   and a lone GPU hang the driver reports (an NVIDIA Xid) that the same boot
   run again does not show. A crash while the guest runs is in scope.
 
-**The x86-64 guests** for a check's boots are on `homelab-um870-1` (Radeon
-780M), one of each release, in `~/.cache/rvg-vms`: `macos-11.7.11`
-(20G1443), `macos-12.7.6` (21H1320), `macos-13.7.8` (22H730),
-`macos-14.8.9` (23J631), `macos-15.8.2` (24H232) and `macos-26.7.2-shared`
-(25G332), each a `disk.qcow2` with its `opencore.qcow2` and `OVMF_VARS.fd`.
-`macos-14.8.9` and `macos-15.8.2` are copies of the guests of the same names
-in `~/.cache/rvg-vms` on `msi-laptop`, equal by SHA-256 on both hosts and
-clean by `qemu-img check` (2026-11-09). Each is an 8 GiB guest; one job
-booting `macos-14.8.9` and `macos-15.8.2` in turn, with the device, held
-`--ram 18`, and their QEMUs peaked at 11.8 and 16.7 GiB of anonymous and
-shared memory.
+**The x86-64 guests** for a check's boots are one of each release: macOS
+11.7.11 (20G1443), 12.7.6 (21H1320), 13.7.8 (22H730), 14.8.9 (23J631),
+15.8.2 (24H232) and 26.7.2 (25G332), each a `disk.qcow2` with its
+`opencore.qcow2` and `OVMF_VARS.fd`, of 8 GiB of RAM. One job that booted
+14.8.9 and 15.8.2 in turn, with the device, held `--ram 18`, and their
+QEMUs peaked at 11.8 and 16.7 GiB of anonymous and shared memory.
 
 ## arm64 guests
 
@@ -4938,14 +4934,12 @@ trace event `qemu_thread_wake_slice`: the slice asked, the slice read back
 and the error). After a refusal the thread runs as it would have.
 
 **A TCG run** (`-t`) runs on a Linux member. What it needs:
-- **A node** with the arm64 guests: `homelab-um870-1` holds reflink copies of
-  all five in `~/.cache/rvg-vms` (`macos-13-arm64` to `macos-27-0-arm64`,
-  each with its `vm.toml`). The script's log directory (`-o`) must be on that
-  filesystem, so that its clones are reflinks. Another member needs copies of
-  the guests first.
+- **A node** with copies of the arm64 guests, each with its `vm.toml`. The
+  script's log directory (`-o`) must be on their filesystem, so that its
+  clones are reflinks.
 - **A GPU** for the device: the library runs the guest's Metal calls on the
-  host's GPU over Vulkan, so the potluck job holds one, `--gpu 780m` on
-  `homelab-um870-1` (its Radeon 780M, on RADV). The script runs the device
+  host's GPU over Vulkan, so the potluck job holds one, `--gpu 780m` for a
+  Radeon 780M, on RADV. The script runs the device
   on the GPU `MESA_VK_DEVICE_SELECT` names, else on the one GPU the job
   holds (`POTLUCK_GPUS`), which it then names there; it stops where neither
   names one GPU, since on a host with several GPUs the library takes its
@@ -4976,8 +4970,7 @@ and the error). After a refusal the thread runs as it would have.
 - **Copies from the Mac**: Ambrosia's `target/ambrosia.bin` and
   `build/guest-tools`. The node has clang, lld, cpio and python3, so it can
   build the bundle itself.
-- **On the node's PATH**: `sshpass`, `python3`, `perl` and GNU `timeout`;
-  `homelab-um870-1` has all four.
+- **On the node's PATH**: `sshpass`, `python3`, `perl` and GNU `timeout`.
 - **RAM**: `--ram 18`. A boot with the device peaked at 11.8 GiB by `potluck
   why`, page cache included, and at 9.4 GiB of anonymous and shared memory,
   QEMU's own high-water mark 9.5 GiB.
