@@ -16,15 +16,9 @@ pub struct CursorGlyph<'a> {
     pub rgba: &'a [u8],
 }
 
-/// The guest set its cursor's image.
-pub type CursorGlyphFn = Arc<dyn Fn(&CursorGlyph<'_>) + Send + Sync>;
-/// Whether the cursor shows changed: 1 shows it, 0 hides it.
-pub type CursorShowFn = Arc<dyn Fn(u8) + Send + Sync>;
-/// The guest moved the cursor.
-pub type CursorMoveFn = Arc<dyn Fn() + Send + Sync>;
-/// `cursor_glyph` of a display past 0: `(display, glyph)`.
-pub type CursorGlyphAtFn = Arc<dyn Fn(u32, &CursorGlyph<'_>) + Send + Sync>;
-/// `cursor_show` of a display past 0: `(display, show)`.
-pub type CursorShowAtFn = Arc<dyn Fn(u32, u8) + Send + Sync>;
-/// `cursor_move` of a display past 0: `(display)`.
-pub type CursorMoveAtFn = Arc<dyn Fn(u32) + Send + Sync>;
+/// The guest set a display's cursor's image: `(display, glyph)`.
+pub type CursorGlyphFn = Arc<dyn Fn(u32, &CursorGlyph<'_>) + Send + Sync>;
+/// Whether a display's cursor shows changed, `(display, show)`: 1 shows it, 0 hides it.
+pub type CursorShowFn = Arc<dyn Fn(u32, u8) + Send + Sync>;
+/// The guest moved a display's cursor: `(display)`.
+pub type CursorMoveFn = Arc<dyn Fn(u32) + Send + Sync>;

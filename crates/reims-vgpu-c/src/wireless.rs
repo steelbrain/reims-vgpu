@@ -216,8 +216,7 @@ fn bar(bar: u32) -> Option<Bar> {
 /// table is the library's: a struct_size refusal runs no destroy, and a later refusal runs it.
 /// Refusals: RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, no dma_read or dma_write, a
 /// PCI device ID or chip number of 0, a chip revision past 15, a multicast MAC or one of all
-/// zeros),
-/// RVG_ERR_UNSUPPORTED. Calls back: never, but a refusal's destroy.
+/// zeros). Calls back: never, but a refusal's destroy.
 ///
 /// # Safety
 /// `config` is NULL or a live config; `device` is NULL or writable.
@@ -398,7 +397,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::status::RVG_ERR_UNSUPPORTED;
 
     static DESTROYS: AtomicUsize = AtomicUsize::new(0);
 
@@ -490,22 +488,12 @@ mod tests {
             unsafe { rvg_wireless_device_create(std::ptr::null(), &mut d) },
             RVG_ERR_INVALID_ARGUMENT
         );
-        let mut big = [0u8; 256];
-        let c = config(&cb);
-        // SAFETY: the config's bytes into a larger buffer, its size set past the library's.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                (&raw const c).cast::<u8>(),
-                big.as_mut_ptr(),
-                size_of::<RvgWirelessDeviceConfig>(),
-            );
-        }
-        big[..4].copy_from_slice(&256u32.to_le_bytes());
-        big[200] = 1;
-        // SAFETY: 256 readable bytes that start the config.
+        let mut c = config(&cb);
+        c.struct_size += 8;
+        // SAFETY: a config no byte of is read past its size.
         assert_eq!(
-            unsafe { rvg_wireless_device_create(big.as_ptr().cast(), &mut d) },
-            RVG_ERR_UNSUPPORTED
+            unsafe { rvg_wireless_device_create(&c, &mut d) },
+            RVG_ERR_INVALID_ARGUMENT
         );
         assert!(d.is_null());
     }

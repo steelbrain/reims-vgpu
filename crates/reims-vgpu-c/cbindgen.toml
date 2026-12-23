@@ -21,11 +21,10 @@ header = """/*
  * that returns an RvgStatus, and ends the process from any other.
  *
  * Configs. Every config struct, callback table and struct the library hands out starts with
- * `struct_size`: the size of the struct as the writer was compiled. For a struct the host
- * writes, a size below the library's is RVG_ERR_INVALID_ARGUMENT; a size above the library's
- * is accepted when every byte past the library's size is zero, and is RVG_ERR_UNSUPPORTED
- * otherwise. Zero is each field's default. Configs and everything they point to are borrowed
- * for the call: the library copies what it keeps.
+ * `struct_size`: the size of the struct as the writer was compiled. The host is built with this
+ * header, from the library's own tree: for a struct it writes, a size other than the library's
+ * is RVG_ERR_INVALID_ARGUMENT. Zero is each field's default. Configs and everything they point
+ * to are borrowed for the call: the library copies what it keeps.
  *
  * Callbacks. A callback table carries one `ctx` for its functions and one optional
  * `destroy(ctx)`. A NULL function is a callback the host does not give; the library then does

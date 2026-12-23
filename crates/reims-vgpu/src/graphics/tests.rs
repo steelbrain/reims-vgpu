@@ -142,12 +142,7 @@ fn a_headless_device_offers_its_configs_headless_mode() {
             .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
             .collect();
         assert_eq!(words, [offered.0, offered.1, 60_000], "{asked:?}");
-        let mut dst = vec![0u8; offered.0 as usize * offered.1 as usize * 4];
-        assert_eq!(
-            device.read_display(&mut dst),
-            (offered, Ok(())),
-            "{asked:?}"
-        );
+        assert_eq!(read_of(&device, 0).unwrap().0, offered, "{asked:?}");
     }
 }
 
@@ -165,7 +160,7 @@ fn each_headless_display_offers_its_own_mode() {
     let reads = |config| {
         let device = GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config).unwrap();
         (0..2)
-            .map(|display| device.read_display_at(display, &mut []).0)
+            .map(|display| read_of(&device, display).unwrap().0)
             .collect::<Vec<_>>()
     };
     assert_eq!(
@@ -2785,12 +2780,12 @@ fn telling(told: &Arc<Mutex<Vec<(Told, std::thread::ThreadId)>>>) -> GraphicsCal
     let (glyph, show, moved) = (Arc::clone(told), Arc::clone(told), Arc::clone(told));
     let here = || std::thread::current().id();
     GraphicsCallbacks {
-        cursor_glyph: Some(Arc::new(move |g: &CursorGlyph<'_>| {
+        cursor_glyph: Some(Arc::new(move |_, g: &CursorGlyph<'_>| {
             let told = Told::Glyph(g.width, g.height, g.hot_spot, g.rgba.to_vec());
             glyph.lock().push((told, here()));
         })),
-        cursor_show: Some(Arc::new(move |s| show.lock().push((Told::Show(s), here())))),
-        cursor_move: Some(Arc::new(move || moved.lock().push((Told::Move, here())))),
+        cursor_show: Some(Arc::new(move |_, s| show.lock().push((Told::Show(s), here())))),
+        cursor_move: Some(Arc::new(move |_| moved.lock().push((Told::Move, here())))),
         ..GraphicsCallbacks::default()
     }
 }
@@ -2858,15 +2853,15 @@ fn the_guest_s_cursor_reaches_the_host() {
         wait(3),
         [format!("{glyph:?}"), "Show(1)".into(), "Move".into()]
     );
-    assert_eq!(device.cursor_position(), (100, 50));
+    assert_eq!(device.cursor_position(0), (100, 50));
 
     guest.send(&device, move_to(-5, 70_000, 0));
     assert_eq!(wait(5)[3..], ["Move", "Show(0)"]);
-    assert_eq!(device.cursor_position(), (0, 65535));
+    assert_eq!(device.cursor_position(0), (0, 65535));
 
     device.reset();
     assert_eq!(wait(6)[5..], ["Move"]);
-    assert_eq!(device.cursor_position(), (0, 0));
+    assert_eq!(device.cursor_position(0), (0, 0));
     let here = std::thread::current().id();
     assert!(told.lock().iter().all(|(_, on)| *on != here));
 }
@@ -11860,9 +11855,7 @@ fn a_read_s_hold_answers_a_release_outside_the_read() {
     let host = std::thread::Builder::new()
         .name("host".into())
         .spawn(move || {
-            let mut dst = vec![0u8; 1920 * 1080 * 4];
-            let read = reader.read_display(&mut dst);
-            (std::thread::current().id(), read.1.is_ok())
+            (std::thread::current().id(), read_of(&reader, 0).is_ok())
         })
         .unwrap();
     let reading = committed(&platform, 1)[0];
@@ -16332,8 +16325,8 @@ fn on_vulkan_an_identity_colour_matrix_reads_as_no_colour() {
         present.as_bytes().to_vec()
     };
     let read = || {
-        let mut dst = vec![7u8; 1920 * 1080 * 4];
-        assert_eq!(device.read_display(&mut dst), ((1920, 1080), Ok(())));
+        let (size, dst) = read_of(&device, 0).unwrap();
+        assert_eq!(size, (1920, 1080));
         (0..height)
             .flat_map(|y| (0..width).map(move |x| (x, y)))
             .map(|(x, y)| <[u8; 4]>::try_from(&dst[(y * 1920 + x) * 4..][..4]).unwrap())
@@ -16387,16 +16380,25 @@ fn set_scanout(width: u32, height: u32, stride: u32) -> Vec<u8> {
     .to_vec()
 }
 
-/// The host's read of the display (`read_display`) has the display's mode, 1920 × 1080 without
-/// a window: a buffer short of it is refused with nothing written, and the size is given all the
-/// same. With no scanout the display shows black, and the read draws nothing. With one of the
-/// mode's size, the read samples it into its texture of the mode's size, kept from the read
-/// before, through a texture over its pixels, as the window draws it, waits for that draw and
-/// reads the texture back (the testkit's pixels read as zero). A smaller scanout, a smaller
-/// mode's, is sampled over the whole texture the same way, through a texture over its pixels of
-/// its own shape. A presented surface is drawn into the read's texture in place of the scanout:
-/// this one, smaller than the mode, sampled over it through the display's view of it. None is
-/// copied (no draw makes a blit encoder). The guest is told nothing of any read
+/// The size and the pixels of a new frame of display `display`, as the host reads it
+/// ([`GraphicsDevice::display_frame_at`]).
+fn read_of<P: ApiPlatform>(
+    device: &GraphicsDevice<P>,
+    display: u32,
+) -> Result<((u32, u32), Vec<u8>), Error> {
+    let frame = device.display_frame_at(display, 0)?;
+    let frame = frame.expect("a frame for a host that names none");
+    Ok((frame.size(), frame.pixels().to_vec()))
+}
+
+/// The host's read of the display has the display's mode, 1920 × 1080 without a window. With no
+/// scanout the display shows black, and the read draws nothing. With one of the mode's size, the
+/// read samples it into its texture of the mode's size, kept from the read before, through a
+/// texture over its pixels, as the window draws it, and waits for that draw and the copy of the
+/// texture into the frame, its one copy. A smaller scanout, a smaller mode's, is sampled over the
+/// whole texture the same way, through a texture over its pixels of its own shape. A presented
+/// surface is drawn into the read's texture in place of the scanout: this one, smaller than the
+/// mode, sampled over it through the display's view of it. The guest is told nothing of any read
 #[test]
 fn a_read_of_the_display_draws_what_it_shows() {
     let raised = Arc::new(AtomicU32::new(0));
@@ -16406,29 +16408,10 @@ fn a_read_of_the_display_draws_what_it_shows() {
     let mode = (1920, 1080);
     let length = 1920 * 1080 * 4;
 
-    let mut short = vec![7u8; length - 1];
-    assert_eq!(
-        device.read_display(&mut short),
-        (mode, Err(Error::InvalidArgument))
-    );
-    assert!(short.iter().all(|b| *b == 7), "a refused read wrote");
-    assert_eq!(
-        device.read_display(&mut []),
-        (mode, Err(Error::InvalidArgument))
-    );
-
-    let mut dst = vec![7u8; length + 4];
     let mark = log.mark();
-    assert_eq!(device.read_display(&mut dst), (mode, Ok(())));
-    assert!(
-        dst[..length].chunks(4).all(|p| p == [0, 0, 0, 0xff]),
-        "not black"
-    );
-    assert_eq!(
-        dst[length..],
-        [7; 4],
-        "the read wrote past the mode's pixels"
-    );
+    let (size, pixels) = read_of(&device, 0).unwrap();
+    assert_eq!((size, pixels.len()), (mode, length));
+    assert!(pixels.chunks(4).all(|p| p == [0, 0, 0, 0xff]), "not black");
     let sels = log.sels_since(mark);
     assert!(!sels.contains(&"commit"), "a read of nothing drew");
     assert_eq!(
@@ -16445,12 +16428,7 @@ fn a_read_of_the_display_draws_what_it_shows() {
         RGFX_STATUS_OK
     );
     let mark = log.mark();
-    dst.fill(7);
-    assert_eq!(device.read_display(&mut dst), (mode, Ok(())));
-    assert!(
-        dst[..length].iter().all(|b| *b == 0),
-        "the texture was not read"
-    );
+    assert_eq!(read_of(&device, 0).unwrap().0, mode);
     let sels = log.sels_since(mark);
     let count = |sel: &str| sels.iter().filter(|s| **s == sel).count();
     assert_eq!(
@@ -16458,7 +16436,7 @@ fn a_read_of_the_display_draws_what_it_shows() {
         0,
         "a read of the same size made a texture"
     );
-    assert_eq!(count(BLIT_ENCODER), 0);
+    assert_eq!(count(BLIT_ENCODER), 1, "the copy into the frame");
     assert_eq!(count(TEXTURE_OVER_BUFFER), 1, "the texture over its pixels");
     assert_eq!(count("renderCommandEncoderWithDescriptor:"), 1);
     assert_eq!(count("commit"), 1);
@@ -16470,10 +16448,10 @@ fn a_read_of_the_display_draws_what_it_shows() {
         RGFX_STATUS_OK
     );
     let mark = log.mark();
-    assert_eq!(device.read_display(&mut dst), (mode, Ok(())));
+    assert_eq!(read_of(&device, 0).unwrap().0, mode);
     let sels = log.sels_since(mark);
     let count = |sel: &str| sels.iter().filter(|s| **s == sel).count();
-    assert_eq!(count(BLIT_ENCODER), 0, "a smaller scanout was copied");
+    assert_eq!(count(BLIT_ENCODER), 1, "the copy into the frame");
     assert_eq!(count(TEXTURE_OVER_BUFFER), 1, "the texture over its pixels");
     assert_eq!(count("renderCommandEncoderWithDescriptor:"), 1);
     assert_eq!(count("commit"), 1);
@@ -16486,12 +16464,10 @@ fn a_read_of_the_display_draws_what_it_shows() {
     );
     let (surface, view, _) = device.control.presented[0].shown().unwrap();
     let mark = log.mark();
-    assert_eq!(device.read_display(&mut dst), (mode, Ok(())));
+    assert_eq!(read_of(&device, 0).unwrap().0, mode);
     let sels = log.sels_since(mark);
-    assert!(
-        !sels.contains(&BLIT_ENCODER),
-        "a smaller surface was copied"
-    );
+    let count = |sel: &str| sels.iter().filter(|s| **s == sel).count();
+    assert_eq!(count(BLIT_ENCODER), 1, "the copy into the frame");
     assert!(!sels.contains(&TEXTURE_OVER_BUFFER));
     let viewed = view.made().expect("the display's view of the surface");
     assert_ne!(viewed.id(), surface.id());
@@ -16510,8 +16486,8 @@ const TEXTURE_OVER_BUFFER: &str = "newTextureWithDescriptor:offset:bytesPerRow:"
 /// Where the platform refuses a pass or a command of a read's draw with no death (the fake's nil:
 /// the pass that samples a scanout of the mode's size over the texture, then its draw; and so
 /// for a smaller scanout and a smaller presented surface), the read fails as a refused
-/// draw does, with nothing written and nothing committed: it never answers the last read's
-/// pixels, which its texture holds. The next read, refused nothing, draws and reads again
+/// draw does, with nothing committed: it never answers the last read's pixels, which its texture
+/// holds. The next read, refused nothing, draws and reads again
 #[test]
 fn a_read_whose_draw_the_platform_refuses_fails() {
     use reims_vgpu_vulkan::core::testkit::Step;
@@ -16521,8 +16497,6 @@ fn a_read_whose_draw_the_platform_refuses_fails() {
     let (device, platform) = headless_on(&raised);
     platform.world().set_auto_complete(Some(CompleteOn::Thread));
     let log = platform.call_log();
-    let mode = (1920, 1080);
-    let mut dst = vec![7u8; 1920 * 1080 * 4];
     let (mut guest, _ring) = surface_and_queue(&device);
     for (shown, message, refusals) in [
         (
@@ -16542,34 +16516,18 @@ fn a_read_whose_draw_the_platform_refuses_fails() {
         ),
     ] {
         assert_eq!(answered(&device, &mut guest, message), RGFX_STATUS_OK);
-        assert_eq!(
-            device.read_display(&mut dst),
-            (mode, Ok(())),
-            "{shown}: the first"
-        );
+        assert!(read_of(&device, 0).is_ok(), "{shown}: the first");
         for refused in refusals {
             platform.script().push(refused, Step::Nil);
-            dst.fill(7);
             let mark = log.mark();
-            assert_eq!(
-                device.read_display(&mut dst),
-                (mode, Err(Error::Metal)),
-                "{shown}: {refused}"
-            );
-            assert!(
-                dst.iter().all(|b| *b == 7),
-                "{shown}: {refused}: a refused read wrote"
-            );
+            let read = read_of(&device, 0);
+            assert_eq!(read, Err(Error::Metal), "{shown}: {refused}");
             let sels = log.sels_since(mark);
             assert!(sels.contains(refused), "{shown}: {sels:?}");
             assert!(!sels.contains(&"commit"), "{shown}: {refused}: {sels:?}");
         }
         let mark = log.mark();
-        assert_eq!(
-            device.read_display(&mut dst),
-            (mode, Ok(())),
-            "{shown}: the last"
-        );
+        assert!(read_of(&device, 0).is_ok(), "{shown}: the last");
         assert!(log.sels_since(mark).contains(&"commit"), "{shown}");
     }
     assert!(quiet(&guest), "a read told the guest something");
@@ -16586,7 +16544,6 @@ fn a_read_of_the_display_is_black_while_its_panel_is_off() {
     let (device, platform) = headless_on(&raised);
     platform.world().set_auto_complete(Some(CompleteOn::Thread));
     let log = platform.call_log();
-    let mut dst = vec![7u8; 1920 * 1080 * 4];
     let (mut guest, _ring) = surface_and_queue(&device);
     assert_eq!(
         answered(&device, &mut guest, set_scanout(64, 32, 256)),
@@ -16606,14 +16563,10 @@ fn a_read_of_the_display_is_black_while_its_panel_is_off() {
         "a present while the panel is off"
     );
     let mark = log.mark();
-    assert_eq!(device.read_display(&mut dst), ((1920, 1080), Ok(())));
+    assert_eq!(read_of(&device, 0).unwrap().0, (1920, 1080));
     let sels = log.sels_since(mark);
     let count = |sel: &str| sels.iter().filter(|s| **s == sel).count();
-    assert_eq!(
-        count(BLIT_ENCODER),
-        0,
-        "a read while the panel is off copied"
-    );
+    assert_eq!(count(BLIT_ENCODER), 1, "the copy into the frame");
     assert_eq!(count("renderCommandEncoderWithDescriptor:"), 1, "the clear");
     assert_eq!(count("commit"), 1);
     assert_eq!(count("waitUntilCompleted"), 1);
@@ -16624,7 +16577,7 @@ fn a_read_of_the_display_is_black_while_its_panel_is_off() {
         RGFX_STATUS_OK
     );
     let mark = log.mark();
-    assert_eq!(device.read_display(&mut dst), ((1920, 1080), Ok(())));
+    assert_eq!(read_of(&device, 0).unwrap().0, (1920, 1080));
     let (_, view, _) = device.control.presented[0].shown().unwrap();
     let viewed = view.made().expect("the display's view of the surface");
     let drawn: Vec<_> = (log.since(mark).into_iter())
@@ -16632,7 +16585,6 @@ fn a_read_of_the_display_is_black_while_its_panel_is_off() {
         .map(|c| c.args[0].clone())
         .collect();
     assert_eq!(drawn, [Arg::obj(viewed)]);
-    assert!(!log.sels_since(mark).contains(&BLIT_ENCODER));
     assert!(quiet(&guest), "a read told the guest something");
 }
 
@@ -16677,8 +16629,12 @@ fn on_vulkan_a_read_of_the_display_gives_the_scanout_s_pixels() {
         answered(&device, &mut guest, set_scanout(1920, 1080, 1920 * 4)),
         RGFX_STATUS_OK
     );
-    let mut dst = vec![7u8; 1920 * 1080 * 4];
-    assert_eq!(device.read_display(&mut dst), ((1920, 1080), Ok(())));
+    let read = || {
+        let (size, pixels) = read_of(&device, 0).unwrap();
+        assert_eq!((size, pixels.len()), ((1920, 1080), 1920 * 1080 * 4));
+        pixels
+    };
+    let dst = read();
     let unlike = (0..1080)
         .flat_map(|y| (0..1920).map(move |x| (x, y)))
         .find(|&(x, y)| dst[(y * 1920 + x) * 4..][..4] != full(x, y));
@@ -16706,26 +16662,21 @@ fn on_vulkan_a_read_of_the_display_gives_the_scanout_s_pixels() {
             "black in the read {when}"
         );
     };
-    dst.fill(7);
-    assert_eq!(device.read_display(&mut dst), ((1920, 1080), Ok(())));
-    filled(&dst, "at the smaller mode");
+    filled(&read(), "at the smaller mode");
 
     assert_eq!(
         answered(&device, &mut guest, display_power(0)),
         RGFX_STATUS_OK
     );
-    dst.fill(7);
-    assert_eq!(device.read_display(&mut dst), ((1920, 1080), Ok(())));
     assert!(
-        dst.chunks(4).all(|p| p == [0, 0, 0, 0xff]),
+        read().chunks(4).all(|p| p == [0, 0, 0, 0xff]),
         "a read while the panel is off is not black"
     );
     assert_eq!(
         answered(&device, &mut guest, display_power(1)),
         RGFX_STATUS_OK
     );
-    assert_eq!(device.read_display(&mut dst), ((1920, 1080), Ok(())));
-    filled(&dst, "once the panel is on");
+    filled(&read(), "once the panel is on");
 }
 
 /// The pixel the odd-width reads put at `(x, y)`, B, G, R and A: no two alike within 7 rows
@@ -17207,9 +17158,8 @@ fn a_read_of_the_display_calls_nothing_back_and_waits_for_no_full_ring() {
     let host = std::thread::Builder::new()
         .name("host".into())
         .spawn(move || {
-            let mut dst = vec![0u8; 1920 * 1080 * 4];
-            let read = reader.read_display(&mut dst);
-            let _ = read_tx.send((std::thread::current().id(), read.1.is_ok()));
+            let read = read_of(&reader, 0).is_ok();
+            let _ = read_tx.send((std::thread::current().id(), read));
         })
         .unwrap();
     let (host_thread, read) = read_rx

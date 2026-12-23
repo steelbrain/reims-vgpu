@@ -18,15 +18,12 @@ pub type RvgStatus = u32;
 /// Success.
 pub const RVG_OK: u32 = 0;
 
-/// A NULL handle, config or out-pointer where one is needed; a `struct_size` below the
-/// struct's; a value outside its documented range.
+/// A NULL handle, config or out-pointer where one is needed; a `struct_size` other than
+/// the struct's; a value outside its documented range.
 pub const RVG_ERR_INVALID_ARGUMENT: u32 = 1;
 
-/// A `struct_size` above the library's with a non-zero byte past the library's size.
-pub const RVG_ERR_UNSUPPORTED: u32 = 2;
-
 /// The platform refused an object the call needs: the display's texture or its draw
-/// (rvg_graphics_device_read_display).
+/// (rvg_graphics_device_display_frame_at).
 pub const RVG_ERR_METAL: u32 = 3;
 
 /// The call's GPU work ended with an error.
@@ -49,11 +46,11 @@ pub(crate) fn status(e: Error) -> RvgStatus {
     }
 }
 
-/// The messages, by code.
+/// The messages, by code; no status is 2.
 const MESSAGES: [&std::ffi::CStr; 6] = [
     c"success",
     c"invalid argument",
-    c"unsupported struct size",
+    c"unknown status",
     c"the platform refused an object",
     c"GPU error",
     c"the host refused memory, a pipe, a thread or a GPU device",

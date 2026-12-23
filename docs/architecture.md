@@ -639,8 +639,8 @@ docs/api.md is the C API's specification; the header repeats each rule where it 
   `tests/exports.rs` checks both, and that the shared library exports every function of the header.
 - The handle is opaque (`handle.rs`). A release of NULL does nothing; any other NULL handle is
   `RVG_ERR_INVALID_ARGUMENT` where the function answers a status, and a death where it does not.
-- Every struct the host writes starts with `uint32_t struct_size` (`sized.rs`): a larger size is
-  accepted only when its extra bytes are zero.
+- Every struct the host writes starts with `uint32_t struct_size` (`sized.rs`): a size that is not
+  the library's is refused.
 - Each object's callbacks are one table with one `ctx` and one `destroy` (`table.rs`). `destroy`
   runs once, when the last closure built from the table goes. The window's table (`window.rs`) is
   held beside the device's and let go of first: its `destroy` runs when the release closes the

@@ -9,7 +9,7 @@
 //!   removed when it ends, or by the next viewer where it was killed (`FrameDir`). For it,
 //!   reims-graphics-pci reads back what its display shows from the library at each of the
 //!   console's updates (vendor/qemu hw/display/reims-graphics-pci.c,
-//!   `rvg_graphics_device_read_display`).
+//!   `rvg_graphics_device_display_frame_at`).
 //! - Input is `input-send-event`: the USB tablet's absolute position and buttons, and the USB
 //!   keyboard's keys (keys.rs).
 //!

@@ -392,18 +392,15 @@ is its transport:
   the guest answered ssh (**measured**, RTX 2080 and RTX 3090, 2026-11-12).
 - **The cursor** is each console's too: the library tells the device each
   display's guest cursor on its display thread (`cursor_glyph`,
-  `cursor_show` and `cursor_move` of `RvgGraphicsCallbacks` for display 0,
-  and for displays 1 and up `cursor_glyph_at`, `cursor_show_at` and
-  `cursor_move_at`, which name the display), and the BH, in order with the
-  windows' input, gives the display's console its image and hot spot
-  (`qemu_console_set_cursor`) and its place and whether it shows
-  (`qemu_console_set_mouse`). The library gives the hot spot's place
-  (`rvg_graphics_device_cursor_position_at`), and the console takes the image's
-  top-left corner, as virtio-gpu gives it, so the device takes the hot spot
-  off. QEMU's own displays (SPICE, VNC, GTK, D-Bus) draw the cursor from it.
-  The image the console reads back has no
-  cursor, and under `-display none` the console has no display: the window
-  shows the cursor as the host's pointer.
+  `cursor_show` and `cursor_move` of `RvgGraphicsCallbacks`, which name the
+  display), and the BH, in order with the windows' input, gives the display's
+  console its image and hot spot (`qemu_console_set_cursor`) and its place and
+  whether it shows (`qemu_console_set_mouse`). The library gives the hot spot's
+  place (`rvg_graphics_device_cursor_position`), and the console takes the
+  image's top-left corner, as virtio-gpu gives it, so the device takes the hot
+  spot off. QEMU's own displays (SPICE, VNC, GTK, D-Bus) draw the cursor from
+  it. The image the console reads back has no cursor, and under `-display none`
+  the console has no display: the window shows the cursor as the host's pointer.
 - It has no default option ROM: `romfile=` names one.
 - **QEMU's quit:** once `vm_shutdown` stopped the VM for good, a VM-state
   handler tears the device down, BAR 2 out of the guest's address space

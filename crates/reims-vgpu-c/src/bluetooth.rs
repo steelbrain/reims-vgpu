@@ -153,8 +153,8 @@ unsafe fn live<'a>(device: *const RvgBluetoothDevice, call: &'static str) -> &'a
 /// sharing arbiter where the host gives bytes_waiting and the arbiter runs. Its config and
 /// callbacks are read before the table is the library's: a struct_size refusal runs no destroy,
 /// and a later refusal runs it. Refusals: RVG_ERR_INVALID_ARGUMENT (no config or out-pointer,
-/// an address of all zeros, an identity that is neither all zeros nor a static random address),
-/// RVG_ERR_UNSUPPORTED. Calls back: never, but a refusal's destroy.
+/// an address of all zeros, an identity that is neither all zeros nor a static random address).
+/// Calls back: never, but a refusal's destroy.
 ///
 /// # Safety
 /// `config` is NULL or a live config; `device` is NULL or writable.
@@ -332,7 +332,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::status::RVG_ERR_UNSUPPORTED;
 
     fn config() -> RvgBluetoothDeviceConfig {
         RvgBluetoothDeviceConfig {
@@ -369,8 +368,8 @@ mod tests {
         }
     }
 
-    /// A config without an out-pointer, with an all-zero address, or NULL is refused; a struct
-    /// size past the library's with non-zero bytes is unsupported
+    /// A config without an out-pointer, with an all-zero address, or NULL is refused, and so is a
+    /// struct size that is not the library's
     #[test]
     fn refusals() {
         let mut d = std::ptr::null_mut();
@@ -392,21 +391,12 @@ mod tests {
             unsafe { rvg_bluetooth_device_create(std::ptr::null(), &mut d) },
             RVG_ERR_INVALID_ARGUMENT
         );
-        let mut big = [0u8; 64];
-        // SAFETY: the config's bytes into a larger buffer, its size set past the library's.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                (&raw const c).cast::<u8>(),
-                big.as_mut_ptr(),
-                size_of::<RvgBluetoothDeviceConfig>(),
-            );
-        }
-        big[..4].copy_from_slice(&64u32.to_le_bytes());
-        big[40] = 1;
-        // SAFETY: 64 readable bytes that start the config.
+        let mut c = config();
+        c.struct_size += 8;
+        // SAFETY: a config no byte of is read past its size.
         assert_eq!(
-            unsafe { rvg_bluetooth_device_create(big.as_ptr().cast(), &mut d) },
-            RVG_ERR_UNSUPPORTED
+            unsafe { rvg_bluetooth_device_create(&c, &mut d) },
+            RVG_ERR_INVALID_ARGUMENT
         );
         assert!(d.is_null());
     }

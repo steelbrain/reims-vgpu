@@ -52,10 +52,9 @@
 //! ([`GraphicsCallbacks`]' `cursor_*`, [`HostCursor`]): its image, whether it shows and where the
 //! guest put its hot spot, on the display thread. QEMU's console draws it for QEMU's own displays.
 //!
-//! **The host reads what the display shows** ([`GraphicsDevice::read_display`], `read`): the
-//! window's draw, into a texture of the display's mode, read back once it has finished, with a
-//! window or without one; and as a frame in memory of its own, with no CPU copy
-//! ([`GraphicsDevice::display_frame_at`]), which QEMU's console shows and its screendump saves.
+//! **The host reads what the display shows** ([`GraphicsDevice::display_frame_at`], `read`): the
+//! window's draw, into a texture of the display's mode, with a window or without one, as a frame
+//! in memory of its own, with no CPU copy, which QEMU's console shows and its screendump saves.
 //!
 //! Every public method runs as an entry ([`crate::entry`]).
 
@@ -152,10 +151,7 @@ use reims_vgpu_window::{FrameSink, Window, WindowConfig, geometry};
 use zerocopy::{FromBytes, IntoBytes};
 
 use crate::DefaultPlatform;
-use crate::cursor::{
-    CursorGlyph, CursorGlyphAtFn, CursorGlyphFn, CursorMoveAtFn, CursorMoveFn, CursorShowAtFn,
-    CursorShowFn,
-};
+use crate::cursor::{CursorGlyph, CursorGlyphFn, CursorMoveFn, CursorShowFn};
 use crate::entry;
 use crate::entry::no_catch;
 use crate::error::Error;
@@ -337,27 +333,21 @@ fn offers_doorbell_asks(callbacks: &GraphicsCallbacks) -> bool {
 /// `platform` module's), one at a time with every display callback of the process, in the order
 /// the device took the guest's cursor commands and resets (`HostCursor`): never inside a call of
 /// the host's, and the device never waits for them. The guest sees nothing of whether the host
-/// takes them. They are display 0's; the `_at` three are those of displays 1 and up, which name
-/// the display, called as they are, in order with them.
+/// takes them. Each names the display.
 #[derive(Clone, Default)]
 pub struct GraphicsCallbacks {
     /// Raises the device's interrupt. Without it the guest gets no interrupt.
     pub raise_interrupt: Option<GraphicsRaiseFn>,
-    /// The guest set its cursor's image: its pixels as straight-alpha RGBA, which the guest
-    /// gave premultiplied BGRA (`reims-vgpu-graphics`' `display`), and its hot spot.
+    /// The guest set a display's cursor's image, `(display, glyph)`: its pixels as straight-alpha
+    /// RGBA, which the guest gave premultiplied BGRA (`reims-vgpu-graphics`' `display`), and its
+    /// hot spot.
     pub cursor_glyph: Option<CursorGlyphFn>,
-    /// Whether the cursor shows changed, hidden until the first call: 1 once the guest has an
-    /// image while it shows its cursor, 0 once it has none or hides it.
+    /// Whether a display's cursor shows changed, `(display, show)`, hidden until the first call: 1
+    /// once the guest has an image while it shows its cursor, 0 once it has none or hides it.
     pub cursor_show: Option<CursorShowFn>,
-    /// The guest moved its cursor: [`GraphicsDevice::cursor_position`] reads where.
+    /// The guest moved a display's cursor, `(display)`: [`GraphicsDevice::cursor_position`] reads
+    /// where.
     pub cursor_move: Option<CursorMoveFn>,
-    /// `cursor_glyph` of display 1 and up, `(display, glyph)`.
-    pub cursor_glyph_at: Option<CursorGlyphAtFn>,
-    /// `cursor_show` of display 1 and up, `(display, show)`.
-    pub cursor_show_at: Option<CursorShowAtFn>,
-    /// `cursor_move` of display 1 and up, `(display)`: [`GraphicsDevice::cursor_position_at`]
-    /// reads where.
-    pub cursor_move_at: Option<CursorMoveAtFn>,
     /// Routes a command queue's plain doorbell into its bell, or drops the route. Without it every
     /// doorbell write comes through [`GraphicsDevice::mmio_write_taking`].
     pub route_doorbell: Option<GraphicsRouteDoorbellFn>,
@@ -713,7 +703,7 @@ pub struct GraphicsDevice<P: ApiPlatform = DefaultPlatform> {
     /// What display 0's window shows, where there is one: the tests draw it.
     #[cfg(test)]
     shown: Option<Arc<Shown>>,
-    /// The host's reads of what each display shows ([`GraphicsDevice::read_display_at`]),
+    /// The host's reads of what each display shows ([`GraphicsDevice::display_frame_at`]),
     /// display `i`'s at index `i`.
     reads: Vec<DisplayRead<P>>,
     /// The stage-3 decoder's state while it lives: once the device ended, what holds the GPU
@@ -1417,8 +1407,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             });
             let cursors: Vec<Arc<HostCursor>> = (0..count)
                 .map(|display| {
-                    let (glyph, show, moved) = display_cursor(&config.callbacks, display);
-                    Arc::new(HostCursor::new(&platform, glyph, show, moved))
+                    Arc::new(HostCursor::new(&platform, &config.callbacks, display))
                 })
                 .collect();
             // A host whose GPU's memory is its own may make an image in place over guest pages it
@@ -1778,38 +1767,17 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         self.device.region_size()
     }
 
-    /// What the display shows now, read back (`read`'s module doc): the guest's scanout, or the
-    /// IOSurface its display pipe presents, through the display's colour, as the window draws it
-    /// into a drawable of the display's mode, written into `dst` as rows of `width * 4` bytes,
-    /// BGRA8, black where the guest shows nothing. The mode's `(width, height)` is returned
-    /// whatever the result. [`Error::InvalidArgument`], with nothing written, where `dst` holds
-    /// fewer than `width * height * 4` bytes; [`Error::Metal`] where the platform refuses the
-    /// draw or its texture; [`Error::Gpu`] where the draw ended with an error. Waits for the draw
-    /// on the GPU, and for no lock a callback of the device's may wait on; the guest sees
-    /// nothing of it.
-    pub fn read_display(&self, dst: &mut [u8]) -> ((u32, u32), Result<(), Error>) {
-        self.read_display_at(0, dst)
-    }
-
-    /// [`Self::read_display`] of display `display`, at its own mode, the one the guest is told
-    /// (sized to its scanout room on a device of several displays); display 0's is
-    /// `read_display`. [`Error::InvalidArgument`], with nothing written and a size of (0, 0),
-    /// for a display at or past the device's count.
-    pub fn read_display_at(&self, display: u32, dst: &mut [u8]) -> ((u32, u32), Result<(), Error>) {
-        entry::run(|_| match self.reads.get(display as usize) {
-            Some(read) if self.awaits.blocks.load(Ordering::SeqCst) => read.black(dst),
-            Some(read) => read.read(dst),
-            None => ((0, 0), Err(Error::InvalidArgument)),
-        })
-    }
-
     /// What display `display` shows now, as a frame the host shows as it is (`read`'s module doc,
-    /// "A frame"): [`Self::read_display_at`]'s pixels, at the display's mode, in memory that stays
-    /// as it is until the host drops the frame, which it does before it releases the process's
-    /// last device. `has` is the count of the frame the host has ([`DisplayFrame::count`]), 0 for
-    /// none: `None`, with no use of the GPU, where the display still shows that one.
-    /// [`Error::InvalidArgument`] for a display at or past the device's count, and else as
-    /// [`Self::read_display_at`]. Waits as it does.
+    /// "A frame"): the guest's scanout, or the IOSurface its display pipe presents, through the
+    /// display's colour, as the window draws it into a drawable of the display's mode, the one the
+    /// guest is told (sized to its scanout room on a device of several displays), BGRA8, black
+    /// where the guest shows nothing, in memory that stays as it is until the host drops the
+    /// frame, which it does before it releases the process's last device. `has` is the count of the
+    /// frame the host has ([`DisplayFrame::count`]), 0 for none: `None`, with no use of the GPU,
+    /// where the display still shows that one. [`Error::InvalidArgument`] for a display at or past
+    /// the device's count; [`Error::Metal`] where the platform refuses the draw or its texture;
+    /// [`Error::Gpu`] where the draw ended with an error. Waits for the draw on the GPU, and for no
+    /// lock a callback of the device's may wait on; the guest sees nothing of it.
     pub fn display_frame_at(
         &self,
         display: u32,
@@ -2059,17 +2027,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         entry::run(|_| self.device.reset());
     }
 
-    /// Where the guest last put its cursor's hot spot, in the display's pixels, each axis kept
-    /// to 0 to 65535: (0, 0) before it moved it and after a reset. The host reads it at its
-    /// `cursor_move` ([`GraphicsCallbacks`]).
-    pub fn cursor_position(&self) -> (u16, u16) {
-        self.cursor_position_at(0)
-    }
-
-    /// [`Self::cursor_position`] of display `display`, in its pixels, which the host reads at its
-    /// `cursor_move_at` ([`GraphicsCallbacks`]); display 0's is `cursor_position`. (0, 0) for a
-    /// display at or past the device's count.
-    pub fn cursor_position_at(&self, display: u32) -> (u16, u16) {
+    /// Where the guest last put display `display`'s cursor's hot spot, in the display's pixels,
+    /// each axis kept to 0 to 65535: (0, 0) before it moved it, after a reset, and for a display at
+    /// or past the device's count. The host reads it at its `cursor_move`
+    /// ([`GraphicsCallbacks`]).
+    pub fn cursor_position(&self, display: u32) -> (u16, u16) {
         entry::run(|_| {
             (self.cursors.get(display as usize)).map_or((0, 0), |cursor| cursor.position())
         })
@@ -7878,6 +7840,8 @@ impl CursorState {
 /// inside a call of the host's: the device's reset tells the screen inside the host's reset or
 /// the guest's `STATUS` write.
 struct HostCursor {
+    /// The display whose cursor it is, which each callback names.
+    display: u32,
     /// The host's `cursor_glyph`.
     glyph: Option<CursorGlyphFn>,
     /// The host's `cursor_show`.
@@ -7893,51 +7857,20 @@ struct HostCursor {
     position: AtomicU32,
 }
 
-/// The host's cursor callbacks of display `display` among `callbacks`: display 0's
-/// `cursor_glyph`, `cursor_show` and `cursor_move`, and another display's the `_at` three, which
-/// name it.
-fn display_cursor(
-    callbacks: &GraphicsCallbacks,
-    display: usize,
-) -> (
-    Option<CursorGlyphFn>,
-    Option<CursorShowFn>,
-    Option<CursorMoveFn>,
-) {
-    if display == 0 {
-        return (
-            callbacks.cursor_glyph.clone(),
-            callbacks.cursor_show.clone(),
-            callbacks.cursor_move.clone(),
-        );
-    }
-    let at = u32::try_from(display).unwrap_or(u32::MAX);
-    let glyph = callbacks.cursor_glyph_at.clone().map(|f| {
-        let f: CursorGlyphFn = Arc::new(move |glyph: &CursorGlyph<'_>| f(at, glyph));
-        f
-    });
-    let show = callbacks.cursor_show_at.clone().map(|f| {
-        let f: CursorShowFn = Arc::new(move |show| f(at, show));
-        f
-    });
-    let moved = callbacks.cursor_move_at.clone().map(|f| {
-        let f: CursorMoveFn = Arc::new(move || f(at));
-        f
-    });
-    (glyph, show, moved)
-}
-
 impl HostCursor {
-    /// A display's host cursor, with the host's callbacks `glyph`, `show` and `moved`, run on
-    /// `platform`'s display thread, which is made here where the host takes any.
+    /// The host cursor of display `display`, told by the host's `callbacks` on `platform`'s display
+    /// thread, which is made here where the host takes any of the three.
     fn new<P: ApiPlatform>(
         platform: &Arc<P>,
-        glyph: Option<CursorGlyphFn>,
-        show: Option<CursorShowFn>,
-        moved: Option<CursorMoveFn>,
+        callbacks: &GraphicsCallbacks,
+        display: usize,
     ) -> HostCursor {
+        let glyph = callbacks.cursor_glyph.clone();
+        let show = callbacks.cursor_show.clone();
+        let moved = callbacks.cursor_move.clone();
         let takes = glyph.is_some() || show.is_some() || moved.is_some();
         HostCursor {
+            display: u32::try_from(display).unwrap_or(u32::MAX),
             glyph,
             show,
             moved,
@@ -7975,7 +7908,8 @@ impl HostCursor {
             && let Some(f) = &self.show
         {
             let f = Arc::clone(f);
-            self.queue(move || f(u8::from(show)));
+            let display = self.display;
+            self.queue(move || f(display, u8::from(show)));
         }
     }
 
@@ -7984,15 +7918,16 @@ impl HostCursor {
         let mut state = self.state.lock();
         state.image = image.is_some();
         if let (Some(image), Some(f)) = (image, &self.glyph) {
-            let (f, image) = (Arc::clone(f), image.clone());
+            let (f, image, display) = (Arc::clone(f), image.clone(), self.display);
             self.queue(move || {
                 let hot = |v: u32| u16::try_from(v).unwrap_or(u16::MAX);
-                f(&CursorGlyph {
+                let glyph = CursorGlyph {
                     width: image.width,
                     height: image.height,
                     hot_spot: (hot(image.hot_spot.0), hot(image.hot_spot.1)),
                     rgba: &image.rgba,
-                });
+                };
+                f(display, &glyph);
             });
         }
         self.tell_shown(&mut state);
@@ -8006,8 +7941,8 @@ impl HostCursor {
         self.position
             .store((axis(x) << 16) | axis(y), Ordering::Release);
         if let Some(f) = &self.moved {
-            let f = Arc::clone(f);
-            self.queue(move || f());
+            let (f, display) = (Arc::clone(f), self.display);
+            self.queue(move || f(display));
         }
         self.tell_shown(&mut state);
     }

@@ -248,12 +248,7 @@ pub struct RvgWindowConfig {
 }
 
 // SAFETY: repr(C), a u32 first; integers and a pointer.
-unsafe impl HostStruct for RvgWindowConfig {
-    /// The first version ends at `mode_height`, padded to the struct's alignment: the second's
-    /// `ratio_width` and `ratio_height` lie in that padding, so its size is the first's, and a
-    /// host built before them zeroes the struct, as a designated initializer does.
-    const V1_SIZE: usize = size_of::<RvgWindowConfig>();
-}
+unsafe impl HostStruct for RvgWindowConfig {}
 
 /// Why a window config is refused ([`RvgWindowConfig::to_config`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

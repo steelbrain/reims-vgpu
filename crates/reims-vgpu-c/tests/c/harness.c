@@ -113,8 +113,9 @@ static void on_graphics_raise(void *ctx, uint32_t vector) {
 
 static _Atomic int graphics_moved;
 
-static void on_graphics_cursor_move(void *ctx) {
+static void on_graphics_cursor_move(void *ctx, uint32_t display) {
     (void)ctx;
+    CHECK(display == 0);
     graphics_moved++;
 }
 
@@ -131,9 +132,6 @@ static void check_graphics(void) {
                                NULL,
                                NULL,
                                on_graphics_cursor_move,
-                               NULL,
-                               NULL,
-                               NULL,
                                NULL,
                                NULL,
                                NULL,
@@ -208,13 +206,13 @@ static void check_graphics(void) {
     CHECK(produced >= 16 && answer[0] == 0x101 && answer[2] == 1);
     /* MOVE_CURSOR (type 4, 32 bytes, seqno 2) to (300, 200), shown, after it: the host is told
      * on the display thread and reads where the hot spot is; a reset puts it at (0, 0). */
-    CHECK(rvg_graphics_device_cursor_position(d).x == 0);
+    CHECK(rvg_graphics_device_cursor_position(d, 0).x == 0);
     uint32_t move[8] = {4, 32, 2, 0, 0, 300, 200, 1};
     memcpy(region + 256 + 16, move, sizeof move);
     atomic_store((_Atomic uint64_t *)(void *)region, 48);
     CHECK(ring(bell));
     CHECK(wait_for(&graphics_moved, 1));
-    RvgDisplayCoord at = rvg_graphics_device_cursor_position(d);
+    RvgDisplayCoord at = rvg_graphics_device_cursor_position(d, 0);
     CHECK(at.x == 300 && at.y == 200);
     /* A ring no queue has is ignored, and a write at a doorbell page no process holds is
      * dropped. */
@@ -225,26 +223,26 @@ static void check_graphics(void) {
     CHECK(rvg_graphics_device_request_stop(d) == 0);
     /* Nor is one that took no RESUMED (FEATURES_EXT) told that the host slept. */
     rvg_graphics_device_resumed(d);
-    /* The display read back: a NULL buffer asks its size, 1920 x 1080 with no window, and with
-     * no scanout it shows black, B, G, R, A. */
+    /* The display read back: 1920 x 1080 with no window, and with no scanout it shows black, B,
+     * G, R, A. */
     uint32_t width = 0, height = 0;
-    CHECK_STATUS(rvg_graphics_device_read_display(d, NULL, 0, &width, &height),
-                 RVG_ERR_INVALID_ARGUMENT);
-    CHECK(width == 1920 && height == 1080);
-    size_t length = (size_t)width * height * 4;
-    uint8_t *pixels = malloc(length);
-    CHECK(pixels != NULL);
+    uint64_t count = 0;
+    RvgDisplayFrame *frame = NULL;
+    uint8_t *pixels = NULL;
+    CHECK_STATUS(
+        rvg_graphics_device_display_frame_at(d, 0, &count, &frame, &pixels, &width, &height),
+        RVG_OK);
+    CHECK(width == 1920 && height == 1080 && pixels != NULL);
     if (pixels) {
-        CHECK_STATUS(rvg_graphics_device_read_display(d, pixels, length, NULL, NULL), RVG_OK);
         CHECK(pixels[0] == 0 && pixels[1] == 0 && pixels[2] == 0 && pixels[3] == 0xff);
-        CHECK(pixels[length - 1] == 0xff);
-        free(pixels);
+        CHECK(pixels[(size_t)width * height * 4 - 1] == 0xff);
     }
+    rvg_display_frame_release(frame);
 
     rvg_graphics_device_reset(d);
     CHECK(rvg_graphics_device_mmio_read(d, 0x010) == 0);
     CHECK(wait_for(&graphics_moved, 2));
-    at = rvg_graphics_device_cursor_position(d);
+    at = rvg_graphics_device_cursor_position(d, 0);
     CHECK(at.x == 0 && at.y == 0);
     rvg_graphics_device_release(d);
 #if defined(_WIN32)
@@ -282,21 +280,8 @@ static void check_displays(void) {
     }
     CHECK((rvg_graphics_device_mmio_read(d, 0x00c) >> 16) & 1);
     for (uint32_t display = 0; display < 2; display++) {
+        /* A frame of the library's memory, then none while nothing changes. */
         uint32_t width = 0, height = 0;
-        CHECK_STATUS(rvg_graphics_device_read_display_at(d, display, NULL, 0, &width, &height),
-                     RVG_ERR_INVALID_ARGUMENT);
-        CHECK(width == 1920 && height == 1080);
-        size_t length = (size_t)width * height * 4;
-        uint8_t *pixels = malloc(length);
-        CHECK(pixels != NULL);
-        if (pixels) {
-            CHECK_STATUS(
-                rvg_graphics_device_read_display_at(d, display, pixels, length, NULL, NULL),
-                RVG_OK);
-            CHECK(pixels[0] == 0 && pixels[1] == 0 && pixels[2] == 0 && pixels[3] == 0xff);
-            free(pixels);
-        }
-        /* The same as a frame of the library's memory, then none while nothing changes. */
         uint64_t count = 0;
         RvgDisplayFrame *frame = NULL;
         uint8_t *shown = NULL;
@@ -306,6 +291,7 @@ static void check_displays(void) {
         CHECK(count == 1 && frame != NULL && shown != NULL);
         CHECK(width == 1920 && height == 1080);
         if (shown) {
+            size_t length = (size_t)width * height * 4;
             CHECK(shown[length - 4] == 0 && shown[length - 1] == 0xff);
         }
         RvgDisplayFrame *none = frame;
@@ -319,13 +305,16 @@ static void check_displays(void) {
         CHECK_STATUS(rvg_graphics_device_display_frame_at(d, display, NULL, &none, &nothing, NULL,
                                                           NULL),
                      RVG_ERR_INVALID_ARGUMENT);
-        RvgDisplayCoord at = rvg_graphics_device_cursor_position_at(d, display);
+        RvgDisplayCoord at = rvg_graphics_device_cursor_position(d, display);
         CHECK(at.x == 0 && at.y == 0);
     }
     uint32_t width = 1, height = 1;
-    uint8_t pixel[4];
-    CHECK_STATUS(rvg_graphics_device_read_display_at(d, 2, pixel, sizeof pixel, &width, &height),
-                 RVG_ERR_INVALID_ARGUMENT);
+    uint64_t count = 0;
+    RvgDisplayFrame *frame = NULL;
+    uint8_t *shown = NULL;
+    CHECK_STATUS(
+        rvg_graphics_device_display_frame_at(d, 2, &count, &frame, &shown, &width, &height),
+        RVG_ERR_INVALID_ARGUMENT);
     CHECK(width == 0 && height == 0);
     /* Without a connected state: no scanouts, never open, no plug. */
     uint64_t scanouts_size = 7;

@@ -3989,26 +3989,18 @@ from its write into the slot to the command's answer.
 MSI-X vector 0, as now: `RGFX_MSIX_VECTORS` stays 1. Four displays at 120 Hz
 send 480 `VBLANK`s a second there.
 
-**The C API.** Additions only. Each function and callback there now is display
-0's, so a host of one display, or one built before the additions, sees what it
-sees today, and QEMU's side changes with them:
-- `RvgGraphicsDeviceConfig`, version 4: `display_count` (0 and 1 are one
-  display, as a host built before the field has; 2 to
+**The C API.** What is a display's names it:
+- `RvgGraphicsDeviceConfig`: `display_count` (0 and 1 are one display; 2 to
   `RVG_GRAPHICS_DISPLAYS_MAX`; any other value `RVG_ERR_INVALID_ARGUMENT`), and
   `display_windows`, the window configs of displays 1 to count − 1, given
   exactly where `window` is;
-- `RvgGraphicsCallbacks`, version 4: `cursor_glyph_at(ctx, display, glyph)`,
-  `cursor_show_at(ctx, display, show)` and `cursor_move_at(ctx, display)`,
-  called for displays 1 and up on the display thread, in order with every
-  display callback; display 0's stay `cursor_glyph`, `cursor_show` and
-  `cursor_move`;
-- `rvg_graphics_device_read_display_at(device, display, dst, dst_length,
-  width, height)` and `rvg_graphics_device_cursor_position_at(device,
-  display)`, whose display 0 is `rvg_graphics_device_read_display` and
-  `rvg_graphics_device_cursor_position`; a display at or past the count is
-  `RVG_ERR_INVALID_ARGUMENT`, and (0, 0) for the position;
-- `RVG_GRAPHICS_DISPLAYS_MAX`, 4. docs/api.md gives the versions (section 1)
-  and the threads (section 5).
+- `RvgGraphicsCallbacks`: `cursor_glyph(ctx, display, glyph)`,
+  `cursor_show(ctx, display, show)` and `cursor_move(ctx, display)`, called on
+  the display thread, in order with every display callback;
+- `rvg_graphics_device_display_frame_at(device, display, ...)` and
+  `rvg_graphics_device_cursor_position(device, display)`; a display at or past
+  the count is `RVG_ERR_INVALID_ARGUMENT`, and (0, 0) for the position;
+- `RVG_GRAPHICS_DISPLAYS_MAX`, 4. docs/api.md gives the threads (section 5).
 
 The Rust API mirrors it. Inside the library each display gets what display 0
 has now: its `Screen` (`reims-vgpu-graphics`' `display.rs`), its
@@ -6525,7 +6517,7 @@ every wait of the buffer is satisfied, before the buffer reads `Scheduled`, and 
 committed later on the queue runs before the buffer. That thread may be any that commits, since
 the runtime takes the ready batches inside a commit: where it is not one
 the header names for the device's raise (the window's render thread,
-the host's inside `rvg_graphics_device_read_display`), the handler hands the buffer's records to
+the host's inside `rvg_graphics_device_display_frame_at`), the handler hands the buffer's records to
 its queue's service thread, which posts them and raises, and every later post onto that ring
 goes after them (`a_foreign_commit_hands_a_decoder_buffer_s_records_to_its_queue_s_thread`). A buffer the platform fails before it takes its work runs no submission
 handler, and its completion handler posts its `CB_SCHEDULED` first

@@ -1,24 +1,19 @@
-//! Reading a struct the host wrote, headed by `uint32_t struct_size` (docs/api.md section 1):
-//! - a size below the struct's is `RVG_ERR_INVALID_ARGUMENT`;
-//! - fields past `struct_size` read as zero;
-//! - a size above the library's is accepted when every byte past the library's size is zero,
-//!   and is `RVG_ERR_UNSUPPORTED` otherwise.
+//! Reading a struct the host wrote, headed by `uint32_t struct_size` (docs/api.md section 1): a
+//! size that is not the library's is `RVG_ERR_INVALID_ARGUMENT`. The one host is built with the
+//! library's header, from the same tree, so another size is a build gone wrong.
 
 use std::mem::MaybeUninit;
 
-use crate::status::{RVG_ERR_INVALID_ARGUMENT, RVG_ERR_UNSUPPORTED, RvgStatus};
+use crate::status::{RVG_ERR_INVALID_ARGUMENT, RvgStatus};
 
 /// A struct the host writes, whose first field is `struct_size: u32`.
 ///
 /// # Safety
 /// The struct is `#[repr(C)]`, starts with a `u32`, and every field is valid all-zero (integers,
 /// floats, `bool`, raw pointers, `Option` of a function pointer).
-pub(crate) unsafe trait HostStruct: Copy {
-    /// The size of the struct's first version: the library's for every struct of v1.
-    const V1_SIZE: usize = size_of::<Self>();
-}
+pub(crate) unsafe trait HostStruct: Copy {}
 
-/// Reads `*p`: `Ok(None)` for NULL, else the struct as the library knows it.
+/// Reads `*p`: `Ok(None)` for NULL.
 ///
 /// # Safety
 /// `p` is NULL or points at `struct_size` readable bytes (at least 4) that start the struct.
@@ -27,32 +22,11 @@ pub(crate) unsafe fn read<T: HostStruct>(p: *const T) -> Result<Option<T>, RvgSt
         return Ok(None);
     }
     // SAFETY: the caller's contract: the struct starts with its `u32` size.
-    let size = unsafe { p.cast::<u32>().read() };
-    let size = usize::try_from(size).map_err(|_| RVG_ERR_UNSUPPORTED)?;
-    if size < T::V1_SIZE {
+    if unsafe { p.cast::<u32>().read() } != size_u32::<T>() {
         return Err(RVG_ERR_INVALID_ARGUMENT);
     }
-    let ours = size_of::<T>();
-    if size > ours {
-        // SAFETY: the caller's contract: `size` bytes are readable.
-        let past = unsafe { std::slice::from_raw_parts(p.cast::<u8>().add(ours), size - ours) };
-        if past.iter().any(|&b| b != 0) {
-            return Err(RVG_ERR_UNSUPPORTED);
-        }
-    }
-    let mut value = MaybeUninit::<T>::zeroed();
-    // SAFETY: `size.min(ours)` bytes are readable at `p` and writable in `value`; they do not
-    // overlap.
-    unsafe {
-        std::ptr::copy_nonoverlapping(
-            p.cast::<u8>(),
-            value.as_mut_ptr().cast::<u8>(),
-            size.min(ours),
-        );
-    }
-    // SAFETY: `HostStruct`'s contract: all-zero is valid, and the bytes copied over it are the
-    // host's fields of the same layout.
-    Ok(Some(unsafe { value.assume_init() }))
+    // SAFETY: the caller's contract: the whole struct is readable.
+    Ok(Some(unsafe { p.read() }))
 }
 
 /// Reads `*p`, where NULL is the struct with every field zero (a callback table with every
@@ -81,55 +55,26 @@ mod tests {
     struct Two {
         struct_size: u32,
         a: u32,
-        b: u64,
     }
     // SAFETY: repr(C), a u32 first, integers only.
-    unsafe impl HostStruct for Two {
-        const V1_SIZE: usize = 8;
-    }
+    unsafe impl HostStruct for Two {}
 
-    /// NULL, too small, a shorter known version, the library's own, and a longer one with zero
-    /// and non-zero bytes past the library's size
+    /// NULL, the library's size, and one below and one above it
     #[test]
     fn sizes() {
-        // SAFETY: NULL is accepted.
-        assert_eq!(unsafe { read::<Two>(std::ptr::null()) }, Ok(None));
-        let zero = Two {
-            struct_size: 0,
-            a: 0,
-            b: 0,
-        };
-        // SAFETY: NULL is the zero struct.
-        assert_eq!(unsafe { read_or_zero::<Two>(std::ptr::null()) }, Ok(zero));
-
-        let mut words = [0u64; 4];
-        let p = words.as_mut_ptr().cast::<u8>();
-        let put = |off: usize, v: u32| {
-            // SAFETY: inside `words`.
-            unsafe { p.add(off).cast::<u32>().write_unaligned(v) }
-        };
-        put(0, 4);
-        // SAFETY: four readable bytes.
-        assert_eq!(
-            unsafe { read(p.cast::<Two>()) },
-            Err(RVG_ERR_INVALID_ARGUMENT)
-        );
-        put(0, 8);
-        put(4, 7);
-        put(8, 9);
-        // SAFETY: eight readable bytes; `b` past them reads as zero.
-        let v = unsafe { read(p.cast::<Two>()) }.unwrap().unwrap();
-        assert_eq!((v.a, v.b), (7, 0));
-        put(0, 16);
-        // SAFETY: the whole struct.
-        let v = unsafe { read(p.cast::<Two>()) }.unwrap().unwrap();
-        assert_eq!((v.a, v.b), (7, 9));
-        put(0, 32);
-        // SAFETY: 32 readable bytes, zero past 16.
-        assert!(unsafe { read(p.cast::<Two>()) }.is_ok());
-        put(20, 1);
-        // SAFETY: as above, with a non-zero byte past 16.
-        assert_eq!(unsafe { read(p.cast::<Two>()) }, Err(RVG_ERR_UNSUPPORTED));
-        assert_eq!(size_u32::<Two>(), 16);
+        let two = |struct_size| Two { struct_size, a: 7 };
+        // SAFETY: NULL is accepted; a live struct, of which no byte past it is read.
+        unsafe {
+            assert_eq!(read::<Two>(std::ptr::null()), Ok(None));
+            let zero = Two {
+                struct_size: 0,
+                a: 0,
+            };
+            assert_eq!(read_or_zero::<Two>(std::ptr::null()), Ok(zero));
+            assert_eq!(read(&two(8)), Ok(Some(two(8))));
+            for size in [0, 4, 7, 9, 16] {
+                assert_eq!(read(&two(size)), Err(RVG_ERR_INVALID_ARGUMENT), "{size}");
+            }
+        }
     }
 }

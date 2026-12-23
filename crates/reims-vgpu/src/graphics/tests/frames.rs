@@ -1,6 +1,6 @@
 //! The host's frames of a display ([`GraphicsDevice::display_frame_at`], `read`'s module doc):
-//! which event makes the next one new, what one costs, whose memory it is and how long it lasts,
-//! and, on the Vulkan platform, its bytes against [`GraphicsDevice::read_display`]'s.
+//! which event makes the next one new, what one costs, whose memory it is and how long it lasts.
+//! Its pixels are held in `tests.rs`, by the reads of the display.
 
 use reims_vgpu_vulkan::core::testkit::Step;
 use reims_vgpu_vulkan::core::testkit::impls::device::SCRATCH_BUFFER;
@@ -290,12 +290,10 @@ fn a_frame_whose_buffer_is_refused_is_copied_and_one_whose_copy_is_refused_fails
     assert_eq!(frame.count(), copied.count() + 1);
 }
 
-/// On the Vulkan platform, a frame is byte for byte what [`GraphicsDevice::read_display`] reads:
-/// the guest's scanout at the mode's size, a smaller one scaled, a scanout through a colour, and
-/// the black of a panel that is off. A frame the host holds keeps its bytes while later frames are
-/// drawn, across a resize and past the device's release
+/// On the Vulkan platform, a frame the host holds keeps its bytes, in the GPU's buffer, while later
+/// frames are drawn over other bytes of the scanout, across a resize and past the device's release
 #[test]
-fn on_vulkan_a_frame_is_the_read_s_bytes_and_outlives_a_resize_and_the_device() {
+fn on_vulkan_a_frame_outlives_a_resize_and_the_device() {
     let platform = crate::singleton::platform();
     let device = GraphicsDevice::with_platform(platform, GraphicsConfig::default()).unwrap();
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
@@ -312,51 +310,17 @@ fn on_vulkan_a_frame_is_the_read_s_bytes_and_outlives_a_resize_and_the_device() 
             }
         }
     };
-    // The frame, which has to be the read's bytes, with its bytes.
-    let same = |has: u64, what: &str| {
-        let mut read = vec![7u8; LENGTH];
-        assert_eq!(
-            device.read_display(&mut read),
-            ((1920, 1080), Ok(())),
-            "{what}"
-        );
-        let frame = device.display_frame_at(0, has).unwrap().expect(what);
-        assert_eq!(frame.size(), (1920, 1080), "{what}");
-        let differs = (frame.pixels().iter().zip(&read)).position(|(a, b)| a != b);
-        assert_eq!((differs, frame.pixels().len()), (None, LENGTH), "{what}");
-        (frame, read)
-    };
     write(1920, 1080, 0);
     let scanout = set_scanout(1920, 1080, 1920 * 4);
     assert_eq!(answered(&device, &mut guest, scanout), RGFX_STATUS_OK);
-    let (held, held_bytes) = same(0, "the mode's scanout");
+    let held = device.display_frame_at(0, 0).unwrap().unwrap();
     assert!(!held.in_host_memory(), "the platform gave no buffer");
+    let held_bytes = held.pixels().to_vec();
     write(1920, 1080, 90);
-    let (next, _) = same(held.count(), "the scanout written again");
-    guest.send(
-        &device,
-        color_matrix([
-            [0.0, 0.0, 1.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0, 0.0],
-        ]),
-    );
-    assert_eq!(answered(&device, &mut guest, keep()), RGFX_STATUS_OK);
-    let (next, _) = same(next.count(), "through a colour");
-    write(64, 32, 5);
-    let small = set_scanout(64, 32, 256);
-    assert_eq!(answered(&device, &mut guest, small), RGFX_STATUS_OK);
-    let (next, _) = same(next.count(), "a smaller scanout");
-    assert_eq!(
-        answered(&device, &mut guest, display_power(0)),
-        RGFX_STATUS_OK
-    );
-    let (off, _) = same(next.count(), "the panel off");
-    assert!(device.display_frame_at(0, off.count()).unwrap().is_none());
-    assert_eq!(
-        answered(&device, &mut guest, display_power(1)),
-        RGFX_STATUS_OK
-    );
+    for _ in 0..2 {
+        let next = device.display_frame_at(0, held.count()).unwrap().unwrap();
+        assert!(next.pixels() != held_bytes, "the scanout written again");
+    }
 
     let screen = Arc::new(Resized(Mutex::new((64, 32))));
     let read = device.reads[0].at_screen(Arc::clone(&screen) as Arc<dyn Screen>);
@@ -367,12 +331,6 @@ fn on_vulkan_a_frame_is_the_read_s_bytes_and_outlives_a_resize_and_the_device() 
     assert_eq!(
         (after.size(), after.pixels().len()),
         ((1001, 7), 1001 * 7 * 4)
-    );
-    let mut bytes = vec![7u8; 1001 * 7 * 4];
-    assert_eq!(read.read(&mut bytes), ((1001, 7), Ok(())));
-    assert!(
-        after.pixels() == bytes,
-        "the resized frame is not the read's bytes"
     );
     assert!(
         before.pixels() == before_bytes,
