@@ -1013,7 +1013,10 @@ taken again at their addresses in another process.
   save's header, and a load compares it before it takes anything. reims-ctl keeps the QEMU a VM was
   suspended on with its state, so an update of the library does not end the way back.
 - **Refused in words:** every reason is a sentence for the user (`refused.rs`, `Refused`), which QEMU
-  passes on as its migration's error, and the VM runs on.
+  passes on as its migration's error, and the VM runs on. What refuses a save is a driver that gives
+  no block again at its address, a video encode session, a decode session whose stream has run past
+  its bound (64 MiB) since the last picture a decoder can start at, an object in memory its app gave
+  back since, and work the guest still waits for.
 
 15.2 and 15.4 are retired with the paravirtualized device's two-tier lifetimes and device state.
 

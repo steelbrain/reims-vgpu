@@ -175,52 +175,41 @@ is its transport:
   ran, its takes, the pages they found written and the BAR's page count. It
   reads nothing of the log: a walk of the 1 GiB BAR's bitmap there held the
   main loop 1.5 ms (**measured** under KVM).
-- **The guest's Shared pool**: at realize the device reserves guest
-  physical addresses with no RAM under them, as many as the host GPU's
-  memory heaps hold, every heap summed, at most the guest's RAM (the
-  library's `PoolConfig::sized`). It offers the library the room from
-  the host bridge's `pci-hole64-end` rounded up to 1 GiB (0xac0000000, 43
-  GiB, on `reims-ctl`'s 8 GiB q35 machine) to three quarters of the guest's
-  physical address space, and under KVM and WHPX at most to the end of the
-  host's (CPUID 0x80000008's bits, 39 on a Windows host's Coffee Lake
-  against the guest's default 40), which they refuse to map past, in whole
-  GiB, and after the create reserves the
-  range the library took of it (`rvg_graphics_device_pool_range`,
-  docs/api.md "The guest's Shared pool"), its end rounded up to 1 GiB. The
-  `reims_graphics_pool_reserved` trace prints the range and that end, and
-  the library's `pool:` log line the range, the room and the heaps' total.
-  A host GPU that answers no memory heap gives the guest no pool. It raises
-  fw_cfg's `etc/reserved-memory-end` to that end, so OVMF places its 64-bit
-  PCI window above it; macOS lays the
-  device's BARs out below 4 GiB anyway. It adds no e820 entry: QEMU's e820
-  table is the i386 board's, which a device's common code cannot reach, and
-  OVMF leaves reserved entries above 4 GiB out of the EFI memory map. On
-  `vmapple`, which has no fw_cfg and places nothing past its RAM, the
-  device offers the library the room the machine answers instead
-  (`x-pool-room-base`, `x-pool-room-size`): from the end of RAM rounded up
-  to 1 GiB to the end of the guest's physical addresses, in whole GiB
-  ("arm64 guests"), and reserves nothing. A device left with no pool (no
-  room, or a GPU with no memory heap) writes one warning at its start that
-  says why (`pool: the guest has no Shared pool: ...`). The
-  library maps its blocks of host memory into the range as the guest's pool
-  grows (`pool_add`, docs/api.md) and takes them out as it shrinks
-  (`pool_remove`). Each block is a RAM region of its own, unmergeable, owned
-  by an object of its own. The main loop takes the asks at the head of its
-  queue that are of one kind, adds or removals, and carries them out in one
-  transaction, which sets each new block's flag too; an add is answered
-  once its run has committed. An add removes nothing, and a removal touches
-  no other piece. The device keeps its pieces sorted by address and finds
-  one by binary search. A piece's end, which tells the library the memory
+- **The guest's Shared pool**: at realize the device reserves guest physical
+  addresses with no RAM under them, as many as docs/api.md says ("The guest's
+  Shared pool"): 16.6 GiB on a Radeon 780M, 47.5 GiB on an RTX 3090, at most
+  the guest's RAM. It offers the library the room from the host bridge's
+  `pci-hole64-end` rounded up to 1 GiB (0xac0000000, 43 GiB, on `reims-ctl`'s 8
+  GiB q35 machine) to three quarters of the guest's physical address space, and
+  under KVM and WHPX at most to the end of the host's (CPUID 0x80000008's bits,
+  39 on a Windows host's Coffee Lake against the guest's default 40), which
+  they refuse to map past, in whole GiB. After the create it reserves the range
+  the library took of it (`rvg_graphics_device_pool_range`), its end rounded up
+  to 1 GiB, which the `reims_graphics_pool_reserved` trace prints, and raises
+  fw_cfg's `etc/reserved-memory-end` to that end, so OVMF places its 64-bit PCI
+  window above it; macOS lays the device's BARs out below 4 GiB anyway. It adds
+  no e820 entry: QEMU's e820 table is the i386 board's, which a device's common
+  code cannot reach, and OVMF leaves reserved entries above 4 GiB out of the
+  EFI memory map. On `vmapple`, which has no fw_cfg and places nothing past its
+  RAM, the device offers the library the room the machine answers instead
+  (`x-pool-room-base`, `x-pool-room-size`): from the end of RAM rounded up to 1
+  GiB to the end of the guest's physical addresses, in whole GiB ("arm64
+  guests"), and reserves nothing. The library maps its blocks of host memory
+  into the range as the guest's pool grows (`pool_add`, docs/api.md) and takes
+  them out as it shrinks (`pool_remove`). Each block is a RAM region of its
+  own, unmergeable, owned by an object of its own. The main loop takes the asks
+  at the head of its queue that are of one kind, adds or removals, and carries
+  them out in one transaction, which sets each new block's flag too; an add is
+  answered once its run has committed. An add removes nothing, and a removal
+  touches no other piece. The device keeps its pieces sorted by address and
+  finds one by binary search. A piece's end, which tells the library the memory
   may go, waits for the flat views and DMA maps that hold it. KVM's
   `KVM_X86_QUIRK_SLOT_ZAP_ALL` is turned off at realize
   (`KVM_CAP_DISABLE_QUIRKS2`), so a piece's removal zaps only its own slot's
-  second-level maps. Under WHPX the hypervisor's map of an add and its unmap
-  of a removal run on the library's thread, outside the BQL
-  (`whpx_map_ahead`, `whpx_unmap_before_del`), and the listener skips them.
-  The teardown takes every piece out before the library's release.
-- The pool's range is at most the guest's RAM, and is sized by the GPU's
-  memory heaps, summed: 16.6 GiB on a Radeon 780M and 47.5 GiB on an RTX 3090.
-  The room the guest's address bits leave clamps no GPU measured.
+  second-level maps. Under WHPX the hypervisor's map of an add and its unmap of
+  a removal run on the library's thread, outside the BQL (`whpx_map_ahead`,
+  `whpx_unmap_before_del`), and the listener skips them. The teardown takes
+  every piece out before the library's release.
 - **What a piece costs.** An add or a removal holds the BQL for a time that
   grows with the pieces already in, as each commit renders every flat view
   whole. **Measured** with a probe device on a paused machine, 16 MiB pieces in
@@ -303,15 +292,13 @@ is its transport:
   (`whpx_send_msi_direct`, WHvRequestInterrupt). Elsewhere (HVF, TCG, a
   masked vector, WHPX without kernel-irqchip) a BH sends it under the BQL.
   The BH waits for the main loop.
-- On WHPX the vCPU loop took the BQL before each run of a vCPU
-  (`whpx_vcpu_pre_run`), so a vCPU that exited to the device's lockless
-  BARs, to ring a doorbell, waited for the BQL's holder too. With
-  kernel-irqchip and no interrupt request pending it now runs on without it,
-  as KVM's does.
-- A screendump copies the console's surface under the BQL, then encodes
-  and writes the copy on a thread of the pool with the BQL let go
-  (`500d30fb`): encoded under it, a PNG of 2880x1620 held the main loop for
-  about 120 ms, and a vCPU at another device's MMIO as long.
+- On WHPX, with kernel-irqchip and no interrupt request pending, the vCPU loop
+  runs a vCPU without the BQL (`whpx_vcpu_pre_run`), as KVM's does, so one
+  that exits to the device's lockless BARs, to ring a doorbell, does not wait
+  for the BQL's holder.
+- A screendump copies the console's surface under the BQL, then encodes and
+  writes the copy on a thread of the pool with the BQL let go, as a PNG of
+  2880x1620 takes about 120 ms.
 - **Displays:** the `displays` property gives the device 1 to 4 displays
   (`RvgGraphicsDeviceConfig`'s `display_count`), 1 by default; realize
   refuses 0 and anything above 4. Display i is head i of QEMU's UI, with a
@@ -336,75 +323,61 @@ is its transport:
   x86-64 VM `displays=4` with the VM's own count plugged in.
 - Under `-display none` the library opens a window for each display plugged in,
   unless `REIMS_VGPU_WINDOW` is `0`. Each opens at its size of the `resolution`
-  property, `<width>x<height>` for every display or a comma-separated list
-  of one size per display in the displays' order, each comma written `,,` on
+  property, `<width>x<height>` for every display or a comma-separated list of
+  one size per display in the displays' order, each comma written `,,` on
   QEMU's command line (`resolution=2560x1440,,1920x1080`; another count of
   sizes than `displays` is refused at realize; 1920x1080 without it), a guest
-  pixel per host point,
-  shrunk to fit the screen; then the window keeps the size the person gives
-  it, and the display offers the guest that size in pixels at the host
-  screen's rate. An entry may be a shape, `<width>:<height>`
+  pixel per host point, shrunk to fit the screen; then the window keeps the
+  size the person gives it, and the display offers the guest that size in
+  pixels at the host screen's rate. An entry may be a shape, `<width>:<height>`
   (`resolution=16:9,,2560x1440` keeps display 0's window at 16:9 and leaves
-  display 1's free): the window takes sizes in whole steps of the shape
-  alone (16:9's step is 32x18 pixels), opening at the largest at most 1080
-  pixels high, and with no window the display's mode is that size. A shape
-  whose step is more than `RVG_WINDOW_RATIO_STEP_MAX` (256) pixels either
-  way is refused at realize (43:18 steps by 688x288). On a KDE Wayland
-  desktop of 3840x2160 at 2.1x, 1829x1029
-  points, `resolution=1280x720` opened the window at 1280x720 points, and a
-  macOS 26.7.2 guest ran 2688x1512; `2560x1440` and the default opened it
-  shrunk to 1744x981 points, the guest at 3662x2039 (**measured**). Its
-  input is queued for a BH and reaches the guest's tablet and keyboard
-  through its display's console. The pointer at the image's last column or
-  row reaches the tablet at its maximum, which puts the guest's cursor in
-  the display's last pixel: measured with capture off on macOS 26 guests,
-  the pixel itself put it at 2014.92 of 2016 and 1258.94 of 1260 (x86-64
-  26.7.2, potluck job m3-max-84927) and at 1007.43 of 1008 points (arm64,
-  m3-max-84982), and the maximum at 2015.98, 1259.98 and 1007.98
-  (m3-max-84928, m3-max-84980, m3-max-84983). The guest scales the tablet
-  over the display its cursor is on, so the maximum on a display with
-  another beside it leaves the cursor on its own (m3-max-84980). Closing any window asks first, and its
-  Turn Off powers the VM off. With no window (`REIMS_VGPU_WINDOW=0`, which
-  `reims-ctl start NAME --headless` gives QEMU for that start, or another
-  display of QEMU's), each display offers the guest its size of the
-  `resolution` property as its mode, its width rounded down to a multiple of
-  16 and its height to even, at 60 Hz (the config's `headless_mode_width`
-  and `_height`, or with several sizes `headless_modes`).
-- **The console** of each display shows what the display shows, with a
-  window or without one: at each of its updates (a display change listener's
-  refresh, or a screendump of its head) a thread of the device's pool asks
-  the library for the display's frame (`rvg_graphics_device_display_frame_at`),
-  the scanout or the IOSurface the guest presents, through the display's
-  colour, at the display's mode. The GPU draws it and copies it into memory
-  of the library's that the CPU caches, and a BH makes that memory the
-  console's surface, flips the console to it, tells QEMU's displays the whole
-  screen changed and says the update is done: the CPU copies nothing on the
-  way. The surface the console leaves gives its memory back for the next
-  frame, so a console holds one frame and the library keeps one more. The GPU
-  never writes the surface a console shows, so VNC's compare with what its
-  clients have, and a screendump, read one whole frame while the next is
-  drawn. Where nothing changed the display since the console's frame (no
-  present, colour, scanout, panel, mode, reset, load or GPU recovery), the
-  update ends with no use of the GPU and the console stays as it is; while
-  the display shows the guest's scanout, before the first present, each
-  update has a new frame, as the guest writes it with no command. So QMP's
-  `screendump` of head i saves display i's frame (head 0 by default). One read
-  of a display runs at a time; an update that comes while one is under way is
-  done with it. The read waits for its draw on the GPU, never under the BQL,
-  and the guest sees nothing of it. QEMU's D-Bus display, which mapped the
-  console's one surface before, takes each changed frame whole over the bus.
-  A `screendump` answers once the read is done, and QMP runs its
+  display 1's free): the window takes sizes in whole steps of the shape alone
+  (16:9's step is 32x18 pixels), opening at the largest at most 1080 pixels
+  high, and with no window the display's mode is that size. A shape whose step
+  is more than `RVG_WINDOW_RATIO_STEP_MAX` (256) pixels either way is refused
+  at realize (43:18 steps by 688x288). Its input is queued for a BH and reaches
+  the guest's tablet and keyboard through its display's console. The pointer at
+  the image's last column or row reaches the tablet at its maximum, which puts
+  the guest's cursor in the display's last pixel (**measured** on macOS 26
+  guests), where the last pixel itself leaves it one short. Closing any window
+  asks first, and its Turn Off powers the VM off. With no window
+  (`REIMS_VGPU_WINDOW=0`, which `reims-ctl start NAME --headless` gives QEMU
+  for that start, or another display of QEMU's), each display offers the guest
+  its size of the `resolution` property as its mode, its width rounded down to
+  a multiple of 16 and its height to even, at 60 Hz (the config's
+  `headless_mode_width` and `_height`, or with several sizes `headless_modes`).
+- **The console** of each display shows what the display shows, with a window
+  or without one: at each of its updates (a display change listener's refresh,
+  or a screendump of its head) a thread of the device's pool asks the library
+  for the display's frame (`rvg_graphics_device_display_frame_at`), the scanout
+  or the IOSurface the guest presents, through the display's colour, at the
+  display's mode. The GPU draws it and copies it into memory of the library's
+  that the CPU caches, and a BH makes that memory the console's surface, flips
+  the console to it, tells QEMU's displays the whole screen changed and says
+  the update is done: the CPU copies nothing on the way. The surface the
+  console leaves gives its memory back for the next frame, so a console holds
+  one frame and the library keeps one more. The GPU never writes the surface a
+  console shows, so VNC's compare with what its clients have, and a screendump,
+  read one whole frame while the next is drawn. Where nothing changed the
+  display since the console's frame (no present, colour, scanout, panel, mode,
+  reset, load or GPU recovery), the update ends with no use of the GPU and the
+  console stays as it is; while the display shows the guest's scanout, before
+  the first present, each update has a new frame, as the guest writes it with
+  no command. So QMP's `screendump` of head i saves display i's frame (head 0
+  by default). One read of a display runs at a time; an update that comes while
+  one is under way is done with it. The read waits for its draw on the GPU,
+  never under the BQL, and the guest sees nothing of it. QEMU's D-Bus display,
+  which mapped the console's one surface before, takes each changed frame whole
+  over the bus. A `screendump` answers once the read is done, and QMP runs its
   commands one at a time, on every monitor, so none answers meanwhile; HMP's
   do. A read still under way 3 s after its start is late: a `screendump`
-  waiting for it is answered then with what the console shows, the frame of
-  the last read that ended, or QEMU's placeholder ("Guest has not initialized
-  the display (yet).") where none has, and so is every update until the read
-  ends, which starts no other read. The read's end updates the console. The
-  3 s leave `reims-ctl view`, which waits 5 s for a QMP answer, 2 s of
-  margin. Before that bound, a read waiting for a GPU that stopped answering
-  (NVIDIA's Xid 109) held every QMP monitor to the quit, while HMP's `info
-  status` answered in under 1 ms throughout a 150 s wait, the vCPUs ran and
-  the guest answered ssh (**measured**, RTX 2080 and RTX 3090, 2026-11-12).
+  waiting for it is answered then with what the console shows, the frame of the
+  last read that ended, or QEMU's placeholder ("Guest has not initialized the
+  display (yet).") where none has, and so is every update until the read ends,
+  which starts no other read. The read's end updates the console. The 3 s leave
+  `reims-ctl view`, which waits 5 s for a QMP answer, 2 s of margin. Without
+  the bound a read waiting for a GPU that stopped answering (NVIDIA's Xid 109)
+  holds every QMP monitor to the quit (**measured**).
 - **The cursor** is each console's too: the library tells the device each
   display's guest cursor on its display thread (`cursor_glyph`,
   `cursor_show` and `cursor_move` of `RvgGraphicsCallbacks`, which name the
@@ -418,92 +391,67 @@ is its transport:
   the console has no display: the window shows the cursor as the host's pointer.
 - It has no default option ROM: `romfile=` names one.
 - **QEMU's quit:** once `vm_shutdown` stopped the VM for good, a VM-state
-  handler tears the device down, BAR 2 out of the guest's address space
-  first, so that the library's release of its last device lets go of the
-  GPU device before the process exits (docs/api.md, "The process's exit").
-  A quit of a VM that was not running (paused by QMP's `stop` or by a full
-  disk, never started past `-S`, or paused by a shutdown whose action pauses,
-  `-action shutdown=pause` or `-no-shutdown`) stops no running VM, so no
-  VM-state handler hears it: the end of QEMU's cleanup tears such a device
-  down (the cleanup notifier, `reims_graphics_pci_cleanup`), and QEMU then
-  ends with `exit()`, as after a running VM's quit. A quit while a read of a
-  display (a console's, above) still waits for its draw on the GPU keeps the
-  device to the exit, and QEMU ends with `_exit`: the teardown waits
-  for every display's read at most 5 s, under the BQL, as the reads use the
-  device. A
-  screendump still waiting for the read is answered first, with what the
-  console last showed: QEMU's quit waits for QMP's dispatcher, which the
-  screendump holds (`monitor_cleanup`), and a read that ends after the
-  console closed updates nothing. A GPU that stopped answering otherwise held
-  the quit for good: after NVIDIA's Xid 109 (a context switch timeout) a read
-  never ended, and QMP's and HMP's `quit` left QEMU in `thread_pool_free`
-  until SIGKILL (**measured**, RTX 2080 and RTX 3090, macOS 26.7.2,
-  2026-11-12).
-  Where the library answers that QEMU may not call `exit`, QEMU runs its exit
-  notifiers, gives the terminal back and flushes its streams itself before
-  `_exit` (`reims_graphics_pci_end`), and an `exit` that skips the cleanup (a
-  refused realize of a later device, a failed incoming migration) ends the
-  same way, in a handler registered as the device is made. The trace event
-  `reims_graphics_end` names each end through `_exit`.
-  The release itself runs with the BQL let go, and nothing else of the
-  teardown does: `route_doorbell`, which the library calls on its threads as
-  a command queue is made or ends, takes the BQL, and one waiting for it as
-  the release began held the release up to its 5 s bound under a BQL the
-  teardown held. Now it takes the BQL, finds the routes the teardown closed
-  and returns. No other callback takes the BQL, and no BH of the device's
-  runs inside the release, which runs on the main loop's thread. A window
-  or cursor callback can still run after the release (one already running
-  on the window's thread as the release closes the window, or one of a
-  device thread its 5 s left running), so the BH those callbacks schedule
-  stays to the exit and drops their events once the console is closed.
+  handler tears the device down, BAR 2 out of the guest's address space first,
+  so that the library's release of its last device lets go of the GPU device
+  before the process exits (docs/api.md, "The process's exit"). A quit of a VM
+  that was not running (paused by QMP's `stop` or by a full disk, never started
+  past `-S`, or paused by a shutdown whose action pauses, `-action
+  shutdown=pause` or `-no-shutdown`) stops no running VM, so no VM-state
+  handler hears it: the end of QEMU's cleanup tears such a device down (the
+  cleanup notifier, `reims_graphics_pci_cleanup`), and QEMU then ends with
+  `exit()`, as after a running VM's quit. A quit while a read of a display (a
+  console's, above) still waits for its draw on the GPU keeps the device to the
+  exit, and QEMU ends with `_exit`: the teardown waits for every display's read
+  at most 5 s, under the BQL, as the reads use the device. A screendump still
+  waiting for the read is answered first, with what the console last showed:
+  QEMU's quit waits for QMP's dispatcher, which the screendump holds
+  (`monitor_cleanup`), and a read that ends after the console closed updates
+  nothing. Where the library answers that QEMU may not call `exit`, QEMU runs
+  its exit notifiers, gives the terminal back and flushes its streams itself
+  before `_exit` (`reims_graphics_pci_end`), and an `exit` that skips the
+  cleanup (a refused realize of a later device, a failed incoming migration)
+  ends the same way, in a handler registered as the device is made. The trace
+  event `reims_graphics_end` names each end through `_exit`. The release itself
+  runs with the BQL let go, and nothing else of the teardown does:
+  `route_doorbell`, which the library calls on its threads as a command queue
+  is made or ends, takes the BQL, finds the routes the teardown closed and
+  returns. No other callback takes the BQL, and no BH of the device's runs
+  inside the release, which runs on the main loop's thread. A window or cursor
+  callback can still run after the release (one already running on the window's
+  thread as the release closes the window, or one of a device thread its 5 s
+  left running), so the BH those callbacks schedule stays to the exit and drops
+  their events once the console is closed.
 - **Migration, and its known limit:** the device blocks no migration. It saves
   and loads its state through `rvg_graphics_device_snapshot_save` and
   `rvg_graphics_device_snapshot_load`, and quiesces the device from a
   migration's setup to its end or failure; a quiesce whose device work under
-  way has not ended after 5 s, or whose compiles have not after 10 s, fails
-  the migration there, and the VM goes on. A save carries what
-  makes the guest's GPU objects again: the create message of each, kept with
-  the object, each library's bytes once, each texture's contents, and the
-  bytes of the blocks that hold the rest. The library refuses the save while
-  the guest holds an object a load of this build can't make again as the guest
-  holds it (a video encode session, a video decode session whose stream has run
-  past 64 MiB since the last picture a decoder can start at, an object in memory
-  its app gave back since, a buffer or heap at an address the host can't give
-  again and that something of the guest's may hold, each named with its count);
-  and on a GPU whose driver
-  gives no block of memory again at the GPU address the guest holds (NVIDIA's,
-  Mesa's KosmicKrisp and lavapipe). Mesa's driver for Intel gives a block again
-  and no import of the guest's RAM (measured on Mesa 26.2.6 with an Iris Xe),
-  so there a buffer over an import comes back at another address, and a save is
-  refused while something may hold the old one. A save loads on the same GPU,
-  driver version and build of the library alone. It refuses the save, too, where
-  the guest still waits for an answer or a command buffer's completion a second
-  after the device's work ended, since a snapshot records none. A video that is
-  open for decoding, playing or paused, is saved with the VM: the save holds its
-  stream from the last picture a decoder can start at, and the VM that comes back
-  decodes that again before the video's next picture. An IOSurface's
-  bytes are its pages', which the save brings up to date first. In eight float and
-  SNORM formats a texture that comes back can hold another code of the same value
-  (a NaN's other bits, the lowest SNORM code, an RGB9E5 word), which a guest sees
-  only where it reads the texture's raw bits, through an integer view or a copy to
-  a buffer: measured on an RX 7900 XTX, whose driver copies a compressed image by
-  value. A save carries
-  which displays are plugged in and BAR 5's scanout rooms, which QEMU migrates
-  itself no more than the pool's memory, and loads into a VM with as many displays
-  ([graphics-kext/design.md](graphics-kext/design.md), "Snapshots"). QEMU
-  makes the device of a VM started with `-incoming` one that loads a snapshot
+  way has not ended after 5 s, or whose compiles have not after 10 s, fails the
+  migration there, and the VM goes on. What a save carries, how a load makes it
+  again, and that it loads on the same GPU, driver version and build of the
+  library alone is in [architecture.md](architecture.md) ("The save"), and what
+  refuses one in the header (`rvg_graphics_device_snapshot_save`). NVIDIA's
+  driver, Mesa's KosmicKrisp and lavapipe give no block of memory again at its
+  GPU address, so a VM on them can't be saved. Mesa's driver for Intel gives a
+  block again and no import of the guest's RAM (measured on Mesa 26.2.6 with an
+  Iris Xe), so there a save is refused while something of the guest's may hold
+  the address of a buffer over an import. In eight float and SNORM formats a
+  texture that comes back can hold another code of the same value (a NaN's
+  other bits, the lowest SNORM code, an RGB9E5 word), which a guest sees only
+  where it reads the texture's raw bits, through an integer view or a copy to a
+  buffer: measured on an RX 7900 XTX, whose driver copies a compressed image by
+  value. A save loads into a VM with as many displays
+  ([graphics-kext/design.md](graphics-kext/design.md), "Snapshots"). QEMU makes
+  the device of a VM started with `-incoming` one that loads a snapshot
   (`loads_snapshot`), whose windows open at the load. The device's migration
   notifier asks the library for these refusals at the migration's setup
   (`rvg_graphics_device_snapshot_check`), before it quiesces the device and
   before QEMU writes any of the guest's RAM, so the migration fails there and
   the guest runs on; the save asks every refusal again. The device's
   `snapshot-refusal` property answers the same question at any time, "" where a
-  save would go ahead, and reims-ctl's suspend reads it before it writes a file,
-  takes a USB device out or pauses the guest. Each refusal's reason
-  is the migration's error (`error-desc` of `query-migrate`), at every ask;
-  the library's `snapshot refused` log line comes once a process for each
-  kind. A finished save is read as a load would carry it out before it says
-  yes, so a save that a load would refuse fails while the guest can run on.
+  save would go ahead, and reims-ctl's suspend reads it before it writes a
+  file, takes a USB device out or pauses the guest. Each refusal's reason is
+  the migration's error (`error-desc` of `query-migrate`), at every ask; the
+  library's `snapshot refused` log line comes once a process for each kind.
 - **A shutdown asked for while a migration runs waits for its end**
   (`shutdown_waits_for_save`, `system/runstate.c`): a signal, or a window's close
   that crossed the save's start, would otherwise end QEMU and drop the save.
@@ -515,11 +463,10 @@ is its transport:
   TSC (`+invtsc`) and no fixed `tsc-frequency`. Upstream's KVM code lets no
   such VM be saved; this QEMU does where it knows the frequency, which the save
   carries, and reims-ctl gives the QEMU that loads it that `tsc-frequency`,
-  which a host that can't run at it refuses. The load puts one offset from the host's
-  counter on every vCPU (`KVM_VCPU_TSC_OFFSET`, Linux 5.16; without it a VM
-  with an invariant TSC is not saved). Before, each vCPU's counter was written
-  apart, and 20 loads in a row left a guest's CPUs 12 ms apart; since, the
-  farthest of 40 loads is 30 ns (measured with a small Linux guest,
+  which a host that can't run at it refuses. The load puts one offset from the
+  host's counter on every vCPU (`KVM_VCPU_TSC_OFFSET`, Linux 5.16; without it a
+  VM with an invariant TSC is not saved), so its CPUs stay together: the
+  farthest of 40 loads is 30 ns apart (measured with a small Linux guest,
   [lessons.md](lessons.md)). A pause and continue with no load changes no
   counter.
 - **The machine:** macOS places every 64-bit prefetchable BAR below 4 GiB,
