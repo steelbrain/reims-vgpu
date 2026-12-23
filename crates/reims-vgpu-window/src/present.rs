@@ -9,9 +9,9 @@
 //! ([`Presenter::draw`]): taking the image is the pacing, at the screen's own rate. Where no image
 //! came in time the render thread tries again after [`RETRY`]. A presenter that can draw no more
 //! ([`Drawn::Ended`]: its surface is lost, or a call of the window system's or the runtime's
-//! failed; for a window that showed, [`Drawn::Refused`] too) is let go, and the next draw asks the sink for a new one. A window that never showed a
-//! frame stays empty where the sink makes none, or once its presenters ended more than [`RENEWALS`]
-//! times in a row.
+//! failed; for a window that showed, [`Drawn::Refused`] too) is let go, and the next draw asks the
+//! sink for a new one. A window that never showed a frame stays empty where the sink makes none, or
+//! once its presenters ended more than [`RENEWALS`] times in a row.
 //!
 //! **A window that showed a frame is never given up** but for a lost device (below). Vulkan lets a
 //! surface be lost, and a new one be refused, while the device lives, and says nothing of for how
@@ -351,9 +351,9 @@ impl Presenting {
     /// Has the presenter draw the current frame into an image of `drawable` pixels, `scale` of
     /// them a point, at `place`, with `cursor` and `overlay` over it: how long to wait before the
     /// draw is made again with none asked for ([`RETRY`] where no image came in time, [`AGAIN`]'s
-    /// and then [`LATER`] where the frame did not show or was refused); `None` where the next draw is the next
-    /// asked for. Without a presenter nothing is drawn: a window that showed a frame waits for the
-    /// next it asks for.
+    /// and then [`LATER`] where the frame did not show or was refused); `None` where the next draw
+    /// is the next asked for. Without a presenter nothing is drawn: a window that showed a frame
+    /// waits for the next it asks for.
     pub(crate) fn draw(
         &mut self,
         drawable: (u64, u64),
