@@ -39,9 +39,7 @@
 //!   session hands no buffer or the platform takes no import: counted ([`CPU_COPIED`], logged once
 //!   a reason), so that a run that takes it shows. It follows only a GPU copy refused before
 //!   anything was committed ([`Uncopied::Declined`]): a copy that fails once committed fails the
-//!   picture ([`Uncopied::Failed`]), since where its wait failed (none on the rt platform:
-//!   `video_host::OutOfUse`) the GPU may write the guest's surface still. On a live device the wait
-//!   returns once the copy is done, and a guest sees none of this.
+//!   picture ([`Uncopied::Failed`]).
 
 use std::sync::Arc;
 

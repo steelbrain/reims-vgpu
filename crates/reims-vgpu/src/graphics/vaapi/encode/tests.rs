@@ -1338,10 +1338,9 @@ fn a_guest_encoders_frames_filled_by_the_gpu_code_as_read_by_the_cpu() {
 }
 
 /// A guest encoder's frame whose write by the GPU failed once submitted (here the test's, once
-/// the fill is done: `fill::DeviceFills::filler_failing_at`), which the GPU may write still,
-/// fails; the session keeps its filler, and the input with it, while it lives, and fills no more
-/// frames by it: its later frames are uploaded by the CPU and coded, so a session keeps one
-/// filler so at most. Passes with a note where the driver lists no encoder (`listed_encoders`).
+/// the fill is done: `fill::DeviceFills::filler_failing_at`) fails, and the session's later frames
+/// are uploaded by the CPU and coded. Passes with a note where the driver lists no encoder
+/// (`listed_encoders`).
 #[test]
 #[ignore = "needs a VA-API GPU: run on the VA-API host"]
 fn a_frame_whose_fill_fails_fails_and_the_session_uploads_its_later_frames() {
@@ -1428,10 +1427,6 @@ fn a_frame_whose_fill_fails_fails_and_the_session_uploads_its_later_frames() {
             (by_gpu.fills.filled, by_gpu.fills.uploaded),
             (1, 2),
             "{profile:?}: frame 0 by the GPU, frames 2 and 3 by the CPU"
-        );
-        assert!(
-            by_gpu.fills._failed.is_some(),
-            "{profile:?}: the filler kept"
         );
         assert!(
             (by_gpu.fills.filler.as_ref().err())

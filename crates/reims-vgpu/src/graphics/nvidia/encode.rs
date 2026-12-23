@@ -429,14 +429,9 @@ impl State {
     }
 }
 
-/// A session's GPU filler, its frames' to share, or why it has none; and the filler whose copy
-/// failed, if one did.
+/// A session's GPU filler, its frames' to share, or why it has none, as one whose copy failed.
 struct Fills<P: Platform> {
     filler: Result<Filler<P>, String>,
-    /// The filler whose copy failed on the GPU, which may write its input still: kept, and its
-    /// input with it, while the session lives. The session's frames are uploaded from then on, so
-    /// it is the one filler a session keeps so.
-    _failed: Option<Filler<P>>,
 }
 
 impl<P: Platform> Fills<P> {
@@ -498,13 +493,10 @@ impl<P: Platform> Fills<P> {
                     Ok(Filled::Refused(why)) => {
                         format!("the platform refused the GPU's copy: {why}")
                     }
-                    // The GPU may write the input still: the filler is kept, and its input with it,
-                    // while the session lives, and the session's frames are uploaded from here on.
+                    // The session's frames are uploaded from here on.
                     Err(error) => {
                         let why = format!("the GPU's copy failed: {error}");
-                        if let Ok(filler) = std::mem::replace(&mut self.filler, Err(why)) {
-                            self._failed = Some(filler);
-                        }
+                        self.filler = Err(why);
                         return Err(error);
                     }
                 }
@@ -552,10 +544,7 @@ impl<P: Platform> NvencHostEncoder<P> {
                 #[cfg(test)]
                 fail_makes: 0,
             })),
-            fills: Arc::new(Mutex::new(Fills {
-                filler,
-                _failed: None,
-            })),
+            fills: Arc::new(Mutex::new(Fills { filler })),
             profiles: (supports.iter())
                 .map(|s| s.profile)
                 .filter(|p| wire_profile(*p).0 == codec)

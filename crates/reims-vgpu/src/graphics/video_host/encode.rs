@@ -56,7 +56,7 @@ use zerocopy::IntoBytes;
 
 use super::super::decode::{Decoded, GraphicsVideoSession, VideoDecode, VideoEncode, op_fault};
 use super::{
-    BackendError, FAILURES_LOGGED, OutOfUse, OutputPlane, SourcePlane, Stage, Staged,
+    BackendError, FAILURES_LOGGED, OutputPlane, SourcePlane, Stage, Staged,
     TEARDOWN_WAIT, output_plane_of, plane_end,
 };
 
@@ -568,7 +568,6 @@ impl<P: Platform> HostEncodeSession<P> {
             device: device.clone_ref(),
             queue: None,
             buffer: None,
-            out_of_use: OutOfUse::new(),
             unmade: false,
         };
         let thread = {

@@ -90,14 +90,8 @@
 //!     over the surface, a plane off a 32-bit word, the kernel's pipeline refused, a command of
 //!     the pass or of a new scratch's zero fill that the platform refused (`gather::zero_fill`),
 //!     which keeps no scratch, for the next picture to make one again. A pass that fails once
-//!     submitted fails the picture, with no copy of the CPU's into the surface the GPU may write
-//!     still. Where its wait returned and it ended in an error, the GPU is done with it, and the
-//!     next 4:4:4 picture takes the same scratch (`gather::Ungathered::Failed`). Where its wait
-//!     failed, its scratch, which the GPU may read still, is kept out of use while the decoder
-//!     lives, the next 4:4:4 picture making another (`gather::Ungathered::Running`); at a second
-//!     such pass the decoder's GPU writes end, as at the scratch's refusal, its scratches kept
-//!     while it lives and its later 4:4:4 pictures copied by the CPU (`video_host::OutOfUse`),
-//!     counted as [`GATHERS_ENDED_CODE`].
+//!     submitted fails the picture, with no copy of the CPU's, and the next 4:4:4 picture takes
+//!     the same scratch.
 //! - **VideoToolbox's paravirtual encoders** (`encode`'s `guest`): an arm64 guest's encode, of
 //!   each codec NVENC encodes a profile of, on an NVENC encoder of its own, each source frame read
 //!   from the IOSurface its kext lent: copied by the GPU into memory NVENC reads, as an x86
@@ -142,7 +136,7 @@ use super::decode_sizes::DecodeSizes;
 use super::gather::{Gatherer, Planar, Ungathered, Unzeroed, gather_pipeline, gathers};
 use super::video_host::{
     BackendError, CONVERTED_CODE, DecodeOutput, Extent, Failed, HostDecoder, HostEncodeSession,
-    HostPicture, HostVideoSession, Landing, OutOfUse, OutputPlane, SourcePlane, picture_error,
+    HostPicture, HostVideoSession, Landing, OutputPlane, SourcePlane, picture_error,
 };
 use super::video_pass::Pipeline;
 use super::vt::surface_view;
@@ -177,12 +171,6 @@ const MOST_IMPORTS: usize = 64;
 /// What the rows of a VideoToolbox decoder's scratch of 4:4:4 pictures are apart: the picture's
 /// width rounded up to a multiple of this, as a cache's rows are where the driver writes them.
 const SCRATCH_PITCH: u64 = 256;
-
-/// The code of a VideoToolbox decoder whose 4:4:4 writes by the GPU ended at a second pass whose
-/// wait failed (module doc; none on the rt platform: `video_host::OutOfUse`), its later 4:4:4
-/// pictures copied by the CPU. A failure path: counted, its first logged (docs/conventions.md,
-/// "Each degradation is logged once per boot, then counted").
-pub(crate) const GATHERS_ENDED_CODE: &str = "video-nvdec-gathers-ended";
 
 /// The code of a picture whose plane ran past the bytes CUDA's registration kept for its memory's
 /// identity pinned (`Unwritten::past_registration`): a registration of an earlier mapping of the
@@ -860,7 +848,7 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
                 gpu: Arc::clone(&video.gpu),
                 gatherer: Gatherer::new(Arc::clone(&video.gathers)),
                 scratch: None,
-                out_of_use: OutOfUse::new(),
+                ended: None,
             }),
             None => Err("CUDA imports no exportable buffer of the device".to_owned()),
         };
@@ -1202,9 +1190,9 @@ impl<P: Platform> HostPicture<P> for NvdecPicture<P> {
 /// by the CPU.
 struct NvGuestDecoder<P: Platform> {
     decoder: AnnexBDecoder,
-    /// Its GPU writes of 4:4:4 pictures, which end where its scratch is refused or a second pass's
-    /// wait fails (`Gathers::out_of_use`); `Err` says why it has none: CUDA imports no
-    /// exportable buffer of the device.
+    /// Its GPU writes of 4:4:4 pictures, which end where its scratch is refused
+    /// ([`Gathers::ended`]); `Err` says why it has none: CUDA imports no exportable buffer of the
+    /// device.
     gathers: Result<Gathers<P>, String>,
     /// Its 4:4:4 pictures the GPU wrote so.
     gathered: u64,
@@ -1216,10 +1204,8 @@ struct Gathers<P: Platform> {
     gpu: Arc<Gpu>,
     gatherer: Gatherer<P>,
     scratch: Option<Scratch<P>>,
-    /// The scratch of a picture whose pass's wait failed, which the GPU may read still, kept out
-    /// of use while the decoder lives, and why its GPU writes ended, if they did: at the
-    /// scratch's refusal, or at a second such pass (module doc).
-    out_of_use: OutOfUse<Scratch<P>>,
+    /// Why its GPU writes ended, if they did: the scratch's refusal (module doc).
+    ended: Option<String>,
 }
 
 /// A decoder's scratch of 4:4:4 pictures (module doc): an exportable buffer of the device's that
@@ -1245,17 +1231,6 @@ impl<P: Platform> Scratch<P> {
     }
 }
 
-/// Counts a decoder's GPU writes of 4:4:4 pictures ended for `why`, a second pass whose wait
-/// failed ([`GATHERS_ENDED_CODE`]): the first of each kind of `why` logged, the rest at debug
-/// (docs/conventions.md).
-fn gathers_ended(why: &str) {
-    reims_vgpu_vulkan::counted_warn!(
-        GATHERS_ENDED_CODE, kind: why,
-        "hardware video: {NAME}: a second 4:4:4 pass whose wait failed: a VideoToolbox decoder's \
-         4:4:4 pictures are copied by the CPU from now on: {why}"
-    );
-}
-
 /// Why `unwritten` left a picture to the CPU's copy, counted as [`PAST_REGISTRATION_CODE`] where a
 /// plane ran past its registration, the first such logged, the rest at debug (docs/conventions.md).
 fn unwritten_why(unwritten: Unwritten) -> String {
@@ -1271,23 +1246,6 @@ fn unwritten_why(unwritten: Unwritten) -> String {
 }
 
 impl<P: Platform> Gathers<P> {
-    /// Keeps the scratch out of use for `why`, a pass whose wait failed, which the GPU may run
-    /// still; or, where one is kept already or the gatherer `ended`, ends the decoder's GPU
-    /// writes, the scratch kept where it lies (module doc), counted ([`gathers_ended`]). Ended
-    /// writes keep and end nothing more.
-    fn park(&mut self, why: &str, ended: bool) {
-        if self.out_of_use.ended().is_some() {
-            return;
-        }
-        let parked = match ended {
-            true => Err(self.out_of_use.end(why.to_owned()).to_owned()),
-            false => self.out_of_use.park(&mut self.scratch, why),
-        };
-        if let Err(why) = parked {
-            gathers_ended(&why);
-        }
-    }
-
     /// Makes the decoder's scratch for a picture of `width` by `height`, where it has none as
     /// large (module doc): `Ok(Some)` says why the platform refused its zeros, none kept, for the
     /// next picture's ask to make one again; `Err` says why none is made.
@@ -1357,7 +1315,7 @@ impl<P: Platform> GuestDecoder<P> for NvGuestDecoder<P> {
 
     /// Where CUDA imports the device's exportable buffers, and its GPU writes have not ended.
     fn lands_4_4_4_by_gpu(&self) -> bool {
-        (self.gathers.as_ref()).is_ok_and(|route| route.out_of_use.ended().is_none())
+        (self.gathers.as_ref()).is_ok_and(|route| route.ended.is_none())
     }
 
     /// The picture's crop narrows to the region, which then lands as a whole picture does, by
@@ -1468,10 +1426,9 @@ impl<P: Platform> NvGuestDecoder<P> {
     /// Writes `picture`, a 4:4:4 one, into `planes` of the surface `buffer` lies over, by the GPU
     /// (module doc): `size` of its crop copied within the GPU into the decoder's scratch, then
     /// the kernel's pass from there into the surface. The outer `Err` is the picture's:
-    /// `AnnexBPicture::write_4_4_4_into_device`'s, or a pass that failed once submitted, whose
-    /// scratch is then kept out of use where its wait failed, or the GPU writes end at a second
-    /// (module doc). The inner says why it was not written so, for the CPU to copy it: a refusal
-    /// before the pass was submitted, or the GPU writes' end.
+    /// `AnnexBPicture::write_4_4_4_into_device`'s, or a pass that failed once submitted. The inner
+    /// says why it was not written so, for the CPU to copy it: a refusal before the pass was
+    /// submitted, or the GPU writes' end.
     fn gather(
         &mut self,
         picture: &AnnexBPicture,
@@ -1483,7 +1440,7 @@ impl<P: Platform> NvGuestDecoder<P> {
             Ok(route) => route,
             Err(why) => return Ok(Err(why.clone())),
         };
-        if let Some(why) = route.out_of_use.ended() {
+        if let Some(why) = &route.ended {
             return Ok(Err(format!("the GPU's writes ended: {why}")));
         }
         let Some(surface) = buffer else {
@@ -1500,7 +1457,7 @@ impl<P: Platform> NvGuestDecoder<P> {
             Ok(None) => {}
             Ok(Some(refused)) => return Ok(Err(refused)),
             Err(why) => {
-                route.out_of_use.end(why.clone());
+                route.ended = Some(why.clone());
                 return Ok(Err(why));
             }
         }
@@ -1527,9 +1484,8 @@ impl<P: Platform> NvGuestDecoder<P> {
         };
         // SAFETY: the scratch's planes lie apart, `pitch` times `rows` bytes each, in the
         // decoder's own buffer, which nothing else writes: no guest message names it, and the
-        // kernel's last pass that read it was waited for or ended in an error (one whose wait
-        // failed took it out of use, or ended the GPU writes); the import, which a late copy
-        // keeps, holds its memory.
+        // kernel's last pass that read it was waited for; the import, which a late copy keeps,
+        // holds its memory.
         let written = unsafe { picture.write_4_4_4_into_device(size, [y, cb, cr], Box::new(())) }
             .map_err(video_error)?;
         if let Err(why) = written {
@@ -1539,24 +1495,14 @@ impl<P: Platform> NvGuestDecoder<P> {
             return Ok(Err(format!("the scratch's acquire: {why}")));
         }
         let source = scratch.buffer.clone_ref();
-        let failed = match route.gatherer.gather(&source, surface, &passes) {
-            Ok(()) => None,
+        match route.gatherer.gather(&source, surface, &passes) {
+            Ok(()) => {}
             Err(Ungathered::Declined(why)) => return Ok(Err(why)),
-            // The GPU is done with the pass: the next picture takes the scratch.
-            Err(Ungathered::Failed(why)) => Some(why),
-            Err(Ungathered::Running(why)) => {
-                route.park(&why, false);
-                Some(why)
+            Err(Ungathered::Failed(why)) => {
+                return Err(VideoError::Malfunction(format!(
+                    "the GPU's write of a 4:4:4 picture into its surface: {why}"
+                )));
             }
-            Err(Ungathered::Ended(why)) => {
-                route.park(&why, true);
-                Some(why)
-            }
-        };
-        if let Some(why) = failed {
-            return Err(VideoError::Malfunction(format!(
-                "the GPU's write of a 4:4:4 picture into its surface: {why}"
-            )));
         }
         self.gathered += 1;
         Ok(Ok(()))

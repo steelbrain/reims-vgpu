@@ -61,10 +61,7 @@
 //!   metal2vulkan-runtime's refusal, counted under its kind), which records nothing: that frame is
 //!   declined, its command buffer never committed, and the next frame's fill tries again. A plane
 //!   in its cache's surface, which no encode's source plane is, is declined too. A fill that failed
-//!   once submitted is an error: its input is kept out of use while the session lives, as the GPU
-//!   may write it still, with its filler, which the session keeps and fills no more frames by
-//!   (`encode`'s `Fills`): the session's later frames are uploaded, so a session keeps one such
-//!   input at most.
+//!   once submitted is an error, and the session's later frames are uploaded (`encode`'s `Fills`).
 //!
 //! Each session logs at its end how many frames went this way, and the fills' times.
 //!
@@ -95,7 +92,7 @@ use super::super::video_host::{
     BackendError, ENCODE_FILLS_FROM_PLANE_CODE, OutputPlane, plane_texel_bytes,
 };
 use super::super::video_pass::{
-    Dispatch, GROUP_WIDTH, Pipeline, Undone, encode, ended, make_arguments,
+    Dispatch, GROUP_WIDTH, Pipeline, encode, ended, make_arguments,
 };
 use super::gpu_copy::ScratchCopier;
 use super::{Filled, GpuCopier, GpuCopies, GpuFiller, NAME, STORAGE_PRIVATE};
@@ -596,7 +593,6 @@ impl<P: Platform> DeviceFills<P> {
             layout: None,
             inputs: Vec::new(),
             refused: None,
-            failed: Vec::new(),
             filled: 0,
             runtime: Arc::clone(&self.runtime),
             total: Duration::ZERO,
@@ -655,10 +651,6 @@ struct DeviceFiller<P: Platform> {
     /// Why no input or pipeline is made, once one was refused: the session's later frames are
     /// declined with it, and no make is tried again.
     refused: Option<String>,
-    /// Inputs whose fill failed on the GPU, which may write them still: one at most, as the
-    /// session fills no more frames by a filler once its fill failed, and keeps it while the
-    /// session lives (`encode`'s `Fills`).
-    failed: Vec<Input<P>>,
     /// Frames filled, and the time of their fills from submission to their wait's end.
     filled: u64,
     /// The clock the fills are timed on: the video's runtime's.
@@ -762,10 +754,7 @@ impl<P: Platform> GpuFiller<P> for DeviceFiller<P> {
                 Ok(Filled::Written(target))
             }
             Ok(Some(why)) => Ok(Filled::Declined(why)),
-            Err(error) => {
-                self.failed.push(self.inputs.swap_remove(index));
-                Err(error)
-            }
+            Err(error) => Err(error),
         }
     }
 }
@@ -902,7 +891,7 @@ impl<P: Platform> DeviceFiller<P> {
         }
         match ended::<P>(&cb, "the fill") {
             Ok(()) => Ok(None),
-            Err(Undone::Failed(failed) | Undone::Running(failed)) => {
+            Err(failed) => {
                 Err(format!("the GPU's fill of a frame into the encoder's input: {failed}").into())
             }
         }

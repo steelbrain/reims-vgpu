@@ -1963,8 +1963,7 @@ impl<P: Platform> VaGuestDecoder<P> {
     /// Copies `frame`, a 4:2:0 one the driver declined to write into `output`'s surface in
     /// place, into it by the session's GPU copier, through the buffer over the surface's pages,
     /// made now where the caller made none. The outer `Err` is the frame's, or a copy that failed
-    /// once submitted, after which the GPU may write the surface still; the inner says why it was
-    /// not copied so, for the CPU's copy.
+    /// once submitted; the inner says why it was not copied so, for the CPU's copy.
     #[cfg(unix)]
     fn copy_by_gpu(
         &mut self,
@@ -2327,7 +2326,7 @@ pub(crate) trait GpuFiller<P: Platform>: Send {
     /// `luma` and `chroma` where they lie, into an input of `encoder`'s shape, the margin past the
     /// frame filled as the VA crate's upload fills it, and returns once the GPU wrote it;
     /// [`Filled::Declined`] with why, nothing written, where it cannot. `Err` where the write
-    /// failed once on the GPU, which may write the input still.
+    /// failed once on the GPU, which is done with the input.
     fn fill(
         &mut self,
         encoder: &VideoEncoder,
@@ -2352,7 +2351,7 @@ pub(crate) trait GpuCopier<P: Platform>: Send {
     /// it, once its decode is done, and returns once the GPU wrote it, the driver's writes of the
     /// video's memory through `imports`; [`DeviceWrite::Declined`] with why, nothing written into
     /// the planes, where it cannot. `Err` where the decode failed, or the copy failed once on the
-    /// GPU, which may write the planes still.
+    /// GPU.
     fn copy(
         &mut self,
         frame: &Frame,
@@ -2367,8 +2366,7 @@ pub(crate) trait GpuCopier<P: Platform>: Send {
     /// the CPU's copy writes it (`VaGuestDecoder`), once its decode is done; and returns once the
     /// GPU wrote it, counted ([`vt::GPU_COPIED`](super::vt::GPU_COPIED)). As [`Self::copy`]
     /// otherwise: [`DeviceWrite::Declined`] with why, nothing written, where it cannot; `Err`
-    /// where the decode failed, or the copy failed once on the GPU, which may write the surface
-    /// still.
+    /// where the decode failed, or the copy failed once on the GPU.
     #[cfg(unix)]
     fn copy_into_lent<'s>(
         &mut self,

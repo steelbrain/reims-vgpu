@@ -265,10 +265,7 @@ impl<P: Platform> NvGuestEncoder<P> {
             ),
             next_index: 0,
             encoded: false,
-            fills: Fills {
-                filler,
-                _failed: None,
-            },
+            fills: Fills { filler },
         })
     }
 

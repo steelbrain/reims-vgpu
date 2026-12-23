@@ -106,7 +106,7 @@ pub(crate) struct Dispatch<'a, P: Platform> {
 /// committed: a command raised, or the platform refused it (on the rt platform,
 /// metal2vulkan-runtime's refusal, counted under its kind), which records nothing, so the pass
 /// would leave its destination unwritten. No GPU work reads `arguments`: the caller waited for the
-/// pass before, or took its arguments out of use (`super::video_host::OutOfUse`).
+/// pass before ([`ended`]).
 pub(crate) fn encode<P: Platform>(
     cb: &P::CommandBuffer,
     pipeline: &P::ComputePipeline,
@@ -178,30 +178,16 @@ pub(crate) fn encode<P: Platform>(
     one(ComputeCmd::EndEncoding, "its compute end")
 }
 
-/// How a committed command buffer that was waited for did not end done ([`ended`]).
-pub(crate) enum Undone {
-    /// Its wait returned, and it ended in an error: the GPU is done with it.
-    Failed(String),
-    /// Its wait failed, or returned with it unfinished: the GPU may run it still.
-    Running(String),
-}
-
-/// Waits for `cb`, committed, `what` of the GPU's; `Err` where it did not end done.
-pub(crate) fn ended<P: Platform>(cb: &P::CommandBuffer, what: &str) -> Result<(), Undone> {
-    if let Err(raise) = cb.wait_until_completed(OnFault::Return) {
-        return Err(Undone::Running(format!("its wait: {raise}")));
+/// Waits for `cb`, committed, `what` of the GPU's; `Err` says how it failed. Either way the GPU is
+/// done with it, and what it read or wrote is the caller's again: the rt platform's wait returns
+/// once the command buffer completed or ended in an error, a lost device's in one, on every thread
+/// but rt's own that run its handlers, where none of the video's work runs.
+pub(crate) fn ended<P: Platform>(cb: &P::CommandBuffer, what: &str) -> Result<(), String> {
+    let waited = cb.wait_until_completed(OnFault::Return);
+    waited.map_err(|raise| format!("its wait: {raise}"))?;
+    if cb.status() == CommandBufferStatus::COMPLETED {
+        return Ok(());
     }
-    match cb.status() {
-        CommandBufferStatus::COMPLETED => Ok(()),
-        CommandBufferStatus::ERROR => {
-            let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
-            Err(Undone::Failed(format!("{what} failed {error}")))
-        }
-        // The wait returned before it finished, as a wait rt refuses does
-        // (`super::video_host::OutOfUse`).
-        status => Err(Undone::Running(format!(
-            "its wait returned with {what} unfinished, at status {}",
-            status.raw()
-        ))),
-    }
+    let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
+    Err(format!("{what} failed {error}"))
 }

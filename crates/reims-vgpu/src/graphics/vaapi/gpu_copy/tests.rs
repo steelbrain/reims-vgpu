@@ -2,7 +2,7 @@ use reims_vgpu_video::core::fourcc::FourCc;
 use reims_vgpu_vulkan::core::platform::ObjId;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::resource::SurfaceHandle;
-use reims_vgpu_vulkan::core::platform::types::NsRange;
+use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsRange};
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::core::testkit::FakePlatform;
 
@@ -620,177 +620,10 @@ impl Rig {
     }
 }
 
-/// The stand-in device's answer to a wait on a lost device.
-fn lost_wait() -> reims_vgpu_vulkan::core::testkit::Step {
-    reims_vgpu_vulkan::core::testkit::Step::Raise {
-        name: "NSInternalInconsistencyException".to_owned(),
-        reason: "the device is lost".to_owned(),
-    }
-}
-
-/// The sessions a process counted under the GPU copies' ending ([`ENDED_CODE`]), so far.
-fn ended_count() -> u64 {
-    (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-        .find(|&(code, _)| code == ENDED_CODE)
-        .map_or(0, |(_, n)| n)
-}
-
 const NEW_BUFFER: &str = "newBufferWithLength:options:";
 
-/// A copy whose wait fails once it was submitted (on the rt platform, a lost device), which the
-/// GPU may run still, reading its scratch and the kernel's arguments, fails its picture; both are
-/// kept out of use while the session lives, and the next picture's copy makes a new scratch and
-/// new arguments and is waited for as any.
-#[test]
-fn a_copy_whose_wait_fails_keeps_its_scratch_and_arguments_out_of_use() {
-    use reims_vgpu_vulkan::core::testkit::CompleteOn;
-    let platform = FakePlatform::new();
-    let mut rig = Rig::new(&platform);
-    platform.world().set_auto_complete(Some(CompleteOn::Caller));
-    platform.script().push("waitUntilCompleted", lost_wait());
-    let failed = rig.copy();
-    assert!(
-        matches!(&failed, Err(why) if why.contains("its wait: ")),
-        "{failed:?}"
-    );
-    assert_eq!(platform.call_log().count("commit"), 1, "the copy submitted");
-    assert_eq!(
-        rig.held(),
-        (None, None),
-        "its scratch and arguments out of use"
-    );
-    assert!(
-        rig.copier.out_of_use.keeps(),
-        "kept while the session lives"
-    );
-    assert_eq!(rig.copier.declines(), None, "the session's copies go on");
-
-    let made = platform.call_log().count(NEW_BUFFER);
-    assert_eq!(rig.copy(), Ok(None));
-    assert_eq!(platform.call_log().count("commit"), 2);
-    assert_eq!(
-        platform.call_log().count(NEW_BUFFER) - made,
-        2,
-        "a new scratch and new arguments"
-    );
-    assert!(matches!(rig.held(), (Some(_), Some(_))));
-}
-
-/// A second copy whose wait fails ends the session's GPU copies (module doc): its picture fails,
-/// its scratch and arguments are kept where they lie, the first copy's kept too, the ending is
-/// counted once ([`ENDED_CODE`]), and each later picture is declined, for the CPU to copy it.
-#[test]
-fn a_second_copy_whose_wait_fails_ends_the_session_s_gpu_copies() {
-    use reims_vgpu_vulkan::core::testkit::CompleteOn;
-    let platform = FakePlatform::new();
-    let mut rig = Rig::new(&platform);
-    platform.world().set_auto_complete(Some(CompleteOn::Caller));
-    let before = ended_count();
-    for _ in 0..2 {
-        platform.script().push("waitUntilCompleted", lost_wait());
-    }
-    assert!(rig.copy().is_err());
-    assert_eq!(ended_count(), before);
-    let failed = rig.copy();
-    assert!(
-        matches!(&failed, Err(why) if why.contains("its wait: ")),
-        "{failed:?}"
-    );
-    assert!(
-        matches!(rig.held(), (Some(_), Some(_))),
-        "the second copy's scratch and arguments where they lie"
-    );
-    assert!(rig.copier.out_of_use.keeps(), "the first's kept");
-    let declines = rig.copier.declines().expect("the session's copies ended");
-    assert!(
-        declines.starts_with("the GPU's copies ended: ") && declines.contains("its wait: "),
-        "{declines}"
-    );
-    assert_eq!(ended_count(), before + 1, "the ending counted");
-    for _ in 0..3 {
-        rig.copier.park("its wait: lost later");
-    }
-    assert_eq!(ended_count(), before + 1, "counted once");
-    assert_eq!(rig.copier.declines().as_deref(), Some(declines.as_str()));
-}
-
-/// A copy whose wait returned before it finished, as the rt platform's wait returns, counted,
-/// where rt refuses it (on rt's completion thread, or in a scheduled handler: here the stand-in
-/// device's, scripted), may run on the GPU still: it is taken as one whose wait failed, never as
-/// one that ended in an error and is done. Its scratch and arguments are kept out of use, and a
-/// second such copy ends the session's GPU copies, its buffers kept where they lie.
-#[test]
-fn a_copy_whose_wait_returns_unfinished_is_kept_out_of_use_and_a_second_ends_the_copies() {
-    use reims_vgpu_vulkan::core::testkit::Step;
-    let platform = FakePlatform::new();
-    let mut rig = Rig::new(&platform);
-    for _ in 0..2 {
-        platform
-            .script()
-            .push("waitUntilCompleted", Step::value(false));
-    }
-    let first = rig.copy();
-    assert!(
-        matches!(&first, Err(why) if why.contains("unfinished")),
-        "{first:?}"
-    );
-    assert_eq!(
-        rig.held(),
-        (None, None),
-        "its scratch and arguments out of use"
-    );
-    assert!(rig.copier.out_of_use.keeps());
-    assert_eq!(rig.copier.declines(), None);
-    let second = rig.copy();
-    assert!(
-        matches!(&second, Err(why) if why.contains("unfinished")),
-        "{second:?}"
-    );
-    assert!(
-        matches!(rig.held(), (Some(_), Some(_))),
-        "the second's where they lie"
-    );
-    assert!(
-        (rig.copier.declines()).is_some_and(|why| why.contains("unfinished")),
-        "the session's GPU copies ended"
-    );
-}
-
-/// A copy whose wait failed, or returned before it finished, which the GPU may run still, writing
-/// the picture's planes, is kept on `Lingering` from the copier's thread until its command buffer
-/// ends, so that a landing's or a decoder's hold for that thread's kept work holds its surface
-/// until then (`video_host`'s `kept_since`); a copy that ends so is let go.
-#[test]
-fn a_copy_whose_wait_ends_unfinished_is_kept_until_its_command_buffer_ends() {
-    use reims_vgpu_video::core::device_wait::{KeptMark, poll_until};
-    use reims_vgpu_vulkan::core::testkit::{CompleteOn, Step};
-    let platform = FakePlatform::new();
-    let mut rig = Rig::new(&platform);
-    let kept_since = |since| Lingering::made().is_some_and(|l| l.holds_since(since));
-    let clock = reims_vgpu_video::core::runtime::StdRuntime;
-    for wait in [lost_wait(), Step::value(false)] {
-        platform.script().push("waitUntilCompleted", wait);
-        let since = KeptMark::here();
-        let copied = rig.copy();
-        assert!(
-            matches!(&copied, Err(why) if why.contains("wait")),
-            "{copied:?}"
-        );
-        assert!(kept_since(since), "kept while its command buffer runs");
-        let world = platform.world();
-        let running = world.committed();
-        assert_eq!(running.len(), 1, "the copy's command buffer, running");
-        let done = CommandBufferStatus::COMPLETED;
-        assert!(world.complete(running[0], done, None, CompleteOn::Caller));
-        let deadline = clock.deadline_in(Duration::from_secs(10));
-        let let_go = poll_until(&clock, deadline, || (!kept_since(since)).then_some(()));
-        assert!(let_go.is_some(), "let go once its command buffer ended");
-    }
-}
-
-/// A copy whose wait returned and which ended in an error is done on the GPU: its picture fails,
-/// and the next picture's copy takes its scratch and arguments again, nothing kept out of use and
-/// nothing made, however many end so.
+/// A copy that ended in an error is done on the GPU: its picture fails, and the next picture's
+/// copy takes its scratch and arguments again, nothing made, however many end so.
 #[test]
 fn a_copy_that_ends_in_an_error_takes_its_scratch_and_arguments_again() {
     use crate::graphics::tests::completing;
@@ -811,8 +644,7 @@ fn a_copy_that_ends_in_an_error_takes_its_scratch_and_arguments_again() {
                     "copy {n}: {failed:?}"
                 );
                 assert_eq!(rig.held(), held, "copy {n}: its scratch and arguments kept");
-                assert!(!rig.copier.out_of_use.keeps(), "copy {n}");
-                assert_eq!(rig.copier.declines(), None, "copy {n}");
+                assert_eq!(rig.copier.refused, None, "copy {n}");
             }
         },
     );
@@ -1296,96 +1128,10 @@ fn a_picture_copied_by_the_gpu_into_a_lent_surface_is_the_cpus_copy() {
     });
 }
 
-/// On the VA-API host, a picture whose copy's wait fails (here the test's, once the copy is done:
-/// `ScratchCopier::fail_next_wait`) fails, with no copy of the CPU's, its scratch and arguments
-/// kept out of use, and the next picture's copy makes new ones and is the CPU's copy; at a
-/// second, the session's GPU copies end, counted once ([`ENDED_CODE`]), and each later picture
-/// is declined, for the CPU to copy it, its make no more tried: the CPU's copy of such a
-/// picture is the GPU's copy of it byte for byte, a new session's copier writing it
-/// ([`copy_as_the_cpu`]). The first stream in `RVG_VA_STREAMS`'s directories whose first
-/// pictures the copier takes.
-#[test]
-#[ignore = "needs a VA-API GPU and a stream: run on the VA-API host"]
-fn a_picture_whose_copy_s_wait_fails_fails_and_a_second_ends_the_session_s_gpu_copies() {
-    use reims_vgpu_vulkan::RtPlatform;
-
-    use super::super::tests::{each_picture, va_streams};
-
-    let streams = va_streams();
-    on_va_api(|device, display, writes, runtime| {
-        let pipeline = fill_pipeline(device);
-        let mut copier =
-            ScratchCopier::<RtPlatform>::new(Arc::clone(&pipeline), Arc::clone(&runtime));
-        let before = ended_count();
-        let mut step = 0;
-        let mut each = |stream: &std::path::Path, id: u64, frame: &Frame| -> bool {
-            let what = format!("{} picture {id}, step {step}", stream.display());
-            if matches!(step, 0 | 2) {
-                copier.fail_next_wait();
-            }
-            let copied = copy_as_the_cpu(device, &mut copier, writes, frame, &what);
-            match step {
-                0 | 2 => {
-                    let failed = copied.expect_err(&what).to_string();
-                    assert!(
-                        failed.contains("a wait the test failed"),
-                        "{what}: {failed}"
-                    );
-                }
-                1 => assert!(
-                    matches!(copied, Ok(DeviceWrite::Written)),
-                    "{what}: {copied:?}"
-                ),
-                _ => {
-                    let why = match copied {
-                        Ok(DeviceWrite::Declined(why)) => why,
-                        other => panic!("{what}: {other:?}"),
-                    };
-                    assert!(why.starts_with("the GPU's copies ended: "), "{what}: {why}");
-                    let mut fresh = ScratchCopier::<RtPlatform>::new(
-                        Arc::clone(&pipeline),
-                        Arc::clone(&runtime),
-                    );
-                    let copied = copy_as_the_cpu(device, &mut fresh, writes, frame, &what);
-                    assert!(
-                        matches!(copied, Ok(DeviceWrite::Written)),
-                        "{what}: {copied:?}"
-                    );
-                }
-            }
-            match step {
-                0 => {
-                    assert!(
-                        copier.scratch.is_none() && copier.arguments.is_none(),
-                        "{what}"
-                    );
-                    assert!(copier.out_of_use.keeps() && copier.declines().is_none());
-                    assert_eq!(ended_count(), before, "{what}");
-                }
-                2 => {
-                    assert!(
-                        copier.scratch.is_some() && copier.arguments.is_some(),
-                        "{what}"
-                    );
-                    assert!(copier.declines().is_some(), "{what}");
-                    assert_eq!(ended_count(), before + 1, "{what}");
-                }
-                _ => {}
-            }
-            step += 1;
-            true
-        };
-        let refused = each_picture(display, &streams[..1], 5, false, &mut each);
-        assert_eq!(step, 5, "pictures: refused {refused:?}");
-        assert_eq!(ended_count(), before + 1, "counted once");
-    });
-}
-
-/// On the VA-API host, a picture whose copy's wait returned and which ended in an error (here
-/// the test's, once the copy is done: `ScratchCopier::fail_next_copy`) fails, with no copy of
-/// the CPU's; the GPU is done with it, so the next picture's copy takes its scratch and arguments
-/// again, nothing kept out of use, and is the CPU's copy ([`copy_as_the_cpu`]). The first stream
-/// in `RVG_VA_STREAMS`'s directories.
+/// On the VA-API host, a picture whose copy ended in an error (here the test's, once the copy is
+/// done: `ScratchCopier::fail_next_copy`) fails, with no copy of the CPU's; the GPU is done with
+/// it, so the next picture's copy takes its scratch and arguments again, and is the CPU's copy
+/// ([`copy_as_the_cpu`]). The first stream in `RVG_VA_STREAMS`'s directories.
 #[test]
 #[ignore = "needs a VA-API GPU and a stream: run on the VA-API host"]
 fn a_picture_whose_copy_ends_in_an_error_fails_and_its_scratch_is_taken_again() {
@@ -1429,10 +1175,7 @@ fn a_picture_whose_copy_ends_in_an_error_fails_and_its_scratch_is_taken_again() 
                 now,
                 "{what}: its scratch and arguments"
             );
-            assert!(
-                !copier.out_of_use.keeps() && copier.declines().is_none(),
-                "{what}"
-            );
+            assert_eq!(copier.refused, None, "{what}");
             step += 1;
             true
         };

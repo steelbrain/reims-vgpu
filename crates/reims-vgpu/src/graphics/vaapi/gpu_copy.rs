@@ -56,23 +56,9 @@
 //!   pipeline, are not tried again in the session. The platform's refusal of a command of the
 //!   scratch's zero fill (`gather::zero_fill`) declines that picture alone: no scratch is kept,
 //!   and the next picture's copy makes one again.
-//! - **A copy that failed once submitted** fails its picture, with no copy of the CPU's into the
-//!   planes the GPU may write still. Where its wait returned and it ended in an error, the GPU is
-//!   done with it: the next picture's copy takes its scratch and arguments again; on the rt
-//!   platform a lost device ends a copy so. Where its wait failed, or returned with the copy
-//!   unfinished (on the rt platform none fails, and only a wait rt refuses returns so:
-//!   `video_host::OutOfUse`), the GPU may run it still, reading the scratch and the kernel's
-//!   arguments, and writing the picture's planes. The copy is kept on `Lingering` until its
-//!   command buffer ends, as the driver's work past its deadline is, so that a picture's failure
-//!   waits for it as for that work: a VideoToolbox decode's answer, and its surface's return to
-//!   the guest (`vt`'s `answered_once_written`), and a landing's failure and its decode's signal
-//!   (`video_host`'s `hold_stalled_landing`), each up to its hold, the process dying past it. Its
-//!   scratch and arguments are kept out of use while the session lives, and the next picture's
-//!   copy makes new ones. One copy's are kept at most: at a second such copy, the session's GPU
-//!   copies end, that copy's scratch and arguments kept where they lie, the ending counted
-//!   ([`ENDED_CODE`]) and logged once a kind, and the session's later pictures are declined, so
-//!   the CPU copies them. A GPU that keeps failing so holds two scratches a session, not one more
-//!   a picture.
+//! - **A copy that failed once submitted** fails its picture, with no copy of the CPU's. The GPU is
+//!   done with it (`video_pass::ended`), and the next picture's copy takes its scratch and
+//!   arguments again; on the rt platform a lost device ends a copy so.
 //!
 //! Each picture copied into caches is counted ([`COPIED_CODE`]), with the KiB of its planes' rows
 //! copied ([`COPIED_KIB_CODE`]): a GPU pass a picture that a Mac, whose decoder writes the guest's
@@ -84,7 +70,6 @@ use std::time::Duration;
 
 use reims_vgpu_video::core::backend::DeviceWrite;
 use reims_vgpu_video::core::device_memory::{GuestTarget, MemoryLife};
-use reims_vgpu_video::core::device_wait::{Lingering, Unfinished};
 use reims_vgpu_video::core::runtime::Runtime;
 use reims_vgpu_video::core::surfaces::{PlaneLayout, SurfaceLayout};
 use reims_vgpu_video::vaapi::{Frame, GuestWrites, TARGET_ALIGNMENT};
@@ -94,12 +79,11 @@ use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
-use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
 use reims_vgpu_vulkan::core::raise::OnFault;
 
 use super::super::gather::{Unzeroed, zero_fill};
-use super::super::video_host::{BackendError, OutOfUse, OutputPlane};
-use super::super::video_pass::{Pipeline, Undone, ended, make_arguments};
+use super::super::video_host::{BackendError, OutputPlane};
+use super::super::video_pass::{Pipeline, ended, make_arguments};
 use super::super::vt::{GPU_COPIED, GPU_COPIED_KIB};
 use super::fill::{FillPlane, Pass, PlaneFill, Planes, Read, Source, TILING_LINEAR, encode_planes};
 use super::{CacheBytes, GpuCopier, NAME, Place, dma_buf_scratch};
@@ -111,10 +95,6 @@ pub(crate) const COPIED_CODE: &str = "video-pictures-gpu-copied";
 /// The code of the KiB of the planes' rows the GPU copied (the module doc), counted per picture.
 /// One GPU pass a picture that a Mac does not make.
 pub(crate) const COPIED_KIB_CODE: &str = "video-gpu-copied-kib";
-
-/// The code of a session whose GPU copies ended at a second copy whose wait failed (the module
-/// doc), counted per session. A failure path.
-pub(crate) const ENDED_CODE: &str = "video-gpu-copies-ended";
 
 /// How the scratch of a picture lies (module doc): its even width and height, the bytes of a
 /// sample, the pitch of both planes, the chroma plane's first byte, and the bytes of both.
@@ -344,43 +324,22 @@ pub(crate) struct ScratchCopier<P: Platform> {
     pipeline: Arc<Pipeline<P>>,
     queue: Option<P::CommandQueue>,
     /// The kernel's arguments, the luma plane's and the chroma's, which the CPU writes before each
-    /// copy: the last copy was waited for or ended in an error, or its wait failed and its
-    /// arguments were taken out of use (module doc).
+    /// copy: the last copy was waited for.
     arguments: Option<P::Buffer>,
     scratch: Option<Scratch<P>>,
     /// Why no scratch or pipeline is made, once one was refused: the session's later pictures are
     /// declined with it, and no make is tried again.
     refused: Option<String>,
-    /// The scratch and the kernel's arguments of a copy whose wait failed, which the GPU may read
-    /// still, and why the session's GPU copies ended, at a second such copy (module doc).
-    out_of_use: OutOfUse<Parked<P>>,
     /// Pictures copied, and the time from the driver's write to the copy's wait's end.
     copied: u64,
     /// The clock the copies are timed on: the video's runtime's.
     runtime: Arc<dyn Runtime>,
     total: Duration,
     longest: Duration,
-    /// The waits the test fails, each once its copy is done (`fail_next_wait`).
-    #[cfg(test)]
-    fail_waits: usize,
     /// The copies the test fails, each once it is done, as one that ended in an error
     /// (`fail_next_copy`).
     #[cfg(test)]
     fail_copies: usize,
-}
-
-/// What a copy whose wait failed leaves out of use (module doc): its scratch and the kernel's
-/// arguments.
-type Parked<P> = (Option<Scratch<P>>, Option<<P as Platform>::Buffer>);
-
-/// A copy whose wait failed, kept on `Lingering` until its command buffer ends (module doc): the
-/// GPU may write its planes until then.
-struct Unended<P: Platform>(P::CommandBuffer);
-
-impl<P: Platform> Unfinished for Unended<P> {
-    fn finished(&mut self) -> bool {
-        self.0.status().raw() >= CommandBufferStatus::COMPLETED.raw()
-    }
 }
 
 impl<P: Platform> ScratchCopier<P> {
@@ -399,61 +358,20 @@ impl<P: Platform> ScratchCopier<P> {
             arguments: None,
             scratch: None,
             refused: None,
-            out_of_use: OutOfUse::new(),
             copied: 0,
             runtime,
             total: Duration::ZERO,
             longest: Duration::ZERO,
             #[cfg(test)]
-            fail_waits: 0,
-            #[cfg(test)]
             fail_copies: 0,
         }
     }
 
-    /// Fails the next copy's wait, once its copy is done, as a failed wait would: the test's
-    /// stand-in for a wait the platform answers with an error, its copy perhaps still running.
-    #[cfg(test)]
-    fn fail_next_wait(&mut self) {
-        self.fail_waits += 1;
-    }
-
-    /// Fails the next copy, once it is done, as one whose wait returned and which ended in an
-    /// error would: the test's stand-in for a copy the GPU failed and is done with.
+    /// Fails the next copy, once it is done, as one that ended in an error would: the test's
+    /// stand-in for a copy the GPU failed.
     #[cfg(test)]
     fn fail_next_copy(&mut self) {
         self.fail_copies += 1;
-    }
-
-    /// Why the session's later pictures are declined, where they are: the device or the driver
-    /// refused a make, or the session's GPU copies ended (module doc).
-    fn declines(&self) -> Option<String> {
-        if let Some(why) = &self.refused {
-            return Some(why.clone());
-        }
-        let ended = self.out_of_use.ended()?;
-        Some(format!("the GPU's copies ended: {ended}"))
-    }
-
-    /// Keeps the scratch and the kernel's arguments of a copy whose wait failed, `why`, out of use
-    /// while the session lives, the next picture's copy making new ones; at a second such copy,
-    /// the session's GPU copies end instead, these kept where they lie, the ending counted
-    /// ([`ENDED_CODE`]) and logged once a kind (module doc).
-    fn park(&mut self, why: &str) {
-        if self.out_of_use.ended().is_some() {
-            return;
-        }
-        let mut slot = Some((self.scratch.take(), self.arguments.take()));
-        if let Err(ended) = self.out_of_use.park(&mut slot, why) {
-            if let Some((scratch, arguments)) = slot {
-                (self.scratch, self.arguments) = (scratch, arguments);
-            }
-            reims_vgpu_vulkan::counted_warn!(
-                ENDED_CODE,
-                "hardware video: {NAME}: a second GPU copy of a picture from its scratch whose \
-                 wait failed: the session's later pictures are copied by the CPU: {ended}",
-            );
-        }
     }
 }
 
@@ -613,8 +531,8 @@ impl<P: Platform> ScratchCopier<P> {
         frame: &dyn ScratchSource,
         destinations: [&P::Buffer; 2],
     ) -> Result<Result<u64, String>, BackendError> {
-        if let Some(why) = self.declines() {
-            return Ok(Err(why));
+        if let Some(why) = &self.refused {
+            return Ok(Err(why.clone()));
         }
         let pipeline = match self.pipeline.get() {
             Ok(pipeline) => pipeline,
@@ -645,7 +563,7 @@ impl<P: Platform> ScratchCopier<P> {
             return Ok(Err(self.refused.insert(why).clone()));
         }
         let source = scratch.buffer.clone_ref();
-        match self.copy_from(&pipeline, &source, destinations, &plan.fills)? {
+        match self.write(&pipeline, &source, destinations, &plan.fills)? {
             None => {
                 let took = self.runtime.elapsed_since(start);
                 self.copied += 1;
@@ -699,36 +617,16 @@ impl<P: Platform> ScratchCopier<P> {
         zero_fill::<P>(queue, buffer, length)
     }
 
-    /// [`Self::write`]: `Err` is a copy that failed once submitted, which fails its picture, its
-    /// scratch and the kernel's arguments kept out of use where its wait failed (module doc).
-    fn copy_from(
-        &mut self,
-        pipeline: &P::ComputePipeline,
-        source: &P::Buffer,
-        destinations: [&P::Buffer; 2],
-        fills: &[PlaneFill; 2],
-    ) -> Result<Option<String>, BackendError> {
-        match self.write(pipeline, source, destinations, fills) {
-            Ok(written) => Ok(written),
-            // The GPU is done with the copy: the next takes its scratch and arguments again.
-            Err(Undone::Failed(why)) => Err(why.into()),
-            Err(Undone::Running(why)) => {
-                self.park(&why);
-                Err(why.into())
-            }
-        }
-    }
-
     /// Copies `fills` from `source`, the scratch, into `destinations`, the luma plane's buffer and
     /// the chroma's, by the kernel's `pipeline`, and waits for it, on the copier's queue. `Some`
-    /// says why nothing was submitted; `Err` is a copy that failed once submitted ([`Undone`]).
+    /// says why nothing was submitted; `Err` is a copy that failed once submitted.
     fn write(
         &mut self,
         pipeline: &P::ComputePipeline,
         source: &P::Buffer,
         destinations: [&P::Buffer; 2],
         fills: &[PlaneFill; 2],
-    ) -> Result<Option<String>, Undone> {
+    ) -> Result<Option<String>, BackendError> {
         if let Err(why) = make_arguments::<P>(&mut self.arguments, &self.pipeline.device) {
             return Ok(Some(why));
         }
@@ -755,32 +653,21 @@ impl<P: Platform> ScratchCopier<P> {
         if let Err(raise) = cb.commit(OnFault::Return) {
             return Ok(Some(format!("its commit: {raise}")));
         }
-        let what = "the GPU's copy of a picture from its scratch into its caches";
         match ended::<P>(&cb, "the copy").and_then(|()| self.failed_by_test()) {
             Ok(()) => Ok(None),
-            Err(Undone::Running(why)) => {
-                // The GPU may run it still, writing the planes: kept until it ends (module doc).
-                let why = format!("{what}: {why}");
-                Lingering::process(&self.runtime).keep(why.clone(), Box::new(Unended::<P>(cb)));
-                Err(Undone::Running(why))
-            }
-            Err(Undone::Failed(why)) => Err(Undone::Failed(format!("{what}: {why}"))),
+            Err(why) => Err(format!(
+                "the GPU's copy of a picture from its scratch into its caches: {why}"
+            )
+            .into()),
         }
     }
 
-    /// The failure the test asked for (`fail_next_wait`, `fail_next_copy`, in a test), if any.
-    fn failed_by_test(&mut self) -> Result<(), Undone> {
-        #[cfg(test)]
-        if self.fail_waits > 0 {
-            self.fail_waits -= 1;
-            let why = "its wait: a wait the test failed";
-            return Err(Undone::Running(why.to_owned()));
-        }
+    /// The failure the test asked for (`fail_next_copy`, in a test), if any.
+    fn failed_by_test(&mut self) -> Result<(), String> {
         #[cfg(test)]
         if self.fail_copies > 0 {
             self.fail_copies -= 1;
-            let why = "the copy failed: a copy the test failed";
-            return Err(Undone::Failed(why.to_owned()));
+            return Err("the copy failed: a copy the test failed".to_owned());
         }
         Ok(())
     }

@@ -3,10 +3,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use reims_vgpu_graphics::wire::RGFX_VIDEO_CODEC_H264;
-#[cfg(target_os = "linux")]
-use reims_vgpu_video::core::backend::DeviceWrite;
-#[cfg(target_os = "linux")]
-use reims_vgpu_video::core::device_memory::GuestTarget;
 use reims_vgpu_video::core::device_memory::MemoryLife;
 use reims_vgpu_video::core::device_wait::Unfinished;
 use reims_vgpu_video::core::runtime::{Counted, StdRuntime};
@@ -15,8 +11,6 @@ use reims_vgpu_vulkan::core::testkit::FakePlatform;
 use reims_vgpu_vulkan::core::testkit::calllog::Arg;
 use reims_vgpu_vulkan::core::testkit::objects::CompleteOn;
 
-#[cfg(target_os = "linux")]
-use super::super::vaapi::{ScratchCopier, ScratchSource, stand_in_fills};
 use super::*;
 
 type P = FakePlatform;
@@ -142,11 +136,6 @@ enum Picture {
     /// output's device caches ([`Landing::failed_in_caches`]) where the flag says so, else in its
     /// pages. The work is kept on the landing's thread until the given flag is set.
     StallUnlent(Arc<AtomicBool>, bool),
-    /// Copied into the output's device caches by the VA-API arm's GPU copier, as it lands a
-    /// picture the driver declined to write there (`super::vaapi`'s `gpu_copy`), from a scratch
-    /// the picture leaves as the copier made it ([`Blank`]).
-    #[cfg(target_os = "linux")]
-    CopiedByGpu(Arc<Mutex<ScratchCopier<P>>>),
 }
 
 /// Where a picture of the test's waits before it lands ([`Picture::Gated`]): it says on `at` that
@@ -179,38 +168,6 @@ impl GateKey {
     /// Opens the gate.
     fn open(&self) {
         self.go.send(()).unwrap();
-    }
-}
-
-/// A 96x64 picture of 8 bits, the size of [`planes`]' luma plane, whose source leaves the
-/// copier's scratch as it was made.
-#[cfg(target_os = "linux")]
-struct Blank;
-
-#[cfg(target_os = "linux")]
-impl ScratchSource for Blank {
-    fn bit_depth(&self) -> u32 {
-        8
-    }
-
-    fn crop_origin(&self) -> (u32, u32) {
-        (0, 0)
-    }
-
-    fn coded_size(&self) -> (u32, u32) {
-        (96, 64)
-    }
-
-    fn width(&self) -> u32 {
-        96
-    }
-
-    fn height(&self) -> u32 {
-        64
-    }
-
-    fn write_into(&self, _: &GuestTarget<'_>) -> Result<DeviceWrite, BackendError> {
-        Ok(DeviceWrite::Written)
     }
 }
 
@@ -363,16 +320,6 @@ impl HostPicture<P> for Picture {
                     Err(to.failed_in_caches(&[to.luma], Failed::Stalled(since), failed))
                 } else {
                     Err(failed)
-                }
-            }
-            #[cfg(target_os = "linux")]
-            Picture::CopiedByGpu(copier) => {
-                match (copier.lock()).copy_picture(&Blank, to.luma, to.chroma)? {
-                    DeviceWrite::Written => {
-                        to.copied_by_gpu();
-                        Ok(())
-                    }
-                    DeviceWrite::Declined(why) => Err(why.into()),
                 }
             }
         }
@@ -1214,75 +1161,6 @@ fn a_stalled_landing_in_its_pages_is_signalled_once_its_kept_work_is_let_go() {
     assert_eq!(counted(STALL_HELD_CODE), held + 1);
 }
 
-/// A picture the VA-API arm's GPU copy lands in its output's device caches, whose copy's wait
-/// failed (on the stand-in device, as a lost device's does) while the copy still runs, writing
-/// the caches, fails; the copier keeps the copy on `Lingering` from the landing's thread
-/// (`super::vaapi`'s `gpu_copy`), so the session signals its value only once the copy's command
-/// buffer ends ([`hold_stalled_landing`]), the held stall counted.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_landing_whose_gpu_copy_lost_its_wait_is_signalled_once_the_copy_ends() {
-    use crate::platform::counted;
-    let p = FakePlatform::new();
-    let world = p.world();
-    stand_in_fills(world);
-    world.give_dma_buf_memory(true);
-    let copier = ScratchCopier::on(&p.device(), StdRuntime::shared());
-    let copier = Arc::new(Mutex::new(copier));
-    let log = Log::default();
-    let answers = vec![Ok(Some(Picture::CopiedByGpu(Arc::clone(&copier))))];
-    let s = session(&p, answers, &log);
-    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
-    // A device cache with memory, which the copy's stand-in writes: a dma-buf buffer's.
-    let cache = (p.device().new_exportable_buffer_of_length(
-        OnFault::Return,
-        16384,
-        PRIVATE,
-        Some(0),
-        SurfaceHandle::DmaBuf,
-        false,
-    ))
-    .expect("no raise")
-    .expect("a cache");
-    // The scratch's zero fill is waited for as any, and the copy's wait is lost.
-    p.script().after("waitUntilCompleted", 1, lost_wait());
-    let (copy_ends, stop) = (AtomicBool::new(false), AtomicBool::new(false));
-    std::thread::scope(|scope| {
-        // The device's GPU: each command buffer done at once, but the copy's, until it may end.
-        let gpu = scope.spawn(|| {
-            let clock = StdRuntime;
-            poll_until(&clock, clock.deadline_in(Duration::from_secs(20)), || {
-                for id in world.committed() {
-                    if !world.runs_stand_in(id) || copy_ends.load(Ordering::SeqCst) {
-                        let done = CommandBufferStatus::COMPLETED;
-                        world.complete(id, done, None, CompleteOn::Caller);
-                    }
-                }
-                stop.load(Ordering::SeqCst).then_some(())
-            })
-        });
-        let held = counted(STALL_HELD_CODE);
-        let stalled = s
-            .decode(&decode(&bitstream, planes(&cache, &cache, 96)))
-            .unwrap();
-        assert_eq!(stalled.value, 1);
-        assert!(
-            !signalled_within(&s, 1, Duration::from_millis(500)),
-            "no signal while the copy runs"
-        );
-        assert_eq!(counted(STALL_HELD_CODE), held + 1, "the held stall");
-        copy_ends.store(true, Ordering::SeqCst);
-        assert!(
-            signalled_within(&s, 1, Duration::from_secs(10)),
-            "signalled once the copy ended"
-        );
-        assert!(stalled.landed.as_deref().is_some_and(Landed::failed));
-        assert_eq!(s.counts.lock().failed, 1);
-        stop.store(true, Ordering::SeqCst);
-        assert!(gpu.join().expect("the GPU's thread").is_some());
-    });
-}
-
 /// A copy into the output's caches that the platform makes no blit encoder for fails the
 /// picture's landing: the caches never held the picture, so its value is signalled with its
 /// command buffer failing, counted as a failure to land, and no reader is handed the caches'
@@ -1362,97 +1240,6 @@ fn a_staging_copy_into_caches_the_platform_refuses_fails_the_landing() {
     drop(s);
 }
 
-/// A copy into the output's caches whose wait fails once it was committed (on the rt platform,
-/// a lost device), which the GPU may run still, reading the staging buffer, fails the picture's
-/// landing, its command buffer failing, and the staging buffer is kept out of use: the next
-/// picture stages in a new one, and lands as any.
-#[test]
-fn a_copy_into_caches_whose_wait_fails_keeps_its_staging_buffer_out_of_use() {
-    use reims_vgpu_vulkan::core::testkit::Step;
-    let p = FakePlatform::new();
-    p.world().set_auto_complete(Some(CompleteOn::Caller));
-    let log = Log::default();
-    let s = session(&p, vec![], &log);
-    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
-    let cache = buffer(&p, 16384, PRIVATE);
-    p.script().push(
-        "waitUntilCompleted",
-        Step::Raise {
-            name: "NSInternalInconsistencyException".to_owned(),
-            reason: "the device is lost".to_owned(),
-        },
-    );
-    let failed = (s.decode(&decode(&bitstream, planes(&cache, &cache, 128)))).unwrap();
-    assert_eq!(failed.value, 1);
-    assert!(event_of(&s).wait_until_signaled_value(1, 10_000));
-    assert!(
-        failed.landed.as_deref().is_some_and(Landed::failed),
-        "its command buffer completes as a picture's that did not land"
-    );
-    assert_eq!(s.counts.lock().failed, 1);
-    let first = p.call_log().calls_to(COPY);
-    assert_eq!(first.len(), 2, "the picture's copies, committed");
-
-    let next = (s.decode(&decode(&bitstream, planes(&cache, &cache, 128)))).unwrap();
-    assert_eq!(next.value, 2);
-    assert!(event_of(&s).wait_until_signaled_value(2, 10_000));
-    assert!(next.landed.as_deref().is_some_and(|l| !l.failed()));
-    assert_eq!(s.counts.lock().failed, 1, "the first picture's alone");
-    let copies = p.call_log().calls_to(COPY);
-    assert_eq!(copies.len(), 4, "the next picture's copies");
-    assert_ne!(
-        copies[2].args[0], first[0].args[0],
-        "the next picture staged in a new buffer"
-    );
-    assert_eq!(copies[3].args[0], copies[2].args[0]);
-    drop(s);
-}
-
-/// What a route keeps out of use ([`OutOfUse`]) is one buffer at most: the first parked is kept,
-/// taken from its slot; at a second the route ends, for that one's reason, the buffer left in
-/// its slot; later parks end nothing more and keep nothing more, the first reason staying, and
-/// an end of another kind keeps the first reason too.
-#[test]
-fn a_route_keeps_one_buffer_out_of_use_and_ends_at_a_second() {
-    let mut out = OutOfUse::new();
-    assert_eq!((out.keeps(), out.ended()), (false, None));
-    let mut slot = Some(1);
-    assert_eq!(out.park(&mut slot, "its wait: lost"), Ok(()));
-    assert_eq!(slot, None, "taken out of use");
-    assert_eq!((out.keeps(), out.ended()), (true, None));
-
-    let mut slot = Some(2);
-    assert_eq!(
-        out.park(&mut slot, "its wait: lost again"),
-        Err("its wait: lost again".to_owned())
-    );
-    assert_eq!(slot, Some(2), "left where the route holds it");
-    assert_eq!(out.ended(), Some("its wait: lost again"));
-    for n in 3..8 {
-        let mut slot = Some(n);
-        assert_eq!(
-            out.park(&mut slot, "its wait: lost later"),
-            Err("its wait: lost again".to_owned())
-        );
-        assert_eq!(slot, Some(n));
-    }
-    assert_eq!(out.end("refused".to_owned()), "its wait: lost again");
-    assert_eq!(out.kept, Some(1), "the first alone kept");
-
-    let mut refused = OutOfUse::<u32>::new();
-    assert_eq!(refused.end("no scratch".to_owned()), "no scratch");
-    let mut slot = Some(1);
-    assert_eq!(
-        refused.park(&mut slot, "its wait: lost"),
-        Err("no scratch".to_owned())
-    );
-    assert_eq!(
-        (slot, refused.keeps()),
-        (Some(1), false),
-        "an ended route keeps none"
-    );
-}
-
 /// A stage on the stand-in device, its auto-completion `auto`, and an output of two planes in a
 /// device cache, which a picture lands in staged.
 fn staging_rig(auto: Option<CompleteOn>) -> (FakePlatform, Stage<P>, DecodeOutput<P>, Log) {
@@ -1462,7 +1249,6 @@ fn staging_rig(auto: Option<CompleteOn>) -> (FakePlatform, Stage<P>, DecodeOutpu
         device: p.device(),
         queue: None,
         buffer: None,
-        out_of_use: OutOfUse::new(),
         unmade: false,
     };
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
@@ -1471,84 +1257,10 @@ fn staging_rig(auto: Option<CompleteOn>) -> (FakePlatform, Stage<P>, DecodeOutpu
     (p, stage, output, Log::default())
 }
 
-/// The stand-in device's answer to a wait on a lost device.
-fn lost_wait() -> reims_vgpu_vulkan::core::testkit::Step {
-    reims_vgpu_vulkan::core::testkit::Step::Raise {
-        name: "NSInternalInconsistencyException".to_owned(),
-        reason: "the device is lost".to_owned(),
-    }
-}
-
 const NEW_BUFFER: &str = "newBufferWithLength:options:";
 
-/// A second copy into the caches whose wait fails ends the session's staging
-/// (`Stage::copy_with_caches`): the first's staging buffer is kept out of use, the second's
-/// stays where it lies, the ending is counted (`video-staging-ended`), and each later picture
-/// that stages a plane fails at once, with no staging buffer made and no copy: copies whose
-/// waits keep failing hold two staging buffers, however many pictures come.
-#[test]
-fn a_second_copy_into_caches_whose_wait_fails_ends_the_staging() {
-    let (p, mut stage, output, log) = staging_rig(Some(CompleteOn::Caller));
-    let counted = || {
-        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-            .find(|&(code, _)| code == STAGING_ENDED_CODE)
-            .map_or(0, |(_, n)| n)
-    };
-    let (made, ended) = (p.call_log().count(NEW_BUFFER), counted());
-    p.script().push("waitUntilCompleted", lost_wait());
-    p.script().push("waitUntilCompleted", lost_wait());
-    let first = land_in(Picture::Fill(1, Arc::clone(&log)), &output, &mut stage);
-    assert!(
-        first
-            .as_ref()
-            .is_err_and(|e| e.to_string().contains("its wait")),
-        "{first:?}"
-    );
-    assert!(stage.buffer.is_none(), "its staging buffer out of use");
-    assert!(stage.out_of_use.keeps());
-    assert_eq!(stage.out_of_use.ended(), None);
-    assert_eq!(counted(), ended);
-
-    let second = land_in(Picture::Fill(2, Arc::clone(&log)), &output, &mut stage);
-    assert!(
-        second
-            .as_ref()
-            .is_err_and(|e| e.to_string().contains("its wait")),
-        "{second:?}"
-    );
-    assert!(stage.buffer.is_some(), "the second's where it lies");
-    assert!(stage.out_of_use.keeps(), "one kept");
-    let why = stage
-        .out_of_use
-        .ended()
-        .expect("the staging ended")
-        .to_owned();
-    assert!(why.contains("its wait"), "{why}");
-    assert_eq!(counted(), ended + 1, "the ending counted");
-    let copies = p.call_log().calls_to(COPY).len();
-    assert_eq!(copies, 4, "two pictures' copies, committed");
-
-    for n in 3..6 {
-        let later = land_in(Picture::Fill(n, Arc::clone(&log)), &output, &mut stage);
-        let said = format!("no staging buffer: the session's staging ended: {why}");
-        assert!(
-            later.as_ref().is_err_and(|e| e.to_string() == said),
-            "picture {n}: {later:?}"
-        );
-    }
-    assert_eq!(p.call_log().calls_to(COPY).len(), copies, "no copy");
-    assert_eq!(p.call_log().count("commit"), 2, "nothing committed");
-    assert_eq!(
-        p.call_log().count(NEW_BUFFER) - made,
-        2,
-        "two staging buffers in all"
-    );
-    assert_eq!(counted(), ended + 1, "counted once");
-}
-
-/// A copy into the caches whose wait returns and which ended in an error (the GPU failed it and
-/// is done with it) fails its picture's landing and keeps nothing out of use: the next picture
-/// stages in the same buffer. Copies that fail so in a row keep nothing and end nothing, and the
+/// A copy into the caches that ended in an error, which the GPU is done with, fails its picture's
+/// landing, and the next picture stages in the same buffer, however many fail so in a row; the
 /// next copy that completes lands its picture.
 #[test]
 fn a_copy_into_caches_that_ends_in_an_error_stages_in_its_buffer_again() {
@@ -1571,8 +1283,6 @@ fn a_copy_into_caches_that_ends_in_an_error_stages_in_its_buffer_again() {
                     stage.buffer.is_some(),
                     "picture {n}: its staging buffer kept"
                 );
-                assert!(!stage.out_of_use.keeps(), "picture {n}: nothing out of use");
-                assert_eq!(stage.out_of_use.ended(), None, "picture {n}");
             }
         },
     );
@@ -1595,81 +1305,12 @@ fn a_copy_into_caches_that_ends_in_an_error_stages_in_its_buffer_again() {
     );
 }
 
-/// What the guest sees of a session whose staging ended: each later picture that stages a plane
-/// fails to land, its value signalled with its command buffer failing, as a picture whose copy
-/// failed does, counted as a failure to land and handed failed; the session goes on.
-#[test]
-fn a_session_whose_staging_ended_fails_each_later_staged_picture() {
-    let p = FakePlatform::new();
-    p.world().set_auto_complete(Some(CompleteOn::Caller));
-    let log = Log::default();
-    let s = session(&p, vec![], &log);
-    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
-    let cache = buffer(&p, 16384, PRIVATE);
-    p.script().push("waitUntilCompleted", lost_wait());
-    p.script().push("waitUntilCompleted", lost_wait());
-    for value in 1..=4 {
-        let failed = (s.decode(&decode(&bitstream, planes(&cache, &cache, 128)))).unwrap();
-        assert_eq!(failed.value, value);
-        assert!(event_of(&s).wait_until_signaled_value(value, 10_000));
-        assert!(
-            failed.landed.as_deref().is_some_and(Landed::failed),
-            "picture {value}: its command buffer completes as a picture's that did not land"
-        );
-    }
-    assert_eq!(s.counts.lock().failed, 4);
-    assert_eq!(s.counts.lock().unmade, 0, "none counted as unmade");
-    assert_eq!(
-        p.call_log().calls_to(COPY).len(),
-        4,
-        "the first two pictures' copies"
-    );
-    drop(s);
-}
-
-/// A copy into the caches whose wait returned before it finished, as the rt platform's wait
-/// returns, counted, where rt refuses it (on rt's completion thread, or in a scheduled handler:
-/// here the stand-in device's, scripted), may run on the GPU still: it is taken as one whose wait
-/// failed, never as one that ended in an error and is done. Its staging buffer is kept out of use,
-/// and a second such copy ends the session's staging, its buffer kept where it lies.
-#[test]
-fn a_copy_into_caches_whose_wait_returns_unfinished_is_kept_out_of_use_and_a_second_ends() {
-    use reims_vgpu_vulkan::core::testkit::Step;
-    let (p, mut stage, output, log) = staging_rig(None);
-    for _ in 0..2 {
-        p.script().push("waitUntilCompleted", Step::value(false));
-    }
-    let first = land_in(Picture::Fill(1, Arc::clone(&log)), &output, &mut stage);
-    assert!(
-        first
-            .as_ref()
-            .is_err_and(|e| e.to_string().contains("unfinished")),
-        "{first:?}"
-    );
-    assert!(stage.buffer.is_none(), "its staging buffer out of use");
-    assert!(stage.out_of_use.keeps());
-    assert_eq!(stage.out_of_use.ended(), None);
-    let second = land_in(Picture::Fill(2, Arc::clone(&log)), &output, &mut stage);
-    assert!(
-        second
-            .as_ref()
-            .is_err_and(|e| e.to_string().contains("unfinished")),
-        "{second:?}"
-    );
-    assert!(stage.buffer.is_some(), "the second's where it lies");
-    assert!(
-        (stage.out_of_use.ended()).is_some_and(|why| why.contains("unfinished")),
-        "the staging ended"
-    );
-}
-
 /// What a lost device leaves of a session's staged pictures on the rt platform, where it ends the
-/// copies into the caches in an error, which the device, never recovered, does at each later one
-/// (`OutOfUse`): each picture fails to land, counted ([`HANDED_FAILED_CODE`]), its failure logged
-/// once a kind (the library's logger, which counts the rest), and nothing is kept out of use or
-/// made a picture, one staging buffer for them all: the error path, never the park path. A GPU
-/// copy's from a scratch (`vaapi`'s `gpu_copy`) that ends in an error fails its picture's landing
-/// the same way.
+/// copies into the caches in an error, which the device, never recovered, does at each later one:
+/// each picture fails to land, counted ([`HANDED_FAILED_CODE`]), its failure logged once a kind
+/// (the library's logger, which counts the rest), and nothing is made a picture, one staging
+/// buffer for them all. A GPU copy's from a scratch (`vaapi`'s `gpu_copy`) that ends in an error
+/// fails its picture's landing the same way.
 #[test]
 fn a_session_whose_copies_end_in_errors_logs_once_counts_each_and_keeps_nothing() {
     use crate::graphics::tests::completing;
@@ -2301,7 +1942,6 @@ fn a_pictures_coded_rows_below_its_crop_are_staged_for_its_caches() {
         device: p.device(),
         queue: None,
         buffer: None,
-        out_of_use: OutOfUse::new(),
         unmade: false,
     };
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
@@ -2422,7 +2062,6 @@ fn a_short_picture_staged_for_a_cache_lands_over_zeros() {
         device: p.device(),
         queue: None,
         buffer: None,
-        out_of_use: OutOfUse::new(),
         unmade: false,
     };
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
@@ -2504,7 +2143,6 @@ fn a_short_picture_the_hardware_writes_in_a_cache_has_the_plane_cleared_first() 
         device: p.device(),
         queue: None,
         buffer: None,
-        out_of_use: OutOfUse::new(),
         unmade: false,
     };
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
@@ -2589,7 +2227,6 @@ fn a_short_picture_in_a_cache_s_surface_has_its_images_cleared_first() {
         device: p.device(),
         queue: None,
         buffer: None,
-        out_of_use: OutOfUse::new(),
         unmade: false,
     };
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
@@ -2714,27 +2351,22 @@ fn a_4_2_0_picture_covers_half_its_rows_and_columns_of_chroma_rounded_up() {
     assert!(!Extent::NONE.covers(1, 1));
 }
 
-/// Each session whose staging ends is counted ([`STAGING_ENDED_CODE`]), and each held stall
-/// ([`STALL_HELD_CODE`]), and the first of each kind of why, or of the picture's error, is logged
-/// at WARN, the rest at debug (docs/conventions.md): two of two kinds twice each make two lines
-/// of each.
+/// Each held stall is counted ([`STALL_HELD_CODE`]), and the first of each kind of the picture's
+/// error is logged at WARN, the rest at debug (docs/conventions.md): two kinds twice each make two
+/// lines.
 #[test]
-fn each_staging_end_and_held_stall_is_counted_and_logged_once_a_kind() {
+fn each_held_stall_is_counted_and_logged_once_a_kind() {
     use crate::platform::counted;
     let runtime = StdRuntime::shared();
     // The hold's clock, its waits counted.
     let hold = Counted::new(StdRuntime);
     let holder = std::thread::current().id();
     let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Warn);
-    let before = [STAGING_ENDED_CODE, STALL_HELD_CODE].map(counted);
+    let before = counted(STALL_HELD_CODE);
     let errors: [BackendError; 2] = [
         "the hardware's write ran past its deadline".into(),
         "the copies into the pages ran past their deadline".into(),
     ];
-    for _ in 0..2 {
-        staging_ended("into", "its wait: the device is lost");
-        staging_ended("out of", "its wait returned unfinished");
-    }
     for error in errors.iter().chain(&errors) {
         // A stalled write, kept until the device is done with it once the hold waits for it.
         let since = KeptMark::here();
@@ -2757,10 +2389,8 @@ fn each_staging_end_and_held_stall_is_counted_and_logged_once_a_kind() {
         );
     }
     let lines = lines.end();
-    let after = [STAGING_ENDED_CODE, STALL_HELD_CODE].map(counted);
-    assert_eq!([after[0] - before[0], after[1] - before[1]], [4, 4]);
+    assert_eq!(counted(STALL_HELD_CODE) - before, 4);
     let said = |what: &str| (lines.iter()).filter(|line| line.contains(what)).count();
-    let ended = said("whose wait failed: the session stages no more");
     let held = said("ran past its deadline: its failure");
-    assert_eq!((ended, held), (2, 2), "{lines:?}");
+    assert_eq!(held, 2, "{lines:?}");
 }

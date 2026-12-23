@@ -30,10 +30,8 @@
 //!   takes.
 //! - **Refusals** ([`Filled::Declined`]) come before anything is submitted, and the frame is
 //!   uploaded instead; an input the device or CUDA refuses to make is not tried again in the
-//!   session. A copy that failed once submitted is an error: its input is kept out of
-//!   use while the session lives, as the GPU may write it still, with its filler, which the
-//!   session keeps and fills no more frames by (`super::Fills`): the session's later frames are
-//!   uploaded, so a session keeps one such input at most.
+//!   session. A copy that failed once submitted is an error, and the session's later frames are
+//!   uploaded (`super::Fills`).
 //! - **A command of the copy the platform refuses** ([`Filled::Refused`]), which records nothing
 //!   (on the rt platform, metal2vulkan-runtime's refusal, counted under its kind), leaves the
 //!   input unwritten: nothing is submitted, NVENC is handed nothing of it, and the frame is
@@ -104,7 +102,7 @@ enum Copied {
     Declined(String),
     /// The platform refused a command of the copy, which recorded nothing: nothing was submitted.
     Refused(String),
-    /// The copy failed once submitted: the GPU may write the input still.
+    /// The copy failed once submitted.
     Failed(String),
 }
 
@@ -128,10 +126,6 @@ pub(in super::super) struct Filler<P: Platform> {
     /// Why no input is made, once a make was refused: the session's later frames are declined
     /// with it, and no make is tried again.
     refused: Option<String>,
-    /// Inputs whose copy failed on the GPU, which may write them still: one at most, as the
-    /// session's `Fills` fills no more frames by a filler once its copy failed, and keeps it while
-    /// the session lives (`super::Fills::encode_filled`).
-    failed: Vec<Input<P>>,
     /// Frames uploaded as the platform refused a command of their copy ([`Filled::Refused`]).
     refused_copies: u64,
     /// The copies the test refuses before they are made.
@@ -162,7 +156,6 @@ impl<P: Platform> Filler<P> {
             queue: None,
             input: None,
             refused: None,
-            failed: Vec::new(),
             refused_copies: 0,
             #[cfg(test)]
             refuse_copies: 0,
@@ -187,17 +180,11 @@ impl<P: Platform> Filler<P> {
         self.input.as_ref().map(|i| Arc::downgrade(&i.import))
     }
 
-    /// The inputs it keeps out of use, their copies failed.
-    #[cfg(test)]
-    pub(super) fn kept_out_of_use(&self) -> usize {
-        self.failed.len()
-    }
-
     /// Writes the frame of `size`, of samples of `sample` bytes, in `luma` and `chroma` where
     /// they lie, into the session's input (module doc), and returns once the GPU wrote it.
     /// [`Filled::Refused`] where the platform refused a command of the copy: nothing was
     /// submitted, and the frame is uploaded. `Err` where the copy failed once submitted: the
-    /// input is kept out of use, and the caller fills no more frames of the session.
+    /// caller fills no more frames of the session.
     pub(super) fn fill(
         &mut self,
         luma: &OutputPlane<P>,
@@ -259,7 +246,6 @@ impl<P: Platform> Filler<P> {
                 return Ok(Filled::Refused(why));
             }
             Copied::Failed(failed) => {
-                self.failed.extend(self.input.take());
                 return Err(
                     format!("the GPU's copy of a frame into NVENC's input: {failed}").into(),
                 );

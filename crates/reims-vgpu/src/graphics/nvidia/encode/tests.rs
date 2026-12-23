@@ -1738,11 +1738,11 @@ fn a_frame_whose_copy_the_platform_refuses_is_uploaded<P: Platform>(
     );
 }
 
-/// On rt: [`a_frame_whose_copy_fails_fails_and_its_filler_is_kept`]. The rt device must be of a
+/// On rt: [`a_frame_whose_copy_fails_fails_and_the_rest_are_uploaded`]. The rt device must be of a
 /// GPU the arm runs on (`video_choice::tested_gpu::check_rt`).
 #[test]
 #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
-fn a_frame_whose_copy_fails_fails_and_its_filler_is_kept_on_rt() {
+fn a_frame_whose_copy_fails_fails_and_the_rest_are_uploaded_on_rt() {
     use reims_vgpu_vulkan::RtPlatform;
 
     let platform = crate::rt_test_end::platform();
@@ -1754,15 +1754,14 @@ fn a_frame_whose_copy_fails_fails_and_its_filler_is_kept_on_rt() {
         let video = super::super::NvidiaVideo::<RtPlatform>::new(&device, gpu, &runtime)
             .expect("NVENC on the GPU");
         assert!(video.imports.is_some(), "CUDA imports no rt export");
-        a_frame_whose_copy_fails_fails_and_its_filler_is_kept(&device, &video);
+        a_frame_whose_copy_fails_fails_and_the_rest_are_uploaded(&device, &video);
     });
 }
 
 /// A frame whose copy into NVENC's input failed once submitted (here the test's, once the copy is
-/// done: `Filler::fail_copies`), which the GPU may write still, fails; the session keeps its
-/// filler, and the input with it, while it lives (`fill`'s module doc), and its later frames are
-/// uploaded by the CPU and encoded, their results OK.
-fn a_frame_whose_copy_fails_fails_and_its_filler_is_kept<P: Platform>(
+/// done: `Filler::fail_copies`) fails, and the session's later frames are uploaded by the CPU and
+/// encoded, their results OK (`fill`'s module doc).
+fn a_frame_whose_copy_fails_fails_and_the_rest_are_uploaded<P: Platform>(
     device: &P::Device,
     video: &super::super::NvidiaVideo<P>,
 ) {
@@ -1846,18 +1845,10 @@ fn a_frame_whose_copy_fails_fails_and_its_filler_is_kept<P: Platform>(
         };
         assert_eq!(r.status, status, "frame {n}: {r:?}");
     }
-    let fills_now = fills.lock();
-    let kept = fills_now._failed.as_ref();
-    assert_eq!(
-        kept.map(|f| (f.filled(), f.kept_out_of_use())),
-        Some((1, 1)),
-        "the filler kept, frame 0 its one filled, and the input of frame 1's copy with it"
-    );
     assert!(
-        (fills_now.filler.as_ref().err())
+        (fills.lock().filler.as_ref().err())
             .is_some_and(|why| why.starts_with("the GPU's copy failed")),
         "the session's later frames uploaded"
     );
-    drop(fills_now);
     drop(session);
 }

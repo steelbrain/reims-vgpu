@@ -1154,7 +1154,7 @@ fn with_a_4_4_4_decoder(
                 gpu: Arc::clone(&video.gpu),
                 gatherer: Gatherer::new(Arc::clone(&video.gathers)),
                 scratch: None,
-                out_of_use: OutOfUse::new(),
+                ended: None,
             }),
             gathered: 0,
         };
@@ -1171,79 +1171,10 @@ fn with_a_4_4_4_decoder(
     });
 }
 
-/// A 4:4:4 picture whose pass into the surface fails once submitted, its wait failing (the test
-/// fails the pass's wait once it is done, as a lost device's wait fails, the pass perhaps still
-/// running), fails, with no copy of the CPU's into the surface, and its scratch, which the pass
-/// read, is kept out of use: the next picture is written by the GPU through a new one. At a
-/// second such pass the decoder's GPU writes end: that picture fails as the first did, the one
-/// scratch kept out of use stays the one, the second stays where it lies, the ending is counted
-/// (`video-nvdec-gathers-ended`), the decoder no longer asks for a buffer over its 4:4:4
-/// surfaces, and its later pictures are copied by the CPU, saying why.
-#[test]
-#[ignore = "needs an NVIDIA GPU and the card test's streams in RVG_NV_STREAMS: run on the NVIDIA host"]
-fn a_4_4_4_picture_whose_wait_fails_fails_and_a_second_ends_the_gpu_s_writes() {
-    with_a_4_4_4_decoder(|guest, next| {
-        assert_eq!(next(guest), Ok(GPU), "the first picture");
-        assert_eq!(guest.gathered, 1, "written by the GPU");
-        let route = guest.gathers.as_mut().expect("the GPU's route");
-        assert!(route.scratch.is_some(), "the scratch it made");
-        route.gatherer.fail_next_wait();
-
-        let before = converted();
-        let failed = next(guest);
-        assert!(
-            matches!(&failed, Err(VideoError::Malfunction(why)) if why.contains("its wait")),
-            "the second picture: {failed:?}"
-        );
-        assert_eq!(converted(), before, "no interleave of the CPU's");
-        let route = guest.gathers.as_ref().expect("the route goes on");
-        assert!(route.scratch.is_none(), "the scratch out of use");
-        assert!(route.out_of_use.keeps(), "kept while the decoder lives");
-        assert_eq!(route.out_of_use.ended(), None);
-        assert!(guest.lands_4_4_4_by_gpu());
-
-        assert_eq!(next(guest), Ok(GPU), "the third picture");
-        assert_eq!(guest.gathered, 2, "written by the GPU");
-        let route = guest.gathers.as_mut().expect("the route");
-        assert!(route.scratch.is_some(), "a new scratch");
-        route.gatherer.fail_next_wait();
-
-        let ended = counted(GATHERS_ENDED_CODE);
-        let failed = next(guest);
-        assert!(
-            matches!(&failed, Err(VideoError::Malfunction(why)) if why.contains("its wait")),
-            "the fourth picture: {failed:?}"
-        );
-        assert_eq!(converted(), before, "no interleave of the CPU's");
-        let route = guest.gathers.as_ref().expect("the route, ended");
-        assert!(route.scratch.is_some(), "the second scratch where it lies");
-        assert!(route.out_of_use.keeps(), "one kept out of use");
-        assert_eq!(
-            route.out_of_use.ended(),
-            Some("its wait: a wait the test failed")
-        );
-        assert_eq!(counted(GATHERS_ENDED_CODE), ended + 1, "the ending counted");
-        assert!(
-            !guest.lands_4_4_4_by_gpu(),
-            "no buffer over a 4:4:4 surface"
-        );
-
-        for n in 5..=6 {
-            assert_eq!(next(guest), Ok(CPU), "picture {n}");
-            assert_eq!(guest.gathered, 2, "picture {n}: not by the GPU");
-        }
-        assert_eq!(converted(), before + 2, "interleaved by the CPU");
-        let route = guest.gathers.as_ref().expect("the route, ended");
-        assert!(route.scratch.is_some() && route.out_of_use.keeps());
-        assert_eq!(counted(GATHERS_ENDED_CODE), ended + 1, "counted once");
-    });
-}
-
-/// A 4:4:4 picture whose pass into the surface ends in an error once submitted, its wait
-/// returning (the test fails the pass once it is done, as the GPU fails one it is done with),
-/// fails, with no copy of the CPU's into the surface, and keeps nothing out of use: the GPU is
-/// done with the pass, and the next picture is written through the same scratch. Failures so in
-/// a row keep nothing, and end nothing.
+/// A 4:4:4 picture whose pass into the surface ends in an error once submitted (the test fails
+/// the pass once it is done) fails, with no copy of the CPU's into the surface: the GPU is done
+/// with the pass, and the next picture is written through the same scratch. Failures so in a row
+/// end nothing.
 #[test]
 #[ignore = "needs an NVIDIA GPU and the card test's streams in RVG_NV_STREAMS: run on the NVIDIA host"]
 fn a_4_4_4_picture_whose_pass_ends_in_an_error_fails_and_its_scratch_is_taken_again() {
@@ -1265,8 +1196,7 @@ fn a_4_4_4_picture_whose_pass_ends_in_an_error_fails_and_its_scratch_is_taken_ag
             let route = guest.gathers.as_ref().expect("the route goes on");
             let scratch = route.scratch.as_ref().expect("the scratch");
             assert!(Arc::ptr_eq(&scratch.import, &made), "picture {n}: the same");
-            assert!(!route.out_of_use.keeps(), "picture {n}: nothing kept");
-            assert_eq!(route.out_of_use.ended(), None, "picture {n}: nothing ended");
+            assert_eq!(route.ended, None, "picture {n}: nothing ended");
             assert!(guest.lands_4_4_4_by_gpu());
         }
         assert_eq!(converted(), before, "no interleave of the CPU's");

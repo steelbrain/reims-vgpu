@@ -36,12 +36,10 @@
 //!   (`VideoEncoder::encode_target`). Else, and where the write is declined (said once a
 //!   session, with why, at info), from the source's host bytes, which the VA crate's encoder
 //!   uploads. A write that failed once on the GPU fails its frame, and the session's later
-//!   frames are uploaded: the GPU may write the input still, so the session keeps the filler, and
-//!   the input with it, while it lives, and fills no more frames by it, one filler a session at
-//!   most. The session logs at its end how many frames went each way. Its sample, NAL units
-//!   behind four-byte lengths, is written as Annex B: a keyframe's parameter sets first, from the
-//!   encoder's configuration record (`avcC`, `hvcC`). One that does not fit the capacity is not
-//!   written, and the next frame is made a keyframe.
+//!   frames are uploaded. The session logs at its end how many frames went each way. Its sample,
+//!   NAL units behind four-byte lengths, is written as Annex B: a keyframe's parameter sets first,
+//!   from the encoder's configuration record (`avcC`, `hvcC`). One that does not fit the capacity
+//!   is not written, and the next frame is made a keyframe.
 //! - **VideoToolbox's paravirtual encoders** (`VaGuestEncoder`, `super::super::vt`): an arm64
 //!   guest's encoders, one for each codec the driver encodes a profile of ([`guest_encoders`]),
 //!   whose settings the guest's session properties make, `Quality` onto the quality levels as
@@ -408,10 +406,6 @@ impl State {
 /// went each way, which the session logs at its end.
 struct Fills<P: Platform> {
     filler: Result<Box<dyn GpuFiller<P>>, String>,
-    /// The filler whose write failed on the GPU, which may write its input still: kept, and its
-    /// input with it, while the session lives. The session's frames are uploaded from then on, so
-    /// it is the one filler a session keeps so.
-    _failed: Option<Box<dyn GpuFiller<P>>>,
     filled: u64,
     uploaded: u64,
 }
@@ -421,7 +415,6 @@ impl<P: Platform> Fills<P> {
     fn new(filler: Result<Box<dyn GpuFiller<P>>, String>) -> Self {
         Self {
             filler,
-            _failed: None,
             filled: 0,
             uploaded: 0,
         }
@@ -435,7 +428,7 @@ impl<P: Platform> Fills<P> {
     /// The input of `encoder`'s that the session's filler wrote the frame into from `luma` and
     /// `chroma` where they lie (module doc); `None` where the write was declined, nothing
     /// written, which is said once a process. `Err` where it failed once on the GPU: the
-    /// filler is kept, and the session's frames are uploaded from here on.
+    /// session's frames are uploaded from here on.
     fn fill(
         &mut self,
         encoder: &VideoEncoder,
@@ -460,9 +453,7 @@ impl<P: Platform> Fills<P> {
             }
             Err(error) => {
                 let why = format!("the GPU's copy failed: {error}");
-                if let Ok(filler) = std::mem::replace(&mut self.filler, Err(why)) {
-                    self._failed = Some(filler);
-                }
+                self.filler = Err(why);
                 Err(error)
             }
         }
