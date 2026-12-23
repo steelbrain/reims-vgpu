@@ -352,11 +352,16 @@ impl Station {
             std::thread::sleep(Duration::from_secs(5));
         };
         say(&format!(
-            "heard on channel {}, {} MHz, {} dBm, WPA2: {}",
+            "heard on channel {}, {} MHz, {} dBm, {}",
             heard.channel,
             heard.width,
             heard.signal,
-            heard.security == Security::Wpa2
+            match heard.security {
+                Security::Open => "open",
+                Security::Wpa2 => "WPA2",
+                Security::Wpa3 => "WPA3",
+                Security::Wpa2Wpa3 => "WPA2 and WPA3",
+            }
         ));
     }
 

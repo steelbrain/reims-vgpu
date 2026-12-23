@@ -35,6 +35,7 @@ const JOINED: &str = "/org/freedesktop/NetworkManager/ActiveConnection/2";
 const LATER: &str = "/org/freedesktop/NetworkManager/ActiveConnection/3";
 const HOME_PROFILE: &str = "/org/freedesktop/NetworkManager/Settings/1";
 const NEW_PROFILE: &str = "/org/freedesktop/NetworkManager/Settings/9";
+const NEXT_PROFILE: &str = "/org/freedesktop/NetworkManager/Settings/10";
 
 const YES: [&str; 4] = ["yes", "yes", "yes", "auth"];
 
@@ -319,6 +320,8 @@ impl Played {
         if member == "ActivateConnection" {
             self.answer(&calls, member, &[Arg::Path(path)]);
         } else {
+            let passing = [("Unsaved", Arg::Bool(true)), ("Flags", Arg::Word(1 | 4))];
+            self.add(profile, &[(PROFILE, passing.into())]);
             let args = [Arg::Path(profile), Arg::Path(path), Arg::Map(&[])];
             self.answer(&calls, member, &args);
         }
@@ -329,8 +332,10 @@ impl Played {
             self.remove(old, ACTIVE);
         }
         self.change(RADIO, DEVICE, &[("ActiveConnection", Arg::Path(path))]);
-        self.state(40, 0);
-        self.state(50, 0);
+        // It fetches the profile's own key before it tries it.
+        for state in [40, 50, 60, 40, 50] {
+            self.state(state, 0);
+        }
     }
 
     fn connects(&mut self, path: &str, point: &str) {
@@ -653,6 +658,50 @@ fn a_refused_key_ends_the_join_and_what_was_tried() {
     assert_eq!(played.reports(), [""; 0]);
 }
 
+/// As a radio, an access point and NetworkManager were seen to: a wrong key, and then the right
+/// one while the first join's profile is still there.
+#[test]
+fn a_key_counts_as_refused_only_once_the_network_was_asked() {
+    let mut played = Played::on(false);
+    played.join_loft(&saved("Attic"));
+    played.starts("AddAndActivateConnection2", JOINED, NEW_PROFILE, None);
+    assert_eq!(played.reports(), [""; 0], "the key is only fetched");
+    assert!(played.calls().is_empty());
+    played.after(Duration::from_secs(3));
+    played.state(60, 8);
+    assert_eq!(played.reports(), ["join failed: key"]);
+    assert_eq!(played.named().0, ["DeactivateConnection"]);
+
+    // Of the profiles only the user's own is looked at, not the one with the refused key.
+    played.join_loft(&saved("Attic"));
+    let member = "AddAndActivateConnection2";
+    played.starts(member, LATER, NEXT_PROFILE, Some(JOINED));
+    played.remove(NEW_PROFILE, PROFILE);
+    assert_eq!(played.reports(), [""; 0]);
+    assert!(played.calls().is_empty());
+    played.connects(LATER, LOFT);
+    assert_eq!(played.reports(), ["up Loft"]);
+    let calls = played.calls();
+    let keep = find(&calls, "Update2");
+    assert_eq!(keep.head.path.as_deref(), Some(NEXT_PROFILE));
+    assert_eq!(calls.len(), 1);
+}
+
+#[test]
+fn a_join_after_a_failed_one_does_not_go_back_to_what_that_one_tried() {
+    let mut played = Played::on(false);
+    played.join_loft(&saved("Attic"));
+    played.starts("AddAndActivateConnection2", JOINED, NEW_PROFILE, None);
+    played.state(60, 8);
+    assert_eq!(played.named().0, ["DeactivateConnection"]);
+    played.join_loft(&saved("Attic"));
+    let member = "AddAndActivateConnection2";
+    played.starts(member, LATER, NEXT_PROFILE, Some(JOINED));
+    played.state(60, 8);
+    assert_eq!(played.named().0, ["DeactivateConnection"]);
+    assert_eq!(played.reports(), ["join failed: key", "join failed: key"]);
+}
+
 #[test]
 fn a_key_the_network_refuses_is_asked_for_by_no_window_of_the_hosts() {
     const LET_ASK: u32 = 1;
@@ -666,7 +715,7 @@ fn a_key_the_network_refuses_is_asked_for_by_no_window_of_the_hosts() {
     played.state(60, 8);
     // The join is over, and what it tried not yet ended.
     assert_eq!(played.wants_key(NEW_PROFILE, LET_ASK | NEW), canceled);
-    assert_eq!(played.wants_key(NEW_PROFILE, LET_ASK), canceled);
+    assert_eq!(played.wants_key(NEW_PROFILE, LET_ASK), not_here);
     assert_eq!(played.asks("SaveSecrets", &[]), failed);
     assert_eq!(played.asks("CancelGetSecrets", &[]), None);
     // What the user connects by hand is between them and their desktop, and so is the profile

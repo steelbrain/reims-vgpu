@@ -137,7 +137,7 @@ struct Joining {
     active: Option<String>,
     /// The profile made for it.
     made: Option<String>,
-    /// NetworkManager has asked the user's own key store for a saved profile's key.
+    /// NetworkManager has fetched the key of the profile it connects by.
     asked_key: bool,
 }
 
@@ -186,8 +186,8 @@ pub(super) struct Follower {
     given_up: Option<Joining>,
     /// A connection made for the guest and its profile, which is saved once it is up.
     unsaved: Option<(String, String)>,
-    /// The connection last tried for a join, and whether its profile was made for it.
-    tried: Option<(String, bool)>,
+    /// The connection last tried for a join.
+    tried: Option<String>,
 }
 
 impl Follower {
@@ -414,10 +414,10 @@ impl Follower {
         let [Value::Text(profile), _, _, Value::Number(flags)] = args.as_slice() else {
             return false;
         };
-        self.tried.as_ref().is_some_and(|(active, made)| {
-            self.active() == Some(active.as_str())
+        self.tried.as_deref().is_some_and(|active| {
+            flags & NEW != 0
+                && self.active() == Some(active)
                 && self.objects.object(active, ACTIVE, "Connection") == Some(profile.as_str())
-                && (*made || flags & NEW != 0)
         })
     }
 
@@ -845,7 +845,11 @@ impl Follower {
         } else {
             JOIN_WITHIN
         };
-        let profiles: Vec<String> = self.objects.with(PROFILE).map(str::to_owned).collect();
+        // One that goes with its connection is no profile the user saved: the one made for a
+        // join just refused is there for a moment more, with the key that was refused.
+        let saved = |path: &&str| !self.passing(path);
+        let profiles = self.objects.with(PROFILE).filter(saved);
+        let profiles: Vec<String> = profiles.map(str::to_owned).collect();
         let joining = self.join.insert(Joining {
             id,
             join,
@@ -1064,7 +1068,7 @@ impl Follower {
 
     /// NetworkManager connects for the join `id`.
     fn connecting(&mut self, id: u64, active: &str, made: Option<String>) {
-        self.tried = Some((active.to_owned(), made.is_some()));
+        self.tried = Some(active.to_owned());
         if let Some(joining) = self.join.as_mut().filter(|joining| joining.id == id) {
             joining.step = Step::Answered;
             joining.active = Some(active.to_owned());
@@ -1101,13 +1105,13 @@ impl Follower {
                 SUPPLICANT_CONFIG_FAILED => JoinFailure::Security,
                 _ => JoinFailure::Other,
             },
-            // A key the network refuses does not end the connecting: NetworkManager asks for
-            // another ([`Follower::asked`]). It does that where a network did not answer in time
-            // too, and for a saved profile whose key the user's own key store holds, which it
-            // asks for once before it connects.
+            // NetworkManager goes into this state on the way to every network with a key, to
+            // fetch the profile's own, from itself or the user's key store: no key was tried yet.
+            // A key the network then refuses does not end the connecting: NetworkManager asks for
+            // another ([`Follower::asked`]), as it does where a network did not answer in time.
             NEEDS_KEY => {
                 let first = !std::mem::replace(&mut joining.asked_key, true);
-                if first && joining.made.is_none() && reason != SUPPLICANT_DISCONNECT {
+                if first && reason != SUPPLICANT_DISCONNECT {
                     return;
                 }
                 JoinFailure::Key
@@ -1154,9 +1158,15 @@ impl Follower {
         {
             return joining.before.clone();
         }
-        self.objects
-            .object(on?, ACTIVE, "Connection")
-            .map(str::to_owned)
+        let profile = self.objects.object(on?, ACTIVE, "Connection")?;
+        (!self.passing(profile)).then(|| profile.to_owned())
+    }
+
+    /// Whether NetworkManager removes this profile as its connection ends.
+    fn passing(&self, profile: &str) -> bool {
+        const VOLATILE: i64 = 4;
+        let flags = self.objects.number(profile, PROFILE, "Flags");
+        flags.is_some_and(|flags| flags & VOLATILE != 0)
     }
 
     /// Ends what NetworkManager still tries for a join that is over, and makes the connection by
