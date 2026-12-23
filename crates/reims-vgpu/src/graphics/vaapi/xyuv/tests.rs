@@ -1,7 +1,12 @@
 use reims_vgpu_video::vaapi::ImportWrite;
+use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+use reims_vgpu_vulkan::core::raise::OnFault;
+use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::core::testkit::impls::device::DMA_BUF_BUFFER;
 use reims_vgpu_vulkan::core::testkit::{FakePlatform, Step};
 
+use super::super::super::gather::gather_pipeline;
+use super::super::{CacheMemory, CacheOf, STORAGE_PRIVATE};
 use super::*;
 
 /// iHD's answer of NV12 (docs/video/bugs.md U26): rows of whole alignments of 64 bytes alone.
@@ -20,7 +25,7 @@ fn route_on(
     platform: &Arc<FakePlatform>,
     xyuv: Result<ImportWrite, String>,
 ) -> Result<XyuvGathers<FakePlatform>, String> {
-    let pipeline = Arc::new(GatherPipeline::<FakePlatform>::new(&platform.device()));
+    let pipeline = gather_pipeline::<FakePlatform>(&platform.device());
     route(
         &answers(xyuv),
         &pipeline,
@@ -46,7 +51,7 @@ fn the_route_is_the_import_check_s_xyuv_answer() {
         "the driver's video processing writes no XYUV import right: a wrong byte"
     );
     let unanswered = ImportWrites::of_answers(Ok(WHOLE_ROWS), Ok(WHOLE_ROWS));
-    let pipeline = Arc::new(GatherPipeline::<FakePlatform>::new(&platform.device()));
+    let pipeline = gather_pipeline::<FakePlatform>(&platform.device());
     let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
     assert!(route(&unanswered, &pipeline, &runtime).is_err());
 }
@@ -55,7 +60,7 @@ fn the_route_is_the_import_check_s_xyuv_answer() {
 #[test]
 fn a_route_makes_nothing_before_its_first_picture() {
     let platform = Arc::new(FakePlatform::new());
-    let pipeline = Arc::new(GatherPipeline::<FakePlatform>::new(&platform.device()));
+    let pipeline = gather_pipeline::<FakePlatform>(&platform.device());
     let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
     let mark = platform.call_log().mark();
     let gathers = route(&answers(Ok(WHOLE_ROWS)), &pipeline, &runtime).expect("a route");
@@ -195,7 +200,7 @@ fn a_4_4_4_picture_written_by_the_gpu_is_the_cpus_split() {
             checked.p010(),
             checked.xyuv()
         );
-        let pipeline = Arc::new(GatherPipeline::<RtPlatform>::new(&device));
+        let pipeline = gather_pipeline::<RtPlatform>(&device);
         let mut gathers = match route(&checked, &pipeline, &runtime) {
             Ok(gathers) => gathers,
             Err(why) => {
@@ -451,7 +456,7 @@ fn offer_4_4_4(fails: &[Fail]) -> Option<(Vec<Offered>, u64)> {
         let node = node.expect("a render node");
         let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
         let display = Display::open(&node, Arc::clone(&runtime)).expect("a VA display");
-        let pipeline = Arc::new(GatherPipeline::<RtPlatform>::new(&device));
+        let pipeline = gather_pipeline::<RtPlatform>(&device);
         let mut gathers = match route(&display.import_writes(), &pipeline, &runtime) {
             Ok(gathers) => gathers,
             Err(why) => {
@@ -642,7 +647,6 @@ fn a_picture_whose_pass_ends_in_an_error_fails_and_its_scratch_is_taken_again() 
 #[test]
 fn each_end_of_the_route_is_counted_and_logged_once_a_kind() {
     use reims_vgpu_vulkan::core::logging;
-    use reims_vgpu_vulkan::core::sync::Mutex;
     use std::sync::Arc;
 
     let lines = Arc::new(Mutex::new(Vec::new()));

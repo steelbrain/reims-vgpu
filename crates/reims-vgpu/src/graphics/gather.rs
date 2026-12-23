@@ -46,21 +46,21 @@
 //! counted too ([`FAILED_CODE`]), the first of each kind of error logged: on the rt platform, each
 //! pass of a lost device, whose pictures all fail from then on, as the device is not recovered.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use reims_vgpu_video::core::device_memory::TargetPlane;
-use reims_vgpu_vulkan::core::platform::Handle as _;
+use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
-use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder as _};
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
-use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Library as _};
 use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlSize, NsRange};
-use reims_vgpu_vulkan::core::platform::{Encoded, Platform};
 use reims_vgpu_vulkan::core::raise::OnFault;
 use zerocopy::{Immutable, IntoBytes};
 
 use super::video_host::OutOfUse;
+use super::video_pass::{
+    Dispatch, GROUP_WIDTH, Pipeline, Undone, encode, ended, make_arguments,
+};
 
 /// The platform library's kernel that writes a plane of the surface (`shaders.metal`).
 const GATHER_KERNEL: &str = "videoGather444";
@@ -73,13 +73,6 @@ pub(crate) const GATHERED_CODE: &str = "video-pictures-gpu-gathered";
 /// failing: counted per pass by [`Gatherer::gather`], its first of each kind logged. A failure
 /// path.
 pub(crate) const FAILED_CODE: &str = "video-gpu-gathers-failed";
-
-/// The threads of a dispatch's threadgroup, along a row.
-const GROUP_WIDTH: u64 = 64;
-
-/// The bytes between the chroma plane's arguments and the luma's in the arguments' buffer: a
-/// constant buffer's binding offset is a multiple of 256 on any device.
-const ARGUMENTS_APART: u64 = 256;
 
 /// What `videoGather444` takes of a plane (`shaders.metal`'s `VideoGatherPlane`): in the source,
 /// the first byte of each component the plane takes in the picture's first row (luma's twice, or
@@ -215,54 +208,16 @@ pub(crate) fn gathers(
     ])
 }
 
-/// The kernel's pipeline on a device, made at its first gather and kept for the device's
+/// The kernel's pipeline on `device`, made at its first gather and kept for the device's
 /// decoders.
-pub(crate) struct GatherPipeline<P: Platform> {
-    device: P::Device,
-    made: OnceLock<Result<P::ComputePipeline, String>>,
-}
-
-impl<P: Platform> GatherPipeline<P> {
-    /// The kernel's pipeline on `device`, made at its first use.
-    pub(crate) fn new(device: &P::Device) -> Self {
-        Self {
-            device: device.clone_ref(),
-            made: OnceLock::new(),
-        }
-    }
-
-    /// The pipeline; `Err` says why the device makes none.
-    fn get(&self) -> Result<P::ComputePipeline, String> {
-        let made = self.made.get_or_init(|| {
-            let library = match self.device.new_shader_library() {
-                Ok(Some(library)) => library,
-                Ok(None) => return Err("the platform's library is not made".to_owned()),
-                Err(error) => return Err(format!("the platform's library: {error}")),
-            };
-            let function = match library.new_function(OnFault::Return, GATHER_KERNEL) {
-                Ok(Some(function)) => function,
-                Ok(None) => {
-                    return Err(format!("the platform's library holds no {GATHER_KERNEL}"));
-                }
-                Err(raise) => return Err(format!("{GATHER_KERNEL}: {raise}")),
-            };
-            match self
-                .device
-                .new_compute_pipeline_state_for_function(Some(&function))
-            {
-                Ok(Some(pipeline)) => Ok(pipeline),
-                Ok(None) => Err(format!("{GATHER_KERNEL}'s pipeline is refused")),
-                Err(error) => Err(format!("{GATHER_KERNEL}'s pipeline: {error}")),
-            }
-        });
-        made.as_ref().map(|p| p.clone_ref()).map_err(Clone::clone)
-    }
+pub(crate) fn gather_pipeline<P: Platform>(device: &P::Device) -> Arc<Pipeline<P>> {
+    Arc::new(Pipeline::of(device, GATHER_KERNEL))
 }
 
 /// One decoder's gathers of its 4:4:4 pictures into the surfaces it lands them in (module doc),
 /// one at a time, each waited for.
 pub(crate) struct Gatherer<P: Platform> {
-    pipeline: Arc<GatherPipeline<P>>,
+    pipeline: Arc<Pipeline<P>>,
     queue: Option<P::CommandQueue>,
     /// The kernel's arguments, the luma plane's and the chroma's, which the CPU writes before each
     /// gather: the last one was waited for, or ended in an error.
@@ -281,7 +236,7 @@ pub(crate) struct Gatherer<P: Platform> {
 
 impl<P: Platform> Gatherer<P> {
     /// A decoder's gatherer on `pipeline`'s device.
-    pub(crate) fn new(pipeline: Arc<GatherPipeline<P>>) -> Self {
+    pub(crate) fn new(pipeline: Arc<Pipeline<P>>) -> Self {
         Self {
             pipeline,
             queue: None,
@@ -352,27 +307,10 @@ impl<P: Platform> Gatherer<P> {
             )));
         }
         let cb = (self.submit(source, destination, planes)).map_err(Ungathered::Declined)?;
-        let waited = cb.wait_until_completed(OnFault::Return);
-        let failed = match waited.map_err(|raise| format!("its wait: {raise}")) {
-            Err(why) => Some(Err(why)),
-            Ok(()) => match cb.status() {
-                CommandBufferStatus::COMPLETED => self.failed_by_test(),
-                CommandBufferStatus::ERROR => {
-                    let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
-                    Some(Ok(format!("the GPU's pass failed {error}")))
-                }
-                // The wait returned before the pass finished (module doc): the GPU may run it
-                // still, as where the wait failed.
-                status => Some(Err(format!(
-                    "its wait returned with the pass unfinished, at status {}",
-                    status.raw()
-                ))),
-            },
-        };
-        match failed {
-            None => {}
+        match ended::<P>(&cb, "the pass").and_then(|()| self.failed_by_test()) {
+            Ok(()) => {}
             // Its wait returned: the GPU is done with the pass, and the next takes its arguments.
-            Some(Ok(why)) => {
+            Err(Undone::Failed(why)) => {
                 reims_vgpu_vulkan::answer::count_kind(FAILED_CODE);
                 log::warn!(
                     kind:% = why;
@@ -381,7 +319,7 @@ impl<P: Platform> Gatherer<P> {
                 );
                 return Err(Ungathered::Failed(why));
             }
-            Some(Err(why)) => {
+            Err(Undone::Running(why)) => {
                 return Err(match self.out_of_use.park(&mut self.arguments, &why) {
                     Ok(()) => Ungathered::Running(why),
                     Err(_) => Ungathered::Ended(why),
@@ -392,22 +330,21 @@ impl<P: Platform> Gatherer<P> {
         Ok(())
     }
 
-    /// The failure the test asked for (`fail_next_wait`, `fail_next_pass`, in a test), if any:
-    /// `Err` a failed wait's, `Ok` a failed pass's, as [`Self::gather`] tells them.
-    fn failed_by_test(&mut self) -> Option<Result<String, String>> {
+    /// The failure the test asked for (`fail_next_wait`, `fail_next_pass`, in a test), if any.
+    fn failed_by_test(&mut self) -> Result<(), Undone> {
         #[cfg(test)]
         if self.fail_waits > 0 {
             self.fail_waits -= 1;
-            return Some(Err("its wait: a wait the test failed".to_owned()));
+            let why = "its wait: a wait the test failed";
+            return Err(Undone::Running(why.to_owned()));
         }
         #[cfg(test)]
         if self.fail_passes > 0 {
             self.fail_passes -= 1;
-            return Some(Ok(
-                "the GPU's pass failed: a pass the test failed".to_owned()
-            ));
+            let why = "the GPU's pass failed: a pass the test failed";
+            return Err(Undone::Failed(why.to_owned()));
         }
-        None
+        Ok(())
     }
 
     /// Whether it keeps the arguments of a pass whose wait failed out of use, and why it ended,
@@ -426,80 +363,25 @@ impl<P: Platform> Gatherer<P> {
         planes: &[GatherPlane; 2],
     ) -> Result<P::CommandBuffer, String> {
         let pipeline = self.pipeline.get()?;
-        if self.arguments.is_none() {
-            let device = &self.pipeline.device;
-            let made = device.new_buffer_of_length(OnFault::Return, 2 * ARGUMENTS_APART, 0);
-            match made {
-                Ok(Some(buffer)) => self.arguments = Some(buffer),
-                Ok(None) => return Err("no buffer for the kernel's arguments".to_owned()),
-                Err(raise) => return Err(format!("the arguments' buffer: {raise}")),
-            }
-        }
+        make_arguments::<P>(&mut self.arguments, &self.pipeline.device)?;
         self.queue()?;
         let (Some(queue), Some(arguments)) = (self.queue.as_ref(), self.arguments.as_ref()) else {
             return Err("no command queue".to_owned());
         };
-        let contents = arguments.contents();
-        if contents.is_null() || arguments.length() < 2 * ARGUMENTS_APART {
-            return Err("the arguments' buffer has no host bytes for both planes".to_owned());
-        }
-        let contents = contents.as_ptr::<u8>();
-        for (n, plane) in planes.iter().enumerate() {
-            let bytes = plane.as_bytes();
-            // SAFETY: the buffer's host bytes, two planes' arguments apart at least, hold each
-            // plane's 40 at its multiple of 256; and no GPU work reads them: the gather before was
-            // waited for or ended in an error, or its wait failed and it took its arguments out of
-            // use (a second such ended the gatherer, which then submits nothing).
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    bytes.as_ptr(),
-                    contents.add(n * ARGUMENTS_APART as usize),
-                    bytes.len(),
-                );
-            }
-        }
         let cb = match queue.command_buffer(OnFault::Return) {
             Ok(Some(cb)) => cb,
             Ok(None) => return Err("no command buffer".to_owned()),
             Err(raise) => return Err(format!("its command buffer: {raise}")),
         };
-        let compute = match cb.compute_encoder(OnFault::Return) {
-            Ok(Some(compute)) => compute,
-            Ok(None) => return Err("no compute encoder".to_owned()),
-            Err(raise) => return Err(format!("its compute encoder: {raise}")),
-        };
-        let state = ComputeCmd::SetComputePipelineState {
-            state: Some(&pipeline),
-        };
-        compute
-            .encode(OnFault::Return, state)
-            .map_err(|raise| format!("its pipeline: {raise}"))
-            .and_then(|encoded| recorded(encoded, "its pipeline"))?;
-        for (n, plane) in planes.iter().enumerate() {
-            let commands = [
-                ComputeCmd::SetBuffers {
-                    buffers: &[Some(source), Some(destination), Some(arguments)],
-                    offsets: &[0, 0, n as u64 * ARGUMENTS_APART],
-                    range: NsRange {
-                        location: 0,
-                        length: 3,
-                    },
-                },
-                ComputeCmd::DispatchThreadgroups {
-                    threadgroups_per_grid: plane.threadgroups(),
-                    threads_per_threadgroup: MtlSize::new(GROUP_WIDTH, 1, 1),
-                },
-            ];
-            for command in commands {
-                compute
-                    .encode(OnFault::Return, command)
-                    .map_err(|raise| format!("a plane's dispatch: {raise}"))
-                    .and_then(|encoded| recorded(encoded, "a plane's dispatch"))?;
-            }
-        }
-        (compute.encode(OnFault::Return, ComputeCmd::EndEncoding))
-            .map_err(|raise| format!("its compute end: {raise}"))
-            .and_then(|encoded| recorded(encoded, "its compute end"))?;
+        let buffers = [(source, 0), (destination, 0)];
+        let dispatches = planes.each_ref().map(|plane| Dispatch {
+            what: "a plane's dispatch",
+            textures: &[],
+            buffers: &buffers,
+            bytes: plane.as_bytes(),
+            groups: plane.threadgroups(),
+        });
+        encode::<P>(&cb, &pipeline, arguments, &dispatches)?;
         cb.commit(OnFault::Return)
             .map_err(|raise| format!("its commit: {raise}"))?;
         Ok(cb)
@@ -529,17 +411,6 @@ impl std::fmt::Display for Ungathered {
                 f.write_str(why)
             }
         }
-    }
-}
-
-/// `Err` where the platform refused the command `what` names, which recorded nothing (on the rt
-/// platform, metal2vulkan-runtime's refusal, counted under its kind): the pass would leave the
-/// destination unwritten, so it is not committed.
-fn recorded(encoded: Encoded, what: &str) -> Result<(), String> {
-    if encoded.recorded() {
-        Ok(())
-    } else {
-        Err(format!("{what}: refused by the platform"))
     }
 }
 

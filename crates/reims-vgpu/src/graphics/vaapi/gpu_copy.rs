@@ -96,15 +96,13 @@ use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
 use reims_vgpu_vulkan::core::raise::OnFault;
-use reims_vgpu_vulkan::core::sync::Mutex;
 
 use super::super::gather::{Unzeroed, zero_fill};
 use super::super::video_host::{BackendError, OutOfUse, OutputPlane};
+use super::super::video_pass::{Pipeline, Undone, ended, make_arguments};
 use super::super::vt::{GPU_COPIED, GPU_COPIED_KIB};
-use super::fill::{
-    ARGUMENTS_APART, FillPlane, Pipeline, PlaneFill, Planes, Source, TILING_LINEAR, encode_planes,
-};
-use super::{CacheBytes, CacheMemory, CacheOf, GpuCopier, NAME, Place, STORAGE_PRIVATE};
+use super::fill::{FillPlane, PlaneFill, Planes, Source, TILING_LINEAR, encode_planes};
+use super::{CacheBytes, GpuCopier, NAME, Place, dma_buf_scratch};
 
 /// The code of a picture the GPU copied from the scratch into its output's caches (the module
 /// doc), counted per picture. One GPU pass a picture that a Mac does not make.
@@ -384,20 +382,12 @@ impl<P: Platform> Unfinished for Unended<P> {
     }
 }
 
-/// A copy that failed once submitted ([`ScratchCopier::write`]), with why.
-enum Failed {
-    /// Its wait failed: the GPU may run it still.
-    Wait(String),
-    /// Its wait returned, and it ended in an error: the GPU is done with it.
-    Copy(String),
-}
-
 impl<P: Platform> ScratchCopier<P> {
     /// A session's copier on `device`, its kernel's pipeline made at its first copy, timed on
     /// `runtime`'s clock: the video harness's.
     #[cfg(test)]
     pub(crate) fn on(device: &P::Device, runtime: Arc<dyn Runtime>) -> Self {
-        Self::new(Arc::new(Pipeline::new(device)), runtime)
+        Self::new(super::fill::fill_pipeline(device), runtime)
     }
 
     /// A session's copier on `pipeline`'s device, timed on `runtime`'s clock.
@@ -676,41 +666,13 @@ impl<P: Platform> ScratchCopier<P> {
             return Ok(None);
         }
         self.scratch = None;
-        let device = &self.pipeline.device;
-        let made = device.new_dma_buf_buffer_of_length_padding_unobserved(
-            OnFault::Return,
-            layout.length,
-            STORAGE_PRIVATE,
-            Some(0),
-        );
-        let buffer = match made {
-            Ok(Some(buffer)) => buffer,
-            Ok(None) => return Err("the device makes no scratch of a dma-buf".to_owned()),
-            Err(raise) => return Err(format!("a scratch of a dma-buf's make: {raise}")),
-        };
-        let exported = buffer.export_dma_buf()?;
-        if exported.offset % TARGET_ALIGNMENT != 0 {
-            return Err(format!(
-                "a scratch at byte {} of its dma-buf, not on {TARGET_ALIGNMENT}",
-                exported.offset
-            ));
-        }
-        match self.zero(&buffer, layout.length) {
-            Ok(()) => {}
-            Err(Unzeroed::Refused(why)) => return Ok(Some(format!("the scratch's {why}"))),
-            Err(Unzeroed::Failed(why)) => return Err(format!("the scratch's {why}")),
-        }
-        let life = MemoryLife::new();
-        let bytes = CacheBytes {
-            memory: Arc::new(CacheMemory {
-                dma_buf: exported.fd,
-                size: exported.allocation_size,
-                offset: exported.offset,
-                cache: CacheOf::Buffer(buffer.clone_ref()),
-                last: Mutex::new(None),
-            }),
-            identity: life.identity(),
-        };
+        let pipeline = Arc::clone(&self.pipeline);
+        let zero = |buffer: &P::Buffer| self.zero(buffer, layout.length);
+        let (buffer, bytes, life) =
+            match dma_buf_scratch::<P>(&pipeline.device, layout.length, zero)? {
+                Ok(made) => made,
+                Err(refused) => return Ok(Some(refused)),
+            };
         self.scratch = Some(Scratch {
             layout,
             buffer,
@@ -750,8 +712,8 @@ impl<P: Platform> ScratchCopier<P> {
         match self.write(pipeline, source, destinations, fills) {
             Ok(written) => Ok(written),
             // The GPU is done with the copy: the next takes its scratch and arguments again.
-            Err(Failed::Copy(why)) => Err(why.into()),
-            Err(Failed::Wait(why)) => {
+            Err(Undone::Failed(why)) => Err(why.into()),
+            Err(Undone::Running(why)) => {
                 self.park(&why);
                 Err(why.into())
             }
@@ -760,22 +722,16 @@ impl<P: Platform> ScratchCopier<P> {
 
     /// Copies `fills` from `source`, the scratch, into `destinations`, the luma plane's buffer and
     /// the chroma's, by the kernel's `pipeline`, and waits for it, on the copier's queue. `Some`
-    /// says why nothing was submitted; `Err` is a copy that failed once submitted ([`Failed`]).
+    /// says why nothing was submitted; `Err` is a copy that failed once submitted ([`Undone`]).
     fn write(
         &mut self,
         pipeline: &P::ComputePipeline,
         source: &P::Buffer,
         destinations: [&P::Buffer; 2],
         fills: &[PlaneFill; 2],
-    ) -> Result<Option<String>, Failed> {
-        if self.arguments.is_none() {
-            let device = &self.pipeline.device;
-            let made = device.new_buffer_of_length(OnFault::Return, 2 * ARGUMENTS_APART, 0);
-            match made {
-                Ok(Some(buffer)) => self.arguments = Some(buffer),
-                Ok(None) => return Ok(Some("no buffer for the kernel's arguments".to_owned())),
-                Err(raise) => return Ok(Some(format!("the arguments' buffer: {raise}"))),
-            }
+    ) -> Result<Option<String>, Undone> {
+        if let Err(why) = make_arguments::<P>(&mut self.arguments, &self.pipeline.device) {
+            return Ok(Some(why));
         }
         if self.queue().is_none() {
             return Ok(Some("no command queue".to_owned()));
@@ -800,50 +756,34 @@ impl<P: Platform> ScratchCopier<P> {
         if let Err(raise) = cb.commit(OnFault::Return) {
             return Ok(Some(format!("its commit: {raise}")));
         }
-        let failed = match cb.wait_until_completed(OnFault::Return) {
-            Err(raise) => Some(Failed::Wait(format!("its wait: {raise}"))),
-            Ok(()) => match cb.status() {
-                CommandBufferStatus::COMPLETED => self.failed_by_test(),
-                CommandBufferStatus::ERROR => {
-                    let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
-                    Some(Failed::Copy(format!("the copy failed {error}")))
-                }
-                // The wait returned before the copy finished (module doc): the GPU may run it
-                // still, as where the wait failed.
-                status => Some(Failed::Wait(format!(
-                    "its wait returned with the copy unfinished, at status {}",
-                    status.raw()
-                ))),
-            },
-        };
         let what = "the GPU's copy of a picture from its scratch into its caches";
-        match failed {
-            Some(Failed::Wait(why)) => {
+        match ended::<P>(&cb, "the copy").and_then(|()| self.failed_by_test()) {
+            Ok(()) => Ok(None),
+            Err(Undone::Running(why)) => {
                 // The GPU may run it still, writing the planes: kept until it ends (module doc).
                 let why = format!("{what}: {why}");
                 Lingering::process(&self.runtime).keep(why.clone(), Box::new(Unended::<P>(cb)));
-                Err(Failed::Wait(why))
+                Err(Undone::Running(why))
             }
-            Some(Failed::Copy(why)) => Err(Failed::Copy(format!("{what}: {why}"))),
-            None => Ok(None),
+            Err(Undone::Failed(why)) => Err(Undone::Failed(format!("{what}: {why}"))),
         }
     }
 
     /// The failure the test asked for (`fail_next_wait`, `fail_next_copy`, in a test), if any.
-    fn failed_by_test(&mut self) -> Option<Failed> {
+    fn failed_by_test(&mut self) -> Result<(), Undone> {
         #[cfg(test)]
         if self.fail_waits > 0 {
             self.fail_waits -= 1;
-            return Some(Failed::Wait("its wait: a wait the test failed".to_owned()));
+            let why = "its wait: a wait the test failed";
+            return Err(Undone::Running(why.to_owned()));
         }
         #[cfg(test)]
         if self.fail_copies > 0 {
             self.fail_copies -= 1;
-            return Some(Failed::Copy(
-                "the copy failed: a copy the test failed".to_owned(),
-            ));
+            let why = "the copy failed: a copy the test failed";
+            return Err(Undone::Failed(why.to_owned()));
         }
-        None
+        Ok(())
     }
 }
 

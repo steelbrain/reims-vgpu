@@ -240,6 +240,8 @@ mod video_choice;
 #[cfg(test)]
 mod video_harness;
 mod video_host;
+#[cfg(any(target_os = "linux", windows, test))]
+mod video_pass;
 #[cfg(target_os = "macos")]
 mod videotoolbox;
 mod vt;

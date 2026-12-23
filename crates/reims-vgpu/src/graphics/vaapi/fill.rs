@@ -74,7 +74,7 @@
 //! the row's bytes alone, and keeps the cache's others.
 
 use std::os::fd::AsFd as _;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use reims_vgpu_video::core::runtime::Runtime;
@@ -85,15 +85,17 @@ use reims_vgpu_video::vaapi::{
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
-use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder as _};
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
-use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Library as _, Texture as _};
-use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlSize, NsRange};
+use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Texture as _};
+use reims_vgpu_vulkan::core::platform::types::MtlSize;
 use reims_vgpu_vulkan::core::raise::OnFault;
 use zerocopy::{Immutable, IntoBytes};
 
 use super::super::video_host::{
     BackendError, ENCODE_FILLS_FROM_PLANE_CODE, OutputPlane, plane_texel_bytes,
+};
+use super::super::video_pass::{
+    Dispatch, GROUP_WIDTH, Pipeline, Undone, encode, ended, make_arguments,
 };
 use super::gpu_copy::ScratchCopier;
 use super::{Filled, GpuCopier, GpuCopies, GpuFiller, NAME, STORAGE_PRIVATE};
@@ -112,16 +114,9 @@ const FILL_TEXTURE_KERNEL: &str = "videoEncodeFillTexture";
 /// images (`shaders.metal`).
 const REPACK_TEXTURE_KERNEL: &str = "videoEncodeFillTextureY210";
 
-/// The threads of a fill's threadgroup, along a row.
-const GROUP_WIDTH: u64 = 64;
-
 /// Where a plane's source is bound: its first byte rounded down to a multiple of this, which a
 /// buffer binding's offset takes on any device.
 const BINDING_ALIGNMENT: u64 = 256;
-
-/// The bytes between the chroma plane's arguments and the luma's in the arguments' buffer: a
-/// constant buffer's binding offset is a multiple of 256 on any device.
-pub(super) const ARGUMENTS_APART: u64 = 256;
 
 /// What `videoEncodeFill` takes of a plane (`shaders.metal`'s `VideoFillPlane`): where the plane
 /// lies in its source buffer as bound, its rows and the bytes its margin repeats, or 0 for rows
@@ -598,55 +593,10 @@ fn repack_fill(
     })
 }
 
-/// A kernel's pipeline on a device, made at a session's first fill or copy (`gpu_copy`) and
-/// kept for the device's sessions.
-pub(super) struct Pipeline<P: Platform> {
-    pub(super) device: P::Device,
-    /// The kernel's name in the platform's library.
-    kernel: &'static str,
-    made: OnceLock<Result<P::ComputePipeline, String>>,
-}
-
-impl<P: Platform> Pipeline<P> {
-    /// `videoEncodeFill`'s pipeline on `device`, made at its first use.
-    pub(super) fn new(device: &P::Device) -> Self {
-        Self::of(device, FILL_KERNEL)
-    }
-
-    /// `kernel`'s pipeline on `device`, made at its first use.
-    pub(super) fn of(device: &P::Device, kernel: &'static str) -> Self {
-        Self {
-            device: device.clone_ref(),
-            kernel,
-            made: OnceLock::new(),
-        }
-    }
-
-    /// The pipeline; `Err` says why the device makes none.
-    pub(super) fn get(&self) -> Result<P::ComputePipeline, String> {
-        let kernel = self.kernel;
-        let made = self.made.get_or_init(|| {
-            let library = match self.device.new_shader_library() {
-                Ok(Some(library)) => library,
-                Ok(None) => return Err("the platform's library is not made".to_owned()),
-                Err(error) => return Err(format!("the platform's library: {error}")),
-            };
-            let function = match library.new_function(OnFault::Return, kernel) {
-                Ok(Some(function)) => function,
-                Ok(None) => return Err(format!("the platform's library holds no {kernel}")),
-                Err(raise) => return Err(format!("{kernel}: {raise}")),
-            };
-            match self
-                .device
-                .new_compute_pipeline_state_for_function(Some(&function))
-            {
-                Ok(Some(pipeline)) => Ok(pipeline),
-                Ok(None) => Err(format!("{kernel}'s pipeline is refused")),
-                Err(error) => Err(format!("{kernel}'s pipeline: {error}")),
-            }
-        });
-        made.as_ref().map(|p| p.clone_ref()).map_err(Clone::clone)
-    }
+/// `videoEncodeFill`'s pipeline on `device`, made at a session's first fill or copy (`gpu_copy`)
+/// and kept for the device's sessions.
+pub(super) fn fill_pipeline<P: Platform>(device: &P::Device) -> Arc<Pipeline<P>> {
+    Arc::new(Pipeline::of(device, FILL_KERNEL))
 }
 
 /// The GPU fills of a device's encode sessions (module doc), and the GPU copies of its decode
@@ -665,7 +615,7 @@ impl<P: Platform> DeviceFills<P> {
     /// The fills of `device`'s sessions, timed on `runtime`'s clock.
     pub(super) fn new(device: &P::Device, runtime: &Arc<dyn Runtime>) -> Self {
         Self {
-            pipeline: Arc::new(Pipeline::new(device)),
+            pipeline: fill_pipeline(device),
             repack: Arc::new(Pipeline::of(device, REPACK_KERNEL)),
             textures: [FILL_TEXTURE_KERNEL, REPACK_TEXTURE_KERNEL]
                 .map(|kernel| Arc::new(Pipeline::of(device, kernel))),
@@ -968,13 +918,8 @@ impl<P: Platform> DeviceFiller<P> {
             queue.set_label("reims-vgpu.graphics-video-fill");
             self.queue = Some(queue);
         }
-        if self.arguments.is_none() {
-            let made = device.new_buffer_of_length(OnFault::Return, 2 * ARGUMENTS_APART, 0);
-            match made {
-                Ok(Some(buffer)) => self.arguments = Some(buffer),
-                Ok(None) => return Ok(Some("no buffer for the kernel's arguments".to_owned())),
-                Err(raise) => return Ok(Some(format!("the arguments' buffer: {raise}"))),
-            }
+        if let Err(why) = make_arguments::<P>(&mut self.arguments, device) {
+            return Ok(Some(why));
         }
         let (Some(queue), Some(arguments)) = (self.queue.as_ref(), self.arguments.as_ref()) else {
             return Ok(Some("no command queue".to_owned()));
@@ -1020,19 +965,11 @@ impl<P: Platform> DeviceFiller<P> {
         if let Err(raise) = cb.commit(OnFault::Return) {
             return Ok(Some(format!("its commit: {raise}")));
         }
-        let failed = match cb.wait_until_completed(OnFault::Return) {
-            Err(raise) => Some(format!("its wait: {raise}")),
-            Ok(()) if cb.status() != CommandBufferStatus::COMPLETED => {
-                let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
-                Some(format!("the fill failed {error}"))
-            }
-            Ok(()) => None,
-        };
-        match failed {
-            Some(failed) => {
+        match ended::<P>(&cb, "the fill") {
+            Ok(()) => Ok(None),
+            Err(Undone::Failed(failed) | Undone::Running(failed)) => {
                 Err(format!("the GPU's fill of a frame into the encoder's input: {failed}").into())
             }
-            None => Ok(None),
         }
     }
 }
@@ -1068,60 +1005,16 @@ pub(super) fn encode_image_planes<P: Platform>(
     planes: &ImagePlanes<'_, P>,
     fills: &[(u64, FillTexture); 2],
 ) -> Option<String> {
-    let contents = planes.arguments.contents();
-    if contents.is_null() || planes.arguments.length() < 2 * ARGUMENTS_APART {
-        return Some("the arguments' buffer has no host bytes for both planes".to_owned());
-    }
-    let contents = contents.as_ptr::<u8>();
-    for (n, (_, fill)) in fills.iter().enumerate() {
-        let bytes = fill.as_bytes();
-        // SAFETY: the buffer's host bytes, two planes' arguments apart at least, hold each plane's
-        // 32 at its multiple of 256; and no GPU work reads them: the fill before was waited for.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                bytes.as_ptr(),
-                contents.add(n * ARGUMENTS_APART as usize),
-                bytes.len(),
-            );
-        }
-    }
-    let compute = match cb.compute_encoder(OnFault::Return) {
-        Ok(Some(compute)) => compute,
-        Ok(None) => return Some("no compute encoder".to_owned()),
-        Err(raise) => return Some(format!("its compute encoder: {raise}")),
-    };
-    let state = ComputeCmd::SetComputePipelineState {
-        state: Some(planes.pipeline),
-    };
-    if let Some(why) = encode_one::<P>(&compute, state, "its pipeline") {
-        return Some(why);
-    }
-    for ((n, &(at, fill)), image) in fills.iter().enumerate().zip(planes.images) {
-        let commands = [
-            ComputeCmd::SetTexture {
-                texture: Some(image),
-                index: 0,
-            },
-            ComputeCmd::SetBuffers {
-                buffers: &[Some(planes.destination), Some(planes.arguments)],
-                offsets: &[at, n as u64 * ARGUMENTS_APART],
-                range: NsRange {
-                    location: 0,
-                    length: 2,
-                },
-            },
-            ComputeCmd::DispatchThreadgroups {
-                threadgroups_per_grid: fill.threadgroups(),
-                threads_per_threadgroup: MtlSize::new(GROUP_WIDTH, 1, 1),
-            },
-        ];
-        for command in commands {
-            if let Some(why) = encode_one::<P>(&compute, command, "a plane's dispatch") {
-                return Some(why);
-            }
-        }
-    }
-    encode_one::<P>(&compute, ComputeCmd::EndEncoding, "its compute end")
+    let bound = [0, 1].map(|n| [(planes.destination, fills[n].0)]);
+    let images = planes.images.map(|image| [Some(image)]);
+    let dispatches = [0, 1].map(|n| Dispatch {
+        what: "a plane's dispatch",
+        textures: &images[n],
+        buffers: &bound[n],
+        bytes: fills[n].1.as_bytes(),
+        groups: fills[n].1.threadgroups(),
+    });
+    encode::<P>(cb, planes.pipeline, planes.arguments, &dispatches).err()
 }
 
 /// [`encode_repack`] from plane images: `repack`'s arguments into `planes.arguments`, and one
@@ -1132,59 +1025,14 @@ pub(super) fn encode_image_repack<P: Platform>(
     planes: &ImagePlanes<'_, P>,
     repack: &Repack,
 ) -> Option<String> {
-    let contents = planes.arguments.contents();
-    let bytes = repack.args.as_bytes();
-    if contents.is_null() || planes.arguments.length() < bytes.len() as u64 {
-        return Some("the arguments' buffer has no host bytes for the repack's".to_owned());
-    }
-    // SAFETY: the buffer's host bytes hold the repack's 40 from its first; and no GPU work reads
-    // them: the fill before was waited for.
-    unsafe {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), contents.as_ptr::<u8>(), bytes.len());
-    }
-    let compute = match cb.compute_encoder(OnFault::Return) {
-        Ok(Some(compute)) => compute,
-        Ok(None) => return Some("no compute encoder".to_owned()),
-        Err(raise) => return Some(format!("its compute encoder: {raise}")),
+    let dispatch = Dispatch {
+        what: "its dispatch",
+        textures: &planes.images.map(Some),
+        buffers: &[(planes.destination, 0)],
+        bytes: repack.args.as_bytes(),
+        groups: repack.args.threadgroups(),
     };
-    let [luma, chroma] = planes.images;
-    let commands = [
-        ComputeCmd::SetComputePipelineState {
-            state: Some(planes.pipeline),
-        },
-        ComputeCmd::SetTextures {
-            textures: &[Some(luma), Some(chroma)],
-            range: NsRange {
-                location: 0,
-                length: 2,
-            },
-        },
-        ComputeCmd::SetBuffers {
-            buffers: &[Some(planes.destination), Some(planes.arguments)],
-            offsets: &[0, 0],
-            range: NsRange {
-                location: 0,
-                length: 2,
-            },
-        },
-        ComputeCmd::DispatchThreadgroups {
-            threadgroups_per_grid: repack.args.threadgroups(),
-            threads_per_threadgroup: MtlSize::new(GROUP_WIDTH, 1, 1),
-        },
-        ComputeCmd::EndEncoding,
-    ];
-    for (command, what) in commands.into_iter().zip([
-        "its pipeline",
-        "its textures",
-        "its buffers",
-        "its dispatch",
-        "its compute end",
-    ]) {
-        if let Some(why) = encode_one::<P>(&compute, command, what) {
-            return Some(why);
-        }
-    }
-    None
+    encode::<P>(cb, planes.pipeline, planes.arguments, &[dispatch]).err()
 }
 
 /// Writes `repack`'s arguments into `planes.arguments` and encodes into `cb` the pass that
@@ -1196,57 +1044,19 @@ pub(super) fn encode_repack<P: Platform>(
     planes: &Planes<'_, P>,
     repack: &Repack,
 ) -> Option<String> {
-    let contents = planes.arguments.contents();
-    let bytes = repack.args.as_bytes();
-    if contents.is_null() || planes.arguments.length() < bytes.len() as u64 {
-        return Some("the arguments' buffer has no host bytes for the repack's".to_owned());
-    }
-    // SAFETY: the buffer's host bytes hold the repack's 40 from its first; and no GPU work reads
-    // them: the fill before was waited for.
-    unsafe {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), contents.as_ptr::<u8>(), bytes.len());
-    }
-    let compute = match cb.compute_encoder(OnFault::Return) {
-        Ok(Some(compute)) => compute,
-        Ok(None) => return Some("no compute encoder".to_owned()),
-        Err(raise) => return Some(format!("its compute encoder: {raise}")),
-    };
-    let state = ComputeCmd::SetComputePipelineState {
-        state: Some(planes.pipeline),
-    };
     let [luma, chroma] = planes.sources;
-    let commands = [
-        state,
-        ComputeCmd::SetBuffers {
-            buffers: &[
-                Some(luma),
-                Some(chroma),
-                Some(planes.destinations[0]),
-                Some(planes.arguments),
-            ],
-            offsets: &[repack.bounds[0], repack.bounds[1], 0, 0],
-            range: NsRange {
-                location: 0,
-                length: 4,
-            },
-        },
-        ComputeCmd::DispatchThreadgroups {
-            threadgroups_per_grid: repack.args.threadgroups(),
-            threads_per_threadgroup: MtlSize::new(GROUP_WIDTH, 1, 1),
-        },
-        ComputeCmd::EndEncoding,
-    ];
-    for (command, what) in commands.into_iter().zip([
-        "its pipeline",
-        "its buffers",
-        "its dispatch",
-        "its compute end",
-    ]) {
-        if let Some(why) = encode_one::<P>(&compute, command, what) {
-            return Some(why);
-        }
-    }
-    None
+    let dispatch = Dispatch {
+        what: "its dispatch",
+        textures: &[],
+        buffers: &[
+            (luma, repack.bounds[0]),
+            (chroma, repack.bounds[1]),
+            (planes.destinations[0], 0),
+        ],
+        bytes: repack.args.as_bytes(),
+        groups: repack.args.threadgroups(),
+    };
+    encode::<P>(cb, planes.pipeline, planes.arguments, &[dispatch]).err()
 }
 
 /// What a fill's dispatches bind: the kernel's pipeline, the buffer of its arguments, the
@@ -1267,75 +1077,18 @@ pub(super) fn encode_planes<P: Platform>(
     planes: &Planes<'_, P>,
     fills: &[PlaneFill; 2],
 ) -> Option<String> {
-    let contents = planes.arguments.contents();
-    if contents.is_null() || planes.arguments.length() < 2 * ARGUMENTS_APART {
-        return Some("the arguments' buffer has no host bytes for both planes".to_owned());
-    }
-    let contents = contents.as_ptr::<u8>();
-    for (n, fill) in fills.iter().enumerate() {
-        let bytes = fill.plane.as_bytes();
-        // SAFETY: the buffer's host bytes, two planes' arguments apart at least, hold each plane's
-        // 36 at its multiple of 256; and no GPU work reads them: a filler's fill before was
-        // waited for (a filler whose fill failed fills no more, `encode`'s `Fills`), and a
-        // copier's copy before was waited for or ended in an error, or its wait failed and the
-        // copier took its arguments out of use (`gpu_copy`'s module doc).
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                bytes.as_ptr(),
-                contents.add(n * ARGUMENTS_APART as usize),
-                bytes.len(),
-            );
-        }
-    }
-    let compute = match cb.compute_encoder(OnFault::Return) {
-        Ok(Some(compute)) => compute,
-        Ok(None) => return Some("no compute encoder".to_owned()),
-        Err(raise) => return Some(format!("its compute encoder: {raise}")),
-    };
-    let state = ComputeCmd::SetComputePipelineState {
-        state: Some(planes.pipeline),
-    };
-    if let Some(why) = encode_one::<P>(&compute, state, "its pipeline") {
-        return Some(why);
-    }
-    let bound = planes.sources.into_iter().zip(planes.destinations);
-    for ((n, fill), (source, destination)) in fills.iter().enumerate().zip(bound) {
-        let commands = [
-            ComputeCmd::SetBuffers {
-                buffers: &[Some(source), Some(destination), Some(planes.arguments)],
-                offsets: &[fill.bound, fill.at, n as u64 * ARGUMENTS_APART],
-                range: NsRange {
-                    location: 0,
-                    length: 3,
-                },
-            },
-            ComputeCmd::DispatchThreadgroups {
-                threadgroups_per_grid: fill.plane.threadgroups(),
-                threads_per_threadgroup: MtlSize::new(GROUP_WIDTH, 1, 1),
-            },
-        ];
-        for command in commands {
-            if let Some(why) = encode_one::<P>(&compute, command, "a plane's dispatch") {
-                return Some(why);
-            }
-        }
-    }
-    encode_one::<P>(&compute, ComputeCmd::EndEncoding, "its compute end")
-}
-
-/// Encodes `command`, which `what` names, into `compute`. `Some` says why it was not recorded: a
-/// raise, or the platform's refusal (on the rt platform, metal2vulkan-runtime's, counted under
-/// its kind), which records nothing, so the pass would leave its planes unwritten.
-fn encode_one<P: Platform>(
-    compute: &P::ComputeEncoder,
-    command: ComputeCmd<'_, P>,
-    what: &str,
-) -> Option<String> {
-    match compute.encode(OnFault::Return, command) {
-        Ok(encoded) if encoded.recorded() => None,
-        Ok(_) => Some(format!("{what}: refused by the platform")),
-        Err(raise) => Some(format!("{what}: {raise}")),
-    }
+    let bound = [0, 1].map(|n| {
+        let fill = &fills[n];
+        [(planes.sources[n], fill.bound), (planes.destinations[n], fill.at)]
+    });
+    let dispatches = [0, 1].map(|n| Dispatch {
+        what: "a plane's dispatch",
+        textures: &[],
+        buffers: &bound[n],
+        bytes: fills[n].plane.as_bytes(),
+        groups: fills[n].plane.threadgroups(),
+    });
+    encode::<P>(cb, planes.pipeline, planes.arguments, &dispatches).err()
 }
 
 impl<P: Platform> Drop for DeviceFiller<P> {

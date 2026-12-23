@@ -139,11 +139,12 @@ use super::decode::{
     GraphicsVideo, GraphicsVideoSession, GuestDecoder, GuestEncoder, GuestOutput, PlanePages,
 };
 use super::decode_sizes::DecodeSizes;
-use super::gather::{GatherPipeline, Gatherer, Planar, Ungathered, Unzeroed, gathers};
+use super::gather::{Gatherer, Planar, Ungathered, Unzeroed, gather_pipeline, gathers};
 use super::video_host::{
     BackendError, CONVERTED_CODE, DecodeOutput, Extent, Failed, HostDecoder, HostEncodeSession,
     HostPicture, HostVideoSession, Landing, OutOfUse, OutputPlane, SourcePlane, picture_error,
 };
+use super::video_pass::Pipeline;
 use super::vt::surface_view;
 
 mod encode;
@@ -265,7 +266,7 @@ struct NvidiaVideo<P: Platform> {
     imports: Option<DeviceImports<ImportedBuffer>>,
     /// The kernel that writes VideoToolbox's 4:4:4 pictures into their surfaces' two planes, for
     /// the device's decoders (module doc).
-    gathers: Arc<GatherPipeline<P>>,
+    gathers: Arc<Pipeline<P>>,
 }
 
 impl<P: Platform> NvidiaVideo<P> {
@@ -452,7 +453,7 @@ impl<P: Platform> NvidiaVideo<P> {
             encode,
             runtime: Arc::clone(runtime),
             imports,
-            gathers: Arc::new(GatherPipeline::new(device)),
+            gathers: gather_pipeline(device),
         })
     }
 }

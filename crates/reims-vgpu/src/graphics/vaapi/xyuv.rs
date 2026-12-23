@@ -58,14 +58,12 @@ use reims_vgpu_video::vaapi::{
 };
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
-use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
-use reims_vgpu_vulkan::core::raise::OnFault;
-use reims_vgpu_vulkan::core::sync::Mutex;
 
-use super::super::gather::{GatherPipeline, Gatherer, Planar, Ungathered, Unzeroed, gathers};
+use super::super::gather::{Gatherer, Planar, Ungathered, gathers};
 use super::super::video_host::OutOfUse;
-use super::{CacheBytes, CacheMemory, CacheOf, NAME, STORAGE_PRIVATE};
+use super::super::video_pass::Pipeline;
+use super::{CacheBytes, NAME, dma_buf_scratch};
 
 /// The code of a VideoToolbox decoder whose 4:4:4 writes by the GPU ended at a second scratch
 /// kept out of use (module doc): a second pass whose wait failed (none on the rt platform:
@@ -79,7 +77,7 @@ pub(crate) const ENDED_CODE: &str = "video-xyuv-gathers-ended";
 /// the CPU's splits.
 pub(super) fn route<P: Platform>(
     writes: &ImportWrites,
-    pipeline: &Arc<GatherPipeline<P>>,
+    pipeline: &Arc<Pipeline<P>>,
     runtime: &Arc<dyn Runtime>,
 ) -> Result<XyuvGathers<P>, String> {
     match writes.xyuv() {
@@ -172,7 +170,7 @@ fn route_ended(why: &str) {
 impl<P: Platform> XyuvGathers<P> {
     /// A decoder's route on `pipeline`'s device, timed on `runtime`'s clock: nothing is made
     /// before its first picture.
-    fn new(pipeline: Arc<GatherPipeline<P>>, runtime: Arc<dyn Runtime>) -> Self {
+    fn new(pipeline: Arc<Pipeline<P>>, runtime: Arc<dyn Runtime>) -> Self {
         Self {
             gatherer: Gatherer::new(pipeline),
             scratch: None,
@@ -315,42 +313,11 @@ impl<P: Platform> XyuvGathers<P> {
             None => (pitch, rows),
         };
         let length = pitch.checked_mul(rows).ok_or("a scratch past 2^64 bytes")?;
-        let made = self
-            .gatherer
-            .device()
-            .new_dma_buf_buffer_of_length_padding_unobserved(
-                OnFault::Return,
-                length,
-                STORAGE_PRIVATE,
-                Some(0),
-            );
-        let buffer = match made {
-            Ok(Some(buffer)) => buffer,
-            Ok(None) => return Err("the device makes no scratch of a dma-buf".to_owned()),
-            Err(raise) => return Err(format!("a scratch of a dma-buf's make: {raise}")),
-        };
-        let exported = buffer.export_dma_buf()?;
-        if exported.offset % TARGET_ALIGNMENT != 0 {
-            return Err(format!(
-                "a scratch at byte {} of its dma-buf, not on {TARGET_ALIGNMENT}",
-                exported.offset
-            ));
-        }
-        match self.gatherer.zero(&buffer, length) {
-            Ok(()) => {}
-            Err(Unzeroed::Refused(why)) => return Ok(Some(format!("the scratch's {why}"))),
-            Err(Unzeroed::Failed(why)) => return Err(format!("the scratch's {why}")),
-        }
-        let life = MemoryLife::new();
-        let bytes = CacheBytes {
-            memory: Arc::new(CacheMemory {
-                dma_buf: exported.fd,
-                size: exported.allocation_size,
-                offset: exported.offset,
-                cache: CacheOf::Buffer(buffer.clone_ref()),
-                last: Mutex::new(None),
-            }),
-            identity: life.identity(),
+        let device = self.gatherer.device().clone_ref();
+        let zero = |buffer: &P::Buffer| self.gatherer.zero(buffer, length);
+        let (buffer, bytes, life) = match dma_buf_scratch::<P>(&device, length, zero)? {
+            Ok(made) => made,
+            Err(refused) => return Ok(Some(refused)),
         };
         self.scratch = Some(Scratch {
             pitch,

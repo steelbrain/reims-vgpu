@@ -1,3 +1,5 @@
+use reims_vgpu_vulkan::core::platform::Handle as _;
+use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::testkit::FakePlatform;
 
 use super::*;
@@ -226,7 +228,7 @@ fn a_planes_arguments_are_the_kernels_and_its_grid_covers_its_words() {
 #[test]
 fn a_gatherer_makes_nothing_before_its_first_gather() {
     let platform = FakePlatform::new();
-    let pipeline = Arc::new(GatherPipeline::<FakePlatform>::new(&platform.device()));
+    let pipeline = gather_pipeline::<FakePlatform>(&platform.device());
     let gatherer = Gatherer::new(pipeline);
     assert!(gatherer.queue.is_none() && gatherer.arguments.is_none());
 }
@@ -257,7 +259,7 @@ fn a_command_of_the_pass_the_platform_refuses_gathers_nothing() {
     );
     let good = [target(0, 64, 64, 48), target(0x1000, 128, 128, 48)];
     let planes = gathers(planar(256, 48), (64, 48), &good, 0x3000).expect("the planes");
-    let pipeline = GatherPipeline::<FakePlatform>::new(&platform.device());
+    let pipeline = gather_pipeline::<FakePlatform>(&platform.device());
     let mut gatherer = Gatherer::new(Arc::new(pipeline));
     platform.script().push(DISPATCH, Step::Nil);
     assert_eq!(
@@ -299,7 +301,7 @@ fn failing_rig() -> (
     );
     let good = [target(0, 64, 64, 48), target(0x1000, 128, 128, 48)];
     let planes = gathers(planar(256, 48), (64, 48), &good, 0x3000).expect("the planes");
-    let pipeline = GatherPipeline::<FakePlatform>::new(&platform.device());
+    let pipeline = gather_pipeline::<FakePlatform>(&platform.device());
     let gatherer = Gatherer::new(Arc::new(pipeline));
     (platform, source, destination, planes, gatherer)
 }
@@ -581,7 +583,7 @@ fn on_vulkan_the_kernel_gathers_a_4_4_4_picture_as_the_cpu_interleaves_it() {
     let platform = crate::rt_test_end::platform();
     crate::entry::run(|_| {
         let device = platform.system_default_device().expect("an rt device");
-        let pipeline = Arc::new(GatherPipeline::<RtPlatform>::new(&device));
+        let pipeline = gather_pipeline::<RtPlatform>(&device);
         let mut gatherer = Gatherer::new(pipeline);
         let device = gatherer.device().clone_ref();
         let shared = |length: u64| {
@@ -683,7 +685,7 @@ fn on_vulkan_the_kernel_gathers_an_xyuv_picture_as_the_cpu_splits_it() {
     let platform = crate::rt_test_end::platform();
     crate::entry::run(|_| {
         let device = platform.system_default_device().expect("an rt device");
-        let pipeline = Arc::new(GatherPipeline::<RtPlatform>::new(&device));
+        let pipeline = gather_pipeline::<RtPlatform>(&device);
         let mut gatherer = Gatherer::new(pipeline);
         let device = gatherer.device().clone_ref();
         let shared = |length: u64| {

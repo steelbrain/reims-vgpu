@@ -1,6 +1,8 @@
 use reims_vgpu_video::vaapi::TargetFormat;
+use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
 use reims_vgpu_vulkan::core::testkit::FakePlatform;
 
+use super::super::super::video_pass::ARGUMENTS_APART;
 use super::*;
 
 /// A frame's shape: NV12 or P010, coded at `coded`.
@@ -285,7 +287,7 @@ fn a_command_of_the_pass_the_platform_refuses_declines_the_frame() {
     const DISPATCH: &str = "dispatchThreadgroups:threadsPerThreadgroup:";
     let platform = FakePlatform::new();
     let device = platform.device();
-    let pipeline = Pipeline::<FakePlatform>::new(&device);
+    let pipeline = Pipeline::<FakePlatform>::of(&device, FILL_KERNEL);
     let pipeline = pipeline
         .get()
         .expect("the fake makes the kernel's pipeline");
@@ -359,11 +361,7 @@ fn on_rt_the_kernel_writes_a_frame_as_the_upload_writes_it() {
     let platform = crate::rt_test_end::platform();
     crate::entry::run(|_| {
         let device = platform.system_default_device().expect("an rt device");
-        let pipeline = Pipeline::<RtPlatform> {
-            device: device.clone_ref(),
-            kernel: FILL_KERNEL,
-            made: OnceLock::new(),
-        };
+        let pipeline = Pipeline::<RtPlatform>::of(&device, FILL_KERNEL);
         let pipeline = pipeline.get().expect("the kernel's pipeline");
         let queue = device.new_command_queue().expect("a queue");
         let shared = |length: u64| {
@@ -490,11 +488,7 @@ fn on_rt_a_row_with_no_margin_keeps_the_bytes_past_it_in_its_last_word() {
     let platform = crate::rt_test_end::platform();
     crate::entry::run(|_| {
         let device = platform.system_default_device().expect("an rt device");
-        let pipeline = Pipeline::<RtPlatform> {
-            device: device.clone_ref(),
-            kernel: FILL_KERNEL,
-            made: OnceLock::new(),
-        };
+        let pipeline = Pipeline::<RtPlatform>::of(&device, FILL_KERNEL);
         let pipeline = pipeline.get().expect("the kernel's pipeline");
         let queue = device.new_command_queue().expect("a queue");
         let shared = |length: u64| {

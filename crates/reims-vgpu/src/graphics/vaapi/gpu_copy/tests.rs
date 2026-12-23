@@ -2,8 +2,12 @@ use reims_vgpu_video::core::fourcc::FourCc;
 use reims_vgpu_vulkan::core::platform::ObjId;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::types::NsRange;
+use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::core::testkit::FakePlatform;
 
+use super::super::super::video_pass::ARGUMENTS_APART;
+use super::super::fill::fill_pipeline;
+use super::super::{CacheMemory, CacheOf, STORAGE_PRIVATE};
 use super::*;
 
 /// A plane of `height` rows of `row_bytes`, `bytes_per_row` apart from `offset`, in a buffer of
@@ -1114,7 +1118,7 @@ fn a_picture_copied_by_the_gpu_from_its_scratch_is_the_cpus_copy() {
     };
     let streams = va_streams();
     on_va_api(|device, display, writes, runtime| {
-        let mut copier = ScratchCopier::<RtPlatform>::new(Arc::new(Pipeline::new(device)), runtime);
+        let mut copier = ScratchCopier::<RtPlatform>::new(fill_pipeline(device), runtime);
         let before = counted();
         let (mut pictures, mut declined) = (0usize, Vec::new());
         // By (width, height, sample bytes): pictures, and their least, total and most times.
@@ -1203,7 +1207,7 @@ fn a_picture_copied_by_the_gpu_into_a_lent_surface_is_the_cpus_copy() {
     };
     let streams = va_streams();
     on_va_api(|device, display, writes, runtime| {
-        let mut copier = ScratchCopier::<RtPlatform>::new(Arc::new(Pipeline::new(device)), runtime);
+        let mut copier = ScratchCopier::<RtPlatform>::new(fill_pipeline(device), runtime);
         let before = counted();
         let (mut pictures, mut declined) = (0u64, Vec::new());
         let mut each = |stream: &std::path::Path, id: u64, frame: &Frame| -> bool {
@@ -1304,7 +1308,7 @@ fn a_picture_whose_copy_s_wait_fails_fails_and_a_second_ends_the_session_s_gpu_c
 
     let streams = va_streams();
     on_va_api(|device, display, writes, runtime| {
-        let pipeline = Arc::new(Pipeline::new(device));
+        let pipeline = fill_pipeline(device);
         let mut copier =
             ScratchCopier::<RtPlatform>::new(Arc::clone(&pipeline), Arc::clone(&runtime));
         let before = ended_count();
@@ -1386,7 +1390,7 @@ fn a_picture_whose_copy_ends_in_an_error_fails_and_its_scratch_is_taken_again() 
 
     let streams = va_streams();
     on_va_api(|device, display, writes, runtime| {
-        let mut copier = ScratchCopier::<RtPlatform>::new(Arc::new(Pipeline::new(device)), runtime);
+        let mut copier = ScratchCopier::<RtPlatform>::new(fill_pipeline(device), runtime);
         let held = |copier: &ScratchCopier<RtPlatform>| {
             (
                 copier.scratch.as_ref().map(|s| s.buffer.id()),

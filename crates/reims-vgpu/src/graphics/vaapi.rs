@@ -151,7 +151,7 @@ use reims_vgpu_video::core::backend::{
 };
 #[cfg(unix)]
 use reims_vgpu_video::core::device_memory::{
-    DeviceImports, DmaBufError, MemoryIdentity, SurfaceDmaBuf,
+    DeviceImports, DmaBufError, MemoryIdentity, MemoryLife, SurfaceDmaBuf,
 };
 use reims_vgpu_video::core::device_memory::{DeviceMemory, GuestTarget};
 #[cfg(unix)]
@@ -192,13 +192,15 @@ use super::decode_sizes::DecodeSizes;
 use reims_vgpu_video::paravirt::{Decoded, Encoder, EncoderConfig, LandedBy, Stream};
 
 #[cfg(unix)]
-use super::gather::GatherPipeline;
+use super::gather::{Unzeroed, gather_pipeline};
 #[cfg(unix)]
 use super::video_host::Failed;
 use super::video_host::{
     BackendError, CONVERTED_CODE, DecodeOutput, Extent, HostDecoder, HostEncodeSession,
     HostPicture, HostPlane, HostVideoSession, Landing, OutputPlane, PassedPicture, picture_error,
 };
+#[cfg(unix)]
+use super::video_pass::Pipeline;
 
 mod encode;
 #[cfg(unix)]
@@ -441,7 +443,7 @@ struct VaapiVideo<P: Platform> {
     /// The kernel that writes VideoToolbox's 4:4:4 pictures into their surfaces (`xyuv`), made at
     /// its first use and kept for the device's decoders.
     #[cfg(unix)]
-    gathers: Arc<GatherPipeline<P>>,
+    gathers: Arc<Pipeline<P>>,
 }
 
 impl<P: Platform> VaapiVideo<P> {
@@ -541,7 +543,7 @@ impl<P: Platform> VaapiVideo<P> {
             decoders,
             av1,
             #[cfg(unix)]
-            gathers: Arc::new(GatherPipeline::new(device)),
+            gathers: gather_pipeline(device),
         })
     }
 
@@ -1427,6 +1429,54 @@ impl<P: Platform> CacheTargets<P> {
 struct CacheBytes<P: Platform> {
     memory: Arc<CacheMemory<P>>,
     identity: MemoryIdentity,
+}
+
+/// A new scratch for a picture the driver's video processing writes: a Private buffer of `length`
+/// bytes in a dma-buf on `device`, `zero` having filled it with zeros, its memory as the driver
+/// writes it, and the life of that memory's identity. The inner `Err` says why the platform refused
+/// its zeros, for the next picture's ask to make one again; the outer why none is made.
+#[cfg(unix)]
+#[expect(clippy::type_complexity, reason = "the scratch, and its two refusals")]
+fn dma_buf_scratch<P: Platform>(
+    device: &P::Device,
+    length: u64,
+    zero: impl FnOnce(&P::Buffer) -> Result<(), Unzeroed>,
+) -> Result<Result<(P::Buffer, CacheBytes<P>, MemoryLife), String>, String> {
+    let made = device.new_dma_buf_buffer_of_length_padding_unobserved(
+        OnFault::Return,
+        length,
+        STORAGE_PRIVATE,
+        Some(0),
+    );
+    let buffer = match made {
+        Ok(Some(buffer)) => buffer,
+        Ok(None) => return Err("the device makes no scratch of a dma-buf".to_owned()),
+        Err(raise) => return Err(format!("a scratch of a dma-buf's make: {raise}")),
+    };
+    let exported = buffer.export_dma_buf()?;
+    if exported.offset % TARGET_ALIGNMENT != 0 {
+        return Err(format!(
+            "a scratch at byte {} of its dma-buf, not on {TARGET_ALIGNMENT}",
+            exported.offset
+        ));
+    }
+    match zero(&buffer) {
+        Ok(()) => {}
+        Err(Unzeroed::Refused(why)) => return Ok(Err(format!("the scratch's {why}"))),
+        Err(Unzeroed::Failed(why)) => return Err(format!("the scratch's {why}")),
+    }
+    let life = MemoryLife::new();
+    let bytes = CacheBytes {
+        memory: Arc::new(CacheMemory {
+            dma_buf: exported.fd,
+            size: exported.allocation_size,
+            offset: exported.offset,
+            cache: CacheOf::Buffer(buffer.clone_ref()),
+            last: Mutex::new(None),
+        }),
+        identity: life.identity(),
+    };
+    Ok(Ok((buffer, bytes, life)))
 }
 
 #[cfg(unix)]
