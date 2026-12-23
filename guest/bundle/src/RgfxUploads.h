@@ -2,18 +2,15 @@
  * RgfxUploads: where the bytes an encoder's set*Bytes:length:atIndex: hands in go, so the host
  * reads them as a buffer bound at an offset (the wire carries no inline constant data).
  *
- * A queue holds one RgfxUploadPool: chunks, each a buffer of the device's slabs
- * (RgfxSlabs.hpp), which lie in the Shared pool's blocks or the process's own pages where the
- * device maps them, or, where the pool has no slabs or the slabs, the region's, had none for it,
- * a buffer over a block of the device region (one BUFFER_OVER_HOST_MEMORY on ring 0 when the
- * chunk is made, none after); Shared, or Managed on a GPU of its own memory (below). Where the
- * slabs are the Shared pool's, no chunk is the region's: one the pool has no block for is none,
- * and its command buffer fails as out of memory. The host sees a Shared chunk in place, so the bytes are copied
- * once, into the chunk, and never again. The pages first: the
- * region is mapped uncached in the guest under xnu's PAT, which an AMD host applies, until the
- * x86-64 kext sets the PAT's entry 2 to write-back (RgfxRegion.hpp). A command
- * buffer holds one RgfxUploadArena: it takes chunks from its queue's pool as its encoders need
- * room, packs each call's bytes at the next 64-byte boundary (kUploadAlign says why 64), and
+ * A queue holds one RgfxUploadPool: chunks, each a buffer of the device's slabs (RgfxSlabs.hpp),
+ * which lie in the Shared pool's blocks where the device has one, or, where the pool has no slabs
+ * or the slabs, the region's, had none for it, a buffer over a block of the device region (one
+ * BUFFER_OVER_HOST_MEMORY on ring 0 when the chunk is made, none after); Shared, or Managed on a
+ * GPU of its own memory (below). Where the slabs are the Shared pool's, no chunk is the region's:
+ * one the pool has no block for is none, and its command buffer fails as out of memory. The host
+ * sees a Shared chunk in place, so the bytes are copied once, into the chunk, and never again. A
+ * command buffer holds one RgfxUploadArena: it takes chunks from its queue's pool as its encoders
+ * need room, packs each call's bytes at the next 64-byte boundary (kUploadAlign says why 64), and
  * gives the chunks back to the pool once the host has completed it, so the next command buffer
  * reuses them. A chunk is kUploadChunkSize bytes; a call larger than that takes a chunk of its own
  * size, rounded up to a page.

@@ -680,8 +680,7 @@ bool rgfxKextPagesBlockAt(void *context, const void *address, uint64_t length, u
 }
 
 // The region's chunked pages source (RgfxRegion::setChunkedPagesSource): the kext's chunks and
-// their pages block (kRgfxAccelMethodPagesChunked), false where it makes none, for any reason,
-// and the slab then takes plain pages.
+// their pages block (kRgfxAccelMethodPagesChunked), false where it makes none, for any reason.
 bool rgfxKextPagesChunked(void *context, uint64_t length, uint8_t **bytes, uint64_t *offset,
                           uint64_t *size)
 {
@@ -696,24 +695,6 @@ bool rgfxKextPagesChunked(void *context, uint64_t length, uint8_t **bytes, uint6
 	*offset = out[1];
 	*size = out[2];
 	return true;
-}
-
-// The pages source's memory (RgfxPagesMemory::pages): plain pages, zero-filled, tagged
-// VM_MEMORY_IOACCELERATOR, which the kext's pages block wires.
-int rgfxPlainPages(void *, uint64_t size, uint8_t **bytes)
-{
-	mach_vm_address_t at = 0;
-	const kern_return_t kr = mach_vm_allocate(mach_task_self(), &at, size,
-	                                          VM_FLAGS_ANYWHERE |
-	                                              VM_MAKE_TAG(VM_MEMORY_IOACCELERATOR));
-	if (kr == KERN_SUCCESS)
-		*bytes = reinterpret_cast<uint8_t *>(at);
-	return kr;
-}
-
-void rgfxUnmapPages(void *, uint8_t *bytes, uint64_t size)
-{
-	mach_vm_deallocate(mach_task_self(), reinterpret_cast<mach_vm_address_t>(bytes), size);
 }
 
 // The pool source's memory (RgfxPoolMemory): a block of the Shared pool the kext maps into the
@@ -1179,12 +1160,10 @@ id rgfxTargetDeviceArchitecture()
 	std::atomic<bool> _metalAssertions; // setMetalAssertionsEnabled:'s, read back
 	std::atomic<bool> _maximizeCompilation; // setShouldMaximizeConcurrentCompilation:'s, read back
 	RgfxStateCache *_stateCache; // samplers and depth/stencil states; nil until the handshake
-	// The slabs Shared and Managed buffers lie in, and their sources: the region's, and before
-	// it the Shared pool's where the device has one, else the process's own pages where the host
-	// maps them; null until then.
+	// The slabs Shared and Managed buffers lie in, and their source: the Shared pool's where the
+	// device has one, else the region's; null until then.
 	std::unique_ptr<RgfxRegionSlabSource> _slabSource;
 	std::unique_ptr<RgfxPoolSlabSource> _poolSource;
-	std::unique_ptr<RgfxPagesSlabSource> _pagesSource;
 	std::unique_ptr<RgfxSlabs> _slabs;
 	// Shared events across processes: the sharer's link, and the queue whose completion ring
 	// takes the values other processes give the device's shared events, made at the first port
@@ -1511,11 +1490,7 @@ RGFX_LOG_UNRECOGNIZED
 	_slabSource->setZeroedBlocks((_caps.kextFeatures() & kRgfxKextFeatureZeroedBlocks) != 0);
 	// Every slab is a block of the Shared pool, where the device has one and the kext maps its
 	// blocks: the pool is the slabs' one source, with no region behind it, so a buffer the pool
-	// has no block for is nil (RgfxSlabs.hpp, THE SOURCES). Else the slabs
-	// whose buffers lie in heaps, and large Shared buffers, are the kext's chunks, or the process's
-	// own plain pages, wired into pages blocks the host makes heaps or buffers over, where the
-	// region has a pages block source (above) and the device took HEAP_OVER_PAGES, ahead of the
-	// region's; else the region's.
+	// has no block for is nil (RgfxSlabs.hpp, THE SOURCE); else every slab is the region's.
 	if ((_caps.kextFeatures() & kRgfxKextFeaturePool) != 0 &&
 	    (_caps.features() & RGFX_FEATURE_POOL) != 0) {
 		// Its blocks' heaps lie at the GPU addresses the host gives them, where the device and
@@ -1526,19 +1501,10 @@ RGFX_LOG_UNRECOGNIZED
 		memory.context = connContext;
 		memory.take = addressed ? &rgfxKextPoolTakeAddressed : &rgfxKextPoolTake;
 		memory.give = &rgfxKextPoolGive;
-		// Its cache of slabs is sized by the guest's RAM, as the process's own pages' is.
+		// Its cache of slabs is sized by the guest's RAM.
 		_poolSource = std::make_unique<RgfxPoolSlabSource>(
 		    *_region, *_serializer, memory, [NSProcessInfo processInfo].physicalMemory);
 		_slabs = std::make_unique<RgfxSlabs>(*_poolSource);
-	} else if (_region->hasPagesBlocks() &&
-	           (_caps.features() & RGFX_FEATURE_HEAP_OVER_PAGES) != 0) {
-		RgfxPagesMemory memory;
-		memory.pages = &rgfxPlainPages;
-		memory.unmap = &rgfxUnmapPages;
-		_pagesSource = std::make_unique<RgfxPagesSlabSource>(
-		    *_region, *_serializer, memory, [NSProcessInfo processInfo].physicalMemory);
-		_slabs = std::make_unique<RgfxSlabs>(*_slabSource);
-		_slabs->setFirst(_pagesSource.get());
 	} else {
 		_slabs = std::make_unique<RgfxSlabs>(*_slabSource);
 	}

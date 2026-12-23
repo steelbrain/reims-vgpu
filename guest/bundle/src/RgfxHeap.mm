@@ -198,7 +198,7 @@ MTLSizeAndAlign rgfxHeapTextureSizeAndAlign(RgfxSerializer *serializer,
 	if (size > RgfxPoolSlabSource::kTakeMax)
 		return nil;
 	RgfxSlabSource::Memory memory;
-	if (!pool->take((size + unit - 1) & ~(unit - 1), true, &memory))
+	if (!pool->take((size + unit - 1) & ~(unit - 1), &memory))
 		return nil;
 	const uint32_t options = static_cast<uint32_t>(descriptor.resourceOptions);
 	const int32_t type = static_cast<int32_t>(descriptor.type);

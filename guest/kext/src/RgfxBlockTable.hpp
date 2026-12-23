@@ -30,8 +30,8 @@ constexpr uint32_t kRgfxMaxBlocks = 16384;
 // five apps opened, so the bytes hold a WindowServer started again with a fifth to spare. Its
 // blocks came to 110 to 366 there, and to 1358 with some 70 processes open; the entries hold
 // three times that. Its blocks then held 169.7 MiB, most of it its no-copy buffers' copies and its
-// Managed textures' CPU copies, which lie in its own pages now (the bundle's RgfxSlabs.hpp), as
-// its Managed buffers' do.
+// Managed textures' CPU copies, which lie in the Shared pool now (the bundle's RgfxSlabs.hpp),
+// as its Managed buffers' do.
 constexpr uint64_t kRgfxWindowServerReserveBytes = 160ull << 20;
 constexpr uint32_t kRgfxWindowServerReserveEntries = 4096;
 

@@ -113,7 +113,7 @@ It was built in stages, which the sections are named after:
      host GPU reads in place. The queues' rings, command buffers' bodies and
      libraries' staging chunks lie in the device's region (BAR 2) instead.
      Where the device offers no pool, Shared buffers and heaps lie in the
-     region or in the process's own pages ("The Shared pool").
+     region ("The Shared pool").
    - A Linux host needs Linux 7.2 or later, under any accelerator: before
      7.2 a udmabuf over large pages is malformed, and an AMD GPU's import of
      the guest's RAM is bound to the wrong pages ([qemu.md](../qemu.md),
@@ -170,10 +170,9 @@ It was built in stages, which the sections are named after:
      its loads at 8 to 180 MB/s, against 5.6 to 123 GB/s in its own RAM, and
      uncached loads cost 79-138 ns against 2-4 ns cached. So what a
      process's CPU touches most lies out of the region: its Shared and
-     Managed buffers' slabs and its upload chunks in the pool's blocks, or in
-     the process's own pages where the device offers no pool ("Managed
-     storage"), and its indirect command buffers' slots in the process's own
-     pages (`ICB_SLOTS_IN_PAGES`);
+     Managed buffers' slabs and its upload chunks in the pool's blocks
+     ("Managed storage"), and its indirect command buffers' slots in the
+     process's own pages (`ICB_SLOTS_IN_PAGES`);
      and what the process only writes takes a write-combined part of its
      block, which the kext maps so (a submission ring's data, command
      buffers' bodies and a library's staging chunks; the bundle's
@@ -2177,7 +2176,8 @@ only where no negotiation can carry it.
 - Bit 14 is reserved: a version 3 host once offered it.
 - Bit 15, `HEAP_OVER_PAGES`: the heap is made over the host's mapping of the
   guest's RAM rather than the block's view, so the buffers placed in it cost
-  what those of a heap over host memory do.
+  what those of a heap over host memory do. The kexts do not take it: the slabs
+  come from the Shared pool, or the region.
 - Bit 16, `SUBMIT_ROOM`: the waiting producer looks again one interrupt after
   the host's take, not at a sleep's end. A display's state whose poster may
   not sleep (an arm64 swap's `PRESENT_SURFACE`, posted in the display class's
@@ -2880,19 +2880,18 @@ like any process, and reaches into the reserve only once the rest is full; any
 other process is refused at the reserve's edge, as at the region's end. Of the
 watched rings, the last 64 are WindowServer's alone in the same way, past room
 for one process's 2048 queues beside as many of the others'
-(`RgfxQueueLimits.hpp`). The kext logs the most
-WindowServer's blocks and queues came to, which is what the reserve is sized
-from: on an RTX 5080 host at the display's 3840x2400 mode, WindowServer held
-134 MiB at most, at login, and 118 to 126 MiB in 110 to 366 blocks as five apps
-opened, with 2 queues (measured). With some 70 processes open its blocks came to
-1358 and 169.7 MiB, past the reserve's 160 (measured), most of the bytes its
-no-copy buffers' copies and its Managed textures' CPU copies. Those lie in its own
-pages now, as its Managed buffers' CPU copies and its encoders' upload chunks
-do ("Managed storage"), so what WindowServer keeps in the region is what no page
-of its own can hold: its rings, its command buffers' bodies and its surfaces'
-blocks. The entries hold three times the
-1358 blocks. Four displays of 3840 × 2160 took WindowServer's blocks to
-20360 KiB and 460 blocks at most (measured; "Multiple displays", X5).
+(`RgfxQueueLimits.hpp`). The kext logs the most WindowServer's blocks and queues
+came to, which is what the reserve is sized from: on an RTX 5080 host at the
+display's 3840x2400 mode, WindowServer held 134 MiB at most, at login, and 118
+to 126 MiB in 110 to 366 blocks as five apps opened, with 2 queues (measured).
+With some 70 processes open its blocks came to 1358 and 169.7 MiB, past the
+reserve's 160 (measured), most of the bytes its no-copy buffers' copies and its
+Managed textures' CPU copies. Those lie in the Shared pool now, as its Managed
+buffers' CPU copies and its encoders' upload chunks do ("Managed storage"), so
+what WindowServer keeps in the region is its rings, its command buffers' bodies
+and its surfaces' blocks. The entries hold three times the 1358 blocks. Four
+displays of 3840 × 2160 took WindowServer's blocks to 20360 KiB and 460 blocks
+at most (measured; "Multiple displays", X5).
 
 The kext knows WindowServer's client by two tests at its open: the opening
 process is named `WindowServer`, and it holds the entitlement
@@ -5669,16 +5668,15 @@ A device buffer of either mode takes whole 4 KiB pages of a slab, a region
 block the bundle holds, so its create and its free call neither the kext nor
 the host's import, and the kext's block table holds one entry per slab:
 - A Shared slab is one Placement `HEAP_OVER_HOST_MEMORY` of the buffers'
-  options, hazard tracking resolved, and each buffer a `BUFFER_AT_OFFSET`
-  there, at the heap's GPU address plus its offset. A Managed buffer lies in
-  the Shared class of its cache and hazard tracking modes: its CPU copy is a
-  Shared buffer of that class, made as any (a `BUFFER_AT_OFFSET`, or the
-  `BUFFER_OVER_PAGES` of a larger slab of the process's own pages, below), and
-  the buffer a `MANAGED_BUFFER_CREATE` over it at an address of its own
+  options, hazard tracking resolved, and each buffer a `BUFFER_AT_OFFSET` there,
+  at the heap's GPU address plus its offset. A Managed buffer lies in the Shared
+  class of its cache and hazard tracking modes: its CPU copy is a Shared buffer
+  of that class, made as any (a `BUFFER_AT_OFFSET`), and the buffer a
+  `MANAGED_BUFFER_CREATE` over it at an address of its own
   (`MANAGED_BUFFER_SLABS`, which every host offers), so a Managed buffer of any
   size lies where a Shared one of its size does, on every host; its range goes
-  back once the copy's destroy follows the buffer's. The buffer's
-  `heap` is nil: the slab is no object of the app's.
+  back once the copy's destroy follows the buffer's. The buffer's `heap` is nil:
+  the slab is no object of the app's.
 - `allocatedSize` is the pages taken, 4096 for a 256-byte buffer, and contents
   and GPU addresses start a page, as both x86-64 Macs' GPUs answer (AMD 5300M,
   Intel 630, measured with `tools/shmem`). Every new buffer reads zeros: a
@@ -5699,42 +5697,20 @@ the host's import, and the kext's block table holds one entry per slab:
   for a `BLOCK_RELEASE`.
 - Where the device has a Shared pool and the kext maps its blocks (`POOL`,
   the kext's `Pool`; "The Shared pool", below), the pool is every slab's one
-  source, in place of the region and of the process's own pages below: each slab is one block of the pool,
-  made one Shared Placement `HEAP_OVER_POOL`, its buffers placed in it as in
-  a region slab's heap. A class's slabs grow to 16 MiB and hold buffers of up
-  to 4 MiB, as chunked slabs do, and a larger buffer takes a block of its own
-  of its length rounded up to 64 KiB, with its heap, up to 4 GiB. The pool's
-  slabs are kept once empty as the region's are: two empty slabs a class, and
-  large buffers' own slabs cached up to a sixteenth of the guest's RAM, each
-  for 2 s at most; a slab let go goes with its heap's destroy and then its
-  block's give. No slab
-  falls back to the region: where the kext refuses a take (the pool full, or
-  no GPU address left) for the slab and for slabs half as large down to the
-  buffer's size, the buffer is nil, as Metal's `newBufferWithLength:` is
-  where memory runs out, and so is one past 4 GiB.
-- Where the host maps a process's own pages (`PAGES_BUFFERS`, and the kext's
-  `PagesBlock`) and makes heaps over them (`HEAP_OVER_PAGES`), a heaped slab
-  of 2 MiB is the process's own memory instead: the kext's chunks where it
-  gives them (`PagesChunked`, below), else 2 MiB of plain pages
-  (`mach_vm_allocate`, tagged `VM_MEMORY_IOACCELERATOR`), which the take asks
-  for, wired into a pages block and made one `HEAP_OVER_PAGES`, its buffers
-  placed in it as in a region slab's heap. The host makes the heap over the
-  block's view, which it makes off ring 0 as a `BUFFER_OVER_PAGES`'s, or over
-  the run where the guest's RAM is mapped where the block is one run. Where
-  the kext gives chunks, a class's slabs grow past 2 MiB, doubling, to 16 MiB,
-  each one heap, and a buffer of up to 4 MiB lies in them, where past 1 MiB it
-  would take a slab of its own: the host maps one view a slab and imports it
-  once, and a device that lists every import in every submission (RADV, and
-  ANV on i915) lists one a slab, whatever the buffers in it. Such a slab is
-  256 chunks at most, which one dma-buf holds at udmabuf's stock limits; a
-  class's slab past 2 MiB is never plain pages. A larger
-  dedicated Shared slab is plain pages too, with no heap: its one buffer is a
-  `BUFFER_OVER_PAGES` over the block's view, or a Managed buffer's CPU copy. A
-  slab where the kernel gives no pages or the kext gives no pages block is the
-  region's. Why the process's own pages: in the region the guest's stores
-  ran at 13 MB/s (Decided 5, "The guest maps host memory only"). A queue's
-  upload chunks, the bytes `set*Bytes:` hands in, are buffers of the slabs
-  too: Shared where the device answers `hasUnifiedMemory` YES, so the GPU
+  source, in place of the region: each slab is one block of the pool, made one
+  Shared Placement `HEAP_OVER_POOL`, its buffers placed in it as in a region
+  slab's heap. A class's slabs grow to 16 MiB and hold buffers of up to 4 MiB,
+  and a larger buffer takes a block of its own of its length rounded up to 64
+  KiB, with its heap, up to 4 GiB. The pool's slabs are kept once empty as the
+  region's are: two empty slabs a class, and large buffers' own slabs cached up
+  to a sixteenth of the guest's RAM, each for 2 s at most; a slab let go goes
+  with its heap's destroy and then its block's give. No slab falls back to the
+  region: where the kext refuses a take (the pool full, or no GPU address left)
+  for the slab and for slabs half as large down to the buffer's size, the buffer
+  is nil, as Metal's `newBufferWithLength:` is where memory runs out, and so is
+  one past 4 GiB.
+- A queue's upload chunks, the bytes `set*Bytes:` hands in, are buffers of the
+  slabs too: Shared where the device answers `hasUnifiedMemory` YES, so the GPU
   reads them in place, and Managed where it answers NO, each commit naming
   each chunk's written bytes in the buffer's own stream (`UPLOADS_WRITTEN`,
   bit 53), or, on a host without the bit, in a `BUFFER_DID_MODIFY_RANGE` of
@@ -5743,59 +5719,12 @@ the host's import, and the kext's block table holds one entry per slab:
   into its own memory on the AMD 5300M (`guest/bundle/src/RgfxUploads.h`). Where
   a buffer's chunks hold 512 KiB or more, the host starts that copy as the
   buffer begins, in a command buffer of its own ahead of the walk
-  (`decode/early_copy.rs`). A slab let go
-  destroys its heap, releases its pages block (the
-  kext answers once the host let go of it, and unwires the pages), then
-  deallocates its pages.
-- The kext's chunks first (selector 12, `PagesChunked`, where the kext's word
-  holds `PagesChunked`): the kext takes the slab's bytes in physically
-  contiguous chunks of 64 KiB, each at a multiple of 64 KiB of guest RAM
-  (the physical mask `0x0000FFFFFFFF0000`), zero-filled, maps them into the
-  process in order and makes the pages block of their runs, so a 2 MiB slab is
-  32 runs of guest RAM at most, where plain pages are up to 512. Each run
-  starts and ends at a multiple of 64 KiB. On RADV the host binds a buffer
-  over a slab of several runs as a piece of one dma-buf of the runs of the
-  host's view of those pages, which the view's other buffers share, one import
-  on every submission's list: bound as pieces of the guest RAM's import in a
-  sparse buffer, it cost a GPU page-table update of each piece at its bind and
-  again at its release (`crates/reims-vgpu-vulkan/src/os/linux/dma_buf.rs`,
-  "Several pieces" and "Views"). The host maps each
-  run of a view apart, against a budget of mappings per process
-  (`vm.max_map_count` on Linux, 65530 by default): on NVIDIA, views of
-  scattered pages, slabs' among them, used it up, and the buffers made after
-  were copies (docs/qemu.md). The memory is the block's: the slab's release takes it, the
-  kext unmapping it from the process and freeing the chunks once the host has
-  let go of the block, and the process unmaps nothing. A 64 KiB run is one the
-  kernel finds at once however long the guest has run: on the guest and host
-  the superpages below were measured on, 4,096 chunks in a row each took
-  0.033 ms, and 0.036 ms once 978 MiB of 4 KiB pages had been taken, the
-  slowest 0.74 ms, none refused (chunks then at any multiple of 4 KiB). A slab
-  the kext gives no chunks for is plain pages.
-- Plain pages, never superpages (`VM_FLAGS_SUPERPAGE_SIZE_2MB`, 2 MiB of RAM in
-  one run): superpages run out, and asking for one stalls the process, on
-  whatever thread asks. Measured on an x86-64 macOS 26.7.2 guest of 8 GiB on
-  the Radeon 780M host, a process got 19 at boot with 2.5 GiB free, then
-  `KERN_NO_SPACE`, and none three minutes later; each refused ask spent 140 to
-  190 ms in the kernel's search for a contiguous 2 MiB (`vm_map_enter`'s
-  superpage path, in `cpm_allocate`, which sleeps as it goes and moves pages to
-  make a run), sampled with spindump. The search runs with the process's map
-  held: in the public xnu-12377.101.15 source, `vm_map_enter` holds the map's
-  interlock and the new entry locked exclusive across it, and a walk of the
-  map past that entry (`vm_map_region`) waits for it. Sampled with tailspin on
-  that guest: asked on the thread that takes the slab, WindowServer's main
-  thread, making a texture over a layer's image as a window moved, was in
-  `cpm_allocate` in two samples 100 ms apart, and Safari's page drew no frame
-  for 151 ms; asked ahead on the slabs' background thread instead, the main
-  thread, making such a texture as a window was resized, waited in
-  `mach_vm_region` behind it, and the page drew no frame for 179 ms. Plain
-  pages are what every slab took once superpages ran out, minutes after a
-  boot.
-- Where no source has memory for a new slab, the process's own empty and
-  cached slabs go first, then smaller slabs of the same source (the region's,
-  or the pool's) are tried down to the buffer's size; nil only past that. Any other block of the process's the
-  kext has no room for (a texture's CPU copy, a heap, an upload chunk, an
-  IOSurface's block) is asked again once those slabs went
-  (`RgfxRegion::setReclaim`).
+  (`decode/early_copy.rs`).
+- Where the source has no memory for a new slab, the process's own empty and
+  cached slabs go first, then smaller slabs are tried down to the buffer's size;
+  nil only past that. Any other block of the process's the kext has no room for
+  (a texture's CPU copy, a heap, an upload chunk, an IOSurface's block) is asked
+  again once those slabs went (`RgfxRegion::setReclaim`).
 
 The host makes an `Automatic` heap a `Placement` heap: the guest places what
 the heap makes itself, as Metal's Automatic heap places it (lowest free offset
@@ -6045,9 +5974,8 @@ its pages; read-only memory where the kext makes no block of it; a Managed
 buffer's where the device makes no Managed buffer over a Shared one; or memory
 the kext or host makes no pages block of) the buffer lies
 over a range of a slab of its own options, as a device buffer of them does
-("Shared and Managed buffers lie in slabs"): the process's own pages where
-the device takes them, so no app-sized copy lies in the region. `contents`
-stays the app's pointer. The range syncs with the memory as the IOSurface copies do
+("Shared and Managed buffers lie in slabs"). `contents` stays the app's pointer.
+The range syncs with the memory as the IOSurface copies do
 (Decided 14): from the memory before the commit of each command buffer that uses
 the buffer, and back to it as one that may write it completes, before its
 completion is reported. Each side's bytes that moved since the two last agreed go
@@ -6221,13 +6149,12 @@ device took the feature.
   a block at the view's address plus the buffer's offset in the view (its
   pointer's offset in its first page). It picks no address in the context's
   range for it and gives none back at its destroy. A no-copy buffer over the
-  same bytes as a live one joins its block, and so lies at the same address.
-  A Managed no-copy buffer's CPU copy, the Shared buffer over the pages, lies
-  there; the Managed buffer's own address is its GPU copy's, as before, or
-  its CPU copy's where the guest took `MANAGED_AT_COPY`. Where
-  the address is 0, the bundle picks one in the context's range, as a guest
-  that did not take the bit does. Slabs over the process's own pages keep
-  their picks.
+  same bytes as a live one joins its block, and so lies at the same address. A
+  Managed no-copy buffer's CPU copy, the Shared buffer over the pages, lies
+  there; the Managed buffer's own address is its GPU copy's, as before, or its
+  CPU copy's where the guest took `MANAGED_AT_COPY`. Where the address is 0, the
+  bundle picks one in the context's range, as a guest that did not take the bit
+  does.
 - **Its address.** On metal2vulkan-runtime's device the address is the Vulkan
   device address of the import of the block's pages. A block of memory the
   process maps read-only is given its import's address as any block is, and
@@ -6363,13 +6290,11 @@ features.
 **A buffer's escaped identity.** The host reads a no-copy buffer's bytes in
 place: one over bytes in a block of the process's (`BUFFER_OVER_HOST_MEMORY`),
 or over pages the process maps, writable or read-only (`BUFFER_OVER_PAGES`),
-Managed neither. A slab's buffer made by the same messages with an address of
-its own (a Shared buffer past 2 MiB over a slab of the process's own pages, a
-device buffer or a no-copy buffer's shadow) is one too, since the host cannot
-tell it apart; one placed in a slab's heap (`BUFFER_AT_OFFSET`) is not. Where
-the device took `BUFFER_ESCAPED`, the bundle posts `RGFX_CMD_BUFFER_ESCAPED`
-(the buffer's id and the act) the first time in the buffer's life that its
-identity leaves the guest's Metal with no message naming the buffer:
+Managed neither. A slab's buffer, placed in the slab's heap
+(`BUFFER_AT_OFFSET`), is none. Where the device took `BUFFER_ESCAPED`, the
+bundle posts `RGFX_CMD_BUFFER_ESCAPED` (the buffer's id and the act) the first
+time in the buffer's life that its identity leaves the guest's Metal with no
+message naming the buffer:
 - the app reads its `gpuAddress`;
 - an argument encoder's `setBuffer:` or `setBuffers:` writes it, or
   `setTexture:` or `setTextures:` writes a texture over it;
@@ -6450,9 +6375,7 @@ memory of its process's, which the guest maps: a buffer's a Shared buffer of
 the slabs where the device takes `RGFX_FEATURE_MANAGED_BUFFER_SLABS`, else a
 range of a slab ("Shared and Managed buffers lie in slabs") or a region block;
 a texture's a Shared buffer of the slabs where the device takes
-`RGFX_FEATURE_MANAGED_TEXTURE_SLABS`, else a region block. The slabs are the
-process's own pages where the device takes them, so no app-sized copy
-lies in the region.
+`RGFX_FEATURE_MANAGED_TEXTURE_SLABS`, else a region block.
 - **A buffer**, on any host: a no-copy Managed buffer over its CPU copy's bytes
   at the guest's address, whose copies the platform keeps as Metal does. Where
   the GPU shares the CPU's memory that is one copy. Otherwise the Vulkan
@@ -8671,7 +8594,7 @@ Map 1:
 | 9 | `SurfaceRetire` | | a queue's writes up to a seqno retire |
 | 10 | `Export`, on a shared event's port ('RGSE') | 1 << 6 `SharedEvents` | names the caller's shared event for other processes ("Shared events across processes") |
 | 11 | `Import`, on a shared event's port ('RGSE') | 1 << 6 `SharedEvents` | makes the caller's new shared event of the one the port names |
-| 12 | `PagesChunked` | 1 << 8 `PagesChunked` | a block of the runs of 64 KiB chunks of the kext's own, mapped into the process, for its slabs |
+| 12 | `PagesChunked` | 1 << 8 `PagesChunked` | a block of the runs of 64 KiB chunks of the kext's own, mapped into the process, for its indirect command buffers' slots |
 | 13 | `SurfaceSeeds` | 1 << 10 `SurfaceSeeds` | an IOSurface's lock and unlock seeds, for a copy synced while a CPU held the surface locked for writing |
 | 15 | `CpuPats` | 1 << 13 `CpuPats` | every online CPU's PAT, read on each CPU, for an administrator's process: the check that entry 2 is write-back everywhere ("The BAR is one host memory region"; the guest's `guest/bundle/tools/pat_probe.c`); x86-64 only |
 | 16 | `PoolTake` | 1 << 15 `Pool`, 1 << 16 `PoolAddresses` (its fourth output, the block's GPU address, 0 for none) | a block of the Shared pool for the process's context, mapped into the process write-back once the host answers its `POOL_TAKE`, however long that takes ("The Shared pool"); three outputs, or four with its GPU address; `kIOReturnUnsupported` where the device offers no pool |

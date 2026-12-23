@@ -518,7 +518,7 @@ public:
 	/// MTLHeapType. A GPU address of `size_bytes` aligned to `align` is picked, in a Private
 	/// block where the process takes them, there at a multiple of kHeapAddressAlign too from
 	/// the block's first byte (RgfxIdSpace::allocPrivateAddress, blockAlign). This and the
-	/// three creates after it post nothing, and answer an obj_id and a gpu_address of 0, where
+	/// two creates after it post nothing, and answer an obj_id and a gpu_address of 0, where
 	/// the context's range has no room left for the address.
 	RgfxCreated createHeap(uint64_t size_bytes, uint32_t options, int32_t heap_type,
 	                       uint64_t align = kDefaultAddressAlign);
@@ -527,13 +527,6 @@ public:
 	RgfxCreated createHeapOverHostMemory(uint64_t size_bytes, uint32_t options, int32_t heap_type,
 	                                     uint64_t region_offset,
 	                                     uint64_t align = kDefaultAddressAlign);
-
-	/// A Shared heap over the guest RAM of the pages block of `block_size` bytes at
-	/// `block_offset`, whose pages are one run (HEAP_OVER_PAGES, where the device took
-	/// RGFX_FEATURE_HEAP_OVER_PAGES).
-	RgfxCreated createHeapOverPages(uint64_t size_bytes, uint32_t options, int32_t heap_type,
-	                                uint64_t block_offset, uint64_t block_size,
-	                                uint64_t align = kDefaultAddressAlign);
 
 	/// A Shared heap over `size_bytes` of the Shared pool's block the process holds at
 	/// `pool_offset` (HEAP_OVER_POOL, where the device took RGFX_FEATURE_POOL).

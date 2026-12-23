@@ -66,7 +66,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// (heapOverHostMemoryWithDescriptor:), its buffers' contents there, as the M3 Max under macOS
 /// 27.0.1 makes one, with buffers whose contents the CPU reaches and a texture (oracle_bundle Apple
 /// heap.shared, 11-13); nil where the region has no room. Where the device has the Shared pool
-/// (`pool`, the slabs' one source: RgfxSlabs.hpp, THE SOURCES), the Shared heap is a block of the
+/// (`pool`, the slabs' one source: RgfxSlabs.hpp, THE SOURCE), the Shared heap is a block of the
 /// pool instead, made one HEAP_OVER_POOL at the block's GPU address where the host gave one, else
 /// at the process's pick, and nil where the pool has no block for it: none is the region's.
 ///

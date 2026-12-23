@@ -139,7 +139,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// until the wire handshake maps the region.
 - (nullable RgfxSlabs *)slabs;
 
-/// The Shared pool's source, where it is the slabs' one source (RgfxSlabs.hpp, THE SOURCES): what
+/// The Shared pool's source, where it is the slabs' one source (RgfxSlabs.hpp, THE SOURCE): what
 /// a Shared heap's block comes from too (RgfxHeap). Null where the device has no pool.
 - (nullable RgfxPoolSlabSource *)rgfxPool;
 

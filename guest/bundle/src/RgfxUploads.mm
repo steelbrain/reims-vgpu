@@ -53,7 +53,7 @@ bool RgfxUploadPool::take(uint64_t size, RgfxUploadChunk *chunk)
 	                         RgfxRegion::kDefaultBlockAlign);
 	const MTLResourceOptions options =
 	    m_managed ? MTLResourceStorageModeManaged : MTLResourceStorageModeShared;
-	// A buffer of the slabs, in the process's own pages where the device maps them.
+	// A buffer of the slabs.
 	if (m_slabs != nullptr) {
 		RgfxBuffer *buffer = [RgfxBuffer bufferForDeviceWithLength:static_cast<NSUInteger>(bytes)
 		                                                   options:options
@@ -76,7 +76,7 @@ bool RgfxUploadPool::take(uint64_t size, RgfxUploadChunk *chunk)
 		}
 	}
 	// Where the slabs are the Shared pool's, a chunk is the pool's or none: the region is behind
-	// none of the process's buffers (RgfxSlabs.hpp, THE SOURCES), and the command buffer fails as
+	// none of the process's buffers (RgfxSlabs.hpp, THE SOURCE), and the command buffer fails as
 	// Metal's does where its memory runs out.
 	if (m_region == nullptr || (m_slabs != nullptr && !m_slabs->inRegion())) {
 		return false;

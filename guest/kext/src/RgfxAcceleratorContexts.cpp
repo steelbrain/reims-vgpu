@@ -2070,7 +2070,7 @@ void noteFallbackCopy(bool made, UInt64 length, UInt64 size)
 }
 
 // A chunked pages block refused for `why`, with `made` of `count` chunks taken: logged the first
-// time, the process then taking plain pages. Answers kIOReturnNoMemory.
+// time, the process then taking a block of the region. Answers kIOReturnNoMemory.
 IOReturn refuseChunks(const char *why, UInt32 made, UInt32 count)
 {
 	static char logged;
@@ -2078,7 +2078,7 @@ IOReturn refuseChunks(const char *why, UInt32 made, UInt32 count)
 		char name[32] = {};
 		proc_name(proc_selfpid(), name, sizeof(name));
 		IOLog("RgfxAccelerator: %s[%d] gets no chunked pages block of %u chunks (%u made): %s; "
-		      "it takes plain pages (the first refusal)\n",
+		      "it takes a block of the region (the first refusal)\n",
 		      name, proc_selfpid(), count, made, why);
 	}
 	return kIOReturnNoMemory;

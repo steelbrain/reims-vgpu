@@ -1441,7 +1441,6 @@ void test_creates_with_no_address_post_nothing()
 	RgfxCreated mp = ser.createManagedBuffer(1, past, 0x10, 0);
 	RgfxCreated mwraps = ser.createManagedBuffer(1, UINT64_MAX - 0x100, 0x10, 0,
 	                                             RgfxSerializer::kDefaultAddressAlign, 0x123);
-	RgfxCreated hp = ser.createHeapOverPages(past, 0, 1, 0x60000, 0x4000);
 	RgfxTextureDescriptor desc = {};
 	desc.pixel_format = 80;
 	desc.texture_type = 2;
@@ -1449,7 +1448,7 @@ void test_creates_with_no_address_post_nothing()
 	desc.mipmap_level_count = desc.array_length = desc.sample_count = 1;
 	RgfxCreated t = ser.createTexture(desc, RGFX_OBJ_NONE, 0, 256, past);
 	RgfxCreated tm = ser.createManagedTexture(desc, 9, 4, 1, 1, 0, 256, past);
-	for (const RgfxCreated &c : {h, hh, b, bh, bp, wraps, mp, mwraps, hp, t, tm})
+	for (const RgfxCreated &c : {h, hh, b, bh, bp, wraps, mp, mwraps, t, tm})
 		CHECK(!c.posted && c.obj_id == 0 && c.gpu_address == 0 && c.resource_id == 0);
 	RgfxMsgHeader header = {};
 	std::vector<uint8_t> bytes;
@@ -1594,17 +1593,6 @@ void test_lifecycle_messages()
 		CHECK(zm.create.obj_id == z.obj_id && zm.create.length == 0x1000);
 		CHECK(zm.zero.zero_from == zero[1]);
 	}
-
-	// A slab's heap over a pages block's guest RAM, at an address of its size.
-	RgfxCreated slab = ser.createHeapOverPages(0x200000, 0x200, 1, 0x60000, 0x4000);
-	CHECK(slab.posted && slab.gpu_address % RgfxIdSpace::kAddressGranule == 0);
-	auto slabm = expectMessage<RgfxHeapOverPages>(ring, RGFX_CMD_HEAP_OVER_PAGES);
-	CHECK(slabm.obj_id == slab.obj_id && slabm.gpu_address == slab.gpu_address);
-	CHECK(slabm.block_offset == 0x60000 && slabm.block_size == 0x4000 && slabm.options == 0x200);
-	CHECK(slabm.size_bytes == 0x200000 && slabm.heap_type == 1);
-	RgfxCreated after = ser.createBuffer(0x1000, 0);
-	CHECK(after.gpu_address >= slab.gpu_address + RgfxIdSpace::addressSpan(0x200000));
-	(void)expectMessage<RgfxBufferCreate>(ring, RGFX_CMD_BUFFER_CREATE);
 
 	RgfxCreated bo = ser.createBufferAtOffset(h.obj_id, 0x100, 0x200, 0);
 	CHECK(bo.posted && bo.gpu_address == 0); // derived host-side from the heap

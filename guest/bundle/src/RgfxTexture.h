@@ -162,8 +162,7 @@ const RgfxTextureShareLink *_Nullable rgfxOfferedTextureShare(uint64_t kextFeatu
 #ifdef __cplusplus
 /// Creates a Managed texture of shape `descriptor` whose CPU copy is a Shared buffer of `slabs`
 /// where given (the device took RGFX_FEATURE_MANAGED_TEXTURE_SLABS), as a device buffer of its
-/// size takes (RgfxSlabs.hpp: the process's own pages where the device takes them), else over a
-/// block of `region`, in the layout RgfxManagedLayout.hpp gives, which the guest maps:
+/// size takes (RgfxSlabs.hpp), else over a block of `region`, in the layout RgfxManagedLayout.hpp gives, which the guest maps:
 /// `replaceRegion:` writes it and tells the host the region (RGFX_CMD_TEXTURE_REPLACE_REGION),
 /// `getBytes:` reads it, and a blit encoder's synchronize has the host copy the GPU's copy into
 /// it (docs/graphics-kext/design.md, Decided 4). Serialises the copy's Shared buffer and an

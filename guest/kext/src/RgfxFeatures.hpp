@@ -33,9 +33,6 @@
 //    RGFX_QUEUE_UNSHARED (rgfxQueueFlagsSent), so that the host gives it a GPU queue no other
 //    process's queue shares (design.md, "WindowServer's queues are unshared"), which needs nothing
 //    of the bundle;
-//  - HEAP_OVER_PAGES (bit 15): the bundle makes its slabs' heaps over pages blocks of its own pages
-//    (HEAP_OVER_PAGES, which Submit checks names a block of the process's, as it does
-//    BUFFER_OVER_PAGES);
 //  - SUBMIT_ROOM (bit 16): a post that finds a submission ring full sets the ring's
 //    producer_waiting and waits for the host's SUBMIT_ROOM record: the framebuffer's on ring 0,
 //    the bundle's on its queues' rings.
@@ -55,10 +52,9 @@
 //    the reading whose round trip bounds the two clocks' offset closest (RgfxVblankClock.hpp),
 //    which needs nothing of the bundle;
 //  - MANAGED_TEXTURE_SLABS (bit 21): the bundle lays its Managed textures' CPU copies in its
-//    buffers' slabs, its own pages among them, and names a slab's buffer as each copy, which needs
-//    nothing of the kext;
+//    buffers' slabs, and names a slab's buffer as each copy, which needs nothing of the kext;
 //  - MANAGED_BUFFER_SLABS (bit 22): the bundle lays its Managed buffers' CPU copies in its Shared
-//    buffers' slabs, its own pages among them, and names a slab's buffer as each copy
+//    buffers' slabs, and names a slab's buffer as each copy
 //    (MANAGED_BUFFER_CREATE, which Submit posts as it posts MANAGED_TEXTURE_CREATE), which needs
 //    nothing more of the kext;
 //  - SMALL_ID_CHUNKS (bit 23): the kext grants the texture resource ids in chunks of
@@ -97,11 +93,10 @@
 //    which the bundle writes itself, so it needs nothing of the kext;
 //  - PAGES_16K (bit 34), the arm64e kext alone (RGFX_GUEST_ARM64): its runs of guest RAM are whole
 //    16 KiB pages, as its kernel's pages are. A host whose page is 16 KiB shows its features over
-//    guest RAM (SURFACE_PAGES, PAGES_BUFFERS, HEAP_OVER_PAGES and those that go with them) only
-//    once the guest took it (design.md, "Negotiated features"), so the framebuffer first writes
-//    DRIVER_FEATURES_HI with it where offered (rgfxDriverFeaturesFirst), reads the offer again,
-//    and then writes both halves from that offer. The x86-64 kext never takes it, and reads the
-//    offer once, as before the bit;
+//    guest RAM (SURFACE_PAGES, PAGES_BUFFERS and those that go with them) only once the guest took
+//    it (design.md, "Negotiated features"), so the framebuffer first writes DRIVER_FEATURES_HI with
+//    it where offered (rgfxDriverFeaturesFirst), reads the offer again, and then writes both halves
+//    from that offer. The x86-64 kext never takes it, and reads the offer once, as before the bit;
 //  - DISPLAY_SCALE (bit 35): the device's DISPLAYS answer carries, after each display's record,
 //    the scale of the host screen that shows it (RgfxDisplayScale), which the framebuffer gives
 //    the OS as the display's density (RgfxDisplayIdentity.hpp: the x86-64 framebuffer's EDID and
@@ -254,8 +249,7 @@ constexpr uint64_t kRgfxCarriedFeatures =
     RGFX_FEATURE_QUIET_SCHEDULED |
     RGFX_FEATURE_QUEUE_BARRIER | RGFX_FEATURE_PAGES_BUFFERS | RGFX_FEATURE_SURFACE_ORDER |
     RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS | RGFX_FEATURE_UNSHARED_QUEUES |
-    RGFX_FEATURE_HEAP_OVER_PAGES | RGFX_FEATURE_SUBMIT_ROOM |
-    RGFX_FEATURE_ICB_SLOTS | RGFX_FEATURE_COMMIT_ORDER | RGFX_FEATURE_SURFACE_DEFERRED |
+    RGFX_FEATURE_SUBMIT_ROOM | RGFX_FEATURE_ICB_SLOTS | RGFX_FEATURE_COMMIT_ORDER | RGFX_FEATURE_SURFACE_DEFERRED |
     RGFX_FEATURE_HOST_TIME | RGFX_FEATURE_MANAGED_TEXTURE_SLABS |
     RGFX_FEATURE_MANAGED_BUFFER_SLABS | RGFX_FEATURE_SMALL_ID_CHUNKS | RGFX_FEATURE_DISPLAY_COLOR |
     RGFX_FEATURE_MESH_PIPELINES | RGFX_FEATURE_SHARED_EVENT_NAMES | RGFX_FEATURE_OPENCL_MODE |

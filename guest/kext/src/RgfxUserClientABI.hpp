@@ -137,14 +137,14 @@ enum {
 	// in the process, the block's region offset and its size. The kext takes the length in
 	// physically contiguous chunks of kRgfxPagesChunk bytes each, each at a multiple of its bytes
 	// in guest RAM, zero-filled, maps them into the process in order, read and write, and makes the
-	// block of their runs as PagesBlock makes one of the process's pages: so a 2 MiB slab is a few
-	// runs of the guest's RAM where the process's own pages are hundreds. The memory is the
-	// block's: the process never unmaps it, and kRgfxAccelMethodFree of the block takes it with the
-	// block, unmapped from the process and freed once the device has answered the block's release,
-	// or the client's close.
+	// block of their runs as PagesBlock makes one of the process's pages, for an indirect command
+	// buffer's slots: 2 MiB are 32 runs of the guest's RAM at most, where the process's own pages
+	// may be 512. The memory is the block's: the process never unmaps it, and kRgfxAccelMethodFree
+	// of the block takes it with the block, unmapped from the process and freed once the device has
+	// answered the block's release, or the client's close.
 	// kIOReturnUnsupported as for PagesBlock; kIOReturnBadArgument for a length of no chunks, not a
 	// multiple of one, or past kRgfxPagesChunkedMaxBytes; kIOReturnNoMemory where the kernel has
-	// not that many chunks to give, which the process then takes plain pages for.
+	// not that many chunks to give, for which the process then takes a block of the region.
 	kRgfxAccelMethodPagesChunked = 12,
 	// The two seeds of an IOSurface the client's process holds (kRgfxKextFeatureSurfaceSeeds): in
 	// its IOSurfaceID; out its lock seed (IOSurfaceGetSeed's) and its unlock seed. IOSurface moves

@@ -207,8 +207,8 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
 		return nil;
 	}
 	// A Managed texture's CPU copy is a Shared buffer of the slabs where the host reads a copy
-	// wherever its buffer lies (RGFX_FEATURE_MANAGED_TEXTURE_SLABS), so the copies take the
-	// process's own pages and not the region every process shares; else a region block
+	// wherever its buffer lies (RGFX_FEATURE_MANAGED_TEXTURE_SLABS), so the copies lie in the
+	// Shared pool where the device has one, not the region every process shares; else a region block
 	// (textureWithManagedDescriptor:, which makes none without its copy where one holds it).
 	if (descriptor != nil && descriptor.storageMode == MTLStorageModeManaged &&
 	    [self region] != nullptr && [self serializer] != nullptr) {

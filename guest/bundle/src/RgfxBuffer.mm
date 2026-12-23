@@ -214,11 +214,8 @@ bool rgfxTexelsPastAllocation(uint64_t length, uint64_t offset, uint64_t bytesPe
 // Marks `buffer`, a no-copy buffer the escape note covers, as owing its note (RgfxEscapes), where
 // the device takes notes (RGFX_FEATURE_BUFFER_ESCAPED): one over the app's own pages
 // (BUFFER_OVER_PAGES), writable or of bit 24, and one over bytes already in a block of the
-// process's (BUFFER_OVER_HOST_MEMORY), Managed neither. A slab's buffer made the same way, with
-// an address of its own (RgfxSlabSource::Made's ownsAddress: a Shared one past 2 MiB over a slab
-// of the process's own pages, a device buffer or a no-copy one's shadow), is one too, as the host
-// takes every such message alike; one placed in a slab's heap (BUFFER_AT_OFFSET) is not. Before
-// any other thread sees the buffer.
+// process's (BUFFER_OVER_HOST_MEMORY), Managed neither. A slab's buffer, placed in the slab's heap
+// (BUFFER_AT_OFFSET), is none. Before any other thread sees the buffer.
 void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options, RgfxSerializer *serializer)
 {
 	if (buffer != nil &&
@@ -436,8 +433,6 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options, RgfxSeri
 	if (buffer != nil) {
 		buffer->_ownsAddress = made.ownsAddress;
 		buffer->_allocatedSize = range.size;
-		if (made.ownsAddress)
-			rgfxOwesEscapeNote(buffer, options, serializer);
 	}
 	return buffer;
 }
@@ -528,8 +523,7 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options, RgfxSeri
 			return inPlace;
 	}
 	// The GPU's copy is a range of a slab, as a device buffer of these options takes
-	// (RgfxSlabs.hpp): the process's own pages where the device takes them, so the region holds
-	// no app-sized copy. The shadow writes all of it from the memory, so only a null pointer's is
+	// (RgfxSlabs.hpp). The shadow writes all of it from the memory, so only a null pointer's is
 	// zeroed.
 	const uint32_t resolved = static_cast<uint32_t>(
 	    RgfxResolveHazardTracking(options, MTLResourceHazardTrackingModeTracked));
@@ -573,8 +567,6 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options, RgfxSeri
 		return nil;
 	buffer->_ownsAddress = made.ownsAddress;
 	buffer->_shadow = std::move(shadow);
-	if (made.ownsAddress)
-		rgfxOwesEscapeNote(buffer, options, serializer);
 	return buffer;
 }
 

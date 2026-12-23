@@ -80,7 +80,7 @@ struct Source : RgfxSlabSource {
 	{
 		return heapedClasses && ((options >> 4) & 0xf) == 0;
 	}
-	bool take(uint64_t size, bool heap, Memory *out) override
+	bool take(uint64_t size, Memory *out) override
 	{
 		std::lock_guard<std::mutex> hold(lock);
 		uint64_t at = 0;
@@ -726,76 +726,6 @@ void test_slab_fallbacks()
 	}
 }
 
-// With a first source (the process's own guest RAM: 2 MiB units, no heaps, zeroed pages), a new
-// slab comes from it at its unit while it has memory, small and dedicated ones alike, and its
-// buffers are its own; once it has none, the region's source makes the slab, heaped as its classes
-// are. A slab goes back to the source it came from, and a cached one past a sixteenth of its own
-// source's capacity goes at once. Where both refuse, the process's empty slabs go and the first
-// source is asked again first.
-void test_slab_first_source()
-{
-	{
-		Source region(64 * kMiB);
-		Source pages(8 * kMiB, 2 * kMiB);
-		pages.heapedClasses = false;
-		pages.zeroed = true;
-		RgfxSlabs slabs(region);
-		slabs.setFirst(&pages);
-		RgfxSlabs::Range a, b, big, c;
-		CHECK(slabs.take(0x1000, kShared, 0, &a) && pages.takes == 1 && region.takes == 0);
-		CHECK(pages.logEnds({"take 2097152"})); // the unit, though a class's first slab is 128 KiB
-		RgfxSlabSource::Made made;
-		CHECK(slabs.makeBuffer(a, 0x1000, kShared, &made) && made.ownsAddress && pages.heaps == 0);
-		std::vector<RgfxSlabs::Range> fill(511);
-		for (auto &r : fill)
-			CHECK(slabs.take(0x1000, kShared, 0, &r) && r.slab == a.slab);
-		CHECK(slabs.take(0x1000, kShared, 0, &b) && b.slab != a.slab && pages.takes == 2);
-		CHECK(allBytes(b.contents, b.size, 0) && slabs.stats().dirtyBytes == 0);
-		// A dedicated 3 MiB buffer takes two units, the source's last.
-		CHECK(slabs.take(3 * kMiB, kShared, 0, &big) && big.size == 3 * kMiB);
-		CHECK(pages.takes == 3 && pages.logEnds({"take 4194304"}));
-		// The pages are full: the region's source makes the next slab, with its heap.
-		CHECK(slabs.take(0x1000, kSharedUntracked, 0, &c));
-		CHECK(pages.logEnds({"refuse 2097152"}) && region.takes == 1 && region.heaps == 1);
-		CHECK(slabs.makeBuffer(c, 0x1000, kSharedUntracked, &made) && !made.ownsAddress);
-		RgfxSlabs::Stats st = slabs.stats();
-		CHECK(st.slabs == 4 && st.firstSlabs == 3);
-		// The dedicated slab is past a sixteenth of the pages (512 KiB): it goes back to them at
-		// once, and the region's source gives nothing.
-		slabs.give(big);
-		CHECK(pages.gives == 1 && pages.logEnds({"give 4194304"}) && region.gives == 0);
-		CHECK(slabs.stats().cachedSlabs == 0);
-		slabs.give(c);
-		slabs.give(b);
-		for (auto &r : fill)
-			slabs.give(r);
-		slabs.give(a);
-		CHECK(region.gives == 0 && slabs.stats().emptySlabs == 3);
-	}
-	{
-		Source region(0x20000); // one 128 KiB slab
-		Source pages(4 * kMiB, 2 * kMiB);
-		pages.heapedClasses = false;
-		RgfxSlabs slabs(region);
-		slabs.setFirst(&pages);
-		RgfxSlabs::Range a, b, c, d;
-		CHECK(slabs.take(0x1000, kShared, 0, &a));
-		CHECK(slabs.take(0x1000, kSharedUntracked, 0, &b) && pages.takes == 2);
-		CHECK(slabs.take(0x1000, kManaged, 0, &c) && region.takes == 1);
-		slabs.give(a); // kept, empty
-		// A fourth class (Shared, write-combined): both refuse, the empty slab goes, and the pages
-		// make the slab.
-		pages.log.clear();
-		CHECK(slabs.take(0x1000, kShared | 0x1, 0, &d));
-		CHECK(pages.gives == 1 && pages.takes == 3 && region.refusedTakes >= 1);
-		CHECK(pages.log == std::vector<std::string>({"refuse 2097152", "give 2097152",
-		                                             "take 2097152"}));
-		slabs.give(d);
-		slabs.give(c);
-		slabs.give(b);
-	}
-}
-
 // With the background thread, a freed slab goes and freed bytes are zeroed on it, and buffers
 // made and freed on several threads at once never share a byte.
 void test_slab_thread()
@@ -1208,78 +1138,24 @@ void test_region_reclaim_waits_for_slabs_given_back()
 	}
 }
 
-// A kext of the test's own for the pages source: region blocks and pages blocks (16 KiB, which
-// hold the runs) first fit from one room past the floor, each release logged.
-struct PagesKext {
+// A kext of the test's own for the region: its blocks first fit from one room past the floor.
+struct RegionKext {
 	RgfxHeapRanges free;
-	std::map<uint64_t, uint64_t> blocks; // region blocks, by offset
-	std::set<uint64_t> pages;            // pages blocks, by offset
-	std::map<uint64_t, std::vector<uint8_t>> chunks; // chunked pages blocks' memory, by offset
-	std::vector<std::string> *log;
-	bool refusePages = false;
-	bool refuseChunks = false;
-	const void *lastAddress = nullptr;
-	uint64_t lastLength = 0;
-	bool lastWritable = false;
+	std::map<uint64_t, uint64_t> blocks; // by offset
 
-	PagesKext(uint64_t size, std::vector<std::string> *events) : free(size), log(events) {}
+	explicit RegionKext(uint64_t size) : free(size) {}
 	static bool alloc(void *context, uint64_t size, uint64_t align, uint64_t *offset)
 	{
-		PagesKext *k = static_cast<PagesKext *>(context);
+		RegionKext *k = static_cast<RegionKext *>(context);
 		if (!k->free.take(size, align, offset))
 			return false;
 		*offset += RGFX_ALLOCATIONS_OFFSET;
 		k->blocks[*offset] = size;
 		return true;
 	}
-	static bool pagesBlock(void *context, const void *address, uint64_t length, uint32_t how,
-	                       uint64_t *offset, uint64_t *size, uint64_t *gpuAddress)
-	{
-		const bool writable = (how & RgfxRegion::kPagesWritable) != 0;
-		PagesKext *k = static_cast<PagesKext *>(context);
-		*gpuAddress = 0;
-		k->lastAddress = address;
-		k->lastLength = length;
-		k->lastWritable = writable;
-		if (k->refusePages || !k->free.take(0x4000, 0x4000, offset))
-			return false;
-		*offset += RGFX_ALLOCATIONS_OFFSET;
-		*size = 0x4000;
-		k->pages.insert(*offset);
-		return true;
-	}
-	// The kext's chunks and their pages block (PagesChunked): memory of its own, zero-filled,
-	// which goes with the block's release.
-	static bool chunked(void *context, uint64_t length, uint8_t **bytes, uint64_t *offset,
-	                    uint64_t *size)
-	{
-		PagesKext *k = static_cast<PagesKext *>(context);
-		const std::string what = "chunked " + std::to_string(length);
-		if (k->refuseChunks || !k->free.take(0x4000, 0x4000, offset)) {
-			k->log->push_back(what + " refused");
-			return false;
-		}
-		k->log->push_back(what);
-		*offset += RGFX_ALLOCATIONS_OFFSET;
-		*size = 0x4000;
-		std::vector<uint8_t> memory(length, 0);
-		*bytes = memory.data();
-		k->chunks[*offset] = std::move(memory);
-		return true;
-	}
 	static void release(void *context, uint64_t offset)
 	{
-		PagesKext *k = static_cast<PagesKext *>(context);
-		if (k->chunks.erase(offset) != 0) {
-			k->free.give(offset - RGFX_ALLOCATIONS_OFFSET, 0x4000);
-			k->log->push_back("release chunked");
-			return;
-		}
-		if (k->pages.erase(offset) != 0) {
-			k->free.give(offset - RGFX_ALLOCATIONS_OFFSET, 0x4000);
-			k->log->push_back("release pages");
-			return;
-		}
+		RegionKext *k = static_cast<RegionKext *>(context);
 		auto it = k->blocks.find(offset);
 		if (it == k->blocks.end())
 			return;
@@ -1288,319 +1164,15 @@ struct PagesKext {
 	}
 };
 
-// The kernel's memory for the pages source: plain pages (`pages`) where `refusePlain` is false,
-// else KERN_NO_SPACE.
-struct PagesVm {
-	std::map<uint8_t *, std::vector<uint8_t>> held;
-	bool refusePlain = false;
-	std::vector<std::string> *log;
-
-	explicit PagesVm(std::vector<std::string> *events) : log(events) {}
-	static int pages(void *context, uint64_t size, uint8_t **bytes)
-	{
-		PagesVm *vm = static_cast<PagesVm *>(context);
-		const std::string what = "pages " + std::to_string(size);
-		if (vm->refusePlain) {
-			vm->log->push_back(what + " refused");
-			return KERN_NO_SPACE;
-		}
-		vm->log->push_back(what);
-		std::vector<uint8_t> memory(size, 0);
-		*bytes = memory.data();
-		vm->held[*bytes] = std::move(memory);
-		return KERN_SUCCESS;
-	}
-	static void unmap(void *context, uint8_t *bytes, uint64_t size)
-	{
-		PagesVm *vm = static_cast<PagesVm *>(context);
-		vm->held.erase(bytes);
-		vm->log->push_back("unmap " + std::to_string(size));
-	}
-};
-
 bool endsWith(const std::vector<std::string> &log, const std::vector<std::string> &want)
 {
 	return log.size() >= want.size() && std::equal(want.begin(), want.end(), log.end() - want.size());
 }
 
-// The process's own pages as the first source: a heaped class's slab is 2 MiB of plain pages the
-// take asks the kernel for, wired into a pages block of the kext's, made one HEAP_OVER_PAGES its
-// buffers are placed in (BUFFER_AT_OFFSET), the host's heap over the block's view. A dedicated
-// slab larger than 2 MiB is plain pages with no heap, its buffer a BUFFER_OVER_PAGES over the view.
-// A take the kernel gives no pages, and a kext that gives no block (the pages given back), are the
-// region's slabs. The slabs' thread asks the kernel for nothing. A slab's heap is destroyed, then
-// its block released, then its pages go.
-void test_pages_slab_source()
-{
-	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 16 * kMiB, 0xee);
-	TestRing ring(0x10000);
-	RgfxRingWriter writer(ring.base(), ring.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell,
-	                      nullptr);
-	RgfxIdSpace ids;
-	RgfxSerializer ser(writer, ids);
-	RgfxRegion region(mem.data(), mem.size());
-	std::vector<std::string> log;
-	PagesKext kext(16 * kMiB, &log);
-	region.setBlockSource(&PagesKext::alloc, &PagesKext::release, &kext);
-	region.setPagesBlockSource(&PagesKext::pagesBlock, &kext);
-	PagesVm vm(&log);
-	RgfxPagesMemory calls;
-	calls.context = &vm;
-	calls.pages = &PagesVm::pages;
-	calls.unmap = &PagesVm::unmap;
-	RgfxRegionSlabSource regionSource(region, ser);
-	RgfxPagesSlabSource pages(region, ser, calls, 16ull << 30);
-	CHECK(pages.unit() == 2 * kMiB && pages.heaped(kShared));
-	CHECK(pages.serves(kShared, 2 * kMiB, false) && pages.serves(kSharedUntracked, 2 * kMiB, false));
-	CHECK(pages.serves(kShared, 4 * kMiB, true));
-	// Without the kext's chunks a class's slab is 2 MiB, and a buffer past 1 MiB has its own.
-	CHECK(!pages.serves(kShared, 4 * kMiB, false) && pages.slabMax() == 2 * kMiB);
-	CHECK(pages.smallMax() == kMiB);
-	RgfxSlabs slabs(regionSource);
-	slabs.setFirst(&pages);
-	RgfxMsgHeader h = {};
-	std::vector<uint8_t> bytes;
-
-	// The thread has no work, and asks the kernel for nothing; the first take asks for the slab.
-	CHECK(!slabs.step() && log.empty());
-	RgfxSlabs::Range a, b;
-	CHECK(slabs.take(256, kShared, 0, &a) && a.offset == 0 && a.size == 0x1000);
-	CHECK(log == std::vector<std::string>({"pages 2097152"}) && kext.pages.size() == 1);
-	CHECK(kext.lastAddress == a.contents && kext.lastLength == 2 * kMiB && kext.lastWritable);
-	const uint64_t block = *kext.pages.begin();
-	auto heap = expectMessage<RgfxHeapOverPages>(ring, RGFX_CMD_HEAP_OVER_PAGES);
-	CHECK(heap.block_offset == block && heap.block_size == 0x4000);
-	CHECK(heap.size_bytes == 2 * kMiB && heap.options == kShared && heap.heap_type == 1);
-	CHECK(heap.gpu_address != 0);
-	CHECK(slabs.take(0x3000, kShared, 0, &b) && b.slab == a.slab && b.offset == 0x1000);
-	CHECK(allBytes(b.contents, b.size, 0));
-	RgfxSlabSource::Made made;
-	CHECK(slabs.makeBuffer(b, 0x2800, kShared, &made));
-	auto at = expectMessage<RgfxBufferAtOffset>(ring, RGFX_CMD_BUFFER_AT_OFFSET);
-	CHECK(at.heap_obj_id == heap.obj_id && at.offset == 0x1000 && at.length == 0x2800);
-	CHECK(made.objId == at.obj_id && made.gpuAddress == heap.gpu_address + 0x1000);
-	CHECK(!made.ownsAddress);
-	CHECK(!slabs.step() && log.size() == 1);
-	// A dedicated buffer of up to 2 MiB: a slab with its heap; a larger one plain pages with no
-	// heap, its buffer over the block's view.
-	RgfxSlabs::Range one, big;
-	CHECK(slabs.take(3 * kMiB / 2, kShared, 0, &one) && one.size == 3 * kMiB / 2);
-	CHECK(log.size() == 2 && endsWith(log, {"pages 2097152"}) && kext.pages.size() == 2);
-	CHECK(expectMessage<RgfxHeapOverPages>(ring, RGFX_CMD_HEAP_OVER_PAGES).size_bytes == 2 * kMiB);
-	CHECK(slabs.take(3 * kMiB, kShared, 0, &big) && big.size == 3 * kMiB && big.offset == 0);
-	CHECK(log.size() == 3 && endsWith(log, {"pages 4194304"}) && kext.pages.size() == 3);
-	CHECK(kext.lastAddress == big.contents && kext.lastLength == 4 * kMiB);
-	CHECK(!ring.next(&h, &bytes));
-	CHECK(slabs.makeBuffer(big, 3 * kMiB, kShared, &made));
-	auto bigOver = expectMessage<RgfxBufferOverPages>(ring, RGFX_CMD_BUFFER_OVER_PAGES);
-	CHECK(bigOver.block_offset == *kext.pages.rbegin() && bigOver.block_size == 0x4000);
-	CHECK(bigOver.offset == 0 && bigOver.length == 3 * kMiB && bigOver.options == kShared);
-	CHECK(made.objId == bigOver.obj_id && made.gpuAddress == bigOver.gpu_address);
-	CHECK(made.ownsAddress && made.gpuAddress != 0);
-	const size_t asked = log.size();
-	// Another class's slab, plain pages; with none from the kernel, the region's heaped slab.
-	RgfxSlabs::Range c, d;
-	CHECK(slabs.take(0x1000, kSharedUntracked, 0, &c) && log.size() == asked + 1);
-	CHECK(endsWith(log, {"pages 2097152"}));
-	vm.refusePlain = true;
-	CHECK(slabs.take(0x1000, kShared | 0x2, 0, &d) && endsWith(log, {"pages 2097152 refused"}));
-	vm.refusePlain = false;
-	while (ring.next(&h, &bytes)) {
-	}
-	CHECK(h.type == RGFX_CMD_HEAP_OVER_HOST_MEMORY);
-	CHECK(slabs.stats().slabs == 5 && slabs.stats().firstSlabs == 4);
-	// No block from the kext: the pages go back, and the region's slab.
-	kext.refusePages = true;
-	log.clear();
-	RgfxSlabs::Range f;
-	CHECK(slabs.take(0x1000, kSharedUntracked | 0x2, 0, &f));
-	CHECK(log == std::vector<std::string>({"pages 2097152", "unmap 2097152"}));
-	CHECK(vm.held.size() == 4 && slabs.stats().firstSlabs == 4);
-	kext.refusePages = false;
-	while (ring.next(&h, &bytes)) {
-	}
-	// Every slab let go: each heap destroyed, its pages block released, then its pages.
-	for (RgfxSlabs::Range *r : {&a, &b, &one, &big, &c, &d, &f})
-		slabs.give(*r);
-	log.clear();
-	CHECK(slabs.reclaim() && slabs.stats().slabs == 0 && kext.pages.empty() && vm.held.empty());
-	CHECK(log.size() == 8 && std::count(log.begin(), log.end(), "unmap 4194304") == 1);
-	for (size_t i = 0; i < log.size(); i += 2)
-		CHECK(log[i] == "release pages" && log[i + 1].rfind("unmap ", 0) == 0);
-	int destroys = 0;
-	while (ring.next(&h, &bytes))
-		destroys += h.type == RGFX_CMD_OBJECT_DESTROY;
-	CHECK(destroys == 5); // every slab's heap: none for the large one
-}
-
-// Where the kext makes chunked pages blocks, a slab of the process's own pages is the kext's
-// chunks first: a heaped slab's heap and a large Shared slab's buffer are over the chunks' block
-// as over plain pages', and the kernel is asked for no pages. A slab the kext gives no chunks for
-// is plain pages. A chunked slab goes with its block's release alone, the process unmapping
-// nothing; a plain one's pages go after its release.
-void test_pages_slab_source_chunks()
-{
-	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 16 * kMiB, 0xee);
-	TestRing ring(0x10000);
-	RgfxRingWriter writer(ring.base(), ring.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell,
-	                      nullptr);
-	RgfxIdSpace ids;
-	RgfxSerializer ser(writer, ids);
-	RgfxRegion region(mem.data(), mem.size());
-	std::vector<std::string> log;
-	PagesKext kext(16 * kMiB, &log);
-	region.setBlockSource(&PagesKext::alloc, &PagesKext::release, &kext);
-	region.setPagesBlockSource(&PagesKext::pagesBlock, &kext);
-	CHECK(!region.hasChunkedPages());
-	region.setChunkedPagesSource(&PagesKext::chunked, &kext);
-	CHECK(region.hasChunkedPages());
-	PagesVm vm(&log);
-	RgfxPagesMemory calls;
-	calls.context = &vm;
-	calls.pages = &PagesVm::pages;
-	calls.unmap = &PagesVm::unmap;
-	RgfxRegionSlabSource regionSource(region, ser);
-	RgfxPagesSlabSource pages(region, ser, calls, 16ull << 30);
-	RgfxSlabs slabs(regionSource);
-	slabs.setFirst(&pages);
-	RgfxMsgHeader h = {};
-	std::vector<uint8_t> bytes;
-
-	// A heaped slab: the kext's chunks, the heap over their block, the kernel unasked.
-	RgfxSlabs::Range a;
-	CHECK(slabs.take(256, kShared, 0, &a) && a.offset == 0);
-	CHECK(log == std::vector<std::string>({"chunked 2097152"}) && kext.chunks.size() == 1);
-	const uint64_t block = kext.chunks.begin()->first;
-	CHECK(a.contents == kext.chunks.begin()->second.data() && allBytes(a.contents, a.size, 0));
-	auto heap = expectMessage<RgfxHeapOverPages>(ring, RGFX_CMD_HEAP_OVER_PAGES);
-	CHECK(heap.block_offset == block && heap.block_size == 0x4000);
-	CHECK(heap.size_bytes == 2 * kMiB && heap.options == kShared);
-	RgfxSlabSource::Made made;
-	CHECK(slabs.makeBuffer(a, 0x100, kShared, &made));
-	auto at = expectMessage<RgfxBufferAtOffset>(ring, RGFX_CMD_BUFFER_AT_OFFSET);
-	CHECK(at.heap_obj_id == heap.obj_id && at.offset == 0);
-	// A large Shared slab, of a buffer past 4 MiB (CHUNKED SLABS GROW): chunks too, its buffer over
-	// their block's view.
-	RgfxSlabs::Range big;
-	CHECK(slabs.take(5 * kMiB, kShared, 0, &big) && big.offset == 0);
-	CHECK(endsWith(log, {"chunked 6291456"}) && kext.chunks.size() == 2 && vm.held.empty());
-	CHECK(slabs.makeBuffer(big, 5 * kMiB, kShared, &made));
-	auto over = expectMessage<RgfxBufferOverPages>(ring, RGFX_CMD_BUFFER_OVER_PAGES);
-	CHECK(over.block_offset == kext.chunks.rbegin()->first && over.length == 5 * kMiB);
-	CHECK(made.ownsAddress && made.objId == over.obj_id);
-	// No chunks from the kext: plain pages, wired into a pages block.
-	kext.refuseChunks = true;
-	RgfxSlabs::Range plain;
-	CHECK(slabs.take(0x1000, kSharedUntracked, 0, &plain));
-	CHECK(endsWith(log, {"chunked 2097152 refused", "pages 2097152"}) && kext.pages.size() == 1);
-	CHECK(vm.held.size() == 1);
-	kext.refuseChunks = false;
-	while (ring.next(&h, &bytes)) {
-	}
-	// Each slab let go: the chunked ones with their release alone, the plain one's pages after
-	// its release.
-	for (RgfxSlabs::Range *r : {&a, &big, &plain})
-		slabs.give(*r);
-	log.clear();
-	CHECK(slabs.reclaim() && slabs.stats().slabs == 0);
-	CHECK(kext.chunks.empty() && kext.pages.empty() && vm.held.empty());
-	CHECK(log.size() == 4 && std::count(log.begin(), log.end(), "release chunked") == 2);
-	const auto released = std::find(log.begin(), log.end(), "release pages");
-	CHECK(released != log.end() && released + 1 != log.end() && released[1] == "unmap 2097152");
-}
-
-// Where the kext gives chunks, a class's slabs of the process's pages grow from 2 MiB, doubling, to
-// 16 MiB, each one heap over its block, and a buffer of up to 4 MiB lies in them (CHUNKED SLABS
-// GROW): the host imports one view a slab, whatever the buffers in it. A buffer past 4 MiB takes a
-// slab of its own, as past 1 MiB without chunks; a class's slab past 2 MiB that the kext gives no
-// chunks for is no plain pages, but the region's slab of at most 2 MiB that holds the buffer.
-void test_chunked_slabs_grow()
-{
-	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 16 * kMiB, 0xee);
-	TestRing ring(0x10000);
-	RgfxRingWriter writer(ring.base(), ring.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell,
-	                      nullptr);
-	RgfxIdSpace ids;
-	RgfxSerializer ser(writer, ids);
-	RgfxRegion region(mem.data(), mem.size());
-	std::vector<std::string> log;
-	PagesKext kext(16 * kMiB, &log);
-	region.setBlockSource(&PagesKext::alloc, &PagesKext::release, &kext);
-	region.setPagesBlockSource(&PagesKext::pagesBlock, &kext);
-	region.setChunkedPagesSource(&PagesKext::chunked, &kext);
-	PagesVm vm(&log);
-	RgfxPagesMemory calls;
-	calls.context = &vm;
-	calls.pages = &PagesVm::pages;
-	calls.unmap = &PagesVm::unmap;
-	RgfxRegionSlabSource regionSource(region, ser);
-	RgfxPagesSlabSource pages(region, ser, calls, 16ull << 30);
-	CHECK(pages.smallMax() == 4 * kMiB && pages.slabMax() == 16 * kMiB);
-	CHECK(pages.serves(kShared, 16 * kMiB, false) && !pages.serves(kShared, 18 * kMiB, false));
-	RgfxSlabs slabs(regionSource);
-	slabs.setFirst(&pages);
-	RgfxMsgHeader h = {};
-	std::vector<uint8_t> bytes;
-
-	// Buffers of 1 MiB: each new slab of the class twice the last, up to 16 MiB, each a heap.
-	std::vector<RgfxSlabs::Range> held;
-	std::vector<uint64_t> heaps;
-	while (heaps.size() < 6) {
-		RgfxSlabs::Range r;
-		CHECK(slabs.take(kMiB, kShared, 0, &r));
-		held.push_back(r);
-		while (ring.next(&h, &bytes)) {
-			if (h.type == RGFX_CMD_HEAP_OVER_PAGES) {
-				RgfxHeapOverPages m;
-				std::memcpy(&m, bytes.data(), sizeof(m));
-				heaps.push_back(m.size_bytes);
-			}
-		}
-	}
-	CHECK(heaps == std::vector<uint64_t>({2 * kMiB, 4 * kMiB, 8 * kMiB, 16 * kMiB, 16 * kMiB,
-	                                      16 * kMiB}));
-	CHECK(std::count(log.begin(), log.end(), "chunked 16777216") == 3 && vm.held.empty());
-	// A buffer of 4 MiB lies in its class's slab, placed in its heap; one past it has a slab of
-	// its own, its buffer over the block's view.
-	RgfxSlabs::Range four, five;
-	CHECK(slabs.take(4 * kMiB, kShared, 0, &four) && four.slab == held.back().slab);
-	RgfxSlabSource::Made made;
-	CHECK(slabs.makeBuffer(four, 4 * kMiB, kShared, &made));
-	CHECK(expectMessage<RgfxBufferAtOffset>(ring, RGFX_CMD_BUFFER_AT_OFFSET).length == 4 * kMiB);
-	CHECK(slabs.take(5 * kMiB, kShared, 0, &five) && five.offset == 0 && five.slab != four.slab);
-	CHECK(endsWith(log, {"chunked 6291456"}));
-	CHECK(slabs.makeBuffer(five, 5 * kMiB, kShared, &made));
-	CHECK(expectMessage<RgfxBufferOverPages>(ring, RGFX_CMD_BUFFER_OVER_PAGES).length == 5 * kMiB);
-	// No chunks for another class's slab of 4 MiB: no plain pages, but the region's heaped slab,
-	// of 2 MiB at most and at least the buffer.
-	kext.refuseChunks = true;
-	RgfxSlabs::Range c1, c2;
-	CHECK(slabs.take(kMiB, kSharedUntracked, 0, &c1));
-	CHECK(endsWith(log, {"chunked 2097152 refused", "pages 2097152"}));
-	CHECK(slabs.take(3 * kMiB / 2, kSharedUntracked, 0, &c2) && c2.slab != c1.slab);
-	CHECK(endsWith(log, {"chunked 4194304 refused"}) && vm.held.size() == 1);
-	RgfxHeapOverHostMemory region2 = {};
-	while (ring.next(&h, &bytes)) {
-		if (h.type == RGFX_CMD_HEAP_OVER_HOST_MEMORY)
-			std::memcpy(&region2, bytes.data(), sizeof(region2));
-	}
-	CHECK(region2.size_bytes == 2 * kMiB);
-	kext.refuseChunks = false;
-	for (auto &r : held)
-		slabs.give(r);
-	for (RgfxSlabs::Range *r : {&four, &five, &c1, &c2})
-		slabs.give(*r);
-	CHECK(slabs.reclaim() && slabs.stats().slabs == 0);
-	CHECK(kext.chunks.empty() && kext.pages.empty() && vm.held.empty());
-}
-
-// A Managed buffer lies in its Shared class: a range
-// of the Shared buffers' slabs, the process's own pages first, at any size, its CPU copy a Shared
-// buffer there (BUFFER_AT_OFFSET in a 2 MiB slab's heap, BUFFER_OVER_PAGES over a larger slab's
-// view, BUFFER_AT_OFFSET in a region slab's heap where the kernel gives no pages),
-// and the Managed buffer a MANAGED_BUFFER_CREATE over it at an address of its own. Its range goes
-// back once the copy's destroy follows the buffer's, the copy's address given back where its
-// create picked it.
+// A Managed buffer lies in its Shared class: a range of the Shared buffers' slabs, at any size,
+// its CPU copy a Shared buffer there (BUFFER_AT_OFFSET in the slab's heap), and the Managed buffer
+// a MANAGED_BUFFER_CREATE over it at an address of its own. Its range goes back once the copy's
+// destroy follows the buffer's.
 void test_managed_buffers_over_shared_copies()
 {
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 16 * kMiB, 0xee);
@@ -1610,30 +1182,20 @@ void test_managed_buffers_over_shared_copies()
 	RgfxIdSpace ids;
 	RgfxSerializer ser(writer, ids);
 	RgfxRegion region(mem.data(), mem.size());
-	std::vector<std::string> log;
-	PagesKext kext(16 * kMiB, &log);
-	region.setBlockSource(&PagesKext::alloc, &PagesKext::release, &kext);
-	region.setPagesBlockSource(&PagesKext::pagesBlock, &kext);
-	PagesVm vm(&log);
-	RgfxPagesMemory calls;
-	calls.context = &vm;
-	calls.pages = &PagesVm::pages;
-	calls.unmap = &PagesVm::unmap;
-	RgfxRegionSlabSource regionSource(region, ser);
-	RgfxPagesSlabSource pages(region, ser, calls, 16ull << 30);
-	CHECK(regionSource.overCopy(kManaged) && !regionSource.overCopy(kShared));
-	CHECK(regionSource.classOptions(kManaged) == kShared && pages.classOptions(kShared) == kShared);
-	RgfxSlabs slabs(regionSource);
-	slabs.setFirst(&pages);
+	RegionKext kext(16 * kMiB);
+	region.setBlockSource(&RegionKext::alloc, &RegionKext::release, &kext);
+	RgfxRegionSlabSource source(region, ser);
+	CHECK(source.overCopy(kManaged) && !source.overCopy(kShared));
+	CHECK(source.classOptions(kManaged) == kShared && source.classOptions(kShared) == kShared);
+	RgfxSlabs slabs(source);
 	RgfxMsgHeader h = {};
 	std::vector<uint8_t> bytes;
 
-	// A small one: a 2 MiB slab, a heap of the Shared class, shared with a Shared buffer.
+	// A small one: a slab with a heap of the Shared class, shared with a Shared buffer.
 	RgfxSlabs::Range m, s;
 	CHECK(slabs.take(0x1000, kManaged, 0, &m) && m.offset == 0 && m.size == 0x1000);
-	CHECK(log == std::vector<std::string>({"pages 2097152"}));
-	auto heap = expectMessage<RgfxHeapOverPages>(ring, RGFX_CMD_HEAP_OVER_PAGES);
-	CHECK(heap.options == kShared && heap.size_bytes == 2 * kMiB);
+	auto heap = expectMessage<RgfxHeapOverHostMemory>(ring, RGFX_CMD_HEAP_OVER_HOST_MEMORY);
+	CHECK(heap.options == kShared && heap.size_bytes == RgfxSlabs::kSlabFirst);
 	RgfxSlabSource::Made made;
 	CHECK(slabs.makeBuffer(m, 0x800, kManaged, &made));
 	auto copy = expectMessage<RgfxBufferAtOffset>(ring, RGFX_CMD_BUFFER_AT_OFFSET);
@@ -1647,38 +1209,36 @@ void test_managed_buffers_over_shared_copies()
 	CHECK(made.objId == over.obj_id && made.gpuAddress == over.gpu_address && made.ownsAddress);
 	CHECK(slabs.take(0x1000, kShared, 0, &s) && s.slab == m.slab && s.offset == 0x1000);
 
-	// A large one: plain pages with no heap, its copy over the block's view.
+	// A large one: a slab of its own, its copy in that slab's heap.
 	RgfxSlabs::Range big;
 	CHECK(slabs.take(3 * kMiB, kManaged, 0, &big) && big.size == 3 * kMiB && big.offset == 0);
-	CHECK(endsWith(log, {"pages 4194304"}) && kext.pages.size() == 2);
-	CHECK(!ring.next(&h, &bytes));
+	auto bigHeap = expectMessage<RgfxHeapOverHostMemory>(ring, RGFX_CMD_HEAP_OVER_HOST_MEMORY);
+	CHECK(bigHeap.options == kShared && bigHeap.size_bytes == 3 * kMiB && kext.blocks.size() == 2);
 	CHECK(slabs.makeBuffer(big, 3 * kMiB, kManaged, &made));
-	auto bigCopy = expectMessage<RgfxBufferOverPages>(ring, RGFX_CMD_BUFFER_OVER_PAGES);
-	CHECK(bigCopy.offset == 0 && bigCopy.length == 3 * kMiB && bigCopy.options == kShared);
+	auto bigCopy = expectMessage<RgfxBufferAtOffset>(ring, RGFX_CMD_BUFFER_AT_OFFSET);
+	CHECK(bigCopy.heap_obj_id == bigHeap.obj_id && bigCopy.offset == 0 && bigCopy.length == 3 * kMiB && bigCopy.options == kShared);
 	auto bigWhole = expectMessage<RgfxManagedBufferCreateWhole>(ring, RGFX_CMD_MANAGED_BUFFER_CREATE);
 	const RgfxManagedBufferCreate &bigOver = bigWhole.create;
 	CHECK(bigOver.cpu_buffer_obj_id == bigCopy.obj_id && bigOver.length == 3 * kMiB);
 	CHECK(bigWhole.zero.zero_from == 0);
-	CHECK(made.objId == bigOver.obj_id && bigOver.gpu_address != bigCopy.gpu_address);
-	CHECK(slabs.stats().slabs == 2 && slabs.stats().firstSlabs == 2);
+	CHECK(made.objId == bigOver.obj_id && bigOver.gpu_address != bigHeap.gpu_address);
+	CHECK(slabs.stats().slabs == 2);
 
-	// No pages from the kernel: a region slab's heap of the Shared class, nothing of the region's
-	// own.
+	// Its cache mode is its class's: a write-combined one's copy lies in a slab of that mode.
 	RgfxSlabs::Range r;
-	vm.refusePlain = true;
-	CHECK(slabs.take(0x1000, kManaged | 0x1, 0, &r));
-	CHECK(endsWith(log, {"pages 2097152 refused"}));
-	vm.refusePlain = false;
-	auto regionHeap = expectMessage<RgfxHeapOverHostMemory>(ring, RGFX_CMD_HEAP_OVER_HOST_MEMORY);
-	CHECK(regionHeap.options == (kShared | 0x1));
+	CHECK(slabs.take(0x1000, kManaged | 0x1, 0, &r) && r.slab != m.slab);
+	auto combinedHeap = expectMessage<RgfxHeapOverHostMemory>(ring, RGFX_CMD_HEAP_OVER_HOST_MEMORY);
+	CHECK(combinedHeap.options == (kShared | 0x1));
 	CHECK(slabs.makeBuffer(r, 0x1000, kManaged | 0x1, &made));
-	auto regionCopy = expectMessage<RgfxBufferAtOffset>(ring, RGFX_CMD_BUFFER_AT_OFFSET);
-	CHECK(regionCopy.heap_obj_id == regionHeap.obj_id && regionCopy.options == (kShared | 0x1));
-	auto regionWhole =
+	auto combinedCopy = expectMessage<RgfxBufferAtOffset>(ring, RGFX_CMD_BUFFER_AT_OFFSET);
+	CHECK(combinedCopy.heap_obj_id == combinedHeap.obj_id &&
+	      combinedCopy.options == (kShared | 0x1));
+	auto combinedWhole =
 	    expectMessage<RgfxManagedBufferCreateWhole>(ring, RGFX_CMD_MANAGED_BUFFER_CREATE);
-	const RgfxManagedBufferCreate &regionOver = regionWhole.create;
-	CHECK(regionOver.cpu_buffer_obj_id == regionCopy.obj_id && regionOver.options == (kManaged | 0x1));
-	CHECK(regionWhole.zero.zero_from == 0);
+	const RgfxManagedBufferCreate &combinedOver = combinedWhole.create;
+	CHECK(combinedOver.cpu_buffer_obj_id == combinedCopy.obj_id &&
+	      combinedOver.options == (kManaged | 0x1));
+	CHECK(combinedWhole.zero.zero_from == 0);
 
 	// Each give destroys its copy, and only then is the range free again: the small Managed
 	// buffer's range is taken again by the next buffer of the class.
@@ -1695,7 +1255,7 @@ void test_managed_buffers_over_shared_copies()
 	CHECK(expectMessage<RgfxObjectDestroy>(ring, RGFX_CMD_OBJECT_DESTROY).obj_id == bigCopy.obj_id);
 	slabs.give(r);
 	CHECK(expectMessage<RgfxObjectDestroy>(ring, RGFX_CMD_OBJECT_DESTROY).obj_id ==
-	      regionCopy.obj_id);
+	      combinedCopy.obj_id);
 	slabs.give(again);
 
 	// One whose caller writes its first bytes: its create says its bytes read zero from there,
@@ -1727,7 +1287,7 @@ void test_managed_buffers_over_shared_copies()
 	slabs.give(full);
 	while (ring.next(&h, &bytes)) {
 	}
-	CHECK(slabs.reclaim() && slabs.stats().slabs == 0 && kext.pages.empty() && vm.held.empty());
+	CHECK(slabs.reclaim() && slabs.stats().slabs == 0 && kext.blocks.empty());
 	while (ring.next(&h, &bytes)) {
 	}
 }
@@ -1818,8 +1378,8 @@ void test_pool_slab_source()
 	RgfxSerializer ser(writer, ids);
 	RgfxRegion region(mem.data(), mem.size());
 	std::vector<std::string> log;
-	PagesKext regionKext(16 * kMiB, &log);
-	region.setBlockSource(&PagesKext::alloc, &PagesKext::release, &regionKext);
+	RegionKext regionKext(16 * kMiB);
+	region.setBlockSource(&RegionKext::alloc, &RegionKext::release, &regionKext);
 	PoolKext kext(64 * kMiB, &log, &ring);
 	RgfxPoolMemory calls;
 	calls.context = &kext;
@@ -1833,7 +1393,6 @@ void test_pool_slab_source()
 	CHECK(!pool.serves(kShared, 0x4000, false) && !pool.serves(kShared, 0, true));
 	CHECK(pool.serves(kShared, Pool::kTakeMax, true));
 	CHECK(!pool.serves(kShared, Pool::kTakeMax + Pool::kUnit, true));
-	CHECK(pool.heapedSlab(32 * kMiB, kShared, true));
 	RgfxSlabs slabs(pool);
 	g_testNowMs = 1000;
 	slabs.setClock(&testClock, nullptr);
@@ -2334,7 +1893,6 @@ void rgfxSlabTests()
 	test_slab_dedicated_cache();
 	test_slab_dedicated_reused_while_zeroed();
 	test_slab_fallbacks();
-	test_slab_first_source();
 	test_slab_thread();
 	test_slab_take_waits_for_slabs_given_back();
 	test_slab_take_gives_back_slabs_let_go_while_it_waited();
@@ -2342,9 +1900,6 @@ void rgfxSlabTests()
 	test_region_slab_source_zeroed_blocks();
 	test_region_reclaims_slabs();
 	test_region_reclaim_waits_for_slabs_given_back();
-	test_pages_slab_source();
-	test_pages_slab_source_chunks();
-	test_chunked_slabs_grow();
 	test_managed_buffers_over_shared_copies();
 	test_pool_slab_source();
 	test_pool_slab_source_at_host_addresses();

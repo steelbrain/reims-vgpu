@@ -19643,117 +19643,11 @@ void test_no_copy_buffer_escape_notes()
 	CHECK(!RgfxMemoryShadow::anyLive());
 }
 
-// A slab's buffer made over pages of its own (BUFFER_OVER_PAGES, a Shared one past 2 MiB over a slab
-// of the process's own pages), whose message the host takes as any no-copy buffer's, is one the
-// escape note covers: a device buffer's, and a no-copy one's shadow over memory the kext makes no
-// block of. The app's read of its gpuAddress posts the note, once. A buffer placed in a slab's heap
-// (BUFFER_AT_OFFSET) posts none, nor does a Managed one past 2 MiB (the region's slab).
-void test_slab_buffers_over_pages_escape_notes()
-{
-	@autoreleasepool {
-	Fixture fx;
-	fx.ser.setCarriesBufferEscaped(true);
-	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x1000000, 0xff);
-	RgfxRegion region(mem.data(), mem.size());
-	BlockLog blocks;
-	region.setBlockSource(&BlockLog::alloc, &BlockLog::release, &blocks);
-	// The kernel's plain pages, and the kext's pages blocks of writable memory alone.
-	struct Vm {
-		std::map<uint8_t *, std::unique_ptr<uint8_t[]>> held;
-		BlockLog *blocks = nullptr;
-		static int pages(void *c, uint64_t size, uint8_t **bytes)
-		{
-			std::unique_ptr<uint8_t[]> memory(new uint8_t[size]());
-			*bytes = memory.get();
-			static_cast<Vm *>(c)->held[*bytes] = std::move(memory);
-			return KERN_SUCCESS;
-		}
-		static void unmap(void *c, uint8_t *bytes, uint64_t) { static_cast<Vm *>(c)->held.erase(bytes); }
-		static bool block(void *c, const void *, uint64_t, uint32_t how, uint64_t *offset,
-		                  uint64_t *size, uint64_t *gpuAddress)
-		{
-			const bool writable = (how & RgfxRegion::kPagesWritable) != 0;
-			*gpuAddress = 0;
-			if (!writable)
-				return false;
-			*size = 0x1000;
-			return BlockLog::alloc(static_cast<Vm *>(c)->blocks, 0x1000, 0x1000, offset);
-		}
-	} vm;
-	vm.blocks = &blocks;
-	region.setPagesBlockSource(&Vm::block, &vm);
-	RgfxPagesMemory calls;
-	calls.context = &vm;
-	calls.pages = &Vm::pages;
-	calls.unmap = &Vm::unmap;
-	RgfxRegionSlabSource regionSource(region, fx.ser);
-	RgfxPagesSlabSource pagesSource(region, fx.ser, calls, 16ull << 30);
-	RgfxSlabs slabs(regionSource);
-	slabs.setFirst(&pagesSource);
-	const NSUInteger big = 3ull << 20;
-	vm_address_t app = 0;
-	CHECK(vm_allocate(mach_task_self(), &app, big, VM_FLAGS_ANYWHERE) == KERN_SUCCESS);
-	CHECK(vm_protect(mach_task_self(), app, big, false, VM_PROT_READ) == KERN_SUCCESS);
-	@autoreleasepool {
-	auto device = [&](NSUInteger length, MTLResourceOptions options) {
-		RgfxBuffer *b = [RgfxBuffer bufferForDeviceWithLength:length
-		                                              options:options
-		                                                bytes:nullptr
-		                                            maxLength:0
-		                                                slabs:&slabs
-		                                               device:nil
-		                                           serializer:&fx.ser];
-		CHECK(b != nil);
-		return b;
-	};
-	auto readOnce = [&](RgfxBuffer *buffer) {
-		const uint64_t address = buffer.gpuAddress;
-		auto note = expectMessage<RgfxBufferEscaped>(fx.ring, RGFX_CMD_BUFFER_ESCAPED);
-		CHECK(note.obj_id == buffer.rgfxObjId && note.kind == RGFX_BUFFER_ESCAPED_GPU_ADDRESS);
-		CHECK(ringEmpty(fx.ring));
-		CHECK(buffer.gpuAddress == address);
-		CHECK(ringEmpty(fx.ring));
-	};
-	RgfxBuffer *large = device(big, MTLResourceStorageModeShared);
-	auto over = expectMessage<RgfxBufferOverPages>(fx.ring, RGFX_CMD_BUFFER_OVER_PAGES);
-	CHECK(over.obj_id == large.rgfxObjId && over.length == big);
-	drainRing(fx.ring);
-	readOnce(large);
-
-	RgfxBuffer *shadowed = [RgfxBuffer bufferWithBytesNoCopy:reinterpret_cast<void *>(app)
-	                                                  length:big
-	                                                 options:MTLResourceStorageModeShared
-	                                             deallocator:nil
-	                                               maxLength:0
-	                                                  region:&region
-	                                                   slabs:&slabs
-	                                                  device:nil
-	                                              serializer:&fx.ser];
-	CHECK(shadowed != nil && [shadowed rgfxShadow] != nullptr);
-	over = expectMessage<RgfxBufferOverPages>(fx.ring, RGFX_CMD_BUFFER_OVER_PAGES);
-	CHECK(over.obj_id == shadowed.rgfxObjId);
-	drainRing(fx.ring);
-	readOnce(shadowed);
-
-	RgfxBuffer *placed = device(0x1000, MTLResourceStorageModeShared);
-	RgfxBuffer *managed = device(big, MTLResourceStorageModeManaged);
-	drainRing(fx.ring);
-	(void)placed.gpuAddress;
-	(void)managed.gpuAddress;
-	CHECK(ringEmpty(fx.ring));
-	}
-	drainRing(fx.ring);
-	vm_deallocate(mach_task_self(), app, big);
-	}
-	CHECK(!RgfxMemoryShadow::anyLive());
-}
-
 // A no-copy buffer's GPU copy (its shadow) is a range of a slab of its options, as a device
-// buffer's is (RgfxBuffer.h): with the process's own pages as the slabs' first source, the
-// copies of read-only memory, Shared and Managed, where the kext makes no block of it (a host
-// without READ_ONLY_PAGES), lie in them, seeded from the memory, eight 4 KiB
-// copies a page apart in one heap over one pages block, and the region gives none of them a block
-// of its own (each took one before: the region held every app-sized copy).
+// buffer's is (RgfxBuffer.h): the copies of read-only memory, Shared and Managed, where the kext
+// makes no block of it (a host without READ_ONLY_PAGES), lie in one slab, seeded from the memory,
+// eight 4 KiB copies a page apart in its heap, and the region gives none of them a block of its
+// own.
 void test_no_copy_shadows_lie_in_slabs()
 {
 	@autoreleasepool {
@@ -19763,44 +19657,8 @@ void test_no_copy_shadows_lie_in_slabs()
 	RgfxRegion region(mem.data(), mem.size());
 	BlockLog blocks;
 	region.setBlockSource(&BlockLog::alloc, &BlockLog::release, &blocks);
-	// The kernel's plain pages, zero-filled, and the kext's pages blocks of them, each a block of
-	// the region's a page long.
-	struct Vm {
-		std::map<uint8_t *, std::unique_ptr<uint8_t[]>> held;
-		std::vector<const void *> wired;
-		BlockLog *blocks = nullptr;
-		static int pages(void *c, uint64_t size, uint8_t **bytes)
-		{
-			std::unique_ptr<uint8_t[]> memory(new uint8_t[size]());
-			*bytes = memory.get();
-			static_cast<Vm *>(c)->held[*bytes] = std::move(memory);
-			return KERN_SUCCESS;
-		}
-		static void unmap(void *c, uint8_t *bytes, uint64_t) { static_cast<Vm *>(c)->held.erase(bytes); }
-		static bool block(void *c, const void *address, uint64_t, uint32_t how, uint64_t *offset,
-		                  uint64_t *size, uint64_t *gpuAddress)
-		{
-			const bool writable = (how & RgfxRegion::kPagesWritable) != 0;
-			*gpuAddress = 0;
-			// No block of read-only memory, as a kext on a host without READ_ONLY_PAGES.
-			if (!writable)
-				return false;
-			Vm *vm = static_cast<Vm *>(c);
-			vm->wired.push_back(address);
-			*size = 0x1000;
-			return BlockLog::alloc(vm->blocks, 0x1000, 0x1000, offset);
-		}
-	} vm;
-	vm.blocks = &blocks;
-	region.setPagesBlockSource(&Vm::block, &vm);
-	RgfxPagesMemory calls;
-	calls.context = &vm;
-	calls.pages = &Vm::pages;
-	calls.unmap = &Vm::unmap;
-	RgfxRegionSlabSource regionSource(region, f.ser);
-	RgfxPagesSlabSource pagesSource(region, f.ser, calls, 16ull << 30);
-	RgfxSlabs slabs(regionSource);
-	slabs.setFirst(&pagesSource);
+	RgfxRegionSlabSource source(region, f.ser);
+	RgfxSlabs slabs(source);
 	vm_address_t app = 0;
 	CHECK(vm_allocate(mach_task_self(), &app, 0x10000, VM_FLAGS_ANYWHERE) == KERN_SUCCESS);
 	uint8_t *p = reinterpret_cast<uint8_t *>(app);
@@ -19826,10 +19684,11 @@ void test_no_copy_shadows_lie_in_slabs()
 			      ![b rgfxShadow]->writable());
 			[held addObject:b];
 		}
-		CHECK(vm.held.size() == 1 && vm.wired.size() == 1 && blocks.allocated.size() == 1);
-		uint8_t *slab = vm.held.begin()->first;
-		auto heap = expectMessage<RgfxHeapOverPages>(f.control, RGFX_CMD_HEAP_OVER_PAGES);
-		CHECK(heap.block_offset == blocks.allocated[0] && heap.size_bytes == 2ull << 20);
+		CHECK(blocks.allocated.size() == 1);
+		auto heap = expectMessage<RgfxHeapOverHostMemory>(f.control, RGFX_CMD_HEAP_OVER_HOST_MEMORY);
+		CHECK(heap.region_offset == blocks.allocated[0] &&
+		      heap.size_bytes == RgfxSlabs::kSlabFirst);
+		uint8_t *slab = mem.data() + heap.region_offset;
 		for (int i = 0; i < 8; i++) {
 			auto at = expectMessage<RgfxBufferAtOffset>(f.control, RGFX_CMD_BUFFER_AT_OFFSET);
 			CHECK(at.obj_id == held[i].rgfxObjId && at.heap_obj_id == heap.obj_id &&
@@ -19840,7 +19699,7 @@ void test_no_copy_shadows_lie_in_slabs()
 		RgfxBuffer *managed = noCopy(p + 0x8000, 0x2000, MTLResourceStorageModeManaged);
 		CHECK(managed != nil && [managed rgfxShadow] != nullptr &&
 		      ![managed rgfxShadow]->writable());
-		CHECK(vm.held.size() == 1 && blocks.allocated.size() == 1);
+		CHECK(blocks.allocated.size() == 1);
 		auto copy = expectMessage<RgfxBufferAtOffset>(f.control, RGFX_CMD_BUFFER_AT_OFFSET);
 		CHECK(copy.heap_obj_id == heap.obj_id && copy.offset == 0x8000 && copy.length == 0x2000);
 		auto over =
@@ -19848,8 +19707,6 @@ void test_no_copy_shadows_lie_in_slabs()
 		CHECK(over.create.obj_id == managed.rgfxObjId &&
 		      over.create.cpu_buffer_obj_id == copy.obj_id);
 		CHECK(std::memcmp(slab + copy.offset, p + 0x8000, 0x2000) == 0);
-		// The region's only block is the pages block.
-		CHECK(blocks.allocated.size() == vm.wired.size());
 	}
 	drainRing(f.control);
 	vm_deallocate(mach_task_self(), app, 0x10000);
@@ -27145,8 +27002,7 @@ int main(int argc, char **argv)
 		test_no_copy_buffers_ask_the_host_s_address_where_their_block_is_answered_first();
 		test_no_copy_buffer_over_remapped_memory_takes_its_own_block();
 		test_no_copy_buffer_escape_notes();
-		test_slab_buffers_over_pages_escape_notes();
-		test_no_copy_shadows_lie_in_slabs();
+			test_no_copy_shadows_lie_in_slabs();
 		test_binds_note_shadow_writes();
 		test_block_call();
 		test_log_lines_stay_off_stderr();
