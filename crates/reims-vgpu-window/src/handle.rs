@@ -395,6 +395,7 @@ impl Window {
         if self.attached.swap(true, Ordering::AcqRel) {
             return;
         }
+        crate::awake::window_opened();
         self.open_posted.store(true, Ordering::Release);
         (self.posts.open)(self);
     }
@@ -563,6 +564,7 @@ impl Window {
         let sink = self.sink.lock().take();
         self.surface.close();
         if self.attached.load(Ordering::Acquire) {
+            crate::awake::window_ended();
             (self.posts.close)(self.id);
         }
         drop((callbacks, sink));

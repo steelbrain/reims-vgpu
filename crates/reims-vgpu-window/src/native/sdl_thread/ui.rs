@@ -39,7 +39,8 @@
 //!
 //! **SDL's settings**, before its video starts: no signal handlers of its own (the host's stay
 //! the host's), the screen saver allowed (the windows keep the host from sleeping no more than
-//! any other window), `reims-vgpu` the windows' application ID (the task bar's entry on Wayland;
+//! any other window, but while the guest plays a video: `crate::awake`), the name and the reason
+//! the session shows for that, `reims-vgpu` the windows' application ID (the task bar's entry on Wayland;
 //! SDL 3.4.22's Windows driver does not read it), cursors drawn at the size they are given (no
 //! `SDL_MOUSE_DPI_SCALE_CURSORS`, which SDL 3.4.22's Windows driver alone reads: the window gives
 //! a cursor's image in SDL's sizes, pixels there, which the hint would scale again by the
@@ -303,10 +304,15 @@ fn ask_for_events() {
 }
 
 /// SDL's settings (the module doc).
-const HINTS: [(&CStr, &CStr); 7] = [
+const HINTS: [(&CStr, &CStr); 9] = [
     (c"SDL_NO_SIGNAL_HANDLERS", c"1"),
     (c"SDL_VIDEO_ALLOW_SCREENSAVER", c"1"),
     (c"SDL_APP_ID", c"reims-vgpu"),
+    (c"SDL_APP_NAME", c"Reims vGPU"),
+    (
+        c"SDL_SCREENSAVER_INHIBIT_ACTIVITY_NAME",
+        c"a video plays in a virtual machine",
+    ),
     (c"SDL_QUIT_ON_LAST_WINDOW_CLOSE", c"0"),
     (c"SDL_MOUSE_FOCUS_CLICKTHROUGH", c"1"),
     (c"SDL_MOUSE_RELATIVE_SYSTEM_SCALE", c"1"),
@@ -1242,6 +1248,73 @@ mod tests {
         assert!(line("key 0x4 true").is_some(), "{stderr}");
         assert!(line("key 0x4 false") > line("key 0x4 true"), "{stderr}");
         assert!(line("a job ran after it").is_some(), "{stderr}");
+    }
+
+    /// SDL keeps the host's screen on while the guest plays a video and a window shows it: from
+    /// the first decode until the video stops, which the watching thread sees with nothing else to
+    /// wake the UI thread, and not while the window is hidden. With no video the screen follows
+    /// the host's settings. In a child, on SDL's offscreen driver, as SDL's video is the process's
+    #[test]
+    fn sdl_keeps_the_screen_on_while_a_video_shows() {
+        use sdl3_sys::everything::{
+            SDL_EVENT_WINDOW_HIDDEN, SDL_EVENT_WINDOW_SHOWN, SDL_ScreenSaverEnabled,
+        };
+
+        use crate::awake;
+        use crate::handle::{Window, title};
+        use crate::sdl::shell;
+
+        const TEST: &str = "native::sdl_thread::ui::tests::\
+                            sdl_keeps_the_screen_on_while_a_video_shows";
+        const CHILD: &str = "RVG_UI_AWAKE_CHILD";
+        if std::env::var(CHILD).as_deref() == Ok(TEST) {
+            serve_offscreen();
+            let window = Window::new(crate::WindowConfig::default(), 0, title(0));
+            let opening = Arc::clone(&window);
+            let sdl_id = on_ui(move || {
+                // Made with no Vulkan surface: nothing is drawn.
+                let none = SDL_WindowFlags(0);
+                let opened = super::super::sdl::open_for(&opening, false, none).unwrap();
+                // SAFETY: the window SDL just made, on this thread.
+                let sdl_id = unsafe { SDL_GetWindowID(opened.sdl) };
+                shell::keep(&opening, false, opened);
+                sdl_id
+            });
+            awake::window_opened();
+            let tell = |kind| {
+                // SAFETY: an all-zero event is a valid one to fill; SDL copies it into its queue,
+                // from any thread.
+                unsafe {
+                    let mut event: SDL_Event = std::mem::zeroed();
+                    event.window.r#type = kind;
+                    event.window.windowID = sdl_id;
+                    SDL_PushEvent(&mut event);
+                }
+            };
+            // SAFETY: SDL's video runs, on its thread.
+            let kept = || !on_ui(|| unsafe { SDL_ScreenSaverEnabled() });
+            let shows = || window.surface().is_visible();
+
+            tell(SDL_EVENT_WINDOW_SHOWN);
+            until("the window shows", shows);
+            assert!(!kept(), "no video");
+            awake::decoded_ago(awake::PLAYS_FOR - Duration::from_secs(1));
+            until("kept on", kept);
+            until("let go as the video stopped", || !kept());
+            assert!(shows());
+            awake::decoded();
+            until("kept on again", kept);
+            tell(SDL_EVENT_WINDOW_HIDDEN);
+            until("let go as the window hid", || !kept());
+            assert!(awake::plays());
+            tell(SDL_EVENT_WINDOW_SHOWN);
+            until("kept on as the window shows", kept);
+            say("each came");
+            // SAFETY: the C library's exit, which never returns.
+            unsafe { exit(0) }
+        }
+        let stderr = offscreen_child(TEST, CHILD);
+        assert!(stderr.lines().any(|l| l == "each came"), "{stderr}");
     }
 
     /// With no window open, a look at the host's screens off the UI thread has the thread hand

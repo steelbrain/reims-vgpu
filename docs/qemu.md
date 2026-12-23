@@ -1685,8 +1685,8 @@ call the GPU ran it: 48 submissions after pauses of 100 ms to a second, and
   submissions 33 ms apart did, and none of 4,500 copies at 300 a second.
 - Read the display's state, do not assume it: the power plan there turns it
   off after 5 minutes without input, yet it stayed on for two and a half
-  hours after a restart. A VM's window does not keep it on
-  (`SDL_VIDEO_ALLOW_SCREENSAVER`, read from code).
+  hours after a restart. A VM's window keeps it on only while the guest plays
+  a video the host decodes (reims-vgpu-window's `awake`, read from code).
 - `SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED)` keeps a lit
   display on, but did not light one that was off: an input did.
   `PowerSettingRegisterNotification` with `GUID_CONSOLE_DISPLAY_STATE` tells

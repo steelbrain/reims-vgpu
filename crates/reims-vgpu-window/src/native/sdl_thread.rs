@@ -57,6 +57,12 @@ pub(crate) fn cursor_changed(id: u64) {
     ui::post(move || shell::cursor_changed(id));
 }
 
+/// Posts to the UI thread a look at whether the host's screen is kept on for a video the guest
+/// plays (`crate::awake`).
+pub(crate) fn follow_video() {
+    ui::post(shell::follow_video);
+}
+
 /// Posts to the UI thread that window `id` puts the host's pointer over the guest's pixel `at` of
 /// `mode`, where a drag gone past another window's image's edge ended
 /// ([`crate::Window::pointer_dropped_from_beyond`]).

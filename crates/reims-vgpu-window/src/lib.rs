@@ -50,6 +50,7 @@
 // Tests start threads of their own (`clippy.toml`).
 #![cfg_attr(test, allow(clippy::disallowed_types))]
 
+pub mod awake;
 pub mod beyond;
 mod close;
 pub mod config;

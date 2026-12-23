@@ -336,6 +336,21 @@ Unset or unparsable values give the defaults below.
   Saver's timer), the image is black and the guest's cursor does not show,
   as on a monitor whose panel is off; at the guest's wake, the image shows
   the guest's desktop again, with its cursor. `manual`
+- While the guest plays a video the host decodes for it, and a window shows
+  the guest, the host's screen stays on: no dimming, no screen saver, no lock
+  for want of a key or the mouse. It is let go 10 s after the last picture
+  decoded, at once when no window shows any more (minimized, hidden or fully
+  covered), and as the VM ends. Nothing else holds the host awake: with no
+  video, its own settings hold, and a person's own lock or sleep always does.
+  Not covered: a video the guest decodes on its CPU, and a call or slides with
+  no hardware decode. A film a guest left alone plays holds it too, a screen
+  saver of films among them.
+  `test: awake::the_screen_is_held_while_a_video_shows`,
+  `test: awake::a_video_plays_for_a_while_after_its_last_decode`,
+  `test: awake::a_decode_with_no_window_watches_nothing`,
+  `test: reims-vgpu::graphics::decode::cmdbuf::a_video_encoder_hands_its_session_each_decode`,
+  `manual` (a film on a VM boot, `pmset -g assertions` naming "a video plays in
+  a virtual machine", and gone once paused)
 
 ## A shape kept
 
@@ -1530,6 +1545,13 @@ runtime's own device. The switches above apply, and `resolution=` too.
   reims-ctl's `show` and pane tell from.
   `test: native::sdl_thread::ui::once_the_desktop_ended_the_ui_thread_waits_for_work_not_in_sdl`,
   `manual` (sway killed under a VM)
+- The host's screen stays on while the guest plays a video in a window that
+  shows, as on macOS ("The picture"), on Windows hosts too: SDL asks the
+  session over D-Bus, else the Wayland compositor or the X server, and on
+  Windows the system. Where none takes it, the log says so once for each
+  video and the screen follows the host's settings.
+  `test: native::sdl_thread::ui::sdl_keeps_the_screen_on_while_a_video_shows`,
+  `manual` (a film on a VM boot past the host's idle time)
 
 Not on Linux: a menu bar, Dock icon or ⌘Tab entry (the compositor's task
 bar shows the window, as `reims-vgpu`), the camera-housing fit, and, on X11,

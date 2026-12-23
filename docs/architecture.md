@@ -523,6 +523,9 @@ so a block that takes a recursive lock its caller holds would re-enter it.
   showing again, and draws only while the window is at least partly visible: into the swapchain's
   next image, through the window's sink (10). The image is its pacing. The thread ends at the
   window's end, and nothing joins it.
+- One thread while the guest plays a video and a window is open (`reims-vgpu.awake`): it has the
+  thread the windows are on look whether the host's screen is to stay on, sleeps until the last
+  decode is 10 s old, and has it look again (`reims-vgpu-window/src/awake.rs`).
 - On Linux, in place of the main thread, the library's UI thread (`reims-vgpu.ui`, 8 MiB), started
   with the first window or the first look at the host's screens, where SDL's video is initialized
   and every SDL call but a render thread's Vulkan surface is made: the window's opening, changes and

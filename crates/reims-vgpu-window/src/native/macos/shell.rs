@@ -1141,6 +1141,16 @@ pub(crate) fn close(id: u64, mtm: MainThreadMarker) {
     // The layer's last references, the surface's and the view's, go here, on the main thread.
     let layer = view.take_surface_layer();
     drop((delegate, window, view, layer));
+    follow_video(mtm);
+}
+
+/// Keeps the host's screen on while the guest plays a video and a window is on screen, and lets it
+/// go otherwise (`crate::awake`).
+pub(crate) fn follow_video(mtm: MainThreadMarker) {
+    crate::awake::follow(
+        || OPEN.get(mtm).borrow().iter().any(|s| s.view.is_visible()),
+        |keep| app::keep_screen_on(keep, mtm),
+    );
 }
 
 /// The guest of window `id` set a mode: a window following the guest's mode is resized for it

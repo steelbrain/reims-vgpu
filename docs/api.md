@@ -748,7 +748,8 @@ returns. The library logs through the `log` crate; a Rust host installs its own 
 
 Threads are named `reims-vgpu.<role>`: those above, `reims-vgpu.display` (the display thread),
 `reims-vgpu.window` (a window's drawing thread), `reims-vgpu.ui` (on Linux and Windows, the thread
-every window's events and callbacks run on), and `reims-vgpu.graphics-video-<i>`,
+every window's events and callbacks run on), `reims-vgpu.awake` (which watches for the end of a
+video the guest plays, while a window is open), and `reims-vgpu.graphics-video-<i>`,
 `reims-vgpu.graphics-let-go-<i>`, `reims-vgpu.graphics-event-waits` and
 `reims-vgpu.graphics-tables-let-go` (a graphics device's), and `reims-vgpu.graphics-load`, on which
 `rvg_graphics_device_snapshot_load` makes the guest's objects and compiles its pipelines while the

@@ -49,6 +49,31 @@ pub(crate) fn gate_drop_events() {
     }
 }
 
+/// Keeps the host's screen on, with no screen saver, while the guest plays a video (`keep`), or
+/// lets it go (`crate::awake`), on SDL's thread. SDL asks the session over D-Bus where it has it,
+/// else the compositor or the X server, and Windows (read from SDL 3.4.22's code,
+/// `SuspendScreenSaver` of each driver). Where none takes it, the screen follows the host's own
+/// settings, and that is logged.
+pub(crate) fn keep_screen_on(keep: bool) {
+    use sdl3_sys::everything::{SDL_DisableScreenSaver, SDL_EnableScreenSaver};
+
+    // SAFETY: SDL's video runs, on this thread.
+    let taken = unsafe {
+        if keep {
+            SDL_DisableScreenSaver()
+        } else {
+            SDL_EnableScreenSaver()
+        }
+    };
+    if keep && !taken {
+        log::warn!(
+            target: "reims_vgpu_window",
+            "the host's screen may turn off while the guest plays a video: {}",
+            sdl_error()
+        );
+    }
+}
+
 /// A string SDL takes, from `text`, with any NUL dropped.
 pub(crate) fn c_string(text: &str) -> CString {
     CString::new(text.replace('\0', "")).unwrap_or_default()

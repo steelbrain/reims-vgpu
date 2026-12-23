@@ -267,6 +267,17 @@ pub(crate) fn close(id: u64) {
     if gone == Some(true) {
         destroy(id);
     }
+    follow_video();
+}
+
+/// Keeps the host's screen on while the guest plays a video and a window shows it, and lets it go
+/// otherwise (`crate::awake`).
+pub(crate) fn follow_video() {
+    let shows = |shell: &Shell| !shell.closed && shell.window.surface().is_visible();
+    crate::awake::follow(
+        || !each_open(|shell| shows(shell).then_some(())).is_empty(),
+        crate::sdl::keep_screen_on,
+    );
 }
 
 /// Window `id`'s render thread let its surface go: SDL's window goes where the display has ended.
@@ -354,11 +365,13 @@ pub(crate) fn screens_changed() {
 /// present into a surface the compositor does not show, which under FIFO blocks the present
 /// until it shows again.
 pub(crate) fn batch_over() {
+    let mut told = false;
     OPEN.with(|open| {
         for shell in open.borrow_mut().iter_mut() {
             if let Some(shown) = shell.shown.take()
                 && !shell.closed
             {
+                told = true;
                 if shown {
                     shell.window.surface().exposed();
                 } else {
@@ -367,6 +380,9 @@ pub(crate) fn batch_over() {
             }
         }
     });
+    if told {
+        follow_video();
+    }
 }
 
 /// Whether the window shows after an event of type `kind`, where `before` is what the batch's

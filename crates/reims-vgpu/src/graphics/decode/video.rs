@@ -1161,7 +1161,10 @@ fn decode_picture<P: Platform>(
     // After the buffers of other queues its command buffer runs after: the reads of the
     // output it would land over among them.
     objs.wait_for_order_on_cpu();
-    session.decode(&decode)
+    let decoded = session.decode(&decode)?;
+    // The guest plays a video: the window keeps the host's screen on while it shows it.
+    reims_vgpu_window::awake::decoded();
+    Ok(decoded)
 }
 
 /// Decodes one encode op, `tag` of `codec`, its body at the front of `payload` and its settings

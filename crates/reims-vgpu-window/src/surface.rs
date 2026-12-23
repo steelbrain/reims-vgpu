@@ -198,6 +198,11 @@ impl<T: Target> Surface<T> {
         });
     }
 
+    /// Whether any part of the window shows, as it was last told.
+    pub(crate) fn is_visible(&self) -> bool {
+        self.state.lock().visible
+    }
+
     /// The guest presented a frame: it is drawn.
     pub(crate) fn request_draw(&self) {
         self.update(|s| s.dirty = true);
@@ -547,7 +552,9 @@ mod tests {
         );
         assert!(surface.state.lock().take(false).is_none(), "once");
         surface.set_visible(false);
+        assert!(!surface.is_visible());
         surface.exposed();
+        assert!(surface.is_visible());
         assert!(surface.state.lock().take(false).is_some(), "shown");
     }
 

@@ -65,6 +65,12 @@ pub(crate) fn cursor_changed(id: u64) {
     });
 }
 
+/// Posts to the main thread a look at whether the host's screen is kept on for a video the guest
+/// plays (`crate::awake`).
+pub(crate) fn follow_video() {
+    post_main(shell::follow_video);
+}
+
 /// Posts to the main thread that window `id` puts the host's pointer over the guest's pixel `at`
 /// of `mode`, where a drag gone past another window's image's edge ended
 /// ([`crate::Window::pointer_dropped_from_beyond`]).

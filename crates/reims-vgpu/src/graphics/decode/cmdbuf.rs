@@ -6940,7 +6940,8 @@ mod tests {
     /// each plane's texture lies in the surface's buffer, and the rows the surface holds
     /// (`output_rows`); the command buffer then waits for the
     /// session's event to reach the value the decode answers, before its commit. A session the
-    /// host has no video for is refused.
+    /// host has no video for is refused. The window hears of each decode, to keep the host's screen
+    /// on (`reims_vgpu_window::awake`).
     #[test]
     fn a_video_encoder_hands_its_session_each_decode() {
         let (p, mut dec) = setup();
@@ -7000,10 +7001,15 @@ mod tests {
         let mut ops = op(RGFX_OP_ENCODER_BEGIN_VIDEO, pass.as_bytes());
         ops.extend(op(RGFX_OP_VIDEO_DECODE_H264, &decode));
         ops.extend(op(RGFX_OP_ENCODER_END, &[]));
+        assert!(!reims_vgpu_window::awake::plays());
         assert_eq!(
             dec.decode(&device, &command_buffer_message(100, 1, &ops))
                 .unwrap(),
             Ok(())
+        );
+        assert!(
+            reims_vgpu_window::awake::plays(),
+            "the window keeps the host's screen on for a video"
         );
         assert_eq!(
             *seen.decodes.lock(),

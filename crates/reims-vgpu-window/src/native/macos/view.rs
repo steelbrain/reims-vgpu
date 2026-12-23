@@ -365,7 +365,13 @@ impl DisplayView {
         self.ivars().window.title()
     }
 
-    /// Tells the render thread whether any of the window is on screen.
+    /// Whether any of the window is on screen, as last told.
+    pub(crate) fn is_visible(&self) -> bool {
+        self.ivars().window.surface().is_visible()
+    }
+
+    /// Tells the render thread whether any of the window is on screen; the host's screen, kept on
+    /// for a video the guest plays, follows (`crate::awake`).
     pub(crate) fn occlusion_changed(&self) {
         let visible = msg::get("window", || self.window()).is_some_and(|w| {
             msg::get("occlusionState", || w.occlusionState())
@@ -376,6 +382,7 @@ impl DisplayView {
             self.ivars().window.title()
         );
         self.ivars().window.surface().set_visible(visible);
+        crate::native::follow_video();
     }
 
     /// The window's title: its `Window`'s, then that the GPU's device is lost, where it is

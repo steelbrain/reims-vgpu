@@ -71,7 +71,7 @@ struct AppState {
     #[expect(dead_code, reason = "held for the process's life, never read")]
     delegate: Retained<AppDelegate>,
     /// The user-initiated activity that keeps App Nap away.
-    activity: Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
+    activity: Option<Activity>,
     /// The local event monitor, in a host's application.
     monitor: Option<Retained<AnyObject>>,
 }
@@ -268,17 +268,43 @@ pub(crate) fn activate(app: &NSApplication) {
     }
 }
 
+/// An activity of the process's, as `NSProcessInfo` gives it.
+type Activity = Retained<ProtocolObject<dyn NSObjectProtocol>>;
+
 /// A user-initiated activity, which keeps App Nap from slowing the process. It still lets the
 /// host sleep when idle, as the host's own settings say.
-fn hold_activity() -> Retained<ProtocolObject<dyn NSObjectProtocol>> {
+fn hold_activity() -> Activity {
+    begin_activity(
+        NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+        ns_string!("reims-vgpu: a virtual machine's display"),
+    )
+}
+
+/// Begins an activity with `options`, for `reason`, which `pmset -g assertions` shows for one that
+/// keeps the screen on.
+fn begin_activity(options: NSActivityOptions, reason: &NSString) -> Activity {
     let info = msg::get("processInfo", NSProcessInfo::processInfo);
-    let reason = ns_string!("reims-vgpu: a virtual machine's display");
     msg::get("beginActivityWithOptions:reason:", || {
-        info.beginActivityWithOptions_reason(
-            NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
-            reason,
-        )
+        info.beginActivityWithOptions_reason(options, reason)
     })
+}
+
+/// Keeps the host's screen on, with no screen saver, while the guest plays a video (`keep`), or
+/// lets it go: an activity that disables the display's idle sleep, held between the two
+/// (`crate::awake`).
+pub(crate) fn keep_screen_on(keep: bool, mtm: MainThreadMarker) {
+    static HELD: MainOnly<RefCell<Option<Activity>>> = MainOnly::new(RefCell::new(None));
+    let activity = keep.then(|| {
+        begin_activity(
+            NSActivityOptions::IdleDisplaySleepDisabled,
+            ns_string!("a video plays in a virtual machine"),
+        )
+    });
+    if let Some(ended) = HELD.get(mtm).replace(activity) {
+        let info = msg::get("processInfo", NSProcessInfo::processInfo);
+        // SAFETY: the activity is one `beginActivityWithOptions:reason:` gave, ended once.
+        msg::get("endActivity:", || unsafe { info.endActivity(&ended) });
+    }
 }
 
 /// The main menu and its Window menu (module doc), their items sent to the first responder.
