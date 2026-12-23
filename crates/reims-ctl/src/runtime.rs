@@ -2992,7 +2992,8 @@ fn run_qemu(
     let note = launch_note(vm.name(), &launch);
     // Read before QEMU takes the VM's RAM.
     let free = crate::os::memory_free_mib();
-    let short = free.and_then(|free| short_host_note(vm.name(), vm.config.memory_mib, free));
+    let saved = crate::suspend::saved(vm);
+    let short = free.and_then(|free| short_host_note(vm.name(), vm.config.memory_mib, free, saved));
     let sock = prepare_run(vm)?;
     // The markers that keep the host's usbmuxd off the VM's iOS devices, before QEMU takes them.
     crate::usb::hold_ios(Some(vm), &[]);
@@ -3927,8 +3928,9 @@ const HOST_KEEPS_MIB: u64 = 2048;
 /// What a start says where the VM's RAM, `memory_mib`, leaves the host less than
 /// [`HOST_KEEPS_MIB`] of the memory it can give now, `free_mib` ([`crate::os::memory_free_mib`]),
 /// and what to do. The VM starts all the same: a host with swap gives it the RAM, and is slow for
-/// it. None where the host keeps enough.
-pub fn short_host_note(name: &str, memory_mib: u64, free_mib: u64) -> Option<String> {
+/// it. `reims-ctl set`, which gives a VM less, refuses a suspended one (`saved`). None where the
+/// host keeps enough.
+pub fn short_host_note(name: &str, memory_mib: u64, free_mib: u64, saved: bool) -> Option<String> {
     let left = free_mib.saturating_sub(memory_mib);
     if left >= HOST_KEEPS_MIB {
         return None;
@@ -3944,9 +3946,14 @@ pub fn short_host_note(name: &str, memory_mib: u64, free_mib: u64) -> Option<Str
             gib(left)
         ),
     };
+    let less = if saved {
+        String::from("as its RAM can't change while it is suspended")
+    } else {
+        format!("or give the VM less with reims-ctl set {name} --memory SIZE")
+    };
     Some(format!(
         "{name} {short}, so the whole computer may become slow or stop responding: close programs, \
-         or give the VM less with reims-ctl set {name} --memory SIZE"
+         {less}"
     ))
 }
 
@@ -5768,13 +5775,13 @@ mod tests {
     }
 
     /// A start whose VM's RAM leaves the host under 2 GiB says so, with what is left, or with
-    /// what the host has where the RAM is more, and names the command that gives the VM less; one
-    /// that leaves 2 GiB says nothing.
+    /// what the host has where the RAM is more, and names the command that gives the VM less, but
+    /// for a suspended VM, which the command refuses; one that leaves 2 GiB says nothing.
     #[test]
     fn a_start_that_leaves_the_host_short_of_memory_says_so() {
-        assert_eq!(short_host_note("mac", 8192, 10240), None);
+        assert_eq!(short_host_note("mac", 8192, 10240, false), None);
         assert_eq!(
-            short_host_note("mac", 8192, 9728).as_deref(),
+            short_host_note("mac", 8192, 9728, false).as_deref(),
             Some(
                 "mac takes 8 GiB of RAM, which leaves this host 1.5 GiB free, so the whole \
                  computer may become slow or stop responding: close programs, or give the VM less \
@@ -5782,13 +5789,16 @@ mod tests {
             )
         );
         for free in [8192, 3584] {
-            let note = short_host_note("mac", 8192, free).unwrap();
+            let note = short_host_note("mac", 8192, free, false).unwrap();
             let has = format!(
                 "mac takes 8 GiB of RAM, and this host has {} free",
                 gib(free)
             );
             assert!(note.starts_with(&has), "{note}");
         }
+        let note = short_host_note("mac", 8192, 9728, true).unwrap();
+        let end = ": close programs, as its RAM can't change while it is suspended";
+        assert!(note.ends_with(end), "{note}");
     }
 
     /// This host says what it can give, and no more than its RAM.
