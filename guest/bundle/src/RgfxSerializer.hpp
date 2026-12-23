@@ -409,7 +409,6 @@ public:
 	/// process (RgfxRingWriter::tryPostShared): the host took RGFX_FEATURE_PIPELINE_KEYS and the
 	/// route shares answers. Set once, before the first create; off by default.
 	void setSharesPipelines(bool shares) { m_sharesPipelines = shares; }
-	bool sharesPipelines() const { return m_sharesPipelines; }
 	/// Keeps library `obj_id`'s content key (32 bytes, RgfxLibraryKey.hpp), which the keys of the
 	/// pipelines made of it name (rgfxSharedPipelineKey), until its destroy.
 	void setLibraryKey(RgfxObjId obj_id, const uint8_t *key);
@@ -879,9 +878,8 @@ public:
 	/// The buffer `serial` is done: completed by the host, failed, or gone without its
 	/// completion. Runs the destroys' give-backs that waited for it alone.
 	void commandBufferDone(uint64_t serial) { m_retires.completed(serial); }
-	/// The destroys' give-backs that wait for command buffers now, and the most that waited.
+	/// The destroys' give-backs that wait for command buffers now.
 	size_t heldGiveBacks() const { return m_retires.held(); }
-	size_t heldGiveBacksPeak() const { return m_retires.peak(); }
 
 	// --- destroy --------------------------------------------------------------
 

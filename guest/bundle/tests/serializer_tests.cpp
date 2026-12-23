@@ -3933,7 +3933,6 @@ void test_give_backs_wait_for_the_buffers_committed_before()
 	CHECK(ran == std::vector<int>({1, 2, 3}) && ser.heldGiveBacks() == 1);
 	ser.commandBufferDone(c);
 	CHECK(ran == std::vector<int>({1, 2, 3, 4}) && ser.heldGiveBacks() == 0);
-	CHECK(ser.heldGiveBacksPeak() == 2);
 	// A buffer done twice changes nothing, and with none in flight a give-back runs at once.
 	ser.commandBufferDone(c);
 	CHECK(ser.destroy(0x105, [&ran] { ran.push_back(5); }));
@@ -5356,7 +5355,7 @@ void test_argument_layout_parse()
 	auto layout = RgfxArgLayout::parse(probe.data(), probe.size());
 	CHECK(layout != nullptr);
 	CHECK(layout->encodedLength == 64 && layout->alignment == 16);
-	CHECK(layout->members.size() == 5 && layout->idSpan() == 5);
+	CHECK(layout->members.size() == 5);
 	RgfxArgPlace at = {};
 	CHECK(layout->place(0, &at) && at.kind == RGFX_ARGUMENT_TEXTURE && at.offset == 0);
 	CHECK(layout->place(1, &at) && at.kind == RGFX_ARGUMENT_BUFFER && at.offset == 8);
@@ -5380,7 +5379,7 @@ void test_argument_layout_parse()
 	    .member(2, RGFX_ARGUMENT_TEXTURE, 8, 8);
 	auto b = r.bytes();
 	layout = RgfxArgLayout::parse(b.data(), b.size());
-	CHECK(layout != nullptr && layout->idSpan() == 16);
+	CHECK(layout != nullptr);
 	CHECK(layout->place(1, &at) && at.kind == RGFX_ARGUMENT_BUFFER && at.offset == 8);
 	CHECK(layout->place(2, &at) && at.kind == RGFX_ARGUMENT_TEXTURE && at.offset == 40);
 	CHECK(layout->place(3, &at) && at.kind == RGFX_ARGUMENT_BUFFER && at.offset == 24);

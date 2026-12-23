@@ -587,7 +587,6 @@ void test_creates_not_shared()
 	}
 	{
 		Kext k(false, std::make_shared<Kext::Kept>()); // no deferred posts: nothing shared
-		CHECK(!k.ser.sharesPipelines());
 		(void)k.compute([k.keyedLibrary(1) newFunctionWithName:@"k_blur"]);
 		CHECK(k.sharedKeys.empty() && (k.createFlags.back() & RGFX_COMPUTE_PIPELINE_ANSWER_KEY) == 0);
 	}

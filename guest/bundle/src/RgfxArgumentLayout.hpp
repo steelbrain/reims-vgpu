@@ -56,19 +56,6 @@ struct RgfxArgLayout {
 	/// Where argument `index` lands, from the arguments' start; false where no member holds it.
 	bool place(uint32_t index, RgfxArgPlace *out) const { return placeFrom(index, 0, out, 0); }
 
-	/// One past the highest argument index the members take (0 for none).
-	uint32_t idSpan() const
-	{
-		uint64_t span = 0;
-		for (const RgfxArgMember &m : members) {
-			const uint64_t end =
-			    uint64_t(m.id) + uint64_t(m.count) * (m.idsPerElement ? m.idsPerElement : 1);
-			if (end > span)
-				span = end;
-		}
-		return span > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(span);
-	}
-
 	/// The layout the `length`-byte reply at `bytes` gives; null where it is not whole (a count,
 	/// a run or an index past the reply, a layout that holds itself).
 	static std::shared_ptr<const RgfxArgLayout> parse(const uint8_t *bytes, uint64_t length)
