@@ -29,9 +29,9 @@ use unix::{data_ranges, file_system};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-use windows::{data_ranges, file_system};
-#[cfg(windows)]
 pub use reims_restore::sys::{open_to_punch, plain_beside_holes, punch};
+#[cfg(windows)]
+use windows::{data_ranges, file_system};
 
 /// A full copy of more data than this says so first, and then how far it is: at an NVMe drive's
 /// 2 GB/s, a gigabyte takes half a second. An OpenCore image or OVMF, a few megabytes, copies

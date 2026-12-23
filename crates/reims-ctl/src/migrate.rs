@@ -34,8 +34,8 @@
 //!   start.
 
 use crate::gpu::GpuInfo;
-use crate::vm::{CONFIG_FILE, Registry, Vm};
 use crate::paths;
+use crate::vm::{CONFIG_FILE, Registry, Vm};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs::File;

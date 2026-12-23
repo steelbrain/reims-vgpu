@@ -169,8 +169,8 @@ pub fn open_container_source(
     keys: &dyn KeyService,
 ) -> Result<(Source, reims_apfs::Container)> {
     let (src, _) = open_apfs(ipsw, name, keys)?;
-    let c = reims_apfs::open(src.clone())
-        .with_context(|| format!("open {name}'s APFS container"))?;
+    let c =
+        reims_apfs::open(src.clone()).with_context(|| format!("open {name}'s APFS container"))?;
     Ok((src, c))
 }
 
