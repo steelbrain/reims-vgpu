@@ -1551,7 +1551,7 @@ globalConstantsBase metal 0, as Metal's base pipeline answers for every pipeline
 globalConstantsSize metal 0, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers)
 gpuAddress metal 0 for every pipeline, one that supports indirect command buffers too, as Metal's answer (measured: M3 Max, macOS 27)
 gpuHandle metal resourceIndex, as Metal's base pipeline answers (unmeasured, %pipe-base; %spi-answers)
-newComputePipelineStateWithAdditionalBinaryFunctions:resourceIndices:error: unsupported  binary functions
+newComputePipelineStateWithAdditionalBinaryFunctions:resourceIndices:error: implemented
 pipelineBinaries metal an empty dictionary, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers)
 resourceIndex metal gpuResourceID's value: Metal's base pipeline answers gpuResourceID with gpuHandle, and gpuHandle with resourceIndex (unmeasured, %pipe-base)
 shaderValidationState metal MTLShaderValidationDisabled, as Metal's base pipeline answers for every pipeline (unmeasured, %pipe-base; %spi-answers) and shaderValidation answers (%no-validation)

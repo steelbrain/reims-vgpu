@@ -20114,6 +20114,11 @@ void test_function_pointers()
 	CHECK([cs newComputePipelineStateWithAdditionalBinaryFunctions:@[ neg ] error:&err] == cs &&
 	      err == nil && device.calls == 0);
 	CHECK([cs newComputePipelineStateWithAdditionalBinaryFunctions:@[] error:&err] == cs && err == nil);
+	// The SPI form with resource indices answers as the public one.
+	CHECK(((id (*)(id, SEL, id, uintptr_t, NSError **))objc_msgSend)(
+	          cs, NSSelectorFromString(@"newComputePipelineStateWithAdditionalBinaryFunctions:resourceIndices:error:"),
+	          @[ neg ], 0, &err) == cs &&
+	      err == nil && device.calls == 0);
 	id<MTLFunctionHandle> h = [cs functionHandleWithFunction:add1];
 	CHECK(h != nil && device.calls == 1);
 	if (h == nil)

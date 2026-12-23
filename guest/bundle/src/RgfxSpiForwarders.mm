@@ -342,6 +342,19 @@
 
 @end
 
+@implementation RgfxComputePipelineState (RgfxSpiForwarders)
+
+- (id<MTLComputePipelineState>)
+    newComputePipelineStateWithAdditionalBinaryFunctions:(NSArray<id<MTLFunction>> *)functions
+                                         resourceIndices:(uintptr_t)resourceIndices
+                                                   error:(__autoreleasing NSError **)error
+{
+	(void)resourceIndices;
+	return [self newComputePipelineStateWithAdditionalBinaryFunctions:functions error:error];
+}
+
+@end
+
 // --- the members whose public counterparts the device does not support -----------
 
 @implementation RgfxHeap (RgfxSpiForwarders)
@@ -351,19 +364,6 @@
                                                    resourceIndex:(NSUInteger)resourceIndex
 {
 	RGFX_UNSUPPORTED("ray tracing");
-	return nil;
-}
-
-@end
-
-@implementation RgfxComputePipelineState (RgfxSpiForwarders)
-
-- (id<MTLComputePipelineState>)
-    newComputePipelineStateWithAdditionalBinaryFunctions:(NSArray<id<MTLFunction>> *)functions
-                                         resourceIndices:(uintptr_t)resourceIndices
-                                                   error:(__autoreleasing NSError **)error
-{
-	RGFX_UNSUPPORTED_ERROR(error, "binary functions");
 	return nil;
 }
 
