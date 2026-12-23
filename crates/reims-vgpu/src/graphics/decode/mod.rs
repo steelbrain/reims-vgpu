@@ -6262,23 +6262,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                     }
                     made
                 };
-                let span = self.span_of(m.buffer_obj_id);
-                // Over a cache's buffer, the texture writes the buffer itself.
-                let over_cache = self.over_cache_of(m.buffer_obj_id);
-                let len = texture_bytes(&m.desc, m.bytes_per_row, None);
-                if made.is_some() {
-                    self.note_read_only_texture(span, m.buffer_obj_id, (m.offset, len), &m.desc);
-                }
-                match made {
-                    Some(texture) => {
-                        let mut entry = Entry::of(ObjHandle::Texture(texture)).over(span);
-                        entry.unshaped =
-                            self.unshaped_hold(over_cache, span, &m.desc, m.offset, len);
-                        self.store(m.obj_id, entry.over_cache(over_cache));
-                        Ok(Ok(()))
-                    }
-                    None => Ok(Err(DecodeError::Refused)),
-                }
+                let range = (m.offset, texture_bytes(&m.desc, m.bytes_per_row, None));
+                Ok(self.store_over_buffer((m.obj_id, made), m.buffer_obj_id, &m.desc, range))
             }
             RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER => {
                 let Some(m) = read::<RgfxLinearTextureFromBuffer>(message) else {
@@ -6319,23 +6304,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                     }
                     made
                 };
-                let span = self.span_of(m.buffer_obj_id);
-                // Over a cache's buffer, the texture writes the buffer itself.
-                let over_cache = self.over_cache_of(m.buffer_obj_id);
-                let len = texture_bytes(&m.desc, m.bytes_per_row, Some(m.bytes_per_image));
-                if made.is_some() {
-                    self.note_read_only_texture(span, m.buffer_obj_id, (m.offset, len), &m.desc);
-                }
-                match made {
-                    Some(texture) => {
-                        let mut entry = Entry::of(ObjHandle::Texture(texture)).over(span);
-                        entry.unshaped =
-                            self.unshaped_hold(over_cache, span, &m.desc, m.offset, len);
-                        self.store(m.obj_id, entry.over_cache(over_cache));
-                        Ok(Ok(()))
-                    }
-                    None => Ok(Err(DecodeError::Refused)),
-                }
+                let range = (m.offset, texture_bytes(&m.desc, m.bytes_per_row, Some(m.bytes_per_image)));
+                Ok(self.store_over_buffer((m.obj_id, made), m.buffer_obj_id, &m.desc, range))
             }
             RGFX_CMD_TEXTURE_FROM_IOSURFACE => {
                 let Some(m) = read::<RgfxTextureFromIOSurface>(message) else {
@@ -6714,6 +6684,26 @@ impl<P: Platform> GraphicsDecoder<P> {
     ) -> RaiseResult<Result<(), DecodeError>> {
         self.store(obj_id, Entry::of(handle).over(span));
         Ok(Ok(()))
+    }
+
+    /// Stores under `obj_id` the texture `made`, which `desc` describes, over the `length` bytes
+    /// at `offset` of the buffer `buffer`: an answer refused where the platform refused it.
+    fn store_over_buffer(
+        &self,
+        (obj_id, made): (u64, Option<P::Texture>),
+        buffer: u64,
+        desc: &RgfxTextureDescriptor,
+        (offset, length): (u64, u64),
+    ) -> Result<(), DecodeError> {
+        let texture = made.ok_or(DecodeError::Refused)?;
+        let span = self.span_of(buffer);
+        // Over a cache's buffer, the texture writes the buffer itself.
+        let over_cache = self.over_cache_of(buffer);
+        self.note_read_only_texture(span, buffer, (offset, length), desc);
+        let mut entry = Entry::of(ObjHandle::Texture(texture)).over(span);
+        entry.unshaped = self.unshaped_hold(over_cache, span, desc, offset, length);
+        self.store(obj_id, entry.over_cache(over_cache));
+        Ok(())
     }
 
     /// Stores `entry` under `obj_id`, in place of what the id named.
