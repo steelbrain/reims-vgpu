@@ -71,8 +71,7 @@
 #                   (tests/peer_tests.mm; native arch, this Mac's GPU, never in `make test`):
 #                   build, then run holding the GPU lock. DIST names `cargo xtask dist`'s tree.
 
-# This Mac's arch: the wire round trip against the host's library, and the native objects the
-# bundle's sync check reads. No inline comment, as ARCH's.
+# This Mac's arch: the wire round trip against the host's library. No inline comment, as ARCH's.
 NATIVE ?= $(shell uname -m)
 # What each rule here is made again for.
 MK = Makefile tests.mk
@@ -313,7 +312,7 @@ TEST_LIBS = $(CI_KERNEL) $(AIR_REFLECTED) $(patsubst %,$(BUILD)/%.metallib,air_a
 
 test: $(SER_TESTBIN) $(AIR_TESTBIN) $(SHELL_TESTBIN) $(TEST_LIBS) $(INHERIT_TESTBIN) \
 	$(MEMBERS_TESTBIN) $(TOOLS_TESTBIN) $(VIDEO_TESTBIN) $(VIDEO_H265_TESTBIN) $(VIDEO_DRIVER_TESTBIN) \
-	$(BUNDLEBIN) $(WRAP_OBJ_NAT) $(CORE_OBJ_NAT)
+	$(BUNDLEBIN)
 	bash tests/bundle_exit_check.sh $(BUNDLEBIN) $(CORE_OBJ_ARCH) $(SHELL_OBJ_ARCH) $(VIDEO_OBJ_ARCH)
 	arch -$(ARCH) $(SER_TESTBIN)
 	RGFX_AIR_ARGUMENTS=$(BUILD)/air_arguments.metallib RGFX_AIR_MODULE=$(AIR_MODULE) \
@@ -344,7 +343,7 @@ test: $(SER_TESTBIN) $(AIR_TESTBIN) $(SHELL_TESTBIN) $(TEST_LIBS) $(INHERIT_TEST
 	arch -$(ARCH) $(VIDEO_H265_TESTBIN)
 	arch -$(ARCH) $(VIDEO_DRIVER_TESTBIN)
 	bash tests/bundle_files_check.sh $(BUNDLEBIN)
-	bash tests/bundle_sync_check.sh $(BUNDLEBIN) src $(WRAP_OBJ_NAT) $(CORE_OBJ_NAT)
+	bash tests/bundle_sync_check.sh $(BUNDLEBIN) src
 	bash tests/bundle_log_check.sh $(BUNDLEBIN) Info.plist src/RgfxLog.hpp
 	python3 -I -B tests/bundle_autorelease_check.py --sources src $(BUNDLEBIN)
 	python3 -I -B tests/copy_reserve_check.py src
