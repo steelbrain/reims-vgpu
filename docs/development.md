@@ -145,13 +145,13 @@ in progress; on `master` a new run waits for the one in progress to end.
 | Linux, cargo xtask check | `cargo xtask check`, its tests under nextest's `ci` profile (below) |
 | Linux, make check-ctl | `make check-ctl`, with Ubuntu's MinGW for the Windows clippy and its `qemu-img` for the tests |
 | Linux, rustdoc | `cargo doc --document-private-items` with `-D warnings`, for Linux and for `x86_64-pc-windows-gnullvm` |
-| Linux, QEMU and its unit tests | `make qemu`, then each kind of command reims-ctl starts an x86-64 VM with, on that QEMU with its guest standing still (`a_qemu_starts_on_every_command_of_an_x86_64_vm`), then the fork's unit tests and qtests the lab runs for it (`test-cutils`, `test-dsound-ring`, `test-audio-rate`, `test-start-reserve`, `test-audio-trim`, `test-whpx-mmio`, `test-reims-pointer`, `intel-hda-test`, `virtio-pci-caps-test`, `usb-hcd-xhci-test`, `audio-pipewire-test`, `reims-wlan-pci-test`, `reims-bt-uart-test`) in that build, with the `pipewire` package installed and a skip of that test's cases failing the job |
+| Linux, QEMU and its unit tests | `make qemu`, then each kind of command reims-ctl starts an x86-64 VM with, on that QEMU with its guest standing still (`a_qemu_starts_on_every_command_of_an_x86_64_vm`), then the fork's unit tests and qtests that `FORK_TESTS` in `ci.yml` names, in that build, with the `pipewire` package installed and a skip of `audio-pipewire-test`'s cases failing the job |
 | Linux, device tests on lavapipe | the tests the `ci` profile leaves out, on Mesa's lavapipe in metal2vulkan's lavapipe image at the commit `Cargo.toml` pins, to which the job adds gcc and git from the image's own Arch Linux Archive date: every one but the tests `.github/lavapipe-expected-failures` names, each under its reason, must pass, and each of those must fail |
 | macOS, clippy and rustdoc | `cargo clippy --all-features` and `cargo doc --all-features --document-private-items`, each with `-D warnings`: the check's other lints read the same on Linux |
 | macOS, cargo xtask check --tests | the check's tests |
 | macOS, make check-ctl | `make check-ctl`, with Homebrew's `mingw-w64` and the `qemu-img` of its `qemu` |
 | macOS, guest tests | `make -C guest test` on the `xcode-27` image, with its Xcode 27.2 and Metal compiler |
-| Windows, clippy and tests | in MSYS2's CLANG64 with the pinned nightly's `x86_64-pc-windows-gnullvm` host toolchain: clippy with every feature, and the tests of `reims-vgpu-graphics`, `reims-vgpu-vulkan`, `reims-vgpu-window`, `reims-vgpu` and `reims-vgpu-c` |
+| Windows, clippy and tests | in MSYS2's CLANG64 with the pinned nightly's `x86_64-pc-windows-gnullvm` host toolchain: clippy with every feature, and the tests of `reims-vgpu-graphics`, `reims-vgpu-vulkan`, `reims-vgpu-window`, `reims-vgpu`, `reims-vgpu-c` and `reims-vgpu-video` |
 | Windows, make check-ctl | `make check-ctl` in CLANG64, with the `qemu-img` of a release of ours, kept in GitHub's cache |
 
 The tests run under nextest's `ci` profile (`.config/nextest.toml`), which the workflow selects with
