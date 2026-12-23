@@ -376,12 +376,12 @@ fn git_output(repo: &Path, args: &[&str]) -> Option<String> {
 }
 
 /// Removes the programs in `bin` that scripts/install-ctl.sh set aside on Windows before it
-/// installed new ones over them (its `set_aside`: reims-ctl's and reims-util's files, each
-/// renamed `NAME.old-N`). One a process still runs stays where Windows refuses to delete it (as
-/// NTFS does), for a later start. Other files stay.
+/// installed new ones over them (its `set_aside`: reims-ctl's, reims-util's and reims-restore's
+/// files, each renamed `NAME.old-N`). One a process still runs stays where Windows refuses to
+/// delete it (as NTFS does), for a later start. Other files stay.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn remove_set_aside(bin: &Path) {
-    const PROGRAMS: [&str; 2] = ["reims-ctl.exe", "reims-util.exe"];
+    const PROGRAMS: [&str; 3] = ["reims-ctl.exe", "reims-util.exe", "reims-restore.exe"];
     let Ok(entries) = std::fs::read_dir(bin) else {
         return;
     };
@@ -642,8 +642,9 @@ mod tests {
         assert_eq!(refused, Err(replaced_note(&bin)));
     }
 
-    /// A start removes what the installer set aside, reims-ctl's and reims-util's `NAME.old-N`,
-    /// and leaves the programs themselves and every other file, a near name's among them.
+    /// A start removes what the installer set aside, the `NAME.old-N` of reims-ctl, reims-util and
+    /// reims-restore, and leaves the programs themselves and every other file, a near name's among
+    /// them.
     #[test]
     fn a_start_removes_the_programs_the_installer_set_aside() {
         let d = std::env::temp_dir().join(format!("reims-ctl-set-aside-{}", std::process::id()));
@@ -653,10 +654,12 @@ mod tests {
             "reims-ctl.exe.old-0",
             "reims-ctl.exe.old-12",
             "reims-util.exe.old-3",
+            "reims-restore.exe.old-0",
         ];
         let kept = [
             "reims-ctl.exe",
             "reims-util.exe",
+            "reims-restore.exe",
             "reims-ctl.exe.old-",
             "reims-ctl.exe.old-1x",
             "reims-ctl.old-0",
