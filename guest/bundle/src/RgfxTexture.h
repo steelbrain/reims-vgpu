@@ -246,6 +246,12 @@ const RgfxTextureShareLink *_Nullable rgfxOfferedTextureShare(uint64_t kextFeatu
 
 @end
 
+#ifdef __cplusplus
+/// Whether a shader may read a texture's border texels, which its gpuResourceID then holds
+/// (RgfxTextureWord.hpp): by Metal 4.1's read(sampler, ...), from macOS 27.
+bool rgfxShadersReadBorders(void);
+#endif
+
 /// Ends the process, with Metal's words, at a descriptor Metal's texture descriptor validation
 /// (`-[MTLTextureDescriptorInternal validateWithDevice:]`) ends it at, as the AMD 5300M and the
 /// Intel 630 under macOS 26.7.1 end it at every texture creator (oracle_texdesc at the device's, a

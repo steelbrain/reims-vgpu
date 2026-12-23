@@ -1332,6 +1332,13 @@ namespace {
 std::atomic<uint64_t> g_lastTextureNumber{0};
 } // namespace
 
+bool rgfxShadersReadBorders(void)
+{
+	static const bool reads =
+	    [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:NSOperatingSystemVersion{27, 0, 0}];
+	return reads;
+}
+
 + (instancetype)managedTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
                                       region:(RgfxRegion *)region
                                        slabs:(RgfxSlabs *)slabs
@@ -1785,7 +1792,7 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 		_gpuAddress = gpuAddress;
 		_resourceId = resourceId;
 		_readSwizzle = desc.swizzle;
-		_word = rgfxTextureWord(desc, desc.swizzle);
+		_word = rgfxTextureWord(desc, desc.swizzle, rgfxShadersReadBorders());
 		_allowGPUOptimizedContents = YES;
 		_compressionType = MTLTextureCompressionTypeLossless;
 		_number = g_lastTextureNumber.fetch_add(1) + 1;
@@ -1878,7 +1885,7 @@ RGFX_ANSWERS(MTLTextureUsage, usage, static_cast<MTLTextureUsage>(rgfxAnsweredUs
 }
 
 // The index the host knows the texture by, and above it what a shader that reads the texture through
-// an argument buffer takes of its format and swizzle (RgfxTextureWord.hpp).
+// an argument buffer takes of its format and swizzle, 0 where it needs none (RgfxTextureWord.hpp).
 - (MTLResourceID)gpuResourceID
 {
 	RgfxEscapes(self, RGFX_BUFFER_ESCAPED_RESOURCE_ID);
@@ -2086,7 +2093,7 @@ RGFX_ANSWERS(MTLTextureUsage, usage, static_cast<MTLTextureUsage>(rgfxAnsweredUs
 		// It reads its texels through its swizzle over its texture's, which a view that names
 		// none keeps.
 		view->_readSwizzle = swizzled ? rgfxSwizzleOver(packed, _readSwizzle) : _readSwizzle;
-		view->_word = rgfxTextureWord(desc, view->_readSwizzle);
+		view->_word = rgfxTextureWord(desc, view->_readSwizzle, rgfxShadersReadBorders());
 		// Its texels are its texture's: the buffers in flight that name either count for both
 		// (RGFX_RESOURCE_SPI's isComplete and waitUntilComplete).
 		view->_rgfxInFlightAt = _rgfxInFlightAt;

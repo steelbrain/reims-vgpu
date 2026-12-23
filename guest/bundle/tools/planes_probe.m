@@ -14,6 +14,15 @@
 // The codes run over 0 to 1023, and the low six bits the CPU wrote are not 0 on a surface's plane,
 // which no read may show.
 //
+// Then, for the other formats whose texels a shader maps by the format, whether a kernel reads from
+// an argument buffer what it reads of the same texture bound at an index: BGRA10_XR (552), BGR10_XR
+// (554) and its sRGB twin (555), and the 4:2:2 GBGR422 (240) and BGRG422 (241), each Private; the
+// two-plane RGB10A8_2P_XR10 (550), YCBCR8_420_2P (500), YCBCR8_444_2P (503), YCBCR10_420_2P (505),
+// RGB8_420_2P (540), RGB8_444_2P (542) and RGB10_420_2P (543), each over a surface of its layout;
+// and R8Unorm (10) and BGRA8Unorm (80), of which nothing is mapped. Each texel is read, sampled
+// nearest and sampled linear, and every float must be the same bits. No format's texels may all
+// read alike.
+//
 //   planes_probe    runs every case; prints a line a case and FAIL for each check that does not
 //                   hold, then PLANES OK or PLANES FAILED with the count, and exits 0 where all hold
 //
@@ -59,6 +68,25 @@ kernel void bound(texture2d<float, access::sample> from [[texture(0)]],\n\
 kernel void by_argument(device float4 *out [[buffer(0)]], constant Planes &p [[buffer(1)]],\n\
                         uint2 at [[thread_position_in_grid]]) {\n\
   probe(p.from, p.to, out, at);\n\
+}\n\
+struct Source { texture2d<float, access::sample> from [[id(0)]]; };\n\
+static void reads(texture2d<float, access::sample> from, device float4 *out, uint2 at) {\n\
+  constexpr sampler nearest_s(coord::pixel, filter::nearest, address::clamp_to_edge);\n\
+  constexpr sampler linear_s(coord::pixel, filter::linear, address::clamp_to_edge);\n\
+  const uint n = from.get_width() * from.get_height();\n\
+  const uint i = at.y * from.get_width() + at.x;\n\
+  const float2 centre = float2(at) + 0.5;\n\
+  out[i] = from.read(at);\n\
+  out[n + i] = from.sample(nearest_s, centre);\n\
+  out[2 * n + i] = from.sample(linear_s, centre + float2(0.5, 0));\n\
+}\n\
+kernel void reads_bound(texture2d<float, access::sample> from [[texture(0)]],\n\
+                        device float4 *out [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {\n\
+  reads(from, out, at);\n\
+}\n\
+kernel void reads_by_argument(device float4 *out [[buffer(0)]], constant Source &p [[buffer(1)]],\n\
+                              uint2 at [[thread_position_in_grid]]) {\n\
+  reads(p.from, out, at);\n\
 }\n";
 
 static bool check(bool ok, const char *what)
@@ -271,6 +299,157 @@ static void run(id<MTLCommandQueue> q, id<MTLLibrary> library, NSString *functio
 	check(ok, name);
 }
 
+// A format read alike by index and by argument: its raw value, the bytes of a block of its texels
+// and the block's width, or, for one over a surface, the surface's OSType, the bytes of an element
+// of its planes, and how many texels a chroma element spans across and down.
+struct Mapped {
+	NSUInteger format;
+	unsigned bytes, across;
+	uint32_t osType;
+	unsigned element[2], spans;
+	CFStringRef matrix;
+};
+
+static uint8_t byteAt(size_t i)
+{
+	return (uint8_t)(i * 37 + (i >> 8) * 11);
+}
+
+static id<MTLTexture> newMapped(id<MTLCommandQueue> q, const struct Mapped *m)
+{
+	MTLTextureDescriptor *d = described((MTLPixelFormat)m->format);
+	d.usage = MTLTextureUsageShaderRead;
+	if (m->osType == 0) {
+		const NSUInteger row = kWidth / m->across * m->bytes;
+		id<MTLBuffer> b = [q.device newBufferWithLength:row * kHeight
+		                                        options:MTLResourceStorageModeShared];
+		for (NSUInteger i = 0; i < b.length; i++)
+			((uint8_t *)b.contents)[i] = byteAt(i);
+		d.storageMode = MTLStorageModePrivate;
+		id<MTLTexture> t = [q.device newTextureWithDescriptor:d];
+		if (t == nil)
+			return nil;
+		id<MTLCommandBuffer> cb = [q commandBuffer];
+		id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+		[blit copyFromBuffer:b sourceOffset:0 sourceBytesPerRow:row sourceBytesPerImage:row * kHeight
+		          sourceSize:MTLSizeMake(kWidth, kHeight, 1) toTexture:t destinationSlice:0
+		    destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+		[blit endEncoding];
+		return finish(cb, "a blit into a texture") ? t : nil;
+	}
+	NSMutableArray *planes = [NSMutableArray array];
+	size_t at = 0;
+	for (unsigned p = 0; p < 2; p++) {
+		const size_t w = p ? kWidth / m->spans : kWidth, h = p ? kHeight / m->spans : kHeight;
+		const size_t row = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, w * m->element[p]);
+		[planes addObject:@{
+			(id)kIOSurfacePlaneWidth : @(w),
+			(id)kIOSurfacePlaneHeight : @(h),
+			(id)kIOSurfacePlaneBytesPerElement : @(m->element[p]),
+			(id)kIOSurfacePlaneBytesPerRow : @(row),
+			(id)kIOSurfacePlaneOffset : @(at),
+			(id)kIOSurfacePlaneSize : @(row * h),
+		}];
+		at = IOSurfaceAlignProperty(kIOSurfaceAllocSize, at + row * h);
+	}
+	IOSurfaceRef s = IOSurfaceCreate((__bridge CFDictionaryRef) @{
+		(id)kIOSurfaceWidth : @(kWidth),
+		(id)kIOSurfaceHeight : @(kHeight),
+		(id)kIOSurfacePixelFormat : @(m->osType),
+		(id)kIOSurfaceAllocSize : @(at),
+		(id)kIOSurfacePlaneInfo : planes,
+	});
+	if (s == NULL)
+		return nil;
+	if (m->matrix != NULL)
+		IOSurfaceSetValue(s, CFSTR("IOSurfaceYCbCrMatrix"), m->matrix);
+	IOSurfaceLock(s, 0, NULL);
+	for (size_t i = 0; i < at; i++)
+		((uint8_t *)IOSurfaceGetBaseAddress(s))[i] = byteAt(i);
+	IOSurfaceUnlock(s, 0, NULL);
+	id<MTLTexture> t = [q.device newTextureWithDescriptor:d iosurface:s plane:0];
+	CFRelease(s);
+	return t;
+}
+
+// What the kernel `function` reads of `t`: three float4 a texel.
+static id<MTLBuffer> readsOf(id<MTLCommandQueue> q, id<MTLLibrary> library, NSString *function,
+                             id<MTLTexture> t, const char *name)
+{
+	id<MTLFunction> f = [library newFunctionWithName:function];
+	id<MTLComputePipelineState> state = [q.device newComputePipelineStateWithFunction:f error:nil];
+	if (!check(state != nil, "the reads' pipeline is made"))
+		return nil;
+	id<MTLBuffer> out = [q.device newBufferWithLength:kTexels * 3 * 16
+	                                          options:MTLResourceStorageModeShared];
+	memset(out.contents, 0xff, out.length);
+	id<MTLCommandBuffer> cb = [q commandBuffer];
+	id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+	[enc setComputePipelineState:state];
+	[enc setBuffer:out offset:0 atIndex:0];
+	if ([function isEqualToString:@"reads_bound"]) {
+		[enc setTexture:t atIndex:0];
+	} else {
+		id<MTLArgumentEncoder> argument = [f newArgumentEncoderWithBufferIndex:1];
+		id<MTLBuffer> source = [q.device newBufferWithLength:argument.encodedLength
+		                                             options:MTLResourceStorageModeShared];
+		[argument setArgumentBuffer:source offset:0];
+		[argument setTexture:t atIndex:0];
+		[enc setBuffer:source offset:0 atIndex:1];
+		[enc useResource:t usage:MTLResourceUsageRead];
+	}
+	[enc dispatchThreads:MTLSizeMake(kWidth, kHeight, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+	[enc endEncoding];
+	return finish(cb, name) ? out : nil;
+}
+
+static void runMapped(id<MTLCommandQueue> q, id<MTLLibrary> library)
+{
+	const struct Mapped formats[] = {
+	    {10, 1, 1, 0, {0, 0}, 1, NULL},
+	    {80, 4, 1, 0, {0, 0}, 1, NULL},
+	    {240, 4, 2, 0, {0, 0}, 1, NULL},
+	    {241, 4, 2, 0, {0, 0}, 1, NULL},
+	    {552, 8, 1, 0, {0, 0}, 1, NULL},
+	    {554, 4, 1, 0, {0, 0}, 1, NULL},
+	    {555, 4, 1, 0, {0, 0}, 1, NULL},
+	    {550, 0, 1, 'b3a8', {4, 1}, 1, NULL},
+	    {500, 0, 1, '420v', {1, 2}, 2, CFSTR("ITU_R_709_2")},
+	    {503, 0, 1, '444f', {1, 2}, 1, NULL},
+	    {505, 0, 1, 'x420', {2, 4}, 2, CFSTR("ITU_R_2020")},
+	    {540, 0, 1, '420f', {1, 2}, 2, NULL},
+	    {542, 0, 1, '444v', {1, 2}, 1, NULL},
+	    {543, 0, 1, 'xf20', {2, 4}, 2, NULL},
+	};
+	for (size_t i = 0; i < sizeof formats / sizeof formats[0]; i++) {
+		@autoreleasepool {
+			char name[64];
+			snprintf(name, sizeof name, "%lu by argument as bound", (unsigned long)formats[i].format);
+			id<MTLTexture> t = newMapped(q, &formats[i]);
+			if (!check(t != nil, name))
+				continue;
+			const float *bound = readsOf(q, library, @"reads_bound", t, name).contents;
+			const float *argument = readsOf(q, library, @"reads_by_argument", t, name).contents;
+			if (!check(bound != NULL && argument != NULL, name))
+				continue;
+			int wrongs[3] = {0, 0, 0};
+			bool alike = true;
+			for (int k = 0; k < 3 * kTexels; k++) {
+				wrongs[k / kTexels] += memcmp(bound + 4 * k, argument + 4 * k, 16) != 0;
+				alike = alike && memcmp(bound + 4 * k, bound, 16) == 0;
+			}
+			const int at = (3 * kWidth + 5) * 4;
+			printf("%s: ID's upper half %#llx; of %d texels unlike: read %d, nearest %d, linear %d; "
+			       "texel (5, 3) %.5f %.5f %.5f %.5f, by argument %.5f %.5f %.5f %.5f\n",
+			       name, t.gpuResourceID._impl >> 32, kTexels, wrongs[0], wrongs[1], wrongs[2],
+			       (double)bound[at], (double)bound[at + 1], (double)bound[at + 2],
+			       (double)bound[at + 3], (double)argument[at], (double)argument[at + 1],
+			       (double)argument[at + 2], (double)argument[at + 3]);
+			check(!alike && !wrongs[0] && !wrongs[1] && !wrongs[2], name);
+		}
+	}
+}
+
 int main(void)
 {
 	@autoreleasepool {
@@ -299,6 +478,7 @@ int main(void)
 				run(q, library, function, "plane", format, plane, newOverPlane(device, format, lanes));
 			}
 		}
+		runMapped(q, library);
 		if (g_failures)
 			printf("PLANES FAILED: %d checks\n", g_failures);
 		else

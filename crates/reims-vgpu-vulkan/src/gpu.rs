@@ -36,6 +36,9 @@ pub(crate) fn runtime_swizzle(s: Swizzle) -> Option<TextureSwizzleChannels> {
 
 #[cfg(test)]
 mod tests {
+    use metal2vulkan::metal::format::{
+        ExtendedRange, plane_formats, second_plane, texel_buffer_words,
+    };
     use metal2vulkan::metal::resource_word::TextureWord;
     use metal2vulkan::metal::{PixelFormat, TextureSwizzle, TextureSwizzleChannels, TextureUsage};
 
@@ -49,7 +52,10 @@ mod tests {
     /// converts. `guest/bundle/tests/texture_words.hpp` holds them, and the bundle's own tests
     /// (`test_texture_words`) hold its function (`guest/bundle/src/RgfxTextureWord.hpp`) to that
     /// file. Where the runtime's change, both change with them, or a guest's shader reads wrong
-    /// colours.
+    /// colours. The bundle sends a word where shaders map the format's texels by it, which the file
+    /// says for each format: those held as their planes, as UNORM codes of an extended range, as a
+    /// 10-bit plane's integers and as 4:2:2 pairs; and of a texture buffer, where the format's
+    /// texels may be held as words, or have no alpha, which a read past its end answers as 1.
     #[test]
     fn the_guest_s_texture_words_are_the_runtime_s() {
         use TextureSwizzle as S;
@@ -83,10 +89,20 @@ mod tests {
             let texture = listed(swizzles.map(|s| TextureWord::of(format, s)).to_vec());
             let buffer = buffers.map(|(w, usage)| TextureWord::of_texture_buffer(format, w, usage));
             let buffer = listed(buffer.to_vec());
-            if TextureWord::of(format, TextureSwizzleChannels::DEFAULT).is_none() {
-                rows.push(format!("\t{{{raw}, {{{texture}}}, {{{buffer}}}}},"));
+            let mapped = plane_formats(format).is_some()
+                || second_plane(format).is_some()
+                || ExtendedRange::of_codes(format).is_some()
+                || ExtendedRange::of(format).is_some_and(ExtendedRange::linear_padded_plane)
+                || matches!(format, PixelFormat::GBGR422 | PixelFormat::BGRG422);
+            let word = TextureWord::of(format, TextureSwizzleChannels::DEFAULT);
+            let no_alpha =
+                word.is_some_and(|TextureWord(w)| w & TextureWord::OUT_OF_BOUNDS_ALPHA_ONE != 0);
+            let checked = no_alpha || texel_buffer_words(format).is_some();
+            let head = format!("\t{{{raw}, {mapped}, {checked}, {{{texture}}},");
+            if word.is_none() {
+                rows.push(format!("{head} {{{buffer}}}}},"));
             } else {
-                rows.push(format!("\t{{{raw}, {{{texture}}},"));
+                rows.push(head);
                 rows.push(format!("\t {{{buffer}}}}},"));
             }
         }

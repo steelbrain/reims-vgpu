@@ -5412,8 +5412,16 @@ void test_surface_textures_as_an_apple_gpu()
 	CHECK(!rgfxSurfaceMakesNoTextureOf(nil, apple));
 }
 
+// `word` where shaders read border texels, else 0: the word of a texture that reads the same
+// without it.
+uint64_t wordHere(uint64_t word)
+{
+	return rgfxShadersReadBorders() ? word : 0;
+}
+
 // The word of every pixel format's texture under three swizzles, of its texture buffers, and of a
-// two-plane format over every surface it is converted from, is the runtime's (texture_words.hpp).
+// two-plane format over every surface it is converted from, is the runtime's (texture_words.hpp),
+// or 0 where shaders read no border texels and the texture reads the same without it.
 void test_texture_words()
 {
 	for (const FormatWords &w : kFormatWords) {
@@ -5422,13 +5430,15 @@ void test_texture_words()
 		d.texture_type = MTLTextureType2D;
 		const uint32_t swizzles[] = {0x05040302, 0x02030405, 0x03020001};
 		for (size_t i = 0; i < 3; i++)
-			CHECK(rgfxTextureWord(d, swizzles[i]) == w.texture[i]);
+			CHECK(rgfxTextureWord(d, swizzles[i], true) == w.texture[i] &&
+			      rgfxTextureWord(d, swizzles[i], false) == (w.mapped ? w.texture[i] : 0));
 		d.texture_type = MTLTextureTypeTextureBuffer;
 		const uint32_t buffers[][2] = {{1, 1}, {2, 1}, {3, 1}, {4, 1}, {1, 2}, {1, 3}, {1, 0}};
 		for (size_t i = 0; i < 7; i++) {
 			d.width = buffers[i][0];
 			d.usage = buffers[i][1];
-			CHECK(rgfxTextureWord(d, 0x05040302) == w.buffer[i]);
+			CHECK(rgfxTextureWord(d, 0x05040302, true) == w.buffer[i] &&
+			      rgfxTextureWord(d, 0x05040302, false) == (w.checked ? w.buffer[i] : 0));
 		}
 	}
 	for (const SurfaceWord &w : kSurfaceWords) {
@@ -5438,22 +5448,22 @@ void test_texture_words()
 		RgfxSurfaceFacts facts = {};
 		facts.surface_pixel_format = w.osType;
 		facts.ycbcr_matrix = w.matrix;
-		CHECK((rgfxTextureWord(d, 0x05040302) | rgfxSurfaceWord(w.format, facts)) == w.word);
+		CHECK((rgfxTextureWord(d, 0x05040302, false) | rgfxSurfaceWord(w.format, facts)) == w.word);
 		CHECK(rgfxSurfaceWord(70, facts) == 0);
 	}
 }
 
 // The two linear 10-bit planes keep their low six bits on CPU copies. A texture and
 // a view each give an argument buffer their own index and the format word the shader
-// needs, as an RGBA8 one does. The host still receives only the index.
+// needs; an RGBA8 one gives its index alone where shaders read no border texels
+// (rgfxShadersReadBorders). The host always receives only the index.
 void test_padded_plane_arguments()
 {
 	for (uint32_t format : {576, 578, 70}) {
 		Fixture fx;
 		@autoreleasepool {
 		const uint32_t bytes = format == 576 ? 2 : 4;
-		const uint64_t word = format == 576 ? 0x02401e04 : format == 578 ? 0x02421e24
-		                                                            : 0x00460d24;
+		const uint64_t word = format == 576 ? 0x02401e04 : format == 578 ? 0x02421e24 : wordHere(0x00460d24);
 		const auto pf = static_cast<MTLPixelFormat>(format);
 		MTLTextureDescriptor *d =
 		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf width:65 height:3 mipmapped:NO];
@@ -5573,7 +5583,7 @@ void test_texture_routing()
 	auto msg = expectMessage<RgfxTextureCreate>(fx.ring, RGFX_CMD_TEXTURE_CREATE);
 	CHECK(msg.header.seqno == 1);
 	CHECK(msg.obj_id == tex.rgfxObjId);
-	CHECK([tex gpuResourceID]._impl == (0x00500d24ull << 32 | msg.resource_id));
+	CHECK([tex gpuResourceID]._impl == (wordHere(0x00500d24) << 32 | msg.resource_id));
 	CHECK(msg.gpu_address != 0 && msg.heap_obj_id == 0); // device-placed
 	CHECK(msg.desc.pixel_format == MTLPixelFormatBGRA8Unorm);
 	CHECK(msg.desc.texture_type == MTLTextureType2D);
@@ -21430,8 +21440,8 @@ void test_texture_views()
 	// An argument buffer's reads of each take the border texel through the swizzles above it: red,
 	// red, red and one of `red` and of `inner`, and one, zero, red and red of a view of alpha, zero,
 	// green and blue over it.
-	CHECK(red.gpuResourceID._impl >> 32 == 0x00460f24 &&
-	      inner.gpuResourceID._impl >> 32 == 0x00460f24);
+	CHECK(red.gpuResourceID._impl >> 32 == wordHere(0x00460f24) &&
+	      inner.gpuResourceID._impl >> 32 == wordHere(0x00460f24));
 	id<MTLTexture> over = [red
 	    newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm
 	                      textureType:MTLTextureType2DArray
@@ -21441,7 +21451,7 @@ void test_texture_views()
 	                                      MTLTextureSwizzleAlpha, MTLTextureSwizzleZero,
 	                                      MTLTextureSwizzleGreen, MTLTextureSwizzleBlue)];
 	m = expectMessage<RgfxTextureView>(fx.ring, RGFX_CMD_TEXTURE_VIEW);
-	CHECK(over.gpuResourceID._impl == (0x00460907ull << 32 | m.resource_id));
+	CHECK(over.gpuResourceID._impl == (wordHere(0x00460907) << 32 | m.resource_id));
 
 	// Views Metal asserts at where no oracle measured whether it does: nil, and nothing posted
 	// (those every x86 Mac's Metal ends the process at are test_metal_ended_views_end_the_process).

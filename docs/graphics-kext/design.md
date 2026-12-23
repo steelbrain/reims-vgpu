@@ -231,10 +231,10 @@ It was built in stages, which the sections are named after:
 6. **Addresses and IDs.** The guest bundle picks every `gpuAddress` and
    `gpuResourceID`, and the host pins them in metal2vulkan's own Metal
    address space. Creating a buffer then needs no round trip, and argument
-   buffers need no patching. A texture's ID holds, above the index the host
-   pins, the word a shader that has only the ID reads the texture by, which
-   the bundle computes from its format, swizzle and surface as metal2vulkan
-   does (`guest/bundle/src/RgfxTextureWord.hpp`). A pin lies where the guest picked it while a
+   buffers need no patching. Where a shader that has only a texture's ID would
+   misread it by the index the host pins, the ID holds a word above it, which
+   the bundle computes from the texture's format, swizzle and surface as
+   metal2vulkan does (`guest/bundle/src/RgfxTextureWord.hpp`). A pin lies where the guest picked it while a
    block the host knows holds its range and is the process's own: a Private
    block the process took, which the host names to the platform, or the block
    whose mapping holds a no-copy buffer's bytes. Any other is made at the
