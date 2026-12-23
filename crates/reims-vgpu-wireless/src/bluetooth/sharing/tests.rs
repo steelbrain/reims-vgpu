@@ -321,6 +321,50 @@ fn the_guests_address_is_the_host_adapters_while_linked() {
     assert_eq!(returns(&take(&d, 6 + 7), 0x1009), adapter);
 }
 
+/// The arbiter takes one guest, and closes another's link at once. The command that guest sent
+/// on it, unanswered, is the model's to answer, and the host is told: a guest's stack left
+/// without an answer would reset its adapter and ask again for ever. The model then answers
+/// alone, at the VM's own address. A command the arbiter answered is not answered twice.
+#[test]
+fn a_command_a_closed_link_left_is_answered_by_the_model() {
+    let a = Arbiter::new();
+    let told = Arc::new(Told::default());
+    let d = a.silent_device(&told);
+    d.write(&command(0x0c03, &[]));
+    let mut link = a.take();
+    assert_eq!(link.command().0, HELLO);
+    assert_eq!(link.command().0, 0x0c03);
+    assert_eq!(d.pending(), 0);
+    drop(link);
+    assert_eq!(returns(&take(&d, 6 + 1), 0x0c03), vec![0]);
+    let deadline = Instant::now() + PATIENCE;
+    while told.0.load(Ordering::Relaxed) == 0 {
+        assert!(Instant::now() < deadline, "the host was not told");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    d.write(&command(0x1009, &[]));
+    let own = [&[0][..], &ADDRESS].concat();
+    assert_eq!(returns(&take(&d, 6 + 7), 0x1009), own);
+    d.reset();
+    for (opcode, answer) in [
+        (0x0c03, commands::complete(0x0c03, &[0])),
+        (0x0419, h4::event(0x0f, &[0, 1, 0x19, 0x04])),
+    ] {
+        d.write(&command(opcode, &[]));
+        let mut link = a.take();
+        assert_eq!(link.command().0, HELLO);
+        assert_eq!(link.command().0, opcode);
+        link.send(&answer);
+        assert_eq!(take(&d, answer.len()), answer);
+        let ended = "link ended: the arbiter closed it";
+        let before = count(&d, "sharing", ended);
+        drop(link);
+        counted(&d, "sharing", ended, before + 1);
+        assert_eq!(d.pending(), 0, "{opcode:#06x} answered once");
+        d.reset();
+    }
+}
+
 /// While linked, the guest's classic commands go to the arbiter, as its LE commands do: a
 /// connection's creation and acceptance, the pairing's replies, inquiry and names, the
 /// synchronous links and the writes of the adapter's single-valued state. The model keeps only

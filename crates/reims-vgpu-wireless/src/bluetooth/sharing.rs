@@ -22,6 +22,8 @@
 //! are its own where it answers, the arbiter's where the arbiter does, and the link manager's
 //! features the arbiter's, as the guest's links are the host adapter's ([`merge`]): the guest's
 //! reads of them go to the arbiter, and its answer is merged with the model's on the way back.
+//! A command the arbiter leaves unanswered as the link ends, as it does another guest's while it
+//! has one, the model answers.
 
 use std::path::PathBuf;
 use std::sync::Arc;

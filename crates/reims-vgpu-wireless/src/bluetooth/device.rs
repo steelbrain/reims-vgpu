@@ -99,6 +99,9 @@ struct Shared {
     /// with the arbiter's ([`sharing::merge`]): one at a time, as the guest has one command
     /// credit.
     merging: Option<(u16, Vec<u8>)>,
+    /// The guest's command the arbiter has not answered yet, its opcode and parameters: one at a
+    /// time too. Where the link ends first, the model answers it.
+    asked: Option<(u16, Vec<u8>)>,
     /// The last link's thread: one at a time, as a new link waits for the last one's thread
     /// first, and so does the device's release.
     reader: Option<JoinHandle<()>>,
@@ -134,6 +137,7 @@ impl Device {
                 link: None,
                 generation: 0,
                 merging: None,
+                asked: None,
                 reader: None,
             });
         }
@@ -272,6 +276,7 @@ impl Device {
         shared.reader = Some(reader);
         shared.link = Some(stream);
         shared.merging = None;
+        shared.asked = None;
         let hello = sharing::hello(shared.sharing.identity);
         if inner.send_to_arbiter(&hello) {
             inner.counts.sharing.note("linked", 0);
@@ -299,7 +304,8 @@ impl Drop for Device {
 
 /// A link's thread: it waits on the link's read alone, and takes the device's lock only to hand
 /// on what it read, while the link (number `generation`) is the device's, the host then told of
-/// each read that brought some; at the link's end, the device answers alone. Letting the link go
+/// each read that brought some; at the link's end, the device answers alone, the command the
+/// arbiter left unanswered first. Letting the link go
 /// shuts its socket down, which ends a read at once, so the thread then ends.
 #[cfg(unix)]
 fn read_link(device: &Mutex<Inner>, mut stream: UnixStream, generation: u64, host: &dyn Host) {
@@ -320,7 +326,10 @@ fn read_link(device: &Mutex<Inner>, mut stream: UnixStream, generation: u64, hos
             None => return,
         }
     }
-    device.lock().link_ended(generation);
+    let answered = device.lock().link_ended(generation);
+    if answered {
+        host.bytes_waiting();
+    }
 }
 
 impl Inner {
@@ -494,6 +503,9 @@ impl Inner {
                 shared.merging = merging.then_some((opcode, returns));
             }
         }
+        if let Some(shared) = self.shared.as_mut() {
+            shared.asked = Some((opcode, params.to_vec()));
+        }
         true
     }
 
@@ -511,7 +523,8 @@ impl Inner {
     }
 
     /// The link to the arbiter goes, counted as `why` where one was up; the model answers alone
-    /// until it links again.
+    /// until it links again, and where the link failed or ended (`why`), first the command the
+    /// arbiter left unanswered.
     fn unlink(&mut self, why: Option<&str>) {
         let Some(shared) = self.shared.as_mut() else {
             return;
@@ -522,8 +535,15 @@ impl Inner {
         let _ = link.shutdown(Shutdown::Both);
         shared.generation = shared.generation.wrapping_add(1);
         shared.merging = None;
-        if let Some(why) = why {
-            self.counts.sharing.note(why, 0);
+        let asked = shared.asked.take();
+        let Some(why) = why else {
+            return;
+        };
+        self.counts.sharing.note(why, 0);
+        if let Some((opcode, params)) = asked {
+            // Counted as it went to the arbiter.
+            let (returns, _) = self.controller.command(opcode, &params);
+            self.answer(&commands::complete(opcode, &returns));
         }
     }
 
@@ -570,8 +590,16 @@ impl Inner {
     /// Command Complete for the read of claims the model kept its own answer to carries the two
     /// merged ([`sharing::merge`]); any other is the arbiter's.
     fn merged(&mut self, bytes: Vec<u8>) -> Vec<u8> {
-        let complete = byte(&bytes, 0) == commands::COMMAND_COMPLETE;
-        let opcode = u16::from_le_bytes([byte(&bytes, 3), byte(&bytes, 4)]);
+        let code = byte(&bytes, 0);
+        let complete = code == commands::COMMAND_COMPLETE;
+        let status = code == commands::COMMAND_STATUS;
+        // Command Status has its status before the count of commands and the opcode.
+        let at = if status { 4 } else { 3 };
+        let opcode = u16::from_le_bytes([byte(&bytes, at), byte(&bytes, at + 1)]);
+        if let Some(shared) = self.shared.as_mut() {
+            let answered = |asked: &mut (u16, Vec<u8>)| (complete || status) && asked.0 == opcode;
+            let _ = shared.asked.take_if(answered);
+        }
         let mine = self.shared.as_mut().and_then(|s| {
             s.merging
                 .take_if(|(o, _)| complete && *o == opcode)
@@ -587,11 +615,13 @@ impl Inner {
     }
 
     /// Link `generation` ended at the arbiter's side: where it was the device's, the device
-    /// answers alone.
-    fn link_ended(&mut self, generation: u64) {
-        if self.is_link(generation) {
-            self.unlink(Some("link ended: the arbiter closed it"));
+    /// answers alone. Whether bytes wait for the guest then.
+    fn link_ended(&mut self, generation: u64) -> bool {
+        if !self.is_link(generation) {
+            return false;
         }
+        self.unlink(Some("link ended: the arbiter closed it"));
+        !self.pending.is_empty()
     }
 }
 

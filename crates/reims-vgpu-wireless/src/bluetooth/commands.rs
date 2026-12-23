@@ -30,6 +30,9 @@ pub const INVALID_PARAMETERS: u8 = 0x12;
 /// The code of the Command Complete event.
 pub const COMMAND_COMPLETE: u8 = 0x0e;
 
+/// The code of the Command Status event.
+pub const COMMAND_STATUS: u8 = 0x0f;
+
 /// HCI Reset.
 pub const RESET: u16 = 0x0c03;
 
