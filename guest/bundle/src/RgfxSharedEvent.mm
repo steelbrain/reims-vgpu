@@ -508,14 +508,15 @@ bool RgfxHoldsSharedEventToken(mach_port_t port)
 // The event's port: a token's, which the kext names its host event by, given at the first ask and
 // the same name at each (measured: Metal's, oracle_events refs), which the event holds a send
 // reference of; the one it was made from for an event made from a port or a handle.
-// MACH_PORT_NULL where the kext gave none, or the device carries no event across processes.
+// MACH_PORT_NULL where the kext gave none, which the next ask asks again (its table of names or
+// its ring may have been full), or the device carries no event across processes.
 - (mach_port_t)eventPort
 {
 	std::lock_guard<std::mutex> hold(_portLock);
 	if (!_portAsked && _serializer != nullptr && _serializer->sharesEvents()) {
-		_portAsked = YES;
 		_eventPort = _serializer->shareEvent([self rgfxObjId]);
-		_holdsPortRef = _eventPort != MACH_PORT_NULL;
+		_portAsked = _eventPort != MACH_PORT_NULL;
+		_holdsPortRef = _portAsked;
 		if (_eventPort != MACH_PORT_NULL)
 			rgfxNamePort(_eventPort, self);
 	}

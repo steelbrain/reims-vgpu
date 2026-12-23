@@ -1575,6 +1575,16 @@ void test_shared_event_ports_and_handles()
 	                                                            serializer:&fx.ser];
 	CHECK([refused eventPort] == MACH_PORT_NULL);
 	CHECK([refused newSharedEventHandle] == nil);
+	// A port refused once is asked again, and given once: the same name from then on.
+	const size_t before = sharer.exported.size();
+	sharer.refuse = false;
+	const mach_port_t given = [refused eventPort];
+	CHECK(given != MACH_PORT_NULL);
+	CHECK([refused newSharedEventHandle] != nil);
+	CHECK([refused eventPort] == given);
+	CHECK(sharer.exported.size() == before + 1);
+	refused = nil;
+	semaphore_destroy(mach_task_self(), given);
 }
 
 // A shared event's token's port, which the event's handle carries where the kext names events by
