@@ -369,7 +369,13 @@ fn is_parameter_set(codec: EncodeCodec, unit: &[u8]) -> bool {
 /// `frames` encoded by a new session of `config`, each a pool buffer the CPU wrote, and every
 /// output, in order.
 fn encode_all(config: &EncoderConfig, frames: &[Frame]) -> Vec<Output> {
+    encode_from(config, frames, || ())
+}
+
+/// As [`encode_all`], with `made` called once the session is made, before its first frame.
+fn encode_from(config: &EncoderConfig, frames: &[Frame], made: impl FnOnce()) -> Vec<Output> {
     let mut encoder = Encoder::new(config, StdRuntime::shared()).expect("a hardware session");
+    made();
     let mut outputs = Vec::new();
     let frame_ticks = i64::from(TICKS_PER_SECOND / 30);
     for (n, frame) in frames.iter().enumerate() {
@@ -482,13 +488,104 @@ const ROUND_TRIP: [Profile; 5] = [
     Profile::HevcMain42210,
 ];
 
+/// Judges `outputs`, a session of `profile`'s of the encoded `frames`, on values, decoding them on
+/// the hardware decoder: one sample a frame, in order, at its frame's times; the first a sync
+/// sample with the configuration record; no sample with a parameter set in it; each decoded
+/// picture within a set distance of its frame in every plane (no bias, few samples far off, and a
+/// PSNR floor), with the moving square where its frame put it. Gives the samples' sizes and the
+/// worst PSNR.
+fn judge(profile: Profile, frames: &[Frame], outputs: &[Output]) -> (Vec<usize>, f64) {
+    assert_eq!(
+        outputs.len(),
+        frames.len(),
+        "{profile:?}: one output a frame"
+    );
+    let samples: Vec<Sample> = (outputs.iter().enumerate())
+        .map(|(n, output)| {
+            assert_eq!(output.tag, n as u64, "{profile:?}: outputs in order");
+            match &output.result {
+                Ok(Some(sample)) => sample.clone(),
+                other => panic!("{profile:?} frame {n}: {other:?}"),
+            }
+        })
+        .collect();
+    let frame_ticks = i64::from(TICKS_PER_SECOND / 30);
+    for (n, sample) in samples.iter().enumerate() {
+        let n = i64::try_from(n).expect("a frame number");
+        assert_eq!(sample.pts, n * frame_ticks, "{profile:?}: its frame's time");
+        assert!(
+            sample.dts.is_none_or(|dts| dts == sample.pts),
+            "{profile:?}: no reordering"
+        );
+    }
+    assert!(samples[0].sync, "{profile:?}: the first sample is sync");
+    let record = samples[0]
+        .configuration
+        .clone()
+        .expect("the first sample's record");
+    assert!(
+        samples[1..].iter().all(|s| s.configuration.is_none()),
+        "{profile:?}: one record"
+    );
+    let (sets, length_size) = record_sets(profile, &record);
+    let set_refs: Vec<&[u8]> = sets.iter().map(Vec::as_slice).collect();
+    let destination = Destination {
+        pixel_format: source_format(frames[0].format),
+        width: 0,
+        height: 0,
+        bytes_per_row_alignment: 64,
+        plane_alignment: 256,
+    };
+    let mut decoder = Decoder::new(codec_of(profile), &set_refs, &destination, true)
+        .expect("a hardware decoder of the stream");
+    let mut worst_psnr = f64::INFINITY;
+    for (n, (sample, frame)) in samples.iter().zip(frames).enumerate() {
+        let units: Vec<&[u8]> = (LengthPrefixed::new(&sample.data, length_size))
+            .map(|unit| unit.expect("a length-prefixed unit"))
+            .collect();
+        assert!(
+            !units.iter().any(|u| is_parameter_set(profile.codec(), u)),
+            "{profile:?} frame {n}: a parameter set in a sample"
+        );
+        let picture = (decoder.decode(&units))
+            .expect("a decode")
+            .expect("a picture a frame");
+        let decoded = picture_samples(&picture, frame);
+        for (plane, (d, s)) in decoded.iter().zip(&frame.planes).enumerate() {
+            let source = eight_bit(s, frame.format);
+            let diff = difference(d, &source);
+            worst_psnr = worst_psnr.min(diff.psnr);
+            assert!(
+                diff.mean.abs() <= 0.5
+                    && diff.mean_abs <= 1.5
+                    && diff.far <= 0.01
+                    && diff.psnr >= 38.0,
+                "{profile:?} frame {n} plane {plane}: {diff:?}"
+            );
+        }
+        let want = (
+            frame.square.0 as f64 + (SQUARE as f64 - 1.0) / 2.0,
+            frame.square.1 as f64 + (SQUARE as f64 - 1.0) / 2.0,
+        );
+        let got = bright_centre(&decoded[0], frame.width);
+        assert!(
+            (got.0 - want.0).abs() <= 1.0 && (got.1 - want.1).abs() <= 1.0,
+            "{profile:?} frame {n}: the square at {got:?}, not {want:?}"
+        );
+    }
+    (samples.iter().map(|s| s.data.len()).collect(), worst_psnr)
+}
+
 /// Each profile the host's hardware encodes of [`ROUND_TRIP`], 30 frames at 1280x720, encoded on
-/// the hardware encoder and decoded back on the hardware decoder, judged on values: one sample a
-/// frame, in order, at its frame's times; the first a sync sample with the configuration record;
-/// no sample with a parameter set in it; each decoded picture within a set distance of its frame
-/// in every plane (no bias, few samples far off, and a PSNR floor), with the moving square where
-/// its frame put it; and a second session of the same frames giving samples of the same sizes,
-/// those past the first byte for byte (where the first differs is printed).
+/// the hardware encoder and decoded back on the hardware decoder ([`judge`]): by one session, then
+/// by two at once, as two programs of a guest encode, each of frames of its own, whose squares are
+/// elsewhere, so that a frame of the other's is seen.
+///
+/// The samples' bytes and sizes are not held to, as VideoToolbox promises no two sessions the same
+/// samples. An M3 Max with nothing else encoding gives them again but for one byte of the first
+/// (m3-max-85262); beside another test's session, a second HEVC session of the same frames gave
+/// other sizes late in the stream, at 8 bits and at 10, and the 10-bit pictures were right
+/// (m3-max-112989).
 #[test]
 #[ignore = "needs VideoToolbox's hardware encoder and decoder: run on a Mac host"]
 fn a_round_trip_decodes_back_to_the_frames_encoded() {
@@ -500,142 +597,32 @@ fn a_round_trip_decodes_back_to_the_frames_encoded() {
         ran += 1;
         let config = config(profile, u32::try_from(width).unwrap_or(0), 720);
         let format = profile.input_format();
-        let frames: Vec<Frame> = (0..30)
-            .map(|n| Frame::new(format, width, height, n))
-            .collect();
-        let outputs = encode_all(&config, &frames);
-        assert_eq!(
-            outputs.len(),
-            frames.len(),
-            "{profile:?}: one output a frame"
-        );
-        let samples: Vec<Sample> = (outputs.iter().enumerate())
-            .map(|(n, output)| {
-                assert_eq!(output.tag, n as u64, "{profile:?}: outputs in order");
-                match &output.result {
-                    Ok(Some(sample)) => sample.clone(),
-                    other => panic!("{profile:?} frame {n}: {other:?}"),
-                }
-            })
-            .collect();
-        let frame_ticks = i64::from(TICKS_PER_SECOND / 30);
-        for (n, sample) in samples.iter().enumerate() {
-            let n = i64::try_from(n).expect("a frame number");
-            assert_eq!(sample.pts, n * frame_ticks, "{profile:?}: its frame's time");
-            assert!(
-                sample.dts.is_none_or(|dts| dts == sample.pts),
-                "{profile:?}: no reordering"
-            );
-        }
-        assert!(samples[0].sync, "{profile:?}: the first sample is sync");
-        let record = samples[0]
-            .configuration
-            .clone()
-            .expect("the first sample's record");
-        assert!(
-            samples[1..].iter().all(|s| s.configuration.is_none()),
-            "{profile:?}: one record"
-        );
-        let (sets, length_size) = record_sets(profile, &record);
-        let set_refs: Vec<&[u8]> = sets.iter().map(Vec::as_slice).collect();
-        let destination = Destination {
-            pixel_format: source_format(format),
-            width: 0,
-            height: 0,
-            bytes_per_row_alignment: 64,
-            plane_alignment: 256,
+        let stream = |from: usize| -> Vec<Frame> {
+            (from..from + 30)
+                .map(|n| Frame::new(format, width, height, n))
+                .collect()
         };
-        let mut decoder = Decoder::new(codec_of(profile), &set_refs, &destination, true)
-            .expect("a hardware decoder of the stream");
-        let mut worst_psnr = f64::INFINITY;
-        for (n, (sample, frame)) in samples.iter().zip(&frames).enumerate() {
-            let units: Vec<&[u8]> = (LengthPrefixed::new(&sample.data, length_size))
-                .map(|unit| unit.expect("a length-prefixed unit"))
-                .collect();
-            assert!(
-                !units.iter().any(|u| is_parameter_set(profile.codec(), u)),
-                "{profile:?} frame {n}: a parameter set in a sample"
-            );
-            let picture = (decoder.decode(&units))
-                .expect("a decode")
-                .expect("a picture a frame");
-            let decoded = picture_samples(&picture, frame);
-            for (plane, (d, s)) in decoded.iter().zip(&frame.planes).enumerate() {
-                let source = eight_bit(s, format);
-                let diff = difference(d, &source);
-                worst_psnr = worst_psnr.min(diff.psnr);
-                assert!(
-                    diff.mean.abs() <= 0.5
-                        && diff.mean_abs <= 1.5
-                        && diff.far <= 0.01
-                        && diff.psnr >= 38.0,
-                    "{profile:?} frame {n} plane {plane}: {diff:?}"
-                );
-            }
-            let want = (
-                frame.square.0 as f64 + (SQUARE as f64 - 1.0) / 2.0,
-                frame.square.1 as f64 + (SQUARE as f64 - 1.0) / 2.0,
-            );
-            let got = bright_centre(&decoded[0], width);
-            assert!(
-                (got.0 - want.0).abs() <= 1.0 && (got.1 - want.1).abs() <= 1.0,
-                "{profile:?} frame {n}: the square at {got:?}, not {want:?}"
-            );
+        let (frames, others) = (stream(0), stream(40));
+        let (sizes, psnr) = judge(profile, &frames, &encode_all(&config, &frames));
+        eprintln!("{profile:?}: 30 frames, worst PSNR {psnr:.1} dB, sizes {sizes:?}");
+        // Both sessions are made before either encodes.
+        let made = std::sync::Barrier::new(2);
+        let at_once = std::thread::scope(|scope| {
+            let session = |frames| {
+                let (config, made) = (&config, &made);
+                scope.spawn(move || encode_from(config, frames, || drop(made.wait())))
+            };
+            [session(&frames), session(&others)].map(|t| t.join().expect("a session's thread"))
+        });
+        for (frames, outputs) in [&frames, &others].into_iter().zip(&at_once) {
+            let (sizes, psnr) = judge(profile, frames, outputs);
+            eprintln!("{profile:?}: beside another, worst PSNR {psnr:.1} dB, sizes {sizes:?}");
         }
-        let again = encode_all(&config, &frames);
-        let again: Vec<Option<Vec<u8>>> = (again.into_iter())
-            .map(|o| o.result.ok().flatten().map(|s| s.data))
-            .collect();
-        let first: Vec<Option<Vec<u8>>> = samples.iter().map(|s| Some(s.data.clone())).collect();
-        let sizes = |all: &[Option<Vec<u8>>]| -> Vec<usize> {
-            all.iter().map(|s| s.as_ref().map_or(0, Vec::len)).collect()
-        };
-        eprintln!(
-            "{profile:?}: 30 frames, worst PSNR {worst_psnr:.1} dB, sizes {:?}",
-            sizes(&first)
-        );
-        assert_eq!(
-            sizes(&again),
-            sizes(&first),
-            "{profile:?}: the same sizes again"
-        );
-        // VideoToolbox's hardware encoder gives every sample again byte for byte but the first,
-        // which differs in one byte (its byte 50 in an H.264 stream, 51 in an HEVC one: measured,
-        // potluck job m3-max-85262).
-        eprintln!(
-            "{profile:?}: the same samples again: {}",
-            differences(&first, &again)
-        );
-        assert!(
-            again[1..] == first[1..],
-            "{profile:?}: the samples past the first again, byte for byte"
-        );
     }
     assert!(
         ran >= 2,
         "the host encodes H.264 and HEVC in hardware: {offered:?}"
     );
-}
-
-/// Where two runs' samples differ: how many samples do, and the first one's first differing byte
-/// and how many of its bytes differ.
-fn differences(first: &[Option<Vec<u8>>], again: &[Option<Vec<u8>>]) -> String {
-    let differ: Vec<(usize, usize, usize)> = (first.iter().zip(again).enumerate())
-        .filter_map(|(n, (a, b))| {
-            let (a, b) = (a.as_deref()?, b.as_deref()?);
-            let at = a.iter().zip(b).position(|(x, y)| x != y)?;
-            let bytes = a.iter().zip(b).filter(|(x, y)| x != y).count();
-            Some((n, at, bytes))
-        })
-        .collect();
-    match differ.first() {
-        None => "byte for byte".to_owned(),
-        Some((n, at, bytes)) => format!(
-            "{} of {} samples differ; the first, sample {n}, from byte {at}, in {bytes} bytes",
-            differ.len(),
-            first.len()
-        ),
-    }
 }
 
 /// What the host's hardware encoders answer, printed for the arm's docs (E3 and E4 of the Mac
