@@ -239,7 +239,8 @@ fn gib(bytes: u64) -> String {
 
 // ------------------------------------------------------------------ stopping
 
-/// Set to stop every restore of this process, and every conversion of an x86-64 VM's disk: at
+/// Set to stop every restore of this process, and every conversion of an x86-64 VM's disk or DMG
+/// installer: at
 /// Ctrl-C ([`stop_at_interrupt`]), or as the interface quits.
 static CANCEL: AtomicBool = AtomicBool::new(false);
 
@@ -277,7 +278,8 @@ pub fn wait_stopped(timeout: Duration) -> bool {
 }
 
 /// Held by an arm64 create while it runs, its restore and its cleanup, and by an x86-64 create
-/// whose disk is copied or converted, from taking its directory to its cleanup.
+/// whose disk is copied or converted, from taking its directory to its cleanup, and by a DMG
+/// installer's conversion.
 pub struct Busy(());
 
 impl Busy {
@@ -294,9 +296,9 @@ impl Drop for Busy {
 }
 
 /// Ctrl-C (SIGINT) and SIGTERM, and Ctrl+Break on Windows, stop the restores of this process,
-/// the downloads of their IPSWs and the copies and conversions of x86-64 VMs' disks: a restore's,
-/// a copy's or a conversion's VM directory is removed, a download keeps its part, and the create says the VM
-/// was not made. Until what it returns drops: then Ctrl-C ends the process again, as it ends the
+/// the downloads of their IPSWs, the copies and conversions of x86-64 VMs' disks and the conversion
+/// of a DMG installer: a create's VM directory is removed, a download keeps its part, a DMG's raw
+/// copy is removed, and the command says it was stopped. Until what it returns drops: then Ctrl-C ends the process again, as it ends the
 /// start that can follow a create and wait long for the VM's first boot.
 #[must_use]
 pub fn stop_at_interrupt() -> crate::os::AtInterrupt {

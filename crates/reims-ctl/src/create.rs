@@ -1827,7 +1827,20 @@ pub fn is_dmg(p: &Path) -> Result<bool> {
 /// The conversion writes the whole raw image, which no reflink can make from a DMG, so it says so
 /// first with the image's size, then how far it is, as a long full copy does ([`copy`]). A raw
 /// image `dir`'s file system can't hold, on FAT, is refused before it is written ([`check_fits`]).
+/// It stops at Ctrl-C where its caller has it ([`restore::stop_at_interrupt`]) and as the interface
+/// quits, and removes the part it wrote.
 pub fn installer_media(src: &Path, dir: &Path, progress: &mut dyn FnMut(&str)) -> Result<PathBuf> {
+    let _busy = restore::Busy::new();
+    installer_media_until(src, dir, progress, restore::cancel_flag())
+}
+
+/// [`installer_media`], stopped when `cancel` is set.
+fn installer_media_until(
+    src: &Path,
+    dir: &Path,
+    progress: &mut dyn FnMut(&str),
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<PathBuf> {
     if !is_dmg(src)? {
         return Ok(src.to_path_buf());
     }
@@ -1843,7 +1856,7 @@ pub fn installer_media(src: &Path, dir: &Path, progress: &mut dyn FnMut(&str)) -
         );
     }
     let part = dir.join(format!("{INSTALLER_COPY}.part"));
-    let converted = convert_dmg(src, &part, progress);
+    let converted = convert_dmg(src, &part, progress, cancel);
     if let Err(e) = converted {
         let _ = std::fs::remove_file(&part);
         let e = format!("{e:#}");
@@ -1871,7 +1884,12 @@ pub fn installer_media(src: &Path, dir: &Path, progress: &mut dyn FnMut(&str)) -
 /// Converts the DMG `src` to the raw image `dst` with qemu-img, telling `progress` the raw
 /// image's size and why it is written in full, then how far it is: each whole percent, at most
 /// once a second but for the first and the last.
-fn convert_dmg(src: &Path, dst: &Path, progress: &mut dyn FnMut(&str)) -> Result<()> {
+fn convert_dmg(
+    src: &Path,
+    dst: &Path,
+    progress: &mut dyn FnMut(&str),
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
     let img = install::qemu_img(Profile::Q35X86_64)?;
     let name = file_name(src);
     let total = raw_size(&img, src);
@@ -1894,7 +1912,7 @@ fn convert_dmg(src: &Path, dst: &Path, progress: &mut dyn FnMut(&str)) -> Result
     ));
     let args = ["convert", "-p", "-f", "dmg", "-O", "raw"];
     let doing = format!("converting {name} to a raw image");
-    convert_told(&img, &args, src, dst, &doing, &of, progress, None)
+    convert_told(&img, &args, src, dst, &doing, &of, progress, Some(cancel))
 }
 
 /// Runs the qemu-img at `img` with `args`, then `src` and `dst`, a `convert -p`, telling
@@ -2367,6 +2385,42 @@ mod tests {
         }
         assert_eq!(gib(4 << 30), "4 GiB");
         assert_eq!(gib(9 << 29), "4.5 GiB");
+    }
+
+    /// Stopped, as by Ctrl-C, the conversion of a DMG installer leaves none of the gigabytes it
+    /// wrote in the VM's directory.
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_conversion_of_a_dmg_leaves_nothing() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let env = crate::testenv::Env::new("installer-stopped");
+        let bin = env.root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // Writes a part of the image, `convert -p -f dmg -O raw SRC DST`'s last argument, and is
+        // then at it for a while.
+        let script = "#!/bin/sh\ncase \"$1\" in\ninfo) echo '{\"virtual-size\": 4096}' ;;\n\
+                      *) echo part > \"$8\"; exec sleep 5 ;;\nesac\n";
+        crate::testenv::program(&bin.join("qemu-img"), script);
+        env.set("REIMS_CTL_QEMU", bin.join("qemu-system-x86_64"));
+        let dmg = env.root.join("Install.dmg");
+        let mut udif = vec![0u8; 4096];
+        udif[4096 - 512..4096 - 508].copy_from_slice(b"koly");
+        std::fs::write(&dmg, &udif).unwrap();
+        let dir = env.root.join("vms/t");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cancel, part) = (AtomicBool::new(false), dir.join("installer.img.part"));
+        let e = std::thread::scope(|s| {
+            s.spawn(|| {
+                let end = Instant::now() + Duration::from_secs(4);
+                while !part.exists() && Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                cancel.store(true, Ordering::SeqCst);
+            });
+            installer_media_until(&dmg, &dir, &mut |_| {}, &cancel).unwrap_err()
+        });
+        assert!(format!("{e:#}").contains("was stopped"), "{e:#}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
     }
 
     /// A DMG installer's raw copy that the VM's directory, on FAT, can't hold is refused before

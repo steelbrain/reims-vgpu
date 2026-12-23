@@ -1243,6 +1243,8 @@ pub fn main(cli: Cli) -> Result<i32> {
         Cmd::Insert { name, path } => {
             let mut vm = Registry::load()?.open(&name)?;
             let path = paths::absolute(&path.to_string_lossy());
+            // Ctrl-C stops a DMG's conversion, which removes the part it wrote.
+            let _stops = crate::restore::stop_at_interrupt();
             println!(
                 "{}",
                 set_installer(&mut vm, Some(path), &mut |p| println!("{name}: {p}"))?
