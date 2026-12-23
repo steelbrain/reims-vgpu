@@ -44,6 +44,11 @@ pub(crate) fn leave_part(vm: &Vm) -> PathBuf {
     part
 }
 
+/// A suspend of `vm` under way, until what it returns drops.
+pub(crate) fn under_way_on(vm: &Vm) -> impl Sized {
+    Lock::new(vm).unwrap()
+}
+
 fn record(vm: &Vm) -> Record {
     Record {
         version: RECORD_VERSION,

@@ -207,8 +207,12 @@ const PAUSE_LOOK: Duration = Duration::from_secs(2);
 /// within `wait`: an error where it does not answer, as while another program's client is
 /// connected to it (qmp.rs), a suspend's or a start's among them. QEMU's own state is `paused` for
 /// a VM stopped over QMP, as a suspend stops it, and `postmigrate` once a suspend's state is
-/// written; a Mac that sleeps, and one still starting, are in others, and not paused.
+/// written; a Mac that sleeps, and one still starting, are in others, and not paused. Nor is a VM
+/// that is being suspended, whose QEMU answers the suspend alone.
 pub fn paused(vm: &Vm, wait: Duration) -> Result<Option<Paused>> {
+    if crate::suspend::under_way(vm) {
+        return Ok(None);
+    }
     let mut q = qmp::Qmp::connect(&vm.qmp_socket(), wait)?;
     let status = q.execute("query-status", None)?;
     Ok(match status["status"].as_str() {
@@ -406,12 +410,15 @@ fn displays_line(name: &str, mask: u32) -> String {
 }
 
 /// A VM's state, as its summary states it: running, with QEMU's pid `pid`, headless where its
-/// start was ([`started_headless`]), with the command that shows its screen; or paused, and why
-/// (`paused`); or stopped, with why where its QEMU log tells
+/// start was ([`started_headless`]), with the command that shows its screen; or being suspended;
+/// or paused, and why (`paused`); or stopped, with why where its QEMU log tells
 /// ([`stopped_why`]), or, for an arm64 VM whose first boot is left, that its start finishes it; or
 /// suspended ([`crate::suspend`]).
 pub fn state_line(vm: &Vm, pid: Option<i32>, paused: Option<&Paused>) -> String {
     match (pid, paused) {
+        (Some(p), _) if crate::suspend::under_way(vm) => {
+            format!("being suspended (pid {p}): it turns off by itself once it is saved")
+        }
         (Some(p), Some(why)) => format!("paused (pid {p}): {}", why.explain(vm)),
         (Some(p), None) if started_headless(vm) => format!(
             "running headless (pid {p}), with no window: reims-ctl view {} shows its screen",
@@ -5985,6 +5992,25 @@ mod tests {
         assert!(at("cont") < at("device_add"), "{commands:?}");
         assert!(!part.exists());
         assert_eq!(paused(&f.vm, PAUSE_WAIT).unwrap(), None);
+    }
+
+    /// While a suspend is under way, whose QEMU answers it alone, the VM's state says so at once,
+    /// asking QEMU nothing; the VM is neither paused nor cut off, though its guest stands still.
+    #[test]
+    fn a_vm_being_suspended_says_so() {
+        let f = FakeQemu::new("suspending", "paused", false);
+        crate::suspend::tests::leave_part(&f.vm);
+        let p = pid(&f.vm).expect("the test QEMU's pid");
+        let suspend = crate::suspend::tests::under_way_on(&f.vm);
+        let state = paused(&f.vm, PAUSE_WAIT).unwrap();
+        assert_eq!(state, None);
+        assert_eq!(
+            state_line(&f.vm, Some(p), state.as_ref()),
+            format!("being suspended (pid {p}): it turns off by itself once it is saved")
+        );
+        assert!(f.commands().is_empty());
+        drop(suspend);
+        assert_eq!(paused(&f.vm, PAUSE_WAIT).unwrap(), Some(Paused::CutOff));
     }
 
     /// A stop of a VM whose suspend was cut off lets its guest run on first, as one that stands

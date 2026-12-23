@@ -1573,6 +1573,9 @@ fn list(json: bool) -> Result<()> {
         for e in &reg.vms {
             let (state, pid, why, headless) = match Vm::load(&e.dir) {
                 Ok(vm) => match runtime::pid(&vm) {
+                    Some(p) if crate::suspend::under_way(&vm) => {
+                        ("suspending", Some(p), None, false)
+                    }
                     Some(p) => match paused(&vm) {
                         Some(why) => ("paused", Some(p), Some(why.explain(&vm)), false),
                         None => ("running", Some(p), None, runtime::started_headless(&vm)),
@@ -1600,7 +1603,7 @@ fn list(json: bool) -> Result<()> {
         return Ok(());
     }
     println!(
-        "{:<20} {:<9} {:>5} {:>7} {:<11} DIR",
+        "{:<20} {:<10} {:>5} {:>7} {:<11} DIR",
         "NAME", "STATE", "CPUS", "MEMORY", "GRAPHICS"
     );
     // Why each paused VM is paused, and how to see a headless one's screen, below the table.
@@ -1615,6 +1618,8 @@ fn list(json: bool) -> Result<()> {
                     } else {
                         "stopped"
                     }
+                } else if crate::suspend::under_way(&vm) {
+                    "suspending"
                 } else if let Some(why) = paused(&vm) {
                     notes.push(format!("{} is paused: {}", e.name, why.explain(&vm)));
                     "paused"
@@ -1628,7 +1633,7 @@ fn list(json: bool) -> Result<()> {
                     "running"
                 };
                 println!(
-                    "{:<20} {:<9} {:>5} {:>7} {:<11} {}",
+                    "{:<20} {:<10} {:>5} {:>7} {:<11} {}",
                     e.name,
                     state,
                     c.cpus,
@@ -1637,7 +1642,7 @@ fn list(json: bool) -> Result<()> {
                     paths::tilde(&e.dir)
                 );
             }
-            Err(err) => println!("{:<20} {:<9} {err:#}", e.name, "broken"),
+            Err(err) => println!("{:<20} {:<10} {err:#}", e.name, "broken"),
         }
     }
     for n in notes {

@@ -3086,6 +3086,9 @@ impl App {
                 let (state, style) = match (self.activity.get(&r.name), r.pid, &r.vm) {
                     (Some(a), _, _) => (a.clone(), Style::new().fg(Color::Yellow)),
                     (None, _, Err(_)) => ("broken".into(), Style::new().fg(Color::Red)),
+                    (None, Some(_), Ok(vm)) if crate::suspend::under_way(vm) => {
+                        ("suspending".into(), Style::new().fg(Color::Yellow))
+                    }
                     (None, Some(_), _) if paused.is_some() => (
                         paused.unwrap_or_default().into(),
                         Style::new().fg(Color::Red),
