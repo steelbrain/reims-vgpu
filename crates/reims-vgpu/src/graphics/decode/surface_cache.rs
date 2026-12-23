@@ -4844,6 +4844,7 @@ impl<P: Platform> SurfaceCaches<P> {
             first_fill: Some(generation),
             ..made
         };
+        let held = made.buffer_held();
         self.by_block.insert(block, made);
         let pages = Pages {
             runs: host_pages,
@@ -4851,7 +4852,7 @@ impl<P: Platform> SurfaceCaches<P> {
         };
         self.watched.0.lock().insert(block, pages);
         self.owed.insert(block);
-        self.hold_bytes(if memory.counted { bytes } else { 0 });
+        self.hold_bytes(held);
         self.counts.made += 1;
         Ok(true)
     }
@@ -5080,6 +5081,7 @@ impl<P: Platform> SurfaceCaches<P> {
             deferred: Some(block_size),
             ..made
         };
+        let held = made.buffer_held();
         self.by_block.insert(block, made);
         if carries {
             self.pages_at.insert(block, host_pages);
@@ -5087,7 +5089,7 @@ impl<P: Platform> SurfaceCaches<P> {
             self.counts.carried += 1;
         }
         self.deferred_bytes += bytes;
-        self.hold_bytes(if memory.counted { bytes } else { 0 });
+        self.hold_bytes(held);
         self.counts.made += 1;
         self.counts.deferred += 1;
         Ok(true)

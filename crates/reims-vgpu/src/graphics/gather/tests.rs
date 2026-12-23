@@ -260,7 +260,7 @@ fn a_command_of_the_pass_the_platform_refuses_gathers_nothing() {
     let good = [target(0, 64, 64, 48), target(0x1000, 128, 128, 48)];
     let planes = gathers(planar(256, 48), (64, 48), &good, 0x3000).expect("the planes");
     let pipeline = gather_pipeline::<FakePlatform>(&platform.device());
-    let mut gatherer = Gatherer::new(Arc::new(pipeline));
+    let mut gatherer = Gatherer::new(pipeline);
     platform.script().push(DISPATCH, Step::Nil);
     assert_eq!(
         gatherer.gather(&source, &destination, &planes),
@@ -302,7 +302,7 @@ fn failing_rig() -> (
     let good = [target(0, 64, 64, 48), target(0x1000, 128, 128, 48)];
     let planes = gathers(planar(256, 48), (64, 48), &good, 0x3000).expect("the planes");
     let pipeline = gather_pipeline::<FakePlatform>(&platform.device());
-    let gatherer = Gatherer::new(Arc::new(pipeline));
+    let gatherer = Gatherer::new(pipeline);
     (platform, source, destination, planes, gatherer)
 }
 
