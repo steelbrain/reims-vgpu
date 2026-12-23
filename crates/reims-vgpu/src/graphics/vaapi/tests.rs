@@ -820,6 +820,7 @@ fn a_session_made_again_from_a_save_decodes_the_rest_of_its_stream() {
     use reims_vgpu_video::codec::h264::nal::access_units;
     use reims_vgpu_video_conformance::md5::Md5;
     use reims_vgpu_vulkan::RtPlatform;
+    use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
     use reims_vgpu_vulkan::core::platform::event::EventRef;
     use reims_vgpu_vulkan::core::platform::event::SharedEvent as _;
 

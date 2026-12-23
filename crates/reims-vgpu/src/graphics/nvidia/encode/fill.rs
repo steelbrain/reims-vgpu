@@ -545,7 +545,10 @@ mod tests {
         };
         let declined =
             copy_frame::<FakePlatform>(&queue, &input, &[(&odd, 0, 4), (&odd, 512, 2)], 128, 99);
-        assert!(matches!(declined, Err(Unblitted::Declined(_))), "{declined:?}");
+        assert!(
+            matches!(declined, Err(Unblitted::Declined(_))),
+            "{declined:?}"
+        );
     }
 
     /// A plane at the input's pitch is one copy, from its first row to its last row's last byte;

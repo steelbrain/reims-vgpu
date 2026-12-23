@@ -33,10 +33,9 @@ pub(crate) enum Unblitted {
 impl std::fmt::Display for Unblitted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NoEncoder(why)
-            | Self::Declined(why)
-            | Self::Refused(why)
-            | Self::Failed(why) => f.write_str(why),
+            Self::NoEncoder(why) | Self::Declined(why) | Self::Refused(why) | Self::Failed(why) => {
+                f.write_str(why)
+            }
         }
     }
 }
@@ -105,8 +104,7 @@ pub(crate) fn blits<P: Platform>(
     what: &str,
     record: impl FnOnce(&Blits<'_, P>) -> Result<(), Unblitted>,
 ) -> Result<(), Unblitted> {
-    let cb =
-        begin::<P>(queue).map_err(|why| Unblitted::Declined(format!("{what}: {why}")))?;
+    let cb = begin::<P>(queue).map_err(|why| Unblitted::Declined(format!("{what}: {why}")))?;
     encode_blits::<P>(&cb, what, record)?;
     finish::<P>(&cb, what)
 }

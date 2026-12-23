@@ -567,12 +567,13 @@ impl Shell {
     /// ([`Window::pointer_sent`]), and has the OS hold the host's pointer as the input asks
     /// (`os::apply_hold`).
     pub(crate) fn flush(&mut self) {
-        self.window.send_each(self.input.take(), |callbacks, event| {
-            if matches!(event, ToHost::Pointer(_)) {
-                self.window.pointer_sent();
-            }
-            crate::input::send(callbacks, event);
-        });
+        self.window
+            .send_each(self.input.take(), |callbacks, event| {
+                if matches!(event, ToHost::Pointer(_)) {
+                    self.window.pointer_sent();
+                }
+                crate::input::send(callbacks, event);
+            });
         os::apply_hold(self);
     }
 
@@ -651,14 +652,9 @@ impl Shell {
             return;
         };
         let (mode, shape) = (self.window.mode(), self.window.shape());
-        let layout = window_layout(
-            bounds,
-            density,
-            mode,
-            shape,
-            self.fills,
-            |density| os::screen_scale(self, density),
-        );
+        let layout = window_layout(bounds, density, mode, shape, self.fills, |density| {
+            os::screen_scale(self, density)
+        });
         if layout != self.layout || density.to_bits() != self.density.to_bits() {
             log::debug!(
                 target: "reims_vgpu_window",

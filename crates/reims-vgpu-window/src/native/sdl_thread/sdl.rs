@@ -934,7 +934,9 @@ pub(crate) fn input_event(shell: &mut Shell, kind: u32, event: &SDL_Event) -> bo
             // SAFETY: a key event.
             let key = unsafe { event.key };
             if key.down && !key.repeat && key.scancode != SDL_SCANCODE_CAPSLOCK {
-                shell.input.host_caps_lock((key.r#mod & SDL_KMOD_CAPS) != SDL_KMOD_NONE);
+                shell
+                    .input
+                    .host_caps_lock((key.r#mod & SDL_KMOD_CAPS) != SDL_KMOD_NONE);
             }
             let reaction = keymap::usb_usage(key.scancode.0)
                 .map(|usage| shell.input.key(usage, key.down, key.repeat))
