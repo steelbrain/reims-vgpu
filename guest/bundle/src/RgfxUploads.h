@@ -230,11 +230,13 @@ public:
 	bool failed() const { return m_failed.load(std::memory_order_acquire); }
 
 	/// The offset alignment of each call's bytes in a chunk: the most the host asks of a bound
-	/// buffer's offset. Its shaders reach a buffer argument at its address, at the alignment the
-	/// argument's own type takes, 16 bytes at most; a kernel reads a constant argument as a Vulkan
-	/// uniform buffer only where the device asks at most 64 of one, and off that alignment through
-	/// a variant compiled at the dispatch. On a GPU of its own memory the commit has every byte up
-	/// to a chunk's last put copied over the bus, so what lies between small calls is copied too.
+	/// buffer's offset, and past what any type of Metal's own takes (32 bytes, a long4's). The
+	/// host's shaders reach a buffer argument at its address, which they hold to its type's
+	/// alignment up to 16 bytes, whatever the type's own; a kernel reads a constant argument as a
+	/// Vulkan uniform buffer only where the device asks at most 64 of one, and off that alignment
+	/// through a variant compiled at the dispatch. On a GPU of its own memory the commit has every
+	/// byte up to a chunk's last put copied over the bus, so what lies between small calls is
+	/// copied too.
 	static const uint64_t kUploadAlign = 64;
 	/// A chunk's size.
 	static const uint64_t kUploadChunkSize = 0x10000;
