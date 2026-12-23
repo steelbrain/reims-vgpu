@@ -264,7 +264,8 @@ fn each_answer_that_is_none_says_what_to_do() {
 }
 
 /// A download whose connection breaks goes on where it was, whether in one run or the next, and
-/// one that a server answers from its start again starts over; one that gets nothing ends.
+/// one that a server answers from its start again starts over, as does one that holds more than
+/// the file; one that gets nothing ends.
 #[test]
 fn a_download_goes_on_where_it_stopped() {
     let env = Env::new("release-resume");
@@ -297,6 +298,11 @@ fn a_download_goes_on_where_it_stopped() {
         assert_eq!(asked[0].as_deref(), Some("bytes=50000-"));
         assert_eq!(asked.len(), 2);
     }
+    std::fs::write(&file, [7u8; 20]).unwrap();
+    let server = Server::start(|_, _| (200, vec![], vec![1; 10]));
+    let site = Site::at(&server.url("/r"));
+    site.fetch("t", "f", 10, &file, &mut |_| ()).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), [1u8; 10]);
     let server = Server::start(|_, _| {
         let mut r = Reply::from((200, vec![], vec![0; 10]));
         r.cut = Some(0);

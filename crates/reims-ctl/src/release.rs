@@ -20,7 +20,7 @@ pub mod system;
 mod tests;
 
 use anyhow::{Context, Result, bail};
-use std::io::{Read, Seek, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::time::Duration;
 
@@ -220,12 +220,16 @@ impl Site {
         progress: &mut dyn FnMut(u64),
     ) -> Result<()> {
         let shown = || format!("write {}", crate::paths::tilde(to));
-        let mut file = (std::fs::OpenOptions::new().create(true).append(true))
+        // Not opened to append: Windows lets no such handle shorten its file.
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
             .open(to)
             .with_context(shown)?;
-        let mut have = file.metadata()?.len();
+        let mut have = file.seek(SeekFrom::End(0)).with_context(shown)?;
         if have > len {
-            file.set_len(0).with_context(shown)?;
+            empty(&mut file).with_context(shown)?;
             have = 0;
         }
         let mut failed = 0;
@@ -268,7 +272,7 @@ impl Site {
         refuse(status, name)?;
         if status != 206 && *have > 0 {
             // The whole file, not its rest.
-            file.set_len(0)?;
+            empty(file).map_err(unwritten)?;
             *have = 0;
         }
         let mut body = answer.body_mut().as_reader();
@@ -278,12 +282,22 @@ impl Site {
             if n == 0 {
                 return Ok(());
             }
-            file.write_all(&piece[..n])
-                .map_err(|e| Refused(format!("write the download: {e}")))?;
+            file.write_all(&piece[..n]).map_err(unwritten)?;
             *have += n as u64;
             progress(*have);
         }
     }
+}
+
+/// Empties `file` and goes back to its start: a write past the end would leave zeros before it.
+fn empty(file: &mut std::fs::File) -> std::io::Result<()> {
+    file.set_len(0)?;
+    file.rewind()
+}
+
+/// The error that ends a download whose bytes can't be written.
+fn unwritten(e: std::io::Error) -> Refused {
+    Refused(format!("write the download: {e}"))
 }
 
 /// An error another try does not end.
