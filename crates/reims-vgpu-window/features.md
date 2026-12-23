@@ -1005,11 +1005,9 @@ runtime's own device. The switches above apply, and `resolution=` too.
   refresh rate it is set to (its current mode's, as above); a change of
   screens lays every window out again. `manual`
 - The picture: one GPU pass from the guest's frame into the swapchain's
-  image, with the display's gamma and colour matrix, in sRGB: a GPU copy
-  where the colour is at identity and the frame is the guest's scanout or a
-  surface in the image's format, the size of the image's place, else a draw,
+  image, with the display's gamma and colour matrix, in sRGB, always a draw,
   which scales a smaller mode to fill the window, as above; the window makes no
-  other copy of it where the compositor composites on the guest's GPU.
+  copy of it where the compositor composites on the guest's GPU.
   Where it composites on another GPU (a GPU in an eGPU enclosure or an x4
   slot beside the screen's), the swapchain is still the guest's GPU's, and
   each image presented crosses to the compositor's GPU through the window

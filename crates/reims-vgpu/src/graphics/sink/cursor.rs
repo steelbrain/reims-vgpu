@@ -2,7 +2,7 @@
 //! moving it on its own ([`DrawnCursor`], `reims_vgpu_window::handle`'s module doc): the glyph
 //! over the frame the sink drew, by its alpha, its hot spot where the guest's `MOVE_CURSOR` put it.
 //!
-//! **The pass.** After the frame's blit or pass, in the frame's command buffer, a render pass that
+//! **The pass.** After the frame's pass, in the frame's command buffer, a render pass that
 //! loads the drawable draws the converter's strip (positions at vertex buffer 0, texture
 //! coordinates at 1) over a viewport that is the glyph's rectangle in the drawable, its hot spot
 //! at the cursor's position, a glyph pixel to a guest pixel at the image's scale, with a scissor
