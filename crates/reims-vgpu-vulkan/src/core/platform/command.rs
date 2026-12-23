@@ -162,25 +162,15 @@ pub enum PartCut {
 
 /// Why a command buffer may not be cut into parts, but for how Metal's GPU fails it from an
 /// encoder on ([`PartCut::Fails`]), as the Vulkan platform keeps it whole ([`PartCut::Whole`];
-/// `gpu/command.rs`'s `CommandBufferObject::splits`): each set by the commands named, so a
-/// caller that walks a buffer's chunks on two threads at once takes none whose commands set one
-/// (`reims-vgpu`'s `decode/cmdbuf.rs`, `deal`, whose tests pin the two lists together).
+/// `rt_platform/command.rs`'s `kept_whole_by`): each set by the calls named, none of which the
+/// walk of a guest's op makes, so a buffer's chunks may be walked on two threads at once
+/// (`reims-vgpu`'s `decode/cmdbuf.rs`, whose test `no_op_keeps_a_buffer_whole` pins it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeptWhole {
     /// An encoder is open.
     OpenEncoder,
     /// Protection options are set, or an encoder was made under them (`setProtectionOptions:`).
     ProtectionOptions,
-    /// An indirect command buffer's execution, whose commands its commit reads
-    /// (`executeCommandsInBuffer:…`, render or compute).
-    Execution,
-    /// Its progress is kept to its completion: a pass of a rasterization rate map, and an
-    /// indirect command buffer's execution, reset or copy, or residency (`useResource:`), in a
-    /// render, compute or blit encoder.
-    Progress,
-    /// A block of command predication is open, or a unit's record emptied it (compute
-    /// encoders).
-    Predication,
     /// An event is signalled as it is scheduled (`encodeSignalEventScheduled:value:`).
     ScheduledSignal,
     /// It was committed.
@@ -189,12 +179,9 @@ pub enum KeptWhole {
 
 impl KeptWhole {
     /// Every reason, in the order the Vulkan platform asks them.
-    pub const ALL: [KeptWhole; 7] = [
+    pub const ALL: [KeptWhole; 4] = [
         KeptWhole::OpenEncoder,
         KeptWhole::ProtectionOptions,
-        KeptWhole::Execution,
-        KeptWhole::Progress,
-        KeptWhole::Predication,
         KeptWhole::ScheduledSignal,
         KeptWhole::Committed,
     ];
@@ -204,9 +191,6 @@ impl KeptWhole {
         match self {
             KeptWhole::OpenEncoder => "open-encoder",
             KeptWhole::ProtectionOptions => "protection-options",
-            KeptWhole::Execution => "execution",
-            KeptWhole::Progress => "progress",
-            KeptWhole::Predication => "predication",
             KeptWhole::ScheduledSignal => "scheduled-signal",
             KeptWhole::Committed => "committed",
         }

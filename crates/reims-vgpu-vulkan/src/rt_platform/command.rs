@@ -1077,9 +1077,6 @@ impl RtCommandBuffer {
             KeptWhole::ProtectionOptions => protection,
             KeptWhole::ScheduledSignal => scheduled_signal,
             KeptWhole::Committed => committed,
-            // The GPU reads rt's indirect command buffers as an execution runs, and rt builds no
-            // rate map, residency or command predication.
-            KeptWhole::Execution | KeptWhole::Progress | KeptWhole::Predication => false,
         };
         KeptWhole::ALL.into_iter().find(|&reason| holds(reason))
     }
