@@ -4,10 +4,7 @@
  * RgfxRenderPipelineParams (functions, colour attachments, vertex descriptor,
  * flags, formats) and routes an RGFX_CMD_RENDER_PIPELINE_CREATE; the guest picks
  * the objId. The create is answered by the host with an RgfxPipelineReflection on
- * the queue's completion ring, matched by the create's `seqno` — but the reply-ring
- * reader is a LATER transport piece, so the wrapper holds objId + seqno and its
- * reflection getters (maxTotalThreadsPerThreadgroup, gpuResourceID, …) answer
- * documented placeholders until that reader lands. A mesh render pipeline
+ * the queue's completion ring (RgfxPipelineState). A mesh render pipeline
  * (MTLMeshRenderPipelineDescriptor, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE) is one of these too:
  * its answer carries its object and mesh stages' limits after the reflection.
  *

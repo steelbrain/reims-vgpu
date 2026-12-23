@@ -1,5 +1,5 @@
 /*
- * RgfxMetalDevice (Sync): slice 4 of the device shell's category split (see
+ * RgfxMetalDevice (Sync): a category of the device (see
  * RgfxMetalDevice.h). It implements the MTLDevice sync-object factories —
  * newEvent, newFence, newSharedEvent, newSharedEventWithHandle: — each a thin
  * forwarder that routes a create through the device's serialiser (reached via the

@@ -2,8 +2,7 @@
  * RgfxResource: the base of every guest Metal object wrapper the reims-graphics
  * bundle vends (buffers, textures, samplers, heaps, queues, pipelines, events…).
  *
- * THE WRAPPER CONVENTION (established here; the resource/pipeline/command-buffer/
- * sync slices replicate it):
+ * THE WRAPPER CONVENTION:
  *  - A wrapper is an `NSObject` subclass that conforms to the matching Metal
  *    *protocol* (`RgfxBuffer : RgfxResource <MTLBuffer>`, and so on). It is NOT a
  *    subclass of any Apple-private class, so — unlike the device shell — it

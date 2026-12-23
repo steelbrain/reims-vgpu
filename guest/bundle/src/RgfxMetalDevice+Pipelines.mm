@@ -1,6 +1,6 @@
 /*
- * RgfxMetalDevice (Pipelines): see RgfxMetalDevice+Pipelines.h. Slice 2 of the device
- * shell. Our own ObjC++; the only Apple-private names are in RgfxMetalPrivate.h.
+ * RgfxMetalDevice (Pipelines): see RgfxMetalDevice+Pipelines.h. Our own ObjC++; the
+ * only Apple-private names are in RgfxMetalPrivate.h.
  */
 
 #import "RgfxMetalDevice+Pipelines.h"

@@ -1,5 +1,5 @@
 /*
- * RgfxMetalDevice (Sync): see RgfxMetalDevice+Sync.h. Slice 4 — the device's
+ * RgfxMetalDevice (Sync): see RgfxMetalDevice+Sync.h. The device's
  * sync-object factories. Our own ObjC++; the only Apple-private name is
  * RgfxMetalDevice's base (RgfxMetalPrivate.h).
  */

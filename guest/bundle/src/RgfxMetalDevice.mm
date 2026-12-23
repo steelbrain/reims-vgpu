@@ -1,6 +1,6 @@
 /*
  * RgfxMetalDevice: see RgfxMetalDevice.h for the class's role and the category
- * split. This file is slice 0: init, identity, and the limit/feature getters,
+ * split. This file has init, identity, and the limit/feature getters,
  * answered from RgfxCaps. The resource/pipeline/command-buffer/sync selectors live
  * in the category files the header names.
  *

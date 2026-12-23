@@ -1,5 +1,5 @@
 /*
- * RgfxMetalDevice (CommandBuffer): slice 3's device category — the device's
+ * RgfxMetalDevice (CommandBuffer): a category of the device — the device's
  * `newCommandQueue*` entry points, which stand up an RgfxCommandQueue (routing an
  * RGFX_CMD_QUEUE_CREATE through the serialiser) over a submission ring placed in the
  * device region.

@@ -1,7 +1,7 @@
 /*
  * RgfxCommandObjects: the reims-graphics bundle's command-submission object graph —
  * the command queue, the command buffer, and the render/compute/blit (and parallel
- * render) command encoders — slice 3 of the Metal shell.
+ * render) command encoders.
  *
  * THE OBJECT GRAPH (Metal app -> op stream):
  *   RgfxCommandQueue        vends command buffers; its create routes an

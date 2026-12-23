@@ -1,5 +1,5 @@
 /*
- * RgfxMetalDevice (Resources): the resource-creation slice of the guest bundle's
+ * RgfxMetalDevice (Resources): the resource creators of the guest bundle's
  * MTLDevice (the category split is described in RgfxMetalDevice.h). It implements
  * the device's MTLDevice resource creators — buffers, textures, samplers,
  * depth/stencil states and heaps — each a thin forwarder to the matching wrapper

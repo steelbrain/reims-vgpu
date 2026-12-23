@@ -12,32 +12,30 @@
  * test exercises.
  *
  * ===========================================================================
- * THE CATEGORY SPLIT (established by slice 0; the four later slices each own one
- * category file so the slices never collide in one .mm):
+ * THE CATEGORY SPLIT:
  *
- *   RgfxMetalDevice.mm            slice 0 — THIS FILE. init + wire handshake, the
- *                                 device identity (name/registryID/location/peer…),
+ *   RgfxMetalDevice.mm            init + wire handshake, the device identity
+ *                                 (name/registryID/location/peer…),
  *                                 supportsFamily:/supportsFeatureSet:/sample counts,
  *                                 and the limit & feature getters, answered from
  *                                 RgfxCaps. Holds the RgfxSerializer / RgfxIdSpace /
  *                                 RgfxCaps the categories reach through the
  *                                 accessors below.
- *   RgfxMetalDevice+Resources.mm  slice 1 — newBufferWith…, newTextureWith…,
+ *   RgfxMetalDevice+Resources.mm  newBufferWith…, newTextureWith…,
  *                                 newSamplerStateWith…, newHeapWith…,
  *                                 newDepthStencilStateWith…; each serialises a
  *                                 create and wraps the result (RgfxBuffer-style).
- *   RgfxMetalDevice+Pipelines.mm  slice 2 — newLibraryWith…, newRenderPipelineState…,
+ *   RgfxMetalDevice+Pipelines.mm  newLibraryWith…, newRenderPipelineState…,
  *                                 newComputePipelineState…, argument encoders,
  *                                 reflection.
- *   RgfxMetalDevice+CommandBuffer.mm  slice 3 — newCommandQueue* (RgfxEncoder path),
+ *   RgfxMetalDevice+CommandBuffer.mm  newCommandQueue* (RgfxEncoder path),
  *                                 the command-buffer and encoder object graph.
- *   RgfxMetalDevice+Sync.mm       slice 4 — newEvent/newFence/newSharedEvent and
- *                                 event wrappers.
+ *   RgfxMetalDevice+Sync.mm       newEvent/newFence/newSharedEvent and event wrappers.
  *   RgfxMetalDevice+Video.mm      the video driver's way to the host (RgfxVideoChannel.hpp):
  *                                 its sessions, bitstream buffers and decodes.
  *
  * Each category implements its MTLDevice/MTLDeviceSPI selectors using the three
- * accessors below. Each slice adds any private selectors it overrides to the
+ * accessors below. The private selectors they override are in the
  * forward-declared protocols in RgfxMetalPrivate.h, tagged measured.
  * ===========================================================================
  *
@@ -82,7 +80,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// base allows.
 - (nullable instancetype)initWithAcceleratorPort:(mach_port_t)port;
 
-// --- accessors the category slices route through -----------------------------
+// --- accessors the categories route through --------------------------------
 
 /// The resource/create serialiser (null where the wire handshake failed).
 - (nullable RgfxSerializer *)serializer;
@@ -126,7 +124,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// The BAR-region allocator (RgfxRegion), from which queue rings and Shared/no-copy
 /// resource blocks are placed. Null until the wire handshake maps the region (a later
-/// piece); the resource and command-queue slices fall back to their non-region path
+/// piece); the resource and command-queue categories fall back to their non-region path
 /// (or nil) while it is null.
 - (nullable RgfxRegion *)region;
 
@@ -156,7 +154,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// Places a queue submission ring at `regionOffset` in the device region with a byte
 /// ring of `dataSize` bytes, owns the RgfxRingWriter over it until the queue's end
 /// (dropQueueSubmitRing:), and returns it (null when there is no region). The
-/// command-queue slice calls this.
+/// command-queue category calls this.
 - (nullable RgfxRingWriter *)addQueueSubmitRingAtOffset:(uint64_t)regionOffset
                                               dataSize:(uint32_t)dataSize;
 

@@ -1,6 +1,5 @@
 /*
- * RgfxMetalDevice (Pipelines): slice 2 of the device shell's category split
- * (RgfxMetalDevice.h). It owns the library, function, pipeline and argument-encoder
+ * RgfxMetalDevice (Pipelines): a category of the device (RgfxMetalDevice.h). It owns the library, function, pipeline and argument-encoder
  * creation selectors of <MTLDevice>, each a thin forwarder that routes through
  * `[self serializer]` to a wrapper factory (RgfxLibrary, RgfxRenderPipelineState,
  * RgfxComputePipelineState, RgfxArgumentEncoder) — the RgfxBuffer pattern.

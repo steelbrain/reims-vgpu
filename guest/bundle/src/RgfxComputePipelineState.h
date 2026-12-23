@@ -3,10 +3,7 @@
  * wrapper. The factories map an id<MTLFunction> (or an MTLComputePipelineDescriptor)
  * into the serialiser's RgfxComputePipelineParams and route an
  * RGFX_CMD_COMPUTE_PIPELINE_CREATE; the guest picks the objId. As with the render
- * pipeline, the host's RgfxPipelineReflection reply is read off the completion ring
- * by a later transport piece, so the wrapper holds objId + seqno and its reflection
- * getters (threadExecutionWidth, maxTotalThreadsPerThreadgroup, gpuResourceID, …)
- * answer documented placeholders until that reader lands.
+ * pipeline, the host's RgfxPipelineReflection answers it (RgfxPipelineState).
  *
  * Our own ObjC++: it conforms to MTLComputePipelineState but subclasses only
  * NSObject (via RgfxPipelineState), so it instantiates and is unit-tested on the Mac.

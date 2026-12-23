@@ -1,8 +1,7 @@
 /*
  * RgfxBuffer: the reims-graphics bundle's MTLBuffer wrapper, and the worked
- * example of the wrapper convention (RgfxResource.h). The resource slice adds
- * RgfxTexture/RgfxSampler/RgfxHeap/… the same way; this is the one concrete
- * wrapper slice 0 ships so the pattern is pinned and unit-tested.
+ * example of the wrapper convention (RgfxResource.h), which RgfxTexture, RgfxSampler,
+ * RgfxHeap and the rest follow.
  *
  * A buffer is created by `+bufferWithLength:options:device:serializer:`, which
  * routes an `RGFX_CMD_BUFFER_CREATE` through the serialiser (picking the objId and

@@ -8,8 +8,8 @@
  *
  * This header declares ONLY the private names our shell names: the base class we
  * subclass, the one base initialiser we call `super` on, and the private
- * protocols our classes adopt, each with ONLY the private selectors a slice
- * actually overrides. It is authored by us from a measured enumeration of the
+ * protocols our classes adopt, each with ONLY the private selectors they
+ * actually override. It is authored by us from a measured enumeration of the
  * macOS 27 Metal.framework runtime; it is NOT a copy of any Apple header, and no
  * Apple header or SPI dump is committed to this repository. Every private
  * declaration is tagged `measured` per docs/testing.md's tag convention.
@@ -187,9 +187,8 @@ NS_ASSUME_NONNULL_END
 
 // measured: macOS 27 Metal.framework — the private device SPI our MTLDevice must
 // conform to. Metal's CoreImage/GL/OpenCL/WindowServer layers call ~439 selectors
-// on it; this forward-declaration lists ONLY the ones a slice overrides, answered
-// from the host caps blob. A later slice that overrides more SPI adds its
-// selectors here, each tagged measured. (All four below are NSUInteger getters,
+// on it; this forward-declaration lists ONLY the ones the device overrides, answered
+// from the host caps blob, each tagged measured. (All four below are NSUInteger getters,
 // type-encoding `Q16@0:8`; `-supportsPrimitiveType:` is `B24@0:8Q16`.) The base
 // classes' creators the device answers that nothing in the bundle calls or types
 // are tagged where they are implemented instead (RgfxMetalDevice+*.mm), and
@@ -238,7 +237,7 @@ NS_ASSUME_NONNULL_END
 @end
 
 // measured: macOS 27 Metal.framework — the private command-buffer SPI our command
-// buffer wrapper will conform to (the command-buffer/encoders slice), with the selectors it
+// buffer wrapper will conform to (RgfxCommandObjects.h), with the selectors it
 // overrides.
 @protocol MTLCommandBufferSPI <MTLCommandBuffer>
 // measured: macOS 26 Metal.framework, optional, `v24@0:8Q16` and `Q16@0:8`.
