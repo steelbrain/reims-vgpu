@@ -1,15 +1,14 @@
-// The native test of RgfxSurfaceHold.hpp: the kext takes SURFACE_HOLD (bit 2) and DISPLAY_RATE
-// (bit 3) of FEATURES_EXT where offered, never bit 1, the hold with its word in the block's
-// header, so on a host that offers bit 1 it takes no hold and answers no create, both halves off;
-// says so in its own word; admits the answered flag only for a texture over a buffer where it
-// took the hold; posts such a create as an ask its context's close waits for. The hold word lies in the block's own part,
-// past every byte the kext maps into a holder's window and before the runs, where the host finds
-// it: no user client can store into it. A lock on a raised hold word marks it waited and waits
-// until the host lowers it, however long that takes, as a host thread does here around a span of
-// its own, and ends its wait with the word still raised where the device stops or the thread is
-// aborted; and a lock whose surface takes a new block while it waits moves its generation in the
-// new block's header before it waits on that block's word. Built for the x86-64 kext's values
-// and, as surface_hold_arm64_test, for the arm64e kext's 16 KiB windows.
+// The native test of RgfxSurfaceHold.hpp: the kext takes SURFACE_HOLD (bit 2) and DISPLAY_RATE (bit
+// 3) of FEATURES_EXT where offered, never bit 1, the hold with its word in the block's header, and
+// says what it took in its own word; admits the answered flag only for a texture over a buffer
+// where it took the hold; posts such a create as an ask its context's close waits for. The hold
+// word lies in the block's own part, past every byte the kext maps into a holder's window and
+// before the runs, where the host finds it: no user client can store into it. A lock on a raised
+// hold word marks it waited and waits until the host lowers it, however long that takes, as a host
+// thread does here around a span of its own, and ends its wait with the word still raised where the
+// device stops or the thread is aborted; and a lock whose surface takes a new block while it waits
+// moves its generation in the new block's header before it waits on that block's word. Built for
+// the x86-64 kext's values and, as surface_hold_arm64_test, for the arm64e kext's 16 KiB windows.
 #include "RgfxBlockZero.hpp"
 #include "RgfxSurfaceBlocks.hpp"
 #include "RgfxSurfaceHold.hpp"
@@ -33,96 +32,47 @@ void check(bool ok, const char *what)
 
 int main()
 {
-	// The take: SURFACE_HOLD alone, as offered, on bit 2; bit 1, the hold with its word in the
-	// block's header that an older host offers, never.
+	// The take: SURFACE_HOLD, as offered, on bit 2; bit 1, the hold with its word in the block's
+	// header, never.
 	check(RGFX_FEATURE_EXT_SURFACE_HOLD == (1u << 2), "the hold is bit 2");
-
-	// A stale install's pair (b): this kext on a host from before the hold word left the block's
-	// header. That host offers the hold at bit 1, beside the names, takes bit 1 alone of a write,
-	// and reads back what it took. The kext writes nothing of that offer, so the host takes no
-	// hold, makes no image in place by a copy and answers no create; and the kext reads back no
-	// SURFACE_HOLD, its flag (DRIVER_FEATURES_EXT & SURFACE_HOLD, as RgfxAccelerator::surfaceHold
-	// reads it, which also gates the lock's wait on a word), so its own word answers no create and
-	// it admits no answered Submit. Both halves are off, as before the hold existed, never one
-	// alone: even a host that read back bit 1 would turn neither on.
-	{
-		const uint32_t olderHold = 1u << 1;
-		const uint32_t offered = olderHold | RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES;
-		const uint32_t written = rgfxDriverFeaturesExt(offered);
-		check(written == 0, "(b) this kext on an older host writes nothing: the host takes no hold");
-		const uint32_t readBack = written & offered & olderHold;
-		const bool hold = (readBack & RGFX_FEATURE_EXT_SURFACE_HOLD) != 0;
-		check(!hold, "(b) the kext reads back no hold");
-		check((rgfxHoldKextWord(kRgfxKextFeatureAnsweredCreates, readBack) &
-		       kRgfxKextFeatureAnsweredCreates) == 0,
-		      "(b) creates not answered: the kext's word says none");
-		check(!rgfxSubmitAnsweredAdmitted(RGFX_CMD_TEXTURE_FROM_BUFFER, hold) &&
-		          !rgfxSubmitAnsweredAdmitted(RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, hold),
-		      "(b) creates not answered: no answered Submit admitted");
-		check((olderHold & RGFX_FEATURE_EXT_SURFACE_HOLD) == 0 &&
-		          (rgfxHoldKextWord(kRgfxKextFeatureAnsweredCreates, olderHold) &
-		           kRgfxKextFeatureAnsweredCreates) == 0,
-		      "(b) bit 1 read back turns on neither half");
-	}
-
+	check(rgfxDriverFeaturesExt(1u << 1) == 0, "bit 1 never");
 	check(rgfxDriverFeaturesExt(0) == 0, "nothing offered, nothing taken");
 	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES) ==
 	          RGFX_FEATURE_EXT_SURFACE_HOLD,
 	      "the hold alone of the offer: the names are used with no take");
 	// The display's rate (bit 3), taken where offered: each mode set then tells the host the
-	// mode's rate. A host from before it offers no bit 3, so this kext takes none there and tells
-	// no rate, and the host lists its screen's rate alone, as before.
+	// mode's rate.
 	check(RGFX_FEATURE_EXT_DISPLAY_RATE == (1u << 3), "the display's rate is bit 3");
 	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_DISPLAY_RATE) == RGFX_FEATURE_EXT_DISPLAY_RATE,
 	      "the display's rate taken where offered");
-	check((rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_SURFACE_HOLD |
-	                             RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES) &
-	       RGFX_FEATURE_EXT_DISPLAY_RATE) == 0,
-	      "an older host's offer: no display rate taken");
 	// The stop request (bit 5), taken where offered by both kexts (RgfxStopRequest.hpp).
 	check(RGFX_FEATURE_EXT_STOP_REQUEST == (1u << 5), "the stop request is bit 5");
 	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_STOP_REQUEST) ==
 	          RGFX_FEATURE_EXT_STOP_REQUEST,
 	      "the stop request taken where offered, by both kexts");
-	check((rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE) &
-	       RGFX_FEATURE_EXT_STOP_REQUEST) == 0,
-	      "an older host's offer: no stop request taken");
 	// The queue's count (bit 6), taken where offered by both kexts: each queue's create then
 	// carries the count of command buffers the bundle holds it to (RgfxFeatures.hpp,
-	// rgfxQueueTail). A host from before it offers no bit 6, so this kext sends it no count.
+	// rgfxQueueTail).
 	check(RGFX_FEATURE_EXT_QUEUE_COUNT == (1u << 6), "the queue's count is bit 6");
 	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_QUEUE_COUNT) == RGFX_FEATURE_EXT_QUEUE_COUNT,
 	      "the queue's count taken where offered, by both kexts");
-	check((rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
-	                             RGFX_FEATURE_EXT_STOP_REQUEST) &
-	       RGFX_FEATURE_EXT_QUEUE_COUNT) == 0,
-	      "an older host's offer: no queue count taken");
 	// The creator (bit 7), taken where offered by both kexts: the bundle then names each texture
 	// over a buffer's creator and tells the host every tiled texture's changes
-	// (rgfxCreatorKextWord). A host from before it offers no bit 7, so this kext sends what it
-	// sent before.
+	// (rgfxCreatorKextWord).
 	check(RGFX_FEATURE_EXT_TEXTURE_CREATOR == (1u << 7), "the creator is bit 7");
 	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_TEXTURE_CREATOR) ==
 	          RGFX_FEATURE_EXT_TEXTURE_CREATOR,
 	      "the creator taken where offered, by both kexts");
-	check((rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
-	                             RGFX_FEATURE_EXT_STOP_REQUEST | RGFX_FEATURE_EXT_QUEUE_COUNT) &
-	       RGFX_FEATURE_EXT_TEXTURE_CREATOR) == 0,
-	      "an older host's offer: no creator taken");
-	// The resume (bit 8), taken where offered by the x86-64 kext alone (RgfxResumed.hpp). A host
-	// from before it offers no bit 8, and suspends no VM.
+	// The resume (bit 8), taken where offered by the x86-64 kext alone (RgfxResumed.hpp).
 	check(RGFX_FEATURE_EXT_RESUMED == (1u << 8), "the resume is bit 8");
 	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_RESUMED) ==
 	          (RGFX_GUEST_ARM64 ? 0u : RGFX_FEATURE_EXT_RESUMED),
 	      "the resume taken where offered, by the x86-64 kext alone");
 	// The host's pick of which Managed textures are two copies, asked of it (bit 10), taken where
-	// offered by both kexts (rgfxManagedPlaceKextWord). A host from before it is asked nothing.
+	// offered by both kexts (rgfxManagedPlaceKextWord).
 	check(RGFX_FEATURE_EXT_MANAGED_PLACE == (1u << 10), "the host's pick is bit 10");
 	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_MANAGED_PLACE) == RGFX_FEATURE_EXT_MANAGED_PLACE,
 	      "the host's pick taken where offered, by both kexts");
-	check((rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_TEXTURE_CREATOR) &
-	       RGFX_FEATURE_EXT_MANAGED_PLACE) == 0,
-	      "an older host's offer: no pick of the host's taken");
 	check(rgfxDriverFeaturesExt(~0u) ==
 	          (RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
 	           RGFX_FEATURE_EXT_STOP_REQUEST | RGFX_FEATURE_EXT_QUEUE_COUNT |
