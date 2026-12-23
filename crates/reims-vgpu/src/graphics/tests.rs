@@ -10318,6 +10318,7 @@ fn a_batch_of_destroys_waits_for_neither_the_presents_nor_the_queue_sinks() {
     let queue = obj(1, 1);
     let block = BLOCK + 0x1_0000;
     guest.send(&device, block_grant(1, block, 0x1_0000));
+    guest.send(&device, resource_id_chunk(1, 1));
     for i in 0..16 {
         let id = obj(1, 4 + 4 * i);
         guest.send(&device, buffer_over_host_memory(id, block + i * 4096, 4096));
