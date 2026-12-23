@@ -2481,6 +2481,8 @@ mod tests {
             }
             let dropped = r.p.world().handles_dropped_in_deallocators();
             assert!(dropped.is_empty(), "late {late}: {dropped:?}");
+            // The pool's end waits for the deallocator of the heap over its block.
+            r.p.world().run_deallocators_at_death();
         }
     }
 
@@ -2533,6 +2535,8 @@ mod tests {
         );
         let dropped = r.p.world().handles_dropped_in_deallocators();
         assert!(dropped.is_empty(), "{dropped:?}");
+        // The pool's end waits for the deallocator of the heap over its block.
+        r.p.world().run_deallocators_at_death();
     }
 
     /// Where the guest's driver took `MANAGED_AT_COPY`, a `MANAGED_BUFFER_CREATE` at its CPU

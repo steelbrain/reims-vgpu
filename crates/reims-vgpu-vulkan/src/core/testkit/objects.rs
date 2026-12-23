@@ -1692,6 +1692,15 @@ impl World {
         ran
     }
 
+    /// Ends [`World::run_deallocators_late`]: runs the deallocators held, and each later death's
+    /// at the death again.
+    pub fn run_deallocators_at_death(&self) {
+        let held = self.late_deallocators.lock().take();
+        for deallocator in held.unwrap_or_default() {
+            run_deallocator(deallocator);
+        }
+    }
+
     /// The handles let go of while a deallocator ran, on its thread, each its class and object,
     /// in the order they went: what the Vulkan platform's deallocators may not do, as rt runs them
     /// from its release of an import, which drops no handle of rt's ([`run_deallocator`]).
