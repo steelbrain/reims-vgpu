@@ -53,6 +53,46 @@ assets/readme/              the README's screenshots
 LICENSE                     the license, and LICENSES/ its texts (README.md, License)
 ```
 
+## From a checkout to a VM
+
+[README.md](../README.md) lists the tools. What a first build meets besides:
+
+- **SDL3's headers on Linux.** The library compiles SDL3 from source, and SDL's build stops where
+  the development packages of X11 or Wayland are missing. `LIBRARY_APT` in
+  `.github/workflows/ci.yml` lists all the library needs beside a compiler, by Ubuntu's names.
+  `scripts/install-ctl.sh` holds the names on Debian and Ubuntu, Fedora and Arch (`apt_pkgs`,
+  `dnf_pkgs`, `pacman_pkgs`), with those QEMU's build needs, and installs them.
+- **A changed `Cargo.lock`.** The committed one leaves out the `source` lines of the three
+  metal2vulkan packages, and cargo writes them back at the first build. Leave them out of your
+  commits. If the changed file stops a pull, `git checkout Cargo.lock` puts the committed one back.
+- **Tests with no GPU.** On a machine with no Vulkan driver for a GPU, `NEXTEST_PROFILE=ci cargo
+  xtask check` runs everything but the tests that need a device.
+- **Core dumps.** Some tests crash a process on purpose. `ulimit -c 0`, in the shell the tests run
+  in, keeps a Linux host from saving a core dump of each.
+- **What only a Mac builds.** The metallibs, the option ROM and the guest's kexts are committed as
+  built on a Mac with Xcode. After a change to what they are built from, the wire header among it,
+  `cargo xtask check` fails at `prebuilt-check` until a Mac has built them again, and runs its other
+  steps all the same. After a change to a `.metal` source of the Vulkan crate, the library itself
+  doesn't build elsewhere until then. If you have no Mac, say so with your change.
+
+To run a VM on the QEMU you built, name it in `REIMS_CTL_QEMU`. `make qemu` builds no `qemu-img`,
+which reims-ctl takes from beside that QEMU, so build it too:
+
+```sh
+make qemu
+ninja -C build/qemu qemu-img
+REIMS_CTL_QEMU="$PWD/build/qemu/qemu-system-x86_64" \
+  cargo run --manifest-path crates/reims-ctl/Cargo.toml -- start NAME
+```
+
+`cargo run` starts the VM with this checkout's reims-ctl, which carries its option ROM and kexts. An
+installed `reims-ctl` takes the variable too, with the ROM and kexts of its own build. Both use the
+VMs you already have, so try a change on one you can lose.
+
+This QEMU runs x86-64 VMs. An arm64 VM, the only kind a Mac runs, needs a `qemu-system-aarch64`,
+which `make qemu` doesn't build: [qemu.md](qemu.md), "arm64 guests: the device on Ambrosia", has the
+commands, and `REIMS_CTL_QEMU` names that one the same way.
+
 ## Testing
 
 - **`cargo xtask check`** runs the lints, rustfmt, clippy and every unit test. Run it once before a
