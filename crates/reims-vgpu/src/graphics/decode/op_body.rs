@@ -1,7 +1,8 @@
 //! What the render, compute and blit decoders ([`super::render`], [`super::compute`],
 //! [`super::blit`]) read an op's body with: its fixed head ([`body`]), the records that follow it
-//! where they lie ([`tail`]), and the lists they hand an encoder ([`Listed`]). A body too short
-//! for what its op reads faults the exec, the fault naming the encoder's kind by the op's group.
+//! where they lie ([`tail`]), and the lists they hand an encoder ([`Listed`]), of bindings among
+//! them ([`bind_each`]). A body too short for what its op reads faults the exec, the fault naming
+//! the encoder's kind by the op's group.
 
 use std::marker::PhantomData;
 
@@ -12,6 +13,7 @@ use reims_vgpu_vulkan::core::raise::{Raise, RaiseResult};
 use zerocopy::{FromBytes, Immutable};
 
 use super::op_fault;
+use super::refused::{self, Bound, Marks, Slot, Stage};
 
 /// Reads op body `T` from the start of `payload`, or an exec fault when it is too short.
 #[inline]
@@ -169,6 +171,30 @@ impl<T: Copy + Default> Listed<T> {
             Listed::Heap(all) => all,
         }
     }
+}
+
+/// The bindings of `bound` that `recs` names for `stage`'s slots from `first` on, pushed onto
+/// `named` as `resolve` finds each, from its slot's index and its record: an object whose create
+/// the host refused is nil, and marks its slot in `marks` ([`refused`]). The caller's list is
+/// filled where it lies, so no `?` copies it: a [`Listed`] handed back in a `RaiseResult` is
+/// copied whole (16 entries and its length) through the `?` at each bind, measured for the
+/// compute binds at 0.4% of the dispatch cost test's decoder thread (780M) and 0.8% of the
+/// walks' samples in an XTX Geekbench 7.1.0 timed pass.
+pub(super) fn bind_each<'a, R: FromBytes + Immutable, T>(
+    recs: &Tail<'_, R>,
+    (marks, stage, bound, first): (&Marks, Stage, Bound, u64),
+    named: &mut Listed<Option<&'a T>>,
+    resolve: impl Fn(u64, &R) -> RaiseResult<Option<&'a T>>,
+) -> RaiseResult<()> {
+    for (i, r) in (0u64..).zip(recs.iter()) {
+        let index = first.wrapping_add(i);
+        named.push(refused::bind!(
+            marks,
+            Slot::new(stage, bound, index),
+            resolve(index, &r)
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

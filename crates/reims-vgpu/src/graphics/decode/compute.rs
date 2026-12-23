@@ -59,7 +59,7 @@ use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlRegion, MtlSize, Ns
 use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
 use zerocopy::{FromBytes, Immutable};
 
-use super::op_body::{Listed, Tail, body, records, tail};
+use super::op_body::{Listed, Tail, bind_each, body, records, tail};
 use super::refused::{self, Bound, Marks, Slot, Stage};
 use super::{GraphicsDecoder, op_fault};
 
@@ -89,16 +89,17 @@ fn resolve_resource<'a, P: Platform>(
     }
 }
 
-/// Resolves a wire resource array into the objects it names, for the encode.
+/// Resolves a wire resource array into the objects it names, pushed onto `resources` in order,
+/// for the encode: the caller's list filled where it lies, as [`bind_each`] fills one.
 fn resolve_resources<'a, P: Platform>(
     objs: &'a GraphicsDecoder<P>,
     recs: &Tail<'_, RgfxComputeResourceRef>,
-) -> RaiseResult<Listed<Option<ResourceRef<'a, P>>>> {
-    let mut out = Listed::new(recs.len());
+    resources: &mut Listed<Option<ResourceRef<'a, P>>>,
+) -> RaiseResult<()> {
     for r in recs.iter() {
-        out.push(resolve_resource(objs, &r)?);
+        resources.push(resolve_resource(objs, &r)?);
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Whether compute op `tag` dispatches (or executes an indirect command buffer): one dropped
@@ -114,29 +115,6 @@ pub(crate) fn dispatches(tag: u16) -> bool {
             | RGFX_OP_COMPUTE_EXECUTE_COMMANDS_INDIRECT
             | RGFX_OP_COMPUTE_EXECUTE_COMMANDS_IN_BUFFER
     )
-}
-
-/// The bindings at `first` on of the `recs` a resolve of each, `resolve`, names from its slot's
-/// index and its record, pushed onto `named`: an object whose create the host refused is nil, and
-/// marks its slot of `bound` in `marks` ([`refused`]). The caller's list is filled where it lies, so no `?` copies it: a
-/// [`Listed`] handed back in a `RaiseResult` is copied whole (16 entries and its length) through
-/// the `?` at each bind, measured at 0.4% of the dispatch cost test's decoder thread (780M) and
-/// 0.8% of the walks' samples in an XTX Geekbench 7.1.0 timed pass.
-fn bind_each<'a, R: FromBytes + Immutable, T>(
-    recs: &Tail<'_, R>,
-    (marks, bound, first): (&Marks, Bound, u64),
-    named: &mut Listed<Option<&'a T>>,
-    resolve: impl Fn(u64, &R) -> RaiseResult<Option<&'a T>>,
-) -> RaiseResult<()> {
-    for (i, r) in (0u64..).zip(recs.iter()) {
-        let index = first.wrapping_add(i);
-        named.push(refused::bind!(
-            marks,
-            Slot::new(Stage::Kernel, bound, index),
-            resolve(index, &r)
-        ));
-    }
-    Ok(())
 }
 
 /// The objects compute op `tag` names, read from its body `payload` with the types [`decode_op`]
@@ -367,7 +345,7 @@ pub(crate) fn decode_op<P: Platform>(
             let mut buffers: Listed<Option<&P::Buffer>> = Listed::new(recs.len());
             bind_each(
                 &recs,
-                (marks, Bound::Buffer, m.location),
+                (marks, Stage::Kernel, Bound::Buffer, m.location),
                 &mut buffers,
                 |_, r| objs.slot_buffer(Stage::Kernel, r.buffer_obj_id),
             )?;
@@ -393,7 +371,7 @@ pub(crate) fn decode_op<P: Platform>(
             let mut buffers: Listed<Option<&P::Buffer>> = Listed::new(recs.len());
             bind_each(
                 &recs,
-                (marks, Bound::Buffer, m.location),
+                (marks, Stage::Kernel, Bound::Buffer, m.location),
                 &mut buffers,
                 |_, r| objs.slot_buffer(Stage::Kernel, r.buffer_obj_id),
             )?;
@@ -454,7 +432,7 @@ pub(crate) fn decode_op<P: Platform>(
                 Listed::new(recs.len());
             bind_each(
                 &recs,
-                (marks, Bound::Buffer, m.location),
+                (marks, Stage::Kernel, Bound::Buffer, m.location),
                 &mut function_tables,
                 |_, r| objs.get_function_table(r.table_obj_id),
             )?;
@@ -478,7 +456,7 @@ pub(crate) fn decode_op<P: Platform>(
             let mut textures: Listed<Option<&P::Texture>> = Listed::new(recs.len());
             bind_each(
                 &recs,
-                (marks, Bound::Texture, m.location),
+                (marks, Stage::Kernel, Bound::Texture, m.location),
                 &mut textures,
                 |index, r| objs.slot_texture((Stage::Kernel, index), r.texture_obj_id),
             )?;
@@ -502,7 +480,7 @@ pub(crate) fn decode_op<P: Platform>(
             let mut samplers: Listed<Option<&P::SamplerState>> = Listed::new(recs.len());
             bind_each(
                 &recs,
-                (marks, Bound::Sampler, m.location),
+                (marks, Stage::Kernel, Bound::Sampler, m.location),
                 &mut samplers,
                 |_, r| objs.get_sampler(r.sampler_obj_id),
             )?;
@@ -526,7 +504,7 @@ pub(crate) fn decode_op<P: Platform>(
             let mut samplers: Listed<Option<&P::SamplerState>> = Listed::new(recs.len());
             bind_each(
                 &recs,
-                (marks, Bound::Sampler, m.location),
+                (marks, Stage::Kernel, Bound::Sampler, m.location),
                 &mut samplers,
                 |_, r| objs.get_sampler(r.sampler_obj_id),
             )?;
@@ -668,7 +646,8 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxComputeOpUseResources>(),
                 m.count as usize,
             )?;
-            let resources = resolve_resources(objs, &recs)?;
+            let mut resources = Listed::new(recs.len());
+            resolve_resources(objs, &recs, &mut resources)?;
             enc.encode(
                 on,
                 ComputeCmd::UseResources {
@@ -706,7 +685,8 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxComputeOpMemoryBarrierResources>(),
                 m.count as usize,
             )?;
-            let resources = resolve_resources(objs, &recs)?;
+            let mut resources = Listed::new(recs.len());
+            resolve_resources(objs, &recs, &mut resources)?;
             enc.encode(
                 on,
                 ComputeCmd::MemoryBarrierWithResources {

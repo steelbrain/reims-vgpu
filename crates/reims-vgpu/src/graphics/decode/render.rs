@@ -38,7 +38,7 @@ use reims_vgpu_vulkan::core::platform::types::{
 use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
 use zerocopy::FromBytes;
 
-use super::op_body::{Listed, Tail, body, tail};
+use super::op_body::{Listed, Tail, bind_each, body, tail};
 use super::refused::{self, Bound, Marks, Slot, Stage};
 use super::{GraphicsDecoder, op_fault};
 
@@ -72,116 +72,98 @@ fn resolve_resource<'a, P: Platform>(
     }
 }
 
-/// Resolves a buffer-binding array of `stage`'s from slot `first` into its objects (nil for 0)
-/// and their offsets, in order: an object whose create the host refused is nil, and marks its
-/// slot in `marks` ([`refused`]).
-#[allow(clippy::type_complexity)] // the pair mirrors the `buffers`/`offsets` arguments
-fn resolve_buffers<'a, P: Platform>(
+/// Binds a buffer-binding array of `stage`'s from slot `first`, its objects (nil for 0) pushed
+/// onto `buffers` in order: an object whose create the host refused is nil, and marks its slot in
+/// `marks` ([`bind_each`]).
+fn bind_buffers<'a, P: Platform>(
     objs: &'a GraphicsDecoder<P>,
     es: &Tail<'_, RgfxBufferBinding>,
     (marks, stage, first): (&Marks, Stage, u64),
-) -> RaiseResult<(Listed<Option<&'a P::Buffer>>, Listed<u64>)> {
-    let mut named = Listed::new(es.len());
-    let mut offsets = Listed::new(es.len());
-    for (i, e) in (0u64..).zip(es.iter()) {
-        named.push(refused::bind!(
-            marks,
-            Slot::new(stage, Bound::Buffer, first.wrapping_add(i)),
-            objs.slot_buffer(stage, e.buffer_obj_id)
-        ));
-        offsets.push(e.offset);
-    }
-    Ok((named, offsets))
+    buffers: &mut Listed<Option<&'a P::Buffer>>,
+) -> RaiseResult<()> {
+    bind_each(es, (marks, stage, Bound::Buffer, first), buffers, |_, e| {
+        objs.slot_buffer(stage, e.buffer_obj_id)
+    })
 }
 
-/// Resolves a texture-binding array of `stage`'s from slot `first` into its objects (nil for
-/// 0), in order, as [`resolve_buffers`] does, each bound at its slot
-/// ([`GraphicsDecoder::slot_texture`]).
-fn resolve_textures<'a, P: Platform>(
+/// The offsets of a buffer-binding array, in order.
+fn offsets_of(es: &Tail<'_, RgfxBufferBinding>) -> Listed<u64> {
+    Listed::of(es.len(), es.iter().map(|e| e.offset))
+}
+
+/// Binds a texture-binding array of `stage`'s from slot `first`, as [`bind_buffers`] does one of
+/// buffers, each at its slot ([`GraphicsDecoder::slot_texture`]).
+fn bind_textures<'a, P: Platform>(
     objs: &'a GraphicsDecoder<P>,
     es: &Tail<'_, RgfxTextureBinding>,
     (marks, stage, first): (&Marks, Stage, u64),
-) -> RaiseResult<Listed<Option<&'a P::Texture>>> {
-    let mut named = Listed::new(es.len());
-    for (i, e) in (0u64..).zip(es.iter()) {
-        let index = first.wrapping_add(i);
-        named.push(refused::bind!(
-            marks,
-            Slot::new(stage, Bound::Texture, index),
-            objs.slot_texture((stage, index), e.texture_obj_id)
-        ));
-    }
-    Ok(named)
+    textures: &mut Listed<Option<&'a P::Texture>>,
+) -> RaiseResult<()> {
+    let at = (marks, stage, Bound::Texture, first);
+    bind_each(es, at, textures, |index, e| {
+        objs.slot_texture((stage, index), e.texture_obj_id)
+    })
 }
 
-/// Resolves a sampler-binding array of `stage`'s from slot `first` into its objects (nil for
-/// 0), in order, as [`resolve_buffers`] does.
-fn resolve_samplers<'a, P: Platform>(
+/// Binds a sampler-binding array of `stage`'s from slot `first`, as [`bind_buffers`] does one of
+/// buffers.
+fn bind_samplers<'a, P: Platform>(
     objs: &'a GraphicsDecoder<P>,
     es: &Tail<'_, RgfxSamplerBinding>,
     (marks, stage, first): (&Marks, Stage, u64),
-) -> RaiseResult<Listed<Option<&'a P::SamplerState>>> {
-    let mut named = Listed::new(es.len());
-    for (i, e) in (0u64..).zip(es.iter()) {
-        named.push(refused::bind!(
-            marks,
-            Slot::new(stage, Bound::Sampler, first.wrapping_add(i)),
-            objs.get_sampler(e.sampler_obj_id)
-        ));
-    }
-    Ok(named)
+    samplers: &mut Listed<Option<&'a P::SamplerState>>,
+) -> RaiseResult<()> {
+    let at = (marks, stage, Bound::Sampler, first);
+    bind_each(es, at, samplers, |_, e| objs.get_sampler(e.sampler_obj_id))
 }
 
-/// Resolves a sampler-with-LOD-clamps array of `stage`'s from slot `first` into its objects
-/// (nil for 0) and the min and max LOD clamps, each in order, as [`resolve_buffers`] does.
-#[allow(clippy::type_complexity)] // the triple mirrors the three array arguments
-fn resolve_samplers_lod<'a, P: Platform>(
+/// Binds the samplers of a sampler-with-LOD-clamps array of `stage`'s from slot `first`, as
+/// [`bind_buffers`] does one of buffers.
+fn bind_samplers_lod<'a, P: Platform>(
     objs: &'a GraphicsDecoder<P>,
     es: &Tail<'_, RgfxSamplerLodBinding>,
     (marks, stage, first): (&Marks, Stage, u64),
-) -> RaiseResult<(
-    Listed<Option<&'a P::SamplerState>>,
-    Listed<f32>,
-    Listed<f32>,
-)> {
-    let mut named = Listed::new(es.len());
-    let mut mins = Listed::new(es.len());
-    let mut maxs = Listed::new(es.len());
-    for (i, e) in (0u64..).zip(es.iter()) {
-        named.push(refused::bind!(
-            marks,
-            Slot::new(stage, Bound::Sampler, first.wrapping_add(i)),
-            objs.get_sampler(e.sampler_obj_id)
-        ));
-        mins.push(f32::from_bits(e.lod_min_clamp_bits));
-        maxs.push(f32::from_bits(e.lod_max_clamp_bits));
-    }
-    Ok((named, mins, maxs))
+    samplers: &mut Listed<Option<&'a P::SamplerState>>,
+) -> RaiseResult<()> {
+    let at = (marks, stage, Bound::Sampler, first);
+    bind_each(es, at, samplers, |_, e| objs.get_sampler(e.sampler_obj_id))
+}
+
+/// The min LOD clamps of a sampler-with-LOD-clamps array, in order.
+fn min_clamps_of(es: &Tail<'_, RgfxSamplerLodBinding>) -> Listed<f32> {
+    let clamps = es.iter().map(|e| f32::from_bits(e.lod_min_clamp_bits));
+    Listed::of(es.len(), clamps)
+}
+
+/// The max LOD clamps of a sampler-with-LOD-clamps array, in order.
+fn max_clamps_of(es: &Tail<'_, RgfxSamplerLodBinding>) -> Listed<f32> {
+    let clamps = es.iter().map(|e| f32::from_bits(e.lod_max_clamp_bits));
+    Listed::of(es.len(), clamps)
 }
 
 /// Resolves a heap array into its objects (nil for 0, and for a heap whose create the host
-/// refused), in order.
+/// refused), pushed onto `heaps` in order.
 fn resolve_heaps<'a, P: Platform>(
     objs: &'a GraphicsDecoder<P>,
     es: &Tail<'_, RgfxHeapBinding>,
-) -> RaiseResult<Listed<Option<&'a P::Heap>>> {
-    let mut named = Listed::new(es.len());
+    heaps: &mut Listed<Option<&'a P::Heap>>,
+) -> RaiseResult<()> {
     for e in es.iter() {
-        named.push(refused::or_nil(objs.get_heap(e.heap_obj_id))?);
+        heaps.push(refused::or_nil(objs.get_heap(e.heap_obj_id))?);
     }
-    Ok(named)
+    Ok(())
 }
 
-/// Resolves a resource array into the objects it names, in order.
+/// Resolves a resource array into the objects it names, pushed onto `resources` in order.
 fn resolve_resources<'a, P: Platform>(
     objs: &'a GraphicsDecoder<P>,
     es: &Tail<'_, RgfxResourceBinding>,
-) -> RaiseResult<Listed<Option<ResourceRef<'a, P>>>> {
-    let mut resources = Listed::new(es.len());
+    resources: &mut Listed<Option<ResourceRef<'a, P>>>,
+) -> RaiseResult<()> {
     for e in es.iter() {
         resources.push(resolve_resource(objs, &e)?);
     }
-    Ok(resources)
+    Ok(())
 }
 
 /// Whether render op `tag` draws (or dispatches its tiles, or executes an indirect command
@@ -1506,8 +1488,10 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetVertexBuffers>(),
                 m.range_length as usize,
             )?;
-            let (buffers, offsets) =
-                resolve_buffers(objs, &es, (&pass.refused, Stage::Vertex, m.range_location))?;
+            let at = (&pass.refused, Stage::Vertex, m.range_location);
+            let mut buffers = Listed::new(es.len());
+            bind_buffers(objs, &es, at, &mut buffers)?;
+            let offsets = offsets_of(&es);
             enc.encode(
                 on,
                 RenderCmd::SetVertexBuffers {
@@ -1529,11 +1513,10 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetFragmentBuffers>(),
                 m.range_length as usize,
             )?;
-            let (buffers, offsets) = resolve_buffers(
-                objs,
-                &es,
-                (&pass.refused, Stage::Fragment, m.range_location),
-            )?;
+            let at = (&pass.refused, Stage::Fragment, m.range_location);
+            let mut buffers = Listed::new(es.len());
+            bind_buffers(objs, &es, at, &mut buffers)?;
+            let offsets = offsets_of(&es);
             enc.encode(
                 on,
                 RenderCmd::SetFragmentBuffers {
@@ -1555,8 +1538,10 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetTileBuffers>(),
                 m.range_length as usize,
             )?;
-            let (buffers, offsets) =
-                resolve_buffers(objs, &es, (&pass.refused, Stage::Tile, m.range_location))?;
+            let at = (&pass.refused, Stage::Tile, m.range_location);
+            let mut buffers = Listed::new(es.len());
+            bind_buffers(objs, &es, at, &mut buffers)?;
+            let offsets = offsets_of(&es);
             enc.encode(
                 on,
                 RenderCmd::SetTileBuffers {
@@ -1578,22 +1563,18 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetVertexBuffersAttributeStrides>(),
                 m.range_length as usize,
             )?;
+            let at = (
+                &pass.refused,
+                Stage::Vertex,
+                Bound::Buffer,
+                m.range_location,
+            );
             let mut buffers = Listed::new(es.len());
-            let mut offsets = Listed::new(es.len());
-            let mut strides = Listed::new(es.len());
-            for (i, e) in (0u64..).zip(es.iter()) {
-                buffers.push(refused::bind!(
-                    pass.refused,
-                    Slot::new(
-                        Stage::Vertex,
-                        Bound::Buffer,
-                        m.range_location.wrapping_add(i),
-                    ),
-                    objs.slot_buffer(Stage::Vertex, e.buffer_obj_id)
-                ));
-                offsets.push(e.offset);
-                strides.push(e.stride);
-            }
+            bind_each(&es, at, &mut buffers, |_, e| {
+                objs.slot_buffer(Stage::Vertex, e.buffer_obj_id)
+            })?;
+            let offsets = Listed::of(es.len(), es.iter().map(|e| e.offset));
+            let strides = Listed::of(es.len(), es.iter().map(|e| e.stride));
             enc.encode(
                 on,
                 RenderCmd::SetVertexBuffersAttributeStrides {
@@ -1618,8 +1599,9 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetVertexTextures>(),
                 m.range_length as usize,
             )?;
-            let textures =
-                resolve_textures(objs, &es, (&pass.refused, Stage::Vertex, m.range_location))?;
+            let at = (&pass.refused, Stage::Vertex, m.range_location);
+            let mut textures = Listed::new(es.len());
+            bind_textures(objs, &es, at, &mut textures)?;
             enc.encode(
                 on,
                 RenderCmd::SetVertexTextures {
@@ -1640,11 +1622,9 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetFragmentTextures>(),
                 m.range_length as usize,
             )?;
-            let textures = resolve_textures(
-                objs,
-                &es,
-                (&pass.refused, Stage::Fragment, m.range_location),
-            )?;
+            let at = (&pass.refused, Stage::Fragment, m.range_location);
+            let mut textures = Listed::new(es.len());
+            bind_textures(objs, &es, at, &mut textures)?;
             enc.encode(
                 on,
                 RenderCmd::SetFragmentTextures {
@@ -1665,8 +1645,9 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetTileTextures>(),
                 m.range_length as usize,
             )?;
-            let textures =
-                resolve_textures(objs, &es, (&pass.refused, Stage::Tile, m.range_location))?;
+            let at = (&pass.refused, Stage::Tile, m.range_location);
+            let mut textures = Listed::new(es.len());
+            bind_textures(objs, &es, at, &mut textures)?;
             enc.encode(
                 on,
                 RenderCmd::SetTileTextures {
@@ -1689,8 +1670,9 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetVertexSamplerStates>(),
                 m.range_length as usize,
             )?;
-            let samplers =
-                resolve_samplers(objs, &es, (&pass.refused, Stage::Vertex, m.range_location))?;
+            let at = (&pass.refused, Stage::Vertex, m.range_location);
+            let mut samplers = Listed::new(es.len());
+            bind_samplers(objs, &es, at, &mut samplers)?;
             enc.encode(
                 on,
                 RenderCmd::SetVertexSamplerStates {
@@ -1711,11 +1693,9 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetFragmentSamplerStates>(),
                 m.range_length as usize,
             )?;
-            let samplers = resolve_samplers(
-                objs,
-                &es,
-                (&pass.refused, Stage::Fragment, m.range_location),
-            )?;
+            let at = (&pass.refused, Stage::Fragment, m.range_location);
+            let mut samplers = Listed::new(es.len());
+            bind_samplers(objs, &es, at, &mut samplers)?;
             enc.encode(
                 on,
                 RenderCmd::SetFragmentSamplerStates {
@@ -1736,8 +1716,9 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetTileSamplerStates>(),
                 m.range_length as usize,
             )?;
-            let samplers =
-                resolve_samplers(objs, &es, (&pass.refused, Stage::Tile, m.range_location))?;
+            let at = (&pass.refused, Stage::Tile, m.range_location);
+            let mut samplers = Listed::new(es.len());
+            bind_samplers(objs, &es, at, &mut samplers)?;
             enc.encode(
                 on,
                 RenderCmd::SetTileSamplerStates {
@@ -1758,8 +1739,10 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetVertexSamplerStatesLodClamps>(),
                 m.range_length as usize,
             )?;
-            let (samplers, mins, maxs) =
-                resolve_samplers_lod(objs, &es, (&pass.refused, Stage::Vertex, m.range_location))?;
+            let at = (&pass.refused, Stage::Vertex, m.range_location);
+            let mut samplers = Listed::new(es.len());
+            bind_samplers_lod(objs, &es, at, &mut samplers)?;
+            let (mins, maxs) = (min_clamps_of(&es), max_clamps_of(&es));
             enc.encode(
                 on,
                 RenderCmd::SetVertexSamplerStatesLodClamps {
@@ -1782,11 +1765,10 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetFragmentSamplerStatesLodClamps>(),
                 m.range_length as usize,
             )?;
-            let (samplers, mins, maxs) = resolve_samplers_lod(
-                objs,
-                &es,
-                (&pass.refused, Stage::Fragment, m.range_location),
-            )?;
+            let at = (&pass.refused, Stage::Fragment, m.range_location);
+            let mut samplers = Listed::new(es.len());
+            bind_samplers_lod(objs, &es, at, &mut samplers)?;
+            let (mins, maxs) = (min_clamps_of(&es), max_clamps_of(&es));
             enc.encode(
                 on,
                 RenderCmd::SetFragmentSamplerStatesLodClamps {
@@ -1809,8 +1791,10 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetTileSamplerStatesLodClamps>(),
                 m.range_length as usize,
             )?;
-            let (samplers, mins, maxs) =
-                resolve_samplers_lod(objs, &es, (&pass.refused, Stage::Tile, m.range_location))?;
+            let at = (&pass.refused, Stage::Tile, m.range_location);
+            let mut samplers = Listed::new(es.len());
+            bind_samplers_lod(objs, &es, at, &mut samplers)?;
+            let (mins, maxs) = (min_clamps_of(&es), max_clamps_of(&es));
             enc.encode(
                 on,
                 RenderCmd::SetTileSamplerStatesLodClamps {
@@ -1853,8 +1837,10 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetObjectBuffers>(),
                 m.range_length as usize,
             )?;
-            let (buffers, offsets) =
-                resolve_buffers(objs, &es, (&pass.refused, Stage::Object, m.range_location))?;
+            let at = (&pass.refused, Stage::Object, m.range_location);
+            let mut buffers = Listed::new(es.len());
+            bind_buffers(objs, &es, at, &mut buffers)?;
+            let offsets = offsets_of(&es);
             enc.encode(
                 on,
                 RenderCmd::SetObjectBuffers {
@@ -1876,8 +1862,9 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetObjectTextures>(),
                 m.range_length as usize,
             )?;
-            let textures =
-                resolve_textures(objs, &es, (&pass.refused, Stage::Object, m.range_location))?;
+            let at = (&pass.refused, Stage::Object, m.range_location);
+            let mut textures = Listed::new(es.len());
+            bind_textures(objs, &es, at, &mut textures)?;
             enc.encode(
                 on,
                 RenderCmd::SetObjectTextures {
@@ -1898,8 +1885,9 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetObjectSamplerStates>(),
                 m.range_length as usize,
             )?;
-            let samplers =
-                resolve_samplers(objs, &es, (&pass.refused, Stage::Object, m.range_location))?;
+            let at = (&pass.refused, Stage::Object, m.range_location);
+            let mut samplers = Listed::new(es.len());
+            bind_samplers(objs, &es, at, &mut samplers)?;
             enc.encode(
                 on,
                 RenderCmd::SetObjectSamplerStates {
@@ -1920,8 +1908,10 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetObjectSamplerStatesLodClamps>(),
                 m.range_length as usize,
             )?;
-            let (samplers, mins, maxs) =
-                resolve_samplers_lod(objs, &es, (&pass.refused, Stage::Object, m.range_location))?;
+            let at = (&pass.refused, Stage::Object, m.range_location);
+            let mut samplers = Listed::new(es.len());
+            bind_samplers_lod(objs, &es, at, &mut samplers)?;
+            let (mins, maxs) = (min_clamps_of(&es), max_clamps_of(&es));
             enc.encode(
                 on,
                 RenderCmd::SetObjectSamplerStatesLodClamps {
@@ -1962,8 +1952,10 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetMeshBuffers>(),
                 m.range_length as usize,
             )?;
-            let (buffers, offsets) =
-                resolve_buffers(objs, &es, (&pass.refused, Stage::Mesh, m.range_location))?;
+            let at = (&pass.refused, Stage::Mesh, m.range_location);
+            let mut buffers = Listed::new(es.len());
+            bind_buffers(objs, &es, at, &mut buffers)?;
+            let offsets = offsets_of(&es);
             enc.encode(
                 on,
                 RenderCmd::SetMeshBuffers {
@@ -1985,8 +1977,9 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetMeshTextures>(),
                 m.range_length as usize,
             )?;
-            let textures =
-                resolve_textures(objs, &es, (&pass.refused, Stage::Mesh, m.range_location))?;
+            let at = (&pass.refused, Stage::Mesh, m.range_location);
+            let mut textures = Listed::new(es.len());
+            bind_textures(objs, &es, at, &mut textures)?;
             enc.encode(
                 on,
                 RenderCmd::SetMeshTextures {
@@ -2007,8 +2000,9 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetMeshSamplerStates>(),
                 m.range_length as usize,
             )?;
-            let samplers =
-                resolve_samplers(objs, &es, (&pass.refused, Stage::Mesh, m.range_location))?;
+            let at = (&pass.refused, Stage::Mesh, m.range_location);
+            let mut samplers = Listed::new(es.len());
+            bind_samplers(objs, &es, at, &mut samplers)?;
             enc.encode(
                 on,
                 RenderCmd::SetMeshSamplerStates {
@@ -2029,8 +2023,10 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpSetMeshSamplerStatesLodClamps>(),
                 m.range_length as usize,
             )?;
-            let (samplers, mins, maxs) =
-                resolve_samplers_lod(objs, &es, (&pass.refused, Stage::Mesh, m.range_location))?;
+            let at = (&pass.refused, Stage::Mesh, m.range_location);
+            let mut samplers = Listed::new(es.len());
+            bind_samplers_lod(objs, &es, at, &mut samplers)?;
+            let (mins, maxs) = (min_clamps_of(&es), max_clamps_of(&es));
             enc.encode(
                 on,
                 RenderCmd::SetMeshSamplerStatesLodClamps {
@@ -2178,7 +2174,8 @@ pub(crate) fn decode_op<P: Platform>(
             let m: RgfxOpUseHeaps = body(tag, payload)?;
             let es: Tail<'_, RgfxHeapBinding> =
                 tail(tag, payload, size_of::<RgfxOpUseHeaps>(), m.count as usize)?;
-            let heaps = resolve_heaps(objs, &es)?;
+            let mut heaps = Listed::new(es.len());
+            resolve_heaps(objs, &es, &mut heaps)?;
             enc.encode(
                 on,
                 RenderCmd::UseHeaps {
@@ -2195,7 +2192,8 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpUseHeapsStages>(),
                 m.count as usize,
             )?;
-            let heaps = resolve_heaps(objs, &es)?;
+            let mut heaps = Listed::new(es.len());
+            resolve_heaps(objs, &es, &mut heaps)?;
             enc.encode(
                 on,
                 RenderCmd::UseHeapsStages {
@@ -2213,7 +2211,8 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpUseResources>(),
                 m.count as usize,
             )?;
-            let resources = resolve_resources(objs, &es)?;
+            let mut resources = Listed::new(es.len());
+            resolve_resources(objs, &es, &mut resources)?;
             enc.encode(
                 on,
                 RenderCmd::UseResources {
@@ -2231,7 +2230,8 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxOpUseResourcesStages>(),
                 m.count as usize,
             )?;
-            let resources = resolve_resources(objs, &es)?;
+            let mut resources = Listed::new(es.len());
+            resolve_resources(objs, &es, &mut resources)?;
             enc.encode(
                 on,
                 RenderCmd::UseResourcesStages {
