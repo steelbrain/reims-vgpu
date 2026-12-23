@@ -59,8 +59,8 @@
 # no SHUTDOWN and no SHUTDOWN in the 60 s. A boot ended by QMP's quit alone would pass a guest that
 # never powers off (docs/lessons.md). The 60 s are over 5 times the slowest power-off measured of
 # our own guests, macOS's `shutdown -h now` in 6 to 11 s (docs/qemu.md, docs/lessons.md); the live
-# session's own has not been measured. QEMU is quit through QMP only after that, or after a boot
-# that missed a step, and its pid is killed 15 s later.
+# session's own has not been measured. A QEMU that is there still after that, or after a boot that
+# missed a step, gets SIGTERM, and SIGKILL 15 s later.
 # A UEFI boot whose serial console holds nothing past OVMF's first line for starting a boot
 # loader (`BdsDxe: starting Boot...`), that line or none, and has not grown for 60 s, is stopped
 # and booted once more, with new UEFI variables: OVMF stalled on a release's runner, and on the
@@ -670,25 +670,14 @@ PY
                 echo "check-boot: $name: QEMU's log: $(< "$out/$name.qemu.log")"
             fi
         fi
-        # QEMU's quit, which a boot whose guest powered off does not need, as QEMU exited then:
-        # one that missed a step or whose guest did not power off has failed already.
-        python3 -I - "$sock/$name.qmp" <<'PY' 2> /dev/null || true
-import json, socket, sys
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.settimeout(10)
-s.connect(sys.argv[1])
-f = s.makefile("rw")
-f.readline()
-for execute in ("qmp_capabilities", "quit"):
-    f.write(json.dumps({"execute": execute}) + "\n")
-    f.flush()
-    f.readline()
-PY
+        # A QEMU that is still there, as a boot that missed a step leaves it, is asked to end, and
+        # killed 15 s later. After a guest's own power-off it has exited.
+        kill "$pid" 2> /dev/null || true
         for _ in $(seq 15); do
             kill -0 "$pid" 2> /dev/null || break
             sleep 1
         done
-        kill "$pid" 2> /dev/null || true
+        kill -KILL "$pid" 2> /dev/null || true
         wait "$pid" 2> /dev/null || true
         rm -f "$sock/$name.serial" "$sock/$name.qmp" "$sock/$name-poll.ppm" "$out/$name-vars.fd"
         ((rc == 3)) || break
