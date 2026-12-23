@@ -1,0 +1,7 @@
+# The installer's step that carries out its users page's "Log in automatically" (main.py).
+---
+type:       "job"
+name:       "reimsos-autologin"
+interface:  "python"
+script:     "main.py"
+noconfig:   true

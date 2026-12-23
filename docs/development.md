@@ -313,6 +313,12 @@ Arch Linux's configuration, `/etc/sway/config`, which reads reimsos-settings'
 - Windows+Shift+E, which asks whether to log out, restart or shut down. logind allows the person
   at the machine all three without a password (its polkit rules for an active session).
 
+The installer's users page offers "Log in automatically without asking for the password",
+unticked. Calamares's own module for it (displaymanager) does not know ly, so the installer's
+module `reimsos-autologin` names the user and the session in ly's `/etc/ly/config.ini`
+(`auto_login_user`, `auto_login_session`). ly then logs in as the system starts, and shows its
+login after a logout.
+
 `os/check-session.sh`, in the release's `os-session` job, starts that session in a container, on
 sway's headless backend, from the packages the release built, and checks each of these, with a
 picture of each step.
