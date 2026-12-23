@@ -3153,7 +3153,7 @@ pub const COMMIT_RETRY: Duration = Duration::from_secs(10);
 /// button shut down a guest whose Setup Assistant is open, which macOS opens once on a Mac it has
 /// not run on (`create`'s note, `new_mac_note`) and on a fresh install's first boots; the stop
 /// request does, from the boot after the guest's drivers wrote its job. A guest whose drivers do
-/// not take the request (older drivers, an arm64 VM's) gets the keys and the button alone, as
+/// not take the request (older drivers) gets the keys and the button alone, as
 /// before it, and its stop ends in the power-off, saying why it may have come; where nothing
 /// reached the guest, it says that instead ([`UNASKED`]), since no question in the guest held
 /// anything up. A stop with no `timeout` sends no request: it waits for the guest, its save
@@ -3356,10 +3356,10 @@ fn stop_request() -> serde_json::Value {
 }
 
 /// Asks the guest on QMP's `sock` to shut down through its display device: the reims-graphics
-/// device posts the request to the guest's x86-64 kext, and a launchd job RgfxGate writes runs
+/// device posts the request to the guest's kext, and a launchd job RgfxGate writes runs
 /// macOS's own `/sbin/shutdown -h now`, which Setup Assistant does not hold up
 /// (docs/graphics-kext/design.md, "The stop request"). QMP's error where the guest's drivers do
-/// not take the request (older drivers, an arm64 VM's), the device is VMware SVGA, or QEMU
+/// not take the request (older drivers), the device is VMware SVGA, or QEMU
 /// predates the property.
 fn request_stop(sock: &Path) -> Result<()> {
     qmp::run(sock, "qom-set", Some(stop_request())).map(drop)

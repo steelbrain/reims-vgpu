@@ -5118,18 +5118,20 @@ macOS's own program shuts down:
   `rvg_graphics_device_request_stop` has the device post `STOP_REQUEST`
   (0x108, `RgfxStopRequest`, its header alone) onto the control completion
   ring at display 0's next refresh after the driver's start, once. A guest
-  that did not take it (the option ROM, a kext built before the bit, the
-  arm64e kext) is never asked: the call answers 0 and posts nothing. A reset
+  that did not take it (the option ROM, a kext built before the bit) is never
+  asked: the call answers 0 and posts nothing. A reset
   clears the take and drops a request not yet posted, so no request reaches
   the guest's next boot.
-- **The kext.** The x86-64 kext takes the bit. At the first `STOP_REQUEST` of
+- **The kext.** Both kexts take the bit. At the first `STOP_REQUEST` of
   a boot it publishes a service of its own class, `RgfxStopRequestService`, a
   child of display 0's framebuffer; later ones change nothing. It publishes
   none at its start, so a boot never starts with one.
 - **The job.** RgfxGate's install pass writes
   `/Library/LaunchDaemons/ai.aneesiqbal.ReimsGraphics.stop.plist` on the Data
   volume at each boot of the full system, where it is missing or other than
-  the kext's, and never in the installer or Recovery. Its one program is
+  the kext's, and never in the installer or Recovery. An arm64 boot can reach
+  its full system after RgfxGate's first pass, by FileVault's unlock, and the
+  job is written then. Its one program is
   macOS's `/sbin/shutdown -h now`, which launchd runs when a service of class
   `RgfxStopRequestService` appears (`LaunchEvents`,
   `com.apple.iokit.matching`, with `IOMatchLaunchStream`). launchd reads the
@@ -5148,12 +5150,18 @@ macOS's own program shuts down:
   not shut down a third of the timeout in: one that ignored the keys and the
   button, or one whose user has not answered a save prompt. A stop with no
   timeout, which waits for the guest as long as it takes, sends no request.
+  The request asks no session, so it is also what is left for a guest at a
+  locked screen, at the login window or with a second user signed in, where
+  macOS may answer neither the keys nor the button (not measured).
 - **What stays uncovered.** The boot that writes the job: a fresh install's
   first Setup Assistant, and the first boot on kexts that add it. A boot
   that rewrites a changed job still has the one launchd read at its start.
-  arm64 guests: the arm64e kext does not take the bit, as an
-  arm64 VM meets Setup Assistant in the first full boot after its restore,
-  which is the boot that would write the job.
+  An arm64 VM meets Setup Assistant in the first full boot after its restore,
+  which is the boot that writes the job, so a stop there still powers off. So
+  does one at FileVault's unlock screen, where only the BaseSystem runs, with
+  no job of ours and no volume of the guest's unlocked. The kernel and the
+  service it published there live on into the full system, which then shuts
+  down as it starts if that stop was given up and the disk unlocked after it.
 
 ## Stage 3 wire protocol: the Metal-call stream
 

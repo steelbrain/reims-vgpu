@@ -155,7 +155,7 @@ test: sigproof
 	$(BUILD)/obj/free_order_test
 	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/gpu_stat_test.cpp -o $(BUILD)/obj/gpu_stat_test
 	$(BUILD)/obj/gpu_stat_test
-	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc -I../kext/src -I../../crates/reims-vgpu-graphics/include tests/stop_daemon_test.cpp -framework CoreFoundation -o $(BUILD)/obj/stop_daemon_test
+	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc -I../kext/src -I../../crates/reims-vgpu-graphics/include '-DRGFX_GATE_SRC="$(CURDIR)/src"' tests/stop_daemon_test.cpp -framework CoreFoundation -o $(BUILD)/obj/stop_daemon_test
 	$(BUILD)/obj/stop_daemon_test
 	bash tests/payload_test.sh $(BUILD)/payload-test
 

@@ -8,7 +8,7 @@ namespace rgfxgate {
 
 // Run on the install thread once the Data volume is up, every boot: writes the
 // job where its file is missing or holds other bytes. No-op in the installer
-// and Recovery, and on arm64, whose kext takes no stop request.
+// and Recovery, arm64's BaseSystem among them.
 void keepStopDaemon();
 
 } // namespace rgfxgate

@@ -904,18 +904,11 @@ static void doInstall() {
 #if defined(__arm64e__)
 	// The arm64 install writes through the vnode op vector, whose offset in
 	// struct vnode is a measured per-release fact. Confirm it against a live
-	// vnode before any op-vector call: the root always exists and carries no
-	// probe xattr, so the cross-check against the exported VNOP_GETXATTR is
-	// clean. A release outside the measured five, or a failed cross-check,
-	// refuses the install rather than dereferencing an unverified layout.
+	// vnode before any op-vector call: a failed check refuses the install
+	// rather than dereferencing an unverified layout.
 	{
-		vnode_t root = nullptr;
-		const char *why = "no root vnode";
-		bool ready = vnode_lookup("/", 0, &root, ctx) == 0 &&
-		             rgfxVnopInstallReady(root, ctx, &why);
-		if (root != nullptr)
-			vnode_put(root);
-		if (!ready) {
+		const char *why = nullptr;
+		if (!rgfxVnopReady(ctx, &why)) {
 			graft_client_log(kClientID, "vnode op vector unverified (%s); no install", why);
 			recordInstallState(RGFX_GATE_REFUSED, "refused", why);
 			vfs_context_rele(ctx);
@@ -987,6 +980,24 @@ static void doInstall() {
 // it runs, true once it has ended.
 static void publishPass(bool done) {
 	IOService::publishResource(kInstallDoneKey, done ? kOSBooleanTrue : kOSBooleanFalse);
+}
+
+// The files the pass keeps on a full system's Data volume beside the bundle, each
+// left alone in a base system: AppleGVA's preference and the stop request's job.
+// arm64 writes them as the install writes the bundle, through the vnode op
+// vector, so only where the live kernel's has been confirmed.
+static void keepDataFiles() {
+#if defined(__arm64e__)
+	vfs_context_t ctx = vfs_context_create(nullptr);
+	const char *why = nullptr;
+	const bool ready = ctx != nullptr && rgfxVnopReady(ctx, &why);
+	if (ctx != nullptr)
+		vfs_context_rele(ctx);
+	if (!ready)
+		return;
+#endif
+	keepVideoPreference();
+	keepStopDaemon();
 }
 
 #if defined(__arm64e__)
@@ -1091,11 +1102,13 @@ static void watchDataVolumes(uint64_t last) {
 			doInstall();
 			publishPassRoot();
 			publishPass(true);
-			keepVideoPreference();
 			logAt("the pass ended");
 		}
 		if (rgfx_watch_ends(base, have, id, last)) {
 			IOService::publishResource(kPassRootKey, kOSBooleanFalse);
+			// Here and not after each pass: the full system's Data volume can be there, and have
+			// its pass, before the root moves off the BaseSystem, where nothing is kept.
+			keepDataFiles();
 			logAt("the full system's Data volume has had its pass: the watch ends");
 			return;
 		}
@@ -1156,10 +1169,8 @@ static void installEntry(void *, wait_result_t) {
 		publishPassRoot();
 #endif
 	publishPass(true);
-	if (ready) {
-		keepVideoPreference();
-		keepStopDaemon();
-	}
+	if (ready)
+		keepDataFiles();
 #if defined(__arm64e__)
 	if (watch) {
 		logAt("the pass ended");

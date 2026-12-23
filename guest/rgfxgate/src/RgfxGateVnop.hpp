@@ -183,6 +183,16 @@ static inline bool rgfxVnopInstallReady(vnode_t probe, vfs_context_t ctx, const 
 	return true;
 }
 
+// The same gate with the root as its first vnode: the root always exists.
+static inline bool rgfxVnopReady(vfs_context_t ctx, const char **why) {
+	vnode_t root = nullptr;
+	*why = "no root vnode";
+	const bool ready = vnode_lookup("/", 0, &root, ctx) == 0 && rgfxVnopInstallReady(root, ctx, why);
+	if (root != nullptr)
+		vnode_put(root);
+	return ready;
+}
+
 #endif // __arm64e__
 
 // --- the wrappers the install calls -----------------------------------------

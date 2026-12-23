@@ -416,7 +416,7 @@ process writes its fatal line in place of the second (section 1, "Deaths").
 `rvg_graphics_device_request_stop` asks the guest to shut down, where its driver took the wire's
 `STOP_REQUEST` since the device's last reset: it answers 1, and the device posts the request to
 the guest once, at display 0's next refresh after the driver's start; otherwise it answers 0 and
-posts nothing (the option ROM, a kext built before the bit, the arm64e kext). The x86-64 kext
+posts nothing (the option ROM, a kext built before the bit). The guest's kext
 then has a launchd job of the guest's run macOS's own `/sbin/shutdown -h now`
 (docs/graphics-kext/design.md, "The stop request"). A reset before the post drops the request,
 so none reaches the guest's next boot. QEMU calls it for its device's `x-stop-request` property,

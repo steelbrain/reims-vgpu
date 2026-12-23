@@ -1,9 +1,9 @@
 // RgfxGate's launchd job of the device's stop request (rgfx_stop_daemon.h).
-// On every normal boot of an x86-64 guest the install thread reads the job's
+// On every boot of a guest's full system the install thread reads the job's
 // file and, where it is missing or holds other bytes than the job's, writes the
 // job to a temp sibling and renames it over the file, so launchd never reads a
-// half-written one. The write runs in kernel context, as root, through the
-// ordinary VFS path, as the AppleGVA preference's does (RgfxGatePrefs.cpp):
+// half-written one. The write runs in kernel context, as root, by the way the
+// AppleGVA preference's goes on each architecture (RgfxGateFile.hpp):
 // /Library/LaunchDaemons is on the Data volume and no SIP-restricted path. The
 // file is made root's, mode 0644, as launchd takes a system daemon's.
 #include "RgfxGateFile.hpp"
@@ -20,7 +20,6 @@
 namespace rgfxgate {
 
 void keepStopDaemon() {
-#if defined(__x86_64__)
 	// A larger file is no job of ours: it is read as other bytes and replaced.
 	constexpr size_t kMaxJobBytes = 64 * 1024;
 	vfs_context_t ctx = vfs_context_create(nullptr);
@@ -68,7 +67,6 @@ void keepStopDaemon() {
 	if (wctx != nullptr)
 		vfs_context_rele(wctx);
 	graft_client_log(kClientID, "stop job %s %s", verb, renamed ? "written" : "rename FAILED; left");
-#endif
 }
 
 } // namespace rgfxgate

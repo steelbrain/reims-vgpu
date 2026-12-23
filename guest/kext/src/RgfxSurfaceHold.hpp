@@ -49,9 +49,8 @@ constexpr uint32_t kRgfxHoldWaitMs = 1;
 // kext alone, where BAR 5 maps `scanoutsBar` bytes, RGFX_SCANOUTS_SPAN or more: the device then
 // lists every display, each connected or not, and the displays after display 0 scan out in BAR 5
 // (RgfxDisplayTable.hpp, rgfxDisplayRoom); the arm64e kext never takes it, as an arm64 guest's
-// processes count its displays once (design.md, "Multiple displays"); and, the x86-64 kext
-// alone, STOP_REQUEST (bit 5, kRgfxStopRequestTaken), by which the host asks the guest to shut
-// down (RgfxStopRequest.hpp); QUEUE_COUNT (bit 6), both kexts, with which each queue's
+// processes count its displays once (design.md, "Multiple displays"); STOP_REQUEST (bit 5), both
+// kexts, by which the host asks the guest to shut down (RgfxStopRequest.hpp); QUEUE_COUNT (bit 6), both kexts, with which each queue's
 // QUEUE_CREATE carries the count of command buffers the bundle holds it to (rgfxQueueTail,
 // RgfxFeatures.hpp); TEXTURE_CREATOR (bit 7), both kexts, with which the bundle names each
 // texture over a buffer's creator and tells the host every tiled texture's changes
@@ -67,7 +66,7 @@ constexpr uint32_t kRgfxHoldWaitMs = 1;
 inline uint32_t rgfxDriverFeaturesExt(uint32_t offered, uint64_t scanoutsBar = 0)
 {
 	uint32_t carried = RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
-	                   kRgfxStopRequestTaken | RGFX_FEATURE_EXT_QUEUE_COUNT |
+	                   RGFX_FEATURE_EXT_STOP_REQUEST | RGFX_FEATURE_EXT_QUEUE_COUNT |
 	                   RGFX_FEATURE_EXT_TEXTURE_CREATOR | kRgfxResumedTaken |
 	                   RGFX_FEATURE_EXT_MANAGED_PLACE;
 	if (!RGFX_GUEST_ARM64 && scanoutsBar >= RGFX_SCANOUTS_SPAN)

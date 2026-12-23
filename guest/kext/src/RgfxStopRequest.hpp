@@ -22,20 +22,10 @@
 
 #include <stdint.h>
 
-#ifndef RGFX_GUEST_ARM64
-#define RGFX_GUEST_ARM64 0
-#endif
-
 // The class of the service the kext publishes at the host's request, which RgfxGate's launchd job
 // matches by its IOProviderClass (rgfx_stop_daemon.h; its test holds the two to one name). Not
 // RgfxStopRequest, the wire header's struct of the event, which the kext includes.
 #define RGFX_STOP_REQUEST_CLASS "RgfxStopRequestService"
-
-// The STOP_REQUEST bit the kext takes in DRIVER_FEATURES_EXT where the host offers it: the x86-64
-// kext's. The arm64e kext takes none, so the host never asks an arm64 guest: an arm64 VM meets
-// Setup Assistant at the first full boot after its restore, the boot whose RgfxGate pass would
-// write the job, which launchd reads only at its next start.
-constexpr uint32_t kRgfxStopRequestTaken = RGFX_GUEST_ARM64 ? 0u : RGFX_FEATURE_EXT_STOP_REQUEST;
 
 // Whether a STOP_REQUEST event publishes the service: where the kext took the bit (`takenExt`,
 // DRIVER_FEATURES_EXT as the kext read it back) and has published none this boot (`published`).

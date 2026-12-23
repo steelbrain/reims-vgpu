@@ -4,7 +4,7 @@
 //
 // A guest in Setup Assistant shuts down at neither the keys nor the power
 // button reims-ctl's stop sends. Where the host asks the guest to shut down,
-// the x86-64 kext publishes a service of its class RGFX_STOP_DAEMON_CLASS
+// the kext publishes a service of its class RGFX_STOP_DAEMON_CLASS
 // (guest/kext/src/RgfxStopRequest.hpp's RGFX_STOP_REQUEST_CLASS; the test holds
 // the two to one name), and launchd, matching it through the job's
 // LaunchEvents (com.apple.iokit.matching, IOMatchLaunchStream), runs the job's

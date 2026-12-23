@@ -36,8 +36,6 @@ std::string source(const char *file)
 
 int main()
 {
-	// Taken by the x86-64 kext alone.
-	check(kRgfxStopRequestTaken == RGFX_FEATURE_EXT_STOP_REQUEST, "the x86-64 kext takes bit 5");
 	// Published where taken, once a boot.
 	check(rgfxStopRequestPublishes(RGFX_FEATURE_EXT_STOP_REQUEST, false), "the first request");
 	check(!rgfxStopRequestPublishes(RGFX_FEATURE_EXT_STOP_REQUEST, true), "once a boot");

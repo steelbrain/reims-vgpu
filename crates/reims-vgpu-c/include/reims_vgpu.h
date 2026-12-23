@@ -1382,9 +1382,9 @@ RvgStatus rvg_graphics_device_set_doorbell(RvgGraphicsDevice *device, void *even
 void rvg_graphics_device_reset(RvgGraphicsDevice *device);
 
 // Asks the guest to shut down: 1 where the guest's driver took the wire's STOP_REQUEST since the
-// device's last reset, which the x86-64 kext does, and the device then posts the request to the
+// device's last reset, which our kexts do, and the device then posts the request to the
 // guest once, at display 0's next refresh after the driver's start; 0, with nothing posted, where
-// it did not (the option ROM, a kext built before the bit, the arm64e kext). The guest's kext
+// it did not (the option ROM, a kext built before the bit). The guest's kext
 // then has a launchd job of the guest's run macOS's own `/sbin/shutdown -h now`, where the
 // guest's system has loaded that job (docs/graphics-kext/design.md, "The stop request"). A reset
 // before the post drops the request, so none reaches the guest's next boot. QEMU calls it for its

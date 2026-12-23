@@ -2000,8 +2000,7 @@
 // runs macOS's own `/sbin/shutdown -h now`: the kernel shuts nothing down itself. The host posts
 // a request at the next refresh of display 0 after its user asked for one, once; a reset clears
 // the take and drops a request not yet posted, so no request reaches the guest's next boot. A
-// guest that does not take it is never asked. Every host offers it; the x86-64 kext takes it,
-// and the arm64e kext does not.
+// guest that does not take it is never asked. Every host offers it, and both kexts take it.
 #define RGFX_FEATURE_EXT_STOP_REQUEST (1 << 5)
 
 // `FEATURES_EXT` bit 6, feature bit 70, `QUEUE_COUNT`, taken in

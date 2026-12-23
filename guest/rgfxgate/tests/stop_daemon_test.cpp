@@ -1,9 +1,9 @@
 // Native tests of the stop request's launchd job (src/rgfx_stop_daemon.h): the
 // file is a property list launchd reads as a system daemon's, whose one program
 // is macOS's own /sbin/shutdown -h now, with no other key that runs anything,
-// started by a service of the class the x86-64 kext publishes at the host's
+// started by a service of the class the kext publishes at the host's
 // request (guest/kext/src/RgfxStopRequest.hpp); and the pass writes it only
-// where the file is missing or holds other bytes. Build and run with
+// where the file is missing or holds other bytes, in both architectures' builds. Build and run with
 // `make test`.
 #include "rgfx_stop_daemon.h"
 #include "RgfxStopRequest.hpp"
@@ -12,6 +12,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <string>
 
 namespace {
@@ -108,6 +110,13 @@ int main() {
 	check(rgfx_stop_daemon_verdict(reinterpret_cast<const uint8_t *>(longer.data()),
 	                               longer.size()) == kRgfxStopDaemonWrite,
 	      "more bytes: written");
+
+	// --- the writer -------------------------------------------------------------
+	// Both kexts take the request, so both builds of RgfxGate keep the job.
+	std::ifstream in(RGFX_GATE_SRC "/RgfxGateStop.cpp");
+	const std::string writer((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+	check(writer.find("void keepStopDaemon() {") != std::string::npos, "the writer reads");
+	check(writer.find("#if") == std::string::npos, "the job is kept on every architecture");
 	std::puts("stop_daemon_test: OK");
 	return 0;
 }
