@@ -3,9 +3,12 @@
 //! from a listening UNIX socket ([`crate::runner`]).
 //!
 //! R's user channel gives A the controller alone: the kernel's stack lets go of it while A holds
-//! it, and takes it back when A's end closes. Its bind needs CAP_NET_ADMIN, and refuses a
-//! controller that is up with EBUSY (net/bluetooth/hci_sock.c, hci_sock_bind). Each read gives
-//! one packet and each write takes one, its H4 kind byte first.
+//! it, and takes it back, powered off, when A's end closes. Its bind needs CAP_NET_ADMIN, and
+//! is refused with EBUSY while the controller is up (net/bluetooth/hci_sock.c, hci_sock_bind),
+//! as it is while the host's Bluetooth service uses it. So [`take`] powers it off first, through
+//! the kernel's management interface, whose power-off ends each link with its reason
+//! (net/bluetooth/hci_sync.c, hci_power_off_sync), and tries again where something powers it on
+//! meanwhile. Each read gives one packet and each write takes one, its H4 kind byte first.
 //!
 //! H's controller is made by writing a vendor packet naming its type to a newly opened
 //! /dev/vhci, whose answer names the new controller's index in four bytes: the vendor kind, the
@@ -15,14 +18,40 @@
 //! read gives one packet and each write takes one, its kind byte first. Opening /dev/vhci needs
 //! read and write on it.
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::path::Path;
+use std::time::Duration;
 
 /// BTPROTO_HCI (include/net/bluetooth/bluetooth.h).
 const BTPROTO_HCI: libc::c_int = 1;
 /// HCI_CHANNEL_USER (include/net/bluetooth/hci_sock.h).
 const HCI_CHANNEL_USER: u16 = 1;
+/// HCI_CHANNEL_CONTROL: the kernel's management interface.
+const HCI_CHANNEL_CONTROL: u16 = 3;
+/// HCI_DEV_NONE: a socket of no one controller.
+const NO_DEVICE: u16 = 0xffff;
+/// HCIDEVDOWN, _IOW('H', 202, int): closes a controller, its links dropped unannounced.
+const HCIDEVDOWN: libc::Ioctl = 0x4004_48ca;
+/// Set Powered's opcode (include/net/bluetooth/mgmt.h, MGMT_OP_SET_POWERED).
+const SET_POWERED: u16 = 0x0005;
+/// The status of a controller the management interface does not have, one the kernel is still
+/// setting up among them (MGMT_STATUS_INVALID_INDEX).
+const INVALID_INDEX: u8 = 0x11;
+/// How often [`take`] tries a controller that is up, [`AGAIN`] apart: 10 s in all, beside the
+/// power-offs' own time.
+const TRIES: u32 = 40;
+/// The time between two tries.
+const AGAIN: Duration = Duration::from_millis(250);
+/// How often a power-off's answer is waited for, [`ANSWER_MS`] each: 5 s in all.
+const ANSWERS: u32 = 20;
+/// One wait for a power-off's answer, in milliseconds.
+const ANSWER_MS: libc::c_int = 250;
+/// Where the kernel lists its controllers, and their links beside them.
+const CONTROLLERS: &str = "/sys/class/bluetooth";
+/// Where the controllers made on /dev/vhci are.
+const VIRTUAL: &str = "/sys/devices/virtual";
 /// HCI_VENDOR_PKT: the kind of vhci's create and of its answer.
 const VENDOR: u8 = 0xff;
 /// vhci's create's opcode for a primary controller, with no other bit (hci_vhci.c).
@@ -39,33 +68,133 @@ struct SockaddrHci {
 /// R: controller `index`'s HCI user channel. A controller on the virtual bus is refused: it is
 /// one made on /dev/vhci, H's own among them (its sysfs node is under /sys/devices/virtual).
 pub fn real(index: u16) -> io::Result<OwnedFd> {
-    let node = fs::canonicalize(format!("/sys/class/bluetooth/hci{index}"))?;
-    if node.starts_with("/sys/devices/virtual") {
+    let node = fs::canonicalize(Path::new(CONTROLLERS).join(format!("hci{index}")))?;
+    if node.starts_with(VIRTUAL) {
         let why = "a controller on the virtual bus, not a real one";
         return Err(io::Error::new(ErrorKind::InvalidInput, why));
     }
-    user_channel(index)
+    take(index)
 }
 
-/// Controller `index`'s HCI user channel, whatever bus it is on: [`real`] once it has refused a
-/// virtual one, and tier 2's harness for a controller its virtual radio drives on /dev/vhci.
-pub fn user_channel(index: u16) -> io::Result<OwnedFd> {
+/// Controller `index`'s HCI user channel, whatever bus it is on, the controller powered off
+/// first where it is up: [`real`] once it has refused a virtual one, and tier 2's harness for a
+/// controller its virtual radio drives on /dev/vhci.
+///
+/// The bind also refuses a controller that is still being set up, for as long as that takes, so
+/// each is tried again for a bounded time. The host's Bluetooth switched off (rfkill), and
+/// another program holding the controller's user channel, are refused at once.
+pub fn take(index: u16) -> io::Result<OwnedFd> {
+    let mut tried = user_channel(index);
+    for _ in 0..TRIES {
+        match &tried {
+            Err(e) if e.raw_os_error() == Some(libc::EBUSY) => {}
+            _ => break,
+        }
+        power_off(index)?;
+        std::thread::sleep(AGAIN);
+        tried = user_channel(index);
+    }
+    tried.map_err(|e| match refusal(e.raw_os_error()) {
+        Some(why) => io::Error::new(e.kind(), format!("hci{index}: {why}")),
+        None => e,
+    })
+}
+
+/// Why a user channel's bind refused a controller, by its error, where the error's own text does
+/// not say.
+fn refusal(errno: Option<i32>) -> Option<&'static str> {
+    match errno? {
+        libc::EBUSY => Some("still up after 10 s of powering it off"),
+        libc::ERFKILL => Some("the host's Bluetooth is switched off"),
+        libc::EUSERS => Some("another program has taken the adapter"),
+        _ => None,
+    }
+}
+
+/// Powers controller `index` off through the management interface; where that does not answer or
+/// refuses, closes it. A controller the interface does not have yet is left to come up.
+fn power_off(index: u16) -> io::Result<()> {
+    let mut control = File::from(bound(NO_DEVICE, HCI_CHANNEL_CONTROL)?);
+    control.write_all(&set_powered_off(index))?;
+    let mut buf = [0u8; 512];
+    for _ in 0..ANSWERS {
+        if !readable(&control, ANSWER_MS)? {
+            continue;
+        }
+        let n = control.read(&mut buf)?;
+        match answered(buf.get(..n).unwrap_or_default(), index) {
+            None => {}
+            Some(0 | INVALID_INDEX) => return Ok(()),
+            Some(_) => break,
+        }
+    }
+    let raw = socket()?;
+    // SAFETY: HCIDEVDOWN takes the controller's index as its integer argument, and `raw` is an
+    // open HCI socket.
+    let r = unsafe { libc::ioctl(raw.as_raw_fd(), HCIDEVDOWN, libc::c_int::from(index)) };
+    if r < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Set Powered's bytes for controller `index`, off: the opcode, the index, one byte of
+/// parameters, 0.
+fn set_powered_off(index: u16) -> [u8; 7] {
+    let [op, op_hi] = SET_POWERED.to_le_bytes();
+    let [i, i_hi] = index.to_le_bytes();
+    [op, op_hi, i, i_hi, 1, 0, 0]
+}
+
+/// Set Powered's status in `event`, where that is its answer for controller `index`: a Command
+/// Complete (0x0001) or a Command Status (0x0002), the index, the parameters' length, then the
+/// command's opcode and its status.
+fn answered(event: &[u8], index: u16) -> Option<u8> {
+    let &[1 | 2, 0, i, i_hi, _, _, op, op_hi, status, ..] = event else {
+        return None;
+    };
+    let ours =
+        u16::from_le_bytes([i, i_hi]) == index && u16::from_le_bytes([op, op_hi]) == SET_POWERED;
+    ours.then_some(status)
+}
+
+/// Waits at most `ms` milliseconds for `file` to be readable: false where it was not.
+fn readable(file: &File, ms: libc::c_int) -> io::Result<bool> {
+    let mut p = libc::pollfd {
+        fd: file.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `p` is one live pollfd poll reads and writes during the call only.
+    let r = unsafe { libc::poll(&raw mut p, 1, ms) };
+    if r < 0 {
+        let e = io::Error::last_os_error();
+        return if e.kind() == ErrorKind::Interrupted {
+            Ok(false)
+        } else {
+            Err(e)
+        };
+    }
+    Ok(r > 0)
+}
+
+/// Controller `index`'s HCI user channel as the kernel gives it: refused where the controller is
+/// up.
+fn user_channel(index: u16) -> io::Result<OwnedFd> {
+    bound(index, HCI_CHANNEL_USER)
+}
+
+/// An HCI socket on `channel` of controller `dev`.
+fn bound(dev: u16, channel: u16) -> io::Result<OwnedFd> {
     let family = libc::sa_family_t::try_from(libc::AF_BLUETOOTH)
         .map_err(|_| io::Error::from(ErrorKind::InvalidInput))?;
     let len = libc::socklen_t::try_from(size_of::<SockaddrHci>())
         .map_err(|_| io::Error::from(ErrorKind::InvalidInput))?;
-    let kind = libc::SOCK_RAW | libc::SOCK_CLOEXEC;
-    // SAFETY: socket takes three ints and no pointer.
-    let raw = unsafe { libc::socket(libc::AF_BLUETOOTH, kind, BTPROTO_HCI) };
-    if raw < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `raw` is the descriptor socket just made, which nothing else owns or closes.
-    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    let fd = socket()?;
     let address = SockaddrHci {
         family,
-        dev: index,
-        channel: HCI_CHANNEL_USER,
+        dev,
+        channel,
     };
     // SAFETY: `address` is a live sockaddr_hci of `len` bytes for the whole call, which bind
     // reads and does not keep, and `fd` is open.
@@ -74,6 +203,18 @@ pub fn user_channel(index: u16) -> io::Result<OwnedFd> {
         return Err(io::Error::last_os_error());
     }
     Ok(fd)
+}
+
+/// An HCI socket, bound to nothing.
+fn socket() -> io::Result<OwnedFd> {
+    let kind = libc::SOCK_RAW | libc::SOCK_CLOEXEC;
+    // SAFETY: socket takes three ints and no pointer.
+    let raw = unsafe { libc::socket(libc::AF_BLUETOOTH, kind, BTPROTO_HCI) };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is the descriptor socket just made, which nothing else owns or closes.
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
 }
 
 /// H: a new primary controller on /dev/vhci, with its index.
@@ -109,7 +250,25 @@ fn created(answer: &[u8]) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::created;
+    use super::{INVALID_INDEX, answered, created, set_powered_off};
+
+    /// Set Powered goes out as mgmt.h lays it out, and only its own answer for its own controller
+    /// is taken: a Command Complete with its settings, or a Command Status, not another
+    /// command's, another controller's, an event or a short read.
+    #[test]
+    fn a_power_off_takes_its_own_answer_alone() {
+        assert_eq!(set_powered_off(0x0102), [0x05, 0, 0x02, 0x01, 1, 0, 0]);
+        let complete = [1, 0, 2, 1, 7, 0, 0x05, 0, 0, 0xd0, 0, 0, 0];
+        assert_eq!(answered(&complete, 0x0102), Some(0));
+        assert_eq!(answered(&complete, 0x0103), None);
+        let status = [2, 0, 2, 1, 3, 0, 0x05, 0, INVALID_INDEX];
+        assert_eq!(answered(&status, 0x0102), Some(INVALID_INDEX));
+        let other = [1, 0, 2, 1, 7, 0, 0x04, 0, 0, 0xd0, 0, 0, 0];
+        assert_eq!(answered(&other, 0x0102), None);
+        let settings = [6, 0, 2, 1, 4, 0, 0x05, 0, 0, 0];
+        assert_eq!(answered(&settings, 0x0102), None);
+        assert_eq!(answered(&complete[..8], 0x0102), None);
+    }
 
     /// vhci answers a create with four bytes, the vendor kind, the create's opcode and the index
     /// (drivers/bluetooth/hci_vhci.c, __vhci_create_device: 0xff, the opcode, then the index as

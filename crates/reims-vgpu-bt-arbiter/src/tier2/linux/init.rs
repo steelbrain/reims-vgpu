@@ -52,9 +52,6 @@ const MODULE_DIR: &str = "/lib/modules/t2";
 const UART: &str = "/dev/ttyS1";
 /// Milliseconds in a second.
 const SECOND_MS: u64 = 1000;
-/// The kernel's grace before it powers a controller no one powered back off
-/// (`HCI_AUTO_OFF_TIMEOUT`, 2 s), with a margin: an arbiter binds R after it.
-const AUTO_OFF_MS: u64 = 2500;
 /// The longest a reconnect is waited for in R1, in milliseconds.
 const CONNECT_MS: u64 = 5000;
 /// The longest A's user channel may take to close on the monitor once A is killed (R8), in
@@ -316,6 +313,11 @@ fn setup() -> Result<Base, String> {
     })
 }
 
+/// Whether `event` tells that its controller is powered off.
+fn off(event: &Event) -> bool {
+    matches!(event, Event::NewSettings(now) if now & mgmt::POWERED == 0)
+}
+
 /// The index of the controller an Index Added at `at` in mgmt's log names.
 fn index_at(control: &Control, at: usize) -> Option<u16> {
     control.at(at).map(|l| l.index)
@@ -331,15 +333,19 @@ fn p0(b: &mut Base) -> Result<(Vhci, String), String> {
         .wait(from, 10_000, |i, e| i == r && *e == Event::IndexAdded)
         .ok_or("R's Index Added: none within 10 s (the kernel's own init of R failed)")?;
     say(format!("P0: R is hci{r}, inited by the kernel"));
-    sleep_ms(AUTO_OFF_MS);
+    // Up, as the host's Bluetooth service has it: A powers it off before it takes it.
+    b.control.call(Op::SetPowered, r, &[1], ANSWER_MS)?;
     let from = b.control.mark();
     let arbiter = Command::new(SELF)
         .args(["arbiter", "--index", &r.to_string(), "--guests", GUESTS])
         .spawn()
         .map_err(|e| format!("A: {e}"))?;
     b.control
-        .wait(from, 5_000, |i, e| i == r && *e == Event::IndexRemoved)
-        .ok_or("R's Index Removed: none within 5 s (A did not bind R)")?;
+        .wait(from, 15_000, |i, e| i == r && *e == Event::IndexRemoved)
+        .ok_or("R's Index Removed: none within 15 s (A did not bind R)")?;
+    if b.control.wait(from, 0, |i, e| i == r && off(e)).is_none() {
+        return Err("R went to A with no Set Powered off".into());
+    }
     let at = b
         .control
         .wait(from, 15_000, |i, e| i != r && *e == Event::IndexAdded)
@@ -391,8 +397,8 @@ fn p0(b: &mut Base) -> Result<(Vhci, String), String> {
     }
     let steal = sys::stolen().ok_or("steal: /proc/stat unreadable")?;
     let figures = format!(
-        "R hci{r} inited by the kernel; A bound it (mgmt Index Removed on R: the evidence of the \
-         user channel); H hci{h} added, address R's {r_address}, Set Powered 0; keyboard \
+        "R hci{r} inited by the kernel and powered; A powered it off and bound it (mgmt New \
+         Settings, then Index Removed on R: the evidence of the user channel); H hci{h} added, address R's {r_address}, Set Powered 0; keyboard \
          connected; G's Reset, LE mask and scan answered, {reports} reports in 1 s; G's buffers \
          {credits}; monitor {on_r} packets on R, {on_h} on H; steal {steal} ticks"
     );
@@ -1093,7 +1099,10 @@ fn s1_setup(b: &mut Base) -> Result<Uart, (Verdict, String)> {
         .map(|p| p.display().to_string())
         .unwrap_or_default();
     say(format!("S1: R is hci{u} at {node}"));
-    sleep_ms(AUTO_OFF_MS);
+    // Up, as the host's Bluetooth service has it.
+    b.control
+        .call(Op::SetPowered, u, &[1], 60_000)
+        .map_err(not_run)?;
     let from = b.control.mark();
     let mut arbiter = Command::new(SHIPPED)
         .args(["--index", &u.to_string(), "--guests", GUESTS_S1])

@@ -2,7 +2,8 @@
 //! guest's ([`reims_vgpu_bt_arbiter`]).
 //!
 //! `reims-vgpu-bt-arbiter --index N [--guests PATH]` takes controller hciN as R over its user
-//! channel, gives the host's stack a controller of its own on /dev/vhci as H, and takes each
+//! channel, powering it off first where the host uses it. It gives the host's stack a controller of its own on /dev/vhci as H,
+//! under R's address, so the host's Bluetooth service goes on with it as before, and takes each
 //! guest's stream as G from the UNIX socket it listens on at PATH, a stale socket there
 //! removed first; by default the socket the guests' controller models link to
 //! (`reims_vgpu_wireless::bluetooth::sharing::SOCKET`, whose directory must exist). Run as the
@@ -132,17 +133,15 @@ mod linux {
 
     /// Opens the ends and runs A until it dies; its counts are then logged.
     fn serve(args: &Args) -> io::Result<Death> {
-        let real = ends::real(args.index)?;
+        let index = args.index;
+        let real = ends::real(index)?;
         let (host, h) = ends::host()?;
         let (listener, bound) = guests(&args.guests)?;
         let at = match bound {
             Some(path) => path.display().to_string(),
             None => "the socket systemd passed".to_owned(),
         };
-        log::info!(
-            "R is hci{}, H is hci{h}, guests connect at {at}",
-            args.index
-        );
+        log::info!("R is hci{index}, H is hci{h}, guests connect at {at}");
         // The stop end's other side lives as long as A runs: a signal or R ends it.
         let (stop, _held) = UnixStream::pair()?;
         let records = records_file();

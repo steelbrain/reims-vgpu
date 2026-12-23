@@ -73,7 +73,7 @@ pub fn main(args: &[String]) -> ExitCode {
 
 /// Opens the ends and runs A until it dies; its counts are then logged.
 fn serve(index: u16, guests: &Path) -> io::Result<Death> {
-    let real = ends::user_channel(index)?;
+    let real = ends::take(index)?;
     let (host, h) = ends::host()?;
     if fs::symlink_metadata(guests).is_ok_and(|m| m.file_type().is_socket()) {
         fs::remove_file(guests)?;
