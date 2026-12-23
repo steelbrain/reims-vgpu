@@ -75,6 +75,10 @@ mod present;
 pub mod screens;
 pub mod scroll;
 mod surface;
+#[cfg_attr(
+    target_os = "macos",
+    allow(dead_code, reason = "SDL's windows alone tell most of these lines")
+)]
 mod told;
 pub mod winsys;
 

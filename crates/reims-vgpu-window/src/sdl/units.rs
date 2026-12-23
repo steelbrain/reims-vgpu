@@ -153,10 +153,7 @@ impl Units {
 }
 
 /// A window's edge or corner, which Windows' sizing loop names (`WM_SIZING`'s `WMSZ_*`).
-#[cfg_attr(
-    not(any(windows, test)),
-    expect(dead_code, reason = "Windows alone sizes a drag's rectangle")
-)]
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Edge {
     /// `WMSZ_LEFT`.
@@ -177,10 +174,7 @@ pub(crate) enum Edge {
     BottomRight,
 }
 
-#[cfg_attr(
-    not(any(windows, test)),
-    expect(dead_code, reason = "Windows alone sizes a drag's rectangle")
-)]
+#[cfg(any(windows, test))]
 impl Edge {
     /// The edge `WMSZ_*` `value` names (winuser.h: 1 left to 8 bottom right).
     pub(crate) fn of_wmsz(value: usize) -> Option<Edge> {
@@ -215,10 +209,7 @@ impl Edge {
 /// up the difference, and the others stay: a drag of a side edge keeps the top edge and the
 /// opposite side, a drag of the top or bottom edge the left edge and the opposite one, and a
 /// corner's drag the opposite corner.
-#[cfg_attr(
-    not(any(windows, test)),
-    expect(dead_code, reason = "Windows alone sizes a drag's rectangle")
-)]
+#[cfg(any(windows, test))]
 pub(crate) fn shaped_drag(
     edge: Edge,
     rect: [i32; 4],
@@ -312,10 +303,7 @@ pub(crate) fn windowed_size_shaped(
 /// [`geometry::MODE_HEIGHT_STEP`] high, and at least [`MIN_CONTENT`] points: the size whose
 /// pixels the guest is offered whole ([`geometry::offered_mode`]), so the image fills the window
 /// with no black beside it.
-#[cfg_attr(
-    not(any(windows, test)),
-    expect(dead_code, reason = "Windows alone sets a size after the person's")
-)]
+#[cfg(any(windows, test))]
 pub(crate) fn offered_size(size: (i32, i32), units: Units) -> (i32, i32) {
     let min = units.min_content();
     (
@@ -329,10 +317,7 @@ pub(crate) fn offered_size(size: (i32, i32), units: Units) -> (i32, i32) {
 /// (its position's x changed) its right edge stays, and where the top edge, its bottom edge, so a
 /// drag of the left or top edge trims the edge the person dragged, as a drag of the right or
 /// bottom edge does.
-#[cfg_attr(
-    not(any(windows, test)),
-    expect(dead_code, reason = "Windows alone sets a size after the person's")
-)]
+#[cfg(any(windows, test))]
 pub(crate) fn fitted_position(
     was: (i32, i32),
     position: (i32, i32),

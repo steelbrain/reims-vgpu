@@ -47,10 +47,6 @@ pub(crate) const DESKTOP: &str = "; the desktop is drawn on DRM node ";
 /// window while every screen is off, and SDL's opening returns once one comes on
 /// (docs/lessons.md), so a blanked screen is told so as well as a GPU the window system does not
 /// show.
-#[cfg_attr(
-    all(not(any(target_os = "linux", target_os = "windows")), not(test)),
-    expect(dead_code, reason = "only SDL's windows are opened on the UI thread")
-)]
 pub(crate) const NOT_OPENED: &str = concat!(
     "'s window has not opened yet: it opens once a screen is on; ",
     "if a screen is on and it does not, this GPU may not show a window on this desktop"
@@ -58,19 +54,11 @@ pub(crate) const NOT_OPENED: &str = concat!(
 
 /// What a window's line says where SDL could not make the window, after the display and before
 /// SDL's error.
-#[cfg_attr(
-    all(not(any(target_os = "linux", target_os = "windows")), not(test)),
-    expect(dead_code, reason = "only SDL's windows are opened on the UI thread")
-)]
 pub(crate) const UNMADE: &str = "'s window could not open: SDL could not make it: ";
 
 /// How long a window's opening may take before the host is told the window has not opened: SDL's
 /// opening waits, with no bound of its own, for the window system to show the window (on X11, for
 /// the window manager to map it).
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "windows")),
-    expect(dead_code, reason = "only SDL's windows are opened on the UI thread")
-)]
 pub(crate) const OPEN_WAIT: Duration = Duration::from_secs(10);
 
 /// The GPU the desktop is drawn on, as the window system named it ([`desktop_is_on`]).
@@ -103,10 +91,6 @@ pub(crate) fn stopped(display: u64, why: &str) {
 /// Display `display`'s window has not opened within [`OPEN_WAIT`]: the host is told so, and
 /// true; false, and nothing written, where the host was told already that no window opens at all
 /// ([`none`]), as no opening is under way then.
-#[cfg_attr(
-    all(not(any(target_os = "linux", target_os = "windows")), not(test)),
-    expect(dead_code, reason = "only SDL's windows are opened on the UI thread")
-)]
 pub(crate) fn not_opened(display: u64) -> bool {
     if NONE_TOLD.load(Ordering::Acquire) {
         return false;
@@ -116,19 +100,11 @@ pub(crate) fn not_opened(display: u64) -> bool {
 }
 
 /// Display `display`'s window could not open: SDL could not make it, for `why`, SDL's error.
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "windows")),
-    expect(dead_code, reason = "only SDL's windows are opened on the UI thread")
-)]
 pub(crate) fn unmade(display: u64, why: &str) {
     write(&unmade_line(display, why, DESKTOP_NODE.get().copied()));
 }
 
 /// No window opens, for `why`.
-#[cfg_attr(
-    all(not(any(target_os = "linux", target_os = "windows")), not(test)),
-    expect(dead_code, reason = "only SDL's UI thread chooses a window system")
-)]
 pub(crate) fn none(why: &str) {
     NONE_TOLD.store(true, Ordering::Release);
     write(&none_line(why, DESKTOP_NODE.get().copied()));
@@ -153,19 +129,11 @@ fn stopped_line(display: u64, why: &str) -> String {
 }
 
 /// [`not_opened`]'s line, naming `desktop` where it is known.
-#[cfg_attr(
-    all(not(any(target_os = "linux", target_os = "windows")), not(test)),
-    expect(dead_code, reason = "only SDL's windows are opened on the UI thread")
-)]
 fn not_opened_line(display: u64, desktop: Option<(u32, u32)>) -> String {
     none_line(&format!("display {display}{NOT_OPENED}"), desktop)
 }
 
 /// [`unmade`]'s line, naming `desktop` where it is known.
-#[cfg_attr(
-    all(not(any(target_os = "linux", target_os = "windows")), not(test)),
-    expect(dead_code, reason = "only SDL's windows are opened on the UI thread")
-)]
 fn unmade_line(display: u64, why: &str, desktop: Option<(u32, u32)>) -> String {
     none_line(&format!("display {display}{UNMADE}{why}"), desktop)
 }

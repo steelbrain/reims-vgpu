@@ -49,10 +49,10 @@
 //!   gains it, or before its next key ([`Input::host_caps_lock`]).
 //! - **No stuck keys**: losing the keyboard, the release chord and closing send an up for every
 //!   key held; losing the keyboard and closing lift the buttons held too, and so does the start of
-//!   a modal loop of Windows' over the window ([`Input::modal_loop_started`]: moving or sizing
+//!   a modal loop of Windows' over the window (`Input::modal_loop_started`: moving or sizing
 //!   it, its system menu), where SDL's own ups of the keys come only once the loop ends, and the
 //!   compositor taking the keyboard for itself while the window keeps its focus
-//!   ([`Input::keyboard_taken`]: another X client's keyboard grab), whose ups
+//!   (`Input::keyboard_taken`: another X client's keyboard grab), whose ups
 //!   never reach the window.
 //! - **While a close's question is open** ([`Input::question_opened`], `crate::close`), nothing of
 //!   the window's reaches the guest, no key, button, pointer or wheel, from the close's lift of
@@ -586,13 +586,7 @@ impl Input {
     /// grab of another client's, `FocusOut` in `NotifyGrab` mode, which SDL passes over): every
     /// key and button held is lifted at once, as their ups never reach the window. The keys
     /// pressed after it come as ever, once the window has the keyboard back.
-    #[cfg_attr(
-        not(any(target_os = "linux", test)),
-        expect(
-            dead_code,
-            reason = "only X11 grabs the keyboard past a focused window"
-        )
-    )]
+    #[cfg(any(target_os = "linux", test))]
     pub(crate) fn keyboard_taken(&mut self) {
         if !self.focused {
             return;
@@ -604,13 +598,7 @@ impl Input {
     /// system menu, `super::super::windows`): every key and button held is lifted at once, the
     /// keyboard and its grab kept. SDL lifts the keys it holds there too, but their ups reach the
     /// window only once the loop ends, and then send nothing, as the keys are no longer held.
-    #[cfg_attr(
-        not(any(target_os = "windows", test)),
-        expect(
-            dead_code,
-            reason = "only Windows runs a modal loop inside a window's message"
-        )
-    )]
+    #[cfg(any(target_os = "windows", test))]
     pub(crate) fn modal_loop_started(&mut self) {
         self.guest.lift();
     }

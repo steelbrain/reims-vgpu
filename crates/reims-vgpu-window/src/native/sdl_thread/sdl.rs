@@ -1254,10 +1254,7 @@ pub(crate) fn grab_keyboard(shell: &mut Shell, wanted: bool) {
 /// and with the hint at its default SDL closes it at Alt+F4 even through its hook, F4 never
 /// reaching the guest (read from SDL 3.4.22's code, `WIN_WindowProc`; measured on Windows 11 with
 /// the grab, potluck job m3-max-85459: the guest got Alt alone, and the close's question opened).
-#[cfg_attr(
-    not(any(target_os = "windows", test)),
-    expect(dead_code, reason = "only SDL's Windows driver reads the hint")
-)]
+#[cfg(any(target_os = "windows", test))]
 fn close_on_alt_f4(grabbed: bool) -> &'static CStr {
     if grabbed { c"0" } else { c"1" }
 }
