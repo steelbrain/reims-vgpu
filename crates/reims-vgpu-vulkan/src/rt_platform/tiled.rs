@@ -119,7 +119,7 @@ impl Tiled {
 /// The bytes of one of `raw`'s blocks and its width and height in texels, from Metal's description
 /// (rt's `pixel_format_info`): of a format not of blocks, a texel's bytes and one texel; 0 bytes for
 /// a value Metal describes no format for.
-fn block(device: &rt::Device, raw: u64) -> (u64, [u64; 2]) {
+pub(super) fn block(device: &rt::Device, raw: u64) -> (u64, [u64; 2]) {
     let info = device.pixel_format_info(raw);
     let [bytes, width, height, _] = info.words;
     match info.flags & BLOCKS != 0 {
