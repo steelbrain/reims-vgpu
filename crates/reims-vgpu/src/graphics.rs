@@ -284,16 +284,16 @@ pub type GraphicsRouteDoorbellPageFn =
 /// window draws the scanout again at a refresh only where it answered true since the scanout last
 /// drew, and at most 60 times a second whatever the refresh rate. The first ask of a
 /// watch starts the host's log and answers true, as does an ask the host cannot tell (QEMU under
-/// WHPX where Hyper-V tracks no writes); false is a log that saw no write. With `None`, the display's
-/// watch ends, and the host stops its log: the device asks it once the window shows a presented
-/// surface or its panel is off, or the guest blanks the scanout, so an accelerated desktop's
-/// refreshes keep no log, and asks again, starting a new watch, once the window shows the
+/// WHPX where Hyper-V tracks no writes); false is a log that saw no write. With `None`, the
+/// display's watch ends, and the host stops its log: the device asks it once the window shows a
+/// presented surface or its panel is off, or the guest blanks the scanout, so an accelerated
+/// desktop's refreshes keep no log, and asks again, starting a new watch, once the window shows the
 /// scanout again. The host ends every watch as the device is released. Called on the display's
-/// refresh thread (`reims-vgpu.graphics-refresh`, `reims-vgpu.graphics-refresh-<i>` for display
-/// `i` from 1), with no lock held that a function of the device's waits for; it must not block
-/// (QEMU takes the log on its main loop, so its answer is the log as the refresh before left it).
-/// Without it, the window draws the scanout again at every refresh while it shows it, at most 60
-/// times a second.
+/// refresh thread (`reims-vgpu.graphics-refresh`, `reims-vgpu.graphics-refresh-<i>` for display `i`
+/// from 1), with no lock held that a function of the device's waits for; it must not block (QEMU
+/// takes the log on its main loop, so its answer is the log as the refresh before left it). Without
+/// it, the window draws the scanout again at every refresh while it shows it, at most 60 times a
+/// second.
 pub type ScanoutWrittenFn = Arc<dyn Fn(u32, Option<(u64, u64)>) -> bool + Send + Sync>;
 
 /// Whether the device offers `DOORBELL_ASKS`, on which it routes its queues' plain doorbells to
