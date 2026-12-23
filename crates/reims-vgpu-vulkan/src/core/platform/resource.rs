@@ -532,12 +532,6 @@ pub trait Heap<P: Platform>: Handle {
     fn import_capture(&self) -> Option<ImportCapture> {
         None
     }
-    /// No Metal counterpart: the copy of host pages the heap lies over, as
-    /// [`Buffer::escaped_copy`] answers a buffer's. `None` by default, where the platform keeps no
-    /// copy.
-    fn escaped_copy(&self) -> Option<super::command::EscapedCopy> {
-        None
-    }
 }
 
 /// `MTLSamplerState` (with `MTLSamplerStateSPI`).

@@ -57,8 +57,8 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_DEPTH_STENCIL_CREATE, RGFX_CMD_DYNAMIC_LIBRARY_CREATE, RGFX_CMD_EVENT_CREATE,
     RGFX_CMD_FENCE_CREATE, RGFX_CMD_FUNCTION_HANDLE_CREATE, RGFX_CMD_FUNCTION_TABLE_CREATE,
     RGFX_CMD_FUNCTION_TABLE_SET, RGFX_CMD_HEAP_CREATE, RGFX_CMD_HEAP_OVER_HOST_MEMORY,
-    RGFX_CMD_HEAP_OVER_PAGES, RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN,
-    RGFX_CMD_ICB_CREATE, RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_ICB_WRITE, RGFX_CMD_LIBRARY_CREATE,
+    RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN, RGFX_CMD_ICB_CREATE,
+    RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_ICB_WRITE, RGFX_CMD_LIBRARY_CREATE,
     RGFX_CMD_LIBRARY_FROM_REGION, RGFX_CMD_LIBRARY_LOOKUP, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
     RGFX_CMD_MANAGED_BUFFER_CREATE, RGFX_CMD_MANAGED_TEXTURE_CREATE,
     RGFX_CMD_MANAGED_TEXTURE_PLACE, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
@@ -81,16 +81,16 @@ use reims_vgpu_graphics::wire::{
     RgfxBufferEscaped, RgfxBufferOverHostMemory, RgfxBufferOverPages, RgfxBufferOverSurfacePages,
     RgfxCbScheduled, RgfxColorAttachmentDesc, RgfxComputePipelineCreate, RgfxDepthStencilCreate,
     RgfxDynamicLibraryCreate, RgfxFunctionHandleCreate, RgfxFunctionTableCreate,
-    RgfxFunctionTableSet, RgfxHeapCreate, RgfxHeapOverHostMemory, RgfxHeapOverPages, RgfxIcbCreate,
-    RgfxIcbWrite, RgfxLibraryCreate, RgfxLibraryFromRegion, RgfxLibraryLookup,
-    RgfxLinearTextureFromBuffer, RgfxLinkedFunction, RgfxManagedBufferCreate,
-    RgfxManagedTextureCreate, RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate,
-    RgfxPageRun, RgfxPagesBufferAddress, RgfxQueueCreate, RgfxRateMapCreate, RgfxRateMapLayer,
-    RgfxRateMapQuery, RgfxRenderPipelineCreate, RgfxSamplerCreate, RgfxSharedEventCreate,
-    RgfxSharedEventImport, RgfxSharedEventName, RgfxSharedEventSetValue, RgfxStencilDescriptor,
-    RgfxSurfaceFacts, RgfxSurfacePages, RgfxTextureCreate, RgfxTextureDescriptor,
-    RgfxTextureFromBuffer, RgfxTextureFromIOSurface, RgfxTextureReplaceRegion, RgfxTextureView,
-    RgfxVideoCodecCaps, RgfxVideoSessionCreate,
+    RgfxFunctionTableSet, RgfxHeapCreate, RgfxHeapOverHostMemory, RgfxIcbCreate, RgfxIcbWrite,
+    RgfxLibraryCreate, RgfxLibraryFromRegion, RgfxLibraryLookup, RgfxLinearTextureFromBuffer,
+    RgfxLinkedFunction, RgfxManagedBufferCreate, RgfxManagedTextureCreate,
+    RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate, RgfxPageRun,
+    RgfxPagesBufferAddress, RgfxQueueCreate, RgfxRateMapCreate, RgfxRateMapLayer, RgfxRateMapQuery,
+    RgfxRenderPipelineCreate, RgfxSamplerCreate, RgfxSharedEventCreate, RgfxSharedEventImport,
+    RgfxSharedEventName, RgfxSharedEventSetValue, RgfxStencilDescriptor, RgfxSurfaceFacts,
+    RgfxSurfacePages, RgfxTextureCreate, RgfxTextureDescriptor, RgfxTextureFromBuffer,
+    RgfxTextureFromIOSurface, RgfxTextureReplaceRegion, RgfxTextureView, RgfxVideoCodecCaps,
+    RgfxVideoSessionCreate,
 };
 use reims_vgpu_vulkan::core::memory::descriptor::{GuestPhysicalRange, MemoryMapDescriptor};
 use reims_vgpu_vulkan::core::memory::map::MemoryMap;
@@ -175,11 +175,9 @@ const HANDLE: u64 = 14;
 const COMPUTE_ICB: u64 = 15;
 const RENDER_ICB: u64 = 16;
 const ICB_COMMANDS: u64 = 4;
-/// A buffer over the first [`PAGES_BUFFER_PAGES`] pages of the pages block of one run, and a heap
-/// of one heap page ([`HEAP_PAGE`]) over that block's guest RAM.
+/// A buffer over the first [`PAGES_BUFFER_PAGES`] pages of the pages block of one run.
 const PAGES_BUFFER: u64 = 17;
 const PAGES_BUFFER_PAGES: u64 = 4;
-const PAGES_HEAP: u64 = 18;
 /// A Shared heap and a Shared buffer over the context's block, [`MEMORY_SIZE`] bytes each: a
 /// `Managed` buffer's CPU copy lies in the heap, and a `Managed` object's is the buffer.
 const MEMORY_HEAP: u64 = 19;
@@ -545,19 +543,6 @@ fn setup_over(
         .as_bytes(),
     );
     made(
-        RgfxHeapOverPages {
-            header: header(RGFX_CMD_HEAP_OVER_PAGES, size_of::<RgfxHeapOverPages>()),
-            obj_id: PAGES_HEAP,
-            gpu_address: 0,
-            block_offset: ONE_RUN,
-            block_size: PAGES_BLOCK_SIZE,
-            size_bytes: HEAP_PAGE,
-            options: 0,
-            heap_type: 1, // MTLHeapTypePlacement
-        }
-        .as_bytes(),
-    );
-    made(
         RgfxHeapOverHostMemory {
             header: header(
                 RGFX_CMD_HEAP_OVER_HOST_MEMORY,
@@ -761,15 +746,15 @@ fn setup_over(
 /// The guest's Shared pool, over the process's own memory ([`HostBlocks`]), on a clock that stands
 /// still, so no piece goes back: one for a run of cases, each of which takes a block of it for its
 /// context ([`Self::take`]) and gives it back at its end ([`Self::give_back`]).
-struct FuzzPool {
-    ledger: PoolLedger,
+pub(super) struct FuzzPool {
+    pub(super) ledger: PoolLedger,
     pool: SharedPool,
     /// The pieces the pool asked the host to add, which the take adds.
     adds: mpsc::Receiver<u64>,
 }
 
 impl FuzzPool {
-    fn new() -> FuzzPool {
+    pub(super) fn new() -> FuzzPool {
         let (added, adds) = mpsc::channel();
         let host = PoolHost {
             add: Arc::new(move |at, _, _| {
@@ -793,7 +778,7 @@ impl FuzzPool {
 
     /// A block of [`POOL_TAKE`] bytes for the context: its pool offset and its GPU address. The
     /// pieces the pool asks the host to add meanwhile are added.
-    fn take(&self) -> (u64, u64) {
+    pub(super) fn take(&self) -> (u64, u64) {
         let (taken, takes) = mpsc::channel();
         let answer = Box::new(move |block| {
             let _ = taken.send(block);
@@ -937,7 +922,6 @@ const SEEDED: [u32; 36] = [
     RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
     // Over the guest's own memory: its pages, its surfaces and its pool.
     RGFX_CMD_BUFFER_OVER_PAGES,
-    RGFX_CMD_HEAP_OVER_PAGES,
     RGFX_CMD_PAGES_BUFFER_ADDRESS,
     RGFX_CMD_MANAGED_TEXTURE_CREATE,
     RGFX_CMD_MANAGED_BUFFER_CREATE,
@@ -971,14 +955,13 @@ const SEEDED: [u32; 36] = [
 /// - a 2D BGRA8 texture (its resource id its object's), a Private buffer at a page of the heap,
 ///   a texture over the first of buffer 2's bytes, or a render, compute or mesh pipeline of the
 ///   library's functions;
-/// - a buffer over pages of either pages block, at the guest's GPU address or the host's; a heap
-///   over either, in the guest's RAM or the block's view; the pages buffer's GPU address; a
-///   `Managed` texture or buffer whose CPU copy is the buffer over host memory or over pages, and
-///   a `Managed` buffer in the heap over host memory or over pages; a texture over the IOSurface's
-///   buffer, or buffer 2, with the surface's facts or without; a heap over a part of the
-///   context's block of the pool; a region of a `Managed` texture's CPU copy brought over; a
-///   buffer over the IOSurface's pages; and a linear texture over buffer 2's first bytes, 2D or
-///   a 2D array of two slices;
+/// - a buffer over pages of either pages block, at the guest's GPU address or the host's; the pages
+///   buffer's GPU address; a `Managed` texture or buffer whose CPU copy is the buffer over host
+///   memory or over pages, and a `Managed` buffer in the heap over host memory; a texture over the
+///   IOSurface's buffer, or buffer 2, with the surface's facts or without; a heap over a part of
+///   the context's block of the pool; a region of a `Managed` texture's CPU copy brought over; a
+///   buffer over the IOSurface's pages; and a linear texture over buffer 2's first bytes, 2D or a
+///   2D array of two slices;
 /// - a library of the keyed library's bytes in the region, all of them or their first chunk,
 ///   keyed or not, and one of its key; a view of texture 4 or 5 in its format, whole, of its first
 ///   level and slice, or swizzled; a vertex buffer and a draw, or a kernel buffer and a dispatch,
@@ -1139,18 +1122,6 @@ fn seeded(rng: &mut Rng, made: &Made) -> Vec<u8> {
             length: page * (1 + rng.below(2)),
             options: 0,
             reserved_44: 0,
-        }
-        .as_bytes()
-        .to_vec(),
-        RGFX_CMD_HEAP_OVER_PAGES => RgfxHeapOverPages {
-            header: header(r#type, 0),
-            obj_id,
-            gpu_address: if rng.one_in(2) { 0 } else { address },
-            block_offset: if rng.one_in(2) { ONE_RUN } else { TWO_RUNS },
-            block_size: PAGES_BLOCK_SIZE,
-            size_bytes: HEAP_PAGE,
-            options: 0,
-            heap_type: 1, // MTLHeapTypePlacement
         }
         .as_bytes()
         .to_vec(),
@@ -2152,7 +2123,7 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
             reserved_0c: 0,
         }
     };
-    let heap = |rng: &mut Rng| [HEAP, PAGES_HEAP, MEMORY_HEAP][rng.below(3) as usize];
+    let heap = |rng: &mut Rng| [HEAP, MEMORY_HEAP][rng.below(2) as usize];
     // A threadgroup's threads.
     let threads = |rng: &mut Rng| [1 + rng.below(4), 1 + rng.below(4), 1 + rng.below(4)];
     /// An op's head, then `n` records of `record`'s.
@@ -2979,7 +2950,7 @@ fn seeded_compute(rng: &mut Rng, tag: u16) -> Vec<u8> {
             let count = 1 + rng.below(3);
             let head = RgfxComputeOpUseHeaps { count };
             records(head.as_bytes(), count, || {
-                let heap = [HEAP, PAGES_HEAP, MEMORY_HEAP][rng.below(3) as usize];
+                let heap = [HEAP, MEMORY_HEAP][rng.below(2) as usize];
                 heap.to_le_bytes().to_vec()
             })
         }

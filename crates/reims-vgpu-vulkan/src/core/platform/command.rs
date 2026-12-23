@@ -11,18 +11,16 @@ use super::{Handle, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::sync::Mutex;
 
-/// No Metal counterpart: a copy of host pages the platform keeps for a buffer or heap over them,
-/// as its `escaped_copy` answers it ([`Buffer::escaped_copy`](super::resource::Buffer::escaped_copy),
-/// [`Heap::escaped_copy`](super::resource::Heap::escaped_copy)): the platform's own, which only
-/// it reads.
+/// No Metal counterpart: a copy of host pages the platform keeps for a buffer over them, as
+/// [`Buffer::escaped_copy`](super::resource::Buffer::escaped_copy) answers it: the platform's own,
+/// which only it reads.
 pub type EscapedCopy = Arc<dyn Any + Send + Sync>;
 
 /// No Metal counterpart: a process's escaped copies, those under its objects whose identity left
 /// its Metal with no message naming them (`reims-vgpu`'s `decode/escape.rs`): a buffer whose
-/// `gpuAddress` the app read, that an argument encoder wrote, under a texture whose
-/// `gpuResourceID` the app read, or that joined a residency set, and a heap, whose address is the
-/// guest's own pick, from its make. The GPU may reach each through memory with no use naming it,
-/// so each commit of the process's command buffers brings each up to date
+/// `gpuAddress` the app read, that an argument encoder wrote, under a texture whose `gpuResourceID`
+/// the app read, or that joined a residency set. The GPU may reach each through memory with no use
+/// naming it, so each commit of the process's command buffers brings each up to date
 /// ([`CommandBuffer::reaches_escaped`]). A copy is held once however many of its objects escaped,
 /// until the last of them goes; the list is the process's, so a use costs no pass over the copies
 /// of others.

@@ -143,7 +143,6 @@ include = [
     "RgfxHeapBinding",
     "RgfxHeapCreate",
     "RgfxHeapOverHostMemory",
-    "RgfxHeapOverPages",
     "RgfxHeapTextureSizeAndAlign",
     "RgfxHiddenPlaces",
     "RgfxIcbBuffer",

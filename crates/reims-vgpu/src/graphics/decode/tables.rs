@@ -144,15 +144,10 @@ impl Drop for QueueCounts {
     }
 }
 
-/// What keeps bytes the platform imports mapped (a lease on the guest's RAM, a pages block's view,
-/// a keep of a pool piece's block): a deallocator over them holds it, so they are unmapped only
-/// once the platform let go of its import of them, wherever the last of its holds goes.
-pub(crate) type BytesKeep = Arc<dyn std::any::Any + Send + Sync>;
-
 /// Where a buffer over the guest's memory has its contents, as the host reaches them: `length`
-/// bytes from `at`, past `ram` where it has one (a byte of the guest's RAM mapping, which lives as
-/// long as the device, or of a pages block's view, which the buffer keeps mapped), else at region
-/// offset `at`. What a `Managed` texture's CPU copy is read through ([`super::managed`]).
+/// bytes from `at`, past `ram` where it has one (a byte of a block of the guest's Shared pool,
+/// which the buffer's heap keeps, or of a pages block's view, which the buffer keeps mapped), else
+/// at region offset `at`. What a `Managed` texture's CPU copy is read through ([`super::managed`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct GuestBytes {
     /// The first byte `at` counts from; `None` for the region's.
@@ -187,9 +182,8 @@ pub(crate) struct Entry<P: Platform> {
     pub(crate) place: Option<PlanePlace>,
     /// A command queue's counts.
     pub(crate) queue: Option<QueueCounts>,
-    /// A heap over a pages block's pages (`HEAP_OVER_PAGES`): the host bytes it lies in, in the
-    /// guest's RAM or the block's view, its first byte and length, which `span`, the block's, does
-    /// not name.
+    /// A heap over a block of the guest's Shared pool (`HEAP_OVER_POOL`): the host bytes it lies
+    /// in, its first byte and length, which `span`, its place in the pool, does not name.
     pub(crate) ram: Option<(HostPtr, u64)>,
     /// A buffer whose contents are the guest's bytes: where they lie, which `span` names only for
     /// a buffer over its own block (`BUFFER_OVER_HOST_MEMORY`); `None` for any other object.
@@ -231,9 +225,6 @@ pub(crate) struct Entry<P: Platform> {
     /// A no-copy buffer whose identity the guest may hand on with no message naming it, and
     /// whether it did ([`super::escape`]); `None` for any other object.
     pub(crate) escape: Option<super::escape::Escape>,
-    /// A heap over a copy of its pages on its process's escaped copies, which it leaves at its drop
-    /// ([`super::escape::Listed`]); `None` for any other object.
-    pub(crate) listed: Option<super::escape::Listed>,
     /// A texture over an IOSurface's plane 0, which a present shows: the display's view of it
     /// ([`crate::graphics::ShownView`]), kept while the entry lives and while the display shows
     /// the texture; `None` for any other object.
@@ -284,7 +275,6 @@ impl<P: Platform> Entry<P> {
             over_cache: false,
             unshaped: None,
             escape: None,
-            listed: None,
             shown_view: None,
             record: None,
             made: 0,

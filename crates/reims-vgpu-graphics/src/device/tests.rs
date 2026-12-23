@@ -3809,7 +3809,6 @@ fn the_pages_16k_features_are_offered_only_once_taken() {
     const PLAIN: u64 = RGFX_FEATURE_SCHEDULED_ASK | RGFX_FEATURE_PAGES_16K;
     const OVER_RAM: u64 = (RGFX_FEATURE_SURFACE_PAGES
         | RGFX_FEATURE_PAGES_BUFFERS
-        | RGFX_FEATURE_HEAP_OVER_PAGES
         | RGFX_FEATURE_SURFACE_CACHE_REFUSED
         | RGFX_FEATURE_SURFACE_DEFERRED_ASK) as u64
         | RGFX_FEATURE_SURFACE_DEFERRED_CARRY;
@@ -5995,21 +5994,12 @@ fn download_message(block: u64) -> Vec<u8> {
     .to_vec()
 }
 
-/// A make of `type` over `block` (`BUFFER_OVER_PAGES`, `HEAP_OVER_PAGES` or
-/// `BUFFER_OVER_SURFACE_PAGES`) of object `obj_id`.
+/// A make of `type` over `block` (`BUFFER_OVER_PAGES` or `BUFFER_OVER_SURFACE_PAGES`) of object
+/// `obj_id`.
 fn over_block(r#type: u32, obj_id: u64, block: u64) -> Vec<u8> {
     let header = RgfxMsgHeader::of(r#type, 0, 0);
     match r#type {
         RGFX_CMD_BUFFER_OVER_PAGES => RgfxBufferOverPages {
-            header,
-            obj_id,
-            block_offset: block,
-            block_size: 0x1000,
-            ..Default::default()
-        }
-        .as_bytes()
-        .to_vec(),
-        RGFX_CMD_HEAP_OVER_PAGES => RgfxHeapOverPages {
             header,
             obj_id,
             block_offset: block,
@@ -6696,9 +6686,9 @@ fn a_doorbell_s_thread_leaves_a_download_the_control_thread_must_take() {
 }
 
 /// Each message that reads what a block's lane makes of the block waits for the lane through its
-/// position, whichever context posts it: a buffer or a heap over a pages block, a buffer over a
-/// surface's pages, a download and a release. A message of another context's, or one over another
-/// block, goes meanwhile.
+/// position, whichever context posts it: a buffer over a pages block, a buffer over a surface's
+/// pages, a download and a release. A message of another context's, or one over another block, goes
+/// meanwhile.
 #[test]
 fn what_reads_a_block_s_pages_waits_for_the_block_s_lane() {
     const MAKER: u32 = 6;
@@ -6712,7 +6702,6 @@ fn what_reads_a_block_s_pages_waits_for_the_block_s_lane() {
     // Each on a context's lane of its own, so none waits behind another.
     let kinds = [
         RGFX_CMD_BUFFER_OVER_PAGES,
-        RGFX_CMD_HEAP_OVER_PAGES,
         RGFX_CMD_BUFFER_OVER_SURFACE_PAGES,
     ];
     for (n, &kind) in kinds.iter().enumerate() {
@@ -6758,7 +6747,6 @@ fn what_reads_a_block_s_pages_waits_for_the_block_s_lane() {
     after.sort_unstable();
     let mut want = vec![
         RGFX_CMD_BUFFER_OVER_PAGES,
-        RGFX_CMD_HEAP_OVER_PAGES,
         RGFX_CMD_BUFFER_OVER_SURFACE_PAGES,
         RGFX_CMD_BLOCK_RELEASE,
         RGFX_CMD_SURFACE_DOWNLOAD,

@@ -62,7 +62,7 @@ pub(crate) fn makes_rate_maps(identity: &IdentityCaps) -> bool {
 /// ends an x86-64 guest's process there itself and sends nothing (`guest/bundle/src/RgfxHeap.mm`),
 /// so a `HEAP_CREATE` of a Shared heap from one is refused unmade
 /// (`GraphicsDecoder::set_refuses_shared_heaps`). The heaps the bundle lays over its own Shared
-/// memory (`HEAP_OVER_POOL`, `HEAP_OVER_HOST_MEMORY`, `HEAP_OVER_PAGES`), which hold its Shared
+/// memory (`HEAP_OVER_POOL`, `HEAP_OVER_HOST_MEMORY`), which hold its Shared
 /// buffers and the textures over them, are not the guest's heaps, and are made for either guest.
 pub(crate) fn makes_shared_heaps(guest: GuestArch) -> bool {
     guest == GuestArch::Arm64

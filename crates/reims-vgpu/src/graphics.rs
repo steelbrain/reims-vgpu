@@ -74,7 +74,7 @@ use reims_vgpu_graphics::snapshot::DisplaySnapshot;
 use reims_vgpu_graphics::wire::{
     RGFX_CMD_ARGUMENT_LAYOUT, RGFX_CMD_BUFFER_OVER_PAGES, RGFX_CMD_COMMAND_BUFFER,
     RGFX_CMD_COMPUTE_PIPELINE_CREATE, RGFX_CMD_DYNAMIC_LIBRARY_CREATE,
-    RGFX_CMD_FUNCTION_HANDLE_CREATE, RGFX_CMD_FUNCTION_TABLE_CREATE, RGFX_CMD_HEAP_OVER_PAGES,
+    RGFX_CMD_FUNCTION_HANDLE_CREATE, RGFX_CMD_FUNCTION_TABLE_CREATE,
     RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN, RGFX_CMD_ICB_CREATE, RGFX_CMD_ICB_SLOTS,
     RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_ICB_WRITE, RGFX_CMD_LIBRARY_CREATE,
     RGFX_CMD_LIBRARY_FROM_REGION, RGFX_CMD_LIBRARY_LOOKUP, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
@@ -94,20 +94,20 @@ use reims_vgpu_graphics::wire::{
     RGFX_FEATURE_EXT_MANAGED_PLACE, RGFX_FEATURE_EXT_QUEUE_COUNT, RGFX_FEATURE_EXT_RESUMED,
     RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES, RGFX_FEATURE_EXT_STOP_REQUEST,
     RGFX_FEATURE_EXT_SURFACE_HOLD, RGFX_FEATURE_EXT_TEXTURE_CREATOR,
-    RGFX_FEATURE_FUNCTION_POINTERS, RGFX_FEATURE_GUEST_TIMES, RGFX_FEATURE_HEAP_OVER_PAGES,
-    RGFX_FEATURE_HOST_TIME, RGFX_FEATURE_ICB_SLOTS, RGFX_FEATURE_ICB_SLOTS_IN_PAGES,
-    RGFX_FEATURE_IMPORT_ADDRESSES, RGFX_FEATURE_IMPORT_ADDRESSES_LATER,
-    RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS, RGFX_FEATURE_MANAGED_AT_COPY,
-    RGFX_FEATURE_MANAGED_BUFFER_SLABS, RGFX_FEATURE_MANAGED_TEXTURE_SLABS,
-    RGFX_FEATURE_MESH_PIPELINES, RGFX_FEATURE_OPENCL_MODE, RGFX_FEATURE_PAGES_16K,
-    RGFX_FEATURE_PAGES_BUFFERS, RGFX_FEATURE_PIPELINE_ANSWERS, RGFX_FEATURE_PIPELINE_KEYS,
-    RGFX_FEATURE_POINTER_MOTION, RGFX_FEATURE_POOL, RGFX_FEATURE_POOL_ADDRESSES,
-    RGFX_FEATURE_PRIVATE_BLOCKS, RGFX_FEATURE_PRIVATE_RENDER_STATE, RGFX_FEATURE_QUEUE_BARRIER,
-    RGFX_FEATURE_QUIET_SCHEDULED, RGFX_FEATURE_RATE_MAPS, RGFX_FEATURE_READ_ONLY_PAGES,
-    RGFX_FEATURE_SCHEDULED_ASK, RGFX_FEATURE_SHARED_EVENT_NAMES, RGFX_FEATURE_SMALL_ID_CHUNKS,
-    RGFX_FEATURE_SUBMIT_ROOM, RGFX_FEATURE_SURFACE_CACHE, RGFX_FEATURE_SURFACE_CACHE_EVERY,
-    RGFX_FEATURE_SURFACE_DEFERRED, RGFX_FEATURE_SURFACE_DEFERRED_CARRY, RGFX_FEATURE_SURFACE_ORDER,
-    RGFX_FEATURE_SURFACE_PAGES, RGFX_FEATURE_SURFACE_REFILL, RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA,
+    RGFX_FEATURE_FUNCTION_POINTERS, RGFX_FEATURE_GUEST_TIMES, RGFX_FEATURE_HOST_TIME,
+    RGFX_FEATURE_ICB_SLOTS, RGFX_FEATURE_ICB_SLOTS_IN_PAGES, RGFX_FEATURE_IMPORT_ADDRESSES,
+    RGFX_FEATURE_IMPORT_ADDRESSES_LATER, RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS,
+    RGFX_FEATURE_MANAGED_AT_COPY, RGFX_FEATURE_MANAGED_BUFFER_SLABS,
+    RGFX_FEATURE_MANAGED_TEXTURE_SLABS, RGFX_FEATURE_MESH_PIPELINES, RGFX_FEATURE_OPENCL_MODE,
+    RGFX_FEATURE_PAGES_16K, RGFX_FEATURE_PAGES_BUFFERS, RGFX_FEATURE_PIPELINE_ANSWERS,
+    RGFX_FEATURE_PIPELINE_KEYS, RGFX_FEATURE_POINTER_MOTION, RGFX_FEATURE_POOL,
+    RGFX_FEATURE_POOL_ADDRESSES, RGFX_FEATURE_PRIVATE_BLOCKS, RGFX_FEATURE_PRIVATE_RENDER_STATE,
+    RGFX_FEATURE_QUEUE_BARRIER, RGFX_FEATURE_QUIET_SCHEDULED, RGFX_FEATURE_RATE_MAPS,
+    RGFX_FEATURE_READ_ONLY_PAGES, RGFX_FEATURE_SCHEDULED_ASK, RGFX_FEATURE_SHARED_EVENT_NAMES,
+    RGFX_FEATURE_SMALL_ID_CHUNKS, RGFX_FEATURE_SUBMIT_ROOM, RGFX_FEATURE_SURFACE_CACHE,
+    RGFX_FEATURE_SURFACE_CACHE_EVERY, RGFX_FEATURE_SURFACE_DEFERRED,
+    RGFX_FEATURE_SURFACE_DEFERRED_CARRY, RGFX_FEATURE_SURFACE_ORDER, RGFX_FEATURE_SURFACE_PAGES,
+    RGFX_FEATURE_SURFACE_REFILL, RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA,
     RGFX_FEATURE_UNCHANGING_PAGES, RGFX_FEATURE_UNSHARED_QUEUES, RGFX_FEATURE_UPLOADS_WRITTEN,
     RGFX_FEATURE_VT_MESSAGES, RGFX_RESOURCE_ID_CHUNK, RGFX_RESOURCE_ID_CHUNKS, RGFX_SCANOUTS_SPAN,
     RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK, RGFX_STATUS_REFUSED,
@@ -117,11 +117,11 @@ use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10, RGFX_VIDEO_VP9_PROFILE_0,
     RGFX_VIDEO_VP9_PROFILE_2, RGFX_VT_STATUS_MALFORMED, RgfxBlockGrant, RgfxBlockRelease,
     RgfxBufferOverPages, RgfxCbComplete, RgfxCbScheduled, RgfxCbSubmitted, RgfxColorEntry,
-    RgfxComplete, RgfxDisplayColor, RgfxEventSignalled, RgfxFunctionPointerState,
-    RgfxHeapOverPages, RgfxIcbState, RgfxLibraryLookup, RgfxMsgHeader, RgfxPageRun,
-    RgfxPipelineAnswersQuery, RgfxPoolGive, RgfxPoolTake, RgfxPrivateGive, RgfxPrivateTake,
-    RgfxRateMapAnswer, RgfxRateMapState, RgfxSamplerState, RgfxScheduledAsk, RgfxSharedEventName,
-    RgfxSharedTexture, RgfxSurfacePages, RgfxSurfacePagesLayout, RgfxVideoCaps,
+    RgfxComplete, RgfxDisplayColor, RgfxEventSignalled, RgfxFunctionPointerState, RgfxIcbState,
+    RgfxLibraryLookup, RgfxMsgHeader, RgfxPageRun, RgfxPipelineAnswersQuery, RgfxPoolGive,
+    RgfxPoolTake, RgfxPrivateGive, RgfxPrivateTake, RgfxRateMapAnswer, RgfxRateMapState,
+    RgfxSamplerState, RgfxScheduledAsk, RgfxSharedEventName, RgfxSharedTexture, RgfxSurfacePages,
+    RgfxSurfacePagesLayout, RgfxVideoCaps,
 };
 use reims_vgpu_graphics::{
     CompleteAnswer, CompletionPoster, CursorImage, DoorbellAt, Host, Mode, PoolAnswer,
@@ -1024,7 +1024,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // grants in small chunks (`RESOURCE_ID_SMALL_CHUNK`). Every host lets the guest read
             // the clock its VBLANKs are stamped on (the device answers HOST_TIME). A host that maps
             // the guest's pages maps a process's own pages too, for its no-copy buffers
-            // (`BUFFER_OVER_PAGES`), the heaps of its buffers' slabs (`HEAP_OVER_PAGES`) and its
+            // (`BUFFER_OVER_PAGES`) and its
             // indirect command buffers' slots (`ICB_SLOTS_IN_PAGES`), and the pages it maps
             // read-only, which it keeps every object over from writing (`READ_ONLY_PAGES`), those
             // of them no one writes read once (`UNCHANGING_PAGES`). Every
@@ -1073,7 +1073,6 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let view_imports = platform.view_imports();
             let in_place = u64::from(RGFX_FEATURE_SURFACE_PAGES)
                 | u64::from(RGFX_FEATURE_PAGES_BUFFERS)
-                | u64::from(RGFX_FEATURE_HEAP_OVER_PAGES)
                 | RGFX_FEATURE_ICB_SLOTS_IN_PAGES
                 | RGFX_FEATURE_READ_ONLY_PAGES
                 | RGFX_FEATURE_UNCHANGING_PAGES
@@ -2927,10 +2926,10 @@ struct GraphicsControl<P: ApiPlatform> {
     /// The indirect command buffers whose create was handed to [`Self::icb_worker`] and is not
     /// yet answered, by object id.
     icbs: Arc<Unsettled>,
-    /// The no-copy buffers and heaps whose `BUFFER_OVER_PAGES` or `HEAP_OVER_PAGES` was handed to
-    /// the surface worker and is not yet made ([`Self::start_over_pages`]): by their context
-    /// ([`pages_context`]), and by their pages block's offset. The contexts whose GPU work may
-    /// write pages being imported too, until they are ([`Self::hold_importers`]).
+    /// The no-copy buffers whose `BUFFER_OVER_PAGES` was handed to the surface worker and is not
+    /// yet made ([`Self::start_over_pages`]): by their context ([`pages_context`]), and by their
+    /// pages block's offset. The contexts whose GPU work may write pages being imported too, until
+    /// they are ([`Self::hold_importers`]).
     pages_buffers: Arc<Unsettled>,
     /// Whether an import of the guest's pages may write bytes of them back as it found them
     /// (`ApiPlatform::imports_write_pages`), read once as the device is made.
@@ -5251,9 +5250,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             let (_, seqno, obj_id) = message_identity(message);
             self.create_waits.taken(obj_id, seqno);
         }
-        if (r#type == RGFX_CMD_BUFFER_OVER_PAGES || r#type == RGFX_CMD_HEAP_OVER_PAGES)
-            && self.start_over_pages(poster, message)
-        {
+        if r#type == RGFX_CMD_BUFFER_OVER_PAGES && self.start_over_pages(poster, message) {
             return;
         }
         // A message of a context whose no-copy buffer is being made on the surface worker, which
@@ -6552,23 +6549,22 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         );
     }
 
-    /// A `BUFFER_OVER_PAGES` or `HEAP_OVER_PAGES` from ring 0 that makes its pages block's view
-    /// (the block's first; a heap over a block of one run makes none), follows its block's
-    /// `SURFACE_PAGES` still on the surface worker, or follows another of its context's still
-    /// being made: begun here, in ring order, and carried out on the surface worker behind its
-    /// block's jobs handed to it before (another block's may be made first: `decode::worker`), or
-    /// on the views worker behind its block's view still being made there after its
-    /// `SURFACE_PAGES`' answer ([`GraphicsDecoder::on_surface_worker`]), so the view's mapping and
-    /// import hold neither ring 0 nor the views' lock (`decode::surface_pages`). Until it is made
-    /// its context and its block are unsettled ([`Self::pages_buffers`]): every later message of
-    /// the context waits for it ([`Self::handle_stage3`]), none of its command buffers is
-    /// answered at a doorbell ([`Self::answer_command_buffer`]), and its block's release, a new
-    /// `SURFACE_PAGES` of its block and its context's close wait for it, so each sees the buffer
-    /// as right after its create. Made under the reset gate, held shared recursively, as the
-    /// surface worker's other jobs are; where the device was reset since, nothing is made.
-    /// Whether it was handed over; else it is carried out here.
+    /// A `BUFFER_OVER_PAGES` from ring 0 that makes its pages block's view (the block's first),
+    /// follows its block's `SURFACE_PAGES` still on the surface worker, or follows another of its
+    /// context's still being made: begun here, in ring order, and carried out on the surface worker
+    /// behind its block's jobs handed to it before (another block's may be made first:
+    /// `decode::worker`), or on the views worker behind its block's view still being made there
+    /// after its `SURFACE_PAGES`' answer ([`GraphicsDecoder::on_surface_worker`]), so the view's
+    /// mapping and import hold neither ring 0 nor the views' lock (`decode::surface_pages`). Until
+    /// it is made its context and its block are unsettled ([`Self::pages_buffers`]): every later
+    /// message of the context waits for it ([`Self::handle_stage3`]), none of its command buffers
+    /// is answered at a doorbell ([`Self::answer_command_buffer`]), and its block's release, a new
+    /// `SURFACE_PAGES` of its block and its context's close wait for it, so each sees the buffer as
+    /// right after its create. Made under the reset gate, held shared recursively, as the surface
+    /// worker's other jobs are; where the device was reset since, nothing is made. Whether it was
+    /// handed over; else it is carried out here.
     fn start_over_pages(self: &Arc<Self>, poster: &CompletionPoster, message: &[u8]) -> bool {
-        let Some((name, block)) = over_pages_block(message) else {
+        let Some(block) = over_pages_block(message) else {
             return false;
         };
         let context = pages_context(sender_context(poster, message));
@@ -6583,29 +6579,22 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             self.pages_buffers.begin(context, 0, begun),
             self.pages_buffers.begin(block, 0, begun),
         );
-        let carry = (poster.clone(), message.to_vec(), name, block, settles);
+        let carry = (poster.clone(), message.to_vec(), block, settles);
         decoder.on_surface_worker(block, Arc::clone(self).over_pages_job(carry));
         true
     }
 
-    /// The carrying out of a `BUFFER_OVER_PAGES` or `HEAP_OVER_PAGES` handed to the surface
-    /// worker ([`Self::start_over_pages`]): `carry` is its poster, the message, its name, its
-    /// block and its settles, which drop once it is made. Made under the reset gate, held shared
-    /// recursively; where the device was reset since, nothing is made. Its debug line says how
-    /// long after its begin it was made, and how long after it the worker took it up (its wait
-    /// behind the worker's other jobs).
+    /// The carrying out of a `BUFFER_OVER_PAGES` handed to the surface worker
+    /// ([`Self::start_over_pages`]): `carry` is its poster, the message, its block and its settles,
+    /// which drop once it is made. Made under the reset gate, held shared recursively; where the
+    /// device was reset since, nothing is made. Its debug line says how long after its begin it was
+    /// made, and how long after it the worker took it up (its wait behind the worker's other jobs).
     fn over_pages_job(
         self: Arc<Self>,
-        carry: (
-            CompletionPoster,
-            Vec<u8>,
-            &'static str,
-            u64,
-            (Settle, Settle),
-        ),
+        carry: (CompletionPoster, Vec<u8>, u64, (Settle, Settle)),
     ) -> Job {
         const TARGET: &str = "reims_vgpu::graphics::surface_pages";
-        let (poster, message, name, block, settles) = carry;
+        let (poster, message, block, settles) = carry;
         Box::new(move || {
             // When the worker took it up, for its line: read only where the line is on.
             let started =
@@ -6623,8 +6612,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             let begun = settles.0.begun;
             log::debug!(
                 target: TARGET,
-                "{name} of the block at {block:#x} made on the worker {} us after its begin, \
-                 taken up {} us after it",
+                "BUFFER_OVER_PAGES of the block at {block:#x} made on the worker {} us after its \
+                 begin, taken up {} us after it",
                 self.pool.now().saturating_duration_since(begun).as_micros(),
                 started.map_or_else(
                     || "unknown".to_owned(),
@@ -8778,24 +8767,20 @@ fn sender_context(poster: &CompletionPoster, message: &[u8]) -> u32 {
     (obj_id >> RGFX_CONTEXT_OBJ_ID_SHIFT) as u32
 }
 
-/// The key the no-copy buffers and heaps of context `context` being made are unsettled under in
+/// The key the no-copy buffers of context `context` being made are unsettled under in
 /// `GraphicsControl::pages_buffers`, apart from their blocks' offsets, which lie below 2^63.
 fn pages_context(context: u32) -> u64 {
     1 << 63 | u64::from(context)
 }
 
-/// The name of the `BUFFER_OVER_PAGES` or `HEAP_OVER_PAGES` `message`, and its pages block's
-/// offset; `None` for any other message.
-fn over_pages_block(message: &[u8]) -> Option<(&'static str, u64)> {
-    match RgfxMsgHeader::read_from_prefix(message).ok()?.0.r#type {
-        RGFX_CMD_BUFFER_OVER_PAGES => RgfxBufferOverPages::read_from_prefix(message)
-            .ok()
-            .map(|(m, _)| ("BUFFER_OVER_PAGES", m.block_offset)),
-        RGFX_CMD_HEAP_OVER_PAGES => RgfxHeapOverPages::read_from_prefix(message)
-            .ok()
-            .map(|(m, _)| ("HEAP_OVER_PAGES", m.block_offset)),
-        _ => None,
+/// The pages block's offset of the `BUFFER_OVER_PAGES` `message`; `None` for any other message.
+fn over_pages_block(message: &[u8]) -> Option<u64> {
+    let header = RgfxMsgHeader::read_from_prefix(message).ok()?.0;
+    if header.r#type != RGFX_CMD_BUFFER_OVER_PAGES {
+        return None;
     }
+    let (m, _) = RgfxBufferOverPages::read_from_prefix(message).ok()?;
+    Some(m.block_offset)
 }
 
 /// Whether `message` is a `COMMAND_BUFFER` off a queue's ring that names another queue to run on:

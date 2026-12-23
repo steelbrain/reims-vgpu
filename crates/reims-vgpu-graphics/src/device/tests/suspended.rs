@@ -200,7 +200,6 @@ const COMMANDS: &[(&[&str], Leaves)] = &[
         &[
             "HEAP_CREATE",
             "HEAP_OVER_HOST_MEMORY",
-            "HEAP_OVER_PAGES",
             "HEAP_OVER_POOL",
             "BUFFER_CREATE",
             "BUFFER_OVER_HOST_MEMORY",

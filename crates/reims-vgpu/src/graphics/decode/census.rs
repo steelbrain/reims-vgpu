@@ -155,7 +155,6 @@ pub(super) fn kind<P: Platform>(entry: &Entry<P>) -> &'static str {
         },
         ObjHandle::Heap(_) => match entry.made_as() {
             Some(Kind::Pool) => "heap over the pool",
-            Some(Kind::Pages) => "heap over pages",
             Some(Kind::Region) => "heap over the region",
             Some(Kind::Private) => "Private heap",
             _ => "heap",

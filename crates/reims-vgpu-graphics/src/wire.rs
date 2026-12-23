@@ -85,15 +85,14 @@ pub const RGFX_REG_VERSION: u32 = 0x004;
 /// [`RGFX_REG_DRIVER_FEATURES_LO`] ([`RGFX_FEATURE_QUIET_SCHEDULED`] to
 /// [`RGFX_FEATURE_QUEUE_VECTORS`], [`RGFX_FEATURE_IMPORT_ADDRESSES_LATER`],
 /// [`RGFX_FEATURE_SURFACE_ORDER`], [`RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS`],
-/// [`RGFX_FEATURE_UNSHARED_QUEUES`], [`RGFX_FEATURE_HEAP_OVER_PAGES`],
-/// [`RGFX_FEATURE_SUBMIT_ROOM`], [`RGFX_FEATURE_ICB_SLOTS`], [`RGFX_FEATURE_COMMIT_ORDER`],
-/// [`RGFX_FEATURE_SURFACE_DEFERRED`], [`RGFX_FEATURE_HOST_TIME`],
+/// [`RGFX_FEATURE_UNSHARED_QUEUES`], [`RGFX_FEATURE_SUBMIT_ROOM`], [`RGFX_FEATURE_ICB_SLOTS`],
+/// [`RGFX_FEATURE_COMMIT_ORDER`], [`RGFX_FEATURE_SURFACE_DEFERRED`], [`RGFX_FEATURE_HOST_TIME`],
 /// [`RGFX_FEATURE_MANAGED_TEXTURE_SLABS`], [`RGFX_FEATURE_MANAGED_BUFFER_SLABS`],
 /// [`RGFX_FEATURE_SMALL_ID_CHUNKS`], [`RGFX_FEATURE_DISPLAY_COLOR`],
 /// [`RGFX_FEATURE_MESH_PIPELINES`], [`RGFX_FEATURE_SHARED_EVENT_NAMES`],
 /// [`RGFX_FEATURE_OPENCL_MODE`], [`RGFX_FEATURE_PRIVATE_RENDER_STATE`],
 /// [`RGFX_FEATURE_SURFACE_CACHE_REFUSED`], [`RGFX_FEATURE_SURFACE_DEFERRED_ASK`] and
-/// [`RGFX_FEATURE_UNCHANGING_PAGES`]). Bits 10 and 14 are reserved.
+/// [`RGFX_FEATURE_UNCHANGING_PAGES`]). Bits 10, 14 and 15 are reserved.
 pub const RGFX_REG_FEATURES_LO: u32 = 0x008;
 /// `FEATURES_HI`, RO: feature bits 32 to 63, the ones the host offers, which the guest takes
 /// through [`RGFX_REG_DRIVER_FEATURES_HI`]: [`RGFX_FEATURE_SURFACE_DEFERRED_CARRY`],
@@ -198,11 +197,6 @@ pub const RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS: u32 = 1 << 12;
 /// where the platform shares no GPU queue between command queues (Metal, a Vulkan device that
 /// keeps a queue of its own for each), the queue is the one any create makes.
 pub const RGFX_FEATURE_UNSHARED_QUEUES: u32 = 1 << 13;
-/// `FEATURES_LO` bit 15, `HEAP_OVER_PAGES`, which the guest takes through
-/// [`RGFX_REG_DRIVER_FEATURES_LO`]: ring 0 carries [`RGFX_CMD_HEAP_OVER_PAGES`], a heap over the
-/// one run of guest RAM a pages block of the process's holds ([`RGFX_FEATURE_PAGES_BUFFERS`]), so
-/// the buffers placed in it lie in the process's own pages. Offered wherever `PAGES_BUFFERS` is.
-pub const RGFX_FEATURE_HEAP_OVER_PAGES: u32 = 1 << 15;
 /// `FEATURES_LO` bit 16, `SUBMIT_ROOM`, which the guest takes through
 /// [`RGFX_REG_DRIVER_FEATURES_LO`]: a guest producer that finds a submission ring full, ring 0 or
 /// a queue's, may store 1 in the ring's `producer_waiting`, fence, and look for room once more
@@ -243,8 +237,8 @@ pub const RGFX_FEATURE_HOST_TIME: u32 = 1 << 20;
 /// [`RGFX_REG_DRIVER_FEATURES_LO`]: a [`RgfxManagedTextureCreate`]'s CPU copy may be any `Shared`
 /// buffer over the guest's memory the sender holds, and the host reads and writes the copy where
 /// that buffer's contents lie: over a block of the sender's (`BUFFER_OVER_HOST_MEMORY`), placed in
-/// a heap over one or over a pages block's guest RAM (`BUFFER_AT_OFFSET`), or over a pages block's
-/// view (`BUFFER_OVER_PAGES`). So the guest can lay the copies in its buffers' slabs, its own pages
+/// a heap over one or over a block of the Shared pool (`BUFFER_AT_OFFSET`), or over a pages block's
+/// view (`BUFFER_OVER_PAGES`). So the guest can lay the copies in its buffers' slabs, the pool's
 /// among them, and not in the region. A host without it reads the copy in the region at the
 /// buffer's span, which holds the copy only where the buffer lies over its own block. Every host
 /// offers it.
@@ -362,16 +356,15 @@ pub const RGFX_FEATURE_SURFACE_DEFERRED_CARRY: u64 = 0x1_0000_0000;
 pub const RGFX_FEATURE_SCHEDULED_ASK: u64 = 0x2_0000_0000;
 /// `FEATURES_HI` bit 2, feature bit 34, `PAGES_16K`, which the guest takes through
 /// [`RGFX_REG_DRIVER_FEATURES_HI`]: every run of guest RAM the guest names (a `SURFACE_PAGES`'
-/// runs, a pages block's) is whole 16 KiB pages from a 16 KiB page's first byte, and the length
-/// of a `SURFACE_PAGES` is whole such pages too, as an arm64 guest's pages are. A host whose page
-/// is 16 KiB offers it where it maps the guest's RAM, and offers the features over guest RAM there
-/// ([`RGFX_FEATURE_SURFACE_PAGES`], [`RGFX_FEATURE_PAGES_BUFFERS`],
-/// [`RGFX_FEATURE_HEAP_OVER_PAGES`] and those that go with them) only to a guest that took it:
-/// `FEATURES_LO` and `_HI` read them from the write that takes `PAGES_16K` on, that write and the
-/// ones after it may take them, and a reset, which clears the take, hides them again. A guest that
-/// never takes it, as an x86-64 guest's kext, reads every other bit and register as from a host
-/// that maps no guest RAM. A host whose page is 4 KiB never offers it: any guest's runs are whole
-/// pages of its own there.
+/// runs, a pages block's) is whole 16 KiB pages from a 16 KiB page's first byte, and the length of
+/// a `SURFACE_PAGES` is whole such pages too, as an arm64 guest's pages are. A host whose page is
+/// 16 KiB offers it where it maps the guest's RAM, and offers the features over guest RAM there
+/// ([`RGFX_FEATURE_SURFACE_PAGES`], [`RGFX_FEATURE_PAGES_BUFFERS`] and those that go with them)
+/// only to a guest that took it: `FEATURES_LO` and `_HI` read them from the write that takes
+/// `PAGES_16K` on, that write and the ones after it may take them, and a reset, which clears the
+/// take, hides them again. A guest that never takes it, as an x86-64 guest's kext, reads every
+/// other bit and register as from a host that maps no guest RAM. A host whose page is 4 KiB never
+/// offers it: any guest's runs are whole pages of its own there.
 pub const RGFX_FEATURE_PAGES_16K: u64 = 0x4_0000_0000;
 /// `FEATURES_HI` bit 3, feature bit 35, `DISPLAY_SCALE`, which the guest takes through
 /// [`RGFX_REG_DRIVER_FEATURES_HI`]: each [`RgfxDisplayEntry`] of a `DISPLAYS` answer is followed
@@ -1434,12 +1427,7 @@ pub const RGFX_CMD_ICB_CREATE: u32 = 0x228;
 /// buffer sees every encode posted before it. Not answered: a record the host cannot carry out
 /// is skipped alone.
 pub const RGFX_CMD_ICB_WRITE: u32 = 0x229;
-/// Command `HEAP_OVER_PAGES` ([`RgfxHeapOverPages`]), where the guest took
-/// [`RGFX_FEATURE_HEAP_OVER_PAGES`]: a Shared heap over the guest's RAM a pages block of the
-/// sender's context holds, which must be one run, in place; buffers are placed in it as in a heap
-/// over host memory (`BUFFER_AT_OFFSET`). A host without the feature refuses the message as one it
-/// does not know.
-pub const RGFX_CMD_HEAP_OVER_PAGES: u32 = 0x22a;
+// 0x22a and 0x22b, of messages that hosts once took, are never given another meaning.
 /// Command `ICB_SLOTS` ([`RgfxIcbSlots`], then its runs, [`RgfxIcbSlotRun`]), where the guest took
 /// [`RGFX_FEATURE_ICB_SLOTS`]: for each run, the slots of `command_count` commands of indirect
 /// command buffer `icb_obj_id` from `first_command`, `slot_bytes` apart from `region_offset`,
@@ -3332,13 +3320,12 @@ pub const RGFX_SURFACE_PAGES_ATTACH: u32 = 1 << 3;
 pub const RGFX_SURFACE_PAGES_ASK_CACHE: u32 = 1 << 4;
 /// [`RgfxSurfacePagesCache::flags`], with [`RGFX_SURFACE_PAGES_PRIVATE`], where the guest took
 /// [`RGFX_FEATURE_READ_ONLY_PAGES`]: the pages block's pages are ones its process maps read-only,
-/// which the kext wired for reading alone. Their memory may be a file's, or another process's
-/// that it writes; the guest's RAM under them is still the host's to map. Every object over the
-/// block must leave its pages as they are: a `BUFFER_OVER_PAGES` over it that does not carry
-/// `MTLResourceOptions` bit 24 is refused, as is a `HEAP_OVER_PAGES` over it, an
-/// `ICB_SLOTS_IN_PAGES` that names it, and a `MANAGED_BUFFER_CREATE` or `MANAGED_TEXTURE_CREATE`
-/// whose CPU copy lies over it. One without [`RGFX_SURFACE_PAGES_PRIVATE`] is
-/// [`RGFX_STATUS_INVALID_ARGUMENT`].
+/// which the kext wired for reading alone. Their memory may be a file's, or another process's that
+/// it writes; the guest's RAM under them is still the host's to map. Every object over the block
+/// must leave its pages as they are: a `BUFFER_OVER_PAGES` over it that does not carry
+/// `MTLResourceOptions` bit 24 is refused, as is an `ICB_SLOTS_IN_PAGES` that names it, and a
+/// `MANAGED_BUFFER_CREATE` or `MANAGED_TEXTURE_CREATE` whose CPU copy lies over it. One without
+/// [`RGFX_SURFACE_PAGES_PRIVATE`] is [`RGFX_STATUS_INVALID_ARGUMENT`].
 pub const RGFX_SURFACE_PAGES_READ_ONLY: u32 = 1 << 5;
 /// [`RgfxSurfacePagesCache::flags`], with [`RGFX_SURFACE_PAGES_READ_ONLY`], where the guest took
 /// [`RGFX_FEATURE_UNCHANGING_PAGES`]: the read-only pages block's pages are of a mapping its
@@ -3884,36 +3871,10 @@ pub struct RgfxBufferAtOffset {
     pub reserved_34: u32,
 }
 
-/// `HEAP_OVER_PAGES`: a heap of `size_bytes` at the guest-picked `gpu_address` over the guest's
-/// RAM of the pages block of `block_size` bytes at `block_offset`, a block of the sender's
-/// context whose pages are one run, at least `size_bytes` rounded up to Metal's 16 KiB page.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxHeapOverPages {
-    /// [`RGFX_CMD_HEAP_OVER_PAGES`].
-    pub header: RgfxMsgHeader,
-    /// The new heap's guest-picked id.
-    pub obj_id: u64,
-    /// The heap's guest-picked GPU address.
-    pub gpu_address: u64,
-    /// The pages block's region offset, a block of the sender's context.
-    pub block_offset: u64,
-    /// The pages block's size in bytes.
-    pub block_size: u64,
-    /// The heap's size in bytes.
-    pub size_bytes: u64,
-    /// `MTLResourceOptions`: storage mode, cache mode, hazard tracking.
-    pub options: u32,
-    /// `MTLHeapType` (Automatic, Placement or Sparse); widened on decode.
-    pub heap_type: i32,
-}
-
 /// `MANAGED_BUFFER_CREATE`: a `Managed` buffer of `length` bytes at the guest-picked
 /// `gpu_address`, its CPU copy the first `length` bytes of the `Shared` buffer
 /// `cpu_buffer_obj_id`, which lies over the guest's memory: over a block of the sender's
-/// (`BUFFER_OVER_HOST_MEMORY`), placed in a heap over one or over a pages block's guest RAM
+/// (`BUFFER_OVER_HOST_MEMORY`), placed in a heap over one or over a block of the Shared pool
 /// (`BUFFER_AT_OFFSET`), or over a pages block's view (`BUFFER_OVER_PAGES`). The host's GPU copy,
 /// where it keeps one, starts as the CPU copy's bytes; `BUFFER_DID_MODIFY_RANGE` and a
 /// synchronize copy between the two as for a [`RgfxBufferOverHostMemory`] of a `Managed` buffer.
@@ -6463,7 +6424,6 @@ const _: () = {
     use core::mem::size_of;
     assert!(RGFX_QUEUE_CREATE_FLAGS_OFFSET as usize == size_of::<RgfxQueueCreate>());
     assert!(core::mem::offset_of!(RgfxCommandBufferPart, region_offset) == 40);
-    assert!(core::mem::offset_of!(RgfxHeapOverPages, heap_type) == 60);
     assert!(RGFX_TEXTURE_FROM_BUFFER_CREATOR_OFFSET as usize == size_of::<RgfxTextureFromBuffer>());
     assert!(RGFX_SURFACE_FACTS_OFFSET as usize == size_of::<RgfxTextureFromIOSurface>());
     assert!(core::mem::offset_of!(RgfxSurfaceFacts, chroma_offset) == 0x10);

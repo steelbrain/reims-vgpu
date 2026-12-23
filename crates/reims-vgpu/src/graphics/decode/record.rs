@@ -66,15 +66,14 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_CREATE, RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
     RGFX_CMD_BUFFER_OVER_PAGES, RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, RGFX_CMD_DEPTH_STENCIL_CREATE,
     RGFX_CMD_EVENT_CREATE, RGFX_CMD_FENCE_CREATE, RGFX_CMD_HEAP_CREATE,
-    RGFX_CMD_HEAP_OVER_HOST_MEMORY, RGFX_CMD_HEAP_OVER_PAGES, RGFX_CMD_HEAP_OVER_POOL,
-    RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, RGFX_CMD_MANAGED_BUFFER_CREATE,
-    RGFX_CMD_MANAGED_TEXTURE_CREATE, RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_QUEUE_CREATE,
-    RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_TEXTURE_CREATE,
-    RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_FROM_BUFFER,
-    RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_VIEW, RGFX_CMD_VIDEO_SESSION_CREATE,
-    RgfxBufferOverPages, RgfxBufferOverSurfacePages, RgfxHeapOverHostMemory, RgfxHeapOverPages,
-    RgfxMsgHeader, RgfxObjectDestroy, RgfxPageRun, RgfxSharedTextureCreate, RgfxSharedTextureImport,
-    RgfxSurfacePages,
+    RGFX_CMD_HEAP_OVER_HOST_MEMORY, RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
+    RGFX_CMD_MANAGED_BUFFER_CREATE, RGFX_CMD_MANAGED_TEXTURE_CREATE, RGFX_CMD_OBJECT_DESTROY,
+    RGFX_CMD_QUEUE_CREATE, RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE,
+    RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CMD_TEXTURE_CREATE,
+    RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_VIEW,
+    RGFX_CMD_VIDEO_SESSION_CREATE, RgfxBufferOverPages, RgfxBufferOverSurfacePages,
+    RgfxHeapOverHostMemory, RgfxMsgHeader, RgfxObjectDestroy, RgfxPageRun, RgfxSharedTextureCreate,
+    RgfxSharedTextureImport, RgfxSurfacePages,
 };
 use reims_vgpu_vulkan::core::platform::function_table::VisibleFunctionTable as _;
 use reims_vgpu_vulkan::core::platform::icb::IndirectCommandBuffer as _;
@@ -216,7 +215,6 @@ impl<P: Platform> Record<P> {
                 RGFX_CMD_BUFFER_OVER_HOST_MEMORY
                     | RGFX_CMD_HEAP_OVER_HOST_MEMORY
                     | RGFX_CMD_BUFFER_OVER_PAGES
-                    | RGFX_CMD_HEAP_OVER_PAGES
             )
         {
             return Some(self.number);
@@ -294,7 +292,6 @@ pub(super) fn is_create(kind: u32) -> bool {
             | RGFX_CMD_MANAGED_BUFFER_CREATE
             | RGFX_CMD_HEAP_CREATE
             | RGFX_CMD_HEAP_OVER_HOST_MEMORY
-            | RGFX_CMD_HEAP_OVER_PAGES
             | RGFX_CMD_HEAP_OVER_POOL
             | RGFX_CMD_TEXTURE_CREATE
             | RGFX_CMD_TEXTURE_VIEW
@@ -457,7 +454,7 @@ fn again<P: Platform>(entry: &Entry<P>, imports: &Imports) -> Again {
         ObjHandle::Heap(heap) => {
             let kinds = matches!(
                 entry.made_as(),
-                None | Some(Kind::Private | Kind::Pool | Kind::Region | Kind::Pages)
+                None | Some(Kind::Private | Kind::Pool | Kind::Region)
             );
             kinds && imports.hold(heap.gpu_address(), 1)
         }
@@ -1047,9 +1044,6 @@ pub(crate) fn pages_named(message: &[u8]) -> Option<(u64, bool)> {
     match type_of(message) {
         RGFX_CMD_BUFFER_OVER_PAGES => {
             read::<RgfxBufferOverPages>(message).map(|m| (m.block_offset, true))
-        }
-        RGFX_CMD_HEAP_OVER_PAGES => {
-            read::<RgfxHeapOverPages>(message).map(|m| (m.block_offset, true))
         }
         RGFX_CMD_BUFFER_OVER_SURFACE_PAGES => {
             read::<RgfxBufferOverSurfacePages>(message).map(|m| (m.block_offset, false))

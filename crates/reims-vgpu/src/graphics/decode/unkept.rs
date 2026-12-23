@@ -61,9 +61,8 @@ pub(crate) enum Kind {
     /// A no-copy buffer over a pages block at the address its view was given
     /// (`BUFFER_OVER_PAGES`, `IMPORT_ADDRESSES`).
     Import,
-    /// A heap over a pages block (`HEAP_OVER_PAGES`), or a no-copy buffer over one at the
-    /// guest's own pick (`BUFFER_OVER_PAGES`): the guest's page slabs, and an app's no-copy
-    /// buffer where its view was given no address.
+    /// A no-copy buffer over a pages block at the guest's own pick (`BUFFER_OVER_PAGES`): an
+    /// app's, where its view was given no address.
     Pages,
     /// A Shared heap the device places (`HEAP_CREATE`).
     Heap,

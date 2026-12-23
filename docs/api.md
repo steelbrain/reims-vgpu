@@ -139,7 +139,7 @@ refusal logs a line saying which, and no file is duplicated until every entry ha
 
 The memory map's host memory stays mapped, and is not unmapped, mapped anew or discarded, until
 the process exits, past the device's release: the host GPU's runtime frees the device's imports of
-the guest's pages (an app's no-copy memory, the heaps over its pages) on a thread of its own once
+the guest's pages (an app's no-copy memory) on a thread of its own once
 no GPU work uses them, which can be after the release returns, and Vulkan leaves undefined an
 import whose memory is unmapped under it. QEMU keeps the guest's RAM mapped until it exits (the
 machine holds its memory backend), and the VMs reims-ctl makes neither discard nor replace the

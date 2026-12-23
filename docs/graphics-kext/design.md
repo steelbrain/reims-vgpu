@@ -2173,11 +2173,7 @@ only where no negotiation can carry it.
 - Bit 12, `INDIRECT_COMMAND_BUFFERS`, and bit 17, `ICB_SLOTS`.
 - Bit 13, `UNSHARED_QUEUES`: "WindowServer's queues are flagged", below. Its
   queue flag is `1 << 3`; `1 << 2` is reserved.
-- Bit 14 is reserved: a version 3 host once offered it.
-- Bit 15, `HEAP_OVER_PAGES`: the heap is made over the host's mapping of the
-  guest's RAM rather than the block's view, so the buffers placed in it cost
-  what those of a heap over host memory do. The kexts do not take it: the slabs
-  come from the Shared pool, or the region.
+- Bits 14 and 15 are reserved: a version 3 host once offered them.
 - Bit 16, `SUBMIT_ROOM`: the waiting producer looks again one interrupt after
   the host's take, not at a sleep's end. A display's state whose poster may
   not sleep (an arm64 swap's `PRESENT_SURFACE`, posted in the display class's
@@ -2646,7 +2642,7 @@ messages change, and only for messages published before it
 - a context's message waits for each block's lane through the context's last
   `SURFACE_PAGES` on it, and a command buffer for its context's messages on
   the blocks' lanes too, as when they shared the context's lane;
-- a `BUFFER_OVER_PAGES`, `HEAP_OVER_PAGES`, `BUFFER_OVER_SURFACE_PAGES` or
+- a `BUFFER_OVER_PAGES`, `BUFFER_OVER_SURFACE_PAGES` or
   `BLOCK_RELEASE` waits for its block's lane: each reads the view or device
   cache the block's lane makes and copies;
 - a `SURFACE_PAGES` waits for its context's lane only through the last message
@@ -5188,7 +5184,7 @@ Shared heap from an x86-64 guest, before the platform is asked for it: the x86
 Macs make none (their Metal ends the process at the heap's descriptor, "Shared
 storage mode disallowed", where the guest's bundle ends it too, sending
 nothing), and the heaps the bundle lays over its own Shared memory
-(`HEAP_OVER_POOL`, `HEAP_OVER_HOST_MEMORY`, `HEAP_OVER_PAGES`) are no such
+(`HEAP_OVER_POOL`, `HEAP_OVER_HOST_MEMORY`) are no such
 create. A create the guest waits on (a
 pipeline's reflection, a library create or lookup, a queue's create, a
 context's close) is answered at that op: a refused `PIPELINE_REFLECTION`, or a
@@ -5648,7 +5644,7 @@ that waits for its answer would close it, at the cost the known creates remove.
 
 | group | messages | `Platform` call |
 |---|---|---|
-| memory | `HEAP_OVER_HOST_MEMORY`, `HEAP_CREATE`, `BUFFER_CREATE`, `BUFFER_OVER_HOST_MEMORY`, `BUFFER_AT_OFFSET`, `HEAP_OVER_PAGES`, `TEXTURE_CREATE`, `TEXTURE_FROM_BUFFER`, `TEXTURE_FROM_IOSURFACE`, `MANAGED_TEXTURE_CREATE`, `MANAGED_BUFFER_CREATE`, `*_DESTROY` | `new_heap_over_host_memory`, `new_heap`, `new_buffer`, `Heap::new_buffer_at_offset`, `new_texture`, `Buffer::new_texture`, `Buffer::new_tiled_texture`, drop |
+| memory | `HEAP_OVER_HOST_MEMORY`, `HEAP_CREATE`, `BUFFER_CREATE`, `BUFFER_OVER_HOST_MEMORY`, `BUFFER_AT_OFFSET`, `TEXTURE_CREATE`, `TEXTURE_FROM_BUFFER`, `TEXTURE_FROM_IOSURFACE`, `MANAGED_TEXTURE_CREATE`, `MANAGED_BUFFER_CREATE`, `*_DESTROY` | `new_heap_over_host_memory`, `new_heap`, `new_buffer`, `Heap::new_buffer_at_offset`, `new_texture`, `Buffer::new_texture`, `Buffer::new_tiled_texture`, drop |
 | Managed ranges | `BUFFER_DID_MODIFY_RANGE`, `TEXTURE_REPLACE_REGION` | `Buffer::did_modify_range`, `Texture::replace_region` |
 | a texture's bytes changed | `TEXTURE_DID_MODIFY_DATA` (not answered; carried out as a range message) | `Texture::did_modify_data` |
 | heap sizes | `HEAP_TEXTURE_SIZE_AND_ALIGN` (answered `SIZE_AND_ALIGN` on the control completion ring; makes nothing) | `heap_texture_size_and_align` |
@@ -6428,8 +6424,8 @@ a texture's a Shared buffer of the slabs where the device takes
   from `MANAGED_TEXTURE_CREATE`, which names the copy's Shared buffer and the
   texel block of its format (bytes, width, height). The host reads the copy
   where the buffer's contents lie: its block, its heap's bytes at its offset
-  (over a block or over a pages block's guest RAM), or a pages block's view. Both sides compute the
-  copy's linear layout from it (`crates/reims-vgpu-graphics/src/managed.rs`,
+  (over a block or the Shared pool), or a pages block's view. Both sides
+  compute the copy's linear layout from it (`crates/reims-vgpu-graphics/src/managed.rs`,
   `guest/bundle/src/RgfxManagedLayout.hpp`): levels in order, then slices,
   images and rows of blocks, each row rounded up to 256 bytes.
 - **Which textures lie in place.** On shared memory a texture over its CPU

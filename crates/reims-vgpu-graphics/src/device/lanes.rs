@@ -47,11 +47,11 @@
 //! - a message of context `c`'s on `c`'s lane, for each block's lane through its last
 //!   `SURFACE_PAGES` for `c` handed before it: `c`'s later messages see the block as its pages
 //!   left it, as when they shared one lane;
-//! - a `BUFFER_OVER_PAGES`, `HEAP_OVER_PAGES`, `BUFFER_OVER_SURFACE_PAGES` or `BLOCK_RELEASE`
-//!   of a block, for the block's lane: each reads the block's view or device cache, which the
-//!   block's lane makes and copies (below);
+//! - a `BUFFER_OVER_PAGES`, `BUFFER_OVER_SURFACE_PAGES` or `BLOCK_RELEASE` of a block, for the
+//!   block's lane: each reads the block's view or device cache, which the block's lane makes and
+//!   copies (below);
 //! - a `SURFACE_PAGES` of a block for context `c`, for `c`'s lane through its last message of
-//!   those four kinds that names the block: a block described again is described after what was
+//!   those three kinds that names the block: a block described again is described after what was
 //!   made over it before;
 //! - a `SURFACE_PAGES` that lists runs, for each lane through its last `BLOCK_RELEASE` not yet
 //!   carried out of a block described cached ([`RGFX_SURFACE_PAGES_CACHED`]) whose runs share a
@@ -71,8 +71,8 @@
 //!   lane, in ring order. A download waits for no other lane, as on the control thread before: it
 //!   reads the device cache and writes the pages, which no lane's message writes (command buffers
 //!   write the cache, and the host orders the copy after those that used it).
-//! - `BUFFER_OVER_PAGES`, `HEAP_OVER_PAGES`, `BUFFER_OVER_SURFACE_PAGES` and `BLOCK_RELEASE`: the
-//!   block's lane through their position (above).
+//! - `BUFFER_OVER_PAGES`, `BUFFER_OVER_SURFACE_PAGES` and `BLOCK_RELEASE`: the block's lane through
+//!   their position (above).
 //! - `BLOCK_GRANT`, `BLOCK_SHARE` and `BLOCK_UNSHARE`: no edge. They change only the region's
 //!   grants and holds, the holders the lanes keep at the hand-over, and, at an unshare, the host's
 //!   count of the holder's command buffers the block's release waits for, which the release reads
@@ -1239,14 +1239,13 @@ fn field(message: &Message) -> Option<u64> {
 }
 
 /// The block `message` names by offset, for the kinds a block's lane orders (the module doc):
-/// `SURFACE_PAGES`, `SURFACE_DOWNLOAD`, `BUFFER_OVER_PAGES`, `HEAP_OVER_PAGES`,
-/// `BUFFER_OVER_SURFACE_PAGES` and `BLOCK_RELEASE`, where it is long enough to.
+/// `SURFACE_PAGES`, `SURFACE_DOWNLOAD`, `BUFFER_OVER_PAGES`, `BUFFER_OVER_SURFACE_PAGES` and
+/// `BLOCK_RELEASE`, where it is long enough to.
 fn block_of(message: &Message) -> Option<u64> {
     match message.header.r#type {
         RGFX_CMD_SURFACE_PAGES => read::<RgfxSurfacePages>(message).map(|m| m.block_offset),
         RGFX_CMD_SURFACE_DOWNLOAD => read::<RgfxSurfaceDownload>(message).map(|m| m.block_offset),
         RGFX_CMD_BUFFER_OVER_PAGES => read::<RgfxBufferOverPages>(message).map(|m| m.block_offset),
-        RGFX_CMD_HEAP_OVER_PAGES => read::<RgfxHeapOverPages>(message).map(|m| m.block_offset),
         RGFX_CMD_BUFFER_OVER_SURFACE_PAGES => {
             read::<RgfxBufferOverSurfacePages>(message).map(|m| m.block_offset)
         }

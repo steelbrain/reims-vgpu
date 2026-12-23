@@ -309,13 +309,6 @@ CHECK(offsetof(RgfxLinkedFunction, library_obj_id) == 0);
 CHECK(offsetof(RgfxPipelineLibrary, name_offset) == 8);
 CHECK(offsetof(RgfxPipelineLibrary, name_len) == 12);
 CHECK(offsetof(RgfxComputePipelineCreate, library_count) == 92);
-CHECK(RGFX_FEATURE_HEAP_OVER_PAGES == (1 << 15));
-CHECK(offsetof(RgfxHeapOverPages, gpu_address) == 24);
-CHECK(offsetof(RgfxHeapOverPages, block_offset) == 32);
-CHECK(offsetof(RgfxHeapOverPages, block_size) == 40);
-CHECK(offsetof(RgfxHeapOverPages, size_bytes) == 48);
-CHECK(offsetof(RgfxHeapOverPages, options) == 56);
-CHECK(offsetof(RgfxHeapOverPages, heap_type) == 60);
 CHECK(offsetof(RgfxBufferOverPages, gpu_address) == 24);
 CHECK(offsetof(RgfxBufferOverPages, length) == 56);
 CHECK(offsetof(RgfxBufferOverPages, options) == 64);
@@ -403,7 +396,6 @@ RGFX_CMD_VIDEO_SESSION_CREATE 0x21d
 RGFX_CMD_BUFFER_OVER_PAGES 0x21e
 RGFX_CMD_ICB_CREATE 0x228
 RGFX_CMD_ICB_WRITE 0x229
-RGFX_CMD_HEAP_OVER_PAGES 0x22a
 RGFX_CMD_ICB_SLOTS 0x22c
 RGFX_CMD_MANAGED_BUFFER_CREATE 0x22d
 RGFX_CMD_MESH_RENDER_PIPELINE_CREATE 0x22e
@@ -667,6 +659,7 @@ RGFX_ICB_OP_COMPUTE_RESET_RANGE 0x2c
 /// The messages gone from the header, at the numbers no other message is given: a guest built with
 /// one still sends it, or waits for it, by its number.
 const RETIRED: &str = "\
+RGFX_CMD_HEAP_OVER_PAGES 0x22a
 RGFX_CMD_BUFFER_MANAGED_AT_OFFSET 0x22b
 ";
 

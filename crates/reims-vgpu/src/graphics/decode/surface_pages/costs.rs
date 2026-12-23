@@ -22,43 +22,29 @@
 //! so its drops are counted), `RGK_BENCH_RAM_MIB` MiB of RAM (default 768), `RGK_BENCH_THP=1` asks for huge pages
 //! of the memfd, and `RGK_BENCH_CASES` a comma list of the cases' names to run.
 //!
-//! **A pages slab's take** (`pages_take_costs_*`, run as above with `test(/pages_take_costs/)`):
-//! what each of a process's 2 MiB pages slabs costs the thread that carries its messages out, as
-//! the bundle's pages slab source sends them (`RgfxPagesSlabSource`): the pages block's
-//! `SURFACE_PAGES` of its plain pages' runs, the `HEAP_OVER_PAGES` over it, which makes the
-//! block's view (a mapping of each run) and its import where the block is more than one run, and
-//! a first `BUFFER_AT_OFFSET` in the heap. The guest's next take waits for them: its `PagesBlock`
-//! call is answered after the messages before it. The RAM is fresh, as a booted guest's is where
-//! no process was yet: only each slab's own pages are written, as the guest's zero fill writes
-//! them, just before its take, and the rest of the RAM is never touched. A slab's 512 guest pages
-//! are taken from the RAM's pages in three orders, which the kext lists as runs, a page right
-//! after the one before continuing its run: upwards (each page after the one before: one run, as
-//! a kernel with free RAM in one piece gives them), downwards (each page right below the one
-//! before: 512 runs of a page, as a kernel's free list may give them) and scattered (pages picked
-//! at random over the RAM: 512 runs). `RGK_BENCH_TAKES` slabs an order
-//! (default 256, 512 MiB), `RGK_BENCH_RAM_MIB` the RAM (at least twice the takes'),
-//! `RGK_BENCH_TAKE_GAP_US` a pause before each take (default 0, a burst), and `RGK_BENCH_ORDERS` a
-//! comma list of the orders' names to run.
-//!
-//! **A large pages slab's take** (`large_take_costs_*`, `test(/large_take_costs/)`): what a large
-//! Shared buffer of the process's own plain pages costs, as the bundle sends it: the pages block's
-//! `SURFACE_PAGES` of its pages' runs, then a `BUFFER_OVER_PAGES` over the whole block, which
-//! makes the block's view (a mapping of each run) and the import of it, and the buffer's destroy
-//! and the block's release. The pages are taken in the three orders above, so a slab is one run
-//! (upwards) or one run a page (downwards, scattered). `RGK_BENCH_LARGE_MIB` MiB a slab (default
-//! 64), `RGK_BENCH_LARGE_TAKES` slabs an order (default 8), and `RGK_BENCH_ORDERS` as above.
+//! **A large no-copy buffer's make** (`large_take_costs_*`, run as above with
+//! `test(/large_take_costs/)`): what a buffer over many of the process's own pages costs the thread
+//! that carries its messages out, as the bundle sends an app's `newBufferWithBytesNoCopy`: the
+//! pages block's `SURFACE_PAGES` of its pages' runs, then a `BUFFER_OVER_PAGES` over the whole
+//! block, which makes the block's view (a mapping of each run) and the import of it, and the
+//! buffer's destroy and the block's release. The RAM is fresh, as a booted guest's is where no
+//! process was yet: only each buffer's own pages are written, just before its make. The guest
+//! pages are taken from the RAM's in three orders, which the kext lists as runs, a page right
+//! after the one before continuing its run: upwards (each page after the one before: one run),
+//! downwards (each page right below the one before: a run a page) and scattered (pages picked at
+//! random over the RAM: a run a page). `RGK_BENCH_LARGE_MIB` MiB a buffer (default 64),
+//! `RGK_BENCH_LARGE_TAKES` buffers an order (default 8), `RGK_BENCH_RAM_MIB` the RAM (at least
+//! twice the buffers'), and `RGK_BENCH_ORDERS` a comma list of the orders' names to run.
 
 use std::any::Any;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use reims_vgpu_graphics::wire::{
-    RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_OVER_PAGES, RGFX_CMD_BUFFER_OVER_SURFACE_PAGES,
-    RGFX_CMD_HEAP_OVER_PAGES, RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_SURFACE_PAGES,
-    RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN, RGFX_STATUS_OK, RGFX_SURFACE_PAGES_CACHED,
-    RGFX_SURFACE_PAGES_PRIVATE, RgfxBufferAtOffset, RgfxBufferOverPages,
-    RgfxBufferOverSurfacePages, RgfxHeapOverPages, RgfxMsgHeader, RgfxObjectDestroy, RgfxPageRun,
-    RgfxSurfacePages,
+    RGFX_CMD_BUFFER_OVER_PAGES, RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, RGFX_CMD_OBJECT_DESTROY,
+    RGFX_CMD_SURFACE_PAGES, RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN, RGFX_STATUS_OK,
+    RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_PRIVATE, RgfxBufferOverPages,
+    RgfxBufferOverSurfacePages, RgfxMsgHeader, RgfxObjectDestroy, RgfxPageRun, RgfxSurfacePages,
 };
 use reims_vgpu_vulkan::core::host::PhysRange;
 use reims_vgpu_vulkan::core::memory::map::MemoryMap as CoreMemoryMap;
@@ -593,10 +579,7 @@ fn measure<P: ApiPlatform>(label: &str) {
     drop(ram);
 }
 
-/// A pages slab with a heap: the guest's 2 MiB of a process's own plain pages.
-const SLAB: u64 = 2 * MIB;
-
-/// The orders a slab's pages are taken in (module docs): of the RAM's `pages` guest pages,
+/// The orders a buffer's pages are taken in (module docs): of the RAM's `pages` guest pages,
 /// `takes` of them.
 fn take_orders(pages: u64, takes: u64, rng: &mut XorShift) -> Vec<(&'static str, Vec<u64>)> {
     let mut scattered: Vec<u64> = (0..pages).collect();
@@ -617,137 +600,6 @@ fn block_size(runs: u64) -> u64 {
     GUEST_PAGE + (runs * size_of::<RgfxPageRun>().to_u64()).next_multiple_of(GUEST_PAGE)
 }
 
-/// Measures a pages slab's takes on `platform` in each order (module docs), printing a line per
-/// step and the takes that took 5 ms or more.
-fn measure_takes<P: ApiPlatform>(label: &str) {
-    let platform = P::process();
-    let device = platform.metal_device(None).expect("a GPU device");
-    let takes = env_u64("RGK_BENCH_TAKES", 256);
-    let ram_bytes = (env_u64("RGK_BENCH_RAM_MIB", 1024) * MIB).max(2 * takes * SLAB);
-    let gap = Duration::from_micros(env_u64("RGK_BENCH_TAKE_GAP_US", 0));
-    let only = std::env::var("RGK_BENCH_ORDERS").ok();
-    let mut rng = XorShift(0x6a09_e667_f3bc_c908);
-    let per = SLAB / GUEST_PAGE;
-    let orders = take_orders(ram_bytes / GUEST_PAGE, takes * per, &mut rng);
-    eprintln!(
-        "{label}: {} MiB of fresh guest RAM, {takes} slabs of plain pages an order, {} us apart",
-        ram_bytes >> 20,
-        gap.as_micros()
-    );
-    // Each block holds its runs past a page of its own, room for one run a page.
-    let block_size = block_size(per);
-    for (name, pages) in orders {
-        if only
-            .as_ref()
-            .is_some_and(|o| !o.split(',').any(|n| n == name))
-        {
-            continue;
-        }
-        // Fresh RAM, a lease and a decoder of their own an order, as a booted guest's.
-        let ram = guest_ram(ram_bytes, false);
-        let lease = ram.lease(platform.guest_memory(&ram.map));
-        let core =
-            CoreMemoryMap::new(Arc::clone(&platform), &ram.map.to_core()).expect("a memory map");
-        let size = BLOCK + takes * block_size + 0x10_0000 + RGFX_CURSOR_SPAN;
-        let region = Arc::new(crate::platform::test_region(&*platform, size.to_usize()));
-        let mut dec = GraphicsDecoder::<P>::new(Arc::clone(&platform), region);
-        dec.set_guest_memory(Arc::clone(&core), Arc::clone(&lease));
-        let mut steps: [Step; 7] = Default::default();
-        let mut slow = Vec::new();
-        let mut made = Vec::new();
-        let mut run_counts = std::collections::BTreeSet::new();
-        for (i, slab_pages) in pages.chunks(per.to_usize()).enumerate() {
-            std::thread::sleep(gap);
-            let block = BLOCK + i.to_u64() * block_size;
-            steps[0].time(|| zero_pages(&ram, slab_pages));
-            let runs = page_runs(slab_pages);
-            run_counts.insert(runs.len());
-            let message = RgfxSurfacePages {
-                header: header(RGFX_CMD_SURFACE_PAGES),
-                context: 0,
-                run_count: u32::try_from(runs.len()).expect("a slab's runs"),
-                block_offset: block,
-                block_size,
-                runs_offset: block + GUEST_PAGE,
-                length: SLAB,
-            };
-            let heap = 0x1000 + 2 * i.to_u64();
-            let heap_over = RgfxHeapOverPages {
-                header: header(RGFX_CMD_HEAP_OVER_PAGES),
-                obj_id: heap,
-                gpu_address: 0,
-                block_offset: block,
-                block_size,
-                size_bytes: SLAB,
-                options: 0,
-                heap_type: 1,
-            };
-            let at = RgfxBufferAtOffset {
-                header: header(RGFX_CMD_BUFFER_AT_OFFSET),
-                obj_id: heap + 1,
-                heap_obj_id: heap,
-                offset: 0,
-                length: 64 << 10,
-                options: 0,
-                reserved_34: 0,
-            };
-            let status = steps[1]
-                .time(|| dec.surface_pages(&device, &message, &runs, RGFX_SURFACE_PAGES_PRIVATE));
-            assert_eq!(status, RGFX_STATUS_OK, "{name}: take {i}'s SURFACE_PAGES");
-            let heaped = steps[2].time(|| dec.decode(&device, heap_over.as_bytes()));
-            assert_eq!(heaped.ok(), Some(Ok(())), "{name}: take {i}'s heap");
-            let placed = steps[3].time(|| dec.decode(&device, at.as_bytes()));
-            assert_eq!(placed.ok(), Some(Ok(())), "{name}: take {i}'s buffer");
-            let take = steps[1].0[i] + steps[2].0[i] + steps[3].0[i];
-            steps[4].0.push(take);
-            if take >= Duration::from_millis(5) {
-                slow.push((i, take));
-            }
-            made.push((block, heap));
-        }
-        for &(block, heap) in &made {
-            steps[5].time(|| {
-                for obj_id in [heap + 1, heap] {
-                    let destroy = RgfxObjectDestroy {
-                        header: header(RGFX_CMD_OBJECT_DESTROY),
-                        obj_id,
-                    };
-                    assert_eq!(dec.decode(&device, destroy.as_bytes()).ok(), Some(Ok(())));
-                }
-            });
-            steps[6].time(|| {
-                dec.block_released(&device, block, 0, || (), Box::new(|| ()), no_raise());
-            });
-        }
-        for (step, step_name) in steps.iter().zip([
-            "guest's zero fill",
-            "SURFACE_PAGES (pages block)",
-            "HEAP_OVER_PAGES",
-            "BUFFER_AT_OFFSET",
-            "take (the three)",
-            "OBJECT_DESTROY (both)",
-            "BLOCK_RELEASE",
-        ]) {
-            eprintln!("{label}: {}", step.line(name, step_name));
-        }
-        let listed: Vec<String> = (slow.iter().take(40))
-            .map(|(i, d)| format!("{i}:{:.1}", d.as_secs_f64() * 1e3))
-            .collect();
-        eprintln!(
-            "{label}: {name:<11} takes of 5 ms or more: {} of {} (take:ms) {}; runs a slab: \
-             {run_counts:?}",
-            slow.len(),
-            made.len(),
-            listed.join(" ")
-        );
-        dec.views_of_surfaces().reset();
-        drop(dec);
-        drop(core);
-        drop(lease);
-        drop(ram);
-    }
-}
-
 /// The runs of the guest pages at `pages` of the RAM's pages, in that order, as the kext lists a
 /// block's pages: a page right after the one before continues its run.
 fn page_runs(pages: &[u64]) -> Vec<RgfxPageRun> {
@@ -765,7 +617,7 @@ fn page_runs(pages: &[u64]) -> Vec<RgfxPageRun> {
     runs
 }
 
-/// Writes zeros over the guest pages at `pages` of `ram`, as the guest's zero fill of a slab's
+/// Writes zeros over the guest pages at `pages` of `ram`, as a process fills its
 /// fresh pages does.
 fn zero_pages(ram: &Ram, pages: &[u64]) {
     for &page in pages {
@@ -780,22 +632,22 @@ fn zero_pages(ram: &Ram, pages: &[u64]) {
     }
 }
 
-/// Measures large pages slabs' takes on `platform` in each order (module docs), printing a line
+/// Measures large no-copy buffers' makes on `platform` in each order (module docs), printing a line
 /// per step.
 fn measure_large_takes<P: ApiPlatform>(label: &str) {
     let platform = P::process();
     let device = platform.metal_device(None).expect("a GPU device");
-    let slab = env_u64("RGK_BENCH_LARGE_MIB", 64) * MIB;
+    let length = env_u64("RGK_BENCH_LARGE_MIB", 64) * MIB;
     let takes = env_u64("RGK_BENCH_LARGE_TAKES", 8);
-    let per = slab / GUEST_PAGE;
-    let ram_bytes = (env_u64("RGK_BENCH_RAM_MIB", 1024) * MIB).max(2 * takes * slab);
+    let per = length / GUEST_PAGE;
+    let ram_bytes = (env_u64("RGK_BENCH_RAM_MIB", 1024) * MIB).max(2 * takes * length);
     let only = std::env::var("RGK_BENCH_ORDERS").ok();
     let mut rng = XorShift(0xbb67_ae85_84ca_a73b);
     let orders = take_orders(ram_bytes / GUEST_PAGE, takes * per, &mut rng);
     eprintln!(
-        "{label}: {} MiB of fresh guest RAM, {takes} slabs of {} MiB of plain pages an order",
+        "{label}: {} MiB of fresh guest RAM, {takes} buffers of {} MiB an order",
         ram_bytes >> 20,
-        slab >> 20
+        length >> 20
     );
     let block_size = block_size(per);
     for (name, pages) in orders {
@@ -815,19 +667,19 @@ fn measure_large_takes<P: ApiPlatform>(label: &str) {
         dec.set_guest_memory(Arc::clone(&core), Arc::clone(&lease));
         let mut steps: [Step; 6] = Default::default();
         let mut run_counts = Vec::new();
-        for (i, slab_pages) in pages.chunks(per.to_usize()).enumerate() {
+        for (i, taken) in pages.chunks(per.to_usize()).enumerate() {
             let block = BLOCK + i.to_u64() * block_size;
-            steps[0].time(|| zero_pages(&ram, slab_pages));
-            let runs = page_runs(slab_pages);
+            steps[0].time(|| zero_pages(&ram, taken));
+            let runs = page_runs(taken);
             run_counts.push(runs.len());
             let message = RgfxSurfacePages {
                 header: header(RGFX_CMD_SURFACE_PAGES),
                 context: 0,
-                run_count: u32::try_from(runs.len()).expect("a slab's runs"),
+                run_count: u32::try_from(runs.len()).expect("a buffer's runs"),
                 block_offset: block,
                 block_size,
                 runs_offset: block + GUEST_PAGE,
-                length: slab,
+                length,
             };
             let over = RgfxBufferOverPages {
                 header: header(RGFX_CMD_BUFFER_OVER_PAGES),
@@ -836,15 +688,15 @@ fn measure_large_takes<P: ApiPlatform>(label: &str) {
                 block_offset: block,
                 block_size,
                 offset: 0,
-                length: slab,
+                length,
                 options: 0,
                 reserved_44: 0,
             };
             let status = steps[1]
                 .time(|| dec.surface_pages(&device, &message, &runs, RGFX_SURFACE_PAGES_PRIVATE));
-            assert_eq!(status, RGFX_STATUS_OK, "{name}: slab {i}'s SURFACE_PAGES");
+            assert_eq!(status, RGFX_STATUS_OK, "{name}: buffer {i}'s SURFACE_PAGES");
             let made = steps[2].time(|| dec.decode(&device, over.as_bytes()));
-            assert_eq!(made.ok(), Some(Ok(())), "{name}: slab {i}'s buffer");
+            assert_eq!(made.ok(), Some(Ok(())), "{name}: buffer {i}'s make");
             let take = steps[1].0[i] + steps[2].0[i];
             steps[3].0.push(take);
             let destroy = RgfxObjectDestroy {
@@ -868,7 +720,7 @@ fn measure_large_takes<P: ApiPlatform>(label: &str) {
             eprintln!("{label}: {}", step.line(name, step_name));
         }
         eprintln!(
-            "{label}: {name:<11} runs a slab: {:?}",
+            "{label}: {name:<11} runs a buffer: {:?}",
             run_counts
                 .iter()
                 .copied()
@@ -946,14 +798,7 @@ fn surface_view_costs_vulkan() {
     measure::<reims_vgpu_vulkan::RtPlatform>("rt");
 }
 
-/// The rt platform's takes of pages slabs (module docs).
-#[test]
-#[ignore = "a measurement: run it alone, under the GPU locks"]
-fn pages_take_costs_vulkan() {
-    measure_takes::<reims_vgpu_vulkan::RtPlatform>("rt");
-}
-
-/// The rt platform's takes of large pages slabs (module docs).
+/// The rt platform's makes of large no-copy buffers (module docs).
 #[test]
 #[ignore = "a measurement: run it alone, under the GPU locks"]
 fn large_take_costs_vulkan() {

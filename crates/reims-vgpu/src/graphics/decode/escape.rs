@@ -29,24 +29,23 @@
 //! (the recorder's `MADE_ESCAPE_KIND`), so a note of one writes none.
 //!
 //! An escaped buffer over a copy of its pages is one the GPU may read through memory, with no
-//! binding naming it, after the guest's CPU changed its pages. Metal requires a function's reach
-//! of a buffer through memory to be made resident by its encoder (`useResource:usage:`), which
-//! names it as a use, and the Vulkan platform's runtime brings every copy a command buffer's uses
-//! name up to date at its commit, and every copy where its work may reach memory no use names
+//! binding naming it, after the guest's CPU changed its pages. Metal requires a function's reach of
+//! a buffer through memory to be made resident by its encoder (`useResource:usage:`), which names
+//! it as a use, and the Vulkan platform's runtime brings every copy a command buffer's uses name up
+//! to date at its commit, and every copy where its work may reach memory no use names
 //! (metal2vulkan's `command_buffer/mod.rs`, "Every byte the CPU changed in the pages of a copied
 //! host buffer"). A platform that keeps copies of its own and syncs a copy only for the command
-//! buffers that use it (the rt platform's `copied`) answers each object's copy
-//! (`Buffer::escaped_copy`): the first note puts the buffer's copy on its context's escaped
-//! copies ([`Context::escapes`]), and a heap over a copy, whose address is the guest's own pick
-//! and which no note names, is put on at its make; each takes its copy off at its drop
-//! ([`Listed`]). Each command buffer of the context is handed them at its begin, before any
-//! encoder (`CommandBuffer::reaches_escaped`), and each of its commits, and of its parts, brings
-//! up to date every copy they hold then, as for a use: so a command buffer that reaches an escaped
-//! copy through its address alone reads the CPU's writes made before its commit, and its writes
-//! there reach the pages at its completion. The decoder also keeps each process's count of its
-//! live escaped buffers over a copy of their read-only pages ([`Context::escaped_copies`]), and
-//! counts each command buffer begun of a process that holds one ([`ESCAPED_COPY_COMMITS`]), the
-//! first logged at info. The tests pin the copy in of such a copy.
+//! buffers that use it (the rt platform's `copied`) answers each buffer's copy
+//! (`Buffer::escaped_copy`): the first note puts the buffer's copy on its context's escaped copies
+//! ([`Context::escapes`]), and the buffer's drop takes it off ([`Listed`]). Each command buffer of
+//! the context is handed them at its begin, before any encoder (`CommandBuffer::reaches_escaped`),
+//! and each of its commits, and of its parts, brings up to date every copy they hold then, as for a
+//! use: so a command buffer that reaches an escaped copy through its address alone reads the CPU's
+//! writes made before its commit, and its writes there reach the pages at its completion. The
+//! decoder also keeps each process's count of its live escaped buffers over a copy of their
+//! read-only pages ([`Context::escaped_copies`]), and counts each command buffer begun of a process
+//! that holds one ([`ESCAPED_COPY_COMMITS`]), the first logged at info. The tests pin the copy in
+//! of such a copy.
 //!
 //! [`Context::escaped_copies`]: super::tables::Context::escaped_copies
 //! [`Context::escapes`]: super::tables::Context::escapes
@@ -148,15 +147,15 @@ pub(crate) struct Escape {
 }
 
 /// A copy the platform keeps on its process's escaped copies ([`EscapedCopies`]) for the life of
-/// an object over it that escaped: put on at the escape, taken off at the drop.
-pub(crate) struct Listed {
+/// a buffer over it that escaped: put on at the escape, taken off at the drop.
+struct Listed {
     escapes: EscapedCopies,
     copy: EscapedCopy,
 }
 
 impl Listed {
-    /// `copy` put on `escapes` for an object over it that escaped.
-    pub(crate) fn new(escapes: &EscapedCopies, copy: EscapedCopy) -> Self {
+    /// `copy` put on `escapes` for a buffer over it that escaped.
+    fn new(escapes: &EscapedCopies, copy: EscapedCopy) -> Self {
         escapes.add(&copy);
         Listed {
             escapes: escapes.clone(),
@@ -166,7 +165,7 @@ impl Listed {
 }
 
 impl Drop for Listed {
-    /// The object gone: its copy off its process's escaped copies.
+    /// The buffer gone: its copy off its process's escaped copies.
     fn drop(&mut self) {
         self.escapes.remove(&self.copy);
     }
@@ -930,27 +929,23 @@ mod tests {
     /// memory over.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     enum Runs {
-        /// Blocks of one run: a buffer's (`BUFFER_OVER_PAGES`, an app's
-        /// `newBufferWithBytesNoCopy`), in the block's view, and a heap's (`HEAP_OVER_PAGES`), in
-        /// the guest's RAM itself.
+        /// A buffer's (`BUFFER_OVER_PAGES`, an app's `newBufferWithBytesNoCopy`), of one run.
         One,
-        /// Blocks of two runs, in their views: a heap's, and an indirect command buffer's slots
+        /// Blocks of two runs, in their views: a buffer's, and an indirect command buffer's slots
         /// (`ICB_SLOTS_IN_PAGES`).
         Two,
     }
 
     /// On `P`, under the lease of the guest's RAM the platform gives a graphics device
-    /// (`ApiPlatform::guest_memory`), the no-copy memory an app makes over its own pages, which
-    /// its process maps writable, in pages blocks of `runs` ([`Runs`]), is made and lies over the
-    /// guest's pages in place, as on a Mac, where it is the app's own memory. For each buffer (a
-    /// buffer over a block, a buffer in a heap over one), a blit out of it reads what the guest's
-    /// CPU wrote there, before and after a later CPU write, and the guest's CPU reads what a blit
-    /// wrote into it. An indirect command buffer's slots lie in their block's view, over the
-    /// guest's pages, both ways.
+    /// (`ApiPlatform::guest_memory`), the no-copy memory an app makes over its own pages, which its
+    /// process maps writable, in pages blocks of `runs` ([`Runs`]), is made and lies over the
+    /// guest's pages in place, as on a Mac, where it is the app's own memory. A blit out of the
+    /// buffer over a block reads what the guest's CPU wrote there, before and after a later CPU
+    /// write, and the guest's CPU reads what a blit wrote into it. An indirect command buffer's
+    /// slots lie in their block's view, over the guest's pages, both ways.
     fn no_copy_memory_over_pages_lies_over_the_guests_bytes<P: ApiPlatform>(runs: Runs) {
         use reims_vgpu_graphics::wire::{
-            RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_HEAP_OVER_PAGES, RGFX_CMD_SURFACE_PAGES,
-            RGFX_CURSOR_SPAN, RgfxBufferAtOffset, RgfxHeapOverPages, RgfxPageRun, RgfxSurfacePages,
+            RGFX_CMD_SURFACE_PAGES, RGFX_CURSOR_SPAN, RgfxPageRun, RgfxSurfacePages,
         };
         use reims_vgpu_vulkan::core::memory::map::MemoryMap as CoreMemoryMap;
         use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
@@ -959,7 +954,6 @@ mod tests {
         use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
         use reims_vgpu_vulkan::core::raise::OnFault;
 
-        use super::super::HEAP_PAGE;
         use super::super::surface_pages::costs::{RAM, guest_ram};
 
         let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
@@ -1003,74 +997,34 @@ mod tests {
                 RGFX_STATUS_OK
             );
         };
-        // A heap's 16 KiB page, in host pages.
-        let heap_pages = (HEAP_PAGE / page).max(1);
-        let (over, one_run, two_runs) = (BLOCK, BLOCK + 0x2000, BLOCK + 0x4000);
-        // An indirect command buffer's slots.
-        let slots = BLOCK + 0x6000;
-        // Each heap, and its block.
-        let heaps = match runs {
-            Runs::One => {
-                pages(over, &[(3, 1)]);
-                pages(one_run, &[(8, heap_pages)]);
-                [(20, one_run)]
-            }
-            Runs::Two => {
-                pages(two_runs, &[(16, heap_pages), (24, heap_pages)]);
-                pages(slots, &[(32, 1), (40, 1)]);
-                [(30, two_runs)]
-            }
+        // The buffer's block, and an indirect command buffer's slots'.
+        let (over, slots) = (BLOCK, BLOCK + 0x2000);
+        // The page of the RAM the buffer's bytes begin at, and its runs.
+        let (first, runs_of) = match runs {
+            Runs::One => (3, vec![(3, 1)]),
+            Runs::Two => (16, vec![(16, 1), (24, 1)]),
         };
-
-        if runs == Runs::One {
-            let buffer_over = RgfxBufferOverPages {
-                header: header(RGFX_CMD_BUFFER_OVER_PAGES),
-                obj_id: 10,
-                block_offset: over,
-                block_size: 0x2000,
-                length: page,
-                ..RgfxBufferOverPages::default()
-            };
-            assert_eq!(
-                dec.decode(&device, buffer_over.as_bytes()).unwrap(),
-                Ok(()),
-                "the no-copy buffer over the guest's pages is made"
-            );
-            assert_eq!(
-                dec.escape_of(10).map(|e| e.over()),
-                Some(NoCopy::Pages),
-                "in place"
-            );
-        }
-        for (heap, block) in heaps {
-            let heap_over = RgfxHeapOverPages {
-                header: header(RGFX_CMD_HEAP_OVER_PAGES),
-                obj_id: heap,
-                gpu_address: 0,
-                block_offset: block,
-                block_size: 0x2000,
-                size_bytes: HEAP_PAGE,
-                options: 0,
-                // MTLHeapTypePlacement.
-                heap_type: 1,
-            };
-            assert_eq!(
-                dec.decode(&device, heap_over.as_bytes()).unwrap(),
-                Ok(()),
-                "the heap {heap} over the guest's pages is made"
-            );
-            let at = RgfxBufferAtOffset {
-                header: header(RGFX_CMD_BUFFER_AT_OFFSET),
-                obj_id: heap + 1,
-                heap_obj_id: heap,
-                offset: 0,
-                length: 0x100,
-                options: 0,
-                reserved_34: 0,
-            };
-            assert_eq!(dec.decode(&device, at.as_bytes()).unwrap(), Ok(()));
-        }
+        pages(over, &runs_of);
+        let buffer_over = RgfxBufferOverPages {
+            header: header(RGFX_CMD_BUFFER_OVER_PAGES),
+            obj_id: 10,
+            block_offset: over,
+            block_size: 0x2000,
+            length: runs_of.len() as u64 * page,
+            ..RgfxBufferOverPages::default()
+        };
+        assert_eq!(
+            dec.decode(&device, buffer_over.as_bytes()).unwrap(),
+            Ok(()),
+            "the no-copy buffer over the guest's pages is made"
+        );
+        assert_eq!(
+            dec.escape_of(10).map(|e| e.over()),
+            Some(NoCopy::Pages),
+            "in place"
+        );
         if runs == Runs::Two {
+            pages(slots, &[(32, 1), (40, 1)]);
             // The indirect command buffer's slots in their pages block of two runs, which the
             // host reads and writes in place (`ICB_SLOTS_IN_PAGES`), in the block's view.
             let own = (dec.own_pages(&device, slots, 0x2000).unwrap()).expect("the slots' pages");
@@ -1130,48 +1084,36 @@ mod tests {
         const GPU: u32 = 0x3333_3333;
         // SAFETY: a Shared buffer of 4 bytes, which no command uses yet.
         unsafe { input.contents().as_ptr::<u32>().write(GPU) };
-        // Each buffer, and the page of the RAM its bytes begin at.
-        let buffers: &[(u64, u64)] = match runs {
-            Runs::One => &[(10, 3), (21, 8)],
-            Runs::Two => &[(31, 16)],
+        let Some(ObjHandle::Buffer(buffer)) = dec.object(10) else {
+            panic!("no buffer 10");
         };
-        for &(obj_id, first) in buffers {
-            let Some(ObjHandle::Buffer(buffer)) = dec.object(obj_id) else {
-                panic!("no buffer {obj_id}");
-            };
-            // SAFETY: `first` pages into the RAM's `64 * page` bytes, which `ram` keeps mapped.
-            let words = unsafe { ram.at.add((first * page) as usize).cast::<u32>() };
-            let write = |at: usize, value: u32| {
-                // SAFETY: a word of the buffer's pages, written while no command runs.
-                unsafe { words.add(at).write_volatile(value) }
-            };
-            // SAFETY: a word of the buffer's pages, read while no command runs.
-            let read = |at: usize| unsafe { words.add(at).read_volatile() };
-            write(0, OLD);
-            write(2, 0);
-            // The buffer's first word, as a blit out of it reads it.
-            let gpu_read = || {
-                copy(buffer, 0, &out, 0, 4);
-                // SAFETY: a Shared buffer's first word, read after the blit completed.
-                unsafe { out.contents().as_ptr::<u32>().read() }
-            };
-            assert_eq!(gpu_read(), OLD, "buffer {obj_id}: before the CPU's write");
-            write(0, NEW);
-            assert_eq!(gpu_read(), NEW, "buffer {obj_id}: after the CPU's write");
-            copy(&input, 0, buffer, 8, 4);
-            assert_eq!(
-                read(2),
-                GPU,
-                "buffer {obj_id}: the GPU's write, in the guest's pages"
-            );
-        }
+        // SAFETY: `first` pages into the RAM's `64 * page` bytes, which `ram` keeps mapped.
+        let words = unsafe { ram.at.add((first * page) as usize).cast::<u32>() };
+        let write = |at: usize, value: u32| {
+            // SAFETY: a word of the buffer's pages, written while no command runs.
+            unsafe { words.add(at).write_volatile(value) }
+        };
+        // SAFETY: a word of the buffer's pages, read while no command runs.
+        let read = |at: usize| unsafe { words.add(at).read_volatile() };
+        write(0, OLD);
+        write(2, 0);
+        // The buffer's first word, as a blit out of it reads it.
+        let gpu_read = || {
+            copy(buffer, 0, &out, 0, 4);
+            // SAFETY: a Shared buffer's first word, read after the blit completed.
+            unsafe { out.contents().as_ptr::<u32>().read() }
+        };
+        assert_eq!(gpu_read(), OLD, "before the CPU's write");
+        write(0, NEW);
+        assert_eq!(gpu_read(), NEW, "after the CPU's write");
+        copy(&input, 0, buffer, 8, 4);
+        assert_eq!(read(2), GPU, "the GPU's write, in the guest's pages");
     }
 
     /// [`no_copy_memory_over_pages_lies_over_the_guests_bytes`] on the rt platform, in blocks of
     /// one run. Its views of the guest's pages, and its imports of them where the GPU takes no
-    /// pointer to them, need the lease of its RAM: without it the
-    /// buffers and heaps are refused, and an app's CPU-drawn content in its own memory (images,
-    /// glyphs) never reaches the GPU.
+    /// pointer to them, need the lease of its RAM: without it the buffer is refused, and an app's
+    /// CPU-drawn content in its own memory (images, glyphs) never reaches the GPU.
     #[test]
     fn on_vulkan_rt_s_no_copy_memory_over_one_run_lies_over_the_guests_bytes() {
         use reims_vgpu_vulkan::RtPlatform;

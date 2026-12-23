@@ -12519,8 +12519,8 @@ fn a_release_the_platform_dies_at_is_refused() {
     assert_eq!(device.decoder_object_count(), 1);
 }
 
-/// With a memory map the device carries out `SURFACE_PAGES`, and `PAGES_BUFFERS`,
-/// `HEAP_OVER_PAGES` and `ICB_SLOTS_IN_PAGES` (`FEATURES_HI` bit 10) over it, and says so in
+/// With a memory map the device carries out `SURFACE_PAGES`, and `PAGES_BUFFERS`
+/// and `ICB_SLOTS_IN_PAGES` (`FEATURES_HI` bit 10) over it, and says so in
 /// `FEATURES_LO` and `_HI`: to every guest where the host's page is
 /// the guest's 4 KiB, and on a host of 16 KiB pages only to a guest that takes `PAGES_16K`
 /// (`FEATURES_HI` bit 2), every other reading the features and the device info of a device with
@@ -12572,7 +12572,6 @@ fn a_memory_map_gives_the_surface_pages_feature_on_a_guest_sized_page() {
     let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
     let in_place = RGFX_FEATURE_SURFACE_PAGES
         | RGFX_FEATURE_PAGES_BUFFERS
-        | RGFX_FEATURE_HEAP_OVER_PAGES
         | RGFX_FEATURE_SURFACE_CACHE
         | RGFX_FEATURE_SURFACE_DEFERRED
         | u32::try_from(RGFX_FEATURE_UNCHANGING_PAGES).unwrap();
@@ -12847,7 +12846,6 @@ fn a_gpu_of_its_own_memory_has_the_guest_align_its_surfaces_rows_too() {
     let high = u64::from(device.mmio_read(RGFX_REG_FEATURES_HI.into())) << 32;
     let pages = RGFX_FEATURE_SURFACE_PAGES
         | RGFX_FEATURE_PAGES_BUFFERS
-        | RGFX_FEATURE_HEAP_OVER_PAGES
         | RGFX_FEATURE_SURFACE_CACHE
         | RGFX_FEATURE_SURFACE_DEFERRED;
     let asking = RGFX_FEATURE_SURFACE_CACHE_REFUSED | RGFX_FEATURE_SURFACE_DEFERRED_ASK;
@@ -15803,73 +15801,6 @@ fn a_pages_block_s_view_is_made_off_ring_0_and_its_context_waits_for_it() {
     );
     assert_eq!(worker.views_of_surfaces().counts().private, 1);
     assert!(guest.event_now().is_none(), "nothing else answered");
-}
-
-/// A heap over a pages block of several runs, a slab of plain pages, makes the block's view off
-/// ring 0's threads as a no-copy buffer does: while it is being made, ring 0 goes on with another
-/// context's messages, and the heap's context's next message waits for it; then the view and the
-/// heap over it are made, and the message after it. The view is 4 pages, so the heap of 3 rounded
-/// up to Metal's 16 KiB page fits it on a host of 4 KiB pages
-#[test]
-fn a_heap_over_a_pages_block_s_view_is_made_off_ring_0() {
-    let (device, platform, _ram, page) = surface_device(8);
-    let mut guest = Guest::new(&device);
-    guest.send(&device, block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
-    let mut pages = surface_pages(&device, page, &[(5, 2), (1, 2)]);
-    pages.extend_from_slice(
-        RgfxSurfacePagesCache {
-            flags: RGFX_SURFACE_PAGES_PRIVATE,
-            reserved_04: 0,
-        }
-        .as_bytes(),
-    );
-    guest.send(&device, pages);
-    let pages_seqno = guest.seqno;
-    let answer = complete_of(&guest.event().expect("the SURFACE_PAGES' answer"));
-    assert_eq!(answer, (pages_seqno, RGFX_STATUS_OK));
-    let worker = device.control.decoder();
-    worker.flush_surfaces();
-    worker.surface_worker().hold();
-    let mark = platform.call_log().mark();
-
-    let heap = RgfxHeapOverPages {
-        header: RgfxMsgHeader::of(RGFX_CMD_HEAP_OVER_PAGES, 0, 0),
-        obj_id: obj(1, 11),
-        gpu_address: 0x2_0000_0000,
-        block_offset: SURFACE_BLOCK,
-        block_size: SURFACE_BLOCK_SIZE,
-        size_bytes: 3 * page,
-        options: 0,
-        heap_type: 1,
-    };
-    guest.send(&device, heap.as_bytes().to_vec());
-    guest.send(&device, event_create(obj(2, 10)));
-    assert!(objects_become(&device, 1), "ring 0 went on past it");
-    guest.send(&device, event_create(obj(1, 12)));
-    std::thread::sleep(Duration::from_millis(50));
-    assert_eq!(
-        device.decoder_object_count(),
-        1,
-        "the heap's context waits for its view"
-    );
-    let sels = platform.call_log().sels_since(mark);
-    assert!(
-        !sels.contains(&"newHeapWithDescriptor:"),
-        "no heap made yet: {sels:?}"
-    );
-
-    worker.surface_worker().release();
-    assert!(
-        objects_become(&device, 3),
-        "the heap, then the event after it"
-    );
-    worker.flush_surfaces();
-    let made = platform.call_log().sels_since(mark);
-    assert!(
-        made.contains(&"newHeapWithDescriptor:"),
-        "the heap over the view: {made:?}"
-    );
-    assert_eq!(worker.views_of_surfaces().counts().private, 1);
 }
 
 /// A command buffer of a context whose no-copy buffer is being made on the surface worker is not
@@ -19145,8 +19076,14 @@ fn a_snapshot_load_is_refused_where_its_guest_took_a_feature_the_device_does_not
     assert_eq!(loaded(&loader, &all), Ok(()));
     assert_eq!(taken(&loader), all_taken);
 
-    // `MANAGED_TWO_COPIES` was `FEATURES_EXT`'s bit 9, and `MANAGED_AT_OFFSET` bit 14.
-    for (lo_hi, ext) in [(RGFX_FEATURE_MULTI_DISPLAY, 0), (0, 1 << 9), (1 << 14, 0)] {
+    // `MANAGED_TWO_COPIES` was `FEATURES_EXT`'s bit 9, `MANAGED_AT_OFFSET` bit 14 and
+    // `HEAP_OVER_PAGES` bit 15.
+    for (lo_hi, ext) in [
+        (RGFX_FEATURE_MULTI_DISPLAY, 0),
+        (0, 1 << 9),
+        (1 << 14, 0),
+        (1 << 15, 0),
+    ] {
         let mut snap = header_of(&all);
         let mut dev_slice: &[u8] = &snap.device_snapshot;
         let mut dev_snap =

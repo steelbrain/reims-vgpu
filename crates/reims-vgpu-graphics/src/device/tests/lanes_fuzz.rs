@@ -8,16 +8,16 @@
 //! - a shared block's release comes after every message published before it of each other context
 //!   that shared the block since its last release, but their own shared blocks' releases, and
 //!   after its own context's messages before it; of that context's later messages only its close,
-//!   and those of a buffer or heap over the block, come after such a release;
+//!   and those of a buffer over the block, come after such a release;
 //! - a resource id chunk or small chunk of ids another context held comes after that context's
 //!   close published before it;
 //! - a block's `SURFACE_PAGES` and `SURFACE_DOWNLOAD`s are carried out in their ring order; a
 //!   context's message on its lane after the context's `SURFACE_PAGES` published before it; a
-//!   buffer or heap over a block's pages, a buffer over a surface's pages and a block's release
-//!   after every `SURFACE_PAGES` and `SURFACE_DOWNLOAD` of the block published before it; and a
-//!   `SURFACE_PAGES` after its context's messages of those kinds published before it that name
-//!   its block. The host takes longer over the blocks' messages than the rest, so the other kinds
-//!   come while a block's lane is held;
+//!   buffer over a block's pages, a buffer over a surface's pages and a block's release after every
+//!   `SURFACE_PAGES` and `SURFACE_DOWNLOAD` of the block published before it; and a `SURFACE_PAGES`
+//!   after its context's messages of those kinds published before it that name its block. The host
+//!   takes longer over the blocks' messages than the rest, so the other kinds come while a block's
+//!   lane is held;
 //! - every message is carried out, once, and every answered message is answered once.
 //!
 //! A run is reproducible from its seed: case `i` is made from a mix of the run's seed and `i`, and
@@ -181,7 +181,6 @@ enum Lane {
 /// The kinds on a context's lane that read what a block's lane makes of their block.
 const OVER_BLOCK: [u32; 4] = [
     RGFX_CMD_BUFFER_OVER_PAGES,
-    RGFX_CMD_HEAP_OVER_PAGES,
     RGFX_CMD_BUFFER_OVER_SURFACE_PAGES,
     RGFX_CMD_BLOCK_RELEASE,
 ];

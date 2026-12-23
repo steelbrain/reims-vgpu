@@ -113,16 +113,16 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, RGFX_CMD_COMMAND_BUFFER, RGFX_CMD_COMPUTE_PIPELINE_CREATE,
     RGFX_CMD_DEPTH_STENCIL_CREATE, RGFX_CMD_EVENT_CREATE, RGFX_CMD_FENCE_CREATE,
     RGFX_CMD_FUNCTION_TABLE_SET, RGFX_CMD_HEAP_CREATE, RGFX_CMD_HEAP_OVER_HOST_MEMORY,
-    RGFX_CMD_HEAP_OVER_PAGES, RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_ICB_CREATE, RGFX_CMD_ICB_SLOTS,
-    RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_ICB_WRITE, RGFX_CMD_LIBRARY_CREATE,
-    RGFX_CMD_LIBRARY_FROM_REGION, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
-    RGFX_CMD_MANAGED_BUFFER_CREATE, RGFX_CMD_MANAGED_TEXTURE_CREATE,
-    RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_QUEUE_CREATE,
-    RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_RESOURCE_ID_CHUNK, RGFX_CMD_RESOURCE_ID_SMALL_CHUNK,
-    RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_EVENT_SET_VALUE,
-    RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_DID_MODIFY_DATA,
-    RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_REPLACE_REGION,
-    RGFX_CMD_TEXTURE_VIEW, RGFX_CMD_VIDEO_SESSION_CREATE, RGFX_COMPUTE_PIPELINE_OPENCL_MODE,
+    RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_ICB_CREATE, RGFX_CMD_ICB_SLOTS, RGFX_CMD_ICB_SLOTS_IN_PAGES,
+    RGFX_CMD_ICB_WRITE, RGFX_CMD_LIBRARY_CREATE, RGFX_CMD_LIBRARY_FROM_REGION,
+    RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, RGFX_CMD_MANAGED_BUFFER_CREATE,
+    RGFX_CMD_MANAGED_TEXTURE_CREATE, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_OBJECT_DESTROY,
+    RGFX_CMD_QUEUE_CREATE, RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_RESOURCE_ID_CHUNK,
+    RGFX_CMD_RESOURCE_ID_SMALL_CHUNK, RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE,
+    RGFX_CMD_SHARED_EVENT_SET_VALUE, RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_TEXTURE_CREATE,
+    RGFX_CMD_TEXTURE_DID_MODIFY_DATA, RGFX_CMD_TEXTURE_FROM_BUFFER,
+    RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_REPLACE_REGION, RGFX_CMD_TEXTURE_VIEW,
+    RGFX_CMD_VIDEO_SESSION_CREATE, RGFX_COMPUTE_PIPELINE_OPENCL_MODE,
     RGFX_COMPUTE_PIPELINE_SUPPORT_ICB, RGFX_COMPUTE_PIPELINE_TG_MULTIPLE_OF_EXEC_WIDTH,
     RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_CURSOR_SPAN,
     RGFX_EVT_PIPELINE_REFLECTION, RGFX_EVT_SAMPLER_STATE, RGFX_EVT_SIZE_AND_ALIGN,
@@ -146,19 +146,18 @@ use reims_vgpu_graphics::wire::{
     RGFX_YCBCR_MATRIX_ITU_R_601_4, RGFX_YCBCR_MATRIX_ITU_R_709_2, RGFX_YCBCR_MATRIX_ITU_R_2020,
     RGFX_YCBCR_MATRIX_NONE, RGFX_YCBCR_MATRIX_OTHER, RGFX_YCBCR_MATRIX_P3_D65,
     RGFX_YCBCR_MATRIX_SMPTE_240M_1995, RgfxBufferAtOffset, RgfxBufferCreate,
-    RgfxBufferOverHostMemory, RgfxBufferOverPages, RgfxCbComplete, RgfxCbScheduled,
-    RgfxCbSubmitted, RgfxColorAttachmentDesc, RgfxComputePipelineCreate, RgfxDepthStencilCreate,
-    RgfxEventSignalled, RgfxFunctionConstant, RgfxHeapCreate, RgfxHeapOverHostMemory,
-    RgfxHeapOverPages, RgfxHeapTextureSizeAndAlign, RgfxLinearTextureFromBuffer,
-    RgfxLinkedFunction, RgfxMeshPipelineReflection, RgfxMeshRenderPipelineCreate, RgfxMsgHeader,
-    RgfxObjectCreate, RgfxObjectDestroy, RgfxPageRun, RgfxPipelineReflection, RgfxQueueCreate,
-    RgfxQueueCreateFlags, RgfxRenderPipelineCreate, RgfxRenderPipelinePrivateState,
-    RgfxResourceIdChunk, RgfxSamplerCreate, RgfxSamplerCreateExt, RgfxSamplerState,
-    RgfxSharedEventCreate, RgfxSharedEventSetValue, RgfxSizeAndAlign, RgfxStencilDescriptor,
-    RgfxSurfaceFacts, RgfxSurfacePages, RgfxSurfacePagesLayout, RgfxSurfaceWriter,
-    RgfxSurfaceWriters, RgfxTextureCreate, RgfxTextureDescriptor, RgfxTextureDidModifyData,
-    RgfxTextureFromBuffer, RgfxTextureFromIOSurface, RgfxVertexAttribute, RgfxVertexBufferLayout,
-    RgfxVideoSessionCreate,
+    RgfxBufferOverHostMemory, RgfxBufferOverPages, RgfxCbComplete, RgfxCbScheduled, RgfxCbSubmitted,
+    RgfxColorAttachmentDesc, RgfxComputePipelineCreate, RgfxDepthStencilCreate, RgfxEventSignalled,
+    RgfxFunctionConstant, RgfxHeapCreate, RgfxHeapOverHostMemory, RgfxHeapTextureSizeAndAlign,
+    RgfxLinearTextureFromBuffer, RgfxLinkedFunction, RgfxMeshPipelineReflection,
+    RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate, RgfxObjectDestroy, RgfxPageRun,
+    RgfxPipelineReflection, RgfxQueueCreate, RgfxQueueCreateFlags, RgfxRenderPipelineCreate,
+    RgfxRenderPipelinePrivateState, RgfxResourceIdChunk, RgfxSamplerCreate, RgfxSamplerCreateExt,
+    RgfxSamplerState, RgfxSharedEventCreate, RgfxSharedEventSetValue, RgfxSizeAndAlign,
+    RgfxStencilDescriptor, RgfxSurfaceFacts, RgfxSurfacePages, RgfxSurfacePagesLayout,
+    RgfxSurfaceWriter, RgfxSurfaceWriters, RgfxTextureCreate, RgfxTextureDescriptor,
+    RgfxTextureDidModifyData, RgfxTextureFromBuffer, RgfxTextureFromIOSurface, RgfxVertexAttribute,
+    RgfxVertexBufferLayout, RgfxVideoSessionCreate,
 };
 use reims_vgpu_video::core::device_memory::{DeviceMemory, MemoryLife};
 use reims_vgpu_vulkan::core::host::HostPtr;
@@ -976,12 +975,12 @@ fn carried_layout(
     planes
 }
 
-/// What a heap lies over, as the trace lines of what is placed in it say it: the guest's pages
-/// at `ram`'s address, or none of them.
+/// What a heap lies over, as the trace lines of what is placed in it say it: a block of the
+/// guest's Shared pool at `ram`'s address, or none.
 fn heap_memory(ram: Option<(HostPtr, u64)>) -> String {
     ram.map_or_else(
-        || "no guest pages".to_owned(),
-        |(first, _)| format!("pages at {:#x}", first.addr()),
+        || "no block of the pool".to_owned(),
+        |(first, _)| format!("the pool at {:#x}", first.addr()),
     )
 }
 
@@ -2439,7 +2438,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// x86-64 guest's: `device_info::makes_shared_heaps`): set once, at the device's make. From
     /// then a `HEAP_CREATE` of a Shared heap is refused, the platform not asked for it
     /// ([`Self::refuses_shared_heap`]). Heaps over the guest's own memory (`HEAP_OVER_POOL`,
-    /// `HEAP_OVER_HOST_MEMORY`, `HEAP_OVER_PAGES`) are not the guest's heaps and stay made.
+    /// `HEAP_OVER_HOST_MEMORY`) are not the guest's heaps and stay made.
     pub(crate) fn set_refuses_shared_heaps(&self) {
         (self.shared.refuses_shared_heaps).store(true, Ordering::Release);
     }
@@ -4581,29 +4580,14 @@ impl<P: Platform> GraphicsDecoder<P> {
         );
     }
 
-    /// Whether the `BUFFER_OVER_PAGES` or `HEAP_OVER_PAGES` `message` makes its pages block's view
-    /// (the block's first; a heap over a block of one run makes none, as it lies over the guest's
-    /// RAM), or follows its block's `SURFACE_PAGES` still being carried out on the surface worker:
-    /// what is carried out there ([`surface_pages`]).
+    /// Whether the `BUFFER_OVER_PAGES` `message` makes its pages block's view (the block's first),
+    /// or follows its block's `SURFACE_PAGES` still being carried out on the surface worker: what
+    /// is carried out there ([`surface_pages`]).
     pub(crate) fn over_pages_makes(&self, message: &[u8]) -> bool {
-        let block = match read::<RgfxMsgHeader>(message).map(|h| h.r#type) {
-            Some(RGFX_CMD_BUFFER_OVER_PAGES) => {
-                read::<RgfxBufferOverPages>(message).map(|m| (m.block_offset, m.block_size, false))
-            }
-            Some(RGFX_CMD_HEAP_OVER_PAGES) => {
-                read::<RgfxHeapOverPages>(message).map(|m| (m.block_offset, m.block_size, true))
-            }
-            _ => None,
-        };
-        let Some((block, block_size, heap)) = block else {
-            return false;
-        };
-        if self.shared.unsettled.any(std::iter::once(block)) {
-            return true;
-        }
-        let views = self.shared.surface_views.lock();
-        views.private_unmade(block)
-            && !(heap && views.private_ram(block, block_size, None).is_some())
+        read::<RgfxBufferOverPages>(message).is_some_and(|m| {
+            self.shared.unsettled.any(std::iter::once(m.block_offset))
+                || (self.shared.surface_views.lock()).private_unmade(m.block_offset)
+        })
     }
 
     /// Hands `job`, of the block at `block`, to the surface worker, behind the block's jobs handed
@@ -5686,7 +5670,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                 Ok(Ok(()))
             }
             RGFX_CMD_BUFFER_OVER_SURFACE_PAGES => self.buffer_over_surface_pages(device, message),
-            RGFX_CMD_HEAP_OVER_PAGES => self.heap_over_pages(device, message),
             RGFX_CMD_BUFFER_OVER_PAGES => self.buffer_over_pages(device, message),
             RGFX_CMD_BUFFER_DID_MODIFY_RANGE => {
                 let drain = self.command_buffer_drain();
@@ -5940,8 +5923,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                     return Ok(Err(DecodeError::Refused));
                 };
                 // In a heap over the guest's memory, its contents are the heap's bytes at its
-                // offset: the guest's RAM where the heap lies over a pages block's, else the
-                // heap's block of the region. A heap of the GPU's own memory has neither.
+                // offset: the pool's where the heap lies over a block of it, else the heap's block
+                // of the region. A heap of the GPU's own memory has neither.
                 let (span, ram) = (self.span_of(m.heap_obj_id), self.ram_of(m.heap_obj_id));
                 log::trace!(
                     target: "reims_vgpu::graphics::surface_pages",
@@ -6745,8 +6728,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
     }
 
-    /// The host bytes of the heap over a pages block's guest RAM `obj_id` names
-    /// (`HEAP_OVER_PAGES`): its first byte and length.
+    /// The host bytes of the heap over the guest's Shared pool `obj_id` names (`HEAP_OVER_POOL`):
+    /// its first byte and length.
     fn ram_of(&self, obj_id: u64) -> Option<(HostPtr, u64)> {
         self.entry(obj_id).and_then(|e| e.ram)
     }
