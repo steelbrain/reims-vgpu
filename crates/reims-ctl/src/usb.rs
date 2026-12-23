@@ -781,8 +781,8 @@ pub fn put_back(vm: &Vm, q: &mut qmp::Qmp) {
 /// Whether QEMU never resets the device with IDs `v` and `p`: neither at the guest's port resets
 /// (`usb-host`'s `guest-reset=off`) nor as it lets go of it, at a `device_del`, an unplug or
 /// QEMU's exit (`reset-on-close=off`, vendor/qemu's own). Apple's iOS devices, the IDs usbmuxd's
-/// udev rule names (39-usbmuxd.rules: `5ac/12[9a][0-9a-f]`, `5ac/190[1-5]`, `5ac/8600`). A
-/// reset makes an iPhone leave the bus and come back as a new device. macOS asks a new iPhone to
+/// udev rule names (39-usbmuxd.rules: `5ac/12[9ab][0-9a-f]`, `5ac/190[1-5]`, `5ac/8600`; an
+/// older usbmuxd's ends at `12af`). A reset makes an iPhone leave the bus and come back as a new device. macOS asks a new iPhone to
 /// switch its USB mode (vendor request 0xc052), which re-enumerates it once. With the guest's
 /// resets passed on as well it re-enumerated again at each, and after the second mode switch it
 /// left the bus until it was plugged in again; after the reset QEMU made as a VM stopped, the
@@ -792,7 +792,7 @@ pub fn put_back(vm: &Vm, q: &mut qmp::Qmp) {
 /// not measured (docs/qemu.md, "arm64 guests: USB passthrough"). Every other device keeps QEMU's
 /// defaults, with which a USB stick and an audio device were measured.
 pub fn never_reset(v: u16, p: u16) -> bool {
-    v == 0x05ac && matches!(p, 0x1290..=0x12af | 0x1901..=0x1905 | 0x8600)
+    v == 0x05ac && matches!(p, 0x1290..=0x12bf | 0x1901..=0x1905 | 0x8600)
 }
 
 /// A device's name and IDs as reims-ctl's lines say them: `iPhone (05ac:12a8)`, or its IDs alone
@@ -2216,10 +2216,12 @@ mod tests {
     /// iPhone's product ID.
     #[test]
     fn apple_ios_devices_are_never_reset() {
-        for p in [0x1290, 0x12a8, 0x12ab, 0x12af, 0x1901, 0x1905, 0x8600] {
+        for p in [
+            0x1290, 0x12a8, 0x12ab, 0x12b0, 0x12bf, 0x1901, 0x1905, 0x8600,
+        ] {
             assert!(never_reset(0x05ac, p), "{p:#x}");
         }
-        for p in [0x128f, 0x12b0, 0x1900, 0x1906, 0x8601, 0x024f] {
+        for p in [0x128f, 0x12c0, 0x1900, 0x1906, 0x8601, 0x024f] {
             assert!(!never_reset(0x05ac, p), "{p:#x}");
         }
         assert!(!never_reset(0x1050, 0x12a8));
