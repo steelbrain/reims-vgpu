@@ -3795,9 +3795,9 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
               Esc closes it meanwhile, and it opens again if the create fails. On an arm64
               Mac or arm64 Linux, it makes an arm64 VM: from the current macOS or an earlier
               one, which reims-ctl downloads from Apple (15 to 26 GB) and keeps for the next,
-              or an IPSW you have, restored onto its new disk. On x86-64 Linux, which runs
-              both, it asks which first; there an arm64 VM is emulated by TCG, several times
-              slower
+              or an IPSW you have, restored onto its new disk. On x86-64 Linux and Windows,
+              which run both, it asks which first; there an arm64 VM is emulated by TCG,
+              several times slower
   s           start it. An x86-64 VM's About This Mac names this host's processor family,
               Core i3 to i9 or Xeon (a Core Ultra 7 or a Ryzen 7 as Core i7), its cores
               the VM's CPUs rounded up to a power of two (reims-ctl start --help says more).

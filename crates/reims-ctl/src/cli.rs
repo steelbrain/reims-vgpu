@@ -606,12 +606,12 @@ fn create_examples_on(host: Host) -> String {
     # Or with the OpenCore image it booted from, copied, which keeps its Mac too
     reims-ctl create mac --disk {disk} --opencore {opencore}
 
-  An arm64 guest on an arm64 Mac, arm64 Linux or x86-64 Linux:
+  An arm64 guest on an arm64 Mac, arm64 Linux, or x86-64 Linux or Windows:
 
     # Download the current macOS's IPSW from Apple (about 25 GB, kept for the next VM; a
     # stopped download continues), restore it onto a new 128G disk, with tickets Apple
-    # signs for the VM, and start it. On x86-64 Linux the VM runs emulated (QEMU's TCG),
-    # far slower than on an arm64 host
+    # signs for the VM, and start it. On x86-64 Linux or Windows the VM runs emulated
+    # (QEMU's TCG), far slower than on an arm64 host
     reims-ctl create mac --ipsw latest --start
 
     # An earlier macOS, downloaded the same way, by its version, or by its first number for
@@ -920,8 +920,8 @@ pub struct CreateArgs {
     /// image's BaseSystem.img, or a DMG, converted to a raw image in the VM's directory
     #[arg(long)]
     pub installer: Option<PathBuf>,
-    /// On an arm64 Mac, arm64 Linux or x86-64 Linux: the IPSW to restore an arm64 VM's macOS
-    /// from. latest is the current macOS, and a version is that release (15.6.1), or the newest
+    /// On an arm64 Mac, arm64 Linux, or x86-64 Linux or Windows: the IPSW to restore an arm64
+    /// VM's macOS from. latest is the current macOS, and a version is that release (15.6.1), or the newest
     /// that begins with it (15): each is downloaded from Apple once and kept (reims-ctl
     /// downloads lists it), and the examples name the earlier ones there are. A path is an IPSW
     /// of your own, read where it is. The VM's first start runs its first boot, which makes its
@@ -3599,10 +3599,19 @@ mod tests {
                 "{e}"
             );
             assert!(
-                e.contains("An arm64 guest on an arm64 Mac, arm64 Linux or x86-64 Linux:"),
+                e.contains(
+                    "An arm64 guest on an arm64 Mac, arm64 Linux, or x86-64 Linux or Windows:"
+                ),
                 "{e}"
             );
         }
+        // Windows makes arm64 VMs, and says so.
+        let host = Host {
+            os: Os::Windows,
+            arch: Arch::X86_64,
+        };
+        assert!(Profile::supported_on(host).contains(&Profile::VmappleArm64));
+        assert!(windows.contains("or x86-64 Linux or Windows:"), "{windows}");
     }
 
     /// `name`, registered with `dir`, its settings `config`.
