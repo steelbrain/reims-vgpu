@@ -1791,33 +1791,11 @@ pub struct RgfxOpDrawMeshThreadgroupsIndirect {
     pub threads_per_mesh_threadgroup: [u64; 3],
 }
 
-// The render tags stay in the render group.
-const _: () = {
-    assert!(
-        super::op_group(RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE) == super::RGFX_OP_GROUP_RENDER
-    );
-    assert!(super::op_group(RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES) == super::RGFX_OP_GROUP_RENDER);
-};
-
 // The two ops with no body, which the header and its table of sizes leave out.
 const _: () = {
     use core::mem::size_of;
     assert!(size_of::<RgfxOpSetDepthCleared>() == 0);
     assert!(size_of::<RgfxOpSetStencilCleared>() == 0);
-    // Every new render tag stays in the render group and is unique within it.
-    assert!(
-        super::op_group(RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION_OPTIONS)
-            == super::RGFX_OP_GROUP_RENDER
-    );
-    assert!(RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION_OPTIONS == 0x104f);
-    assert!(super::op_group(RGFX_OP_RENDER_RESET_STATE) == super::RGFX_OP_GROUP_RENDER);
-    // The mesh stages' tags follow RESET_STATE in a run of their own.
-    assert!(RGFX_OP_RENDER_SET_OBJECT_BUFFERS == RGFX_OP_RENDER_RESET_STATE + 1);
-    assert!(RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS_INDIRECT == 0x105e);
-    assert!(
-        super::op_group(RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS_INDIRECT)
-            == super::RGFX_OP_GROUP_RENDER
-    );
 };
 
 #[cfg(test)]

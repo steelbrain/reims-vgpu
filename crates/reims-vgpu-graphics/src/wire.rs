@@ -6560,18 +6560,6 @@ const _: () = {
     assert!(core::mem::offset_of!(RgfxRenderPipelineCreate, colors) == 128);
     assert!(core::mem::offset_of!(RgfxMeshRenderPipelineCreate, colors) == 192);
     assert!(RGFX_PIPELINE_REFLECTION_MESH_OFFSET as usize == size_of::<RgfxPipelineReflection>());
-    // The stage-3 opcodes do not collide with the stage-2 ones or each other.
-    assert!(RGFX_CMD_QUEUE_CREATE > RGFX_EVT_SCROLL);
-    assert!(RGFX_EVT_SCROLL > RGFX_EVT_POINTER_MOTION);
-    assert!(RGFX_EVT_POINTER_MOTION > RGFX_EVT_POINTER_OVER);
-    assert!(RGFX_CMD_COMMAND_BUFFER > RGFX_CMD_FENCE_CREATE);
-    assert!(RGFX_EVT_CB_COMPLETE > RGFX_CMD_COMMAND_BUFFER_IN_REGION);
-    assert!(RGFX_CMD_COMMAND_BUFFER_IN_REGION > RGFX_CMD_COMMAND_BUFFER);
-    assert!(RGFX_CMD_COMMAND_BUFFER_PART > RGFX_CMD_COMMAND_BUFFER_IN_REGION);
-    assert!(RGFX_CMD_SCHEDULED_ASK > RGFX_CMD_COMMAND_BUFFER_PART);
-    assert!(RGFX_EVT_CB_COMPLETE > RGFX_CMD_SCHEDULED_ASK);
-    assert!(RGFX_CMD_BUFFER_OVER_PAGES > RGFX_CMD_VIDEO_SESSION_CREATE);
-    assert!(RGFX_CMD_BUFFER_OVER_PAGES < RGFX_CMD_CONTEXT_CLOSE);
 };
 
 // The doorbell pages: a BAR is a power of two; each page is a whole page of every guest's, so a

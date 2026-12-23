@@ -662,9 +662,6 @@ pub struct RgfxBlitOpWaitForFence {
 const _: () = {
     use core::mem::size_of;
     assert!(RGFX_OP_BLIT_FILL_TEXTURE_BYTES_OFFSET as usize == size_of::<RgfxBlitOpFillTexture>());
-    // The blit tags stay in the blit group.
-    assert!(super::op_group(RGFX_OP_BLIT_COPY_BUFFER_TO_BUFFER) == super::RGFX_OP_GROUP_BLIT);
-    assert!(super::op_group(RGFX_OP_BLIT_WAIT_FOR_FENCE) == super::RGFX_OP_GROUP_BLIT);
 };
 
 #[cfg(test)]

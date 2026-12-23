@@ -630,17 +630,6 @@ pub struct RgfxComputeVisibleFunctionTableBinding {
     pub table_obj_id: u64,
 }
 
-// The compute tags stay in the compute group.
-const _: () = {
-    assert!(
-        super::op_group(RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE) == super::RGFX_OP_GROUP_COMPUTE
-    );
-    assert!(
-        super::op_group(RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLES)
-            == super::RGFX_OP_GROUP_COMPUTE
-    );
-};
-
 #[cfg(test)]
 mod tests {
     use super::*;

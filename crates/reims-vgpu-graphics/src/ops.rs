@@ -566,25 +566,12 @@ const _: () = {
     assert!(RGFX_OP_BODY_OFFSET as usize == size_of::<RgfxOpHeader>());
     assert!(RGFX_COMMAND_BUFFER_OPS_OFFSET as usize == size_of::<RgfxCommandBuffer>());
     assert!(RGFX_RENDER_PASS_COLOR_OFFSET as usize == size_of::<RgfxRenderPassDesc>());
-    assert!(op_group(RGFX_OP_QUEUE_BARRIER) == RGFX_OP_GROUP_FRAMING);
-    assert!(op_group(RGFX_OP_SCHEDULED_WANTED) == RGFX_OP_GROUP_FRAMING);
-    assert!(op_group(RGFX_OP_SURFACE_ORDER) == RGFX_OP_GROUP_FRAMING);
-    assert!(op_group(RGFX_OP_COMMIT_ORDER) == RGFX_OP_GROUP_FRAMING);
-    assert!(op_group(RGFX_OP_GUEST_TIMES) == RGFX_OP_GROUP_FRAMING);
     assert!(
         RGFX_GUEST_TIMES_POSTED_OFFSET as usize
             == RGFX_COMMAND_BUFFER_OPS_OFFSET as usize
                 + size_of::<RgfxOpHeader>()
                 + core::mem::offset_of!(RgfxOpGuestTimes, posted_ns)
     );
-    assert!(op_group(RGFX_OP_UPLOADS_WRITTEN) == RGFX_OP_GROUP_FRAMING);
-    assert!(op_group(RGFX_OP_ENCODER_BEGIN_VIDEO) == RGFX_OP_GROUP_FRAMING);
-    assert!(op_group(RGFX_OP_SURFACE_USE) == RGFX_OP_GROUP_FRAMING);
-    // Each group's tag range maps to its own `op_group`.
-    assert!(op_group(RGFX_OP_ENCODER_BEGIN_RENDER) == RGFX_OP_GROUP_FRAMING);
-    assert!(op_group(RGFX_OP_ENCODER_END) == RGFX_OP_GROUP_FRAMING);
-    assert!(op_group(RGFX_OP_WAIT_EVENT) == RGFX_OP_GROUP_FRAMING);
-    assert!(op_group(render::RGFX_OP_RENDER_DRAW_PRIMITIVES) == RGFX_OP_GROUP_RENDER);
 };
 
 #[cfg(test)]

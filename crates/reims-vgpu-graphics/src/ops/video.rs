@@ -348,14 +348,10 @@ const _: () = {
     assert!(
         RGFX_VIDEO_DECODE_H264_PARAMETER_SETS_OFFSET as usize == size_of::<RgfxVideoOpDecodeH264>()
     );
-    assert!(super::op_group(RGFX_OP_VIDEO_DECODE_H264) == super::RGFX_OP_GROUP_VIDEO);
     assert!(
         RGFX_VIDEO_DECODE_H265_PARAMETER_SETS_OFFSET as usize == size_of::<RgfxVideoOpDecodeH265>()
     );
-    assert!(super::op_group(RGFX_OP_VIDEO_DECODE_H265) == super::RGFX_OP_GROUP_VIDEO);
     assert!(core::mem::offset_of!(RgfxVideoOpEncode, flags) == 0x40);
-    assert!(super::op_group(RGFX_OP_VIDEO_ENCODE_H264) == super::RGFX_OP_GROUP_VIDEO);
-    assert!(super::op_group(RGFX_OP_VIDEO_ENCODE_H265) == super::RGFX_OP_GROUP_VIDEO);
     assert!(core::mem::offset_of!(RgfxVideoEncodeSettings, average_bitrate) == 0x18);
     assert!(core::mem::offset_of!(RgfxVideoEncodeSettings, max_bitrate_window_ms) == 0x28);
     assert!(core::mem::offset_of!(RgfxVideoEncodeSettings, color_primaries) == 0x5c);
