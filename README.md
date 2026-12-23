@@ -311,7 +311,6 @@ reads them once per process, and an unset or unparsable value is the default.
 | `REIMS_VGPU_LOG=info` | the library's log lines to stderr, filtered by a level and `target=level` pairs (`warn,reims_vgpu_graphics=debug`); unset, nowhere. `reims-ctl set <vm> --log-level` sets it |
 | `REIMS_VGPU_WINDOW=0` | QEMU stays headless under `-display none` (QEMU reads it, not the library). `reims-ctl start <vm> --headless` starts a VM so for that start alone, and `reims-ctl view <vm>` shows its screen |
 | `REIMS_VGPU_WINDOW_BORDERLESS=1` | a borderless window that fills its screen |
-| `REIMS_VGPU_STRICT=1` | end the process when the host runs out of memory, instead of answering the guest the way Metal does then |
 
 Each window opens at its size of QEMU's `reims-graphics-pci` property `resolution=` (1920x1080 by
 default), which `reims-ctl`'s resolution setting sets: one size for every display, or one for each
