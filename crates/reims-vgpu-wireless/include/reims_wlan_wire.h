@@ -256,56 +256,8 @@ static inline int rwl_passed(uint32_t at, uint32_t now, uint32_t before)
 // The link went down: the guest turned its Wi-Fi off.
 #define RWL_DOWN_POWER 2
 
-// One ring, as the guest describes it.
-typedef struct RwlRing {
-  // The ring's address in the guest's memory: an [`RwlRingState`], then its slots
-  // ([`RwlSlot`]), in one run.
-  uint64_t address;
-  // How many slots it has.
-  uint32_t slots;
-  // The size of each slot's buffer.
-  uint32_t slot_size;
-} RwlRing;
-
-// What the guest starts the device with.
-typedef struct RwlConfig {
-  // [`RWL_VERSION`].
-  uint32_t version;
-  // [`RWL_RINGS`].
-  uint32_t rings;
-  // The rings, by `RWL_RING_*`.
-  RwlRing ring[RWL_RINGS];
-} RwlConfig;
-
-// A ring's indices, each side's in a 64-byte line of its own.
-typedef struct RwlRingState {
-  // The slots the producer filled.
-  uint32_t producer;
-  // The producer waits for room, for `consumer` to pass this.
-  uint32_t space_at;
-  // Not used.
-  uint32_t producer_pad[14];
-  // The slots the consumer is done with.
-  uint32_t consumer;
-  // The consumer waits for `producer` to pass this.
-  uint32_t wake_at;
-  // Not used.
-  uint32_t consumer_pad[14];
-} RwlRingState;
-
-// A slot of a ring.
-typedef struct RwlSlot {
-  // The buffer's address in the guest's memory, which the guest writes before it starts the
-  // device and the device reads once, at the start.
-  uint64_t address;
-  // How many bytes of the buffer the producer filled.
-  uint32_t length;
-  // 0.
-  uint32_t flags;
-} RwlSlot;
-
 // What every record starts with.
-typedef struct RwlHeader {
+typedef struct {
   // `RWL_REQUEST_*` or `RWL_EVENT_*`.
   uint32_t kind;
   // The record's length in bytes, this header and what follows its struct included.
@@ -316,8 +268,69 @@ typedef struct RwlHeader {
   uint32_t reserved;
 } RwlHeader;
 
+// [`RWL_REQUEST_ADDRESS`].
+typedef struct {
+  // The header.
+  RwlHeader header;
+  // The address.
+  uint8_t address[6];
+  // 0.
+  uint16_t reserved;
+} RwlAddress;
+
+// One ring, as the guest describes it.
+typedef struct {
+  // The ring's address in the guest's memory: an [`RwlRingState`], then its slots
+  // ([`RwlSlot`]), in one run.
+  uint64_t address;
+  // How many slots it has.
+  uint32_t slots;
+  // The size of each slot's buffer.
+  uint32_t slot_size;
+} RwlRing;
+
+// What the guest starts the device with.
+typedef struct {
+  // [`RWL_VERSION`].
+  uint32_t version;
+  // [`RWL_RINGS`].
+  uint32_t rings;
+  // The rings, by `RWL_RING_*`.
+  RwlRing ring[RWL_RINGS];
+} RwlConfig;
+
+// [`RWL_REQUEST_JOIN`]. The guest clears its slot once the device took it.
+typedef struct {
+  // The header.
+  RwlHeader header;
+  // The network's name, `ssid_length` bytes of it.
+  uint8_t ssid[RWL_SSID_MAX];
+  // The access point to join through, or zeros for any.
+  uint8_t bssid[6];
+  // The name's length, at least 1.
+  uint8_t ssid_length;
+  // `RWL_SECURITY_*`.
+  uint8_t security;
+  // `RWL_KEY_*`.
+  uint8_t key_kind;
+  // The key's length.
+  uint8_t key_length;
+  // 0.
+  uint16_t reserved;
+  // The key, `key_length` bytes of it.
+  uint8_t key[RWL_KEY_MAX];
+} RwlJoin;
+
+// [`RWL_EVENT_JOIN_FAILED`].
+typedef struct {
+  // The header.
+  RwlHeader header;
+  // `RWL_JOIN_FAILED_*`.
+  uint32_t reason;
+} RwlJoinFailed;
+
 // A network the host's radio hears.
-typedef struct RwlNetwork {
+typedef struct {
   // The network's name, `ssid_length` bytes of it.
   uint8_t ssid[RWL_SSID_MAX];
   // The access point's address.
@@ -347,7 +360,7 @@ typedef struct RwlNetwork {
 } RwlNetwork;
 
 // How the link does.
-typedef struct RwlQuality {
+typedef struct {
   // The rate of the last frames sent, in kbit/s.
   uint32_t transmit_kbps;
   // The rate of the last frames received, in kbit/s.
@@ -370,85 +383,9 @@ typedef struct RwlQuality {
   uint16_t reserved;
 } RwlQuality;
 
-// [`RWL_REQUEST_SCAN`].
-typedef struct RwlScan {
-  // The header.
-  RwlHeader header;
-  // The one name to look for, `ssid_length` bytes of it.
-  uint8_t ssid[RWL_SSID_MAX];
-  // The name's length, 0 to look for every network.
-  uint32_t ssid_length;
-} RwlScan;
-
-// [`RWL_REQUEST_JOIN`]. The guest clears its slot once the device took it.
-typedef struct RwlJoin {
-  // The header.
-  RwlHeader header;
-  // The network's name, `ssid_length` bytes of it.
-  uint8_t ssid[RWL_SSID_MAX];
-  // The access point to join through, or zeros for any.
-  uint8_t bssid[6];
-  // The name's length, at least 1.
-  uint8_t ssid_length;
-  // `RWL_SECURITY_*`.
-  uint8_t security;
-  // `RWL_KEY_*`.
-  uint8_t key_kind;
-  // The key's length.
-  uint8_t key_length;
-  // 0.
-  uint16_t reserved;
-  // The key, `key_length` bytes of it.
-  uint8_t key[RWL_KEY_MAX];
-} RwlJoin;
-
-// [`RWL_REQUEST_POWER`].
-typedef struct RwlPower {
-  // The header.
-  RwlHeader header;
-  // 1 on, 0 off.
-  uint32_t on;
-} RwlPower;
-
-// [`RWL_REQUEST_ADDRESS`].
-typedef struct RwlAddress {
-  // The header.
-  RwlHeader header;
-  // The address.
-  uint8_t address[6];
-  // 0.
-  uint16_t reserved;
-} RwlAddress;
-
-// [`RWL_EVENT_NETWORK`]; the information elements follow.
-typedef struct RwlNetworkEvent {
-  // The header.
-  RwlHeader header;
-  // The network.
-  RwlNetwork network;
-} RwlNetworkEvent;
-
-// [`RWL_EVENT_SCAN_DONE`].
-typedef struct RwlScanDone {
-  // The header.
-  RwlHeader header;
-  // `RWL_SCAN_*`.
-  uint32_t status;
-  // How many networks the scan's events named.
-  uint32_t count;
-} RwlScanDone;
-
-// [`RWL_EVENT_JOIN_FAILED`].
-typedef struct RwlJoinFailed {
-  // The header.
-  RwlHeader header;
-  // `RWL_JOIN_FAILED_*`.
-  uint32_t reason;
-} RwlJoinFailed;
-
 // [`RWL_EVENT_LINK`]; the information elements follow. All but `up` and `reason` is 0 where the
 // link is down.
-typedef struct RwlLink {
+typedef struct {
   // The header.
   RwlHeader header;
   // 1 up, 0 down.
@@ -461,12 +398,75 @@ typedef struct RwlLink {
   RwlQuality quality;
 } RwlLink;
 
+// [`RWL_EVENT_NETWORK`]; the information elements follow.
+typedef struct {
+  // The header.
+  RwlHeader header;
+  // The network.
+  RwlNetwork network;
+} RwlNetworkEvent;
+
+// [`RWL_REQUEST_POWER`].
+typedef struct {
+  // The header.
+  RwlHeader header;
+  // 1 on, 0 off.
+  uint32_t on;
+} RwlPower;
+
 // [`RWL_EVENT_QUALITY`].
-typedef struct RwlQualityEvent {
+typedef struct {
   // The header.
   RwlHeader header;
   // How the link does.
   RwlQuality quality;
 } RwlQualityEvent;
+
+// A ring's indices, each side's in a 64-byte line of its own.
+typedef struct {
+  // The slots the producer filled.
+  uint32_t producer;
+  // The producer waits for room, for `consumer` to pass this.
+  uint32_t space_at;
+  // Not used.
+  uint32_t producer_pad[14];
+  // The slots the consumer is done with.
+  uint32_t consumer;
+  // The consumer waits for `producer` to pass this.
+  uint32_t wake_at;
+  // Not used.
+  uint32_t consumer_pad[14];
+} RwlRingState;
+
+// [`RWL_REQUEST_SCAN`].
+typedef struct {
+  // The header.
+  RwlHeader header;
+  // The one name to look for, `ssid_length` bytes of it.
+  uint8_t ssid[RWL_SSID_MAX];
+  // The name's length, 0 to look for every network.
+  uint32_t ssid_length;
+} RwlScan;
+
+// [`RWL_EVENT_SCAN_DONE`].
+typedef struct {
+  // The header.
+  RwlHeader header;
+  // `RWL_SCAN_*`.
+  uint32_t status;
+  // How many networks the scan's events named.
+  uint32_t count;
+} RwlScanDone;
+
+// A slot of a ring.
+typedef struct {
+  // The buffer's address in the guest's memory, which the guest writes before it starts the
+  // device and the device reads once, at the start.
+  uint64_t address;
+  // How many bytes of the buffer the producer filled.
+  uint32_t length;
+  // 0.
+  uint32_t flags;
+} RwlSlot;
 
 #endif  /* REIMS_WLAN_WIRE_H */
