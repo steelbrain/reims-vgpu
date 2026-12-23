@@ -120,8 +120,8 @@
 //! waiting, behind the library makes alone. On the rt platform the finish is the driver's create of
 //! the state's main pipelines (rt's `finish_pipeline`), so the reply waits for none; the store, and
 //! the command buffers that name the pipeline, still do. A finish that fails is the create's late
-//! failure (`decode::FINISH_FAILED`): counted, the first of the process logged at warn, no answer
-//! kept, and the pipeline stored as made, its draws and dispatches making what the finish left
+//! failure (`decode::FINISH_FAILED`): counted, the first of the process logged at warn, and
+//! the pipeline stored as made, its draws and dispatches making what the finish left
 //! again at their encode and, where that make fails too, failing as an encode the platform refuses;
 //! the VM goes on. So the guest meets that failure, if at all, in its command buffers, not as its
 //! create's error, where a Mac's synchronous creator answers it.

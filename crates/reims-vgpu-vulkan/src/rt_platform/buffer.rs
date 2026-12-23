@@ -7125,7 +7125,7 @@ mod tests {
         let second = at.wrapping_add(page);
         assert_eq!(read(second, 1024), [0x11; 1024], "the store dropped");
 
-        drop((encoder, commands, pass, texture, buffer));
+        drop((encoder, commands, texture, buffer));
         assert!(
             waits_for(|| freed.load(Ordering::Acquire)),
             "the deallocator ran"
@@ -9565,7 +9565,6 @@ mod tests {
 
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let on = OnFault::Return;
         let queue = device.new_command_queue().expect("a command queue");
         let c = over_a_copy(&device, false);
         assert!(!c.drops, "a copy whose GPU writes reach the pages");

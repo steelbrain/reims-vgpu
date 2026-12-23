@@ -630,7 +630,7 @@ mod tests {
         reading, release, surface_texture, surface_texture_as, surface_textures, surfaces_message,
         use_flagged, use_surfaces,
     };
-    use super::super::surface_pages::tests::{BLOCK, HOLD_AT, Rig, one_plane, rig};
+    use super::super::surface_pages::tests::{BLOCK, HOLD_AT, Rig, rig};
     use super::*;
     use crate::platform::ApiPlatform as _;
     use crate::platform::InPlaceRefused;

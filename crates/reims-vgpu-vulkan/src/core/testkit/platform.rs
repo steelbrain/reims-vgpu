@@ -271,7 +271,6 @@ impl Platform for FakePlatform {
 mod tests {
     use super::super::script::Step;
     use super::*;
-    use crate::core::platform::descriptor::TextureDescriptor;
     use crate::core::platform::device::GpuDevice;
     use crate::core::platform::rate_map::RateMapLayerDescriptor;
     use crate::core::platform::values::{RateMapDesc, TextureDesc};

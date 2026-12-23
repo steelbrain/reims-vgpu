@@ -107,6 +107,7 @@ mod takes;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ptr::NonNull;
 use std::sync::Arc;
+#[cfg(test)]
 use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
 use std::time::Duration;

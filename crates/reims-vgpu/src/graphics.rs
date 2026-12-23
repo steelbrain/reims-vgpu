@@ -5169,7 +5169,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 if let Some(why) = compiled.refusal() {
                     return Err(why.to_owned().into());
                 }
-                let _ = compiled.finish(0);
+                compiled.finish(0);
                 decoder.finish_pipeline_if(compiled, Some(seen_from), || true);
                 Ok(())
             }

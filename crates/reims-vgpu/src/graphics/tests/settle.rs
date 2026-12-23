@@ -238,12 +238,11 @@ fn an_icb_write_setting_a_pipeline_whose_finish_is_slow_waits_for_it() {
 }
 
 /// A finish that fails is the create's late failure: the create stays answered made, the
-/// failure is counted each time ([`FINISH_FAILED`]) and its first line logged at warn, the kept
-/// answer of its key is dropped and none kept, and the pipeline is stored as made, its dispatches
-/// sent to the platform, where the late failure meets them, and its buffer completing; the VM
-/// goes on, a later create made and finished
+/// failure is counted each time ([`FINISH_FAILED`]) and its first line logged at warn, and the
+/// pipeline is stored as made, its dispatches sent to the platform, where the late failure meets
+/// them, and its buffer completing; the VM goes on, a later create made and finished
 #[test]
-fn a_failed_finish_is_counted_keeps_no_answer_and_stores_the_pipeline_made() {
+fn a_failed_finish_is_counted_and_stores_the_pipeline_made() {
     use reims_vgpu_vulkan::core::logging;
 
     let lines = Arc::new(Mutex::new(Vec::new()));
@@ -260,10 +259,9 @@ fn a_failed_finish_is_counted_keeps_no_answer_and_stores_the_pipeline_made() {
     let made = keyed_library_create(library, &bytes, Some(key));
     assert_eq!(answered(&device, &mut guest, made), RGFX_STATUS_OK);
 
-    // A keyed create whose make finished: its answer is kept.
+    // A keyed create whose make finished.
     guest.send(&device, keyed_create(obj(CONTEXT, 11), library));
     expect_reflection_prefix(&mut guest, obj(CONTEXT, 11));
-    assert_eq!(device.control.answers.len(), 1);
 
     // An equal keyed create, and an unkeyed one, whose finishes fail.
     let failure = NsErrorText {
@@ -274,11 +272,6 @@ fn a_failed_finish_is_counted_keeps_no_answer_and_stores_the_pipeline_made() {
     world.script.push_n(FINISH, 2, Step::Error(failure));
     guest.send(&device, keyed_create(obj(CONTEXT, 12), library));
     expect_reflection_prefix(&mut guest, obj(CONTEXT, 12));
-    assert_eq!(
-        device.control.answers.len(),
-        0,
-        "a create whose finish failed kept its key's answer"
-    );
     guest.send(
         &device,
         compute_pipeline_create(obj(CONTEXT, 13), obj(CONTEXT, 10)),
