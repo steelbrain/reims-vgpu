@@ -469,13 +469,6 @@ pub trait CommandBuffer<P: Platform>: Handle {
     /// for itself, which its work relies on, was refused by the platform (`reims-vgpu`'s surface
     /// caches, "Refused copies"). Nothing by default.
     fn fail_internal(&self) {}
-    /// The platform's own, no Metal call: before any encoder, the caller's word that no
-    /// compute encoder of the buffer, nor of the parts cut from it ([`Self::split`],
-    /// [`Self::part`]), is sent a command predication record (`encodeStartIf:...`,
-    /// `encodeStartElse`, `encodeStartWhile:...`, `encodeStartDoWhile`, or an End of one), so the
-    /// platform keeps nothing for one. A record sent after it dies. Nothing by default: the
-    /// platform then keeps what a record would need, as before.
-    fn holds_no_predication(&self) {}
     /// The platform's own, no Metal call: before any encoder, the caller's word that the buffer
     /// is of the process whose escaped copies are `escapes`: each commit of it, and of each part
     /// cut from it ([`Self::split`], [`Self::part`]), brings up to date each copy `escapes`

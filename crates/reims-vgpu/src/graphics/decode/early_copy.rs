@@ -196,7 +196,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         let Some(cb) = queue.command_buffer(on)? else {
             return Ok(false);
         };
-        cb.holds_no_predication();
         cb.names_work(names);
         let Some(encoder) = cb.compute_encoder(on)? else {
             return Ok(false);

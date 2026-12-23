@@ -1405,9 +1405,8 @@ struct Take {
     /// The stream holds a compute encoder, whose dispatches its pre-pass reads
     /// ([`super::prepass`]).
     computes: bool,
-    /// The stream holds a record of command predication (an `ENCODE_START_*` op), the only ones
-    /// the walk sends: where it holds none, its command buffer is told so before any encoder
-    /// (`CommandBuffer::holds_no_predication`), and keeps nothing for one.
+    /// The stream holds a record of command predication (an `ENCODE_START_*` op), and so is
+    /// dealt to no second thread ([`Self::may_deal`]).
     predicates: bool,
     /// The luma and chroma textures of each of its decodes, in stream order.
     decodes: Vec<(u64, u64)>,
@@ -2404,11 +2403,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         let Some(cb) = queue.command_buffer(ON)? else {
             return Ok(Err(DecodeError::Refused));
         };
-        // Its walk sends no record of command predication where its stream holds none, before
-        // any encoder of it or of a part cut from it ([`Take::predicates`]).
-        if !take.predicates {
-            cb.holds_no_predication();
-        }
         // Its commits, and its parts', bring up to date its process's escaped copies, which its
         // work may reach through memory with no use naming them ([`super::escape`]).
         if let Some(escapes) = self.escapes(context_of(m.queue_obj_id)) {
@@ -17550,8 +17544,7 @@ mod tests {
     }
 
     /// A stream holds a record of command predication where it holds an `ENCODE_START_*` op, and
-    /// only then ([`Take::predicates`]): its command buffer is told before its walk that it holds
-    /// none otherwise (`CommandBuffer::holds_no_predication`).
+    /// only then ([`Take::predicates`]).
     #[test]
     fn a_stream_predicates_only_where_it_holds_a_start_record() {
         use reims_vgpu_graphics::ops::compute::RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS;
