@@ -553,11 +553,17 @@ mod tests {
         );
         let program = patient.program();
         DIALOGS.lock().opened(12);
-        let opener = std::thread::spawn(move || {
-            let asked = std::thread::spawn(move || zenity(program.as_os_str(), 12));
-            shown_end(12);
-            asked
-        });
+        let opener = std::thread::Builder::new()
+            .name("zenity-opener".into())
+            .spawn(move || {
+                let asked = std::thread::Builder::new()
+                    .name("zenity-asks".into())
+                    .spawn(move || zenity(program.as_os_str(), 12))
+                    .unwrap();
+                shown_end(12);
+                asked
+            })
+            .unwrap();
         let asked = opener.join().unwrap();
         std::thread::sleep(Duration::from_millis(200));
         assert!(!asked.is_finished(), "the question stays");
