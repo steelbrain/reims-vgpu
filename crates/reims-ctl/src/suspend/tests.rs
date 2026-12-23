@@ -95,7 +95,14 @@ fn file_of(args: &Value) -> PathBuf {
 
 /// Suspends the VM of `env` on a QEMU that writes `state` and answers `status` for it.
 fn suspended(env: &Env, tag: &str, status: Value) -> (Vm, Fake, Result<()>) {
+    suspended_with(env, tag, status, &[])
+}
+
+/// [`suspended`], its QEMU's command ending in `more`.
+fn suspended_with(env: &Env, tag: &str, status: Value, more: &[String]) -> (Vm, Fake, Result<()>) {
     let vm = vm(env);
+    let mut record = record(&vm);
+    record.args.extend(more.iter().cloned());
     let fake = Fake::new(tag, move |command, args| match command {
         "migrate" => {
             let file = file_of(args);
@@ -115,7 +122,7 @@ fn suspended(env: &Env, tag: &str, status: Value) -> (Vm, Fake, Result<()>) {
     let saved = save(
         &mut fake.connect(),
         &vm,
-        record(&vm),
+        record,
         &mut |_| {},
         &AtomicBool::new(false),
         &|| false,
@@ -667,6 +674,40 @@ fn a_state_that_no_longer_fits_its_files_is_refused() {
     assert!(discard(&vm).unwrap());
     assert!(!saved(&vm));
     assert!(!discard(&vm).unwrap(), "nothing left to discard");
+}
+
+/// A disk the VM's extra arguments give it is watched as its own are: a state is refused once it
+/// changed. One its QEMU only reads may change
+#[cfg(unix)]
+#[test]
+fn a_state_whose_extra_disk_changed_is_refused() {
+    let env = Env::new("suspend-extra");
+    let [work, reads] = ["my, work.qcow2", "reads.img"].map(|f| env.root.join(f));
+    std::fs::write(&work, "work").unwrap();
+    std::fs::write(&reads, "reads").unwrap();
+    let escaped = work.to_string_lossy().replace(',', ",,");
+    let more = [
+        "-drive".to_string(),
+        format!("if=none,id=work,file={escaped},format=qcow2"),
+        "-drive".to_string(),
+        format!("file={},if=none,id=reads,readonly=on", reads.display()),
+    ];
+    let done = json!({ "status": "completed" });
+    let (vm, _, answer) = suspended_with(&env, "sus-extra", done, &more);
+    answer.unwrap();
+    let files = files_in(&vm.dir).unwrap();
+    assert!(
+        files.contains(&work) && !files.contains(&reads),
+        "{files:?}"
+    );
+    std::fs::write(&reads, "another's writes").unwrap();
+    assert!(open(&vm).is_ok());
+    std::fs::write(&work, "another VM's writes").unwrap();
+    let e = format!("{:#}", open(&vm).err().unwrap());
+    assert!(
+        e.contains("my, work.qcow2 changed since t was suspended"),
+        "{e}"
+    );
 }
 
 /// While a VM is suspended, its settings can't be saved, its snapshots wait and no script of

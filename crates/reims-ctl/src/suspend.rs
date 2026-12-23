@@ -848,7 +848,7 @@ fn save_stopped(
     }
     record.names_what_is_there()?;
     // QEMU has written the disks' last blocks and let go of them: nothing changes them now.
-    record.files = (vm.files().iter())
+    record.files = (files_of(vm, &record.args).iter())
         .map(|f| Stamp::of(f))
         .collect::<Result<_>>()?;
     // Windows writes a file out only through a handle that may write it, and renames no
@@ -893,18 +893,44 @@ fn runs_on(kept: &Path, exe: &Path, args: &[String]) -> bool {
     exe.starts_with(kept) || files_named(args).iter().any(|f| f.starts_with(kept))
 }
 
+/// The files whose change a VM suspended on `args` does not come back from: its own
+/// ([`Vm::files`]) and each other disk that `args` have QEMU write, as one of its extra arguments
+/// names, whose file system its guest holds in memory too. One it only reads is left out, and so
+/// is a device of the host's, whose file tells no change.
+fn files_of(vm: &Vm, args: &[String]) -> Vec<PathBuf> {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let on = |a: &str, key: &str| option_value(a, key).is_some_and(|(_, v)| v == "on");
+    let mut files = vm.files();
+    for a in args {
+        if on(a, "readonly") || on(a, "read-only") {
+            continue;
+        }
+        let named = ["file", "filename"]
+            .iter()
+            .filter_map(|key| file_named(a, key));
+        for f in named.filter(|f| f.is_file()) {
+            if !files.iter().any(|have| real(have) == real(&f)) {
+                files.push(f);
+            }
+        }
+    }
+    files
+}
+
 /// The files that `args` have QEMU open: its disks, its firmware and its devices' option ROMs.
 fn files_named(args: &[String]) -> Vec<PathBuf> {
-    let file = |a: &String, key: &str| {
-        let (_, value) = option_value(a, key)?;
-        value
-            .starts_with('/')
-            .then(|| PathBuf::from(value.replace(",,", ",")))
-    };
     (args.iter())
-        .flat_map(|a| ["file", "filename", "romfile"].map(|key| file(a, key)))
+        .flat_map(|a| ["file", "filename", "romfile"].map(|key| file_named(a, key)))
         .flatten()
         .collect()
+}
+
+/// The file option `key` of `arg`, a QEMU option's, names by its whole path.
+fn file_named(arg: &str, key: &str) -> Option<PathBuf> {
+    let (_, value) = option_value(arg, key)?;
+    value
+        .starts_with('/')
+        .then(|| PathBuf::from(value.replace(",,", ",")))
 }
 
 /// Keeps the QEMU at `exe`, whose command has `args`, in [`QEMU`] of the VM's directory `dir`,
