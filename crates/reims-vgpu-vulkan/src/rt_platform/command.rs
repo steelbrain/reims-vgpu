@@ -1729,7 +1729,8 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
 
     /// rt's render encoder of `pass`: nil where Metal refuses the pass (an action Metal has none
     /// of) or rt refuses it (another encoder open, the command buffer committed, an attachment rt
-    /// renders into none of), counted, and told the command buffer ([`Kept::refused`]).
+    /// renders into none of), counted, and told the command buffer ([`Kept::refused`]). A pass rt
+    /// refuses for its sample positions alone is rt's without them, counted (`super::descriptor`).
     fn render_encoder(
         &self,
         on: OnFault,
@@ -1742,12 +1743,19 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
             || -> RaiseResult<Option<<RtPlatform as Platform>::RenderEncoder>> {
                 let _ = on;
                 let sel = "renderCommandEncoderWithDescriptor:";
-                pass.count_sample_positions();
-                let rt_pass = match pass.rt_pass() {
+                let mut rt_pass = match pass.rt_pass() {
                     Ok(rt_pass) => rt_pass,
                     Err(why) => return Ok(refused_metal(sel, &why)),
                 };
-                Ok(match self.rt.render_command_encoder(&rt_pass) {
+                let mut encoder = self.rt.render_command_encoder(&rt_pass);
+                if let Err(error) = &encoder
+                    && super::descriptor::refuses_sample_positions(error)
+                {
+                    pass.count_sample_positions();
+                    rt_pass.sample_positions = Vec::new();
+                    encoder = self.rt.render_command_encoder(&rt_pass);
+                }
+                Ok(match encoder {
                     Ok(encoder) => {
                         super::precision::noted(sel, rt_pass.precision_notes());
                         let (mark, kept) = (self.opened(), self.kept.clone());

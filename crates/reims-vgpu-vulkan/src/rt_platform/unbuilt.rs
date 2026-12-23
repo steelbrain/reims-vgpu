@@ -92,9 +92,9 @@ pub enum Unbuilt {
     /// stencil (`MTLBlitOption`: PVRTC rows, or more than one option), which rt has no form of. It
     /// encodes nothing.
     Blit,
-    /// A render pass's sample positions, which rt's pass has no field of, where they are other than
-    /// Metal's default positions of their count (`super::descriptor`): the pass renders without
-    /// them.
+    /// A render pass's sample positions, other than the default ones, where rt takes none of them:
+    /// in a pass with a depth attachment, on a device that has no programmable ones, or more of
+    /// them than the pass has samples (`super::descriptor`). The pass renders at the default ones.
     RenderPass,
     /// Rasterization rate maps, their descriptors and layers: rt has none. A layer's creation
     /// answers nil, and a descriptor keeps no layer.
@@ -137,7 +137,7 @@ impl Unbuilt {
             Unbuilt::Heap => "a sparse heap",
             Unbuilt::RenderCommand => "a tile dispatch or a private setting",
             Unbuilt::Blit => "a copy with blit options",
-            Unbuilt::RenderPass => "a render pass with sample positions of its own",
+            Unbuilt::RenderPass => "a render pass at these sample positions",
             Unbuilt::RateMap => "a rasterization rate map",
             Unbuilt::Icb => "an indirect command's barrier or stride, or a buffer's index",
             Unbuilt::DynamicLibrary => "a dynamic library",

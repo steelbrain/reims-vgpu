@@ -1640,7 +1640,8 @@ mod tests {
         Buffer as _, Heap as _, Library as _, RenderPipeline as _, Texture as _,
     };
     use crate::core::platform::types::{
-        ClearColor, CommandBufferStatus, MtlSize, NsRange, VertexAmplificationViewMapping,
+        ClearColor, CommandBufferStatus, MtlSamplePosition, MtlSize, NsRange,
+        VertexAmplificationViewMapping,
     };
     use crate::core::platform::values::IcbDesc;
     use crate::core::platform::values::{
@@ -4578,6 +4579,129 @@ mod tests {
         });
         let refused = made().render_encoder(on, &pass(resolve, Some(&larger)));
         assert!(matches!(refused, Ok(None)), "another size");
+    }
+
+    /// A pass renders at the sample positions its descriptor sets: of four samples, a triangle whose
+    /// left edge runs down the middle of the target's column 1 covers in that column no sample of
+    /// four in the pixel's left half, each of four in its right half, and some of the default
+    /// ones, which the pixel's resolved colour tells. Counted nowhere. With a depth attachment, and
+    /// on a device that has no programmable positions, the pass renders at the default ones,
+    /// counted.
+    #[test]
+    fn a_pass_renders_at_its_sample_positions_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let texture = |desc: TextureDesc| {
+            let made = device.new_texture(on, &platform.texture_descriptor(&desc));
+            made.expect("never a raise").expect("a texture")
+        };
+        // `MTLTextureType2DMultisample` of 4 samples, render target usage and Private storage.
+        let samples = |pixel_format| {
+            texture(TextureDesc {
+                pixel_format,
+                texture_type: 4,
+                sample_count: 4,
+                width: 4,
+                height: 4,
+                usage: 4,
+                resource_options: Some(0x20),
+                ..TextureDesc::default()
+            })
+        };
+        // `MTLPixelFormatDepth32Float`.
+        const DEPTH: u64 = 252;
+        let (color, depth) = (samples(70), samples(DEPTH));
+        let resolved = texture(TextureDesc {
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        });
+        let fragment = function(&device, COLOR, "render_color");
+        let state = |depth_pixel_format| {
+            vdesc_state_with(&device, &fragment, 12, |desc| {
+                desc.raster_sample_count = 4;
+                desc.depth_pixel_format = depth_pixel_format;
+            })
+        };
+        let (plain, with_depth) = (state(0), state(DEPTH));
+        // Opaque green right of x = -0.25, a pixel and a half of the target's four.
+        let mut edge = Vec::new();
+        for (x, y) in [(-0.25f32, -9.0f32), (20.0, 0.0), (-0.25, 9.0)] {
+            edge.extend_from_slice(&x.to_le_bytes());
+            edge.extend_from_slice(&y.to_le_bytes());
+            edge.extend_from_slice(&[0, 255, 0, 255]);
+        }
+        let edge = shared(&device, &edge);
+        // The resolved row of a pass cleared to opaque red, every row alike.
+        let drawn = |positions: &[MtlSamplePosition], depth: Option<&RtObj<RtTexture>>| {
+            let pass = RenderPassDesc {
+                sample_positions: positions.to_vec(),
+                depth: depth.map(AttachmentDesc::depth),
+                ..RenderPassDesc::of_color(AttachmentDesc {
+                    load_action: 2,
+                    store_action: 2,
+                    clear: ClearColor {
+                        red: 1.0,
+                        alpha: 1.0,
+                        ..ClearColor::default()
+                    },
+                    resolve: Some(ResolveDesc {
+                        texture: &resolved,
+                        level: 0,
+                        slice: 0,
+                        depth_plane: 0,
+                    }),
+                    ..AttachmentDesc::color(&color)
+                })
+            };
+            let made = queue.command_buffer(on).expect("never a raise");
+            let made = made.expect("a command buffer");
+            let cmds = vec![
+                RenderCmd::SetRenderPipelineState {
+                    pipeline_state: Some(depth.map_or(&plain, |_| &with_depth)),
+                },
+                RenderCmd::SetVertexBuffer {
+                    buffer: Some(&edge),
+                    offset: 0,
+                    index: 0,
+                },
+                RenderCmd::primitives(TRIANGLE, 0, 3),
+            ];
+            assert_eq!(run(&made, &pass, cmds), CommandBufferStatus::COMPLETED);
+            let mut texels = [0u8; 64];
+            resolved.read_pixels(&mut texels, 16);
+            let row: [u8; 16] = std::array::from_fn(|i| texels[i]);
+            assert!(texels.chunks(16).all(|r| r == row), "{texels:?}");
+            let texels: [[u8; 4]; 4] =
+                std::array::from_fn(|x| std::array::from_fn(|c| row[x * 4 + c]));
+            texels
+        };
+        let four = |x: f32| [0.0625, 0.3125, 0.5625, 0.8125].map(|y| MtlSamplePosition { x, y });
+        let (left, right) = (four(0.1875), four(0.8125));
+        let (red, green) = ([255, 0, 0, 255], [0, 255, 0, 255]);
+        let row = |edge| [red, edge, green, green];
+
+        let default = drawn(&[], None);
+        let some = default[1];
+        assert_eq!(default, row(some));
+        assert!(some != red && some != green, "{some:?}");
+        let before = refusals();
+        if device.facts().programmable_sample_positions {
+            assert_eq!(drawn(&left, None), row(red));
+            assert_eq!(drawn(&right, None), row(green));
+            assert_eq!(drawn(&[], None), default);
+            assert_eq!(refusals(), before, "nothing refused");
+        } else {
+            assert_eq!(drawn(&left, None), default);
+            assert_eq!(refusals(), before + 1);
+        }
+        let (before, passes) = (refusals(), counted(Unbuilt::RenderPass.code()));
+        assert_eq!(drawn(&right, Some(&depth)), default);
+        assert_eq!(counted(Unbuilt::RenderPass.code()), passes + 1);
+        assert_eq!(refusals(), before + 1);
     }
 
     /// A cut stores and loads each sample of a pass's attachments, and the texels of a packed depth

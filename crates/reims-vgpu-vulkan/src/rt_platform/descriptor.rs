@@ -25,13 +25,16 @@
 //!     plane goes to no rt attachment: rt's depth and stencil attachments take no plane, and a 3D
 //!     texture as one is rt's gap.
 //!   - **Read nowhere, changing nothing rt renders**: store action options (rt builds none).
-//!   - **Unbuilt** ([`Unbuilt::RenderPass`]), counted, the pass rendering without them: sample
-//!     positions. rt's pass renders its samples at Vulkan's standard locations, which are Metal's
-//!     default positions of 1, 2 and 4 samples ([`METAL_DEFAULT_SAMPLE_POSITIONS`]), so positions
-//!     equal to Metal's defaults of their count render as Metal's do and count nothing; ones that
-//!     differ, and any of another count, whose defaults are not measured, are counted, the
-//!     process's first line of the piece naming their count and each position
-//!     ([`SamplePositions`]). No rasterization rate map is ever made to give a pass.
+//!   - **Sample positions** are rt's, which takes each coordinate to Metal's sixteenth of a pixel
+//!     and renders a set that comes to the defaults as none (rt's docs). A draw into a pass of
+//!     other positions whose fragment function interpolates at a sample is rt's gap
+//!     (`Draw-SamplePositions`), nothing drawn. **Unbuilt** ([`Unbuilt::RenderPass`]): other
+//!     positions in a pass with a depth attachment, which rt refuses, as it refuses those the
+//!     device has none of and more of them than the pass's samples
+//!     ([`refuses_sample_positions`]). The pass then renders at the default positions, counted,
+//!     the process's first line of the piece naming the positions' count and each of them
+//!     ([`SamplePositions`]).
+//!   - No rasterization rate map is ever made to give a pass.
 //! - **The rate map descriptor** is unbuilt ([`Unbuilt::RateMap`]): rt has no rate maps.
 
 use crate::core::platform::Platform;
@@ -283,6 +286,9 @@ impl RenderPassDesc<'_, RtPlatform> {
         out.render_target_height = self.render_target_height;
         out.render_target_array_length = self.render_target_array_length;
         out.default_raster_sample_count = self.default_raster_sample_count;
+        out.sample_positions = (self.sample_positions.iter())
+            .map(|p| rt::SamplePosition::new(p.x, p.y))
+            .collect();
         out.visibility_result_buffer = self.visibility_result_buffer.map(|b| b.rt().clone());
         out.visibility_result_type = match self.visibility_result_type {
             0 => rt::VisibilityResultType::Reset,
@@ -292,18 +298,12 @@ impl RenderPassDesc<'_, RtPlatform> {
         Ok(out)
     }
 
-    /// Counts the pass's sample positions ([`Unbuilt::RenderPass`]) where they differ from Metal's
-    /// default positions of their count ([`metal_default_sample_positions`]), and at a count whose
-    /// defaults are not measured: rt's pass keeps none, and renders its samples at Vulkan's
-    /// standard locations, which rt requires of the device: Metal's default positions of 1, 2 and
-    /// 4 samples. The process's first line of the piece names their count and each position
-    /// ([`SamplePositions`]).
+    /// Counts the pass's sample positions ([`Unbuilt::RenderPass`]), which rt refused
+    /// ([`refuses_sample_positions`]), so that the pass renders at the default ones. The process's
+    /// first line of the piece names their count and each position ([`SamplePositions`]).
     pub fn count_sample_positions(&self) {
-        let positions = &self.sample_positions[..];
-        if !positions.is_empty() && !metal_default_sample_positions(positions) {
-            let set = SamplePositions(positions);
-            refuse_with(Unbuilt::RenderPass, "setSamplePositions:count:", &set);
-        }
+        let set = SamplePositions(&self.sample_positions);
+        refuse_with(Unbuilt::RenderPass, "setSamplePositions:count:", &set);
     }
 
     /// The pass's targets, each attachment of a texture: for what a command buffer notes of them
@@ -424,28 +424,18 @@ fn texel_bytes(format: rt::PixelFormat) -> u64 {
 /// object of a pass, and a recording's calls name theirs by one.
 pub struct RecordedPassDescriptor;
 
-/// Metal's default sample positions of 1, 2 and 4 samples, as `getDefaultSamplePositions:count:`
-/// answers them (measured on the M3 Max, macOS 27: `guest/bundle/tools/samplepos_probe.m`, which
-/// compares the device's answers with these): Vulkan's standard locations of those counts, at
-/// which rt's pass renders. No other count's defaults are measured.
-const METAL_DEFAULT_SAMPLE_POSITIONS: [&[MtlSamplePosition]; 3] = [
-    &[MtlSamplePosition { x: 0.5, y: 0.5 }],
-    &[
-        MtlSamplePosition { x: 0.75, y: 0.75 },
-        MtlSamplePosition { x: 0.25, y: 0.25 },
-    ],
-    &[
-        MtlSamplePosition { x: 0.375, y: 0.125 },
-        MtlSamplePosition { x: 0.875, y: 0.375 },
-        MtlSamplePosition { x: 0.125, y: 0.625 },
-        MtlSamplePosition { x: 0.625, y: 0.875 },
-    ],
-];
-
-/// Whether `positions` are Metal's default positions of their count, each `f32` equal
-/// ([`METAL_DEFAULT_SAMPLE_POSITIONS`]): never at a count whose defaults are not measured.
-fn metal_default_sample_positions(positions: &[MtlSamplePosition]) -> bool {
-    METAL_DEFAULT_SAMPLE_POSITIONS.contains(&positions)
+/// Whether rt refused a pass for its sample positions alone: rt builds no pass that sets other
+/// than the default ones and has a depth attachment (`Gap::RenderPass` of `SamplePositions`), and
+/// takes none on a device that has no programmable ones, nor more of them than the pass has
+/// samples (`Refusal::SamplePositions`). Without them the pass is rt's, or refused for another
+/// cause.
+pub fn refuses_sample_positions(error: &rt::Error) -> bool {
+    matches!(
+        error,
+        rt::Error::Unsupported(rt::Gap::RenderPass {
+            kind: rt::RenderPassKind::SamplePositions
+        }) | rt::Error::Refused(rt::Refusal::SamplePositions { .. })
+    )
 }
 
 /// A set of sample positions as the line of a refusal names them: their count, then each
@@ -647,7 +637,6 @@ impl std::fmt::Display for PassDetail {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::answer::counted;
 
     /// A refused pass's detail names each attachment's format, type, size, sample count, usage,
     /// storage mode, how its texture was made, level, slice, load and store actions, its resolve
@@ -1043,39 +1032,40 @@ mod tests {
         MtlSamplePosition { x, y }
     }
 
-    /// Metal's default positions of 1, 2 and 4 samples (measured on the M3 Max, macOS 27,
-    /// `guest/bundle/tools/samplepos_probe.m`) are what rt's pass renders at, so a set of them
-    /// counts nothing; a set that differs from its count's defaults by one position counts, as
-    /// does a set of their positions in another order, and a set of 8, whose defaults are not
-    /// measured.
+    /// rt's pass has each sample position the guest's set, as the `f32`s it is, and none where the
+    /// guest's set none.
     #[test]
-    fn sample_positions_count_only_where_they_differ_from_metal_s_defaults() {
-        let code = Unbuilt::RenderPass.code();
-        let before = counted(code);
-        let one = [at(0.5, 0.5)];
-        let two = [at(0.75, 0.75), at(0.25, 0.25)];
-        let four = [
-            at(0.375, 0.125),
-            at(0.875, 0.375),
-            at(0.125, 0.625),
-            at(0.625, 0.875),
-        ];
-        for defaults in [&one[..], &two, &four] {
-            count(defaults);
-        }
-        count(&[]);
-        assert_eq!(counted(code), before);
+    fn a_pass_s_sample_positions_are_rt_s() {
+        let set = [at(0.125, 0.625), at(0.97, 0.5)];
+        let pass: RenderPassDesc<'_, RtPlatform> = RenderPassDesc {
+            sample_positions: set.to_vec(),
+            ..RenderPassDesc::default()
+        };
+        let taken = pass.rt_pass().expect("rt's descriptor").sample_positions;
+        assert_eq!(taken, set.map(|p| rt::SamplePosition::new(p.x, p.y)));
+        let plain: RenderPassDesc<'_, RtPlatform> = RenderPassDesc::default();
+        let taken = plain.rt_pass().expect("rt's descriptor").sample_positions;
+        assert!(taken.is_empty());
+    }
 
-        let mut moved = four;
-        moved[3] = at(0.625, 0.75);
-        count(&moved);
-        assert_eq!(counted(code), before + 1);
-        let swapped = [two[1], two[0]];
-        count(&swapped);
-        assert_eq!(counted(code), before + 2);
-        let eight = [at(0.5, 0.5); 8];
-        count(&eight);
-        assert_eq!(counted(code), before + 3);
+    /// rt's refusals of a pass for its sample positions are told from its other ones.
+    #[test]
+    fn a_refusal_of_sample_positions_is_told_from_the_others() {
+        let gap = |kind| rt::Error::Unsupported(rt::Gap::RenderPass { kind });
+        assert!(refuses_sample_positions(&gap(
+            rt::RenderPassKind::SamplePositions
+        )));
+        assert!(refuses_sample_positions(&rt::Error::Refused(
+            rt::Refusal::SamplePositions {
+                kind: rt::SamplePositionsKind::Unsupported,
+                count: 4,
+                samples: 4,
+            }
+        )));
+        assert!(!refuses_sample_positions(&gap(
+            rt::RenderPassKind::ClearDepth
+        )));
+        assert!(!refuses_sample_positions(&rt::Error::Quiesced));
     }
 
     /// A set's line names its count and each position as the `f32` it is, so sets one ulp apart
@@ -1094,25 +1084,23 @@ mod tests {
         assert_eq!(past_half, "sample positions, count 1: (0.50000006, 0.5)");
     }
 
-    /// The process's first count of a render pass's unbuilt piece, from a set of sample positions
-    /// that differs from Metal's defaults, writes the piece's line naming the set's count and each
-    /// position; a set of Metal's defaults before it writes none, and a set after it none (in a
-    /// child, whose stderr is its own).
+    /// The process's first count of a pass whose sample positions rt refused writes the piece's line
+    /// naming the set's count and each position, and a set after it none (in a child, whose stderr
+    /// is its own).
     #[test]
-    fn the_first_differing_sample_positions_name_their_count_and_positions() {
+    fn the_first_refused_sample_positions_name_their_count_and_positions() {
         use crate::core::testkit::child::said_by_a_child;
         let out = said_by_a_child(
             module_path!(),
-            "the_first_differing_sample_positions_name_their_count_and_positions",
+            "the_first_refused_sample_positions_name_their_count_and_positions",
             || {
-                let defaults = [at(0.75, 0.75), at(0.25, 0.25)];
                 let left = [
                     at(0.125, 0.125),
                     at(0.375, 0.375),
                     at(0.125, 0.625),
                     at(0.375, 0.875),
                 ];
-                for set in [&defaults[..], &left, &[at(0.5, 0.25); 8]] {
+                for set in [&left[..], &[at(0.5, 0.25); 8]] {
                     count(set);
                 }
             },
@@ -1122,11 +1110,10 @@ mod tests {
             .filter(|l| l.contains("rt-unbuilt-render-pass"))
             .collect();
         // Each line starts with its time.
-        let said = "reims-vgpu: setSamplePositions:count:: a render pass with \
-                    sample positions of its own is not built on metal2vulkan-runtime; \
-                    refused (rt-unbuilt-render-pass), the first of its kind: sample \
-                    positions, count 4: (0.125, 0.125) (0.375, 0.375) (0.125, 0.625) \
-                    (0.375, 0.875)";
+        let said = "reims-vgpu: setSamplePositions:count:: a render pass at these \
+                    sample positions is not built on metal2vulkan-runtime; refused \
+                    (rt-unbuilt-render-pass), the first of its kind: sample positions, count 4: \
+                    (0.125, 0.125) (0.375, 0.375) (0.125, 0.625) (0.375, 0.875)";
         assert_eq!(lines.len(), 1, "{out}");
         assert!(lines.iter().all(|l| l.ends_with(said)), "{out}");
     }
