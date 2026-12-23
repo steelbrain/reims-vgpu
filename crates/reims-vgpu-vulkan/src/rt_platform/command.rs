@@ -4,7 +4,9 @@
 //! - **Handlers.** rt runs a command buffer's scheduled handlers on its submit thread before the
 //!   submission goes to the driver (after it, for one that presents a drawable), one held at
 //!   `Committed` for a shared event's value among them, once the submit thread stages it; and its
-//!   completed handlers on its completion thread, each kind in the order added. Core's
+//!   completed handlers on its completion thread, each kind in the order added. (That is the thread
+//!   that waits on the GPU, `m2v-complete`, or, for what the host makes due while it waits,
+//!   `m2v-host`: one at a time, so handlers and notifications follow one another as on one.) Core's
 //!   submission handlers run before its scheduled handlers, and its completion-seen handlers before
 //!   its completed handlers, whatever the order they were added in: so the command buffer holds
 //!   each kind until its commit, which hands rt one scheduled handler that runs the submission
@@ -416,7 +418,7 @@ fn counts(m: &rt::Metrics) -> Vec<u64> {
         m.barriers,
         m.passes,
     ];
-    let over = super::device::over_copy_counts(m).map(|(_, count)| count);
+    let over = (super::device::over_copy_counts(m).into_iter()).map(|(_, count)| count);
     let gauges = [
         g.textures,
         g.attachment_views,
@@ -2927,7 +2929,8 @@ mod tests {
     /// scheduled and completed handlers, which post onto the guest's queues and raise its
     /// interrupt, so each runs them with the wake slice (`crate::os::ask_wake_slice`), under the
     /// name rt gives it, which the slice's lines know it by. A rename of rt's threads, a handler
-    /// moved off them, or one run before the thread asked shows here.
+    /// moved off them, or one run before the thread asked shows here. Either thread that completes
+    /// may run the completed handler: `m2v-host` does where the other still waits on the GPU.
     #[cfg(target_os = "linux")]
     #[test]
     fn rt_s_submit_and_completion_threads_run_handlers_with_the_wake_slice_on_vulkan() {
@@ -2953,11 +2956,14 @@ mod tests {
         assert_eq!(made.wait_until_completed(on), Ok(()));
         let wake = crate::os::WAKE_SLICE_NS;
         let thread = |name: &str| Some(name.to_owned());
+        let ran = ran.lock();
+        let on_host = (ran.get(1)).is_some_and(|(_, name, _)| *name == thread("m2v-host"));
+        let completes = if on_host { "m2v-host" } else { "m2v-complete" };
         assert_eq!(
-            *ran.lock(),
+            *ran,
             [
                 ("scheduled", thread("m2v-submit"), wake),
-                ("completed", thread("m2v-complete"), wake),
+                ("completed", thread(completes), wake),
             ]
         );
     }

@@ -80,6 +80,8 @@ use std::time::Duration;
 
 use metal2vulkan_runtime as rt;
 
+use super::device::OVER_ROWS;
+
 /// The metrics a part read last, and the counts by code its copied pages' part read last, to tell
 /// what rose since.
 #[derive(Default)]
@@ -176,25 +178,13 @@ pub(crate) fn line(
             Duration::from_nanos(host_now.saturating_sub(at)).as_secs_f64()
         ),
     };
-    let causes = [
-        ("imported", rose!(over_copy_bytes_imported)),
-        ("host memory", rose!(over_copy_bytes_host_memory)),
-        ("dma-buf", rose!(over_copy_bytes_dma_buf)),
-        ("dma-bufs", rose!(over_copy_bytes_dma_bufs)),
-        ("dedicated", rose!(over_copy_bytes_dedicated)),
-        ("surface", rose!(over_copy_bytes_surface)),
-        ("spilled", rose!(over_copy_bytes_spilled)),
-        ("linear", rose!(over_copy_bytes_linear)),
-        ("linear features", rose!(over_copy_bytes_linear_features)),
-        ("pitch", rose!(over_copy_bytes_pitch)),
-        ("render reach", rose!(over_copy_bytes_render_reach)),
-        ("alignment", rose!(over_copy_bytes_alignment)),
-        ("image memory", rose!(over_copy_bytes_image_memory)),
-        ("view storage", rose!(over_copy_bytes_view_storage)),
-        ("plane layout", rose!(over_copy_bytes_plane_layout)),
-        ("allocations", rose!(over_copy_bytes_allocations)),
-    ];
-    let by_cause: Vec<String> = (causes.iter())
+    let over_bytes = |cause| {
+        let (before, now) = (before.over(cause).bytes, now.over(cause).bytes);
+        now.checked_sub(before).unwrap_or(now)
+    };
+    let by_cause: Vec<String> = [("imported", rose!(over_copy_bytes_imported))]
+        .into_iter()
+        .chain((OVER_ROWS.iter()).map(|row| (row.said, over_bytes(row.cause))))
         .filter(|(_, bytes)| *bytes > 0)
         .map(|(cause, bytes)| format!("{cause} {bytes}"))
         .collect();
@@ -419,8 +409,8 @@ mod tests {
         now.resolve_copy_bytes = 2_048;
         now.attachment_read_copy_bytes = 512;
         now.over_copy_bytes = 4_096;
-        now.over_copy_bytes_dma_buf = 4_000;
-        now.over_copy_bytes_pitch = 96;
+        now.over_by_cause[rt::OverCause::DmaBuf.index()].bytes = 4_000;
+        now.over_by_cause[rt::OverCause::Pitch.index()].bytes = 96;
         before.texture_clears = 5;
         before.texture_clear_bytes = 1_000_000;
         before.barriers = 40;

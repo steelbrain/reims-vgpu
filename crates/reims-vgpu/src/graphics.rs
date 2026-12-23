@@ -7552,11 +7552,11 @@ fn rt_now() -> u64 {
 
 /// rt's threads that run a command buffer's handlers, and so post onto its queue's ring and raise
 /// its vector inline: its submit thread, which runs its submission and scheduled handlers, and its
-/// completion thread, which runs its completed handlers but those handed on
+/// two completion threads, which run its completed handlers but those handed on
 /// (`reims-vgpu.rt-handed-on`; `reims_vgpu_vulkan::rt_platform::command`'s module doc). The
 /// host's trace times the device's posts on them (`qraise`, `qhanded`,
 /// `reims_vgpu_graphics::Host::trace`).
-const RT_HANDLER_THREADS: [&str; 2] = ["m2v-submit", "m2v-complete"];
+const RT_HANDLER_THREADS: [&str; 3] = ["m2v-submit", "m2v-complete", "m2v-host"];
 
 /// What the window and its sink share: the scanout the guest set, whether the display's panel is
 /// off, the drawable the window's render thread last drew into (its size in pixels, and its

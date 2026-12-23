@@ -302,7 +302,7 @@ use crate::{counted, first_time};
 
 use super::copied::Kind;
 use super::descriptor::rt_texture_descriptor;
-use super::device::RtDevice;
+use super::device::{OVER_ROWS, RtDevice};
 use super::diag::{Call, ImportPath, InBuffer, Made, Shape};
 use super::texture::{self, RtTexture, refused_metal};
 use super::tiled::{self, Tiled};
@@ -2937,25 +2937,9 @@ fn texel_bytes(desc: &TextureDesc, offset: u64, bytes_per_row: u64, length: u64)
 /// `over_copy_counts`). A plane layout's is one name whichever check found it (rt's
 /// `PlaneLayoutCause`), as rt's counts are one.
 fn over_cause_why(cause: rt::OverCause) -> &'static str {
-    match cause {
-        rt::OverCause::HostMemory => "host-memory",
-        rt::OverCause::HostMemoryRestore => "host-memory-restore",
-        rt::OverCause::DmaBuf => "dma-buf",
-        rt::OverCause::DmaBufs => "dma-bufs",
-        rt::OverCause::Dedicated => "dedicated",
-        rt::OverCause::Surface => "surface",
-        rt::OverCause::Spilled => "spilled",
-        rt::OverCause::Linear => "linear",
-        rt::OverCause::LinearFeatures => "linear-features",
-        rt::OverCause::Pitch => PITCH_WHY,
-        rt::OverCause::RenderReach => "render-reach",
-        rt::OverCause::Alignment => "alignment",
-        rt::OverCause::ImageMemory => "image-memory",
-        rt::OverCause::ViewStorage => "view-storage",
-        rt::OverCause::PlaneLayout(_) => "plane-layout",
-        rt::OverCause::Allocations => "allocations",
-        _ => "other-cause",
-    }
+    (OVER_ROWS.iter())
+        .find(|row| row.cause.index() == cause.index())
+        .map_or("other-cause", |row| row.why)
 }
 
 /// What a make of a texture in place over host memory's import on a device of one memory runs

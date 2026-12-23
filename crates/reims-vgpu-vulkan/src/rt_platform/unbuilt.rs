@@ -1126,6 +1126,11 @@ mod tests {
             format!("{samples:?}").contains("sample_count: 4"),
             "{samples:?}"
         );
+        // A user's report of a mesh draw refused for its pass's layers tells how many they were.
+        let layers = rt::Error::Limit(rt::Limit::MeshOutputLayers { layers: 12, max: 8 });
+        let line = detail_line("drawMeshThreadgroups:", &layers, None);
+        assert!(line.contains("a pass of 12 layers"), "{line}");
+        assert!(line.contains("maxMeshOutputLayers of 8"), "{line}");
         let wide = rt::Error::Unsupported(rt::Gap::Draw {
             kind: rt::DrawKind::LineWidth,
         });

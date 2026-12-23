@@ -43,7 +43,7 @@ code.
 | Device maths library, division, fma | Vulkan's precision table (e.g. Atan 4096 ulp) against Metal's 4-6 |
 | Device NaN bits; device min/max/clamp | NaN bits, ±0 and denormal picks; on ANV and RADV a `half` read from its bits widens by the device's conversion, every value but a NaN exact, a NaN's bits the device's (ANV quiets a signalling one) |
 | Device `dot`, `mix`, `fast::sqrt` | dot (3n−1)·2^-24·Σ, mix 2^-21, sqrt 4.5 ulp |
-| Device half rounding, widening and folding; a half texel's NaN | AMD and Intel (RADV, ANV) round a computed half through an f32→f16→f32 conversion pair under Vulkan's 16-bit float controls (round to nearest even, denormals and signed zeros kept), which the spec makes exact (0 mismatches outside NaN inputs over every half and every half +, −, × pair on Iris Xe, the 780M and the 7900 XTX). The RTX 5080 rounds exactly (8192 of 8192 narrowed sums are Metal's). The RTX 3090, on the same 615.71.09 driver, and lavapipe drop the rounding: a half result keeps float precision, its differences compounding across operations. A value past half's range stays finite until a half store saturates it to infinity. Elsewhere 1 half ulp. NaN bits; half denormals may flush |
+| Device half rounding, widening and folding; a half texel's NaN | AMD and Intel (RADV, ANV) round a computed half through an f32→f16→f32 conversion pair under Vulkan's 16-bit float controls (round to nearest even, denormals and signed zeros kept), which the spec makes exact (0 mismatches outside NaN inputs over every half and every half +, −, × pair on Iris Xe, the 780M and the 7900 XTX). The RTX 5080 rounds exactly (8192 of 8192 narrowed sums are Metal's). The RTX 3090, on the same 615.71.09 driver, and lavapipe drop the rounding: a half result keeps float precision, its differences compounding across operations. A value past half's range stays finite until a half store saturates it to infinity. A `half`'s `dfdx` and `dfdy` are rounded by the same pair, which NVIDIA's driver folds, the RTX 5080's too: they keep the device's `float` difference (104 of metal2vulkan's 256 values on that card, by 0.234 at most), and `fwidth` is Metal's there; on the 780M all three are. Elsewhere 1 half ulp. NaN bits; half denormals may flush |
 | The device's blend of a safe-math half output into a blended 16-bit float attachment | at the largest operand: 16-bit float 2.5 half ulps on NVIDIA (blend-colour factors), 2 on AMD, Intel and lavapipe; 32-bit float 1 ulp on NVIDIA, 2 elsewhere |
 | The device's decode of a 16-bit float texel (`R16Float`, `RG16Float`, `RGBA16Float`, `RGBX16Float`) that a `half` or `float` read answers | a NaN texel reads as the decode's NaN, where Metal hands back the texel's own code; RADV's reads keep the texel's bits; every other value the texel's |
 | The device's lines at width 1, which cover the pixel the driver chooses where a line runs through a vertex two pixels' diamonds share, as Vulkan's open diamond leaves it | such a pixel, and the rest of a line that runs along such vertices, a row or a column from Metal's lower pixel: NVIDIA covers the other pixel, lavapipe leaves out a strip's first pixel where it starts on one; RADV and ANV not measured |
@@ -142,7 +142,16 @@ answers Metal3 makes the pipelines.
 On one with them, a mesh or object threadgroup is held to the Vulkan stage's limit, below Metal's
 1024 threads on some: the state's `maxTotalThreadsPerObjectThreadgroup` and
 `maxTotalThreadsPerMeshThreadgroup` answer it, and a draw past it draws nothing
-(`Limit::MeshThreadgroupThreads`, `rt-refused-limit`), where a Mac draws it. Among rt's gaps
+(`Limit::MeshThreadgroupThreads`, `rt-refused-limit`), where a Mac draws it. A draw whose mesh
+function chooses its layer (`[[render_target_array_index]]`), in a pass of more layers than the
+device's `maxMeshOutputLayers` (8 on RADV, 2,048 on ANV and NVIDIA, metal2vulkan's figures),
+draws nothing either (`Limit::MeshOutputLayers`, whose first line in the log names the pass's
+layers and the limit): Vulkan leaves a layer past the limit undefined, and nothing but the limit
+tells a GPU that draws it right (RDNA3) from one that puts layer 8 in layer 0 (RDNA2; both
+metal2vulkan's reading). Drawing in groups of 8 layers would lift it; no app we ran asks for it. A
+state whose mesh function's outputs pass the device's output memory (32,768 bytes and more) is the
+translator's refusal (`Translation-MeshShading`). A Mac makes and draws both (read from code).
+Among rt's gaps
 (`rt-refused-gap`), where a Mac makes and draws them: an indirect mesh draw through a state with an
 object function (`Gap::Draw`), which draws nothing, and a state whose object or mesh function takes
 threadgroup memory as an argument (`setObjectThreadgroupMemoryLength:atIndex:`), an `NSError`. So

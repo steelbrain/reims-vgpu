@@ -77,8 +77,8 @@ pub const SPAN_MOST: u64 = 60_000_000_000;
 
 /// The roles of our threads the line names, each by the prefixes of its threads' names: the
 /// decoder (the device's control thread, ring 0's lanes, a queue's service thread and lane, which
-/// carry out the guest's messages and command buffers), the completion of command buffers (rt's
-/// completion thread and the platform's queue of handlers handed on), the windows (their render
+/// carry out the guest's messages and command buffers), the completion of command buffers (rt's two
+/// completion threads and the platform's queue of handlers handed on), the windows (their render
 /// threads and, on Linux, the UI thread) and the device's video.
 pub const ROLES: [(&str, &[&str]); 4] = [
     (
@@ -93,7 +93,10 @@ pub const ROLES: [(&str, &[&str]); 4] = [
             "reims-vgpu.graphics-lane-",
         ],
     ),
-    ("completion", &["m2v-complete", "reims-vgpu.rt-handed-on"]),
+    (
+        "completion",
+        &["m2v-complete", "m2v-host", "reims-vgpu.rt-handed-on"],
+    ),
     ("window", &["reims-vgpu.window", "reims-vgpu.ui"]),
     (
         "video",
@@ -768,6 +771,7 @@ mod tests {
         assert_eq!(group("CPU /KVM"), Group::Rest);
         assert_eq!(group("reims-vgpu.graphics-ring0-2"), Group::Role(0));
         assert_eq!(group("m2v-complete"), Group::Role(1));
+        assert_eq!(group("m2v-host"), Group::Role(1));
         assert_eq!(group("reims-vgpu.wind"), Group::Role(2));
         assert_eq!(group("reims-vgpu.graphics-video-land"), Group::Role(3));
         assert_eq!(group("reims-vgpu-video.va-calls"), Group::Role(3));

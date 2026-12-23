@@ -93,11 +93,18 @@ use super::{RtObj, RtPlatform};
 const TARGET: &str = "reims_vgpu_vulkan::rt_platform";
 
 /// The threads the runtime serves a device with, which it starts itself with the device: the one
-/// that submits, the one that hears of each completion, the one that destroys and the one that
-/// makes memory. Without any one of them the device is of no more use, so a panic there ends the
-/// process (architecture 6.5). The runtime's other threads end with a call that waits for them,
-/// which their panic goes on in, or do nothing a caller waits for.
-pub const RUNTIME_THREADS: [&str; 4] = ["m2v-submit", "m2v-complete", "m2v-reaper", "m2v-blocks"];
+/// that submits, the one that hears of each completion, the one that does its work for what the
+/// host makes due while it waits on the GPU, the one that destroys and the one that makes memory.
+/// Without any one of them the device is of no more use, so a panic there ends the process
+/// (architecture 6.5). The runtime's other threads end with a call that waits for them, which
+/// their panic goes on in, or do nothing a caller waits for.
+pub const RUNTIME_THREADS: [&str; 5] = [
+    "m2v-submit",
+    "m2v-complete",
+    "m2v-host",
+    "m2v-reaper",
+    "m2v-blocks",
+];
 
 /// One of rt's figures on the counts line.
 struct Figure {
@@ -151,7 +158,6 @@ counts! {
     "rt-over-copy-batches" over_copy_batches;
     "rt-managed-copy-bytes" managed_bytes_captured;
     "rt-bytes-copied" bytes_copied;
-    "rt-textures-copied-over-made" textures_copied_over_made;
     "rt-held-for-room" held_for_room, degrades;
     "rt-cache-writes-dropped" cache_writes_dropped, degrades;
     "rt-cache-bytes-written" cache_bytes_written;
@@ -200,7 +206,6 @@ counts! {
     "rt-tiled-fills" tiled_fills;
     "rt-tiled-fill-bytes" tiled_fill_bytes;
     "rt-over-copies-captured" over_copies_captured;
-    "rt-over-copies-draw-rows" over_copies_draw_rows;
     "rt-rows-contents" rows_contents;
     "rt-rows-content-ns" rows_content_nanos;
     "rt-rows-contents-unrun" rows_contents_unrun;
@@ -249,9 +254,6 @@ counts! {
     // Windows' alone (`super::d3d11_surface`).
     "rt-d3d11-plane-submissions" d3d11_plane_submissions;
     "rt-d3d11-plane-parts" d3d11_plane_parts;
-    // The library gives rt no release point, so this and the merges stay 0.
-    "rt-surface-release-waits" surface_release_waits;
-    "rt-surface-release-merges" surface_release_merges;
     "rt-level-field-commands" level_field_commands;
     "rt-heap-moves" heap_moves;
     "rt-home-moves" home_moves;
@@ -328,16 +330,6 @@ counts! {
     "rt-rows-views-most" rows_views;
 }
 
-/// The codes of the images `rt-textures-copied-over-made` counts, as each goes, by the copies
-/// made of it in its life, in and back: none or one, 2 to 10, and more than 10
-/// (`Metrics::textures_copied_over_gone_copied_at_most_once`, `_2_to_10`, `_over_10`). The three
-/// sum to that code's once every such image is gone.
-pub const TEXTURES_COPIED_OVER_GONE_CODES: [&str; 3] = [
-    "rt-textures-copied-over-gone-copied-at-most-once",
-    "rt-textures-copied-over-gone-copied-2-to-10",
-    "rt-textures-copied-over-gone-copied-over-10",
-];
-
 /// The codes of rt's command buffers by the span from their commit to their scheduling
 /// (`Metrics::commit_to_scheduled`), as the counts line carries rt's stage buckets
 /// ([`long_waits`]): those under 32.768 ms together, then 32.768 to 65.536 ms, 65.536 to 131.072
@@ -405,13 +397,57 @@ const LONG_WAIT_BUCKET: usize = 15;
 static GAUGES_HIGHEST: crate::core::sync::Mutex<Vec<u64>> =
     crate::core::sync::Mutex::new(Vec::new());
 
-/// The over-copy metrics the counts line and the trace's `rtcounts` carry ([`over_copy_counts`]):
-/// the over-copies and their bytes, those over an imported block, and the 16 causes' pairs.
-pub(super) const OVER_COPY_METRICS: usize = 4 + 2 * 16;
+/// A cause of rt's copies between a texture over a buffer and its image of its own, where the
+/// device's linear image cannot hold the texture in place.
+pub(super) struct OverRow {
+    /// rt's cause; for a plane layout, any of the four, which rt counts together.
+    pub cause: rt::OverCause,
+    /// Its name in the codes, which a texture not made in place counts its why under too.
+    pub why: &'static str,
+    /// Its name in the ten seconds' summary.
+    pub said: &'static str,
+    /// The codes of its copies, their bytes, and its copies of a kind rt kept none of.
+    codes: [&'static str; 3],
+}
 
-/// The over-copies of a kind rt kept none of that the counts line carries by their cause
-/// ([`unkept_kind_counts`]): the 16 causes' each.
-const UNKEPT_KIND_METRICS: usize = 16;
+macro_rules! over_rows {
+    ($($cause:expr, $why:literal $said:literal;)*) => {
+        [$(OverRow {
+            cause: $cause,
+            why: $why,
+            said: $said,
+            codes: [
+                concat!("rt-over-copies-", $why),
+                concat!("rt-over-copy-bytes-", $why),
+                concat!("rt-over-copies-unkept-kind-", $why),
+            ],
+        },)*]
+    };
+}
+
+/// Every cause of rt's, in the order the counts line and the trace's `rtcounts` carry them.
+pub(super) static OVER_ROWS: [OverRow; rt::OverCause::ALL.len()] = over_rows! {
+    rt::OverCause::HostMemory, "host-memory" "host memory";
+    rt::OverCause::HostMemoryRestore, "host-memory-restore" "host memory restore";
+    rt::OverCause::DmaBuf, "dma-buf" "dma-buf";
+    rt::OverCause::DmaBufs, "dma-bufs" "dma-bufs";
+    rt::OverCause::Dedicated, "dedicated" "dedicated";
+    rt::OverCause::Surface, "surface" "surface";
+    rt::OverCause::Spilled, "spilled" "spilled";
+    rt::OverCause::Linear, "linear" "linear";
+    rt::OverCause::LinearFeatures, "linear-features" "linear features";
+    rt::OverCause::Pitch, "pitch" "pitch";
+    rt::OverCause::RenderReach, "render-reach" "render reach";
+    rt::OverCause::Alignment, "alignment" "alignment";
+    rt::OverCause::ImageMemory, "image-memory" "image memory";
+    rt::OverCause::ViewStorage, "view-storage" "view storage";
+    rt::OverCause::PlaneLayout(rt::PlaneLayoutCause::PastDmaBuf), "plane-layout" "plane layout";
+    rt::OverCause::Allocations, "allocations" "allocations";
+};
+
+/// The over-copy metrics the counts line and the trace's `rtcounts` carry ([`over_copy_counts`]):
+/// the over-copies and their bytes, those over an imported block, and each cause's pair.
+pub(super) const OVER_COPY_METRICS: usize = 4 + 2 * rt::OverCause::ALL.len();
 
 /// The highest of each of [`highest_metrics`]'s metrics a fold saw, in its order, over the
 /// process's devices.
@@ -800,11 +836,6 @@ fn folded_counts(m: &rt::Metrics) -> Vec<Figure> {
         why.spilled,
         why.over_bound,
     ];
-    let gone = [
-        m.textures_copied_over_gone_copied_at_most_once,
-        m.textures_copied_over_gone_copied_2_to_10,
-        m.textures_copied_over_gone_copied_over_10,
-    ];
     let over = over_copy_counts(m).into_iter().map(|(code, now)| Figure {
         code,
         now,
@@ -820,8 +851,7 @@ fn folded_counts(m: &rt::Metrics) -> Vec<Figure> {
     let rows = (COMMIT_TO_SCHEDULED_CODES.into_iter().zip(scheduled))
         .chain(EVENT_HOLDS_CODES.into_iter().zip(held))
         .chain(IDLE_FREES_BY_AGE_CODES.into_iter().zip(m.idle_frees_by_age))
-        .chain(IDLE_FREES_BY_CAUSE_CODES.into_iter().zip(why))
-        .chain(TEXTURES_COPIED_OVER_GONE_CODES.into_iter().zip(gone));
+        .chain(IDLE_FREES_BY_CAUSE_CODES.into_iter().zip(why));
     all.extend(rows.map(measure));
     all
 }
@@ -839,72 +869,28 @@ fn long_waits(buckets: &[u64; 23]) -> [u64; 9] {
 }
 
 /// The over-copies of a kind rt kept none of (`rt-over-copies-unkept-kind`) by their cause,
-/// each with its code: `rt-over-copies-unkept-kind-` and the cause as [`over_copy_counts`] names
-/// it, the count rt's field of it.
-fn unkept_kind_counts(m: &rt::Metrics) -> [(&'static str, u64); UNKEPT_KIND_METRICS] {
-    macro_rules! by_cause {
-        ($($cause:literal $unkept:ident),* $(,)?) => {
-            [$((concat!("rt-over-copies-unkept-kind-", $cause), m.$unkept),)*]
-        };
-    }
-    by_cause!(
-        "host-memory" over_copies_unkept_kind_host_memory,
-        "host-memory-restore" over_copies_unkept_kind_host_memory_restore,
-        "dma-buf" over_copies_unkept_kind_dma_buf,
-        "dma-bufs" over_copies_unkept_kind_dma_bufs,
-        "dedicated" over_copies_unkept_kind_dedicated,
-        "surface" over_copies_unkept_kind_surface,
-        "spilled" over_copies_unkept_kind_spilled,
-        "linear" over_copies_unkept_kind_linear,
-        "linear-features" over_copies_unkept_kind_linear_features,
-        "pitch" over_copies_unkept_kind_pitch,
-        "render-reach" over_copies_unkept_kind_render_reach,
-        "alignment" over_copies_unkept_kind_alignment,
-        "image-memory" over_copies_unkept_kind_image_memory,
-        "view-storage" over_copies_unkept_kind_view_storage,
-        "plane-layout" over_copies_unkept_kind_plane_layout,
-        "allocations" over_copies_unkept_kind_allocations,
-    )
+/// each with its code.
+fn unkept_kind_counts(m: &rt::Metrics) -> impl Iterator<Item = (&'static str, u64)> {
+    (OVER_ROWS.iter()).map(|row| (row.codes[2], m.over(row.cause).unkept))
 }
 
 /// The over-copy metrics of `m`, each with its code: rt's copies between a texture over a buffer
 /// and its image of its own, where the device's linear image cannot hold the texture in place, and
-/// their bytes; those over an imported block; then each cause's copies and their bytes, the code
-/// named for rt's field. rt gives each copy one cause, so the causes sum to the first two; one
-/// over an imported block is counted under its import's cause too.
-pub(super) fn over_copy_counts(m: &rt::Metrics) -> [(&'static str, u64); OVER_COPY_METRICS] {
-    macro_rules! by_cause {
-        ($($cause:literal $copies:ident $bytes:ident),* $(,)?) => {
-            [
-                ("rt-over-copies", m.over_copies),
-                ("rt-over-copy-bytes", m.over_copy_bytes),
-                ("rt-over-copies-imported", m.over_copies_imported),
-                ("rt-over-copy-bytes-imported", m.over_copy_bytes_imported),
-                $(
-                    (concat!("rt-over-copies-", $cause), m.$copies),
-                    (concat!("rt-over-copy-bytes-", $cause), m.$bytes),
-                )*
-            ]
-        };
-    }
-    by_cause!(
-        "host-memory" over_copies_host_memory over_copy_bytes_host_memory,
-        "host-memory-restore" over_copies_host_memory_restore over_copy_bytes_host_memory_restore,
-        "dma-buf" over_copies_dma_buf over_copy_bytes_dma_buf,
-        "dma-bufs" over_copies_dma_bufs over_copy_bytes_dma_bufs,
-        "dedicated" over_copies_dedicated over_copy_bytes_dedicated,
-        "surface" over_copies_surface over_copy_bytes_surface,
-        "spilled" over_copies_spilled over_copy_bytes_spilled,
-        "linear" over_copies_linear over_copy_bytes_linear,
-        "linear-features" over_copies_linear_features over_copy_bytes_linear_features,
-        "pitch" over_copies_pitch over_copy_bytes_pitch,
-        "render-reach" over_copies_render_reach over_copy_bytes_render_reach,
-        "alignment" over_copies_alignment over_copy_bytes_alignment,
-        "image-memory" over_copies_image_memory over_copy_bytes_image_memory,
-        "view-storage" over_copies_view_storage over_copy_bytes_view_storage,
-        "plane-layout" over_copies_plane_layout over_copy_bytes_plane_layout,
-        "allocations" over_copies_allocations over_copy_bytes_allocations,
-    )
+/// their bytes; those over an imported block; then each cause's copies and their bytes
+/// ([`OVER_ROWS`]). rt gives each copy one cause, so the causes sum to the first two; one over an
+/// imported block is counted under its import's cause too.
+pub(super) fn over_copy_counts(m: &rt::Metrics) -> Vec<(&'static str, u64)> {
+    let all = [
+        ("rt-over-copies", m.over_copies),
+        ("rt-over-copy-bytes", m.over_copy_bytes),
+        ("rt-over-copies-imported", m.over_copies_imported),
+        ("rt-over-copy-bytes-imported", m.over_copy_bytes_imported),
+    ];
+    let causes = OVER_ROWS.iter().flat_map(|row| {
+        let over = m.over(row.cause);
+        [(row.codes[0], over.copies), (row.codes[1], over.bytes)]
+    });
+    all.into_iter().chain(causes).collect()
 }
 
 /// The over-copy metrics of the process's device now, each with its code as the counts line
@@ -912,7 +898,7 @@ pub(super) fn over_copy_counts(m: &rt::Metrics) -> [(&'static str, u64); OVER_CO
 /// (`reims-vgpu`'s line of the copies so far, `graphics::copy_counts`); `None` before a device
 /// is made.
 pub fn over_copy_counts_now() -> Option<Vec<(&'static str, u64)>> {
-    metrics().map(|m| over_copy_counts(&m).to_vec())
+    metrics().map(|m| over_copy_counts(&m))
 }
 
 /// The line of each kind of over-copy of the process's device so far, as the log has it
@@ -3019,16 +3005,17 @@ mod tests {
         let before = counted(codes);
         let mut folded = Vec::new();
         let mut m = rt::Metrics::default();
-        m.over_copies_pitch = 1;
-        m.over_copy_bytes_pitch = 4096;
+        let pitch = rt::OverCause::Pitch.index();
+        m.over_by_cause[pitch].copies = 1;
+        m.over_by_cause[pitch].bytes = 4096;
         m.held_for_room = 2;
         m.translation_nanos = 3_000_000;
         fold(&mut folded, folded_counts(&m));
         assert_eq!(rises(counted(codes), before), [1, 4096, 2, 3_000_000, 0]);
         fold(&mut folded, folded_counts(&m));
         assert_eq!(rises(counted(codes), before), [1, 4096, 2, 3_000_000, 0]);
-        m.over_copies_pitch = 3;
-        m.over_copy_bytes_pitch = 12_288;
+        m.over_by_cause[pitch].copies = 3;
+        m.over_by_cause[pitch].bytes = 12_288;
         m.held_for_room = 5;
         m.translation_nanos = 4_250_000;
         fold(&mut folded, folded_counts(&m));
@@ -3108,9 +3095,17 @@ mod tests {
         }
     }
 
+    /// The table of the over-copies' causes has each of rt's once, so each cause's copies count
+    /// under a code of its own.
+    #[test]
+    fn the_over_copies_table_has_every_cause_once() {
+        let mut places = OVER_ROWS.each_ref().map(|row| row.cause.index());
+        places.sort_unstable();
+        assert_eq!(places, rt::OverCause::ALL.map(rt::OverCause::index));
+    }
+
     /// The figures rt answers as a row of fields go to the codes of their row in its order
-    /// ([`folded_counts`]): the idle frees by their age and by their cause, and the images copied
-    /// over that went by their copies.
+    /// ([`folded_counts`]): the idle frees by their age and by their cause.
     #[test]
     fn the_rows_of_figures_keep_their_codes_order() {
         let mut m = rt::Metrics::default();
@@ -3120,9 +3115,6 @@ mod tests {
         m.idle_frees_by_cause.short_of_memory = 13;
         m.idle_frees_by_cause.spilled = 14;
         m.idle_frees_by_cause.over_bound = 15;
-        m.textures_copied_over_gone_copied_at_most_once = 21;
-        m.textures_copied_over_gone_copied_2_to_10 = 22;
-        m.textures_copied_over_gone_copied_over_10 = 23;
         let now = folded_counts(&m);
         let of = |code: &str| (now.iter()).find(|f| f.code == code).map(|f| f.now);
         assert_eq!(
@@ -3132,10 +3124,6 @@ mod tests {
         assert_eq!(
             IDLE_FREES_BY_CAUSE_CODES.map(of),
             [11, 12, 13, 14, 15].map(Some)
-        );
-        assert_eq!(
-            TEXTURES_COPIED_OVER_GONE_CODES.map(of),
-            [21, 22, 23].map(Some)
         );
     }
 

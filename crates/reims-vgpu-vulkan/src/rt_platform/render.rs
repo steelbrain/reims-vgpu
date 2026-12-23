@@ -70,11 +70,13 @@
 //!   indirect draw's offset as the other indirect draws', are refused. rt refuses a threadgroup
 //!   within Metal's maximum and past the device's of its Vulkan stage
 //!   (`Limit::MeshThreadgroupThreads`, `rt-refused-limit`), which the state's
-//!   `maxTotalThreadsPerObjectThreadgroup` and `maxTotalThreadsPerMeshThreadgroup` answer, and an
-//!   indirect draw through a state with an object function (`Gap::Draw`, `rt-refused-gap`). Each
-//!   draws nothing. The buffers bound to the two functions that lie over a copy
-//!   (`super::copied`) are each written back after a mesh draw, read or written, as rt does not say
-//!   which it may write (`RtRenderPipeline::writable_buffers`).
+//!   `maxTotalThreadsPerObjectThreadgroup` and `maxTotalThreadsPerMeshThreadgroup` answer; a draw
+//!   whose mesh function chooses its layer, in a pass of more layers than the device takes from one
+//!   (`Limit::MeshOutputLayers`, `rt-refused-limit`); and an indirect draw through a state with an
+//!   object function (`Gap::Draw`, `rt-refused-gap`). Each draws nothing. The buffers bound to the
+//!   two functions that lie over a copy (`super::copied`) are each written back after a mesh draw,
+//!   read or written, as rt does not say which it may write
+//!   (`RtRenderPipeline::writable_buffers`).
 //! - **`useResources:`** in each form is rt's `use_resource` of each resource it names but nil, as
 //!   the compute encoder's is (`super::compute`): the command buffer keeps the resource until it
 //!   retires, and rt records nothing. A tiled texture the platform takes itself that it names is
