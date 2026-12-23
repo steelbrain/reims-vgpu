@@ -217,6 +217,34 @@ fn handle_events_go_to_their_owner() {
     assert_eq!(drain(&mut a, End::Host), to_host.to_vec());
 }
 
+/// A peer's request for other connection parameters goes to the link's stack where its LE event
+/// mask asks for it. Where it does not, as macOS's does not, the arbiter refuses the request, as a
+/// controller does for a host that masks it: R, told of it for the other stack's mask, waits for
+/// an answer.
+#[test]
+fn a_parameter_request_the_guest_masks_is_refused_for_it() {
+    let mut a = arbiter();
+    a.input(End::Host, &command(0x2001, &[0xff; 8]));
+    answer_all(&mut a, 1);
+    drain(&mut a, End::Host);
+    let [lo, hi] = GUEST_HANDLE.to_le_bytes();
+    let asked = event(hci::LE_META, &[0x06, lo, hi, 6, 0, 6, 0, 0, 0, 0x48, 0]);
+    a.input(End::Real, &asked);
+    let refused = a.next_packet(End::Real);
+    assert_eq!(refused, Some(command(0x2021, &[lo, hi, 0x1a])));
+    let done = event(hci::COMMAND_COMPLETE, &[1, 0x21, 0x20, 0, lo, hi]);
+    a.input(End::Real, &done);
+    for end in [End::Guest, End::Host] {
+        assert!(drain(&mut a, end).is_empty(), "{end:?} hears nothing");
+    }
+    a.input(End::Guest, &command(0x2001, &[0x3f, 0, 0, 0, 0, 0, 0, 0]));
+    answer_all(&mut a, 1);
+    drain(&mut a, End::Guest);
+    a.input(End::Real, &asked);
+    assert!(a.next_packet(End::Real).is_none(), "the guest answers");
+    assert_eq!(drain(&mut a, End::Guest), vec![asked]);
+}
+
 /// A link's Disconnection Complete goes to its owner, and then its handle is no stack's.
 #[test]
 fn disconnection_frees_the_handle() {

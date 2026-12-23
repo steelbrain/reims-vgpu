@@ -193,9 +193,9 @@ pub const SCRIPT_STEPS: usize = MAX_LIST + 18;
 /// [`inquiry`]), which may each keep one queued; a reject of R's connection request and a
 /// negative reply for a refused pairing ([`pairing`]); and the key bridge's link key reply and
 /// its authentication request after a refused key, for a guest's link and for a host's
-/// ([`bridge`]). A step past them is dropped and counted, but for a hold's end, which is done
+/// ([`bridge`]); and a refusal of a peer's connection parameters ([`le`]). A step past them is dropped and counted, but for a hold's end, which is done
 /// at once.
-pub const OWN_STEPS: usize = 18;
+pub const OWN_STEPS: usize = 19;
 
 /// How long the host's create waits behind the guest's before the arbiter cancels the guest's
 /// and makes it again after the host's: 1 second, which keeps the host's reconnection of a

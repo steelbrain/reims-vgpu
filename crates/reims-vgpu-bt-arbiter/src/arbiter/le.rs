@@ -99,8 +99,17 @@ const SET_TERMINATED_BIT: u64 = 1 << 17;
 /// link; it is no create's.
 const ADVERTISING_TIMEOUT: u8 = 0x3c;
 
+/// LE Remote Connection Parameter Request's subevent.
+const PARAMETER_REQUEST: u8 = 0x06;
+/// LE Remote Connection Parameter Request Negative Reply.
+const REFUSE_PARAMETERS: u16 = 0x2021;
+/// The status Unsupported Remote Feature.
+const UNSUPPORTED_REMOTE_FEATURE: u8 = 0x1a;
+
 /// The kind counted where R refused the LE event mask the arbiter gave it.
 pub(super) const MASK_REFUSED: &str = "R refused the LE event mask the stacks' masks make";
+/// The kind counted where R refused the arbiter's refusal of a peer's connection parameters.
+const PARAMETERS_REFUSED: &str = "R refused the refusal of a peer's connection parameters";
 /// The kind counted where R refused a pause of its scan or advertising, for the guest's create
 /// or a list's write.
 pub(super) const PAUSE_REFUSED: &str = "R refused a pause of its scan or advertising";
@@ -716,10 +725,25 @@ impl Arbiter {
                 };
                 let handle = super::handle_of(&event);
                 if let Some(to) = handle.map_or(Some(Stack::Host), |h| self.to_of(h)) {
+                    if subevent == PARAMETER_REQUEST && !conn::allows(*self.masks.get(to), subevent)
+                    {
+                        return self.refuse_parameters(handle_at(&event.params, 1));
+                    }
                     self.deliver_le(to, &event.params);
                 }
             }
         }
+    }
+
+    /// Refuses the connection parameters that the peer on `handle` asks for, where the link's
+    /// stack does not ask for LE Remote Connection Parameter Request: a controller whose host
+    /// masks that event refuses for it, with Unsupported Remote Feature, and the peer then asks
+    /// by L2CAP (volume 6, part B, 5.1.7). R sends the event where the other stack's mask has it,
+    /// and waits for an answer, without which the link ends at its procedure's timeout.
+    fn refuse_parameters(&mut self, handle: u16) {
+        let [lo, hi] = handle.to_le_bytes();
+        let refuse = command(REFUSE_PARAMETERS, vec![lo, hi, UNSUPPORTED_REMOTE_FEATURE]);
+        self.own_step(Step::new(refuse, Then::Quiet(PARAMETERS_REFUSED)));
     }
 
     /// The create a connection's completion with `status` and role `central` ends: R's create,
