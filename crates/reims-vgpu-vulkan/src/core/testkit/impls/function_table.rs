@@ -18,8 +18,6 @@ use super::super::platform::FakePlatform;
 use crate::core::platform::function_table::*;
 use crate::core::platform::types::NsRange;
 use crate::core::platform::{Handle, ObjId, Platform};
-use crate::core::raise::RaiseResult;
-use crate::core::testkit::script::Policy;
 
 /// A visible function table's model.
 #[derive(Debug, Default)]
@@ -51,12 +49,11 @@ impl VisibleFunctionTable<FakePlatform> for Fk<kind::VisibleFunctionTable> {
         &self,
         functions: &[Option<&<FakePlatform as Platform>::FunctionHandle>],
         range: NsRange,
-    ) -> RaiseResult<()> {
-        self.act(
-            Policy::Caught,
+    ) {
+        self.set_logged(
             "setFunctions:withRange:",
             vec![Arg::objs(functions), Arg::val(&range)],
-        )?;
+        );
         self.with_model_mut(|m: &mut FunctionTableModel| {
             // A range past the table, or of another length than the list: refused, none set.
             let end = (range.location.checked_add(range.length)).filter(|&end| end <= m.count);
@@ -73,7 +70,6 @@ impl VisibleFunctionTable<FakePlatform> for Fk<kind::VisibleFunctionTable> {
                 };
             }
         });
-        Ok(())
     }
 }
 

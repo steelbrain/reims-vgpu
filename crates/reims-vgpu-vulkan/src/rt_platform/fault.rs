@@ -2665,7 +2665,7 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let of = |length, options| {
             let made = device.new_buffer_of_length(length, options);
-            made.expect("never a raise").expect("a buffer")
+            made.expect("a buffer")
         };
         let range = |buffer: &RtObj<RtBuffer>| (buffer.gpu_address(), buffer.length());
         let from = wall_now();
@@ -2686,7 +2686,7 @@ mod tests {
             pinned_gpu_address: None,
             pin_block: None,
         };
-        let heap = device.new_heap(&desc).expect("never a raise").heap;
+        let heap = device.new_heap(&desc).heap;
         let heap = heap.expect("a Private placement heap");
         name_heap(&heap, 0x600_0000_0009);
         let heap_range = (heap.gpu_address(), 0x10000);

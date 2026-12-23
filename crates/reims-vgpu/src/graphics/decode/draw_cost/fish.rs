@@ -565,7 +565,7 @@ fn objects<P: ApiPlatform>(
             resource_options: options,
             ..TextureDesc::default()
         });
-        device.new_texture(&desc).unwrap().unwrap()
+        device.new_texture(&desc).unwrap()
     };
     let target = |format| {
         let size = (side(), height());
@@ -597,8 +597,7 @@ fn objects<P: ApiPlatform>(
             size: MtlSize::new(TEXTURE_SIDE, TEXTURE_SIDE, 1),
         };
         let row = TEXTURE_SIDE * 4;
-        (skin.replace_region(region, 0, 0, HostRange::of_slice(&texels), row, 0))
-            .unwrap()
+        skin.replace_region(region, 0, 0, HostRange::of_slice(&texels), row, 0)
             .go_on();
         out.push((TEXTURE_ID + n, ObjHandle::Texture(skin)));
     }
@@ -606,9 +605,8 @@ fn objects<P: ApiPlatform>(
     let library = device
         .new_library(&std::fs::read(library).unwrap())
         .unwrap()
-        .unwrap()
         .unwrap();
-    let function = |name| library.new_function(name).unwrap().unwrap();
+    let function = |name| library.new_function(name).unwrap();
     let (vertex, fragment) = (function("draw_fish"), function("draw_fish_shaded"));
     let index = |n: usize| n as u64;
     let pipeline = |colors: Vec<(u64, ColorAttachmentDesc)>| {
@@ -667,19 +665,13 @@ fn objects<P: ApiPlatform>(
             depth_write_enabled: Some(tested),
             ..DepthStencilDesc::default()
         })
-        .unwrap()
         .unwrap();
     out.push((DEPTH_STATE_ID, ObjHandle::DepthStencil(depth_state)));
-    let sampler = device
-        .new_sampler_state(&SamplerDesc::default())
-        .unwrap()
-        .unwrap();
+    let sampler = device.new_sampler_state(&SamplerDesc::default()).unwrap();
     out.push((SAMPLER_ID, ObjHandle::Sampler(sampler)));
     let buffer = |bytes: &[u8], options| {
         let length = bytes.len() as u64;
-        let buffer = (device.new_buffer_of_length(length, options))
-            .unwrap()
-            .unwrap();
+        let buffer = device.new_buffer_of_length(length, options).unwrap();
         // SAFETY: the buffer's contents are mapped, `length` long, and nothing reads them yet.
         unsafe {
             let to = buffer.contents().as_ptr::<u8>();
@@ -690,7 +682,7 @@ fn objects<P: ApiPlatform>(
                 location: 0,
                 length,
             };
-            buffer.did_modify_range(range).unwrap();
+            buffer.did_modify_range(range);
         }
         ObjHandle::Buffer(buffer)
     };

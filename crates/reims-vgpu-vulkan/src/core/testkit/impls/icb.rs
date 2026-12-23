@@ -7,7 +7,7 @@
 //! encoded commands, which are ordered, and records what they set in its [`IcbCommandModel`],
 //! which a test reads (`recorded`).
 
-use crate::core::testkit::script::{Policy, Step};
+use crate::core::testkit::script::Step;
 use std::collections::BTreeMap;
 
 use super::super::calllog::Arg;
@@ -17,7 +17,6 @@ use crate::core::platform::Platform;
 use crate::core::platform::icb::*;
 use crate::core::platform::types::{MtlRegion, MtlSize};
 use crate::core::platform::values::IcbDesc;
-use crate::core::raise::RaiseResult;
 
 /// `MTLIndirectCommandTypeDrawIndexed`: indexed draws, the command type of [`made_desc`].
 pub const DRAW_INDEXED: u64 = 2;
@@ -78,13 +77,11 @@ impl Fk<kind::Icb> {
         sel: &'static str,
         (key, none): (&'static str, bool),
         index: u64,
-    ) -> RaiseResult<Option<Fk<C>>> {
+    ) -> Option<Fk<C>> {
         let step = self.call(sel, vec![Arg::U64(index)]);
         let answered = !none || matches!(step, Step::Value(_));
         let made = answered && index < self.with_model(|m: &IcbModel| m.size);
-        step.create(Policy::Caught, sel, || {
-            made.then(|| self.child(key, index, || Model::None))
-        })
+        step.create(sel, || made.then(|| self.child(key, index, || Model::None)))
     }
 }
 
@@ -146,7 +143,7 @@ impl IndirectCommandBuffer<FakePlatform> for Fk<kind::Icb> {
     fn compute_command(
         &self,
         command_index: u64,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::IndirectComputeCommand<'_>>> {
+    ) -> Option<<FakePlatform as Platform>::IndirectComputeCommand<'_>> {
         self.cpu_command(
             "indirectComputeCommandAtIndex:",
             ("compute", true),
@@ -157,7 +154,7 @@ impl IndirectCommandBuffer<FakePlatform> for Fk<kind::Icb> {
     fn render_command(
         &self,
         command_index: u64,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::IndirectRenderCommand<'_>>> {
+    ) -> Option<<FakePlatform as Platform>::IndirectRenderCommand<'_>> {
         self.cpu_command(
             "indirectRenderCommandAtIndex:",
             ("render", false),
@@ -167,13 +164,9 @@ impl IndirectCommandBuffer<FakePlatform> for Fk<kind::Icb> {
 
     /// One call for the range: the commands made so far inside it lose what they were set, as a
     /// command's `reset` leaves one, each reached once, whatever the range's length.
-    fn reset_with_range(&self, location: u64, length: u64) -> RaiseResult<()> {
+    fn reset_with_range(&self, location: u64, length: u64) {
         const SEL: &str = "resetWithRange:";
-        self.act(
-            Policy::Caught,
-            SEL,
-            vec![Arg::U64(location), Arg::U64(length)],
-        )?;
+        self.set_logged(SEL, vec![Arg::U64(location), Arg::U64(length)]);
         let range = location..location.saturating_add(length);
         for (_, index, child) in self.children() {
             if !range.contains(&index) {
@@ -185,7 +178,6 @@ impl IndirectCommandBuffer<FakePlatform> for Fk<kind::Icb> {
                 command(&c, |m| *m = IcbCommandModel::default());
             }
         }
-        Ok(())
     }
 
     fn resource_index(&self) -> u64 {
@@ -203,11 +195,11 @@ impl IndirectCommandBuffer<FakePlatform> for Fk<kind::Icb> {
 
 #[allow(clippy::too_many_arguments)] // one argument per keyword (D4)
 impl IndirectRenderCommand<FakePlatform> for Fk<kind::IndirectRenderCommand> {
-    fn encode(&self, cmd: IcbRenderCmd<'_, FakePlatform>) -> RaiseResult<()> {
+    fn encode(&self, cmd: IcbRenderCmd<'_, FakePlatform>) {
         let sel = cmd.selector();
         match cmd {
             IcbRenderCmd::ClearBarrier => {
-                self.act(Policy::Caught, sel, vec![])?;
+                self.set_logged(sel, vec![]);
                 command(self, |m| m.barrier = false);
             }
             IcbRenderCmd::DrawIndexedPatches {
@@ -224,8 +216,7 @@ impl IndirectRenderCommand<FakePlatform> for Fk<kind::IndirectRenderCommand> {
                 offset,
                 instance_stride,
             } => {
-                self.act(
-                    Policy::Caught,
+                self.set_logged(
                     sel,
                     vec![
                         Arg::U64(number_of_patch_control_points),
@@ -241,7 +232,7 @@ impl IndirectRenderCommand<FakePlatform> for Fk<kind::IndirectRenderCommand> {
                         Arg::U64(offset),
                         Arg::U64(instance_stride),
                     ],
-                )?;
+                );
                 draw(
                     self,
                     8,
@@ -275,8 +266,7 @@ impl IndirectRenderCommand<FakePlatform> for Fk<kind::IndirectRenderCommand> {
                 base_vertex,
                 base_instance,
             } => {
-                self.act(
-                    Policy::Caught,
+                self.set_logged(
                     sel,
                     vec![
                         Arg::U64(primitive_type),
@@ -288,7 +278,7 @@ impl IndirectRenderCommand<FakePlatform> for Fk<kind::IndirectRenderCommand> {
                         Arg::I64(base_vertex),
                         Arg::U64(base_instance),
                     ],
-                )?;
+                );
                 draw(
                     self,
                     2,
@@ -316,8 +306,7 @@ impl IndirectRenderCommand<FakePlatform> for Fk<kind::IndirectRenderCommand> {
                 offset,
                 instance_stride,
             } => {
-                self.act(
-                    Policy::Caught,
+                self.set_logged(
                     sel,
                     vec![
                         Arg::U64(number_of_patch_control_points),
@@ -331,7 +320,7 @@ impl IndirectRenderCommand<FakePlatform> for Fk<kind::IndirectRenderCommand> {
                         Arg::U64(offset),
                         Arg::U64(instance_stride),
                     ],
-                )?;
+                );
                 draw(
                     self,
                     4,
@@ -358,8 +347,7 @@ impl IndirectRenderCommand<FakePlatform> for Fk<kind::IndirectRenderCommand> {
                 instance_count,
                 base_instance,
             } => {
-                self.act(
-                    Policy::Caught,
+                self.set_logged(
                     sel,
                     vec![
                         Arg::U64(primitive_type),
@@ -368,7 +356,7 @@ impl IndirectRenderCommand<FakePlatform> for Fk<kind::IndirectRenderCommand> {
                         Arg::U64(instance_count),
                         Arg::U64(base_instance),
                     ],
-                )?;
+                );
                 draw(
                     self,
                     1,
@@ -383,11 +371,11 @@ impl IndirectRenderCommand<FakePlatform> for Fk<kind::IndirectRenderCommand> {
                 );
             }
             IcbRenderCmd::Reset => {
-                self.act(Policy::Caught, sel, vec![])?;
+                self.set_logged(sel, vec![]);
                 command(self, |m| *m = IcbCommandModel::default());
             }
             IcbRenderCmd::SetBarrier => {
-                self.act(Policy::Caught, sel, vec![])?;
+                self.set_logged(sel, vec![]);
                 command(self, |m| m.barrier = true);
             }
             IcbRenderCmd::SetFragmentBuffer {
@@ -395,17 +383,16 @@ impl IndirectRenderCommand<FakePlatform> for Fk<kind::IndirectRenderCommand> {
                 offset,
                 index,
             } => {
-                self.act(
-                    Policy::Caught,
+                self.set_logged(
                     sel,
                     vec![Arg::opt(buffer), Arg::U64(offset), Arg::U64(index)],
-                )?;
+                );
                 command(self, |m| {
                     m.fragment_buffers.insert(index, gpu_of(buffer, offset))
                 });
             }
             IcbRenderCmd::SetRenderPipelineState { pipeline_state } => {
-                self.act(Policy::Caught, sel, vec![Arg::opt(pipeline_state)])?;
+                self.set_logged(sel, vec![Arg::opt(pipeline_state)]);
                 let pipeline = pipeline_state.map_or(0, |p| p.unique_id_value());
                 command(self, |m| m.pipeline = pipeline);
             }
@@ -414,11 +401,10 @@ impl IndirectRenderCommand<FakePlatform> for Fk<kind::IndirectRenderCommand> {
                 offset,
                 index,
             } => {
-                self.act(
-                    Policy::Caught,
+                self.set_logged(
                     sel,
                     vec![Arg::opt(buffer), Arg::U64(offset), Arg::U64(index)],
-                )?;
+                );
                 command(self, |m| {
                     m.vertex_buffers.insert(index, gpu_of(buffer, offset))
                 });
@@ -429,8 +415,7 @@ impl IndirectRenderCommand<FakePlatform> for Fk<kind::IndirectRenderCommand> {
                 stride,
                 index,
             } => {
-                self.act(
-                    Policy::Caught,
+                self.set_logged(
                     sel,
                     vec![
                         Arg::opt(buffer),
@@ -438,36 +423,34 @@ impl IndirectRenderCommand<FakePlatform> for Fk<kind::IndirectRenderCommand> {
                         Arg::U64(stride),
                         Arg::U64(index),
                     ],
-                )?;
+                );
                 command(self, |m| {
                     m.vertex_buffers.insert(index, gpu_of(buffer, offset))
                 });
             }
         }
-        Ok(())
     }
 }
 
 impl IndirectComputeCommand<FakePlatform> for Fk<kind::IndirectComputeCommand> {
-    fn encode(&self, cmd: IcbComputeCmd<'_, FakePlatform>) -> RaiseResult<()> {
+    fn encode(&self, cmd: IcbComputeCmd<'_, FakePlatform>) {
         let sel = cmd.selector();
         match cmd {
             IcbComputeCmd::ClearBarrier => {
-                self.act(Policy::Caught, sel, vec![])?;
+                self.set_logged(sel, vec![]);
                 command(self, |m| m.barrier = false);
             }
             IcbComputeCmd::ConcurrentDispatchThreadgroups {
                 threadgroups_per_grid,
                 threads_per_threadgroup,
             } => {
-                self.act(
-                    Policy::Caught,
+                self.set_logged(
                     sel,
                     vec![
                         Arg::val(&threadgroups_per_grid),
                         Arg::val(&threads_per_threadgroup),
                     ],
-                )?;
+                );
                 command(self, |m| {
                     m.command_type = 32;
                     m.dispatch = Some([threadgroups_per_grid, threads_per_threadgroup]);
@@ -477,34 +460,33 @@ impl IndirectComputeCommand<FakePlatform> for Fk<kind::IndirectComputeCommand> {
                 threads_per_grid,
                 threads_per_threadgroup,
             } => {
-                self.act(
-                    Policy::Caught,
+                self.set_logged(
                     sel,
                     vec![
                         Arg::val(&threads_per_grid),
                         Arg::val(&threads_per_threadgroup),
                     ],
-                )?;
+                );
                 command(self, |m| {
                     m.command_type = 64;
                     m.dispatch = Some([threads_per_grid, threads_per_threadgroup]);
                 });
             }
             IcbComputeCmd::Reset => {
-                self.act(Policy::Caught, sel, vec![])?;
+                self.set_logged(sel, vec![]);
                 command(self, |m| *m = IcbCommandModel::default());
             }
             IcbComputeCmd::SetBarrier => {
-                self.act(Policy::Caught, sel, vec![])?;
+                self.set_logged(sel, vec![]);
                 command(self, |m| m.barrier = true);
             }
             IcbComputeCmd::SetComputePipelineState { pipeline_state } => {
-                self.act(Policy::Caught, sel, vec![Arg::opt(pipeline_state)])?;
+                self.set_logged(sel, vec![Arg::opt(pipeline_state)]);
                 let pipeline = pipeline_state.map_or(0, |p| p.unique_id_value());
                 command(self, |m| m.pipeline = pipeline);
             }
             IcbComputeCmd::SetImageblockWidth { width, height } => {
-                self.act(Policy::Caught, sel, vec![Arg::U64(width), Arg::U64(height)])?;
+                self.set_logged(sel, vec![Arg::U64(width), Arg::U64(height)]);
                 command(self, |m| m.imageblock = [width, height]);
             }
             IcbComputeCmd::SetKernelBuffer {
@@ -512,11 +494,10 @@ impl IndirectComputeCommand<FakePlatform> for Fk<kind::IndirectComputeCommand> {
                 offset,
                 index,
             } => {
-                self.act(
-                    Policy::Caught,
+                self.set_logged(
                     sel,
                     vec![Arg::opt(buffer), Arg::U64(offset), Arg::U64(index)],
-                )?;
+                );
                 command(self, |m| {
                     m.kernel_buffers.insert(index, gpu_of(buffer, offset))
                 });
@@ -527,8 +508,7 @@ impl IndirectComputeCommand<FakePlatform> for Fk<kind::IndirectComputeCommand> {
                 stride,
                 index,
             } => {
-                self.act(
-                    Policy::Caught,
+                self.set_logged(
                     sel,
                     vec![
                         Arg::opt(buffer),
@@ -536,21 +516,20 @@ impl IndirectComputeCommand<FakePlatform> for Fk<kind::IndirectComputeCommand> {
                         Arg::U64(stride),
                         Arg::U64(index),
                     ],
-                )?;
+                );
                 command(self, |m| {
                     m.kernel_buffers.insert(index, gpu_of(buffer, offset))
                 });
             }
             IcbComputeCmd::SetStageInRegion { region } => {
-                self.act(Policy::Caught, sel, vec![Arg::val(&region)])?;
+                self.set_logged(sel, vec![Arg::val(&region)]);
                 command(self, |m| m.stage_in_region = region);
             }
             IcbComputeCmd::SetThreadgroupMemoryLength { length, index } => {
-                self.act(Policy::Caught, sel, vec![Arg::U64(length), Arg::U64(index)])?;
+                self.set_logged(sel, vec![Arg::U64(length), Arg::U64(index)]);
                 command(self, |m| m.threadgroup_memory.insert(index, length));
             }
         }
-        Ok(())
     }
 }
 

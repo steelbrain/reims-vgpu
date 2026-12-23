@@ -283,7 +283,7 @@ pub type ScheduledHandler = Box<dyn FnOnce() + Send>;
 pub trait CommandQueue<P: Platform>: Handle {
     /// sel: commandBuffer — core never checks for nil; later sends
     /// go to nil.
-    fn command_buffer(&self) -> RaiseResult<Option<P::CommandBuffer>>;
+    fn command_buffer(&self) -> Option<P::CommandBuffer>;
     /// sel: setLabel: — for the queues of the host's video. No path reaches it under a handler: a
     /// raise inside it dies at the send.
     fn set_label(&self, label: &str);
@@ -294,27 +294,27 @@ pub trait CommandBuffer<P: Platform>: Handle {
     /// sel: addCompletedHandler:
     /// The handler runs on a Metal thread after completion or error; a thread with no handler
     /// (6.2).
-    fn add_completed_handler(&self, block: CompletedHandler) -> RaiseResult<()>;
+    fn add_completed_handler(&self, block: CompletedHandler);
     /// sel: addScheduledHandler:
     /// The handler runs on a platform thread once the buffer is scheduled, before its
     /// completed handlers.
-    fn add_scheduled_handler(&self, block: ScheduledHandler) -> RaiseResult<()>;
+    fn add_scheduled_handler(&self, block: ScheduledHandler);
     /// The platform's submission point, no Metal call: the handler runs once the platform has
     /// taken the buffer's work for the GPU, its place in its queue's order fixed, on the thread
     /// that took it, before the buffer is scheduled and before it can complete; a buffer that
     /// fails before then may run none. It must be short, and wait for no GPU work. Metal tells of
     /// no point before scheduling, so its scheduled handler stands for it there.
-    fn add_submission_handler(&self, block: ScheduledHandler) -> RaiseResult<()>;
+    fn add_submission_handler(&self, block: ScheduledHandler);
     /// The platform's completion as seen, no Metal call: the handler runs once the buffer
     /// completed or failed, with what a completed handler is given, on the platform's thread
     /// that saw it, before the buffer's completed handlers, in its queue's commit order; a buffer
     /// with such handlers and no completed handler wakes no handler thread. It must be short and
     /// never block. Metal tells of a completion only on its completed handlers' thread, so a
     /// completed handler stands for it there.
-    fn add_completion_seen_handler(&self, block: CompletedHandler) -> RaiseResult<()>;
+    fn add_completion_seen_handler(&self, block: CompletedHandler);
     /// sel: blitCommandEncoder — May return nil, which core never
     /// checks (the blit decoder's init); later sends to it are no-ops.
-    fn blit_encoder(&self) -> RaiseResult<Option<P::BlitEncoder>>;
+    fn blit_encoder(&self) -> Option<P::BlitEncoder>;
     /// sel: commit
     fn commit(&self) -> RaiseResult<()>;
     /// The platform's own, no Metal call: [`Self::commit`] for a command buffer whose handlers
@@ -327,12 +327,12 @@ pub trait CommandBuffer<P: Platform>: Handle {
     /// handler and with none.
     fn commit_or_end(&self) -> Option<Raise>;
     /// sel: computeCommandEncoder
-    fn compute_encoder(&self) -> RaiseResult<Option<P::ComputeEncoder>>;
+    fn compute_encoder(&self) -> Option<P::ComputeEncoder>;
     /// sel: device
     fn device(&self) -> Option<P::Device>;
     /// sel: encodeSignalEvent:value:
     /// Signals `value` when the buffer completes.
-    fn encode_signal(&self, event: Option<EventRef<'_, P>>, value: u64) -> RaiseResult<()>;
+    fn encode_signal(&self, event: Option<EventRef<'_, P>>, value: u64);
     /// sel: encodeWaitForEvent:value:
     fn encode_wait(&self, event: Option<EventRef<'_, P>>, value: u64) -> RaiseResult<()>;
     /// sel: error — `None` for nil.
@@ -340,21 +340,15 @@ pub trait CommandBuffer<P: Platform>: Handle {
     /// sel: renderCommandEncoderWithDescriptor:
     /// Core throws on nil. aborts: Metal's validation on some descriptors (a pass with no render
     /// target, measured).
-    fn render_encoder(
-        &self,
-        pass: &RenderPassDesc<'_, P>,
-    ) -> RaiseResult<Option<P::RenderEncoder>>;
+    fn render_encoder(&self, pass: &RenderPassDesc<'_, P>) -> Option<P::RenderEncoder>;
     /// sel: status — Raw `MTLCommandBufferStatus`.
     fn status(&self) -> CommandBufferStatus;
     /// sel: waitUntilCompleted
     /// Blocks.
-    fn wait_until_completed(&self) -> RaiseResult<()>;
+    fn wait_until_completed(&self);
     /// sel: computeCommandEncoderWithDescriptor: — from a compute pass descriptor made from
     /// `desc`.
-    fn compute_encoder_for_pass(
-        &self,
-        desc: &ComputePassDesc,
-    ) -> RaiseResult<Option<P::ComputeEncoder>>;
+    fn compute_encoder_for_pass(&self, desc: &ComputePassDesc) -> Option<P::ComputeEncoder>;
     /// The platform's own, no Metal call: hands the GPU the work encoded so far, with no encoder
     /// open, as a part of the command buffer committed on its queue now, and answers the command
     /// buffer of the same queue that goes on from it, which the caller encodes the rest into and
@@ -386,10 +380,7 @@ pub trait CommandBuffer<P: Platform>: Handle {
     /// from then on, with everything set on it as it was, and every command sent it does what it
     /// would have done in the pass whole. `None` where the platform keeps the pass whole
     /// ([`Self::pass_kept_whole`]), nothing then changed. Its make waits as `split`'s does.
-    fn split_pass(
-        &self,
-        encoder: &P::RenderEncoder,
-    ) -> RaiseResult<Option<P::CommandBuffer>> {
+    fn split_pass(&self, encoder: &P::RenderEncoder) -> RaiseResult<Option<P::CommandBuffer>> {
         let _ = encoder;
         Ok(None)
     }
@@ -398,7 +389,7 @@ pub trait CommandBuffer<P: Platform>: Handle {
     /// or another while this one's is encoded, and to commit after this one is committed as a
     /// part ([`Self::commit_part`]), as a part itself or as the last. `None` where [`Self::split`]
     /// answers it. Its make waits as `split`'s does; the caller leaves room.
-    fn part(&self) -> RaiseResult<Option<P::CommandBuffer>>;
+    fn part(&self) -> Option<P::CommandBuffer>;
     /// The platform's own, no Metal call, at the end of the range encoded into this one before
     /// the one [`Self::part`] made: commits this one as a part, as [`Self::split`] does. An
     /// encoder open, or a commit before this one, is a fault of the caller's and raises: the

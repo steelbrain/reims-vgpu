@@ -105,7 +105,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             let (h, v) = (layer.horizontal_count, layer.vertical_count);
             let Some(made) = self
                 .platform
-                .new_rate_map_layer(MtlSize::new(h.into(), v.into(), 0))?
+                .new_rate_map_layer(MtlSize::new(h.into(), v.into(), 0))
             else {
                 return Ok(Err(RGFX_STATUS_REFUSED));
             };
@@ -116,7 +116,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             let (horizontal, vertical) = bits.split_at(h as usize);
             write_samples(made.horizontal_sample_storage().as_ptr(), horizontal);
             write_samples(made.vertical_sample_storage().as_ptr(), vertical);
-            desc.set_layer(&made, index)?;
+            desc.set_layer(&made, index);
         }
         Ok(Ok(desc))
     }
@@ -172,7 +172,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 }
                 return Ok(state(map));
             }
-            let map = device.new_rate_map(&desc)?.ok_or(RGFX_STATUS_REFUSED)?;
+            let map = device.new_rate_map(&desc).ok_or(RGFX_STATUS_REFUSED)?;
             let made = state(&map);
             self.record_create(message);
             self.store(m.obj_id, super::Entry::of(ObjHandle::RateMap(map)));
@@ -198,14 +198,14 @@ impl<P: Platform> GraphicsDecoder<P> {
             let bits = |c: MtlCoordinate2D| [c.x.to_bits().into(), c.y.to_bits().into(), 0];
             let values = match m.query {
                 RGFX_RATE_MAP_QUERY_PHYSICAL_SIZE => {
-                    let size = map.physical_size(m.at)?;
+                    let size = map.physical_size(m.at);
                     [size.width, size.height, size.depth]
                 }
                 RGFX_RATE_MAP_QUERY_SCREEN_TO_PHYSICAL => {
-                    bits(map.screen_to_physical(coordinate, m.at)?)
+                    bits(map.screen_to_physical(coordinate, m.at))
                 }
                 RGFX_RATE_MAP_QUERY_PHYSICAL_TO_SCREEN => {
-                    bits(map.physical_to_screen(coordinate, m.at)?)
+                    bits(map.physical_to_screen(coordinate, m.at))
                 }
                 RGFX_RATE_MAP_QUERY_COPY_PARAMETER_DATA => {
                     let Some(ObjHandle::Buffer(buffer)) = self.named(m.buffer_obj_id) else {
@@ -221,7 +221,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     {
                         return Err(RGFX_STATUS_REFUSED.into());
                     }
-                    map.copy_parameter_data(buffer, m.at)?;
+                    map.copy_parameter_data(buffer, m.at);
                     [0; 3]
                 }
                 _ => return Err(RGFX_STATUS_INVALID_ARGUMENT.into()),
@@ -381,7 +381,7 @@ mod tests {
         );
         let desc = RgfxRateMapCreate::read_from_prefix(&message).unwrap().0;
         let made = dec.rate_map_descriptor(&message, &desc).unwrap().unwrap();
-        let layer = made.layer(0).unwrap().unwrap();
+        let layer = made.layer(0).unwrap();
         let read = |at: *mut u32, n: usize| {
             // SAFETY: the layer holds `n` samples at its storage.
             (0..n)
@@ -546,7 +546,7 @@ mod tests {
                 deallocator: None,
                 zero_from: None,
             })
-            .unwrap()
+            
             .unwrap();
         dec.insert(BUFFER, ObjHandle::Buffer(buffer)).unwrap();
         let copy = |at, buffer| {

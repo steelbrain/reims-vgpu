@@ -161,8 +161,6 @@ use reims_vgpu_vulkan::core::raise::refusals;
 
 #[cfg(windows)]
 use parking_lot::RwLock;
-#[cfg(windows)]
-use reims_vgpu_vulkan::core::raise::Raise;
 
 #[cfg(windows)]
 use super::super::super::drawn::{DrawnPlanes, DrawnTarget};
@@ -746,18 +744,8 @@ impl<P: Platform> Caches<P> {
         let ask = self.state.lock().plane_ask(block, key)?;
         match ask {
             PlaneAsk::Exported(ask) => {
-                let made = match device.new_exported_surface(&ask.desc()) {
-                    Ok(made) => made.filter(|m| m.planes.len() == 2),
-                    Err(raise) => {
-                        log::warn!(
-                            target: "reims_vgpu::graphics", kind:% = raise;
-                            "the IOSurface block at {block:#x}: the platform raised at its video \
-                             planes' surface ({raise:?})"
-                        );
-                        None
-                    }
-                };
-                let Some(made) = made else {
+                let made = device.new_exported_surface(&ask.desc());
+                let Some(made) = made.filter(|m| m.planes.len() == 2) else {
                     self.state.lock().counts.shapes.surfaces_refused += 1;
                     return None;
                 };
@@ -919,8 +907,6 @@ pub(super) fn drawn_spares<P: Platform>(gate: Arc<RwLock<()>>, now: Now) -> Draw
 enum Unmade {
     /// The textures were not made, and why.
     Textures(String),
-    /// The platform raised at the surface.
-    Raised(Raise),
     /// The platform made none, or the shapes are past a texture's size.
     None,
 }
@@ -950,17 +936,15 @@ impl DrawnAsk {
             usage: DRAWN_USAGE,
             bind_flags: bind_flags[n],
         });
-        match device.import_d3d11_surface(&planes) {
-            Ok(made) => (made.filter(|m| m.planes.len() == 2))
-                .map(|made| (made, drawn))
-                .ok_or(Unmade::None),
-            Err(raise) => Err(Unmade::Raised(raise)),
-        }
+        (device.import_d3d11_surface(&planes))
+            .filter(|made| made.planes.len() == 2)
+            .map(|made| (made, drawn))
+            .ok_or(Unmade::None)
     }
 
     /// [`Self::make`] for the block at `block`'s cache: `None` where no surface was made, the
     /// process's first miss of the textures of each picture size and depth logged with why (the
-    /// call that refused and its HRESULT), and each raise. The caller then keeps the plane
+    /// call that refused and its HRESULT). The caller then keeps the plane
     /// shapes in images of their own, where each picture lands by the CPU's copy.
     fn make_for<P: Platform>(
         &self,
@@ -992,14 +976,6 @@ impl DrawnAsk {
                          and depth whose textures are not made, unlogged"
                     );
                 }
-                None
-            }
-            Err(Unmade::Raised(raise)) => {
-                log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = raise;
-                    "the IOSurface block at {block:#x}: the platform raised at its video planes' \
-                     surface over Direct3D 11 textures ({raise:?})"
-                );
                 None
             }
             Err(Unmade::None) => None,
@@ -1292,8 +1268,8 @@ mod rt_windows_tests {
                     usage: DRAWN_USAGE,
                     bind_flags: bind_flags[n],
                 });
-                let made = (device.import_d3d11_surface(&planes))
-                    .expect("no raise")
+                let made = device
+                    .import_d3d11_surface(&planes)
                     .expect("a surface over the textures");
                 assert_eq!(made.planes.len(), 2, "{texel}-byte samples");
                 for (n, plane) in made.planes.iter().enumerate() {
@@ -1374,7 +1350,7 @@ mod drawn_tests {
                 usage: DRAWN_USAGE,
                 ..TextureDesc::default()
             });
-            (r.device.new_texture(&desc).unwrap()).expect("a plane's image")
+            (r.device.new_texture(&desc)).expect("a plane's image")
         });
         let key = |plane, offset, width, height, texel_bytes| ShapeKey {
             plane,
@@ -1452,7 +1428,7 @@ mod drawn_tests {
             Arc::new(PlaneDraw::new(None, StdRuntime::shared(), hold).expect("the plane draws"));
         let (drawn, owed, _) = drawn_cache(&r, &draw);
         let queue = r.device.new_command_queue().unwrap();
-        let cb = queue.command_buffer().unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap();
         let caches = &r.dec.surface_caches;
         let mark = r.p.call_log().mark();
         let (waits, uses) = (caches.before(&r.device, &cb, &decodes(owed), &decoding())).unwrap();
@@ -1576,7 +1552,7 @@ mod drawn_tests {
             let r = cached();
             let (drawn, owed, memory) = drawn_cache(&r, &draw);
             let queue = r.device.new_command_queue().unwrap();
-            let cb = queue.command_buffer().unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap();
             let caches = &r.dec.surface_caches;
             let (_, uses) = (caches.before(&r.device, &cb, &decodes(owed), &decoding())).unwrap();
             assert!(drawn.owes_zeros(), "{answer:?}: owed at the begin");

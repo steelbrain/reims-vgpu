@@ -990,12 +990,7 @@ fn encode_frames<P: Platform>(
         }
         // The holds go, and the brackets end, before the guest may read them.
         drop((source, out));
-        if let Err(raise) = event.set_signaled_value(value) {
-            log::error!(
-                kind:% = raise;
-                "hardware video: {name}: the session's signal of {value}: {raise}"
-            );
-        }
+        event.set_signaled_value(value);
     }
     // The encoder's end calls the driver, so it is a step too: none past the process' exit, which
     // frees all it holds and may join this thread.

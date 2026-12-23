@@ -28,7 +28,6 @@ use metal2vulkan_runtime as rt;
 use crate::core::platform::Platform;
 use crate::core::platform::function_table::VisibleFunctionTable;
 use crate::core::platform::types::NsRange;
-use crate::core::raise::RaiseResult;
 use crate::recorder::recorded;
 
 use super::unbuilt::{RtRefusal, refused_as, rt_refused};
@@ -108,27 +107,23 @@ impl VisibleFunctionTable<RtPlatform> for RtObj<RtFunctionTable> {
         &self,
         functions: &[Option<&<RtPlatform as Platform>::FunctionHandle>],
         range: NsRange,
-    ) -> RaiseResult<()> {
-        recorded!(
-            (SET_FUNCTIONS, self, functions, range),
-            || -> RaiseResult<()> {
-                if u64::try_from(functions.len()).ok() != Some(range.length) {
-                    let why = "a list of another length than its range";
-                    refused_as(SET_FUNCTIONS, RtRefusal::Refused, &why);
-                    return Ok(());
-                }
-                // A first entry past rt's 32 bits is past every table, which rt refuses at its word's
-                // maximum.
-                let first = u32::try_from(range.location).unwrap_or(u32::MAX);
-                let words: Vec<Option<rt::FunctionHandle>> = (functions.iter())
-                    .map(|function| function.map(|f| f.rt()))
-                    .collect();
-                if let Err(error) = self.rt.set_functions(&words, first) {
-                    rt_refused(SET_FUNCTIONS, &error);
-                }
-                Ok(())
+    ) {
+        recorded!((SET_FUNCTIONS, self, functions, range), || {
+            if u64::try_from(functions.len()).ok() != Some(range.length) {
+                let why = "a list of another length than its range";
+                refused_as(SET_FUNCTIONS, RtRefusal::Refused, &why);
+                return;
             }
-        )
+            // A first entry past rt's 32 bits is past every table, which rt refuses at its word's
+            // maximum.
+            let first = u32::try_from(range.location).unwrap_or(u32::MAX);
+            let words: Vec<Option<rt::FunctionHandle>> = (functions.iter())
+                .map(|function| function.map(|f| f.rt()))
+                .collect();
+            if let Err(error) = self.rt.set_functions(&words, first) {
+                rt_refused(SET_FUNCTIONS, &error);
+            }
+        })
     }
 }
 
@@ -189,25 +184,20 @@ mod tests {
         cmds: Vec<ComputeCmd<'_, RtPlatform>>,
         between: impl FnOnce(),
     ) -> CommandBufferStatus {
-        let made = queue.command_buffer().expect("never a raise");
+        let made = queue.command_buffer();
         let made = made.expect("a command buffer");
-        let encoder = made.compute_encoder().expect("never a raise");
+        let encoder = made.compute_encoder();
         let encoder = encoder.expect("a compute encoder");
         for cmd in cmds {
-            assert_eq!(
-                encoder
-                    .encode(cmd)
-                    .map(crate::core::platform::Encoded::go_on),
-                Ok(())
-            );
+            encoder.encode(cmd).go_on();
         }
         assert_eq!(
             encoder.encode(ComputeCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
         between();
         assert_eq!(made.commit(), Ok(()));
-        assert_eq!(made.wait_until_completed(), Ok(()));
+        made.wait_until_completed();
         made.status()
     }
 
@@ -243,10 +233,10 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let library = device.new_library(TABLES).expect("never a raise");
+        let library = device.new_library(TABLES);
         let library = library.expect("a metallib").expect("a library");
         let function = |name: &str| {
-            let made = library.new_function(name).expect("never a raise");
+            let made = library.new_function(name);
             made.expect("a function of the library")
         };
         let kernel = function("table_kernel");
@@ -257,7 +247,7 @@ mod tests {
         let state = state.expect("a compute state").expect("a compute state");
 
         // The handles of the linked functions, as made again too; none of any other.
-        let handle = |f: &RtObj<RtFunction>| state.function_handle(f).expect("never a raise");
+        let handle = |f: &RtObj<RtFunction>| state.function_handle(f);
         let h_add = handle(&add1).expect("table_add1's handle");
         let h_mul = handle(&mul2).expect("table_mul2's handle");
         assert_ne!(h_add.rt().word(), h_mul.rt().word());
@@ -268,13 +258,13 @@ mod tests {
 
         let table = |count: u64| {
             let made = state.new_visible_function_table(count);
-            made.expect("never a raise").expect("a table")
+            made.expect("a table")
         };
         let set = |table: &RtObj<RtFunctionTable>,
                    entries: &[Option<&RtObj<RtFunctionHandle>>],
                    first: u64| {
             let range = NsRange::new(first, entries.len().to_u64());
-            table.set_functions(entries, range).expect("never a raise");
+            table.set_functions(entries, range);
         };
         // One entry, then a range of a handle and a nil entry; entry 3 stays nil.
         let held = table(4);
@@ -298,8 +288,7 @@ mod tests {
         );
         set(&held, &[Some(&h_add), Some(&h_add)], 3);
         set(&held, &[Some(&h_add)], u64::MAX);
-        let short = held.set_functions(&[Some(&h_add)], NsRange::new(2, 2));
-        assert_eq!(short, Ok(()));
+        held.set_functions(&[Some(&h_add)], NsRange::new(2, 2));
         assert_eq!(counted(ours.0), ours.1 + 2);
         assert_eq!(counted(metal.0), metal.1 + 1);
 
@@ -314,7 +303,7 @@ mod tests {
 
         let buffer = || {
             let made = device.new_buffer_of_length((4 * THREADS).to_u64(), 0);
-            let made = made.expect("never a raise").expect("a buffer");
+            let made = made.expect("a buffer");
             // SAFETY: the Shared buffer's contents are mapped, `THREADS` words long.
             unsafe {
                 let at = made.contents().as_ptr::<i32>();
@@ -387,10 +376,10 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let library = device.new_library(TABLES).expect("never a raise");
+        let library = device.new_library(TABLES);
         let library = library.expect("a metallib").expect("a library");
         let function = |name: &str| {
-            let made = library.new_function(name).expect("never a raise");
+            let made = library.new_function(name);
             made.expect("a function of the library")
         };
         let kernel = function("table_arg_kernel");
@@ -401,20 +390,20 @@ mod tests {
         desc.linked.functions = vec![add1.clone_ref(), mul2.clone_ref()];
         let state = device.new_compute_pipeline_state_full(&desc);
         let state = state.expect("a compute state").expect("a compute state");
-        let handle = |f: &RtObj<RtFunction>| state.function_handle(f).expect("never a raise");
+        let handle = |f: &RtObj<RtFunction>| state.function_handle(f);
         let h_add = handle(&add1).expect("table_add1's handle");
         let h_mul = handle(&mul2).expect("table_mul2's handle");
         let table = state.new_visible_function_table(4);
-        let table = table.expect("never a raise").expect("a table");
+        let table = table.expect("a table");
         let set = |entries: &[Option<&RtObj<RtFunctionHandle>>], first: u64| {
             let range = NsRange::new(first, entries.len().to_u64());
-            table.set_functions(entries, range).expect("never a raise");
+            table.set_functions(entries, range);
         };
         set(&[Some(&h_add), Some(&h_mul)], 0);
 
         let buffer = |fill: [u32; THREADS]| {
             let made = device.new_buffer_of_length((4 * THREADS).to_u64(), 0);
-            let made = made.expect("never a raise").expect("a buffer");
+            let made = made.expect("a buffer");
             // SAFETY: the Shared buffer's contents are mapped, `THREADS` words long.
             unsafe {
                 let at = made.contents().as_ptr::<u32>();

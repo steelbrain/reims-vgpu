@@ -270,9 +270,8 @@ fn unsigned_view<P: Platform>(image: &P::Texture) -> Result<P::Texture, String> 
         format => return Err(format!("a plane image of format {format}")),
     };
     match image.new_texture_view(format) {
-        Ok(Some(view)) => Ok(view),
-        Ok(None) => Err(format!("no view of a plane image as format {format}")),
-        Err(raise) => Err(format!("a plane image's view as format {format}: {raise}")),
+        Some(view) => Ok(view),
+        None => Err(format!("no view of a plane image as format {format}")),
     }
 }
 

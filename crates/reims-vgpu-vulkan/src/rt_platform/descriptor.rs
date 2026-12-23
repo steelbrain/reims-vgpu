@@ -43,7 +43,6 @@ use crate::core::platform::descriptor::TextureDescriptor;
 use crate::core::platform::rate_map::RateMapDescriptor;
 use crate::core::platform::types::MtlSamplePosition;
 use crate::core::platform::values::{AttachmentDesc, RenderPassDesc, TextureDesc};
-use crate::core::raise::RaiseResult;
 use metal2vulkan_runtime as rt;
 
 use super::diag::{InBuffer, Point, Target};
@@ -458,26 +457,18 @@ impl std::fmt::Display for SamplePositions<'_> {
 pub struct RateMapFields;
 
 impl<P: Platform> RateMapDescriptor<P> for RtObj<RateMapFields> {
-    fn set_layer(
-        &self,
-        layer: &P::RateMapLayerDescriptor,
-        layer_index: u64,
-    ) -> RaiseResult<()> {
+    fn set_layer(&self, layer: &P::RateMapLayerDescriptor, layer_index: u64) {
         let _ = (layer, layer_index);
         refuse(Unbuilt::RateMap, "setLayer:atIndex:");
-        Ok(())
     }
     fn layer_count(&self) -> u64 {
         refuse(Unbuilt::RateMap, "layerCount");
         0
     }
-    fn layer(
-        &self,
-        layer_index: u64,
-    ) -> RaiseResult<Option<P::RateMapLayerDescriptor>> {
+    fn layer(&self, layer_index: u64) -> Option<P::RateMapLayerDescriptor> {
         let _ = layer_index;
         refuse(Unbuilt::RateMap, "layers");
-        Ok(None)
+        None
     }
 }
 
@@ -769,7 +760,7 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let buffer = device.new_buffer_of_length(12288, 0);
-        let buffer = buffer.expect("never a raise").expect("a buffer");
+        let buffer = buffer.expect("a buffer");
         let descriptor = platform.texture_descriptor(&TextureDesc {
             pixel_format: 80,
             width: 64,
@@ -778,16 +769,14 @@ mod tests {
             ..TextureDesc::default()
         });
         let texture = buffer.new_texture(&descriptor, 4096, 256);
-        let texture = texture
-            .expect("never a raise")
-            .expect("a texture over the buffer");
+        let texture = texture.expect("a texture over the buffer");
         let named = AttachedTexture::of(&texture).to_string();
         assert!(
             named.ends_with(", over-buffer (bytes per row 256, offset 4096, buffer length 12288)"),
             "{named}"
         );
         let own = device.new_texture(&descriptor);
-        let own = own.expect("never a raise").expect("a texture");
+        let own = own.expect("a texture");
         let named = AttachedTexture::of(&own).to_string();
         assert!(named.ends_with(", ordinary"), "{named}");
     }
@@ -851,7 +840,7 @@ mod tests {
         let texture = || {
             let desc = platform.texture_descriptor(&TextureDesc::default());
             let made = device.new_texture(&desc);
-            made.expect("never a raise").expect("a texture")
+            made.expect("a texture")
         };
         let (target, into) = (texture(), texture());
         let is = |held: &Option<rt::Texture>, t: &RtObj<RtTexture>| {

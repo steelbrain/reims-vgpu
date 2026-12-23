@@ -654,15 +654,11 @@ impl<P: Platform> Imports<P> {
             // rounded up to the page, while the surface lives, which the deallocator holds until
             // the platform runs it, once the buffer has gone.
             let bytes = unsafe { HostRange::new(HostPtr::from_ptr(base.as_ptr()), length as u64) };
-            let made = device.new_buffer_over_host_memory(
-                bytes,
-                0,
-                Some(Box::new(move || drop(hold))),
-            );
+            let made =
+                device.new_buffer_over_host_memory(bytes, 0, Some(Box::new(move || drop(hold))));
             match made {
-                Ok(Some(buffer)) => Ok(buffer),
-                Ok(None) => Err("the platform refused an import of the IOSurface".to_owned()),
-                Err(raise) => Err(format!("the import of the IOSurface: {raise:?}")),
+                Some(buffer) => Ok(buffer),
+                None => Err("the platform refused an import of the IOSurface".to_owned()),
             }
         })
     }

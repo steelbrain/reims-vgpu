@@ -1,12 +1,11 @@
 //! Platform trait: `SharedEvent`; the event kinds a command buffer waits on or signals.
 
 use super::{Handle, Platform};
-use crate::core::raise::RaiseResult;
 
 /// `id<MTLSharedEvent>`.
 pub trait SharedEvent<P: Platform>: Handle {
     /// sel: setSignaledValue:
-    fn set_signaled_value(&self, signaled_value: u64) -> RaiseResult<()>;
+    fn set_signaled_value(&self, signaled_value: u64);
     /// sel: signaledValue — the value as the event has it now: what the CPU set and the GPU
     /// signalled it to, the highest of them, as Metal's only rises.
     fn signaled_value(&self) -> u64;
@@ -20,12 +19,7 @@ pub trait SharedEvent<P: Platform>: Handle {
     /// value reaches `value` from whatever raised it (a command buffer's signal as the GPU
     /// reaches it, a CPU set), and at once where it has already. A block the value never reaches
     /// is kept until the event goes. The fake runs it on the thread that raised the value.
-    fn notify_listener(
-        &self,
-        listener: &P::SharedEventListener,
-        value: u64,
-        block: Notification,
-    ) -> RaiseResult<()>;
+    fn notify_listener(&self, listener: &P::SharedEventListener, value: u64, block: Notification);
 }
 
 /// A shared event's notification (`MTLSharedEventNotificationBlock`'s work): run once, on its

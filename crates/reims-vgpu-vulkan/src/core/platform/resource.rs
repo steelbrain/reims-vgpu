@@ -6,10 +6,9 @@
 //! Conventions (architecture 4.2): one method per selector core sends; each doc line is
 //! `sel: <selector> [SPI]`. Integer widths
 //! follow the runtime's encodings (D41), as `method_getTypeEncoding` reads them on the AGX
-//! classes (macOS 26.7), where a declaration in the headers differs. Methods with arguments,
-//! creators and actions return `RaiseResult<T>`; zero-argument property getters and descriptor
-//! property setters do not (a platform dies at their send on a raise). A handle argument core can
-//! pass as nil is `Option<&P::X>`; one it never passes as nil is `&P::X`.
+//! classes (macOS 26.7), where a declaration in the headers differs. A platform dies at a send Metal
+//! raises at. A handle argument core can pass as nil is `Option<&P::X>`; one it never passes as nil
+//! is `&P::X`.
 
 use super::host_range::HostRange;
 use super::made_again::ImportCapture;
@@ -30,7 +29,7 @@ pub trait GpuResource<P: Platform>: Handle {
     /// sel: resourceOptions
     fn resource_options(&self) -> u64;
     /// sel: setLabel:
-    fn set_label(&self, label: &str) -> RaiseResult<()>;
+    fn set_label(&self, label: &str);
     /// sel: storageMode
     fn storage_mode(&self) -> u64;
 }
@@ -41,11 +40,11 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
     /// The buffer's CPU address; core reads and writes through it (never NULL-checked).
     fn contents(&self) -> HostPtr;
     /// sel: didModifyRange:
-    fn did_modify_range(&self, range: NsRange) -> RaiseResult<()>;
+    fn did_modify_range(&self, range: NsRange);
     /// No Metal counterpart: `didModifyRange:` of a buffer no other byte of which changed since
     /// the last, which brings the range alone to its GPU copy. A `didModifyRange:` may bring more
     /// of a buffer the GPU wrote nothing of, as an AMD Mac's does.
-    fn did_modify_range_only(&self, range: NsRange) -> RaiseResult<()>;
+    fn did_modify_range_only(&self, range: NsRange);
     /// No Metal counterpart: whether a command may have written the GPU's own copy of a `Managed`
     /// buffer, from which on a `didModifyRange:` brings the range alone. A buffer made again for a
     /// VM that comes back is a new one, which a use for writing has it be so again.
@@ -60,7 +59,7 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
         descriptor: &P::TextureDescriptor,
         offset: u64,
         bytes_per_row: u64,
-    ) -> RaiseResult<Option<P::Texture>>;
+    ) -> Option<P::Texture>;
     /// sel: newTiledTextureWithDescriptor:offset:bytesPerRow: SPI
     /// A 2D texture of one level or more over the buffer's bytes from `offset`, rows
     /// `bytes_per_row` apart: a copy of them, its other levels made from them, taken at its first
@@ -70,7 +69,7 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
         descriptor: &P::TextureDescriptor,
         offset: u64,
         bytes_per_row: u64,
-    ) -> RaiseResult<Option<P::Texture>>;
+    ) -> Option<P::Texture>;
     /// sel: newTextureWithDescriptor:iosurface:plane: over the buffer — Metal's IOSurface
     /// creator, where the buffer stands for the surface: its first byte is the surface's base
     /// address, `plane` says where the asked plane lies in it, and the facts, where given, what
@@ -82,7 +81,7 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
         &self,
         descriptor: &P::TextureDescriptor,
         plane: SurfacePlane,
-    ) -> RaiseResult<Option<P::Texture>>;
+    ) -> Option<P::Texture>;
     /// No Metal counterpart: the buffer's memory as a new OS handle another API imports,
     /// with what the import names ([`ExportedMemory`]), where the buffer was made exportable
     /// ([`GpuDevice::new_exportable_buffer_of_length`](super::device::GpuDevice::new_exportable_buffer_of_length)).
@@ -393,13 +392,13 @@ pub trait Texture<P: Platform>: GpuResource<P> {
     /// sel: mipmapLevelCount
     fn mipmap_level_count(&self) -> u64;
     /// sel: newTextureViewWithPixelFormat:
-    fn new_texture_view(&self, pixel_format: u64) -> RaiseResult<Option<P::Texture>>;
+    fn new_texture_view(&self, pixel_format: u64) -> Option<P::Texture>;
     /// sel: newTextureViewWithPixelFormat:resourceIndex: SPI
     fn new_texture_view_at_index(
         &self,
         pixel_format: u64,
         resource_index: u64,
-    ) -> RaiseResult<Option<P::Texture>>;
+    ) -> Option<P::Texture>;
     /// sel: newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:resourceIndex: SPI
     fn new_swizzled_texture_subview_at_index(
         &self,
@@ -409,7 +408,7 @@ pub trait Texture<P: Platform>: GpuResource<P> {
         slices: NsRange,
         swizzle: Swizzle,
         resource_index: u64,
-    ) -> RaiseResult<Option<P::Texture>>;
+    ) -> Option<P::Texture>;
     /// sel: newTextureViewWithPixelFormat:textureType:levels:slices:resourceIndex: SPI
     fn new_texture_subview_at_index(
         &self,
@@ -418,7 +417,7 @@ pub trait Texture<P: Platform>: GpuResource<P> {
         levels: NsRange,
         slices: NsRange,
         resource_index: u64,
-    ) -> RaiseResult<Option<P::Texture>>;
+    ) -> Option<P::Texture>;
     /// sel: pixelFormat
     fn pixel_format(&self) -> u64;
     /// sel: replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:
@@ -434,7 +433,7 @@ pub trait Texture<P: Platform>: GpuResource<P> {
         pixel_bytes: HostRange<'_>,
         bytes_per_row: u64,
         bytes_per_image: u64,
-    ) -> RaiseResult<Encoded>;
+    ) -> Encoded;
     /// sel: resourceIndex SPI
     fn resource_index(&self) -> u64;
     /// sel: sampleCount
@@ -466,18 +465,9 @@ pub trait Heap<P: Platform>: Handle {
     /// sel: gpuAddress SPI
     fn gpu_address(&self) -> u64;
     /// sel: newBufferWithLength:options:offset:
-    fn new_buffer_of_length(
-        &self,
-        length: u64,
-        options: u64,
-        offset: u64,
-    ) -> RaiseResult<Option<P::Buffer>>;
+    fn new_buffer_of_length(&self, length: u64, options: u64, offset: u64) -> Option<P::Buffer>;
     /// sel: newTextureWithDescriptor:offset:
-    fn new_texture(
-        &self,
-        descriptor: &P::TextureDescriptor,
-        offset: u64,
-    ) -> RaiseResult<Option<P::Texture>>;
+    fn new_texture(&self, descriptor: &P::TextureDescriptor, offset: u64) -> Option<P::Texture>;
     /// sel: resourceOptions
     fn resource_options(&self) -> u64;
     /// sel: storageMode
@@ -521,14 +511,11 @@ pub trait ComputePipeline<P: Platform>: Handle {
     /// The handle of `function` among the functions the state's kernel links
     /// (`linkedFunctions.functions` and `binaryFunctions`), or `None` where Metal answers nil: a
     /// function it does not link, a private one, the kernel itself.
-    fn function_handle(&self, function: &P::Function) -> RaiseResult<Option<P::FunctionHandle>>;
+    fn function_handle(&self, function: &P::Function) -> Option<P::FunctionHandle>;
     /// sel: newVisibleFunctionTableWithDescriptor:
     /// A table of `function_count` null entries (the descriptor's `functionCount`), which takes the
     /// state's handles; `None` where the platform makes none.
-    fn new_visible_function_table(
-        &self,
-        function_count: u64,
-    ) -> RaiseResult<Option<P::VisibleFunctionTable>>;
+    fn new_visible_function_table(&self, function_count: u64) -> Option<P::VisibleFunctionTable>;
     /// No Metal counterpart: the bytes a table of `function_count` entries takes in a Shared block
     /// of the host's, as
     /// [`GpuDevice::indirect_command_buffer_length`](super::device::GpuDevice::indirect_command_buffer_length)
@@ -796,7 +783,7 @@ pub trait Library<P: Platform>: Handle {
         None
     }
     /// sel: newFunctionWithName:
-    fn new_function(&self, function_name: &str) -> RaiseResult<Option<P::Function>>;
+    fn new_function(&self, function_name: &str) -> Option<P::Function>;
     /// sel: newFunctionWithName:constantValues:error:
     /// The function named `function_name`, specialised by `constants`, each keyed by its
     /// index. Nil for a name the library does not hold, or a specialisation the platform
@@ -805,7 +792,7 @@ pub trait Library<P: Platform>: Handle {
         &self,
         function_name: &str,
         constants: &[FunctionConstant],
-    ) -> RaiseResult<Option<P::Function>>;
+    ) -> Option<P::Function>;
     /// sel: newFunctionWithDescriptor:error:
     /// The function named `function_name` made with `options` (`MTLFunctionOptions`, as
     /// `MTLFunctionDescriptor.options`) and, where given, `specialized_name`
@@ -819,7 +806,7 @@ pub trait Library<P: Platform>: Handle {
         constants: &[FunctionConstant],
         options: u64,
         specialized_name: Option<&str>,
-    ) -> RaiseResult<Option<P::Function>>;
+    ) -> Option<P::Function>;
 }
 
 /// The chain of retargets ([`Texture::retarget_views`]) every platform keeps, run for a test of
@@ -837,8 +824,7 @@ pub(crate) fn retarget_chain<P: Platform>(
     let format = first.pixel_format();
     let view = || {
         let made = first.new_texture_view_at_index(format, 0);
-        made.expect("never a raise")
-            .expect("a view of the first image")
+        made.expect("a view of the first image")
     };
     let before = view();
     let moved = first.retarget_views(second);
@@ -878,7 +864,7 @@ mod tests {
         };
         let image = || {
             let made = device.new_texture(&p.texture_descriptor(&desc));
-            made.expect("never a raise").expect("a texture")
+            made.expect("a texture")
         };
         let (first, second, third) = (image(), image(), image());
         let (counts, _, _) = super::retarget_chain::<FakePlatform>(&first, &second, &third);

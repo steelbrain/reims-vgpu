@@ -86,8 +86,8 @@ mod tests {
     use crate::core::platform::command::{CommandBuffer, CommandQueue};
     use crate::core::platform::compute::{ComputeCmd, ComputeEncoder};
     use crate::core::platform::device::GpuDevice;
-
     use crate::core::testkit::FakePlatform;
+    use crate::core::testkit::capture::catch_death;
 
     /// A fault keyed by one class leaves another class's same selector alone, and lets `skip`
     /// calls of its own pass first
@@ -96,38 +96,20 @@ mod tests {
         let p = FakePlatform::new();
         let d = p.device();
         let q = d.new_command_queue().unwrap();
-        let cb = q.command_buffer().unwrap().unwrap();
-        let blit = cb.blit_encoder().unwrap().unwrap();
+        let cb = q.command_buffer().unwrap();
+        let blit = cb.blit_encoder().unwrap();
         // Of a command buffer of its own: the platform makes no encoder while one is open.
-        let other = q.command_buffer().unwrap().unwrap();
-        let compute = other.compute_encoder().unwrap().unwrap();
+        let other = q.command_buffer().unwrap();
+        let compute = other.compute_encoder().unwrap();
         let faults = p.faults();
-        faults.at(
-            "MTLComputeCommandEncoder",
-            "endEncoding",
-            1,
-            Fault::Raise {
-                name: "N".into(),
-                reason: "r".into(),
-            },
-        );
-        assert!(blit.encode(BlitCmd::EndEncoding).is_ok());
-        assert!(
-            compute
-                .encode(ComputeCmd::EndEncoding)
-                .is_ok()
-        );
-        assert!(blit.encode(BlitCmd::EndEncoding).is_ok());
-        assert!(
-            compute
-                .encode(ComputeCmd::EndEncoding)
-                .is_err()
-        );
-        assert!(
-            compute
-                .encode(ComputeCmd::EndEncoding)
-                .is_ok()
-        );
+        faults.at("MTLComputeCommandEncoder", "endEncoding", 1, Fault::Crash);
+        let blit_ends = || blit.encode(BlitCmd::EndEncoding).go_on();
+        let compute_ends = || compute.encode(ComputeCmd::EndEncoding).go_on();
+        blit_ends();
+        compute_ends();
+        blit_ends();
+        assert!(catch_death(compute_ends).is_err());
+        compute_ends();
         let ends: Vec<_> = p
             .call_log()
             .calls_to("endEncoding")
@@ -156,7 +138,7 @@ mod tests {
         let q = d.new_command_queue().unwrap();
         p.faults()
             .on(q.id(), "MTLCommandQueue", "commandBuffer", Fault::Nil);
-        assert!(q.command_buffer().unwrap().is_none());
-        assert!(q.command_buffer().unwrap().is_some());
+        assert!(q.command_buffer().is_none());
+        assert!(q.command_buffer().is_some());
     }
 }

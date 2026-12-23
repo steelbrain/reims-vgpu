@@ -1686,43 +1686,37 @@ impl RtObj<RtCommandBuffer> {
 
 impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     /// Held until the commit, behind the completion-seen handlers (the module's docs).
-    fn add_completed_handler(&self, block: CompletedHandler) -> RaiseResult<()> {
+    fn add_completed_handler(&self, block: CompletedHandler) {
         let handler = completed(block, Arc::clone(&self.failure), self.kept.3.clone());
         self.hold("addCompletedHandler:", |h| &mut h.completed, handler);
-        Ok(())
     }
 
     /// Held until the commit, behind the submission handlers (the module's docs).
-    fn add_scheduled_handler(&self, block: ScheduledHandler) -> RaiseResult<()> {
+    fn add_scheduled_handler(&self, block: ScheduledHandler) {
         let handler = scheduled(block);
         self.hold("addScheduledHandler:", |h| &mut h.scheduled, handler);
-        Ok(())
     }
 
     /// Run first of the scheduled handlers, on rt's submit thread as the command buffer is
     /// scheduled: rt fixes its place in its queue's order at the commit.
-    fn add_submission_handler(&self, block: ScheduledHandler) -> RaiseResult<()> {
+    fn add_submission_handler(&self, block: ScheduledHandler) {
         let handler = scheduled(block);
         self.hold("addSubmissionHandler", |h| &mut h.submission, handler);
-        Ok(())
     }
 
     /// Run first of the completed handlers, on rt's completion thread.
-    fn add_completion_seen_handler(&self, block: CompletedHandler) -> RaiseResult<()> {
+    fn add_completion_seen_handler(&self, block: CompletedHandler) {
         let handler = completed(block, Arc::clone(&self.failure), self.kept.3.clone());
         self.hold("addCompletionSeenHandler", |h| &mut h.seen, handler);
-        Ok(())
     }
 
     /// rt's blit encoder; nil where rt refuses it (another encoder open, the command buffer
     /// committed), counted, and told the command buffer ([`Kept::refused`]).
-    fn blit_encoder(
-        &self,
-        ) -> RaiseResult<Option<<RtPlatform as Platform>::BlitEncoder>> {
+    fn blit_encoder(&self) -> Option<<RtPlatform as Platform>::BlitEncoder> {
         recorded!(
             ("blitCommandEncoder", self),
-            || -> RaiseResult<Option<<RtPlatform as Platform>::BlitEncoder>> {
-                Ok(match self.rt.blit_command_encoder() {
+            || -> Option<<RtPlatform as Platform>::BlitEncoder> {
+                match self.rt.blit_command_encoder() {
                     Ok(encoder) => {
                         let (mark, kept) = (self.opened(), self.kept.clone());
                         let operands = self.names_operands();
@@ -1735,7 +1729,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                         rt_refused("blitCommandEncoder", &error);
                         None
                     }
-                })
+                }
             }
         )
     }
@@ -1751,14 +1745,12 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     }
 
     /// A serial compute encoder: nil where rt refuses it, counted.
-    fn compute_encoder(
-        &self,
-        ) -> RaiseResult<Option<<RtPlatform as Platform>::ComputeEncoder>> {
+    fn compute_encoder(&self) -> Option<<RtPlatform as Platform>::ComputeEncoder> {
         recorded!(
             ("computeCommandEncoder", self),
-            || -> RaiseResult<Option<<RtPlatform as Platform>::ComputeEncoder>> {
+            || -> Option<<RtPlatform as Platform>::ComputeEncoder> {
                 let serial = rt::DispatchType::Serial;
-                Ok(self.compute_encoder_of("computeCommandEncoder", serial))
+                self.compute_encoder_of("computeCommandEncoder", serial)
             }
         )
     }
@@ -1770,29 +1762,21 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     /// rt's signal, kept until the commit, which hands it to the first completed handler
     /// ([`signal_unrun`]); nothing, counted, for a nil event or one rt refuses (an encoder open, the
     /// command buffer committed).
-    fn encode_signal(
-        &self,
-        event: Option<EventRef<'_, RtPlatform>>,
-        value: u64,
-    ) -> RaiseResult<()> {
-        recorded!(
-            ("encodeSignalEvent:value:", self, event, value),
-            || -> RaiseResult<()> {
-                let sel = "encodeSignalEvent:value:";
-                if let Some(event) = rt_event(sel, event) {
-                    match self.rt_signal(event, value) {
-                        Ok(()) => {
-                            self.held.lock().signals.push((event.clone(), value));
-                            trace_event_op("evsignal", &self.rt, event, value);
-                        }
-                        Err(error) => {
-                            rt_refused(sel, &error);
-                        }
+    fn encode_signal(&self, event: Option<EventRef<'_, RtPlatform>>, value: u64) {
+        recorded!(("encodeSignalEvent:value:", self, event, value), || {
+            let sel = "encodeSignalEvent:value:";
+            if let Some(event) = rt_event(sel, event) {
+                match self.rt_signal(event, value) {
+                    Ok(()) => {
+                        self.held.lock().signals.push((event.clone(), value));
+                        trace_event_op("evsignal", &self.rt, event, value);
+                    }
+                    Err(error) => {
+                        rt_refused(sel, &error);
                     }
                 }
-                Ok(())
             }
-        )
+        })
     }
 
     /// rt's wait; nothing, counted, for a nil event or one rt refuses (an encoder open, the
@@ -1833,16 +1817,16 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     fn render_encoder(
         &self,
         pass: &RenderPassDesc<'_, RtPlatform>,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::RenderEncoder>> {
+    ) -> Option<<RtPlatform as Platform>::RenderEncoder> {
         let named = pass.recorded();
         let named = named.as_ref();
         recorded!(
             ("renderCommandEncoderWithDescriptor:", self, named),
-            || -> RaiseResult<Option<<RtPlatform as Platform>::RenderEncoder>> {
+            || -> Option<<RtPlatform as Platform>::RenderEncoder> {
                 let sel = "renderCommandEncoderWithDescriptor:";
                 let mut rt_pass = match pass.rt_pass() {
                     Ok(rt_pass) => rt_pass,
-                    Err(why) => return Ok(refused_metal(sel, &why)),
+                    Err(why) => return refused_metal(sel, &why),
                 };
                 let mut encoder = self.rt.render_command_encoder(&rt_pass);
                 if let Err(error) = &encoder
@@ -1852,7 +1836,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                     rt_pass.sample_positions = Vec::new();
                     encoder = self.rt.render_command_encoder(&rt_pass);
                 }
-                Ok(match encoder {
+                match encoder {
                     Ok(encoder) => {
                         super::precision::noted(sel, rt_pass.precision_notes());
                         let (mark, kept) = (self.opened(), self.kept.clone());
@@ -1884,7 +1868,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                         rt_refused(sel, &error);
                         None
                     }
-                })
+                }
             }
         )
     }
@@ -1925,16 +1909,16 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     /// refused its commit, as it has ended. In a process that records, it returns once the
     /// recorder took what the command buffer's GPU work wrote
     /// ([`crate::recorder::completion_seen`]).
-    fn wait_until_completed(&self) -> RaiseResult<()> {
-        recorded!(("waitUntilCompleted", self), || -> RaiseResult<()> {
+    fn wait_until_completed(&self) {
+        recorded!(("waitUntilCompleted", self), || {
             if self.refused.get().is_some() {
-                return Ok(());
+                return;
             }
             let handing = RUNS_HANDED.get();
             if handing && !finished(&self.rt) {
                 let own = rt::Error::Refused(rt::Refusal::WaitOnOwnThread);
                 rt_refused("waitUntilCompleted", &own);
-                return Ok(());
+                return;
             }
             match self.rt.wait_until_completed() {
                 Ok(_) => {
@@ -1949,7 +1933,6 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                     rt_refused("waitUntilCompleted", &error);
                 }
             }
-            Ok(())
         })
     }
 
@@ -1958,19 +1941,19 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     fn compute_encoder_for_pass(
         &self,
         desc: &ComputePassDesc,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::ComputeEncoder>> {
+    ) -> Option<<RtPlatform as Platform>::ComputeEncoder> {
         recorded!(
             ("computeCommandEncoderWithDescriptor:", self, desc),
-            || -> RaiseResult<Option<<RtPlatform as Platform>::ComputeEncoder>> {
+            || -> Option<<RtPlatform as Platform>::ComputeEncoder> {
                 let sel = "computeCommandEncoderWithDescriptor:";
                 let dispatch_type = match desc.dispatch_type {
                     None | Some(0) => rt::DispatchType::Serial,
                     Some(1) => rt::DispatchType::Concurrent,
                     Some(other) => {
-                        return Ok(refused_metal(sel, &format!("MTLDispatchType {other}")));
+                        return refused_metal(sel, &format!("MTLDispatchType {other}"));
                     }
                 };
-                Ok(self.compute_encoder_of(sel, dispatch_type))
+                self.compute_encoder_of(sel, dispatch_type)
             }
         )
     }
@@ -2037,14 +2020,14 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
 
     /// A part made now and not committed, where it may be cut (the module's docs); `None`
     /// otherwise, or where rt refuses it, counted.
-    fn part(&self) -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
+    fn part(&self) -> Option<<RtPlatform as Platform>::CommandBuffer> {
         recorded!(
             ("m2v.part", self),
-            || -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
+            || -> Option<<RtPlatform as Platform>::CommandBuffer> {
                 if self.uncuttable(0).is_some() {
-                    return Ok(None);
+                    return None;
                 }
-                Ok(self.next_part())
+                self.next_part()
             }
         )
     }
@@ -2374,16 +2357,16 @@ mod tests {
             fault: None,
         });
         assert!(device.is_lost(), "the reported loss is the device's");
-        let made = queue.command_buffer().expect("never a raise");
+        let made = queue.command_buffer();
         let made = made.expect("a command buffer");
         let told = Arc::new(Mutex::new(None));
         let tell = Arc::clone(&told);
         let see: CompletedHandler = Box::new(move |info: CompletedInfo| {
             *tell.lock() = Some((info.status, info.error));
         });
-        assert_eq!(made.add_completed_handler(see), Ok(()));
+        made.add_completed_handler(see);
         assert_eq!(made.commit(), Ok(()));
-        assert_eq!(made.wait_until_completed(), Ok(()));
+        made.wait_until_completed();
         let answered = |e: Option<NsErrorText>| e.map(|e| (e.domain, e.code));
         let failed = (
             CommandBufferStatus::ERROR,
@@ -2432,19 +2415,19 @@ mod tests {
             ..TextureDesc::default()
         };
         let made = device.new_texture(&platform.texture_descriptor(&desc));
-        let memoryless = made.expect("never a raise").expect("a memoryless texture");
+        let memoryless = made.expect("a memoryless texture");
         let out = device.new_buffer_of_length(64, 0);
-        let out = out.expect("never a raise").expect("a buffer");
+        let out = out.expect("a buffer");
         let refusals = RtRefusal::ALL.map(|kind| counted(kind.code()));
-        let made = queue.command_buffer().expect("never a raise");
+        let made = queue.command_buffer();
         let made = made.expect("a command buffer");
         let told = Arc::new(Mutex::new(None));
         let tell = Arc::clone(&told);
         let see: CompletedHandler = Box::new(move |info: CompletedInfo| {
             *tell.lock() = Some((info.status, info.error));
         });
-        assert_eq!(made.add_completed_handler(see), Ok(()));
-        let blit = made.blit_encoder().expect("never a raise");
+        made.add_completed_handler(see);
+        let blit = made.blit_encoder();
         let blit = blit.expect("a blit encoder");
         let copy = BlitCmd::CopyTextureToBuffer {
             source_texture: Some(&memoryless),
@@ -2458,16 +2441,13 @@ mod tests {
             destination_bytes_per_image: 64,
             options: None,
         };
-        assert_eq!(
-            blit.encode(copy),
-            Ok(crate::core::platform::Encoded::RECORDED)
-        );
+        assert_eq!(blit.encode(copy), crate::core::platform::Encoded::RECORDED);
         assert_eq!(
             blit.encode(BlitCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
         assert_eq!(made.commit(), Ok(()));
-        assert_eq!(made.wait_until_completed(), Ok(()));
+        made.wait_until_completed();
         let answered = |e: Option<NsErrorText>| e.map(|e| (e.domain, e.code));
         let failed = (
             CommandBufferStatus::ERROR,
@@ -2506,7 +2486,7 @@ mod tests {
                 .settle(within(Duration::from_secs(10)), &mut |_| {})
                 .is_ok()
         );
-        let made = queue.command_buffer().expect("never a raise");
+        let made = queue.command_buffer();
         let made = made.expect("a command buffer");
         made.names_work(&Arc::new(WorkNames::new(0x500_0000_0009)));
         assert_eq!(made.encode_wait(Some(EventRef::Shared(&shared)), 1), Ok(()));
@@ -2517,7 +2497,7 @@ mod tests {
             let _ = gate.recv();
             handled.store(true, Ordering::SeqCst);
         });
-        assert_eq!(made.add_completed_handler(handler), Ok(()));
+        made.add_completed_handler(handler);
         assert_eq!(made.commit(), Ok(()));
         let left = device.settle(within(Duration::from_millis(50)), &mut |_| {});
         let left = left.expect_err("held on the GPU");
@@ -2535,7 +2515,7 @@ mod tests {
                 .spawn(move || device.settle(within(Duration::from_secs(10)), &mut |_| {}))
                 .expect("a thread")
         };
-        assert_eq!(shared.set_signaled_value(1), Ok(()));
+        shared.set_signaled_value(1);
         // Complete, its handler holding: not settled. (Its wait would wait for the handler.)
         let until = Instant::now() + Duration::from_secs(10);
         while made.status() != CommandBufferStatus::COMPLETED && Instant::now() < until {
@@ -2550,27 +2530,18 @@ mod tests {
         assert!(ran.load(Ordering::SeqCst));
 
         let buffer = device.new_buffer_of_length(1 << 20, 0);
-        let buffer = buffer.expect("never a raise").expect("a buffer");
-        let fill = queue.command_buffer().expect("never a raise");
+        let buffer = buffer.expect("a buffer");
+        let fill = queue.command_buffer();
         let fill = fill.expect("a command buffer");
-        let blit = fill
-            .blit_encoder()
-            .expect("never a raise")
-            .expect("a blit encoder");
+        let blit = fill.blit_encoder().expect("a blit encoder");
         let cmd = BlitCmd::FillBuffer {
             buffer: &buffer,
             range: NsRange::new(0, 1 << 20),
             value: 1,
         };
-        assert_eq!(
-            blit.encode(cmd),
-            Ok(crate::core::platform::Encoded::RECORDED)
-        );
+        assert_eq!(blit.encode(cmd), crate::core::platform::Encoded::RECORDED);
         let end = BlitCmd::EndEncoding;
-        assert_eq!(
-            blit.encode(end),
-            Ok(crate::core::platform::Encoded::RECORDED)
-        );
+        assert_eq!(blit.encode(end), crate::core::platform::Encoded::RECORDED);
         assert_eq!(fill.commit(), Ok(()));
         let began = Instant::now();
         let settled = device.settle(within(Duration::from_secs(10)), &mut |_| {});
@@ -2595,29 +2566,26 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
         let buffer = device.new_buffer_of_length(64, 0);
-        let buffer = buffer.expect("never a raise").expect("a buffer");
+        let buffer = buffer.expect("a buffer");
         super::super::fault::name_buffer(&buffer, 0x500_0000_0041);
         let shared = device.new_shared_event().expect("a shared event");
-        let made = queue.command_buffer().expect("never a raise");
+        let made = queue.command_buffer();
         let made = made.expect("a command buffer");
         made.names_work(&Arc::new(WorkNames::new(0x500_0000_0009)));
         assert_eq!(made.encode_wait(Some(EventRef::Shared(&shared)), 1), Ok(()));
-        let blit = made.blit_encoder().expect("never a raise");
+        let blit = made.blit_encoder();
         let blit = blit.expect("a blit encoder");
         let fill = BlitCmd::FillBuffer {
             buffer: &buffer,
             range: NsRange::new(0, 16),
             value: 1,
         };
-        assert_eq!(
-            blit.encode(fill),
-            Ok(crate::core::platform::Encoded::RECORDED)
-        );
+        assert_eq!(blit.encode(fill), crate::core::platform::Encoded::RECORDED);
         assert_eq!(
             blit.encode(BlitCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
-        let compute = made.compute_encoder().expect("never a raise");
+        let compute = made.compute_encoder();
         let compute = compute.expect("a compute encoder");
         let bind = ComputeCmd::SetBuffers {
             buffers: &[Some(&buffer), None],
@@ -2626,11 +2594,11 @@ mod tests {
         };
         assert_eq!(
             compute.encode(bind),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
         assert_eq!(
             compute.encode(ComputeCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
         assert_eq!(made.commit(), Ok(()));
 
@@ -2660,8 +2628,8 @@ mod tests {
              buffers they declare (useResource:): none; the textures they declare \
              (useResource:): none; the buffers they bind: 0x50000000041\n"
         );
-        assert_eq!(shared.set_signaled_value(1), Ok(()));
-        assert_eq!(made.wait_until_completed(), Ok(()));
+        shared.set_signaled_value(1);
+        made.wait_until_completed();
         assert_eq!(made.status(), CommandBufferStatus::COMPLETED);
         let mut waited = 0;
         while !flights.is_empty() && waited < 1000 {
@@ -2688,7 +2656,7 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
         let scanout = device.new_buffer_of_length(64, 0);
-        let scanout = scanout.expect("never a raise").expect("a buffer");
+        let scanout = scanout.expect("a buffer");
         fault::name_role_buffer(&scanout, Role::ScanoutImport);
         let texture = |usage: u64| {
             let desc = TextureDesc {
@@ -2699,7 +2667,7 @@ mod tests {
                 ..TextureDesc::default()
             };
             let made = device.new_texture(&platform.texture_descriptor(&desc));
-            made.expect("never a raise").expect("a texture")
+            made.expect("a texture")
         };
         // Render target and shader read; shader read.
         let image = texture(0x4 | 0x1);
@@ -2708,10 +2676,10 @@ mod tests {
         fault::name_texture(&surface, 0x500_0000_0012);
         fault::name_role_texture(&surface, Role::Presented);
         let shared = device.new_shared_event().expect("a shared event");
-        let made = queue.command_buffer().expect("never a raise");
+        let made = queue.command_buffer();
         let made = made.expect("a command buffer");
         assert_eq!(made.encode_wait(Some(EventRef::Shared(&shared)), 1), Ok(()));
-        let blit = made.blit_encoder().expect("never a raise");
+        let blit = made.blit_encoder();
         let blit = blit.expect("a blit encoder");
         let copy = BlitCmd::CopyBufferToTexture {
             source_buffer: Some(&scanout),
@@ -2725,19 +2693,16 @@ mod tests {
             destination_origin: MtlOrigin::new(0, 0, 0),
             options: None,
         };
-        assert_eq!(
-            blit.encode(copy),
-            Ok(crate::core::platform::Encoded::RECORDED)
-        );
+        assert_eq!(blit.encode(copy), crate::core::platform::Encoded::RECORDED);
         assert_eq!(
             blit.encode(BlitCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
         let pass = RenderPassDesc::of_color(AttachmentDesc {
             load_action: 2,
             ..AttachmentDesc::color(&image)
         });
-        let render = made.render_encoder(&pass).expect("never a raise");
+        let render = made.render_encoder(&pass);
         let render = render.expect("a render encoder");
         for index in [0, 1] {
             let bind = RenderCmd::SetFragmentTexture {
@@ -2746,12 +2711,12 @@ mod tests {
             };
             assert_eq!(
                 render.encode(bind),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
         }
         assert_eq!(
             render.encode(RenderCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
         assert_eq!(made.commit(), Ok(()));
 
@@ -2784,8 +2749,8 @@ mod tests {
              (useResource:): none; the textures they declare (useResource:): none; the buffers \
              they bind: none\n"
         );
-        assert_eq!(shared.set_signaled_value(1), Ok(()));
-        assert_eq!(made.wait_until_completed(), Ok(()));
+        shared.set_signaled_value(1);
+        made.wait_until_completed();
         assert_eq!(made.status(), CommandBufferStatus::COMPLETED);
         let mut waited = 0;
         while !flights.is_empty() && waited < 1000 {
@@ -2804,19 +2769,19 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
         for failed in [false, true] {
-            let made = queue.command_buffer().expect("never a raise");
+            let made = queue.command_buffer();
             let made = made.expect("a command buffer");
             let told = Arc::new(Mutex::new(None));
             let tell = Arc::clone(&told);
             let see: CompletedHandler = Box::new(move |info: CompletedInfo| {
                 *tell.lock() = Some((info.status, info.error));
             });
-            assert_eq!(made.add_completed_handler(see), Ok(()));
+            made.add_completed_handler(see);
             if failed {
                 made.fail_out_of_memory();
             }
             assert_eq!(made.commit(), Ok(()));
-            assert_eq!(made.wait_until_completed(), Ok(()));
+            made.wait_until_completed();
             let (status, error) = match failed {
                 true => (
                     CommandBufferStatus::ERROR,
@@ -2853,11 +2818,11 @@ mod tests {
             (Stop::Rt(rt::Error::Refused(rt::Refusal::EmptyBuffer)), ran),
             (Stop::Metal("a nil argument"), ran),
         ] {
-            let made = queue.command_buffer().expect("never a raise");
+            let made = queue.command_buffer();
             let made = made.expect("a command buffer");
             made.kept.stopped(&stop);
             assert_eq!(made.commit(), Ok(()));
-            assert_eq!(made.wait_until_completed(), Ok(()));
+            made.wait_until_completed();
             assert_eq!((made.status(), made.error().map(|e| e.code)), ends);
         }
     }
@@ -2876,7 +2841,7 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         let told = Arc::new(AtomicU64::new(0));
         let command_buffer = || {
-            let made = queue.command_buffer().expect("never a raise");
+            let made = queue.command_buffer();
             let made = made.expect("a command buffer");
             let see = || -> CompletedHandler {
                 let told = Arc::clone(&told);
@@ -2884,15 +2849,15 @@ mod tests {
                     told.fetch_add(1, Ordering::SeqCst);
                 })
             };
-            assert_eq!(made.add_completion_seen_handler(see()), Ok(()));
-            assert_eq!(made.add_completed_handler(see()), Ok(()));
+            made.add_completion_seen_handler(see());
+            made.add_completed_handler(see());
             made
         };
         let refused = |made: RtObj<RtCommandBuffer>| {
             let ran = told.load(Ordering::SeqCst);
             let raise = made.commit().expect_err("rt refuses the commit");
             assert_eq!(raise.id(), RaiseId::Platform);
-            assert_eq!(made.wait_until_completed(), Ok(()));
+            made.wait_until_completed();
             assert_eq!(made.status(), CommandBufferStatus::ERROR);
             let error = made.error().map(|e| (e.domain, e.code));
             assert_eq!(error, Some((ERROR_DOMAIN.to_owned(), ERROR_INTERNAL)));
@@ -2904,14 +2869,14 @@ mod tests {
             assert_eq!(Arc::strong_count(&told), 1, "each handler let go of {with}");
         };
         let made = command_buffer();
-        let open = made.blit_encoder().expect("never a raise");
+        let open = made.blit_encoder();
         refused(made);
         drop(open);
         let_go("with the open encoder");
         assert_eq!(told.load(Ordering::SeqCst), 0, "no handler ran");
         let next = command_buffer();
         assert_eq!(next.commit(), Ok(()));
-        assert_eq!(next.wait_until_completed(), Ok(()));
+        next.wait_until_completed();
         assert_eq!(next.status(), CommandBufferStatus::COMPLETED);
         assert_eq!(told.load(Ordering::SeqCst), 2);
         drop(next);
@@ -2935,10 +2900,7 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
         let other = device.new_command_queue().expect("another command queue");
-        let made = |queue: &RtObj<RtQueue>| {
-            let made = queue.command_buffer().expect("never a raise");
-            made.expect("a command buffer")
-        };
+        let made = |queue: &RtObj<RtQueue>| (queue.command_buffer()).expect("a command buffer");
         let gate = device.new_shared_event().expect("a shared event");
         let event = device.new_shared_event().expect("a shared event");
         let before = made(&queue);
@@ -2959,10 +2921,10 @@ mod tests {
                     tell.send(told).expect("the test waits");
                 })
             };
-            assert_eq!(made.add_completed_handler(see("completed")), Ok(()));
-            assert_eq!(made.add_completion_seen_handler(see("seen")), Ok(()));
+            made.add_completed_handler(see("completed"));
+            made.add_completion_seen_handler(see("seen"));
             let scheduled = Box::new(|| panic!("a refused commit is never scheduled"));
-            assert_eq!(made.add_scheduled_handler(scheduled), Ok(()));
+            made.add_scheduled_handler(scheduled);
             made
         };
         let ended = || {
@@ -2973,23 +2935,20 @@ mod tests {
             }
         };
         let refused = ending();
-        assert_eq!(
-            refused.encode_signal(Some(EventRef::Shared(&event)), 5),
-            Ok(())
-        );
+        refused.encode_signal(Some(EventRef::Shared(&event)), 5);
         // An encoder open, which rt refuses the commit for.
-        let open = refused.blit_encoder().expect("never a raise");
+        let open = refused.blit_encoder();
         let raise = refused.commit_or_end().expect("rt refuses the commit");
         assert_eq!(raise.id(), RaiseId::Platform);
         assert_eq!(refused.status(), CommandBufferStatus::ERROR);
         let early = told.recv_timeout(std::time::Duration::from_millis(100));
         let signalled = event.signaled_value();
-        assert_eq!(gate.set_signaled_value(1), Ok(()));
+        gate.set_signaled_value(1);
         assert!(early.is_err(), "before the queue's earlier work: {early:?}");
         assert_eq!(signalled, 0);
         ended();
         assert_eq!(event.signaled_value(), 5);
-        assert_eq!(waits.wait_until_completed(), Ok(()));
+        waits.wait_until_completed();
         assert_eq!(waits.status(), CommandBufferStatus::COMPLETED);
         drop(open);
 
@@ -3015,14 +2974,14 @@ mod tests {
         let queue = queue.expect("a command queue");
         let other = other.expect("another command queue");
         let made = |queue: &RtObj<RtQueue>| {
-            let made = queue.command_buffer().expect("never a raise");
+            let made = queue.command_buffer();
             made.expect("a command buffer")
         };
-        let event = device.new_event().expect("never a raise");
+        let event = device.new_event();
         let event = event.expect("an event");
         let shared = device.new_shared_event().expect("a shared event");
         let past = device.new_shared_event().expect("a shared event");
-        past.set_signaled_value(9).expect("never a raise");
+        past.set_signaled_value(9);
         let (ran, waited) = std::sync::mpsc::channel();
         let waits = made(&other);
         assert_eq!(waits.encode_wait(Some(EventRef::Event(&event)), 3), Ok(()));
@@ -3033,7 +2992,7 @@ mod tests {
         let see: CompletedHandler = Box::new(move |info: CompletedInfo| {
             ran.send(info.status).expect("the test waits");
         });
-        assert_eq!(waits.add_completed_handler(see), Ok(()));
+        waits.add_completed_handler(see);
         assert_eq!(waits.commit(), Ok(()));
         let before = counted(SIGNALS_UNRUN);
         let unrun = made(&queue);
@@ -3043,16 +3002,16 @@ mod tests {
             (EventRef::Shared(&shared), 5),
             (EventRef::Shared(&past), 4),
         ] {
-            assert_eq!(unrun.encode_signal(Some(event), value), Ok(()));
+            unrun.encode_signal(Some(event), value);
         }
         let (seen, at_handler) = (Arc::new(AtomicU64::new(0)), shared.clone_ref());
         let saw = Arc::clone(&seen);
         let see: CompletedHandler = Box::new(move |_: CompletedInfo| {
             saw.store(at_handler.signaled_value(), Ordering::SeqCst);
         });
-        assert_eq!(unrun.add_completion_seen_handler(see), Ok(()));
+        unrun.add_completion_seen_handler(see);
         assert_eq!(unrun.commit(), Ok(()));
-        assert_eq!(unrun.wait_until_completed(), Ok(()));
+        unrun.wait_until_completed();
         assert_eq!(
             seen.load(Ordering::SeqCst),
             5,
@@ -3063,7 +3022,7 @@ mod tests {
         if ended.is_err() {
             // Let go of, so the failure is this assert's and not a hang at the device's end.
             event.restore_signaled_value(3);
-            shared.set_signaled_value(5).expect("never a raise");
+            shared.set_signaled_value(5);
         }
         assert_eq!(
             ended,
@@ -3082,12 +3041,12 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let made = queue.command_buffer().expect("never a raise");
+        let made = queue.command_buffer();
         let made = made.expect("a command buffer");
         made.fail_internal();
         made.fail_out_of_memory();
         assert_eq!(made.commit(), Ok(()));
-        assert_eq!(made.wait_until_completed(), Ok(()));
+        made.wait_until_completed();
         let failed = (
             CommandBufferStatus::ERROR,
             Some((ERROR_DOMAIN.to_owned(), ERROR_INTERNAL)),
@@ -3108,7 +3067,7 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let made = queue.command_buffer().expect("never a raise");
+        let made = queue.command_buffer();
         let made = made.expect("a command buffer");
         type Ran = Arc<Mutex<Vec<(&'static str, Option<String>, u64)>>>;
         let ran: Ran = Arc::new(Mutex::new(Vec::new()));
@@ -3120,10 +3079,10 @@ mod tests {
         let scheduled: ScheduledHandler = Box::new(move || note(&on_submit, "scheduled"));
         let completed: CompletedHandler =
             Box::new(move |_: CompletedInfo| note(&on_complete, "completed"));
-        assert_eq!(made.add_scheduled_handler(scheduled), Ok(()));
-        assert_eq!(made.add_completed_handler(completed), Ok(()));
+        made.add_scheduled_handler(scheduled);
+        made.add_completed_handler(completed);
         assert_eq!(made.commit(), Ok(()));
-        assert_eq!(made.wait_until_completed(), Ok(()));
+        made.wait_until_completed();
         let wake = crate::os::WAKE_SLICE_NS;
         let thread = |name: &str| Some(name.to_owned());
         let ran = ran.lock();
@@ -3150,7 +3109,7 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
         let made = |queue: &RtObj<RtQueue>| {
-            let made = queue.command_buffer().expect("never a raise");
+            let made = queue.command_buffer();
             made.expect("a command buffer")
         };
         let metal = RtRefusal::Refused.code();
@@ -3168,16 +3127,16 @@ mod tests {
             let ran = Arc::clone(&ran);
             Box::new(move |info: CompletedInfo| ran.lock().push((name, Some(info))))
         };
-        assert_eq!(first.add_completed_handler(see("completed")), Ok(()));
-        assert_eq!(first.add_scheduled_handler(note("scheduled")), Ok(()));
-        assert_eq!(first.add_completion_seen_handler(see("seen")), Ok(()));
-        assert_eq!(first.add_submission_handler(note("submission")), Ok(()));
+        first.add_completed_handler(see("completed"));
+        first.add_scheduled_handler(note("scheduled"));
+        first.add_completion_seen_handler(see("seen"));
+        first.add_submission_handler(note("submission"));
         let before = counted(metal);
         assert_eq!(first.commit(), Ok(()));
-        assert_eq!(first.add_completed_handler(see("late")), Ok(()));
+        first.add_completed_handler(see("late"));
         assert_eq!(first.commit(), Ok(()));
         assert_eq!(counted(metal), before + 2);
-        assert_eq!(first.wait_until_completed(), Ok(()));
+        first.wait_until_completed();
         assert_eq!(first.status(), CommandBufferStatus::COMPLETED);
         assert_eq!(first.error(), None);
         assert!(first.commit_part().is_err());
@@ -3194,7 +3153,7 @@ mod tests {
         drop(order);
 
         // Events: the waits, on another queue, committed first.
-        let event = device.new_event().expect("never a raise");
+        let event = device.new_event();
         let event = event.expect("an event");
         let shared = device.new_shared_event().expect("a shared event");
         let other = device.new_command_queue().expect("another command queue");
@@ -3206,27 +3165,23 @@ mod tests {
         );
         assert_eq!(waits.commit(), Ok(()));
         let signals = made(&queue);
-        assert_eq!(
-            signals.encode_signal(Some(EventRef::Event(&event)), 1),
-            Ok(())
-        );
-        assert_eq!(
-            signals.encode_signal(Some(EventRef::Shared(&shared)), 5),
-            Ok(())
-        );
+
+        signals.encode_signal(Some(EventRef::Event(&event)), 1);
+
+        signals.encode_signal(Some(EventRef::Shared(&shared)), 5);
         assert_eq!(signals.commit(), Ok(()));
-        assert_eq!(signals.wait_until_completed(), Ok(()));
+        signals.wait_until_completed();
         assert_eq!(signals.status(), CommandBufferStatus::COMPLETED);
         assert_eq!(shared.signaled_value(), 5);
         assert_ne!(waits.status(), CommandBufferStatus::COMPLETED);
-        assert_eq!(shared.set_signaled_value(7), Ok(()));
-        assert_eq!(waits.wait_until_completed(), Ok(()));
+        shared.set_signaled_value(7);
+        waits.wait_until_completed();
         assert_eq!(waits.status(), CommandBufferStatus::COMPLETED);
 
         // Nil events.
         let before = counted(metal);
         let nil = made(&queue);
-        assert_eq!(nil.encode_signal(None, 1), Ok(()));
+        nil.encode_signal(None, 1);
         assert_eq!(nil.encode_wait(None, 1), Ok(()));
         assert_eq!(counted(metal), before + 2);
 
@@ -3234,10 +3189,10 @@ mod tests {
         // command buffer still runs.
         let refused = counted(metal);
         let pass = RenderPassDesc::default();
-        assert!(matches!(nil.render_encoder(&pass), Ok(None)));
+        assert!(nil.render_encoder(&pass).is_none());
         assert_eq!(counted(metal), refused + 1);
         assert_eq!(nil.commit(), Ok(()));
-        assert_eq!(nil.wait_until_completed(), Ok(()));
+        nil.wait_until_completed();
         assert_eq!(nil.status(), CommandBufferStatus::COMPLETED);
 
         // A wait in a scheduled handler: rt's refusal on a rule of its own.
@@ -3247,12 +3202,12 @@ mod tests {
         let returned = Arc::new(AtomicBool::new(false));
         let (done, me) = (Arc::clone(&returned), waiter.clone_ref());
         let wait = move || {
-            let waited = me.wait_until_completed();
-            done.store(waited.is_ok(), Ordering::Release);
+            me.wait_until_completed();
+            done.store(true, Ordering::Release);
         };
-        assert_eq!(waiter.add_scheduled_handler(Box::new(wait)), Ok(()));
+        waiter.add_scheduled_handler(Box::new(wait));
         assert_eq!(waiter.commit(), Ok(()));
-        assert_eq!(waiter.wait_until_completed(), Ok(()));
+        waiter.wait_until_completed();
         assert!(returned.load(Ordering::Acquire));
         assert_eq!(counted(ours), ours_before + 1);
         assert_eq!(counted(metal), before);
@@ -3268,17 +3223,17 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
         let made = || {
-            let made = queue.command_buffer().expect("never a raise");
+            let made = queue.command_buffer();
             made.expect("a command buffer")
         };
         let buffer = device.new_buffer_of_length(48, 0);
-        let buffer = buffer.expect("never a raise").expect("a buffer");
+        let buffer = buffer.expect("a buffer");
         let encode = |made: &RtObj<RtCommandBuffer>, cmd: BlitCmd<'_, RtPlatform>| {
-            let encoder = made.blit_encoder().expect("never a raise");
+            let encoder = made.blit_encoder();
             let encoder = encoder.expect("a blit encoder");
             assert_eq!(
                 encoder.encode(cmd),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
             encoder
         };
@@ -3299,20 +3254,20 @@ mod tests {
         // Three parts.
         let first = made();
         let encoder = encode(&first, fill());
-        assert!(matches!(first.part(), Ok(None)));
+        assert!(first.part().is_none());
         assert!(matches!(first.split(), Ok(None)));
         assert!(first.commit_part().is_err());
         // The one encoder a cut of its pass may leave open.
         assert!(first.uncuttable(1).is_none());
         assert_eq!(
             encoder.encode(BlitCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
-        let second = first.part().expect("never a raise").expect("a part");
+        let second = first.part().expect("a part");
         let encoder = encode(&second, copy(0, 16));
         assert_eq!(
             encoder.encode(BlitCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
         assert_eq!(first.commit_part(), Ok(()));
         assert!(first.commit_part().is_err());
@@ -3325,10 +3280,10 @@ mod tests {
         let encoder = encode(&third, copy(16, 32));
         assert_eq!(
             encoder.encode(BlitCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
         assert_eq!(third.commit(), Ok(()));
-        assert_eq!(third.wait_until_completed(), Ok(()));
+        third.wait_until_completed();
         let statuses = [&first, &second, &third].map(|part| part.status());
         assert_eq!(statuses, [completed; 3]);
         // The parts share their command buffer's count, which names each part in a loss's lines
@@ -3344,7 +3299,7 @@ mod tests {
         let let_go = made();
         drop(encode(&let_go, fill()));
         assert_eq!(let_go.commit_part(), Ok(()));
-        assert_eq!(let_go.wait_until_completed(), Ok(()));
+        let_go.wait_until_completed();
         assert_eq!(let_go.status(), completed);
         // A part cut and none after it: one committed, its last to come.
         assert_eq!(let_go.parts.read(), (1, false));
@@ -3360,7 +3315,7 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
         let made = || {
-            let made = queue.command_buffer().expect("never a raise");
+            let made = queue.command_buffer();
             made.expect("a command buffer")
         };
         let id = 0x500_0000_0021;
@@ -3376,12 +3331,12 @@ mod tests {
             "the next part tagged before its commit"
         );
         assert_eq!(second.commit(), Ok(()));
-        assert_eq!(second.wait_until_completed(), Ok(()));
+        second.wait_until_completed();
         assert_eq!([&first, &second].map(|part| part.rt().tag()), [id; 2]);
         // The host's own.
         let host = made();
         assert_eq!(host.commit(), Ok(()));
-        assert_eq!(host.wait_until_completed(), Ok(()));
+        host.wait_until_completed();
         assert_eq!(host.rt().tag(), 0);
         // rt's record, read from the device as a loss with no fault report reads it.
         let recent = device.rt().recent_command_buffers();
@@ -3421,25 +3376,25 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let made = |queue: &RtObj<RtQueue>| {
-            let made = queue.command_buffer().expect("never a raise");
+            let made = queue.command_buffer();
             made.expect("a command buffer")
         };
         let buffer = |length: u64, options: u64| {
             let made = device.new_buffer_of_length(length, options);
-            made.expect("never a raise").expect("a buffer")
+            made.expect("a buffer")
         };
         let encode = |made: &RtObj<RtCommandBuffer>, cmds: Vec<BlitCmd<'_, RtPlatform>>| {
-            let encoder = made.blit_encoder().expect("never a raise");
+            let encoder = made.blit_encoder();
             let encoder = encoder.expect("a blit encoder");
             for cmd in cmds {
                 assert_eq!(
                     encoder.encode(cmd),
-                    Ok(crate::core::platform::Encoded::RECORDED)
+                    crate::core::platform::Encoded::RECORDED
                 );
             }
             assert_eq!(
                 encoder.encode(BlitCmd::EndEncoding),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
         };
         let (slow, read, out) = (buffer(2 * HALF, 0x20), buffer(READ, 0), buffer(READ, 0));
@@ -3459,7 +3414,7 @@ mod tests {
         encode(&reader, cmds);
         let (scheduled, signal) = std::sync::mpsc::channel();
         let note = Box::new(move || scheduled.send(()).expect("the test waits"));
-        assert_eq!(reader.add_scheduled_handler(note), Ok(()));
+        reader.add_scheduled_handler(note);
         assert_eq!(reader.commit(), Ok(()));
         let patience = std::time::Duration::from_secs(10);
         signal.recv_timeout(patience).expect("the reader scheduled");
@@ -3481,7 +3436,7 @@ mod tests {
             fill
         });
         for each in fills.iter().chain([&reader]) {
-            assert_eq!(each.wait_until_completed(), Ok(()));
+            each.wait_until_completed();
             assert_eq!(each.status(), CommandBufferStatus::COMPLETED);
         }
         let half = READ.to_usize() / 2;

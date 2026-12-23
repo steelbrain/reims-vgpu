@@ -79,12 +79,8 @@ fn params(profile: Profile, width: u32, height: u32) -> EncodeParams {
 
 /// Copies `length` bytes of `from` into `to` on `queue`, and waits for the copy.
 fn copy<P: Platform>(queue: &P::CommandQueue, from: &P::Buffer, to: &P::Buffer, length: u64) {
-    let cb = (queue.command_buffer())
-        .expect("no raise")
-        .expect("a command buffer");
-    let blit = (cb.blit_encoder())
-        .expect("no raise")
-        .expect("a blit encoder");
+    let cb = queue.command_buffer().expect("a command buffer");
+    let blit = cb.blit_encoder().expect("a blit encoder");
     let copy = BlitCmd::CopyBufferToBuffer {
         source_buffer: Some(from),
         source_offset: 0,
@@ -92,14 +88,10 @@ fn copy<P: Platform>(queue: &P::CommandQueue, from: &P::Buffer, to: &P::Buffer, 
         destination_offset: 0,
         size: length,
     };
-    blit.encode(copy)
-        .expect("the copy")
-        .go_on();
-    blit.encode(BlitCmd::EndEncoding)
-        .expect("its end")
-        .go_on();
+    blit.encode(copy).go_on();
+    blit.encode(BlitCmd::EndEncoding).go_on();
     cb.commit().expect("its commit");
-    cb.wait_until_completed().expect("its wait");
+    cb.wait_until_completed();
     assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
 }
 
@@ -228,7 +220,7 @@ fn lands_in_an_imported_device_cache<P: Platform>(
         SurfaceHandle::Opaque,
         false,
     );
-    let cache = made.expect("no raise").expect("an exportable buffer");
+    let cache = made.expect("an exportable buffer");
     let life = MemoryLife::new();
     let imported = (imports.get_or_make(
         &life.identity(),
@@ -237,11 +229,11 @@ fn lands_in_an_imported_device_cache<P: Platform>(
         || "gone".to_owned(),
     ))
     .expect("the cache's import");
-    let read_back = (device.new_buffer_of_length(len, 0))
-        .expect("no raise")
+    let read_back = device
+        .new_buffer_of_length(len, 0)
         .expect("a Shared buffer");
-    let fill = (device.new_buffer_of_length(len, 0))
-        .expect("no raise")
+    let fill = device
+        .new_buffer_of_length(len, 0)
         .expect("a Shared buffer");
     let length = usize::try_from(len).expect("a length");
     // SAFETY: the Shared buffer's `len` bytes, which no GPU work reaches yet.
@@ -1102,13 +1094,9 @@ fn with_a_4_4_4_decoder(
         // SAFETY: the pages stay allocated while the buffer's deallocator holds them.
         let bytes =
             unsafe { HostRange::new(HostPtr::from_ptr(memory.pages.first.as_ptr()), len as u64) };
-        let surface = (device.new_buffer_over_host_memory(
-            bytes,
-            0,
-            Some(Box::new(move || drop(keep))),
-        ))
-        .expect("no raise")
-        .expect("a buffer over the pages");
+        let surface = device
+            .new_buffer_over_host_memory(bytes, 0, Some(Box::new(move || drop(keep))))
+            .expect("a buffer over the pages");
         let output = GuestOutput {
             layout,
             memory: &memory,

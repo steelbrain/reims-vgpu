@@ -6,26 +6,18 @@
 use super::super::calllog::Arg;
 use super::super::objects::{Fk, kind};
 use super::super::platform::FakePlatform;
-use super::fatal;
 use crate::core::platform::Platform;
 use crate::core::platform::event::*;
-use crate::core::raise::RaiseResult;
-use crate::core::testkit::script::Policy;
 
 impl SharedEvent<FakePlatform> for Fk<kind::SharedEvent> {
-    fn set_signaled_value(&self, signaled_value: u64) -> RaiseResult<()> {
-        self.act(
-            Policy::Caught,
-            "setSignaledValue:",
-            vec![Arg::U64(signaled_value)],
-        )?;
+    fn set_signaled_value(&self, signaled_value: u64) {
+        self.set_logged("setSignaledValue:", vec![Arg::U64(signaled_value)]);
         super::super::objects::signal_event(self.obj(), signaled_value);
-        Ok(())
     }
 
     fn signaled_value(&self) -> u64 {
         let step = self.call("signaledValue", vec![]);
-        fatal(step.throws(Policy::Fatal, "signaledValue"));
+        step.getter("signaledValue");
         if let Some(v) = step.get::<u64>() {
             return v;
         }
@@ -37,7 +29,7 @@ impl SharedEvent<FakePlatform> for Fk<kind::SharedEvent> {
             "waitUntilSignaledValue:timeoutMS:",
             vec![Arg::U64(value), Arg::U64(milliseconds)],
         );
-        fatal(step.throws(Policy::Fatal, "waitUntilSignaledValue:timeoutMS:"));
+        step.getter("waitUntilSignaledValue:timeoutMS:");
         if let Some(b) = step.get::<bool>() {
             return b;
         }
@@ -49,14 +41,12 @@ impl SharedEvent<FakePlatform> for Fk<kind::SharedEvent> {
         listener: &<FakePlatform as Platform>::SharedEventListener,
         value: u64,
         block: Notification,
-    ) -> RaiseResult<()> {
+    ) {
         use crate::core::platform::Handle as _;
-        self.act(
-            Policy::Caught,
+        self.set_logged(
             "notifyListener:atValue:block:",
             vec![Arg::Obj(Some(listener.id())), Arg::U64(value)],
-        )?;
+        );
         super::super::objects::notify_event(self.obj(), value, block);
-        Ok(())
     }
 }

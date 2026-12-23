@@ -46,6 +46,6 @@ pub use objects::{
     CompleteOn, DeallocatorWatch, FakeVariant, Finished, Fk, Prepared, PreparedGrid, World, kind,
 };
 pub use platform::FakePlatform;
-pub use script::{HeldCall, Policy, Script, Step};
+pub use script::{HeldCall, Script, Step};
 pub use stages::FakeStages;
 pub use stand_in::{Dispatch, StandIn};

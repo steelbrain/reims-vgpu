@@ -340,7 +340,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let desc = icb_desc(&m);
         let length = device.indirect_command_buffer_length(&desc, m.max_command_count);
         let (own_block, made) = self.in_a_block(m.obj_id, MemoryClass::Private, length, || {
-            device.new_indirect_command_buffer(&desc, m.max_command_count, m.options)
+            Ok(device.new_indirect_command_buffer(&desc, m.max_command_count, m.options))
         });
         let Some(icb) = made? else {
             log::warn!(
@@ -706,10 +706,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                 },
                 || IcbRenderCmd::Reset,
                 |cmds| icb.encode_render_command(index, cmds),
-                || {
-                    let reset = std::iter::once(IcbRenderCmd::Reset);
-                    icb.encode_render_command(index, reset).map(drop)
-                },
                 dropped,
                 (obj, index),
                 tally,
@@ -725,10 +721,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                 },
                 || IcbComputeCmd::Reset,
                 |cmds| icb.encode_compute_command(index, cmds),
-                || {
-                    let reset = std::iter::once(IcbComputeCmd::Reset);
-                    icb.encode_compute_command(index, reset).map(drop)
-                },
                 dropped,
                 (obj, index),
                 tally,
@@ -821,7 +813,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             let stop = index.saturating_add(r.length.into()).min(size);
             *command = Command::None;
             if index < stop {
-                icb.reset_with_range(index, stop - index)?;
+                icb.reset_with_range(index, stop - index);
                 dropped.clear(index, stop - index);
             }
             return Ok(Ok(()));
@@ -831,7 +823,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         if renders(op) {
             if !matches!(command, Command::Render(i, _) if *i == index) {
-                let Some(c) = icb.render_command(index)? else {
+                let Some(c) = icb.render_command(index) else {
                     return Ok(Err(DecodeError::Refused));
                 };
                 *command = Command::Render(index, c);
@@ -849,7 +841,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             ))
         } else if computes(op) {
             if !matches!(command, Command::Compute(i, _) if *i == index) {
-                let Some(c) = icb.compute_command(index)? else {
+                let Some(c) = icb.compute_command(index) else {
                     return Ok(Err(DecodeError::Refused));
                 };
                 *command = Command::Compute(index, c);
@@ -878,7 +870,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         bytes: &[u8],
     ) -> RaiseResult<Result<(), DecodeError>> {
         match self.render_cmd(op, bytes)? {
-            Ok(cmd) => c.encode(cmd).map(Ok),
+            Ok(cmd) => {
+                c.encode(cmd);
+                Ok(Ok(()))
+            }
             Err(e) => Ok(Err(e)),
         }
     }
@@ -998,7 +993,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         bytes: &[u8],
     ) -> RaiseResult<Result<(), DecodeError>> {
         match self.compute_cmd(op, bytes)? {
-            Ok(cmd) => c.encode(cmd).map(Ok),
+            Ok(cmd) => {
+                c.encode(cmd);
+                Ok(Ok(()))
+            }
             Err(e) => Ok(Err(e)),
         }
     }
@@ -1209,7 +1207,10 @@ fn reset_run<I: IndirectCommandBuffer<P>, P: Platform>(
         tally.count(
             obj,
             at,
-            carried(refusing(|| icb.reset_with_range(at, len).map(Ok))),
+            raised(refusing(|| {
+                icb.reset_with_range(at, len);
+                Ok(())
+            })),
         );
         dropped.clear(at, len);
     }
@@ -1220,11 +1221,10 @@ fn reset_run<I: IndirectCommandBuffer<P>, P: Platform>(
 /// for each field would refuse them: the fields from the first not yet counted, each made into
 /// its command by `make` as it is taken ([`Walk`]), handed to `send`, one platform call
 /// ([`IndirectCommandBuffer::encode_render_command`]) that takes the command and sends them, in
-/// one refusal scope. A field `make` cannot make is settled in the call ([`Walk`]). The field that
-/// stopped the call is the one being made or sent then ([`Walk`]): the platform's raise at its
-/// send is settled ([`settle`], `reset` resetting the command); a death refuses it alone. The
-/// fields after it are carried out in another call, in a scope of its own. A take that answers
-/// no command, raises or dies refuses the slot.
+/// one refusal scope. A field `make` cannot make is settled in the call ([`Walk`]). A death stops
+/// the call and refuses alone the field being made or sent then ([`Walk`]). The fields after it
+/// are carried out in another call, in a scope of its own. A take that answers no command or dies
+/// refuses the slot.
 ///
 /// Inlined always, into its one caller of each kind ([`GraphicsDecoder::slot`]): handed over in
 /// a call, its closures and the slot's fields were copied into its frame in loads wider than the
@@ -1235,25 +1235,15 @@ fn command_fields<'s, Cmd, M: Fn(Place<'s>) -> Made<Cmd>, R: Fn() -> Cmd>(
     fields: Fields<'s>,
     make: M,
     reset_cmd: R,
-    send: impl Fn(Walk<'_, 's, M, R>) -> RaiseResult<bool>,
-    reset: impl Fn() -> RaiseResult<()>,
+    send: impl Fn(Walk<'_, 's, M, R>) -> bool,
     dropped: &Dropped,
     (obj, index): (u64, u64),
     tally: &mut Tally,
 ) {
-    /// Where a call stopped, short of a death.
-    enum Stop {
-        /// Every field was carried out.
-        Done,
-        /// The command's take: no command, or its raise.
-        Take(Box<Failure>),
-        /// The field at a place, and its carrying out.
-        At(usize, Carried),
-    }
     let total = fields.len();
     // The fields counted so far, from which a call goes on; the place of the field being made
-    // or sent, none before the first; the place whose reset a refused object's field sends; and
-    // how many fields a call's walk counted as not carried out.
+    // or sent, none before the first; the cause of the field naming a refused object whose reset
+    // is sent; and how many fields a call's walk counted as not carried out.
     let mut counted = 0usize;
     let at = Cell::new(None);
     let resetting = Cell::new(None);
@@ -1275,44 +1265,23 @@ fn command_fields<'s, Cmd, M: Fn(Place<'s>) -> Made<Cmd>, R: Fn() -> Cmd>(
                 command: (obj, index),
                 tally: &mut *tally,
             };
-            match send(walk) {
-                Ok(true) => {
-                    if let Some((_, cause)) = resetting.take() {
-                        dropped.mark(index, cause);
-                    }
-                    Stop::Done
-                }
-                Ok(false) => Stop::Take(Box::new(DecodeError::Refused.into())),
-                Err(raise) => match at.get() {
-                    None => Stop::Take(Box::new(raise.into())),
-                    // The reset of a field naming a refused object raised: that field's.
-                    Some(place) if resetting.get().map(|(at, _)| at) == Some(place) => {
-                        Stop::At(place, Err(Box::new(raise.into())))
-                    }
-                    Some(place) => {
-                        let done = settle(dropped, index, Err(Box::new(raise.into())), &reset);
-                        Stop::At(place, done)
-                    }
-                },
+            let taken = send(walk);
+            if let Some(cause) = resetting.take() {
+                dropped.mark(index, cause);
             }
+            taken
         });
-        let place = match ran {
-            Ok(Stop::Done) => return tally.carried(total - counted - failed.get()),
-            Ok(Stop::Take(failure)) => return tally.count(obj, index, Err(failure)),
-            Ok(Stop::At(place, done)) => {
-                tally.carried(place - counted - failed.get());
-                tally.count(obj, index, done);
-                place
-            }
-            Err(refusal) => {
-                tally.count(obj, index, Err(Box::new(refused_raise(&refusal).into())));
-                let Some(place) = at.get() else {
-                    return;
-                };
-                tally.carried(place - counted - failed.get());
-                place
-            }
+        let failure: Failure = match ran {
+            Ok(true) => return tally.carried(total - counted - failed.get()),
+            Ok(false) => DecodeError::Refused.into(),
+            Err(refusal) => refused_raise(&refusal).into(),
         };
+        tally.count(obj, index, Err(Box::new(failure)));
+        // The take's, where no field was made.
+        let Some(place) = at.get() else {
+            return;
+        };
+        tally.carried(place - counted - failed.get());
         counted = place + 1;
         if counted >= total {
             return;
@@ -1373,7 +1342,7 @@ struct Walk<'w, 's, M, R> {
     make: &'w M,
     reset: &'w R,
     at: &'w Cell<Option<usize>>,
-    resetting: &'w Cell<Option<(usize, Cause)>>,
+    resetting: &'w Cell<Option<Cause>>,
     failed: &'w Cell<usize>,
     dropped: &'w Dropped,
     /// The buffer's id and the command's index.
@@ -1387,7 +1356,7 @@ impl<'s, Cmd, M: Fn(Place<'s>) -> Made<Cmd>, R: Fn() -> Cmd> Iterator for Walk<'
     #[inline(always)]
     fn next(&mut self) -> Option<Cmd> {
         let (obj, index) = self.command;
-        if let Some((_, cause)) = self.resetting.take() {
+        if let Some(cause) = self.resetting.take() {
             self.dropped.mark(index, cause);
         }
         loop {
@@ -1400,7 +1369,7 @@ impl<'s, Cmd, M: Fn(Place<'s>) -> Made<Cmd>, R: Fn() -> Cmd> Iterator for Walk<'
                 Made::Skip => {}
                 Made::Fail(failure) => match failure.refused() {
                     Some(cause) => {
-                        self.resetting.set(Some((place, cause)));
+                        self.resetting.set(Some(cause));
                         return Some((self.reset)());
                     }
                     None => {
@@ -1423,7 +1392,7 @@ fn contain(
     index: u64,
     op: u16,
     record: impl FnOnce() -> Carried,
-    reset: impl FnOnce() -> RaiseResult<()>,
+    reset: impl FnOnce(),
 ) -> Carried {
     if resets(op) {
         dropped.clear(index, 1);
@@ -1440,12 +1409,12 @@ fn settle(
     dropped: &Dropped,
     index: u64,
     done: Carried,
-    reset: impl FnOnce() -> RaiseResult<()>,
+    reset: impl FnOnce(),
 ) -> Carried {
     match done {
         Err(failure) => match failure.refused() {
             Some(cause) => {
-                raised(reset())?;
+                reset();
                 dropped.mark(index, cause);
                 Ok(())
             }
@@ -2513,7 +2482,7 @@ mod tests {
             panic!("no indirect command buffer under {BIG}");
         };
         for i in [5, u64::from(COUNT - 1)] {
-            assert!(!icb.render_command(i).unwrap().unwrap().recorded().barrier);
+            assert!(!icb.render_command(i).unwrap().recorded().barrier);
         }
     }
 
@@ -2530,10 +2499,8 @@ mod tests {
             instance_count: 1,
             ..RgfxIcbDraw::default()
         };
-        p.script().push(
-            "setFragmentBuffer:offset:atIndex:",
-            Step::raise("NSInvalidArgumentException", "refused"),
-        );
+        p.script()
+            .push("setFragmentBuffer:offset:atIndex:", Step::crash());
         let records = vec![
             record(
                 RGFX_ICB_OP_VERTEX_BUFFER,
@@ -2793,8 +2760,8 @@ mod tests {
         };
         let device = p.device();
         let queue = device.new_command_queue().unwrap();
-        let cb = queue.command_buffer().unwrap().unwrap();
-        let enc = cb.blit_encoder().unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap();
+        let enc = cb.blit_encoder().unwrap();
         let blit = |dec: &Dec, tag, body: &[u8]| {
             assert!(decode_op(tag, body, dec, &enc).unwrap());
         };
@@ -2936,7 +2903,7 @@ mod tests {
             panic!("no indirect command buffer");
         };
         for i in 0..3 {
-            let c = icb.render_command(i).unwrap().unwrap().recorded();
+            let c = icb.render_command(i).unwrap().recorded();
             assert_eq!(c.draw.unwrap().vertex_count, 3, "command {i}");
             assert_ne!(held_at(&c.vertex_buffers, 0), 0, "command {i}");
             let fragment = held_at(&c.fragment_buffers, 0);
@@ -2959,8 +2926,8 @@ mod tests {
     }
 
     /// A slot's setters go to the platform in one call, and the one that stops it is refused
-    /// alone, as its record would be: a raise, a death, a buffer the sender holds none of, and
-    /// a buffer whose create the host refused, which resets the command and drops its draw. The
+    /// alone, as its record would be: a death, a buffer the sender holds none of, and a buffer
+    /// whose create the host refused, which resets the command and drops its draw. The
     /// setters before it stay set, and those after it are sent.
     #[test]
     fn a_slot_setter_that_stops_its_call_is_refused_alone() {
@@ -2995,9 +2962,14 @@ mod tests {
             &'a [&'a str],
             [bool; 4],
         );
-        let raise = || Step::raise("NSInvalidArgumentException", "refused");
         let cases: [Case<'_>; 4] = [
-            (0, held, Some((0, raise())), &set, [false, true, true, true]),
+            (
+                0,
+                held,
+                Some((0, Step::crash())),
+                &set,
+                [false, true, true, true],
+            ),
             (
                 1,
                 held,
@@ -3039,7 +3011,7 @@ mod tests {
             let Some(ObjHandle::Icb(icb)) = dec.named(RENDER_ICB_2) else {
                 panic!("no indirect command buffer");
             };
-            let c = icb.render_command(index).unwrap().unwrap().recorded();
+            let c = icb.render_command(index).unwrap().recorded();
             let standing = [
                 held_at(&c.vertex_buffers, 0) != 0,
                 held_at(&c.vertex_buffers, 1) != 0,
@@ -3050,8 +3022,8 @@ mod tests {
         }
     }
 
-    /// A slot's field the platform refuses, by a raise or by a death (a refusal of the Vulkan
-    /// platform's), is refused alone wherever it lies in the slot, as its record would be: its
+    /// A slot's field the platform refuses, by a death (a refusal of the Vulkan platform's), is
+    /// refused alone wherever it lies in the slot, as its record would be: its
     /// first field, a middle one or its last, of a render slot and of a compute slot. The fields
     /// before and after it stand. The slot goes to the platform in one call, which takes the
     /// command and sends its fields, and the fields after the refused one in one more.
@@ -3061,12 +3033,6 @@ mod tests {
         let device = p.device();
         let b0 = RGFX_ICB_SLOT_BUFFER_0;
         let held = [bound(2, 16, 0), bound(2, 32, 0), bound(3, 64, 0)];
-        let steps = || {
-            [
-                Step::raise("NSInvalidArgumentException", "refused"),
-                Step::crash(),
-            ]
-        };
         // The calls one slot of `fields` drives where the field at `place` is refused.
         let sent = |take: &'static str, fields: &[&'static str], place: usize| {
             let mut sent = vec![take];
@@ -3098,37 +3064,35 @@ mod tests {
         let cases = [(0, pipeline, 0), (2, VB, 1), (5, barrier, 0)];
         let mut index = 0u32;
         for (place, sel, skip) in cases {
-            for step in steps() {
-                assert!(region.write(SLOTS, &render_slot(&render, held)));
-                let message = slots(&[run(RENDER_ICB_2, RGFX_ICB_SLOTS_RENDER, SLOTS, index, 1)]);
-                p.script().after(sel, skip, step);
-                let mark = p.call_log().mark();
-                assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
-                dec.end_message();
-                let got: Vec<_> = calls(&p, mark).into_iter().map(|(sel, _)| sel).collect();
-                let take = "indirectRenderCommandAtIndex:";
-                assert_eq!(got, sent(take, &fields, place), "place {place}");
-                let Some(ObjHandle::Icb(icb)) = dec.named(RENDER_ICB_2) else {
-                    panic!("no indirect command buffer");
-                };
-                let c = icb
-                    .render_command(index.into())
-                    .unwrap()
-                    .unwrap()
-                    .recorded();
-                let standing = [
-                    c.pipeline != 0,
-                    held_at(&c.vertex_buffers, 0) != 0,
-                    held_at(&c.vertex_buffers, 1) != 0,
-                    held_at(&c.fragment_buffers, 0) != 0,
-                    c.draw.is_some_and(|d| d.vertex_count == 3),
-                    c.barrier,
-                ];
-                let mut stand = [true; 6];
-                stand[place] = false;
-                assert_eq!(standing, stand, "place {place}");
-                index += 1;
-            }
+            assert!(region.write(SLOTS, &render_slot(&render, held)));
+            let message = slots(&[run(RENDER_ICB_2, RGFX_ICB_SLOTS_RENDER, SLOTS, index, 1)]);
+            p.script().after(sel, skip, Step::crash());
+            let mark = p.call_log().mark();
+            assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+            dec.end_message();
+            let got: Vec<_> = calls(&p, mark).into_iter().map(|(sel, _)| sel).collect();
+            let take = "indirectRenderCommandAtIndex:";
+            assert_eq!(got, sent(take, &fields, place), "place {place}");
+            let Some(ObjHandle::Icb(icb)) = dec.named(RENDER_ICB_2) else {
+                panic!("no indirect command buffer");
+            };
+            let c = icb
+                .render_command(index.into())
+                
+                .unwrap()
+                .recorded();
+            let standing = [
+                c.pipeline != 0,
+                held_at(&c.vertex_buffers, 0) != 0,
+                held_at(&c.vertex_buffers, 1) != 0,
+                held_at(&c.fragment_buffers, 0) != 0,
+                c.draw.is_some_and(|d| d.vertex_count == 3),
+                c.barrier,
+            ];
+            let mut stand = [true; 6];
+            stand[place] = false;
+            assert_eq!(standing, stand, "place {place}");
+            index += 1;
         }
 
         let compute = RgfxIcbComputeSlot {
@@ -3173,40 +3137,38 @@ mod tests {
         let cases = [(0, pipeline, 0), (3, length, 0), (7, barrier, 0)];
         let mut index = 0u32;
         for (place, sel, skip) in cases {
-            for step in steps() {
-                let slot = compute_slot(&compute, held, &[(0, 512)]);
-                assert!(region.write(SLOTS, &slot));
-                let message = slots(&[run(COMPUTE_ICB_2, RGFX_ICB_SLOTS_COMPUTE, SLOTS, index, 1)]);
-                p.script().after(sel, skip, step);
-                let mark = p.call_log().mark();
-                assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
-                dec.end_message();
-                let got: Vec<_> = calls(&p, mark).into_iter().map(|(sel, _)| sel).collect();
-                let take = "indirectComputeCommandAtIndex:";
-                assert_eq!(got, sent(take, &fields, place), "place {place}");
-                let Some(ObjHandle::Icb(icb)) = dec.named(COMPUTE_ICB_2) else {
-                    panic!("no indirect command buffer");
-                };
-                let c = icb
-                    .compute_command(index.into())
-                    .unwrap()
-                    .unwrap()
-                    .recorded();
-                let standing = [
-                    c.pipeline != 0,
-                    held_at(&c.kernel_buffers, 0) != 0,
-                    held_at(&c.kernel_buffers, 1) != 0,
-                    held_at(&c.threadgroup_memory, 0) == 512,
-                    c.stage_in_region.size.depth == 6,
-                    c.imageblock[0] == 16,
-                    c.dispatch.is_some(),
-                    c.barrier,
-                ];
-                let mut stand = [true; 8];
-                stand[place] = false;
-                assert_eq!(standing, stand, "place {place}");
-                index += 1;
-            }
+            let slot = compute_slot(&compute, held, &[(0, 512)]);
+            assert!(region.write(SLOTS, &slot));
+            let message = slots(&[run(COMPUTE_ICB_2, RGFX_ICB_SLOTS_COMPUTE, SLOTS, index, 1)]);
+            p.script().after(sel, skip, Step::crash());
+            let mark = p.call_log().mark();
+            assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+            dec.end_message();
+            let got: Vec<_> = calls(&p, mark).into_iter().map(|(sel, _)| sel).collect();
+            let take = "indirectComputeCommandAtIndex:";
+            assert_eq!(got, sent(take, &fields, place), "place {place}");
+            let Some(ObjHandle::Icb(icb)) = dec.named(COMPUTE_ICB_2) else {
+                panic!("no indirect command buffer");
+            };
+            let c = icb
+                .compute_command(index.into())
+                
+                .unwrap()
+                .recorded();
+            let standing = [
+                c.pipeline != 0,
+                held_at(&c.kernel_buffers, 0) != 0,
+                held_at(&c.kernel_buffers, 1) != 0,
+                held_at(&c.threadgroup_memory, 0) == 512,
+                c.stage_in_region.size.depth == 6,
+                c.imageblock[0] == 16,
+                c.dispatch.is_some(),
+                c.barrier,
+            ];
+            let mut stand = [true; 8];
+            stand[place] = false;
+            assert_eq!(standing, stand, "place {place}");
+            index += 1;
         }
     }
 
@@ -3853,7 +3815,7 @@ mod tests {
             panic!("no indirect command buffer");
         };
         for i in [0, 1] {
-            let c = icb.render_command(i).unwrap().unwrap().recorded();
+            let c = icb.render_command(i).unwrap().recorded();
             assert_ne!(c.pipeline, 0, "command {i}");
         }
     }
@@ -3885,7 +3847,7 @@ mod tests {
         let Some(ObjHandle::Icb(icb)) = dec.named(RENDER_ICB) else {
             panic!("no indirect command buffer");
         };
-        let c = icb.render_command(0).unwrap().unwrap().recorded();
+        let c = icb.render_command(0).unwrap().recorded();
         assert_eq!(c.draw.unwrap().vertex_count, 9);
         assert_ne!(c.pipeline, 0);
     }
@@ -4261,7 +4223,7 @@ mod tests {
             let Some(ObjHandle::Icb(icb)) = dec.named(RENDER_ICB) else {
                 panic!("no indirect command buffer");
             };
-            let c = icb.render_command(0).unwrap().unwrap();
+            let c = icb.render_command(0).unwrap();
             c.encode(IcbRenderCmd::DrawPrimitives {
                 primitive_type: 3,
                 vertex_start: 0,
@@ -4269,7 +4231,7 @@ mod tests {
                 instance_count: 1,
                 base_instance: 0,
             })
-            .unwrap();
+            ;
         }
         // The guest then sets vertex buffer 0 alone: the slot still holds the first draw's
         // fields, but not their bits.
@@ -4293,7 +4255,7 @@ mod tests {
         let Some(ObjHandle::Icb(icb)) = dec.named(RENDER_ICB) else {
             panic!("no indirect command buffer");
         };
-        let c = icb.render_command(0).unwrap().unwrap().recorded();
+        let c = icb.render_command(0).unwrap().recorded();
         assert_eq!(c.draw.unwrap().vertex_count, 7);
     }
 
@@ -4440,7 +4402,7 @@ mod tests {
             ..IcbDesc::default()
         };
         let made = device.new_indirect_command_buffer(&indexed, 2, 0);
-        let Some(icb) = made.expect("never a raise") else {
+        let Some(icb) = made else {
             assert_eq!(
                 device.facts().indirect_tokens,
                 None,
@@ -4453,7 +4415,7 @@ mod tests {
         // A Shared buffer that holds `bytes`.
         let shared = |bytes: &[u8]| {
             let made = device.new_buffer_of_length(bytes.len() as u64, 0);
-            let made = made.expect("never a raise").expect("a buffer");
+            let made = made.expect("a buffer");
             // SAFETY: the Shared buffer's contents are mapped, `bytes` long, and no command uses
             // the buffer yet.
             unsafe {
@@ -4475,7 +4437,7 @@ mod tests {
 
         let texture = |desc: TextureDesc| {
             let made = device.new_texture(&platform.texture_descriptor(&desc));
-            made.expect("never a raise").expect("a texture")
+            made.expect("a texture")
         };
         let target = texture(TextureDesc {
             width: 4,
@@ -4497,22 +4459,22 @@ mod tests {
         let row = MtlRegion::new(MtlOrigin::new(0, 0, 0), MtlSize::new(4, 1, 1));
         let bytes = HostRange::of_slice(texels.as_flattened());
         let replaced = sampled.replace_region(row, 0, 0, bytes, 16, 0);
-        replaced.expect("never a raise").go_on();
+        replaced.go_on();
         // `sample_k` reads left of the texture, at `(i + 0.5) / 4 - 1`: repeated, texel `i`.
         let sampler = device.new_sampler_state(&SamplerDesc {
             s_address_mode: Some(2), // MTLSamplerAddressModeRepeat
             ..SamplerDesc::default()
         });
-        let sampler = sampler.expect("never a raise").expect("a sampler state");
+        let sampler = sampler.expect("a sampler state");
 
         let library = |bytes: &[u8]| {
-            let made = device.new_library(bytes).expect("never a raise");
+            let made = device.new_library(bytes);
             made.expect("a library").expect("a library")
         };
         let icbs = library(ICB_LIBRARY);
         let samples = library(SAMPLE_LIBRARY);
         let function = |library: &<RtPlatform as Platform>::Library, name: &str| {
-            let made = library.new_function(name).expect("never a raise");
+            let made = library.new_function(name);
             made.expect("a function")
         };
         let kernel = |function: &<RtPlatform as Platform>::Function| {

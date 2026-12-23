@@ -4,20 +4,17 @@
 //! index); a rate map holds what it was made from. The ordered calls (`setLayer:atIndex:`, the
 //! map's copies, mappings and reset) are logged and scripted; the getters read the models.
 
-use crate::core::testkit::script::Policy;
 use std::sync::Arc;
 
 use super::super::calllog::Arg;
 use super::super::guest_ram::RawRegion;
 use super::super::objects::{Fk, LayerModel, Model, ResourceCommon, World, kind};
 use super::super::platform::FakePlatform;
-use super::fatal;
 use crate::core::host::HostPtr;
 use crate::core::platform::Platform;
 use crate::core::platform::rate_map::*;
 use crate::core::platform::types::{MtlCoordinate2D, MtlSize, SizeAndAlign};
 use crate::core::platform::values::RateMapDesc;
-use crate::core::raise::RaiseResult;
 
 /// A rasterization rate map's model.
 #[derive(Debug)]
@@ -51,13 +48,8 @@ impl Default for RateMapModel {
 }
 
 impl RateMap<FakePlatform> for Fk<kind::RateMap> {
-    fn copy_parameter_data(
-        &self,
-        buffer: &<FakePlatform as Platform>::Buffer,
-        offset: u64,
-    ) -> RaiseResult<()> {
-        self.act(
-            Policy::Caught,
+    fn copy_parameter_data(&self, buffer: &<FakePlatform as Platform>::Buffer, offset: u64) {
+        self.set_logged(
             "copyParameterDataToBuffer:offset:",
             vec![Arg::obj(buffer), Arg::U64(offset)],
         )
@@ -71,9 +63,8 @@ impl RateMap<FakePlatform> for Fk<kind::RateMap> {
         &self,
         physical_coordinates: MtlCoordinate2D,
         layer_index: u64,
-    ) -> RaiseResult<MtlCoordinate2D> {
-        self.thr(
-            Policy::Caught,
+    ) -> MtlCoordinate2D {
+        self.get_logged(
             "mapPhysicalToScreenCoordinates:forLayer:",
             vec![Arg::val(&physical_coordinates), Arg::U64(layer_index)],
             || physical_coordinates,
@@ -84,9 +75,8 @@ impl RateMap<FakePlatform> for Fk<kind::RateMap> {
         &self,
         screen_coordinates: MtlCoordinate2D,
         layer_index: u64,
-    ) -> RaiseResult<MtlCoordinate2D> {
-        self.thr(
-            Policy::Caught,
+    ) -> MtlCoordinate2D {
+        self.get_logged(
             "mapScreenToPhysicalCoordinates:forLayer:",
             vec![Arg::val(&screen_coordinates), Arg::U64(layer_index)],
             || screen_coordinates,
@@ -105,13 +95,10 @@ impl RateMap<FakePlatform> for Fk<kind::RateMap> {
         MtlSize::new(1, 1, 1)
     }
 
-    fn physical_size(&self, layer_index: u64) -> RaiseResult<MtlSize> {
-        self.thr(
-            Policy::Caught,
-            "physicalSizeForLayer:",
-            vec![Arg::U64(layer_index)],
-            || self.with_model(|m: &RateMapModel| m.screen_size),
-        )
+    fn physical_size(&self, layer_index: u64) -> MtlSize {
+        self.get_logged("physicalSizeForLayer:", vec![Arg::U64(layer_index)], || {
+            self.with_model(|m: &RateMapModel| m.screen_size)
+        })
     }
 
     /// Its descriptor's screen size.
@@ -120,11 +107,7 @@ impl RateMap<FakePlatform> for Fk<kind::RateMap> {
     }
 
     fn reset(&self, descriptor: &<FakePlatform as Platform>::RateMapDescriptor) {
-        fatal(self.act(
-            Policy::Fatal,
-            "resetUsingDescriptor:",
-            vec![Arg::obj(descriptor)],
-        ));
+        self.set_logged("resetUsingDescriptor:", vec![Arg::obj(descriptor)]);
     }
 }
 
@@ -140,14 +123,12 @@ impl RateMapDescriptor<FakePlatform> for Fk<kind::RateMapDescriptor> {
         &self,
         layer: &<FakePlatform as Platform>::RateMapLayerDescriptor,
         layer_index: u64,
-    ) -> RaiseResult<()> {
-        self.act(
-            Policy::Caught,
+    ) {
+        self.set_logged(
             "setLayer:atIndex:",
             vec![Arg::obj(layer), Arg::U64(layer_index)],
-        )?;
+        );
         self.set_child("layer", layer_index, layer.erase());
-        Ok(())
     }
 
     /// One past the highest layer set.
@@ -159,10 +140,9 @@ impl RateMapDescriptor<FakePlatform> for Fk<kind::RateMapDescriptor> {
     fn layer(
         &self,
         layer_index: u64,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::RateMapLayerDescriptor>> {
-        Ok(self
-            .get_child("layer", layer_index)
-            .and_then(|h| h.cast::<kind::RateMapLayerDescriptor>()))
+    ) -> Option<<FakePlatform as Platform>::RateMapLayerDescriptor> {
+        self.get_child("layer", layer_index)
+            .and_then(|h| h.cast::<kind::RateMapLayerDescriptor>())
     }
 }
 

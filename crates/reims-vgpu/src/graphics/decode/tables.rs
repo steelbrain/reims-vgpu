@@ -1293,7 +1293,7 @@ mod tests {
     fn fence(p: &FakePlatform) -> ObjHandle<FakePlatform> {
         use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
         let device = p.device();
-        ObjHandle::Fence(device.new_fence().unwrap().unwrap())
+        ObjHandle::Fence(device.new_fence().unwrap())
     }
 
     /// A view sees the table as of its taking: an entry removed after it is still found, one made
@@ -1335,7 +1335,7 @@ mod tests {
         let device = p.device();
         let buffer = || {
             let made = device.new_buffer_of_length(64, 0);
-            ObjHandle::Buffer(made.unwrap().unwrap())
+            ObjHandle::Buffer(made.unwrap())
         };
         let desc = p.texture_descriptor(&TextureDesc {
             width: 4,
@@ -1344,7 +1344,7 @@ mod tests {
         });
         let texture = || {
             let made = device.new_texture(&desc);
-            ObjHandle::Texture(made.unwrap().unwrap())
+            ObjHandle::Texture(made.unwrap())
         };
         let ctx = Arc::new(Context::<FakePlatform>::new(1));
         drop(ctx.insert(1, Entry::of(texture()), None));

@@ -365,7 +365,6 @@ fn stand_in_scratch(
 ) -> Scratch<FakePlatform> {
     let buffer = device
         .new_buffer_of_length(layout.length, STORAGE_PRIVATE)
-        .expect("no raise")
         .expect("a buffer");
     let file = std::fs::File::open("/dev/null").expect("/dev/null");
     let life = MemoryLife::new();
@@ -407,8 +406,8 @@ fn a_copy_on_the_fake_platform_writes_the_kernels_bytes() {
     let mut copier = ScratchCopier::new(pipeline, runtime);
     let layout = ScratchLayout::of(1366, 8, 8).expect("a scratch");
     let mut scratch = stand_in_scratch(&device, layout);
-    scratch.buffer = (device.new_buffer_of_length(layout.length, 0))
-        .expect("no raise")
+    scratch.buffer = device
+        .new_buffer_of_length(layout.length, 0)
         .expect("a buffer with host bytes");
     let source: Vec<u8> = (0..layout.length).map(|i| (i * 7 + 3) as u8).collect();
     // SAFETY: the scratch's host bytes, `layout.length` of them.
@@ -423,9 +422,7 @@ fn a_copy_on_the_fake_platform_writes_the_kernels_bytes() {
         plane(length, chroma_at, 1376, 1366, 4),
     ];
     let fills = plane_copies(layout, (1366, 8), outputs).expect("the copies");
-    let output = (device.new_buffer_of_length(length, 0))
-        .expect("no raise")
-        .expect("a buffer");
+    let output = device.new_buffer_of_length(length, 0).expect("a buffer");
     let output_at = output.contents().as_ptr::<u8>();
     // SAFETY: the output's `length` host bytes.
     unsafe { std::ptr::write_bytes(output_at, KEPT, length as usize) };
@@ -582,9 +579,7 @@ impl Rig {
             .expect("the fake makes the kernel's pipeline");
         let runtime: Arc<dyn Runtime> = Arc::new(reims_vgpu_video::core::runtime::StdRuntime);
         let copier = ScratchCopier::new(pipeline, runtime);
-        let output = (device.new_buffer_of_length(1 << 16, 0))
-            .expect("no raise")
-            .expect("a buffer");
+        let output = device.new_buffer_of_length(1 << 16, 0).expect("a buffer");
         let layout = ScratchLayout::of(64, 48, 8).expect("a scratch");
         let outputs = [
             plane(1 << 16, 0, 64, 64, 48),
@@ -682,11 +677,7 @@ fn on_rt_the_kernel_copies_a_pictures_crop_from_its_scratch_and_nothing_else() {
         let pipeline = fill_pipeline::<RtPlatform>(&device);
         let pipeline = pipeline.get().expect("the kernel's pipeline");
         let queue = device.new_command_queue().expect("a queue");
-        let shared = |length: u64| {
-            (device.new_buffer_of_length(length, 0))
-                .expect("no raise")
-                .expect("a buffer")
-        };
+        let shared = |length: u64| device.new_buffer_of_length(length, 0).expect("a buffer");
         let arguments = shared(2 * ARGUMENTS_APART);
         // (size, bit depth, the luma plane's first byte, the output's pitch, the chroma plane's
         // first byte).
@@ -736,9 +727,7 @@ fn on_rt_the_kernel_copies_a_pictures_crop_from_its_scratch_and_nothing_else() {
                     before.len(),
                 );
             }
-            let cb = (queue.command_buffer())
-                .expect("no raise")
-                .expect("a command buffer");
+            let cb = queue.command_buffer().expect("a command buffer");
             let planes = Planes::<RtPlatform> {
                 pipeline: &pipeline,
                 arguments: &arguments,
@@ -751,7 +740,7 @@ fn on_rt_the_kernel_copies_a_pictures_crop_from_its_scratch_and_nothing_else() {
                 "{what}"
             );
             cb.commit().expect("the commit");
-            cb.wait_until_completed().expect("the wait");
+            cb.wait_until_completed();
             assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{what}");
             // SAFETY: the output's host bytes, which the GPU wrote and the wait saw done.
             let written = unsafe {
@@ -800,18 +789,12 @@ fn copy_as_the_cpu(
     const PAGE: u64 = 4096;
     let queue = device.new_command_queue().expect("a queue");
     let blit_and_wait = |cmd: BlitCmd<'_, RtPlatform>, what: &str| {
-        let cb = (queue.command_buffer())
-            .expect("no raise")
-            .expect("a command buffer");
-        let blit = (cb.blit_encoder())
-            .expect("no raise")
-            .expect("a blit encoder");
-        blit.encode(cmd).expect(what).go_on();
-        blit.encode(BlitCmd::EndEncoding)
-            .expect("its end")
-            .go_on();
+        let cb = queue.command_buffer().expect("a command buffer");
+        let blit = cb.blit_encoder().expect("a blit encoder");
+        blit.encode(cmd).go_on();
+        blit.encode(BlitCmd::EndEncoding).go_on();
         cb.commit().expect("the commit");
-        cb.wait_until_completed().expect("the wait");
+        cb.wait_until_completed();
         assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{what}");
     };
     let sample: u64 = if frame.bit_depth() > 8 { 2 } else { 1 };
@@ -824,15 +807,15 @@ fn copy_as_the_cpu(
     let held = height.next_multiple_of(16);
     let chroma_at = luma_at + pitch * held;
     let len = (chroma_at + pitch * (held / 2)).next_multiple_of(PAGE);
-    let cache = (device.new_exportable_buffer_of_length(
-        len,
-        STORAGE_PRIVATE,
-        Some(luma_at),
-        SurfaceHandle::DmaBuf,
-        false,
-    ))
-    .expect("no raise")
-    .expect("a dma-buf cache");
+    let cache = device
+        .new_exportable_buffer_of_length(
+            len,
+            STORAGE_PRIVATE,
+            Some(luma_at),
+            SurfaceHandle::DmaBuf,
+            false,
+        )
+        .expect("a dma-buf cache");
     blit_and_wait(
         BlitCmd::FillBuffer {
             buffer: &cache,
@@ -870,8 +853,8 @@ fn copy_as_the_cpu(
     if !matches!(copied, Ok(DeviceWrite::Written)) {
         return copied;
     }
-    let back = (device.new_buffer_of_length(len, 0))
-        .expect("no raise")
+    let back = device
+        .new_buffer_of_length(len, 0)
         .expect("a buffer to read the cache back into");
     blit_and_wait(
         BlitCmd::CopyBufferToBuffer {
@@ -1067,8 +1050,8 @@ fn a_picture_copied_by_the_gpu_into_a_lent_surface_is_the_cpus_copy() {
                 ],
                 bytes_per_row: 0,
             };
-            let buffer = (device.new_buffer_of_length(length, 0))
-                .expect("no raise")
+            let buffer = device
+                .new_buffer_of_length(length, 0)
                 .expect("a buffer standing for the surface's");
             // SAFETY: the buffer's host bytes, which no GPU work reaches yet.
             unsafe {

@@ -356,9 +356,8 @@ impl<P: ApiPlatform> Bench<P> {
         let library = device
             .new_library(&std::fs::read(test_shaders().join("compute_sample.metallib")).unwrap())
             .unwrap()
-            .unwrap()
             .unwrap();
-        let kernel = library.new_function("sample_k").unwrap().unwrap();
+        let kernel = library.new_function("sample_k").unwrap();
         let pipeline = device
             .new_compute_pipeline_state_for_function(Some(&kernel))
             .unwrap()
@@ -371,17 +370,13 @@ impl<P: ApiPlatform> Bench<P> {
             ..TextureDesc::default()
         });
         for n in 0..2 {
-            let texture = device.new_texture(&sampled).unwrap().unwrap();
+            let texture = device.new_texture(&sampled).unwrap();
             let handle = ObjHandle::Texture(texture);
             decoder.insert(TEXTURE_ID + n, handle).unwrap();
         }
-        let sampler = device
-            .new_sampler_state(&SamplerDesc::default())
-            .unwrap()
-            .unwrap();
+        let sampler = device.new_sampler_state(&SamplerDesc::default()).unwrap();
         let output = device
             .new_buffer_of_length(THREADS * shape.groups * 4, 0)
-            .unwrap()
             .unwrap();
         for (id, handle) in [
             (PIPELINE_ID, ObjHandle::ComputePipeline(pipeline)),
@@ -472,68 +467,52 @@ impl<P: ApiPlatform> Bench<P> {
         let began = Instant::now();
         let start = counts();
         for cb_bound in &bound {
-            let cb = queue.command_buffer().unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap();
             let mut enc = None;
             for &b in cb_bound {
                 if let Bound::Begin = b {
-                    enc = cb
-                        .compute_encoder_for_pass(&ComputePassDesc::default())
-                        .unwrap();
+                    enc = cb.compute_encoder_for_pass(&ComputePassDesc::default());
                     continue;
                 }
                 let e = enc.as_ref().unwrap();
                 match b {
                     Bound::Begin => unreachable!(),
                     Bound::End => {
-                        e.encode(ComputeCmd::EndEncoding).unwrap().go_on();
+                        e.encode(ComputeCmd::EndEncoding).go_on();
                         enc = None;
                     }
                     Bound::Pipeline(p) => e
                         .encode(ComputeCmd::SetComputePipelineState { state: Some(p) })
-                        .unwrap()
                         .go_on(),
                     Bound::Texture(t, index) => e
-                        .encode(
-                            ComputeCmd::SetTexture {
-                                texture: Some(t),
-                                index,
-                            },
-                        )
-                        .unwrap()
+                        .encode(ComputeCmd::SetTexture {
+                            texture: Some(t),
+                            index,
+                        })
                         .go_on(),
                     Bound::Sampler(s) => e
-                        .encode(
-                            ComputeCmd::SetSamplerStates {
-                                samplers: &[Some(s)],
-                                range: NsRange::new(0, 1),
-                            },
-                        )
-                        .unwrap()
+                        .encode(ComputeCmd::SetSamplerStates {
+                            samplers: &[Some(s)],
+                            range: NsRange::new(0, 1),
+                        })
                         .go_on(),
                     Bound::Buffer(buffer, offset, index) => e
-                        .encode(
-                            ComputeCmd::SetBuffers {
-                                buffers: &[Some(buffer)],
-                                offsets: &[offset],
-                                range: NsRange::new(index, 1),
-                            },
-                        )
-                        .unwrap()
+                        .encode(ComputeCmd::SetBuffers {
+                            buffers: &[Some(buffer)],
+                            offsets: &[offset],
+                            range: NsRange::new(index, 1),
+                        })
                         .go_on(),
                     Bound::Dispatch => e
-                        .encode(
-                            ComputeCmd::DispatchThreadgroups {
-                                threadgroups_per_grid: MtlSize::new(self.shape.groups, 1, 1),
-                                threads_per_threadgroup: MtlSize::new(THREADS, 1, 1),
-                            },
-                        )
-                        .unwrap()
+                        .encode(ComputeCmd::DispatchThreadgroups {
+                            threadgroups_per_grid: MtlSize::new(self.shape.groups, 1, 1),
+                            threads_per_threadgroup: MtlSize::new(THREADS, 1, 1),
+                        })
                         .go_on(),
                 }
             }
             let tx = tx.clone();
-            cb.add_completed_handler(Box::new(move |_| tx.send(()).unwrap()))
-                .unwrap();
+            cb.add_completed_handler(Box::new(move |_| tx.send(()).unwrap()));
             cb.commit().unwrap();
         }
         let spent = counts() - start;

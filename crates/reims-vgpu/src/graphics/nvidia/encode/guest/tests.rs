@@ -380,9 +380,7 @@ fn a_guest_encoders_frames_code_alike_from_the_cpu_and_the_gpu_and_decode_back()
                 for n in 0..12usize {
                     let (layout, memory) = guest_surface(n);
                     let length = u64::try_from(memory.bytes.len()).expect("a length");
-                    let buffer = (device.new_buffer_of_length(length, 0))
-                        .expect("no raise")
-                        .expect("a buffer");
+                    let buffer = device.new_buffer_of_length(length, 0).expect("a buffer");
                     // SAFETY: the buffer's `length` host bytes, which no GPU work reaches yet.
                     unsafe {
                         std::ptr::copy_nonoverlapping(
@@ -533,9 +531,7 @@ fn a_guest_encoder_starts_again_after_a_late_frame_and_holds_its_memory() {
             }
             let (layout, memory) = guest_surface(n);
             let length = u64::try_from(memory.bytes.len()).expect("a length");
-            let buffer = (device.new_buffer_of_length(length, 0))
-                .expect("no raise")
-                .expect("a buffer");
+            let buffer = device.new_buffer_of_length(length, 0).expect("a buffer");
             // SAFETY: the buffer's `length` host bytes, which no GPU work reaches yet.
             unsafe {
                 std::ptr::copy_nonoverlapping(

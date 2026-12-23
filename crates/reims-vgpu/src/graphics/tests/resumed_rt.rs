@@ -138,15 +138,15 @@ impl Vm {
     fn blit(&self, commands: Vec<BlitCmd<'_, RtPlatform>>) {
         let gpu = self.platform.metal_device(None).unwrap();
         let queue = gpu.new_command_queue().unwrap();
-        let cb = queue.command_buffer().unwrap().unwrap();
-        let blit = cb.blit_encoder().unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap();
+        let blit = cb.blit_encoder().unwrap();
         for command in commands {
-            blit.encode(command).unwrap().go_on();
+            blit.encode(command).go_on();
         }
         let end = BlitCmd::EndEncoding;
-        blit.encode(end).unwrap().go_on();
+        blit.encode(end).go_on();
         cb.commit().unwrap();
-        cb.wait_until_completed().unwrap();
+        cb.wait_until_completed();
         assert_eq!(cb.error(), None);
     }
 
@@ -154,13 +154,13 @@ impl Vm {
     fn pass(&self, color: AttachmentDesc<'_, RtPlatform, ClearColor>) {
         let gpu = self.platform.metal_device(None).unwrap();
         let queue = gpu.new_command_queue().unwrap();
-        let cb = queue.command_buffer().unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap();
         let pass = RenderPassDesc::of_color(color);
-        let pass = cb.render_encoder(&pass).unwrap().unwrap();
+        let pass = cb.render_encoder(&pass).unwrap();
         let end = RenderCmd::EndEncoding;
-        pass.encode(end).unwrap().go_on();
+        pass.encode(end).go_on();
         cb.commit().unwrap();
-        cb.wait_until_completed().unwrap();
+        cb.wait_until_completed();
         assert_eq!(cb.error(), None);
     }
 
@@ -232,7 +232,7 @@ impl Vm {
     fn read(&self, obj_id: u64, length: u64) -> Vec<u8> {
         let gpu = self.platform.metal_device(None).unwrap();
         let out = gpu.new_buffer_of_length(length, 0);
-        let out = out.unwrap().unwrap();
+        let out = out.unwrap();
         let (buffer, texture);
         self.blit(vec![if [TEXTURE, OVER, RESOLVED].contains(&obj_id) {
             texture = self.texture(obj_id);

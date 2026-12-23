@@ -501,10 +501,9 @@ fn each_profile_encodes_through_a_session_and_decodes_back_on_nvdec() {
             let chroma_at = pitch * height as usize;
             let len = (chroma_at + pitch * height as usize / 2) as u64;
             let buffer = |len| {
-                (p.device()
-                    .new_buffer_of_length(len, SHARED))
-                .expect("no raise")
-                .expect("a buffer")
+                p.device()
+                    .new_buffer_of_length(len, SHARED)
+                    .expect("a buffer")
             };
             let source = buffer(len);
             let (bitstream, result) = (buffer(4 << 20), buffer(64));
@@ -764,10 +763,9 @@ fn frames_coded_in_place_decode_back_on_nvdec() {
             let chroma_at = pitch * height as usize;
             let len = (chroma_at + pitch * height as usize / 2) as u64;
             let buffer = |len| {
-                (p.device()
-                    .new_buffer_of_length(len, SHARED))
-                .expect("no raise")
-                .expect("a buffer")
+                p.device()
+                    .new_buffer_of_length(len, SHARED)
+                    .expect("a buffer")
             };
             let source = buffer(len);
             let (bitstream, result) = (buffer(4 << 20), buffer(64));
@@ -976,11 +974,8 @@ fn frames_filled_by_the_gpu_encode_as_uploaded<P: Platform>(
             let what = format!("codec {codec} profile {profile:#x}, {}", layout.what);
             let [_, (chroma_at, chroma_pitch)] = layout.planes;
             let len = (chroma_at + chroma_pitch * height as usize / 2) as u64;
-            let buffer = |len, options| {
-                (device.new_buffer_of_length(len, options))
-                    .expect("no raise")
-                    .expect("a buffer")
-            };
+            let buffer =
+                |len, options| device.new_buffer_of_length(len, options).expect("a buffer");
             let staging = buffer(len, SHARED);
             let cache = buffer(len, super::super::STORAGE_PRIVATE);
             let source = if layout.cached { &cache } else { &staging };
@@ -1032,12 +1027,8 @@ fn frames_filled_by_the_gpu_encode_as_uploaded<P: Platform>(
                 for n in 0..12u64 {
                     write_planes::<P>(&staging, &s, layout.planes, n as usize);
                     if layout.cached {
-                        let cb = (queue.command_buffer())
-                            .expect("no raise")
-                            .expect("a command buffer");
-                        let blit = (cb.blit_encoder())
-                            .expect("no raise")
-                            .expect("a blit encoder");
+                        let cb = queue.command_buffer().expect("a command buffer");
+                        let blit = cb.blit_encoder().expect("a blit encoder");
                         let copy = BlitCmd::CopyBufferToBuffer {
                             source_buffer: Some(&staging),
                             source_offset: 0,
@@ -1045,14 +1036,10 @@ fn frames_filled_by_the_gpu_encode_as_uploaded<P: Platform>(
                             destination_offset: 0,
                             size: len,
                         };
-                        blit.encode(copy)
-                            .expect("the copy")
-                            .go_on();
-                        (blit.encode(BlitCmd::EndEncoding))
-                            .expect("its end")
-                            .go_on();
+                        blit.encode(copy).go_on();
+                        blit.encode(BlitCmd::EndEncoding).go_on();
                         cb.commit().expect("its commit");
-                        (cb.wait_until_completed()).expect("its wait");
+                        cb.wait_until_completed();
                         assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
                     }
                     let frame_settings = (n == 0).then_some(s);
@@ -1167,11 +1154,7 @@ fn a_frame_refused_in_place_leaves_the_gpu_fill_on<P: Platform>(
     let pitch = 1536usize;
     let planes = [(0x20, pitch), (0x20 + pitch * height as usize, pitch)];
     let len = (planes[1].0 + pitch * height as usize / 2) as u64;
-    let buffer = |len, options| {
-        (device.new_buffer_of_length(len, options))
-            .expect("no raise")
-            .expect("a buffer")
-    };
+    let buffer = |len, options| device.new_buffer_of_length(len, options).expect("a buffer");
     let source = buffer(len, SHARED);
     let (bitstream, result) = (buffer(4 << 20, SHARED), buffer(64, SHARED));
     let plane = |(offset, pitch): (usize, usize), rows| VideoPlane {
@@ -1322,11 +1305,7 @@ fn a_late_frame_starts_the_session_again_once_nvenc_is_done<P: Platform>(
     let pitch = 1536usize;
     let planes = [(0x20, pitch), (0x20 + pitch * height as usize, pitch)];
     let len = (planes[1].0 + pitch * height as usize / 2) as u64;
-    let buffer = |len| {
-        (device.new_buffer_of_length(len, SHARED))
-            .expect("no raise")
-            .expect("a buffer")
-    };
+    let buffer = |len| device.new_buffer_of_length(len, SHARED).expect("a buffer");
     let source = buffer(len);
     let (bitstream, result) = (buffer(4 << 20), buffer(64));
     let plane = |(offset, pitch): (usize, usize), rows| VideoPlane {
@@ -1523,10 +1502,9 @@ fn an_encoder_not_made_is_made_again_at_the_next_frame() {
     let planes = [(0, pitch), (pitch * height as usize, pitch)];
     let len = (planes[1].0 + pitch * height as usize / 2) as u64;
     let buffer = |len| {
-        (p.device()
-            .new_buffer_of_length(len, SHARED))
-        .expect("no raise")
-        .expect("a buffer")
+        p.device()
+            .new_buffer_of_length(len, SHARED)
+            .expect("a buffer")
     };
     let source = buffer(len);
     let (bitstream, result) = (buffer(1 << 20), buffer(64));
@@ -1626,11 +1604,7 @@ fn a_frame_whose_copy_the_platform_refuses_is_uploaded<P: Platform>(
     let pitch = 1536usize;
     let planes = [(0x20, pitch), (0x20 + pitch * height as usize, pitch)];
     let len = (planes[1].0 + pitch * height as usize / 2) as u64;
-    let buffer = |len, options| {
-        (device.new_buffer_of_length(len, options))
-            .expect("no raise")
-            .expect("a buffer")
-    };
+    let buffer = |len, options| device.new_buffer_of_length(len, options).expect("a buffer");
     let source = buffer(len, SHARED);
     let (bitstream, result) = (buffer(4 << 20, SHARED), buffer(64, SHARED));
     let plane = |(offset, pitch): (usize, usize), rows| VideoPlane {
@@ -1743,11 +1717,7 @@ fn a_frame_whose_copy_fails_fails_and_the_rest_are_uploaded<P: Platform>(
     let pitch = 1536usize;
     let planes = [(0x20, pitch), (0x20 + pitch * height as usize, pitch)];
     let len = (planes[1].0 + pitch * height as usize / 2) as u64;
-    let buffer = |len, options| {
-        (device.new_buffer_of_length(len, options))
-            .expect("no raise")
-            .expect("a buffer")
-    };
+    let buffer = |len, options| device.new_buffer_of_length(len, options).expect("a buffer");
     let source = buffer(len, SHARED);
     let (bitstream, result) = (buffer(4 << 20, SHARED), buffer(64, SHARED));
     let plane = |(offset, pitch): (usize, usize), rows| VideoPlane {

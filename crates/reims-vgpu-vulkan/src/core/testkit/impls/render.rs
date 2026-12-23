@@ -11,8 +11,6 @@ use super::encoders::{Sent, answered};
 use super::res_ids;
 use crate::core::platform::Encoded;
 use crate::core::platform::render::*;
-use crate::core::raise::RaiseResult;
-use crate::core::testkit::script::Policy;
 
 impl Fk<kind::RenderEncoder> {
     /// A render command: logged, with the script's death or raise answered as [`Fk::act`]
@@ -20,19 +18,14 @@ impl Fk<kind::RenderEncoder> {
     /// ([`Step::Nil`], the platform's refusal of the command), else recorded.
     ///
     /// [`Step::Nil`]: crate::core::testkit::Step::Nil
-    fn render_act(
-        &self,
-        policy: Policy,
-        sel: &'static str,
-        args: Vec<Arg>,
-    ) -> RaiseResult<Encoded> {
+    fn render_act(&self, sel: &'static str, args: Vec<Arg>) -> Encoded {
         let step = self.call(sel, args);
-        step.throws(policy, sel)?;
-        Ok(if step.is_nil() {
+        step.getter(sel);
+        if step.is_nil() {
             Encoded::REFUSED
         } else {
             Encoded::RECORDED
-        })
+        }
     }
 }
 
@@ -74,37 +67,37 @@ fn draw_args(draw: Draw<'_, FakePlatform>) -> Vec<Arg> {
 impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
     /// Each command is logged, then answered as the script says ([`Self::render_act`]), and
     /// refused after the encoder's end or, a draw, with no pipeline state ([`super::encoders`]).
-    fn encode(&self, cmd: RenderCmd<'_, FakePlatform>) -> RaiseResult<Encoded> {
+    fn encode(&self, cmd: RenderCmd<'_, FakePlatform>) -> Encoded {
         let sent = Sent::render(&cmd);
         let refused = sent.refused_by(self);
         let sel = cmd.selector();
         let encoded = match cmd {
             RenderCmd::BarrierAfterQueueStages { after_queue_stages, before_stages } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![Arg::U64(after_queue_stages), Arg::U64(before_stages)],
         )
     }
             RenderCmd::DispatchThreadsPerTile { threads_per_tile } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::val(&threads_per_tile)])
+        self.render_act(sel, vec![Arg::val(&threads_per_tile)])
     }
             RenderCmd::DrawIndexedPatchesIndirect { number_of_patch_control_points, patch_index_buffer, patch_index_buffer_offset, control_point_index_buffer, control_point_index_buffer_offset, indirect_buffer, indirect_buffer_offset } => {
-        self.render_act(Policy::Caught, "drawIndexedPatches:patchIndexBuffer:patchIndexBufferOffset:controlPointIndexBuffer:controlPointIndexBufferOffset:indirectBuffer:indirectBufferOffset:", vec![Arg::U64(number_of_patch_control_points), Arg::opt(patch_index_buffer), Arg::U64(patch_index_buffer_offset), Arg::obj(control_point_index_buffer), Arg::U64(control_point_index_buffer_offset), Arg::obj(indirect_buffer), Arg::U64(indirect_buffer_offset)])
+        self.render_act("drawIndexedPatches:patchIndexBuffer:patchIndexBufferOffset:controlPointIndexBuffer:controlPointIndexBufferOffset:indirectBuffer:indirectBufferOffset:", vec![Arg::U64(number_of_patch_control_points), Arg::opt(patch_index_buffer), Arg::U64(patch_index_buffer_offset), Arg::obj(control_point_index_buffer), Arg::U64(control_point_index_buffer_offset), Arg::obj(indirect_buffer), Arg::U64(indirect_buffer_offset)])
     }
             RenderCmd::DrawIndexedPatches { number_of_patch_control_points, patch_start, patch_count, patch_index_buffer, patch_index_buffer_offset, control_point_index_buffer, control_point_index_buffer_offset, instance_count, base_instance } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::U64(number_of_patch_control_points), Arg::U64(patch_start), Arg::U64(patch_count), Arg::opt(patch_index_buffer), Arg::U64(patch_index_buffer_offset), Arg::obj(control_point_index_buffer), Arg::U64(control_point_index_buffer_offset), Arg::U64(instance_count), Arg::U64(base_instance)])
+        self.render_act(sel, vec![Arg::U64(number_of_patch_control_points), Arg::U64(patch_start), Arg::U64(patch_count), Arg::opt(patch_index_buffer), Arg::U64(patch_index_buffer_offset), Arg::obj(control_point_index_buffer), Arg::U64(control_point_index_buffer_offset), Arg::U64(instance_count), Arg::U64(base_instance)])
     }
             RenderCmd::DrawIndexedPrimitivesIndirect { primitive_type, index_type, index_buffer, index_buffer_offset, indirect_buffer, indirect_buffer_offset } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::U64(primitive_type), Arg::U64(index_type), Arg::obj(index_buffer), Arg::U64(index_buffer_offset), Arg::obj(indirect_buffer), Arg::U64(indirect_buffer_offset)])
+        self.render_act(sel, vec![Arg::U64(primitive_type), Arg::U64(index_type), Arg::obj(index_buffer), Arg::U64(index_buffer_offset), Arg::obj(indirect_buffer), Arg::U64(indirect_buffer_offset)])
     }
             RenderCmd::DrawPatchesIndirect { number_of_patch_control_points, patch_index_buffer, patch_index_buffer_offset, indirect_buffer, indirect_buffer_offset } => {
-        self.render_act(Policy::Caught, "drawPatches:patchIndexBuffer:patchIndexBufferOffset:indirectBuffer:indirectBufferOffset:", vec![Arg::U64(number_of_patch_control_points), Arg::opt(patch_index_buffer), Arg::U64(patch_index_buffer_offset), Arg::obj(indirect_buffer), Arg::U64(indirect_buffer_offset)])
+        self.render_act("drawPatches:patchIndexBuffer:patchIndexBufferOffset:indirectBuffer:indirectBufferOffset:", vec![Arg::U64(number_of_patch_control_points), Arg::opt(patch_index_buffer), Arg::U64(patch_index_buffer_offset), Arg::obj(indirect_buffer), Arg::U64(indirect_buffer_offset)])
     }
             RenderCmd::DrawPatches { number_of_patch_control_points, patch_start, patch_count, patch_index_buffer, patch_index_buffer_offset, instance_count, base_instance } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::U64(number_of_patch_control_points), Arg::U64(patch_start), Arg::U64(patch_count), Arg::opt(patch_index_buffer), Arg::U64(patch_index_buffer_offset), Arg::U64(instance_count), Arg::U64(base_instance)])
+        self.render_act(sel, vec![Arg::U64(number_of_patch_control_points), Arg::U64(patch_start), Arg::U64(patch_count), Arg::opt(patch_index_buffer), Arg::U64(patch_index_buffer_offset), Arg::U64(instance_count), Arg::U64(base_instance)])
     }
             RenderCmd::DrawMeshThreadgroups { threadgroups_per_grid, threads_per_object_threadgroup, threads_per_mesh_threadgroup } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![
                 Arg::val(&threadgroups_per_grid),
@@ -114,7 +107,7 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
         )
     }
             RenderCmd::DrawMeshThreadgroupsIndirect { indirect_buffer, indirect_buffer_offset, threads_per_object_threadgroup, threads_per_mesh_threadgroup } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![
                 Arg::obj(indirect_buffer),
@@ -125,7 +118,7 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
         )
     }
             RenderCmd::DrawMeshThreads { threads_per_grid, threads_per_object_threadgroup, threads_per_mesh_threadgroup } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![
                 Arg::val(&threads_per_grid),
@@ -135,7 +128,7 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
         )
     }
             RenderCmd::DrawPrimitivesIndirect { primitive_type, indirect_buffer, indirect_buffer_offset } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             "drawPrimitives:indirectBuffer:indirectBufferOffset:",
             vec![
                 Arg::U64(primitive_type),
@@ -144,10 +137,10 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
             ],
         )
     }
-            RenderCmd::Draw(draw) => self.render_act(Policy::Caught, sel, draw_args(draw)),
-            RenderCmd::EndEncoding => self.render_act(Policy::Caught, sel, vec![]),
+            RenderCmd::Draw(draw) => self.render_act(sel, draw_args(draw)),
+            RenderCmd::EndEncoding => self.render_act(sel, vec![]),
             RenderCmd::ExecuteCommandsIndirect { indirect_commandbuffer, indirect_range_buffer, indirect_buffer_offset } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![
                 Arg::obj(indirect_commandbuffer),
@@ -157,7 +150,7 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
         )
     }
             RenderCmd::ExecuteCommandsInBuffer { indirect_command_buffer, execution_range } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![
                 Arg::obj(indirect_command_buffer),
@@ -166,13 +159,13 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
         )
     }
             RenderCmd::MemoryBarrierWithScope { scope, after, before } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![Arg::U64(scope), Arg::U64(after), Arg::U64(before)],
         )
     }
             RenderCmd::SetBlendColorRed { red, green, blue, alpha } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![
                 Arg::F32(red),
@@ -183,43 +176,43 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
         )
     }
             RenderCmd::SetColorStoreAction { store_action, color_attachment_index } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![Arg::U64(store_action), Arg::U64(color_attachment_index)],
         )
     }
             RenderCmd::SetCullMode { cull_mode } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::U64(cull_mode)])
+        self.render_act(sel, vec![Arg::U64(cull_mode)])
     }
             RenderCmd::SetDepthBias { depth_bias, slope_scale, clamp } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![Arg::F32(depth_bias), Arg::F32(slope_scale), Arg::F32(clamp)],
         )
     }
             RenderCmd::SetDepthClipModeSpi { mode } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::U64(mode)])
+        self.render_act(sel, vec![Arg::U64(mode)])
     }
             RenderCmd::SetDepthStencilState { depth_stencil_state } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::opt(depth_stencil_state)])
+        self.render_act(sel, vec![Arg::opt(depth_stencil_state)])
     }
             RenderCmd::SetDepthStoreAction { store_action } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::U64(store_action)])
+        self.render_act(sel, vec![Arg::U64(store_action)])
     }
             RenderCmd::SetFragmentBuffer { buffer, offset, index } => {
-        self.render_act(Policy::Fatal,
+        self.render_act(
             sel,
             vec![Arg::opt(buffer), Arg::U64(offset), Arg::U64(index)],
         )
     }
             RenderCmd::SetBufferOffset { offset, index, .. } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![Arg::U64(offset), Arg::U64(index)],
         )
     }
             RenderCmd::SetBuffers { buffers, offsets, range, .. } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![
                 Arg::objs(buffers),
@@ -229,13 +222,13 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
         )
     }
             RenderCmd::SetSamplerStates { samplers, range, .. } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![Arg::objs(samplers), Arg::val(&range)],
         )
     }
             RenderCmd::SetSamplerStatesLodClamps { samplers, lod_min_clamps, lod_max_clamps, range, .. } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![
                 Arg::objs(samplers),
@@ -246,46 +239,46 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
         )
     }
             RenderCmd::SetTextures { textures, range, .. } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![Arg::objs(textures), Arg::val(&range)],
         )
     }
             RenderCmd::SetFragmentTexture { texture, index } => {
-        self.render_act(Policy::Fatal,
+        self.render_act(
             sel,
             vec![Arg::opt(texture), Arg::U64(index)],
         )
     }
             RenderCmd::SetFrontFacingWinding { front_facing_winding } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![Arg::U64(front_facing_winding)],
         )
     }
             RenderCmd::SetLineWidth { line_width } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::F32(line_width)])
+        self.render_act(sel, vec![Arg::F32(line_width)])
     }
             RenderCmd::SetPrimitiveRestartEnabled { enabled, index } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![Arg::Bool(enabled), Arg::U64(index)],
         )
     }
             RenderCmd::SetProvokingVertexMode { mode } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::U64(mode)])
+        self.render_act(sel, vec![Arg::U64(mode)])
     }
             RenderCmd::SetRenderPipelineState { pipeline_state } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::opt(pipeline_state)])
+        self.render_act(sel, vec![Arg::opt(pipeline_state)])
     }
             RenderCmd::SetScissorRect { rect } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::val(&rect)])
+        self.render_act(sel, vec![Arg::val(&rect)])
     }
             RenderCmd::SetScissorRects { scissor_rects } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::val(scissor_rects)])
+        self.render_act(sel, vec![Arg::val(scissor_rects)])
     }
             RenderCmd::SetStencilFrontReferenceValue { front_reference_value, back_reference_value } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![
                 Arg::U32(front_reference_value),
@@ -294,10 +287,10 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
         )
     }
             RenderCmd::SetStencilStoreAction { store_action } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::U64(store_action)])
+        self.render_act(sel, vec![Arg::U64(store_action)])
     }
             RenderCmd::SetTessellationFactorBuffer { buffer, offset, instance_stride } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![
                 Arg::opt(buffer),
@@ -307,43 +300,43 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
         )
     }
             RenderCmd::SetTessellationFactorScale { scale } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::F32(scale)])
+        self.render_act(sel, vec![Arg::F32(scale)])
     }
             RenderCmd::SetThreadgroupMemoryLength { length, offset, index } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             "setThreadgroupMemoryLength:offset:atIndex:",
             vec![Arg::U64(length), Arg::U64(offset), Arg::U64(index)],
         )
     }
             RenderCmd::SetObjectThreadgroupMemoryLength { length: offset, index } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![Arg::U64(offset), Arg::U64(index)],
         )
     }
             RenderCmd::SetTriangleFillMode { fill_mode } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::U64(fill_mode)])
+        self.render_act(sel, vec![Arg::U64(fill_mode)])
     }
             RenderCmd::SetVertexAmplificationCount { view_mappings } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![Arg::val(view_mappings)],
         )
     }
             RenderCmd::SetVertexBuffer { buffer, offset, index } => {
-        self.render_act(Policy::Fatal,
+        self.render_act(
             sel,
             vec![Arg::opt(buffer), Arg::U64(offset), Arg::U64(index)],
         )
     }
             RenderCmd::SetVertexBufferOffsetAttributeStride { offset, stride, index } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![Arg::U64(offset), Arg::U64(stride), Arg::U64(index)],
         )
     }
             RenderCmd::SetVertexBuffersAttributeStrides { buffers, offsets, strides, range } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![
                 Arg::objs(buffers),
@@ -354,51 +347,51 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
         )
     }
             RenderCmd::SetViewport { viewport } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::val(&viewport)])
+        self.render_act(sel, vec![Arg::val(&viewport)])
     }
             RenderCmd::SetViewports { viewports } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::val(viewports)])
+        self.render_act(sel, vec![Arg::val(viewports)])
     }
             RenderCmd::SetVisibilityResultMode { mode, offset } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![Arg::U64(mode), Arg::U64(offset)],
         )
     }
             RenderCmd::UpdateFence { fence, stages } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![Arg::obj(fence), Arg::U64(stages)],
         )
     }
             RenderCmd::UseHeaps { heaps } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::objs(heaps)])
+        self.render_act(sel, vec![Arg::objs(heaps)])
     }
             RenderCmd::UseHeapsStages { heaps, stages } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![Arg::objs(heaps), Arg::U64(stages)],
         )
     }
             RenderCmd::UseResources { resources, usage } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![res_ids(resources), Arg::U64(usage)],
         )
     }
             RenderCmd::UseResourcesStages { resources, usage, stages } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![res_ids(resources), Arg::U64(usage), Arg::U64(stages)],
         )
     }
             RenderCmd::WaitForFence { fence, stages } => {
-        self.render_act(Policy::Caught,
+        self.render_act(
             sel,
             vec![Arg::obj(fence), Arg::U64(stages)],
         )
     }
-        }?;
-        Ok(answered(self, sent, refused, encoded))
+        };
+        answered(self, sent, refused, encoded)
     }
 }

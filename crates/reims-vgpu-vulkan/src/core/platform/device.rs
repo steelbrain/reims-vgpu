@@ -1,9 +1,9 @@
 //! Platform trait: `GpuDevice`: MTLDevice selectors, SPI included, and the two Metal C SPI
 //! functions that take a device.
 //!
-//! Conventions (architecture 4.2): zero-argument getters return `T` (a platform dies at the
-//! send on a raise); every method with arguments and every creator returns `RaiseResult<T>`;
-//! creators return `Option` because Metal can return nil whether or not core checks.
+//! Conventions (architecture 4.2): a platform dies at a send Metal raises at, but
+//! `heap_texture_size_and_align`'s, whose raise is answered; creators return `Option` because
+//! Metal can return nil whether or not core checks.
 //!
 //! Creators and encoders hand Metal much of what the guest sends as it is, so Metal's own
 //! validation, or the driver, ends the process at the op whose input breaks Metal's rules: a
@@ -69,7 +69,7 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// `arguments`, in their order: its `encodedLength`, its `alignment` and where each argument
     /// lands. Nothing is kept. `None` where Metal makes no encoder (nil, or a raise a handler
     /// catches: no arguments, a data type no argument has).
-    fn argument_layout(&self, arguments: &[ArgumentDesc]) -> RaiseResult<Option<ArgumentLayout>>;
+    fn argument_layout(&self, arguments: &[ArgumentDesc]) -> Option<ArgumentLayout>;
     /// sel: -[MTLFunction newArgumentEncoderWithBufferIndex:] — the layout of the encoder Metal
     /// makes of the argument buffer `function` takes at `buffer_index`, its nested argument
     /// buffers' layouts with it (`newArgumentEncoderForBufferAtIndex:`). Nothing is kept. `None`
@@ -78,7 +78,7 @@ pub trait GpuDevice<P: Platform>: Handle {
         &self,
         function: &P::Function,
         buffer_index: u64,
-    ) -> RaiseResult<Option<ArgumentLayout>>;
+    ) -> Option<ArgumentLayout>;
     /// sel: heapTextureSizeAndAlignWithDescriptor:
     /// The result reaches the guest (opcode 64, info 451/469).
     fn heap_texture_size_and_align(&self, desc: &P::TextureDescriptor)
@@ -92,26 +92,18 @@ pub trait GpuDevice<P: Platform>: Handle {
         bytes: HostRange<'_>,
         options: u64,
         deallocator: Option<NoCopyDeallocator>,
-    ) -> RaiseResult<Option<P::Buffer>>;
+    ) -> Option<P::Buffer>;
     /// sel: newBufferWithLength:options:
     /// nil means the resource is refused. Its bytes are zeros, as Metal's are, before any work
     /// of the platform's reads them: the graphics lane's device caches take them as made
     /// (`decode::surface_cache`, "Fill").
-    fn new_buffer_of_length(
-        &self,
-        length: u64,
-        options: u64,
-    ) -> RaiseResult<Option<P::Buffer>>;
+    fn new_buffer_of_length(&self, length: u64, options: u64) -> Option<P::Buffer>;
     /// No Metal counterpart: a buffer as [`new_buffer_of_length`](GpuDevice::new_buffer_of_length)'s,
     /// the host's own, whose bytes its maker writes before anything reads them: the platform need
     /// not zero them. The graphics lane's staged copies of the IOSurface device caches stage
     /// through one (`decode::surface_cache`, "Staged copies"); nothing the guest names is made
     /// so. The default makes the buffer as `new_buffer_of_length` does.
-    fn new_scratch_buffer_of_length(
-        &self,
-        length: u64,
-        options: u64,
-    ) -> RaiseResult<Option<P::Buffer>> {
+    fn new_scratch_buffer_of_length(&self, length: u64, options: u64) -> Option<P::Buffer> {
         self.new_buffer_of_length(length, options)
     }
     /// No Metal counterpart: a Private buffer as [`new_buffer_of_length`](GpuDevice::new_buffer_of_length)'s,
@@ -122,11 +114,7 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// "Deferred memory"). Until then its length and options are its own, its contents NULL and
     /// its GPU address 0; nothing the guest names lies at that address. The default makes the
     /// buffer as `new_buffer_of_length` does.
-    fn new_deferred_buffer_of_length(
-        &self,
-        length: u64,
-        options: u64,
-    ) -> RaiseResult<Option<P::Buffer>> {
+    fn new_deferred_buffer_of_length(&self, length: u64, options: u64) -> Option<P::Buffer> {
         self.new_buffer_of_length(length, options)
     }
     /// No Metal counterpart: a buffer as [`new_buffer_of_length`](GpuDevice::new_buffer_of_length)'s,
@@ -158,9 +146,9 @@ pub trait GpuDevice<P: Platform>: Handle {
         aligned_byte: Option<u64>,
         handle: super::resource::SurfaceHandle,
         deferred: bool,
-    ) -> RaiseResult<Option<P::Buffer>> {
+    ) -> Option<P::Buffer> {
         let _ = (length, options, aligned_byte, handle, deferred);
-        Ok(None)
+        None
     }
     /// No Metal counterpart: a surface of `desc`'s planes, each a texture of the platform's,
     /// whose memory another API imports through `desc.handle`
@@ -172,9 +160,9 @@ pub trait GpuDevice<P: Platform>: Handle {
     fn new_exported_surface(
         &self,
         desc: &super::resource::SurfaceDesc<'_>,
-    ) -> RaiseResult<Option<super::resource::ExportedSurface<P>>> {
+    ) -> Option<super::resource::ExportedSurface<P>> {
         let _ = desc;
-        Ok(None)
+        None
     }
     /// No Metal counterpart: a surface of `planes`, each plane a texture of the platform's over
     /// the shared Direct3D 11 texture its handle names, which another API writes
@@ -186,9 +174,9 @@ pub trait GpuDevice<P: Platform>: Handle {
     fn import_d3d11_surface(
         &self,
         planes: &[super::resource::D3d11PlaneDesc<'_>],
-    ) -> RaiseResult<Option<super::resource::ImportedSurface<P>>> {
+    ) -> Option<super::resource::ImportedSurface<P>> {
         let _ = planes;
-        Ok(None)
+        None
     }
     /// sel: newCommandQueue
     /// Never nil-checked. No path reaches it under a handler: a raise inside it dies at the send.
@@ -282,41 +270,38 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// `NSError`. No path reaches it under a handler: a raise inside it dies at the send.
     fn new_shader_library(&self) -> Result<Option<P::Library>, NsErrorText>;
     /// sel: newEvent
-    fn new_event(&self) -> RaiseResult<Option<P::Event>>;
+    fn new_event(&self) -> Option<P::Event>;
     /// sel: newFence
-    fn new_fence(&self) -> RaiseResult<Option<P::Fence>>;
+    fn new_fence(&self) -> Option<P::Fence>;
     /// sel: newLibraryWithData:error: — `data` becomes a
     /// `dispatch_data_t`; `Err` is the `NSError`, whose description core logs.
-    fn new_library(&self, data: &[u8]) -> RaiseResult<Result<Option<P::Library>, NsErrorText>>;
+    fn new_library(&self, data: &[u8]) -> Result<Option<P::Library>, NsErrorText>;
     /// sel: newDynamicLibrary:error:
     /// `library` as a dynamic library; `Err` is the `NSError` of a library Metal refuses as one
     /// (one of another type, of no install name, or whose code reads a function constant).
     fn new_dynamic_library(
         &self,
         library: &P::Library,
-    ) -> RaiseResult<Result<Option<P::DynamicLibrary>, NsErrorText>>;
+    ) -> Result<Option<P::DynamicLibrary>, NsErrorText>;
     /// sel: newRasterizationRateMapWithDescriptor:
     /// aborts: the third layer on the suite's host (render_ratemap_three_layers).
-    fn new_rate_map(&self, descriptor: &P::RateMapDescriptor) -> RaiseResult<Option<P::RateMap>>;
+    fn new_rate_map(&self, descriptor: &P::RateMapDescriptor) -> Option<P::RateMap>;
     /// sel: newSharedEvent — No path reaches it under a handler: a raise inside it dies at the
     /// send.
     fn new_shared_event(&self) -> Option<P::SharedEvent>;
     /// sel: newTextureWithDescriptor:
-    fn new_texture(
-        &self,
-        descriptor: &P::TextureDescriptor,
-    ) -> RaiseResult<Option<P::Texture>>;
+    fn new_texture(&self, descriptor: &P::TextureDescriptor) -> Option<P::Texture>;
     /// No Metal counterpart: [`new_texture`](GpuDevice::new_texture), with what a nil was for
     /// ([`NilCause`]). The default answers every nil as [`NilCause::Other`].
     fn new_texture_or_cause(
         &self,
         descriptor: &P::TextureDescriptor,
-    ) -> RaiseResult<Result<P::Texture, NilCause>> {
-        Ok(self.new_texture(descriptor)?.ok_or(NilCause::Other))
+    ) -> Result<P::Texture, NilCause> {
+        self.new_texture(descriptor).ok_or(NilCause::Other)
     }
     /// sel: reserveResourceIndicesForResourceType:indices:indexCount: SPI
     /// (types 0, 1 and 5). `indexCount` is `indices.len()`.
-    fn reserve_resource_indices(&self, resource_type: u64, indices: &[u64]) -> RaiseResult<()>;
+    fn reserve_resource_indices(&self, resource_type: u64, indices: &[u64]);
     /// C SPI `MTLPixelFormatGetInfoForDevice(device, format)`
     /// 0x38 bytes, copied out whole.
     fn pixel_format_info(&self, format: u64) -> PixelFormatInfo;
@@ -350,17 +335,14 @@ pub trait GpuDevice<P: Platform>: Handle {
     fn makes_opencl_mode_pipelines(&self) -> bool;
     /// sel: newBufferWithDescriptor: SPI — from a private `MTLBufferDescriptor` made from
     /// `desc`.
-    fn new_buffer(&self, desc: BufferDesc<'_>) -> RaiseResult<Option<P::Buffer>>;
+    fn new_buffer(&self, desc: BufferDesc<'_>) -> Option<P::Buffer>;
     /// No Metal counterpart: [`new_buffer`](GpuDevice::new_buffer), with what a nil was for
     /// ([`NilCause`]). The default answers every nil as [`NilCause::Other`].
-    fn new_buffer_or_cause(
-        &self,
-        desc: BufferDesc<'_>,
-    ) -> RaiseResult<Result<P::Buffer, NilCause>> {
-        Ok(self.new_buffer(desc)?.ok_or(NilCause::Other))
+    fn new_buffer_or_cause(&self, desc: BufferDesc<'_>) -> Result<P::Buffer, NilCause> {
+        self.new_buffer(desc).ok_or(NilCause::Other)
     }
     /// sel: newHeapWithDescriptor: — from a heap descriptor made from `desc`.
-    fn new_heap(&self, desc: &HeapDesc) -> RaiseResult<HeapMade<P>>;
+    fn new_heap(&self, desc: &HeapDesc) -> HeapMade<P>;
     /// sel: newHeapWithDescriptor: over `bytes` in place — a Shared heap of `desc` with `bytes`
     /// as its memory, zero-copy, as Metal makes one over one address range (`setAddressRanges:`
     /// SPI): a resource placed at an offset lies in `bytes` from that offset, and the CPU's and
@@ -375,15 +357,12 @@ pub trait GpuDevice<P: Platform>: Handle {
         bytes: HostRange<'_>,
         desc: &HeapDesc,
         deallocator: Option<NoCopyDeallocator>,
-    ) -> RaiseResult<HeapMade<P>>;
+    ) -> HeapMade<P>;
     /// sel: newSamplerStateWithDescriptor: — from a sampler descriptor made from `desc`.
-    fn new_sampler_state(&self, desc: &SamplerDesc) -> RaiseResult<Option<P::SamplerState>>;
+    fn new_sampler_state(&self, desc: &SamplerDesc) -> Option<P::SamplerState>;
     /// sel: newDepthStencilStateWithDescriptor: — from a depth-stencil descriptor made from
     /// `desc`.
-    fn new_depth_stencil_state(
-        &self,
-        desc: &DepthStencilDesc,
-    ) -> RaiseResult<Option<P::DepthStencilState>>;
+    fn new_depth_stencil_state(&self, desc: &DepthStencilDesc) -> Option<P::DepthStencilState>;
     /// sel: newIndirectCommandBufferWithDescriptor:maxCommandCount:options: — from an ICB
     /// descriptor made from `desc`.
     fn new_indirect_command_buffer(
@@ -391,7 +370,7 @@ pub trait GpuDevice<P: Platform>: Handle {
         desc: &IcbDesc,
         max_count: u64,
         options: u64,
-    ) -> RaiseResult<Option<P::Icb>>;
+    ) -> Option<P::Icb>;
     /// No Metal counterpart: the bytes the commands of an indirect command buffer of `desc` and
     /// `max_count` take in a Private block of the host's, for the host to have it made in one, its
     /// first byte the block's: with the block's GPU address as the create's number

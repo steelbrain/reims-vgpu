@@ -5,7 +5,6 @@ use metal2vulkan_runtime as rt;
 
 use crate::core::platform::command::CommandQueue;
 use crate::core::platform::{Handle, Platform};
-use crate::core::raise::RaiseResult;
 use crate::recorder::recorded;
 
 use super::command::RtCommandBuffer;
@@ -37,13 +36,11 @@ impl CommandQueue<RtPlatform> for RtObj<RtQueue> {
     /// rt's command buffer, which waits as Metal's does while the queue's most command buffers
     /// are made and not yet completed; nil where rt refuses it, counted under the refusal's kind
     /// (a wait for room on rt's own handler thread, a quiesced device).
-    fn command_buffer(
-        &self,
-        ) -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
+    fn command_buffer(&self) -> Option<<RtPlatform as Platform>::CommandBuffer> {
         recorded!(
             ("commandBuffer", self),
-            || -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
-                Ok(match self.rt.command_buffer() {
+            || -> Option<<RtPlatform as Platform>::CommandBuffer> {
+                match self.rt.command_buffer() {
                     Ok(made) => Some(RtObj::new(RtCommandBuffer::new(
                         made,
                         self.rt.clone(),
@@ -53,7 +50,7 @@ impl CommandQueue<RtPlatform> for RtObj<RtQueue> {
                         rt_refused("commandBuffer", &error);
                         None
                     }
-                })
+                }
             }
         )
     }

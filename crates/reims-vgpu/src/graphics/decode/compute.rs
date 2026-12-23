@@ -178,12 +178,12 @@ pub(crate) fn decode_op<P: Platform>(
     objs: &GraphicsDecoder<P>,
     enc: &P::ComputeEncoder,
     marks: &Marks,
-    ) -> RaiseResult<bool> {
+) -> RaiseResult<bool> {
     // Sends the op's command: its refusal is the platform's to count, the ops after it run, and
     // work dropped fails the command buffer ([`GraphicsDecoder::sent`]).
     macro_rules! send {
         ($command:expr) => {
-            objs.sent(enc.encode($command)?)
+            objs.sent(enc.encode($command))
         };
     }
     match tag {
@@ -581,13 +581,9 @@ mod tests {
 
         // An open compute encoder on a fresh command buffer from the queue.
         let queue_handle = p.device().new_command_queue().unwrap();
-        let cb = queue_handle
-            .command_buffer()
-            .unwrap()
-            .unwrap();
+        let cb = queue_handle.command_buffer().unwrap();
         let enc = cb
             .compute_encoder_for_pass(&ComputePassDesc::default())
-            .unwrap()
             .unwrap();
         (p, dec, enc)
     }
@@ -900,7 +896,7 @@ mod tests {
             &dec,
             &enc,
             &Marks::default(),
-            );
+        );
         assert!(r.is_err());
     }
 
@@ -919,7 +915,7 @@ mod tests {
             &dec,
             &enc,
             &Marks::default(),
-            );
+        );
         assert!(r.is_err());
     }
 
@@ -935,7 +931,7 @@ mod tests {
             &dec,
             &enc,
             &Marks::default(),
-            );
+        );
         assert!(r.is_err());
         // A nil required indirect buffer for the stage-in region.
         let r = decode_op(
@@ -948,7 +944,7 @@ mod tests {
             &dec,
             &enc,
             &Marks::default(),
-            );
+        );
         assert!(r.is_err());
     }
 
@@ -971,7 +967,7 @@ mod tests {
             &dec,
             &enc,
             &Marks::default(),
-            );
+        );
         assert!(r.is_err());
     }
 
@@ -979,16 +975,7 @@ mod tests {
     #[test]
     fn an_unknown_tag_is_unhandled() {
         let (_p, dec, enc) = setup();
-        assert!(
-            !decode_op(
-                0x2fff,
-                &[0u8; 8],
-                &dec,
-                &enc,
-                &Marks::default()
-            )
-            .unwrap()
-        );
+        assert!(!decode_op(0x2fff, &[0u8; 8], &dec, &enc, &Marks::default()).unwrap());
     }
 
     /// Every array-tailed op decodes an empty tail (count 0) without a record.

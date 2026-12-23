@@ -7,9 +7,8 @@
 //! setters. The steps are the outcomes a platform call can have:
 //! - `Nil` / `Error`: Metal returned nil or an `NSError` (the expected channel);
 //! - `Value`: a scripted return value (`false`, a count, a struct) in place of the model's;
-//! - `Raise`: Metal raised an `NSException`, a raise at the selector (`Raise::foreign`), decided
-//!   by the send's [`Policy`], the label the platform's answer layer gives the same send:
-//!   `Err(Raise)`, or a death at the send;
+//! - `Raise`: Metal raised an `NSException`, a raise at the selector (`Raise::foreign`): a death at
+//!   the send, or its caller's `Err(Raise)` where the platform answers a raise of it (a commit);
 //! - `RaiseMemory`: `Raise`'s, for want of memory, as the Vulkan platform answers a commit its
 //!   driver has no memory for;
 //! - `Die`: Metal, IOGPU or the driver crashed, which ends the process whatever thread it is on:
@@ -29,27 +28,6 @@ use crate::core::platform::ObjId;
 use crate::core::platform::types::NsErrorText;
 use crate::core::raise::death::{DeathId, DeathKind, DeathSite, fatal};
 use crate::core::raise::{Raise, RaiseResult};
-
-/// What a scripted raise at a send does: the label the fake platform gives the send, so that it
-/// decides each raise as the real platform does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Policy {
-    /// A send no path reaches without a handler: the raise is `Err`, the caller's to catch.
-    Caught,
-    /// A send no path reaches under a handler, or one whose raise dies whatever handler is live:
-    /// the raise dies at the send.
-    Fatal,
-}
-
-impl Policy {
-    /// The raise `r` at a send of this label: `Err`, or a death at the send.
-    fn decide<T>(self, r: Raise) -> RaiseResult<T> {
-        match self {
-            Policy::Caught => Err(r),
-            Policy::Fatal => r.fatal(),
-        }
-    }
-}
 
 /// One scripted outcome.
 #[derive(Clone)]
@@ -227,19 +205,19 @@ impl Step {
     }
 
     /// Applies the death and raise outcomes of a method that returns `RaiseResult<T>`: a death dies
-    /// here, and a raise is decided by `policy`, the send's label.
-    pub fn throws(&self, policy: Policy, sel: &'static str) -> RaiseResult<()> {
+    /// here, and a raise is answered.
+    pub fn throws(&self, sel: &'static str) -> RaiseResult<()> {
         if let Some(site) = self.death(sel) {
             fatal(site)
         }
         match self.raised(sel) {
-            Some(r) => policy.decide(r),
+            Some(r) => Err(r),
             None => Ok(()),
         }
     }
 
-    /// Applies the death and raise outcomes of a zero-argument getter: a raise there is a death at
-    /// the send, never a `Raise`.
+    /// Applies the death and raise outcomes of a send that answers no raise: a raise there is a
+    /// death at the send, never a `Raise`.
     pub fn getter(&self, sel: &'static str) {
         if let Some(site) = self.death(sel) {
             fatal(site)
@@ -255,11 +233,10 @@ impl Step {
     /// A `RaiseResult<T>` result: the scripted value, else `model()`.
     pub fn throws_value<T: Clone + 'static>(
         &self,
-        policy: Policy,
         sel: &'static str,
         model: impl FnOnce() -> T,
     ) -> RaiseResult<T> {
-        self.throws(policy, sel)?;
+        self.throws(sel)?;
         Ok(self.get::<T>().unwrap_or_else(model))
     }
 
@@ -273,33 +250,23 @@ impl Step {
         self.get::<T>().unwrap_or_else(model)
     }
 
-    /// A creator's result (`RaiseResult<Option<T>>`): nil when scripted, else `make()`.
-    pub fn create<T>(
-        &self,
-        policy: Policy,
-        sel: &'static str,
-        make: impl FnOnce() -> Option<T>,
-    ) -> RaiseResult<Option<T>> {
-        self.throws(policy, sel)?;
-        if self.is_nil() {
-            return Ok(None);
-        }
-        Ok(make())
+    /// A creator's result: nil when scripted, else `make()`.
+    pub fn create<T>(&self, sel: &'static str, make: impl FnOnce() -> Option<T>) -> Option<T> {
+        self.getter(sel);
+        if self.is_nil() { None } else { make() }
     }
 
-    /// A creator with an `NSError **` (`RaiseResult<Result<Option<T>, NsErrorText>>`): the scripted
-    /// error, nil, or `make()`.
+    /// A creator with an `NSError **`: the scripted error, nil, or `make()`.
     pub fn create_or_error<T>(
         &self,
-        policy: Policy,
         sel: &'static str,
         make: impl FnOnce() -> Option<T>,
-    ) -> RaiseResult<Result<Option<T>, NsErrorText>> {
-        self.throws(policy, sel)?;
+    ) -> Result<Option<T>, NsErrorText> {
+        self.getter(sel);
         match self {
-            Step::Error(e) => Ok(Err(e.clone())),
-            Step::Nil | Step::OutOfMemory => Ok(Ok(None)),
-            _ => Ok(Ok(make())),
+            Step::Error(e) => Err(e.clone()),
+            Step::Nil | Step::OutOfMemory => Ok(None),
+            _ => Ok(make()),
         }
     }
 }
@@ -478,73 +445,51 @@ mod tests {
         assert_eq!(v.get::<u32>(), None);
         assert_eq!(v.getter_value("g", || 9u32), 9);
         assert_eq!(v.getter_value("g", || 9u64), 3);
-        assert_eq!(
-            Step::Default.throws_value(Policy::Caught, "g", || 4u8),
-            Ok(4)
-        );
+        assert_eq!(Step::Default.throws_value("g", || 4u8), Ok(4));
     }
 
     /// Nil and error for plain creators and creators with an NSError
     #[test]
     fn creators() {
-        assert_eq!(Step::Nil.create(Policy::Caught, "n", || Some(1)), Ok(None));
-        assert_eq!(
-            Step::Default.create(Policy::Caught, "n", || Some(1)),
-            Ok(Some(1))
-        );
+        assert_eq!(Step::Nil.create("n", || Some(1)), None);
+        assert_eq!(Step::Default.create("n", || Some(1)), Some(1));
         let e = NsErrorText {
             domain: "MTLLibraryErrorDomain".into(),
             code: 1,
             description: "bad".into(),
         };
+        assert_eq!(Step::Error(e.clone()).create("n", || Some(1)), None);
         assert_eq!(
-            Step::Error(e.clone()).create(Policy::Caught, "n", || Some(1)),
-            Ok(None)
+            Step::Error(e.clone()).create_or_error("n", || Some(1)),
+            Err(e)
         );
-        assert_eq!(
-            Step::Error(e.clone()).create_or_error(Policy::Caught, "n", || Some(1)),
-            Ok(Err(e))
-        );
-        assert_eq!(
-            Step::Nil.create_or_error(Policy::Caught, "n", || Some(1)),
-            Ok(Ok(None))
-        );
-        assert_eq!(
-            Step::Default.create_or_error(Policy::Caught, "n", || Some(1)),
-            Ok(Ok(Some(1)))
-        );
+        assert_eq!(Step::Nil.create_or_error("n", || Some(1)), Ok(None));
+        assert_eq!(Step::Default.create_or_error("n", || Some(1)), Ok(Some(1)));
     }
 
-    /// A raise at a `Caught` send is a Raise with the selector as origin, a creator's too
+    /// A raise at a send that answers raises is a Raise with the selector as origin
     #[test]
-    fn a_caught_raise_is_thrown() {
-        let r = Step::raise("NSInvalidArgumentException", "bad")
-            .throws(Policy::Caught, "setLineWidth:");
+    fn an_answered_raise_is_thrown() {
+        let r = Step::raise("NSInvalidArgumentException", "bad").throws("setLineWidth:");
         let t = r.unwrap_err();
         assert_eq!(
             t.origin(),
             crate::core::raise::Origin::Boundary("setLineWidth:")
         );
-        let u = Step::unrecognized("setLineWidth:").create::<u8>(
-            Policy::Caught,
-            "setLineWidth:",
-            || None,
-        );
-        assert!(u.is_err());
     }
 
-    /// A raise at a `Fatal` send, and a raise in a logged getter, die at the send
+    /// A raise at a creator that answers none, and in a logged getter, dies at the send
     #[test]
-    fn a_fatal_raise_dies_at_the_send() {
-        let commit = Err(DeathSite {
+    fn a_raise_no_send_answers_dies_there() {
+        let fence = Err(DeathSite {
             kind: DeathKind::UncaughtObjc,
-            file: "commit",
+            file: "newFence",
             line: 0,
         });
         let site = catch_death(|| {
-            let _ = Step::raise("N", "r").throws(Policy::Fatal, "commit");
+            let _ = Step::raise("N", "r").create::<u8>("newFence", || None);
         });
-        assert_eq!(site, commit);
+        assert_eq!(site, fence);
         let site = catch_death(|| Step::raise("N", "r").getter("iosurface"));
         assert_eq!(site.map_err(|s| s.kind), Err(DeathKind::UncaughtObjc));
     }
@@ -553,8 +498,7 @@ mod tests {
     #[test]
     fn die_steps() {
         let site = catch_death(|| {
-            let _ =
-                Step::crash().throws(Policy::Caught, "newTextureWithDescriptor:iosurface:plane:");
+            let _ = Step::crash().throws("newTextureWithDescriptor:iosurface:plane:");
         });
         assert_eq!(
             site,

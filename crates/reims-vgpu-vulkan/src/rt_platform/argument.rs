@@ -290,12 +290,7 @@ mod tests {
     fn a_function_s_argument_buffer_answers_the_layout_its_translation_reads() {
         use ArgumentKind as K;
         let library = super::super::library::new_library(ARGUMENT_BUFFERS).unwrap();
-        let function = |name| {
-            library
-                .new_function(name)
-                .unwrap()
-                .unwrap()
-        };
+        let function = |name| library.new_function(name).unwrap();
         let sum = function("sum_args");
         assert_eq!(
             function_layout(&sum, 0),
@@ -353,6 +348,7 @@ mod tests {
         use metal2vulkan::metal::format::{is_depth_stencil, sampled_type};
         use metal2vulkan::pipeline::SampledType;
 
+        use crate::core::platform::Platform as _;
         use crate::core::platform::blit::ResourceRef;
         use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _};
         use crate::core::platform::compute::{ComputeCmd, ComputeEncoder as _};
@@ -361,7 +357,6 @@ mod tests {
         use crate::core::platform::resource::{Buffer as _, Texture as _};
         use crate::core::platform::types::{MtlOrigin, MtlRegion, MtlSize, NsRange, Swizzle};
         use crate::core::platform::values::TextureDesc;
-        use crate::core::platform::{Encoded, Platform as _};
         use crate::rt_platform::RtPlatform;
         const TEXEL_ARGS: &[u8] =
             include_bytes!("../../../../tests/shaders/texture_argument.metallib");
@@ -385,15 +380,15 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let library = device.new_library(TEXEL_ARGS).expect("never a raise");
+        let library = device.new_library(TEXEL_ARGS);
         let library = library.expect("a metallib").expect("a library");
-        let function = (library.new_function("texel_args")).expect("never a raise");
+        let function = library.new_function("texel_args");
         let function = function.expect("a function of the table");
         let state = device.new_compute_pipeline_state_for_function(Some(&function));
         let state = state.expect("a compute state").expect("a compute state");
         let shared = |length: u64| {
             let made = device.new_buffer_of_length(length, 0);
-            made.expect("never a raise").expect("a Shared buffer")
+            made.expect("a Shared buffer")
         };
         let out_bytes = GRID * GRID * 3 * 16;
         // What the kernel reads of `texture` by the ID `id`.
@@ -402,9 +397,9 @@ mod tests {
             let (held, out) = (shared(8), shared(out_bytes));
             // SAFETY: a Shared buffer's contents are mapped, 8 bytes long, and no work reads them.
             unsafe { (held.contents().as_ptr::<[u8; 8]>()).write(id.to_le_bytes()) };
-            let commands = queue.command_buffer().expect("never a raise");
+            let commands = queue.command_buffer();
             let commands = commands.expect("a command buffer");
-            let encoder = commands.compute_encoder().expect("never a raise");
+            let encoder = commands.compute_encoder();
             let encoder = encoder.expect("a compute encoder");
             let cmds = [
                 ComputeCmd::SetComputePipelineState {
@@ -426,12 +421,11 @@ mod tests {
                 ComputeCmd::EndEncoding,
             ];
             for cmd in cmds {
-                let encoded = encoder.encode(cmd);
-                assert_eq!(encoded.map(Encoded::go_on), Ok(()));
+                encoder.encode(cmd).go_on();
             }
             drop(encoder);
             assert_eq!(commands.commit(), Ok(()));
-            assert_eq!(commands.wait_until_completed(), Ok(()));
+            commands.wait_until_completed();
             let mut bytes = vec![0u8; usize::try_from(out_bytes).expect("a length")];
             let from = out.contents().as_ptr::<u8>();
             // SAFETY: the buffer's contents are mapped, `out_bytes` long, and its work has ended.
@@ -459,13 +453,13 @@ mod tests {
                 resource_options: Some(0),
                 ..TextureDesc::default()
             });
-            let Ok(Some(texture)) = device.new_texture(&desc) else {
+            let Some(texture) = device.new_texture(&desc) else {
                 continue; // a format the device makes no such texture of
             };
             let row = SIDE.div_ceil(width) * bytes;
             let texels = HostRange::of_slice(&noise);
             let replaced = texture.replace_region(region, 0, 0, texels, row, 0);
-            assert_eq!(replaced.map(Encoded::go_on), Ok(()), "{raw}");
+            replaced.go_on();
             let (id, index) = (texture.gpu_resource_id(), texture.resource_index());
             assert_ne!(id, index, "{raw}: rt's word");
             let same = reads(&texture, index) == reads(&texture, id);
@@ -487,7 +481,7 @@ mod tests {
                 let one = NsRange::new(0, 1);
                 let view =
                     texture.new_swizzled_texture_subview_at_index(raw, 2, one, one, swizzle, 0);
-                let view = view.expect("never a raise").expect("a swizzled view");
+                let view = view.expect("a swizzled view");
                 let (id, index) = (view.gpu_resource_id(), view.resource_index());
                 assert!(
                     reads(&view, index) == reads(&view, id),

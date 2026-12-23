@@ -14,8 +14,6 @@ use super::resource::{level_extent, slice_count, texel_unit};
 use crate::core::platform::blit::*;
 use crate::core::platform::types::{MtlOrigin, MtlSize};
 use crate::core::platform::{Encoded, Handle as _, ObjId};
-use crate::core::raise::RaiseResult;
-use crate::core::testkit::script::Policy;
 
 impl Fk<kind::BlitEncoder> {
     /// A blit command: logged, with the script's death or raise answered as [`Fk::act`] answers
@@ -24,16 +22,16 @@ impl Fk<kind::BlitEncoder> {
     /// recorded.
     ///
     /// [`Step::Nil`]: crate::core::testkit::Step::Nil
-    fn blit_act(&self, policy: Policy, sel: &'static str, args: Vec<Arg>) -> RaiseResult<Encoded> {
+    fn blit_act(&self, sel: &'static str, args: Vec<Arg>) -> Encoded {
         let step = self.call(sel, args);
-        step.throws(policy, sel)?;
-        Ok(scripted(&step))
+        step.getter(sel);
+        scripted(&step)
     }
 }
 
 impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
     /// Each command is logged, then answered as the script says ([`Self::blit_act`]).
-    fn encode(&self, cmd: BlitCmd<'_, FakePlatform>) -> RaiseResult<Encoded> {
+    fn encode(&self, cmd: BlitCmd<'_, FakePlatform>) -> Encoded {
         let sel = cmd.selector();
         // A copy or fill the Vulkan platform refuses for where it reaches is refused, once the
         // call is logged and its script answered.
@@ -43,7 +41,6 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 after_queue_stages,
                 before_stages,
             } => self.blit_act(
-                Policy::Caught,
                 sel,
                 vec![Arg::U64(after_queue_stages), Arg::U64(before_stages)],
             ),
@@ -71,7 +68,7 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                     Arg::val(&destination_origin),
                 ];
                 args.extend(options.map(Arg::U64));
-                self.blit_act(Policy::Caught, sel, args)
+                self.blit_act(sel, args)
             }
             BlitCmd::CopyBufferToBuffer {
                 source_buffer,
@@ -80,7 +77,6 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 destination_offset,
                 size,
             } => self.blit_act(
-                Policy::Caught,
                 sel,
                 vec![
                     Arg::opt(source_buffer),
@@ -114,7 +110,7 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                     Arg::U64(destination_bytes_per_image),
                 ];
                 args.extend(options.map(Arg::U64));
-                self.blit_act(Policy::Caught, sel, args)
+                self.blit_act(sel, args)
             }
             BlitCmd::CopyTextureRegion {
                 source_texture,
@@ -127,7 +123,6 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 destination_level,
                 destination_origin,
             } => self.blit_act(
-                Policy::Caught,
                 sel,
                 vec![
                     Arg::obj(source_texture),
@@ -151,7 +146,6 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 slice_count,
                 level_count,
             } => self.blit_act(
-                Policy::Caught,
                 sel,
                 vec![
                     Arg::obj(source_texture),
@@ -170,7 +164,6 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 destination,
                 destination_index,
             } => self.blit_act(
-                Policy::Caught,
                 sel,
                 vec![
                     Arg::obj(source),
@@ -181,7 +174,7 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
             ),
             BlitCmd::EndEncoding => {
                 // Ended whatever it answers, so its command buffer may make another encoder.
-                let encoded = self.blit_act(Policy::Caught, sel, vec![]);
+                let encoded = self.blit_act(sel, vec![]);
                 super::encoders::with_encoder(self, |m| m.ended = true);
                 encoded
             }
@@ -190,48 +183,37 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 range,
                 value,
             } => self.blit_act(
-                Policy::Caught,
                 sel,
                 vec![Arg::obj(buffer), Arg::val(&range), Arg::U8(value)],
             ),
-            BlitCmd::GenerateMipmaps { texture } => {
-                self.blit_act(Policy::Caught, sel, vec![Arg::opt(texture)])
-            }
+            BlitCmd::GenerateMipmaps { texture } => self.blit_act(sel, vec![Arg::opt(texture)]),
             BlitCmd::OptimizeIndirectCommandBuffer {
                 indirect_command_buffer,
                 range,
             } => self.blit_act(
-                Policy::Caught,
                 sel,
                 vec![Arg::obj(indirect_command_buffer), Arg::val(&range)],
             ),
-            BlitCmd::ResetCommandsInBuffer { buffer, range } => self.blit_act(
-                Policy::Caught,
-                sel,
-                vec![Arg::obj(buffer), Arg::val(&range)],
-            ),
-            BlitCmd::SynchronizeResource { resource } => self.blit_act(
-                Policy::Caught,
-                sel,
-                vec![Arg::Obj(resource.as_ref().map(res_id))],
-            ),
+            BlitCmd::ResetCommandsInBuffer { buffer, range } => {
+                self.blit_act(sel, vec![Arg::obj(buffer), Arg::val(&range)])
+            }
+            BlitCmd::SynchronizeResource { resource } => {
+                self.blit_act(sel, vec![Arg::Obj(resource.as_ref().map(res_id))])
+            }
             BlitCmd::SynchronizeTexture {
                 texture,
                 slice,
                 level,
             } => self.blit_act(
-                Policy::Caught,
                 sel,
                 vec![Arg::obj(texture), Arg::U64(slice), Arg::U64(level)],
             ),
-            BlitCmd::UpdateFence { fence } => {
-                self.blit_act(Policy::Caught, "updateFence:", vec![Arg::obj(fence)])
-            }
+            BlitCmd::UpdateFence { fence } => self.blit_act("updateFence:", vec![Arg::obj(fence)]),
             BlitCmd::WaitForFence { fence } => {
-                self.blit_act(Policy::Caught, "waitForFence:", vec![Arg::obj(fence)])
+                self.blit_act("waitForFence:", vec![Arg::obj(fence)])
             }
-        }?;
-        Ok(if outside { Encoded::REFUSED } else { encoded })
+        };
+        if outside { Encoded::REFUSED } else { encoded }
     }
 }
 

@@ -294,7 +294,6 @@ use crate::core::platform::values::{
     SurfacePlane, TextureDesc,
 };
 use crate::core::raise::death::{DeathId, DeathKind, fatal_with_detail};
-use crate::core::raise::RaiseResult;
 use crate::core::sync::Mutex;
 use crate::gpu::device::descriptor_options;
 use crate::recorder::recorded;
@@ -3338,9 +3337,8 @@ impl GpuResource<RtPlatform> for RtObj<RtBuffer> {
     }
 
     /// Labels are diagnostics: none is kept.
-    fn set_label(&self, label: &str) -> RaiseResult<()> {
+    fn set_label(&self, label: &str) {
         let _ = label;
-        Ok(())
     }
 
     /// Bits 4 to 7 of its resource options.
@@ -3366,17 +3364,15 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
     /// to a device copy"). Of any other, nothing, as Metal. In a process that records, the
     /// recorder first writes each chunk of the bytes rt may read that differs from what the
     /// stream last recorded ([`crate::recorder::before_modify`]).
-    fn did_modify_range(&self, range: NsRange) -> RaiseResult<()> {
+    fn did_modify_range(&self, range: NsRange) {
         self.modified(range, false);
-        Ok(())
     }
 
     /// As [`did_modify_range`](Self::did_modify_range), of the range alone (rt's
     /// `Buffer::did_modify_range_only`). A stream holds it as a `didModifyRange:`, whose player
     /// may copy bytes past the range, which nothing changed.
-    fn did_modify_range_only(&self, range: NsRange) -> RaiseResult<()> {
+    fn did_modify_range_only(&self, range: NsRange) {
         self.modified(range, true);
-        Ok(())
     }
 
     /// rt's `Buffer::device_copy_written`.
@@ -3432,7 +3428,7 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         descriptor: &RtObj<TextureFields>,
         offset: u64,
         bytes_per_row: u64,
-    ) -> RaiseResult<Option<RtObj<RtTexture>>> {
+    ) -> Option<RtObj<RtTexture>> {
         recorded!(
             (
                 "newTextureWithDescriptor:offset:bytesPerRow:",
@@ -3441,12 +3437,12 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
                 offset,
                 bytes_per_row
             ),
-            || -> RaiseResult<Option<RtObj<RtTexture>>> {
+            || -> Option<RtObj<RtTexture>> {
                 if !over_buffer_shape(&descriptor.desc()) {
-                    return Ok(None);
+                    return None;
                 }
                 let sel = "newTextureWithDescriptor:offset:bytesPerRow:";
-                Ok(self.texture(sel, descriptor, offset, bytes_per_row))
+                self.texture(sel, descriptor, offset, bytes_per_row)
             }
         )
     }
@@ -3466,7 +3462,7 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         descriptor: &RtObj<TextureFields>,
         offset: u64,
         bytes_per_row: u64,
-    ) -> RaiseResult<Option<RtObj<RtTexture>>> {
+    ) -> Option<RtObj<RtTexture>> {
         recorded!(
             (
                 "newTiledTextureWithDescriptor:offset:bytesPerRow:",
@@ -3475,7 +3471,7 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
                 offset,
                 bytes_per_row
             ),
-            || -> RaiseResult<Option<RtObj<RtTexture>>> {
+            || -> Option<RtObj<RtTexture>> {
                 let sel = "newTiledTextureWithDescriptor:offset:bytesPerRow:";
                 let (desc, rt_device) = (descriptor.desc(), self.device.rt());
                 // Of a format Metal makes no texture over a buffer of, its class counted, whatever
@@ -3490,13 +3486,11 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
                     && let Some(why) =
                         tiled::bad_layout(rt_device, &desc, self.length(), offset, bytes_per_row)
                 {
-                    return Ok(refused_metal(sel, &why));
+                    return refused_metal(sel, &why);
                 }
                 // A deferred buffer's memory first, which the takes read: nil where rt refuses it,
                 // counted.
-                let Some(made) = self.made(Some(MemoryFor::Texture)) else {
-                    return Ok(None);
-                };
+                let made = self.made(Some(MemoryFor::Texture))?;
                 // Where rt makes no such levels of the format, the platform's own take; where rt
                 // makes them as each GPU of Metal's makes its own, rt's note of them.
                 let (own, noted) = (Cell::new(false), Cell::new(false));
@@ -3523,7 +3517,7 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
                     super::precision::noted(sel, [rt::Buffer::TILED_LEVELS_NOTE]);
                 }
                 self.lies_under(texture.as_ref(), &desc, offset, bytes_per_row);
-                Ok(texture)
+                texture
             }
         )
     }
@@ -3593,7 +3587,7 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         &self,
         descriptor: &RtObj<TextureFields>,
         plane: SurfacePlane,
-    ) -> RaiseResult<Option<RtObj<RtTexture>>> {
+    ) -> Option<RtObj<RtTexture>> {
         recorded!(
             (
                 "newTextureWithDescriptor:iosurface:plane:",
@@ -3601,15 +3595,15 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
                 descriptor,
                 plane
             ),
-            || -> RaiseResult<Option<RtObj<RtTexture>>> {
+            || -> Option<RtObj<RtTexture>> {
                 let sel = "newTextureWithDescriptor:iosurface:plane:";
                 if let Some(facts) = plane.facts {
                     if plane.plane != 0 && facts.plane_count == 0 {
                         let what = format!("plane {} of a surface without planes", plane.plane);
-                        return Ok(texture::refused_metal(sel, &what));
+                        return texture::refused_metal(sel, &what);
                     }
                     if facts.plane_count != 0 && plane.plane >= facts.plane_count {
-                        return Ok(None);
+                        return None;
                     }
                     let raw = u32::try_from(descriptor.desc().pixel_format).ok();
                     let pf =
@@ -3620,16 +3614,16 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
                             .and_then(|pf| ycbcr_conversion(pf, &facts));
                         let Some(conversion) = conversion else {
                             refuse(Unbuilt::IosurfaceTexture, sel);
-                            return Ok(None);
+                            return None;
                         };
                         let planes = [
                             (plane.offset, plane.bytes_per_row),
                             (facts.chroma_offset, facts.chroma_bytes_per_row),
                         ];
-                        return Ok(self.ycbcr_texture(sel, descriptor, planes, conversion));
+                        return self.ycbcr_texture(sel, descriptor, planes, conversion);
                     }
                 }
-                Ok(self.texture(sel, descriptor, plane.offset, plane.bytes_per_row))
+                self.texture(sel, descriptor, plane.offset, plane.bytes_per_row)
             }
         )
     }
@@ -3907,7 +3901,7 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let of = |length, options| device.new_buffer_of_length(length, options);
-        let of = |length, options| of(length, options).expect("never a raise");
+        let of = |length, options| of(length, options);
 
         for (options, answered) in [(0, 0x200), (0x20, 0x220), (0x10, 0x210)] {
             let buffer = of(100, options).expect("a buffer");
@@ -3930,13 +3924,13 @@ mod tests {
         assert_eq!(counted(metal), before + 3);
         let managed = of(64, 0x10).expect("a Managed buffer");
         let shared = of(64, 0).expect("a Shared buffer");
-        assert_eq!(managed.did_modify_range(NsRange::new(0, 64)), Ok(()));
-        assert_eq!(shared.did_modify_range(NsRange::new(32, 64)), Ok(()));
+        managed.did_modify_range(NsRange::new(0, 64));
+        shared.did_modify_range(NsRange::new(32, 64));
         assert_eq!(counted(metal), before + 3);
         // Past the Managed buffer's end: rt's refusal on a rule of its own
         // (`Refusal::ModifiedRange`).
         let ours = (RtRefusal::Ours.code(), counted(RtRefusal::Ours.code()));
-        assert_eq!(managed.did_modify_range(NsRange::new(32, 64)), Ok(()));
+        managed.did_modify_range(NsRange::new(32, 64));
         assert_eq!(counted(ours.0), ours.1 + 1);
         assert_eq!(counted(metal), before + 3);
 
@@ -3954,7 +3948,7 @@ mod tests {
         // SAFETY: the memory stays allocated until the deallocator ran (below).
         let bytes = unsafe { HostRange::new(at, 1000) };
         let made = device.new_buffer_over_host_memory(bytes, 0, Some(deallocator));
-        let buffer = made.expect("never a raise").expect("a no-copy buffer");
+        let buffer = made.expect("a no-copy buffer");
         assert_eq!((buffer.contents(), buffer.length()), (at, 1000));
         assert_eq!(counted(IMPORTS_CODE), imports.0 + 1);
         assert!(counted(IMPORTS_LIVE_MOST_CODE) >= imports.1.max(1));
@@ -3995,9 +3989,7 @@ mod tests {
                 zero_from: None,
             })
         });
-        let buffer = made
-            .expect("never a raise")
-            .expect("a read-only no-copy buffer");
+        let buffer = made.expect("a read-only no-copy buffer");
         assert_eq!(buffer.resource_options(), 0x200);
         assert_eq!(counted(IMPORTS_CODE), imports + 1);
         assert_eq!(counted(MADE.made), 1);
@@ -4014,9 +4006,7 @@ mod tests {
         // A pin in no known block.
         let unpinned = counted(UNPINNED_CODE);
         let pin = 1 << 46;
-        let made = device
-            .new_buffer(pinned(pin, 0, None))
-            .expect("never a raise");
+        let made = device.new_buffer(pinned(pin, 0, None));
         assert_ne!(made.expect("a buffer at rt's address").gpu_address(), pin);
         assert_eq!(counted(UNPINNED_CODE), unpinned + 1);
 
@@ -4044,31 +4034,23 @@ mod tests {
         // SAFETY: the block is mapped while it lives, and 0x100 + 64 bytes lie in it.
         unsafe { written.as_ptr::<u8>().write_bytes(0xab, 64) };
         let pin = shared_at + 0x100;
-        let made = device
-            .new_buffer(named(pin, 0, shared_id))
-            .expect("never a raise");
+        let made = device.new_buffer(named(pin, 0, shared_id));
         let made = made.expect("a buffer in the known block");
         assert_eq!((made.gpu_address(), made.contents()), (pin, written));
         assert_eq!(read(made.contents(), 64), [0xab; 64]);
         for block in [None, private_id] {
-            let made = device
-                .new_buffer(named(pin, 0, block))
-                .expect("never a raise");
+            let made = device.new_buffer(named(pin, 0, block));
             let made = made.expect("a buffer at rt's address");
             assert_ne!(made.gpu_address(), pin, "naming {block:?}");
         }
         let pin = private_at + 0x200;
-        let made = device
-            .new_buffer(named(pin, 0x20, private_id))
-            .expect("never a raise");
+        let made = device.new_buffer(named(pin, 0x20, private_id));
         assert_eq!(
             made.expect("a Private buffer in its block").gpu_address(),
             pin
         );
         let pin = shared_at + 0x100;
-        let made = device
-            .new_buffer(named(pin, 0x20, shared_id))
-            .expect("never a raise");
+        let made = device.new_buffer(named(pin, 0x20, shared_id));
         assert_ne!(made.expect("a Private buffer, unpinned").gpu_address(), pin);
 
         // A no-copy one over the known block's mapping.
@@ -4081,7 +4063,7 @@ mod tests {
             ..pinned(pin, 0, Some(bytes))
         };
         let imports = counted(IMPORTS_CODE);
-        let made = device.new_buffer(desc).expect("never a raise");
+        let made = device.new_buffer(desc);
         let made = made.expect("a no-copy buffer in the known block");
         assert_eq!((made.gpu_address(), made.contents()), (pin, written));
         assert_eq!(counted(IMPORTS_CODE), imports);
@@ -4105,18 +4087,14 @@ mod tests {
                 ..pinned(pin, options, Some(bytes))
             };
             let made = device.new_buffer(desc);
-            let made = made
-                .expect("never a raise")
-                .expect("a buffer over the block");
+            let made = made.expect("a buffer over the block");
             let at = if kept { pin } else { shared_at + 0x100 };
             assert_eq!((made.gpu_address(), made.contents()), (at, written));
         }
         // SAFETY: the block's mapping lives while the test holds the block.
         let bytes = unsafe { HostRange::new(written, 64) };
         let made = device.new_buffer(pinned(pin, 0x10, Some(bytes)));
-        let made = made
-            .expect("never a raise")
-            .expect("a Managed buffer over the block");
+        let made = made.expect("a Managed buffer over the block");
         assert_ne!(made.gpu_address(), pin, "a Managed buffer naming no block");
         assert_eq!(made.contents(), written);
         assert_eq!(counted(IMPORTS_CODE), imports);
@@ -4144,16 +4122,16 @@ mod tests {
             pin_block: private_id,
             ..pinned(pin, 0x10, Some(bytes))
         };
-        let made = device.new_buffer(desc).expect("never a raise");
+        let made = device.new_buffer(desc);
         let made = made.expect("a Managed no-copy buffer");
         assert_eq!(made.contents(), at);
         assert_eq!(made.gpu_address() == pin, !unified);
         assert_eq!(counted(UNPINNED_CODE), unpinned + u64::from(unified));
         let out = of(64, 0).expect("a buffer");
         let queue = device.new_command_queue().expect("a command queue");
-        let commands = queue.command_buffer().expect("never a raise");
+        let commands = queue.command_buffer();
         let commands = commands.expect("a command buffer");
-        let encoder = commands.blit_encoder().expect("never a raise");
+        let encoder = commands.blit_encoder();
         let encoder = encoder.expect("a blit encoder");
         let copy = BlitCmd::CopyBufferToBuffer {
             source_buffer: Some(&made),
@@ -4164,14 +4142,14 @@ mod tests {
         };
         assert_eq!(
             encoder.encode(copy),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
         assert_eq!(
             encoder.encode(BlitCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
         assert_eq!(commands.commit(), Ok(()));
-        assert_eq!(commands.wait_until_completed(), Ok(()));
+        commands.wait_until_completed();
         assert_eq!(read(out.contents(), 64), [0xcd; 64]);
         drop((encoder, commands, made));
         let ran = || freed.load(Ordering::Acquire);
@@ -4189,9 +4167,7 @@ mod tests {
             usage: 0x1,
             ..TextureDesc::default()
         });
-        let texture = buffer
-            .new_texture(&descriptor, 0, 256)
-            .expect("never a raise");
+        let texture = buffer.new_texture(&descriptor, 0, 256);
         assert!(texture.is_some());
     }
 
@@ -4204,11 +4180,10 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let buffer = device.new_buffer_of_length(64 * 64 * 4, 0);
-        let buffer = buffer.expect("never a raise").expect("a buffer");
+        let buffer = buffer.expect("a buffer");
         let over = |desc: &TextureDesc| {
             let descriptor = platform.texture_descriptor(desc);
-            let made = buffer.new_texture(&descriptor, 0, 256);
-            made.expect("never a raise")
+            buffer.new_texture(&descriptor, 0, 256)
         };
         let refusals = || {
             let counts = crate::answer::counts().into_iter();
@@ -4250,7 +4225,7 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let buffer = device.new_buffer_of_length(64 * 512, 0);
-        let buffer = buffer.expect("never a raise").expect("a buffer");
+        let buffer = buffer.expect("a buffer");
         let desc = |pixel_format: u64, mipmap_level_count: u64| TextureDesc {
             pixel_format,
             width: 64,
@@ -4294,7 +4269,7 @@ mod tests {
                 let descriptor = platform.texture_descriptor(&desc(pixel_format, levels));
                 let made = buffer.new_tiled_texture(&descriptor, 0, 512);
                 let what = format!("{pixel_format}, {levels} levels");
-                assert!(made.expect("never a raise").is_none(), "{what}");
+                assert!(made.is_none(), "{what}");
                 want[at] += 1;
                 assert_eq!(counts(), want, "{what}");
             }
@@ -4302,7 +4277,7 @@ mod tests {
         assert_eq!(ours(RGBA8_UNORM), None);
         let descriptor = platform.texture_descriptor(&desc(RGBA8_UNORM, 7));
         let made = buffer.new_tiled_texture(&descriptor, 0, 512);
-        assert!(made.expect("never a raise").is_some(), "a colour format's");
+        assert!(made.is_some(), "a colour format's");
         assert_eq!(counts(), want, "nothing counted of a colour format");
     }
 
@@ -4341,7 +4316,7 @@ mod tests {
             let made =
                 device.new_buffer_over_host_memory(bytes, options, Some(watch.deallocator()));
             let what = format!("{options:#x}, {} bytes", bytes.len());
-            assert!(made.expect("never a raise").is_none(), "{what}");
+            assert!(made.is_none(), "{what}");
             assert!(watch.dropped_unrun_here(), "{what}");
         }
         let bytes = Some(HostRange::of_slice(&memory));
@@ -4356,10 +4331,7 @@ mod tests {
                 deallocator: Some(watch.buffer_deallocator()),
                 ..desc
             };
-            assert!(
-                device.new_buffer(desc).expect("never a raise").is_none(),
-                "{what}"
-            );
+            assert!(device.new_buffer(desc).is_none(), "{what}");
             assert!(watch.dropped_unrun_here(), "{what}");
         }
     }
@@ -4410,18 +4382,18 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         let clock = platform.clock();
         let waited = |commands: &RtObj<RtCommandBuffer>| {
-            assert_eq!(commands.wait_until_completed(), Ok(()));
+            commands.wait_until_completed();
             assert_eq!(commands.status(), CommandBufferStatus::COMPLETED);
         };
         let mut seen = Vec::new();
         let mut deallocated = true;
         for (load, depth, length, options, fills, fill) in loads {
             let filled = device.new_buffer_of_length(length, options);
-            let filled = filled.expect("never a raise").expect("a buffer");
+            let filled = filled.expect("a buffer");
             let commit = || {
-                let commands = queue.command_buffer().expect("never a raise");
+                let commands = queue.command_buffer();
                 let commands = commands.expect("a command buffer");
-                let encoder = commands.blit_encoder().expect("never a raise");
+                let encoder = commands.blit_encoder();
                 let encoder = encoder.expect("a blit encoder");
                 for _ in 0..fills {
                     let cmd = BlitCmd::FillBuffer {
@@ -4431,12 +4403,12 @@ mod tests {
                     };
                     assert_eq!(
                         encoder.encode(cmd),
-                        Ok(crate::core::platform::Encoded::RECORDED)
+                        crate::core::platform::Encoded::RECORDED
                     );
                 }
                 assert_eq!(
                     encoder.encode(BlitCmd::EndEncoding),
-                    Ok(crate::core::platform::Encoded::RECORDED)
+                    crate::core::platform::Encoded::RECORDED
                 );
                 assert_eq!(commands.commit(), Ok(()));
                 commands
@@ -4458,7 +4430,7 @@ mod tests {
             // never does.
             let bytes = unsafe { HostRange::new(HostPtr::from_ptr(memory), LEN) };
             let made = device.new_buffer_over_host_memory(bytes, 0, Some(deallocator));
-            let buffer = made.expect("never a raise").expect("a no-copy buffer");
+            let buffer = made.expect("a no-copy buffer");
             let by = match counted(IMPORTS_POINTER) > pointers {
                 true => "imported by its pointer",
                 false => "not imported by its pointer",
@@ -4539,25 +4511,25 @@ mod tests {
         escapes: Option<&crate::core::platform::command::EscapedCopies>,
         cmds: Vec<BlitCmd<'_, RtPlatform>>,
     ) {
-        let commands = queue.command_buffer().expect("never a raise");
+        let commands = queue.command_buffer();
         let commands = commands.expect("a command buffer");
         if let Some(escapes) = escapes {
             commands.reaches_escaped(escapes);
         }
-        let encoder = commands.blit_encoder().expect("never a raise");
+        let encoder = commands.blit_encoder();
         let encoder = encoder.expect("a blit encoder");
         for cmd in cmds {
             assert_eq!(
                 encoder.encode(cmd),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
         }
         assert_eq!(
             encoder.encode(BlitCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
         assert_eq!(commands.commit(), Ok(()));
-        assert_eq!(commands.wait_until_completed(), Ok(()));
+        commands.wait_until_completed();
     }
 
     /// The length of the deferred buffers the tests make: 128 KiB.
@@ -4578,7 +4550,7 @@ mod tests {
     /// `device`'s deferred buffer of [`DEFERRED_LENGTH`] bytes.
     fn deferred(device: &RtObj<RtDevice>) -> RtObj<RtBuffer> {
         let made = device.new_deferred_buffer_of_length(DEFERRED_LENGTH, 0x20);
-        made.expect("never a raise").expect("a deferred buffer")
+        made.expect("a deferred buffer")
     }
 
     /// On the GPU the test holds: a deferred buffer holds no memory until it is made, answering
@@ -4592,7 +4564,7 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         let shared = |options| {
             let made = device.new_buffer_of_length(DEFERRED_LENGTH, options);
-            made.expect("never a raise").expect("a buffer")
+            made.expect("a buffer")
         };
         let out = shared(0);
         let earlier = shared(0x20);
@@ -4646,7 +4618,7 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         let shared = || {
             let made = device.new_buffer_of_length(DEFERRED_LENGTH, 0);
-            made.expect("never a raise").expect("a Shared buffer")
+            made.expect("a Shared buffer")
         };
         let (from, out) = (shared(), shared());
         let length = DEFERRED_LENGTH.to_usize();
@@ -4709,18 +4681,14 @@ mod tests {
         let known = device.known_blocks().clone();
         let block_at = known.know(block.clone()).expect("a taken block's address");
         let queue = device.new_command_queue().expect("a command queue");
-        let out = device
-            .new_buffer_of_length(64, 0)
-            .expect("never a raise");
+        let out = device.new_buffer_of_length(64, 0);
         let out = out.expect("a Shared buffer");
         let private = |at: u64| {
             let made = device.new_buffer(BufferDesc {
                 pin_block: Some(block.id.get()),
                 ..pinned(block_at + at, 0x20, None)
             });
-            let made = made
-                .expect("never a raise")
-                .expect("a Private buffer in its block");
+            let made = made.expect("a Private buffer in its block");
             assert_eq!(made.gpu_address(), block_at + at);
             made
         };
@@ -4771,9 +4739,7 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let zeroed = || device.rt().counters().metrics().bytes_zeroed;
-        let scratch = |length, options| {
-            (device.new_scratch_buffer_of_length(length, options)).expect("never a raise")
-        };
+        let scratch = |length, options| device.new_scratch_buffer_of_length(length, options);
 
         let before = zeroed();
         let buffer = scratch(100_000, 0).expect("a Shared scratch buffer");
@@ -4790,7 +4756,7 @@ mod tests {
         assert_eq!(zeroed(), before, "a scratch buffer's bytes are not zeroed");
 
         let before = zeroed();
-        let plain = (device.new_buffer_of_length(100_000, 0)).expect("never a raise");
+        let plain = device.new_buffer_of_length(100_000, 0);
         let plain = plain.expect("a Shared buffer");
         assert!(
             zeroed() >= before + 100_000,
@@ -4866,7 +4832,7 @@ mod tests {
             deallocator: None,
             zero_from: None,
         };
-        let make = || device.new_buffer_or_cause(shared()).expect("never a raise");
+        let make = || device.new_buffer_or_cause(shared());
         let charge = || device.rt().counters().gauges().host_bytes;
         let limit = RtRefusal::Limit.code();
         let before = counted(limit);
@@ -4939,7 +4905,7 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         let of = |length| {
             let made = device.new_buffer_of_length(length, 0);
-            made.expect("never a raise").expect("a Shared buffer")
+            made.expect("a Shared buffer")
         };
         // An 8 x 4 'x420' surface: plane 0, of 16-bit luma, 32 bytes in, and plane 1, of 2 x
         // 16-bit chroma, after it, rows 32 bytes apart.
@@ -4970,8 +4936,7 @@ mod tests {
             })
         };
         let over = |desc: RtObj<TextureFields>, at: SurfacePlane| {
-            let made = surface.new_texture_over_surface_plane(&desc, at);
-            made.expect("never a raise")
+            surface.new_texture_over_surface_plane(&desc, at)
         };
         // R16Unorm and RG16Unorm.
         let luma = over(descriptor(20, 8, 4), plane(0, 32, Some(facts)));
@@ -4984,9 +4949,9 @@ mod tests {
         // The planes' texels as the GPU reads them, each row's 16 bytes packed.
         let out = of(96);
         let gpu_texels = || {
-            let made = queue.command_buffer().expect("never a raise");
+            let made = queue.command_buffer();
             let made = made.expect("a command buffer");
-            let encoder = made.blit_encoder().expect("never a raise");
+            let encoder = made.blit_encoder();
             let encoder = encoder.expect("a blit encoder");
             for (texture, (width, height), at) in [(&luma, (8, 4), 0), (&chroma, (4, 2), 64)] {
                 let cmd = BlitCmd::CopyTextureToBuffer {
@@ -5003,15 +4968,15 @@ mod tests {
                 };
                 assert_eq!(
                     encoder.encode(cmd),
-                    Ok(crate::core::platform::Encoded::RECORDED)
+                    crate::core::platform::Encoded::RECORDED
                 );
             }
             assert_eq!(
                 encoder.encode(BlitCmd::EndEncoding),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
             assert_eq!(made.commit(), Ok(()));
-            assert_eq!(made.wait_until_completed(), Ok(()));
+            made.wait_until_completed();
             assert_eq!(made.status(), CommandBufferStatus::COMPLETED);
             read(out.contents(), 96)
         };
@@ -5068,18 +5033,14 @@ mod tests {
         // SAFETY: the memory stays allocated until the deallocator runs.
         let bytes = unsafe { HostRange::new(HostPtr::from_ptr(memory), 4096) };
         let made = device.new_buffer_over_host_memory(bytes, 0, Some(free));
-        let imported = made.expect("never a raise").expect("a no-copy buffer");
-        let made = imported.new_texture_over_surface_plane(
-            &descriptor(20, 8, 4),
-            plane(0, 32, Some(facts)),
-        );
-        let luma = made
-            .expect("never a raise")
-            .expect("a texture over an import's plane 0");
+        let imported = made.expect("a no-copy buffer");
+        let made = imported
+            .new_texture_over_surface_plane(&descriptor(20, 8, 4), plane(0, 32, Some(facts)));
+        let luma = made.expect("a texture over an import's plane 0");
         let copied = || {
-            let made = queue.command_buffer().expect("never a raise");
+            let made = queue.command_buffer();
             let made = made.expect("a command buffer");
-            let encoder = made.blit_encoder().expect("never a raise");
+            let encoder = made.blit_encoder();
             let encoder = encoder.expect("a blit encoder");
             // Twice, which counts once.
             for _ in 0..2 {
@@ -5097,15 +5058,15 @@ mod tests {
                 };
                 assert_eq!(
                     encoder.encode(cmd),
-                    Ok(crate::core::platform::Encoded::RECORDED)
+                    crate::core::platform::Encoded::RECORDED
                 );
             }
             assert_eq!(
                 encoder.encode(BlitCmd::EndEncoding),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
             assert_eq!(made.commit(), Ok(()));
-            assert_eq!(made.wait_until_completed(), Ok(()));
+            made.wait_until_completed();
             assert_eq!(made.status(), CommandBufferStatus::COMPLETED);
             read(out.contents(), 64)
         };
@@ -5208,9 +5169,9 @@ mod tests {
         );
         // A copy out of it moves its colour words alone, as Metal's does: plane 0's.
         let words = of(128);
-        let made_cb = queue.command_buffer().expect("never a raise");
+        let made_cb = queue.command_buffer();
         let made_cb = made_cb.expect("a command buffer");
-        let encoder = made_cb.blit_encoder().expect("never a raise");
+        let encoder = made_cb.blit_encoder();
         let encoder = encoder.expect("a blit encoder");
         let cmd = BlitCmd::CopyTextureToBuffer {
             source_texture: Some(&made),
@@ -5226,14 +5187,14 @@ mod tests {
         };
         assert_eq!(
             encoder.encode(cmd),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
         assert_eq!(
             encoder.encode(BlitCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
         assert_eq!(made_cb.commit(), Ok(()));
-        assert_eq!(made_cb.wait_until_completed(), Ok(()));
+        made_cb.wait_until_completed();
         assert_eq!(made_cb.status(), CommandBufferStatus::COMPLETED);
         let surface_bytes = read(surface.contents(), 4096);
         let plane_0: Vec<u8> = (0..4_usize)
@@ -5349,24 +5310,24 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         let shared = |length: u64| {
             let made = device.new_buffer_of_length(length, 0);
-            made.expect("never a raise").expect("a Shared buffer")
+            made.expect("a Shared buffer")
         };
-        let library = device.new_library(SAMPLE).expect("never a raise");
+        let library = device.new_library(SAMPLE);
         let library = library.expect("a metallib").expect("a library");
-        let function = library.new_function("sample_k").expect("never a raise");
+        let function = library.new_function("sample_k");
         let function = function.expect("a function of the table");
         let state = device.new_compute_pipeline_state_for_function(Some(&function));
         let state = state.expect("a compute state").expect("a compute state");
         // Metal's default: nearest filters, clamped to the edge.
         let sampler = device.new_sampler_state(&SamplerDesc::default());
-        let sampler = sampler.expect("never a raise").expect("a sampler state");
+        let sampler = sampler.expect("a sampler state");
         // `sample_k`'s 8 samples, packed: column 0's left of the texture, then each column's centre
         // of the middle row. Where asked, fill 64 bytes in the same command buffer.
         let sampled = |texture: &RtObj<RtTexture>, fill: Option<&RtObj<RtBuffer>>| -> Vec<u32> {
             let out = shared(32);
-            let cb = queue.command_buffer().expect("never a raise");
+            let cb = queue.command_buffer();
             let cb = cb.expect("a command buffer");
-            let encoder = cb.compute_encoder().expect("never a raise");
+            let encoder = cb.compute_encoder();
             let encoder = encoder.expect("a compute encoder");
             let cmds = [
                 ComputeCmd::SetComputePipelineState {
@@ -5393,24 +5354,21 @@ mod tests {
             ];
             for cmd in cmds {
                 let encoded = encoder.encode(cmd);
-                assert_eq!(encoded.map(crate::core::platform::Encoded::go_on), Ok(()));
+                encoded.go_on();
             }
             if let Some(buffer) = fill {
-                let blit = cb.blit_encoder().expect("never a raise").expect("a blit");
+                let blit = cb.blit_encoder().expect("a blit");
                 let fill = BlitCmd::FillBuffer {
                     buffer,
                     range: NsRange::new(FILL_AT, 64),
                     value: 0x55,
                 };
                 for cmd in [fill, BlitCmd::EndEncoding] {
-                    assert_eq!(
-                        blit.encode(cmd),
-                        Ok(crate::core::platform::Encoded::RECORDED)
-                    );
+                    assert_eq!(blit.encode(cmd), crate::core::platform::Encoded::RECORDED);
                 }
             }
             assert_eq!(cb.commit(), Ok(()));
-            assert_eq!(cb.wait_until_completed(), Ok(()));
+            cb.wait_until_completed();
             let bytes = read(out.contents(), 32);
             let (words, _) = bytes.as_chunks::<4>();
             words.iter().map(|&w| u32::from_le_bytes(w)).collect()
@@ -5473,7 +5431,7 @@ mod tests {
                 planar: true,
                 facts: Some(*facts),
             };
-            (buffer.new_texture_over_surface_plane(&desc, at)).expect("never a raise")
+            buffer.new_texture_over_surface_plane(&desc, at)
         };
         let over = |pf, held: &(RtObj<RtBuffer>, SurfaceFacts)| make(pf, 0x1, held);
         // Metal's texel of luma code `y` and the chroma pair, packed as `sample_k` packs it: a
@@ -5729,10 +5687,9 @@ mod tests {
             // SAFETY: the pages are the test's own, never freed.
             let bytes = unsafe { HostRange::new(at, len) };
             let make = || device.new_buffer_over_host_memory(bytes, 0, None);
-            let made = crate::answer::making_as(GUEST_S, || {
+            crate::answer::making_as(GUEST_S, || {
                 made_again::with(again.map(Number::Import), make)
-            });
-            made.expect("never a raise")
+            })
         };
         let made = ranges.map(|range| make(&device, range, None).expect("a buffer"));
         let captures: Vec<_> = made.iter().map(Buffer::import_capture).collect();
@@ -5762,7 +5719,7 @@ mod tests {
         // SAFETY: as above.
         let bytes = unsafe { HostRange::new(first, page) };
         let plain = device.new_buffer_over_host_memory(bytes, 0, None);
-        let plain = plain.expect("never a raise").expect("a buffer");
+        let plain = plain.expect("a buffer");
         assert_eq!(plain.import_capture(), None);
         // Each taken again: its byte, its pages, its capture and its address.
         let taken: Vec<_> = (0x11u8..)
@@ -5800,7 +5757,7 @@ mod tests {
             assert_eq!((buffer.gpu_address(), buffer.length()), (at, len));
             assert_eq!(buffer.contents(), pages);
             let to = device.new_buffer_of_length(64, 0);
-            let to = to.expect("never a raise").expect("a Shared buffer");
+            let to = to.expect("a Shared buffer");
             let copy = BlitCmd::CopyBufferToBuffer {
                 source_buffer: Some(buffer),
                 source_offset: len - 64,
@@ -5875,7 +5832,7 @@ mod tests {
         // SAFETY: the memory is never freed.
         let bytes = unsafe { HostRange::new(HostPtr::from_ptr(memory), 0x1000) };
         let made = device.new_buffer_over_host_memory(bytes, 0, Some(Box::new(deallocator)));
-        let copy = made.expect("never a raise").expect("a buffer over a copy");
+        let copy = made.expect("a buffer over a copy");
         assert_eq!(counts(), plus(before, &[2, 4]));
         assert_eq!(copy.contents(), HostPtr::from_ptr(memory));
         drop(copy);
@@ -5921,9 +5878,7 @@ mod tests {
                 // SAFETY: the view and its pages are the test's own, never freed.
                 let bytes = unsafe { HostRange::new(view, n * page) };
                 let made = device.new_buffer_over_host_memory(bytes, 0, None);
-                let buffer = made
-                    .expect("never a raise")
-                    .expect("a buffer over the view");
+                let buffer = made.expect("a buffer over the view");
                 let several = device.known_blocks().is_dma_buf(buffer.rt().block());
                 assert_eq!(several, takes, "several dma-bufs where rt takes them");
                 let made = if takes { &[1, 5][..] } else { &[3, 4, 6] };
@@ -5940,9 +5895,7 @@ mod tests {
         // SAFETY: the pages are the test's own, never freed.
         let bytes = unsafe { HostRange::new(at, 1000) };
         let made = device.new_buffer_over_host_memory(bytes, 0, Some(Box::new(deallocator)));
-        let buffer = made
-            .expect("never a raise")
-            .expect("a buffer over the pages");
+        let buffer = made.expect("a buffer over the pages");
         if !device.known_blocks().is_dma_buf(buffer.rt().block()) {
             assert_eq!(counts(), plus(before, &[2, 4]));
             eprintln!("no dma-buf imported here: made over a copy, counted; the rest unchecked");
@@ -5956,14 +5909,14 @@ mod tests {
 
         // A blit reads the CPU's bytes through the import, and writes the pages the CPU reads.
         let of = |length, options| device.new_buffer_of_length(length, options);
-        let of = |length| of(length, 0).expect("never a raise").expect("a buffer");
+        let of = |length| of(length, 0).expect("a buffer");
         let (out, source) = (of(64), of(64));
         // SAFETY: the Shared buffer's 64 bytes, mapped while it lives.
         unsafe { source.contents().as_ptr::<u8>().write_bytes(0x77, 64) };
         let queue = device.new_command_queue().expect("a command queue");
-        let commands = queue.command_buffer().expect("never a raise");
+        let commands = queue.command_buffer();
         let commands = commands.expect("a command buffer");
-        let encoder = commands.blit_encoder().expect("never a raise");
+        let encoder = commands.blit_encoder();
         let encoder = encoder.expect("a blit encoder");
         for (from, to, offset) in [(&buffer, &out, 0), (&source, &buffer, 64)] {
             let copy = BlitCmd::CopyBufferToBuffer {
@@ -5975,15 +5928,15 @@ mod tests {
             };
             assert_eq!(
                 encoder.encode(copy),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
         }
         assert_eq!(
             encoder.encode(BlitCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
         assert_eq!(commands.commit(), Ok(()));
-        assert_eq!(commands.wait_until_completed(), Ok(()));
+        commands.wait_until_completed();
         assert_eq!(read(out.contents(), 64), [0x11; 64]);
         assert_eq!(read(at.wrapping_add(64), 64), [0x77; 64]);
         drop((encoder, commands, buffer));
@@ -6013,15 +5966,13 @@ mod tests {
         // SAFETY: the pages are the test's own, never freed.
         let bytes = unsafe { HostRange::new(at, 64) };
         let made = device.new_buffer(pinned(pin, 0, Some(bytes)));
-        let made = made.expect("never a raise").expect("a buffer in the block");
+        let made = made.expect("a buffer in the block");
         assert_eq!((made.gpu_address(), made.contents()), (pin, at));
         let managed = counted(MANAGED_OVER_DMA_BUF);
         // SAFETY: as above.
         let bytes = unsafe { HostRange::new(at, 64) };
         let over = device.new_buffer(pinned(pin, 0x10, Some(bytes)));
-        let over = over
-            .expect("never a raise")
-            .expect("a Managed buffer in the block");
+        let over = over.expect("a Managed buffer in the block");
         assert_eq!(over.contents(), at);
         assert_eq!(counted(MANAGED_OVER_DMA_BUF), managed + 1);
         assert_eq!(counted(IMPORTS_CODE), imports);
@@ -6087,9 +6038,7 @@ mod tests {
         // SAFETY: the view and its pages are the test's own, never freed.
         let bytes = unsafe { HostRange::new(view, 2 * page) };
         let made = device.new_buffer_over_host_memory(bytes, 0, Some(Box::new(deallocator)));
-        let buffer = made
-            .expect("never a raise")
-            .expect("a buffer over the view");
+        let buffer = made.expect("a buffer over the view");
         let after = counts();
         let delta: [u64; 8] = std::array::from_fn(|i| after[i] - before[i]);
         let as_dma_buf = delta == [0, 1, 0, 0, 0, 0, 0, 0];
@@ -6122,7 +6071,7 @@ mod tests {
 
         // Made after the import: buffers of the device's own, and an import of one run of pages.
         let of = |length, options| device.new_buffer_of_length(length, options);
-        let of = |length| of(length, 0).expect("never a raise").expect("a buffer");
+        let of = |length| of(length, 0).expect("a buffer");
         let (out, source) = (of(64), of(64));
         // SAFETY: the Shared buffer's 64 bytes, mapped while it lives.
         unsafe { source.contents().as_ptr::<u8>().write_bytes(0x77, 64) };
@@ -6130,14 +6079,14 @@ mod tests {
         // SAFETY: the page is the test's own, never freed.
         let bytes = unsafe { HostRange::new(run, page) };
         let one = device.new_buffer_over_host_memory(bytes, 0, None);
-        let one = one.expect("never a raise").expect("a buffer over one run");
+        let one = one.expect("a buffer over one run");
 
         // A blit reads the view's pages through the import, and writes the pages it shows: its
         // second page, the file's first.
         let queue = device.new_command_queue().expect("a command queue");
-        let commands = queue.command_buffer().expect("never a raise");
+        let commands = queue.command_buffer();
         let commands = commands.expect("a command buffer");
-        let encoder = commands.blit_encoder().expect("never a raise");
+        let encoder = commands.blit_encoder();
         let encoder = encoder.expect("a blit encoder");
         let copies = [
             (&buffer, &out, 0),
@@ -6154,15 +6103,15 @@ mod tests {
             };
             assert_eq!(
                 encoder.encode(copy),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
         }
         assert_eq!(
             encoder.encode(BlitCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
         assert_eq!(commands.commit(), Ok(()));
-        assert_eq!(commands.wait_until_completed(), Ok(()));
+        commands.wait_until_completed();
         assert_eq!(read(out.contents(), 64), [0x33; 64]);
         assert_eq!(read(ram, 64), [0x77; 64]);
         assert_eq!(read(run, 64), [0x77; 64]);
@@ -6208,9 +6157,7 @@ mod tests {
         // SAFETY: the region's pages, which live to the test's end.
         let bytes = unsafe { HostRange::new(at, length) };
         let made = device.new_buffer_over_host_memory(bytes, 0, Some(Box::new(deallocator)));
-        let buffer = made
-            .expect("never a raise")
-            .expect("a buffer over the span");
+        let buffer = made.expect("a buffer over the span");
         assert_eq!((buffer.contents(), buffer.length()), (at, length));
         let id = buffer.rt().block();
         if !device.known_blocks().is_dma_buf(id) {
@@ -6227,14 +6174,14 @@ mod tests {
 
         // A blit reads the region's bytes through the import, and writes the pages the CPU reads.
         let of = |length, options| device.new_buffer_of_length(length, options);
-        let of = |length| of(length, 0).expect("never a raise").expect("a buffer");
+        let of = |length| of(length, 0).expect("a buffer");
         let (out, source) = (of(64), of(64));
         // SAFETY: the Shared buffer's 64 bytes, mapped while it lives.
         unsafe { source.contents().as_ptr::<u8>().write_bytes(0x77, 64) };
         let queue = device.new_command_queue().expect("a command queue");
-        let commands = queue.command_buffer().expect("never a raise");
+        let commands = queue.command_buffer();
         let commands = commands.expect("a command buffer");
-        let encoder = commands.blit_encoder().expect("never a raise");
+        let encoder = commands.blit_encoder();
         let encoder = encoder.expect("a blit encoder");
         for (from, to, offset) in [(&buffer, &out, 0), (&source, &buffer, 4 * page)] {
             let copy = BlitCmd::CopyBufferToBuffer {
@@ -6246,15 +6193,15 @@ mod tests {
             };
             assert_eq!(
                 encoder.encode(copy),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
         }
         assert_eq!(
             encoder.encode(BlitCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
         assert_eq!(commands.commit(), Ok(()));
-        assert_eq!(commands.wait_until_completed(), Ok(()));
+        commands.wait_until_completed();
         assert_eq!(read(out.contents(), 64), [0x5a; 64]);
         assert_eq!(read(at.wrapping_add(4 * page), 64), [0x77; 64]);
         drop((encoder, commands, buffer));
@@ -6336,9 +6283,7 @@ mod tests {
         // SAFETY: the view and its pages are the test's own, never freed.
         let bytes = unsafe { HostRange::new(view, n * page) };
         let made = device.new_buffer_over_host_memory(bytes, 0, None);
-        let buffer = made
-            .expect("never a raise")
-            .expect("a buffer over the view");
+        let buffer = made.expect("a buffer over the view");
         let after = counts();
         let delta: [u64; 11] = std::array::from_fn(|i| after[i] - before[i]);
         let several = delta == [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0];
@@ -6369,7 +6314,7 @@ mod tests {
         // A blit reads every page through the dma-bufs, and writes two pages across the first
         // cut, where the first dma-buf's runs end, which the view then shows.
         let of = |length| device.new_buffer_of_length(length, 0);
-        let of = |length| of(length).expect("never a raise").expect("a buffer");
+        let of = |length| of(length).expect("a buffer");
         let (out, source) = (of(n * page), of(2 * page));
         // SAFETY: the Shared buffer's bytes, mapped while it lives.
         unsafe { (source.contents().as_ptr::<u8>()).write_bytes(0x99, (2 * page).to_usize()) };
@@ -6382,9 +6327,9 @@ mod tests {
             (&source, 0, &buffer, cut - page, 2 * page),
         ];
         for (from, source_offset, to, destination_offset, size) in copies {
-            let commands = queue.command_buffer().expect("never a raise");
+            let commands = queue.command_buffer();
             let commands = commands.expect("a command buffer");
-            let encoder = commands.blit_encoder().expect("never a raise");
+            let encoder = commands.blit_encoder();
             let encoder = encoder.expect("a blit encoder");
             let copy = BlitCmd::CopyBufferToBuffer {
                 source_buffer: Some(from),
@@ -6395,14 +6340,14 @@ mod tests {
             };
             assert_eq!(
                 encoder.encode(copy),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
             assert_eq!(
                 encoder.encode(BlitCmd::EndEncoding),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
             assert_eq!(commands.commit(), Ok(()));
-            assert_eq!(commands.wait_until_completed(), Ok(()));
+            commands.wait_until_completed();
         }
         for i in 0..n {
             let byte = if i == n - 1 { 0x44 } else { run_byte(i) };
@@ -6472,9 +6417,7 @@ mod tests {
             let bytes = unsafe { HostRange::new(view, 2 * page) };
             let made = device.new_buffer_over_host_memory(bytes, 0, None);
             hook.set(false);
-            let buffer = made
-                .expect("never a raise")
-                .expect("a buffer over the view");
+            let buffer = made.expect("a buffer over the view");
             let after = counts();
             let delta: [u64; 8] = std::array::from_fn(|i| after[i] - before[i]);
             let mut from_files = [1, 0, 1, 0, 0, 0, 0, 0];
@@ -6541,9 +6484,7 @@ mod tests {
         let bytes = unsafe { HostRange::new(refused, 2 * page) };
         let made = device.new_buffer_over_host_memory(bytes, 0, None);
         DMA_BUF_REFUSED.set(false);
-        let first = made
-            .expect("never a raise")
-            .expect("a buffer over the view");
+        let first = made.expect("a buffer over the view");
         assert!(
             crate::os::imports_need_files(),
             "views are mapped from their files now"
@@ -6558,9 +6499,7 @@ mod tests {
         // SAFETY: the view and its pages are the test's own, never freed.
         let bytes = unsafe { HostRange::new(later, 2 * page) };
         let made = device.new_buffer_over_host_memory(bytes, 0, None);
-        let buffer = made
-            .expect("never a raise")
-            .expect("a buffer over the view");
+        let buffer = made.expect("a buffer over the view");
         assert_eq!(
             counted(IMPORTS_FROM_FILES),
             from_files,
@@ -6638,9 +6577,7 @@ mod tests {
         // SAFETY: the view and its pages are the test's own, never freed.
         let bytes = unsafe { HostRange::new(view, n * page) };
         let made = device.new_buffer_over_host_memory(bytes, 0, None);
-        let buffer = made
-            .expect("never a raise")
-            .expect("a buffer over the view");
+        let buffer = made.expect("a buffer over the view");
         assert_eq!(
             counted(IMPORTS_FROM_FILES),
             from_files,
@@ -6717,7 +6654,7 @@ mod tests {
             // SAFETY: the pages are the test's own, never freed.
             let bytes = unsafe { HostRange::new(at, length) };
             let made = device.new_buffer_over_host_memory(bytes, 0, None);
-            let buffer = made.expect("never a raise").expect("a buffer over a copy");
+            let buffer = made.expect("a buffer over a copy");
             let after = counts();
             let delta: [u64; 6] = std::array::from_fn(|i| after[i] - before[i]);
             assert_eq!(delta, [0, 0, 0, 1, 1, 1], "{length} bytes");
@@ -6766,7 +6703,7 @@ mod tests {
         // SAFETY: the memory is never freed.
         let bytes = unsafe { HostRange::new(at, 2 * page) };
         let made = device.new_buffer_over_host_memory(bytes, 0, Some(Box::new(deallocator)));
-        let buffer = made.expect("never a raise").expect("a buffer over a copy");
+        let buffer = made.expect("a buffer over a copy");
         assert_eq!(counted(IMPORTS_COPIED), copied + 1);
         assert_eq!((buffer.contents(), buffer.length()), (at, 2 * page));
         let mapping = buffer.rt().contents().expect("rt's mapping of the copy");
@@ -6780,7 +6717,7 @@ mod tests {
         // SAFETY: inside the test's memory.
         unsafe { page_at(128).write_bytes(0x22, 64) };
         let of = |length, options| device.new_buffer_of_length(length, options);
-        let of = |length| of(length, 0).expect("never a raise").expect("a buffer");
+        let of = |length| of(length, 0).expect("a buffer");
         let (out, source) = (of(64), of(64));
         // SAFETY: the Shared buffer's 64 bytes, mapped while it lives.
         unsafe { source.contents().as_ptr::<u8>().write_bytes(0x77, 64) };
@@ -6789,11 +6726,11 @@ mod tests {
         // meanwhile the CPU writes 0x99s beside the blit's bytes.
         let shared = device.new_shared_event().expect("a shared event");
         let queue = device.new_command_queue().expect("a command queue");
-        let commands = queue.command_buffer().expect("never a raise");
+        let commands = queue.command_buffer();
         let commands = commands.expect("a command buffer");
         let wait = commands.encode_wait(Some(EventRef::Shared(&shared)), 1);
         assert_eq!(wait, Ok(()));
-        let encoder = commands.blit_encoder().expect("never a raise");
+        let encoder = commands.blit_encoder();
         let encoder = encoder.expect("a blit encoder");
         let copies = [(&buffer, 128, &out, 0), (&source, 0, &buffer, page)];
         for (from, source_offset, to, destination_offset) in copies {
@@ -6806,18 +6743,18 @@ mod tests {
             };
             assert_eq!(
                 encoder.encode(copy),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
         }
         assert_eq!(
             encoder.encode(BlitCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
         assert_eq!(commands.commit(), Ok(()));
         // SAFETY: inside the test's memory.
         unsafe { page_at(page + 64).write_bytes(0x99, 8) };
-        assert_eq!(shared.set_signaled_value(1), Ok(()));
-        assert_eq!(commands.wait_until_completed(), Ok(()));
+        shared.set_signaled_value(1);
+        commands.wait_until_completed();
         assert_eq!(read(out.contents(), 64), [0x22; 64]);
         assert_eq!(read(at.wrapping_add(page), 64), [0x77; 64]);
         let beside = read(at.wrapping_add(page + 64), 16);
@@ -6844,7 +6781,7 @@ mod tests {
         // SAFETY: the memory is never freed.
         let bytes = unsafe { HostRange::new(first, 64) };
         let made = device.new_buffer(pinned(pin, 0, Some(bytes)));
-        let made = made.expect("never a raise").expect("a buffer in the block");
+        let made = made.expect("a buffer in the block");
         assert_eq!((made.gpu_address(), made.contents()), (pin, first));
         assert_eq!(counted(IMPORTS_CODE), imports);
         drop(made);
@@ -6909,9 +6846,7 @@ mod tests {
             deallocator: Some(Box::new(move |_, _| done.store(true, Ordering::Release))),
             zero_from: None,
         });
-        let buffer = made
-            .expect("never a raise")
-            .expect("a read-only no-copy buffer");
+        let buffer = made.expect("a read-only no-copy buffer");
         assert_eq!(buffer.contents(), at);
         assert_eq!(counted(READ_ONLY_CODE), in_place, "none in place");
         let copies_now = (counted(IMPORTS_READ_ONLY), counted(IMPORTS_COPIED));
@@ -6920,7 +6855,7 @@ mod tests {
         // A fill of its first 64 bytes and a copy of 0x77s into the next 64: both dropped.
         let queue = device.new_command_queue().expect("a command queue");
         let of = |length| device.new_buffer_of_length(length, 0);
-        let of = |length| of(length).expect("never a raise").expect("a buffer");
+        let of = |length| of(length).expect("a buffer");
         let (source, out) = (of(64), of(128));
         // SAFETY: the Shared buffer's 64 bytes, mapped while it lives.
         unsafe { source.contents().as_ptr::<u8>().write_bytes(0x77, 64) };
@@ -6971,9 +6906,7 @@ mod tests {
             ..TextureDesc::default()
         });
         let texture = buffer.new_texture(&descriptor, page, 256);
-        let texture = texture
-            .expect("never a raise")
-            .expect("a texture over the buffer");
+        let texture = texture.expect("a texture over the buffer");
         let pass = RenderPassDesc::of_color(AttachmentDesc {
             load_action: 2,
             clear: ClearColor {
@@ -6984,17 +6917,17 @@ mod tests {
             ..AttachmentDesc::color(&texture)
         });
         let store_outs = counted(STORE_OUTS_CODE);
-        let commands = queue.command_buffer().expect("never a raise");
+        let commands = queue.command_buffer();
         let commands = commands.expect("a command buffer");
-        let encoder = commands.render_encoder(&pass).expect("never a raise");
+        let encoder = commands.render_encoder(&pass);
         let encoder = encoder.expect("a render encoder");
         assert_eq!(counted(STORE_OUTS_CODE), store_outs + 1);
         assert_eq!(
             encoder.encode(RenderCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
         assert_eq!(commands.commit(), Ok(()));
-        assert_eq!(commands.wait_until_completed(), Ok(()));
+        commands.wait_until_completed();
         assert_eq!(commands.status(), CommandBufferStatus::COMPLETED);
         let second = at.wrapping_add(page);
         assert_eq!(read(second, 1024), [0x11; 1024], "the store dropped");
@@ -7057,7 +6990,7 @@ mod tests {
                 made
             }
         };
-        let buffer = made.expect("never a raise").expect("a buffer over a copy");
+        let buffer = made.expect("a buffer over a copy");
         assert_eq!(counted(IMPORTS_COPIED), copied + 1);
         let copy = buffer.rt().contents().expect("rt's mapping of the copy");
         let copy = HostPtr::from_ptr(copy.as_ptr());
@@ -7138,14 +7071,14 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let library = device.new_library(ADD).expect("never a raise");
+        let library = device.new_library(ADD);
         let library = library.expect("a metallib").expect("a library");
-        let function = library.new_function("add_one").expect("never a raise");
+        let function = library.new_function("add_one");
         let function = function.expect("a function of the table");
         let add = device.new_compute_pipeline_state_for_function(Some(&function));
         let add = add.expect("a compute state").expect("a compute state");
         let of = |length| device.new_buffer_of_length(length, 0);
-        let of = |length| of(length).expect("never a raise").expect("a buffer");
+        let of = |length| of(length).expect("a buffer");
         for drops in [false, true] {
             let c = over_a_copy(&device, drops);
             let (out, zeros) = (of(16), of(16));
@@ -7195,7 +7128,7 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
         let of = |length| device.new_buffer_of_length(length, 0);
-        let of = |length| of(length).expect("never a raise").expect("a buffer");
+        let of = |length| of(length).expect("a buffer");
         for drops in [false, true] {
             let c = over_a_copy(&device, drops);
             let (out, source) = (of(64), of(64));
@@ -7235,7 +7168,7 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         let page = device.facts().page_size;
         let of = |length| device.new_buffer_of_length(length, 0);
-        let of = |length| of(length).expect("never a raise").expect("a buffer");
+        let of = |length| of(length).expect("a buffer");
         for access in [PagesAccess::Writable, PagesAccess::ReadOnly] {
             let drops = matches!(access, PagesAccess::ReadOnly);
             let layout = Layout::from_size_align((2 * page).to_usize(), page.to_usize());
@@ -7260,7 +7193,7 @@ mod tests {
                 pin_block: Some(block.id.get()),
                 ..pinned(pin, 0, None)
             };
-            let made = device.new_buffer(desc).expect("never a raise");
+            let made = device.new_buffer(desc);
             let pinned = made.expect("a buffer pinned in the copy's block");
             assert_eq!(pinned.gpu_address(), pin);
             assert_eq!(pinned.rt().offset(), offset + page + 64);
@@ -7324,20 +7257,18 @@ mod tests {
         POINTER_REFUSED.set(true);
         let made = device.new_buffer_over_host_memory(bytes, MANAGED << 4, None);
         POINTER_REFUSED.set(false);
-        let managed = made
-            .expect("never a raise")
-            .expect("a Managed buffer over a copy");
+        let managed = made.expect("a Managed buffer over a copy");
         assert!(managed.copied().is_some());
         println!("rt keeps a device copy: {}", managed.gpu_copy_apart());
         // SAFETY: the test's pages, which no command buffer in flight uses.
         unsafe { (pages.wrapping_add(256).as_ptr::<u8>()).write_bytes(0x22, 64) };
-        assert_eq!(managed.did_modify_range(NsRange::new(256, 64)), Ok(()));
-        let empty = queue.command_buffer().expect("never a raise");
+        managed.did_modify_range(NsRange::new(256, 64));
+        let empty = queue.command_buffer();
         let empty = empty.expect("a command buffer");
         assert_eq!(empty.commit(), Ok(()));
-        assert_eq!(empty.wait_until_completed(), Ok(()));
+        empty.wait_until_completed();
         let out = device.new_buffer_of_length(64, 0);
-        let out = out.expect("never a raise").expect("a buffer");
+        let out = out.expect("a buffer");
         let copy = BlitCmd::CopyBufferToBuffer {
             source_buffer: Some(&managed),
             source_offset: 256,
@@ -7368,7 +7299,7 @@ mod tests {
                 managed_over(&device, pages, 2 * page)
             } else {
                 let made = device.new_buffer_of_length(2 * page, MANAGED << 4);
-                made.expect("never a raise").expect("a Managed buffer")
+                made.expect("a Managed buffer")
             };
             let apart = managed.gpu_copy_apart();
             println!("over a copy: {over_copy}; rt keeps a device copy: {apart}");
@@ -7390,17 +7321,17 @@ mod tests {
                 (named, other)
             };
             write(1);
-            assert_eq!(managed.did_modify_range(named), Ok(()));
+            managed.did_modify_range(named);
             assert_eq!(gpu(), (1, 1), "the first bytes");
             write(2);
-            assert_eq!(managed.did_modify_range(named), Ok(()));
+            managed.did_modify_range(named);
             assert_eq!(gpu(), (2, 2), "nothing of the GPU's in the device copy");
             write(3);
-            assert_eq!(managed.did_modify_range_only(named), Ok(()));
+            managed.did_modify_range_only(named);
             assert_eq!(gpu(), (3, if apart { 2 } else { 3 }), "the range alone");
             // The GPU writes 64 bytes of neither range.
             let zeros = device.new_buffer_of_length(64, 0);
-            let zeros = zeros.expect("never a raise").expect("a buffer");
+            let zeros = zeros.expect("a buffer");
             let written = BlitCmd::CopyBufferToBuffer {
                 source_buffer: Some(&zeros),
                 source_offset: 0,
@@ -7410,7 +7341,7 @@ mod tests {
             };
             blit_and_wait(&queue, vec![written]);
             write(4);
-            assert_eq!(managed.did_modify_range(named), Ok(()));
+            managed.did_modify_range(named);
             assert_eq!(gpu(), (4, if apart { 2 } else { 4 }), "the GPU wrote it");
         }
     }
@@ -7428,14 +7359,11 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let command_buffer = || {
-            let made = queue.command_buffer().expect("never a raise");
-            made.expect("a command buffer")
-        };
+        let command_buffer = || queue.command_buffer().expect("a command buffer");
         let chunks: Vec<_> = (0..4)
             .map(|_| {
                 let made = device.new_buffer_of_length(CHUNK, MANAGED << 4);
-                made.expect("never a raise").expect("a Managed buffer")
+                made.expect("a Managed buffer")
             })
             .collect();
         let apart = chunks[0].gpu_copy_apart();
@@ -7443,21 +7371,21 @@ mod tests {
         // The bytes the buffers were made with go at the next commit, whatever it names.
         let empty = command_buffer();
         assert_eq!(empty.commit(), Ok(()));
-        assert_eq!(empty.wait_until_completed(), Ok(()));
+        empty.wait_until_completed();
         let captured = || device.rt().counters().metrics().managed_bytes_captured;
         let out = device.new_buffer_of_length(64, 0);
-        let out = out.expect("never a raise").expect("a buffer");
+        let out = out.expect("a buffer");
         let whole = 4 * CHUNK;
         for (byte, declares) in [(0x21, false), (0x42, true)] {
             for chunk in &chunks {
                 // SAFETY: the buffer's own bytes, which no command buffer in flight uses.
                 unsafe { (chunk.contents().as_ptr::<u8>()).write_bytes(byte, 0x1_0000) };
                 let all = NsRange::new(0, CHUNK);
-                assert_eq!(chunk.did_modify_range_only(all), Ok(()));
+                chunk.did_modify_range_only(all);
             }
             let first = command_buffer();
             if declares {
-                let encoder = first.compute_encoder().expect("never a raise");
+                let encoder = first.compute_encoder();
                 let encoder = encoder.expect("a compute encoder");
                 let read: Vec<_> = (chunks.iter())
                     .map(|chunk| Some(ResourceRef::Buffer(chunk)))
@@ -7470,7 +7398,7 @@ mod tests {
                     ComputeCmd::EndEncoding,
                 ] {
                     let encoded = encoder.encode(cmd);
-                    assert_eq!(encoded, Ok(crate::core::platform::Encoded::RECORDED));
+                    assert_eq!(encoded, crate::core::platform::Encoded::RECORDED);
                 }
             }
             let before = captured();
@@ -7478,9 +7406,9 @@ mod tests {
             let took = captured() - before;
             let want = if apart && declares { whole } else { 0 };
             assert_eq!(took, want, "declares: {declares}");
-            assert_eq!(first.wait_until_completed(), Ok(()));
+            first.wait_until_completed();
             let before = captured();
-            let encoder = rest.blit_encoder().expect("never a raise");
+            let encoder = rest.blit_encoder();
             let encoder = encoder.expect("a blit encoder");
             for (chunk, at) in chunks.iter().zip((0..).step_by(16)) {
                 let copy = BlitCmd::CopyBufferToBuffer {
@@ -7491,17 +7419,17 @@ mod tests {
                     size: 16,
                 };
                 let encoded = encoder.encode(copy);
-                assert_eq!(encoded, Ok(crate::core::platform::Encoded::RECORDED));
+                assert_eq!(encoded, crate::core::platform::Encoded::RECORDED);
             }
             assert_eq!(
                 encoder.encode(BlitCmd::EndEncoding),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
             assert_eq!(rest.commit(), Ok(()));
             let took = captured() - before;
             let want = if apart && !declares { whole } else { 0 };
             assert_eq!(took, want, "the rest, declares: {declares}");
-            assert_eq!(rest.wait_until_completed(), Ok(()));
+            rest.wait_until_completed();
             assert_eq!(read(out.contents(), 64), [byte; 64]);
         }
     }
@@ -7526,7 +7454,7 @@ mod tests {
         let chunks: Vec<_> = (0..CHUNKS[CHUNKS.len() - 1])
             .map(|_| {
                 let made = device.new_buffer_of_length(CHUNK, MANAGED << 4);
-                made.expect("never a raise").expect("a Managed buffer")
+                made.expect("a Managed buffer")
             })
             .collect();
         println!("rt keeps a device copy: {}", chunks[0].gpu_copy_apart());
@@ -7535,15 +7463,15 @@ mod tests {
             for (n, taken) in CHUNKS.iter().zip(&mut taken) {
                 for chunk in &chunks[..*n] {
                     let all = NsRange::new(0, CHUNK);
-                    assert_eq!(chunk.did_modify_range_only(all), Ok(()));
+                    chunk.did_modify_range_only(all);
                 }
                 let read: Vec<_> = (chunks[..*n].iter())
                     .map(|chunk| Some(ResourceRef::Buffer(chunk)))
                     .collect();
                 let start = Instant::now();
-                let cb = queue.command_buffer().expect("never a raise");
+                let cb = queue.command_buffer();
                 let cb = cb.expect("a command buffer");
-                let encoder = cb.compute_encoder().expect("never a raise");
+                let encoder = cb.compute_encoder();
                 let encoder = encoder.expect("a compute encoder");
                 let declares = ComputeCmd::UseResources {
                     resources: &read,
@@ -7551,11 +7479,11 @@ mod tests {
                 };
                 for cmd in [declares, ComputeCmd::EndEncoding] {
                     let encoded = encoder.encode(cmd);
-                    assert_eq!(encoded, Ok(crate::core::platform::Encoded::RECORDED));
+                    assert_eq!(encoded, crate::core::platform::Encoded::RECORDED);
                 }
                 assert_eq!(cb.commit(), Ok(()));
                 let committed = start.elapsed();
-                assert_eq!(cb.wait_until_completed(), Ok(()));
+                cb.wait_until_completed();
                 if round >= 20 {
                     taken[0].push(committed);
                     taken[1].push(start.elapsed());
@@ -7580,7 +7508,7 @@ mod tests {
         POINTER_REFUSED.set(true);
         let made = device.new_buffer_over_host_memory(bytes, MANAGED << 4, None);
         POINTER_REFUSED.set(false);
-        let managed = made.expect("never a raise");
+        let managed = made;
         let managed = managed.expect("a Managed buffer over a copy");
         assert!(managed.copied().is_some(), "over a copy");
         managed
@@ -7623,7 +7551,7 @@ mod tests {
         offset: u64,
     ) -> Vec<u8> {
         let out = device.new_buffer_of_length(64, 0);
-        let out = out.expect("never a raise").expect("a buffer");
+        let out = out.expect("a buffer");
         let copy = BlitCmd::CopyBufferToBuffer {
             source_buffer: Some(buffer),
             source_offset: offset,
@@ -7658,10 +7586,10 @@ mod tests {
         assert!(Arc::ptr_eq(over, &copy), "over the copy made before it");
         println!("rt keeps a device copy: {}", managed.gpu_copy_apart());
         for _ in 0..2 {
-            let empty = queue.command_buffer().expect("never a raise");
+            let empty = queue.command_buffer();
             let empty = empty.expect("a command buffer");
             assert_eq!(empty.commit(), Ok(()));
-            assert_eq!(empty.wait_until_completed(), Ok(()));
+            empty.wait_until_completed();
         }
         let made = blit_out(&device, &queue, &managed, 0);
         assert_eq!(made, [0x44; 64], "the pages' bytes at the make");
@@ -7696,9 +7624,9 @@ mod tests {
             // SAFETY: the test's pages, which no command buffer in flight uses.
             unsafe { at.as_ptr::<u8>().write_bytes(0x22, 64) };
             if only {
-                assert_eq!(managed.did_modify_range_only(named), Ok(()));
+                managed.did_modify_range_only(named);
             } else {
-                assert_eq!(managed.did_modify_range(named), Ok(()));
+                managed.did_modify_range(named);
             }
             // SAFETY: as above.
             unsafe { at.as_ptr::<u8>().write_bytes(byte, 64) };
@@ -7743,7 +7671,7 @@ mod tests {
         println!("rt keeps a device copy: {apart}");
         // SAFETY: the test's pages, which no command buffer in flight uses.
         unsafe { (pages.wrapping_add(page).as_ptr::<u8>()).write_bytes(0x55, 64) };
-        assert_eq!(first.did_modify_range(NsRange::new(page, 64)), Ok(()));
+        first.did_modify_range(NsRange::new(page, 64));
         drop(first);
         let again = managed_over(&device, pages, page);
         let over = again.copied().expect("over a copy");
@@ -7780,10 +7708,7 @@ mod tests {
             height: 2,
             ..TextureDesc::default()
         });
-        let texture = device
-            .new_texture(&descriptor)
-            .map_err(|_| "texture creation raised")?
-            .ok_or("no texture")?;
+        let texture = device.new_texture(&descriptor).ok_or("no texture")?;
         // SAFETY: the two 16-byte rows and the padding are inside the source's two pages.
         unsafe {
             source
@@ -7890,10 +7815,10 @@ mod tests {
         // A fill of the copy's 64 bytes from 128 with `value`, `between` its command buffer's make
         // and its encoding.
         let fill = |value: u8, between: &dyn Fn()| {
-            let commands = queue.command_buffer().expect("never a raise");
+            let commands = queue.command_buffer();
             let commands = commands.expect("a command buffer");
             between();
-            let encoder = commands.blit_encoder().expect("never a raise");
+            let encoder = commands.blit_encoder();
             let encoder = encoder.expect("a blit encoder");
             let fill = BlitCmd::FillBuffer {
                 buffer: &c.buffer,
@@ -7903,11 +7828,11 @@ mod tests {
             for cmd in [fill, BlitCmd::EndEncoding] {
                 assert_eq!(
                     encoder.encode(cmd),
-                    Ok(crate::core::platform::Encoded::RECORDED)
+                    crate::core::platform::Encoded::RECORDED
                 );
             }
             assert_eq!(commands.commit(), Ok(()));
-            assert_eq!(commands.wait_until_completed(), Ok(()));
+            commands.wait_until_completed();
         };
         let skipped = counted(SKIPPED_AT_RESET_CODE);
         fill(0x33, &|| device.reset_begins());
@@ -7953,11 +7878,9 @@ mod tests {
             ..TextureDesc::default()
         });
         let texture = c.buffer.new_texture(&descriptor, 0, pitch);
-        let texture = texture
-            .expect("never a raise")
-            .expect("a texture over the buffer");
+        let texture = texture.expect("a texture over the buffer");
         let out = device.new_buffer_of_length(512, 0);
-        let out = out.expect("never a raise").expect("a buffer");
+        let out = out.expect("a buffer");
         let metrics = || device.rt().counters().metrics();
         let over = |m: rt::Metrics| (m.over_copies, m.over_copies_imported);
         let codes = [BACK_BYTES_CODE, COMMITS_CODES[1]];
@@ -8089,7 +8012,7 @@ mod tests {
             deallocator: None,
             zero_from: None,
         });
-        let buffer = buffer.expect("never a raise").expect("a no-copy buffer");
+        let buffer = buffer.expect("a no-copy buffer");
         for ((desc, offset, pitch), ahead) in rows.iter().zip(ahead) {
             let made = buffer.new_texture_in_place_for_views(desc, *offset, *pitch, &mut Open);
             let refused = made.err().map(|why| (why, buffer.kept_memory(why)));
@@ -8123,7 +8046,7 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
         let of = |length| device.new_buffer_of_length(length, 0);
-        let of = |length| of(length).expect("never a raise").expect("a buffer");
+        let of = |length| of(length).expect("a buffer");
         let (source, other) = (of(64), of(64));
         // SAFETY: the Shared buffer's 64 bytes, mapped while it lives.
         unsafe { source.contents().as_ptr::<u8>().write_bytes(0x77, 64) };
@@ -8138,18 +8061,18 @@ mod tests {
                 })
             };
             let blit = |cmd, name| {
-                let commands = queue.command_buffer().expect("never a raise");
+                let commands = queue.command_buffer();
                 let commands = commands.expect("a command buffer");
-                assert_eq!(commands.add_completed_handler(see(name)), Ok(()));
-                let encoder = commands.blit_encoder().expect("never a raise");
+                commands.add_completed_handler(see(name));
+                let encoder = commands.blit_encoder();
                 let encoder = encoder.expect("a blit encoder");
                 assert_eq!(
                     encoder.encode(cmd),
-                    Ok(crate::core::platform::Encoded::RECORDED)
+                    crate::core::platform::Encoded::RECORDED
                 );
                 assert_eq!(
                     encoder.encode(BlitCmd::EndEncoding),
-                    Ok(crate::core::platform::Encoded::RECORDED)
+                    crate::core::platform::Encoded::RECORDED
                 );
                 assert_eq!(commands.commit(), Ok(()));
                 commands
@@ -8167,13 +8090,13 @@ mod tests {
                 value: 0x55,
             };
             let (first, second) = (blit(into, "merging"), blit(fill, "after"));
-            assert_eq!(first.wait_until_completed(), Ok(()));
+            first.wait_until_completed();
             assert_eq!(
                 ran.lock().first().copied(),
                 Some(("merging", true)),
                 "round {round}: its handlers ran, the copy merged back first"
             );
-            assert_eq!(second.wait_until_completed(), Ok(()));
+            second.wait_until_completed();
             let names: Vec<&str> = ran.lock().iter().map(|(name, _)| *name).collect();
             assert_eq!(names, ["merging", "after"], "round {round}");
         }
@@ -8195,7 +8118,7 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
         let source = device.new_buffer_of_length(64, 0);
-        let source = source.expect("never a raise").expect("a buffer");
+        let source = source.expect("a buffer");
         let c = over_a_copy(&device, false);
         let ran = Arc::new(Mutex::new(Vec::new()));
         let note = Arc::clone(&ran);
@@ -8203,10 +8126,10 @@ mod tests {
             let name = std::thread::current().name().map(str::to_owned);
             note.lock().push((name, crate::os::own_slice()));
         });
-        let commands = queue.command_buffer().expect("never a raise");
+        let commands = queue.command_buffer();
         let commands = commands.expect("a command buffer");
-        assert_eq!(commands.add_completed_handler(handler), Ok(()));
-        let encoder = commands.blit_encoder().expect("never a raise");
+        commands.add_completed_handler(handler);
+        let encoder = commands.blit_encoder();
         let encoder = encoder.expect("a blit encoder");
         let into = BlitCmd::CopyBufferToBuffer {
             source_buffer: Some(&source),
@@ -8215,11 +8138,11 @@ mod tests {
             destination_offset: 128,
             size: 64,
         };
-        let recorded = Ok(crate::core::platform::Encoded::RECORDED);
+        let recorded = crate::core::platform::Encoded::RECORDED;
         assert_eq!(encoder.encode(into), recorded);
         assert_eq!(encoder.encode(BlitCmd::EndEncoding), recorded);
         assert_eq!(commands.commit(), Ok(()));
-        assert_eq!(commands.wait_until_completed(), Ok(()));
+        commands.wait_until_completed();
         let ran = ran.lock();
         let [(name, slice)] = ran.as_slice() else {
             panic!("one handler run: {ran:?}")
@@ -8248,7 +8171,7 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
         let other = device.new_buffer_of_length(64, 0);
-        let other = other.expect("never a raise").expect("a buffer");
+        let other = other.expect("a buffer");
         let codes = [
             IN_BYTES_CODE,
             BACK_BYTES_CODE,
@@ -8285,25 +8208,25 @@ mod tests {
     ) {
         use crate::core::platform::types::CommandBufferStatus;
 
-        let commands = queue.command_buffer().expect("never a raise");
+        let commands = queue.command_buffer();
         let commands = commands.expect("a command buffer");
         if let Some(escapes) = escapes {
             commands.reaches_escaped(escapes);
         }
-        let encoder = commands.compute_encoder().expect("never a raise");
+        let encoder = commands.compute_encoder();
         let encoder = encoder.expect("a compute encoder");
         for cmd in cmds {
             assert_eq!(
                 encoder.encode(cmd),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
         }
         assert_eq!(
             encoder.encode(ComputeCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
         assert_eq!(commands.commit(), Ok(()));
-        assert_eq!(commands.wait_until_completed(), Ok(()));
+        commands.wait_until_completed();
         assert_eq!(commands.status(), CommandBufferStatus::COMPLETED);
     }
 
@@ -8318,25 +8241,25 @@ mod tests {
         use crate::core::platform::render::{RenderCmd, RenderEncoder as _};
         use crate::core::platform::types::CommandBufferStatus;
 
-        let commands = queue.command_buffer().expect("never a raise");
+        let commands = queue.command_buffer();
         let commands = commands.expect("a command buffer");
         if let Some(escapes) = escapes {
             commands.reaches_escaped(escapes);
         }
-        let encoder = commands.render_encoder(pass).expect("never a raise");
+        let encoder = commands.render_encoder(pass);
         let encoder = encoder.expect("a render encoder");
         for cmd in cmds {
             assert_eq!(
                 encoder.encode(cmd),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
         }
         assert_eq!(
             encoder.encode(RenderCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
         assert_eq!(commands.commit(), Ok(()));
-        assert_eq!(commands.wait_until_completed(), Ok(()));
+        commands.wait_until_completed();
         assert_eq!(commands.status(), CommandBufferStatus::COMPLETED);
     }
 
@@ -8348,13 +8271,9 @@ mod tests {
         bytes: &[u8],
     ) -> RtObj<RtBuffer> {
         let len = bytes.len() as u64;
-        let staging = device
-            .new_buffer_of_length(len, 0)
-            .expect("never a raise")
-            .expect("staging");
+        let staging = device.new_buffer_of_length(len, 0).expect("staging");
         let dst = device
             .new_buffer_of_length(len, 0x20)
-            .expect("never a raise")
             .expect("private buffer");
         // SAFETY: `staging` is Shared and `bytes.len()` bytes long.
         unsafe {
@@ -8422,28 +8341,22 @@ mod tests {
         use crate::core::platform::resource::Texture as _;
 
         let target = device
-            .new_texture(
-                &platform.texture_descriptor(&TextureDesc {
-                    width: 1,
-                    height: 1,
-                    usage: 4,
-                    resource_options: Some(0x20),
-                    ..TextureDesc::default()
-                }),
-            )
-            .expect("never a raise")
+            .new_texture(&platform.texture_descriptor(&TextureDesc {
+                width: 1,
+                height: 1,
+                usage: 4,
+                resource_options: Some(0x20),
+                ..TextureDesc::default()
+            }))
             .expect("private target");
         let written = device
-            .new_texture(
-                &platform.texture_descriptor(&TextureDesc {
-                    width: 1,
-                    height: 1,
-                    usage: 3,
-                    resource_options: Some(0x20),
-                    ..TextureDesc::default()
-                }),
-            )
-            .expect("never a raise")
+            .new_texture(&platform.texture_descriptor(&TextureDesc {
+                width: 1,
+                height: 1,
+                usage: 3,
+                resource_options: Some(0x20),
+                ..TextureDesc::default()
+            }))
             .expect("private written");
         let args = private_bytes(device, queue, &written.gpu_resource_id().to_le_bytes());
         (written, args, target)
@@ -8513,12 +8426,9 @@ mod tests {
         let func = |bytes: &[u8], name: &str| {
             let lib = device
                 .new_library(bytes)
-                .expect("never a raise")
                 .expect("metallib")
                 .expect("library");
-            lib.new_function(name)
-                .expect("never a raise")
-                .expect("function")
+            lib.new_function(name).expect("function")
         };
         let sum = func(ARGS, "sum_args");
         let sum_pipe = device
@@ -8564,7 +8474,7 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         let (sum_args, argwrite) = unbound_pipelines(&device);
         let other = device.new_buffer_of_length(64, 0);
-        let other = other.expect("never a raise").expect("a buffer");
+        let other = other.expect("a buffer");
         for drops in [false, true] {
             let c = over_a_copy(&device, drops);
             let escapes = EscapedCopies::default();
@@ -8588,10 +8498,7 @@ mod tests {
             //    on a merging copy (`copy_drops` still puts back offset 128 on `drops == true`).
             let addr = c.buffer.gpu_address().to_le_bytes();
             let args = private_bytes(&device, &queue, &[addr, addr].concat());
-            let private_out = device
-                .new_buffer_of_length(16, 0x20)
-                .expect("never a raise")
-                .expect("private out");
+            let private_out = device.new_buffer_of_length(16, 0x20).expect("private out");
             dispatch_sum_args_private(&queue, &sum_args, &args, &private_out, Some(&escapes));
             assert_eq!(
                 c.synced(),
@@ -8653,7 +8560,7 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         let (sum_args, argwrite) = unbound_pipelines(&device);
         let of = |options| device.new_buffer_of_length(64, options);
-        let of = |options| of(options).expect("never a raise").expect("a buffer");
+        let of = |options| of(options).expect("a buffer");
         // `MTLResourceStorageModePrivate`: the escaped commits bind no Shared memory of their own.
         let (shared, private) = (of(0), of(0x20));
         let fill = |buffer| BlitCmd::FillBuffer {
@@ -8888,23 +8795,14 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         let library = device
             .new_library(ADD)
-            .expect("never a raise")
             .expect("a metallib")
             .expect("a library");
-        let function = library
-            .new_function("add_one")
-            .expect("never a raise")
-            .expect("a function");
+        let function = library.new_function("add_one").expect("a function");
         let add = device
             .new_compute_pipeline_state_for_function(Some(&function))
             .expect("a compute state")
             .expect("a compute state");
-        let of = |length| {
-            device
-                .new_buffer_of_length(length, 0)
-                .expect("never a raise")
-                .expect("a buffer")
-        };
+        let of = |length| device.new_buffer_of_length(length, 0).expect("a buffer");
         let (out, zeros) = (of(16), of(16));
         let page = device.facts().page_size;
         let layout = Layout::from_size_align((2 * page).to_usize(), page.to_usize())
@@ -8937,7 +8835,6 @@ mod tests {
         };
         let sub = device
             .new_buffer(desc)
-            .expect("never a raise")
             .expect("a sub-buffer pinned on page 1");
         let threads = || ComputeCmd::DispatchThreads {
             threads_per_grid: MtlSize::new(4, 1, 1),
@@ -9080,14 +8977,14 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let library = device.new_library(ADD).expect("never a raise");
+        let library = device.new_library(ADD);
         let library = library.expect("a metallib").expect("a library");
-        let function = library.new_function("add_one").expect("never a raise");
+        let function = library.new_function("add_one");
         let function = function.expect("a function");
         let add = device.new_compute_pipeline_state_for_function(Some(&function));
         let add = add.expect("a compute state").expect("a compute state");
         let of = |length| device.new_buffer_of_length(length, 0);
-        let of = |length| of(length).expect("never a raise").expect("a buffer");
+        let of = |length| of(length).expect("a buffer");
         let (zeros, twos) = (of(16), of(16));
         let words = twos.contents().as_ptr::<[u32; 4]>();
         // SAFETY: the Shared buffer's 16 bytes, mapped while it lives.
@@ -9106,9 +9003,7 @@ mod tests {
         POINTER_REFUSED.set(true);
         let made = device.new_buffer_over_host_memory(bytes, MANAGED << 4, None);
         POINTER_REFUSED.set(false);
-        let managed = made
-            .expect("never a raise")
-            .expect("a Managed buffer over a copy");
+        let managed = made.expect("a Managed buffer over a copy");
         assert!(managed.copied().is_some(), "over a copy");
         let apart = managed.gpu_copy_apart();
         println!("rt keeps a device copy: {apart}");
@@ -9156,9 +9051,9 @@ mod tests {
         assert_eq!(counted(compared), before + times * page, "apart: {apart}");
 
         // 3. The dispatch, `in` twos, then the synchronize, in one command buffer.
-        let commands = queue.command_buffer().expect("never a raise");
+        let commands = queue.command_buffer();
         let commands = commands.expect("a command buffer");
-        let encoder = commands.compute_encoder().expect("never a raise");
+        let encoder = commands.compute_encoder();
         let encoder = encoder.expect("a compute encoder");
         for cmd in [
             ComputeCmd::SetComputePipelineState { state: Some(&add) },
@@ -9172,19 +9067,19 @@ mod tests {
         ] {
             assert_eq!(
                 encoder.encode(cmd),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
         }
-        let encoder = commands.blit_encoder().expect("never a raise");
+        let encoder = commands.blit_encoder();
         let encoder = encoder.expect("a blit encoder");
         for cmd in [synchronize(), BlitCmd::EndEncoding] {
             assert_eq!(
                 encoder.encode(cmd),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
         }
         assert_eq!(commands.commit(), Ok(()));
-        assert_eq!(commands.wait_until_completed(), Ok(()));
+        commands.wait_until_completed();
         assert_eq!(commands.status(), CommandBufferStatus::COMPLETED);
         assert_eq!(back(), [3, 0, 0, 0].repeat(4), "merged, apart: {apart}");
     }
@@ -9206,14 +9101,14 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let library = device.new_library(ADD).expect("never a raise");
+        let library = device.new_library(ADD);
         let library = library.expect("a metallib").expect("a library");
-        let function = library.new_function("add_one").expect("never a raise");
+        let function = library.new_function("add_one");
         let function = function.expect("a function");
         let add = device.new_compute_pipeline_state_for_function(Some(&function));
         let add = add.expect("a compute state").expect("a compute state");
         let of = |options| device.new_buffer_of_length(16, options);
-        let of = |options| of(options).expect("never a raise").expect("a buffer");
+        let of = |options| of(options).expect("a buffer");
         // `MTLResourceStorageModePrivate`: the first dispatch writes no Shared memory.
         let (private, zeros) = (of(0x20), of(0));
         let c = over_a_copy(&device, false);
@@ -9276,9 +9171,7 @@ mod tests {
             ..TextureDesc::default()
         });
         let texture = c.buffer.new_texture(&descriptor, 0, pitch);
-        let texture = texture
-            .expect("never a raise")
-            .expect("a texture over the buffer");
+        let texture = texture.expect("a texture over the buffer");
         (texture, pitch)
     }
 
@@ -9304,7 +9197,7 @@ mod tests {
             "row 1's start in the first 4 KiB, row 0's chunk"
         );
         let out = device.new_buffer_of_length(512, 0);
-        let out = out.expect("never a raise").expect("a buffer");
+        let out = out.expect("a buffer");
         let read_texture = || BlitCmd::CopyTextureToBuffer {
             source_texture: Some(&texture),
             source_slice: 0,
@@ -9322,7 +9215,7 @@ mod tests {
         let row = [0x5a_u8; 256];
         let region = MtlRegion::new(MtlOrigin::new(0, 0, 0), MtlSize::new(64, 1, 1));
         let replaced = texture.replace_region(region, 0, 0, HostRange::of_slice(&row), 256, 0);
-        assert_eq!(replaced, Ok(crate::core::platform::Encoded::RECORDED));
+        assert_eq!(replaced, crate::core::platform::Encoded::RECORDED);
         blit_and_wait(&queue, vec![read_texture()]);
         let rows = [[0x5a; 256], [0x11; 256]].concat();
         assert_eq!(
@@ -9363,10 +9256,10 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let library = device.new_library(TEXWRITE).expect("never a raise");
+        let library = device.new_library(TEXWRITE);
         let library = library.expect("a metallib").expect("a library");
         let function = library.new_function("tex_write");
-        let function = function.expect("never a raise").expect("a function");
+        let function = function.expect("a function");
         let write = device.new_compute_pipeline_state_for_function(Some(&function));
         let write = write.expect("a compute state").expect("a compute state");
         let c = over_a_copy(&device, false);

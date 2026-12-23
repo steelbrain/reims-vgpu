@@ -12,7 +12,7 @@ use super::super::objects::{
     TextureLies, TextureModel, World, kind,
 };
 use super::super::platform::FakePlatform;
-use super::{Backing, fatal, new_buffer, new_texture};
+use super::{Backing, new_buffer, new_texture};
 use crate::core::host::HostPtr;
 use crate::core::num::{ToU64, ToUsize};
 use crate::core::platform::compute::Dispatch;
@@ -24,7 +24,7 @@ use crate::core::platform::types::{MtlRegion, MtlSize, NsRange, Swizzle};
 use crate::core::platform::values::SurfacePlane;
 use crate::core::platform::{Encoded, Handle as _, HostRange, ObjId, Platform};
 use crate::core::raise::RaiseResult;
-use crate::core::testkit::script::{Policy, Step};
+use crate::core::testkit::script::Step;
 
 /// `MTLHeapTypePlacement`.
 const HEAP_TYPE_PLACEMENT: i64 = 1;
@@ -249,14 +249,9 @@ impl GpuResource<FakePlatform> for Fk<kind::Buffer> {
         self.buffer(|m| m.options)
     }
 
-    fn set_label(&self, label: &str) -> RaiseResult<()> {
-        self.act(
-            Policy::Caught,
-            "setLabel:",
-            vec![Arg::Str(label.to_owned())],
-        )?;
+    fn set_label(&self, label: &str) {
+        self.set_logged("setLabel:", vec![Arg::Str(label.to_owned())]);
         let _ = self.with_common(|c| c.label = Some(label.to_owned()));
-        Ok(())
     }
 
     fn storage_mode(&self) -> u64 {
@@ -273,14 +268,9 @@ impl GpuResource<FakePlatform> for Fk<kind::Texture> {
         self.texture(|m| m.desc.resource_options)
     }
 
-    fn set_label(&self, label: &str) -> RaiseResult<()> {
-        self.act(
-            Policy::Caught,
-            "setLabel:",
-            vec![Arg::Str(label.to_owned())],
-        )?;
+    fn set_label(&self, label: &str) {
+        self.set_logged("setLabel:", vec![Arg::Str(label.to_owned())]);
         let _ = self.with_common(|c| c.label = Some(label.to_owned()));
-        Ok(())
     }
 
     fn storage_mode(&self) -> u64 {
@@ -321,13 +311,13 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
         })
     }
 
-    fn did_modify_range(&self, range: NsRange) -> RaiseResult<()> {
-        self.act(Policy::Caught, "didModifyRange:", vec![Arg::val(&range)])
+    fn did_modify_range(&self, range: NsRange) {
+        self.set_logged("didModifyRange:", vec![Arg::val(&range)])
     }
 
     /// Logged as [`MODIFIED_ONLY`], apart from a `didModifyRange:`.
-    fn did_modify_range_only(&self, range: NsRange) -> RaiseResult<()> {
-        self.act(Policy::Caught, MODIFIED_ONLY, vec![Arg::val(&range)])
+    fn did_modify_range_only(&self, range: NsRange) {
+        self.set_logged(MODIFIED_ONLY, vec![Arg::val(&range)])
     }
 
     fn gpu_address(&self) -> u64 {
@@ -376,12 +366,11 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
         descriptor: &<FakePlatform as Platform>::TextureDescriptor,
         offset: u64,
         bytes_per_row: u64,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
+    ) -> Option<<FakePlatform as Platform>::Texture> {
         let desc = descriptor.desc();
         let parent = self.erase();
         let refused = self.over_refused(&desc, offset, bytes_per_row, false);
         self.make(
-            Policy::Caught,
             "newTextureWithDescriptor:offset:bytesPerRow:",
             vec![
                 Arg::obj(descriptor),
@@ -409,12 +398,11 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
         descriptor: &<FakePlatform as Platform>::TextureDescriptor,
         offset: u64,
         bytes_per_row: u64,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
+    ) -> Option<<FakePlatform as Platform>::Texture> {
         let desc = descriptor.desc();
         let parent = self.erase();
         let refused = self.over_refused(&desc, offset, bytes_per_row, true);
         self.make(
-            Policy::Caught,
             "newTiledTextureWithDescriptor:offset:bytesPerRow:",
             vec![
                 Arg::obj(descriptor),
@@ -431,11 +419,10 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
         &self,
         descriptor: &<FakePlatform as Platform>::TextureDescriptor,
         plane: SurfacePlane,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
+    ) -> Option<<FakePlatform as Platform>::Texture> {
         let desc = descriptor.desc();
         let parent = self.erase();
         self.make(
-            Policy::Caught,
             "newTextureWithDescriptor:iosurface:plane:",
             vec![
                 Arg::obj(descriptor),
@@ -528,7 +515,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
     }
 
     fn did_modify_data(&self) {
-        fatal(self.act(Policy::Fatal, "didModifyData", vec![]));
+        self.set_logged("didModifyData", vec![]);
     }
 
     fn gpu_resource_id(&self) -> u64 {
@@ -543,17 +530,13 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
         self.texture(|m| m.desc.mipmap_level_count)
     }
 
-    fn new_texture_view(
-        &self,
-        pixel_format: u64,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
+    fn new_texture_view(&self, pixel_format: u64) -> Option<<FakePlatform as Platform>::Texture> {
         let mut desc = self.view_desc();
         desc.pixel_format = pixel_format;
         desc.resource_index = None;
         desc.force_resource_index = false;
         let parent = self.erase();
         self.make(
-            Policy::Caught,
             "newTextureViewWithPixelFormat:",
             vec![Arg::U64(pixel_format)],
             |w| Some(new_texture(w, desc, Some(parent))),
@@ -564,14 +547,13 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
         &self,
         pixel_format: u64,
         resource_index: u64,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
+    ) -> Option<<FakePlatform as Platform>::Texture> {
         let mut desc = self.view_desc();
         desc.pixel_format = pixel_format;
         desc.resource_index = Some(resource_index);
         desc.force_resource_index = true;
         let parent = self.erase();
         self.make(
-            Policy::Caught,
             "newTextureViewWithPixelFormat:resourceIndex:",
             vec![Arg::U64(pixel_format), Arg::U64(resource_index)],
             |w| Some(new_texture(w, desc, Some(parent))),
@@ -586,7 +568,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
         slices: NsRange,
         swizzle: Swizzle,
         resource_index: u64,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
+    ) -> Option<<FakePlatform as Platform>::Texture> {
         let outside = self.view_outside(levels, slices);
         let mut desc = self.view_desc();
         desc.pixel_format = pixel_format;
@@ -598,7 +580,6 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
         desc.force_resource_index = true;
         let parent = self.erase();
         self.make(
-            Policy::Caught,
             "newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:resourceIndex:",
             vec![
                 Arg::U64(pixel_format),
@@ -619,7 +600,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
         levels: NsRange,
         slices: NsRange,
         resource_index: u64,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
+    ) -> Option<<FakePlatform as Platform>::Texture> {
         let outside = self.view_outside(levels, slices);
         let mut desc = self.view_desc();
         desc.pixel_format = pixel_format;
@@ -630,7 +611,6 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
         desc.force_resource_index = true;
         let parent = self.erase();
         self.make(
-            Policy::Caught,
             "newTextureViewWithPixelFormat:textureType:levels:slices:resourceIndex:",
             vec![
                 Arg::U64(pixel_format),
@@ -657,7 +637,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
         pixel_bytes: HostRange<'_>,
         bytes_per_row: u64,
         bytes_per_image: u64,
-    ) -> RaiseResult<Encoded> {
+    ) -> Encoded {
         const SEL: &str = "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:";
         let step = self.call(
             SEL,
@@ -670,12 +650,12 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
                 Arg::U64(bytes_per_image),
             ],
         );
-        step.throws(Policy::Caught, SEL)?;
-        Ok(if step.is_nil() {
+        step.getter(SEL);
+        if step.is_nil() {
             Encoded::REFUSED
         } else {
             Encoded::RECORDED
-        })
+        }
     }
 
     fn resource_index(&self) -> u64 {
@@ -753,7 +733,7 @@ impl Heap<FakePlatform> for Fk<kind::Heap> {
         length: u64,
         options: u64,
         offset: u64,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Buffer>> {
+    ) -> Option<<FakePlatform as Platform>::Buffer> {
         let (base, gpu, size) = match &self.state().model {
             Model::Heap(m) => (m.mem.as_ref().map(|r| r.addr()), m.gpu_address, m.size),
             _ => (None, 0, 0),
@@ -767,7 +747,6 @@ impl Heap<FakePlatform> for Fk<kind::Heap> {
         });
         let heap = self.erase();
         self.make(
-            Policy::Caught,
             "newBufferWithLength:options:offset:",
             vec![Arg::U64(length), Arg::U64(options), Arg::U64(offset)],
             |w| {
@@ -795,7 +774,7 @@ impl Heap<FakePlatform> for Fk<kind::Heap> {
         &self,
         descriptor: &<FakePlatform as Platform>::TextureDescriptor,
         offset: u64,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
+    ) -> Option<<FakePlatform as Platform>::Texture> {
         let desc = descriptor.desc();
         let parent = self.erase();
         // Placed as the Vulkan platform places one (metal2vulkan-runtime's `HeapTexturePlace`,
@@ -815,7 +794,6 @@ impl Heap<FakePlatform> for Fk<kind::Heap> {
                 || !offset.is_multiple_of(fit.align)
         });
         self.make(
-            Policy::Caught,
             "newTextureWithDescriptor:offset:",
             vec![Arg::obj(descriptor), Arg::U64(offset)],
             |w| {
@@ -850,15 +828,11 @@ impl SamplerState for Fk<kind::SamplerState> {
 
 impl DepthStencilState for Fk<kind::DepthStencilState> {
     fn gpu_resource_id(&self) -> RaiseResult<u64> {
-        self.thr(Policy::Caught, "gpuResourceID", vec![], || {
-            self.gpu_resource_id_value()
-        })
+        self.thr("gpuResourceID", vec![], || self.gpu_resource_id_value())
     }
 
     fn resource_index(&self) -> RaiseResult<u64> {
-        self.thr(Policy::Caught, "resourceIndex", vec![], || {
-            self.resource_index_value()
-        })
+        self.thr("resourceIndex", vec![], || self.resource_index_value())
     }
 }
 
@@ -880,9 +854,8 @@ impl ComputePipeline<FakePlatform> for Fk<kind::ComputePipeline> {
     fn function_handle(
         &self,
         function: &<FakePlatform as Platform>::Function,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::FunctionHandle>> {
+    ) -> Option<<FakePlatform as Platform>::FunctionHandle> {
         self.make(
-            Policy::Caught,
             "functionHandleWithFunction:",
             vec![Arg::obj(function)],
             |w| Some(w.new_obj(Model::None)),
@@ -894,10 +867,9 @@ impl ComputePipeline<FakePlatform> for Fk<kind::ComputePipeline> {
     fn new_visible_function_table(
         &self,
         function_count: u64,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::VisibleFunctionTable>> {
+    ) -> Option<<FakePlatform as Platform>::VisibleFunctionTable> {
         let refused = rt_refuses_function_table(function_count);
         self.make(
-            Policy::Caught,
             "newVisibleFunctionTableWithDescriptor:",
             vec![Arg::U64(function_count)],
             |w| {
@@ -1150,13 +1122,9 @@ impl Library<FakePlatform> for Fk<kind::Library> {
         }
     }
 
-    fn new_function(
-        &self,
-        function_name: &str,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Function>> {
+    fn new_function(&self, function_name: &str) -> Option<<FakePlatform as Platform>::Function> {
         let name = function_name.to_owned();
         self.make(
-            Policy::Caught,
             "newFunctionWithName:",
             vec![Arg::Str(function_name.to_owned())],
             |w| Some(w.new_obj::<kind::Function>(Model::Names(vec![name]))),
@@ -1167,7 +1135,7 @@ impl Library<FakePlatform> for Fk<kind::Library> {
         &self,
         function_name: &str,
         constants: &[crate::core::platform::resource::FunctionConstant],
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Function>> {
+    ) -> Option<<FakePlatform as Platform>::Function> {
         let name = function_name.to_owned();
         let mut args = vec![Arg::Str(function_name.to_owned())];
         for c in constants {
@@ -1175,12 +1143,9 @@ impl Library<FakePlatform> for Fk<kind::Library> {
             args.push(Arg::U64(u64::from(c.data_type)));
             args.push(Arg::Bytes(c.value.to_vec()));
         }
-        self.make(
-            Policy::Caught,
-            "newFunctionWithName:constantValues:error:",
-            args,
-            |w| Some(w.new_obj::<kind::Function>(Model::Names(vec![name]))),
-        )
+        self.make("newFunctionWithName:constantValues:error:", args, |w| {
+            Some(w.new_obj::<kind::Function>(Model::Names(vec![name])))
+        })
     }
 
     fn new_function_with_options(
@@ -1189,7 +1154,7 @@ impl Library<FakePlatform> for Fk<kind::Library> {
         constants: &[crate::core::platform::resource::FunctionConstant],
         options: u64,
         specialized_name: Option<&str>,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Function>> {
+    ) -> Option<<FakePlatform as Platform>::Function> {
         let name = specialized_name.unwrap_or(function_name).to_owned();
         let mut args = vec![
             Arg::Str(function_name.to_owned()),
@@ -1201,12 +1166,9 @@ impl Library<FakePlatform> for Fk<kind::Library> {
             args.push(Arg::U64(u64::from(c.data_type)));
             args.push(Arg::Bytes(c.value.to_vec()));
         }
-        self.make(
-            Policy::Caught,
-            "newFunctionWithDescriptor:error:",
-            args,
-            |w| Some(w.new_obj::<kind::Function>(Model::Names(vec![name]))),
-        )
+        self.make("newFunctionWithDescriptor:error:", args, |w| {
+            Some(w.new_obj::<kind::Function>(Model::Names(vec![name])))
+        })
     }
 }
 

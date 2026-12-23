@@ -53,7 +53,6 @@ use metal2vulkan_runtime as rt;
 use crate::core::platform::Encoded;
 use crate::core::platform::blit::{BlitCmd, BlitEncoder, ResourceRef};
 use crate::core::platform::types::{MtlOrigin, MtlSize, NsRange};
-use crate::core::raise::RaiseResult;
 use crate::core::sync::Mutex;
 use crate::first_time;
 use crate::recorder::recorded;
@@ -939,36 +938,33 @@ impl BlitEncoder<RtPlatform> for RtObj<RtBlitEncoder> {
     /// Metal's refusal, counted. Answers whether rt recorded it: refused where it stopped, at
     /// Metal's refusal, an unbuilt piece or rt's own, each counted ([`report`]), as its stop
     /// answers ([`Stop::answer`]).
-    fn encode(&self, cmd: BlitCmd<'_, RtPlatform>) -> RaiseResult<Encoded> {
-        recorded!(
-            crate::recorder::rec_call!(@cmd self, cmd),
-            || -> RaiseResult<Encoded> {
-                let sel = cmd.selector();
-                let mut open = self.rt.lock();
-                let ending = matches!(cmd, BlitCmd::EndEncoding);
-                self.note_uses(&cmd);
-                if let Some(operands) = (open.naming.names()).and_then(|n| n.operands.as_mut()) {
-                    note_operands(operands, &cmd);
-                }
-                let stopped = match open.encoder.as_mut() {
-                    Some(e) => encode(e, cmd, self.kept.copies()).err(),
-                    None => Some(Stop::Metal("a command after endEncoding")),
-                };
-                if ending && let Some(e) = open.encoder.take() {
-                    e.end_encoding();
-                    self.open.end();
-                    open.naming.end();
-                }
-                drop(open);
-                let Some(stop) = stopped else {
-                    return Ok(Encoded::RECORDED);
-                };
-                self.kept.stopped(&stop);
-                let answer = stop.answer();
-                report(sel, stop);
-                Ok(answer)
+    fn encode(&self, cmd: BlitCmd<'_, RtPlatform>) -> Encoded {
+        recorded!(crate::recorder::rec_call!(@cmd self, cmd), || -> Encoded {
+            let sel = cmd.selector();
+            let mut open = self.rt.lock();
+            let ending = matches!(cmd, BlitCmd::EndEncoding);
+            self.note_uses(&cmd);
+            if let Some(operands) = (open.naming.names()).and_then(|n| n.operands.as_mut()) {
+                note_operands(operands, &cmd);
             }
-        )
+            let stopped = match open.encoder.as_mut() {
+                Some(e) => encode(e, cmd, self.kept.copies()).err(),
+                None => Some(Stop::Metal("a command after endEncoding")),
+            };
+            if ending && let Some(e) = open.encoder.take() {
+                e.end_encoding();
+                self.open.end();
+                open.naming.end();
+            }
+            drop(open);
+            let Some(stop) = stopped else {
+                return Encoded::RECORDED;
+            };
+            self.kept.stopped(&stop);
+            let answer = stop.answer();
+            report(sel, stop);
+            answer
+        })
     }
 }
 
@@ -1148,7 +1144,7 @@ mod tests {
     /// refusal for it.
     fn sent(encoder: &RtObj<RtBlitEncoder>, cmd: BlitCmd<'_, RtPlatform>) -> Encoded {
         let before = refusals();
-        let answer = encoder.encode(cmd).expect("never a raise");
+        let answer = encoder.encode(cmd);
         let refused = refusals() - before;
         assert_eq!(
             answer.recorded(),
@@ -1249,19 +1245,19 @@ mod tests {
     /// refused exactly where rt counted its refusal ([`sent`]), ends it, commits the command
     /// buffer and waits for it: its status then.
     fn blit(queue: &RtObj<RtQueue>, cmds: Vec<BlitCmd<'_, RtPlatform>>) -> CommandBufferStatus {
-        let made = queue.command_buffer().expect("never a raise");
+        let made = queue.command_buffer();
         let made = made.expect("a command buffer");
-        let encoder = made.blit_encoder().expect("never a raise");
+        let encoder = made.blit_encoder();
         let encoder = encoder.expect("a blit encoder");
         for cmd in cmds {
             sent(&encoder, cmd).go_on();
         }
         assert_eq!(
             encoder.encode(BlitCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
         assert_eq!(made.commit(), Ok(()));
-        assert_eq!(made.wait_until_completed(), Ok(()));
+        made.wait_until_completed();
         made.status()
     }
 
@@ -1380,22 +1376,20 @@ mod tests {
         let before = (counted(gap), counted(unbuilt));
         let buffer = |bytes: &[u8]| {
             let made = device.new_buffer_of_length(bytes.len().to_u64(), 0);
-            let made = made.expect("never a raise").expect("a buffer");
+            let made = made.expect("a buffer");
             write(&made, bytes);
             made
         };
         // `Depth32Float_Stencil8`, render target usage, Private.
-        let both = device.new_texture(
-            &platform.texture_descriptor(&TextureDesc {
-                pixel_format: 260,
-                width: 4,
-                height: 4,
-                usage: 4,
-                resource_options: Some(0x20),
-                ..TextureDesc::default()
-            }),
-        );
-        let both = both.expect("never a raise").expect("a texture");
+        let both = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            pixel_format: 260,
+            width: 4,
+            height: 4,
+            usage: 4,
+            resource_options: Some(0x20),
+            ..TextureDesc::default()
+        }));
+        let both = both.expect("a texture");
         let (depth, stencil) = (
             (16, DEPTH_FROM_DEPTH_STENCIL),
             (4, STENCIL_FROM_DEPTH_STENCIL),
@@ -1415,16 +1409,16 @@ mod tests {
             }),
             ..RenderPassDesc::default()
         };
-        let made = queue.command_buffer().expect("never a raise");
+        let made = queue.command_buffer();
         let made = made.expect("a command buffer");
-        let encoder = made.render_encoder(&pass).expect("never a raise");
+        let encoder = made.render_encoder(&pass);
         let encoder = encoder.expect("a render encoder");
         assert_eq!(
             encoder.encode(RenderCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
         assert_eq!(made.commit(), Ok(()));
-        assert_eq!(made.wait_until_completed(), Ok(()));
+        made.wait_until_completed();
         assert_eq!(made.status(), done);
 
         // Each plane out, into bytes no copy writes but its own.
@@ -1484,11 +1478,11 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         let buffer = |length: u64, options: u64| {
             let made = device.new_buffer_of_length(length, options);
-            made.expect("never a raise").expect("a buffer")
+            made.expect("a buffer")
         };
         let texture = |desc: &TextureDesc| -> RtObj<RtTexture> {
             let made = device.new_texture(&platform.texture_descriptor(desc));
-            made.expect("never a raise").expect("a texture")
+            made.expect("a texture")
         };
         let done = CommandBufferStatus::COMPLETED;
         let metal = RtRefusal::Refused.code();
@@ -1693,32 +1687,32 @@ mod tests {
 
         // Fences between two encoders; a second encoder while one is open, and a command
         // after `endEncoding`.
-        let fence = device.new_fence().expect("never a raise");
+        let fence = device.new_fence();
         let fence = fence.expect("a fence");
-        let made = queue.command_buffer().expect("never a raise");
+        let made = queue.command_buffer();
         let made = made.expect("a command buffer");
         let before = counted(metal);
         for cmd in [
             BlitCmd::UpdateFence { fence: &fence },
             BlitCmd::WaitForFence { fence: &fence },
         ] {
-            let encoder = made.blit_encoder().expect("never a raise");
+            let encoder = made.blit_encoder();
             let encoder = encoder.expect("a blit encoder");
-            assert!(matches!(made.blit_encoder(), Ok(None)));
+            assert!(made.blit_encoder().is_none());
             assert_eq!(
                 encoder.encode(cmd),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
             assert_eq!(
                 encoder.encode(BlitCmd::EndEncoding),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
             // A command after `endEncoding`: Metal's refusal.
             assert_eq!(sent(&encoder, BlitCmd::EndEncoding), Encoded::REFUSED);
         }
         assert_eq!(counted(metal), before + 4);
         assert_eq!(made.commit(), Ok(()));
-        assert_eq!(made.wait_until_completed(), Ok(()));
+        made.wait_until_completed();
         assert_eq!(made.status(), done);
     }
 
@@ -1734,20 +1728,18 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         let buffer = |length: u64| {
             let made = device.new_buffer_of_length(length, 0);
-            made.expect("never a raise").expect("a buffer")
+            made.expect("a buffer")
         };
         let cube = || {
-            let made = device.new_texture(
-                &platform.texture_descriptor(&TextureDesc {
-                    texture_type: 5,
-                    width: 512,
-                    height: 512,
-                    mipmap_level_count: LEVELS,
-                    resource_options: Some(0x20),
-                    ..TextureDesc::default()
-                }),
-            );
-            made.expect("never a raise").expect("a cube")
+            let made = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+                texture_type: 5,
+                width: 512,
+                height: 512,
+                mipmap_level_count: LEVELS,
+                resource_options: Some(0x20),
+                ..TextureDesc::default()
+            }));
+            made.expect("a cube")
         };
         let (from, into) = (cube(), cube());
         // Each level of each face, one colour of its own, at its offset in the buffers.
@@ -1799,22 +1791,20 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         let buffer = |length: u64| {
             let made = device.new_buffer_of_length(length, 0);
-            made.expect("never a raise").expect("a buffer")
+            made.expect("a buffer")
         };
         // An array of three slices of 4 x 4 texels and two levels.
         let array = || {
-            let made = device.new_texture(
-                &platform.texture_descriptor(&TextureDesc {
-                    texture_type: 3,
-                    width: 4,
-                    height: 4,
-                    array_length: 3,
-                    mipmap_level_count: 2,
-                    resource_options: Some(0x20),
-                    ..TextureDesc::default()
-                }),
-            );
-            made.expect("never a raise").expect("a texture")
+            let made = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+                texture_type: 3,
+                width: 4,
+                height: 4,
+                array_length: 3,
+                mipmap_level_count: 2,
+                resource_options: Some(0x20),
+                ..TextureDesc::default()
+            }));
+            made.expect("a texture")
         };
         let (from, into) = (array(), array());
         let (up, down) = (buffer(3 * 64), buffer(3 * 64));

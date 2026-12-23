@@ -927,14 +927,14 @@ mod tests {
         let shared = |length: u64| {
             device
                 .new_buffer_of_length(length, 0)
-                .unwrap()
+                
                 .unwrap()
         };
         let queue = device.new_command_queue().unwrap();
         // A blit of `size` bytes from `from` at `from_at` into `to` at `to_at`, waited for.
         let copy = |from: &P::Buffer, from_at: u64, to: &P::Buffer, to_at: u64, size: u64| {
-            let cb = queue.command_buffer().unwrap().unwrap();
-            let blit = cb.blit_encoder().unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap();
+            let blit = cb.blit_encoder().unwrap();
             let cmd = BlitCmd::CopyBufferToBuffer {
                 source_buffer: Some(from),
                 source_offset: from_at,
@@ -942,12 +942,12 @@ mod tests {
                 destination_offset: to_at,
                 size,
             };
-            blit.encode(cmd).unwrap().go_on();
+            blit.encode(cmd).go_on();
             blit.encode(BlitCmd::EndEncoding)
-                .unwrap()
+                
                 .go_on();
             cb.commit().unwrap();
-            cb.wait_until_completed().unwrap();
+            cb.wait_until_completed();
             assert!(cb.error().is_none(), "{:?}", cb.error());
         };
         let (out, input) = (shared(4), shared(4));

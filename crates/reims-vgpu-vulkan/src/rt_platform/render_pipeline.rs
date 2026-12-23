@@ -972,9 +972,9 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let function = |bytes: &[u8], name: &str| -> RtObj<RtFunction> {
-            let library = device.new_library(bytes).expect("never a raise");
+            let library = device.new_library(bytes);
             let library = library.expect("a metallib").expect("a library");
-            let made = library.new_function(name).expect("never a raise");
+            let made = library.new_function(name);
             made.expect("a function of the table")
         };
         let metal = RtRefusal::Refused.code();
@@ -982,7 +982,7 @@ mod tests {
         let shaders = device.new_shader_library().expect("our shaders");
         let shaders = shaders.expect("a library");
         let shader = |name: &str| {
-            let made = shaders.new_function(name).expect("never a raise");
+            let made = shaders.new_function(name);
             made.expect("a function of our shaders")
         };
         let (present, present_fragment) = (
@@ -1181,12 +1181,10 @@ mod tests {
     fn mesh_descriptor_values_are_rt_s_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let library = device.new_library(MESH).expect("never a raise");
+        let library = device.new_library(MESH);
         let library = library.expect("a metallib").expect("a library");
         let made = library.new_function("m_plain");
-        let plain = made
-            .expect("never a raise")
-            .expect("a function of the table");
+        let plain = made.expect("a function of the table");
         let mut desc = MeshFields::default();
         let fresh = || rt::MeshPipelineDescriptor::new(rt::StageSource::Function(plain.stage()));
         let mut d = fresh();
@@ -1259,12 +1257,11 @@ mod tests {
     fn mesh_states_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let library = device.new_library(MESH).expect("never a raise");
+        let library = device.new_library(MESH);
         let library = library.expect("a metallib").expect("a library");
         let function = |name: &str| {
             let made = library.new_function(name);
-            made.expect("never a raise")
-                .expect("a function of the table")
+            made.expect("a function of the table")
         };
         let [plain, cells, object, memory, color] =
             ["m_plain", "m_cells", "o_cells", "o_fn", "f_col"].map(function);
@@ -1374,10 +1371,10 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let counters = device.rt().counters();
-        let library = device.new_library(NUMBERED).expect("never a raise");
+        let library = device.new_library(NUMBERED);
         let library = library.expect("a metallib").expect("a library");
         let function = |name: &str| {
-            let made = library.new_function(name).expect("never a raise");
+            let made = library.new_function(name);
             made.expect("a function of the table")
         };
         let (vertex, fragment) = (
@@ -1416,10 +1413,10 @@ mod tests {
     fn a_render_state_keeps_no_released_library_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let library = device.new_library(NUMBERED).expect("never a raise");
+        let library = device.new_library(NUMBERED);
         let library = library.expect("a metallib").expect("a library");
         let function = |name: &str| {
-            let made = library.new_function(name).expect("never a raise");
+            let made = library.new_function(name);
             made.expect("a function of the table")
         };
         let (vertex, fragment) = (
@@ -1472,7 +1469,7 @@ mod tests {
         let library = library.expect("a library");
         let function = |name: &str| {
             let made = library.new_function(name);
-            made.expect("never a raise").expect("a function")
+            made.expect("a function")
         };
         let finish = pipelines_a_finish_makes(device.rt());
         let before = made();

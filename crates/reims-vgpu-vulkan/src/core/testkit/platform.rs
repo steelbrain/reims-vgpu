@@ -11,7 +11,6 @@
 //! p.world().complete_all(CompleteOn::Thread);                   // the GPU finishes
 //! ```
 
-use crate::core::testkit::script::Policy;
 use std::sync::{Arc, OnceLock};
 
 use super::calllog::{Arg, CallLog};
@@ -27,7 +26,6 @@ use crate::core::platform::os::vm::HostVm;
 use crate::core::platform::types::MtlSize;
 use crate::core::platform::values::{RateMapDesc, RenderPassDesc, TextureDesc};
 use crate::core::platform::{Handle, ObjId, Platform};
-use crate::core::raise::RaiseResult;
 use crate::core::rt::SerialQueue;
 
 /// The fake's device registry ID (`-[MTLDevice registryID]`).
@@ -195,17 +193,14 @@ impl Platform for FakePlatform {
         self.world.new_obj(Model::None)
     }
 
-    fn new_rate_map_layer(
-        &self,
-        sample_count: MtlSize,
-    ) -> RaiseResult<Option<Self::RateMapLayerDescriptor>> {
+    fn new_rate_map_layer(&self, sample_count: MtlSize) -> Option<Self::RateMapLayerDescriptor> {
         let sel = "initWithSampleCount:";
         let step = self.class_call(
             "MTLRasterizationRateLayerDescriptor",
             sel,
             vec![Arg::val(&sample_count)],
         );
-        step.create(Policy::Caught, sel, || {
+        step.create(sel, || {
             super::impls::rate_map::new_layer(&self.world, sample_count)
         })
     }
@@ -286,52 +281,24 @@ mod tests {
     #[test]
     fn rate_map_layer_nil() {
         let p = FakePlatform::new();
-        assert!(
-            p.new_rate_map_layer(MtlSize::new(0, 0, 0))
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            p.new_rate_map_layer(MtlSize::new(3, 0, 0))
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            p.new_rate_map_layer(MtlSize::new(0, 3, 0))
-                .unwrap()
-                .is_none()
-        );
+        assert!(p.new_rate_map_layer(MtlSize::new(0, 0, 0)).is_none());
+        assert!(p.new_rate_map_layer(MtlSize::new(3, 0, 0)).is_none());
+        assert!(p.new_rate_map_layer(MtlSize::new(0, 3, 0)).is_none());
         assert!(
             p.new_rate_map_layer(MtlSize::new(u64::MAX, u64::MAX, 0))
-                .unwrap()
                 .is_none()
         );
-        assert!(
-            p.new_rate_map_layer(MtlSize::new(2, 2, 0))
-                .unwrap()
-                .is_some()
-        );
+        assert!(p.new_rate_map_layer(MtlSize::new(2, 2, 0)).is_some());
         p.script().push("initWithSampleCount:", Step::Nil);
-        assert!(
-            p.new_rate_map_layer(MtlSize::new(2, 2, 0))
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            p.new_rate_map_layer(MtlSize::new(2, 2, 0))
-                .unwrap()
-                .is_some()
-        );
+        assert!(p.new_rate_map_layer(MtlSize::new(2, 2, 0)).is_none());
+        assert!(p.new_rate_map_layer(MtlSize::new(2, 2, 0)).is_some());
     }
 
     /// Layers; trace switch; services are reachable
     #[test]
     fn misc() {
         let p = FakePlatform::new();
-        let l = p
-            .new_rate_map_layer(MtlSize::new(3, 2, 1))
-            .unwrap()
-            .unwrap();
+        let l = p.new_rate_map_layer(MtlSize::new(3, 2, 1)).unwrap();
         assert_eq!(l.sample_count(), MtlSize::new(3, 2, 1));
         assert!(!l.horizontal_sample_storage().is_null());
         assert_eq!(

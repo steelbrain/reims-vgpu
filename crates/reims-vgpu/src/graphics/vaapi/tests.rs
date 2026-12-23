@@ -806,7 +806,7 @@ fn a_session_made_again_from_a_save_decodes_the_rest_of_its_stream() {
         let video = open_on_rt(&device, runtime).expect("VA-API on the rt device's GPU");
         let shared = |len: usize| {
             let made = device.new_buffer_of_length(len as u64, 0);
-            made.expect("never a raise").expect("a Shared buffer")
+            made.expect("a Shared buffer")
         };
         let (bitstream, output) = (shared(1 << 20), shared(CHROMA + PITCH * 184));
         let units = access_units(STREAM);
@@ -927,18 +927,12 @@ fn a_picture_written_into_a_dma_buf_cache_by_video_processing_is_the_cpus_copy()
         let writes = GuestWrites::new(&display);
         let queue = device.new_command_queue().expect("a queue");
         let blit_and_wait = |cmd: BlitCmd<'_, reims_vgpu_vulkan::RtPlatform>, what: &str| {
-            let cb = (queue.command_buffer())
-                .expect("no raise")
-                .expect("a command buffer");
-            let blit = (cb.blit_encoder())
-                .expect("no raise")
-                .expect("a blit encoder");
-            blit.encode(cmd).expect(what).go_on();
-            blit.encode(BlitCmd::EndEncoding)
-                .expect("its end")
-                .go_on();
+            let cb = queue.command_buffer().expect("a command buffer");
+            let blit = cb.blit_encoder().expect("a blit encoder");
+            blit.encode(cmd).go_on();
+            blit.encode(BlitCmd::EndEncoding).go_on();
             cb.commit().expect("the commit");
-            cb.wait_until_completed().expect("the wait");
+            cb.wait_until_completed();
             assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{what}");
         };
         let (mut pictures, mut declined) = (0usize, Vec::new());
@@ -952,15 +946,15 @@ fn a_picture_written_into_a_dma_buf_cache_by_video_processing_is_the_cpus_copy()
             let held = height.next_multiple_of(16);
             let (luma_at, chroma_at) = (0, (pitch * held).next_multiple_of(PAGE));
             let len = (chroma_at + pitch * held / 2).next_multiple_of(PAGE);
-            let cache = (device.new_exportable_buffer_of_length(
-                len,
-                STORAGE_PRIVATE,
-                Some(luma_at),
-                SurfaceHandle::DmaBuf,
-                false,
-            ))
-            .expect("no raise")
-            .expect("a dma-buf cache");
+            let cache = device
+                .new_exportable_buffer_of_length(
+                    len,
+                    STORAGE_PRIVATE,
+                    Some(luma_at),
+                    SurfaceHandle::DmaBuf,
+                    false,
+                )
+                .expect("a dma-buf cache");
             blit_and_wait(
                 BlitCmd::FillBuffer {
                     buffer: &cache,
@@ -1015,8 +1009,8 @@ fn a_picture_written_into_a_dma_buf_cache_by_video_processing_is_the_cpus_copy()
                 }
             }
             cache.external_write_done().expect("the acquire");
-            let back = (device.new_buffer_of_length(len, 0))
-                .expect("no raise")
+            let back = device
+                .new_buffer_of_length(len, 0)
                 .expect("a buffer to read the cache back into");
             blit_and_wait(
                 BlitCmd::CopyBufferToBuffer {
@@ -1119,18 +1113,12 @@ fn a_picture_in_a_bottom_row_tile_right_of_the_first_column_lands_in_place_in_a_
         let writes = GuestWrites::new(&display);
         let queue = device.new_command_queue().expect("a queue");
         let blit_and_wait = |cmd: BlitCmd<'_, reims_vgpu_vulkan::RtPlatform>, what: &str| {
-            let cb = (queue.command_buffer())
-                .expect("no raise")
-                .expect("a command buffer");
-            let blit = (cb.blit_encoder())
-                .expect("no raise")
-                .expect("a blit encoder");
-            blit.encode(cmd).expect(what).go_on();
-            blit.encode(BlitCmd::EndEncoding)
-                .expect("its end")
-                .go_on();
+            let cb = queue.command_buffer().expect("a command buffer");
+            let blit = cb.blit_encoder().expect("a blit encoder");
+            blit.encode(cmd).go_on();
+            blit.encode(BlitCmd::EndEncoding).go_on();
             cb.commit().expect("the commit");
-            cb.wait_until_completed().expect("the wait");
+            cb.wait_until_completed();
             assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{what}");
         };
         let (mut pictures, mut declined) = (0usize, Vec::new());
@@ -1162,15 +1150,15 @@ fn a_picture_in_a_bottom_row_tile_right_of_the_first_column_lands_in_place_in_a_
                 },
             ];
             let len = video_cache_length(surface, &planes);
-            let cache = (device.new_exportable_buffer_of_length(
-                len,
-                STORAGE_PRIVATE,
-                Some(0),
-                SurfaceHandle::DmaBuf,
-                false,
-            ))
-            .expect("no raise")
-            .expect("a dma-buf cache");
+            let cache = device
+                .new_exportable_buffer_of_length(
+                    len,
+                    STORAGE_PRIVATE,
+                    Some(0),
+                    SurfaceHandle::DmaBuf,
+                    false,
+                )
+                .expect("a dma-buf cache");
             blit_and_wait(
                 BlitCmd::FillBuffer {
                     buffer: &cache,
@@ -1232,8 +1220,8 @@ fn a_picture_in_a_bottom_row_tile_right_of_the_first_column_lands_in_place_in_a_
                 }
             }
             cache.external_write_done().expect("the acquire");
-            let back = (device.new_buffer_of_length(len, 0))
-                .expect("no raise")
+            let back = device
+                .new_buffer_of_length(len, 0)
                 .expect("a buffer to read the cache back into");
             blit_and_wait(
                 BlitCmd::CopyBufferToBuffer {
@@ -1344,18 +1332,12 @@ fn a_picture_written_into_a_dma_buf_caches_surface_by_video_processing_is_the_cp
         let writes = GuestWrites::new(&display);
         let queue = device.new_command_queue().expect("a queue");
         let blit_and_wait = |cmd: BlitCmd<'_, reims_vgpu_vulkan::RtPlatform>, what: &str| {
-            let cb = (queue.command_buffer())
-                .expect("no raise")
-                .expect("a command buffer");
-            let blit = (cb.blit_encoder())
-                .expect("no raise")
-                .expect("a blit encoder");
-            blit.encode(cmd).expect(what).go_on();
-            blit.encode(BlitCmd::EndEncoding)
-                .expect("its end")
-                .go_on();
+            let cb = queue.command_buffer().expect("a command buffer");
+            let blit = cb.blit_encoder().expect("a blit encoder");
+            blit.encode(cmd).go_on();
+            blit.encode(BlitCmd::EndEncoding).go_on();
             cb.commit().expect("the commit");
-            cb.wait_until_completed().expect("the wait");
+            cb.wait_until_completed();
             assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{what}");
         };
         let (mut pictures, mut declined) = (0usize, Vec::new());
@@ -1381,8 +1363,8 @@ fn a_picture_written_into_a_dma_buf_caches_surface_by_video_processing_is_the_cp
                 start_multiple: TARGET_ALIGNMENT,
                 planes: &planes,
             };
-            let made = (device.new_exported_surface(&desc))
-                .expect("no raise")
+            let made = device
+                .new_exported_surface(&desc)
                 .expect("a dma-buf surface");
             let laid = made.memory.layout().to_vec();
             let exported = made.memory.export().expect("the surface's dma-buf");
@@ -1435,8 +1417,8 @@ fn a_picture_written_into_a_dma_buf_caches_surface_by_video_processing_is_the_cp
                 .expect("the CPU's copy");
             for n in 0..2 {
                 let len = row * sizes[n].1;
-                let back = (device.new_buffer_of_length(len, 0))
-                    .expect("no raise")
+                let back = device
+                    .new_buffer_of_length(len, 0)
                     .expect("a buffer to read the plane back into");
                 blit_and_wait(
                     BlitCmd::CopyTextureToBuffer {

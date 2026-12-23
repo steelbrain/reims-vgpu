@@ -280,9 +280,9 @@ mod tests {
             ..TextureDesc::default()
         };
         let texture = device.new_texture(&platform.texture_descriptor(&desc));
-        let texture = texture.expect("never a raise").expect("a texture");
+        let texture = texture.expect("a texture");
         let bytes = device.new_buffer_of_length(1024, 0);
-        let bytes = bytes.expect("never a raise").expect("a buffer");
+        let bytes = bytes.expect("a buffer");
         let tiled = Tiled::new(texture.rt(), &bytes, 0, 256);
         let takes = Takes::default();
         let before = taken();

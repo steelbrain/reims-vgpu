@@ -221,8 +221,8 @@ fn a_4_4_4_picture_written_by_the_gpu_is_the_cpus_split() {
             let luma_at = 32;
             let chroma_at = (luma_at + luma_pitch * height).next_multiple_of(64);
             let len = chroma_at + chroma_pitch * height;
-            let surface = (device.new_buffer_of_length(len, 0))
-                .expect("no raise")
+            let surface = device
+                .new_buffer_of_length(len, 0)
                 .expect("a Shared buffer for the surface");
             // SAFETY: the surface's `len` bytes, Shared, which nothing else writes before the
             // route's pass, and which the pass has finished writing when they are read.
@@ -326,7 +326,6 @@ fn a_4_4_4_picture_written_by_the_gpu_is_the_cpus_split() {
 fn stand_in_scratch(platform: &FakePlatform) -> Scratch<FakePlatform> {
     let buffer = (platform.device())
         .new_buffer_of_length(256 * 2, STORAGE_PRIVATE)
-        .expect("no raise")
         .expect("a buffer");
     let file = std::fs::File::open("/dev/null").expect("/dev/null");
     let life = MemoryLife::new();
@@ -425,8 +424,8 @@ fn offer_4_4_4(fails: &[bool]) -> Option<Vec<Offered>> {
             let luma_at = 32;
             let chroma_at = (luma_at + luma_pitch * height).next_multiple_of(64);
             let len = chroma_at + chroma_pitch * height;
-            let surface = (device.new_buffer_of_length(len, 0))
-                .expect("no raise")
+            let surface = device
+                .new_buffer_of_length(len, 0)
                 .expect("a Shared buffer for the surface");
             // SAFETY: the surface's `len` bytes, Shared, which no GPU work reaches yet.
             unsafe {

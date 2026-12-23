@@ -1781,7 +1781,7 @@ fn carry_out(
         }
         RGFX_CMD_SAMPLER_CREATE => of(sender.sampler_state(device, m)?.map(|a| a.status)),
         RGFX_CMD_ICB_CREATE => of(sender.icb_state(device, m)?.map(|a| a.status)),
-        RGFX_CMD_ARGUMENT_LAYOUT => of(Some(sender.argument_layout(device, m)?.1)),
+        RGFX_CMD_ARGUMENT_LAYOUT => of(Some(sender.argument_layout(device, m).1)),
         _ => unreachable!("{:#x} is none of ANSWERED", r#type),
     })
 }

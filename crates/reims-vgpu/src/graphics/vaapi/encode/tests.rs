@@ -830,9 +830,7 @@ fn a_frame_filled_by_the_gpu_encodes_as_the_uploaded_frame_byte_for_byte() {
                         let (luma, chroma) = picture(&s, n);
                         // The frame's bytes in a buffer: the device's own memory, or host pages.
                         let (buffer, at) = if n % 2 == 0 {
-                            let buffer = (device.new_buffer_of_length(len, 0))
-                                .expect("no raise")
-                                .expect("a buffer");
+                            let buffer = device.new_buffer_of_length(len, 0).expect("a buffer");
                             let at = buffer.contents();
                             (buffer, at)
                         } else {
@@ -844,13 +842,9 @@ fn a_frame_filled_by_the_gpu_encodes_as_the_uploaded_frame_byte_for_byte() {
                             let unmap: Box<dyn FnOnce() + Send> = Box::new(move || {
                                 let _ = keep.vm().deallocate(at, len);
                             });
-                            let buffer = (device.new_buffer_over_host_memory(
-                                bytes,
-                                0,
-                                Some(unmap),
-                            ))
-                            .expect("no raise")
-                            .expect("a buffer over the pages");
+                            let buffer = device
+                                .new_buffer_over_host_memory(bytes, 0, Some(unmap))
+                                .expect("a buffer over the pages");
                             (buffer, at)
                         };
                         for (plane, from, rows) in [
@@ -1171,9 +1165,7 @@ fn a_guest_encoders_frames_filled_by_the_gpu_code_as_read_by_the_cpu() {
                 for index in 0..6 {
                     let (layout, memory) = guest_surface(index);
                     let length = memory.bytes.len() as u64;
-                    let buffer = (device.new_buffer_of_length(length, 0))
-                        .expect("no raise")
-                        .expect("a buffer");
+                    let buffer = device.new_buffer_of_length(length, 0).expect("a buffer");
                     // SAFETY: the buffer's `length` host bytes, which no GPU work reaches yet.
                     unsafe {
                         std::ptr::copy_nonoverlapping(
@@ -1275,9 +1267,7 @@ fn a_frame_whose_fill_fails_fails_and_the_session_uploads_its_later_frames() {
         for index in 0..4 {
             let (layout, memory) = guest_surface(index);
             let length = memory.bytes.len() as u64;
-            let buffer = (device.new_buffer_of_length(length, 0))
-                .expect("no raise")
-                .expect("a buffer");
+            let buffer = device.new_buffer_of_length(length, 0).expect("a buffer");
             // SAFETY: the buffer's `length` host bytes, which no GPU work reaches yet.
             unsafe {
                 std::ptr::copy_nonoverlapping(
@@ -1433,9 +1423,7 @@ fn a_guest_422_frame_repacked_by_the_gpu_codes_a_main_422_10_stream_that_decodes
         for index in 0..6 {
             let (layout, memory) = guest_surface_422(index);
             let length = memory.bytes.len() as u64;
-            let buffer = (device.new_buffer_of_length(length, 0))
-                .expect("no raise")
-                .expect("a buffer");
+            let buffer = device.new_buffer_of_length(length, 0).expect("a buffer");
             // SAFETY: the buffer's `length` host bytes, which no GPU work reaches yet.
             unsafe {
                 std::ptr::copy_nonoverlapping(

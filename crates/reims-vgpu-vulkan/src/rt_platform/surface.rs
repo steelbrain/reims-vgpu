@@ -355,8 +355,7 @@ mod tests {
         device: &RtObj<RtDevice>,
         handle: SurfaceHandle,
     ) -> Option<RtObj<crate::rt_platform::RtBuffer>> {
-        let made = device.new_exportable_buffer_of_length(4096, 0x20, None, handle, false);
-        made.expect("never a raise")
+        device.new_exportable_buffer_of_length(4096, 0x20, None, handle, false)
     }
 
     /// Exported surfaces of a 1080p NV12 picture's planes and a 2160p P010 picture's on the GPU
@@ -434,8 +433,7 @@ mod tests {
                     SURFACE_REFUSED_CODE,
                 ]
                 .map(counted);
-                let made =
-                    (device.new_exported_surface(&desc)).expect("never a raise");
+                let made = device.new_exported_surface(&desc);
                 let Some(surface) = made else {
                     assert!(
                         !exported,
@@ -488,16 +486,8 @@ mod tests {
                 if memory.in_place() {
                     let luma_view = luma.new_texture_view_at_index(views[0], 0);
                     let chroma_view = chroma.new_texture_view_at_index(views[1], 0);
-                    assert!(
-                        luma_view.expect("never a raise").is_some(),
-                        "a luma view in {}",
-                        views[0]
-                    );
-                    assert!(
-                        chroma_view.expect("never a raise").is_some(),
-                        "a chroma view in {}",
-                        views[1]
-                    );
+                    assert!(luma_view.is_some(), "a luma view in {}", views[0]);
+                    assert!(chroma_view.is_some(), "a chroma view in {}", views[1]);
                 }
                 let in_place = memory.in_place();
                 drop(surface);

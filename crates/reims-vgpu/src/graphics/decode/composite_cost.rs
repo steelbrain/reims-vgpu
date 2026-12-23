@@ -345,7 +345,7 @@ impl<P: ApiPlatform> Bench<P> {
             usage: TARGET_USAGE,
             ..TextureDesc::default()
         });
-        let target = device.new_texture(&target).unwrap().unwrap();
+        let target = device.new_texture(&target).unwrap();
         let (vertex, fragment) = (
             fixture::<P>(&device, "render_vbuf"),
             fixture::<P>(&device, "render_ftex"),
@@ -368,18 +368,12 @@ impl<P: ApiPlatform> Bench<P> {
             ..TextureDesc::default()
         });
         for n in 0..TEXTURES {
-            let texture = device.new_texture(&sampled).unwrap().unwrap();
+            let texture = device.new_texture(&sampled).unwrap();
             let handle = ObjHandle::Texture(texture);
             decoder.insert(TEXTURE_ID + n, handle).unwrap();
         }
-        let sampler = device
-            .new_sampler_state(&SamplerDesc::default())
-            .unwrap()
-            .unwrap();
-        let constants = device
-            .new_buffer_of_length(4096, 0)
-            .unwrap()
-            .unwrap();
+        let sampler = device.new_sampler_state(&SamplerDesc::default()).unwrap();
+        let constants = device.new_buffer_of_length(4096, 0).unwrap();
         for (id, handle) in [
             (TARGET_ID, ObjHandle::Texture(target)),
             (PIPELINE_ID, ObjHandle::RenderPipeline(pipeline)),

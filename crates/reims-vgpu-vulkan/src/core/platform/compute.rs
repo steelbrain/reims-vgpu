@@ -3,10 +3,9 @@
 //! `ComputeCmd::selector` names each command's selector. `ComputePipeline`'s own selectors are in
 //! `platform/resource.rs`.
 //!
-//! Conventions (architecture 4.2): every method takes arguments or encodes, so every one returns
-//! `RaiseResult<T>`; an object argument is `Option<&P::X>` unless no caller passes nil. A C array
-//! passed with a count or a range is a slice whose length is that count or `range.length`; its
-//! elements are `Option` because they are filled from lookups that return nil.
+//! Conventions (architecture 4.2): an object argument is `Option<&P::X>` unless no caller passes
+//! nil. A C array passed with a count or a range is a slice whose length is that count or
+//! `range.length`; its elements are `Option` because they are filled from lookups that return nil.
 
 // One method per selector and one argument per keyword (D4).
 #![allow(clippy::too_many_arguments)]
@@ -14,7 +13,6 @@
 use super::blit::ResourceRef;
 use super::types::{MtlRegion, MtlSize, NsRange};
 use super::{Encoded, Handle, Platform};
-use crate::core::raise::RaiseResult;
 
 /// One `MTLComputeCommandEncoder` command.
 ///
@@ -245,10 +243,10 @@ pub const IMAGEBLOCK_UNSET: [u64; 2] = [1, 1];
 pub trait ComputeEncoder<P: Platform>: Handle {
     /// Sends one [`ComputeCmd`], and answers whether the platform recorded it ([`Encoded`], the
     /// blit and render encoders' answer).
-    fn encode(&self, cmd: ComputeCmd<'_, P>) -> RaiseResult<Encoded>;
+    fn encode(&self, cmd: ComputeCmd<'_, P>) -> Encoded;
     /// [`ComputeCmd::UpdateFence`] of `fence`, sent as [`Self::encode`] sends it, answering
     /// whether the platform recorded it, as a render or a blit encoder's command answers
     /// ([`Encoded`]): for a caller that adds the update for itself, whose work after relies on
     /// it.
-    fn update_fence(&self, fence: &P::Fence) -> RaiseResult<Encoded>;
+    fn update_fence(&self, fence: &P::Fence) -> Encoded;
 }

@@ -326,10 +326,10 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU");
         let counters = device.rt().counters();
-        let library = device.new_library(TGSTATIC).expect("never a raise");
+        let library = device.new_library(TGSTATIC);
         let library = library.expect("a metallib").expect("a library");
         let made = library.new_function("tg_static");
-        let kernel = made.expect("never a raise").expect("the kernel");
+        let kernel = made.expect("the kernel");
         let made = device.new_compute_pipeline_state_for_function(Some(&kernel));
         let state = made.expect("a compute state").expect("a compute state");
         let kept = counters.gauges();

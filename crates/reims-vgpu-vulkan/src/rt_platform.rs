@@ -94,7 +94,6 @@ use crate::core::platform::os::vm::HostVm;
 use crate::core::platform::types::MtlSize;
 use crate::core::platform::values::{RateMapDesc, TextureDesc};
 use crate::core::platform::{Handle, ObjId, Platform};
-use crate::core::raise::RaiseResult;
 use crate::core::sync::Mutex;
 use crate::os::{OsClock, OsThreads, OsVm};
 use crate::recorder::recorded;
@@ -514,17 +513,17 @@ impl Platform for RtPlatform {
     fn new_rate_map_layer(
         &self,
         sample_count: MtlSize,
-    ) -> RaiseResult<Option<Unmade<kinds::RateMapLayerDescriptor>>> {
+    ) -> Option<Unmade<kinds::RateMapLayerDescriptor>> {
         recorded!(
             (
                 "MTLRasterizationRateLayerDescriptor.initWithSampleCount:",
                 self,
                 sample_count
             ),
-            || -> RaiseResult<Option<Unmade<kinds::RateMapLayerDescriptor>>> {
+            || -> Option<Unmade<kinds::RateMapLayerDescriptor>> {
                 let _ = sample_count;
                 refuse(Unbuilt::RateMap, "initWithSampleCount:");
-                Ok(None)
+                None
             }
         )
     }
@@ -673,10 +672,7 @@ mod tests {
             height: 2,
             depth: 0,
         };
-        assert!(matches!(
-            platform.new_rate_map_layer(size),
-            Ok(None)
-        ));
+        assert!(platform.new_rate_map_layer(size).is_none());
         let descriptor = platform.rate_map_descriptor(&RateMapDesc::default());
         assert_eq!(RateMapDescriptor::<RtPlatform>::layer_count(&descriptor), 0);
         assert!(counted(code) >= before + 3, "{code}");
@@ -695,18 +691,13 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         let ended = Arc::new(AtomicU32::new(0));
         for _ in 0..8 {
-            let buffer = (queue
-                .command_buffer()
-                .expect("never a raise"))
-            .expect("a command buffer");
+            let buffer = (queue.command_buffer()).expect("a command buffer");
             let ended = Arc::clone(&ended);
             let handler = Box::new(move |_: crate::core::platform::command::CompletedInfo| {
                 ended.fetch_add(1, Ordering::SeqCst);
             });
-            assert_eq!(
-                buffer.add_completed_handler(handler),
-                Ok(())
-            );
+
+            buffer.add_completed_handler(handler);
             assert_eq!(buffer.commit(), Ok(()));
         }
         (queue, ended)
@@ -816,10 +807,10 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU");
         let counters = device.rt().counters();
         let before = counters.gauges();
-        let library = device.new_library(TGSTATIC).expect("never a raise");
+        let library = device.new_library(TGSTATIC);
         let library = library.expect("a metallib").expect("a library");
         let made = library.new_function("tg_static");
-        let kernel = made.expect("never a raise").expect("the kernel");
+        let kernel = made.expect("the kernel");
         let made = device.new_compute_pipeline_state_for_function(Some(&kernel));
         let state = made.expect("a compute state").expect("a compute state");
         let kept = counters.gauges();
@@ -913,7 +904,7 @@ mod tests {
             say(&format!("gate closed {}", crate::exit_gate::closed()));
             let code = RtRefusal::Quiesced.code();
             let before = counted(code);
-            let refused = matches!(queue.command_buffer(), Ok(None));
+            let refused = queue.command_buffer().is_none();
             say(&format!(
                 "a command buffer after it refused {refused}, counted {}",
                 counted(code).saturating_sub(before)
@@ -1164,8 +1155,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(300));
             drop(held);
         });
-        assert_eq!(event.notify_listener(&listener, 1, notification), Ok(()));
-        assert_eq!(event.set_signaled_value(1), Ok(()));
+        event.notify_listener(&listener, 1, notification);
+        event.set_signaled_value(1);
         (runs.recv_timeout(Duration::from_secs(10))).expect("the notification runs");
         drop((event, listener, device));
         drop(platform);

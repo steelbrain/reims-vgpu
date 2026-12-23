@@ -85,7 +85,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let length = pipeline.visible_function_table_length(function_count);
                 let (own_block, table) =
                     self.in_a_block(obj_id, MemoryClass::Shared, length, || {
-                        pipeline.new_visible_function_table(function_count)
+                        Ok(pipeline.new_visible_function_table(function_count))
                     });
                 let table = table?.ok_or(RGFX_STATUS_REFUSED)?;
                 let made = RgfxFunctionPointerState {
@@ -123,7 +123,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             };
             let function = function.ok_or(RGFX_STATUS_REFUSED)?;
             let handle = pipeline
-                .function_handle(&function)?
+                .function_handle(&function)
                 .ok_or(RGFX_STATUS_NOT_FOUND)?;
             self.record_create(message);
             self.store(obj_id, super::Entry::of(ObjHandle::FunctionHandle(handle)));
@@ -173,7 +173,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 _ => return Ok(Err(DecodeError::BadReference)),
             }
         }
-        table.set_functions(&handles, NsRange::new(m.first, m.count))?;
+        table.set_functions(&handles, NsRange::new(m.first, m.count));
         Ok(Ok(()))
     }
 }

@@ -190,7 +190,7 @@ pub trait ApiPlatform: Platform {
     /// default. `None` where the platform refuses it.
     fn own_texture(&self, device: &Self::Device, desc: &TextureDesc) -> Option<Self::Texture> {
         let descriptor = self.texture_descriptor(desc);
-        crate::entry::no_catch(device.new_texture(&descriptor))
+        device.new_texture(&descriptor)
     }
 
     /// A shape's image of `desc` on `device` (`graphics::decode::surface_shapes`): the texture that

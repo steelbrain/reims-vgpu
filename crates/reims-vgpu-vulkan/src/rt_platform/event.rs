@@ -13,7 +13,6 @@ use metal2vulkan_runtime as rt;
 
 use crate::core::platform::Platform;
 use crate::core::platform::event::{Notification, SharedEvent};
-use crate::core::raise::RaiseResult;
 use crate::core::rt::enter_ours;
 use crate::recorder::recorded;
 
@@ -22,14 +21,10 @@ use super::{RtObj, RtPlatform};
 
 impl SharedEvent<RtPlatform> for RtObj<rt::SharedEvent> {
     /// rt's: raises the host's value; a value not above it changes nothing.
-    fn set_signaled_value(&self, signaled_value: u64) -> RaiseResult<()> {
-        recorded!(
-            ("setSignaledValue:", self, signaled_value),
-            || -> RaiseResult<()> {
-                rt::SharedEvent::set_signaled_value(self, signaled_value);
-                Ok(())
-            }
-        )
+    fn set_signaled_value(&self, signaled_value: u64) {
+        recorded!(("setSignaledValue:", self, signaled_value), || {
+            rt::SharedEvent::set_signaled_value(self, signaled_value);
+        })
     }
 
     /// rt's value. In a process that records, it is answered once the recorder compared what the
@@ -83,7 +78,7 @@ impl SharedEvent<RtPlatform> for RtObj<rt::SharedEvent> {
         listener: &<RtPlatform as Platform>::SharedEventListener,
         value: u64,
         block: Notification,
-    ) -> RaiseResult<()> {
+    ) {
         let _ = listener;
         #[cfg(test)]
         let slot = crate::core::testkit::capture::current_slot();
@@ -106,7 +101,6 @@ impl SharedEvent<RtPlatform> for RtObj<rt::SharedEvent> {
         if let Err(error) = rt::SharedEvent::notify_listener(self, value, notification) {
             rt_refused("notifyListener:atValue:block:", &error);
         }
-        Ok(())
     }
 }
 
@@ -131,8 +125,8 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let event = device.new_shared_event().expect("a shared event");
         assert_eq!(event.signaled_value(), 0);
-        assert_eq!(event.set_signaled_value(3), Ok(()));
-        assert_eq!(event.set_signaled_value(2), Ok(()));
+        event.set_signaled_value(3);
+        event.set_signaled_value(2);
         assert_eq!(event.signaled_value(), 3);
         assert!(event.wait_until_signaled_value(3, 0));
         assert!(!event.wait_until_signaled_value(4, 10));
@@ -145,15 +139,13 @@ mod tests {
                 let _ = tell.send(thread::current().id());
             })
         };
-        assert_eq!(
-            event.notify_listener(&listener, 5, notify(tell.clone())),
-            Ok(())
-        );
+
+        event.notify_listener(&listener, 5, notify(tell.clone()));
         assert!(told.recv_timeout(Duration::from_millis(50)).is_err());
-        assert_eq!(event.set_signaled_value(5), Ok(()));
+        event.set_signaled_value(5);
         let ran = told.recv_timeout(Duration::from_secs(10));
         assert_ne!(ran.expect("the notification ran"), asker);
-        assert_eq!(event.notify_listener(&listener, 4, notify(tell)), Ok(()));
+        event.notify_listener(&listener, 4, notify(tell));
         let ran = told.recv_timeout(Duration::from_secs(10));
         assert_ne!(ran.expect("the notification of a value reached ran"), asker);
 
@@ -165,7 +157,7 @@ mod tests {
         let wait = move || {
             let _ = tell.send(again.wait_until_signaled_value(100, 1000));
         };
-        assert_eq!(event.notify_listener(&listener, 5, Box::new(wait)), Ok(()));
+        event.notify_listener(&listener, 5, Box::new(wait));
         let waited = told.recv_timeout(Duration::from_secs(10));
         assert_eq!(waited, Ok(false));
         assert_eq!(counted(ours), before.1 + 1);
@@ -186,8 +178,8 @@ mod tests {
         let block: Notification = Box::new(move || {
             let _ = tell.send(crate::os::own_slice());
         });
-        assert_eq!(event.notify_listener(&listener, 1, block), Ok(()));
-        assert_eq!(event.set_signaled_value(1), Ok(()));
+        event.notify_listener(&listener, 1, block);
+        event.set_signaled_value(1);
         let ran = told.recv_timeout(Duration::from_secs(10));
         assert_eq!(ran, Ok(crate::os::WAKE_SLICE_NS));
     }

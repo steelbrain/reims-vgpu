@@ -613,7 +613,7 @@ fn new_sampler<P: Platform>(
         lod_bias: ext.map(|e| f32::from_bits(e.lod_bias_bits)),
         resource_index: None,
     };
-    Ok(match device.new_sampler_state(&desc)? {
+    Ok(match device.new_sampler_state(&desc) {
         Some(sampler) => Ok((m.obj_id, sampler)),
         None => Err(DecodeError::Refused),
     })
@@ -4090,7 +4090,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                 .ok_or("missing context for shared event")?;
             let ok = ctx
                 .with_live(id, |entry| match &entry.handle {
-                    ObjHandle::SharedEvent(se) => se.set_signaled_value(val).is_ok(),
+                    ObjHandle::SharedEvent(se) => {
+                        se.set_signaled_value(val);
+                        true
+                    }
                     _ => false,
                 })
                 .unwrap_or(false);
@@ -4740,7 +4743,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         let read = state.for_each_live_within(within, |id, entry| match &entry.handle {
             ObjHandle::SharedEvent(_) if held_on.contains(&id) => {}
             ObjHandle::SharedEvent(event) => {
-                if let Err(raise) = refusing(|| event.set_signaled_value(u64::MAX)) {
+                if let Err(raise) = refusing(|| {
+                    event.set_signaled_value(u64::MAX);
+                    Ok(())
+                }) {
                     log::warn!(
                         target: "reims_vgpu::graphics", kind:% = raise;
                         "context {context}'s shared event {id:#x} was not set past every value at \
@@ -4761,23 +4767,19 @@ impl<P: Platform> GraphicsDecoder<P> {
         let signalled = refusing(|| {
             let queue = (self.shared.release_queue).get_or_init(|| device.new_command_queue());
             let Some(cb) = (match queue {
-                Some(queue) => queue.command_buffer()?,
+                Some(queue) => queue.command_buffer(),
                 None => None,
             }) else {
                 return Ok(false);
             };
-            let mut encoded = Ok(());
             read = state.for_each_live_within(within, |_, entry| {
-                if let ObjHandle::Event(event) = &entry.handle
-                    && encoded.is_ok()
-                {
-                    encoded = cb.encode_signal(Some(EventRef::Event(event)), u64::MAX);
+                if let ObjHandle::Event(event) = &entry.handle {
+                    cb.encode_signal(Some(EventRef::Event(event)), u64::MAX);
                 }
             });
             if !read {
                 return Ok(true);
             }
-            encoded?;
             // Its signals are made where the platform refuses it too.
             if let Some(raise) = cb.commit_or_end() {
                 log::warn!(
@@ -5147,7 +5149,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                 // buffer may still wait on it: set past every value, as its close would have
                 // ([`shares`]).
                 if let Some(event) = self.shared.shares.forget(m.obj_id)
-                    && let Err(raise) = refusing(|| event.set_signaled_value(u64::MAX))
+                    && let Err(raise) = refusing(|| {
+                        event.set_signaled_value(u64::MAX);
+                        Ok(())
+                    })
                 {
                     log::warn!(
                         target: "reims_vgpu::graphics", kind:% = raise;
@@ -5172,14 +5177,14 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             RGFX_CMD_EVENT_CREATE => {
                 let m = message_of::<RgfxObjectCreate>(message)?;
-                match device.new_event()? {
+                match device.new_event() {
                     Some(event) => self.insert(m.obj_id, ObjHandle::Event(event)),
                     None => Err(DecodeError::Refused.into()),
                 }
             }
             RGFX_CMD_FENCE_CREATE => {
                 let m = message_of::<RgfxObjectCreate>(message)?;
-                match device.new_fence()? {
+                match device.new_fence() {
                     Some(fence) => self.insert(m.obj_id, ObjHandle::Fence(fence)),
                     None => Err(DecodeError::Refused.into()),
                 }
@@ -5189,7 +5194,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 // A new shared event's value is 0: one made at another starts there.
                 let event = device.new_shared_event().ok_or(DecodeError::Refused)?;
                 if m.initial_value != 0 {
-                    event.set_signaled_value(m.initial_value)?;
+                    event.set_signaled_value(m.initial_value);
                 }
                 self.insert(m.obj_id, ObjHandle::SharedEvent(event))
             }
@@ -5207,7 +5212,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     }
                     _ => return Err(DecodeError::BadReference.into()),
                 };
-                event.set_signaled_value(m.value)?;
+                event.set_signaled_value(m.value);
                 // The other processes that hold it learn of the value as the host carries the set
                 // out ([`shares`]).
                 self.shared.shares.set(m.obj_id, m.value);
@@ -5276,7 +5281,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     front: Some(stencil(&m.front)),
                     back: Some(stencil(&m.back)),
                 };
-                match device.new_depth_stencil_state(&desc)? {
+                match device.new_depth_stencil_state(&desc) {
                     Some(state) => self.insert(m.obj_id, ObjHandle::DepthStencil(state)),
                     None => Err(DecodeError::Refused.into()),
                 }
@@ -5298,7 +5303,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     zero_from: None,
                 };
                 let kind = unkept::Kind::of_buffer(m.options.into());
-                match kind.making(|| device.new_buffer_or_cause(desc))? {
+                match kind.making(|| device.new_buffer_or_cause(desc)) {
                     Ok(buffer) => {
                         let live = self.made_as(kind, pin, buffer.gpu_address());
                         self.store(m.obj_id, Entry::of(ObjHandle::Buffer(buffer)).counted(live));
@@ -5388,7 +5393,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     ..heap_desc(m.size_bytes, m.heap_type, m.options, pin)
                 };
                 let kind = unkept::Kind::of_heap(m.options.into());
-                let made = kind.making(|| device.new_heap(&desc))?;
+                let made = kind.making(|| device.new_heap(&desc));
                 self.heap_made(m.obj_id, &desc, kind, made, None, None)
             }
             RGFX_CMD_HEAP_OVER_HOST_MEMORY => {
@@ -5465,7 +5470,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     };
                     // A heap's refusal of a texture's place is Metal's, of no memory: the heap's
                     // memory is made.
-                    let made = heap.new_texture(&descriptor, m.heap_offset)?;
+                    let made = heap.new_texture(&descriptor, m.heap_offset);
                     if made.is_some() {
                         self.log_placed_texture(device, &m, &descriptor);
                     }
@@ -5473,7 +5478,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 } else {
                     // Device-placed at the guest-picked GPU address, which the platform takes
                     // no pin of: the guest answers it.
-                    let made = device.new_texture_or_cause(&descriptor)?;
+                    let made = device.new_texture_or_cause(&descriptor);
                     if made.is_ok() {
                         self.count_texture_pick(m.gpu_address);
                     }
@@ -5492,7 +5497,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     let Some(ObjHandle::Heap(heap)) = self.named(m.heap_obj_id) else {
                         return Err(DecodeError::BadReference.into());
                     };
-                    heap.new_buffer_of_length(m.length, m.options.into(), m.offset)?
+                    heap.new_buffer_of_length(m.length, m.options.into(), m.offset)
                 };
                 let buffer = made.ok_or(DecodeError::Refused)?;
                 // In a heap over the guest's memory, its contents are the heap's bytes at its
@@ -5577,12 +5582,12 @@ impl<P: Platform> GraphicsDecoder<P> {
                     // record (a guest that did not take `TEXTURE_CREATOR`), one of more than one
                     // level, which the tiled creator alone makes. Any other by the public form.
                     let made = match tiled {
-                        true => buffer.new_tiled_texture(&descriptor, m.offset, m.bytes_per_row)?,
+                        true => buffer.new_tiled_texture(&descriptor, m.offset, m.bytes_per_row),
                         false => buffer.new_texture(
                             &descriptor,
                             m.offset,
                             m.bytes_per_row,
-                        )?,
+                        ),
                     };
                     if made.is_none() {
                         log_refused_texture(&TextureOverBuffer {
@@ -5668,7 +5673,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                         let made = buffer.new_texture_over_surface_plane(
                             &descriptor,
                             plane,
-                        )?;
+                        );
                         if made.is_none() {
                             log_refused_texture(&TextureOverBuffer {
                                 obj_id: m.obj_id,
@@ -5928,7 +5933,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let made = kind.making(|| {
             let deallocator: NoCopyDeallocator = Box::new(move || drop(keep));
             device.new_heap_over_host_memory(bytes, &desc, Some(deallocator))
-        })?;
+        });
         self.heap_made(m.obj_id, &desc, kind, made, Some(span), ram)
     }
 
@@ -7562,7 +7567,7 @@ fn stage_function<P: Platform>(
     name: &str,
     constants: &[FunctionConstant],
 ) -> RaiseResult<Option<P::Function>> {
-    library.new_function_with_constants(name, constants)
+    Ok(library.new_function_with_constants(name, constants))
 }
 
 /// The function `name` of `library`, specialised by `constants` when there are any.
@@ -7572,9 +7577,9 @@ fn specialised<P: Platform>(
     constants: &[FunctionConstant],
 ) -> RaiseResult<Option<P::Function>> {
     if constants.is_empty() {
-        library.new_function(name)
+        Ok(library.new_function(name))
     } else {
-        library.new_function_with_constants(name, constants)
+        Ok(library.new_function_with_constants(name, constants))
     }
 }
 
@@ -7599,7 +7604,7 @@ fn linked_functions<P: Platform>(
                 &r.constants,
                 r.options,
                 r.specialized_name.as_deref(),
-            )?
+            )
         };
         let Some(function) = function else {
             return Ok(Err(format!(
@@ -9727,8 +9732,8 @@ mod tests {
         let region = Arc::new(reims_vgpu_graphics::region::Region::new(0x10000).unwrap());
         let mut dec = GraphicsDecoder::<FakePlatform>::new(Arc::clone(&p), region);
         dec.set_context(Some(1));
-        let fence = || ObjHandle::Fence(device.new_fence().unwrap().unwrap());
-        let event = || ObjHandle::Event(device.new_event().unwrap().unwrap());
+        let fence = || ObjHandle::Fence(device.new_fence().unwrap());
+        let event = || ObjHandle::Event(device.new_event().unwrap());
         let is_fence = |h: Option<&ObjHandle<FakePlatform>>| matches!(h, Some(ObjHandle::Fence(_)));
         let is_event = |h: Option<&ObjHandle<FakePlatform>>| matches!(h, Some(ObjHandle::Event(_)));
         let a = (1 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 5;
@@ -12698,7 +12703,7 @@ lacks {part}"
             let buffer = |len| {
                 device
                     .new_buffer_of_length(len, 0)
-                    .unwrap()
+                    
                     .unwrap()
             };
             let (output, inputs) = (buffer(4), buffer(12));
@@ -12711,10 +12716,10 @@ lacks {part}"
                 )
             };
             let queue = device.new_command_queue().unwrap();
-            let cb = queue.command_buffer().unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap();
             let enc = cb
                 .compute_encoder_for_pass(&ComputePassDesc::default())
-                .unwrap()
+                
                 .unwrap();
             let one = MtlSize::new(1, 1, 1);
             for cmd in [
@@ -12735,10 +12740,10 @@ lacks {part}"
                 },
                 ComputeCmd::EndEncoding,
             ] {
-                assert!(enc.encode(cmd).unwrap().recorded());
+                assert!(enc.encode(cmd).recorded());
             }
             cb.commit().unwrap();
-            cb.wait_until_completed().unwrap();
+            cb.wait_until_completed();
             // SAFETY: the GPU wrote the buffer's 4 bytes, and is done.
             made.push(Some(unsafe { output.contents().as_ptr::<f32>().read() }));
         }
@@ -12981,13 +12986,13 @@ lacks {part}"
             assert_eq!(status, Some((true, RGFX_PIPELINE_OK)), "create {n}");
             let output = device
                 .new_buffer_of_length(4, 0)
-                .unwrap()
+                
                 .unwrap();
             let queue = device.new_command_queue().unwrap();
-            let cb = queue.command_buffer().unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap();
             let enc = cb
                 .compute_encoder_for_pass(&ComputePassDesc::default())
-                .unwrap()
+                
                 .unwrap();
             let one = MtlSize::new(1, 1, 1);
             for cmd in [
@@ -13008,10 +13013,10 @@ lacks {part}"
                 },
                 ComputeCmd::EndEncoding,
             ] {
-                assert!(enc.encode(cmd).unwrap().recorded());
+                assert!(enc.encode(cmd).recorded());
             }
             cb.commit().unwrap();
-            cb.wait_until_completed().unwrap();
+            cb.wait_until_completed();
             // SAFETY: the GPU wrote the buffer's 4 bytes, and is done.
             made.push(Some(unsafe { output.contents().as_ptr::<i32>().read() }));
         }
@@ -13081,8 +13086,8 @@ lacks {part}"
         use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder as _};
         use reims_vgpu_vulkan::core::platform::types::{MtlSize, NsRange};
         let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
-        let library = device.new_library(PROBE_LIBRARY).unwrap().unwrap().unwrap();
-        let f = library.new_function(kernel).unwrap().unwrap();
+        let library = device.new_library(PROBE_LIBRARY).unwrap().unwrap();
+        let f = library.new_function(kernel).unwrap();
         let state = device
             .new_compute_pipeline_state_for_function(Some(&f))
             .unwrap()
@@ -13090,7 +13095,7 @@ lacks {part}"
         let shared = |length: u64| {
             device
                 .new_buffer_of_length(length, 0)
-                .unwrap()
+                
                 .unwrap()
         };
         let length = grid.0 * grid.1 * 16;
@@ -13108,8 +13113,8 @@ lacks {part}"
             b
         });
         let queue = device.new_command_queue().unwrap();
-        let cb = queue.command_buffer().unwrap().unwrap();
-        let e = cb.compute_encoder().unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap();
+        let e = cb.compute_encoder().unwrap();
         let buffers = [Some(&out), probe.as_ref()];
         let bound = if probe.is_some() { 2 } else { 1 };
         let samplers = [sampler];
@@ -13139,10 +13144,10 @@ lacks {part}"
         });
         cmds.push(ComputeCmd::EndEncoding);
         for cmd in cmds {
-            assert!(e.encode(cmd).unwrap().recorded());
+            assert!(e.encode(cmd).recorded());
         }
         cb.commit().unwrap();
-        cb.wait_until_completed().unwrap();
+        cb.wait_until_completed();
         assert!(cb.error().is_none(), "{:?}", cb.error());
         // SAFETY: a Shared buffer's bytes, read after the command buffer completed.
         let bytes =
@@ -13397,7 +13402,7 @@ lacks {part}"
             normalized_coordinates: Some(true),
             ..SamplerDesc::default()
         };
-        device.new_sampler_state(&desc).unwrap().unwrap()
+        device.new_sampler_state(&desc).unwrap()
     }
 
     /// What a texture of 505 over the bundle's copy of an 'x420' surface of BT.2020
@@ -13764,7 +13769,7 @@ lacks {part}"
         let length = (bytes.len() as u64).next_multiple_of(0x4000);
         let buffer = device
             .new_buffer_of_length(length, 0)
-            .unwrap()
+            
             .unwrap();
         // SAFETY: a Shared buffer of at least `bytes.len()` bytes, which no command uses yet.
         unsafe {
@@ -14044,7 +14049,7 @@ lacks {part}"
                 usage: u64::from(target),
                 ..TextureDesc::default()
             });
-            let texture = device.new_texture(&desc).unwrap().unwrap();
+            let texture = device.new_texture(&desc).unwrap();
             insert(
                 &mut dec,
                 object_of(compositor, n),
@@ -14285,22 +14290,22 @@ lacks {part}"
             || unsafe { std::slice::from_raw_parts(contents, length as usize) }.to_vec();
         let queue = device.new_command_queue().unwrap();
         let run = |cmds: Vec<BlitCmd<'_, P>>| {
-            let cb = queue.command_buffer().unwrap().unwrap();
-            let e = cb.blit_encoder().unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap();
+            let e = cb.blit_encoder().unwrap();
             for cmd in cmds {
-                e.encode(cmd).unwrap().go_on();
+                e.encode(cmd).go_on();
             }
             e.encode(BlitCmd::EndEncoding)
-                .unwrap()
+                
                 .go_on();
             cb.commit().unwrap();
-            cb.wait_until_completed().unwrap();
+            cb.wait_until_completed();
             assert!(cb.error().is_none(), "{:?}", cb.error());
         };
         let shared = |bytes: &[u8]| {
             let b = device
                 .new_buffer_of_length(bytes.len() as u64, 0)
-                .unwrap()
+                
                 .unwrap();
             // SAFETY: a Shared buffer of `bytes.len()` bytes, which no command uses yet.
             unsafe {
@@ -14628,10 +14633,10 @@ lacks {part}"
             let s = (TILED_SIZE >> level).max(1);
             let out = device
                 .new_buffer_of_length(s * s * 4, 0)
-                .unwrap()
+                
                 .unwrap();
-            let cb = queue.command_buffer().unwrap().unwrap();
-            let e = cb.blit_encoder().unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap();
+            let e = cb.blit_encoder().unwrap();
             let copy = BlitCmd::CopyTextureToBuffer {
                 source_texture: Some(t),
                 source_slice: 0,
@@ -14644,12 +14649,12 @@ lacks {part}"
                 destination_bytes_per_image: s * s * 4,
                 options: None,
             };
-            e.encode(copy).unwrap().go_on();
+            e.encode(copy).go_on();
             e.encode(BlitCmd::EndEncoding)
-                .unwrap()
+                
                 .go_on();
             cb.commit().unwrap();
-            cb.wait_until_completed().unwrap();
+            cb.wait_until_completed();
             assert!(cb.error().is_none(), "{:?}", cb.error());
             // SAFETY: a Shared buffer's bytes, read after the blit completed.
             unsafe {
@@ -14871,7 +14876,7 @@ lacks {part}"
             .collect();
         let source = device
             .new_buffer_of_length(colour.len() as u64, 0)
-            .unwrap()
+            
             .unwrap();
         // SAFETY: a Shared buffer of `colour.len()` bytes, which no command uses yet.
         unsafe {
@@ -14881,8 +14886,8 @@ lacks {part}"
                 colour.len(),
             )
         };
-        let cb = queue.command_buffer().unwrap().unwrap();
-        let e = cb.blit_encoder().unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap();
+        let e = cb.blit_encoder().unwrap();
         let write = BlitCmd::CopyBufferToTexture {
             source_buffer: Some(&source),
             source_offset: 0,
@@ -14895,12 +14900,12 @@ lacks {part}"
             destination_origin: MtlOrigin::new(0, 0, 0),
             options: None,
         };
-        e.encode(write).unwrap().go_on();
+        e.encode(write).go_on();
         e.encode(BlitCmd::EndEncoding)
-            .unwrap()
+            
             .go_on();
         cb.commit().unwrap();
-        cb.wait_until_completed().unwrap();
+        cb.wait_until_completed();
         assert!(cb.error().is_none(), "{:?}", cb.error());
         let [read] = tiled_read(&dec, &device, &queue, [0]);
         for (i, texel) in read.chunks(4).enumerate() {
@@ -14955,8 +14960,8 @@ lacks {part}"
             origin: MtlOrigin::new(ox, oy, 0),
             size: MtlSize::new(w, h, 1),
         };
-        (t.replace_region(region, 0, 0, HostRange::of_slice(&texels), w * 4, 0))
-            .unwrap()
+        t.replace_region(region, 0, 0, HostRange::of_slice(&texels), w * 4, 0)
+            
             .go_on();
         let buffer = tiled_buffer_bytes(&dec);
         let replaced = tiled_read_two(&dec, &device, &queue);
@@ -15143,11 +15148,11 @@ lacks {part}"
         };
         let out = (device
             .new_buffer_of_length(0x4000, 0)
-            .unwrap())
+            )
         .unwrap();
         let queue = device.new_command_queue().unwrap();
-        let cb = queue.command_buffer().unwrap().unwrap();
-        let e = cb.blit_encoder().unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap();
+        let e = cb.blit_encoder().unwrap();
         for &level in levels {
             let side = (TILED_SIZE >> level).max(1);
             let copy = BlitCmd::CopyTextureToBuffer {
@@ -15162,13 +15167,13 @@ lacks {part}"
                 destination_bytes_per_image: side * side * 4,
                 options: None,
             };
-            e.encode(copy).unwrap().go_on();
+            e.encode(copy).go_on();
         }
         e.encode(BlitCmd::EndEncoding)
-            .unwrap()
+            
             .go_on();
         cb.commit().unwrap();
-        cb.wait_until_completed().unwrap();
+        cb.wait_until_completed();
         assert!(cb.error().is_none(), "{:?}", cb.error());
     }
 
@@ -15456,17 +15461,17 @@ lacks {part}"
                     length: 1,
                 };
                 (t.new_texture_subview_at_index(80, 2, levels, slices, 0)
-                    .unwrap())
+                    )
                 .expect("no view")
             })
             .collect();
         let out = (device
             .new_buffer_of_length(0x4000, 0)
-            .unwrap())
+            )
         .unwrap();
         let queue = device.new_command_queue().unwrap();
-        let cb = queue.command_buffer().unwrap().unwrap();
-        let e = cb.blit_encoder().unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap();
+        let e = cb.blit_encoder().unwrap();
         for (view, &(first, level)) in views.iter().zip(copies) {
             let side = (TILED_SIZE >> (first + level)).max(1);
             let copy = BlitCmd::CopyTextureToBuffer {
@@ -15481,13 +15486,13 @@ lacks {part}"
                 destination_bytes_per_image: side * side * 4,
                 options: None,
             };
-            e.encode(copy).unwrap().go_on();
+            e.encode(copy).go_on();
         }
         e.encode(BlitCmd::EndEncoding)
-            .unwrap()
+            
             .go_on();
         cb.commit().unwrap();
-        cb.wait_until_completed().unwrap();
+        cb.wait_until_completed();
         assert!(cb.error().is_none(), "{:?}", cb.error());
     }
 
@@ -15790,7 +15795,7 @@ lacks {part}"
             Arc::clone(&p),
             Arc::new(reims_vgpu_graphics::region::Region::new(0x10000).unwrap()),
         );
-        let buffer = || (device.new_buffer_of_length(0x100, 0)).unwrap();
+        let buffer = || device.new_buffer_of_length(0x100, 0);
         let (cache, placed) = (buffer().unwrap(), buffer().unwrap());
         let (cache_at, placed_at) = (cache.gpu_address(), placed.gpu_address());
         dec.store(1, Entry::of(ObjHandle::Buffer(cache)).over_cache(true));

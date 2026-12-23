@@ -244,24 +244,19 @@ mod tests {
     fn worked(platform: &RtPlatform) -> RtObj<RtDevice> {
         const LEN: u64 = 1 << 20;
         let device = platform.metal_device(None).expect("the rt device");
-        let buffer = device
-            .new_buffer_of_length(LEN, 0)
-            .unwrap()
-            .unwrap();
+        let buffer = device.new_buffer_of_length(LEN, 0).unwrap();
         let queue = device.new_command_queue().unwrap();
-        let cb = queue.command_buffer().unwrap().unwrap();
-        let blit = cb.blit_encoder().unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap();
+        let blit = cb.blit_encoder().unwrap();
         let fill = BlitCmd::FillBuffer {
             buffer: &buffer,
             range: NsRange::new(0, LEN),
             value: 0x5a,
         };
-        blit.encode(fill).unwrap().go_on();
-        blit.encode(BlitCmd::EndEncoding)
-            .unwrap()
-            .go_on();
+        blit.encode(fill).go_on();
+        blit.encode(BlitCmd::EndEncoding).go_on();
         cb.commit().unwrap();
-        cb.wait_until_completed().unwrap();
+        cb.wait_until_completed();
         assert!(COUNTERS.set(device.rt().counters()).is_ok());
         // SAFETY: a handler that takes nothing and returns, as `atexit` asks.
         assert_eq!(unsafe { libc::atexit(at_exit) }, 0);

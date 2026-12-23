@@ -121,7 +121,6 @@ use crate::core::platform::texture_contents::{Contents, ContentsInfo};
 use crate::core::platform::types::{MtlRegion, NsRange, Swizzle};
 use crate::core::platform::values::{NilCause, TextureDesc};
 use crate::core::platform::{Encoded, Handle as _};
-use crate::core::raise::RaiseResult;
 use crate::core::sync::Mutex;
 use crate::recorder::recorded;
 use crate::{counted, first_time};
@@ -1588,9 +1587,8 @@ impl GpuResource<RtPlatform> for RtObj<RtTexture> {
     }
 
     /// Labels are diagnostics: none is kept.
-    fn set_label(&self, label: &str) -> RaiseResult<()> {
+    fn set_label(&self, label: &str) {
         let _ = label;
-        Ok(())
     }
 
     /// Bits 4 to 7 of its resource options.
@@ -1682,12 +1680,12 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         u64::from(self.rt().descriptor().mipmap_level_count)
     }
 
-    fn new_texture_view(&self, pixel_format: u64) -> RaiseResult<Option<RtObj<RtTexture>>> {
+    fn new_texture_view(&self, pixel_format: u64) -> Option<RtObj<RtTexture>> {
         recorded!(
             ("newTextureViewWithPixelFormat:", self, pixel_format),
-            || -> RaiseResult<Option<RtObj<RtTexture>>> {
+            || -> Option<RtObj<RtTexture>> {
                 let sel = "newTextureViewWithPixelFormat:";
-                Ok(self.view(sel, pixel_format, None, None, None, None, 0))
+                self.view(sel, pixel_format, None, None, None, None, 0)
             }
         )
     }
@@ -1696,7 +1694,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         &self,
         pixel_format: u64,
         resource_index: u64,
-    ) -> RaiseResult<Option<RtObj<RtTexture>>> {
+    ) -> Option<RtObj<RtTexture>> {
         recorded!(
             (
                 "newTextureViewWithPixelFormat:resourceIndex:",
@@ -1704,9 +1702,9 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
                 pixel_format,
                 resource_index
             ),
-            || -> RaiseResult<Option<RtObj<RtTexture>>> {
+            || -> Option<RtObj<RtTexture>> {
                 let sel = "newTextureViewWithPixelFormat:resourceIndex:";
-                Ok(self.view(sel, pixel_format, None, None, None, None, resource_index))
+                self.view(sel, pixel_format, None, None, None, None, resource_index)
             }
         )
     }
@@ -1719,7 +1717,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         slices: NsRange,
         swizzle: Swizzle,
         resource_index: u64,
-    ) -> RaiseResult<Option<RtObj<RtTexture>>> {
+    ) -> Option<RtObj<RtTexture>> {
         recorded!(
             (
                 "newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:resourceIndex:",
@@ -1731,11 +1729,11 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
                 swizzle,
                 resource_index
             ),
-            || -> RaiseResult<Option<RtObj<RtTexture>>> {
+            || -> Option<RtObj<RtTexture>> {
                 let sel = "newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:resourceIndex:";
                 let (levels, slices) = (Some(levels), Some(slices));
                 let (texture_type, swizzle) = (Some(texture_type), Some(swizzle));
-                Ok(self.view(
+                self.view(
                     sel,
                     pixel_format,
                     texture_type,
@@ -1743,7 +1741,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
                     slices,
                     swizzle,
                     resource_index,
-                ))
+                )
             }
         )
     }
@@ -1755,7 +1753,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         levels: NsRange,
         slices: NsRange,
         resource_index: u64,
-    ) -> RaiseResult<Option<RtObj<RtTexture>>> {
+    ) -> Option<RtObj<RtTexture>> {
         recorded!(
             (
                 "newTextureViewWithPixelFormat:textureType:levels:slices:resourceIndex:",
@@ -1766,11 +1764,11 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
                 slices,
                 resource_index
             ),
-            || -> RaiseResult<Option<RtObj<RtTexture>>> {
+            || -> Option<RtObj<RtTexture>> {
                 let sel = "newTextureViewWithPixelFormat:textureType:levels:slices:resourceIndex:";
                 let (levels, slices) = (Some(levels), Some(slices));
                 let texture_type = Some(texture_type);
-                Ok(self.view(
+                self.view(
                     sel,
                     pixel_format,
                     texture_type,
@@ -1778,7 +1776,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
                     slices,
                     None,
                     resource_index,
-                ))
+                )
             }
         )
     }
@@ -1803,7 +1801,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         pixel_bytes: HostRange<'_>,
         bytes_per_row: u64,
         bytes_per_image: u64,
-    ) -> RaiseResult<Encoded> {
+    ) -> Encoded {
         recorded!(
             (
                 "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:",
@@ -1815,7 +1813,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
                 bytes_per_row,
                 bytes_per_image
             ),
-            || -> RaiseResult<Encoded> {
+            || -> Encoded {
                 let (Some(r), Ok(level), Ok(slice)) = (
                     rt_region(region),
                     u32::try_from(level),
@@ -1823,7 +1821,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
                 ) else {
                     let why = format!("the region {region:?} of level {level} and slice {slice}");
                     refused_as(REPLACE, RtRefusal::Refused, &why);
-                    return Ok(Encoded::REFUSED);
+                    return Encoded::REFUSED;
                 };
                 // A texture over a buffer may lie over the very bytes it is given, and rt writes it
                 // with a nonoverlapping copy: those bytes are copied first, as before (the module's
@@ -1844,9 +1842,9 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
                         .replace_region(r, level, slice, bytes, bytes_per_row, bytes_per_image)
                 {
                     rt_refused(REPLACE, &error);
-                    return Ok(Encoded::REFUSED);
+                    return Encoded::REFUSED;
                 }
-                Ok(Encoded::RECORDED)
+                Encoded::RECORDED
             }
         )
     }
@@ -1996,10 +1994,7 @@ mod tests {
         let descriptor = platform.texture_descriptor(&small);
         let texture = device.new_texture(&descriptor);
         let sampler = device.new_sampler_state(&SamplerDesc::default());
-        (
-            texture.expect("never a raise"),
-            sampler.expect("never a raise"),
-        )
+        (texture, sampler)
     }
 
     /// Each class's (textures', then sampler states') takes of indices given back and give-backs
@@ -2061,13 +2056,13 @@ mod tests {
         let shared = device.new_shared_event().expect("a shared event");
         let queue = device.new_command_queue().expect("a command queue");
         let bound = |t: &RtObj<RtTexture>, s: &RtObj<super::super::state::RtSampler>, wait| {
-            let commands = queue.command_buffer().expect("never a raise");
+            let commands = queue.command_buffer();
             let commands = commands.expect("a command buffer");
             if wait {
                 let wait = commands.encode_wait(Some(EventRef::Shared(&shared)), 1);
                 assert_eq!(wait, Ok(()));
             }
-            let encoder = commands.compute_encoder().expect("never a raise");
+            let encoder = commands.compute_encoder();
             let encoder = encoder.expect("a compute encoder");
             let binds = [
                 ComputeCmd::SetTextures {
@@ -2081,12 +2076,7 @@ mod tests {
                 ComputeCmd::EndEncoding,
             ];
             for bind in binds {
-                assert_eq!(
-                    encoder
-                        .encode(bind)
-                        .map(crate::core::platform::Encoded::go_on),
-                    Ok(())
-                );
+                encoder.encode(bind).go_on();
             }
             drop(encoder);
             commands
@@ -2125,8 +2115,8 @@ mod tests {
         none_left();
         assert_eq!(since(), [[2, 3]; 2]);
         // Completed, its completed handlers run: the second of each is taken again.
-        assert_eq!(shared.set_signaled_value(1), Ok(()));
-        assert_eq!(second.wait_until_completed(), Ok(()));
+        shared.set_signaled_value(1);
+        second.wait_until_completed();
         assert!(
             done_through(&device, committed),
             "the command buffer never completed"
@@ -2173,7 +2163,7 @@ mod tests {
         // The argument buffer: the two's IDs, as a guest's argument buffer holds them.
         let ids = [texture.gpu_resource_id(), sampler.gpu_resource_id()];
         let arguments = device.new_buffer_of_length(16, 0);
-        let arguments = arguments.expect("never a raise").expect("a buffer");
+        let arguments = arguments.expect("a buffer");
         // SAFETY: a Shared buffer's contents are mapped, 16 bytes long, and no work reads them yet.
         unsafe {
             let bytes = ids.map(u64::to_le_bytes).concat();
@@ -2184,13 +2174,13 @@ mod tests {
         // behind a wait for the shared event's `wait` where one is given, committed.
         let shared = device.new_shared_event().expect("a shared event");
         let committed = |queue: &RtObj<super::super::RtQueue>, wait: Option<u64>| {
-            let commands = queue.command_buffer().expect("never a raise");
+            let commands = queue.command_buffer();
             let commands = commands.expect("a command buffer");
             if let Some(value) = wait {
                 let wait = commands.encode_wait(Some(EventRef::Shared(&shared)), value);
                 assert_eq!(wait, Ok(()));
             }
-            let encoder = commands.compute_encoder().expect("never a raise");
+            let encoder = commands.compute_encoder();
             let encoder = encoder.expect("a compute encoder");
             let bind = ComputeCmd::SetBuffers {
                 buffers: &[Some(&arguments)],
@@ -2199,11 +2189,11 @@ mod tests {
             };
             assert_eq!(
                 encoder.encode(bind),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
             assert_eq!(
                 encoder.encode(ComputeCmd::EndEncoding),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
             drop(encoder);
             assert_eq!(commands.commit(), Ok(()));
@@ -2222,7 +2212,7 @@ mod tests {
         let reading = committed(&first_queue, Some(1));
         let earlier = device.loss().flights().last();
         let later = committed(&other_queue, None);
-        assert_eq!(later.wait_until_completed(), Ok(()));
+        later.wait_until_completed();
         let mut ended = device.loss().flights().last();
         assert!(ended > earlier);
         assert!(device.loss().flights().done_through() < earlier);
@@ -2234,8 +2224,8 @@ mod tests {
         none_left();
         assert!(device.loss().flights().done_through() < earlier);
         // The first completes: each index is taken again, while the last still waits.
-        assert_eq!(shared.set_signaled_value(1), Ok(()));
-        assert_eq!(reading.wait_until_completed(), Ok(()));
+        shared.set_signaled_value(1);
+        reading.wait_until_completed();
         assert!(
             done_through(&device, ended),
             "the command buffers never completed"
@@ -2253,8 +2243,8 @@ mod tests {
         assert_eq!(since(), [[1, 1]; 2]);
         ended = device.loss().flights().last();
         assert!(device.loss().flights().done_through() < ended);
-        assert_eq!(shared.set_signaled_value(2), Ok(()));
-        assert_eq!(after.wait_until_completed(), Ok(()));
+        shared.set_signaled_value(2);
+        after.wait_until_completed();
         assert!(
             done_through(&device, ended),
             "the last command buffer never completed"
@@ -2420,10 +2410,7 @@ mod tests {
         use crate::core::platform::types::{MtlOrigin, MtlSize};
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let make = |desc: &TextureDesc| {
-            let made = device.new_texture(&platform.texture_descriptor(desc));
-            made.expect("never a raise")
-        };
+        let make = |desc: &TextureDesc| device.new_texture(&platform.texture_descriptor(desc));
         let index = |t: &RtObj<RtTexture>| t.resource_index();
         let small = TextureDesc {
             width: 4,
@@ -2431,7 +2418,7 @@ mod tests {
             ..TextureDesc::default()
         };
         let guests: Vec<u64> = (1..=16320).collect();
-        assert_eq!(device.reserve_resource_indices(0, &guests), Ok(()));
+        device.reserve_resource_indices(0, &guests);
 
         let own: Vec<_> = (0..16).map(|_| make(&small).expect("a texture")).collect();
         let top: Vec<u64> = (0..16).map(|i| 65535 - i).collect();
@@ -2489,7 +2476,7 @@ mod tests {
         assert_eq!(alone.usage(), 0);
         assert_ne!(index(&alone), 0);
         assert_eq!(alone.rt().descriptor().usage, rt::TextureUsage::SHADER_READ);
-        let view = alone.new_texture_view(71).expect("never a raise");
+        let view = alone.new_texture_view(71);
         assert_eq!(view.expect("a format view").usage(), 0);
         // The private bit `BlockWritesOnly` alone, which rt takes as a shader write: shaders reach
         // the texture, so it takes the guest's index, where one made without an index is rt's
@@ -2509,20 +2496,16 @@ mod tests {
             ..small
         };
         let array = make(&array).expect("a 2D array");
-        let srgb = array.new_texture_view(71).expect("never a raise");
+        let srgb = array.new_texture_view(71);
         let srgb = srgb.expect("an sRGB view");
         assert_eq!(
             (srgb.pixel_format(), srgb.array_length(), srgb.usage()),
             (71, 4, 0x15)
         );
-        let at = array
-            .new_texture_view_at_index(70, 8)
-            .expect("never a raise");
+        let at = array.new_texture_view_at_index(70, 8);
         assert_eq!(at.as_ref().map(index), Some(8));
         let (level, slice) = (NsRange::new(0, 1), NsRange::new(2, 1));
-        let one = array
-            .new_texture_subview_at_index(70, 2, level, slice, 0)
-            .expect("never a raise");
+        let one = array.new_texture_subview_at_index(70, 2, level, slice, 0);
         let one = one.expect("a slice's 2D view");
         assert_eq!((one.texture_type(), one.array_length()), (2, 1));
         let swizzle = Swizzle {
@@ -2531,7 +2514,7 @@ mod tests {
         };
         let every = NsRange::new(0, 4);
         let swizzled = array.new_swizzled_texture_subview_at_index(70, 3, level, every, swizzle, 0);
-        let swizzled = swizzled.expect("never a raise").expect("a swizzled view");
+        let swizzled = swizzled.expect("a swizzled view");
         assert_eq!(swizzled.usage(), 0x11);
 
         let region = MtlRegion {
@@ -2547,7 +2530,7 @@ mod tests {
         let shared = make(&small).expect("a Shared texture");
         let pixels = HostRange::of_slice(&bytes);
         let replaced = shared.replace_region(region, 0, 0, pixels, 16, 0);
-        assert_eq!(replaced, Ok(Encoded::RECORDED));
+        assert_eq!(replaced, Encoded::RECORDED);
         // A texture over no buffer: rt reads the bytes in place, with no copy counted.
         assert_eq!(counted(COPY_CODE), copies);
         assert_eq!(counted(RtRefusal::Refused.code()), metal);
@@ -2562,11 +2545,9 @@ mod tests {
             (0, 0)
         );
         let replaced = image.replace_region(region, 0, 0, pixels, 16, 0);
-        assert_eq!(replaced, Ok(Encoded::RECORDED));
+        assert_eq!(replaced, Encoded::RECORDED);
         let view = image.new_texture_view_at_index(70, 10);
-        let view = view
-            .expect("never a raise")
-            .expect("a view at the guest's index");
+        let view = view.expect("a view at the guest's index");
         assert_eq!(index(&view), 10);
         let mut texels = [0_u8; 64];
         view.read_pixels(&mut texels, 16);
@@ -2579,7 +2560,7 @@ mod tests {
         let private = make(&private).expect("a Private texture");
         assert_eq!(private.storage_mode(), 2);
         let replaced = private.replace_region(region, 0, 0, pixels, 16, 0);
-        assert_eq!(replaced, Ok(Encoded::REFUSED));
+        assert_eq!(replaced, Encoded::REFUSED);
         assert_eq!(counted(RtRefusal::Refused.code()), metal + 1);
         assert!(
             make(&TextureDesc {
@@ -2590,7 +2571,7 @@ mod tests {
         );
         assert_eq!(counted(RtRefusal::Refused.code()), metal + 2);
         let refused = alone.new_swizzled_texture_subview_at_index(70, 2, level, level, swizzle, 0);
-        assert!(refused.expect("never a raise").is_none());
+        assert!(refused.is_none());
         assert_eq!(counted(RtRefusal::Refused.code()), metal + 3);
     }
 
@@ -2627,7 +2608,7 @@ mod tests {
             let bytes = [byte; 64];
             let pixels = HostRange::of_slice(&bytes);
             let replaced = made.replace_region(region, 0, 0, pixels, 16, 0);
-            assert_eq!(replaced, Ok(Encoded::RECORDED));
+            assert_eq!(replaced, Encoded::RECORDED);
             made
         };
         let read = |texture: &RtObj<RtTexture>| {
@@ -2636,11 +2617,9 @@ mod tests {
             texels
         };
         let (plain, storage) = (image(0x5, 0x11), image(0, 0x77));
-        let view = plain
-            .new_texture_view_at_index(70, 0)
-            .expect("never a raise");
+        let view = plain.new_texture_view_at_index(70, 0);
         let view = view.expect("a view");
-        let of_view = view.new_texture_view(71).expect("never a raise");
+        let of_view = view.new_texture_view(71);
         let of_view = of_view.expect("a view of the view");
         let named = |t: &RtObj<RtTexture>| (t.id(), t.resource_index(), t.gpu_resource_id());
         let before = (named(&view), named(&of_view));
@@ -2650,9 +2629,7 @@ mod tests {
         assert_eq!((named(&view), named(&of_view)), before);
         assert_eq!((read(&view), read(&of_view)), ([0x77; 64], [0x77; 64]));
         assert_eq!(of_view.pixel_format(), 71);
-        let later = plain
-            .new_texture_view_at_index(70, 0)
-            .expect("never a raise");
+        let later = plain.new_texture_view_at_index(70, 0);
         assert_eq!(read(&later.expect("a view")), [0x77; 64]);
         assert_eq!(plain.retarget_views(&storage), None, "once");
         assert_eq!(view.retarget_views(&storage), None, "no image for views");
@@ -2692,7 +2669,7 @@ mod tests {
             let bytes = [byte; 64];
             let pixels = HostRange::of_slice(&bytes);
             let replaced = made.replace_region(region, 0, 0, pixels, 16, 0);
-            assert_eq!(replaced, Ok(Encoded::RECORDED));
+            assert_eq!(replaced, Encoded::RECORDED);
             made
         };
         let read = |texture: &RtObj<RtTexture>| {
@@ -2734,8 +2711,7 @@ mod tests {
                 resource_options: Some(resource_options),
                 ..TextureDesc::default()
             };
-            let made = device.new_texture(&platform.texture_descriptor(&desc));
-            made.expect("never a raise")
+            device.new_texture(&platform.texture_descriptor(&desc))
         };
         let row = 4004_u64.next_multiple_of(alignment);
         for storage in [0, STORAGE_PRIVATE] {
@@ -2778,7 +2754,7 @@ mod tests {
             ..TextureDesc::default()
         };
         let made = device.new_texture(&platform.texture_descriptor(&desc));
-        let texture = made.expect("never a raise").expect("a texture");
+        let texture = made.expect("a texture");
         let what = ViewDetail {
             format: 81,
             view_type: 2,
@@ -2828,7 +2804,7 @@ mod tests {
         };
         let shared = |length: u64, byte: u8| {
             let made = device.new_buffer_of_length(length, 0);
-            let made = made.expect("never a raise").expect("a buffer");
+            let made = made.expect("a buffer");
             // SAFETY: a Shared buffer of `length` bytes, which no command uses yet.
             unsafe {
                 std::ptr::write_bytes(made.contents().as_ptr::<u8>(), byte, length.to_usize())
@@ -2836,20 +2812,20 @@ mod tests {
             made
         };
         let blit = |cmd: BlitCmd<'_, RtPlatform>| {
-            let cb = queue.command_buffer().expect("never a raise");
+            let cb = queue.command_buffer();
             let cb = cb.expect("a command buffer");
-            let encoder = cb.blit_encoder().expect("never a raise");
+            let encoder = cb.blit_encoder();
             let encoder = encoder.expect("a blit encoder");
             assert_eq!(
                 encoder.encode(cmd),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
             assert_eq!(
                 encoder.encode(BlitCmd::EndEncoding),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
             assert_eq!(cb.commit(), Ok(()));
-            assert_eq!(cb.wait_until_completed(), Ok(()));
+            cb.wait_until_completed();
         };
         let read = |texture: &RtObj<RtTexture>| -> Vec<u8> {
             let out = shared(BYTES, 0x5a);
@@ -2899,23 +2875,21 @@ mod tests {
             .expect("an image for views");
         assert!(read(&fresh).iter().all(|&b| b == 0), "zero through a blit");
 
-        assert_eq!(device.reserve_resource_indices(0, &[INDEX]), Ok(()));
+        device.reserve_resource_indices(0, &[INDEX]);
         let view = fresh.new_texture_view_at_index(80, INDEX);
-        let view = view
-            .expect("never a raise")
-            .expect("a view at the guest's index");
-        let library = device.new_library(SAMPLE).expect("never a raise");
+        let view = view.expect("a view at the guest's index");
+        let library = device.new_library(SAMPLE);
         let library = library.expect("a metallib").expect("a library");
-        let function = library.new_function("sample_k").expect("never a raise");
+        let function = library.new_function("sample_k");
         let function = function.expect("a function of the table");
         let state = device.new_compute_pipeline_state_for_function(Some(&function));
         let state = state.expect("a compute state").expect("a compute state");
         let sampler = device.new_sampler_state(&SamplerDesc::default());
-        let sampler = sampler.expect("never a raise").expect("a sampler state");
+        let sampler = sampler.expect("a sampler state");
         let sampled = shared(16, 0xa5);
-        let cb = queue.command_buffer().expect("never a raise");
+        let cb = queue.command_buffer();
         let cb = cb.expect("a command buffer");
-        let encoder = cb.compute_encoder().expect("never a raise");
+        let encoder = cb.compute_encoder();
         let encoder = encoder.expect("a compute encoder");
         let cmds = [
             ComputeCmd::SetComputePipelineState {
@@ -2941,15 +2915,10 @@ mod tests {
             ComputeCmd::EndEncoding,
         ];
         for cmd in cmds {
-            assert_eq!(
-                encoder
-                    .encode(cmd)
-                    .map(crate::core::platform::Encoded::go_on),
-                Ok(())
-            );
+            encoder.encode(cmd).go_on();
         }
         assert_eq!(cb.commit(), Ok(()));
-        assert_eq!(cb.wait_until_completed(), Ok(()));
+        cb.wait_until_completed();
         // SAFETY: the Shared buffer's 4 words, which no command writes any more.
         let words = unsafe { std::slice::from_raw_parts(sampled.contents().as_ptr::<u32>(), 4) };
         assert_eq!(words.to_vec(), vec![0u32; 4], "zero through a sample");
@@ -2996,7 +2965,7 @@ mod tests {
             (gauges.textures, gauges.releases_waiting)
         };
         let filled = device.new_buffer_of_length(FILL, STORAGE_PRIVATE);
-        let filled = filled.expect("never a raise").expect("a buffer");
+        let filled = filled.expect("a buffer");
         let desc = platform.texture_descriptor(&TextureDesc {
             width: 64,
             height: 64,
@@ -3005,7 +2974,7 @@ mod tests {
         });
         let start = gauges();
         let made = |_| {
-            let made = device.new_texture(&desc).expect("never a raise");
+            let made = device.new_texture(&desc);
             made.expect("a texture")
         };
         let mut textures: Vec<RtObj<RtTexture>> = (0..ROUNDS * PER).map(made).collect();
@@ -3013,16 +2982,16 @@ mod tests {
         let each = (gauges().0 - start.0) / (ROUNDS * PER).to_u64();
         assert!(each >= 1, "rt counts the textures made");
         let waited = |commands: &RtObj<RtCommandBuffer>| {
-            assert_eq!(commands.wait_until_completed(), Ok(()));
+            commands.wait_until_completed();
             assert_eq!(commands.status(), CommandBufferStatus::COMPLETED);
         };
         let mut flight = VecDeque::new();
         // The most textures rt kept after the test released them, at a commit.
         let mut most = 0;
         for _ in 0..ROUNDS {
-            let commands = queue.command_buffer().expect("never a raise");
+            let commands = queue.command_buffer();
             let commands = commands.expect("a command buffer");
-            let encoder = commands.blit_encoder().expect("never a raise");
+            let encoder = commands.blit_encoder();
             let encoder = encoder.expect("a blit encoder");
             for _ in 0..FILLS {
                 let fill = BlitCmd::FillBuffer {
@@ -3032,12 +3001,12 @@ mod tests {
                 };
                 assert_eq!(
                     encoder.encode(fill),
-                    Ok(crate::core::platform::Encoded::RECORDED)
+                    crate::core::platform::Encoded::RECORDED
                 );
             }
             assert_eq!(
                 encoder.encode(BlitCmd::EndEncoding),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
             assert_eq!(commands.commit(), Ok(()));
             flight.push_back(commands);

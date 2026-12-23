@@ -180,7 +180,6 @@ use reims_vgpu_vulkan::core::sync::Mutex;
 
 use super::commit_order;
 
-
 /// How long the logs of what the order did wait after the last: the first command buffer that
 /// holds the op after it logs them. A summary at info comes at most once a minute, however many
 /// command buffers a guest sends (docs/conventions.md).
@@ -424,7 +423,7 @@ impl<P: Platform> Release<P> {
                 break;
             }
         }
-        event.set_signaled_value(value)?;
+        event.set_signaled_value(value);
         marks.done.fetch_max(value, Ordering::AcqRel);
         marks.committed.fetch_max(value, Ordering::AcqRel);
         Ok(())
@@ -440,17 +439,15 @@ fn signal_on<P: Platform>(
     marks: &Arc<Marks>,
     value: u64,
 ) -> RaiseResult<bool> {
-    let Some(cb) = queue.command_buffer()? else {
+    let Some(cb) = queue.command_buffer() else {
         return Ok(false);
     };
-    cb.encode_signal(Some(EventRef::Shared(event)), value)?;
+    cb.encode_signal(Some(EventRef::Shared(event)), value);
     let done = Arc::clone(marks);
     // Raised as the platform sees the signal's buffer done, with no handler thread woken between.
-    cb.add_completion_seen_handler(
-        Box::new(move |_: CompletedInfo| {
-            done.done.fetch_max(value, Ordering::AcqRel);
-        }),
-    )?;
+    cb.add_completion_seen_handler(Box::new(move |_: CompletedInfo| {
+        done.done.fetch_max(value, Ordering::AcqRel);
+    }));
     cb.commit()?;
     marks.committed.fetch_max(value, Ordering::AcqRel);
     Ok(true)
@@ -944,7 +941,7 @@ impl<P: Platform> SurfaceOrder<P> {
         if let Some(q) = self.queues.get(&queue) {
             q.marks.restore_watermark(seqno);
             if let Some(ev) = &q.event {
-                let _ = ev.set_signaled_value(seqno);
+                ev.set_signaled_value(seqno);
             }
         }
     }
@@ -1197,7 +1194,7 @@ impl<P: Platform> SurfaceOrder<P> {
         let Some((event, marks)) = self.signal_due(device, queue, seqno, names) else {
             return Ok(None);
         };
-        cb.encode_signal(Some(EventRef::Shared(&event)), seqno)?;
+        cb.encode_signal(Some(EventRef::Shared(&event)), seqno);
         Ok(Some(Signalled { marks, seqno }))
     }
 
@@ -1600,7 +1597,7 @@ mod tests {
             if reset {
                 shared.commit_cancel.begin();
             } else {
-                event.set_signaled_value(4).unwrap();
+                event.set_signaled_value(4);
             }
             let finished = crate::graphics::tests::eventually(|| {
                 p.virtual_clock()
@@ -1860,7 +1857,7 @@ mod tests {
                 "a stand-in refused at its make",
                 faults.clone(),
                 vec![],
-                vec![("commandBuffer", raise())],
+                vec![("commandBuffer", Step::crash())],
             ),
             (
                 "a stand-in refused at its commit, its signal encoded",
@@ -1878,13 +1875,19 @@ mod tests {
                 "no stand-in made, and the signal's command buffer refused at its make",
                 faults.clone(),
                 vec![],
-                vec![("commandBuffer", Step::Nil), ("commandBuffer", raise())],
+                vec![
+                    ("commandBuffer", Step::Nil),
+                    ("commandBuffer", Step::crash()),
+                ],
             ),
             (
                 "a stand-in refused at its make, and the signal's command buffer too",
                 faults,
                 vec![],
-                vec![("commandBuffer", raise()), ("commandBuffer", raise())],
+                vec![
+                    ("commandBuffer", Step::crash()),
+                    ("commandBuffer", Step::crash()),
+                ],
             ),
         ];
         let mut stalled = Vec::new();
@@ -1941,10 +1944,7 @@ mod tests {
             obj_id: A,
         };
         r.dec.set_context(Some(1));
-        r.p.script().push(
-            "commandBuffer",
-            Step::raise("NSInternalInconsistencyException", "refused"),
-        );
+        r.p.script().push("commandBuffer", Step::crash());
         let mark = r.p.call_log().mark();
         assert_eq!(r.dec.decode(&r.device, destroy.as_bytes()).unwrap(), Ok(()));
         let set: Vec<(u64, u64)> = (r.p.call_log().since(mark).iter())

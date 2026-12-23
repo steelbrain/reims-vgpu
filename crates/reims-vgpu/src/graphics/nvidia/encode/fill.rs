@@ -414,9 +414,9 @@ mod tests {
 
     /// A plane of `bytes_per_row` at `offset`, of rows of 100 bytes, in a buffer of the fake's.
     fn plane(p: &FakePlatform, offset: u64, bytes_per_row: u64) -> OutputPlane<FakePlatform> {
-        let buffer = (p.device().new_buffer_of_length(1 << 16, 0))
-            .ok()
-            .flatten()
+        let buffer = p
+            .device()
+            .new_buffer_of_length(1 << 16, 0)
             .unwrap_or_else(|| unreachable!("the fake makes buffers"));
         OutputPlane {
             buffer,
@@ -451,9 +451,9 @@ mod tests {
             .device()
             .new_command_queue()
             .expect("the fake makes queues");
-        let input = (p.device().new_buffer_of_length(1 << 16, 0))
-            .ok()
-            .flatten()
+        let input = p
+            .device()
+            .new_buffer_of_length(1 << 16, 0)
             .expect("the fake makes buffers");
         let (luma, chroma) = (plane(&p, 0, 128), plane(&p, 0, 128));
         let copies = [(&luma, 0, 4), (&chroma, 4 * 128, 2)];
@@ -484,9 +484,9 @@ mod tests {
         let p = FakePlatform::new();
         p.world().set_auto_complete(Some(CompleteOn::Caller));
         let queue = (p.device().new_command_queue()).expect("the fake makes queues");
-        let input = (p.device().new_buffer_of_length(1 << 16, 0))
-            .ok()
-            .flatten()
+        let input = p
+            .device()
+            .new_buffer_of_length(1 << 16, 0)
             .expect("the fake makes buffers");
         let image = |format, width| {
             let made = p.texture_descriptor(&TextureDesc {
@@ -495,9 +495,8 @@ mod tests {
                 height: 4,
                 ..TextureDesc::default()
             });
-            (p.device().new_texture(&made))
-                .ok()
-                .flatten()
+            p.device()
+                .new_texture(&made)
                 .expect("the fake makes textures")
         };
         let (y, uv) = (image(10, 112), image(30, 56));

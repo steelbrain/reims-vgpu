@@ -81,7 +81,6 @@ use crate::core::platform::stage::{self, Site, StageFills};
 use crate::core::platform::types::{MtlSize, NsErrorText};
 use crate::core::platform::values::{FullComputePipelineDesc, LinkedFunctionsDesc, StageInputDesc};
 use crate::core::platform::{Handle, Platform};
-use crate::core::raise::RaiseResult;
 use crate::core::sync::Mutex;
 use crate::core::trace;
 use crate::recorder::recorded;
@@ -551,12 +550,12 @@ impl ComputePipeline<RtPlatform> for RtObj<RtComputePipeline> {
     fn function_handle(
         &self,
         function: &RtObj<RtFunction>,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::FunctionHandle>> {
+    ) -> Option<<RtPlatform as Platform>::FunctionHandle> {
         recorded!(
             ("functionHandleWithFunction:", self, function),
-            || -> RaiseResult<Option<<RtPlatform as Platform>::FunctionHandle>> {
+            || -> Option<<RtPlatform as Platform>::FunctionHandle> {
                 let handle = self.rt.function_handle(function.linked());
-                Ok(handle.map(|handle| RtObj::new(RtFunctionHandle::new(handle))))
+                handle.map(|handle| RtObj::new(RtFunctionHandle::new(handle)))
             }
         )
     }
@@ -574,29 +573,27 @@ impl ComputePipeline<RtPlatform> for RtObj<RtComputePipeline> {
     fn new_visible_function_table(
         &self,
         function_count: u64,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::VisibleFunctionTable>> {
+    ) -> Option<<RtPlatform as Platform>::VisibleFunctionTable> {
         const SEL: &str = "newVisibleFunctionTableWithDescriptor:";
         recorded!(
             (SEL, self, function_count),
-            || -> RaiseResult<Option<<RtPlatform as Platform>::VisibleFunctionTable>> {
+            || -> Option<<RtPlatform as Platform>::VisibleFunctionTable> {
                 let descriptor = rt::VisibleFunctionTableDescriptor::new(function_count);
                 let made = match take_place() {
                     Some(at) => {
-                        let Some((block, offset)) = self.known.placed(at, SEL) else {
-                            return Ok(None);
-                        };
+                        let (block, offset) = self.known.placed(at, SEL)?;
                         (self.rt).new_visible_function_table_in(&descriptor, block, offset)
                     }
                     None => self.rt.new_visible_function_table(&descriptor),
                 };
                 match made {
                     // rt makes no table past `MAX_BUFFER_LENGTH`, whose entries fit 32 bits.
-                    Ok(table) => Ok(u32::try_from(function_count)
+                    Ok(table) => u32::try_from(function_count)
                         .ok()
-                        .map(|count| RtObj::new(RtFunctionTable::new(table, count)))),
+                        .map(|count| RtObj::new(RtFunctionTable::new(table, count))),
                     Err(error) => {
                         rt_refused(SEL, &error);
-                        Ok(None)
+                        None
                     }
                 }
             }
@@ -860,7 +857,7 @@ mod tests {
         let metal = RtRefusal::Refused.code();
 
         let before = counted(translation);
-        let junk = device.new_library(b"no metallib").expect("never a raise");
+        let junk = device.new_library(b"no metallib");
         assert!(junk.is_err());
         assert_eq!(counted(translation), before + 1);
 
@@ -880,19 +877,14 @@ mod tests {
                 .any(|f| f.name == "displayPresentVertex")
         );
 
-        let library = device.new_library(NUMBERED).expect("never a raise");
+        let library = device.new_library(NUMBERED);
         let library = library.expect("a metallib").expect("a library");
         for name in ["numbered_read", "numbered_sample", "numbered_write"] {
             assert!(library.rt().functions().any(|f| f.name == name), "{name}");
         }
-        assert!(
-            library
-                .new_function("absent")
-                .expect("never a raise")
-                .is_none()
-        );
+        assert!(library.new_function("absent").is_none());
         let function = |name: &str| {
-            let made = library.new_function(name).expect("never a raise");
+            let made = library.new_function(name);
             made.expect("a function of the table")
         };
         let state = |f: &RtObj<RtFunction>| {
@@ -937,18 +929,8 @@ mod tests {
 
         // The kernel links no function, so it has no handle, itself included; a table of it is
         // made all the same (`super::function_table`'s tests call through one).
-        assert!(
-            first
-                .function_handle(&sample)
-                .expect("never a raise")
-                .is_none()
-        );
-        assert!(
-            first
-                .new_visible_function_table(2)
-                .expect("never a raise")
-                .is_some()
-        );
+        assert!(first.function_handle(&sample).is_none());
+        assert!(first.new_visible_function_table(2).is_some());
         assert_eq!(first.static_threadgroup_memory_length(), 0);
 
         drop((first, second, read));
@@ -969,21 +951,17 @@ mod tests {
 
         // A kernel's static threadgroup memory is rt's answer: Metal's for this kernel on an M3
         // Max.
-        let tgstatic = device.new_library(TGSTATIC).expect("never a raise");
+        let tgstatic = device.new_library(TGSTATIC);
         let tgstatic = tgstatic.expect("a metallib").expect("a library");
-        let kernel = tgstatic
-            .new_function("tg_static")
-            .expect("never a raise");
+        let kernel = tgstatic.new_function("tg_static");
         let kernel = state(&kernel.expect("a function of the table"));
         assert_eq!(kernel.static_threadgroup_memory_length(), 256);
         assert_eq!(kernel.thread_execution_width(), 32);
         assert!(!kernel.support_indirect_command_buffers());
 
-        let optional = device.new_library(OPTIONAL).expect("never a raise");
+        let optional = device.new_library(OPTIONAL);
         let optional = optional.expect("a metallib").expect("a library");
-        let plain = optional
-            .new_function("optional_constant")
-            .expect("never a raise");
+        let plain = optional.new_function("optional_constant");
         let plain = plain.expect("a function of the table");
         let before = counted(metal);
         let refused = device.new_compute_pipeline_state_for_function(Some(&plain));
@@ -995,14 +973,10 @@ mod tests {
             value: [5; FunctionConstant::MAX_BYTES],
         };
         let made = optional.new_function_with_constants("optional_constant", &[five]);
-        let specialized = made
-            .expect("never a raise")
-            .expect("a specialized function");
+        let specialized = made.expect("a specialized function");
         assert!(state(&specialized).max_total_threads_per_threadgroup() > 0);
         let made = optional.new_function_with_options("optional_constant", &[], 0, Some("o"));
-        let named = made
-            .expect("never a raise")
-            .expect("a function made by a descriptor");
+        let named = made.expect("a function made by a descriptor");
         assert_eq!(named.name(), "o");
         assert!(state(&named).max_total_threads_per_threadgroup() > 0);
 
@@ -1012,9 +986,9 @@ mod tests {
             ..five
         };
         let made = optional.new_function_with_constants("optional_constant", &[unknown]);
-        assert!(made.expect("never a raise").is_none());
+        assert!(made.is_none());
         let made = optional.new_function_with_options("optional_constant", &[], 0x100, None);
-        assert!(made.expect("never a raise").is_none());
+        assert!(made.is_none());
         assert_eq!(counted(metal), before + 2);
     }
 
@@ -1031,9 +1005,9 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let function = |metallib: &[u8], name: &str| {
-            let library = device.new_library(metallib).expect("never a raise");
+            let library = device.new_library(metallib);
             let library = library.expect("a metallib").expect("a library");
-            let made = library.new_function(name).expect("never a raise");
+            let made = library.new_function(name);
             made.expect("a function of the table")
         };
         let state = |f: &RtObj<RtFunction>| {
@@ -1120,9 +1094,9 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let counters = device.rt().counters();
         let function = |metallib: &[u8], name: &str| {
-            let library = device.new_library(metallib).expect("never a raise");
+            let library = device.new_library(metallib);
             let library = library.expect("a metallib").expect("a library");
-            let made = library.new_function(name).expect("never a raise");
+            let made = library.new_function(name);
             made.expect("a function of the table")
         };
         let state = |f: &RtObj<RtFunction>| {
@@ -1160,10 +1134,10 @@ mod tests {
         const ADD: &[u8] = include_bytes!("../../../../tests/shaders/compute_add.metallib");
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let library = device.new_library(ADD).expect("never a raise");
+        let library = device.new_library(ADD);
         let library = library.expect("a metallib").expect("a library");
         let kernel = library.new_function("add_one");
-        let kernel = kernel.expect("never a raise").expect("the kernel");
+        let kernel = kernel.expect("the kernel");
         let hash: String = (library.rt().content_hash().iter().take(8))
             .map(|b| format!("{b:02x}"))
             .collect();

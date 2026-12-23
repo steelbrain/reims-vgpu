@@ -237,16 +237,16 @@ fn view_over<P: Platform>(
 ) -> RaiseResult<Option<P::Texture>> {
     let format = u64::from(desc.pixel_format);
     let Some(swizzle) = own_swizzle(desc.swizzle) else {
-        return storage.new_texture_view_at_index(format, resource_id);
+        return Ok(storage.new_texture_view_at_index(format, resource_id));
     };
-    storage.new_swizzled_texture_subview_at_index(
+    Ok(storage.new_swizzled_texture_subview_at_index(
         format,
         desc.texture_type.into(),
         NsRange::new(0, desc.mipmap_level_count.max(1).into()),
         NsRange::new(0, slices(desc)),
         swizzle,
         resource_id,
-    )
+    ))
 }
 
 impl<P: Platform> GraphicsDecoder<P> {
@@ -286,7 +286,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         desc.swizzle = None;
         desc.resource_index = None;
         let descriptor = self.platform.texture_descriptor(&desc);
-        device.new_texture_or_cause(&descriptor)
+        Ok(device.new_texture_or_cause(&descriptor))
     }
 
     /// Makes the shared storages `saved` again, named as they were ([`SharedTextures::again`]).

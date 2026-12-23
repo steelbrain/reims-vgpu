@@ -4,7 +4,7 @@
 //! (`testkit::script`) before its model; a value's creator logs the value. The device's
 //! capabilities come from its [`DeviceModel`], neither logged nor scripted.
 
-use crate::core::testkit::script::{Policy, Step};
+use crate::core::testkit::script::Step;
 use std::sync::Arc;
 
 use super::super::calllog::Arg;
@@ -13,7 +13,6 @@ use super::super::objects::{
     DescDeallocator, FAKE_MAX_BYTES, Fk, HeapModel, Model, QueueRoom, Space, kind,
 };
 use super::super::platform::FakePlatform;
-use super::fatal;
 use super::icb::IcbModel;
 use super::rate_map::RateMapModel;
 use super::resource::{MeshLimits, PipelineModel};
@@ -184,19 +183,18 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     }
 
     fn settle_managed_copies(&self) -> Result<(), String> {
-        fatal(self.act(Policy::Fatal, "settleManagedCopies", vec![]));
+        self.set_logged("settleManagedCopies", vec![]);
         Ok(())
     }
 
     /// The fake's layout: each argument's elements in turn, 8 bytes each, in the order given;
     /// `None` for no arguments.
-    fn argument_layout(&self, arguments: &[ArgumentDesc]) -> RaiseResult<Option<ArgumentLayout>> {
+    fn argument_layout(&self, arguments: &[ArgumentDesc]) -> Option<ArgumentLayout> {
         let shown: Vec<(u64, u64, u64)> = arguments
             .iter()
             .map(|a| (a.data_type, a.index, a.array_length))
             .collect();
-        self.thr(
-            Policy::Caught,
+        self.get_logged(
             "newArgumentEncoderWithArguments:",
             vec![Arg::val(&shown)],
             || fake_argument_layout(arguments),
@@ -209,9 +207,8 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         &self,
         function: &<FakePlatform as Platform>::Function,
         buffer_index: u64,
-    ) -> RaiseResult<Option<ArgumentLayout>> {
-        self.thr(
-            Policy::Caught,
+    ) -> Option<ArgumentLayout> {
+        self.get_logged(
             "newArgumentEncoderWithBufferIndex:",
             vec![Arg::obj(function), Arg::val(&buffer_index)],
             || (buffer_index == 0).then(fake_function_layout),
@@ -224,7 +221,6 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     ) -> RaiseResult<SizeAndAlign> {
         let t = desc.desc();
         self.thr(
-            Policy::Caught,
             "heapTextureSizeAndAlignWithDescriptor:",
             vec![Arg::obj(desc)],
             || heap_texture_fit(&t),
@@ -236,11 +232,10 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         bytes: HostRange<'_>,
         options: u64,
         deallocator: Option<NoCopyDeallocator>,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Buffer>> {
+    ) -> Option<<FakePlatform as Platform>::Buffer> {
         let (pointer, length) = (bytes.ptr(), bytes.len());
         let mut deallocator = deallocator;
         let made = self.make(
-            Policy::Caught,
             "newBufferWithBytesNoCopy:length:options:deallocator:",
             vec![
                 Arg::Ptr(pointer.addr()),
@@ -267,9 +262,8 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         &self,
         length: u64,
         options: u64,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Buffer>> {
+    ) -> Option<<FakePlatform as Platform>::Buffer> {
         self.make(
-            Policy::Caught,
             "newBufferWithLength:options:",
             vec![Arg::U64(length), Arg::U64(options)],
             |w| new_buffer(w, length, options, Backing::Fresh, None),
@@ -284,9 +278,8 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         &self,
         length: u64,
         options: u64,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Buffer>> {
+    ) -> Option<<FakePlatform as Platform>::Buffer> {
         self.make(
-            Policy::Caught,
             DEFERRED_BUFFER,
             vec![Arg::U64(length), Arg::U64(options)],
             |w| {
@@ -306,9 +299,8 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         &self,
         length: u64,
         options: u64,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Buffer>> {
+    ) -> Option<<FakePlatform as Platform>::Buffer> {
         self.make(
-            Policy::Caught,
             SCRATCH_BUFFER,
             vec![Arg::U64(length), Arg::U64(options)],
             |w| {
@@ -341,7 +333,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         aligned_byte: Option<u64>,
         handle: crate::core::platform::resource::SurfaceHandle,
         deferred: bool,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Buffer>> {
+    ) -> Option<<FakePlatform as Platform>::Buffer> {
         use crate::core::platform::resource::SurfaceHandle;
         let sel = match (handle, deferred) {
             (SurfaceHandle::Opaque, false) => EXPORTABLE_BUFFER,
@@ -350,7 +342,6 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
             (SurfaceHandle::DmaBuf, true) => DEFERRED_DMA_BUF_BUFFER,
         };
         self.make(
-            Policy::Caught,
             sel,
             vec![
                 Arg::U64(length),
@@ -383,9 +374,9 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     fn new_exported_surface(
         &self,
         desc: &crate::core::platform::resource::SurfaceDesc<'_>,
-    ) -> RaiseResult<Option<crate::core::platform::resource::ExportedSurface<FakePlatform>>> {
+    ) -> Option<crate::core::platform::resource::ExportedSurface<FakePlatform>> {
         if !self.world().gives_exported_surfaces() {
-            return Ok(None);
+            return None;
         }
         let mut planes = Vec::with_capacity(desc.planes.len());
         for plane in desc.planes {
@@ -399,28 +390,21 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
             };
             let args = [plane.pixel_format, plane.width, plane.height, plane.usage];
             let made = self.make(
-                Policy::Caught,
                 EXPORTED_SURFACE_PLANE,
                 args.iter().copied().map(Arg::U64).collect(),
                 |w| Some(new_texture(w, texture, None)),
-            )?;
-            let Some(made) = made else {
-                return Ok(None);
-            };
-            planes.push(made);
+            );
+            planes.push(made?);
         }
         let in_place = !self.world().copies_exported_surfaces();
         let memory = Arc::new(FakeSurfaceMemory::of(desc, in_place));
-        Ok(Some(crate::core::platform::resource::ExportedSurface {
-            planes,
-            memory,
-        }))
+        Some(crate::core::platform::resource::ExportedSurface { planes, memory })
     }
 
     fn new_command_queue(&self) -> Option<<FakePlatform as Platform>::CommandQueue> {
-        fatal(self.make(Policy::Fatal, "newCommandQueue", vec![], |w| {
+        self.make("newCommandQueue", vec![], |w| {
             Some(w.new_obj::<kind::CommandQueue>(queue_of(METAL_MAX_COMMAND_BUFFER_COUNT)))
-        }))
+        })
     }
 
     /// Logged and scripted under [`COUNTED_QUEUE`], with its count, as `NSUInteger`, which its
@@ -430,9 +414,9 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         max_command_buffer_count: u32,
     ) -> Option<<FakePlatform as Platform>::CommandQueue> {
         let args = vec![Arg::U64(u64::from(max_command_buffer_count))];
-        fatal(self.make(Policy::Fatal, COUNTED_QUEUE, args, |w| {
+        self.make(COUNTED_QUEUE, args, |w| {
             Some(w.new_obj::<kind::CommandQueue>(queue_of(max_command_buffer_count)))
-        }))
+        })
     }
 
     /// Unlogged, as the world answers it: [`World::recover`].
@@ -480,8 +464,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
             Model::Names(names) => names.first().cloned(),
             _ => None,
         });
-        fatal(self.make_or_error(
-            Policy::Fatal,
+        self.make_or_error(
             "newComputePipelineStateWithFunction:error:",
             vec![Arg::opt(compute_function)],
             |w| {
@@ -489,17 +472,17 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
                 made.with_model_mut(|m: &mut PipelineModel| m.function.clone_from(&function));
                 Some(made)
             },
-        ))
+        )
     }
 
-    fn new_event(&self) -> RaiseResult<Option<<FakePlatform as Platform>::Event>> {
-        self.make(Policy::Caught, "newEvent", vec![], |w| {
+    fn new_event(&self) -> Option<<FakePlatform as Platform>::Event> {
+        self.make("newEvent", vec![], |w| {
             Some(w.new_obj::<kind::Event>(Model::Event { value: 0 }))
         })
     }
 
-    fn new_fence(&self) -> RaiseResult<Option<<FakePlatform as Platform>::Fence>> {
-        self.make(Policy::Caught, "newFence", vec![], |w| {
+    fn new_fence(&self) -> Option<<FakePlatform as Platform>::Fence> {
+        self.make("newFence", vec![], |w| {
             Some(w.new_obj::<kind::Fence>(Model::None))
         })
     }
@@ -507,9 +490,8 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     fn new_library(
         &self,
         data: &[u8],
-    ) -> RaiseResult<Result<Option<<FakePlatform as Platform>::Library>, NsErrorText>> {
+    ) -> Result<Option<<FakePlatform as Platform>::Library>, NsErrorText> {
         self.make_or_error(
-            Policy::Caught,
             "newLibraryWithData:error:",
             vec![Arg::Bytes(data.to_vec())],
             |w| {
@@ -525,13 +507,10 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     fn new_dynamic_library(
         &self,
         library: &<FakePlatform as Platform>::Library,
-    ) -> RaiseResult<Result<Option<<FakePlatform as Platform>::DynamicLibrary>, NsErrorText>> {
-        self.make_or_error(
-            Policy::Caught,
-            "newDynamicLibrary:error:",
-            vec![Arg::obj(library)],
-            |w| Some(w.new_obj::<kind::DynamicLibrary>(Model::None)),
-        )
+    ) -> Result<Option<<FakePlatform as Platform>::DynamicLibrary>, NsErrorText> {
+        self.make_or_error("newDynamicLibrary:error:", vec![Arg::obj(library)], |w| {
+            Some(w.new_obj::<kind::DynamicLibrary>(Model::None))
+        })
     }
 
     /// A new library each call, holding the world's function names; the Vulkan platform's loads
@@ -539,21 +518,17 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     fn new_shader_library(
         &self,
     ) -> Result<Option<<FakePlatform as Platform>::Library>, NsErrorText> {
-        fatal(self.make_or_error(
-            Policy::Fatal,
-            "newLibraryWithSource:options:error:",
-            vec![],
-            |w| Some(w.new_obj::<kind::Library>(Model::Names(w.library_functions()))),
-        ))
+        self.make_or_error("newLibraryWithSource:options:error:", vec![], |w| {
+            Some(w.new_obj::<kind::Library>(Model::Names(w.library_functions())))
+        })
     }
 
     fn new_rate_map(
         &self,
         descriptor: &<FakePlatform as Platform>::RateMapDescriptor,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::RateMap>> {
+    ) -> Option<<FakePlatform as Platform>::RateMap> {
         let (layers, desc) = (descriptor.layers_set(), descriptor.desc());
         self.make(
-            Policy::Caught,
             "newRasterizationRateMapWithDescriptor:",
             vec![Arg::obj(descriptor)],
             |w| {
@@ -569,40 +544,37 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     }
 
     fn new_shared_event(&self) -> Option<<FakePlatform as Platform>::SharedEvent> {
-        fatal(self.make(Policy::Fatal, "newSharedEvent", vec![], |w| {
+        self.make("newSharedEvent", vec![], |w| {
             Some(w.new_obj::<kind::SharedEvent>(Model::Event { value: 0 }))
-        }))
+        })
     }
 
     fn new_texture(
         &self,
         descriptor: &<FakePlatform as Platform>::TextureDescriptor,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
-        Ok(self.new_texture_or_cause(descriptor)?.ok())
+    ) -> Option<<FakePlatform as Platform>::Texture> {
+        self.new_texture_or_cause(descriptor).ok()
     }
 
     /// [`Self::new_texture`]'s, its nil memory's where scripted [`Step::OutOfMemory`].
     fn new_texture_or_cause(
         &self,
         descriptor: &<FakePlatform as Platform>::TextureDescriptor,
-    ) -> RaiseResult<Result<<FakePlatform as Platform>::Texture, NilCause>> {
+    ) -> Result<<FakePlatform as Platform>::Texture, NilCause> {
         let desc = descriptor.desc();
         self.make_or_cause(
-            Policy::Caught,
             "newTextureWithDescriptor:",
             vec![Arg::obj(descriptor)],
             |w| Some(new_texture(w, desc, None)),
         )
     }
 
-    fn reserve_resource_indices(&self, resource_type: u64, indices: &[u64]) -> RaiseResult<()> {
-        self.act(
-            Policy::Caught,
+    fn reserve_resource_indices(&self, resource_type: u64, indices: &[u64]) {
+        self.set_logged(
             "reserveResourceIndicesForResourceType:indices:indexCount:",
             vec![Arg::U64(resource_type), Arg::U64s(indices.to_vec())],
-        )?;
+        );
         self.world().reserve_indices(Space(resource_type), indices);
-        Ok(())
     }
 
     fn pixel_format_info(&self, format: u64) -> PixelFormatInfo {
@@ -668,18 +640,15 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
 
     /// The value's options folded as Metal's buffer descriptor folds them ([`fold_options`]), its
     /// contents, pin and deallocator.
-    fn new_buffer(
-        &self,
-        desc: BufferDesc<'_>,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Buffer>> {
-        Ok(self.new_buffer_or_cause(desc)?.ok())
+    fn new_buffer(&self, desc: BufferDesc<'_>) -> Option<<FakePlatform as Platform>::Buffer> {
+        self.new_buffer_or_cause(desc).ok()
     }
 
     /// [`Self::new_buffer`]'s, its nil memory's where scripted [`Step::OutOfMemory`].
     fn new_buffer_or_cause(
         &self,
         desc: BufferDesc<'_>,
-    ) -> RaiseResult<Result<<FakePlatform as Platform>::Buffer, NilCause>> {
+    ) -> Result<<FakePlatform as Platform>::Buffer, NilCause> {
         let arg = Arg::val(&desc);
         let opts = fold_options(&desc.options);
         let BufferDesc {
@@ -689,7 +658,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
             mut deallocator,
             ..
         } = desc;
-        let made = self.make_or_cause(Policy::Caught, "newBufferWithDescriptor:", vec![arg], |w| {
+        let made = self.make_or_cause("newBufferWithDescriptor:", vec![arg], |w| {
             let (backing, at) = match contents {
                 None => (Backing::Fresh, w.kept_pin(pinned_gpu_address)),
                 Some(c) => (Backing::At(c.ptr()), w.host_memory_va(pinned_gpu_address)),
@@ -709,36 +678,31 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
 
     /// A heap of the value's size, with its options folded as Metal's heap descriptor folds
     /// them ([`fold_options`]): memory of its own for a shared or managed heap.
-    fn new_heap(&self, desc: &HeapDesc) -> RaiseResult<HeapMade<FakePlatform>> {
+    fn new_heap(&self, desc: &HeapDesc) -> HeapMade<FakePlatform> {
         let opts = fold_options(&desc.options);
         let (size, pinned, heap_type) = (desc.size, desc.pinned_gpu_address, desc.heap_type);
-        let heap = self.make_or_cause(
-            Policy::Caught,
-            "newHeapWithDescriptor:",
-            vec![Arg::val(desc)],
-            |w| {
-                let storage = opts.wrapping_shr(4) & 0xf;
-                let mem = if storage < 2 && size <= FAKE_MAX_BYTES {
-                    RawRegion::new(size)
-                } else {
-                    None
-                };
-                Some(w.new_obj::<kind::Heap>(Model::Heap(HeapModel {
-                    size,
-                    heap_type,
-                    options: opts,
-                    gpu_address: (w.kept_pin(pinned)).unwrap_or_else(|| w.alloc_gpu_va(size)),
-                    mem,
-                    over_host_memory: false,
-                    deallocator: None,
-                    common: common(w, None),
-                })))
-            },
-        )?;
-        Ok(HeapMade {
+        let heap = self.make_or_cause("newHeapWithDescriptor:", vec![Arg::val(desc)], |w| {
+            let storage = opts.wrapping_shr(4) & 0xf;
+            let mem = if storage < 2 && size <= FAKE_MAX_BYTES {
+                RawRegion::new(size)
+            } else {
+                None
+            };
+            Some(w.new_obj::<kind::Heap>(Model::Heap(HeapModel {
+                size,
+                heap_type,
+                options: opts,
+                gpu_address: (w.kept_pin(pinned)).unwrap_or_else(|| w.alloc_gpu_va(size)),
+                mem,
+                over_host_memory: false,
+                deallocator: None,
+                common: common(w, None),
+            })))
+        });
+        HeapMade {
             nil: heap.as_ref().err().copied().unwrap_or_default(),
             heap: heap.ok(),
-        })
+        }
     }
 
     /// A heap of the value over `bytes`, logged with the bytes' pointer and length first; it
@@ -749,11 +713,10 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         bytes: HostRange<'_>,
         desc: &HeapDesc,
         deallocator: Option<NoCopyDeallocator>,
-    ) -> RaiseResult<HeapMade<FakePlatform>> {
+    ) -> HeapMade<FakePlatform> {
         let opts = fold_options(&desc.options);
         let (size, pinned, heap_type) = (desc.size, desc.pinned_gpu_address, desc.heap_type);
         let heap = self.make_or_cause(
-            Policy::Caught,
             "newHeapWithDescriptor:",
             vec![
                 Arg::Ptr(bytes.ptr().addr()),
@@ -772,11 +735,11 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
                     common: common(w, None),
                 })))
             },
-        )?;
-        Ok(HeapMade {
+        );
+        HeapMade {
             nil: heap.as_ref().err().copied().unwrap_or_default(),
             heap: heap.ok(),
-        })
+        }
     }
 
     /// The state is at the index the descriptor names, or the one a state made again had
@@ -786,9 +749,8 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     fn new_sampler_state(
         &self,
         desc: &SamplerDesc,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::SamplerState>> {
+    ) -> Option<<FakePlatform as Platform>::SamplerState> {
         self.make(
-            Policy::Caught,
             "newSamplerStateWithDescriptor:",
             vec![Arg::val(desc)],
             |w| {
@@ -820,9 +782,8 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     fn new_depth_stencil_state(
         &self,
         desc: &DepthStencilDesc,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::DepthStencilState>> {
+    ) -> Option<<FakePlatform as Platform>::DepthStencilState> {
         self.make(
-            Policy::Caught,
             "newDepthStencilStateWithDescriptor:",
             vec![Arg::val(desc)],
             |w| {
@@ -842,10 +803,9 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         desc: &IcbDesc,
         max_count: u64,
         options: u64,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Icb>> {
+    ) -> Option<<FakePlatform as Platform>::Icb> {
         let refused = super::icb::the_platform_refuses(desc, max_count);
         self.make_unless_refused(
-            Policy::Caught,
             "newIndirectCommandBufferWithDescriptor:maxCommandCount:options:",
             vec![Arg::val(desc), Arg::U64(max_count), Arg::U64(options)],
             refused,
@@ -878,8 +838,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         let forced = desc
             .resource_index
             .and_then(|(index, force)| force.then_some(index));
-        fatal(self.make_or_error(
-            Policy::Fatal,
+        self.make_or_error(
             "newRenderPipelineStateWithDescriptor:error:",
             vec![Arg::val(desc)],
             |w| {
@@ -889,7 +848,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
                     forced,
                 ))
             },
-        ))
+        )
     }
 
     /// The whole value is the call's one argument.
@@ -897,8 +856,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         &self,
         desc: &FullRenderPipelineDesc<'_, FakePlatform>,
     ) -> Result<Option<<FakePlatform as Platform>::RenderPipeline>, NsErrorText> {
-        fatal(self.make_or_error(
-            Policy::Fatal,
+        self.make_or_error(
             "newRenderPipelineStateWithDescriptor:error:",
             vec![Arg::val(desc)],
             |w| {
@@ -908,7 +866,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
                     None,
                 ))
             },
-        ))
+        )
     }
 
     /// The whole value is the call's first argument, then the options (0). The pipeline answers
@@ -932,8 +890,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
             mesh_width: 32,
             grid: u64::MAX,
         };
-        fatal(self.make_or_error(
-            Policy::Fatal,
+        self.make_or_error(
             "newRenderPipelineStateWithMeshDescriptor:options:reflection:error:",
             vec![Arg::val(desc), Arg::U64(0)],
             |w| {
@@ -941,7 +898,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
                 p.with_model_mut(|m: &mut PipelineModel| m.mesh = limits);
                 Some(p)
             },
-        ))
+        )
     }
 
     /// The whole value is the call's first argument, then the options (0). One refused for a
@@ -960,10 +917,10 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
             return Err(stage_refusal(refused));
         }
         let w = self.world().clone();
-        fatal(step.create_or_error(Policy::Fatal, sel, || {
+        step.create_or_error(sel, || {
             let made = new_pipeline::<kind::ComputePipeline>(&w, Space::COMPUTE_PIPELINE, None);
             Some(self.adopt(made))
-        }))
+        })
     }
 }
 

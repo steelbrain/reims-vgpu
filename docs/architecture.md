@@ -236,8 +236,9 @@ between them and their callers: each Metal method the library calls is a typed m
 
 ### 4.2 Conventions every method follows
 
-- A method that can raise inside Metal returns `RaiseResult<T>`; zero-argument property getters and
-  descriptor property setters do not (their raise is fatal at the send, 4.6).
+- A method returns what Metal's does: a raise is fatal at the send (4.6). Those whose raise a
+  caller answers return `RaiseResult<T>`: a command buffer's commits and cuts, its encoded wait,
+  and a heap texture's size and alignment.
 - An object argument the caller can pass as nil is `Option<&P::X>`; one it never passes as nil is
   `&P::X`.
 - Integer widths are the runtime's encodings (D41). Raw guest values reach Metal unvalidated.

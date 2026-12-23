@@ -430,7 +430,7 @@ impl<E> Drop for Open<E> {
 
 /// A render encoder's end.
 fn end_render<P: Platform>(encoder: &P::RenderEncoder) -> RaiseResult<()> {
-    (encoder.encode(RenderCmd::EndEncoding)).map(Encoded::go_on)
+    Ok(encoder.encode(RenderCmd::EndEncoding).go_on())
 }
 
 /// Folds `encoded`, the platform's answer to a pass or a command of a draw, into `recorded`, the
@@ -455,7 +455,7 @@ fn frame_refused<T>() -> Option<T> {
 
 /// A blit encoder's end.
 pub(super) fn end_blit<P: Platform>(encoder: &P::BlitEncoder) -> RaiseResult<()> {
-    (encoder.encode(BlitCmd::EndEncoding)).map(Encoded::go_on)
+    Ok(encoder.encode(BlitCmd::EndEncoding).go_on())
 }
 
 /// How long a draw goes without asking again for what the platform refused it (the module doc, "A
@@ -1042,11 +1042,11 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             resource_options: Some(IMPORT_OPTIONS),
             ..TextureDesc::default()
         });
-        let made = no_catch(buffer.new_texture(
+        let made = buffer.new_texture(
             &descriptor,
             offset,
             u64::from(scanout.stride),
-        ));
+        );
         let Some(texture) = made else {
             reims_vgpu_vulkan::counted_warn!(
                 VIEW_REFUSED_CODE, target: "reims_vgpu::graphics",
@@ -1086,11 +1086,11 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             )
         };
         let buffer = Kind::Scanout.making(|| {
-            no_catch(self.device.new_buffer_over_host_memory(
+            self.device.new_buffer_over_host_memory(
                 bytes,
                 IMPORT_OPTIONS,
                 Some(Box::new(move || drop(keep))),
-            ))
+            )
         });
         match &buffer {
             // A lost device's lines name it so (`fault_walk::name_role`).
@@ -1258,7 +1258,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             Some(shown) => shown,
             None if overlay.is_some() => {
                 // Nothing of the display's: the overlay over black (the module doc).
-                let command_buffer = no_catch(self.queue.command_buffer())?;
+                let command_buffer = self.queue.command_buffer()?;
                 fold(&mut recorded, self.clear(&command_buffer, texture));
                 (command_buffer, None)
             }
@@ -1329,17 +1329,17 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             not_read("the row is too long");
             return;
         };
-        let Some(buffer) = no_catch(self.device.new_buffer_of_length(length, 0))
+        let Some(buffer) = self.device.new_buffer_of_length(length, 0)
         else {
             not_read("the platform refused its buffer");
             return;
         };
-        let Some(blit) = no_catch(command_buffer.blit_encoder()) else {
+        let Some(blit) = command_buffer.blit_encoder() else {
             not_read("the platform refused its encoder");
             return;
         };
         let blit = Open::new(blit, end_blit::<P>);
-        let copied = no_catch(blit.get().encode(
+        let copied = blit.get().encode(
             BlitCmd::CopyTextureToBuffer {
                 source_texture: Some(texture),
                 source_slice: 0,
@@ -1352,7 +1352,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 destination_bytes_per_image: length,
                 options: None,
             },
-        ))
+        )
         .recorded();
         blit.end();
         if !copied {
@@ -1377,7 +1377,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             let pixels = unsafe { std::slice::from_raw_parts(contents, bytes) };
             log::debug!(target: SHOWN_PIXELS, "{head}: middle {}", row_classes(pixels));
         };
-        no_catch(command_buffer.add_completed_handler(Box::new(read)));
+        command_buffer.add_completed_handler(Box::new(read));
     }
 
     /// The guest's `cursor` drawn into `texture` over the frame `command_buffer` drew there at
@@ -1492,7 +1492,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             },
             RenderCmd::primitives(TRIANGLE_STRIP, 0, 4),
         ] {
-            fold(recorded, no_catch(encoder.get().encode(cmd)));
+            fold(recorded, encoder.get().encode(cmd));
         }
         encoder.end();
     }
@@ -1540,7 +1540,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         self.forget_if_recovered();
         if self.shown.asleep() {
             // The display's panel is off: black, whatever the guest shows.
-            let command_buffer = no_catch(self.queue.command_buffer())?;
+            let command_buffer = self.queue.command_buffer()?;
             fold(recorded, self.clear(&command_buffer, texture));
             return Some((command_buffer, None));
         }
@@ -1568,7 +1568,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         }
         if self.shown.black_undriven && self.shown.scanout.lock().is_none() {
             // A display the guest does not drive: black (the module doc).
-            let command_buffer = no_catch(self.queue.command_buffer())?;
+            let command_buffer = self.queue.command_buffer()?;
             fold(recorded, self.clear(&command_buffer, texture));
             return Some((command_buffer, None));
         }
@@ -1597,7 +1597,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         place: ImagePlace,
         recorded: &mut Encoded,
     ) -> Option<P::CommandBuffer> {
-        let command_buffer = no_catch(self.queue.command_buffer())?;
+        let command_buffer = self.queue.command_buffer()?;
         let (width, height) = (texture.width(), texture.height());
         let (x, y) = (place.region.x.min(width), place.region.y.min(height));
         let place = ImagePlace {
@@ -1692,7 +1692,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     /// A shared buffer holding `bytes`; `None` where the platform refuses it.
     fn buffer_of(&self, bytes: &[u8]) -> Option<P::Buffer> {
         let length = u64::try_from(bytes.len()).ok()?;
-        let buffer = no_catch(self.device.new_buffer_of_length(length, 0))?;
+        let buffer = self.device.new_buffer_of_length(length, 0)?;
         let contents: *mut u8 = buffer.contents().as_ptr();
         if contents.is_null() {
             return None;
@@ -1744,7 +1744,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 Some((texture, drawn)) => (texture.clone_ref(), Arc::clone(drawn)),
             },
             _ => {
-                let texture = self.new_texture(format, values, TABLE_USAGE, Some(PRIVATE))?;
+                let texture = self.new_texture(format, values, TABLE_USAGE, Some(PRIVATE));
                 name_role::<P>(Role::ColorTable, HostObject::Texture(&texture));
                 let drawn = Arc::new(AtomicBool::new(false));
                 *kept = Some(ColorTable {
@@ -1776,13 +1776,13 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             return None;
         }
         encoded?;
-        no_catch(command_buffer.add_completed_handler(
+        command_buffer.add_completed_handler(
             Box::new(move |info| {
                 if info.status == CommandBufferStatus::COMPLETED {
                     drawn.store(true, Ordering::Release);
                 }
             }),
-        ));
+        );
         Some(texture)
     }
 
@@ -1825,7 +1825,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             resource_options: options,
             ..TextureDesc::default()
         });
-        no_catch(self.device.new_texture(&descriptor))
+        self.device.new_texture(&descriptor)
     }
 
     /// The ramp a table of a surface of pixel format `format` is drawn from: a texture of that
@@ -1838,14 +1838,14 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             return Some(ramp.clone_ref());
         }
         let (values, pixel) = table_values(format)?;
-        let ramp = self.new_texture(format, values, RAMP_USAGE, None)?;
+        let ramp = self.new_texture(format, values, RAMP_USAGE, None);
         name_role::<P>(Role::ColorRamp, HostObject::Texture(&ramp));
         let bytes: Vec<u8> = (0..u32::try_from(values).ok()?).flat_map(pixel).collect();
         let length = u64::try_from(bytes.len()).ok()?;
         // SAFETY: the bytes live across the call, which copies them out and keeps no pointer.
         let pixels =
             unsafe { HostRange::new(HostPtr::from_ptr(bytes.as_ptr().cast_mut()), length) };
-        let written = no_catch(ramp.replace_region(
+        let written = ramp.replace_region(
             MtlRegion {
                 origin: MtlOrigin::new(0, 0, 0),
                 size: MtlSize::new(values, 1, 1),
@@ -1855,7 +1855,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             pixels,
             length,
             length,
-        ));
+        );
         // One never written holds no value: a table drawn from it would show none of the colour.
         if !written.recorded() {
             return None;
@@ -1968,7 +1968,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             ];
             let draw = RenderCmd::primitives(TRIANGLE_STRIP, 0, 4);
             for cmd in head.into_iter().chain(strip.binds).chain([draw]) {
-                fold(recorded, no_catch(encoder.get().encode(cmd)));
+                fold(recorded, encoder.get().encode(cmd));
             }
         }
         encoder.end();
@@ -1987,7 +1987,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             load_action,
             ..AttachmentDesc::color(texture)
         });
-        no_catch(command_buffer.render_encoder(&pass))
+        command_buffer.render_encoder(&pass)
     }
 
     /// The converter, made at its first use; `None` where the platform refuses its library, a
@@ -1997,7 +1997,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             || self.now(),
             || {
                 let library = self.device.new_shader_library().ok().flatten()?;
-                let function = |name| no_catch(library.new_function(name));
+                let function = |name| library.new_function(name);
                 let [frame, color, table] = FRAGMENTS;
                 let buffer = |floats: &[f32]| {
                     let bytes: Vec<u8> = floats.iter().flat_map(|f| f.to_le_bytes()).collect();
@@ -2018,7 +2018,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     /// draw; refused where the platform refuses the pass.
     fn clear(&self, command_buffer: &P::CommandBuffer, texture: &P::Texture) -> Encoded {
         match self.open_pass(command_buffer, texture, LOAD_ACTION_CLEAR) {
-            Some(encoder) => no_catch(encoder.encode(RenderCmd::EndEncoding)),
+            Some(encoder) => encoder.encode(RenderCmd::EndEncoding),
             None => Encoded::REFUSED,
         }
     }
@@ -3057,7 +3057,7 @@ mod tests {
         });
         let target = (platform.metal_device(None).unwrap())
             .new_texture(&descriptor)
-            .unwrap()
+            
             .unwrap();
         let image = PixelRect {
             x: 0,
@@ -3067,7 +3067,7 @@ mod tests {
         };
         let (command_buffer, presents) = draw.encode(&target, image, Some(&cursor), None).unwrap();
         command_buffer.commit().unwrap();
-        command_buffer.wait_until_completed().unwrap();
+        command_buffer.wait_until_completed();
         drop(presents);
         let mut bytes = vec![0; (width * height * 4) as usize];
         platform.read_pixels(&target, &mut bytes, (width * 4) as usize);
@@ -3116,7 +3116,7 @@ mod tests {
         });
         draw.device
             .new_texture(&descriptor)
-            .unwrap()
+            
             .unwrap()
     }
 
@@ -3132,7 +3132,7 @@ mod tests {
         });
         draw.device
             .new_texture(&descriptor)
-            .unwrap()
+            
             .unwrap()
     }
 
@@ -3898,8 +3898,8 @@ mod tests {
                 resource_index: Some((7, true)),
                 ..TextureDesc::default()
             });
-            (draw.device.new_texture(&descriptor))
-                .unwrap()
+            draw.device.new_texture(&descriptor)
+                
                 .unwrap()
         };
         let surface = placed();
@@ -3991,7 +3991,7 @@ mod tests {
         });
         draw.device
             .new_texture(&descriptor)
-            .unwrap()
+            
             .unwrap()
     }
 
@@ -4426,7 +4426,7 @@ mod tests {
             usage: 0x1 | 0x4,
             ..TextureDesc::default()
         });
-        let short = (draw.device.new_texture(&short).unwrap()).unwrap();
+        let short = (draw.device.new_texture(&short)).unwrap();
         let inside = PixelRect {
             width: WHOLE.width - 1,
             height: WHOLE.height - 1,
@@ -4643,7 +4643,7 @@ mod tests {
         /// The guest's index the surfaces are placed at.
         const PLACED: u64 = 4321;
         let device = platform.metal_device(None).unwrap();
-        device.reserve_resource_indices(0, &[PLACED]).unwrap();
+        device.reserve_resource_indices(0, &[PLACED]);
         let region = Arc::new(crate::platform::test_region(
             &**platform,
             reims_vgpu_graphics::REGION_SIZE as usize,
@@ -4668,8 +4668,8 @@ mod tests {
                 resource_index: Some((PLACED, true)),
                 ..TextureDesc::default()
             });
-            let texture = (device.new_texture(&descriptor))
-                .unwrap()
+            let texture = device.new_texture(&descriptor)
+                
                 .unwrap();
             assert_eq!(texture.resource_index(), PLACED);
             let bytes: Vec<u8> = rgba.repeat((W * H) as usize);
@@ -4689,7 +4689,7 @@ mod tests {
                     u64::from(W) * 4,
                     length,
                 )
-                .unwrap()
+                
                 .go_on();
             texture
         };
@@ -4716,12 +4716,12 @@ mod tests {
                 resource_options: Some(0),
                 ..TextureDesc::default()
             });
-            let target = (device.new_texture(&descriptor))
-                .unwrap()
+            let target = device.new_texture(&descriptor)
+                
                 .unwrap();
             let (command_buffer, hold) = drawn_shown(&draw, &target, whole).expect("a draw");
             command_buffer.commit().unwrap();
-            command_buffer.wait_until_completed().unwrap();
+            command_buffer.wait_until_completed();
             drop(hold);
             let mut bytes = vec![0; (W * H * 4) as usize];
             platform.read_pixels(&target, &mut bytes, (W * 4) as usize);
@@ -4826,7 +4826,7 @@ mod tests {
             });
             (platform.metal_device(None).unwrap())
                 .new_texture(&descriptor)
-                .unwrap()
+                
                 .unwrap()
         };
         let whole = PixelRect {
@@ -4839,7 +4839,7 @@ mod tests {
             let target = new_texture(80, 0x1 | 0x4);
             let (command_buffer, hold) = drawn_shown(draw, &target, whole).unwrap();
             command_buffer.commit().unwrap();
-            command_buffer.wait_until_completed().unwrap();
+            command_buffer.wait_until_completed();
             drop(hold);
             let mut bytes = vec![0; (W * H * 4) as usize];
             platform.read_pixels(&target, &mut bytes, (W * 4) as usize);
@@ -4911,7 +4911,7 @@ mod tests {
                         u64::from(W) * 4,
                         length,
                     )
-                    .unwrap()
+                    
                     .go_on();
                 ShownTexture {
                     texture,
@@ -4996,7 +4996,7 @@ mod tests {
             });
             (platform.metal_device(None).unwrap())
                 .new_texture(&descriptor)
-                .unwrap()
+                
                 .unwrap()
         };
         let fill = |texture: &P::Texture, bytes: &[u8], (width, height): (u32, u32)| {
@@ -5016,7 +5016,7 @@ mod tests {
                     u64::from(width) * 4,
                     length,
                 )
-                .unwrap()
+                
                 .go_on();
         };
         let swap: Table = Arc::from(vec![
@@ -5098,7 +5098,7 @@ mod tests {
                     );
                     let (command_buffer, hold) = drawn_shown(&draw, &target, image).unwrap();
                     command_buffer.commit().unwrap();
-                    command_buffer.wait_until_completed().unwrap();
+                    command_buffer.wait_until_completed();
                     drop(hold);
                     let mut bytes = vec![0; (drawable.0 * drawable.1 * 4) as usize];
                     platform.read_pixels(&target, &mut bytes, (drawable.0 * 4) as usize);
@@ -5225,7 +5225,7 @@ mod tests {
             });
             (platform.metal_device(None).unwrap())
                 .new_texture(&descriptor)
-                .unwrap()
+                
                 .unwrap()
         };
         let surface = new_texture(0x1, side as u64);
@@ -5249,7 +5249,7 @@ mod tests {
                 side as u64 * 4,
                 pixels.len() as u64,
             )
-            .unwrap()
+            
             .go_on();
         let rect = PixelRect {
             x: 0,
@@ -5272,7 +5272,7 @@ mod tests {
             let target = new_texture(0x1 | 0x4, place as u64);
             let (command_buffer, hold) = drawn_shown(&draw, &target, rect).expect(source);
             command_buffer.commit().unwrap();
-            command_buffer.wait_until_completed().unwrap();
+            command_buffer.wait_until_completed();
             assert_eq!(
                 command_buffer.status(),
                 CommandBufferStatus::COMPLETED,
@@ -5361,7 +5361,7 @@ mod tests {
             });
             (platform.metal_device(None).unwrap())
                 .new_texture(&descriptor)
-                .unwrap()
+                
                 .unwrap()
         };
         let surface = |format: u64| {
@@ -5385,7 +5385,7 @@ mod tests {
                     (WIDTH * 4) as u64,
                     pixels.len() as u64,
                 )
-                .unwrap()
+                
                 .go_on();
             surface
         };
@@ -5430,7 +5430,7 @@ mod tests {
             };
             let (command_buffer, hold) = drawn_shown(&draw, &target, place).expect(source);
             command_buffer.commit().unwrap();
-            command_buffer.wait_until_completed().unwrap();
+            command_buffer.wait_until_completed();
             assert_eq!(
                 command_buffer.status(),
                 CommandBufferStatus::COMPLETED,

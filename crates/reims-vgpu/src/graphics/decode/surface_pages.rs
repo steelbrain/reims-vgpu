@@ -2920,7 +2920,7 @@ fn over<P: Platform>(
     let bytes = unsafe { HostRange::new(view.base().wrapping_add(offset), length) };
     let keep = Arc::clone(view);
     super::unkept::Kind::PagesView.making(|| {
-        device.new_buffer(BufferDesc {
+        Ok(device.new_buffer(BufferDesc {
             length,
             options: vec![OptionSet::ResourceOptions(options)],
             pinned_gpu_address: pin,
@@ -2934,7 +2934,7 @@ fn over<P: Platform>(
                 drop(keep);
             })),
             zero_from: None,
-        })
+        }))
     })
 }
 
@@ -2984,12 +2984,12 @@ fn known_import_over<P: Platform>(
             })),
             zero_from: None,
         });
-        if !matches!(made, Ok(Some(_)))
+        if made.is_none()
             && let Some(forget) = forget.lock().take()
         {
             forget();
         }
-        made.map(|made| made.map(|buffer| (buffer, switch)))
+        Ok(made.map(|buffer| (buffer, switch)))
     })?;
     if made.is_some() {
         trail::record(trail::Kind::ImportMade, held);

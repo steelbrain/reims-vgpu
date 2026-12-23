@@ -2913,7 +2913,7 @@ mod tests {
         // SAFETY: the memory stays allocated until both deallocators ran (below).
         let bytes = unsafe { HostRange::new(HostPtr::from_ptr(memory), 0x1000) };
         let made = device.new_buffer_over_host_memory(bytes, 0, Some(deallocator));
-        let buffer = made.expect("never a raise").expect("a no-copy buffer");
+        let buffer = made.expect("a no-copy buffer");
         let block = block_of(&buffer);
         assert!(origin_of(block).is_some(), "no record of the live import");
         drop(buffer);
@@ -2942,9 +2942,7 @@ mod tests {
             deallocator: Some(Box::new(move |_, _| take.store(true, Release))),
             zero_from: None,
         });
-        let buffer = made
-            .expect("never a raise")
-            .expect("a read-only no-copy buffer");
+        let buffer = made.expect("a read-only no-copy buffer");
         let block = block_of(&buffer);
         let copy = origin_of(block).expect("no record of the live copy's import");
         assert!(copy.copy, "a read-only import is a copy");

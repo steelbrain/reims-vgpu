@@ -386,12 +386,11 @@ impl<P: ApiPlatform> DisplayRead<P> {
         {
             return Some(buffer);
         }
-        let made = draw.device.new_scratch_buffer_of_length(
-            made_for.0,
-            READ_RESOURCE_OPTIONS,
-        );
+        let made = draw
+            .device
+            .new_scratch_buffer_of_length(made_for.0, READ_RESOURCE_OPTIONS);
         let contents = |buffer: &P::Buffer| -> *const u8 { buffer.contents().as_ptr() };
-        no_catch(made).filter(|buffer| !contents(buffer).is_null())
+        made.filter(|buffer| !contents(buffer).is_null())
     }
 
     /// The reads' draw, made at the first, for a read of `size`; [`Error::Metal`] where the
@@ -464,7 +463,7 @@ impl<P: ApiPlatform> DisplayRead<P> {
                     return None;
                 }
                 no_catch(command_buffer.commit());
-                no_catch(command_buffer.wait_until_completed());
+                command_buffer.wait_until_completed();
                 // The draw has read the surface's block.
                 drop(hold);
                 Some(Some(command_buffer.status()))
@@ -493,7 +492,7 @@ impl<P: ApiPlatform> DisplayRead<P> {
             resource_options: Some(READ_RESOURCE_OPTIONS),
             ..TextureDesc::default()
         });
-        let texture = no_catch(draw.device.new_texture(&descriptor));
+        let texture = draw.device.new_texture(&descriptor);
         let texture = texture.ok_or(Error::Metal)?;
         // A lost device's lines name it so (`fault_walk::name_role`).
         name_role::<P>(Role::ReadTarget, HostObject::Texture(&texture));
@@ -525,25 +524,23 @@ fn copy_out<P: ApiPlatform>(
     whole: PixelRect,
     into: &P::Buffer,
 ) -> bool {
-    let Some(blit) = no_catch(command_buffer.blit_encoder()) else {
+    let Some(blit) = command_buffer.blit_encoder() else {
         return false;
     };
     let blit = Open::new(blit, end_blit::<P>);
     let row = whole.width * 4;
-    let copied = no_catch(blit.get().encode(
-        BlitCmd::CopyTextureToBuffer {
-            source_texture: Some(texture),
-            source_slice: 0,
-            source_level: 0,
-            source_origin: MtlOrigin::new(0, 0, 0),
-            source_size: MtlSize::new(whole.width, whole.height, 1),
-            destination_buffer: Some(into),
-            destination_offset: 0,
-            destination_bytes_per_row: row,
-            destination_bytes_per_image: row * whole.height,
-            options: None,
-        },
-    ));
+    let copied = blit.get().encode(BlitCmd::CopyTextureToBuffer {
+        source_texture: Some(texture),
+        source_slice: 0,
+        source_level: 0,
+        source_origin: MtlOrigin::new(0, 0, 0),
+        source_size: MtlSize::new(whole.width, whole.height, 1),
+        destination_buffer: Some(into),
+        destination_offset: 0,
+        destination_bytes_per_row: row,
+        destination_bytes_per_image: row * whole.height,
+        options: None,
+    });
     blit.end();
     copied.recorded()
 }

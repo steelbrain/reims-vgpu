@@ -90,7 +90,6 @@ use crate::core::platform::host_range::HostRange;
 use crate::core::platform::made_again::ImportCapture;
 use crate::core::platform::resource::Heap;
 use crate::core::platform::values::{HeapDesc, NilCause, PagesAccess};
-use crate::core::raise::RaiseResult;
 use crate::core::sync::Mutex;
 use crate::recorder::recorded;
 
@@ -508,7 +507,7 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
         length: u64,
         options: u64,
         offset: u64,
-    ) -> RaiseResult<Option<RtObj<RtBuffer>>> {
+    ) -> Option<RtObj<RtBuffer>> {
         recorded!(
             (
                 "newBufferWithLength:options:offset:",
@@ -517,34 +516,31 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
                 options,
                 offset
             ),
-            || -> RaiseResult<Option<RtObj<RtBuffer>>> {
+            || -> Option<RtObj<RtBuffer>> {
                 const SEL: &str = "newBufferWithLength:options:offset:";
                 if options & !(FIELDS | BIT_20 | READ_ONLY) != 0 {
-                    return Ok(refused_metal(
-                        SEL,
-                        &format!("resource options {options:#x}"),
-                    ));
+                    return refused_metal(SEL, &format!("resource options {options:#x}"));
                 }
                 let misplaced = match offset.is_multiple_of(PLACEMENT_ALIGNMENT) {
                     true => self.misplaced(Some(options), offset, Some(length)),
                     false => Some(format!("offset {offset:#x}")),
                 };
                 if let Some(why) = misplaced {
-                    return Ok(refused_metal(SEL, &why));
+                    return refused_metal(SEL, &why);
                 }
                 if length > rt::MAX_BUFFER_LENGTH {
-                    return Ok(refused_metal(SEL, &format!("a buffer of {length} bytes")));
+                    return refused_metal(SEL, &format!("a buffer of {length} bytes"));
                 }
                 let made = match (self.device.rt()).new_heap_buffer(self.range(), offset, length) {
                     Ok(made) => made,
                     Err(error) => {
                         rt_refused(SEL, &error);
-                        return Ok(None);
+                        return None;
                     }
                 };
                 let copied = self.copied.clone();
                 let buffer = buffer::buffer_of(&self.device, made, self.options, copied, None);
-                Ok(Some(buffer))
+                Some(buffer)
             }
         )
     }
@@ -560,17 +556,17 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
         &self,
         descriptor: &RtObj<TextureFields>,
         offset: u64,
-    ) -> RaiseResult<Option<RtObj<RtTexture>>> {
+    ) -> Option<RtObj<RtTexture>> {
         recorded!(
             ("newTextureWithDescriptor:offset:", self, descriptor, offset),
-            || -> RaiseResult<Option<RtObj<RtTexture>>> {
+            || -> Option<RtObj<RtTexture>> {
                 const SEL: &str = "newTextureWithDescriptor:offset:";
                 let desc = descriptor.desc();
                 if let Some(why) = self.misplaced(desc.resource_options, offset, None) {
-                    return Ok(refused_metal(SEL, &why));
+                    return refused_metal(SEL, &why);
                 }
                 if desc.texture_type == texture::TYPE_TEXTURE_BUFFER {
-                    return Ok(self.new_texture_buffer(descriptor, offset));
+                    return self.new_texture_buffer(descriptor, offset);
                 }
                 let range = self.range();
                 let over = |d: &rt::TextureDescriptor, index: Option<u32>| {
@@ -583,15 +579,7 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
                     false => ((self.options, FIELDS), self.copied.as_ref()),
                 };
                 let made = |_: &diag::Shape| Made::new(Call::InHeap);
-                Ok(texture::make_over(
-                    &self.device,
-                    SEL,
-                    &desc,
-                    held,
-                    over,
-                    made,
-                    copied,
-                ))
+                texture::make_over(&self.device, SEL, &desc, held, over, made, copied)
             }
         )
     }
@@ -658,7 +646,7 @@ mod tests {
         ] {
             let watch = DeallocatorWatch::new();
             let made = device.new_heap_over_host_memory(bytes, &desc, Some(watch.deallocator()));
-            assert!(made.expect("never a raise").heap.is_none(), "{what}");
+            assert!(made.heap.is_none(), "{what}");
             assert!(watch.dropped_unrun_here(), "{what}");
         }
     }
@@ -675,7 +663,7 @@ mod tests {
     fn heaps_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let heap = |desc: &HeapDesc| device.new_heap(desc).expect("never a raise").heap;
+        let heap = |desc: &HeapDesc| device.new_heap(desc).heap;
         let size = 0x40000;
 
         let private = heap(&placement(size, 0x20, None)).expect("a Private heap");
@@ -684,10 +672,7 @@ mod tests {
             (0x120, 2)
         );
         assert_ne!(private.gpu_address(), 0);
-        let place = |length, options, offset| {
-            let made = private.new_buffer_of_length(length, options, offset);
-            made.expect("never a raise")
-        };
+        let place = |length, options, offset| private.new_buffer_of_length(length, options, offset);
         let buffer = place(1000, 0x220, 0x100).expect("a buffer in the heap");
         assert_eq!(buffer.gpu_address(), private.gpu_address() + 0x100);
         assert_eq!((buffer.resource_options(), buffer.length()), (0x120, 1000));
@@ -705,7 +690,7 @@ mod tests {
             ..TextureDesc::default()
         };
         let texture = platform.texture_descriptor(&texture);
-        let placed = private.new_texture(&texture, 0).expect("never a raise");
+        let placed = private.new_texture(&texture, 0);
         let placed = placed.expect("a texture in the heap");
         assert_eq!((placed.width(), placed.resource_options()), (64, 0x120));
 
@@ -718,7 +703,7 @@ mod tests {
             ..TextureDesc::default()
         };
         let texture = platform.texture_descriptor(&texture);
-        match shared.new_texture(&texture, 0).expect("never a raise") {
+        match shared.new_texture(&texture, 0) {
             Some(placed) => {
                 assert_eq!(placed.resource_options(), 0x100);
                 assert_eq!(counted(gap), gaps);
@@ -756,14 +741,9 @@ mod tests {
         // as a heap over it with no deallocator asks.
         let bytes = unsafe { HostRange::new(HostPtr::from_ptr(memory), 0x10000) };
         let made = device.new_heap_over_host_memory(bytes, &placement(0x10000, 0, None), None);
-        let over = made
-            .expect("never a raise")
-            .heap
-            .expect("a heap over the host's memory");
+        let over = made.heap.expect("a heap over the host's memory");
         assert_eq!(counted(IMPORTS_CODE), imports + 1);
-        let buffer = over
-            .new_buffer_of_length(64, 0, 0x200)
-            .expect("never a raise");
+        let buffer = over.new_buffer_of_length(64, 0, 0x200);
         let buffer = buffer.expect("a buffer in it");
         assert_eq!(
             buffer.contents(),
@@ -775,15 +755,10 @@ mod tests {
         let bytes = unsafe { HostRange::new(first, 0x4000) };
         let pin = block_at + 0x8000;
         let made = device.new_heap_over_host_memory(bytes, &placement(0x4000, 0, Some(pin)), None);
-        let over_block = made
-            .expect("never a raise")
-            .heap
-            .expect("a heap over the block");
+        let over_block = made.heap.expect("a heap over the block");
         assert_eq!(over_block.gpu_address(), pin);
         assert_eq!(counted(IMPORTS_CODE), imports + 1);
-        let buffer = over_block
-            .new_buffer_of_length(64, 0, 0x100)
-            .expect("never a raise");
+        let buffer = over_block.new_buffer_of_length(64, 0, 0x100);
         assert_eq!(
             buffer.map(|b| b.contents()),
             Some(first.wrapping_add(0x100))
@@ -829,10 +804,8 @@ mod tests {
             };
             assert_eq!(sized, Ok(answer), "{options:#x}");
             let heap = device.new_heap(&placement(size, options, None));
-            let heap = heap.expect("never a raise").heap.expect("a heap");
-            let texture = heap
-                .new_texture(&descriptor, offset)
-                .expect("never a raise");
+            let heap = heap.heap.expect("a heap");
+            let texture = heap.new_texture(&descriptor, offset);
             let texture = texture.expect("a texture buffer in the heap");
             let answers = (
                 texture.texture_type(),
@@ -845,7 +818,7 @@ mod tests {
             let over = over.upgrade().expect("the buffer it lies over");
             assert_eq!((over.byte_length(), bytes.clone()), (row, 0..row));
             let past = heap.new_texture(&descriptor, size - PLACEMENT_ALIGNMENT);
-            assert!(past.is_ok_and(|t| t.is_none()), "{options:#x}");
+            assert!(past.is_none(), "{options:#x}");
             if options != 0 {
                 continue;
             }
@@ -853,11 +826,9 @@ mod tests {
             let region = MtlRegion::new(MtlOrigin::new(0, 0, 0), MtlSize::new(1001, 1, 1));
             let written =
                 texture.replace_region(region, 0, 0, HostRange::of_slice(&texels), 4004, 0);
-            assert_eq!(written, Ok(crate::core::platform::Encoded::RECORDED));
+            assert_eq!(written, crate::core::platform::Encoded::RECORDED);
             let buffer = heap.new_buffer_of_length(row, 0, offset);
-            let buffer = buffer
-                .expect("never a raise")
-                .expect("a buffer at its offset");
+            let buffer = buffer.expect("a buffer at its offset");
             // SAFETY: the buffer's contents are its `row` bytes of the heap's Shared block, mapped
             // while the buffer lives.
             let read =
@@ -1011,7 +982,7 @@ mod tests {
     fn a_heap_pinned_in_a_block_places_textures_at_the_guest_s_alignment_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let heap = |desc: &HeapDesc| device.new_heap(desc).expect("never a raise").heap;
+        let heap = |desc: &HeapDesc| device.new_heap(desc).heap;
         let (sized, not) = sized_shapes(&device);
         let mut asked: std::collections::BTreeMap<u64, (TextureDesc, u64)> = Default::default();
         for &(desc, rt::SizeAndAlign { size, align }) in &sized {
@@ -1081,7 +1052,7 @@ mod tests {
 
             let off = heap(&in_block(block_at + 0x8000));
             let off = off.expect("a heap in the block");
-            let placed = off.new_texture(&texture, 0).expect("never a raise");
+            let placed = off.new_texture(&texture, 0);
             assert_eq!(placed.is_some(), align <= 0x8000, "{what}, 32 KiB in");
             refused += u64::from(align > 0x8000);
 
@@ -1090,9 +1061,7 @@ mod tests {
             assert_eq!(at.gpu_address(), block_at + pinned);
             let own = heap(&placement(size, 0x20, None)).expect("a heap of its own");
             for (placed_in, offset) in [(&at, 0), (&at, align), (&own, 0), (&own, align)] {
-                let placed = placed_in
-                    .new_texture(&texture, offset)
-                    .expect("never a raise");
+                let placed = placed_in.new_texture(&texture, offset);
                 let placed = placed.unwrap_or_else(|| panic!("{what}, placed at {offset:#x}"));
                 assert_eq!(placed.resource_options(), 0x120);
             }
@@ -1113,7 +1082,7 @@ mod tests {
     fn a_memoryless_texture_takes_none_of_its_heap_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let heap = |desc: &HeapDesc| device.new_heap(desc).expect("never a raise").heap;
+        let heap = |desc: &HeapDesc| device.new_heap(desc).heap;
         let size = 0x40000;
         let of = |resource_options| {
             platform.texture_descriptor(&TextureDesc {
@@ -1136,10 +1105,7 @@ mod tests {
         // as a heap over it with no deallocator asks.
         let bytes = unsafe { HostRange::new(HostPtr::from_ptr(memory), 0x40000) };
         let made = device.new_heap_over_host_memory(bytes, &placement(size, 0, None), None);
-        let over = made
-            .expect("never a raise")
-            .heap
-            .expect("a heap over the host's memory");
+        let over = made.heap.expect("a heap over the host's memory");
         let codes = [
             RtRefusal::Refused.code(),
             RtRefusal::Ours.code(),
@@ -1154,7 +1120,7 @@ mod tests {
         ] {
             for offset in [0, 0x104, size, 2 * size + 1] {
                 let placed = placed_in.new_texture(&memoryless, offset);
-                let placed = placed.expect("never a raise");
+                let placed = placed;
                 let placed = placed.unwrap_or_else(|| panic!("{what}: at {offset:#x}"));
                 assert_eq!(
                     (placed.storage_mode(), placed.resource_options()),
@@ -1165,12 +1131,10 @@ mod tests {
         }
         assert_eq!(codes.map(counted), before);
         let metal = codes[0];
-        let past = private.new_texture(&of(0x20), size).expect("never a raise");
+        let past = private.new_texture(&of(0x20), size);
         assert!(past.is_none(), "a Private texture at the heap's end");
         let automatic = heap(&desc(size, AUTOMATIC)).expect("an automatic heap");
-        let placed = automatic
-            .new_texture(&memoryless, 0)
-            .expect("never a raise");
+        let placed = automatic.new_texture(&memoryless, 0);
         assert!(
             placed.is_none(),
             "a memoryless texture placed in an automatic heap"

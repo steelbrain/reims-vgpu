@@ -15,6 +15,7 @@ use reims_vgpu_vulkan::core::testkit::{Arg, FakePlatform, HeldCall};
 use zerocopy::{FromBytes, IntoBytes};
 
 use super::*;
+use crate::entry::no_catch;
 use crate::platform::counted;
 use crate::refused::kind;
 
@@ -415,7 +416,7 @@ fn on_vulkan_guest_texture_ids_are_kept_from_the_host_s() {
     let mut placed = Vec::new();
     for id in [1, 2, 65, last / 2, last - 1, last] {
         let d = platform.texture_descriptor(&desc(Some((id, true))));
-        let t = gpu.new_texture(&d).unwrap().unwrap();
+        let t = gpu.new_texture(&d).unwrap();
         assert_eq!(
             t.gpu_resource_id() & 0xffff_ffff,
             id,
@@ -429,11 +430,7 @@ fn on_vulkan_guest_texture_ids_are_kept_from_the_host_s() {
     assert_ne!(word, 0);
     let plain_desc = platform.texture_descriptor(&desc(None));
     let plain: Vec<_> = (0..256)
-        .map(|_| {
-            gpu.new_texture(&plain_desc)
-                .unwrap()
-                .unwrap()
-        })
+        .map(|_| gpu.new_texture(&plain_desc).unwrap())
         .collect();
     let words: Vec<u64> = (placed.iter().chain(&plain))
         .map(|t| t.gpu_resource_id() >> 32)
@@ -542,11 +539,7 @@ fn on_vulkan_a_cold_device_takes_no_guest_texture_id() {
         ..TextureDesc::default()
     });
     let plain: Vec<_> = (0..256)
-        .map(|_| {
-            gpu.new_texture(&plain_desc)
-                .unwrap()
-                .unwrap()
-        })
+        .map(|_| gpu.new_texture(&plain_desc).unwrap())
         .collect();
     // rt's resource id: the texture's index in its low word (metal2vulkan-runtime's `ResourceId`).
     let inside: Vec<u64> = plain
@@ -645,36 +638,28 @@ fn a_new_private_texture_reads_zero() {
         resource_options: Some(0x20),
         ..TextureDesc::default()
     });
-    let texture = gpu.new_texture(&desc).unwrap().unwrap();
+    let texture = gpu.new_texture(&desc).unwrap();
     let length = SIDE * SIDE * 4;
-    let out = gpu
-        .new_buffer_of_length(length, 0)
-        .unwrap()
-        .unwrap();
+    let out = gpu.new_buffer_of_length(length, 0).unwrap();
     let queue = gpu.new_command_queue().unwrap();
-    let cb = queue.command_buffer().unwrap().unwrap();
-    let blit = cb.blit_encoder().unwrap().unwrap();
-    blit.encode(
-        BlitCmd::CopyTextureToBuffer {
-            source_texture: Some(&texture),
-            source_slice: 0,
-            source_level: 0,
-            source_origin: MtlOrigin::new(0, 0, 0),
-            source_size: MtlSize::new(SIDE, SIDE, 1),
-            destination_buffer: Some(&out),
-            destination_offset: 0,
-            destination_bytes_per_row: SIDE * 4,
-            destination_bytes_per_image: length,
-            options: None,
-        },
-    )
-    .unwrap()
+    let cb = queue.command_buffer().unwrap();
+    let blit = cb.blit_encoder().unwrap();
+    blit.encode(BlitCmd::CopyTextureToBuffer {
+        source_texture: Some(&texture),
+        source_slice: 0,
+        source_level: 0,
+        source_origin: MtlOrigin::new(0, 0, 0),
+        source_size: MtlSize::new(SIDE, SIDE, 1),
+        destination_buffer: Some(&out),
+        destination_offset: 0,
+        destination_bytes_per_row: SIDE * 4,
+        destination_bytes_per_image: length,
+        options: None,
+    })
     .go_on();
-    blit.encode(BlitCmd::EndEncoding)
-        .unwrap()
-        .go_on();
+    blit.encode(BlitCmd::EndEncoding).go_on();
     cb.commit().unwrap();
-    cb.wait_until_completed().unwrap();
+    cb.wait_until_completed();
     assert_eq!(cb.error(), None);
     // SAFETY: a Shared buffer of `length` bytes, read after the blit that wrote it completed.
     let read = unsafe {
@@ -2684,7 +2669,6 @@ fn windowed_draw(
         .metal_device(None)
         .unwrap()
         .new_texture(&drawable)
-        .unwrap()
         .unwrap();
     (draw, drawable)
 }
@@ -3287,7 +3271,6 @@ fn a_kept_present_s_table_reaches_the_next_drawn_frame() {
         .metal_device(None)
         .unwrap()
         .new_texture(&drawable)
-        .unwrap()
         .unwrap();
     let made: Arc<Mutex<Vec<<FakePlatform as Platform>::Buffer>>> = Arc::default();
     for _ in 0..64 {

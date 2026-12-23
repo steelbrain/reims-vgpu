@@ -192,26 +192,24 @@ impl<P: Platform> GraphicsDecoder<P> {
         names: &Arc<WorkNames>,
         handler: CompletedHandler,
     ) -> RaiseResult<bool> {
-        let Some(cb) = queue.command_buffer()? else {
+        let Some(cb) = queue.command_buffer() else {
             return Ok(false);
         };
         cb.names_work(names);
-        let Some(encoder) = cb.compute_encoder()? else {
+        let Some(encoder) = cb.compute_encoder() else {
             return Ok(false);
         };
-        let declared = encoder.encode(
-            ComputeCmd::UseResources {
-                resources: chunks,
-                usage: USAGE_READ,
-            },
-        );
+        let declared = encoder.encode(ComputeCmd::UseResources {
+            resources: chunks,
+            usage: USAGE_READ,
+        });
         // Ended whatever became of the declaration, as Metal asserts on an encoder released
         // without its end.
-        encoder.encode(ComputeCmd::EndEncoding)?.go_on();
-        if !declared?.recorded() {
+        encoder.encode(ComputeCmd::EndEncoding).go_on();
+        if !declared.recorded() {
             return Ok(false);
         }
-        cb.add_completion_seen_handler(handler)?;
+        cb.add_completion_seen_handler(handler);
         cb.commit()?;
         Ok(true)
     }
@@ -432,14 +430,15 @@ mod tests {
     #[test]
     fn a_copy_the_platform_refuses_leaves_the_command_buffer_as_it_was() {
         use reims_vgpu_vulkan::core::testkit::Step;
-        let raise = || Step::raise("NSInternalInconsistencyException", "scripted");
-        let refuse: [(&str, u64, Step); 6] = [
+        let refuse: [(&str, u64, Step); 4] = [
             ("commandBuffer", 1, Step::Nil),
-            ("commandBuffer", 1, raise()),
             ("computeCommandEncoder", 0, Step::Nil),
-            ("computeCommandEncoder", 0, raise()),
-            ("useResources:count:usage:", 0, raise()),
-            ("commit", 0, raise()),
+            ("useResources:count:usage:", 0, Step::crash()),
+            (
+                "commit",
+                0,
+                Step::raise("NSInternalInconsistencyException", "scripted"),
+            ),
         ];
         for (sel, skip, step) in refuse {
             let mut r = rig(false);

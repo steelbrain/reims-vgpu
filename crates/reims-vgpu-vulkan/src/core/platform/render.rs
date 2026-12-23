@@ -3,12 +3,9 @@
 //! `RenderCmd::selector` names each command's selector. `RenderPipeline`'s own selectors are in
 //! `platform/resource.rs`.
 //!
-//! Conventions (architecture 4.2): a method with arguments, and every encode, returns
-//! `RaiseResult<T>`. An object argument is `Option<&P::X>` unless no caller passes nil. A C array
-//! passed with a count or a range is a slice whose length is that count or `range.length`; its
-//! elements are `Option` because they are filled from lookups that return nil. An SPI selector the
-//! encoder does not implement raises (`NSInvalidArgumentException`), so every SPI method returns
-//! `RaiseResult`.
+//! Conventions (architecture 4.2): an object argument is `Option<&P::X>` unless no caller passes
+//! nil. A C array passed with a count or a range is a slice whose length is that count or
+//! `range.length`; its elements are `Option` because they are filled from lookups that return nil.
 
 // One method per selector and one argument per keyword (D4): the patch draws take nine.
 #![allow(clippy::too_many_arguments)]
@@ -16,7 +13,6 @@
 use super::blit::ResourceRef;
 use super::types::{MtlScissorRect, MtlSize, MtlViewport, NsRange, VertexAmplificationViewMapping};
 use super::{Encoded, Handle, Platform};
-use crate::core::raise::RaiseResult;
 
 /// A stage of a render pipeline, whose slots of its own a command binds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -734,32 +730,32 @@ impl<'a, P: Platform> VertexDraw<'a, P> {
 
 /// [`RenderEncoder::encode_run`] as the trait's default sends them, and the Vulkan platform's
 /// where it does not take them its own way: each entry's commands through
-/// [`RenderEncoder::encode`], in order, up to the first that raises. Answers recorded where every
-/// command was, and refused where the platform refused any of them, the rest still sent.
+/// [`RenderEncoder::encode`], in order. Answers recorded where every command was, and refused where
+/// the platform refused any of them, the rest still sent.
 pub fn encode_each<P: Platform, E: RenderEncoder<P> + ?Sized>(
     enc: &E,
     run: &[RunCmd<'_, P>],
-) -> RaiseResult<Encoded> {
+) -> Encoded {
     let mut all = Encoded::RECORDED;
     for entry in run {
         for cmd in entry.first().into_iter().chain([entry.command()]) {
-            if !enc.encode(cmd)?.recorded() {
+            if !enc.encode(cmd).recorded() {
                 all = Encoded::REFUSED;
             }
         }
     }
-    Ok(all)
+    all
 }
 
 /// The render encoder `-renderCommandEncoderWithDescriptor:` answers (`CommandBuffer`).
 pub trait RenderEncoder<P: Platform>: Handle {
     /// Sends one [`RenderCmd`], and answers whether the platform recorded it ([`Encoded`]).
-    fn encode(&self, cmd: RenderCmd<'_, P>) -> RaiseResult<Encoded>;
+    fn encode(&self, cmd: RenderCmd<'_, P>) -> Encoded;
     /// Sends the commands of `run`, one after another, as [`encode_each`] does: each command does
-    /// what it does alone, in its order, and the first that raises ends them. Answers recorded
-    /// where the platform recorded every command, and refused where it refused any. A platform may
-    /// take them its own way, where that is all it does.
-    fn encode_run(&self, run: &[RunCmd<'_, P>]) -> RaiseResult<Encoded> {
+    /// what it does alone, in its order. Answers recorded where the platform recorded every
+    /// command, and refused where it refused any. A platform may take them its own way, where that
+    /// is all it does.
+    fn encode_run(&self, run: &[RunCmd<'_, P>]) -> Encoded {
         encode_each(self, run)
     }
     /// Runs `run`, a run of [`Self::encode`]s this thread sends the encoder one after another,

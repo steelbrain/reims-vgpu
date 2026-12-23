@@ -771,9 +771,8 @@ pub(super) fn fixture<P: Platform>(d: &P::Device, name: &str) -> P::Function {
     let library = d
         .new_library(&std::fs::read(path).unwrap())
         .unwrap()
-        .unwrap()
         .unwrap();
-    library.new_function(name).unwrap().unwrap()
+    library.new_function(name).unwrap()
 }
 
 /// Makes `shape`'s upload chunks of kind `chunks` on `decoder` ([`Chunks`]).
@@ -867,7 +866,7 @@ impl<P: ApiPlatform> Bench<P> {
             usage: TARGET_USAGE,
             ..TextureDesc::default()
         });
-        let target = device.new_texture(&target).unwrap().unwrap();
+        let target = device.new_texture(&target).unwrap();
         let vertex = fixture::<P>(&device, "render_vbuf");
         let colours = [
             fixture::<P>(&device, "render_fbuf"),
@@ -924,23 +923,17 @@ impl<P: ApiPlatform> Bench<P> {
             ..TextureDesc::default()
         });
         for n in 0..TEXTURES {
-            let texture = device.new_texture(&sampled).unwrap().unwrap();
+            let texture = device.new_texture(&sampled).unwrap();
             let handle = ObjHandle::Texture(texture);
             decoder.insert(TEXTURE_ID + n, handle).unwrap();
         }
-        let sampler = device
-            .new_sampler_state(&SamplerDesc::default())
-            .unwrap()
-            .unwrap();
+        let sampler = device.new_sampler_state(&SamplerDesc::default()).unwrap();
         // The indices are all 0, so the indexed draws draw no pixel.
         for id in [CONSTANTS_ID, INDICES_ID]
             .into_iter()
             .chain(MESH_ID..MESH_ID + MESHES)
         {
-            let buffer = device
-                .new_buffer_of_length(4096, 0)
-                .unwrap()
-                .unwrap();
+            let buffer = device.new_buffer_of_length(4096, 0).unwrap();
             let handle = ObjHandle::Buffer(buffer);
             decoder.insert(id, handle).unwrap();
         }
@@ -1126,22 +1119,18 @@ impl<P: ApiPlatform> Bench<P> {
         let spent = Spent::of(|| {
             let start = counts();
             for cb_sent in &sent {
-                let cb = queue.command_buffer().unwrap().unwrap();
+                let cb = queue.command_buffer().unwrap();
                 for (p, pass_sent) in cb_sent.iter().enumerate() {
-                    let e = cb
-                        .render_encoder(&Shape::pass(target, p))
-                        .unwrap()
-                        .unwrap();
+                    let e = cb.render_encoder(&Shape::pass(target, p)).unwrap();
                     e.encoding(|| {
                         for run in pass_sent {
-                            e.encode_run(run).unwrap().go_on();
+                            e.encode_run(run).go_on();
                         }
                     });
-                    e.encode(RenderCmd::EndEncoding).unwrap().go_on();
+                    e.encode(RenderCmd::EndEncoding).go_on();
                 }
                 let tx = tx.clone();
-                cb.add_completed_handler(Box::new(move |_| tx.send(()).unwrap()))
-                    .unwrap();
+                cb.add_completed_handler(Box::new(move |_| tx.send(()).unwrap()));
                 cb.commit().unwrap();
             }
             counts() - start

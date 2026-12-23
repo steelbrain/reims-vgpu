@@ -236,12 +236,10 @@ fn a_gatherer_makes_nothing_before_its_first_gather() {
 
 /// A buffer of `length` bytes on `platform`'s device.
 fn fake_buffer(platform: &FakePlatform, length: u64) -> <FakePlatform as Platform>::Buffer {
-    (platform
+    platform
         .device()
-        .new_buffer_of_length(length, 0))
-    .ok()
-    .flatten()
-    .expect("the fake makes buffers")
+        .new_buffer_of_length(length, 0)
+        .expect("the fake makes buffers")
 }
 
 /// A command of the pass that the platform refuses, recording nothing (on the rt platform,
@@ -438,11 +436,7 @@ fn on_vulkan_the_kernel_gathers_a_4_4_4_picture_as_the_cpu_interleaves_it() {
         let pipeline = gather_pipeline::<RtPlatform>(&device);
         let mut gatherer = Gatherer::new(pipeline);
         let device = gatherer.device().clone_ref();
-        let shared = |length: u64| {
-            (device.new_buffer_of_length(length, 0))
-                .expect("no raise")
-                .expect("a buffer")
-        };
+        let shared = |length: u64| device.new_buffer_of_length(length, 0).expect("a buffer");
         // A new buffer's zeros, which the gatherer fills and waits for.
         let zeroed = shared(4096);
         // SAFETY: the buffer's host bytes, which no GPU work reaches yet.
@@ -540,11 +534,7 @@ fn on_vulkan_the_kernel_gathers_an_xyuv_picture_as_the_cpu_splits_it() {
         let pipeline = gather_pipeline::<RtPlatform>(&device);
         let mut gatherer = Gatherer::new(pipeline);
         let device = gatherer.device().clone_ref();
-        let shared = |length: u64| {
-            (device.new_buffer_of_length(length, 0))
-                .expect("no raise")
-                .expect("a buffer")
-        };
+        let shared = |length: u64| device.new_buffer_of_length(length, 0).expect("a buffer");
         let cases: [Case; 5] = [
             ((64, 48), (64, 48), 0x400, 64, 128),
             ((513, 37), (513, 37), 0x400, 576, 1088),

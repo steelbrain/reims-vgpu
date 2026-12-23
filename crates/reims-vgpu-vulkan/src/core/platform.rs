@@ -147,10 +147,7 @@ pub trait Platform: Sized + Send + Sync + 'static {
     /// guest-controlled counts it refuses (measured on macOS 26.7: `{0,0,0}` and `{~0,~0,0}` give
     /// nil, `{100000,100000,0}` an object); core checks it at both sites (returns "Failed to create
     /// layer descriptor", throws).
-    fn new_rate_map_layer(
-        &self,
-        sample_count: MtlSize,
-    ) -> RaiseResult<Option<Self::RateMapLayerDescriptor>>;
+    fn new_rate_map_layer(&self, sample_count: MtlSize) -> Option<Self::RateMapLayerDescriptor>;
 
     // Made descriptors and devices, from values.
     /// A texture descriptor made from `desc`: a new descriptor with the value's setters sent in

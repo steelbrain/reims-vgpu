@@ -7,7 +7,6 @@
 
 use super::types::NsRange;
 use super::{Handle, Platform};
-use crate::core::raise::RaiseResult;
 
 /// `id<MTLVisibleFunctionTable>`.
 pub trait VisibleFunctionTable<P: Platform>: Handle {
@@ -23,9 +22,5 @@ pub trait VisibleFunctionTable<P: Platform>: Handle {
     /// `range.length`. A range past the table's size, or a handle of another pipeline state where
     /// the platform has no answer of Metal's, is the platform's refusal (a raise, or a refusal it
     /// counts), and sets none of them.
-    fn set_functions(
-        &self,
-        functions: &[Option<&P::FunctionHandle>],
-        range: NsRange,
-    ) -> RaiseResult<()>;
+    fn set_functions(&self, functions: &[Option<&P::FunctionHandle>], range: NsRange);
 }

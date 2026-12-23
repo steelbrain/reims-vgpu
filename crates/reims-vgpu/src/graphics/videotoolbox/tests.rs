@@ -397,11 +397,7 @@ fn a_make_and_a_decode_take_videotoolboxs_statuses_each_its_own_way() {
 #[test]
 fn an_import_is_kept_by_its_surface_and_counted_as_made_or_reused() {
     let p = FakePlatform::new();
-    let buffer = || {
-        (p.device().new_buffer_of_length(64, 0))
-            .expect("no raise")
-            .expect("a buffer")
-    };
+    let buffer = || p.device().new_buffer_of_length(64, 0).expect("a buffer");
     let count = crate::platform::counted;
     let counts = || (count(IMPORTS_MADE), count(IMPORTS_REUSED));
     let key = |id: u32| (id, 0x4000 * id as usize);
@@ -591,13 +587,9 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
                 let bytes = unsafe {
                     HostRange::new(HostPtr::from_ptr(memory.pages.first.as_ptr()), len as u64)
                 };
-                (device.new_buffer_over_host_memory(
-                    bytes,
-                    0,
-                    Some(Box::new(move || drop(keep))),
-                ))
-                .expect("no raise")
-                .expect("a buffer over the pages")
+                device
+                    .new_buffer_over_host_memory(bytes, 0, Some(Box::new(move || drop(keep))))
+                    .expect("a buffer over the pages")
             });
             let output = GuestOutput::<RtPlatform> {
                 layout,
@@ -826,13 +818,10 @@ fn a_picture_whose_copy_fails_once_committed_fails_with_no_copy_of_the_cpus() {
     // SAFETY: the pages stay allocated while the buffer's deallocator holds them.
     let bytes =
         unsafe { HostRange::new(HostPtr::from_ptr(memory.pages.first.as_ptr()), len as u64) };
-    let buffer = (platform.device().new_buffer_over_host_memory(
-        bytes,
-        0,
-        Some(Box::new(move || drop(keep))),
-    ))
-    .expect("no raise")
-    .expect("a buffer over the pages");
+    let buffer = platform
+        .device()
+        .new_buffer_over_host_memory(bytes, 0, Some(Box::new(move || drop(keep))))
+        .expect("a buffer over the pages");
     let output = GuestOutput::<FakePlatform> {
         layout,
         memory: &memory,
@@ -1068,13 +1057,9 @@ fn frames_in_the_lent_pages_encode_as_written_and_decode_back() {
                     let bytes = unsafe {
                         HostRange::new(HostPtr::from_ptr(memory.pages.first.as_ptr()), len as u64)
                     };
-                    (device.new_buffer_over_host_memory(
-                        bytes,
-                        0,
-                        Some(Box::new(move || drop(keep))),
-                    ))
-                    .expect("no raise")
-                    .expect("a buffer over the pages")
+                    device
+                        .new_buffer_over_host_memory(bytes, 0, Some(Box::new(move || drop(keep))))
+                        .expect("a buffer over the pages")
                 });
                 let layout = SurfaceLayout {
                     pixel_format: fourcc,

@@ -263,4 +263,3 @@ pub struct IdentityCaps {
     /// The `BOOL` answers.
     pub flags: IdentityFlags,
 }
-

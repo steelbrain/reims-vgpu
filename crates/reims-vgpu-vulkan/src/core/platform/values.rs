@@ -1263,7 +1263,7 @@ mod tests {
         assert_eq!(d.texture_type(), 2);
         assert_eq!(d.storage_mode(), 2);
         assert_eq!(d.desc().rotation, 1);
-        let t = p.device().new_texture(&d).unwrap().unwrap();
+        let t = p.device().new_texture(&d).unwrap();
         assert_eq!(
             crate::core::platform::resource::Texture::resource_index(&t),
             5
@@ -1282,17 +1282,11 @@ mod tests {
         });
         assert!(sels(&p, m).is_empty(), "no ordered call");
         assert_eq!(d.layer_count(), 0);
-        let layer = p
-            .new_rate_map_layer(MtlSize::new(1, 1, 0))
-            .unwrap()
-            .unwrap();
-        d.set_layer(&layer, 0).unwrap();
+        let layer = p.new_rate_map_layer(MtlSize::new(1, 1, 0)).unwrap();
+        d.set_layer(&layer, 0);
         assert_eq!(d.layer_count(), 1);
-        assert_eq!(
-            d.layer(0).unwrap().map(|l| l.id()),
-            Some(layer.id())
-        );
-        assert!(d.layer(1).unwrap().is_none());
+        assert_eq!(d.layer(0).map(|l| l.id()), Some(layer.id()));
+        assert!(d.layer(1).is_none());
     }
 
     /// The fake's creators from values log the creator with the value, and model what Metal's
@@ -1318,7 +1312,6 @@ mod tests {
                 deallocator: None,
                 zero_from: None,
             })
-            .unwrap()
             .unwrap();
         assert_eq!(sels(&p, m), ["newBufferWithDescriptor:"]);
         assert!(matches!(
@@ -1331,15 +1324,13 @@ mod tests {
         );
         assert_eq!(b.contents(), HostRange::of_slice(&bytes).ptr());
 
-        let made = d
-            .new_heap(&HeapDesc {
-                size: 0x4000,
-                heap_type: 1,
-                options: vec![OptionSet::StorageMode(2), OptionSet::HazardTrackingMode(2)],
-                pinned_gpu_address: None,
-                pin_block: None,
-            })
-            .unwrap();
+        let made = d.new_heap(&HeapDesc {
+            size: 0x4000,
+            heap_type: 1,
+            options: vec![OptionSet::StorageMode(2), OptionSet::HazardTrackingMode(2)],
+            pinned_gpu_address: None,
+            pin_block: None,
+        });
         assert_eq!(made.heap.map(|h| h.resource_options()), Some(0x20));
 
         let s = d
@@ -1347,12 +1338,10 @@ mod tests {
                 resource_index: Some(6),
                 ..SamplerDesc::default()
             })
-            .unwrap()
             .unwrap();
         assert_eq!(s.resource_index(), 6);
         assert!(
             d.new_depth_stencil_state(&DepthStencilDesc::default())
-                .unwrap()
                 .is_some()
         );
         // A resource index, which the Vulkan platform refuses: made as the script answers.
@@ -1369,7 +1358,6 @@ mod tests {
                 16,
                 0,
             )
-            .unwrap()
             .unwrap();
         assert_eq!(
             crate::core::platform::icb::IndirectCommandBuffer::resource_index(&icb),
@@ -1379,8 +1367,8 @@ mod tests {
         p.world()
             .set_library_functions(vec!["v".to_owned(), "f".to_owned()]);
         let lib = d.new_shader_library().unwrap().unwrap();
-        let v = lib.new_function("v").unwrap().unwrap();
-        let f = lib.new_function("f").unwrap().unwrap();
+        let v = lib.new_function("v").unwrap();
+        let f = lib.new_function("f").unwrap();
         let rp = d
             .new_render_pipeline_state(&RenderPipelineDesc::<FakePlatform> {
                 label: Some("x"),
@@ -1394,13 +1382,12 @@ mod tests {
         assert_eq!(rp.resource_index(), 12);
 
         let q = d.new_command_queue().unwrap();
-        let cb = q.command_buffer().unwrap().unwrap();
+        let cb = q.command_buffer().unwrap();
         let m = p.call_log().mark();
         assert!(
             cb.compute_encoder_for_pass(&ComputePassDesc {
                 dispatch_type: Some(1)
             })
-            .unwrap()
             .is_some()
         );
         assert_eq!(
@@ -1411,11 +1398,7 @@ mod tests {
         );
         // Scripts keyed by the creator's selector apply.
         p.script().push("newSamplerStateWithDescriptor:", Step::Nil);
-        assert!(
-            d.new_sampler_state(&SamplerDesc::default())
-                .unwrap()
-                .is_none()
-        );
+        assert!(d.new_sampler_state(&SamplerDesc::default()).is_none());
     }
 
     /// The replay stream's record of a pipeline's descriptor is read from its print, whose keys
@@ -1426,7 +1409,7 @@ mod tests {
         let p = FakePlatform::new();
         p.world().set_library_functions(vec!["f".to_owned()]);
         let library = p.device().new_shader_library().unwrap().unwrap();
-        let f = library.new_function("f").unwrap().unwrap();
+        let f = library.new_function("f").unwrap();
         let render = FullRenderPipelineDesc::<FakePlatform>::new(&f, Some(&f));
         let mesh = FullMeshRenderPipelineDesc::<FakePlatform>::new(&f);
         let compute = FullComputePipelineDesc::<FakePlatform>::new(&f);

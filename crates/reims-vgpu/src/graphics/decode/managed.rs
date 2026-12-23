@@ -272,7 +272,7 @@ impl<P: Platform> Refill<P> {
                 let bytes_per_row = l.bytes_per_row;
                 let bytes_per_image = if three_d { l.bytes_per_image } else { 0 };
                 (self.texture)
-                    .replace_region(whole, level, slice, bytes, bytes_per_row, bytes_per_image)?
+                    .replace_region(whole, level, slice, bytes, bytes_per_row, bytes_per_image)
                     .go_on();
             }
         }
@@ -425,7 +425,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 length,
             )
         };
-        device.new_buffer_or_cause(BufferDesc {
+        Ok(device.new_buffer_or_cause(BufferDesc {
             length,
             options: vec![OptionSet::ResourceOptions(options)],
             pinned_gpu_address: pin,
@@ -434,7 +434,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             no_copy: true,
             deallocator: Some(Box::new(move |_, _| drop(keep))),
             zero_from: None,
-        })
+        }))
     }
 
     /// `BUFFER_OVER_HOST_MEMORY` of a `Managed` buffer, whose block the caller checked is the
@@ -572,7 +572,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         // region, which `region` keeps mapped; the deallocator holds both until the platform runs
         // it.
         let range = unsafe { HostRange::new(first, length) };
-        device.new_buffer_or_cause(BufferDesc {
+        Ok(device.new_buffer_or_cause(BufferDesc {
             length,
             options: vec![OptionSet::ResourceOptions(options)],
             pinned_gpu_address: pin,
@@ -581,7 +581,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             no_copy: true,
             deallocator: Some(Box::new(move |_, _| drop((keep, region)))),
             zero_from,
-        })
+        }))
     }
 
     /// Stores the `Managed` buffer `obj_id`, whose CPU copy is `bytes`, lying over the region's
@@ -636,7 +636,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         let buffer = buffer.clone_ref();
         self.after_submitted("BUFFER_DID_MODIFY_RANGE", m.obj_id, drain, move || {
-            buffer.did_modify_range(NsRange::new(m.location, m.length))?;
+            buffer.did_modify_range(NsRange::new(m.location, m.length));
             super::super::summary::managed::range_carried_out(m.length);
             Ok(())
         });
@@ -676,7 +676,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                 continue;
             }
             let (obj_id, range) = (w.buffer_obj_id, NsRange::new(0, w.length));
-            match refusing(|| buffer.did_modify_range_only(range)) {
+            match refusing(|| {
+                buffer.did_modify_range_only(range);
+                Ok(())
+            }) {
                 Ok(()) => {
                     chunks += 1;
                     bytes += w.length;
@@ -794,8 +797,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             if this.picks_two_copies(&cpu, &descriptor, level.bytes_per_row) {
                 return Ok(None);
             }
-            cpu.new_texture(&descriptor, 0, level.bytes_per_row)
-                .map(Some)
+            Ok(Some(cpu.new_texture(&descriptor, 0, level.bytes_per_row)))
         };
         if lies_over && !picked_two_copies(&m) {
             match in_place(self)? {
@@ -815,7 +817,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         let descriptor = self.platform.texture_descriptor(&desc);
         // Refused for what the platform says it was ([`DecodeError::refused_for`]).
-        match device.new_texture_or_cause(&descriptor)? {
+        match device.new_texture_or_cause(&descriptor) {
             Ok(texture) => {
                 self.count_texture_pick(m.gpu_address);
                 let copy = (bytes, Some(cpu), layout, made_at);
@@ -914,7 +916,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             };
             texture
                 .replace_region(whole, level, slice, bytes, bytes_per_row, bytes_per_image)
-                .map(Encoded::go_on)
+                .go_on()
         });
         Ok(())
     }
@@ -1052,7 +1054,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     destination_bytes_per_image: if three_d { l.bytes_per_image } else { 0 },
                     options: None,
                 },
-            )?;
+            );
             self.sent(copied);
             copy_counts::managed_read_back(|| layout.texel_bytes(l.size));
         }
@@ -1129,8 +1131,8 @@ mod tests {
         dec.set_unified_memory(unified);
         dec.hold_resource_ids(0, 0);
         let queue = device.new_command_queue().unwrap();
-        let cb = queue.command_buffer().unwrap().unwrap();
-        let enc = cb.blit_encoder().unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap();
+        let enc = cb.blit_encoder().unwrap();
         Rig {
             p,
             device,
@@ -1179,8 +1181,8 @@ mod tests {
         dec.set_context(None);
         let region = Arc::clone(&dec.region);
         let queue = device.new_command_queue().unwrap();
-        let cb = queue.command_buffer().unwrap().unwrap();
-        let enc = cb.blit_encoder().unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap();
+        let enc = cb.blit_encoder().unwrap();
         let r = Rig {
             p,
             device,
@@ -1452,7 +1454,7 @@ mod tests {
     /// The summary's `Managed` part counts what the platform's `didModifyRange:` carried out by
     /// who named it: each app's range message with its bytes, apart from the chunks of a command
     /// buffer's `UPLOADS_WRITTEN`, their bytes and the buffers that named at least one. A range or
-    /// record the host refuses, drops or skips, or whose call the platform raised at, counts in
+    /// record the host refuses, drops or skips, or whose call the platform died at, counts in
     /// neither, and a take counts from none again.
     #[test]
     fn the_summary_counts_the_app_s_ranges_apart_from_the_upload_chunks() {
@@ -1464,16 +1466,15 @@ mod tests {
         assert_eq!(r.buffer(10, BLOCKS, 0x1000, MANAGED), Ok(()));
         assert_eq!(r.buffer(11, BLOCKS + 0x1000, 0x1000, MANAGED), Ok(()));
         assert_eq!(r.buffer(12, BLOCKS + 0x2000, 0x1000, 0), Ok(()));
-        let raise = || Step::raise("NSInternalInconsistencyException", "scripted");
 
         // The app's: two carried out; one past its buffer, a Shared buffer's and no object's
-        // refused; one the platform raises at.
+        // refused; one the platform dies at.
         assert_eq!(r.modified(10, 0x40, 0x10), Ok(()));
         assert_eq!(r.modified(11, 0, 0x800), Ok(()));
         assert_eq!(r.modified(10, 0xff8, 0x10), Err(DecodeError::Malformed));
         assert_eq!(r.modified(12, 0, 0x10), Err(DecodeError::BadReference));
         assert_eq!(r.modified(13, 0, 0x10), Err(DecodeError::BadReference));
-        r.p.script().push("didModifyRange:", raise());
+        r.p.script().push("didModifyRange:", Step::crash());
         assert_eq!(r.modified(10, 0, 0x20), Ok(()));
 
         // A buffer's records: two carried out beside a Shared buffer's, one past its buffer and
@@ -1490,10 +1491,10 @@ mod tests {
             w(11, 0),
         ]);
         // Buffers that carried out no chunk: none named, one whose record is no object's, and one
-        // whose one call the platform raises at.
+        // whose one call the platform dies at.
         r.dec.uploads_written(&[]);
         r.dec.uploads_written(&[w(13, 0x10)]);
-        r.p.script().push(MODIFIED_ONLY, raise());
+        r.p.script().push(MODIFIED_ONLY, Step::crash());
         r.dec.uploads_written(&[w(10, 0x100)]);
 
         let sels = r.p.call_log().sels();
@@ -2675,7 +2676,7 @@ mod tests {
         let shared = |length: u64| {
             device
                 .new_buffer_of_length(length, 0)
-                .unwrap()
+                
                 .unwrap()
         };
         // The word the GPU reads from the buffer, and the one it writes into the buffer's second.
@@ -2685,8 +2686,8 @@ mod tests {
         let queue = device.new_command_queue().unwrap();
         // The GPU's read of the buffer's first word, and its write of the second.
         let reach = || {
-            let cb = queue.command_buffer().unwrap().unwrap();
-            let e = cb.blit_encoder().unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap();
+            let e = cb.blit_encoder().unwrap();
             for cmd in [
                 BlitCmd::CopyBufferToBuffer {
                     source_buffer: Some(&buffer),
@@ -2704,10 +2705,10 @@ mod tests {
                 },
                 BlitCmd::EndEncoding,
             ] {
-                e.encode(cmd).unwrap().go_on();
+                e.encode(cmd).go_on();
             }
             cb.commit().unwrap();
-            cb.wait_until_completed().unwrap();
+            cb.wait_until_completed();
             assert!(cb.error().is_none(), "{:?}", cb.error());
             // SAFETY: a Shared buffer's word, read after the command buffer completed.
             unsafe { out.contents().as_ptr::<u32>().read() }
@@ -2726,7 +2727,7 @@ mod tests {
             assert_eq!(read(1), AFTER, "the GPU's write, in its own copy alone");
             write(0, NEW);
             assert_eq!(reach(), OLD, "the GPU's copy, before a didModifyRange");
-            (buffer.did_modify_range(NsRange::new(0, 4))).unwrap();
+            buffer.did_modify_range(NsRange::new(0, 4));
             assert_eq!(reach(), NEW, "the GPU's copy, after a didModifyRange");
         }
         drop((buffer, copy, from, out));
@@ -3361,10 +3362,10 @@ mod tests {
         // through the decoder's blit op: the platform's own where the texture lies over its CPU
         // copy, else the decoder's copy of the slice into it (`synchronize_managed`).
         let run = |cmds: Vec<BlitCmd<'_, P>>, synchronized: Option<u64>| {
-            let cb = queue.command_buffer().unwrap().unwrap();
-            let e = cb.blit_encoder().unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap();
+            let e = cb.blit_encoder().unwrap();
             for cmd in cmds {
-                e.encode(cmd).unwrap().go_on();
+                e.encode(cmd).go_on();
             }
             if let Some(slice) = synchronized {
                 let m = RgfxBlitOpSynchronizeTexture {
@@ -3376,16 +3377,16 @@ mod tests {
                 assert!(decode_op(op, m.as_bytes(), &dec, &e).unwrap());
             }
             e.encode(BlitCmd::EndEncoding)
-                .unwrap()
+                
                 .go_on();
             cb.commit().unwrap();
-            cb.wait_until_completed().unwrap();
+            cb.wait_until_completed();
             assert!(cb.error().is_none(), "{:?}", cb.error());
         };
         let shared = || {
             device
                 .new_buffer_of_length(W * H * 4, 0)
-                .unwrap()
+                
                 .unwrap()
         };
         let out = shared();
@@ -3614,16 +3615,16 @@ mod tests {
             // The texture read whole by the GPU, its last texel written there, and the guest's
             // synchronizeResource: of it.
             let shared = |length| {
-                (device.new_buffer_of_length(length, 0))
-                    .unwrap()
+                device.new_buffer_of_length(length, 0)
+                    
                     .unwrap()
             };
             let (out, fill) = (shared(tight * u64::from(h)), shared(16));
             // Bytes that are a texel of every format here: 0x3c3c is no NaN of a half.
             // SAFETY: a Shared buffer's 16 bytes, which no command uses yet.
             unsafe { std::ptr::write_bytes(fill.contents().as_ptr::<u8>(), 0x3c, 16) };
-            let cb = queue.command_buffer().unwrap().unwrap();
-            let e = cb.blit_encoder().unwrap().unwrap();
+            let cb = queue.command_buffer().unwrap();
+            let e = cb.blit_encoder().unwrap();
             for cmd in [
                 BlitCmd::CopyTextureToBuffer {
                     source_texture: Some(t),
@@ -3650,7 +3651,7 @@ mod tests {
                     options: None,
                 },
             ] {
-                e.encode(cmd).unwrap().go_on();
+                e.encode(cmd).go_on();
             }
             let synchronize = RgfxBlitOpSynchronizeResource {
                 resource_obj_id: texture,
@@ -3661,10 +3662,10 @@ mod tests {
             let encoded = decode_op(op, synchronize.as_bytes(), &dec, &e);
             assert!(encoded.unwrap(), "{case}");
             e.encode(BlitCmd::EndEncoding)
-                .unwrap()
+                
                 .go_on();
             cb.commit().unwrap();
-            cb.wait_until_completed().unwrap();
+            cb.wait_until_completed();
             assert!(cb.error().is_none(), "{case}: {:?}", cb.error());
             let read = |from: *const u8, length: u64| {
                 // SAFETY: a buffer's bytes of that length, read after the blits completed.

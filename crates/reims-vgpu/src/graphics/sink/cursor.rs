@@ -49,7 +49,6 @@ use reims_vgpu_vulkan::rt_platform::fault::Role;
 use reims_vgpu_window::{DrawnCursor, DrawnOverlay, Glyph, PixelRect};
 
 use super::{Converter, Drawn};
-use crate::entry::no_catch;
 use crate::graphics::fault_walk::{HostObject, name_role};
 use crate::platform::ApiPlatform;
 
@@ -305,14 +304,14 @@ fn glyph_texture<P: ApiPlatform>(
         ..TextureDesc::default()
     };
     let texture = platform.own_texture(device, &desc)?;
-    let written = no_catch(texture.replace_region(
+    let written = texture.replace_region(
         MtlRegion::new(MtlOrigin::new(0, 0, 0), MtlSize::new(width, height, 1)),
         0,
         0,
         HostRange::of_slice(&bytes),
         row,
         row * height,
-    ));
+    );
     written.recorded().then_some(texture)
 }
 

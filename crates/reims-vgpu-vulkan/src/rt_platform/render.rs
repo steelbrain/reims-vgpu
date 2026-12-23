@@ -160,7 +160,6 @@ use crate::core::platform::render::{
 };
 use crate::core::platform::types::{MtlScissorRect, MtlViewport};
 use crate::core::platform::{Encoded, Handle};
-use crate::core::raise::RaiseResult;
 use crate::core::sync::ReentrantMutex;
 use crate::recorder::recorded;
 
@@ -1347,9 +1346,9 @@ impl RtObj<RtRenderEncoder> {
     /// one at a time answer. `None`, taking none of them, where the recorder records (its tool
     /// path, off by default, records each call as sent alone), or the encoder ended or its names
     /// joined the list: the caller then sends them one at a time ([`encode_each`]).
-    fn at_once(&self, run: &[RunCmd<'_, RtPlatform>]) -> Option<RaiseResult<Encoded>> {
+    fn at_once(&self, run: &[RunCmd<'_, RtPlatform>]) -> Option<Encoded> {
         if run.is_empty() {
-            return Some(Ok(Encoded::RECORDED));
+            return Some(Encoded::RECORDED);
         }
         if crate::recorder::on() {
             return None;
@@ -1495,14 +1494,15 @@ impl RtObj<RtRenderEncoder> {
                 drop(open);
                 drop(held);
                 naming_functions(functions, || report(sel, stop));
-                if binding && let Err(raise) = self.encode(entry.command()) {
-                    return Some(Err(raise));
-                }
                 // The command was refused: so is the run, whatever the rest answer.
-                return Some(encode_each(self, &run[i + 1..]).map(|_| Encoded::REFUSED));
+                if binding {
+                    self.encode(entry.command()).go_on();
+                }
+                encode_each(self, &run[i + 1..]).go_on();
+                return Some(Encoded::REFUSED);
             }
         }
-        Some(Ok(Encoded::RECORDED))
+        Some(Encoded::RECORDED)
     }
 }
 
@@ -1569,44 +1569,41 @@ impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
     /// rt's command (the module's docs); `endEncoding` ends rt's encoder. A command after it is
     /// Metal's refusal, counted. Answers whether rt recorded it: refused where it stopped, at
     /// Metal's refusal, an unbuilt piece or rt's own, each counted ([`report`]).
-    fn encode(&self, cmd: RenderCmd<'_, RtPlatform>) -> RaiseResult<Encoded> {
-        recorded!(
-            crate::recorder::rec_call!(@cmd self, cmd),
-            || -> RaiseResult<Encoded> {
-                let ending = matches!(cmd, RenderCmd::EndEncoding);
-                let held = self.open.lock();
-                let mut open = held.borrow_mut();
-                let of = &mut *open;
-                note_copies(&mut of.copied_buffers, of.kept.copies(), &cmd);
-                if let Some(names) = open.naming.names() {
-                    note_names(names, &cmd);
-                }
-                let refused = (self.command(&mut open, &cmd).err())
-                    .map(|stop| (self.refusal(open.pipeline.as_ref(), &cmd, &stop), stop));
-                if ending && let Some(e) = open.rt.take() {
-                    e.end_encoding();
-                    open.mark.end();
-                    open.copied_buffers = CopiedBuffers::default();
-                    open.naming.end();
-                }
-                if let Some((_, stop)) = &refused {
-                    open.kept.stopped(stop);
-                }
-                drop(open);
-                drop(held);
-                let Some(((sel, functions), stop)) = refused else {
-                    return Ok(Encoded::RECORDED);
-                };
-                naming_functions(functions, || report(sel, stop));
-                Ok(Encoded::REFUSED)
+    fn encode(&self, cmd: RenderCmd<'_, RtPlatform>) -> Encoded {
+        recorded!(crate::recorder::rec_call!(@cmd self, cmd), || -> Encoded {
+            let ending = matches!(cmd, RenderCmd::EndEncoding);
+            let held = self.open.lock();
+            let mut open = held.borrow_mut();
+            let of = &mut *open;
+            note_copies(&mut of.copied_buffers, of.kept.copies(), &cmd);
+            if let Some(names) = open.naming.names() {
+                note_names(names, &cmd);
             }
-        )
+            let refused = (self.command(&mut open, &cmd).err())
+                .map(|stop| (self.refusal(open.pipeline.as_ref(), &cmd, &stop), stop));
+            if ending && let Some(e) = open.rt.take() {
+                e.end_encoding();
+                open.mark.end();
+                open.copied_buffers = CopiedBuffers::default();
+                open.naming.end();
+            }
+            if let Some((_, stop)) = &refused {
+                open.kept.stopped(stop);
+            }
+            drop(open);
+            drop(held);
+            let Some(((sel, functions), stop)) = refused else {
+                return Encoded::RECORDED;
+            };
+            naming_functions(functions, || report(sel, stop));
+            Encoded::REFUSED
+        })
     }
 
     /// `at_once`'s, under one hold of the encoder, where it takes them; else one at a time
     /// ([`encode_each`]). Answers recorded where rt recorded every command, refused where it
     /// refused any.
-    fn encode_run(&self, run: &[RunCmd<'_, RtPlatform>]) -> RaiseResult<Encoded> {
+    fn encode_run(&self, run: &[RunCmd<'_, RtPlatform>]) -> Encoded {
         match self.at_once(run) {
             Some(answer) => answer,
             None => encode_each(self, run),
@@ -1889,17 +1886,14 @@ mod tests {
         pass: &RenderPassDesc<'_, RtPlatform>,
         cmds: Vec<RenderCmd<'_, RtPlatform>>,
     ) -> CommandBufferStatus {
-        let encoder = made.render_encoder(pass).expect("never a raise");
+        let encoder = made.render_encoder(pass);
         let encoder = encoder.expect("a render encoder");
         for cmd in cmds {
-            assert_eq!(encoder.encode(cmd).map(Encoded::go_on), Ok(()));
+            encoder.encode(cmd).go_on();
         }
-        assert_eq!(
-            encoder.encode(RenderCmd::EndEncoding),
-            Ok(Encoded::RECORDED)
-        );
+        assert_eq!(encoder.encode(RenderCmd::EndEncoding), Encoded::RECORDED);
         assert_eq!(made.commit(), Ok(()));
-        assert_eq!(made.wait_until_completed(), Ok(()));
+        made.wait_until_completed();
         made.status()
     }
 
@@ -1924,7 +1918,7 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         let buffer = || {
             let made = device.new_buffer_of_length(16, 0);
-            made.expect("never a raise").expect("a buffer")
+            made.expect("a buffer")
         };
         let (filled, added, copied) = (buffer(), buffer(), buffer());
         let add = {
@@ -1932,32 +1926,30 @@ mod tests {
             let made = device.new_compute_pipeline_state_for_function(Some(&function));
             made.expect("a compute state").expect("a compute state")
         };
-        let target = device.new_texture(
-            &platform.texture_descriptor(&TextureDesc {
-                width: 4,
-                height: 4,
-                usage: 5,
-                ..TextureDesc::default()
-            }),
-        );
-        let target = target.expect("never a raise").expect("a texture");
-        let made = queue.command_buffer().expect("never a raise");
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a texture");
+        let made = queue.command_buffer();
         let made = made.expect("a command buffer");
         let blit = |cmds: Vec<BlitCmd<'_, RtPlatform>>| {
-            let encoder = made.blit_encoder().expect("never a raise");
+            let encoder = made.blit_encoder();
             let encoder = encoder.expect("a blit encoder");
             for cmd in cmds {
-                assert_eq!(encoder.encode(cmd).map(Encoded::go_on), Ok(()));
+                encoder.encode(cmd).go_on();
             }
             let end = encoder.encode(BlitCmd::EndEncoding);
-            assert_eq!(end, Ok(Encoded::RECORDED));
+            assert_eq!(end, Encoded::RECORDED);
         };
         blit(vec![BlitCmd::FillBuffer {
             buffer: &filled,
             range: NsRange::new(0, 16),
             value: 0x21,
         }]);
-        let encoder = made.compute_encoder().expect("never a raise");
+        let encoder = made.compute_encoder();
         let encoder = encoder.expect("a compute encoder");
         let buffers = [Some(&added), Some(&filled)];
         let cmds = [
@@ -1978,17 +1970,17 @@ mod tests {
             ComputeCmd::EndEncoding,
         ];
         for cmd in cmds {
-            assert_eq!(encoder.encode(cmd).map(Encoded::go_on), Ok(()));
+            encoder.encode(cmd).go_on();
         }
         let encoder = made.render_encoder(&pass(&target, 2));
-        let encoder = encoder.expect("never a raise").expect("a render encoder");
+        let encoder = encoder.expect("a render encoder");
         let barrier = RenderCmd::BarrierAfterQueueStages {
             after_queue_stages: DISPATCH,
             before_stages: FRAGMENT,
         };
-        assert_eq!(encoder.encode(barrier).map(Encoded::go_on), Ok(()));
+        encoder.encode(barrier).go_on();
         let end = encoder.encode(RenderCmd::EndEncoding);
-        assert_eq!(end, Ok(Encoded::RECORDED));
+        assert_eq!(end, Encoded::RECORDED);
         blit(vec![
             BlitCmd::BarrierAfterQueueStages {
                 after_queue_stages: DISPATCH | FRAGMENT,
@@ -2003,7 +1995,7 @@ mod tests {
             },
         ]);
         assert_eq!(made.commit(), Ok(()));
-        assert_eq!(made.wait_until_completed(), Ok(()));
+        made.wait_until_completed();
         assert_eq!(made.status(), CommandBufferStatus::COMPLETED);
         // SAFETY: a Shared buffer of 16 bytes, read after the command buffer completed.
         let words = unsafe { std::slice::from_raw_parts(copied.contents().as_ptr::<u32>(), 4) };
@@ -2019,11 +2011,10 @@ mod tests {
 
     /// The function `name` of the metallib `bytes`, made on `device`.
     fn function(device: &RtObj<RtDevice>, bytes: &[u8], name: &str) -> RtObj<RtFunction> {
-        let library = device.new_library(bytes).expect("never a raise");
+        let library = device.new_library(bytes);
         let library = library.expect("a metallib").expect("a library");
         let made = library.new_function(name);
-        made.expect("never a raise")
-            .expect("a function of the table")
+        made.expect("a function of the table")
     }
 
     /// The state of `render_vdesc` and `fragment` on `device`, into one `RGBA8Unorm` colour
@@ -2112,7 +2103,7 @@ mod tests {
     /// A Shared buffer of `device` that holds `bytes`.
     fn shared(device: &RtObj<RtDevice>, bytes: &[u8]) -> RtObj<RtBuffer> {
         let buffer = device.new_buffer_of_length(bytes.len().to_u64(), 0);
-        let buffer = buffer.expect("never a raise").expect("a buffer");
+        let buffer = buffer.expect("a buffer");
         // SAFETY: the Shared buffer's contents are mapped, `bytes` long.
         unsafe {
             let at = buffer.contents().as_ptr::<u8>();
@@ -2193,7 +2184,7 @@ mod tests {
             depth_write_enabled: Some(true),
             ..DepthStencilDesc::default()
         });
-        let depth_state = depth_state.expect("never a raise").expect("a depth state");
+        let depth_state = depth_state.expect("a depth state");
         let texture = |pixel_format, samples| {
             let desc = platform.texture_descriptor(&TextureDesc {
                 pixel_format,
@@ -2208,7 +2199,7 @@ mod tests {
                 resource_options: (pixel_format == 252 || samples > 1).then_some(2 << 4),
                 ..TextureDesc::default()
             });
-            let made = device.new_texture(&desc).expect("never a raise");
+            let made = device.new_texture(&desc);
             made.expect("a target")
         };
         let colours: Vec<[u8; 4]> = (0..DRAWS)
@@ -2258,9 +2249,9 @@ mod tests {
                     visibility_result_buffer: Some(&results),
                     ..RenderPassDesc::of_color(color.expect("the pass's one colour"))
                 };
-                let mut cb = queue.command_buffer().unwrap().expect("a command buffer");
-                let encoder = cb.render_encoder(&pass).unwrap().expect("an encoder");
-                let encode = |cmd| assert_eq!(encoder.encode(cmd), Ok(Encoded::RECORDED));
+                let mut cb = queue.command_buffer().expect("a command buffer");
+                let encoder = cb.render_encoder(&pass).expect("an encoder");
+                let encode = |cmd| assert_eq!(encoder.encode(cmd), Encoded::RECORDED);
                 encode(RenderCmd::SetRenderPipelineState {
                     pipeline_state: Some(&state),
                 });
@@ -2314,7 +2305,7 @@ mod tests {
                         }
                         assert_eq!(cb.pass_kept_whole(&encoder), None);
                         let next = cb.split_pass(&encoder).unwrap().expect("a cut");
-                        assert_eq!(cb.wait_until_completed(), Ok(()));
+                        cb.wait_until_completed();
                         assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
                         // The encoder is the later one's alone.
                         assert_eq!(cb.pass_kept_whole(&encoder), Some(PassWhole::CommandBuffer));
@@ -2335,7 +2326,7 @@ mod tests {
                 }
                 encode(RenderCmd::EndEncoding);
                 assert_eq!(cb.commit(), Ok(()));
-                assert_eq!(cb.wait_until_completed(), Ok(()));
+                cb.wait_until_completed();
                 assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
             };
             let read = |from: &RtObj<RtTexture>| {
@@ -2454,14 +2445,12 @@ mod tests {
         let b = shared(&device, &vertices(&[blue]));
         name_buffer(&a, 7);
         let results = shared(&device, &[0; 8]);
-        let Ok(Some(target)) = device.new_texture(
-            &platform.texture_descriptor(&TextureDesc {
-                width: 4,
-                height: 4,
-                usage: 5,
-                ..TextureDesc::default()
-            }),
-        ) else {
+        let Some(target) = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        })) else {
             return Err("no render target");
         };
         let pass = RenderPassDesc {
@@ -2509,30 +2498,26 @@ mod tests {
                       operands: bool,
                       no_pipeline: bool,
                       ended| {
-            let Ok(Some(cb)) = queue.command_buffer() else {
+            let Some(cb) = queue.command_buffer() else {
                 return Err("no command buffer");
             };
             if !operands {
                 cb.names_work(&Arc::new(WorkNames::new(1)));
             }
-            let Ok(Some(encoder)) = cb.render_encoder(&pass) else {
+            let Some(encoder) = cb.render_encoder(&pass) else {
                 return Err("no render encoder");
             };
             if !no_pipeline {
                 assert_eq!(
-                    encoder.encode(
-                        RenderCmd::SetRenderPipelineState {
-                            pipeline_state: Some(&state),
-                        },
-                    ),
-                    Ok(Encoded::RECORDED)
+                    encoder.encode(RenderCmd::SetRenderPipelineState {
+                        pipeline_state: Some(&state),
+                    },),
+                    Encoded::RECORDED
                 );
             }
             assert_eq!(
-                encoder.encode(
-                    RenderCmd::SetVisibilityResultMode { mode: 2, offset: 0 }
-                ),
-                Ok(Encoded::RECORDED)
+                encoder.encode(RenderCmd::SetVisibilityResultMode { mode: 2, offset: 0 }),
+                Encoded::RECORDED
             );
             if case == DrawBatchCase::Gap {
                 // Triangles still draw; the line in the middle hits rt's DrawKind::LineWidth.
@@ -2546,10 +2531,7 @@ mod tests {
                     .set_line_width(2.0);
             }
             if ended {
-                assert_eq!(
-                    encoder.encode(RenderCmd::EndEncoding),
-                    Ok(Encoded::RECORDED)
-                );
+                assert_eq!(encoder.encode(RenderCmd::EndEncoding), Encoded::RECORDED);
             }
             let before = codes.map(counted);
             let run: Vec<_> = draws.iter().copied().map(RunCmd::VertexDraw).collect();
@@ -2558,20 +2540,16 @@ mod tests {
             } else {
                 encode_each(&encoder, &run)
             };
-            let answer = answer.map_err(|_| "the draws raised")?;
             let refused = std::array::from_fn(|i| counted(codes[i]) - before[i]);
             let names = encoder.open.lock().borrow_mut().naming.names().cloned();
             if let Some(names) = &names {
                 assert_eq!(names.operands, operands.then(Operands::default));
             }
             if !ended {
-                assert_eq!(
-                    encoder.encode(RenderCmd::EndEncoding),
-                    Ok(Encoded::RECORDED)
-                );
+                assert_eq!(encoder.encode(RenderCmd::EndEncoding), Encoded::RECORDED);
             }
             assert_eq!(cb.commit(), Ok(()));
-            assert_eq!(cb.wait_until_completed(), Ok(()));
+            cb.wait_until_completed();
             assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
             let mut pixels = [0; 64];
             target.read_pixels(&mut pixels, 16);
@@ -2736,9 +2714,7 @@ mod tests {
         let indices: Vec<u8> = (0u16..3).flat_map(u16::to_le_bytes).collect();
         let indices = shared(&device, &indices);
         let sampler = device.new_sampler_state(&SamplerDesc::default());
-        let sampler = sampler
-            .map_err(|_| "a sampler raised")?
-            .ok_or("no sampler")?;
+        let sampler = sampler.ok_or("no sampler")?;
         let texture = |usage| {
             let desc = platform.texture_descriptor(&TextureDesc {
                 width: 4,
@@ -2746,9 +2722,7 @@ mod tests {
                 usage,
                 ..TextureDesc::default()
             });
-            (device.new_texture(&desc))
-                .map_err(|_| "a texture raised")?
-                .ok_or("no texture")
+            device.new_texture(&desc).ok_or("no texture")
         };
         let (target, sampled) = (texture(5)?, texture(1)?);
         let pass = pass(&target, 2);
@@ -2826,9 +2800,9 @@ mod tests {
         ];
         // What `run` leaves, taken at once or a command at a time.
         let whole = |run: &[RunCmd<'_, RtPlatform>], at_once| {
-            let cb = (queue.command_buffer()).map_err(|_| "a command buffer raised")?;
+            let cb = queue.command_buffer();
             let cb = cb.ok_or("no command buffer")?;
-            let encoder = cb.render_encoder(&pass).map_err(|_| "a pass raised")?;
+            let encoder = cb.render_encoder(&pass);
             let encoder = encoder.ok_or("no render encoder")?;
             let before = refusals();
             REPORTED.take();
@@ -2839,12 +2813,9 @@ mod tests {
             let (refused, reported) = (refusals() - before, REPORTED.take());
             let names = encoder.open.lock().borrow_mut().naming.names().cloned();
             let names = names.map(|n| (n.bound_buffers, n.operands));
-            assert_eq!(
-                encoder.encode(RenderCmd::EndEncoding),
-                Ok(Encoded::RECORDED)
-            );
+            assert_eq!(encoder.encode(RenderCmd::EndEncoding), Encoded::RECORDED);
             assert_eq!(cb.commit(), Ok(()));
-            assert_eq!(cb.wait_until_completed(), Ok(()));
+            cb.wait_until_completed();
             assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
             let mut pixels = [0; 64];
             target.read_pixels(&mut pixels, 16);
@@ -2920,7 +2891,7 @@ mod tests {
                 true => Encoded::RECORDED,
                 false => Encoded::REFUSED,
             };
-            assert_eq!((together.0, together.1), (Ok(answer), stopped.len() as u64));
+            assert_eq!((together.0, together.1), (answer, stopped.len() as u64));
             let expected = std::array::from_fn(|i| match i / 4 % 4 {
                 0 | 1 => green[i % 4],
                 _ => cyan[i % 4],
@@ -2962,7 +2933,6 @@ mod tests {
                     dealloc(memory.as_ptr(), layout)
                 })),
             )
-            .map_err(|_| "buffer creation raised")?
             .ok_or("no copied buffer")?;
         assert!(buffer.copied().is_some());
         assert!(super::super::copied::any());
@@ -2976,32 +2946,21 @@ mod tests {
         };
         let state = vdesc_state(&device, &function(&device, COLOR, "render_color"));
         let target = device
-            .new_texture(
-                &platform.texture_descriptor(&TextureDesc {
-                    width: 4,
-                    height: 4,
-                    usage: 5,
-                    ..TextureDesc::default()
-                }),
-            )
-            .map_err(|_| "texture creation raised")?
+            .new_texture(&platform.texture_descriptor(&TextureDesc {
+                width: 4,
+                height: 4,
+                usage: 5,
+                ..TextureDesc::default()
+            }))
             .ok_or("no render target")?;
         let pass = pass(&target, 2);
-        let commands = queue
-            .command_buffer()
-            .map_err(|_| "command buffer raised")?
-            .ok_or("no command buffer")?;
-        let encoder = commands
-            .render_encoder(&pass)
-            .map_err(|_| "render encoder raised")?
-            .ok_or("no render encoder")?;
+        let commands = queue.command_buffer().ok_or("no command buffer")?;
+        let encoder = commands.render_encoder(&pass).ok_or("no render encoder")?;
         assert_eq!(
-            encoder.encode(
-                RenderCmd::SetRenderPipelineState {
-                    pipeline_state: Some(&state)
-                }
-            ),
-            Ok(Encoded::RECORDED)
+            encoder.encode(RenderCmd::SetRenderPipelineState {
+                pipeline_state: Some(&state)
+            }),
+            Encoded::RECORDED
         );
         let run = [RunCmd::VertexDraw(VertexDraw {
             buffer: Some(&buffer),
@@ -3012,18 +2971,15 @@ mod tests {
         })];
         assert_eq!(
             encoder.at_once(&run),
-            Some(Ok(Encoded::RECORDED)),
+            Some(Encoded::RECORDED),
             "taken as a batch"
         );
         // Its pass is not cut: the later part's commit would sync no copy bound before the cut.
         assert_eq!(commands.pass_kept_whole(&encoder), Some(PassWhole::Copies));
         assert!(matches!(commands.split_pass(&encoder), Ok(None)));
-        assert_eq!(
-            encoder.encode(RenderCmd::EndEncoding),
-            Ok(Encoded::RECORDED)
-        );
+        assert_eq!(encoder.encode(RenderCmd::EndEncoding), Encoded::RECORDED);
         assert_eq!(commands.commit(), Ok(()));
-        assert_eq!(commands.wait_until_completed(), Ok(()));
+        commands.wait_until_completed();
         assert_eq!(commands.status(), CommandBufferStatus::COMPLETED);
         let mut pixels = [0; 64];
         target.read_pixels(&mut pixels, 16);
@@ -3083,22 +3039,16 @@ mod tests {
         assert_eq!(plain.rt().writable_buffer_masks(), (0, 0));
         assert_eq!(store.rt().writable_buffer_masks(), (0, 1));
         let target = device
-            .new_texture(
-                &platform.texture_descriptor(&TextureDesc {
-                    width: 1,
-                    height: 1,
-                    usage: 5,
-                    ..TextureDesc::default()
-                }),
-            )
-            .expect("no raise")
+            .new_texture(&platform.texture_descriptor(&TextureDesc {
+                width: 1,
+                height: 1,
+                usage: 5,
+                ..TextureDesc::default()
+            }))
             .ok_or("render target")?;
         let pass = pass(&target, 2);
         let draw = || RenderCmd::primitives(TRIANGLE, 0, 3);
-        let cb = queue
-            .command_buffer()
-            .expect("no raise")
-            .ok_or("a command buffer")?;
+        let cb = queue.command_buffer().ok_or("a command buffer")?;
         let before = counted(BYTES_CODES[0]);
         let status = run(
             &cb,
@@ -3163,22 +3113,18 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let made = queue.command_buffer().expect("never a raise");
+        let made = queue.command_buffer();
         let made = made.expect("a command buffer");
         let state = vdesc_state(&device, &function(&device, COLOR, "render_color"));
         let buffer = triangle(&device);
-        let target = device.new_texture(
-            &platform.texture_descriptor(&TextureDesc {
-                width: 4,
-                height: 4,
-                usage: 5,
-                ..TextureDesc::default()
-            }),
-        );
-        let target = target.expect("never a raise").expect("a render target");
-        let encoder = made
-            .render_encoder(&pass(&target, 2))
-            .expect("never a raise");
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a render target");
+        let encoder = made.render_encoder(&pass(&target, 2));
         let encoder = encoder.expect("a render encoder");
         let sent = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|scope| {
@@ -3206,7 +3152,7 @@ mod tests {
                     RenderCmd::primitives(TRIANGLE, 0, 3),
                 ];
                 for cmd in draw {
-                    assert_eq!(encoder.encode(cmd), Ok(Encoded::RECORDED));
+                    assert_eq!(encoder.encode(cmd), Encoded::RECORDED);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 assert!(!sent.load(std::sync::atomic::Ordering::SeqCst));
@@ -3214,16 +3160,13 @@ mod tests {
             });
             assert_eq!(
                 other.join().expect("the other thread's command"),
-                Ok(Encoded::RECORDED)
+                Encoded::RECORDED
             );
         });
         assert!(sent.load(std::sync::atomic::Ordering::SeqCst));
-        assert_eq!(
-            encoder.encode(RenderCmd::EndEncoding),
-            Ok(Encoded::RECORDED)
-        );
+        assert_eq!(encoder.encode(RenderCmd::EndEncoding), Encoded::RECORDED);
         assert_eq!(made.commit(), Ok(()));
-        assert_eq!(made.wait_until_completed(), Ok(()));
+        made.wait_until_completed();
         assert_eq!(made.status(), CommandBufferStatus::COMPLETED);
         let mut texels = [0u8; 64];
         target.read_pixels(&mut texels, 16);
@@ -3243,23 +3186,18 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let made = || {
-            let made = queue.command_buffer().expect("never a raise");
-            made.expect("a command buffer")
-        };
+        let made = || queue.command_buffer().expect("a command buffer");
         let color = function(&device, COLOR, "render_color");
         let dynamic = vdesc_state_strided(&device, &color, u64::MAX);
         let fixed = vdesc_state(&device, &color);
         let buffer = triangle(&device);
-        let target = device.new_texture(
-            &platform.texture_descriptor(&TextureDesc {
-                width: 4,
-                height: 4,
-                usage: 5,
-                ..TextureDesc::default()
-            }),
-        );
-        let target = target.expect("never a raise").expect("a render target");
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a render target");
         let bound = [Some(&buffer)];
         // Each draw in a pass cleared to red: the target's texels after it.
         let drawn = |state, binds| {
@@ -3316,23 +3254,18 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let made = || {
-            let made = queue.command_buffer().expect("never a raise");
-            made.expect("a command buffer")
-        };
+        let made = || queue.command_buffer().expect("a command buffer");
         let done = CommandBufferStatus::COMPLETED;
         let metal = RtRefusal::Refused.code();
         let state = vdesc_state(&device, &function(&device, COLOR, "render_color"));
         let buffer = triangle(&device);
-        let target = device.new_texture(
-            &platform.texture_descriptor(&TextureDesc {
-                width: 4,
-                height: 4,
-                usage: 5,
-                ..TextureDesc::default()
-            }),
-        );
-        let target = target.expect("never a raise").expect("a render target");
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a render target");
         let texels = || {
             let mut texels = [0u8; 64];
             target.read_pixels(&mut texels, 16);
@@ -3367,7 +3300,7 @@ mod tests {
         // A pass with a visibility result buffer, its set counted nowhere, draws over its cleared
         // target with no mode enabled, and the buffer's bytes stay as they were.
         let results = device.new_buffer_of_length(16, 0);
-        let results = results.expect("never a raise").expect("a buffer");
+        let results = results.expect("a buffer");
         // SAFETY: the Shared buffer's contents are mapped, 16 bytes long.
         unsafe { results.contents().as_ptr::<u8>().write_bytes(0xa5, 16) };
         let passes = counted(Unbuilt::RenderPass.code());
@@ -3452,18 +3385,15 @@ mod tests {
             ..pass(&target, 2)
         };
         let before = counted(metal);
-        assert!(matches!(made().render_encoder(&unknown), Ok(None)));
+        assert!(made().render_encoder(&unknown).is_none());
         assert_eq!(counted(metal), before + 1);
 
         // Passes Metal refuses: an unknown load action, and a pass of no attachment at its
         // default size and sample count of 0. Nil, counted.
         let before = counted(metal);
-        assert!(matches!(
-            made().render_encoder(&pass(&target, 7)),
-            Ok(None)
-        ));
+        assert!(made().render_encoder(&pass(&target, 7)).is_none());
         let empty = RenderPassDesc::default();
-        assert!(matches!(made().render_encoder(&empty), Ok(None)));
+        assert!(made().render_encoder(&empty).is_none());
         assert_eq!(counted(metal), before + 2);
 
         // A pass of no attachment with a size and a sample count runs, and leaves the target as
@@ -3486,7 +3416,7 @@ mod tests {
         let gap_before = counted(gap);
         let commands = made();
         let encoder = commands.render_encoder(&pass(&target, 2));
-        let encoder = encoder.expect("never a raise").expect("a render encoder");
+        let encoder = encoder.expect("a render encoder");
         let indexed = |index_type, base_vertex| {
             RenderCmd::Draw(Draw {
                 primitive_type: TRIANGLE,
@@ -3560,9 +3490,7 @@ mod tests {
                 alpha: 0.0,
             },
         ];
-        let answers: Vec<Encoded> = (cmds.into_iter())
-            .map(|cmd| encoder.encode(cmd).expect("never a raise"))
-            .collect();
+        let answers: Vec<Encoded> = (cmds.into_iter()).map(|cmd| encoder.encode(cmd)).collect();
         assert_eq!(counted(metal), before + 11);
         assert_eq!(counted(unbuilt), unbuilt_before + 1);
         assert_eq!(counted(gap), gap_before);
@@ -3582,7 +3510,7 @@ mod tests {
             "a draw with no pipeline state, the state, endEncoding, a command after it"
         );
         assert_eq!(commands.commit(), Ok(()));
-        assert_eq!(commands.wait_until_completed(), Ok(()));
+        commands.wait_until_completed();
         assert_eq!(commands.status(), done);
         assert_eq!(texels(), every(red));
     }
@@ -3597,7 +3525,7 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let made = queue.command_buffer().expect("never a raise");
+        let made = queue.command_buffer();
         let made = made.expect("a command buffer");
         let buffer = triangle(&device);
         let sized = RenderPassDesc {
@@ -3611,9 +3539,9 @@ mod tests {
             let reported = REPORTED.with_borrow_mut(std::mem::take);
             reported.into_iter().map(|(_, why)| why).collect::<Vec<_>>()
         };
-        let encoder = made.render_encoder(&sized).expect("never a raise");
+        let encoder = made.render_encoder(&sized);
         let encoder = encoder.expect("a render encoder");
-        let send = |cmd| encoder.encode(cmd).expect("never a raise");
+        let send = |cmd| encoder.encode(cmd);
         let vertex = |index| RenderCmd::<RtPlatform>::SetVertexBuffer {
             buffer: Some(&buffer),
             offset: 0,
@@ -3714,7 +3642,7 @@ mod tests {
         assert_eq!(send(RenderCmd::EndEncoding), Encoded::RECORDED);
         stopped();
 
-        let encoder = made.compute_encoder().expect("never a raise");
+        let encoder = made.compute_encoder();
         let encoder = encoder.expect("a compute encoder");
         let refused = [
             (
@@ -3741,13 +3669,13 @@ mod tests {
         ];
         for (cmd, why) in refused {
             let sel = cmd.selector();
-            assert_eq!(encoder.encode(cmd), Ok(Encoded::REFUSED), "{sel}");
+            assert_eq!(encoder.encode(cmd), Encoded::REFUSED, "{sel}");
             assert_eq!(stopped(), [why], "{sel}");
         }
         let end = encoder.encode(ComputeCmd::EndEncoding);
-        assert_eq!(end, Ok(Encoded::RECORDED));
+        assert_eq!(end, Encoded::RECORDED);
         assert_eq!(made.commit(), Ok(()));
-        assert_eq!(made.wait_until_completed(), Ok(()));
+        made.wait_until_completed();
         assert_eq!(made.status(), CommandBufferStatus::COMPLETED);
     }
 
@@ -3763,23 +3691,18 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let made = || {
-            let made = queue.command_buffer().expect("never a raise");
-            made.expect("a command buffer")
-        };
+        let made = || queue.command_buffer().expect("a command buffer");
         let done = CommandBufferStatus::COMPLETED;
         let metal = RtRefusal::Refused.code();
         let state = vdesc_state(&device, &function(&device, COLOR, "render_color"));
         let vertices = triangle(&device);
-        let target = device.new_texture(
-            &platform.texture_descriptor(&TextureDesc {
-                width: 4,
-                height: 4,
-                usage: 5,
-                ..TextureDesc::default()
-            }),
-        );
-        let target = target.expect("never a raise").expect("a render target");
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a render target");
         let texels = || {
             let mut texels = [0u8; 64];
             target.read_pixels(&mut texels, 16);
@@ -3821,7 +3744,7 @@ mod tests {
             pinned_gpu_address: None,
             pin_block: None,
         });
-        let heap = heap.expect("never a raise").heap.expect("a heap");
+        let heap = heap.heap.expect("a heap");
         // The Shared block the heap holds.
         let len = placed() - unheaped;
         assert!(len >= 0x10000, "the heap's block is {len} bytes");
@@ -3850,15 +3773,13 @@ mod tests {
         let shared = device.new_shared_event().expect("a shared event");
         let held = made();
         assert_eq!(held.encode_wait(Some(EventRef::Shared(&shared)), 1), Ok(()));
-        let encoder = held
-            .render_encoder(&pass(&target, 2))
-            .expect("never a raise");
+        let encoder = held.render_encoder(&pass(&target, 2));
         let encoder = encoder.expect("a render encoder");
         for cmd in [
             RenderCmd::UseHeaps { heaps: &heaps },
             RenderCmd::EndEncoding,
         ] {
-            assert_eq!(encoder.encode(cmd).map(Encoded::go_on), Ok(()));
+            encoder.encode(cmd).go_on();
         }
         drop(encoder);
         assert_eq!(held.commit(), Ok(()));
@@ -3869,8 +3790,8 @@ mod tests {
             with_heap,
             "the heap's block, kept by the command buffer in flight"
         );
-        assert_eq!(shared.set_signaled_value(1), Ok(()));
-        assert_eq!(held.wait_until_completed(), Ok(()));
+        shared.set_signaled_value(1);
+        held.wait_until_completed();
         let clock = crate::os::OsClock::new();
         let start = clock.now_mono();
         while placed() + len > with_heap {
@@ -3934,10 +3855,7 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let made = || {
-            let made = queue.command_buffer().expect("never a raise");
-            made.expect("a command buffer")
-        };
+        let made = || queue.command_buffer().expect("a command buffer");
         let done = CommandBufferStatus::COMPLETED;
         let (metal, gap) = (RtRefusal::Refused.code(), RtRefusal::Gap.code());
         let (unbuilt, ours) = (Unbuilt::RenderCommand.code(), RtRefusal::Ours.code());
@@ -3947,15 +3865,13 @@ mod tests {
             counted(unbuilt),
             counted(ours),
         );
-        let target = device.new_texture(
-            &platform.texture_descriptor(&TextureDesc {
-                width: 4,
-                height: 4,
-                usage: 5,
-                ..TextureDesc::default()
-            }),
-        );
-        let target = target.expect("never a raise").expect("a render target");
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a render target");
         // Each draw's texels, in a pass of its own that clears the target to opaque red.
         let drawn = |cmds| {
             assert_eq!(run(&made(), &pass(&target, 2), cmds), done);
@@ -4089,23 +4005,18 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let made = || {
-            let made = queue.command_buffer().expect("never a raise");
-            made.expect("a command buffer")
-        };
+        let made = || queue.command_buffer().expect("a command buffer");
         let done = CommandBufferStatus::COMPLETED;
         let (metal, gap) = (RtRefusal::Refused.code(), RtRefusal::Gap.code());
         let (unbuilt, ours) = (Unbuilt::RenderCommand.code(), RtRefusal::Ours.code());
         let before = [metal, gap, unbuilt, ours].map(counted);
-        let target = device.new_texture(
-            &platform.texture_descriptor(&TextureDesc {
-                width: 4,
-                height: 4,
-                usage: 5,
-                ..TextureDesc::default()
-            }),
-        );
-        let target = target.expect("never a raise").expect("a render target");
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a render target");
         // Each draw's texels, in a pass of its own that clears the target to opaque black: blue
         // where a triangle facing front covers it, red where one facing back does.
         let opaque = ClearColor {
@@ -4289,15 +4200,13 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
         let before = refusals();
-        let target = device.new_texture(
-            &platform.texture_descriptor(&TextureDesc {
-                width: 16,
-                height: 16,
-                usage: 5,
-                ..TextureDesc::default()
-            }),
-        );
-        let target = target.expect("never a raise").expect("a render target");
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 16,
+            height: 16,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a render target");
         // States of `render_tess_bump`, whose patch's edge from control point 0 to 1 sinks at the
         // vertices a factor of 4 puts at its quarters, and has none there under a factor of 1.
         let vertex = function(&device, BUMP, "render_tess_bump");
@@ -4342,7 +4251,7 @@ mod tests {
             if let Some(scale) = scale {
                 cmds.insert(0, RenderCmd::SetTessellationFactorScale { scale });
             }
-            let made = queue.command_buffer().expect("never a raise");
+            let made = queue.command_buffer();
             let made = made.expect("a command buffer");
             let cleared = pass_cleared(&target, 2, ClearColor::default());
             assert_eq!(run(&made, &cleared, cmds), CommandBufferStatus::COMPLETED);
@@ -4379,10 +4288,7 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let made = || {
-            let made = queue.command_buffer().expect("never a raise");
-            made.expect("a command buffer")
-        };
+        let made = || queue.command_buffer().expect("a command buffer");
         let done = CommandBufferStatus::COMPLETED;
         let (metal, ours, unbuilt) = (
             RtRefusal::Refused.code(),
@@ -4391,17 +4297,15 @@ mod tests {
         );
         let before = (counted(ours), counted(unbuilt), counted(metal));
         // `MTLTextureType2DArray` of 2 slices, `RGBA8Unorm`, shader read and render target usage.
-        let target = device.new_texture(
-            &platform.texture_descriptor(&TextureDesc {
-                texture_type: 3,
-                array_length: 2,
-                width: 4,
-                height: 4,
-                usage: 5,
-                ..TextureDesc::default()
-            }),
-        );
-        let target = target.expect("never a raise").expect("a render target");
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            texture_type: 3,
+            array_length: 2,
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a render target");
         let texels = |slice: u32| {
             let mut texels = [0u8; 64];
             let region = rt::Region {
@@ -4464,7 +4368,7 @@ mod tests {
         // Two slices from slice 1, the last.
         assert_eq!(counted(metal), before.2);
         let refused = made().render_encoder(&layered(1, opaque(1.0, 0.0, 0.0), 2));
-        assert!(matches!(refused, Ok(None)));
+        assert!(refused.is_none());
         assert_eq!((counted(metal), counted(ours)), (before.2 + 1, before.0));
     }
 
@@ -4477,13 +4381,10 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let made = || {
-            let made = queue.command_buffer().expect("never a raise");
-            made.expect("a command buffer")
-        };
+        let made = || queue.command_buffer().expect("a command buffer");
         let texture = |desc: TextureDesc| {
             let made = device.new_texture(&platform.texture_descriptor(&desc));
-            made.expect("never a raise").expect("a texture")
+            made.expect("a texture")
         };
         // `MTLTextureType2DMultisample` of 4 samples, render target usage and Private storage.
         let samples = texture(TextureDesc {
@@ -4535,7 +4436,7 @@ mod tests {
         let metal = RtRefusal::Refused.code();
         let before = counted(metal);
         let refused = made().render_encoder(&pass(resolve, None));
-        assert!(matches!(refused, Ok(None)));
+        assert!(refused.is_none());
         assert_eq!(counted(metal), before + 1);
         let larger = texture(TextureDesc {
             width: 8,
@@ -4544,7 +4445,7 @@ mod tests {
             ..TextureDesc::default()
         });
         let refused = made().render_encoder(&pass(resolve, Some(&larger)));
-        assert!(matches!(refused, Ok(None)), "another size");
+        assert!(refused.is_none(), "another size");
     }
 
     /// A pass renders at the sample positions its descriptor sets: of four samples, a triangle whose
@@ -4560,7 +4461,7 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         let texture = |desc: TextureDesc| {
             let made = device.new_texture(&platform.texture_descriptor(&desc));
-            made.expect("never a raise").expect("a texture")
+            made.expect("a texture")
         };
         // `MTLTextureType2DMultisample` of 4 samples, render target usage and Private storage.
         let samples = |pixel_format| {
@@ -4622,7 +4523,7 @@ mod tests {
                     ..AttachmentDesc::color(&color)
                 })
             };
-            let made = queue.command_buffer().expect("never a raise");
+            let made = queue.command_buffer();
             let made = made.expect("a command buffer");
             let cmds = vec![
                 RenderCmd::SetRenderPipelineState {
@@ -4677,19 +4578,17 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let texture = |pixel_format, samples| {
-            let made = device.new_texture(
-                &platform.texture_descriptor(&TextureDesc {
-                    pixel_format,
-                    texture_type: if samples > 1 { 4 } else { 2 },
-                    sample_count: samples,
-                    width: 8,
-                    height: 4,
-                    usage: 4,
-                    resource_options: Some(0x20),
-                    ..TextureDesc::default()
-                }),
-            );
-            made.expect("never a raise").expect("a texture")
+            let made = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+                pixel_format,
+                texture_type: if samples > 1 { 4 } else { 2 },
+                sample_count: samples,
+                width: 8,
+                height: 4,
+                usage: 4,
+                resource_options: Some(0x20),
+                ..TextureDesc::default()
+            }));
+            made.expect("a texture")
         };
         // `MTLPixelFormatBGRA8Unorm` and `MTLPixelFormatDepth32Float_Stencil8`.
         for samples in [1, 4] {
@@ -4781,15 +4680,9 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let made = || {
-            let made = queue.command_buffer().expect("never a raise");
-            made.expect("a command buffer")
-        };
+        let made = || queue.command_buffer().expect("a command buffer");
         let done = CommandBufferStatus::COMPLETED;
-        let texture = |desc: TextureDesc| {
-            let made = device.new_texture(&platform.texture_descriptor(&desc));
-            made.expect("never a raise")
-        };
+        let texture = |desc: TextureDesc| device.new_texture(&platform.texture_descriptor(&desc));
         let texture_notes = |t: &Option<RtObj<RtTexture>>| -> Vec<rt::PrecisionNote> {
             t.iter().filter_map(|t| t.rt().precision_note()).collect()
         };
@@ -4802,7 +4695,7 @@ mod tests {
         };
         let sampler = made_with(
             || {
-                let made = device.new_sampler_state(&border).expect("never a raise");
+                let made = device.new_sampler_state(&border);
                 made.expect("a sampler state")
             },
             |s| s.rt().precision_note().into_iter().collect(),
@@ -4818,7 +4711,7 @@ mod tests {
         let depth = made_with(
             || {
                 let made = device.new_depth_stencil_state(&tested);
-                made.expect("never a raise").expect("a depth-stencil state")
+                made.expect("a depth-stencil state")
             },
             |d| d.precision_note().into_iter().collect(),
         );
@@ -4894,7 +4787,7 @@ mod tests {
         ];
         assert_eq!(run(&made(), &pass(&target, 2), cmds), done);
         let commands = made();
-        let encoder = commands.compute_encoder().expect("never a raise");
+        let encoder = commands.compute_encoder();
         let encoder = encoder.expect("a compute encoder");
         let dispatch = || ComputeCmd::DispatchThreads {
             threads_per_grid: MtlSize::new(1, 1, 1),
@@ -4915,10 +4808,10 @@ mod tests {
         ];
         for cmd in cmds {
             let encoded = encoder.encode(cmd);
-            assert_eq!(encoded.map(crate::core::platform::Encoded::go_on), Ok(()));
+            encoded.go_on();
         }
         assert_eq!(commands.commit(), Ok(()));
-        assert_eq!(commands.wait_until_completed(), Ok(()));
+        commands.wait_until_completed();
         assert_eq!(commands.status(), done);
         // The pass's `MTLLoadActionClear` of a unorm target: the device's conversion of the clear
         // colour, the pass's note, counted at its encoder's make alone.
@@ -5052,15 +4945,12 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let made = || {
-            let made = queue.command_buffer().expect("never a raise");
-            made.expect("a command buffer")
-        };
+        let made = || queue.command_buffer().expect("a command buffer");
         let done = CommandBufferStatus::COMPLETED;
         let gap = RtRefusal::Gap.code();
         let texture = |desc: TextureDesc| {
             let made = device.new_texture(&platform.texture_descriptor(&desc));
-            made.expect("never a raise").expect("a texture")
+            made.expect("a texture")
         };
         let writing = vdesc_state(&device, &function(&device, ARGWRITE, "render_argwrite"));
         let plain = vdesc_state(&device, &function(&device, COLOR, "render_color"));
@@ -5092,7 +4982,7 @@ mod tests {
                 ..TextureDesc::default()
             });
             let argument = device.new_buffer_of_length(8, 0);
-            let argument = argument.expect("never a raise").expect("a buffer");
+            let argument = argument.expect("a buffer");
             let id = written.gpu_resource_id().to_le_bytes();
             // SAFETY: the Shared buffer's contents are mapped, 8 bytes long.
             unsafe {
@@ -5112,7 +5002,7 @@ mod tests {
         let stores_none = |t: &RtObj<RtTexture>| {
             let before = counted(gap);
             let commands = made();
-            let encoder = commands.compute_encoder().expect("never a raise");
+            let encoder = commands.compute_encoder();
             let encoder = encoder.expect("a compute encoder");
             let cmds = [
                 ComputeCmd::SetComputePipelineState {
@@ -5129,15 +5019,10 @@ mod tests {
                 ComputeCmd::EndEncoding,
             ];
             for cmd in cmds {
-                assert_eq!(
-                    encoder
-                        .encode(cmd)
-                        .map(crate::core::platform::Encoded::go_on),
-                    Ok(())
-                );
+                encoder.encode(cmd).go_on();
             }
             assert_eq!(commands.commit(), Ok(()));
-            assert_eq!(commands.wait_until_completed(), Ok(()));
+            commands.wait_until_completed();
             assert_eq!(commands.status(), done);
             match counted(gap) - before {
                 0 => false,
@@ -5306,7 +5191,7 @@ mod tests {
     /// for a test that then stops.
     fn makes_commands(device: &RtObj<RtDevice>) -> bool {
         let made = device.new_indirect_command_buffer(&icb_desc(1), 1, 0);
-        let made = made.expect("never a raise").is_some();
+        let made = made.is_some();
         if !made {
             println!("rt makes no indirect command buffer on this device: nil, its gap");
         }
@@ -5385,7 +5270,7 @@ mod tests {
             count: u64,
         ) {
             let arguments = shared(device, &icb.gpu_resource_id().to_le_bytes());
-            let encoder = made.compute_encoder().expect("never a raise");
+            let encoder = made.compute_encoder();
             let encoder = encoder.expect("a compute encoder");
             let buffers = [
                 Some(&arguments),
@@ -5414,15 +5299,10 @@ mod tests {
                 ComputeCmd::EndEncoding,
             ];
             for cmd in cmds {
-                assert_eq!(
-                    encoder
-                        .encode(cmd)
-                        .map(crate::core::platform::Encoded::go_on),
-                    Ok(())
-                );
+                encoder.encode(cmd).go_on();
             }
             assert_eq!(made.commit(), Ok(()));
-            assert_eq!(made.wait_until_completed(), Ok(()));
+            made.wait_until_completed();
             assert_eq!(made.status(), CommandBufferStatus::COMPLETED);
         }
     }
@@ -5462,18 +5342,12 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let made = || {
-            let made = queue.command_buffer().expect("never a raise");
-            made.expect("a command buffer")
-        };
+        let made = || queue.command_buffer().expect("a command buffer");
         let done = CommandBufferStatus::COMPLETED;
         let (metal, gap) = (RtRefusal::Refused.code(), RtRefusal::Gap.code());
         let unbuilt = Unbuilt::Icb.code();
         let before = (counted(metal), counted(gap), counted(unbuilt));
-        let make = |desc: &IcbDesc, count: u64| {
-            let made = device.new_indirect_command_buffer(desc, count, 0);
-            made.expect("never a raise")
-        };
+        let make = |desc: &IcbDesc, count: u64| device.new_indirect_command_buffer(desc, count, 0);
         let Some(icb) = make(&icb_desc(1), 2) else {
             assert_eq!(
                 tokens(&device),
@@ -5525,15 +5399,13 @@ mod tests {
         assert_eq!(counted(gap), before.1 + 3);
         assert_eq!(counted(unbuilt), before.2 + 1);
 
-        let target = device.new_texture(
-            &platform.texture_descriptor(&TextureDesc {
-                width: 4,
-                height: 4,
-                usage: 5,
-                ..TextureDesc::default()
-            }),
-        );
-        let target = target.expect("never a raise").expect("a render target");
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a render target");
         // The texels of a pass of its own that clears the target to opaque red, then `cmds`.
         let drawn = |cmds| {
             assert_eq!(run(&made(), &pass(&target, 2), cmds), done);
@@ -5591,21 +5463,21 @@ mod tests {
         // A blit's reset of command 1, an optimize and a synchronize: command 0 draws alone.
         let blit = |cmds: Vec<BlitCmd<'_, RtPlatform>>| {
             let commands = made();
-            let encoder = commands.blit_encoder().expect("never a raise");
+            let encoder = commands.blit_encoder();
             let encoder = encoder.expect("a blit encoder");
             // Each command answers refused exactly where rt counted its refusal.
             for cmd in cmds {
                 let before = refusals();
-                let answer = encoder.encode(cmd).expect("never a raise");
+                let answer = encoder.encode(cmd);
                 let refused = refusals() - before;
                 assert_eq!(answer.recorded(), refused == 0, "{answer:?}, {refused}");
             }
             assert_eq!(
                 encoder.encode(BlitCmd::EndEncoding),
-                Ok(crate::core::platform::Encoded::RECORDED)
+                crate::core::platform::Encoded::RECORDED
             );
             assert_eq!(commands.commit(), Ok(()));
-            assert_eq!(commands.wait_until_completed(), Ok(()));
+            commands.wait_until_completed();
             assert_eq!(commands.status(), done);
         };
         blit(vec![
@@ -5644,7 +5516,7 @@ mod tests {
 
         // An execution in a compute encoder: Metal's refusal.
         let commands = made();
-        let encoder = commands.compute_encoder().expect("never a raise");
+        let encoder = commands.compute_encoder();
         let encoder = encoder.expect("a compute encoder");
         let execution = ComputeCmd::ExecuteCommandsInBuffer {
             indirect_command_buffer: &icb,
@@ -5652,14 +5524,14 @@ mod tests {
         };
         assert_eq!(
             encoder.encode(execution),
-            Ok(crate::core::platform::Encoded::REFUSED)
+            crate::core::platform::Encoded::REFUSED
         );
         assert_eq!(
             encoder.encode(ComputeCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            crate::core::platform::Encoded::RECORDED
         );
         assert_eq!(commands.commit(), Ok(()));
-        assert_eq!(commands.wait_until_completed(), Ok(()));
+        commands.wait_until_completed();
         assert_eq!(commands.status(), done);
         assert_eq!(counted(metal), before.0 + 7);
         assert_eq!(counted(gap), before.1 + 4);
@@ -5680,27 +5552,22 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let made = || {
-            let made = queue.command_buffer().expect("never a raise");
-            made.expect("a command buffer")
-        };
+        let made = || queue.command_buffer().expect("a command buffer");
         let make = |vertex: u64, count: u64| {
             let made = device.new_indirect_command_buffer(&icb_desc(vertex), count, 0);
-            made.expect("never a raise").expect("a buffer")
+            made.expect("a buffer")
         };
         if !makes_commands(&device) {
             return;
         }
         let done = CommandBufferStatus::COMPLETED;
-        let target = device.new_texture(
-            &platform.texture_descriptor(&TextureDesc {
-                width: 4,
-                height: 4,
-                usage: 5,
-                ..TextureDesc::default()
-            }),
-        );
-        let target = target.expect("never a raise").expect("a render target");
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a render target");
         let state = &icb_state(&device, "icb_vertex", true);
         let texel = || {
             let mut texels = [0u8; 64];
@@ -5722,18 +5589,18 @@ mod tests {
         };
         // Encodes `cmds` into one blit encoder of `commands`; whether each was recorded.
         let blit = |commands: &RtObj<RtCommandBuffer>, cmds: Vec<BlitCmd<'_, RtPlatform>>| {
-            let encoder = commands.blit_encoder().expect("never a raise");
+            let encoder = commands.blit_encoder();
             let encoder = encoder.expect("a blit encoder");
             let recorded: Vec<bool> = (cmds.into_iter())
-                .map(|cmd| encoder.encode(cmd).expect("never a raise").recorded())
+                .map(|cmd| encoder.encode(cmd).recorded())
                 .collect();
             let end = encoder.encode(BlitCmd::EndEncoding);
-            assert_eq!(end, Ok(Encoded::RECORDED));
+            assert_eq!(end, Encoded::RECORDED);
             recorded
         };
         let finish = |commands: &RtObj<RtCommandBuffer>| {
             assert_eq!(commands.commit(), Ok(()));
-            assert_eq!(commands.wait_until_completed(), Ok(()));
+            commands.wait_until_completed();
             assert_eq!(commands.status(), done);
         };
         fn copied<'a>(
@@ -5829,7 +5696,7 @@ mod tests {
             6,
             0,
         );
-        let deep = made_deep.expect("never a raise").expect("a buffer");
+        let deep = made_deep.expect("a buffer");
         let metal = RtRefusal::Refused.code();
         let before = (counted(metal), refusals());
         let refused = vec![
@@ -5919,33 +5786,26 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let made = || {
-            let made = queue.command_buffer().expect("never a raise");
-            made.expect("a command buffer")
-        };
+        let made = || queue.command_buffer().expect("a command buffer");
         let Some(tokens) = tokens(&device) else {
             println!("no indirect command tokens on this device: no bound to measure");
             return;
         };
         let gap = RtRefusal::Gap.code();
         let made_icb = device.new_indirect_command_buffer(&icb_desc(29), 1, 0);
-        let icb = made_icb
-            .expect("never a raise")
-            .expect("a buffer of 29 vertex buffers");
+        let icb = made_icb.expect("a buffer of 29 vertex buffers");
         let scene = IcbScene::new(&device, &[[0.0, 1.0, 0.0, 1.0]]);
         let kernel = function(&device, ICB, "icb_encode_wide");
         let kernel = device.new_compute_pipeline_state_for_function(Some(&kernel));
         let kernel = kernel.expect("a compute state").expect("a compute state");
         scene.encode((&device, &made()), &kernel, &icb, 1);
-        let target = device.new_texture(
-            &platform.texture_descriptor(&TextureDesc {
-                width: 4,
-                height: 4,
-                usage: 5,
-                ..TextureDesc::default()
-            }),
-        );
-        let target = target.expect("never a raise").expect("a render target");
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a render target");
         let kinds = ["DrawInput", "Tokens"].map(|kind| format!("IndirectCommandBuffers-{kind}"));
         let named = || (kinds.each_ref()).map(|name| crate::rt_platform::diag::gaps_named(name));
         let (mut seen, mut wanted) = (Vec::new(), Vec::new());
@@ -5982,10 +5842,10 @@ mod tests {
         index: u64,
         cmds: [IcbRenderCmd<'_, RtPlatform>; N],
     ) {
-        let command = icb.render_command(index).expect("never a raise");
+        let command = icb.render_command(index);
         let command = command.expect("a command of the buffer's");
         for cmd in cmds {
-            assert_eq!(command.encode(cmd), Ok(()));
+            command.encode(cmd);
         }
     }
 
@@ -6010,10 +5870,7 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let made = || {
-            let made = queue.command_buffer().expect("never a raise");
-            made.expect("a command buffer")
-        };
+        let made = || queue.command_buffer().expect("a command buffer");
         if !makes_commands(&device) {
             return;
         }
@@ -6022,16 +5879,14 @@ mod tests {
             ..icb_desc(1)
         };
         let icb = device.new_indirect_command_buffer(&desc, 4, 0);
-        let icb = &icb.expect("never a raise").expect("a buffer of the draws");
-        let target = device.new_texture(
-            &platform.texture_descriptor(&TextureDesc {
-                width: 4,
-                height: 4,
-                usage: 5,
-                ..TextureDesc::default()
-            }),
-        );
-        let target = target.expect("never a raise").expect("a render target");
+        let icb = &icb.expect("a buffer of the draws");
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a render target");
         let state = &icb_state(&device, "icb_vertex", true);
         // The colour that commands `at` to `at + count` leave on the whole target, in a pass that
         // clears it to opaque red, which commands that draw nothing leave.
@@ -6170,11 +6025,11 @@ mod tests {
         assert_eq!(drawn(1, 1), blue);
         // Commands 1 and 2 reset as a range, then command 2 encoded again; an empty range resets
         // nothing.
-        assert_eq!(icb.reset_with_range(1, 2), Ok(()));
+        icb.reset_with_range(1, 2);
         assert_eq!(each(), [green, red, red, blue]);
         encoded_by_cpu(icb, 2, [vertices(0), colour(16), indexed(short, 6, 3)]);
         assert_eq!(each(), [green, red, blue, blue]);
-        assert_eq!(icb.reset_with_range(0, 0), Ok(()));
+        icb.reset_with_range(0, 0);
         assert_eq!(drawn(0, 1), green);
         // Reset and encoded again with no execution between, and the other way round.
         encoded_by_cpu(icb, 0, [IcbRenderCmd::Reset, vertices(0), colour(16)]);
@@ -6265,12 +6120,12 @@ mod tests {
         // Commands and a range past the buffer's four, whose commands stay as they were; and a
         // compute command, which no buffer of draws has.
         for index in [4, 1 << 32, u64::MAX] {
-            assert!(matches!(icb.render_command(index), Ok(None)), "{index}");
+            assert!(icb.render_command(index).is_none(), "{index}");
         }
         for (location, length) in [(3, 2), (0, u64::MAX)] {
-            assert_eq!(icb.reset_with_range(location, length), Ok(()));
+            icb.reset_with_range(location, length);
         }
-        assert!(matches!(icb.compute_command(0), Ok(None)));
+        assert!(icb.compute_command(0).is_none());
         metal += 6;
         assert_eq!(each(), [green, blue, green, blue]);
         assert_eq!(since(), [metal, gaps, 0]);
@@ -6330,16 +6185,14 @@ mod tests {
         assert!(device.indirect_command_buffer_length(&fixed, 1).is_some());
         assert_eq!(device.indirect_command_buffer_length(&desc, 1), None);
         let icb = device.new_indirect_command_buffer(&desc, 1, 0);
-        let icb = &icb.expect("never a raise").expect("a buffer of strides");
-        let target = device.new_texture(
-            &platform.texture_descriptor(&TextureDesc {
-                width: 4,
-                height: 4,
-                usage: 5,
-                ..TextureDesc::default()
-            }),
-        );
-        let target = target.expect("never a raise").expect("a render target");
+        let icb = &icb.expect("a buffer of strides");
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a render target");
         let color = function(&device, COLOR, "render_color");
         let state = &vdesc_state_with(&device, &color, u64::MAX, |desc| {
             desc.support_indirect_command_buffers = true;
@@ -6356,7 +6209,7 @@ mod tests {
                 base_instance: 0,
             };
             encoded_by_cpu(icb, 0, [bind, draw]);
-            let made = queue.command_buffer().expect("never a raise");
+            let made = queue.command_buffer();
             let made = made.expect("a command buffer");
             assert_eq!(
                 run(&made, &pass(&target, 2), executed(state, icb, (0, 1))),
@@ -6409,22 +6262,18 @@ mod tests {
             ..icb_desc(1)
         };
         let icb = device.new_indirect_command_buffer(&desc, 1, 0);
-        let icb = icb
-            .expect("never a raise")
-            .expect("a buffer of plain draws");
-        let target = device.new_texture(
-            &platform.texture_descriptor(&TextureDesc {
-                width: 4,
-                height: 4,
-                usage: 5,
-                ..TextureDesc::default()
-            }),
-        );
-        let target = target.expect("never a raise").expect("a render target");
+        let icb = icb.expect("a buffer of plain draws");
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a render target");
         let state = icb_state(&device, "icb_vertex", true);
         // The colour the command leaves on the whole target, cleared to opaque red.
         let drawn = || {
-            let made = queue.command_buffer().expect("never a raise");
+            let made = queue.command_buffer();
             let made = made.expect("a command buffer");
             assert_eq!(
                 run(&made, &pass(&target, 2), executed(&state, &icb, (0, 1))),
@@ -6444,13 +6293,11 @@ mod tests {
             pinned_gpu_address: None,
             pin_block: None,
         });
-        let heap = heap.expect("never a raise").heap.expect("a Shared heap");
+        let heap = heap.heap.expect("a Shared heap");
         let placed = |offset: u64, values: &[f32]| -> RtObj<RtBuffer> {
             let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
             let buffer = heap.new_buffer_of_length(bytes.len().to_u64(), 0, offset);
-            let buffer = buffer
-                .expect("never a raise")
-                .expect("a buffer in the heap");
+            let buffer = buffer.expect("a buffer in the heap");
             // SAFETY: the Shared buffer's contents are mapped, as long as `bytes`, and no command
             // buffer in flight reads them.
             unsafe {
@@ -6508,10 +6355,7 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let made = || {
-            let made = queue.command_buffer().expect("never a raise");
-            made.expect("a command buffer")
-        };
+        let made = || queue.command_buffer().expect("a command buffer");
         if !makes_commands(&device) {
             return;
         }
@@ -6531,18 +6375,16 @@ mod tests {
         );
         let make = |desc: &IcbDesc| {
             let made = device.new_indirect_command_buffer(desc, 3, 0);
-            made.expect("never a raise").expect("a buffer of the draws")
+            made.expect("a buffer of the draws")
         };
         let (icb, copied, inherits) = (&make(&own), &make(&own), &make(&inheriting));
-        let target = device.new_texture(
-            &platform.texture_descriptor(&TextureDesc {
-                width: 4,
-                height: 4,
-                usage: 5,
-                ..TextureDesc::default()
-            }),
-        );
-        let target = target.expect("never a raise").expect("a render target");
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a render target");
         // The colour `cmds` leave on the whole target, in a pass that clears it to opaque red.
         let drawn = |cmds: Vec<RenderCmd<'_, RtPlatform>>| {
             assert_eq!(
@@ -6664,7 +6506,7 @@ mod tests {
         // buffer, whose command draws as before.
         let copy = |destination| {
             let commands = made();
-            let encoder = commands.blit_encoder().expect("never a raise");
+            let encoder = commands.blit_encoder();
             let encoder = encoder.expect("a blit encoder");
             let cmd = BlitCmd::CopyIndirectCommandBuffer {
                 source: icb,
@@ -6672,11 +6514,11 @@ mod tests {
                 destination,
                 destination_index: 1,
             };
-            let recorded = encoder.encode(cmd).expect("never a raise").recorded();
+            let recorded = encoder.encode(cmd).recorded();
             let end = encoder.encode(BlitCmd::EndEncoding);
-            assert_eq!(end, Ok(Encoded::RECORDED));
+            assert_eq!(end, Encoded::RECORDED);
             assert_eq!(commands.commit(), Ok(()));
-            assert_eq!(commands.wait_until_completed(), Ok(()));
+            commands.wait_until_completed();
             recorded
         };
         assert!(copy(copied));
@@ -6700,19 +6542,14 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
-        let made = || {
-            let made = queue.command_buffer().expect("never a raise");
-            made.expect("a command buffer")
-        };
-        let target = device.new_texture(
-            &platform.texture_descriptor(&TextureDesc {
-                width: 4,
-                height: 4,
-                usage: 5,
-                ..TextureDesc::default()
-            }),
-        );
-        let target = target.expect("never a raise").expect("a render target");
+        let made = || queue.command_buffer().expect("a command buffer");
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a render target");
         // Each pass clears the target to opaque black.
         let opaque = ClearColor {
             alpha: 1.0,
@@ -6753,7 +6590,7 @@ mod tests {
                 ..icb_desc(1)
             };
             let icb = device.new_indirect_command_buffer(&desc, 2, 0);
-            let icb = icb.expect("never a raise");
+            let icb = icb;
             let Some(icb) = &icb else {
                 let draws = if indexed { "indexed patch" } else { "patch" };
                 println!("rt makes no indirect command buffer of {draws} draws here: nil");
@@ -7008,20 +6845,18 @@ mod tests {
         }
         let queue = device.new_command_queue().expect("a command queue");
         let texture = |side: u64| {
-            let made = device.new_texture(
-                &platform.texture_descriptor(&TextureDesc {
-                    width: side,
-                    height: side,
-                    usage: 5,
-                    ..TextureDesc::default()
-                }),
-            );
-            made.expect("never a raise").expect("a render target")
+            let made = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+                width: side,
+                height: side,
+                usage: 5,
+                ..TextureDesc::default()
+            }));
+            made.expect("a render target")
         };
         let target = texture(4);
         let commands = |pass: &RenderPassDesc<'_, RtPlatform>,
                         cmds: Vec<RenderCmd<'_, RtPlatform>>| {
-            let made = queue.command_buffer().expect("never a raise");
+            let made = queue.command_buffer();
             let made = made.expect("a command buffer");
             assert_eq!(run(&made, pass, cmds), CommandBufferStatus::COMPLETED);
         };
@@ -7113,7 +6948,7 @@ mod tests {
         };
         commands(&pass_cleared(&texel, 2, clear), Vec::new());
         let sampler = device.new_sampler_state(&SamplerDesc::default());
-        let sampler = sampler.expect("never a raise").expect("a sampler state");
+        let sampler = sampler.expect("a sampler state");
         let (textures, samplers) = ([Some(&texel)], [Some(&sampler)]);
         let range = NsRange::new(0, 1);
         let samples = mesh_state(&device, None, "m_tex");
@@ -7226,15 +7061,13 @@ mod tests {
             return;
         }
         let queue = device.new_command_queue().expect("a command queue");
-        let target = device.new_texture(
-            &platform.texture_descriptor(&TextureDesc {
-                width: 1,
-                height: 1,
-                usage: 5,
-                ..TextureDesc::default()
-            }),
-        );
-        let target = target.expect("never a raise").expect("a render target");
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 1,
+            height: 1,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a render target");
         let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
         let colour = shared(&device, &floats(&[[0.0, 0.0, 1.0, 1.0]]));
         let colour = [Some(&colour)];
@@ -7246,7 +7079,7 @@ mod tests {
         // The texel of a pass cleared to red after `draw` with `state`, and how much `code`'s
         // count rose.
         let drawn = |state: Option<&RtObj<RtRenderPipeline>>, draw, code: &str| {
-            let made = queue.command_buffer().expect("never a raise");
+            let made = queue.command_buffer();
             let made = made.expect("a command buffer");
             let mut cmds = vec![
                 RenderCmd::SetVertexBuffer {
@@ -7333,19 +7166,17 @@ mod tests {
         let rt = (device.rt().new_buffer(block.id, 0, len, None)).expect("a buffer in the copy");
         let copy = copied::of(block.id).expect("a copy");
         let out = super::super::buffer::buffer_of(&device, rt, 0, Some(copy), None);
-        let target = device.new_texture(
-            &platform.texture_descriptor(&TextureDesc {
-                width: 4,
-                height: 1,
-                usage: 5,
-                ..TextureDesc::default()
-            }),
-        );
-        let target = target.expect("never a raise").expect("a render target");
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            height: 1,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a render target");
         let colour = shared(&device, &floats(&[[0.0, 1.0, 0.0, 1.0]]));
         let state = mesh_state(&device, None, "m_writes");
         let buffers = [Some(&colour), None, Some(&out)];
-        let made = queue.command_buffer().expect("never a raise");
+        let made = queue.command_buffer();
         let made = made.expect("a command buffer");
         let cmds = vec![
             RenderCmd::SetRenderPipelineState {

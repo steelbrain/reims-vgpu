@@ -6,8 +6,8 @@
 //! and otherwise runs the object's model. A free method (a getter, a query, a setter no other
 //! property aliases) reads or writes the model and nothing else; a test changes what it answers
 //! through the model's setters. The helpers below give each ordered return shape its outcome
-//! channels (4.2), each method passing its send's [`Policy`], the label its Metal implementation
-//! gives the send, which decides a scripted raise there:
+//! channels (4.2). A raise scripted at a send dies there, but at those of [`Fk::act`] and [`Fk::thr`], whose
+//! caller it is answered to, as the Vulkan platform answers a refused commit:
 //! - [`Fk::act`] for `RaiseResult<()>` actions and [`Fk::thr`] for `RaiseResult<T>` queries;
 //! - [`Fk::get_logged`] for a getter and [`Fk::set_logged`] for a setter that never raise (a
 //!   scripted raise there dies at the send);
@@ -37,7 +37,7 @@ use super::objects::{
     AnyHandle, BufferModel, FAKE_MAX_BYTES, Fk, Kind, Model, ResourceCommon, Space, TexDesc,
     TextureModel, World, kind,
 };
-use super::script::{Policy, Step};
+use super::script::Step;
 use crate::core::host::HostPtr;
 use crate::core::platform::blit::ResourceRef;
 use crate::core::platform::types::NsErrorText;
@@ -59,27 +59,20 @@ pub fn res_ids(rs: &[Option<ResourceRef<'_, super::platform::FakePlatform>>]) ->
     Arg::Objs(rs.iter().map(|r| r.as_ref().map(res_id)).collect())
 }
 
-/// The answer of a send labelled [`Policy::Fatal`]: its raise died at the send, so it is never
-/// `Err`.
-fn fatal<T>(r: RaiseResult<T>) -> T {
-    r.unwrap_or_else(|r| r.fatal())
-}
-
 impl<K: Kind> Fk<K> {
     /// An action that may raise (`RaiseResult<()>`).
-    pub fn act(&self, policy: Policy, sel: &'static str, args: Vec<Arg>) -> RaiseResult<()> {
-        self.call(sel, args).throws(policy, sel)
+    pub fn act(&self, sel: &'static str, args: Vec<Arg>) -> RaiseResult<()> {
+        self.call(sel, args).throws(sel)
     }
 
     /// A query that may raise (`RaiseResult<T>`): the scripted value, else `model()`.
     pub fn thr<T: Clone + 'static>(
         &self,
-        policy: Policy,
         sel: &'static str,
         args: Vec<Arg>,
         model: impl FnOnce() -> T,
     ) -> RaiseResult<T> {
-        self.call(sel, args).throws_value(policy, sel, model)
+        self.call(sel, args).throws_value(sel, model)
     }
 
     /// A getter whose position is observable (a Metal C function core sends with a guest
@@ -119,33 +112,31 @@ impl<K: Kind> Fk<K> {
     /// return nil). The new object belongs to this object's device.
     pub fn make<C: Kind>(
         &self,
-        policy: Policy,
         sel: &'static str,
         args: Vec<Arg>,
         init: impl FnOnce(&Arc<World>) -> Option<Fk<C>>,
-    ) -> RaiseResult<Option<Fk<C>>> {
+    ) -> Option<Fk<C>> {
         let step = self.call(sel, args);
         let w = self.world().clone();
-        step.create(policy, sel, || init(&w).map(|c| self.adopt(c)))
+        step.create(sel, || init(&w).map(|c| self.adopt(c)))
     }
 
     /// [`Fk::make`], with what a nil was for: memory's where the script answers
     /// [`Step::OutOfMemory`], any other's otherwise.
     pub fn make_or_cause<C: Kind>(
         &self,
-        policy: Policy,
         sel: &'static str,
         args: Vec<Arg>,
         init: impl FnOnce(&Arc<World>) -> Option<Fk<C>>,
-    ) -> RaiseResult<Result<Fk<C>, NilCause>> {
+    ) -> Result<Fk<C>, NilCause> {
         let step = self.call(sel, args);
         let nil = match step {
             Step::OutOfMemory => NilCause::Memory,
             _ => NilCause::Other,
         };
         let w = self.world().clone();
-        let made = step.create(policy, sel, || init(&w).map(|c| self.adopt(c)))?;
-        Ok(made.ok_or(nil))
+        let made = step.create(sel, || init(&w).map(|c| self.adopt(c)));
+        made.ok_or(nil)
     }
 
     /// A creator the Vulkan platform refuses where `refused`: nil once its call is logged and its
@@ -153,16 +144,15 @@ impl<K: Kind> Fk<K> {
     /// what follows a make the platform refuses scripts to make one anyway; else as [`Fk::make`].
     pub fn make_unless_refused<C: Kind>(
         &self,
-        policy: Policy,
         sel: &'static str,
         args: Vec<Arg>,
         refused: bool,
         init: impl FnOnce(&Arc<World>) -> Option<Fk<C>>,
-    ) -> RaiseResult<Option<Fk<C>>> {
+    ) -> Option<Fk<C>> {
         let step = self.call(sel, args);
         let made = !refused || matches!(step, Step::Value(_));
         let w = self.world().clone();
-        step.create(policy, sel, || {
+        step.create(sel, || {
             if made {
                 init(&w).map(|c| self.adopt(c))
             } else {
@@ -174,14 +164,13 @@ impl<K: Kind> Fk<K> {
     /// A creator with an `NSError **`.
     pub fn make_or_error<C: Kind>(
         &self,
-        policy: Policy,
         sel: &'static str,
         args: Vec<Arg>,
         init: impl FnOnce(&Arc<World>) -> Option<Fk<C>>,
-    ) -> RaiseResult<Result<Option<Fk<C>>, NsErrorText>> {
+    ) -> Result<Option<Fk<C>>, NsErrorText> {
         let step = self.call(sel, args);
         let w = self.world().clone();
-        step.create_or_error(policy, sel, || init(&w).map(|c| self.adopt(c)))
+        step.create_or_error(sel, || init(&w).map(|c| self.adopt(c)))
     }
 
     /// Runs `f` on the common resource state, if the kind has one.
@@ -344,30 +333,16 @@ mod tests {
     fn buffers() {
         let p = FakePlatform::new();
         let d = p.device();
-        let b = d
-            .new_buffer_of_length(64, 0)
-            .unwrap()
-            .unwrap();
+        let b = d.new_buffer_of_length(64, 0).unwrap();
         assert_eq!(b.length(), 64);
         assert!(!b.contents().is_null());
         assert!(b.gpu_address() >= GPU_VA_BASE);
-        let private = d
-            .new_buffer_of_length(64, 2 << 4)
-            .unwrap()
-            .unwrap();
+        let private = d.new_buffer_of_length(64, 2 << 4).unwrap();
         assert!(private.contents().is_null());
         assert_eq!(GpuResource::storage_mode(&private), 2);
-        assert!(
-            d.new_buffer_of_length(FAKE_MAX_BYTES + 1, 0)
-                .unwrap()
-                .is_none()
-        );
+        assert!(d.new_buffer_of_length(FAKE_MAX_BYTES + 1, 0).is_none());
         p.script().push("newBufferWithLength:options:", Step::Nil);
-        assert!(
-            d.new_buffer_of_length(64, 0)
-                .unwrap()
-                .is_none()
-        );
+        assert!(d.new_buffer_of_length(64, 0).is_none());
         assert_eq!(p.call_log().count("newBufferWithLength:options:"), 4);
     }
 
@@ -383,11 +358,11 @@ mod tests {
             resource_index: Some((7, true)),
             ..TextureDesc::default()
         });
-        let t = d.new_texture(&td).unwrap().unwrap();
+        let t = d.new_texture(&td).unwrap();
         assert_eq!((Texture::width(&t), Texture::height(&t)), (8, 4));
         assert_eq!(Texture::pixel_format(&t), 80);
         assert_eq!(t.resource_index(), 7);
-        let v = t.new_texture_view(81).unwrap().unwrap();
+        let v = t.new_texture_view(81).unwrap();
         assert_eq!(Texture::pixel_format(&v), 81);
         assert_ne!(t.unique_identifier(), v.unique_identifier());
     }
@@ -397,17 +372,16 @@ mod tests {
     fn command_buffers() {
         let p = FakePlatform::new();
         let q = p.device().new_command_queue().unwrap();
-        let cb = q.command_buffer().unwrap().unwrap();
+        let cb = q.command_buffer().unwrap();
         let seen = Arc::new(crate::core::sync::Mutex::new(Vec::new()));
         let s = seen.clone();
-        cb.add_completed_handler(Box::new(move |i| s.lock().push(i.status)))
-            .unwrap();
+        cb.add_completed_handler(Box::new(move |i| s.lock().push(i.status)));
         cb.commit().unwrap();
         assert_eq!(cb.status(), CommandBufferStatus::SCHEDULED);
         assert_eq!(p.world().complete_all(CompleteOn::Caller), 1);
         assert_eq!(*seen.lock(), vec![CommandBufferStatus::COMPLETED]);
         p.world().set_auto_complete(Some(CompleteOn::Caller));
-        let cb2 = q.command_buffer().unwrap().unwrap();
+        let cb2 = q.command_buffer().unwrap();
         cb2.commit().unwrap();
         assert_eq!(cb2.status(), CommandBufferStatus::COMPLETED);
     }
@@ -423,15 +397,15 @@ mod tests {
         const DRAW: &str = "drawPrimitives:vertexStart:vertexCount:";
         let p = FakePlatform::new();
         let q = p.device().new_command_queue().unwrap();
-        let cb = q.command_buffer().unwrap().unwrap();
+        let cb = q.command_buffer().unwrap();
         let pass = FakePlatform::sized_pass();
-        let e = cb.render_encoder(&pass).unwrap().unwrap();
+        let e = cb.render_encoder(&pass).unwrap();
         // A draw with no pipeline state set is the platform's refusal (`impls::encoders`).
         let state = p.world().new_obj::<kind::RenderPipeline>(Model::None);
         let set = RenderCmd::SetRenderPipelineState {
             pipeline_state: Some(&state),
         };
-        assert_eq!(e.encode(set), Ok(Encoded::RECORDED));
+        assert_eq!(e.encode(set), Encoded::RECORDED);
         let draw = VertexDraw {
             buffer: None,
             offset: 0,
@@ -440,30 +414,15 @@ mod tests {
             vertices: Vertices::Run { start: 0, count: 3 },
         };
         p.script().push(DRAW, Step::Nil);
-        assert_eq!(
-            e.encode(draw.primitives()),
-            Ok(Encoded::REFUSED)
-        );
-        assert_eq!(
-            e.encode(draw.primitives()),
-            Ok(Encoded::RECORDED)
-        );
+        assert_eq!(e.encode(draw.primitives()), Encoded::REFUSED);
+        assert_eq!(e.encode(draw.primitives()), Encoded::RECORDED);
         p.script().push(DRAW, Step::Default);
         p.script().push(DRAW, Step::Nil);
         let entry = RunCmd::VertexDraw(draw);
-        assert_eq!(
-            e.encode_run(&[entry, entry, entry]),
-            Ok(Encoded::REFUSED)
-        );
+        assert_eq!(e.encode_run(&[entry, entry, entry]), Encoded::REFUSED);
         assert_eq!(p.call_log().count(DRAW), 5, "every draw sent");
-        assert_eq!(
-            e.encode_run(&[entry, entry]),
-            Ok(Encoded::RECORDED)
-        );
-        assert_eq!(
-            e.encode(RenderCmd::EndEncoding),
-            Ok(Encoded::RECORDED)
-        );
+        assert_eq!(e.encode_run(&[entry, entry]), Encoded::RECORDED);
+        assert_eq!(e.encode(RenderCmd::EndEncoding), Encoded::RECORDED);
     }
 
     /// A device answers the fake's default caps until a test sets its own
@@ -491,12 +450,11 @@ mod tests {
         let p = FakePlatform::new();
         let icb = (p.device())
             .new_indirect_command_buffer(&super::icb::made_desc(1, 1), 4, 0)
-            .unwrap()
             .unwrap();
         // A compute command, which the Vulkan platform answers nil: made as the script answers.
         p.script()
             .always("indirectComputeCommandAtIndex:", Step::value(()));
-        let cmd = icb.render_command(0).unwrap().unwrap();
+        let cmd = icb.render_command(0).unwrap();
         assert!(cmd.recorded().draw.is_none());
         cmd.encode(crate::core::platform::icb::IcbRenderCmd::DrawPrimitives {
             primitive_type: 3,
@@ -504,8 +462,7 @@ mod tests {
             vertex_count: 6,
             instance_count: 2,
             base_instance: 0,
-        })
-        .unwrap();
+        });
         let draw = cmd.recorded().draw.expect("the draw");
         assert_eq!(
             (draw.primitive_type, draw.vertex_start, draw.vertex_count),
@@ -513,11 +470,10 @@ mod tests {
         );
         assert_eq!((draw.instance_count, draw.base_instance), (2, 0));
         // A reset forgets the draw and its type.
-        cmd.encode(crate::core::platform::icb::IcbRenderCmd::Reset)
-            .unwrap();
+        cmd.encode(crate::core::platform::icb::IcbRenderCmd::Reset);
         let reset = cmd.recorded();
         assert!(reset.draw.is_none() && reset.command_type == 0);
-        let compute = icb.compute_command(1).unwrap().unwrap();
+        let compute = icb.compute_command(1).unwrap();
         assert!(compute.recorded().dispatch.is_none());
     }
 
@@ -526,7 +482,7 @@ mod tests {
     fn shared_events() {
         let p = FakePlatform::new();
         let e = p.device().new_shared_event().unwrap();
-        e.set_signaled_value(5).unwrap();
+        e.set_signaled_value(5);
         assert!(e.wait_until_signaled_value(5, 0));
     }
 
@@ -540,33 +496,30 @@ mod tests {
         const BARRIER: &str = "memoryBarrierWithScope:";
         let p = FakePlatform::new();
         let q = p.device().new_command_queue().unwrap();
-        let cb = q.command_buffer().unwrap().unwrap();
-        let e = cb.compute_encoder().unwrap().unwrap();
+        let cb = q.command_buffer().unwrap();
+        let e = cb.compute_encoder().unwrap();
         // A dispatch with no pipeline state set is the platform's refusal (`impls::encoders`).
         let state = p.world().new_obj::<kind::ComputePipeline>(Model::None);
         let set = ComputeCmd::SetComputePipelineState {
             state: Some(&state),
         };
-        assert_eq!(e.encode(set), Ok(Encoded::RECORDED));
+        assert_eq!(e.encode(set), Encoded::RECORDED);
         let dispatch = || ComputeCmd::DispatchThreadgroups {
             threadgroups_per_grid: MtlSize::new(1, 1, 1),
             threads_per_threadgroup: MtlSize::new(1, 1, 1),
         };
         p.script().push(DISPATCH, Step::Nil);
-        assert_eq!(e.encode(dispatch()), Ok(Encoded::REFUSED));
-        assert_eq!(e.encode(dispatch()), Ok(Encoded::RECORDED));
+        assert_eq!(e.encode(dispatch()), Encoded::REFUSED);
+        assert_eq!(e.encode(dispatch()), Encoded::RECORDED);
         p.script().push(BARRIER, Step::Nil);
         let barrier = ComputeCmd::MemoryBarrierWithScope { scope: 1 };
-        assert_eq!(e.encode(barrier), Ok(Encoded::REFUSED));
+        assert_eq!(e.encode(barrier), Encoded::REFUSED);
         assert_eq!(p.call_log().count(DISPATCH), 2, "every dispatch sent");
-        assert_eq!(
-            e.encode(ComputeCmd::EndEncoding),
-            Ok(Encoded::RECORDED)
-        );
+        assert_eq!(e.encode(ComputeCmd::EndEncoding), Encoded::RECORDED);
     }
 
-    /// A no-copy buffer the device refuses, by either maker, nil or raised, drops its deallocator
-    /// unrun before the make returns, on the caller's thread, as the Vulkan platform does (core's
+    /// A no-copy buffer the device refuses, by either maker, drops its deallocator unrun
+    /// before the make returns, on the caller's thread, as the Vulkan platform does (core's
     /// `NoCopyDeallocator`).
     #[test]
     fn a_refused_no_copy_buffer_drops_its_deallocator_unrun() {
@@ -574,36 +527,27 @@ mod tests {
         let d = p.device();
         let memory = vec![0_u8; 64];
         let bytes = HostRange::of_slice(&memory);
-        let raise = Step::Raise {
-            name: "NSInvalidArgumentException".to_owned(),
-            reason: "a scripted raise".to_owned(),
-        };
-        for step in [Step::Nil, raise] {
-            let watch = DeallocatorWatch::new();
-            let sel = "newBufferWithBytesNoCopy:length:options:deallocator:";
-            p.script().push(sel, step.clone());
-            let made =
-                d.new_buffer_over_host_memory(bytes, 0, Some(watch.deallocator()));
-            let refused = made.is_ok_and(|b| b.is_none());
-            assert_eq!(refused, matches!(step, Step::Nil), "{step:?}");
-            assert!(watch.dropped_unrun_here(), "{step:?}");
+        let watch = DeallocatorWatch::new();
+        let sel = "newBufferWithBytesNoCopy:length:options:deallocator:";
+        p.script().push(sel, Step::Nil);
+        let made = d.new_buffer_over_host_memory(bytes, 0, Some(watch.deallocator()));
+        assert!(made.is_none());
+        assert!(watch.dropped_unrun_here());
 
-            let watch = DeallocatorWatch::new();
-            p.script().push("newBufferWithDescriptor:", step.clone());
-            let made = d.new_buffer(BufferDesc {
-                length: 64,
-                options: vec![OptionSet::ResourceOptions(0)],
-                pinned_gpu_address: None,
-                pin_block: None,
-                contents: Some(bytes),
-                no_copy: true,
-                deallocator: Some(watch.buffer_deallocator()),
-                zero_from: None,
-            });
-            let refused = made.is_ok_and(|b| b.is_none());
-            assert_eq!(refused, matches!(step, Step::Nil), "{step:?}");
-            assert!(watch.dropped_unrun_here(), "{step:?}");
-        }
+        let watch = DeallocatorWatch::new();
+        p.script().push("newBufferWithDescriptor:", Step::Nil);
+        let made = d.new_buffer(BufferDesc {
+            length: 64,
+            options: vec![OptionSet::ResourceOptions(0)],
+            pinned_gpu_address: None,
+            pin_block: None,
+            contents: Some(bytes),
+            no_copy: true,
+            deallocator: Some(watch.buffer_deallocator()),
+            zero_from: None,
+        });
+        assert!(made.is_none());
+        assert!(watch.dropped_unrun_here());
     }
 
     /// A heap over host memory the device refuses drops its deallocator unrun before the make
@@ -624,7 +568,7 @@ mod tests {
         p.script().push("newHeapWithDescriptor:", Step::Nil);
         let bytes = HostRange::of_slice(&memory);
         let made = d.new_heap_over_host_memory(bytes, &desc, Some(watch.deallocator()));
-        assert!(made.unwrap().heap.is_none());
+        assert!(made.heap.is_none());
         assert!(watch.dropped_unrun_here());
     }
 
@@ -658,11 +602,11 @@ mod tests {
             .unwrap();
         let refused = [u64::MAX, 0x40a3_ca00_0000_0000, most + 1];
         for count in refused {
-            let made = pipeline.new_visible_function_table(count).unwrap();
+            let made = pipeline.new_visible_function_table(count);
             assert!(made.is_none(), "{count:#x} entries");
         }
         assert_eq!(p.call_log().count(SEL), refused.len(), "every make sent");
-        let table = pipeline.new_visible_function_table(3).unwrap().unwrap();
+        let table = pipeline.new_visible_function_table(3).unwrap();
         assert_eq!(table.entries(), vec![None; 3]);
         assert_eq!(table.allocated_size(), 256 + 8 * 3);
     }
@@ -698,35 +642,28 @@ mod tests {
             (form, 0),
         ];
         for (desc, count) in refused {
-            let made = d.new_indirect_command_buffer(&desc, count, 0).unwrap();
+            let made = d.new_indirect_command_buffer(&desc, count, 0);
             assert!(made.is_none(), "{desc:?} of {count}");
         }
         assert_eq!(p.call_log().count(SEL), refused.len(), "every make sent");
-        let made = d.new_indirect_command_buffer(&form, 4, 0).unwrap().unwrap();
+        let made = d.new_indirect_command_buffer(&form, 4, 0).unwrap();
         assert_eq!(made.size(), 4);
         let own_states = with(|d| d.inherit_pipeline_state = false);
-        let made = d.new_indirect_command_buffer(&own_states, 4, 0).unwrap();
+        let made = d.new_indirect_command_buffer(&own_states, 4, 0);
         assert!(made.is_some(), "commands of their own states");
         for command_types in [1, 4, 8] {
             let desc = IcbDesc {
                 command_types,
                 ..form
             };
-            let made = d.new_indirect_command_buffer(&desc, 4, 0).unwrap();
+            let made = d.new_indirect_command_buffer(&desc, 4, 0);
             assert!(made.is_some(), "{command_types}");
         }
         p.script().push(SEL, Step::value(()));
         let (compute, count) = refused[3];
-        let made = d
-            .new_indirect_command_buffer(&compute, count, 0)
-            .unwrap()
-            .unwrap();
+        let made = d.new_indirect_command_buffer(&compute, count, 0).unwrap();
         assert_eq!(made.size(), 4);
-        assert!(
-            d.new_indirect_command_buffer(&compute, count, 0)
-                .unwrap()
-                .is_none()
-        );
+        assert!(d.new_indirect_command_buffer(&compute, count, 0).is_none());
     }
 
     /// The CPU's take of an indirect command buffer's render command answers the same command for
@@ -745,29 +682,28 @@ mod tests {
         let icb = p
             .device()
             .new_indirect_command_buffer(&super::icb::made_desc(1, 1), 4, 0)
-            .unwrap()
             .unwrap();
-        assert!(icb.render_command(4).unwrap().is_none(), "past the size");
-        assert!(icb.compute_command(1).unwrap().is_none());
+        assert!(icb.render_command(4).is_none(), "past the size");
+        assert!(icb.compute_command(1).is_none());
         assert_eq!(
             (p.call_log().count(RENDER), p.call_log().count(COMPUTE)),
             (1, 1),
             "both sent"
         );
-        let [first, second] = [0, 1].map(|i| icb.render_command(i).unwrap().unwrap());
+        let [first, second] = [0, 1].map(|i| icb.render_command(i).unwrap());
         for command in [&first, &second] {
-            command.encode(IcbRenderCmd::SetBarrier).unwrap();
+            command.encode(IcbRenderCmd::SetBarrier);
         }
-        icb.reset_with_range(0, 1).unwrap();
+        icb.reset_with_range(0, 1);
         assert_eq!(p.call_log().count(RESET), 1, "one call");
         assert!(!first.recorded().barrier, "reset");
         assert!(second.recorded().barrier, "outside the range");
-        let again = icb.render_command(0).unwrap().unwrap();
+        let again = icb.render_command(0).unwrap();
         assert_eq!(again.id(), first.id(), "the same command");
         p.script().push(RENDER, Step::Nil);
-        assert!(icb.render_command(0).unwrap().is_none(), "as scripted");
+        assert!(icb.render_command(0).is_none(), "as scripted");
         p.script().push(COMPUTE, Step::value(()));
-        assert!(icb.compute_command(1).unwrap().is_some(), "as scripted");
+        assert!(icb.compute_command(1).is_some(), "as scripted");
     }
 
     /// The Vulkan platform makes no encoder of a command buffer, and records no signal or wait
@@ -784,7 +720,7 @@ mod tests {
         let p = FakePlatform::new();
         let d = p.device();
         let q = d.new_command_queue().unwrap();
-        let cb = q.command_buffer().unwrap().unwrap();
+        let cb = q.command_buffer().unwrap();
         let (refused, signalled) = (d.new_shared_event().unwrap(), d.new_shared_event().unwrap());
         let pass = RenderPassDesc {
             render_target_width: 8,
@@ -793,41 +729,26 @@ mod tests {
             ..RenderPassDesc::default()
         };
         let compute_pass = ComputePassDesc::default();
-        let blit = cb.blit_encoder().unwrap().unwrap();
-        assert!(cb.blit_encoder().unwrap().is_none());
-        assert!(cb.compute_encoder().unwrap().is_none());
-        assert!(cb.render_encoder(&pass).unwrap().is_none());
-        assert!(
-            cb.compute_encoder_for_pass(&compute_pass)
-                .unwrap()
-                .is_none()
-        );
-        cb.encode_signal(Some(EventRef::Shared(&refused)), 1)
-            .unwrap();
+        let blit = cb.blit_encoder().unwrap();
+        assert!(cb.blit_encoder().is_none());
+        assert!(cb.compute_encoder().is_none());
+        assert!(cb.render_encoder(&pass).is_none());
+        assert!(cb.compute_encoder_for_pass(&compute_pass).is_none());
+        cb.encode_signal(Some(EventRef::Shared(&refused)), 1);
         cb.encode_wait(Some(EventRef::Shared(&refused)), 1).unwrap();
-        blit.encode(BlitCmd::EndEncoding)
-            .unwrap()
-            .go_on();
-        let compute = cb.compute_encoder().unwrap().unwrap();
-        assert!(cb.render_encoder(&pass).unwrap().is_none());
+        blit.encode(BlitCmd::EndEncoding).go_on();
+        let compute = cb.compute_encoder().unwrap();
+        assert!(cb.render_encoder(&pass).is_none());
         drop(compute);
-        let render = cb.render_encoder(&pass).unwrap().unwrap();
-        assert!(cb.compute_encoder().unwrap().is_none());
+        let render = cb.render_encoder(&pass).unwrap();
+        assert!(cb.compute_encoder().is_none());
         drop(render);
-        let compute = cb.compute_encoder_for_pass(&compute_pass).unwrap().unwrap();
-        compute
-            .encode(ComputeCmd::EndEncoding)
-            .unwrap()
-            .go_on();
-        cb.encode_signal(Some(EventRef::Shared(&signalled)), 1)
-            .unwrap();
+        let compute = cb.compute_encoder_for_pass(&compute_pass).unwrap();
+        compute.encode(ComputeCmd::EndEncoding).go_on();
+        cb.encode_signal(Some(EventRef::Shared(&signalled)), 1);
         cb.commit().unwrap();
-        assert!(
-            cb.blit_encoder().unwrap().is_none(),
-            "committed"
-        );
-        cb.encode_signal(Some(EventRef::Shared(&refused)), 2)
-            .unwrap();
+        assert!(cb.blit_encoder().is_none(), "committed");
+        cb.encode_signal(Some(EventRef::Shared(&refused)), 2);
         let log = p.call_log();
         assert_eq!(log.count(SIGNAL), 3, "every signal sent");
         assert_eq!(log.count("encodeWaitForEvent:value:"), 1, "the wait sent");
@@ -854,8 +775,8 @@ mod tests {
         let d = p.device();
         let q = d.new_command_queue().unwrap();
         let made = |pass: Pass<'_>| {
-            let cb = q.command_buffer().unwrap().unwrap();
-            cb.render_encoder(&pass).unwrap().is_some()
+            let cb = q.command_buffer().unwrap();
+            cb.render_encoder(&pass).is_some()
         };
         let sized = |width, height, samples| Pass {
             render_target_width: width,
@@ -873,7 +794,7 @@ mod tests {
                 usage,
                 ..TextureDesc::default()
             });
-            d.new_texture(&desc).unwrap().unwrap()
+            d.new_texture(&desc).unwrap()
         };
         let (read, target) = (texture(0x1), texture(0x5));
         let of = |t| Pass::of_color(AttachmentDesc::color(t));
@@ -904,7 +825,7 @@ mod tests {
             pinned_gpu_address: None,
             pin_block: None,
         };
-        let heap = p.device().new_heap(&desc).unwrap().heap.unwrap();
+        let heap = p.device().new_heap(&desc).heap.unwrap();
         // 64 x 64 texels of 4 bytes: 16 KiB, one block of the fake's.
         let td = p.texture_descriptor(&TextureDesc {
             width: 64,
@@ -913,17 +834,11 @@ mod tests {
             ..TextureDesc::default()
         });
         for offset in [0, 0x4000, 0xc000] {
-            assert!(
-                heap.new_texture(&td, offset).unwrap().is_some(),
-                "{offset:#x}"
-            );
+            assert!(heap.new_texture(&td, offset).is_some(), "{offset:#x}");
         }
         let refused = [0x1000, 0x4004, 0x1_0000, 0x1_4000, u64::MAX - 0x3fff];
         for offset in refused {
-            assert!(
-                heap.new_texture(&td, offset).unwrap().is_none(),
-                "{offset:#x}"
-            );
+            assert!(heap.new_texture(&td, offset).is_none(), "{offset:#x}");
         }
         assert_eq!(
             p.call_log().count(SEL),
@@ -948,7 +863,7 @@ mod tests {
                 pinned_gpu_address: None,
                 pin_block: None,
             };
-            p.device().new_heap(&desc).unwrap().heap.unwrap()
+            p.device().new_heap(&desc).heap.unwrap()
         };
         let (placement, automatic) = (heap(1), heap(0));
         let texture = |options: Option<u64>| {
@@ -961,28 +876,16 @@ mod tests {
         };
         let private = Some(2 << 4);
         for (options, made) in [(None, true), (private, true), (Some(0), false)] {
-            let t = placement.new_texture(&texture(options), 0).unwrap();
+            let t = placement.new_texture(&texture(options), 0);
             assert_eq!(t.is_some(), made, "{options:?}");
         }
-        assert!(
-            automatic
-                .new_texture(&texture(private), 0)
-                .unwrap()
-                .is_none()
-        );
+        assert!(automatic.new_texture(&texture(private), 0).is_none());
         for (options, offset, made) in [(2 << 4, 0x100, true), (0, 0, false), (2 << 4, 0x80, false)]
         {
-            let b = placement
-                .new_buffer_of_length(0x100, options, offset)
-                .unwrap();
+            let b = placement.new_buffer_of_length(0x100, options, offset);
             assert_eq!(b.is_some(), made, "{options:#x} at {offset:#x}");
         }
-        assert!(
-            automatic
-                .new_buffer_of_length(0x100, 2 << 4, 0)
-                .unwrap()
-                .is_none()
-        );
+        assert!(automatic.new_buffer_of_length(0x100, 2 << 4, 0).is_none());
     }
 
     /// A view of a texture's levels and slices is made where the Vulkan platform makes one, each
@@ -1002,13 +905,12 @@ mod tests {
             array_length: 3,
             ..TextureDesc::default()
         });
-        let t = d.new_texture(&array).unwrap().unwrap();
+        let t = d.new_texture(&array).unwrap();
         type Tex = <FakePlatform as Platform>::Texture;
         let view = |t: &Tex, levels: (u64, u64), slices: (u64, u64)| {
             let levels = NsRange::new(levels.0, levels.1);
             let slices = NsRange::new(slices.0, slices.1);
             t.new_texture_subview_at_index(70, 3, levels, slices, 9)
-                .unwrap()
                 .is_some()
         };
         assert!(view(&t, (0, 4), (0, 3)));
@@ -1029,7 +931,7 @@ mod tests {
             height: 16,
             ..TextureDesc::default()
         });
-        let c = d.new_texture(&cube).unwrap().unwrap();
+        let c = d.new_texture(&cube).unwrap();
         assert!(view(&c, (0, 1), (5, 1)), "a cube's sixth face");
         assert!(!view(&c, (0, 1), (6, 1)), "past a cube's faces");
         assert_eq!(
@@ -1053,23 +955,17 @@ mod tests {
         let p = FakePlatform::new();
         let d = p.device();
         let q = d.new_command_queue().unwrap();
-        let cb = q.command_buffer().unwrap().unwrap();
-        let e = cb.blit_encoder().unwrap().unwrap();
-        let a = d
-            .new_buffer_of_length(0x1000, 0)
-            .unwrap()
-            .unwrap();
-        let b = d
-            .new_buffer_of_length(0x1000, 0)
-            .unwrap()
-            .unwrap();
+        let cb = q.command_buffer().unwrap();
+        let e = cb.blit_encoder().unwrap();
+        let a = d.new_buffer_of_length(0x1000, 0).unwrap();
+        let b = d.new_buffer_of_length(0x1000, 0).unwrap();
         let td = p.texture_descriptor(&TextureDesc {
             width: 16,
             height: 16,
             ..TextureDesc::default()
         });
-        let t = d.new_texture(&td).unwrap().unwrap();
-        let u = d.new_texture(&td).unwrap().unwrap();
+        let t = d.new_texture(&td).unwrap();
+        let u = d.new_texture(&td).unwrap();
         let copy = |from: u64, to: u64, size: u64| BlitCmd::CopyBufferToBuffer {
             source_buffer: Some(&a),
             source_offset: from,
@@ -1115,7 +1011,7 @@ mod tests {
             slices(0, 1),
         ];
         for cmd in recorded {
-            assert_eq!(e.encode(cmd), Ok(Encoded::RECORDED));
+            assert_eq!(e.encode(cmd), Encoded::RECORDED);
         }
         let same = BlitCmd::CopyBufferToBuffer {
             source_buffer: Some(&a),
@@ -1138,7 +1034,7 @@ mod tests {
             slices(1, 1),
         ];
         for cmd in refused {
-            assert_eq!(e.encode(cmd), Ok(Encoded::REFUSED));
+            assert_eq!(e.encode(cmd), Encoded::REFUSED);
         }
         assert_eq!(p.call_log().count(FILL), 3, "every fill sent");
     }
@@ -1163,8 +1059,8 @@ mod tests {
         let p = FakePlatform::new();
         let d = p.device();
         let q = d.new_command_queue().unwrap();
-        let cb = q.command_buffer().unwrap().unwrap();
-        let e = cb.blit_encoder().unwrap().unwrap();
+        let cb = q.command_buffer().unwrap();
+        let e = cb.blit_encoder().unwrap();
         let heap = || {
             let desc = HeapDesc {
                 size: 0x1_0000,
@@ -1173,7 +1069,7 @@ mod tests {
                 pinned_gpu_address: None,
                 pin_block: None,
             };
-            d.new_heap(&desc).unwrap().heap.unwrap()
+            d.new_heap(&desc).heap.unwrap()
         };
         let (h, other) = (heap(), heap());
         // 64 x 64 texels of 4 bytes: 16 KiB, one block of the fake's, rows of 256 bytes.
@@ -1183,18 +1079,13 @@ mod tests {
             pixel_format: 70,
             ..TextureDesc::default()
         });
-        let placed =
-            |heap: &Fk<kind::Heap>, offset| heap.new_texture(&td, offset).unwrap().unwrap();
+        let placed = |heap: &Fk<kind::Heap>, offset| heap.new_texture(&td, offset).unwrap();
         let (a, b, apart) = (placed(&h, 0), placed(&h, 0), placed(&h, 0x4000));
         let elsewhere = placed(&other, 0);
-        let buffer = |offset| h.new_buffer_of_length(0x4000, 0, offset).unwrap().unwrap();
+        let buffer = |offset| h.new_buffer_of_length(0x4000, 0, offset).unwrap();
         let (under, beside) = (buffer(0x8000), buffer(0xc000));
         let c = placed(&h, 0x8000);
-        let over = |buffer: &Buf| {
-            (buffer.new_texture(&td, 0, 256))
-                .unwrap()
-                .unwrap()
-        };
+        let over = |buffer: &Buf| buffer.new_texture(&td, 0, 256).unwrap();
         let (first, second) = (over(&under), over(&under));
         const AT: MtlOrigin = MtlOrigin { x: 0, y: 0, z: 0 };
         fn region<'a>(source: &'a Tex, destination: &'a Tex, side: u64) -> Cmd<'a> {
@@ -1259,7 +1150,7 @@ mod tests {
             download(&c, &beside),
         ];
         for cmd in recorded {
-            assert_eq!(e.encode(cmd), Ok(Encoded::RECORDED));
+            assert_eq!(e.encode(cmd), Encoded::RECORDED);
         }
         let refused = [
             region(&a, &b, 8),
@@ -1270,7 +1161,7 @@ mod tests {
             download(&c, &under),
         ];
         for cmd in refused {
-            assert_eq!(e.encode(cmd), Ok(Encoded::REFUSED));
+            assert_eq!(e.encode(cmd), Encoded::REFUSED);
         }
     }
 
@@ -1286,15 +1177,10 @@ mod tests {
         const SEL: &str = "newTextureWithDescriptor:offset:bytesPerRow:";
         let p = FakePlatform::new();
         let d = p.device();
-        let b = d
-            .new_buffer_of_length(0x1000, 0)
-            .unwrap()
-            .unwrap();
+        let b = d.new_buffer_of_length(0x1000, 0).unwrap();
         let over = |desc: TextureDesc, offset: u64, bytes_per_row: u64| {
             let td = p.texture_descriptor(&desc);
-            (b.new_texture(&td, offset, bytes_per_row)
-                .unwrap())
-            .is_some()
+            (b.new_texture(&td, offset, bytes_per_row)).is_some()
         };
         let plain = TextureDesc {
             width: 16,
@@ -1334,7 +1220,7 @@ mod tests {
         );
         let tiled = |desc: &TextureDesc, offset: u64| {
             let td = p.texture_descriptor(desc);
-            (b.new_tiled_texture(&td, offset, 256).unwrap()).is_some()
+            (b.new_tiled_texture(&td, offset, 256)).is_some()
         };
         assert!(tiled(&levels, 0));
         assert!(!tiled(&levels, 0x100));
@@ -1362,10 +1248,10 @@ mod tests {
         const REFUSED: Encoded = Encoded::REFUSED;
         let p = FakePlatform::new();
         let q = p.device().new_command_queue().unwrap();
-        let cb = q.command_buffer().unwrap().unwrap();
-        let e = cb.compute_encoder().unwrap().unwrap();
+        let cb = q.command_buffer().unwrap();
+        let e = cb.compute_encoder().unwrap();
         let state = p.world().new_obj::<kind::ComputePipeline>(Model::None);
-        let send = |cmd| e.encode(cmd).unwrap();
+        let send = |cmd| e.encode(cmd);
         let dispatch = || ComputeCmd::DispatchThreadgroups {
             threadgroups_per_grid: MtlSize::new(1, 1, 1),
             threads_per_threadgroup: MtlSize::new(1, 1, 1),
@@ -1381,9 +1267,9 @@ mod tests {
         assert_eq!(send(barrier), REFUSED, "ended");
         assert_eq!(send(ComputeCmd::EndEncoding), REFUSED, "ended");
         let pass = FakePlatform::sized_pass();
-        let e = cb.render_encoder(&pass).unwrap().unwrap();
+        let e = cb.render_encoder(&pass).unwrap();
         let state = p.world().new_obj::<kind::RenderPipeline>(Model::None);
-        let send = |cmd| e.encode(cmd).unwrap();
+        let send = |cmd| e.encode(cmd);
         let draw = || RenderCmd::primitives(3, 0, 3);
         let set = |pipeline_state| RenderCmd::SetRenderPipelineState { pipeline_state };
         assert_eq!(send(draw()), REFUSED, "no pipeline state set");

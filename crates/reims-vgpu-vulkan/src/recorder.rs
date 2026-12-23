@@ -4825,14 +4825,10 @@ mod tests {
                 let run = || -> Result<(), &'static str> {
                     let (platform, device) = recording_device();
                     let function = |bytes: &[u8], name| {
-                        let Ok(Ok(Some(library))) = device.new_library(bytes) else {
+                        let Ok(Some(library)) = device.new_library(bytes) else {
                             return Err("no library");
                         };
-                        library
-                            .new_function(name)
-                            .ok()
-                            .flatten()
-                            .ok_or("no function")
+                        library.new_function(name).ok_or("no function")
                     };
                     let vertex = function(
                         include_bytes!("../../../tests/shaders/vert.metallib"),
@@ -4853,22 +4849,22 @@ mod tests {
                     let Ok(Some(pipeline)) = device.new_render_pipeline_state_full(&desc) else {
                         return Err("no pipeline");
                     };
-                    let Ok(Some(buffer)) = device.new_buffer_of_length(256, 0) else {
+                    let Some(buffer) = device.new_buffer_of_length(256, 0) else {
                         return Err("no vertex buffer");
                     };
-                    let Ok(Some(target)) = device.new_texture(
-                        &platform.texture_descriptor(&TextureDesc {
+                    let Some(target) =
+                        device.new_texture(&platform.texture_descriptor(&TextureDesc {
                             pixel_format: 80,
                             width: 4,
                             height: 4,
                             usage: 4,
                             ..TextureDesc::default()
-                        }),
-                    ) else {
+                        }))
+                    else {
                         return Err("no render target");
                     };
                     let queue = device.new_command_queue().ok_or("no queue")?;
-                    let Ok(Some(cb)) = queue.command_buffer() else {
+                    let Some(cb) = queue.command_buffer() else {
                         return Err("no command buffer");
                     };
                     cb.names_work(&std::sync::Arc::new(WorkNames::new(1)));
@@ -4876,16 +4872,14 @@ mod tests {
                         load_action: 2,
                         ..AttachmentDesc::color(&target)
                     });
-                    let Ok(Some(encoder)) = cb.render_encoder(&pass) else {
+                    let Some(encoder) = cb.render_encoder(&pass) else {
                         return Err("no render encoder");
                     };
                     assert_eq!(
-                        encoder.encode(
-                            RenderCmd::SetRenderPipelineState {
-                                pipeline_state: Some(&pipeline),
-                            }
-                        ),
-                        Ok(crate::core::platform::Encoded::RECORDED)
+                        encoder.encode(RenderCmd::SetRenderPipelineState {
+                            pipeline_state: Some(&pipeline),
+                        }),
+                        crate::core::platform::Encoded::RECORDED
                     );
                     let draw = VertexDraw {
                         buffer: Some(&buffer),
@@ -4897,11 +4891,11 @@ mod tests {
                     let run = [draw, VertexDraw { offset: 16, ..draw }].map(RunCmd::VertexDraw);
                     assert_eq!(
                         encoder.encode_run(&run),
-                        Ok(crate::core::platform::Encoded::RECORDED)
+                        crate::core::platform::Encoded::RECORDED
                     );
                     assert_eq!(
                         encoder.encode(RenderCmd::EndEncoding),
-                        Ok(crate::core::platform::Encoded::RECORDED)
+                        crate::core::platform::Encoded::RECORDED
                     );
 
                     let receiver = id_at(encoder.rec_ptr()).ok_or("no encoder stream id")?;
@@ -5024,8 +5018,8 @@ mod tests {
                 let device = platform
                     .open_device(registry_id)
                     .expect("the default device");
-                let buffer = (device.new_buffer_of_length(crate::os::PAGE, 0))
-                    .unwrap()
+                let buffer = device
+                    .new_buffer_of_length(crate::os::PAGE, 0)
                     .expect("a buffer");
                 let id = id_at(buffer.rec_ptr()).expect("the buffer's stream id");
                 let queue = device.new_command_queue().expect("a queue");
@@ -5110,7 +5104,7 @@ mod tests {
             ])
             .collect();
         (made.into_iter())
-            .filter_map(|(name, made)| Some((name, made.expect("never a raise")?)))
+            .filter_map(|(name, made)| Some((name, made?)))
             .collect()
     }
 
@@ -5181,7 +5175,7 @@ mod tests {
                     .expect("the default device");
                 let length = SIDE * SIDE * 4;
                 let cache = device.new_deferred_buffer_of_length(length, STORAGE_PRIVATE);
-                let cache = cache.expect("never a raise").expect("a deferred buffer");
+                let cache = cache.expect("a deferred buffer");
                 let desc = TextureDesc {
                     pixel_format: 80, // BGRA8Unorm
                     width: SIDE,
@@ -5194,9 +5188,9 @@ mod tests {
                     .new_texture_for_views(&desc)
                     .expect("a shape's image");
                 let queue = device.new_command_queue().expect("a queue");
-                let made = queue.command_buffer().expect("never a raise");
+                let made = queue.command_buffer();
                 let made = made.expect("a command buffer");
-                let encoder = made.blit_encoder().expect("never a raise");
+                let encoder = made.blit_encoder();
                 let encoder = encoder.expect("a blit encoder");
                 let fill = BlitCmd::CopyBufferToTexture {
                     source_buffer: Some(&cache),
@@ -5212,14 +5206,14 @@ mod tests {
                 };
                 assert_eq!(
                     encoder.encode(fill),
-                    Ok(crate::core::platform::Encoded::RECORDED)
+                    crate::core::platform::Encoded::RECORDED
                 );
                 assert_eq!(
                     encoder.encode(BlitCmd::EndEncoding),
-                    Ok(crate::core::platform::Encoded::RECORDED)
+                    crate::core::platform::Encoded::RECORDED
                 );
                 assert_eq!(made.commit(), Ok(()));
-                assert_eq!(made.wait_until_completed(), Ok(()));
+                made.wait_until_completed();
                 let buffers = host_buffers::<crate::rt_platform::RtPlatform>(&device);
                 let (calls, _) = recorded(streams, |calls| {
                     calls.iter().any(|c| c.selector == COPY) && host_buffers_made(calls, &buffers)
@@ -5297,11 +5291,11 @@ mod tests {
                 // A placed image's block is Private: only the first takes the CPU's bytes.
                 let pixels = [0x7fu8; 64];
                 let region = MtlRegion::new(MtlOrigin::new(0, 0, 0), MtlSize::new(4, 4, 1));
-                (images[0].replace_region(region, 0, 0, HostRange::of_slice(&pixels), 16, 64))
-                    .unwrap()
+                images[0]
+                    .replace_region(region, 0, 0, HostRange::of_slice(&pixels), 16, 64)
                     .go_on();
                 let views: Vec<_> = (images.iter())
-                    .map(|image| image.new_texture_view(value.pixel_format).unwrap())
+                    .map(|image| image.new_texture_view(value.pixel_format))
                     .map(|view| view.expect("a view of the image"))
                     .collect();
                 let queue = device.new_command_queue().expect("a queue");
@@ -5394,22 +5388,22 @@ mod tests {
                         start_multiple: 256,
                         planes: &planes,
                     };
-                    (device.new_exported_surface(&desc)).expect("never a raise")
+                    device.new_exported_surface(&desc)
                 });
                 let Some(surface) = made else {
                     println!("the device exports no surface: none tested");
                     return;
                 };
                 let views: Vec<_> = (surface.planes.iter())
-                    .map(|plane| plane.new_texture_view(plane.pixel_format()).unwrap())
+                    .map(|plane| plane.new_texture_view(plane.pixel_format()))
                     .map(|view| view.expect("a view of the plane"))
                     .collect();
                 let queue = device.new_command_queue().expect("a queue");
                 let out = device.new_buffer_of_length(4096, 0);
-                let out = out.expect("never a raise").expect("a Shared buffer");
-                let made = queue.command_buffer().expect("never a raise");
+                let out = out.expect("a Shared buffer");
+                let made = queue.command_buffer();
                 let made = made.expect("a command buffer");
-                let encoder = made.blit_encoder().expect("never a raise");
+                let encoder = made.blit_encoder();
                 let encoder = encoder.expect("a blit encoder");
                 for (plane, desc) in surface.planes.iter().zip(&planes) {
                     let cmd = BlitCmd::CopyTextureToBuffer {
@@ -5426,15 +5420,15 @@ mod tests {
                     };
                     assert_eq!(
                         encoder.encode(cmd),
-                        Ok(crate::core::platform::Encoded::RECORDED)
+                        crate::core::platform::Encoded::RECORDED
                     );
                 }
                 assert_eq!(
                     encoder.encode(BlitCmd::EndEncoding),
-                    Ok(crate::core::platform::Encoded::RECORDED)
+                    crate::core::platform::Encoded::RECORDED
                 );
                 assert_eq!(made.commit(), Ok(()));
-                assert_eq!(made.wait_until_completed(), Ok(()));
+                made.wait_until_completed();
                 let is_copy = |c: &&Call| c.selector.starts_with("copyFromTexture:");
                 let copies = |calls: &[Call]| calls.iter().filter(is_copy).count();
                 let (calls, _) = recorded(streams, |calls| copies(calls) == planes.len());
@@ -5527,10 +5521,10 @@ mod tests {
                 let drawable = texture.rec_ptr();
                 let queue = device.new_command_queue().expect("a queue");
                 let out = device.new_buffer_of_length(size.0 * size.1 * 4, 0);
-                let out = out.expect("never a raise").expect("a Shared buffer");
-                let made = queue.command_buffer().expect("never a raise");
+                let out = out.expect("a Shared buffer");
+                let made = queue.command_buffer();
                 let made = made.expect("a command buffer");
-                let encoder = made.blit_encoder().expect("never a raise");
+                let encoder = made.blit_encoder();
                 let encoder = encoder.expect("a blit encoder");
                 let cmd = BlitCmd::CopyTextureToBuffer {
                     source_texture: Some(texture),
@@ -5546,11 +5540,11 @@ mod tests {
                 };
                 assert_eq!(
                     encoder.encode(cmd),
-                    Ok(crate::core::platform::Encoded::RECORDED)
+                    crate::core::platform::Encoded::RECORDED
                 );
                 assert_eq!(
                     encoder.encode(BlitCmd::EndEncoding),
-                    Ok(crate::core::platform::Encoded::RECORDED)
+                    crate::core::platform::Encoded::RECORDED
                 );
                 assert!(swapchain.encode_ready(frame, &made));
                 assert_eq!(made.commit(), Ok(()));
@@ -5558,7 +5552,7 @@ mod tests {
                     swapchain.present(frame, &made),
                     crate::swapchain::Present::Taken
                 );
-                assert_eq!(made.wait_until_completed(), Ok(()));
+                made.wait_until_completed();
                 let is_copy = |c: &&Call| c.selector.starts_with("copyFromTexture:");
                 let (calls, _) = recorded(streams, |calls| calls.iter().any(|c| is_copy(&c)));
                 let id = id_at(drawable).expect("the drawable's stream id");
@@ -5636,11 +5630,9 @@ mod tests {
                 const MADE: &str =
                     "newComputePipelineStateWithDescriptor:options:reflection:error:";
                 let (_platform, device) = recording_device();
-                let library = (device.new_library(STAGEIN)).unwrap().unwrap().unwrap();
+                let library = device.new_library(STAGEIN).unwrap().unwrap();
                 let name = library.rt().functions().next().expect("a function").name;
-                let function = (library.new_function(name))
-                    .unwrap()
-                    .unwrap();
+                let function = library.new_function(name).unwrap();
                 let desc = FullComputePipelineDesc {
                     fields: ComputeFields {
                         stage_input: Some(StageInputDesc {
@@ -5736,10 +5728,8 @@ mod tests {
                 const FRAG: &[u8] = include_bytes!("../../../tests/shaders/frag.metallib");
                 let (_platform, device) = recording_device();
                 let function = |bytes: &[u8], name: &str| {
-                    let library = (device.new_library(bytes)).unwrap().unwrap().unwrap();
-                    let function = (library.new_function(name))
-                        .unwrap()
-                        .unwrap();
+                    let library = device.new_library(bytes).unwrap().unwrap();
+                    let function = library.new_function(name).unwrap();
                     (library, function)
                 };
                 let (vertex_library, vertex) = function(TESS, "render_tess");
@@ -5857,10 +5847,8 @@ mod tests {
                 const FRAG: &[u8] = include_bytes!("../../../tests/shaders/frag.metallib");
                 let (_platform, device) = recording_device();
                 let function = |bytes: &[u8], name: &str| {
-                    let library = (device.new_library(bytes)).unwrap().unwrap().unwrap();
-                    let function = (library.new_function(name))
-                        .unwrap()
-                        .unwrap();
+                    let library = device.new_library(bytes).unwrap().unwrap();
+                    let function = library.new_function(name).unwrap();
                     (library, function)
                 };
                 let (vertex_library, vertex) = function(VERT, "tri_vert");
@@ -6050,16 +6038,13 @@ mod tests {
                         deallocator: None,
                         zero_from: Some(PAGE),
                     })
-                    .unwrap()
                     .expect("a Managed buffer over the pages");
-                let by_bytes =
-                    (device.new_buffer_over_host_memory(range(1), managed, None))
-                        .unwrap()
-                        .expect("a Managed buffer over the pages");
-                let shared_bytes =
-                    (device.new_buffer_over_host_memory(range(2), shared, None))
-                        .unwrap()
-                        .expect("a Shared buffer over the pages");
+                let by_bytes = device
+                    .new_buffer_over_host_memory(range(1), managed, None)
+                    .expect("a Managed buffer over the pages");
+                let shared_bytes = device
+                    .new_buffer_over_host_memory(range(2), shared, None)
+                    .expect("a Shared buffer over the pages");
                 let (calls, blobs) = recorded(streams, |calls| {
                     calls.iter().filter(|c| c.selector == NO_COPY_BYTES).count() == 2
                 });

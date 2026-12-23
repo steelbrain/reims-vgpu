@@ -38,11 +38,7 @@ const SHORT: [Extent; 2] = [
 ];
 
 fn buffer(p: &FakePlatform, len: u64, options: u64) -> FakeBuffer {
-    let b = (p
-        .device()
-        .new_buffer_of_length(len, options))
-    .unwrap()
-    .unwrap();
+    let b = p.device().new_buffer_of_length(len, options).unwrap();
     if options == STORAGE_SHARED {
         // SAFETY: the fake's Shared buffer holds `len` host bytes.
         unsafe { std::ptr::write_bytes(b.contents().as_ptr::<u8>(), UNTOUCHED, len as usize) };
@@ -879,9 +875,7 @@ impl InCache {
             height: 64,
             ..TextureDesc::default()
         });
-        let texture = (p.device().new_texture(&desc))
-            .unwrap()
-            .unwrap();
+        let texture = p.device().new_texture(&desc).unwrap();
         InCache {
             s,
             memory,
@@ -2175,9 +2169,7 @@ fn a_short_picture_in_a_cache_s_surface_has_its_images_cleared_first() {
         start_multiple: 256,
         planes: &descs,
     };
-    let made = (p.device().new_exported_surface(&desc))
-        .unwrap()
-        .unwrap();
+    let made = p.device().new_exported_surface(&desc).unwrap();
     let laid = made.memory.layout().to_vec();
     let life = MemoryLife::new();
     let target = |n: usize| SurfaceTarget {
@@ -2243,9 +2235,7 @@ fn a_picture_that_fails_to_land_in_planes_owed_zeros_has_them_cleared() {
         start_multiple: 256,
         planes: &descs,
     };
-    let made = (p.device().new_exported_surface(&desc))
-        .unwrap()
-        .unwrap();
+    let made = p.device().new_exported_surface(&desc).unwrap();
     let laid = made.memory.layout().to_vec();
     let life = MemoryLife::new();
     let target = |n: usize, zeros: bool| SurfaceTarget {

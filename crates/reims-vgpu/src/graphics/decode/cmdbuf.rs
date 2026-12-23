@@ -2274,7 +2274,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let uploaded = self.uploads_written(&take.written);
         // Refused, the refills its uses ask, which the guest asks once, are owed to the next.
         let cb = match queue.command_buffer() {
-            Ok(Some(cb)) => cb,
+            Some(cb) => cb,
             refused => {
                 self.surface_caches.lost_refills(&take.uses);
                 return refused.map(|_| Err(DecodeError::Refused));
@@ -2678,9 +2678,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.name_firsts();
         let commit = || {
             if let Some(submission) = submission {
-                cb.add_submission_handler(submission)?;
+                cb.add_submission_handler(submission);
             }
-            cb.add_completion_seen_handler(leaving(handler, in_flight.commits()))?;
+            cb.add_completion_seen_handler(leaving(handler, in_flight.commits()));
             if let Some(order_hold) = &order_hold {
                 order_hold.queue.fetch_add(1, Ordering::AcqRel);
             }
@@ -2881,7 +2881,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         (queue, counts, drain): (&P::CommandQueue, &QueueCounts, Option<Arc<Drain>>),
     ) -> RaiseResult<bool> {
         let (queue_obj_id, seqno) = (m.queue_obj_id, m.header.seqno);
-        let Some(cb) = queue.command_buffer()? else {
+        let Some(cb) = queue.command_buffer() else {
             let marks = Some(&*counts.order);
             self.wait_turn();
             self.order_release(device, queue_obj_id, marks, seqno, names, Some(queue))?;
@@ -2924,7 +2924,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 _ => continue,
             };
             if signal {
-                cb.encode_signal(Some(event), op.value)?;
+                cb.encode_signal(Some(event), op.value);
                 if let Some(shared) = shared {
                     let mid = last_wait.is_some_and(|wait| wait > at)
                         || last_handed.is_some_and(|before| before > at);
@@ -2943,7 +2943,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let (_, held) = hold(counts, !events.waits.is_empty());
         if let Some(held) = &held {
             let held = Arc::clone(held);
-            cb.add_submission_handler(Box::new(move || held.release()))?;
+            cb.add_submission_handler(Box::new(move || held.release()));
         }
         // In its queue's order ([`super::lane`]): its signals, its turn of its completion post,
         // and its commit.
@@ -2964,7 +2964,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             Ending::of(turn),
         );
         let handler = signalling(handler, signalled);
-        cb.add_completion_seen_handler(leaving(handler, in_flight.commits()))?;
+        cb.add_completion_seen_handler(leaving(handler, in_flight.commits()));
         // In the commit order where the buffer was, after its context's range messages before it
         // ([`Self::wait_to_commit`]).
         self.wait_to_commit();
@@ -3341,7 +3341,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         let signals = Arc::clone(signals);
         let listener = self.shared.listener();
-        event.notify_listener(listener, op.value, Box::new(move || signals.reached(at)))
+        Ok(event.notify_listener(listener, op.value, Box::new(move || signals.reached(at))))
     }
 
     /// Notes the buffer's signal `op` of a shared event whose create the host refused in
@@ -3441,7 +3441,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         // buffer's goes on to its last part.
         let place = InFlight::new(&s.in_flight, &s.out).commits();
         let at = (walked, clock.now_mono());
-        cb.add_completion_seen_handler(parts.part_handler(place, Some(at)))?;
+        cb.add_completion_seen_handler(parts.part_handler(place, Some(at)));
         self.name_firsts();
         match cut(&*cb)? {
             Some(next) => {
@@ -3730,7 +3730,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let mut parts = Vec::with_capacity(n - 1);
         for _ in 1..n {
             let room = in_flight.load(Ordering::Acquire) < TAKE_IN_FLIGHT_MAX;
-            match if room { cb.part()? } else { None } {
+            match if room { cb.part() } else { None } {
                 Some(part) => parts.push((part, InFlight::new(&in_flight, &out))),
                 None => {
                     drop(parts);
@@ -4088,7 +4088,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 (s.parts).get_or_insert_with(|| Arc::new(Parts::on(Arc::clone(&s.rate)))),
             );
             let committing = part.as_ref().unwrap_or(&*cb);
-            committing.add_completion_seen_handler(parts.part_handler(place, None))?;
+            committing.add_completion_seen_handler(parts.part_handler(place, None));
             committing.commit_part()?;
             self.note_part_cut();
         }
@@ -4612,7 +4612,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     built => built?,
                 };
                 // A pass the platform makes no encoder of is skipped whole ([`unmade`]).
-                *encoder = Some(match cb.render_encoder(&pass)? {
+                *encoder = Some(match cb.render_encoder(&pass) {
                     Some(enc) => {
                         super::work::render_encoder(self.context);
                         OpenEncoder::Render(enc, facts)
@@ -4624,7 +4624,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 already_open(encoder, "ENCODER_BEGIN_COMPUTE")?;
                 self.in_blit.set(false);
                 let desc = compute_pass(body)?;
-                *encoder = Some(match cb.compute_encoder_for_pass(&desc)? {
+                *encoder = Some(match cb.compute_encoder_for_pass(&desc) {
                     Some(enc) => OpenEncoder::Compute(enc, refused::Marks::default()),
                     None => unmade(RGFX_OP_GROUP_COMPUTE),
                 });
@@ -4632,7 +4632,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             RGFX_OP_ENCODER_BEGIN_BLIT => {
                 already_open(encoder, "ENCODER_BEGIN_BLIT")?;
                 self.in_blit.set(true);
-                *encoder = Some(match cb.blit_encoder()? {
+                *encoder = Some(match cb.blit_encoder() {
                     Some(enc) => OpenEncoder::Blit(enc),
                     None => unmade(RGFX_OP_GROUP_BLIT),
                 });
@@ -4666,21 +4666,21 @@ impl<P: Platform> GraphicsDecoder<P> {
                         if let Some(fence) = fence {
                             let stages = RENDER_STAGE_FRAGMENT;
                             let update = RenderCmd::UpdateFence { fence, stages };
-                            self.fence_updated(enc.encode(update)?);
+                            self.fence_updated(enc.encode(update));
                         }
-                        enc.encode(RenderCmd::EndEncoding)?.go_on();
+                        enc.encode(RenderCmd::EndEncoding).go_on();
                     }
                     Some(OpenEncoder::Compute(enc, _)) => {
                         if let Some(fence) = fence {
-                            self.fence_updated(enc.update_fence(fence)?);
+                            self.fence_updated(enc.update_fence(fence));
                         }
-                        enc.encode(ComputeCmd::EndEncoding)?.go_on();
+                        enc.encode(ComputeCmd::EndEncoding).go_on();
                     }
                     Some(OpenEncoder::Blit(enc)) => {
                         if let Some(fence) = fence {
-                            self.fence_updated(enc.encode(BlitCmd::UpdateFence { fence })?);
+                            self.fence_updated(enc.encode(BlitCmd::UpdateFence { fence }));
                         }
-                        enc.encode(BlitCmd::EndEncoding)?.go_on();
+                        enc.encode(BlitCmd::EndEncoding).go_on();
                     }
                     Some(OpenEncoder::Video(_) | OpenEncoder::Skipped(_)) => {}
                     None => return Err(op_fault("ENCODER_END with no open encoder")),
@@ -4701,21 +4701,21 @@ impl<P: Platform> GraphicsDecoder<P> {
                             after_queue_stages,
                             before_stages,
                         };
-                        enc.encode(cmd)?.go_on();
+                        enc.encode(cmd).go_on();
                     }
                     Some(OpenEncoder::Compute(enc, _)) => {
                         let cmd = ComputeCmd::BarrierAfterQueueStages {
                             after_queue_stages,
                             before_stages,
                         };
-                        enc.encode(cmd)?.go_on();
+                        enc.encode(cmd).go_on();
                     }
                     Some(OpenEncoder::Blit(enc)) => {
                         let cmd = BlitCmd::BarrierAfterQueueStages {
                             after_queue_stages,
                             before_stages,
                         };
-                        enc.encode(cmd)?.go_on();
+                        enc.encode(cmd).go_on();
                     }
                     Some(OpenEncoder::Skipped(_)) => {}
                     Some(OpenEncoder::Video(_)) | None => {
@@ -4753,7 +4753,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     _ => return Err(super::bad_reference()),
                 };
                 if signal {
-                    cb.encode_signal(Some(event), op.value)?;
+                    cb.encode_signal(Some(event), op.value);
                     if let Some(shared) = shared {
                         self.note_signal(events, shared, op, work_after(rest))?;
                     }
@@ -4969,11 +4969,14 @@ fn event_signalled(obj_id: u64, value: u64) -> RgfxEventSignalled {
 }
 
 fn end_abandoned<P: Platform>(open: OpenEncoder<P>) {
-    let _ = refusing(|| match open {
-        OpenEncoder::Render(enc, _) => enc.encode(RenderCmd::EndEncoding).map(Encoded::go_on),
-        OpenEncoder::Compute(enc, _) => enc.encode(ComputeCmd::EndEncoding).map(Encoded::go_on),
-        OpenEncoder::Blit(enc) => enc.encode(BlitCmd::EndEncoding).map(Encoded::go_on),
-        OpenEncoder::Video(_) | OpenEncoder::Skipped(_) => Ok(()),
+    let _ = refusing(|| {
+        match open {
+            OpenEncoder::Render(enc, _) => enc.encode(RenderCmd::EndEncoding).go_on(),
+            OpenEncoder::Compute(enc, _) => enc.encode(ComputeCmd::EndEncoding).go_on(),
+            OpenEncoder::Blit(enc) => enc.encode(BlitCmd::EndEncoding).go_on(),
+            OpenEncoder::Video(_) | OpenEncoder::Skipped(_) => {}
+        }
+        Ok(())
     });
 }
 
@@ -5432,7 +5435,7 @@ impl<'a, P: Platform> Run<'a, P> {
         // SAFETY: the first `len` of `held` were written ([`Self::push`]), and `RunCmd` is
         // `Copy`, so they need no drop.
         let run = unsafe { std::slice::from_raw_parts(self.held.as_ptr().cast(), len) };
-        enc.encode_run(run).map(Encoded::go_on)?;
+        enc.encode_run(run).go_on();
         Ok(len)
     }
 }
@@ -5807,7 +5810,7 @@ mod tests {
     /// the same arguments, in the same order, and the same answer, the walk stopping at the same
     /// op. Five draws whose third names a buffer the context does not hold fault at that op,
     /// after the first two; so do five whose third `setVertexBuffer:offset:atIndex:` the
-    /// platform raises at, after its call; and so do a draw whose `DRAW_PRIMITIVES` is too short,
+    /// platform dies at, after its call; and so do a draw whose `DRAW_PRIMITIVES` is too short,
     /// one whose length runs past the stream, a run of draws past what the walk holds, another op
     /// among them, and a vertex buffer set with no draw after it. So do indexed draws among them:
     /// one whose index buffer the context does not hold faults at its draw, after its bind
@@ -5872,11 +5875,11 @@ mod tests {
         };
         /// What a case sets on its platform first.
         type Scripted<'s> = &'s dyn Fn(&FakePlatform);
-        let raises_at_third: Scripted<'_> = &|p| {
+        let dies_at_third: Scripted<'_> = &|p| {
             p.script().after(
                 SET,
                 2,
-                Step::raise("NSInvalidArgumentException", "a test's"),
+                Step::crash(),
             )
         };
         let none: Scripted<'_> = &|_| {};
@@ -5888,9 +5891,9 @@ mod tests {
                 2,
             ),
             (
-                "a raise at the third",
+                "a death at the third",
                 five(draw_ops(2, 32, 6)),
-                raises_at_third,
+                dies_at_third,
                 2,
             ),
             ("a short third", five(short), none, 2),
@@ -5905,9 +5908,9 @@ mod tests {
                 2,
             ),
             (
-                "a raise at an indexed third",
+                "a death at an indexed third",
                 five(indexed_draw_ops(2, 32, 3, 0)),
-                raises_at_third,
+                dies_at_third,
                 2,
             ),
         ];
@@ -5927,7 +5930,7 @@ mod tests {
     /// take: a nil pipeline, a range of two samplers, a texture and a sampler the context does not
     /// hold, at which the walk faults, and a body too short. Where one op among them goes wrong, the
     /// run fails as its ops do alone: an object whose create the host refused, which the buffer's
-    /// completion tells of; one the context does not hold; and a raise of the platform's at each
+    /// completion tells of; one the context does not hold; and a death of the platform's at each
     /// call in turn, with a refused object named later. The answer, the calls and the completions
     /// are the same, in the same order.
     #[test]
@@ -6071,8 +6074,8 @@ mod tests {
             let sink = Arc::clone(&completed);
             dec.set_completion_sink(Arc::new(move |record| sink.lock().push(record)));
             let device = p.device();
-            let library = device.new_library(&[0; 8]).unwrap().unwrap().unwrap();
-            let f = library.new_function("f").unwrap().unwrap();
+            let library = device.new_library(&[0; 8]).unwrap().unwrap();
+            let f = library.new_function("f").unwrap();
             let state = device.new_render_pipeline_state(&RenderPipelineDesc {
                 label: None,
                 vertex: &f,
@@ -6083,7 +6086,7 @@ mod tests {
             let state = ObjHandle::RenderPipeline(state.unwrap().unwrap());
             dec.insert(PIPELINE, state).unwrap();
             let sampler = device.new_sampler_state(&SamplerDesc::default());
-            let sampler = ObjHandle::Sampler(sampler.unwrap().unwrap());
+            let sampler = ObjHandle::Sampler(sampler.unwrap());
             dec.insert(SAMPLER, sampler).unwrap();
             for (id, kind, cause) in [
                 (REFUSED[0], RGFX_CMD_BUFFER_CREATE, refused::Cause::Memory),
@@ -6098,8 +6101,7 @@ mod tests {
                 dec.refuse(id, kind, cause);
             }
             if let Some((sel, skip)) = raises {
-                let raise = Step::raise("NSInvalidArgumentException", "a test's");
-                p.script().after(sel, skip, raise);
+                p.script().after(sel, skip, Step::crash());
             }
             let mark = p.call_log().mark();
             let answer = dec.decode(&device, &command_buffer_message(100, 1, ops));
@@ -6191,7 +6193,7 @@ mod tests {
         let ops = pass_of(&cut(mixed));
         let together = walked(&ops, Gathers::All, None);
         assert_eq!(together, walked(&ops, Gathers::None, None));
-        // A raise at each of the encoder's calls, a refused texture named after them all.
+        // A death at each of the encoder's calls, a refused texture named after them all.
         let ops = pass_of(&[&all[..], &refused[2][..], &all[..]].concat());
         let sels: Vec<_> = good.1.iter().map(|(sel, _)| *sel).collect();
         let mut raised = 0;
@@ -6208,8 +6210,8 @@ mod tests {
             let before = sels[..k].iter().filter(|s| *s == sel).count() as u64;
             let together = walked(&ops, Gathers::All, Some((*sel, before)));
             let alone = walked(&ops, Gathers::None, Some((*sel, before)));
-            assert_eq!(together, alone, "a raise at call {k}, {sel}");
-            assert_ne!(together.0, good.0, "a raise at call {k}, {sel}");
+            assert_eq!(together, alone, "a death at call {k}, {sel}");
+            assert_ne!(together.0, good.0, "a death at call {k}, {sel}");
             raised += 1;
         }
         assert!(raised >= taken.len(), "{sels:?}");
@@ -6218,7 +6220,7 @@ mod tests {
     /// A mesh draw is no part of a run ([`GraphicsDecoder::gathered`]): each form of it, in the
     /// middle of one, reaches the platform by itself, after every op before it and before every op
     /// after it. One whose indirect buffer the context does not hold faults there, and one the
-    /// platform raises at ends the walk there, each with the ops before it sent and none after, as
+    /// platform dies at ends the walk there, each with the ops before it sent and none after, as
     /// an op at a time does.
     #[test]
     fn a_mesh_draw_in_a_run_keeps_its_place() {
@@ -6297,9 +6299,8 @@ mod tests {
         /// What a case sets on its platform first.
         type Scripted<'s> = &'s dyn Fn(&FakePlatform);
         let none: Scripted<'_> = &|_| {};
-        let raises: Scripted<'_> = &|p| {
-            let raise = Step::raise("NSInvalidArgumentException", "a test's");
-            p.script().after(GROUPS, 0, raise);
+        let dies: Scripted<'_> = &|p| {
+            p.script().after(GROUPS, 0, Step::crash());
         };
         // Each case's mesh draw, the selector it reaches the platform by, where it does, and
         // whether the ops after it do.
@@ -6308,7 +6309,7 @@ mod tests {
             ("threads", threads, none, Some(THREADS), true),
             ("indirect", indirect(3), none, Some(INDIRECT), true),
             ("indirect of no buffer", indirect(99), none, None, false),
-            ("a raise", groups, raises, Some(GROUPS), false),
+            ("a death", groups, dies, Some(GROUPS), false),
         ] {
             let ops = in_a_run(mesh);
             let together = walked(&ops, true, script);
@@ -7351,7 +7352,7 @@ mod tests {
         );
         // The landing done: the session's event reaches the decode's value, and the stand-in
         // completes behind it, with the buffer's failure.
-        session.set_signaled_value(1).unwrap();
+        session.set_signaled_value(1);
         p.world().complete_all(CompleteOn::Caller);
         let posted = posted.lock();
         assert!(
@@ -7385,7 +7386,7 @@ mod tests {
         let seen_at_post = std::thread::scope(|scope| {
             scope.spawn(|| {
                 std::thread::sleep(Duration::from_millis(300));
-                session.set_signaled_value(1).unwrap();
+                session.set_signaled_value(1);
             });
             dec.wait_for_hand_offs();
             session.signaled_value()
@@ -7430,7 +7431,7 @@ mod tests {
         let answered = std::thread::scope(|scope| {
             scope.spawn(|| {
                 std::thread::sleep(Duration::from_millis(300));
-                session.set_signaled_value(2).unwrap();
+                session.set_signaled_value(2);
             });
             let stood_in = dec.stand_in_or_wait(&device, &message, &outcome, false);
             (stood_in, session.signaled_value())
@@ -8324,7 +8325,7 @@ mod tests {
                 (logged.iter()).any(|(_, _, line)| line.contains("is held at its begin"))
             });
             let held = !read.is_finished();
-            planes.set_signaled_value(1).unwrap();
+            planes.set_signaled_value(1);
             assert_eq!(read.join().unwrap(), Ok(()));
             assert!(named && held, "held past 2 s: {logged:?}");
         });
@@ -8470,7 +8471,7 @@ mod tests {
                 .unwrap(),
             Ok(())
         );
-        seen.events.lock()[0].set_signaled_value(1).unwrap();
+        seen.events.lock()[0].set_signaled_value(1);
         r.p.world().complete_all(CompleteOn::Caller);
         // Queue 1's buffer at seqno 2 reads it: committed, not finished.
         assert_eq!(
@@ -8510,7 +8511,7 @@ mod tests {
                 .unwrap(),
             Ok(())
         );
-        seen.events.lock()[0].set_signaled_value(1).unwrap();
+        seen.events.lock()[0].set_signaled_value(1);
         complete_staged(&r);
         // A lock's download of that picture: committed, not finished.
         let landed = Arc::new(AtomicBool::new(false));
@@ -8555,7 +8556,7 @@ mod tests {
                 .unwrap(),
             Ok(())
         );
-        seen.events.lock()[0].set_signaled_value(1).unwrap();
+        seen.events.lock()[0].set_signaled_value(1);
         r.p.world().complete_all(CompleteOn::Caller);
         // Three reads on queue 1, each its command buffer, committed and not finished.
         let mut reads = Vec::new();
@@ -8618,7 +8619,7 @@ mod tests {
                 .unwrap(),
             Ok(())
         );
-        seen.events.lock()[0].set_signaled_value(1).unwrap();
+        seen.events.lock()[0].set_signaled_value(1);
         r.p.world().complete_all(CompleteOn::Caller);
         let read = on_queue(reads_cached_video_by_blit(200, 1), 9);
         assert_eq!(r.dec.decode(&r.device, &read).unwrap(), Ok(()));
@@ -8892,7 +8893,7 @@ mod tests {
         assert_eq!(posted(&records).len(), 1);
         // Its picture's planes said written, as the host's landing signals them: the blit's
         // begin, held until then, goes on.
-        seen.events.lock()[0].set_signaled_value(1).unwrap();
+        seen.events.lock()[0].set_signaled_value(1);
 
         let surface_use = RgfxOpSurfaceUse {
             block_offset: BLOCK,
@@ -9510,7 +9511,7 @@ mod tests {
             first.end_message();
             // Its picture's planes said written, as the host's landing signals them: the reader,
             // held at its begin until then, goes on.
-            seen.events.lock()[0].set_signaled_value(1).unwrap();
+            seen.events.lock()[0].set_signaled_value(1);
             assert_eq!(taken_first.join().unwrap(), Ok(()));
         });
         p.world().complete_all(CompleteOn::Caller);
@@ -9628,7 +9629,7 @@ mod tests {
                 held && !reading.is_finished(),
                 "the reader was committed before the decode's planes were said written"
             );
-            event.set_signaled_value(1).unwrap();
+            event.set_signaled_value(1);
             assert_eq!(reading.join().unwrap(), Ok(()));
         });
         let order = r.dec.shared.surface_order.lock().counts();
@@ -11697,7 +11698,7 @@ mod tests {
         let device = platform.metal_device(None).unwrap();
         // The two processes' resource ids, kept from the platform's own textures as the device's
         // first call, as the host keeps the guest's.
-        device.reserve_resource_indices(0, &[3, 65]).unwrap();
+        device.reserve_resource_indices(0, &[3, 65]);
         let mut dec = GraphicsDecoder::<RtPlatform>::new(
             Arc::clone(&platform),
             Arc::new(crate::platform::test_region(&*platform, 0x10000)),
@@ -11916,10 +11917,10 @@ mod tests {
         let desc = platform.texture_descriptor(&small);
         // A texture and a sampler state of the platform's own indices, made on the device, each
         // `None` where no index is left for it.
-        let texture = || device.new_texture(&desc).expect("never a raise");
+        let texture = || device.new_texture(&desc);
         let sampler = || {
             let made = device.new_sampler_state(&SamplerDesc::default());
-            made.expect("never a raise")
+            made
         };
         let made = || {
             let made = (texture(), sampler());
@@ -12543,7 +12544,7 @@ mod tests {
             usage: 1 | 4, // ShaderRead | RenderTarget
             ..TextureDesc::default()
         });
-        let target = device.new_texture(&target).unwrap().unwrap();
+        let target = device.new_texture(&target).unwrap();
         dec.insert(4, ObjHandle::Texture(target)).unwrap();
         let pipeline = device
             .new_render_pipeline_state(&RenderPipelineDesc {
@@ -13119,7 +13120,7 @@ mod tests {
         let map = p
             .device()
             .new_rate_map(&p.rate_map_descriptor(&RateMapDesc::default()))
-            .unwrap()
+            
             .unwrap();
         let id = map.id();
         dec.insert(0x40, ObjHandle::RateMap(map)).unwrap();
@@ -13612,7 +13613,7 @@ mod tests {
             let Some(ObjHandle::SharedEvent(event)) = dec.object(7) else {
                 panic!("no shared event 7");
             };
-            event.set_signaled_value(value).unwrap();
+            event.set_signaled_value(value);
         };
 
         // A blit, signal 3, a blit, signal 4, and a wait for 5 after a signal of 5's event to 1
@@ -13744,7 +13745,7 @@ mod tests {
         let Some(ObjHandle::SharedEvent(event)) = dec.object(7) else {
             panic!("no shared event 7");
         };
-        event.set_signaled_value(2).unwrap();
+        event.set_signaled_value(2);
         p.world().complete_all(CompleteOn::Caller);
         let posted = posted.lock();
         let told = (posted.iter())
@@ -16904,8 +16905,8 @@ mod tests {
         // Compute pipeline states 70 and 71, and render ones 80 and 81.
         let pipelines = |p: &FakePlatform, dec: &mut GraphicsDecoder<FakePlatform>| {
             let device = p.device();
-            let library = device.new_library(&[0; 8]).unwrap().unwrap().unwrap();
-            let f = library.new_function("f").unwrap().unwrap();
+            let library = device.new_library(&[0; 8]).unwrap().unwrap();
+            let f = library.new_function("f").unwrap();
             for id in [70, 71] {
                 let state = device.new_compute_pipeline_state_for_function(Some(&f));
                 let state = ObjHandle::ComputePipeline(state.unwrap().unwrap());

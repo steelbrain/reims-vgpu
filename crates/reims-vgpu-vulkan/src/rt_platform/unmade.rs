@@ -13,7 +13,6 @@ use crate::core::platform::types::MtlSize;
 use crate::core::platform::types::SizeAndAlign;
 use crate::core::platform::{Handle, ObjId, Platform};
 use crate::core::platform::{icb, rate_map};
-use crate::core::raise::RaiseResult;
 
 /// No value: the field that makes [`Unmade`] a type without values.
 enum Never {}
@@ -60,13 +59,13 @@ pub mod kinds {
 }
 
 impl<P: Platform> icb::IndirectComputeCommand<P> for Unmade<kinds::IndirectComputeCommand> {
-    fn encode(&self, _cmd: IcbComputeCmd<'_, P>) -> RaiseResult<()> {
+    fn encode(&self, _cmd: IcbComputeCmd<'_, P>) {
         self.unreachable()
     }
 }
 
 impl<P: Platform> rate_map::RateMap<P> for Unmade<kinds::RateMap> {
-    fn copy_parameter_data(&self, _buffer: &P::Buffer, _offset: u64) -> RaiseResult<()> {
+    fn copy_parameter_data(&self, _buffer: &P::Buffer, _offset: u64) {
         self.unreachable()
     }
     fn layer_count(&self) -> u64 {
@@ -76,14 +75,14 @@ impl<P: Platform> rate_map::RateMap<P> for Unmade<kinds::RateMap> {
         &self,
         _physical_coordinates: MtlCoordinate2D,
         _layer_index: u64,
-    ) -> RaiseResult<MtlCoordinate2D> {
+    ) -> MtlCoordinate2D {
         self.unreachable()
     }
     fn screen_to_physical(
         &self,
         _screen_coordinates: MtlCoordinate2D,
         _layer_index: u64,
-    ) -> RaiseResult<MtlCoordinate2D> {
+    ) -> MtlCoordinate2D {
         self.unreachable()
     }
     fn mutability(&self) -> u64 {
@@ -95,7 +94,7 @@ impl<P: Platform> rate_map::RateMap<P> for Unmade<kinds::RateMap> {
     fn physical_granularity(&self) -> MtlSize {
         self.unreachable()
     }
-    fn physical_size(&self, _layer_index: u64) -> RaiseResult<MtlSize> {
+    fn physical_size(&self, _layer_index: u64) -> MtlSize {
         self.unreachable()
     }
     fn screen_size(&self) -> MtlSize {

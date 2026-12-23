@@ -366,7 +366,7 @@ impl Presenter for RtPresenter {
                     let ran = Box::new(|info: CompletedInfo| {
                         window_times::frame_ran(info.gpu_times_ns);
                     });
-                    no_catch(command_buffer.add_completed_handler(ran));
+                    command_buffer.add_completed_handler(ran);
                 }
                 no_catch(command_buffer.commit());
                 Some((command_buffer, latest))

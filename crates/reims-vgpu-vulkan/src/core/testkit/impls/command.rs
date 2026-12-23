@@ -15,13 +15,11 @@ use super::super::calllog::Arg;
 use super::super::objects::{CommandBufferModel, FakeObj, Fk, Kind, Model, completion_read, kind};
 use super::super::platform::FakePlatform;
 use super::encoders::EncoderModel;
-use super::fatal;
 use crate::core::platform::command::*;
 use crate::core::platform::types::{CommandBufferStatus, NsErrorText};
 use crate::core::platform::values::RenderPassDesc;
 use crate::core::platform::{EventRef, Platform};
 use crate::core::raise::{Raise, RaiseId, RaiseResult};
-use crate::core::testkit::script::Policy;
 
 /// Whether the Vulkan platform refuses what `cb` records next (an encoder, a signal, a wait): one
 /// of its encoders is open, made and not ended while it lives (`EncoderOpen`), or `cb` is
@@ -57,14 +55,12 @@ impl CommandQueue<FakePlatform> for Fk<kind::CommandQueue> {
     /// does, and fails the test where none completes in time ([`QueueRoom`]).
     ///
     /// [`QueueRoom`]: super::super::objects::QueueRoom
-    fn command_buffer(
-        &self,
-        ) -> RaiseResult<Option<<FakePlatform as Platform>::CommandBuffer>> {
+    fn command_buffer(&self) -> Option<<FakePlatform as Platform>::CommandBuffer> {
         let room = match &self.state().model {
             Model::Queue(room) => Some(Arc::clone(room)),
             _ => None,
         };
-        self.make(Policy::Caught, "commandBuffer", vec![], |w| {
+        self.make("commandBuffer", vec![], |w| {
             Some(
                 w.new_obj::<kind::CommandBuffer>(Model::CommandBuffer(CommandBufferModel {
                     place: room.map(|room| room.place()),
@@ -75,7 +71,7 @@ impl CommandQueue<FakePlatform> for Fk<kind::CommandQueue> {
     }
 
     fn set_label(&self, label: &str) {
-        fatal(self.act(Policy::Fatal, "setLabel:", vec![Arg::Str(label.to_owned())]));
+        self.set_logged("setLabel:", vec![Arg::Str(label.to_owned())]);
     }
 }
 
@@ -104,12 +100,8 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
     /// ([`World::complete_dying_read`]) hands `block` the buffer refused there.
     ///
     /// [`World::complete_dying_read`]: super::super::objects::World::complete_dying_read
-    fn add_completed_handler(&self, block: CompletedHandler) -> RaiseResult<()> {
-        self.act(
-            Policy::Caught,
-            "addCompletedHandler:",
-            vec![Arg::Block(true)],
-        )?;
+    fn add_completed_handler(&self, block: CompletedHandler) {
+        self.set_logged("addCompletedHandler:", vec![Arg::Block(true)]);
         let carried = crate::core::raise::refusals::carry();
         let block: CompletedHandler = Box::new(move |info| {
             run_completed(carried, || completion_read(info), block);
@@ -117,46 +109,31 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         if let Model::CommandBuffer(m) = &mut self.state().model {
             m.handlers.push(block);
         }
-        Ok(())
     }
 
     /// Run at commit, on the committing thread, before the buffer can complete
     /// ([`commit_obj`](super::super::objects::commit_obj)).
-    fn add_scheduled_handler(&self, block: ScheduledHandler) -> RaiseResult<()> {
-        self.act(
-            Policy::Caught,
-            "addScheduledHandler:",
-            vec![Arg::Block(true)],
-        )?;
+    fn add_scheduled_handler(&self, block: ScheduledHandler) {
+        self.set_logged("addScheduledHandler:", vec![Arg::Block(true)]);
         if let Model::CommandBuffer(m) = &mut self.state().model {
             m.scheduled.push(block);
         }
-        Ok(())
     }
 
     /// Run at commit, on the committing thread, before its scheduled handlers, as the fake takes
     /// a buffer's work as it is committed ([`commit_obj`](super::super::objects::commit_obj)).
-    fn add_submission_handler(&self, block: ScheduledHandler) -> RaiseResult<()> {
-        self.act(
-            Policy::Caught,
-            "addSubmissionHandler",
-            vec![Arg::Block(true)],
-        )?;
+    fn add_submission_handler(&self, block: ScheduledHandler) {
+        self.set_logged("addSubmissionHandler", vec![Arg::Block(true)]);
         if let Model::CommandBuffer(m) = &mut self.state().model {
             m.submission.push(block);
         }
-        Ok(())
     }
 
     /// Run where the buffer completes, before its completed handlers, the read and `block` in
     /// the refusal scope it was added in, as a completed handler's are
     /// ([`complete_obj`](super::super::objects::complete_obj)).
-    fn add_completion_seen_handler(&self, block: CompletedHandler) -> RaiseResult<()> {
-        self.act(
-            Policy::Caught,
-            "addCompletionSeenHandler",
-            vec![Arg::Block(true)],
-        )?;
+    fn add_completion_seen_handler(&self, block: CompletedHandler) {
+        self.set_logged("addCompletionSeenHandler", vec![Arg::Block(true)]);
         let carried = crate::core::raise::refusals::carry();
         let block: CompletedHandler = Box::new(move |info| {
             run_completed(carried, || completion_read(info), block);
@@ -164,27 +141,24 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         if let Model::CommandBuffer(m) = &mut self.state().model {
             m.seen.push(block);
         }
-        Ok(())
     }
 
     /// Nil where the Vulkan platform refuses it ([`recording_refused`]).
-    fn blit_encoder(
-        &self,
-        ) -> RaiseResult<Option<<FakePlatform as Platform>::BlitEncoder>> {
+    fn blit_encoder(&self) -> Option<<FakePlatform as Platform>::BlitEncoder> {
         let refused = recording_refused(self);
         let made_by = self.obj().id();
-        let made = self.make(Policy::Caught, "blitCommandEncoder", vec![], |w| {
+        let made = self.make("blitCommandEncoder", vec![], |w| {
             let model = Model::BlitEncoder(EncoderModel::made_by(made_by));
             (!refused).then(|| w.new_obj::<kind::BlitEncoder>(model))
-        })?;
+        });
         note_encoder(self, &made);
-        Ok(made)
+        made
     }
 
     /// Its submission handlers run inside the call, where the Vulkan platform's runtime runs them
     /// on a thread of its own.
     fn commit(&self) -> RaiseResult<()> {
-        self.act(Policy::Caught, "commit", vec![])?;
+        self.act("commit", vec![])?;
         super::super::objects::commit_obj(self.obj());
         Ok(())
     }
@@ -192,7 +166,7 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
     /// Logged and scripted as `commit`. One refused is listed for completion all the same, which
     /// ends it in error ([`CommandBufferModel::failed`]).
     fn commit_or_end(&self) -> Option<Raise> {
-        let raise = self.act(Policy::Caught, "commit", vec![]).err();
+        let raise = self.act("commit", vec![]).err();
         if let Some(raise) = &raise {
             let unrun = match &mut self.state().model {
                 Model::CommandBuffer(m) => {
@@ -219,17 +193,15 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
     }
 
     /// Nil where the Vulkan platform refuses it ([`recording_refused`]).
-    fn compute_encoder(
-        &self,
-        ) -> RaiseResult<Option<<FakePlatform as Platform>::ComputeEncoder>> {
+    fn compute_encoder(&self) -> Option<<FakePlatform as Platform>::ComputeEncoder> {
         let refused = recording_refused(self);
         let made_by = self.obj().id();
-        let made = self.make(Policy::Caught, "computeCommandEncoder", vec![], |w| {
+        let made = self.make("computeCommandEncoder", vec![], |w| {
             let model = Model::ComputeEncoder(EncoderModel::made_by(made_by));
             (!refused).then(|| w.new_obj::<kind::ComputeEncoder>(model))
-        })?;
+        });
         note_encoder(self, &made);
-        Ok(made)
+        made
     }
 
     fn device(&self) -> Option<<FakePlatform as Platform>::Device> {
@@ -245,11 +217,11 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         if !self.world().splits() {
             return Ok(None);
         }
-        let next = self.make(Policy::Caught, "split", vec![], |w| {
+        let next = self.make("split", vec![], |w| {
             Some(w.new_obj::<kind::CommandBuffer>(Model::CommandBuffer(
                 CommandBufferModel::default(),
             )))
-        })?;
+        });
         if let Some(next) = &next {
             names_on(self, next);
             super::super::objects::commit_obj(self.obj());
@@ -282,11 +254,11 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         if self.pass_kept_whole(encoder).is_some() {
             return Ok(None);
         }
-        let next = self.make(Policy::Caught, "splitPass", vec![Arg::obj(encoder)], |w| {
+        let next = self.make("splitPass", vec![Arg::obj(encoder)], |w| {
             Some(w.new_obj::<kind::CommandBuffer>(Model::CommandBuffer(
                 CommandBufferModel::default(),
             )))
-        })?;
+        });
         if let Some(next) = &next {
             names_on(self, next);
             if let Model::CommandBuffer(m) = &mut self.state().model {
@@ -302,24 +274,24 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
 
     /// `None`, logging nothing, until the world splits command buffers, as [`Self::split`]; then
     /// logged, and a new command buffer answered, uncommitted.
-    fn part(&self) -> RaiseResult<Option<<FakePlatform as Platform>::CommandBuffer>> {
+    fn part(&self) -> Option<<FakePlatform as Platform>::CommandBuffer> {
         if !self.world().splits() {
-            return Ok(None);
+            return None;
         }
-        let next = self.make(Policy::Caught, "part", vec![], |w| {
+        let next = self.make("part", vec![], |w| {
             Some(w.new_obj::<kind::CommandBuffer>(Model::CommandBuffer(
                 CommandBufferModel::default(),
             )))
-        })?;
+        });
         if let Some(next) = &next {
             names_on(self, next);
         }
-        Ok(next)
+        next
     }
 
     /// Logged, and committed as at `commit`; raises as scripted.
     fn commit_part(&self) -> RaiseResult<()> {
-        self.act(Policy::Caught, "commitPart", vec![])?;
+        self.act("commitPart", vec![])?;
         super::super::objects::commit_obj(self.obj());
         Ok(())
     }
@@ -349,28 +321,22 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
     }
 
     /// Signals nothing where the Vulkan platform refuses it ([`recording_refused`]).
-    fn encode_signal(
-        &self,
-        event: Option<EventRef<'_, FakePlatform>>,
-        value: u64,
-    ) -> RaiseResult<()> {
+    fn encode_signal(&self, event: Option<EventRef<'_, FakePlatform>>, value: u64) {
         let ev = event.map(|e| match e {
             EventRef::Event(x) => x.erase(),
             EventRef::Shared(x) => x.erase(),
         });
         let refused = recording_refused(self);
-        self.act(
-            Policy::Caught,
+        self.set_logged(
             "encodeSignalEvent:value:",
             vec![Arg::Obj(event.map(|e| e.id())), Arg::U64(value)],
-        )?;
+        );
         if refused {
-            return Ok(());
+            return;
         }
         if let (Some(ev), Model::CommandBuffer(m)) = (ev, &mut self.state().model) {
             m.signal_on_complete.push((ev, value));
         }
-        Ok(())
     }
 
     /// Logged; the fake waits for nothing, whether or not the Vulkan platform refuses it
@@ -381,7 +347,6 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         value: u64,
     ) -> RaiseResult<()> {
         self.act(
-            Policy::Caught,
             "encodeWaitForEvent:value:",
             vec![Arg::Obj(event.map(|e| e.id())), Arg::U64(value)],
         )
@@ -399,20 +364,19 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
     fn render_encoder(
         &self,
         pass: &RenderPassDesc<'_, FakePlatform>,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::RenderEncoder>> {
+    ) -> Option<<FakePlatform as Platform>::RenderEncoder> {
         let made_by = self.obj().id();
         let refused = recording_refused(self) || super::pass::refused(pass);
         let made = self.make(
-            Policy::Caught,
             "renderCommandEncoderWithDescriptor:",
             vec![Arg::val(pass)],
             |w| {
                 let model = Model::RenderEncoder(EncoderModel::made_by(made_by));
                 (!refused).then(|| w.new_obj::<kind::RenderEncoder>(model))
             },
-        )?;
+        );
         note_encoder(self, &made);
-        Ok(made)
+        made
     }
 
     fn status(&self) -> CommandBufferStatus {
@@ -426,11 +390,10 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
     /// returns at once instead, the command buffer as it stands, perhaps unfinished: the rt
     /// platform's answer to a wait rt refuses (on rt's completion thread, or in a scheduled
     /// handler), which it counts and returns from.
-    fn wait_until_completed(&self) -> RaiseResult<()> {
-        if self.thr(Policy::Caught, "waitUntilCompleted", vec![], || true)? {
+    fn wait_until_completed(&self) {
+        if self.get_logged("waitUntilCompleted", vec![], || true) {
             super::super::objects::wait_status(self.obj(), CommandBufferStatus::COMPLETED);
         }
-        Ok(())
     }
 
     /// A new encoder, with the value in the log; nil where the Vulkan platform refuses it
@@ -438,19 +401,18 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
     fn compute_encoder_for_pass(
         &self,
         desc: &crate::core::platform::values::ComputePassDesc,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::ComputeEncoder>> {
+    ) -> Option<<FakePlatform as Platform>::ComputeEncoder> {
         let made_by = self.obj().id();
         let refused = recording_refused(self);
         let made = self.make(
-            Policy::Caught,
             "computeCommandEncoderWithDescriptor:",
             vec![Arg::val(desc)],
             |w| {
                 let model = Model::ComputeEncoder(EncoderModel::made_by(made_by));
                 (!refused).then(|| w.new_obj::<kind::ComputeEncoder>(model))
             },
-        )?;
+        );
         note_encoder(self, &made);
-        Ok(made)
+        made
     }
 }

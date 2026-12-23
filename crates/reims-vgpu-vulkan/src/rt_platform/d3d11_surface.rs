@@ -479,7 +479,7 @@ mod tests {
         let planes = [plane(20, 10, 64, 64), plane(23, 30, 32, 32)];
         let before = counted(D3D11_SURFACE_REFUSED_CODE);
         let made = device.import_d3d11_surface(&planes);
-        assert!(matches!(made, Ok(None)));
+        assert!(made.is_none());
         assert_eq!(counted(D3D11_SURFACE_REFUSED_CODE), before + 1);
     }
 

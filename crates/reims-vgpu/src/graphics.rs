@@ -3197,7 +3197,7 @@ impl<P: Platform> ShownView<P> {
         if let Some(view) = self.0.get() {
             return Some(view);
         }
-        let view = no_catch(texture.new_texture_view(raw_view_format(texture.pixel_format())))?;
+        let view = texture.new_texture_view(raw_view_format(texture.pixel_format()))?;
         // A lost device's lines name it so (`fault_walk::name_role`).
         fault_walk::name_role::<P>(Role::DisplayView, HostObject::Texture(&view));
         // A draw on another thread that made one first keeps its own: this one goes.
@@ -3462,7 +3462,7 @@ impl<P: Platform> Presented<P> {
             resource_options: Some(COPY_STORAGE),
             ..TextureDesc::default()
         });
-        let made = refusing(|| device.new_texture(&descriptor));
+        let made = refusing(|| Ok(device.new_texture(&descriptor)));
         let texture = made.unwrap_or_else(|raise| {
             log::debug!(
                 target: "reims_vgpu::graphics", kind:% = raise;
@@ -3519,10 +3519,10 @@ impl<P: Platform> Presented<P> {
         let target = Handle::clone_ref(&copy);
         let handed = Arc::new(Mutex::new(Some((copy, let_go, then))));
         let committed = refusing(|| {
-            let Some(cb) = queue.command_buffer()? else {
+            let Some(cb) = queue.command_buffer() else {
                 return Ok(false);
             };
-            let Some(blit) = cb.blit_encoder()? else {
+            let Some(blit) = cb.blit_encoder() else {
                 return Ok(false);
             };
             let copy = BlitCmd::CopyTextureRegion {
@@ -3537,7 +3537,7 @@ impl<P: Platform> Presented<P> {
                 destination_origin: MtlOrigin::new(0, 0, 0),
             };
             for command in [copy, BlitCmd::EndEncoding] {
-                if !blit.encode(command)?.recorded() {
+                if !blit.encode(command).recorded() {
                     return Ok(false);
                 }
             }
@@ -3558,7 +3558,7 @@ impl<P: Platform> Presented<P> {
                         presented.shown_copied(at, None, Some(copy), let_go, then);
                     }
                 }),
-            )?;
+            );
             // The command buffer holds the two textures from its encode to its end: these go
             // before its commit, so no hold of this thread's outlives the release's answer.
             drop((source, target));
@@ -4043,7 +4043,7 @@ impl<P: Platform> DrawnPresents<P> {
                 answers.how = LetGo::Scheduled;
                 drop(answers);
             };
-            no_catch(command_buffer.add_scheduled_handler(Box::new(let_go)));
+            command_buffer.add_scheduled_handler(Box::new(let_go));
             None
         } else {
             held.then_some(answers)
@@ -4059,7 +4059,7 @@ impl<P: Platform> DrawnPresents<P> {
             }
             drop((answers, hold));
         });
-        no_catch(command_buffer.add_completed_handler(finished));
+        command_buffer.add_completed_handler(finished);
     }
 }
 
@@ -5031,7 +5031,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let refused = |what: String| Self::not_made_again(&what);
         let mut libraries = Vec::with_capacity(snap.libraries.len());
         for (at, library) in snap.libraries.iter().enumerate() {
-            let made = refusing(|| self.device.new_library(&library.0));
+            let made = refusing(|| Ok(self.device.new_library(&library.0)));
             let Ok(Ok(Some(made))) = made else {
                 return Err(refused(format!("library {at} was refused")));
             };
@@ -5041,8 +5041,11 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         for share in &snap.shares {
             let event = self.device.new_shared_event();
             let event = event.ok_or_else(|| refused("a shared event was refused".to_owned()))?;
-            refusing(|| event.set_signaled_value(share.value))
-                .map_err(|raise| refused(format!("a shared event's value: {raise}")))?;
+            refusing(|| {
+                event.set_signaled_value(share.value);
+                Ok(())
+            })
+            .map_err(|raise| refused(format!("a shared event's value: {raise}")))?;
             events.push(event);
         }
         (self.decoder().storages_again(&self.device, &snap.storages)).map_err(refused)?;
@@ -6845,7 +6848,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let Some(staging) = self.colors.get(color.display as usize) else {
             return;
         };
-        if let Err(dropped) = staging.lock().part(color, entries) {
+         if let Err(dropped) = staging.lock().part(color, entries) {
             log::warn!(
                 target: "reims_vgpu::graphics", kind:? = dropped;
                 "a display colour part of transaction {} (stage {}, entries {} on of {}, {} \
@@ -8284,7 +8287,10 @@ const RESERVATION_CHECKS: usize = 16;
 /// that is to take nothing of the GPU yet ([`GraphicsConfig::loads_snapshot`]).
 fn reserve_guest_texture_ids<P: Platform>(platform: &P, device: &P::Device, check: bool) {
     let ids: Vec<u64> = guest_texture_ids().collect();
-    if let Err(raise) = refusing(|| device.reserve_resource_indices(0, &ids)) {
+    if let Err(raise) = refusing(|| {
+        device.reserve_resource_indices(0, &ids);
+        Ok(())
+    }) {
         log::error!(
             kind:% = raise;
             "the guest's texture resource ids are not reserved ({raise}): its textures may \
@@ -8304,7 +8310,7 @@ fn reserve_guest_texture_ids<P: Platform>(platform: &P, device: &P::Device, chec
         ..TextureDesc::default()
     });
     let made: Vec<P::Texture> = (0..RESERVATION_CHECKS)
-        .filter_map(|_| refusing(|| device.new_texture(&descriptor)).ok()?)
+        .filter_map(|_| refusing(|| Ok(device.new_texture(&descriptor))).ok()?)
         .collect();
     if let Some(id) = made
         .iter()

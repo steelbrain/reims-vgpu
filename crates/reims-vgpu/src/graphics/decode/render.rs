@@ -562,11 +562,11 @@ pub(crate) fn decode_op<P: Platform>(
     objs: &GraphicsDecoder<P>,
     enc: &P::RenderEncoder,
     pass: &PassFacts,
-    ) -> RaiseResult<bool> {
+) -> RaiseResult<bool> {
     // Sends the op's command: its refusal is the platform's to count, and the ops after it run.
     macro_rules! send {
         ($command:expr) => {
-            enc.encode($command)?.go_on()
+            enc.encode($command).go_on()
         };
     }
     match tag {
@@ -1218,7 +1218,6 @@ mod tests {
     use super::super::{ObjHandle, body_of};
     use super::*;
 
-
     /// A pass without a visibility result buffer.
     fn no_pass() -> PassFacts {
         PassFacts::default()
@@ -1339,7 +1338,6 @@ mod tests {
         // in the table directly so the execute and useResources ops can name it.
         let icb = device
             .new_indirect_command_buffer(&made_desc(1, 1), 4, 0)
-            .unwrap()
             .unwrap();
         dec.insert(ICB, ObjHandle::Icb(icb)).unwrap();
 
@@ -1355,9 +1353,9 @@ mod tests {
         <Fp as Platform>::RenderEncoder,
     ) {
         let q = p.device().new_command_queue().unwrap();
-        let cb = q.command_buffer().unwrap().unwrap();
+        let cb = q.command_buffer().unwrap();
         let pass = FakePlatform::sized_pass();
-        let enc = cb.render_encoder(&pass).unwrap().unwrap();
+        let enc = cb.render_encoder(&pass).unwrap();
         (cb, enc)
     }
 
@@ -2250,16 +2248,7 @@ mod tests {
             ],
         );
         let mark = p.call_log().mark();
-        assert!(
-            decode_op(
-                RGFX_OP_RENDER_USE_RESOURCES,
-                &body,
-                &dec,
-                &enc,
-                &no_pass()
-            )
-            .unwrap()
-        );
+        assert!(decode_op(RGFX_OP_RENDER_USE_RESOURCES, &body, &dec, &enc, &no_pass()).unwrap());
 
         let buf_id = dec.get_buffer(BUF_VERTEX).unwrap().unwrap().id();
         let tex_id = dec.get_texture(TEX_A).unwrap().unwrap().id();
@@ -2293,7 +2282,7 @@ mod tests {
                 &dec,
                 &enc,
                 pass,
-                );
+            );
             let sent = p.call_log().sels_since(mark) == ["setVisibilityResultMode:offset:"];
             assert_eq!(r.is_ok(), sent, "mode {mode} at {offset}");
             sent
@@ -2401,7 +2390,7 @@ mod tests {
                 &dec,
                 &enc,
                 &no_pass(),
-                )
+            )
             .is_err()
         );
 
@@ -2483,10 +2472,7 @@ mod tests {
         let first = RGFX_OP_GROUP_RENDER << 12;
         let mut decoded = 0;
         for tag in first..=first | 0xfff {
-            let decodes = !matches!(
-                decode_op(tag, &zeros, &dec, &enc, &no_pass()),
-                Ok(false)
-            );
+            let decodes = !matches!(decode_op(tag, &zeros, &dec, &enc, &no_pass()), Ok(false));
             let read = names(tag, &zeros, &mut |_| true);
             assert_eq!(decodes, read.is_some(), "render op {tag:#06x}");
             decoded += usize::from(decodes);

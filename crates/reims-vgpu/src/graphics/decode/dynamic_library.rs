@@ -54,7 +54,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let Some(library) = library.resolve() else {
             return answer(RGFX_STATUS_REFUSED);
         };
-        let made = match device.new_dynamic_library(&library)? {
+        let made = match device.new_dynamic_library(&library) {
             Ok(Some(made)) => made,
             Ok(None) => return answer(RGFX_STATUS_REFUSED),
             Err(e) => {

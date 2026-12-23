@@ -60,9 +60,8 @@ impl<P: Platform> Pipeline<P> {
                 Err(error) => return Err(format!("the platform's library: {error}")),
             };
             let function = match library.new_function(kernel) {
-                Ok(Some(function)) => function,
-                Ok(None) => return Err(format!("the platform's library holds no {kernel}")),
-                Err(raise) => return Err(format!("{kernel}: {raise}")),
+                Some(function) => function,
+                None => return Err(format!("the platform's library holds no {kernel}")),
             };
             match self
                 .device
@@ -85,9 +84,8 @@ pub(crate) fn arguments_in<'a, P: Platform>(
 ) -> Result<&'a P::Buffer, String> {
     if slot.is_none() {
         match device.new_buffer_of_length(DISPATCHES * ARGUMENTS_APART, 0) {
-            Ok(Some(buffer)) => *slot = Some(buffer),
-            Ok(None) => return Err("no buffer for the kernel's arguments".to_owned()),
-            Err(raise) => return Err(format!("the arguments' buffer: {raise}")),
+            Some(buffer) => *slot = Some(buffer),
+            None => return Err("no buffer for the kernel's arguments".to_owned()),
         }
     }
     (slot.as_ref()).ok_or_else(|| "no buffer for the kernel's arguments".to_owned())
@@ -136,16 +134,13 @@ pub(crate) fn encode<P: Platform>(
         }
     }
     let compute = match cb.compute_encoder() {
-        Ok(Some(compute)) => compute,
-        Ok(None) => return Err("no compute encoder".to_owned()),
-        Err(raise) => return Err(format!("its compute encoder: {raise}")),
+        Some(compute) => compute,
+        None => return Err("no compute encoder".to_owned()),
     };
-    let one =
-        |command: ComputeCmd<'_, P>, what: &str| match compute.encode(command) {
-            Ok(encoded) if encoded.recorded() => Ok(()),
-            Ok(_) => Err(format!("{what}: refused by the platform")),
-            Err(raise) => Err(format!("{what}: {raise}")),
-        };
+    let one = |command: ComputeCmd<'_, P>, what: &str| match compute.encode(command) {
+        encoded if encoded.recorded() => Ok(()),
+        _ => Err(format!("{what}: refused by the platform")),
+    };
     let from_first = |length: usize| NsRange {
         location: 0,
         length: length as u64,
@@ -196,16 +191,10 @@ pub(crate) fn exportable<P: Platform>(
     aligned: Option<u64>,
     handle: SurfaceHandle,
 ) -> Result<P::Buffer, String> {
-    let made = device.new_exportable_buffer_of_length(
-        length,
-        STORAGE_PRIVATE,
-        aligned,
-        handle,
-        false,
-    );
+    let made =
+        device.new_exportable_buffer_of_length(length, STORAGE_PRIVATE, aligned, handle, false);
     match made {
-        Ok(Some(buffer)) => Ok(buffer),
-        Ok(None) => Err("the device makes no exportable buffer".to_owned()),
-        Err(raise) => Err(format!("an exportable buffer's make: {raise}")),
+        Some(buffer) => Ok(buffer),
+        None => Err("the device makes no exportable buffer".to_owned()),
     }
 }

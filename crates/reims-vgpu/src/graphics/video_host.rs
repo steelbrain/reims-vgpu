@@ -878,9 +878,8 @@ pub(crate) fn queue_in<'a, P: Platform>(
 /// A command buffer of `queue`'s; `Err` says why there is none.
 pub(crate) fn begin<P: Platform>(queue: &P::CommandQueue) -> Result<P::CommandBuffer, String> {
     match queue.command_buffer() {
-        Ok(Some(cb)) => Ok(cb),
-        Ok(None) => Err("no command buffer".to_owned()),
-        Err(raise) => Err(format!("its command buffer: {raise}")),
+        Some(cb) => Ok(cb),
+        None => Err("no command buffer".to_owned()),
     }
 }
 
@@ -889,8 +888,7 @@ pub(crate) fn begin<P: Platform>(queue: &P::CommandQueue) -> Result<P::CommandBu
 /// once the command buffer completed or ended in an error, a lost device's in one, on every thread
 /// but rt's own that run its handlers, where none of the video's work runs.
 pub(crate) fn ended<P: Platform>(cb: &P::CommandBuffer, what: &str) -> Result<(), String> {
-    let waited = cb.wait_until_completed();
-    waited.map_err(|raise| format!("{what}: its wait: {raise}"))?;
+    cb.wait_until_completed();
     if cb.status() == CommandBufferStatus::COMPLETED {
         return Ok(());
     }
@@ -1073,19 +1071,16 @@ impl<P: Platform> Stage<P> {
     /// the textures where the picture is short (`super::drawn`).
     fn clear_planes(&mut self, planes: &[&OutputPlane<P>]) -> Result<(), BackendError> {
         const WHAT: &str = "a plane's clear";
-        let fault = |what: &str, raise: Raise| format!("{WHAT}: {what}: {raise}");
         let cb = (self.queue())
             .and_then(begin::<P>)
             .map_err(|why| format!("{WHAT}: {why}"))?;
         let mut fills = Vec::new();
         for plane in planes {
             if let Some(target) = &plane.surface {
-                let encoder = (cb.render_encoder(&target.clear()))
-                    .map_err(|r| fault("its render encoder", r))?
+                let encoder = cb
+                    .render_encoder(&target.clear())
                     .ok_or("a plane's clear: no render encoder")?;
-                (encoder.encode(RenderCmd::EndEncoding))
-                    .map_err(|r| fault("its end", r))?
-                    .go_on();
+                encoder.encode(RenderCmd::EndEncoding).go_on();
                 continue;
             }
             #[cfg(windows)]
@@ -1120,7 +1115,6 @@ impl<P: Platform> Stage<P> {
             Some(buffer) => buffer,
             None => (self.device)
                 .new_buffer_of_length(len, STORAGE_SHARED)
-                .map_err(|raise| format!("no staging buffer of {len} bytes: {raise}"))?
                 .filter(|b| !b.contents().is_null())
                 .ok_or_else(|| format!("no staging buffer of {len} bytes"))?,
         };
@@ -2154,12 +2148,7 @@ fn land_pictures<P: Platform>(
         }
         // The output's holds go, and its bracket ends, before the guest may read it.
         drop((output, _bitstream));
-        if let Err(raise) = event.set_signaled_value(value) {
-            log::error!(
-                kind:% = raise;
-                "hardware video: {name}: the session's signal of {value}: {raise}"
-            );
-        }
+        event.set_signaled_value(value);
         let took = clock.now().saturating_duration_since(taken);
         let mut counts = counts.lock();
         counts.to_land += took;

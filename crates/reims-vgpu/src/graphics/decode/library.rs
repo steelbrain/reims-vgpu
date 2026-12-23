@@ -524,7 +524,7 @@ pub(crate) fn make_library<P: Platform>(
         ),
     };
     // A nil library and a build failure both mean no usable library.
-    let (library, refusal) = match made? {
+    let (library, refusal) = match made {
         Ok(Some(library)) => (Some(library), None),
         Ok(None) => (None, Some("the platform answered nil".to_owned())),
         Err(e) => (
@@ -1129,7 +1129,7 @@ pub(crate) mod tests {
         use reims_vgpu_vulkan::core::testkit::FakePlatform;
         let platform = FakePlatform::new();
         let device = platform.device();
-        let library = || device.new_library(&[1]).unwrap().unwrap().unwrap();
+        let library = || device.new_library(&[1]).unwrap().unwrap();
         let mut cache = LibraryCache::<FakePlatform>::new(100);
         let (a, b, c) = ([1u8; 32], [2u8; 32], [3u8; 32]);
         assert!(cache.insert(a, 40, &library(), true));
@@ -1156,7 +1156,7 @@ pub(crate) mod tests {
         use reims_vgpu_vulkan::core::testkit::FakePlatform;
         let platform = FakePlatform::new();
         let device = platform.device();
-        let library = || device.new_library(&[1]).unwrap().unwrap().unwrap();
+        let library = || device.new_library(&[1]).unwrap().unwrap();
         let mut cache = LibraryCache::<FakePlatform>::new(100);
         let (a, b, large) = ([1u8; 32], [2u8; 32], [3u8; 32]);
         assert!(cache.insert(a, 40, &library(), false));

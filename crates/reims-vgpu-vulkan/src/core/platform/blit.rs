@@ -3,8 +3,8 @@
 //!
 //! `BlitCmd::selector` names each command's selector.
 //!
-//! Conventions (architecture 4.2): every method takes arguments or encodes, so every one returns
-//! `RaiseResult<T>`; an object argument is `Option<&P::X>` unless no caller passes nil.
+//! Conventions (architecture 4.2): an object argument is `Option<&P::X>` unless no caller passes
+//! nil.
 
 // One method per selector and one argument per keyword (D4): Metal's copy selectors take up
 // to ten.
@@ -13,7 +13,6 @@
 use super::Encoded;
 use super::types::{MtlOrigin, MtlSize, NsRange};
 use super::{Handle, Platform};
-use crate::core::raise::RaiseResult;
 
 /// An `id<MTLResource>` passed to `synchronizeResource:`, `useResources:count:usage:[stages:]`
 /// and `memoryBarrierWithResources:count:`: a buffer, a texture or an indirect command buffer, the
@@ -205,5 +204,5 @@ impl<P: Platform> BlitCmd<'_, P> {
 /// `Option<P::BlitEncoder>`, where a send to nil does nothing.
 pub trait BlitEncoder<P: Platform>: Handle {
     /// Sends one [`BlitCmd`], and answers whether the platform recorded it ([`Encoded`]).
-    fn encode(&self, cmd: BlitCmd<'_, P>) -> RaiseResult<Encoded>;
+    fn encode(&self, cmd: BlitCmd<'_, P>) -> Encoded;
 }

@@ -363,7 +363,7 @@ mod tests {
     fn states_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let sampler = |desc: &SamplerDesc| device.new_sampler_state(desc).expect("never a raise");
+        let sampler = |desc: &SamplerDesc| device.new_sampler_state(desc);
         let last = rt::IndexClass::Sampler.range().end - 1;
 
         let first = sampler(&SamplerDesc::default()).expect("a sampler state");
@@ -372,7 +372,7 @@ mod tests {
         let second = sampler(&SamplerDesc::default()).expect("a sampler state");
         assert_eq!(second.resource_index(), u64::from(last - 1));
 
-        assert_eq!(device.reserve_resource_indices(1, &[5]), Ok(()));
+        device.reserve_resource_indices(1, &[5]);
         let placed = SamplerDesc {
             resource_index: Some(5),
             min_filter: Some(1),
@@ -413,9 +413,7 @@ mod tests {
         assert_eq!(counted(gap), before);
 
         let depth = device.new_depth_stencil_state(&DepthStencilDesc::default());
-        let depth = depth
-            .expect("never a raise")
-            .expect("a depth-stencil state");
+        let depth = depth.expect("a depth-stencil state");
         assert_eq!(depth.gpu_resource_id(), Ok(0));
         assert!(depth.resource_index().is_err());
         let before = counted(metal);
@@ -424,7 +422,7 @@ mod tests {
             ..DepthStencilDesc::default()
         };
         let unknown = device.new_depth_stencil_state(&unknown);
-        assert!(unknown.expect("never a raise").is_none());
+        assert!(unknown.is_none());
         assert_eq!(counted(metal), before + 1);
     }
 }

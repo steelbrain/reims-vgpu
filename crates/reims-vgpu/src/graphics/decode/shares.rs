@@ -443,7 +443,10 @@ impl<P: Platform> GraphicsDecoder<P> {
             return;
         };
         if let Some(event) = self.shared.shares.unname(m.name)
-            && let Err(raise) = super::refusing(|| event.set_signaled_value(u64::MAX))
+            && let Err(raise) = super::refusing(|| {
+                event.set_signaled_value(u64::MAX);
+                Ok(())
+            })
         {
             log::warn!(
                 target: "reims_vgpu::graphics", kind:% = raise;
@@ -883,7 +886,7 @@ mod tests {
         let full: ListenSink = Arc::new(|_: &RgfxEventSignalled| false);
         shares.name(A, &made, 5, (11, sink().0));
         assert!(shares.import(B, 5, (12, full), |_| 0).is_some());
-        made.set_signaled_value(3).unwrap();
+        made.set_signaled_value(3);
         shares.reached(A, 3);
         let saved = shares.export();
         let holder = |obj_id, listen_queue, owed| SavedHolder {

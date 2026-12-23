@@ -53,11 +53,10 @@ impl<P: Platform> Blits<'_, P> {
     pub(crate) fn one(&self, step: &str, command: BlitCmd<'_, P>) -> Result<(), Unblitted> {
         let what = self.what;
         match self.encoder.encode(command) {
-            Ok(encoded) if encoded.recorded() => Ok(()),
-            Ok(_) => Err(Unblitted::Refused(format!(
+            encoded if encoded.recorded() => Ok(()),
+            _ => Err(Unblitted::Refused(format!(
                 "{what}: {step}: refused by the platform"
             ))),
-            Err(raise) => Err(Unblitted::Declined(format!("{what}: {step}: {raise}"))),
         }
     }
 
@@ -75,12 +74,8 @@ pub(crate) fn encode_blits<P: Platform>(
     record: impl FnOnce(&Blits<'_, P>) -> Result<(), Unblitted>,
 ) -> Result<(), Unblitted> {
     let encoder = match cb.blit_encoder() {
-        Ok(Some(encoder)) => encoder,
-        Ok(None) => return Err(Unblitted::NoEncoder(format!("{what}: no blit encoder"))),
-        Err(raise) => {
-            let why = format!("{what}: its blit encoder: {raise}");
-            return Err(Unblitted::Declined(why));
-        }
+        Some(encoder) => encoder,
+        None => return Err(Unblitted::NoEncoder(format!("{what}: no blit encoder"))),
     };
     let blits = Blits { encoder, what };
     let recorded = record(&blits);
@@ -90,8 +85,7 @@ pub(crate) fn encode_blits<P: Platform>(
 
 /// Commits `cb`, whose work is `what`, and waits for it.
 pub(crate) fn finish<P: Platform>(cb: &P::CommandBuffer, what: &str) -> Result<(), Unblitted> {
-    (cb.commit())
-        .map_err(|raise| Unblitted::Declined(format!("{what}: its commit: {raise}")))?;
+    (cb.commit()).map_err(|raise| Unblitted::Declined(format!("{what}: its commit: {raise}")))?;
     ended::<P>(cb, what).map_err(Unblitted::Failed)
 }
 

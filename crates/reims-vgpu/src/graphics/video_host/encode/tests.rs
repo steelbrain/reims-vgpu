@@ -25,11 +25,7 @@ const UNTOUCHED: u8 = 0xee;
 const COPY: &str = "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:";
 
 fn buffer(p: &FakePlatform, len: u64, options: u64) -> FakeBuffer {
-    let b = (p
-        .device()
-        .new_buffer_of_length(len, options))
-    .unwrap()
-    .unwrap();
+    let b = p.device().new_buffer_of_length(len, options).unwrap();
     if options == SHARED {
         // SAFETY: the fake's Shared buffer holds `len` host bytes.
         unsafe { std::ptr::write_bytes(b.contents().as_ptr::<u8>(), UNTOUCHED, len as usize) };
@@ -571,9 +567,7 @@ fn a_source_read_from_its_plane_images_is_staged_out_of_the_images() {
             height,
             ..TextureDesc::default()
         });
-        (p.device().new_texture(&made))
-            .unwrap()
-            .unwrap()
+        p.device().new_texture(&made).unwrap()
     };
     let (y, uv) = (image(10, 64, 32), image(30, 32, 16));
     let mut e = encode(&cache, &out, 0);

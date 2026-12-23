@@ -1753,8 +1753,8 @@ fn rt_queue(
 impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     /// The translator's layout of the descriptors, Metal's encoder's (`super::argument`); `None`,
     /// counted, where Metal makes no encoder.
-    fn argument_layout(&self, arguments: &[ArgumentDesc]) -> RaiseResult<Option<ArgumentLayout>> {
-        Ok(argument::descriptors_layout(arguments))
+    fn argument_layout(&self, arguments: &[ArgumentDesc]) -> Option<ArgumentLayout> {
+        argument::descriptors_layout(arguments)
     }
 
     /// The translator's layout of the function's argument buffer at the index, the one its
@@ -1763,8 +1763,8 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         &self,
         function: &<RtPlatform as Platform>::Function,
         buffer_index: u64,
-    ) -> RaiseResult<Option<ArgumentLayout>> {
-        Ok(argument::function_layout(function, buffer_index))
+    ) -> Option<ArgumentLayout> {
+        argument::function_layout(function, buffer_index)
     }
 
     /// rt's answer: the device's image's own memory requirements, rounded to its buffer-image
@@ -1828,7 +1828,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         bytes: HostRange<'_>,
         options: u64,
         deallocator: Option<NoCopyDeallocator>,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
+    ) -> Option<<RtPlatform as Platform>::Buffer> {
         let mut recorded_call = crate::recorder::rec_call!(
             "newBufferWithBytesNoCopy:length:options:deallocator:",
             self,
@@ -1847,8 +1847,8 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                 None,
             );
         }
-        let recorded_answer = crate::recorder::run(
-            || -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
+        let recorded_answer =
+            crate::recorder::run(|| -> Option<<RtPlatform as Platform>::Buffer> {
                 let sel = "newBufferWithBytesNoCopy:length:options:deallocator:";
                 let length = bytes.len();
                 let made = buffer::over_host_memory(
@@ -1861,9 +1861,8 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                     None,
                     deallocator,
                 );
-                Ok(made.ok())
-            },
-        );
+                made.ok()
+            });
         crate::recorder::rec_done!(recorded_call, recorded_answer);
         recorded_answer
     }
@@ -1874,12 +1873,12 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         &self,
         length: u64,
         options: u64,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
+    ) -> Option<<RtPlatform as Platform>::Buffer> {
         recorded!(
             ("newBufferWithLength:options:", self, length, options),
-            || -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
+            || -> Option<<RtPlatform as Platform>::Buffer> {
                 let sel = "newBufferWithLength:options:";
-                Ok(buffer::of_length(self, sel, length, options))
+                buffer::of_length(self, sel, length, options)
             }
         )
     }
@@ -1890,12 +1889,12 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         &self,
         length: u64,
         options: u64,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
+    ) -> Option<<RtPlatform as Platform>::Buffer> {
         recorded!(
             ("newBufferWithLength:options:", self, length, options),
-            || -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
+            || -> Option<<RtPlatform as Platform>::Buffer> {
                 let sel = "newBufferWithLength:options:";
-                Ok(buffer::scratch_of_length(self, sel, length, options))
+                buffer::scratch_of_length(self, sel, length, options)
             }
         )
     }
@@ -1909,12 +1908,12 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         &self,
         length: u64,
         options: u64,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
+    ) -> Option<<RtPlatform as Platform>::Buffer> {
         recorded!(
             ("newBufferWithLength:options:", self, length, options),
-            || -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
+            || -> Option<<RtPlatform as Platform>::Buffer> {
                 let sel = "newBufferWithLength:options:";
-                Ok(buffer::deferred_of_length(self, sel, length, options))
+                buffer::deferred_of_length(self, sel, length, options)
             }
         )
     }
@@ -1931,7 +1930,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         aligned_byte: Option<u64>,
         handle: crate::core::platform::resource::SurfaceHandle,
         deferred: bool,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
+    ) -> Option<<RtPlatform as Platform>::Buffer> {
         use crate::core::platform::resource::SurfaceHandle;
         let (recorded_name, sel, handle) = match handle {
             SurfaceHandle::Opaque => (
@@ -1947,12 +1946,12 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         };
         recorded!(
             (recorded_name, self, length, options, aligned_byte),
-            || -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
+            || -> Option<<RtPlatform as Platform>::Buffer> {
                 let make = match deferred {
                     true => super::export::deferred,
                     false => super::export::exportable,
                 };
-                Ok(make(self, sel, handle, length, options, aligned_byte))
+                make(self, sel, handle, length, options, aligned_byte)
             }
         )
     }
@@ -1962,8 +1961,8 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     fn new_exported_surface(
         &self,
         desc: &crate::core::platform::resource::SurfaceDesc<'_>,
-    ) -> RaiseResult<Option<crate::core::platform::resource::ExportedSurface<RtPlatform>>> {
-        Ok(super::surface::exported_surface(self, desc))
+    ) -> Option<crate::core::platform::resource::ExportedSurface<RtPlatform>> {
+        super::surface::exported_surface(self, desc)
     }
 
     /// rt's surface over the Direct3D 11 textures `planes` name (`super::d3d11_surface`); `None`
@@ -1972,8 +1971,8 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     fn import_d3d11_surface(
         &self,
         planes: &[crate::core::platform::resource::D3d11PlaneDesc<'_>],
-    ) -> RaiseResult<Option<crate::core::platform::resource::ImportedSurface<RtPlatform>>> {
-        Ok(super::d3d11_surface::imported_surface(self, planes))
+    ) -> Option<crate::core::platform::resource::ImportedSurface<RtPlatform>> {
+        super::d3d11_surface::imported_surface(self, planes)
     }
 
     /// rt's queue, of Metal's default `maxCommandBufferCount`; nil where rt refuses it.
@@ -2087,40 +2086,34 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     }
 
     /// rt's event; nil where rt refuses it.
-    fn new_event(&self) -> RaiseResult<Option<RtObj<rt::Event>>> {
-        recorded!(
-            ("newEvent", self),
-            || -> RaiseResult<Option<RtObj<rt::Event>>> {
-                Ok(match self.rt.new_event() {
-                    Ok(event) => Some(RtObj::new(event)),
-                    Err(error) => {
-                        rt_refused("newEvent", &error);
-                        None
-                    }
-                })
+    fn new_event(&self) -> Option<RtObj<rt::Event>> {
+        recorded!(("newEvent", self), || -> Option<RtObj<rt::Event>> {
+            match self.rt.new_event() {
+                Ok(event) => Some(RtObj::new(event)),
+                Err(error) => {
+                    rt_refused("newEvent", &error);
+                    None
+                }
             }
-        )
+        })
     }
 
     /// rt's fence.
-    fn new_fence(&self) -> RaiseResult<Option<RtObj<rt::Fence>>> {
-        recorded!(
-            ("newFence", self),
-            || -> RaiseResult<Option<RtObj<rt::Fence>>> {
-                Ok(Some(RtObj::new(self.rt.new_fence())))
-            }
-        )
+    fn new_fence(&self) -> Option<RtObj<rt::Fence>> {
+        recorded!(("newFence", self), || -> Option<RtObj<rt::Fence>> {
+            Some(RtObj::new(self.rt.new_fence()))
+        })
     }
 
     /// The translator's library of a metallib (`super::library`).
     fn new_library(
         &self,
         data: &[u8],
-    ) -> RaiseResult<Result<Option<<RtPlatform as Platform>::Library>, NsErrorText>> {
+    ) -> Result<Option<<RtPlatform as Platform>::Library>, NsErrorText> {
         recorded!(
             ("newLibraryWithData:error:", self, data),
-            || -> RaiseResult<Result<Option<<RtPlatform as Platform>::Library>, NsErrorText>> {
-                Ok(library::new_library(data).map(Some))
+            || -> Result<Option<<RtPlatform as Platform>::Library>, NsErrorText> {
+                library::new_library(data).map(Some)
             }
         )
     }
@@ -2129,27 +2122,30 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     fn new_dynamic_library(
         &self,
         library: &<RtPlatform as Platform>::Library,
-    ) -> RaiseResult<Result<Option<<RtPlatform as Platform>::DynamicLibrary>, NsErrorText>> {
-        recorded!(("newDynamicLibrary:error:", self, library), || -> RaiseResult<Result<Option<<RtPlatform as Platform>::DynamicLibrary>, NsErrorText>> {
+    ) -> Result<Option<<RtPlatform as Platform>::DynamicLibrary>, NsErrorText> {
+        recorded!(
+            ("newDynamicLibrary:error:", self, library),
+            || -> Result<Option<<RtPlatform as Platform>::DynamicLibrary>, NsErrorText> {
                 let _ = library;
-                Ok(Err(refused_error(
+                Err(refused_error(
                     Unbuilt::DynamicLibrary,
                     "newDynamicLibrary:error:",
-                )))
-            })
+                ))
+            }
+        )
     }
 
     /// Unbuilt: nil ([`Unbuilt::RateMap`]).
     fn new_rate_map(
         &self,
         descriptor: &<RtPlatform as Platform>::RateMapDescriptor,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::RateMap>> {
+    ) -> Option<<RtPlatform as Platform>::RateMap> {
         recorded!(
             ("newRasterizationRateMapWithDescriptor:", self, descriptor),
-            || -> RaiseResult<Option<<RtPlatform as Platform>::RateMap>> {
+            || -> Option<<RtPlatform as Platform>::RateMap> {
                 let _ = descriptor;
                 refuse(Unbuilt::RateMap, "newRasterizationRateMapWithDescriptor:");
-                Ok(None)
+                None
             }
         )
     }
@@ -2177,8 +2173,8 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     fn new_texture(
         &self,
         descriptor: &<RtPlatform as Platform>::TextureDescriptor,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::Texture>> {
-        Ok(self.new_texture_or_cause(descriptor)?.ok())
+    ) -> Option<<RtPlatform as Platform>::Texture> {
+        self.new_texture_or_cause(descriptor).ok()
     }
 
     /// [`Self::new_texture`]'s, with what a nil was for: rt's refusal's of a texture's make
@@ -2186,17 +2182,17 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     fn new_texture_or_cause(
         &self,
         descriptor: &<RtPlatform as Platform>::TextureDescriptor,
-    ) -> RaiseResult<Result<<RtPlatform as Platform>::Texture, NilCause>> {
+    ) -> Result<<RtPlatform as Platform>::Texture, NilCause> {
         recorded!(
             ("newTextureWithDescriptor:", self, descriptor),
-            || -> RaiseResult<Result<<RtPlatform as Platform>::Texture, NilCause>> {
+            || -> Result<<RtPlatform as Platform>::Texture, NilCause> {
                 let sel = "newTextureWithDescriptor:";
                 let desc = descriptor.desc();
                 if desc.texture_type == super::texture::TYPE_TEXTURE_BUFFER {
                     let made = super::texture::make_texture_buffer(self, sel, descriptor);
-                    return Ok(made.ok_or(NilCause::Other));
+                    return made.ok_or(NilCause::Other);
                 }
-                Ok(super::texture::make_or_cause(self, sel, &desc))
+                super::texture::make_or_cause(self, sel, &desc)
             }
         )
     }
@@ -2206,7 +2202,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     /// indirect command buffers' (type 5) are unbuilt ([`Unbuilt::Icb`]: rt gives a buffer no
     /// index), and those of another type ([`Unbuilt::ResourceType`]): each reserves nothing.
     /// Never a raise.
-    fn reserve_resource_indices(&self, resource_type: u64, indices: &[u64]) -> RaiseResult<()> {
+    fn reserve_resource_indices(&self, resource_type: u64, indices: &[u64]) {
         recorded!(
             (
                 "reserveResourceIndicesForResourceType:indices:indexCount:",
@@ -2214,7 +2210,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                 resource_type,
                 indices
             ),
-            || -> RaiseResult<()> {
+            || {
                 let class = match resource_type {
                     0 => {
                         self.indices.reserve(indices);
@@ -2226,15 +2222,14 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                     }
                     5 => {
                         refuse(Unbuilt::Icb, RESERVE);
-                        return Ok(());
+                        return;
                     }
                     _ => {
                         refuse(Unbuilt::ResourceType, RESERVE);
-                        return Ok(());
+                        return;
                     }
                 };
                 grant(&self.rt, RESERVE, class, indices);
-                Ok(())
             }
         )
     }
@@ -2298,18 +2293,15 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
 
     /// [`buffer::of_desc`]'s: nil where Metal or rt refuses it, counted, the deallocator then
     /// dropped unrun.
-    fn new_buffer(
-        &self,
-        desc: BufferDesc<'_>,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
-        Ok(self.new_buffer_or_cause(desc)?.ok())
+    fn new_buffer(&self, desc: BufferDesc<'_>) -> Option<<RtPlatform as Platform>::Buffer> {
+        self.new_buffer_or_cause(desc).ok()
     }
 
     /// [`Self::new_buffer`]'s, with what a nil was for ([`buffer::of_desc`]).
     fn new_buffer_or_cause(
         &self,
         desc: BufferDesc<'_>,
-    ) -> RaiseResult<Result<<RtPlatform as Platform>::Buffer, NilCause>> {
+    ) -> Result<<RtPlatform as Platform>::Buffer, NilCause> {
         let mut recorded_call = crate::recorder::rec_call!("newBufferWithDescriptor:", self, desc);
         // The bytes a copy starts with; a no-copy buffer's arrive as writes, but those the create
         // copies into the device's own copy of a `Managed` one.
@@ -2330,27 +2322,26 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                 crate::recorder::contents(&mut recorded_call, bytes);
             }
         }
-        let recorded_answer = crate::recorder::run(
-            || -> RaiseResult<Result<<RtPlatform as Platform>::Buffer, NilCause>> {
-                Ok(buffer::of_desc(self, desc))
-            },
-        );
+        let recorded_answer =
+            crate::recorder::run(|| -> Result<<RtPlatform as Platform>::Buffer, NilCause> {
+                buffer::of_desc(self, desc)
+            });
         crate::recorder::rec_done!(recorded_call, recorded_answer);
         recorded_answer
     }
 
     /// [`heap::of_desc`]'s, of the descriptor's options as Metal's descriptor holds them: nil
     /// where Metal or rt refuses it, or a sparse heap ([`Unbuilt::Heap`]), counted.
-    fn new_heap(&self, desc: &HeapDesc) -> RaiseResult<HeapMade<RtPlatform>> {
+    fn new_heap(&self, desc: &HeapDesc) -> HeapMade<RtPlatform> {
         recorded!(
             ("newHeapWithDescriptor:", self, desc),
-            || -> RaiseResult<HeapMade<RtPlatform>> {
+            || -> HeapMade<RtPlatform> {
                 let held = descriptor_options(HEAP_DESCRIPTOR_OPTIONS, &desc.options);
                 let made = heap::of_desc(self, desc, held);
-                Ok(HeapMade {
+                HeapMade {
                     nil: made.as_ref().err().copied().unwrap_or_default(),
                     heap: made.ok(),
-                })
+                }
             }
         )
     }
@@ -2362,16 +2353,16 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         bytes: HostRange<'_>,
         desc: &HeapDesc,
         deallocator: Option<NoCopyDeallocator>,
-    ) -> RaiseResult<HeapMade<RtPlatform>> {
+    ) -> HeapMade<RtPlatform> {
         recorded!(
             ("m2v.newBlockWithLength:storageMode:", self, bytes, desc),
-            || -> RaiseResult<HeapMade<RtPlatform>> {
+            || -> HeapMade<RtPlatform> {
                 let held = descriptor_options(HEAP_DESCRIPTOR_OPTIONS, &desc.options);
                 let made = heap::over_host_memory(self, bytes, desc, held, deallocator);
-                Ok(HeapMade {
+                HeapMade {
                     nil: made.as_ref().err().copied().unwrap_or_default(),
                     heap: made.ok(),
-                })
+                }
             }
         )
     }
@@ -2381,11 +2372,11 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     fn new_sampler_state(
         &self,
         desc: &SamplerDesc,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::SamplerState>> {
+    ) -> Option<<RtPlatform as Platform>::SamplerState> {
         recorded!(
             ("newSamplerStateWithDescriptor:", self, desc),
-            || -> RaiseResult<Option<<RtPlatform as Platform>::SamplerState>> {
-                Ok(super::state::new_sampler_state(self, desc))
+            || -> Option<<RtPlatform as Platform>::SamplerState> {
+                super::state::new_sampler_state(self, desc)
             }
         )
     }
@@ -2395,11 +2386,11 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     fn new_depth_stencil_state(
         &self,
         desc: &DepthStencilDesc,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::DepthStencilState>> {
+    ) -> Option<<RtPlatform as Platform>::DepthStencilState> {
         recorded!(
             ("newDepthStencilStateWithDescriptor:", self, desc),
-            || -> RaiseResult<Option<<RtPlatform as Platform>::DepthStencilState>> {
-                Ok(super::state::new_depth_stencil_state(self, desc))
+            || -> Option<<RtPlatform as Platform>::DepthStencilState> {
+                super::state::new_depth_stencil_state(self, desc)
             }
         )
     }
@@ -2415,7 +2406,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         desc: &IcbDesc,
         max_count: u64,
         options: u64,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::Icb>> {
+    ) -> Option<<RtPlatform as Platform>::Icb> {
         recorded!(
             (
                 "newIndirectCommandBufferWithDescriptor:maxCommandCount:options:",
@@ -2424,9 +2415,9 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                 max_count,
                 options
             ),
-            || -> RaiseResult<Option<<RtPlatform as Platform>::Icb>> {
+            || -> Option<<RtPlatform as Platform>::Icb> {
                 let _ = options;
-                Ok(super::icb::make(self, desc, max_count))
+                super::icb::make(self, desc, max_count)
             }
         )
     }
@@ -3233,17 +3224,15 @@ mod tests {
             let before = counters.metrics().submissions;
             let queue = device.new_command_queue().expect("a command queue");
             let filled = device.new_buffer_of_length(4096, 0);
-            let filled = filled.expect("never a raise").expect("a Shared buffer");
+            let filled = filled.expect("a Shared buffer");
             for _ in 0..commits {
-                let buffer = (queue.command_buffer())
-                    .expect("never a raise")
-                    .expect("a command buffer");
+                let buffer = queue.command_buffer().expect("a command buffer");
                 let mut blit = buffer.rt().blit_command_encoder().expect("a blit encoder");
                 blit.fill_buffer(filled.rt(), 0..4096, 0x5a)
                     .expect("a fill");
                 blit.end_encoding();
                 assert_eq!(buffer.commit(), Ok(()));
-                assert_eq!(buffer.wait_until_completed(), Ok(()));
+                buffer.wait_until_completed();
             }
             assert_eq!(read(), own(), "device {turn}'s work: its count");
             let rose = counters.metrics().submissions - before;
@@ -3290,9 +3279,9 @@ mod tests {
             ..TextureDesc::default()
         };
         let made = device.new_texture(&platform.texture_descriptor(&desc));
-        let memoryless = made.expect("never a raise").expect("a memoryless texture");
+        let memoryless = made.expect("a memoryless texture");
         let out = device.new_buffer_of_length(64, 0);
-        let out = out.expect("never a raise").expect("a Shared buffer");
+        let out = out.expect("a Shared buffer");
         let layout = rt::BufferLayout {
             offset: 0,
             bytes_per_row: 16,
@@ -3310,7 +3299,7 @@ mod tests {
 
         // MTLResourceStorageModePrivate.
         let private = device.new_buffer_of_length(5000, 0x20);
-        let private = private.expect("never a raise").expect("a Private buffer");
+        let private = private.expect("a Private buffer");
         assert!(private.rt().contents().is_none());
         let bytes: Vec<u8> = (0..5000_u32).map(|at| at.to_le_bytes()[0]).collect();
         assert!(device.write_standalone_buffer(&private, &bytes));
@@ -3407,8 +3396,8 @@ mod tests {
         assert!(device.memory_heaps_total() >= device.own_memory_budget());
         assert!(device.linear_row_alignment() > 0);
         assert!(device.new_command_queue().is_some());
-        assert!(matches!(device.new_event(), Ok(Some(_))));
-        assert!(matches!(device.new_fence(), Ok(Some(_))));
+        assert!(device.new_event().is_some());
+        assert!(device.new_fence().is_some());
         let guests: Vec<u64> = (1..=16320).collect();
         // What a reservation can count: rt's refusals, by kind, and its unbuilt pieces'. Another
         // thread counts its own meanwhile (the gauges' look, `rt_platform::gauge_log`), as here.
@@ -3422,8 +3411,8 @@ mod tests {
         };
         let before = reserve_counts();
         crate::answer::count_kind("a-count-of-another-thread");
-        assert_eq!(device.reserve_resource_indices(0, &guests), Ok(()));
-        assert_eq!(device.reserve_resource_indices(0, &guests[..64]), Ok(()));
+        device.reserve_resource_indices(0, &guests);
+        device.reserve_resource_indices(0, &guests[..64]);
         assert_eq!(reserve_counts(), before);
         let sparse = HeapDesc {
             size: 0x4000,
@@ -3433,8 +3422,8 @@ mod tests {
             pin_block: None,
         };
         let made = device.new_heap(&sparse);
-        assert!(made.is_ok_and(|made| made.heap.is_none()));
-        assert!(device.new_library(&[]).is_ok_and(|made| made.is_err()));
+        assert!(made.heap.is_none());
+        assert!(device.new_library(&[]).is_err());
         let texture = platform.texture_descriptor(&TextureDesc {
             pixel_format: 80,
             width: 64,

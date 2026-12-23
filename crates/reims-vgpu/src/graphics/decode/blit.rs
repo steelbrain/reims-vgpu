@@ -34,12 +34,12 @@ pub(crate) fn decode_op<P: Platform>(
     payload: &[u8],
     objs: &GraphicsDecoder<P>,
     enc: &P::BlitEncoder,
-    ) -> RaiseResult<bool> {
+) -> RaiseResult<bool> {
     // Sends the op's command: its refusal is the platform's to count, the ops after it run, and
     // work dropped fails the command buffer ([`GraphicsDecoder::sent`]).
     macro_rules! send {
         ($command:expr) => {
-            objs.sent(enc.encode($command)?)
+            objs.sent(enc.encode($command))
         };
     }
     match tag {
@@ -181,14 +181,12 @@ pub(crate) fn decode_op<P: Platform>(
             let m: RgfxBlitOpCopyIndirectCommandBuffer = body(tag, payload)?;
             let source = objs.require_indirect_command_buffer(m.source_obj_id)?;
             let destination = objs.require_indirect_command_buffer(m.destination_obj_id)?;
-            let copied = enc.encode(
-                BlitCmd::CopyIndirectCommandBuffer {
-                    source,
-                    source_range: NsRange::new(m.source_range_location, m.source_range_length),
-                    destination,
-                    destination_index: m.destination_index,
-                },
-            )?;
+            let copied = enc.encode(BlitCmd::CopyIndirectCommandBuffer {
+                source,
+                source_range: NsRange::new(m.source_range_location, m.source_range_length),
+                destination,
+                destination_index: m.destination_index,
+            });
             objs.sent(copied);
             // The commands' dropped draws follow them where the platform copies them; a copy it
             // refuses leaves the destination's as they were.
@@ -232,12 +230,10 @@ pub(crate) fn decode_op<P: Platform>(
         RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER => {
             let m: RgfxBlitOpIcbRange = body(tag, payload)?;
             let icb = objs.require_indirect_command_buffer(m.icb_obj_id)?;
-            let reset = enc.encode(
-                BlitCmd::ResetCommandsInBuffer {
-                    buffer: icb,
-                    range: NsRange::new(m.range_location, m.range_length),
-                },
-            )?;
+            let reset = enc.encode(BlitCmd::ResetCommandsInBuffer {
+                buffer: icb,
+                range: NsRange::new(m.range_location, m.range_length),
+            });
             objs.sent(reset);
             // A reset the platform refuses resets no command, so its dropped ones stay dropped.
             if reset.recorded() {
@@ -420,14 +416,13 @@ mod tests {
         for id in [7, 8] {
             let icb = device
                 .new_indirect_command_buffer(&made_desc(1, 1), 16, 0)
-                .unwrap()
                 .unwrap();
             dec.insert(id, ObjHandle::Icb(icb)).unwrap();
         }
 
         let queue = device.new_command_queue().unwrap();
-        let cb = queue.command_buffer().unwrap().unwrap();
-        let enc = cb.blit_encoder().unwrap().unwrap();
+        let cb = queue.command_buffer().unwrap();
+        let enc = cb.blit_encoder().unwrap();
         (p, dec, enc)
     }
 
@@ -461,15 +456,7 @@ mod tests {
             destination_offset: 32,
             size: 4096,
         };
-        assert!(
-            decode_op(
-                RGFX_OP_BLIT_COPY_BUFFER_TO_BUFFER,
-                &body_of(&m),
-                &dec,
-                &enc,
-                )
-            .unwrap()
-        );
+        assert!(decode_op(RGFX_OP_BLIT_COPY_BUFFER_TO_BUFFER, &body_of(&m), &dec, &enc,).unwrap());
         let c = p.call_log().since(mark);
         assert_eq!(c.len(), 1);
         assert_eq!(
@@ -510,7 +497,7 @@ mod tests {
                 &body_of(&m),
                 &dec,
                 &enc,
-                )
+            )
             .unwrap()
         );
         let c = p.call_log().since(mark);
@@ -538,7 +525,7 @@ mod tests {
                 &body_of(&m),
                 &dec,
                 &enc,
-                )
+            )
             .unwrap()
         );
         let c = p.call_log().since(mark);
@@ -569,7 +556,7 @@ mod tests {
                 &body_of(&m),
                 &dec,
                 &enc,
-                )
+            )
             .unwrap()
         );
         let c = p.call_log().since(mark);
@@ -592,7 +579,7 @@ mod tests {
                 &body_of(&m),
                 &dec,
                 &enc,
-                )
+            )
             .unwrap()
         );
         let c = p.call_log().since(mark);
@@ -611,15 +598,7 @@ mod tests {
             destination_origin_x: 4,
             ..RgfxBlitOpCopyTextureRegion::default()
         };
-        assert!(
-            decode_op(
-                RGFX_OP_BLIT_COPY_TEXTURE_REGION,
-                &body_of(&m),
-                &dec,
-                &enc,
-                )
-            .unwrap()
-        );
+        assert!(decode_op(RGFX_OP_BLIT_COPY_TEXTURE_REGION, &body_of(&m), &dec, &enc,).unwrap());
         let c = p.call_log().since(mark);
         assert_eq!(c[0].args[0], texture_id(&dec, 4));
         assert_eq!(c[0].args[5], texture_id(&dec, 5));
@@ -636,15 +615,7 @@ mod tests {
             slice_count: 2,
             level_count: 3,
         };
-        assert!(
-            decode_op(
-                RGFX_OP_BLIT_COPY_TEXTURE_SLICES,
-                &body_of(&m),
-                &dec,
-                &enc,
-                )
-            .unwrap()
-        );
+        assert!(decode_op(RGFX_OP_BLIT_COPY_TEXTURE_SLICES, &body_of(&m), &dec, &enc,).unwrap());
         let c = p.call_log().since(mark);
         assert_eq!(c[0].args[6], Arg::U64(2));
         assert_eq!(c[0].args[7], Arg::U64(3));
@@ -664,7 +635,7 @@ mod tests {
                 &body_of(&m),
                 &dec,
                 &enc,
-                )
+            )
             .unwrap()
         );
         let c = p.call_log().since(mark);
@@ -682,15 +653,7 @@ mod tests {
             value: 0xab,
             reserved_19: [0; 7],
         };
-        assert!(
-            decode_op(
-                RGFX_OP_BLIT_FILL_BUFFER,
-                &body_of(&m),
-                &dec,
-                &enc,
-                )
-            .unwrap()
-        );
+        assert!(decode_op(RGFX_OP_BLIT_FILL_BUFFER, &body_of(&m), &dec, &enc,).unwrap());
         let c = p.call_log().since(mark);
         assert_eq!(c[0].sel, "fillBuffer:range:value:");
         assert_eq!(
@@ -705,15 +668,7 @@ mod tests {
         // generateMipmapsForTexture:
         let mark = p.call_log().mark();
         let m = RgfxBlitOpGenerateMipmaps { texture_obj_id: 4 };
-        assert!(
-            decode_op(
-                RGFX_OP_BLIT_GENERATE_MIPMAPS,
-                &body_of(&m),
-                &dec,
-                &enc,
-                )
-            .unwrap()
-        );
+        assert!(decode_op(RGFX_OP_BLIT_GENERATE_MIPMAPS, &body_of(&m), &dec, &enc,).unwrap());
         let c = p.call_log().since(mark);
         assert_eq!(c[0].sel, "generateMipmapsForTexture:");
         assert_eq!(c[0].args[0], texture_id(&dec, 4));
@@ -725,15 +680,7 @@ mod tests {
             slice: 1,
             level: 2,
         };
-        assert!(
-            decode_op(
-                RGFX_OP_BLIT_SYNCHRONIZE_TEXTURE,
-                &body_of(&m),
-                &dec,
-                &enc,
-                )
-            .unwrap()
-        );
+        assert!(decode_op(RGFX_OP_BLIT_SYNCHRONIZE_TEXTURE, &body_of(&m), &dec, &enc,).unwrap());
         let c = p.call_log().since(mark);
         assert_eq!(c[0].sel, "synchronizeTexture:slice:level:");
         assert_eq!(
@@ -810,13 +757,7 @@ mod tests {
                 reserved_0c: 0,
             };
             assert!(
-                decode_op(
-                    RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE,
-                    &body_of(&m),
-                    &dec,
-                    &enc,
-                    )
-                .unwrap()
+                decode_op(RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE, &body_of(&m), &dec, &enc,).unwrap()
             );
             let c = p.call_log().since(mark);
             assert_eq!(c[0].sel, "synchronizeResource:");
@@ -838,13 +779,7 @@ mod tests {
                 reserved_0c: 0,
             };
             assert!(
-                decode_op(
-                    RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE,
-                    &body_of(&m),
-                    &dec,
-                    &enc,
-                    )
-                .unwrap()
+                decode_op(RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE, &body_of(&m), &dec, &enc,).unwrap()
             );
             let c = p.call_log().since(mark);
             assert_eq!(c[0].args[0], Arg::Obj(None), "kind {resource_kind}");
@@ -856,15 +791,7 @@ mod tests {
             resource_kind: 99,
             reserved_0c: 0,
         };
-        assert!(
-            decode_op(
-                RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE,
-                &body_of(&m),
-                &dec,
-                &enc,
-                )
-            .is_err()
-        );
+        assert!(decode_op(RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE, &body_of(&m), &dec, &enc,).is_err());
     }
 
     /// An unknown blit tag is not handled (the walk then faults).
@@ -878,15 +805,7 @@ mod tests {
     #[test]
     fn a_short_body_faults() {
         let (_p, dec, enc) = setup();
-        assert!(
-            decode_op(
-                RGFX_OP_BLIT_COPY_BUFFER_TO_BUFFER,
-                &[0u8; 8],
-                &dec,
-                &enc,
-                )
-            .is_err()
-        );
+        assert!(decode_op(RGFX_OP_BLIT_COPY_BUFFER_TO_BUFFER, &[0u8; 8], &dec, &enc,).is_err());
     }
 
     /// A required reference the host does not hold raises; a nil-allowed reference of
@@ -903,28 +822,12 @@ mod tests {
             value: 0,
             reserved_19: [0; 7],
         };
-        assert!(
-            decode_op(
-                RGFX_OP_BLIT_FILL_BUFFER,
-                &body_of(&m),
-                &dec,
-                &enc,
-                )
-            .is_err()
-        );
+        assert!(decode_op(RGFX_OP_BLIT_FILL_BUFFER, &body_of(&m), &dec, &enc,).is_err());
 
         // A nil-allowed texture of 0 sends a nil mipmap target, no fault.
         let mark = p.call_log().mark();
         let m = RgfxBlitOpGenerateMipmaps { texture_obj_id: 0 };
-        assert!(
-            decode_op(
-                RGFX_OP_BLIT_GENERATE_MIPMAPS,
-                &body_of(&m),
-                &dec,
-                &enc,
-                )
-            .unwrap()
-        );
+        assert!(decode_op(RGFX_OP_BLIT_GENERATE_MIPMAPS, &body_of(&m), &dec, &enc,).unwrap());
         let c = p.call_log().since(mark);
         assert_eq!(c[0].args[0], Arg::Obj(None));
 
@@ -932,15 +835,7 @@ mod tests {
         let m = RgfxBlitOpGenerateMipmaps {
             texture_obj_id: 999,
         };
-        assert!(
-            decode_op(
-                RGFX_OP_BLIT_GENERATE_MIPMAPS,
-                &body_of(&m),
-                &dec,
-                &enc,
-                )
-            .is_err()
-        );
+        assert!(decode_op(RGFX_OP_BLIT_GENERATE_MIPMAPS, &body_of(&m), &dec, &enc,).is_err());
     }
 
     /// A header-tagged op steps the walk by `len`, so the body offset this module

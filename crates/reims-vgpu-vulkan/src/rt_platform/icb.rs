@@ -109,7 +109,6 @@ use crate::core::platform::icb::{IcbRenderCmd, IndirectCommandBuffer, IndirectRe
 use crate::core::platform::made_again::take_place;
 use crate::core::platform::types::NsRange;
 use crate::core::platform::values::IcbDesc;
-use crate::core::raise::RaiseResult;
 use crate::recorder::recorded;
 
 use super::blit::{NIL, Stop, report};
@@ -327,20 +326,20 @@ impl IndirectCommandBuffer<RtPlatform> for RtObj<RtIcb> {
     fn compute_command(
         &self,
         _command_index: u64,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::IndirectComputeCommand<'_>>> {
+    ) -> Option<<RtPlatform as Platform>::IndirectComputeCommand<'_>> {
         let stopped = Stop::Metal("a compute command of a buffer of draws");
         report("indirectComputeCommandAtIndex:", stopped);
-        Ok(None)
+        None
     }
 
     /// rt's command; nil, counted, for an index past the buffer's commands.
     fn render_command(
         &self,
         command_index: u64,
-    ) -> RaiseResult<Option<<RtPlatform as Platform>::IndirectRenderCommand<'_>>> {
+    ) -> Option<<RtPlatform as Platform>::IndirectRenderCommand<'_>> {
         let taken = commands(NsRange::new(command_index, 1))
             .and_then(|at| Ok(self.rt.indirect_render_command(at.start)?));
-        Ok(match taken {
+        match taken {
             Ok(rt) => Some(RtIndirectRenderCommand {
                 rt,
                 icb: self,
@@ -350,18 +349,17 @@ impl IndirectCommandBuffer<RtPlatform> for RtObj<RtIcb> {
                 report("indirectRenderCommandAtIndex:", stopped);
                 None
             }
-        })
+        }
     }
 
     /// rt's; a range past the buffer's commands resets nothing, counted.
-    fn reset_with_range(&self, location: u64, length: u64) -> RaiseResult<()> {
+    fn reset_with_range(&self, location: u64, length: u64) {
         let range = NsRange::new(location, length);
-        recorded!(("resetWithRange:", self, range), || -> RaiseResult<()> {
+        recorded!(("resetWithRange:", self, range), || {
             let reset = commands(range).and_then(|range| Ok(self.rt.reset(range)?));
             if let Err(stopped) = reset {
                 report("resetWithRange:", stopped);
             }
-            Ok(())
         })
     }
 
@@ -555,7 +553,7 @@ fn factors(
 impl IndirectRenderCommand<RtPlatform> for RtIndirectRenderCommand<'_> {
     /// rt's encode of the field `cmd` sets; what is refused of it is counted, and the module's
     /// docs say what the command holds then.
-    fn encode(&self, cmd: IcbRenderCmd<'_, RtPlatform>) -> RaiseResult<()> {
+    fn encode(&self, cmd: IcbRenderCmd<'_, RtPlatform>) {
         recorded!(
             (
                 "indirectRenderCommandAtIndex:",
@@ -563,10 +561,10 @@ impl IndirectRenderCommand<RtPlatform> for RtIndirectRenderCommand<'_> {
                 self.index,
                 crate::recorder::IcbCommands(std::slice::from_ref(&cmd))
             ),
-            || -> RaiseResult<()> {
+            || {
                 let (sel, draws) = (cmd.selector(), draws(&cmd));
                 let Err(stopped) = encode(&self.rt, cmd) else {
-                    return Ok(());
+                    return;
                 };
                 report(sel, stopped);
                 // A refused draw leaves none of the command's earlier ones: a draw of no vertices,
@@ -575,7 +573,6 @@ impl IndirectRenderCommand<RtPlatform> for RtIndirectRenderCommand<'_> {
                 if draws && let Err(error) = nothing() {
                     report(sel, Stop::Rt(error));
                 }
-                Ok(())
             }
         )
     }

@@ -1,5 +1,5 @@
 //! In-process capture of deaths and hangs: `DeathSlot`, `catch_death`, `expect_death`,
-//! `expect_hang`, and a test's own raises and deaths ([`raise`], [`foreign`], [`die`]). Only under
+//! `expect_hang`, and a test's own raises and deaths ([`raise`], [`die`]). Only under
 //! `cfg(any(test, feature = "testkit"))`.
 //!
 //! Under capture, `raise::death::fatal` records its site in the thread's current [`DeathSlot`]

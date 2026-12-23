@@ -85,7 +85,6 @@ use crate::core::platform::compute::{ComputeCmd, ComputeEncoder};
 use crate::core::platform::stage::{Refused, StageFills, held};
 use crate::core::platform::types::{MtlSize, NsRange};
 use crate::core::platform::{Encoded, Handle, ObjId, Platform};
-use crate::core::raise::RaiseResult;
 use crate::core::sync::Mutex;
 use crate::recorder::recorded;
 
@@ -587,27 +586,18 @@ impl RtObj<RtComputeEncoder> {
 impl ComputeEncoder<RtPlatform> for RtObj<RtComputeEncoder> {
     /// rt's command ([`Self::send`]), answering whether rt recorded it: refused where it stopped,
     /// at Metal's refusal, an unbuilt piece or rt's own, each counted ([`report`]).
-    fn encode(&self, cmd: ComputeCmd<'_, RtPlatform>) -> RaiseResult<Encoded> {
-        recorded!(
-            crate::recorder::rec_call!(@cmd self, cmd),
-            || -> RaiseResult<Encoded> {
-                Ok(self.send(cmd))
-            }
-        )
+    fn encode(&self, cmd: ComputeCmd<'_, RtPlatform>) -> Encoded {
+        recorded!(crate::recorder::rec_call!(@cmd self, cmd), || -> Encoded {
+            self.send(cmd)
+        })
     }
 
     /// rt's `updateFence:` ([`Self::send`]), answering whether rt recorded it.
-    fn update_fence(
-        &self,
-        fence: &<RtPlatform as Platform>::Fence,
-    ) -> RaiseResult<Encoded> {
+    fn update_fence(&self, fence: &<RtPlatform as Platform>::Fence) -> Encoded {
         let cmd = ComputeCmd::UpdateFence { fence };
-        recorded!(
-            crate::recorder::rec_call!(@cmd self, cmd),
-            || -> RaiseResult<Encoded> {
-                Ok(self.send(cmd))
-            }
-        )
+        recorded!(crate::recorder::rec_call!(@cmd self, cmd), || -> Encoded {
+            self.send(cmd)
+        })
     }
 }
 
@@ -686,22 +676,19 @@ mod tests {
         pass: Option<&ComputePassDesc>,
         cmds: Vec<ComputeCmd<'_, RtPlatform>>,
     ) -> CommandBufferStatus {
-        let made = queue.command_buffer().expect("never a raise");
+        let made = queue.command_buffer();
         let made = made.expect("a command buffer");
         let encoder = match pass {
             Some(pass) => made.compute_encoder_for_pass(pass),
             None => made.compute_encoder(),
         };
-        let encoder = encoder.expect("never a raise").expect("a compute encoder");
+        let encoder = encoder.expect("a compute encoder");
         for cmd in cmds {
-            assert_eq!(encoder.encode(cmd).map(Encoded::go_on), Ok(()));
+            encoder.encode(cmd).go_on();
         }
-        assert_eq!(
-            encoder.encode(ComputeCmd::EndEncoding),
-            Ok(Encoded::RECORDED)
-        );
+        assert_eq!(encoder.encode(ComputeCmd::EndEncoding), Encoded::RECORDED);
         assert_eq!(made.commit(), Ok(()));
-        assert_eq!(made.wait_until_completed(), Ok(()));
+        made.wait_until_completed();
         made.status()
     }
 
@@ -739,7 +726,7 @@ mod tests {
         let metal = RtRefusal::Refused.code();
         let buffer = |length: u64| {
             let made = device.new_buffer_of_length(length, 0);
-            made.expect("never a raise").expect("a buffer")
+            made.expect("a buffer")
         };
         let holding = |values: &[u32]| {
             let made = buffer(4 * values.len().to_u64());
@@ -751,9 +738,9 @@ mod tests {
             made
         };
         let state = |bytes: &[u8], name: &str| -> RtObj<RtComputePipeline> {
-            let library = device.new_library(bytes).expect("never a raise");
+            let library = device.new_library(bytes);
             let library = library.expect("a metallib").expect("a library");
-            let function = library.new_function(name).expect("never a raise");
+            let function = library.new_function(name);
             let function = function.expect("a function of the table");
             let made = device.new_compute_pipeline_state_for_function(Some(&function));
             made.expect("a compute state").expect("a compute state")
@@ -768,7 +755,7 @@ mod tests {
             pinned_gpu_address: None,
             pin_block: None,
         });
-        let heap = heap.expect("never a raise").heap.expect("a heap");
+        let heap = heap.heap.expect("a heap");
         let (input, once, twice) = (holding(&[7, 8, 9, 10]), buffer(16), buffer(16));
         let status = run(
             &queue,
@@ -832,16 +819,14 @@ mod tests {
         assert_eq!(words(&reversed, 4), [9, 6, 3, 0]);
 
         // A texture written, then sampled left of its edge through a clamping sampler state.
-        let made = device.new_texture(
-            &platform.texture_descriptor(&TextureDesc {
-                width: 4,
-                usage: 3,
-                ..TextureDesc::default()
-            }),
-        );
-        let texture = made.expect("never a raise").expect("a texture");
+        let made = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            usage: 3,
+            ..TextureDesc::default()
+        }));
+        let texture = made.expect("a texture");
         let sampler = device.new_sampler_state(&SamplerDesc::default());
-        let sampler = sampler.expect("never a raise").expect("a sampler state");
+        let sampler = sampler.expect("a sampler state");
         let sampled = buffer(16);
         let status = run(
             &queue,
@@ -885,22 +870,19 @@ mod tests {
         let held = device.numbering().held();
         let numbered = state(NUMBERED, "numbered_sample");
         assert_eq!(device.numbering().held(), held + 1);
-        let made = queue.command_buffer().expect("never a raise");
+        let made = queue.command_buffer();
         let made = made.expect("a command buffer");
-        let encoder = made.compute_encoder().expect("never a raise");
+        let encoder = made.compute_encoder();
         let encoder = encoder.expect("a compute encoder");
         let set = ComputeCmd::SetComputePipelineState {
             state: Some(&numbered),
         };
-        assert_eq!(encoder.encode(set), Ok(Encoded::RECORDED));
-        assert_eq!(
-            encoder.encode(ComputeCmd::EndEncoding),
-            Ok(Encoded::RECORDED)
-        );
+        assert_eq!(encoder.encode(set), Encoded::RECORDED);
+        assert_eq!(encoder.encode(ComputeCmd::EndEncoding), Encoded::RECORDED);
         drop(numbered);
         assert_eq!(device.numbering().held(), held + 1);
         assert_eq!(made.commit(), Ok(()));
-        assert_eq!(made.wait_until_completed(), Ok(()));
+        made.wait_until_completed();
         for _ in 0..1000 {
             if device.numbering().held() == held {
                 break;
@@ -915,9 +897,9 @@ mod tests {
         let gap = (RtRefusal::Gap.code(), counted(RtRefusal::Gap.code()));
         let indirect_region = "StageIn-IndirectRegion";
         let indirect_region_before = gaps_named(indirect_region);
-        let made = queue.command_buffer().expect("never a raise");
+        let made = queue.command_buffer();
         let made = made.expect("a command buffer");
-        let encoder = made.compute_encoder().expect("never a raise");
+        let encoder = made.compute_encoder();
         let encoder = encoder.expect("a compute encoder");
         let cmds = [
             ComputeCmd::SetStageInRegionIndirect {
@@ -969,9 +951,7 @@ mod tests {
                 },
             },
         ];
-        let answers: Vec<Encoded> = (cmds.into_iter())
-            .map(|cmd| encoder.encode(cmd).expect("never a raise"))
-            .collect();
+        let answers: Vec<Encoded> = (cmds.into_iter()).map(|cmd| encoder.encode(cmd)).collect();
         // Each command answers whether rt recorded it: refused where it stopped, each stop
         // counted below (the indirect stage-in region, six of Metal's refusals and rt's own),
         // recorded otherwise.
@@ -985,17 +965,14 @@ mod tests {
         // Only the gap leaves out work Metal runs: not Metal's refusals, nor the offset set on an
         // empty slot.
         assert_eq!(answers.iter().filter(|a| a.dropped()).count(), 1);
-        assert_eq!(
-            encoder.encode(ComputeCmd::EndEncoding),
-            Ok(Encoded::RECORDED)
-        );
+        assert_eq!(encoder.encode(ComputeCmd::EndEncoding), Encoded::RECORDED);
         let after = ComputeCmd::SetBufferOffset {
             offset: 0,
             index: 0,
         };
-        assert_eq!(encoder.encode(after), Ok(Encoded::REFUSED));
+        assert_eq!(encoder.encode(after), Encoded::REFUSED);
         assert_eq!(made.commit(), Ok(()));
-        assert_eq!(made.wait_until_completed(), Ok(()));
+        made.wait_until_completed();
         assert_eq!(made.status(), done);
         // The indirect stage-in region is rt's gap, by its kind.
         assert_eq!(counted(gap.0), gap.1 + 1);
@@ -1013,12 +990,12 @@ mod tests {
             usage: 1,
         };
         assert_eq!(run(&queue, Some(&concurrent), vec![nil]), done);
-        let made = queue.command_buffer().expect("never a raise");
+        let made = queue.command_buffer();
         let made = made.expect("a command buffer");
         let unknown = ComputePassDesc {
             dispatch_type: Some(7),
         };
-        assert!(matches!(made.compute_encoder_for_pass(&unknown), Ok(None)));
+        assert!(made.compute_encoder_for_pass(&unknown).is_none());
         assert_eq!(counted(metal), before + 2);
         drop(made);
     }
@@ -1036,7 +1013,7 @@ mod tests {
         let holding = |values: &[u32]| {
             let length = 4 * values.len().to_u64();
             let made = device.new_buffer_of_length(length, 0);
-            let made = made.expect("never a raise").expect("a buffer");
+            let made = made.expect("a buffer");
             // SAFETY: the Shared buffer's contents are mapped, `values` long.
             unsafe {
                 let at = made.contents().as_ptr::<u32>();
@@ -1044,10 +1021,10 @@ mod tests {
             }
             made
         };
-        let library = device.new_library(ADD).expect("never a raise");
+        let library = device.new_library(ADD);
         let library = library.expect("a metallib").expect("a library");
         let kernel = library.new_function("add_one");
-        let kernel = kernel.expect("never a raise").expect("the kernel");
+        let kernel = kernel.expect("the kernel");
         let made = device.new_compute_pipeline_state_for_function(Some(&kernel));
         let add = made.expect("a compute state").expect("a compute state");
         let counts = || {
@@ -1109,7 +1086,7 @@ mod tests {
         let holding = |values: &[u32]| {
             let length = 4 * values.len().to_u64();
             let made = device.new_buffer_of_length(length, 0);
-            let made = made.expect("never a raise").expect("a buffer");
+            let made = made.expect("a buffer");
             // SAFETY: the Shared buffer's contents are mapped, `values` long.
             unsafe {
                 let at = made.contents().as_ptr::<u32>();
@@ -1117,10 +1094,10 @@ mod tests {
             }
             made
         };
-        let library = device.new_library(IMAGEBLOCK).expect("never a raise");
+        let library = device.new_library(IMAGEBLOCK);
         let library = library.expect("a metallib").expect("a library");
         let kernel = library.new_function("mutdec_imageblock");
-        let kernel = kernel.expect("never a raise").expect("the kernel");
+        let kernel = kernel.expect("the kernel");
         let made = device.new_compute_pipeline_state_for_function(Some(&kernel));
         let state = made.expect("a compute state").expect("a compute state");
         // Each dispatch's extent, in a buffer of its own that no dispatch wrote before.
@@ -1206,7 +1183,7 @@ mod tests {
         let holding = |values: &[u32]| {
             let length = 4 * values.len().to_u64();
             let made = device.new_buffer_of_length(length, 0);
-            let made = made.expect("never a raise").expect("a buffer");
+            let made = made.expect("a buffer");
             // SAFETY: the Shared buffer's contents are mapped, `values` long.
             unsafe {
                 let at = made.contents().as_ptr::<u32>();
@@ -1214,10 +1191,10 @@ mod tests {
             }
             made
         };
-        let library = device.new_library(STAGEIN).expect("never a raise");
+        let library = device.new_library(STAGEIN);
         let library = library.expect("a metallib").expect("a library");
         let kernel = library.new_function("stage_in_k");
-        let kernel = kernel.expect("never a raise").expect("the kernel");
+        let kernel = kernel.expect("the kernel");
         // Attribute 0, a `UInt` at offset 0 of buffer 1, whose one layout is `layout`.
         let stage_input = |layout: BufferLayoutDesc| StageInputDesc {
             layouts: vec![layout],
@@ -1390,11 +1367,11 @@ mod tests {
         let metal = RtRefusal::Refused.code();
         let buffer = || {
             let made = device.new_buffer_of_length(16, 0);
-            made.expect("never a raise").expect("a buffer")
+            made.expect("a buffer")
         };
-        let library = device.new_library(ADD).expect("never a raise");
+        let library = device.new_library(ADD);
         let library = library.expect("a metallib").expect("a library");
-        let function = library.new_function("add_one").expect("never a raise");
+        let function = library.new_function("add_one");
         let function = function.expect("a function of the table");
         let add = device.new_compute_pipeline_state_for_function(Some(&function));
         let add = add.expect("a compute state").expect("a compute state");
@@ -1445,11 +1422,11 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         let buffer = || {
             let made = device.new_buffer_of_length(16, 0);
-            made.expect("never a raise").expect("a buffer")
+            made.expect("a buffer")
         };
-        let library = device.new_library(ADD).expect("never a raise");
+        let library = device.new_library(ADD);
         let library = library.expect("a metallib").expect("a library");
-        let function = library.new_function("add_one").expect("never a raise");
+        let function = library.new_function("add_one");
         let function = function.expect("a function of the table");
         let add = device.new_compute_pipeline_state_for_function(Some(&function));
         let add = add.expect("a compute state").expect("a compute state");
@@ -1461,10 +1438,10 @@ mod tests {
             pinned_gpu_address: None,
             pin_block: None,
         });
-        let heap = heap.expect("never a raise").heap.expect("a placement heap");
+        let heap = heap.heap.expect("a placement heap");
         let placed = |offset, length| {
             let made = heap.new_buffer_of_length(length, 0, offset);
-            made.expect("never a raise").expect("a buffer in the heap")
+            made.expect("a buffer in the heap")
         };
         let input = buffer();
         let barriers = || {
