@@ -82,15 +82,16 @@ impl Drop for Env {
     }
 }
 
-/// A new, empty directory for a test's Unix sockets, `reims-ctl-<tag>-<pid>`, where a socket's
+/// A new, empty directory for a test's Unix sockets, `reims-qmp-<tag>-<pid>`, where a socket's
 /// path fits in `sun_path`: in `/tmp` on Linux and macOS, whose `$TMPDIR` can be too long for one,
 /// as a CI job's can, and in the temporary directory on Windows, as `paths::short_runtime_dir`
-/// is. It is removed when it drops.
+/// is. It is never an [`Env`]'s directory, which a test may give the same tag. It is removed when
+/// it drops.
 pub struct SocketDir(pub PathBuf);
 
 impl SocketDir {
     pub fn new(tag: &str) -> SocketDir {
-        let name = format!("reims-ctl-{tag}-{}", std::process::id());
+        let name = format!("reims-qmp-{tag}-{}", std::process::id());
         #[cfg(unix)]
         let d = Path::new("/tmp").join(name);
         #[cfg(windows)]
