@@ -1852,6 +1852,9 @@ impl App {
         } else {
             String::new()
         };
+        if let Some(slower) = update::slower_start(self.host) {
+            note.push_str(&format!("\n\n{slower}"));
+        }
         note.push_str(&self.restart_stops_work());
         match source.follows() {
             Ok(Some(kind)) => {

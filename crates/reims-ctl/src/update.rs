@@ -21,6 +21,7 @@
 //! [`crate::install::packaged`]) with no program that follows the releases updates nothing: the
 //! system's updates replace it, and `update` names the command that runs them.
 
+use crate::host::{Host, Os};
 use crate::install::Install;
 use crate::install::Packaged;
 use crate::paths;
@@ -193,7 +194,7 @@ pub fn update(channel: Option<Channel>, go_on: impl FnOnce(&str) -> bool) -> Res
     let kind = channel.map(Channel::releases);
     let source = Source::here()?;
     source.keep_suspended(go_on)?;
-    match source {
+    let done = match source {
         Source::Checkout => from_checkout(channel),
         Source::Archive(tree) => {
             let host = archive::Host {
@@ -207,7 +208,22 @@ pub fn update(channel: Option<Channel>, go_on: impl FnOnce(&str) -> bool) -> Res
             system::update(&p, &program, &exe, &Site::new(), kind)
         }
         Source::Package(p) => bail!("{}", p.note()),
+    }?;
+    if let Some(slower) = slower_start(Host::current()).filter(|_| done == Outcome::Updated) {
+        println!("{slower}");
     }
+    Ok(done)
+}
+
+/// What the user of `host` is told of the VMs' next starts after an update. On a Mac a new build's
+/// shaders can differ, and its graphics driver then compiles them again: 69 to 297 s of compiling
+/// at the boot after such an update, against 0.3 to 28 s at another (measured on an arm64 macOS
+/// guest).
+pub fn slower_start(host: Host) -> Option<&'static str> {
+    (host.os == Os::Mac).then_some(
+        "The next start of each VM may be slower once, while this Mac compiles its graphics \
+         shaders again.",
+    )
 }
 
 /// Updates from the checkout, first switching it to `channel`'s branch where one is given. Where
@@ -870,6 +886,20 @@ mod tests {
             e.to_string().contains("stable (master) and development"),
             "{e}"
         );
+    }
+
+    /// An update tells of a slower next start on a Mac alone.
+    #[test]
+    fn an_update_tells_of_a_slower_start_on_a_mac_alone() {
+        let on = |os| {
+            let arch = crate::host::Arch::Aarch64;
+            slower_start(Host { os, arch })
+        };
+        let said = on(Os::Mac).unwrap();
+        assert!(said.contains("next start of each VM may be slower once"));
+        for os in [Os::Linux, Os::Windows, Os::Other] {
+            assert_eq!(on(os), None);
+        }
     }
 
     /// Where nothing is built, development is the nightly releases, and stable the weekly.
