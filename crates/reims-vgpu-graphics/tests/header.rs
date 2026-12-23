@@ -621,7 +621,8 @@ RGFX_ICB_OP_COMPUTE_RESET_RANGE 0x2c
 ";
 
 /// The messages and ops gone from the header, at the numbers no other is given: a guest built with
-/// one still sends it, or waits for it, by its number.
+/// one still sends it, or waits for it, by its number. A row never leaves this list, and a join of
+/// two branches keeps both sides' rows: nothing can tell a number dropped here from one never given.
 const RETIRED: &str = "\
 RGFX_CMD_HEAP_OVER_PAGES 0x22a
 RGFX_CMD_BUFFER_MANAGED_AT_OFFSET 0x22b
