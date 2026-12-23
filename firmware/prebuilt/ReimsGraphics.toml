@@ -1,12 +1,13 @@
 # prebuilt/ReimsGraphics.rom, the option ROM reims-ctl carries for reims-vgpu's own device,
-# and the sha256 of each file it was built from: make -C firmware prebuilt writes both on a
-# Mac, and make -C firmware prebuilt-check checks them against the tree. Built with:
+# and the sha256 of each file it was built from (of the wire header, that of the definitions
+# the others use): make -C firmware prebuilt writes both on a Mac, and make -C firmware
+# prebuilt-check checks them against the tree. Built with:
 #   Apple clang version 21.0.0 (clang-2100.5.3.3)
 #   Homebrew LLD 23.1.5 (compatible with GNU linkers)
 rom = "37b898ec97f3749d6f9f9051eed21e265e101501d175e9b04a38f455b54af40a"
 
 [sources]
-"crates/reims-vgpu-graphics/include/reims_graphics_wire.h" = "9ae8ed4b3f0a3c9764147123e96237639ea897b0c87f7ee13cf54aa47807dc6e"
+"crates/reims-vgpu-graphics/include/reims_graphics_wire.h" = "6432630c7b171be40300814d484967f9c08a0d1f4c8615cbb2f96471cc2bf6bb"
 "firmware/Makefile" = "d85b14a3b40cc59b7c07a9e3a3a273c257e81c5674963c70c3c45eb386e653d0"
 "firmware/src/OptionRom.S" = "b910fe61a880580996a81134fba75900d3a9f48ca266e76fe2d6b8eb5a011eb9"
 "firmware/src/ReimsGraphics.c" = "b4a5f4ae125d39f3def388213e5eab24087c1c48fa5eb263939d53e4339324ea"

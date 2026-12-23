@@ -699,7 +699,10 @@ around the image. The bytes are the compiler's: Xcode's clang and a Linux host's
 ones from the same sources. So `make -C firmware prebuilt` rewrites the committed ROM on a Mac with
 its record, `prebuilt/ReimsGraphics.toml` (the sha256 of each file it was built from and the
 compilers), and `make -C firmware prebuilt-check`, which `cargo xtask check` and reims-ctl's tests
-run, fails where a file the record names has changed.
+run, fails where a file the record names has changed. Of the wire header the record takes only the
+definitions whose names the ROM's sources hold, and those that these use, so a new op of the wire
+needs no new ROM. `prebuilt.sh` finds them in the sources, both as it writes the record and as it
+checks it.
 
 **Its conventions.** The C follows EDK2's style and the UEFI specification's names (`EFI_STATUS`,
 `gBS`, `IN` and `OUT`), not the Rust conventions of section 17. `Uefi.h` declares only what the

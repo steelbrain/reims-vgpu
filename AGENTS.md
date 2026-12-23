@@ -174,7 +174,9 @@ The table's notes:
    rewritten with its sources.
 8. A change not meant to alter what the guest's firmware sees keeps the
    ROM's bytes. The ROM is built from its sources, the Makefile and
-   `crates/reims-vgpu-graphics/include/reims_graphics_wire.h`.
+   `crates/reims-vgpu-graphics/include/reims_graphics_wire.h`, of which only
+   the definitions the sources use count: `make -C firmware prebuilt-check`
+   says whether a change reaches them.
 
 `cargo xtask check` builds and runs neither QEMU nor the option ROM, and
 boots no guest. When a rule here seems to ask for a check the change cannot

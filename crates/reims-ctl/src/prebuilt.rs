@@ -1018,4 +1018,85 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+
+    /// The ROM's record takes of the wire header what the ROM uses alone: a new op, a changed one
+    /// or another comment needs no new ROM, while a value, a struct or a name the ROM's sources
+    /// use fails the check once it changes.
+    #[test]
+    fn the_roms_record_takes_what_the_rom_uses_of_the_wire_header() {
+        const WIRE: &str = "crates/reims-vgpu-graphics/include/reims_graphics_wire.h";
+        let env = crate::testenv::Env::new("rom-record");
+        let dir = std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
+        let tree = Path::new(&dir).join("../..");
+        let copy = |file: &str| {
+            let to = env.root.join(file);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(tree.join(file), to).unwrap();
+        };
+        copy(WIRE);
+        copy("firmware/prebuilt.sh");
+        copy("firmware/prebuilt/ReimsGraphics.rom");
+        copy("firmware/prebuilt/ReimsGraphics.toml");
+        copy("firmware/Makefile");
+        for source in std::fs::read_dir(tree.join("firmware/src")).unwrap() {
+            let name = source.unwrap().file_name().into_string().unwrap();
+            copy(&format!("firmware/src/{name}"));
+        }
+        let header = std::fs::read_to_string(tree.join(WIRE)).unwrap();
+        let line = |start: &str| {
+            let mut found = header.lines().filter(|l| l.starts_with(start));
+            let line = found.next().unwrap_or_else(|| panic!("no {start}"));
+            assert_eq!(found.next(), None, "{start}");
+            line.to_owned()
+        };
+        // What the check says of the tree with `from`, which is there once, made `to`.
+        let check = |from: &str, to: &str| {
+            assert_eq!(header.matches(from).count(), 1, "{from}");
+            std::fs::write(env.root.join(WIRE), header.replacen(from, to, 1)).unwrap();
+            let out = std::process::Command::new("sh")
+                .arg(env.root.join("firmware/prebuilt.sh"))
+                .arg("--check")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert_eq!(out.status.success(), said.is_empty(), "{said}");
+            said
+        };
+        let include = "#include <stdint.h>\n";
+        let other = line("#define RGFX_ICB_OP_DRAW ");
+        let other_struct = "} RgfxIcbDraw;";
+        for (from, to) in [
+            (include, include.to_owned()),
+            (
+                include,
+                format!("{include}// RGFX_VERSION /* told */ of\n/* here\n#define A 1 */\n"),
+            ),
+            (include, format!("{include}#define RGFX_A_NEW_OP 9\n")),
+            (
+                include,
+                format!("{include}typedef struct {{\n  uint32_t a;\n}} RgfxNew;\n"),
+            ),
+            (other.as_str(), format!("{other}0")),
+            (other_struct, format!("  uint64_t more;\n{other_struct}")),
+        ] {
+            assert_eq!(check(from, &to), "", "{to}");
+        }
+        let version = line("#define RGFX_VERSION ");
+        let message = "} RgfxMsgHeader;";
+        for (from, to) in [
+            (version.as_str(), format!("{version}0")),
+            (version.as_str(), String::new()),
+            (message, format!("  uint64_t more;\n{message}")),
+            // A name the ROM's sources have for something else, and what is no definition.
+            (include, format!("{include}#define EFI_SUCCESS 1\n")),
+            (include, format!("{include}#pragma pack(1)\n")),
+        ] {
+            let said = check(from, &to);
+            assert!(
+                said.contains(&format!("what the ROM uses of {WIRE} changed")),
+                "{to}: {said}"
+            );
+        }
+    }
 }
