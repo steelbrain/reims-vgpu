@@ -103,7 +103,11 @@ fn the_rule_is_the_services() {
             })
             .collect();
         assert!(recorded == "-" || named(recorded).is_some(), "{case}");
-        assert_eq!(chosen(&there, named(recorded)), taken.parse().ok(), "{case}");
+        assert_eq!(
+            chosen(&there, named(recorded)),
+            taken.parse().ok(),
+            "{case}"
+        );
         read += 1;
     }
     assert!(read >= 10, "{read}");
