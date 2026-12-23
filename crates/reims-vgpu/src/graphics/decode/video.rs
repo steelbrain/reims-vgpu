@@ -1660,11 +1660,12 @@ impl<P: Platform> GraphicsDecoder<P> {
             (view.memory()?, u64::try_from(view.base().addr()).ok()?)
         } else {
             let bytes = entry.bytes.filter(|b| b.ram.is_none())?;
+            // The region asked under the lives' lock: a close that takes the block out of it
+            // finds the life made here, or this finds no block.
+            let mut lives = self.shared.block_lives.lock();
             let (block, size) = self.region.block_of(bytes.at, bytes.length)?;
-            let identity = (self.shared.block_lives.lock())
-                .entry(block)
-                .or_default()
-                .identity();
+            let identity = lives.entry(block).or_default().identity();
+            drop(lives);
             let page = self.platform.vm().page_size();
             let memory = RegionMemory::new(&self.region, block, size, page, identity)?;
             let first = memory.first;
@@ -2001,6 +2002,33 @@ mod tests {
             old.key(),
             "a block granted after the reset is a new mapping"
         );
+        assert_eq!(after.memory.length(), (4 * page).to_usize());
+    }
+
+    /// The close of the last context that held a block ends its life, as no `BLOCK_RELEASE` of it
+    /// comes: a block granted there after it is a new mapping. The close of another context, or of
+    /// one of a shared block's holders, ends no life
+    #[test]
+    fn the_close_of_a_block_s_last_holder_ends_its_life() {
+        let mut r = rig(8);
+        let page = r.page;
+        let before = block_pages(&mut r, 10, 2 * page);
+        let old = before.memory.identity();
+        for holder in [0, 2] {
+            r.dec.region.share(holder, BLOCK, 2 * page);
+        }
+        // As the device's close does, ahead of the decoder's.
+        for context in [1, 2] {
+            r.dec.region.revoke_context(context);
+            r.dec.drop_context(&r.device, context);
+            assert!(old.is_live(), "after the close of context {context}");
+        }
+        r.dec.region.revoke_context(0);
+        r.dec.drop_context(&r.device, 0);
+        assert!(!old.is_live(), "the last holder's close ends the block's life");
+
+        let after = block_pages(&mut r, 11, 4 * page);
+        assert_ne!(after.memory.identity().key(), old.key());
         assert_eq!(after.memory.length(), (4 * page).to_usize());
     }
 }

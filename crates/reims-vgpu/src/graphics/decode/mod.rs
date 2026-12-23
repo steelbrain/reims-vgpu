@@ -1226,7 +1226,9 @@ pub(crate) struct Shared<P: Platform> {
     views_age: OnceLock<surface_pages::age::AgeStop>,
     /// The life of each block of the region a video decode's output lay in, by its offset, as the
     /// host's video devices take its memory: made at the first such decode and ended at the
-    /// block's `BLOCK_RELEASE` or the device's reset ([`video`], [`GraphicsDecoder::reset`]).
+    /// block's `BLOCK_RELEASE`, at the close of the last context that held it
+    /// ([`GraphicsDecoder::close_tables`]) or at the device's reset ([`video`],
+    /// [`GraphicsDecoder::reset`]). Its lock is taken before the region's.
     block_lives: Mutex<HashMap<u64, MemoryLife>>,
     /// When what the surface views did was last logged, or the decoder made, in the platform
     /// clock's nanoseconds ([`views_log_due`]).
@@ -5060,8 +5062,10 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// id lies in its range, `context << RGFX_CONTEXT_OBJ_ID_SHIFT` and up, below the next
     /// context's (its process closed the device or died), its chunks of the texture resource ids,
     /// its surfaces' names, its libraries and its pages blocks' views: its events set past every
-    /// value first ([`Self::release_events`]), and its queues ended. How many objects it held,
-    /// and what it took out, for the caller to let go of ([`Closed`]).
+    /// value first ([`Self::release_events`]), and its queues ended; and ends the life of each
+    /// block of the region no context holds any more ([`Shared::block_lives`]), its own having
+    /// left the region before. How many objects it held, and what it took out, for the caller to
+    /// let go of ([`Closed`]).
     pub(crate) fn close_tables(&self, device: &P::Device, context: u32) -> (usize, Closed<P>) {
         for holder in self.shared.id_chunks.lock().iter_mut() {
             if *holder == Some(context) {
@@ -5110,6 +5114,13 @@ impl<P: Platform> GraphicsDecoder<P> {
         // pages, which the platform may take long to let go of, and every context's surface
         // pages take the views' lock.
         let views = self.shared.surface_views.lock().context_closed(context);
+        // The kext grants the closed context's blocks to others with no BLOCK_RELEASE of them, of
+        // other sizes at the same offsets, as after a reset.
+        let lives: Vec<MemoryLife> = (self.shared.block_lives.lock())
+            .extract_if(|&at, _| self.region.block_of(at, 1).is_none())
+            .map(|(_, life)| life)
+            .collect();
+        drop(lives);
         let libraries = self.shared.libraries.lock().ids_of(context);
         for id in libraries {
             if let Err(refusal) = refusals::refusing(|| self.forget_library(id)) {
