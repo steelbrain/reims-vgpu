@@ -1,22 +1,11 @@
 // The native test of RgfxSharedEventNames.hpp: the ids a process gives lie in its own context, and
 // the messages the kext builds are the wire's.
 #include "RgfxSharedEventNames.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "shared_event_names_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 uint64_t obj(uint64_t context, uint64_t n)
 {
 	return context << RGFX_CONTEXT_OBJ_ID_SHIFT | n;

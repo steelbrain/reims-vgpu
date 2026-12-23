@@ -1,17 +1,9 @@
 // In-place surfaces map their pages; copy blocks hold the plane's bytes themselves.
 #include "RgfxSurfaceBlockShape.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <initializer_list>
-
-static void check(bool ok, const char *what)
-{
-	if (!ok) {
-		std::fprintf(stderr, "surface_block_shape_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
 
 int main()
 {

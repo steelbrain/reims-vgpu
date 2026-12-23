@@ -21,25 +21,14 @@
 // method keeps what every release did before the override, and the display binds. kOptional
 // records its slot on each release.
 #include "RgfxDisplayIdentity.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <string>
 
 namespace {
-
-int checks = 0;
-
-void check(bool ok, const char *what, const char *about)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "legacy_overrides_test: FAILED (%s): %s\n", about, what);
-		std::exit(1);
-	}
-}
 
 // A method ReimsGraphics overrides: its member name, as graft-arm64e.json keys it, its declaration
 // in the SDK stand-in and in ReimsGraphics.hpp, and its Itanium name in the class.

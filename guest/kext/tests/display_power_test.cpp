@@ -1,24 +1,11 @@
 // The native test of RgfxDisplayPower.hpp: the display's panel from the display wrangler's power
 // messages, and when the framebuffer tells the host.
 #include "RgfxDisplayPower.hpp"
+#include "check.hpp"
 
 #include "reims_graphics_wire.h"
 
 #include <cstdio>
-#include <cstdlib>
-
-namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "display_power_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-} // namespace
 
 int main()
 {

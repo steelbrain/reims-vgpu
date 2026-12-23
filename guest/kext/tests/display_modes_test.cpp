@@ -4,22 +4,11 @@
 // before IOFramebuffer registers its connect interrupt fires once it does, and the mode
 // configuration a WindowServer left goes at the next server connection after a change.
 #include "RgfxDisplayModes.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "display_modes_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 // The OS's timing, which the rules only keep.
 struct Timing {
 	uint32_t tag;

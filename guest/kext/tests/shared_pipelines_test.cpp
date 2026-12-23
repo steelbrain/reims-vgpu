@@ -7,23 +7,12 @@
 // create posted without waiting replaces the kept one, and a refusal of one posted for a kept
 // answer forgets it.
 #include "RgfxSharedPipelines.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "shared_pipelines_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 typedef RgfxSharedPipelines<2, 2> Table;
 constexpr uint32_t kBytes = Table::kKeyedReplyBytes;
 

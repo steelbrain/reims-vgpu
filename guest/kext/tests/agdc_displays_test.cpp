@@ -1,23 +1,12 @@
 // The native test of RgfxAgdcDisplays.hpp: the device control's attribute 0x980 and the display
 // its requests name, with one display as before the device had several, and with two to four.
 #include "RgfxAgdcDisplays.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "agdc_displays_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 // The answer as the control made it for its one display, before displays were counted: the
 // mask of port 1, the count 1, the provider and the one framebuffer at index 0.
 RgfxAgdcDisplays oneDisplayAnswer(uint64_t provider, uint64_t framebuffer)

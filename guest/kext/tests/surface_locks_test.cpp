@@ -4,23 +4,12 @@
 // they go with their queue or the block they were named through, a surface's other blocks'
 // staying pending; and a surface's pending queues are found.
 #include "RgfxSurfaceLocks.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <initializer_list>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "surface_locks_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 constexpr uint64_t kSurface = 0x1000, kOther = 0x2000;
 // Region offsets of a surface's blocks: one cached in place, and a copy of it.
 constexpr uint64_t kBlock = 0x40000, kCopyBlock = 0x80000;

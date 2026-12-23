@@ -1,11 +1,11 @@
 // The native test of RgfxSurfaceLimits.hpp: the largest surface the kext has IOSurface answer,
 // from the device's widest and tallest 2D texture in the device info.
 #include "RgfxSurfaceLimits.hpp"
+#include "check.hpp"
 
 #include "../../bundle/src/RgfxCaps.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 // The entries are the bundle's, which answers them to Metal.
@@ -14,17 +14,6 @@ static_assert(kRgfxSurfaceLimitsHeightEntry == kRgfxLimitMaxTextureHeight2D, "he
 static_assert(kRgfxSurfaceLimitsEnd <= sizeof(RgfxDeviceInfo), "inside the device info");
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "surface_limits_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 // The limits as the kext reads them: out of a whole device info's bytes, the host's layout.
 RgfxSurfaceLimits fromDeviceInfo(uint64_t width, uint64_t height)
 {

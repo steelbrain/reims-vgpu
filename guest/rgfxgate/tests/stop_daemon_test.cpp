@@ -7,23 +7,16 @@
 // `make test`.
 #include "rgfx_stop_daemon.h"
 #include "RgfxStopRequest.hpp"
+#include "check.hpp"
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
 #include <string>
 
 namespace {
-void check(bool ok, const char *what) {
-	if (!ok) {
-		std::fprintf(stderr, "stop_daemon_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 CFStringRef str(const char *s) {
 	return CFStringCreateWithCString(kCFAllocatorDefault, s, kCFStringEncodingUTF8);
 }

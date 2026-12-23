@@ -1,22 +1,11 @@
 // The native test of RgfxLatency.hpp: a latency lands in a bucket within an eighth of it, and a
 // percentile reads within that of the samples'.
 #include "RgfxLatency.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "latency_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 RgfxLatency fresh()
 {
 	static RgfxLatency l;

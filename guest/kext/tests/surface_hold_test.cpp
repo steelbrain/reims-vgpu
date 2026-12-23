@@ -13,22 +13,12 @@
 #include "RgfxSurfaceBlocks.hpp"
 #include "RgfxSurfaceHold.hpp"
 #include "RgfxWindowSpans.hpp"
+#include "check.hpp"
 
 #include <atomic>
 #include <chrono>
 #include <cstdio>
-#include <cstdlib>
 #include <thread>
-
-namespace {
-void check(bool ok, const char *what)
-{
-	if (!ok) {
-		std::fprintf(stderr, "surface_hold_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-} // namespace
 
 int main()
 {

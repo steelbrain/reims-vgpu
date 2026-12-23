@@ -2,23 +2,12 @@
 // kind alone, and posted by a later pass once there is room, and a pass that finds none asks the
 // host for word of it and looks once more.
 #include "RgfxKeptPosts.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <vector>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "kept_posts_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 // A ring of `room` messages, and what the host was posted.
 struct Ring {
 	uint32_t room;

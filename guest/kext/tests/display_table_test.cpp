@@ -2,24 +2,13 @@
 // answer's table, the display of an event, the refreshes' displays, a pipe client's display and
 // the controller a display's framebuffer joins.
 #include "RgfxDisplayTable.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <vector>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "display_table_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 // A DISPLAYS payload (past its header), as the device writes it.
 struct Answer {
 	std::vector<uint8_t> bytes;

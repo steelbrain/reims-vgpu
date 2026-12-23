@@ -5,23 +5,12 @@
 // accelerator's blocks, and a task that is not the room's last owner first reads it zero, where
 // the room may hold what an owner drew (RgfxRoomWrites).
 #include "RgfxScanoutOwner.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "scanout_owner_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 // Tasks and connections are opaque pointers to the rule: any distinct addresses do.
 int windowServer, app, nextWindowServer, kernel;
 int connection, nextConnection;

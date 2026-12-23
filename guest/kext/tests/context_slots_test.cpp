@@ -2,22 +2,11 @@
 // the 32 slots the kext once had and up to every unit, round-robin, aligned, kept apart, with
 // WindowServer's reserve, and sized from the device's maxBufferLength.
 #include "RgfxContextSlots.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "context_slots_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 uint32_t heldUnits(const RgfxContextSlots &s)
 {
 	uint32_t n = 0;

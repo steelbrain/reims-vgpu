@@ -3,28 +3,17 @@
 // releaseContext use it: no ask's work lands after the close has let go of what the context
 // holds, and the close never waits for an ask that began after it.
 #include "RgfxAskGate.hpp"
+#include "check.hpp"
 
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
-#include <cstdlib>
 #include <mutex>
 #include <thread>
 #include <vector>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "ask_gate_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 void rules()
 {
 	RgfxAskGate g = {};

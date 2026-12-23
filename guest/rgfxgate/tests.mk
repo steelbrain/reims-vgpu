@@ -18,7 +18,7 @@ test: sigproof
 	@mkdir -p $(BUILD)/obj
 	@for t in $(TESTS); do \
 		xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror '-DRGFX_GATE_SRC="$(CURDIR)/src"' \
-			-Isrc -I../kext/src -I../../crates/reims-vgpu-graphics/include tests/$$t.cpp \
+			-Isrc -I../kext/src -I../kext/tests -I../../crates/reims-vgpu-graphics/include tests/$$t.cpp \
 			-framework CoreFoundation -o $(BUILD)/obj/$$t && $(BUILD)/obj/$$t || exit 1; \
 	done
 	bash tests/payload_test.sh $(BUILD)/payload-test

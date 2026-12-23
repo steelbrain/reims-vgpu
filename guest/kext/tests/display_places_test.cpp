@@ -6,22 +6,11 @@
 // the cursor's image over an edge, a post held where the cursor was, a landing past the host's
 // hold, and the crossing's limits: its posts, a slow guest and a landing that never comes.
 #include "RgfxDisplayPlaces.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "display_places_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 bool same(const RgfxGlobalRect &a, int32_t minx, int32_t miny, int32_t maxx, int32_t maxy)
 {
 	return a.minx == minx && a.miny == miny && a.maxx == maxx && a.maxy == maxy;

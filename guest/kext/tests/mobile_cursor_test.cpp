@@ -2,23 +2,12 @@
 // paravirtual display's program_hardware_cursor_gated takes it, the bytes its image's rows lie in,
 // their copy into the cursor's slot, and the moves the display posts.
 #include "RgfxMobileCursor.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <vector>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "mobile_cursor_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 constexpr uint32_t kBGRA = kRgfxCursorPixelFormat;
 
 RgfxCursorTake take(uint32_t w, uint32_t h, const RgfxSurfaceImageExtents &e,

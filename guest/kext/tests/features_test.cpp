@@ -2,11 +2,11 @@
 // word the accelerator answers the bundle, the queue flags it grants and the tail a queue's create
 // carries; and the wire records of the negotiation as the kext compiles them.
 #include "RgfxFeatures.hpp"
+#include "check.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <initializer_list>
 
 // The wire's layout as the kext reads it (design.md; wire.rs asserts the same).
@@ -51,17 +51,6 @@ static_assert(offsetof(RgfxDeviceInfo, sampler_reduction_support) == 0x452,
               "sampler_reduction_support");
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "features_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 // PAGES_16K, which the arm64e kext carries (this test built with RGFX_GUEST_ARM64 set, as
 // features_arm64_test) and the x86-64 kext does not.
 constexpr uint64_t k16K = RGFX_FEATURE_PAGES_16K;

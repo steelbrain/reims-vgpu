@@ -3,22 +3,11 @@
 // unanswered; and creates that wait with no deadline, every one of their waiters taken, leave the
 // surface asks and the device's own theirs.
 #include "RgfxAnswerWait.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "answer_wait_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 // A wait's world: what each sleep does, in turn, and the device's state. A sleep may land the
 // answer, stop the device (quiesce's wake), time out or be interrupted.
 struct World {

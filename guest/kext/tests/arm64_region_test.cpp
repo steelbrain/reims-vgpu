@@ -4,9 +4,9 @@
 #include "RgfxBlockTable.hpp"
 #include "RgfxSurfaceBlocks.hpp"
 #include "RgfxWindowSpans.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -16,17 +16,6 @@
 #endif
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "arm64_region_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 const char kA = 0, kB = 0;
 const void *const a = &kA;
 const void *const b = &kB;
@@ -113,7 +102,6 @@ int main()
 	      "the next process's block starts on the next page, rounded to whole pages");
 	check(rgfxWindowSpan(start + 0x1000000, second, t.blocks[1].size),
 	      "a block is a span a window maps");
-
 
 	// The spans of a surface's block, as the kext lays it out: its holders use `size` bytes, whole
 	// 4 KiB guest pages, and their windows map those bytes' 16 KiB pages, the runs past them. The

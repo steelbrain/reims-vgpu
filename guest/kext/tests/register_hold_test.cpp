@@ -4,22 +4,11 @@
 // which the services register one at a time and a process's property reads wait for the next to
 // match, so the process takes every display's, by display.
 #include "RgfxRegisterHold.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "register_hold_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 // The window over a process that takes the services as IOMobileFramebuffer.framework does: from a
 // notification handing it the last service added first, reading a key of each before it asks for
 // the next. The release registers the displays 0 to `count` - 1 in turn as registerReleased does,

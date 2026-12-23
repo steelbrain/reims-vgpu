@@ -7,24 +7,13 @@
 #include "RgfxBlockTable.hpp"
 #include "RgfxBlockZero.hpp"
 #include "RgfxSurfaceBlocks.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <vector>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "block_zero_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 constexpr uint64_t kPage = kRgfxBlockPage;
 constexpr uint64_t kStart = 0x100000;
 constexpr uint64_t kEnd = kStart + (48ull << 20);

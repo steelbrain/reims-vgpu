@@ -10,8 +10,9 @@
 // would make the host tell a healthy guest that its drivers are old: this test fails first.
 //
 // The starts are read from the kext's sources (RGFX_KEXT_SRC, the Makefile's).
+#include "check.hpp"
+
 #include <cstdio>
-#include <cstdlib>
 #include <fstream>
 #include <regex>
 #include <sstream>
@@ -23,17 +24,6 @@
 #endif
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const std::string &what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "start_order_test: FAILED: %s\n", what.c_str());
-		std::exit(1);
-	}
-}
-
 std::string source(const char *file)
 {
 	std::ifstream in(std::string(RGFX_KEXT_SRC) + "/" + file);

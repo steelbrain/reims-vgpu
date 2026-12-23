@@ -3,22 +3,9 @@
 // (measured, macOS 26.7.1); a display controller as the device's own class is, of another
 // subclass.
 #include "RgfxPciClass.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
-
-namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "pci_class_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-} // namespace
 
 int main()
 {

@@ -2,23 +2,12 @@
 // and every other entry as it was, from xnu's PAT and from the one a CPU comes out of reset with;
 // and the types' names the rewrite logs.
 #include "RgfxPat.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "pat_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 // QEMU's PAT at a CPU's reset (target/i386/cpu.c): xnu's, with entry 6 UC- where xnu writes WC.
 const uint64_t kQemuReset = 0x0007040600070406ull;
 

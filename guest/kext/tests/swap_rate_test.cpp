@@ -1,22 +1,9 @@
 // The native test of RgfxSwapRate.hpp: a second's swaps counted for its one log line, the
 // distinct layer-0 surfaces with their counts, and no line due before a second or while idle.
 #include "RgfxSwapRate.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
-
-namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "swap_rate_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-} // namespace
 
 int main()
 {

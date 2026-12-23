@@ -2,23 +2,12 @@
 // answered its release OK, a pinned block is not freed, and a client's blocks go at its close only
 // where the close was answered.
 #include "RgfxBlockTable.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <vector>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "blocks_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 constexpr uint64_t kStart = 0x10000;
 constexpr uint64_t kEnd = 0x20000;
 

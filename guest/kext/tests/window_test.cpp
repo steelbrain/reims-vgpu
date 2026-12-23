@@ -1,22 +1,9 @@
 // The native test of RgfxWindowSpans.hpp: a window maps in only whole pages past the region's
 // reserved head, inside the window, and its own memory costs the process only the pages it reads.
 #include "RgfxWindowSpans.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
-
-namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "window_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-} // namespace
 
 int main()
 {

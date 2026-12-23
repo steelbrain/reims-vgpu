@@ -3,23 +3,12 @@
 // with no key of its own (0xFFFFFFFF) as others'; the line names the kinds with the most posts
 // first, sums the rest, and is due at most once a minute and only after a post.
 #include "RgfxRingPosts.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "ring_posts_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 RgfxRingPosts &fresh()
 {
 	static RgfxRingPosts p;

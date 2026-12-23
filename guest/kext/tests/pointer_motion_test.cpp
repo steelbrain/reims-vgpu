@@ -6,25 +6,14 @@
 // descriptor and counts, which a SCROLL's distance turns (pointer_motion_arm64_test builds it as
 // the arm64e kext does, which has neither), and the HID transport the mouse names.
 #include "RgfxPointerMotion.hpp"
+#include "check.hpp"
 
 #include <IOKit/hid/IOHIDKeys.h>
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "pointer_motion_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 int16_t axis(const uint8_t *r, int at)
 {
 	return static_cast<int16_t>(static_cast<uint16_t>(r[at] | (r[at + 1] << 8)));

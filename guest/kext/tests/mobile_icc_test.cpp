@@ -4,27 +4,16 @@
 // takes, over the bursts a 27.0.1 login and its profile switches send, in WindowServer's order; and
 // the override's source.
 #include "RgfxMobileICC.hpp"
+#include "check.hpp"
 
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
 #include <string>
 
 namespace {
-
-int checks = 0;
-
-void check(bool ok, const char *what, const char *about)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "mobile_icc_test: FAILED (%s): %s\n", about, what);
-		std::exit(1);
-	}
-}
 
 double real(int64_t q)
 {

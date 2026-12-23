@@ -8,9 +8,9 @@
 #include "RgfxLegacySwapInfo.hpp"
 #include "RgfxLegacySwapLayout.hpp"
 #include "RgfxVblankClock.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -19,17 +19,6 @@
 #include <vector>
 
 namespace {
-
-int checks = 0;
-
-void check(bool ok, const char *what, const char *about)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "legacy_swap_info_test: FAILED (%s): %s\n", about, what);
-		std::exit(1);
-	}
-}
 
 // What each release's kexts read and write, by byte offset: in the class, the time note_vbl_ISR
 // writes and the halfword notify_swap_done_gated tests; in a swap, the doubleword swap_submit

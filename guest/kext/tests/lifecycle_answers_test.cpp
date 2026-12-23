@@ -12,11 +12,11 @@
 // posts anything: PRIVATE_TAKE's PRIVATE_BLOCK was missing, and every Private take failed in the
 // kext with only an IOLog, the host never seeing one.
 #include "RgfxLifecycleAnswers.hpp"
+#include "check.hpp"
 
 #include <dirent.h>
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <regex>
@@ -30,17 +30,6 @@
 #endif
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "lifecycle_answers_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 // The answer types the kext's postLifecycle callers wait for.
 struct Waited {
 	const char *name;

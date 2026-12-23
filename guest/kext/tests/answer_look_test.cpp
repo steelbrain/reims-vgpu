@@ -2,22 +2,11 @@
 // a record waits and the work loop's gate is free, pauses otherwise, ends as the answer comes,
 // and ends at its deadline without one.
 #include "RgfxAnswerLook.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "answer_look_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 // A look's world: a clock that moves one tick a call, a record that lands after `landsAfter`
 // pauses, an answer that comes with the take of the record where `answers`, and a gate another
 // thread holds for the first `gateHeldFor` takes.

@@ -2,22 +2,11 @@
 // wrapping to 1, each given out again only once both its holds are dropped, skipped while held,
 // and none taken where every number is held.
 #include "RgfxContextNumbers.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "context_numbers_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 uint32_t take(RgfxContextNumbers &n, uint32_t limit = kRgfxContextNumberLimit)
 {
 	uint32_t number = 0;

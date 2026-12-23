@@ -9,24 +9,13 @@
 // (rearm_or_raise), else it raises the vector. Each of its two steps may come before any of the
 // take's accesses.
 #include "RgfxCompletionArm.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <functional>
 #include <vector>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "completion_arm_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 // The ring's header as both sides see it, the guest's own counts, and the host's raised vector.
 struct Model {
 	uint64_t producer = 0;

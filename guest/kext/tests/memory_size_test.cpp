@@ -1,23 +1,12 @@
 // The native test of RgfxMemorySize.hpp: the GPU memory the kext states, from the host's working
 // set and unified-memory answers, as an Intel Mac's two GPUs state theirs (measured, macOS 26.7.1).
 #include "RgfxMemorySize.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "memory_size_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 // The answers as the kext reads them: out of a whole device info's bytes, the host's layout.
 RgfxMemorySize fromDeviceInfo(uint64_t workingSet, bool unified)
 {

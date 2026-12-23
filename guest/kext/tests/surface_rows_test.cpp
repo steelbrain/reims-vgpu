@@ -1,25 +1,14 @@
 // The native test of RgfxSurfaceRows.hpp: the alignment the kext has IOSurface give the bytes per
 // row it works out, from the host's answer in the device info.
 #include "RgfxSurfaceRows.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 static_assert(offsetof(RgfxDeviceInfo, linear_row_alignment) == 0x454, "linear_row_alignment");
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "surface_rows_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 // The alignment as the kext reads it: out of a whole device info's bytes, the host's layout.
 uint32_t fromDeviceInfo(uint32_t host)
 {

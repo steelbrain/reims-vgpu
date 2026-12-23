@@ -4,22 +4,11 @@
 // port does, a token whose client went before its export ended is looked at all the same, and the
 // messages the kext builds are the wire's.
 #include "RgfxSharedTextureNames.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "shared_texture_names_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 uint64_t obj(uint64_t context, uint64_t n)
 {
 	return context << RGFX_CONTEXT_OBJ_ID_SHIFT | n;

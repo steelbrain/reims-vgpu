@@ -3,22 +3,11 @@
 // that stopped or was terminated, so the lookup is made again and finds the framebuffer that
 // replaced it: a stale framebuffer is never handed out, and every reference taken is let go.
 #include "RgfxKeptService.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "kept_service_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 struct Fb {
 	bool started = false;
 	bool inactive = false;

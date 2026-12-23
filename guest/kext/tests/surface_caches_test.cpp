@@ -32,22 +32,11 @@
 // CPU lock that sleeps for its block's release counts one lock wait on a release, the longest
 // kept, and a lock that sleeps for anything else counts none.
 #include "RgfxSurfaceCaches.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "surface_caches_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 constexpr uint64_t kSurface = 0x1000, kOther = 0x2000, kNotCached = 0x3000;
 constexpr uint64_t kBlock = 0x40000, kOtherBlock = 0x80000;
 constexpr uint32_t kId = 42, kOtherId = 43;

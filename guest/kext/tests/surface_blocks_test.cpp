@@ -14,24 +14,13 @@
 // it is posted, so the device never ends a hold the kext gave after it. Each reason a copy block is
 // refused has its own name, logged once.
 #include "RgfxSurfaceBlocks.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <initializer_list>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "surface_blocks_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 const char kA = 0, kB = 0, kC = 0;
 const void *const a = &kA;
 const void *const b = &kB;

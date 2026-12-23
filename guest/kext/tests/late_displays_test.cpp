@@ -1,22 +1,11 @@
 // The native test of RgfxLateDisplays.hpp: which WindowServer the arm64e kext ends, once its wait
 // for the displays must be over.
 #include "RgfxLateDisplays.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "late_displays_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 using Step = RgfxLateDisplays::Step;
 
 RgfxLateDisplays noted(int pid)

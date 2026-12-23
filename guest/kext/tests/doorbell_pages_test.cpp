@@ -2,9 +2,9 @@
 // every page, round-robin, none for a context the bind cannot name, given back, and the bind's
 // value and each page's place in the BAR as the device reads them.
 #include "RgfxDoorbellPages.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 
 // The wire's layout as the kext reads it (design.md; wire.rs asserts the same).
 static_assert(RGFX_PCI_BAR_DOORBELLS == 4, "BAR 4");
@@ -14,19 +14,6 @@ static_assert(RGFX_DOORBELLS_SIZE == 0x40'0000, "4 MiB");
 static_assert(RGFX_REG_DOORBELL_PAGE_BIND == 0x040, "DOORBELL_PAGE_BIND");
 static_assert(RGFX_DOORBELL_PAGE_BIND_CONTEXT_SHIFT == 8, "the bind's context from bit 8");
 static_assert(RGFX_FEATURE_DOORBELL_PAGES == (1ull << 46), "DOORBELL_PAGES is bit 46");
-
-namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "doorbell_pages_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-} // namespace
 
 int main()
 {

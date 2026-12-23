@@ -6,23 +6,12 @@
 // read-only; and the physical alignment of the kext's chunks; and what a pages block's
 // SURFACE_PAGES answer gives.
 #include "RgfxPagesBlock.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <vector>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "pages_block_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 constexpr uint64_t kPage = 0x1000;
 
 // A wired range's segments: `pages` physical pages in order, each answered as a segment of its

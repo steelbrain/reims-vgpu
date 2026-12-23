@@ -4,9 +4,9 @@
 // header names, which RgfxGate's job matches (its own test holds the job to the header); and no
 // class of the kext is named as a type of the wire header.
 #include "RgfxStopRequest.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -17,14 +17,6 @@
 #endif
 
 namespace {
-void check(bool ok, const char *what)
-{
-	if (!ok) {
-		std::fprintf(stderr, "stop_request_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 std::string source(const char *file)
 {
 	std::ifstream in(std::string(RGFX_KEXT_SRC) + "/" + file);

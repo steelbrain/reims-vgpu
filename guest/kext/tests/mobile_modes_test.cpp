@@ -10,26 +10,15 @@
 // three fields it refuses at 0, and the 0x50 bytes it copies). The header's layout must be each
 // release's.
 #include "RgfxMobileModes.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
 #include <string>
 
 namespace {
-
-int checks = 0;
-
-void check(bool ok, const char *what, const char *about)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "mobile_modes_test: FAILED (%s): %s\n", about, what);
-		std::exit(1);
-	}
-}
 
 // What a release's IOAVFamily reads, by byte offset.
 struct Release {

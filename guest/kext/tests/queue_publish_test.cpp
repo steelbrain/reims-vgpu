@@ -5,26 +5,15 @@
 // before it sleeps (ring_wakeups.hpp), the publish never leaves the host asleep with a buffer it
 // was not rung for; `--control` races it without its full fence instead, which loses wakes.
 #include "RgfxQueuePublish.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <string>
 
 #include "ring_wakeups.hpp"
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "queue_publish_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 // A ring header's accesses, in their order: P the producer's store, F a full fence, I the
 // consumer_idle load.
 struct Ring {

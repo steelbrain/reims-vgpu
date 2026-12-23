@@ -11,25 +11,14 @@
 // waiter took that is not its own answer followed by a pass. Without the kick, a record the waiter
 // took before the host's look at `armed` raises no interrupt and has no pass.
 #include "RgfxPassWanted.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <string>
 #include <unordered_set>
 #include <vector>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "pass_wanted_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 // The filter's look, the control ring's producer and the locks waiting given.
 uint32_t look(RgfxRingRoom &room, const RgfxPassWords &w, uint64_t producer, uint32_t locks)
 {

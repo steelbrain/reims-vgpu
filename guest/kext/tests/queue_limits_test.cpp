@@ -1,22 +1,9 @@
 // The native test of RgfxQueueLimits.hpp: a process makes as many queues as the device watches,
 // and WindowServer can make one however many the others hold.
 #include "RgfxQueueLimits.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
-
-namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "queue_limits_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-} // namespace
 
 int main()
 {

@@ -1,23 +1,10 @@
 // The native test of RgfxBootConsole.hpp: the boot framebuffer ReimsGraphics publishes, from the
 // platform expert's console info at its start, and how much of the scanout the boot screen holds.
 #include "RgfxBootConsole.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
-
-namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "boot_console_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-} // namespace
 
 int main()
 {

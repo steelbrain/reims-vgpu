@@ -4,23 +4,12 @@
 // free again, and an answer no slot waits for is not kept. A slot posted for a kept answer's key
 // hands the key back where the device did not make the pipeline.
 #include "RgfxDeferredAnswers.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "deferred_answers_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 constexpr uint32_t kReplyMax = 128;
 typedef RgfxDeferredAnswers<8, 4, kReplyMax> Answers;
 

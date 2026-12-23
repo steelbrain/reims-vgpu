@@ -4,22 +4,11 @@
 // whose block's pages are named first waits off the ring, holding its entry and its block, while
 // the others are posted, answered and retired, and is posted once named.
 #include "RgfxReleaseTable.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "release_table_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 struct Table {
 	RgfxReleaseEntry entries[4] = {};
 	RgfxReleaseTable t = {entries, 4, 0};

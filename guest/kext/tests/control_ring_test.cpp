@@ -8,26 +8,15 @@
 // host asleep with a message it was not rung for; `--control` races it without its full fence
 // instead, which loses wakes.
 #include "RgfxControlRing.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <vector>
 
 #include "ring_wakeups.hpp"
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "control_ring_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 // The region's first ring span, and every access the writes made, in their order.
 struct Recorder {
 	enum Kind { kData, kFence, kPublish, kFullFence, kIdleRead };

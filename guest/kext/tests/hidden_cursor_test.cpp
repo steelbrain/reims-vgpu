@@ -4,23 +4,12 @@
 // the host's POINTER_LOOK, one call due at a time, and ended kRgfxHiddenWatchNs past the last;
 // and the records: the HIDDEN_PLACES the kext sends, and POINTER_LOOK's display.
 #include "RgfxHiddenCursor.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "hidden_cursor_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 RgfxSharedCursorAt at(int16_t x, int16_t y)
 {
 	RgfxSharedCursorAt a = {};

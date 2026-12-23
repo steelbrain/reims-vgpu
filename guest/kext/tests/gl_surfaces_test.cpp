@@ -4,23 +4,12 @@
 // and SetShape refuse, which slots a drawable's mode asks for, what each slot is made as, and
 // when slots go or are made again.
 #include "RgfxGLSurfaces.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "gl_surfaces_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 // A region of no rectangles, its bounds 0, 0, `w`, `h`.
 void region(uint8_t out[12], uint16_t w, uint16_t h)
 {

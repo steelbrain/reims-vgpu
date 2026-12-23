@@ -5,26 +5,15 @@
 // the matrix, posts it as the matrix stage, and answers 0. And the colour filter scale the display
 // takes (set_parameter): 1.0 alone, answered 0, the rest the class's.
 #include "RgfxMobileColor.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
 #include <string>
 
 namespace {
-
-int checks = 0;
-
-void check(bool ok, const char *what, const char *about)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "mobile_color_test: FAILED (%s): %s\n", about, what);
-		std::exit(1);
-	}
-}
 
 // The conversion in floating point: to a double, times 2^-32, to a float.
 uint32_t floatBits(int64_t word)

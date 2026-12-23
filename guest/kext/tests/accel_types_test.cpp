@@ -3,22 +3,9 @@
 // PCI device's earlier name (the device renamed after the path was set), and where it names
 // anything else; it is left where it is that path already.
 #include "RgfxAccelTypes.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
-
-namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "accel_types_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-} // namespace
 
 int main()
 {

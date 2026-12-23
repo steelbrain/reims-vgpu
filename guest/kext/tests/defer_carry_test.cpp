@@ -9,22 +9,11 @@
 // and in guest RAM, every other byte of the surface zeros, a kernel page of 16 KiB as four of the
 // device's.
 #include "RgfxDeferCarry.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "defer_carry_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 constexpr uint64_t kPage = 0x1000, kBigPage = 0x4000;
 // The bytes of a 4K NV12 decoder output, not whole pages.
 constexpr uint64_t kLength = 3840ull * 2160 * 3 / 2;

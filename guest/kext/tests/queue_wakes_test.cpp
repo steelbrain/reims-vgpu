@@ -11,22 +11,11 @@
 // The model raises the vector at every post, as the host does while the ring is armed; the arm
 // itself is the completion thread's (completion_arm_test.cpp tests ring 0's).
 #include "RgfxQueueWakes.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "queue_wakes_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 struct Model {
 	// The ring's header.
 	uint64_t producer = 0;

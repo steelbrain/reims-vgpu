@@ -2,25 +2,14 @@
 // over records written as the host writes them (its pads to the ring's end included), and the
 // counts and records it refuses.
 #include "RgfxVtRing.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "vt_ring_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 constexpr uint64_t kSize = RGFX_VT_RING_DATA_SIZE;
 
 // The host's end of the ring: it writes each record at its count, a pad to the ring's end first

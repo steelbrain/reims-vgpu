@@ -8,22 +8,11 @@
 #include "RgfxContextSlots.hpp"
 #include "RgfxIdChunks.hpp"
 #include "RgfxSurfaceBlocks.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "close_table_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 struct Closes {
 	RgfxCloseEntry entries[4] = {};
 	RgfxCloseTable t = {entries, 4};

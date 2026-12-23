@@ -2,9 +2,9 @@
 // host's answer, and a client's list of its pool blocks growing to its most, each block taken off
 // by its offset or at the close, and none listed twice.
 #include "RgfxPoolBlocks.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <vector>
 
 // The wire's numbers as the kext reads them (design.md; wire.rs asserts the same).
@@ -23,17 +23,6 @@ static_assert(kRgfxKextFeaturePool == (1 << 15), "the kext's pool bit");
 static_assert(kRgfxKextFeaturePoolAddresses == (1 << 16), "the kext's pool addresses bit");
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "pool_blocks_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 constexpr uint64_t kAlign = RGFX_POOL_BLOCK_ALIGN;
 
 // Grows the list as the kext does where it is full: false where it holds its most.

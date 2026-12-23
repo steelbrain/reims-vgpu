@@ -2,23 +2,12 @@
 // sends as a client lets go of a UUID, the runs a message of a client's buffer lies in, and
 // whether the caps list a decoder for the VideoToolbox service to serve.
 #include "RgfxVtRoutes.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "vt_routes_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 // A `vtpv` header of `type` for `uuid`.
 void header(uint8_t out[kRgfxVtHeaderBytes], const char (&type)[5], uint8_t uuid)
 {

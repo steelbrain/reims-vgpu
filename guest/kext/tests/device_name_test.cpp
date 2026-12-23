@@ -7,23 +7,12 @@
 // the host's name without "Intel" and "NVIDIA" (no prefix where that begins with the word AMD),
 // and "AMD - reims-graphics" for no name.
 #include "RgfxDeviceName.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "device_name_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 // `model` as the kext reads it: out of a whole device info's bytes, the host's layout, every byte
 // of it not the name's set to 0xa5.
 size_t fromDeviceInfo(uint32_t nameLen, const void *name, size_t bytes, uint8_t (&out)[kRgfxDeviceModelMax])

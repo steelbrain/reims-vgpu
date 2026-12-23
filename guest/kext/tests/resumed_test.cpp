@@ -1,9 +1,9 @@
 // The native test of RgfxResumed.hpp: the x86-64 kext takes the bit, a RESUMED event has RgfxGate
 // set the clock each time one comes, and the two kexts name the platform function the same.
 #include "RgfxResumed.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -13,14 +13,6 @@
 #endif
 
 namespace {
-void check(bool ok, const char *what)
-{
-	if (!ok) {
-		std::fprintf(stderr, "resumed_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 std::string source(const char *file)
 {
 	std::ifstream in(std::string(RGFX_KEXT_SRC) + "/" + file);

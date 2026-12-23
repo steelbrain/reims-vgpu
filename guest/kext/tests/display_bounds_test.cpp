@@ -2,24 +2,13 @@
 // display's first, and one that changed, never one without an area or past the device's
 // displays), the command that tells one, and that a rectangle counts as told only once marked.
 #include "RgfxDisplayBounds.hpp"
+#include "check.hpp"
 
 #include <cstddef>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "display_bounds_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 void mixedScaleDesktop()
 {
 	// IOFramebuffer keeps the physical and virtual desktop rectangles, in that order.

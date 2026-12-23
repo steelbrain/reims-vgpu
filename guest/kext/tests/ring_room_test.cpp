@@ -2,22 +2,9 @@
 // no work-loop pass came since its mark, a pass wakes the posts counted waiting and only where
 // one is, and a sleep ends at its backstop or the post's deadline, whichever comes first.
 #include "RgfxRingRoom.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
-
-namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "ring_room_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-} // namespace
 
 int main()
 {

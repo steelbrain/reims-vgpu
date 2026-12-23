@@ -2,23 +2,12 @@
 // its buttons make (a drag where one is held), where in the global space a display's pixel lies,
 // at 1x and 2x, held inside the display, and that point as an event's 16-bit location.
 #include "RgfxPointerOver.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "pointer_over_test: FAILED: %s\n", what);
-		std::exit(1);
-	}
-}
-
 bool at(const RgfxGlobalRect &rect, uint32_t width, uint32_t height, int32_t x, int32_t y,
         int32_t wantX, int32_t wantY)
 {

@@ -2,24 +2,13 @@
 // and the swap queue's first swap is checked, taken off and read as the paravirtual display does,
 // on a queue laid out at each release's offsets.
 #include "RgfxLegacySwapLayout.hpp"
+#include "check.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <vector>
 
 namespace {
-int checks = 0;
-
-void check(bool ok, const char *what, const char *release)
-{
-	checks++;
-	if (!ok) {
-		std::fprintf(stderr, "legacy_swap_queue_test: FAILED (%s): %s\n", release, what);
-		std::exit(1);
-	}
-}
-
 // A framebuffer and its swaps in memory, at a layout's offsets, the queue built as TAILQ_INSERT_TAIL
 // builds it.
 struct Fake {

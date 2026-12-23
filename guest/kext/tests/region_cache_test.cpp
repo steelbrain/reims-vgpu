@@ -6,9 +6,10 @@
 // that processes' mappings share is asked for one cache mode everywhere, and every range the
 // framebuffer hands to IOFramebuffer, which picks a mode of its own, is a descriptor of its own. A
 // new mapping fails here until its descriptor and its mode are listed below.
+#include "check.hpp"
+
 #include <algorithm>
 #include <cstdio>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -20,14 +21,6 @@
 #endif
 
 namespace {
-void check(bool ok, const std::string &what)
-{
-	if (!ok) {
-		std::fprintf(stderr, "region_cache_test: FAILED: %s\n", what.c_str());
-		std::exit(1);
-	}
-}
-
 // A source's text with its comments and its runs of spaces gone.
 std::string source(const std::filesystem::path &path)
 {
