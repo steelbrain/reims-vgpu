@@ -61,7 +61,7 @@ impl std::fmt::Display for NoWifi {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let old;
         f.write_str(match self {
-            NoWifi::NetworkOff => "the VM's network is off",
+            NoWifi::NetworkOff => "the VM's network is off, which its Wi-Fi uses too",
             NoWifi::NoNetworkManager => {
                 "it goes through NetworkManager, which this host doesn't have"
             }
@@ -69,8 +69,8 @@ impl std::fmt::Display for NoWifi {
             NoWifi::NoAnswer => "NetworkManager doesn't answer on this host",
             NoWifi::NoRadio => "NetworkManager manages no Wi-Fi radio on this host",
             NoWifi::NotPermitted => {
-                "this session may not change the host's networks without a password, as one over \
-                 SSH may not: start the VM from the host's own desktop"
+                "NetworkManager doesn't let this session change the host's networks without a \
+                 password, as over SSH: start the VM from the host's own desktop"
             }
             NoWifi::OldQemu => {
                 old = old_qemu();
@@ -116,7 +116,7 @@ impl std::fmt::Display for NoBluetooth {
             ),
             NoBluetooth::AnotherUsers => write!(
                 f,
-                "this host's Bluetooth sharing service is another user's: {install} makes it yours"
+                "this host's Bluetooth sharing service is another user's: {install} makes it yours instead"
             ),
             NoBluetooth::NotListening => write!(
                 f,

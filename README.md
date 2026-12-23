@@ -277,10 +277,10 @@ reims-ctl set mac --wireless      # or create mac --wireless; it applies at the 
 
 macOS then has a Wi-Fi card, which finds and joins networks with your computer's radio. This goes
 through NetworkManager, so there's one connection for both: when the VM joins another network, your
-computer does too. The VM's wired network shows as unplugged while its Wi-Fi is on, and its SSH port
-and forwards work as before. Start the VM from your computer's own desktop: over SSH, the system
-doesn't let it change networks. If NetworkManager isn't running when the VM starts, the VM's Wi-Fi
-stays empty until you start the VM again.
+computer does too. While the VM's Wi-Fi is on, its wired network shows as unplugged; its SSH port and
+forwards work as before. Start the VM from your computer's own desktop: over SSH, the system
+doesn't let it change networks. If NetworkManager isn't running when the VM starts, the VM has no
+Wi-Fi until you start it again.
 
 Bluetooth needs a small system service, which `reims-ctl` offers to install when you turn wireless
 on. It says first what it installs, and asks for your password once. Your computer keeps its
