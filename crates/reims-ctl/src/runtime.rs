@@ -3659,6 +3659,9 @@ pub const STOOD_STILL: &str = "the guest stands still, so it could not shut down
 pub const UNASKED: &str = "neither the keys nor the power button reached the guest, so nothing \
      asked it to shut down: powering off";
 
+/// What a stop says of a QEMU that did not take its `quit`, as it goes on to end it.
+pub const UNANSWERED: &str = "QEMU does not answer: ending it";
+
 /// Ends the QEMU `p` of `vm` once a suspend has written the VM's state: its guest stands still, so
 /// nothing is lost however QEMU ends ([`power_off`]).
 pub fn end_saved(vm: &Vm, p: i32) -> Result<()> {
@@ -3673,10 +3676,21 @@ pub fn end_saved(vm: &Vm, p: i32) -> Result<()> {
 }
 
 /// Powers the VM off: QMP's `quit`, then, where QEMU has not ended [`crate::os::QUIT_WAIT`] on,
-/// each of [`crate::os::ENDS`] in turn, each followed by its wait ([`end_wait`]).
+/// each of [`crate::os::ENDS`] in turn, each followed by its wait ([`end_wait`]). A QEMU that did
+/// not answer took no `quit`: it is told, and an end QEMU takes as one follows at once.
 fn power_off(vm: &Vm, p: i32, progress: &mut impl FnMut(&str)) -> Result<()> {
-    let quit = qmp::run(&vm.qmp_socket(), "quit", None).is_ok();
-    if wait_gone(p, crate::os::QUIT_WAIT) {
+    let quit = qmp::run(&vm.qmp_socket(), "quit", None);
+    let unanswered = quit.as_ref().is_err_and(|e| e.is::<qmp::Unanswered>());
+    let quit = quit.is_ok();
+    if unanswered {
+        progress(UNANSWERED);
+    }
+    let asks_again = crate::os::ENDS.first().is_some_and(|end| end.quits);
+    let wait = match unanswered && asks_again {
+        true => Duration::ZERO,
+        false => crate::os::QUIT_WAIT,
+    };
+    if wait_gone(p, wait) {
         progress("powered off");
         return Ok(());
     }
@@ -7948,6 +7962,42 @@ mod tests {
         );
         let e = format!("{:#}", unreached.unwrap_err());
         assert!(e.ends_with("a forced stop powers it off"), "{e}");
+    }
+
+    /// A QEMU that does not answer is said to, and ended at once, where a stop once waited for the
+    /// `quit` it did not take.
+    #[cfg(unix)]
+    #[test]
+    fn a_qemu_that_does_not_answer_is_ended_without_a_wait_for_its_quit() {
+        let dir = crate::testenv::SocketDir::new("stop-stands");
+        let config = r#"
+            name = "t"
+            profile = "q35-x86_64"
+            cpus = 2
+            memory_mib = 4096
+            disk = "disk.img"
+            [q35]
+            opencore = "opencore.qcow2"
+            firmware_code = "OVMF_CODE.fd"
+            firmware_vars = "OVMF_VARS.fd"
+            "#;
+        let vm = Vm {
+            dir: dir.0.clone(),
+            config: toml::from_str(config).unwrap(),
+        };
+        let _stands = crate::os::UnixListener::bind(vm.qmp_socket()).unwrap();
+        let mut qemu = test_qemu(&vm.pidfile(), 60);
+        let p = qemu.id() as i32;
+        // Collected as it ends, as init does: macOS counts it as running until then.
+        let ended = std::thread::spawn(move || qemu.wait());
+        let mut steps = Vec::new();
+        let started = Instant::now();
+        let stopped = power_off(&vm, p, &mut |s: &str| steps.push(s.to_string()));
+        let took = started.elapsed();
+        stopped.unwrap();
+        ended.join().unwrap().unwrap();
+        assert_eq!(steps, [UNANSWERED, "powered off (SIGTERM)"]);
+        assert!(took < crate::os::QUIT_WAIT, "{took:?}");
     }
 
     /// A stop whose keys do not reach the guest says so, and why, with every cause: where QEMU
