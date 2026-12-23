@@ -5410,19 +5410,20 @@ with the guest's processes.
 An open await holds no thread on either side, however many an app has. The
 bundle posts it with Submit's `kRgfxSubmitDeferred` flag, and the kext keeps a
 slot for its answer as for a known create's (below), none of the waiters the
-whole guest shares, so one app's awaits hold up no other process's creates. The process keeps at most 16 open, and the rest go in their order as
-answers come. While any is open, one thread of the process sleeps in the kext
-until any of its deferred posts is answered (`TakeAnswers` with
-`kRgfxTakeAnyAnswer`), whichever thread then takes the answer
+whole guest shares, so one app's awaits hold up no other process's creates. The
+process keeps at most 16 open, and the rest go in their order as answers come.
+While any is open, one thread of the process sleeps in the kext until any of
+its deferred posts is answered (`TakeAnswers` with `kRgfxTakeAnyAnswer`),
+whichever thread then takes the answer
 (`guest/bundle/src/RgfxPipelineAwaits.hpp`). Where the kext has no slot for an
 await and the process has none open, or where the device stops or the context
-closes, the handler is called at once. So it is where the kext refuses the wait,
-which the bundle logs once a process. On the host an await's answer lies with
-the pending pipeline, and the thread that stores the pipeline posts it
-(`crates/reims-vgpu/src/graphics/compile.rs`, "An await"). It does not move
-the pipeline's compile ahead of others: the replies that synchronous creates
-wait for still go first. The counts line has how many awaits the host took,
-how many the scanout's owner sent, and how long they took
+closes, the handler is called at once. So it is where the kext refuses the
+wait, which the bundle logs once a process. On the host an await's answer lies
+with the pending pipeline, and the thread that stores the pipeline posts it
+(`crates/reims-vgpu/src/graphics/compile.rs`, "An await"). It does not move the
+pipeline's compile ahead of others: the replies that synchronous creates wait
+for still go first. The counts line has how many awaits the host took, how many
+the scanout's owner sent, and how long they took
 (`crates/reims-vgpu/src/graphics/create_waits.rs`).
 
 A guest without the ask, or on a host that does not offer it, calls the
