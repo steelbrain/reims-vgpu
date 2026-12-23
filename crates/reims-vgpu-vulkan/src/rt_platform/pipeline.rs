@@ -862,16 +862,15 @@ mod tests {
         assert_eq!(shaders.id(), again.id());
         assert!(
             shaders
-                .function_names()
-                .iter()
-                .any(|n| n == "displayPresentVertex")
+                .rt()
+                .functions()
+                .any(|f| f.name == "displayPresentVertex")
         );
 
         let library = device.new_library(NUMBERED).expect("never a raise");
         let library = library.expect("a metallib").expect("a library");
-        let names = library.function_names();
         for name in ["numbered_read", "numbered_sample", "numbered_write"] {
-            assert!(names.iter().any(|n| n == name), "{names:?}");
+            assert!(library.rt().functions().any(|f| f.name == name), "{name}");
         }
         assert!(
             library

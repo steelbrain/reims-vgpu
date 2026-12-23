@@ -5689,8 +5689,8 @@ mod tests {
                     "newComputePipelineStateWithDescriptor:options:reflection:error:";
                 let (_platform, device) = recording_device();
                 let library = (device.new_library(STAGEIN)).unwrap().unwrap().unwrap();
-                let name = library.function_names().remove(0);
-                let function = (library.new_function(OnFault::Return, &name))
+                let name = library.rt().functions().next().expect("a function").name;
+                let function = (library.new_function(OnFault::Return, name))
                     .unwrap()
                     .unwrap();
                 let desc = FullComputePipelineDesc {

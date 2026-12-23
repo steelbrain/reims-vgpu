@@ -1149,13 +1149,6 @@ impl RenderPipeline for Fk<kind::RenderPipeline> {
 }
 
 impl Library<FakePlatform> for Fk<kind::Library> {
-    fn function_names(&self) -> Vec<String> {
-        match &self.state().model {
-            Model::Names(names) | Model::Library { names, .. } => names.clone(),
-            _ => Vec::new(),
-        }
-    }
-
     /// The bytes' first 32, with their length in the last 8: the fake hashes nothing.
     fn content_hash(&self) -> Option<[u8; 32]> {
         let bytes = self.bytes()?;

@@ -137,13 +137,6 @@ impl RtObj<RtLibrary> {
 }
 
 impl Library<RtPlatform> for RtObj<RtLibrary> {
-    /// Every function of the table, in its order.
-    fn function_names(&self) -> Vec<String> {
-        (self.rt.functions())
-            .map(|info| info.name.to_owned())
-            .collect()
-    }
-
     /// The translator's, made as it read the library.
     fn content_hash(&self) -> Option<[u8; 32]> {
         Some(*self.rt.content_hash())

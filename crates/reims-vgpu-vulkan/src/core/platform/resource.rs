@@ -799,8 +799,6 @@ impl ConstantLane {
 
 /// `MTLLibrary`.
 pub trait Library<P: Platform>: Handle {
-    /// sel: functionNames
-    fn function_names(&self) -> Vec<String>;
     /// No Metal counterpart: the SHA-256 of [`bytes`](Self::bytes), which a platform knows without
     /// putting them together; `None` where the platform keeps no bytes of its libraries.
     fn content_hash(&self) -> Option<[u8; 32]> {
