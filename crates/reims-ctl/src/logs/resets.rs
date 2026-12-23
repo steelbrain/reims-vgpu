@@ -17,6 +17,7 @@
 //! the folder's listing, it says so.
 
 use super::{first_lines, run_limited};
+use crate::build_version::civil_date;
 use crate::vm::Vm;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -220,7 +221,7 @@ fn civil_secs(date: &str, time: &str) -> Option<i64> {
 
 /// Days since 1970-01-01 of the date `y`-`m`-`d` in the proleptic Gregorian calendar (Howard
 /// Hinnant's `days_from_civil`).
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = y - i64::from(m <= 2);
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -229,26 +230,12 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// The date, (year, month, day), of the day `days` after 1970-01-01 in the proleptic Gregorian
-/// calendar (Howard Hinnant's `civil_from_days`).
-pub(super) fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + i64::from(month <= 2), month, day)
-}
-
 /// `t`, microseconds since 1970, in UTC as the lines' times are written:
 /// `2026-12-12T07:31:34.026882Z`.
 fn utc(t: i64) -> String {
     let (secs, us) = (t.div_euclid(MICROS), t.rem_euclid(MICROS));
     let (days, s) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    let (y, m, d) = civil_from_days(days);
+    let (y, m, d) = civil_date(days);
     let (h, min, s) = (s / 3_600, s / 60 % 60, s % 60);
     format!("{y:04}-{m:02}-{d:02}T{h:02}:{min:02}:{s:02}.{us:06}Z")
 }

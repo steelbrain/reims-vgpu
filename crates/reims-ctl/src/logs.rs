@@ -24,6 +24,9 @@ mod private;
 mod resets;
 mod run;
 
+#[cfg(windows)]
+pub(crate) use resets::days_from_civil;
+
 use crate::gpu::GpuInfo;
 use crate::host::{Host, Os};
 use crate::runtime;

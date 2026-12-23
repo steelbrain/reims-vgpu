@@ -13,7 +13,8 @@
 //! start time from `/proc` too, and sets its command line against what reims-ctl start would run
 //! now, flag by flag ([`command_apart`]).
 
-use super::resets::{MICROS, civil_from_days, head_time};
+use super::resets::{MICROS, head_time};
+use crate::build_version::civil_date;
 use crate::qemu::Invocation;
 use crate::vm::Vm;
 use std::path::{Path, PathBuf};
@@ -250,7 +251,7 @@ fn listed(title: &str, flags: &[String]) -> String {
 pub(super) fn utc(t: i64) -> String {
     let secs = t.div_euclid(MICROS);
     let (days, s) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    let (y, m, d) = civil_from_days(days);
+    let (y, m, d) = civil_date(days);
     let (h, min, s) = (s / 3_600, s / 60 % 60, s % 60);
     format!("{y:04}-{m:02}-{d:02} {h:02}:{min:02}:{s:02} +0000")
 }

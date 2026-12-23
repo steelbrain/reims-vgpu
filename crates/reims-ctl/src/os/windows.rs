@@ -57,14 +57,7 @@ fn from_system_time(t: &SYSTEMTIME) -> super::LocalTime {
 
 /// Seconds since 1970 of `t`, a date and time of the proleptic Gregorian calendar.
 fn epoch_secs(t: &super::LocalTime) -> i64 {
-    // Days from civil, after Howard Hinnant's algorithm.
-    let (m, d) = (i64::from(t.month), i64::from(t.day));
-    let y = i64::from(t.year) - i64::from(m <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
+    let days = crate::logs::days_from_civil(t.year.into(), t.month.into(), t.day.into());
     days * 86_400 + i64::from(t.hour) * 3600 + i64::from(t.minute) * 60 + i64::from(t.second)
 }
 
