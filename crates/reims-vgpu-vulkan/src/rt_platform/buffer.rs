@@ -3794,14 +3794,14 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
     /// two-plane YCbCr format the Vulkan platform's runtime reads, a two-plane XR10 one:
     /// `crate::gpu::device::plane_facts_taken`) is unbuilt: nil ([`Unbuilt::IosurfaceTexture`]),
     /// as rt's texture over a buffer reads one plane; but over plane 0, a format rt holds as its
-    /// planes, `RGB8_420_2P` (540), `RGB8_444_2P` (542), `YCBCR8_420_2P` (500), `YCBCR8_444_2P`
-    /// (503) or `YCBCR10_420_2P` (505), is rt's texture over both planes, plane 1 where the facts
-    /// place it, read by the surface's range and matrix ([`ycbcr_conversion`], which says where it
-    /// stays unbuilt), and so is `RGB10A8_2P_XR10` (550), its colour words over plane 0 and its alpha
-    /// bytes over plane 1; each nil where rt refuses it, counted under rt's kind. Metal makes
-    /// such a texture over plane 1 too, which stays unbuilt, and of the sRGB twin
-    /// `RGB10A8_2P_XR10_sRGB` (551), which rt makes none of. Without facts the texture is the
-    /// buffer's.
+    /// planes, `RGB8_420_2P` (540), `RGB8_444_2P` (542), `RGB10_420_2P` (543), `YCBCR8_420_2P`
+    /// (500), `YCBCR8_444_2P` (503) or `YCBCR10_420_2P` (505), is rt's texture over both planes,
+    /// plane 1 where the facts place it, read by the surface's range and matrix
+    /// ([`ycbcr_conversion`], which says where it stays unbuilt), and so is `RGB10A8_2P_XR10`
+    /// (550), its colour words over plane 0 and its alpha bytes over plane 1; each nil where rt
+    /// refuses it, counted under rt's kind. Metal makes such a texture over plane 1 too, which
+    /// stays unbuilt, and of the sRGB twin `RGB10A8_2P_XR10_sRGB` (551), which rt makes none of.
+    /// Without facts the texture is the buffer's.
     fn new_texture_over_surface_plane(
         &self,
         on: OnFault,
@@ -3850,13 +3850,13 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
 }
 
 /// The range and matrix of rt's texture of `pf` over plane 0 of a two-plane surface of `facts`
-/// (rt's `Buffer::new_ycbcr_texture`), for the five formats rt holds as their planes
-/// (`metal2vulkan::metal::format::plane_formats`): `RGB8_420_2P` (540) and `RGB8_444_2P` (542),
-/// whose texels are their codes, and `YCBCR8_420_2P` (500), `YCBCR8_444_2P` (503) and
-/// `YCBCR10_420_2P` (505), whose texels are their codes converted by the range and matrix.
-/// A texture of `RGB10A8_2P_XR10` (550) reads neither. `None` for any other format, and for
-/// 500, 503 or 505 over a surface whose OSType names no range here or whose matrix has no
-/// value here, each of which stays unbuilt.
+/// (rt's `Buffer::new_ycbcr_texture`), for the six formats rt holds as their planes
+/// (`metal2vulkan::metal::format::plane_formats`): `RGB8_420_2P` (540), `RGB8_444_2P` (542) and
+/// `RGB10_420_2P` (543), whose texels are their codes, a ten-bit one over 1023, and
+/// `YCBCR8_420_2P` (500), `YCBCR8_444_2P` (503) and `YCBCR10_420_2P` (505), whose texels are their
+/// codes converted by the range and matrix. A texture of `RGB10A8_2P_XR10` (550) reads neither.
+/// `None` for any other format, and for 500, 503 or 505 over a surface whose OSType names no range
+/// here or whose matrix has no value here, each of which stays unbuilt.
 ///
 /// `RGB10A8_2P_XR10` (550), a format with a second plane of its own
 /// (`metal2vulkan::metal::format::second_plane`), is rt's texture over both planes over a surface
@@ -3924,6 +3924,7 @@ fn ycbcr_conversion(
     let (video, full, codes, unmatrixed) = match pf {
         P::RGB84202P => (*b"420v", *b"420f", true, false),
         P::RGB84442P => (*b"444v", *b"444f", true, false),
+        P::RGB104202P => (*b"x420", *b"xf20", true, false),
         P::YCBCR84202P => (*b"420v", *b"420f", false, true),
         P::YCBCR84442P => (*b"444v", *b"444f", false, true),
         P::YCBCR104202P => (*b"x420", *b"xf20", false, true),
@@ -5513,21 +5514,23 @@ mod tests {
         }
     }
 
-    /// Textures of the five two-plane YCbCr formats rt holds as their planes, over plane 0 of a
+    /// Textures of the six two-plane YCbCr formats rt holds as their planes, over plane 0 of a
     /// 4 x 2 surface a Shared buffer stands for, on the GPU the test holds: `YCBCR8_420_2P` over
-    /// `'420v'` and `'420f'` with no matrix, BT.601, BT.709 and BT.2020, `RGB8_420_2P` over a
+    /// `'420v'` and `'420f'` with no matrix, BT.601, BT.709 and BT.2020, `RGB10_420_2P` over an
+    /// `'x420'` one of BT.2020 and an `'xf20'` one with no matrix, `RGB8_420_2P` over a
     /// `'420f'` surface, `RGB8_444_2P` over a `'444v'` one of BT.709, `YCBCR8_444_2P` over a
     /// `'444f'` one with no matrix, and `YCBCR10_420_2P` over an `'x420'` one of BT.2020, an
     /// `'xf20'` one with no matrix and an `'x420'` one with no matrix. Each is made, answers its
     /// descriptor, carries the surface's range and matrix in its word, BT.601 where the surface has
     /// none (`ycbcr_conversion`), and a kernel's nearest samples read Metal's texels of its planes
     /// (metal2vulkan's `bind::ycbcr_convert`, measured): a format of codes red Cr, green Y and blue
-    /// Cb, exactly; a converted one its conversion, within a step of the kernel's 8-bit packing. A
-    /// converted format over a surface whose OSType or matrix has no value here stays unbuilt,
-    /// counted; a format of codes is made over either, its word video range and BT.601 where the
-    /// surface's have no value. On a device whose limits hold no second-plane array rt refuses
-    /// each make, counted as its gap, and the test says so. With a sample and a fill on the
-    /// same copy, only the fill's chunk is merged back. A render pass writes both planes.
+    /// Cb, 8-bit ones exactly and ten-bit ones within a step of the kernel's 8-bit packing; a
+    /// converted one its conversion, within such a step. A converted format over a surface whose
+    /// OSType or matrix has no value here stays unbuilt, counted; a format of codes is made over
+    /// either, its word video range and BT.601 where the surface's have no value. On a device whose
+    /// limits hold no second-plane array rt refuses each make, counted as its gap, and the test
+    /// says so. With a sample and a fill on the same copy, only the fill's chunk is merged back. A
+    /// render pass writes both planes.
     #[test]
     fn ycbcr_textures_over_a_surface_s_luma_plane_on_vulkan() {
         use metal2vulkan::metal::resource_word::TextureWord;
@@ -5695,6 +5698,10 @@ mod tests {
             if matches!(pf, 540 | 542) {
                 return u32::from(cr) | u32::from(y) << 8 | u32::from(cb) << 16 | 0xff << 24;
             }
+            if pf == 543 {
+                let byte = |code: u16| (u32::from(code) * 255 + 511) / 1023;
+                return byte(cr) | byte(y) << 8 | byte(cb) << 16 | 0xff << 24;
+            }
             let full = range == rt::YCbCrRange::Full;
             let weights = match (full, matrix) {
                 (true, rt::YCbCrMatrix::Bt601) => [(-8, 11483), (-2816, -5850), (14518, 8)],
@@ -5745,6 +5752,8 @@ mod tests {
             (500, b"420f", itu2020, (full, bt2020), 8, (2, 1)),
             (540, b"420f", None, (full, bt601), 8, (2, 1)),
             (542, b"444v", itu709, (video, bt709), 8, (4, 2)),
+            (543, b"x420", itu2020, (video, bt2020), 10, (2, 1)),
+            (543, b"xf20", None, (full, bt601), 10, (2, 1)),
             (503, b"444f", None, (full, bt601), 8, (4, 2)),
             (505, b"x420", itu2020, (video, bt2020), 10, (2, 1)),
             (505, b"xf20", None, (full, bt601), 10, (2, 1)),
