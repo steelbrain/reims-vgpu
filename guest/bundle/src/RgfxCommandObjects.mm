@@ -392,7 +392,7 @@ void rgfxNoteIcbFlush(const RgfxIcbFlush &flush)
 /// The RGFX_RESOURCE_KIND_* of a Metal resource, for the resource-reference ops. A visible
 /// function table is none: the host makes nothing resident, and its table is read through its
 /// gpuResourceID, so a useResource: of one only keeps it while the command buffer runs.
-uint32_t rgfxResourceKind(id<MTLResource> res)
+uint32_t rgfxAskResourceKind(__unsafe_unretained id<MTLResource> res)
 {
 	if ([res conformsToProtocol:@protocol(MTLBuffer)])
 		return RGFX_RESOURCE_KIND_BUFFER;
@@ -401,6 +401,22 @@ uint32_t rgfxResourceKind(id<MTLResource> res)
 	if ([res conformsToProtocol:@protocol(MTLIndirectCommandBuffer)])
 		return RGFX_RESOURCE_KIND_ICB;
 	return RGFX_RESOURCE_KIND_NONE;
+}
+
+/// rgfxAskResourceKind's answer, which one of our objects keeps (`_rgfxKind`): an app that uses
+/// argument buffers names a resource here once an encoder, and a protocol check takes the
+/// runtime's lock for each class it walks.
+uint32_t rgfxResourceKind(__unsafe_unretained id<MTLResource> res)
+{
+	if (!RgfxIsResource(res))
+		return rgfxAskResourceKind(res);
+	__unsafe_unretained RgfxResource *r = (RgfxResource *)res;
+	uint8_t kept = __atomic_load_n(&r->_rgfxKind, __ATOMIC_RELAXED);
+	if (kept == 0) {
+		kept = static_cast<uint8_t>(rgfxAskResourceKind(res) + 1);
+		__atomic_store_n(&r->_rgfxKind, kept, __ATOMIC_RELAXED);
+	}
+	return kept - 1u;
 }
 
 /// The level of `t` whose size is `other`'s first level's, in `*level`; false where none is.
@@ -5288,7 +5304,7 @@ RGFX_LOG_UNRECOGNIZED
 {
 	MTLBarrierScope scope = 0;
 	for (NSUInteger i = 0; i < count; i++) {
-		if ([resources[i] conformsToProtocol:@protocol(MTLTexture)])
+		if (rgfxResourceKind(resources[i]) == RGFX_RESOURCE_KIND_TEXTURE)
 			scope |= MTLBarrierScopeTextures | MTLBarrierScopeRenderTargets;
 		else
 			scope |= MTLBarrierScopeBuffers;

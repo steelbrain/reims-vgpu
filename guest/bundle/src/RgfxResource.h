@@ -70,6 +70,9 @@ NS_ASSUME_NONNULL_BEGIN
 	// and for a texture or view over one whose note is yet to go, cleared once the buffer's note
 	// is posted, and never set again. Read and written by atomic builtins.
 	uint8_t _rgfxEscape;
+	// The RGFX_RESOURCE_KIND_* of the object, plus one, kept at the first useResource: or barrier
+	// that names it (rgfxResourceKind); 0 before. Read and written by atomic builtins.
+	uint8_t _rgfxKind;
 	// The command buffers in flight that name the object's memory: submitted and not yet
 	// complete (RgfxInFlightBegin, RgfxInFlightEnd), counted where `_rgfxInFlightAt` points: at
 	// `_rgfxInFlight`, or at the count of the object whose memory it lies over (a view's texture,

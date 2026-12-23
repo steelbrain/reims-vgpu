@@ -1786,6 +1786,74 @@ void test_render_barriers()
 	} // @autoreleasepool
 }
 
+// A useResource: names its resource by its id and its kind, the same at each: a buffer's, a
+// texture's, an indirect command buffer's, and none for a visible function table and for nil.
+void test_used_resources_kinds()
+{
+	QueueFixture fx;
+	// Drained while fx lives, as above.
+	@autoreleasepool {
+	RgfxBuffer *buffer = [[RgfxBuffer alloc] initWithObjId:0x50
+	                                            gpuAddress:0
+	                                                length:16
+	                                               options:0
+	                                                device:nil
+	                                            serializer:nullptr];
+	RgfxTexture *texture = shapeTexture(
+	    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+	                                                       width:8
+	                                                      height:8
+	                                                   mipmapped:NO],
+	    0x42);
+	RgfxVisibleFunctionTable *table = [[RgfxVisibleFunctionTable alloc] initWithObjId:0x77
+	                                                                             device:nil
+	                                                                         serializer:nullptr];
+	fx.ser.setAsker(
+	    [](void *, const void *, uint32_t, void *reply, uint32_t, uint32_t *size) {
+		    RgfxIcbState answer = {};
+		    answer.header = {RGFX_EVT_ICB_STATE, sizeof(answer), 1};
+		    answer.status = RGFX_STATUS_OK;
+		    answer.gpu_resource_id = 0x3c;
+		    std::memcpy(reply, &answer, sizeof(answer));
+		    *size = sizeof(answer);
+		    return true;
+	    },
+	    nullptr);
+	MTLIndirectCommandBufferDescriptor *icbd = [MTLIndirectCommandBufferDescriptor new];
+	icbd.commandTypes = MTLIndirectCommandTypeDraw;
+	RgfxIndirectCommandBuffer *icb = [RgfxIndirectCommandBuffer icbWithDescriptor:icbd
+	                                                              maxCommandCount:2
+	                                                                      options:0
+	                                                                       device:nil
+	                                                                   serializer:&fx.ser];
+	fx.ser.setAsker(nullptr, nullptr);
+	CHECK(icb != nil);
+	const std::pair<id<MTLResource>, uint32_t> all[] = {
+	    {buffer, RGFX_RESOURCE_KIND_BUFFER}, {texture, RGFX_RESOURCE_KIND_TEXTURE},
+	    {icb, RGFX_RESOURCE_KIND_ICB},       {table, RGFX_RESOURCE_KIND_NONE},
+	    {nil, RGFX_RESOURCE_KIND_NONE},
+	};
+	id<MTLCommandBuffer> cb = [fx.queue commandBuffer];
+	id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+	for (int pass = 0; pass < 2; pass++) {
+		for (const auto &[resource, kind] : all)
+			[enc useResource:resource usage:MTLResourceUsageRead];
+	}
+	[enc endEncoding];
+	[cb commit];
+	uint64_t seqno = 0;
+	std::vector<Op> ops = fx.nextOps(&seqno);
+	for (int i = 0; i < 10; i++) {
+		const Op *op = findOp(ops, RGFX_OP_COMPUTE_USE_RESOURCES, i);
+		CHECK(op != nullptr && op->as<RgfxComputeOpUseResources>().count == 1);
+		const auto ref = op->elem<RgfxComputeOpUseResources, RgfxComputeResourceRef>(0);
+		const auto &[resource, kind] = all[i % 5];
+		CHECK(ref.kind == kind && ref.obj_id == ((RgfxResource *)resource).rgfxObjId);
+	}
+	fx.complete(cb, seqno);
+	} // @autoreleasepool
+}
+
 // A compute pass opened with a dispatch type carries it, and the encoder answers it; one
 // opened without answers Serial.
 void test_compute_dispatch_type()
@@ -4514,6 +4582,7 @@ void rgfxProtocolTests(const char *self)
 	rgfxRunFairShare(self, "--protocol-fair-share", "commit-counts-only-the-held-it-posted");
 	test_doorbell_page_rings_at_its_first_byte();
 	test_render_barriers();
+	test_used_resources_kinds();
 	test_compute_dispatch_type();
 	test_compute_function_table_bindings();
 	test_blit_copy_texture_to_texture();
