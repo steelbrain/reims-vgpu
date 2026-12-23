@@ -258,7 +258,9 @@ mod tests {
             DRIVER_STACK,
             Box::new(()),
             move || {
-                let device = reims_vgpu_vulkan::RtPlatform::new().system_default_device();
+                // The platform's drop waits for its device to be let go of: the device goes first.
+                let platform = reims_vgpu_vulkan::RtPlatform::new();
+                let device = platform.system_default_device();
                 let made = device.is_some();
                 drop(device);
                 let _ = sent.send(made);

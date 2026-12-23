@@ -299,7 +299,7 @@ fn on_vulkan_rt_a_cpu_write_into_a_block_buffer_a_kernel_binds_is_written_before
     let test = "recorder::memory_tests::\
                 on_vulkan_rt_a_cpu_write_into_a_block_buffer_a_kernel_binds_is_written_before_its_commit";
     in_recording_child(test, |streams| {
-        let d = rt_device();
+        let (_platform, d) = rt_device();
         kernel_reads_a_block_buffer_the_cpu_wrote::<RtPlatform>(&d, streams);
     });
 }
@@ -354,7 +354,7 @@ fn on_vulkan_rt_a_buffer_in_reused_block_space_holds_the_equal_bytes_an_earlier_
     let test = "recorder::memory_tests::\
                 on_vulkan_rt_a_buffer_in_reused_block_space_holds_the_equal_bytes_an_earlier_write_recorded";
     in_recording_child(test, |streams| {
-        let d = rt_device();
+        let (_platform, d) = rt_device();
         a_reused_block_space_holds_the_equal_bytes::<RtPlatform>(&d, streams);
     });
 }
@@ -490,7 +490,7 @@ fn on_vulkan_rt_an_equal_write_after_a_pool_buffer_write_over_a_block_is_recorde
     let test = "recorder::memory_tests::\
                 on_vulkan_rt_an_equal_write_after_a_pool_buffer_write_over_a_block_is_recorded";
     in_recording_child(test, |streams| {
-        let d = rt_device();
+        let (_platform, d) = rt_device();
         an_equal_write_after_a_pool_buffer_write_is_recorded::<RtPlatform>(&d, streams);
     });
 }
@@ -511,7 +511,7 @@ fn on_vulkan_rt_an_exported_surface_is_recorded_as_the_replay_format_s() {
     let test = "recorder::memory_tests::\
                 on_vulkan_rt_an_exported_surface_is_recorded_as_the_replay_format_s";
     in_recording_child(test, |streams| {
-        let d = rt_device();
+        let (_platform, d) = rt_device();
         // R8Unorm and RG8Unorm, sampled and rendered, each with the room below its rows a
         // video cache asks: a multiple of 64 luma rows, 32 chroma.
         let plane = |pixel_format, width, height, rows_below| SurfacePlaneDesc {
@@ -609,7 +609,7 @@ fn on_vulkan_rt_a_cpu_write_an_indirect_command_binds_is_written_before_its_comm
     let test = "recorder::memory_tests::\
                 on_vulkan_rt_a_cpu_write_an_indirect_command_binds_is_written_before_its_commit";
     in_recording_child(test, |streams| {
-        let d = rt_device();
+        let (_platform, d) = rt_device();
         let desc = IcbDesc {
             command_types: 1,
             inherit_pipeline_state: true,
@@ -681,15 +681,18 @@ fn on_vulkan_rt_a_cpu_write_an_indirect_command_binds_is_written_before_its_comm
     });
 }
 
-/// The rt platform's default device, on the GPU the test holds.
-fn rt_device() -> <RtPlatform as Platform>::Device {
+/// The rt platform, and its default device on the GPU the test holds. The caller binds the platform
+/// first, so its device drops before it: a platform's drop waits for its device to be let go of,
+/// up to 5 s while a handle of it is left.
+fn rt_device() -> (RtPlatform, <RtPlatform as Platform>::Device) {
     let platform = RtPlatform::new();
     let registry_id = platform
         .system_default_device()
         .expect("an rt device on the GPU the test holds")
         .facts()
         .registry_id;
-    platform
+    let device = platform
         .open_device(registry_id)
-        .expect("the default device")
+        .expect("the default device");
+    (platform, device)
 }
