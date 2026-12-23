@@ -2630,9 +2630,16 @@ only where no negotiation can carry it.
     blocks' pages take (`RgfxAccelerator: in-place surface blocks: ...`), and
     the host its holds (`IOSurface holds: ...`). Around the span, the host
     raises the word (`RGFX_SURFACE_HOLD_RAISED`), and after a full fence reads
-    the surface's CPU generation at byte 16: where it moved since the host
-    decided on the make, the host lowers the word and makes nothing in place,
-    the shape taking the host's own image until a later begin moves it. Once the
+    the surface's CPU generation at byte 16 and its refill record at byte 24:
+    where the generation moved since the host decided on the make, or the
+    record is that generation's and not settled, or a newer one's, the host
+    lowers the word and makes nothing in place, the shape taking the host's own
+    image until a later begin moves it. The record tells of a lock that passed
+    the word before it was raised and is held still, writing the pages, though
+    the generation reads settled: one held as the kext cached the block, which
+    moved no generation, and one of two held at once, the other's unlock seen
+    by a use's `RGFX_SURFACE_USE_REFILL`. The host reads the record as it
+    decides on such a make too, before it imports the pages for it. Once the
     bytes are back it stores 0, and where a lock waited, posts
     `SURFACE_HOLD_LOWERED` (0x413, the block's offset) on ring 0's completion
     ring, whose vector wakes the lock. A read-write CPU lock (the device cache's

@@ -741,6 +741,42 @@ pub(crate) fn cpu_generation(region: &Region, block: u64) -> Option<u64> {
     region.load_u64(block.checked_add(CPU_GEN_OFFSET)?)
 }
 
+/// Where a cached block's header holds its surface's refill record, from the block's first byte:
+/// a `u64` the kext writes as it caches the block and at each read-write lock, before it moves the
+/// generation, and a process at a commit that uses the surface (the kext's
+/// `RgfxSurfaceRefill.hpp`, `kRgfxSurfaceRefillOffset`).
+pub(crate) const REFILL_RECORD_OFFSET: u64 = 24;
+
+/// A refill record's state from bit 32 on, two bits: 0 where no CPU held the surface locked for
+/// writing as a process looked last (`kRgfxRefillSettled`), else owed or unsure.
+const REFILL_RECORD_STATE: u64 = 0b11 << 32;
+
+/// Where a refill record holds the low [`REFILL_RECORD_GENS`] bits' worth of its generation: from
+/// this bit to the last.
+const REFILL_RECORD_GEN_SHIFT: u32 = 34;
+
+/// The generations a refill record tells apart (`kRgfxRefillGenMask` + 1): one less than half of
+/// them ahead of another is newer than it, as the kext and the bundle read them.
+const REFILL_RECORD_GENS: u64 = 1 << 30;
+
+/// Whether a guest's CPU may hold the surface whose cached block is at `block` locked for writing
+/// at the CPU generation `generation`, by the refill record in the block's header
+/// ([`REFILL_RECORD_OFFSET`]): the record is that generation's and not settled (a lock was held as
+/// the block was cached, or moved the surface to it, and no process has seen every lock let go of
+/// since), or a newer one's, a lock being taken. Not by an older one's: a guest whose driver keeps
+/// no record leaves the word 0. True where the header is not in `region`.
+fn may_be_locked(region: &Region, block: u64, generation: u64) -> bool {
+    let at = block.checked_add(REFILL_RECORD_OFFSET);
+    let Some(record) = at.and_then(|at| region.load_u64(at)) else {
+        return true;
+    };
+    let ahead = (record >> REFILL_RECORD_GEN_SHIFT).wrapping_sub(generation) % REFILL_RECORD_GENS;
+    match ahead {
+        0 => record & REFILL_RECORD_STATE != 0,
+        newer => newer < REFILL_RECORD_GENS / 2,
+    }
+}
+
 /// Where a cached block's header holds the count of its surface's clients, from the block's first
 /// byte: a `u32` the kext writes as it caches the block, as a process holds it again, as each
 /// client goes, and past 0 where a process takes the surface again while a release flagged
@@ -10360,8 +10396,8 @@ pub(crate) struct Made<P: Platform> {
 const NO_LOCK_HOLD: &str = "no-lock-hold";
 
 /// The whys of the hold's refusals that pass ([`HoldFence::before`]): the cache in use, or a CPU
-/// lock that moved the surface's generation since the make was decided. A move so refused is
-/// tried again at a later begin, as one whose cache changed meanwhile.
+/// lock that moved the surface's generation since the make was decided, or may be held. A move so
+/// refused is tried again at a later begin, as one whose cache changed meanwhile.
 const HOLD_PASSING: [&str; 2] = ["busy", "unsettled"];
 
 /// The longest a begin waits for a make in place over the pages of a block it names to end
@@ -10436,8 +10472,9 @@ impl<P: Platform> RestoreFence for HoldFence<'_, P> {
     /// copy of its pages is in flight (`busy`; [`SurfaceCaches::hold_busy`]), where the block no
     /// longer has the pages the make was decided over (`busy` too: named again since, over others,
     /// so the guest has the old ones back, and no hold of the new ones keeps a write to those from
-    /// the copy back), or where a CPU lock moved the surface's generation once the hold word was
-    /// raised (`unsettled`), the word lowered again. Else the
+    /// the copy back), or where, once the hold word was raised, a CPU lock had moved the surface's
+    /// generation or may be held at it ([`may_be_locked`]), having passed the word before
+    /// (`unsettled`), the word lowered again. Else the
     /// block is marked made, so no begin counts a use of it and no copy of its pages starts
     /// until [`Self::after`], and the word stays raised, so a read-write CPU lock waits.
     fn before(&mut self) -> Result<(), &'static str> {
@@ -10459,10 +10496,13 @@ impl<P: Platform> RestoreFence for HoldFence<'_, P> {
         st.making.insert(self.block, Landing::new());
         drop(st);
         // Raised, then the generation read after a full fence; the lock writes the generation,
-        // then reads the word after one: one of the two sees the other's write.
+        // then reads the word after one: one of the two sees the other's write. The record tells
+        // of a lock that went on before and is held still, at a generation it did not move.
         region.swap_u32(word, RGFX_SURFACE_HOLD_RAISED);
         std::sync::atomic::fence(Ordering::SeqCst);
-        if cpu_generation(region, self.block) != self.generation {
+        let moved = cpu_generation(region, self.block) != self.generation;
+        let held = |generation| may_be_locked(region, self.block, generation);
+        if moved || self.generation.is_some_and(held) {
             let waited = self.lower(region);
             let mut st = self.caches.lock();
             st.counts.shapes.hold_unsettled += 1;
@@ -11281,7 +11321,9 @@ impl<P: Platform> Caches<P> {
         };
         let (source, pages) = {
             let mut st = self.lock();
-            if let Some(why) = st.not_in_place(block, &key, ask.generation) {
+            let refused = st.not_in_place(block, &key, ask.generation);
+            let refused = refused.or_else(|| self.locked_still(&st, block, ask.generation));
+            if let Some(why) = refused {
                 st.refuse_in_place(block, &narrowed, why);
                 return Some(Err(why));
             }
@@ -11342,6 +11384,21 @@ impl<P: Platform> Caches<P> {
         drop(st);
         let_go_of_shapes(block, gone);
         Some(Ok(shape))
+    }
+
+    /// `unsettled` where a guest's CPU may hold the surface of the block at `block` locked for
+    /// writing at its CPU generation `generation` ([`may_be_locked`]) and a make in place over its
+    /// pages copies their bytes out and back ([`SurfaceCaches::restores`]): the hold keeps out a
+    /// lock that comes inside the make's span, not one held since before it, whose writes the copy
+    /// back would undo. `None` elsewhere.
+    fn locked_still(
+        &self,
+        state: &SurfaceCaches<P>,
+        block: u64,
+        generation: Option<u64>,
+    ) -> Option<&'static str> {
+        let (region, generation) = (self.hold_region.get()?, generation?);
+        (state.restores(block) && may_be_locked(region, block, generation)).then_some("unsettled")
     }
 
     /// An image of `desc` in place over the block at `block`'s pages at `key`'s place and pitch,
@@ -11447,7 +11504,8 @@ impl<P: Platform> Caches<P> {
     /// (`reims_vgpu_vulkan::recorder`), whose stream holds no retarget; none where the block's
     /// header holds a CPU generation other than `u`'s ([`cpu_generation`]): a read-write lock
     /// taken since moved it, which the guest may hold still, writing the pages, so the shape
-    /// moves at a later begin whose use names the generation the header holds; at most
+    /// moves at a later begin whose use names the generation the header holds; none, as well,
+    /// where a lock may be held at that generation ([`Self::locked_still`]); at most
     /// [`shapes::MOVES_A_BEGIN`] a block a begin.
     fn move_in_place(&self, state: &mut Locked<'_, P>, device: &P::Device, u: &RgfxOpSurfaceUse) {
         let (Some(maker), Some(region)) = (self.in_place_maker.get(), self.hold_region.get())
@@ -11459,6 +11517,9 @@ impl<P: Platform> Caches<P> {
         }
         let block = u.block_offset;
         if cpu_generation(region, block) != Some(u.cpu_gen) {
+            return;
+        }
+        if self.locked_still(state, block, Some(u.cpu_gen)).is_some() {
             return;
         }
         for _ in 0..shapes::MOVES_A_BEGIN {
@@ -19226,6 +19287,55 @@ pub(super) mod tests {
         let abi = include_str!("../../../../../guest/kext/src/RgfxUserClientABI.hpp");
         let line = format!("kRgfxSurfaceCpuGenOffset = {CPU_GEN_OFFSET},");
         assert!(abi.contains(&line), "the kext's header has no `{line}`");
+    }
+
+    /// The refill record's place in a cached block's header, and its parts, are the kext's
+    #[test]
+    fn the_refill_record_is_the_kext_s() {
+        let refill = include_str!("../../../../../guest/kext/src/RgfxSurfaceRefill.hpp");
+        for line in [
+            format!("kRgfxSurfaceRefillOffset = {REFILL_RECORD_OFFSET},"),
+            "kRgfxRefillSettled = 0,".to_owned(),
+            "kRgfxRefillGenMask = (1u << 30) - 1;".to_owned(),
+            "& kRgfxRefillGenMask) << 2) | state;".to_owned(),
+            "static_cast<uint64_t>(high) << 32 | unlockSeed;".to_owned(),
+        ] {
+            assert!(refill.contains(&line), "the kext's record has no `{line}`");
+        }
+    }
+
+    /// A refill record of the generation asked tells of a lock that may be held where it is owed
+    /// or unsure, one of a newer generation always, also past the 30 bits the record keeps, and
+    /// one of an older generation, or the zeros of a guest that keeps none, never
+    #[test]
+    fn a_refill_record_not_settled_tells_of_a_lock() {
+        let r = rig(4);
+        let word = |generation: u64, state: u64| (generation << 34) | (state << 32) | 7;
+        let last = REFILL_RECORD_GENS - 1;
+        for (record, generation, locked) in [
+            (0, 0, false),
+            (0, 3, false),
+            (word(0, 0), 0, false),
+            (word(0, 1), 0, true),
+            (word(0, 2), 0, true),
+            (word(3, 0), 3, false),
+            (word(3, 1), 3, true),
+            (word(3, 2), 3, true),
+            (word(4, 1), 3, true),
+            (word(2, 1), 3, false),
+            (word(0, 1), last, true),
+            (word(last, 0), last, false),
+            (word(0, 1), REFILL_RECORD_GENS, true),
+            (word(0, 0), REFILL_RECORD_GENS, false),
+        ] {
+            let at = BLOCK + REFILL_RECORD_OFFSET;
+            assert!(r.dec.region.write(at, &record.to_le_bytes()));
+            assert_eq!(
+                may_be_locked(&r.dec.region, BLOCK, generation),
+                locked,
+                "{record:#x} at {generation}"
+            );
+        }
     }
 
     /// The guest pages of a surface by runs: scattered and out of order, (page, pages) of the

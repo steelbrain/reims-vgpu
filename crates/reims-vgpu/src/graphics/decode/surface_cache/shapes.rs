@@ -226,7 +226,11 @@
 //! and no video of the host's; no
 //! shape holds a write the pages lack and the buffer holds no byte they lack; and the surface's
 //! CPU generation is settled, either never moved by a read-write lock (0) or seen unlocked by a
-//! use's `RGFX_SURFACE_USE_REFILL` at that generation (`SurfaceCaches`'s `settle`). Anywhere else,
+//! use's `RGFX_SURFACE_USE_REFILL` at that generation (`SurfaceCaches`'s `settle`); and, where the
+//! make copies the pages' bytes out and back ("The hold"), no CPU lock may be held at that
+//! generation still, as its refill record in the block's header tells (`super::may_be_locked`): one
+//! the guest held as it cached the block moved no generation, and of two locks held at once the
+//! first one's unlock carries the flag. Anywhere else,
 //! and where the platform refuses (its why), the shape takes the platform's own image as before,
 //! counted by why ([`IN_PLACE_REFUSED`]), and keeps the why. One refused for a why of the
 //! caches' that may pass ([`MOVABLE`]) moves in place once it has, as a deferred surface's shapes
@@ -282,8 +286,10 @@
 //! span's writers out:
 //! - the guest's CPU, through the block's hold word (in the cached block's own part, which no
 //!   process maps, `RGFX_SURFACE_HOLD_ROOM` bytes before its runs: `Caches::note_hold_word`),
-//!   where its driver took `RGFX_FEATURE_EXT_SURFACE_HOLD`: the fence raises the word, then, after a full fence, reads the surface's CPU generation, and refuses the make as
-//!   `unsettled` where a read-write lock moved it since the make was decided; a read-write lock
+//!   where its driver took `RGFX_FEATURE_EXT_SURFACE_HOLD`: the fence raises the word, then, after
+//!   a full fence, reads the surface's CPU generation and refill record, and refuses the make as
+//!   `unsettled` where a read-write lock moved the generation since the make was decided, or may
+//!   be held at it, as one so held passed the word before it was raised; a read-write lock
 //!   stores the generation, then, after a full fence, reads the word, and while it is raised sets
 //!   `RGFX_SURFACE_HOLD_WAITED` and waits, so one of the two sees the other's write. The fence
 //!   lowers the word once the bytes are back, and where a lock waited, posts
@@ -567,8 +573,9 @@ pub(crate) const IN_PLACE_MAKE_NS_MOST: &str = "rt-shape-in-place-make-ns-most";
 /// calls in all and the longest (what they wait on: the caches' lock, in each, held by another
 /// thread's work under it, which reads no staged fill's pages there, as each read is made with
 /// the lock let go of; the first lets the lock go and commits no other thread's copies), and
-/// those a CPU lock waited on; the makes it refused as a CPU lock moved the surface's generation
-/// once the hold word was raised, and as the cache was in use or a copy of its pages in flight;
+/// those a CPU lock waited on; the makes it refused as a CPU lock had moved the surface's
+/// generation, or could be held at it, once the hold word was raised, and as the cache was in use
+/// or a copy of its pages in flight;
 /// the begins, releases and namings of pages again that waited for a make over the pages of a
 /// block they name, their waits' nanoseconds in all, and those that went on past the bound.
 pub(crate) const HOLD_SPANS: &str = "rt-shape-hold-spans";
@@ -640,7 +647,8 @@ pub(crate) const DOWNLOADS_REFUSED: &str = "rt-shape-downloads-refused";
 /// The whys of the caches' own for a shape not made in place over its pages that may pass while
 /// the shape lives, for which a begin moves it there once they have (the module doc, "In
 /// place"): the cache's layout (pages it carries until its pages are named), a texture over its
-/// buffer, its pages not named yet, its CPU generation not settled, a write the pages lack, and
+/// buffer, its pages not named yet, its CPU generation not settled or a CPU lock that may be
+/// held at it (`super::may_be_locked`), a write the pages lack, and
 /// the hold's refusal of a make while the cache was in use ("The hold").
 pub(crate) const MOVABLE: [&str; 6] = [
     "layout",
@@ -1048,7 +1056,8 @@ pub(crate) struct ShapeCounts {
     /// descriptor before, with no import of the pages asked ([`IN_PLACE_KNOWN_REFUSALS`]).
     pub(crate) in_place_known: u64,
     /// The hold's spans, their nanoseconds in all and the longest, the fence's own nanoseconds
-    /// in all and the longest, and those a CPU lock waited on; its refusals as a lock moved the generation, and as the cache was in use; the begins,
+    /// in all and the longest, and those a CPU lock waited on; its refusals as a lock
+    /// had moved the generation or could be held, and as the cache was in use; the begins,
     /// releases and namings of pages again that waited for a make, their nanoseconds in all, and
     /// those that went on past the bound (the module doc, "The hold").
     pub(crate) hold_spans: u64,

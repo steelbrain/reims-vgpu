@@ -7231,6 +7231,103 @@ mod tests {
         assert_eq!((shapes.moved_in_place, shapes.in_place), (1, 1));
     }
 
+    /// The kext's refill record of the rig's surface written in [`BLOCK`]'s header: at the CPU
+    /// generation `generation`, `owed` where a CPU lock may be held at it still, else settled, the
+    /// surface's unlock seed 7 (the kext's `rgfxRefillWord`).
+    fn note_refill(r: &Rig, generation: u64, owed: bool) {
+        use super::super::surface_cache::REFILL_RECORD_OFFSET;
+        let word = (generation << 34) | (u64::from(owed) << 32) | 7;
+        let at = BLOCK + REFILL_RECORD_OFFSET;
+        assert!(r.dec.region.write(at, &word.to_le_bytes()));
+    }
+
+    /// A surface the guest cached while a CPU held it locked for writing, a lock that moved no
+    /// generation, has no page imported for a shape in place, neither at the shape's make nor at
+    /// a begin, while its refill record tells of the lock: the make and the import copy or probe
+    /// bytes the CPU may write. The shape is refused as `unsettled`, no try of its move spent, and
+    /// moves in place at the first begin once a process saw the lock let go of (`shapes`, "In
+    /// place")
+    #[test]
+    fn a_surface_cached_under_a_lock_moves_in_place_once_it_is_unlocked() {
+        let mut r = shaped_staged();
+        let made = in_place_of(&r, Some("host-memory"), |_, _| None);
+        note_refill(&r, 0, true);
+        let code = "rt-shape-in-place-refused-unsettled";
+        let was = counted(code);
+        let mark = r.p.call_log().mark();
+        writable_at(&mut r, 25, 0);
+        for cb in [0x101, 0x102] {
+            use_surfaces(&mut r, 1, cb, &[(BLOCK, 0, false)]);
+            complete_staged(&r);
+        }
+        assert_eq!(imports(&r.p.call_log().since(mark)), 0, "under the lock");
+        assert!(made.lock().is_empty(), "no image asked");
+        assert_eq!(counted(code) - was, 1);
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.in_place, shapes.moved_in_place), (0, 0));
+        assert_eq!(shapes.moved_in_place_raced, 0, "no try spent");
+
+        note_refill(&r, 0, false);
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x103, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        assert_eq!(imports(&r.p.call_log().since(mark)), 1, "at the move");
+        assert_eq!(made.lock().len(), 1);
+        assert_eq!(r.dec.caches().counts().shapes.moved_in_place, 1);
+    }
+
+    /// Of two CPU locks that hold a surface for writing at once, the first one's unlock has the
+    /// next use carry `RGFX_SURFACE_USE_REFILL` while the second still writes, its refill record
+    /// owed again: that use's begin moves no shape in place over the pages, and the first once
+    /// the second is let go of does (`shapes`, "In place")
+    #[test]
+    fn a_surface_a_second_lock_holds_takes_no_shape_in_place_at_the_first_s_unlock() {
+        use super::super::surface_cache::CPU_GEN_OFFSET;
+        use reims_vgpu_graphics::ops::RGFX_SURFACE_USE_REFILL;
+        let mut r = shaped_staged();
+        let made = in_place_of(&r, Some("host-memory"), |_, _| None);
+        note_refill(&r, 2, true);
+        let at = BLOCK + CPU_GEN_OFFSET;
+        assert!(r.dec.region.write(at, &2u64.to_le_bytes()));
+        writable_at(&mut r, 25, 0);
+        let mark = r.p.call_log().mark();
+        use_flagged(&mut r, 1, 0x100, &[(BLOCK, 2, RGFX_SURFACE_USE_REFILL)]);
+        complete_staged(&r);
+        assert_eq!(imports(&r.p.call_log().since(mark)), 0, "one lock is held");
+        assert!(made.lock().is_empty(), "no image asked");
+        assert_eq!(r.dec.caches().counts().shapes.moved_in_place, 0);
+
+        note_refill(&r, 2, false);
+        use_flagged(&mut r, 1, 0x101, &[(BLOCK, 2, RGFX_SURFACE_USE_REFILL)]);
+        complete_staged(&r);
+        assert_eq!(*made.lock(), [(0x2, 0, 128)], "moved once both are let go");
+        assert_eq!(r.dec.caches().counts().shapes.moved_in_place, 1);
+    }
+
+    /// Where the platform names no kind of memory before the import, the first make in place over
+    /// a block finds only at its fence that it copies the pages' bytes out and back: the hold
+    /// refuses it as `unsettled` where a CPU lock may be held, though the generation did not move,
+    /// nothing copied out or back and the word lowered (`shapes`, "The hold")
+    #[test]
+    fn a_lock_held_since_before_the_hold_refuses_the_make_in_place() {
+        let mut r = shaped_staged();
+        note_refill(&r, 0, true);
+        let windows = Arc::new(AtomicU64::new(0));
+        let opened = Arc::clone(&windows);
+        let made = in_place_restoring(&r, move || {
+            opened.fetch_add(1, Ordering::SeqCst);
+        });
+        writable_at(&mut r, 25, 0);
+        assert_eq!(made.lock().len(), 1, "asked");
+        assert_eq!(windows.load(Ordering::SeqCst), 0, "nothing copied out");
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!(
+            (shapes.in_place, shapes.hold_unsettled, shapes.hold_spans),
+            (0, 1, 0)
+        );
+        assert_eq!(hold_word(&r), 0, "lowered");
+    }
+
     /// A guest that makes a texture over a surface and then locks the surface, writes it and
     /// unlocks it keeps its write, though the host's make of the texture's shape in place over
     /// the pages, which the guest's call does not wait for, copies the bytes out and back as the
