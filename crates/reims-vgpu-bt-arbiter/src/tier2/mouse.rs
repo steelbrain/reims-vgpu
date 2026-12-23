@@ -10,8 +10,8 @@
 
 use crate::hci::{u8_at, u16_at};
 
-/// The mouse's name.
-pub const NAME: &[u8] = b"Reims test mouse";
+/// The mouse's name, as the scripted devices are named.
+pub const NAME: &[u8] = b"Scripted mouse";
 /// The attribute protocol's channel.
 pub const ATT: u16 = 0x0004;
 /// LE's signalling channel.
