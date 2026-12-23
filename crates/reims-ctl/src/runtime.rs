@@ -177,13 +177,13 @@ pub enum Paused {
     Asked,
 }
 
-/// The start of QEMU's line of an exit of a vCPU that WHPX has no handler for, on which it pauses
-/// the VM.
+/// The start of QEMU's line of an exit of a vCPU that WHPX has no handler for, on which a QEMU up
+/// to the fork's first build on 11.2.0, whose VM may still run, only pauses the VM.
 const WHPX_FAILED: &str = "WHPX: Unexpected VP exit code";
 
 /// Whether the hypervisor stopped the running `vm`, whose QEMU's state is `status`, for good: as
-/// QEMU says of KVM (`internal-error`, with the vCPU's registers in the log), or, under WHPX, by a
-/// line in the log of a VM it then only pauses.
+/// QEMU says (`internal-error`), or, under WHPX in an older QEMU, by a line in the log of a VM it
+/// then only paused (`WHPX_FAILED`).
 pub fn hypervisor_failed(vm: &Vm, status: &str) -> bool {
     status == "internal-error"
         || (status == "paused" && last_run_has(&run_log(&vm.qemu_log()), WHPX_FAILED))
