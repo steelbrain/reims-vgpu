@@ -307,7 +307,7 @@ enum Action {
     /// Takes the device of a row of the VM's USB devices back, or gives it, then shows them again.
     ToggleUsb {
         vm: String,
-        row: usb::Row,
+        row: Box<usb::Row>,
         choice: usize,
     },
     /// Shows the VM's USB devices again, `choice` selected.
@@ -3513,7 +3513,14 @@ fn ask_eject(vm: String, row: usb::Row, choice: usize, ask: String) -> Overlay {
         title: "Take back a drive".into(),
         body: ask,
         options: vec![
-            ("Take back", Action::ToggleUsb { vm, row, choice }),
+            (
+                "Take back",
+                Action::ToggleUsb {
+                    vm,
+                    row: Box::new(row),
+                    choice,
+                },
+            ),
             ("Keep", keep),
         ],
         choice: 1,
