@@ -119,7 +119,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use parking_lot::{Mutex, MutexGuard};
-use reims_vgpu_vulkan::answer::{Counter, count_measure_by};
+use reims_vgpu_vulkan::answer::{Counter, Most, Timed, count_measure_by};
 use reims_vgpu_vulkan::core::trace;
 
 use super::{
@@ -269,28 +269,22 @@ struct Job {
     asked: MonoTime,
 }
 
-/// The longest the zeroer held the pool's lock for a chunk so far, in nanoseconds, which
-/// [`ZERO_HOLD_MAX_NS_CODE`]'s count rises to.
-static ZERO_HOLD_MAX_NS: AtomicU64 = AtomicU64::new(0);
-
-/// The longest of each part of the zeroer's hold so far, in nanoseconds, which
-/// [`ZERO_HOLD_PART_MAX_NS_CODES`]' counts rise to.
-static ZERO_HOLD_PART_MAX_NS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
-
-/// The counters of the codes the zeroer counts at each chunk it writes, with no lock
-/// (`reims_vgpu_vulkan::answer::Counter`): [`ZEROED_AHEAD_BYTES_CODE`], [`ZERO_WRITES_CODE`] and
-/// [`ZERO_WRITE_NS_CODE`].
+/// What the zeroer counts at each chunk it writes, with no lock (`reims_vgpu_vulkan::answer`):
+/// the bytes, the write, the longest hold of the pool's lock and the longest of each of its parts.
 static ZEROED_AHEAD_BYTES: Counter = Counter::new(ZEROED_AHEAD_BYTES_CODE);
-static ZERO_WRITES: Counter = Counter::new(ZERO_WRITES_CODE);
-static ZERO_WRITE_NS: Counter = Counter::new(ZERO_WRITE_NS_CODE);
+static ZERO_WRITE: Timed = Timed::new(ZERO_WRITES_CODE, ZERO_WRITE_NS_CODE, ZERO_WRITE_MAX_NS_CODE);
+static ZERO_HOLD: Most = Most::new(ZERO_HOLD_MAX_NS_CODE);
+static ZERO_HOLD_PARTS: [Most; 2] = [
+    Most::new(ZERO_HOLD_PART_MAX_NS_CODES[0]),
+    Most::new(ZERO_HOLD_PART_MAX_NS_CODES[1]),
+];
 
-/// The longest write of one chunk's zeros by the zeroer so far, in nanoseconds, which
-/// [`ZERO_WRITE_MAX_NS_CODE`]'s count rises to.
-static ZERO_WRITE_MAX_NS: AtomicU64 = AtomicU64::new(0);
-
-/// The longest wait of a take for the zeroer's claimed chunk so far, in nanoseconds, which
-/// [`TAKE_CLAIM_WAIT_MAX_NS_CODE`]'s count rises to.
-static TAKE_CLAIM_WAIT_MAX_NS: AtomicU64 = AtomicU64::new(0);
+/// The takes' waits for the zeroer's claimed chunk ([`TAKE_CLAIM_WAITS_CODE`]).
+static TAKE_CLAIM_WAIT: Timed = Timed::new(
+    TAKE_CLAIM_WAITS_CODE,
+    TAKE_CLAIM_WAIT_NS_CODE,
+    TAKE_CLAIM_WAIT_MAX_NS_CODE,
+);
 
 /// The longest of each of [`TAKE_WAIT_CODES`]' waits so far, in nanoseconds, which their
 /// `-max-ns` codes' counts rise to.
@@ -345,25 +339,13 @@ fn count_wait(context: u32, len: u64, waits: [Duration; 5], wrote: bool) {
 /// longest ([`TAKE_CLAIM_WAITS_CODE`], [`TAKE_CLAIM_WAIT_NS_CODE`],
 /// [`TAKE_CLAIM_WAIT_MAX_NS_CODE`]).
 fn claim_waited(waited: Duration) {
-    let ns = u64::try_from(waited.as_nanos()).unwrap_or(u64::MAX);
-    count_measure_by(TAKE_CLAIM_WAITS_CODE, 1);
-    count_measure_by(TAKE_CLAIM_WAIT_NS_CODE, ns);
-    let was = TAKE_CLAIM_WAIT_MAX_NS.fetch_max(ns, Ordering::Relaxed);
-    if ns > was {
-        count_measure_by(TAKE_CLAIM_WAIT_MAX_NS_CODE, ns.saturating_sub(was));
-    }
+    TAKE_CLAIM_WAIT.took(u64::try_from(waited.as_nanos()).unwrap_or(u64::MAX));
 }
 
 /// The zeroer's write of one chunk's zeros, `written` long: counted, and its time in all and at
 /// its longest ([`ZERO_WRITES_CODE`], [`ZERO_WRITE_NS_CODE`], [`ZERO_WRITE_MAX_NS_CODE`]).
 fn zero_written(written: Duration) {
-    let ns = u64::try_from(written.as_nanos()).unwrap_or(u64::MAX);
-    ZERO_WRITES.count();
-    ZERO_WRITE_NS.count_by(ns);
-    let was = ZERO_WRITE_MAX_NS.fetch_max(ns, Ordering::Relaxed);
-    if ns > was {
-        count_measure_by(ZERO_WRITE_MAX_NS_CODE, ns.saturating_sub(was));
-    }
+    ZERO_WRITE.took(u64::try_from(written.as_nanos()).unwrap_or(u64::MAX));
 }
 
 /// The zeroer's holds of the pool's lock for a chunk, in its `parts`: the chunk's pick and claim
@@ -376,16 +358,9 @@ pub(super) fn zero_held(parts: [Duration; 2]) {
         .iter()
         .fold(0, |all: u64, &part| all.saturating_add(part))
         .max(1);
-    let was = ZERO_HOLD_MAX_NS.fetch_max(held, Ordering::Relaxed);
-    if held > was {
-        count_measure_by(ZERO_HOLD_MAX_NS_CODE, held.saturating_sub(was));
-    }
-    let mosts = ns.iter().zip(&ZERO_HOLD_PART_MAX_NS);
-    for ((&part, most), code) in mosts.zip(ZERO_HOLD_PART_MAX_NS_CODES) {
-        let was = most.fetch_max(part, Ordering::Relaxed);
-        if part > was {
-            count_measure_by(code, part.saturating_sub(was));
-        }
+    ZERO_HOLD.told(held);
+    for (longest, &part) in ZERO_HOLD_PARTS.iter().zip(&ns) {
+        longest.told(part);
     }
     if u128::from(held) > ZERO_HOLD_LONG.as_nanos() {
         count_measure_by(ZERO_HOLDS_LONG_CODE, 1);

@@ -278,6 +278,7 @@ use std::sync::{Arc, OnceLock};
 
 use metal2vulkan_runtime as rt;
 
+use crate::answer::Most;
 use crate::core::host::HostPtr;
 use crate::core::num::{ToU64 as _, ToUsize as _};
 use crate::core::platform::Handle as _;
@@ -765,8 +766,7 @@ impl RtBuffer {
         crate::answer::count_made(DEFERRED_MADE);
         crate::answer::count_gone(DEFERRED_UNMADE);
         crate::answer::count_measure_by(DEFERRED_MADE_NS_CODE, took);
-        let most = DEFERRED_MOST_NS.fetch_max(took, Ordering::Relaxed);
-        crate::answer::count_measure_by(DEFERRED_MADE_NS_MOST_CODE, took.saturating_sub(most));
+        DEFERRED_LONGEST.told(took);
         let made_for = made_for.map_or(DEFERRED_FOR_CODES.len() - 1, |made_for| made_for as usize);
         let (count, most_code) = DEFERRED_FOR_CODES[made_for];
         crate::answer::count_measure(count);
@@ -811,9 +811,8 @@ impl RtBuffer {
     }
 }
 
-/// The longest a deferred buffer's memory took to make, in nanoseconds
-/// ([`DEFERRED_MADE_NS_MOST_CODE`]).
-static DEFERRED_MOST_NS: AtomicU64 = AtomicU64::new(0);
+/// The longest a deferred buffer's memory took to make, in nanoseconds.
+static DEFERRED_LONGEST: Most = Most::new(DEFERRED_MADE_NS_MOST_CODE);
 
 /// The longest take, buffer's make and whole make of a deferred buffer's memory so far, which
 /// [`DEFERRED_TAKE_NS_MOST_CODE`] and [`DEFERRED_BUFFER_NS_MOST_CODE`] rise to, and past which a
@@ -2813,17 +2812,13 @@ pub fn import_known(
 static LIVE_IMPORTS: AtomicU64 = AtomicU64::new(0);
 
 /// The most imports of the host's memory live at once.
-static MOST_IMPORTS: AtomicU64 = AtomicU64::new(0);
+static MOST_IMPORTS: Most = Most::new(IMPORTS_LIVE_MOST_CODE);
 
 /// Counts an import made ([`IMPORTS_CODE`]), one more live, and a new most as
 /// [`IMPORTS_LIVE_MOST_CODE`]'s rise to it.
 fn imports_rise() {
     crate::answer::count_measure(IMPORTS_CODE);
-    let live = LIVE_IMPORTS.fetch_add(1, Ordering::Relaxed) + 1;
-    let most = MOST_IMPORTS.fetch_max(live, Ordering::Relaxed);
-    if live > most {
-        crate::answer::count_measure_by(IMPORTS_LIVE_MOST_CODE, live - most);
-    }
+    MOST_IMPORTS.told(LIVE_IMPORTS.fetch_add(1, Ordering::Relaxed) + 1);
 }
 
 /// Counts a buffer or heap pinned at `pin` and made at rt's address ([`UNPINNED_CODE`]); the

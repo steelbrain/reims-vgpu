@@ -267,18 +267,24 @@ impl Counter {
         if n == 0 {
             return;
         }
+        self.with(|total| add_to(total, n));
+    }
+
+    /// Does `count` to the count: with no lock once the table lists it, and under the table's lock
+    /// the first time, as it is listed.
+    fn with<T>(&'static self, count: impl FnOnce(&AtomicU64) -> T) -> T {
         if self.listed.load(Ordering::Acquire) {
-            add_to(&self.total, n);
+            count(&self.total)
         } else {
-            self.list(n);
+            self.list(count)
         }
     }
 
-    /// The first count, `n`: the count listed in the table under the code, where it takes the
-    /// place, and the count, of the code's entry counted by [`count_measure_by`]; then `n` added,
+    /// The first count: the count listed in the table under the code, where it takes the place, and
+    /// the count, of the code's entry counted by [`count_measure_by`]; then `count` done to it,
     /// under the table's lock.
     #[cold]
-    fn list(&'static self, n: u64) {
+    fn list<T>(&'static self, count: impl FnOnce(&AtomicU64) -> T) -> T {
         let mut counted = COUNTED.lock();
         if !self.listed.load(Ordering::Relaxed) {
             match counted.of(self.code) {
@@ -293,7 +299,49 @@ impl Counter {
             }
             self.listed.store(true, Ordering::Release);
         }
-        add_to(&self.total, n);
+        count(&self.total)
+    }
+}
+
+/// A measure's code whose count is the most of something at once or the longest of something, on the
+/// counts line as a [`Counter`]'s, and as lock-free.
+pub struct Most(Counter);
+
+impl Most {
+    /// The most of `code`, 0.
+    pub const fn new(code: &'static str) -> Most {
+        Most(Counter::new(code))
+    }
+
+    /// The count raised to `n`, where it is more; whether it was. 0 is never more.
+    pub fn told(&'static self, n: u64) -> bool {
+        n != 0 && self.0.with(|most| most.fetch_max(n, Ordering::Relaxed)) < n
+    }
+}
+
+/// The three measures of something that takes time, each time it is done: how many times, the
+/// nanoseconds in all, and the longest one's.
+pub struct Timed {
+    times: Counter,
+    all: Counter,
+    longest: Most,
+}
+
+impl Timed {
+    /// The measures under the codes `times`, `all` and `longest`, none done.
+    pub const fn new(times: &'static str, all: &'static str, longest: &'static str) -> Timed {
+        Timed {
+            times: Counter::new(times),
+            all: Counter::new(all),
+            longest: Most::new(longest),
+        }
+    }
+
+    /// One more, which took `ns` nanoseconds: whether it is the longest so far.
+    pub fn took(&'static self, ns: u64) -> bool {
+        self.times.count();
+        self.all.count_by(ns);
+        self.longest.told(ns)
     }
 }
 
@@ -698,6 +746,25 @@ mod tests {
             .filter(|(c, _)| c.starts_with("test-one-text-"))
             .collect();
         assert_eq!(kinds, [(code(3), 9), (code(1), 2), (code(2), 2)]);
+    }
+
+    /// Something timed ([`Timed`]) is in the counts with how many times it was done, their
+    /// nanoseconds in all and the longest one's, which a shorter one leaves; a most ([`Most`]) of
+    /// none stays off the line
+    #[test]
+    fn a_timed_code_carries_how_many_their_sum_and_the_longest() {
+        static TOOK: Timed = Timed::new("test-timed", "test-timed-ns", "test-timed-max-ns");
+        static HELD: Most = Most::new("test-most");
+        let count_of = |code: &str| {
+            (counts().into_iter()).find_map(|(c, n)| (c == code).then_some(n))
+        };
+        let rose = [3, 7, 5, 7, 0].map(|ns| TOOK.took(ns));
+        assert_eq!(rose, [true, true, false, false, false]);
+        assert!(!HELD.told(0), "none is no most");
+        assert_eq!(count_of("test-timed"), Some(5));
+        assert_eq!(count_of("test-timed-ns"), Some(22));
+        assert_eq!(count_of("test-timed-max-ns"), Some(7));
+        assert_eq!(count_of("test-most"), None);
     }
 
     /// A kind set by code ([`count_kinds_as`]) is in the counts with the value it was

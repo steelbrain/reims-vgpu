@@ -72,7 +72,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_PRIVATE_GIVE, RGFX_CMD_PRIVATE_TAKE, RGFX_CMD_SURFACE_DOWNLOAD,
     RGFX_CMD_SURFACE_PAGES,
 };
-use reims_vgpu_vulkan::answer::{count_measure, count_measure_by};
+use reims_vgpu_vulkan::answer::{Most, count_measure, count_measure_by};
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::rt_platform::overlap::{self, PoolMake, UNNAMED};
 
@@ -87,8 +87,7 @@ pub(crate) const OVER_MAKE_MAX_NS_CODE: &str = "slow-answer-over-make-max-ns";
 /// degradation.
 pub(crate) const FIRST_USE_WAITS_CODE: &str = "slow-answer-first-use-waits";
 
-/// The longest slow answer over a make so far, which [`OVER_MAKE_MAX_NS_CODE`] rises to.
-static OVER_MAKE_MOST: AtomicU64 = AtomicU64::new(0);
+static OVER_MAKE_LONGEST: Most = Most::new(OVER_MAKE_MAX_NS_CODE);
 
 /// The log target of the lines.
 const TARGET: &str = "reims_vgpu::graphics";
@@ -574,8 +573,7 @@ fn counted(
     count_measure_by(FIRST_USE_WAITS_CODE, waits);
     if !makes.is_empty() {
         count_measure(OVER_MAKE_CODE);
-        let was = OVER_MAKE_MOST.fetch_max(took_ns, Ordering::Relaxed);
-        count_measure_by(OVER_MAKE_MAX_NS_CODE, took_ns.saturating_sub(was));
+        OVER_MAKE_LONGEST.told(took_ns);
     } else if split.is_none() {
         return None;
     }
@@ -870,14 +868,13 @@ mod tests {
     /// The longest slow answer over a make rises to its longest, and a shorter one leaves it
     #[test]
     fn the_longest_slow_answer_over_a_make_counts_its_rise() {
-        let base = OVER_MAKE_MOST.load(Ordering::Relaxed);
-        let before = counted(OVER_MAKE_MAX_NS_CODE);
+        let base = counted(OVER_MAKE_MAX_NS_CODE);
         let end = base + 9_000;
         let made = [make(base, base, 16 << 20, rt::MemoryClass::Shared)];
         let _ = super::counted(RGFX_CMD_POOL_GIVE, base + 3_000, end, &made, 0, None, "t");
-        assert_eq!(counted(OVER_MAKE_MAX_NS_CODE), before + 3_000);
+        assert_eq!(counted(OVER_MAKE_MAX_NS_CODE), base + 3_000);
         let _ = super::counted(RGFX_CMD_POOL_GIVE, base + 1_000, end, &made, 0, None, "t");
-        assert_eq!(counted(OVER_MAKE_MAX_NS_CODE), before + 3_000);
+        assert_eq!(counted(OVER_MAKE_MAX_NS_CODE), base + 3_000);
     }
 
     /// A drain that ends inside the write-back's end is told as the write-back's; one outside as

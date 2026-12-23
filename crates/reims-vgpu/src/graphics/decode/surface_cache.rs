@@ -620,6 +620,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_SURFACE_HOLD_ROOM, RGFX_SURFACE_HOLD_WAITED, RgfxBufferOverSurfacePages, RgfxSurfacePages,
 };
 use reims_vgpu_video::core::device_memory::{MemoryIdentity, MemoryLife};
+use reims_vgpu_vulkan::answer::{Most, Timed};
 use reims_vgpu_vulkan::core::collections::KeyBuild;
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::num::{ToU64 as _, ToUsize as _};
@@ -15690,25 +15691,30 @@ const PIECES_SPARED: &str = "rt-staging-pieces-spared";
 /// The nanoseconds the staged copies took to get their pieces ([`PIECES_TAKEN`]), each a kept
 /// piece's take or a make ([`Spares::pieces`], [`SurfaceCaches::reserve_spares`]), and the
 /// longest of them.
-const PIECE_GETS: (&str, &str) = ("rt-staging-piece-get-ns", "rt-staging-piece-get-max-ns");
-
-/// The longest get of [`PIECE_GETS`] so far, which its code's count rises to.
-static PIECE_GET_MAX_NS: AtomicU64 = AtomicU64::new(0);
+static PIECE_GETS: Timed = Timed::new(
+    PIECES_TAKEN,
+    "rt-staging-piece-get-ns",
+    "rt-staging-piece-get-max-ns",
+);
 
 /// The staged copies' pieces made on the copy's thread ([`Spares::pieces`]), for a cache's
 /// first staged copy and for the copies after it: how many, the nanoseconds their makes took,
 /// and the longest of them; and their KiB ([`PIECE_MAKES_KIB`]).
-const PIECE_MAKES: [(&str, &str, &str); 2] = [
-    (
-        "rt-staging-piece-makes-first",
+static PIECE_MAKES: [Timed; 2] = [
+    Timed::new(
+        PIECE_MAKES_CODES[0],
         "rt-staging-piece-makes-first-ns",
         "rt-staging-piece-makes-first-max-ns",
     ),
-    (
-        "rt-staging-piece-makes-repeat",
+    Timed::new(
+        PIECE_MAKES_CODES[1],
         "rt-staging-piece-makes-repeat-ns",
         "rt-staging-piece-makes-repeat-max-ns",
     ),
+];
+const PIECE_MAKES_CODES: [&str; 2] = [
+    "rt-staging-piece-makes-first",
+    "rt-staging-piece-makes-repeat",
 ];
 
 /// The KiB of [`PIECE_MAKES`]' pieces, of each.
@@ -15717,21 +15723,16 @@ const PIECE_MAKES_KIB: [&str; 2] = [
     "rt-staging-piece-makes-repeat-kib",
 ];
 
-/// The longest make of [`PIECE_MAKES`] so far, of each, which its code's count rises to.
-static PIECE_MAKE_MAX_NS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
-
 /// The kept pieces made, whole, by the first copies that found none idle or ahead of them
-/// ([`Spares::make`], [`make_ahead`]): how many, the nanoseconds their makes took, and the longest of them; and their KiB
-/// ([`SPARES_MADE_KIB`]).
-const SPARES_MADE: (&str, &str, &str) = (
-    "rt-staging-spares-made",
+/// ([`Spares::make`], [`make_ahead`]): how many, the nanoseconds their makes took, and the
+/// longest of them; and their KiB ([`SPARES_MADE_KIB`]).
+static SPARES_MADE: Timed = Timed::new(
+    SPARES_MADE_CODE,
     "rt-staging-spares-made-ns",
     "rt-staging-spares-made-max-ns",
 );
+const SPARES_MADE_CODE: &str = "rt-staging-spares-made";
 const SPARES_MADE_KIB: &str = "rt-staging-spares-made-kib";
-
-/// The longest make of [`SPARES_MADE`] so far, which its code's count rises to.
-static SPARES_MADE_MAX_NS: AtomicU64 = AtomicU64::new(0);
 
 /// The scratch pieces let go of ([`Piece`]), each made by a copy that found no kept piece idle,
 /// once its copy was done: how many, and their KiB.
@@ -15741,21 +15742,13 @@ const SPARES_LET_GO: (&str, &str) = ("rt-staging-spares-let-go", "rt-staging-spa
 /// kept pieces: how many, and their KiB.
 const SPARES_DROPPED: (&str, &str) = ("rt-staging-spares-dropped", "rt-staging-spares-dropped-kib");
 
-/// The most KiB of idle kept pieces at once ([`SPARES_HELD_MOST`]), which its count rises to.
-const SPARES_HELD_KIB: &str = "rt-staging-spares-held-most-kib";
-
-/// The most bytes of idle kept pieces at once, of every device's.
-static SPARES_HELD_MOST: AtomicU64 = AtomicU64::new(0);
+/// The most KiB of idle kept pieces at once, of every device's.
+static SPARES_HELD_KIB: Most = Most::new("rt-staging-spares-held-most-kib");
 
 /// One kept piece of `length` bytes made, in `took` ([`SPARES_MADE`]).
 fn spare_made(took: std::time::Duration, length: u64) {
-    let (made, ns, longest) = SPARES_MADE;
-    let took = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
-    reims_vgpu_vulkan::answer::count_measure(made);
-    reims_vgpu_vulkan::answer::count_measure_by(ns, took);
+    SPARES_MADE.took(u64::try_from(took.as_nanos()).unwrap_or(u64::MAX));
     reims_vgpu_vulkan::answer::count_measure_by(SPARES_MADE_KIB, length.div_ceil(1024));
-    let was = SPARES_MADE_MAX_NS.fetch_max(took, Ordering::Relaxed);
-    reims_vgpu_vulkan::answer::count_measure_by(longest, took.saturating_sub(was));
 }
 
 /// One scratch piece of `length` bytes let go of ([`SPARES_LET_GO`]).
@@ -15772,11 +15765,7 @@ fn spare_dropped(length: u64) {
 
 /// The idle kept pieces hold `held` bytes now ([`SPARES_HELD_KIB`]).
 fn spares_held(held: u64) {
-    let was = SPARES_HELD_MOST.fetch_max(held, Ordering::Relaxed);
-    if held > was {
-        let rise = held.div_ceil(1024) - was.div_ceil(1024);
-        reims_vgpu_vulkan::answer::count_measure_by(SPARES_HELD_KIB, rise);
-    }
+    SPARES_HELD_KIB.told(held.div_ceil(1024));
 }
 
 /// Of the pieces made for staged copies ([`PIECE_MAKES`]), those made with the caches' lock held:
@@ -15787,28 +15776,18 @@ const PIECE_MAKES_LOCKED: &str = "rt-staging-piece-makes-locked";
 /// One piece taken for a staged copy, a kept one where `spared` ([`PIECES_TAKEN`]), its take or
 /// make in `took` ([`PIECE_GETS`]).
 fn piece_taken(spared: bool, took: std::time::Duration) {
-    reims_vgpu_vulkan::answer::count_measure(PIECES_TAKEN);
+    PIECE_GETS.took(u64::try_from(took.as_nanos()).unwrap_or(u64::MAX));
     if spared {
         reims_vgpu_vulkan::answer::count_measure(PIECES_SPARED);
     }
-    let (ns, longest) = PIECE_GETS;
-    let took = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
-    reims_vgpu_vulkan::answer::count_measure_by(ns, took);
-    let was = PIECE_GET_MAX_NS.fetch_max(took, Ordering::Relaxed);
-    reims_vgpu_vulkan::answer::count_measure_by(longest, took.saturating_sub(was));
 }
 
 /// One piece of `length` bytes made for a staged copy, a cache's `first`, in `took`
 /// ([`PIECE_MAKES`]).
 fn piece_made(first: bool, took: std::time::Duration, length: u64) {
     let kind = usize::from(!first);
-    let (made, ns, longest) = PIECE_MAKES[kind];
-    let took = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
-    reims_vgpu_vulkan::answer::count_measure(made);
-    reims_vgpu_vulkan::answer::count_measure_by(ns, took);
+    PIECE_MAKES[kind].took(u64::try_from(took.as_nanos()).unwrap_or(u64::MAX));
     reims_vgpu_vulkan::answer::count_measure_by(PIECE_MAKES_KIB[kind], length.div_ceil(1024));
-    let was = PIECE_MAKE_MAX_NS[kind].fetch_max(took, Ordering::Relaxed);
-    reims_vgpu_vulkan::answer::count_measure_by(longest, took.saturating_sub(was));
 }
 
 impl StagedCodes {
@@ -24672,7 +24651,7 @@ pub(super) mod tests {
         let now: Now =
             Arc::new(move || MonoTime::from_nanos(tick.fetch_add(1000, Ordering::SeqCst)));
         let codes = [
-            SPARES_MADE.0,
+            SPARES_MADE_CODE,
             SPARES_MADE_KIB,
             SPARES_LET_GO.0,
             SPARES_LET_GO.1,
@@ -25437,8 +25416,8 @@ pub(super) mod tests {
         let codes = [
             PIECES_TAKEN,
             PIECES_SPARED,
-            PIECE_MAKES[0].0,
-            PIECE_MAKES[1].0,
+            PIECE_MAKES_CODES[0],
+            PIECE_MAKES_CODES[1],
         ];
         let before = codes.map(counted);
 
@@ -25556,8 +25535,8 @@ pub(super) mod tests {
         let codes = [
             PIECES_TAKEN,
             PIECES_SPARED,
-            PIECE_MAKES[0].0,
-            PIECE_MAKES[1].0,
+            PIECE_MAKES_CODES[0],
+            PIECE_MAKES_CODES[1],
         ];
         let before = codes.map(counted);
 

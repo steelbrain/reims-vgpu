@@ -58,11 +58,10 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use parking_lot::{Condvar, Mutex, MutexGuard};
-use reims_vgpu_vulkan::answer::{count_measure, count_measure_by};
+use reims_vgpu_vulkan::answer::{Most, count_measure, count_measure_by};
 use reims_vgpu_vulkan::exit_gate;
 
 use super::addresses::HostAddresses;
@@ -958,18 +957,13 @@ fn sourced(context: u32, len: u64, took: Duration) {
     }
 }
 
-/// The longest a take held the thread that carried it out, in microseconds, counted as
-/// [`LANE_US_MOST_CODE`]'s rise to it.
-static LANE_US_MOST: AtomicU64 = AtomicU64::new(0);
+/// The longest a take held the thread that carried it out, in microseconds.
+static LANE_US_MOST: Most = Most::new(LANE_US_MOST_CODE);
 
 /// Counts a take that held the thread that carried it out for `took`, where it is the longest
 /// yet.
 fn lane_time(took: Duration) {
-    let us = micros(took).max(1);
-    let before = LANE_US_MOST.fetch_max(us, Ordering::Relaxed);
-    if us > before {
-        count_measure_by(LANE_US_MOST_CODE, us.saturating_sub(before));
-    }
+    LANE_US_MOST.told(micros(took).max(1));
 }
 
 /// `d` in whole microseconds, saturated.
@@ -984,6 +978,7 @@ fn micros(d: Duration) -> u64 {
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use std::sync::LazyLock;
+    use std::sync::atomic::Ordering;
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
     use std::time::Instant;
 

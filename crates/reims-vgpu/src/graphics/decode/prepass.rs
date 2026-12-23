@@ -119,7 +119,6 @@
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::hash::Hash;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use reims_vgpu_graphics::ops::compute::{
@@ -134,6 +133,7 @@ use reims_vgpu_graphics::ops::compute::{
 use reims_vgpu_graphics::ops::{
     RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END, RgfxCommandBuffer,
 };
+use reims_vgpu_vulkan::answer::Timed;
 use reims_vgpu_vulkan::core::platform::compute::{Dispatch, IMAGEBLOCK_UNSET};
 use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
 use reims_vgpu_vulkan::core::platform::resource::ComputePipeline;
@@ -179,12 +179,11 @@ const NO_VARIANT: &str = "dispatch-prepass-no-variant";
 const PAST_MOST: &str = "dispatch-prepass-past-most";
 const DROPPED: &str = "dispatch-prepass-dropped";
 const MADE_ON_WALK: &str = "dispatch-prepass-made-on-walk";
-const WAITED: &str = "dispatch-prepass-waited";
-const WAIT_NS: &str = "dispatch-prepass-wait-ns";
-const WAIT_MAX_NS: &str = "dispatch-prepass-wait-max-ns";
-
-/// The longest wait a walk's end counted, in nanoseconds.
-static WAIT_MOST: AtomicU64 = AtomicU64::new(0);
+static WAITS: Timed = Timed::new(
+    "dispatch-prepass-waited",
+    "dispatch-prepass-wait-ns",
+    "dispatch-prepass-wait-max-ns",
+);
 
 /// A dispatch's shape: its arguments as the platform's make ahead takes them.
 #[derive(Debug)]
@@ -388,10 +387,7 @@ impl<P: Platform> Prepass<P> {
         };
         let took = now().saturating_duration_since(began);
         let ns = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
-        reims_vgpu_vulkan::answer::count_measure(WAITED);
-        reims_vgpu_vulkan::answer::count_measure_by(WAIT_NS, ns);
-        let was = WAIT_MOST.fetch_max(ns, Ordering::Relaxed);
-        reims_vgpu_vulkan::answer::count_measure_by(WAIT_MAX_NS, ns.saturating_sub(was));
+        WAITS.took(ns);
         let first = running[0];
         let reset = match cut {
             true => ", until the device's reset ended the wait",

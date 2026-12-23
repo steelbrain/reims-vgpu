@@ -160,6 +160,7 @@ use reims_vgpu_graphics::wire::{
     RgfxTextureFromIOSurface, RgfxVertexAttribute, RgfxVertexBufferLayout, RgfxVideoSessionCreate,
 };
 use reims_vgpu_video::core::device_memory::{DeviceMemory, MemoryLife};
+use reims_vgpu_vulkan::answer::{Most, Timed};
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::memory::map::MemoryMap;
 use reims_vgpu_vulkan::core::platform::command::{
@@ -816,9 +817,11 @@ impl DecodeError {
 /// each's begin on ring 0 to its answer in all, the longest, and how many took longer than each
 /// of [`SURFACE_PAGES_OVER`]'s bounds ([`GraphicsDecoder::surface_pages_answered`]): the
 /// guest's wait for its surface's pages, as a distribution.
-const SURFACE_PAGES_ANSWERS: &str = "rt-surface-pages-answers";
-const SURFACE_PAGES_ANSWER_NS: &str = "rt-surface-pages-answer-ns";
-const SURFACE_PAGES_ANSWER_MAX_NS: &str = "rt-surface-pages-answer-max-ns";
+static SURFACE_PAGES_ANSWERS: Timed = Timed::new(
+    "rt-surface-pages-answers",
+    "rt-surface-pages-answer-ns",
+    "rt-surface-pages-answer-max-ns",
+);
 
 /// The pages blocks' `SURFACE_PAGES` answered once the block's view and its import were made,
 /// where the platform imports the views and the guest did not take `IMPORT_ADDRESSES_LATER`, the
@@ -827,7 +830,7 @@ const SURFACE_PAGES_ANSWER_MAX_NS: &str = "rt-surface-pages-answer-max-ns";
 /// longer so.
 const PAGES_IMPORT_WAITS: &str = "rt-pages-import-waits";
 const PAGES_IMPORT_WAIT_NS: &str = "rt-pages-import-wait-ns";
-const PAGES_IMPORT_WAIT_MAX_NS: &str = "rt-pages-import-wait-max-ns";
+static PAGES_IMPORT_LONGEST: Most = Most::new("rt-pages-import-wait-max-ns");
 
 /// How long a pages block's `SURFACE_PAGES` waits at most, where an import may write its pages, for
 /// the GPU work that may write them through an earlier import
@@ -839,34 +842,22 @@ pub(crate) const IMPORT_WAIT: std::time::Duration = std::time::Duration::from_mi
 /// their pages: a GPU write to the first byte of a page while the import was made is lost.
 const IMPORT_OVER_WORK: &str = "rt-pages-import-over-work";
 
-/// Whether a view was so imported: its line is logged the first time alone, the rest counted
-/// (docs/conventions.md).
-static OVER_WORK_LOGGED: AtomicBool = AtomicBool::new(false);
-
 /// A pages block's view is about to be imported over GPU work that may write its pages, `work`
 /// ([`IMPORT_OVER_WORK`]).
 pub(crate) fn import_over_work(work: &str) {
-    reims_vgpu_vulkan::answer::count_kind(IMPORT_OVER_WORK);
-    if !OVER_WORK_LOGGED.swap(true, Ordering::Relaxed) {
-        log::warn!(
-            target: "reims_vgpu::graphics", kind:% = IMPORT_OVER_WORK;
-            "a no-copy buffer's pages are imported after {IMPORT_WAIT:?} though {work} may still \
-             write them; a GPU write to the first byte of a page meanwhile is lost \
-             ({IMPORT_OVER_WORK}; the rest are counted)"
-        );
-    }
+    reims_vgpu_vulkan::counted_warn!(
+        IMPORT_OVER_WORK, target: "reims_vgpu::graphics",
+        "a no-copy buffer's pages are imported after {IMPORT_WAIT:?} though {work} may still write \
+         them; a GPU write to the first byte of a page meanwhile is lost"
+    );
 }
-
-/// The longest such wait so far, which [`PAGES_IMPORT_WAIT_MAX_NS`]'s count rises to.
-static PAGES_IMPORT_WAIT_MOST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// A pages block's answer waited `took` nanoseconds for its view's import
 /// ([`PAGES_IMPORT_WAITS`]).
 fn pages_import_waited(took: u64) {
     reims_vgpu_vulkan::answer::count_kind(PAGES_IMPORT_WAITS);
     reims_vgpu_vulkan::answer::count_measure_by(PAGES_IMPORT_WAIT_NS, took);
-    let was = PAGES_IMPORT_WAIT_MOST.fetch_max(took, std::sync::atomic::Ordering::Relaxed);
-    reims_vgpu_vulkan::answer::count_measure_by(PAGES_IMPORT_WAIT_MAX_NS, took.saturating_sub(was));
+    PAGES_IMPORT_LONGEST.told(took);
 }
 
 /// A deferred block's `SURFACE_PAGES` that carried runs that are not whole guest pages summing
@@ -892,20 +883,9 @@ const SURFACE_PAGES_OVER: [(u64, &str); 9] = [
     (50_000, "rt-surface-pages-answers-over-50ms"),
 ];
 
-/// The longest `SURFACE_PAGES`' time to its answer so far, which
-/// [`SURFACE_PAGES_ANSWER_MAX_NS`]'s count rises to.
-static SURFACE_PAGES_ANSWER_MOST: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-
 /// One `SURFACE_PAGES` answered `took` nanoseconds after its begin ([`SURFACE_PAGES_ANSWERS`]).
 fn surface_pages_answer_took(took: u64) {
-    reims_vgpu_vulkan::answer::count_measure(SURFACE_PAGES_ANSWERS);
-    reims_vgpu_vulkan::answer::count_measure_by(SURFACE_PAGES_ANSWER_NS, took);
-    let was = SURFACE_PAGES_ANSWER_MOST.fetch_max(took, std::sync::atomic::Ordering::Relaxed);
-    reims_vgpu_vulkan::answer::count_measure_by(
-        SURFACE_PAGES_ANSWER_MAX_NS,
-        took.saturating_sub(was),
-    );
+    SURFACE_PAGES_ANSWERS.took(took);
     for (us, code) in SURFACE_PAGES_OVER {
         if took > us.saturating_mul(1_000) {
             reims_vgpu_vulkan::answer::count_measure(code);
