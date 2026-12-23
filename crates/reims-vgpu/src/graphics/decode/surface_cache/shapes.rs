@@ -2628,7 +2628,9 @@ mod tests {
         table.asked(storage.id(), 0x2, 80);
         table.refused(storage.id(), "behind");
         assert!(table.promote(a.id(), storage.id(), true).is_some());
-        assert_eq!(first(&table, 500), Some(storage.id()));
+        let promoted = |price| (table.movable(price, |k| *k == key(32, 4))).map(|(id, ..)| id);
+        assert_eq!(promoted(500), Some(storage.id()));
+        assert_eq!(promoted(501), None);
     }
 
     /// A promotion moves a plain shape's references and write into the storage shape of its
