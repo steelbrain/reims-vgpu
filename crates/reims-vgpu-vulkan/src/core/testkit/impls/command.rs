@@ -236,6 +236,50 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         Ok(next)
     }
 
+    /// `None`, that it may be cut, once the world splits command buffers, while `encoder` is its
+    /// open one; logs nothing.
+    fn pass_kept_whole(
+        &self,
+        encoder: &<FakePlatform as Platform>::RenderEncoder,
+    ) -> Option<PassWhole> {
+        if !self.world().splits() {
+            return Some(PassWhole::Unbuilt);
+        }
+        let last = match &self.state().model {
+            Model::CommandBuffer(m) => m.encoder.as_ref().and_then(Weak::upgrade),
+            _ => None,
+        };
+        let its = last.is_some_and(|e| Arc::ptr_eq(&e, encoder.obj()) && open(&e));
+        (!its).then_some(PassWhole::CommandBuffer)
+    }
+
+    /// As [`Self::split`], logged as `splitPass`, `encoder` the new command buffer's from then on.
+    fn split_pass(
+        &self,
+        on: OnFault,
+        encoder: &<FakePlatform as Platform>::RenderEncoder,
+    ) -> RaiseResult<Option<<FakePlatform as Platform>::CommandBuffer>> {
+        if self.pass_kept_whole(encoder).is_some() {
+            return Ok(None);
+        }
+        let next = self.make(Policy::On(on), "splitPass", vec![Arg::obj(encoder)], |w| {
+            Some(w.new_obj::<kind::CommandBuffer>(Model::CommandBuffer(
+                CommandBufferModel::default(),
+            )))
+        })?;
+        if let Some(next) = &next {
+            names_on(self, next);
+            if let Model::CommandBuffer(m) = &mut self.state().model {
+                m.encoder = None;
+            }
+            if let Model::CommandBuffer(m) = &mut next.state().model {
+                m.encoder = Some(Arc::downgrade(encoder.obj()));
+            }
+            super::super::objects::commit_obj(self.obj());
+        }
+        Ok(next)
+    }
+
     /// `None`, logging nothing, until the world splits command buffers, as [`Self::split`]; then
     /// logged, and a new command buffer answered, uncommitted.
     fn part(&self, on: OnFault) -> RaiseResult<Option<<FakePlatform as Platform>::CommandBuffer>> {

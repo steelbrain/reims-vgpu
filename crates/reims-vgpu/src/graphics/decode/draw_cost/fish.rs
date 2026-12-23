@@ -14,7 +14,7 @@
 //! The pass clears and stores a colour and a depth attachment, each [`side`] texels square.
 //!
 //! The arms ([`ARMS`]) take turns, a frame each, in one process, so what else the host does falls
-//! on all alike. They differ in where the walk cuts the pass in parts ([`cmdbuf::PASS_CUTS`]).
+//! on all alike. They differ in where the walk cuts the pass in parts ([`cmdbuf::EVEN_CUTS`]).
 //! `FISH_COST_DRAWS` sets the draws a frame (30,000), `FISH_COST_SIDE` the attachments' side
 //! (1024), and `FISH_COST_FRAMES` the frames of each arm counted (60).
 
@@ -65,22 +65,26 @@ const MESH_BUFFERS: u64 = ATTRIBUTES.len() as u64 + 1;
 #[derive(Debug, Clone, Copy)]
 struct Arm {
     name: &'static str,
-    /// How many times the walk cuts the pass ([`cmdbuf::PASS_CUTS`]).
-    cuts: usize,
+    /// How many times the walk cuts the pass ([`cmdbuf::EVEN_CUTS`]).
+    cuts: Option<usize>,
 }
 
-const ARMS: [Arm; 3] = [
+const ARMS: [Arm; 4] = [
     Arm {
         name: "whole",
-        cuts: 0,
+        cuts: Some(0),
     },
     Arm {
         name: "one cut",
-        cuts: 1,
+        cuts: Some(1),
     },
     Arm {
         name: "three cuts",
-        cuts: 3,
+        cuts: Some(3),
+    },
+    Arm {
+        name: "the rule's cuts",
+        cuts: None,
     },
 ];
 
@@ -431,12 +435,13 @@ fn objects<P: ApiPlatform>(platform: &P, device: &P::Device) -> Vec<(u64, ObjHan
 const WARM_FRAMES: u64 = 8;
 
 /// The figures of a frame.
-const FRAME_FIGURES: [&str; 5] = [
+const FRAME_FIGURES: [&str; 6] = [
     "walk CPU ms",
     "walk ms",
     "instructions a draw",
     "GPU ms",
     "begin to done ms",
+    "cuts",
 ];
 
 /// Runs the arms' frames in turn and prints each one's figures, the median, lowest and highest.
@@ -453,18 +458,18 @@ fn measure_fish<P: ApiPlatform>(name: &str, mut bench: Fish<P>) {
             cb_obj_id += 1;
             let message = message(&ops, cb_obj_id);
             bench.place(frame);
-            cmdbuf::PASS_CUTS.set(arm.cuts);
+            cmdbuf::EVEN_CUTS.set(arm.cuts);
             let parts = bench.decoder.parts_cut();
             let start = Instant::now();
             let before = counts();
             let answer = bench.decoder.decode(&bench.device, &message).unwrap();
             let spent = counts() - before;
             let walked = start.elapsed();
-            cmdbuf::PASS_CUTS.set(0);
-            assert_eq!(
-                bench.decoder.parts_cut() - parts,
-                arm.cuts as u64,
-                "{arm:?}"
+            cmdbuf::EVEN_CUTS.set(None);
+            let cut = bench.decoder.parts_cut() - parts;
+            assert!(
+                arm.cuts.is_none_or(|n| n as u64 == cut),
+                "{arm:?}: {cut} cuts"
             );
             assert_eq!(answer, Ok(()));
             let (record, at) = (bench.completed)
@@ -481,6 +486,7 @@ fn measure_fish<P: ApiPlatform>(name: &str, mut bench: Fish<P>) {
                 spent.0[1] as f64 / shape.draws as f64,
                 gpu_ns as f64 / 1e6,
                 (at - start).as_secs_f64() * 1e3,
+                cut as f64,
             ]) {
                 values.push(value);
             }

@@ -168,6 +168,23 @@ pub enum PassWhole {
     Planes,
 }
 
+impl PassWhole {
+    /// The code a pass that a walk would cut and that stays whole for this reason counts under
+    /// (docs/conventions.md).
+    pub fn code(self) -> &'static str {
+        match self {
+            PassWhole::Unbuilt => "pass-cut-kept-unbuilt",
+            PassWhole::CommandBuffer => "pass-cut-kept-command-buffer",
+            PassWhole::Copies => "pass-cut-kept-copies",
+            PassWhole::Samples => "pass-cut-kept-samples",
+            PassWhole::Memoryless => "pass-cut-kept-memoryless",
+            PassWhole::Visibility => "pass-cut-kept-visibility",
+            PassWhole::AttachmentRead => "pass-cut-kept-attachment-read",
+            PassWhole::Planes => "pass-cut-kept-planes",
+        }
+    }
+}
+
 /// The domain of the error a command buffer completes with where the platform's read of it, as
 /// its completed handler ran, died in the refusal scope the handler's registration carried
 /// ([`crate::core::raise::refusals::carry`]): the platform failed it there, where outside every scope
@@ -385,6 +402,12 @@ pub trait CommandBuffer<P: Platform>: Handle {
     fn pass_kept_whole(&self, encoder: &P::RenderEncoder) -> Option<PassWhole> {
         let _ = encoder;
         Some(PassWhole::Unbuilt)
+    }
+    /// The platform's own, no Metal call: the bytes of the attachments of the pass of `encoder`,
+    /// which a cut of it stores and loads again. 0 by default, for a platform that cuts none.
+    fn pass_bytes(&self, encoder: &P::RenderEncoder) -> u64 {
+        let _ = encoder;
+        0
     }
     /// The platform's own, no Metal call: [`Self::split`] inside the render pass of `encoder`,
     /// this command buffer's one open encoder. The pass ends in this one, its attachments stored,

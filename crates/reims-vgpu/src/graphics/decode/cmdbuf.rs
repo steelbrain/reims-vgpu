@@ -174,7 +174,8 @@ use reims_vgpu_vulkan::core::platform::Encoded;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder};
 use reims_vgpu_vulkan::core::platform::caps::{DeviceCaps, SAMPLE_COUNTS};
 use reims_vgpu_vulkan::core::platform::command::{
-    CommandBuffer, CommandQueue, CompletedHandler, CompletedInfo, ScheduledHandler, WorkNames,
+    CommandBuffer, CommandQueue, CompletedHandler, CompletedInfo, PassWhole, ScheduledHandler,
+    WorkNames,
 };
 use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder};
 use reims_vgpu_vulkan::core::platform::device::GpuDevice;
@@ -3433,9 +3434,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
     }
 
-    /// Inside a render pass, `rest` its stream's ops left, at a look of `looks`
-    /// ([`PassLooks`]): cuts the pass of `enc` where it is to be cut now, as [`Self::split_here`]
-    /// cuts between two encoders, the pass going on in the next part
+    /// Inside a render pass, `rest` its stream's ops left, at a look of `looks`: cuts the pass of
+    /// `enc` where the module docs of [`super::split`], "Inside a render pass", say, as
+    /// [`Self::split_here`] cuts between two encoders, the pass going on in the next part
     /// ([`CommandBuffer::split_pass`]).
     #[cold]
     #[inline(never)]
@@ -3447,22 +3448,45 @@ impl<P: Platform> GraphicsDecoder<P> {
         cb: &mut P::CommandBuffer,
         split: &mut Option<Splitting>,
     ) -> RaiseResult<()> {
+        #[cfg(test)]
+        if let Some(hook) = self.walk_hook() {
+            hook(usize::MAX);
+        }
         let Some(s) = split.as_mut().filter(|s| !s.whole) else {
             looks.end();
             return Ok(());
         };
         let clock = self.shared.platform.clock();
-        let walked = clock.now_mono().saturating_duration_since(s.since);
-        if !looks.cuts(rest.len())
-            || s.in_flight.load(Ordering::Acquire) >= TAKE_IN_FLIGHT_MAX
-            || !self.may_commit_now()
-            || cb.pass_kept_whole(enc).is_some()
-        {
+        let now = clock.now_mono();
+        let walked = now.saturating_duration_since(s.since);
+        let (began, from) = *looks.began.get_or_insert((now, rest.len()));
+        let ops = (now.saturating_duration_since(began), from, rest.len());
+        let due = !self.behind_work(&s.out) && looks.cut_due(walked, ops, || cb.pass_bytes(enc));
+        #[cfg(test)]
+        let due = even_cut(from, rest.len(), &mut looks.taken).unwrap_or(due);
+        if !due {
             return Ok(());
         }
-        let cut = self.cut_part(cb, s, walked, |cb| cb.split_pass(ON, enc))?;
-        if cut.is_some() {
-            s.since = clock.now_mono();
+        if let Some(why) = cb.pass_kept_whole(enc) {
+            if looks.tells() {
+                pass_kept(why);
+            }
+        } else if s.in_flight.load(Ordering::Acquire) >= TAKE_IN_FLIGHT_MAX {
+            if looks.tells() {
+                reims_vgpu_vulkan::answer::count_kind(PASS_KEPT_ROOM);
+            }
+        } else if !self.may_commit_now() {
+            if looks.tells() {
+                reims_vgpu_vulkan::answer::count_kind(PASS_KEPT_ORDER);
+            }
+        } else {
+            let cut = self.cut_part(cb, s, walked, |cb| cb.split_pass(ON, enc))?;
+            if cut.is_some() {
+                s.since = clock.now_mono();
+                reims_vgpu_vulkan::answer::count_kind(PASS_CUTS);
+            } else if looks.tells() {
+                reims_vgpu_vulkan::answer::count_kind(PASS_KEPT_GATE);
+            }
         }
         Ok(())
     }
@@ -4385,7 +4409,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             return self.refused_render_ops(ops, enc, pass);
         }
         let mut run = Run::new();
-        let mut looks = PassLooks::of(ops, split);
+        let mut looks = PassLooks::of(split.as_ref());
         while !ops.is_empty() {
             if looks.due() {
                 run.send(enc)?;
@@ -5329,30 +5353,58 @@ fn each_named(mut ops: &[u8], mut found: impl FnMut(u64) -> bool) {
     }
 }
 
-/// How many ops of a render pass the walk carries out between two looks at whether to cut it
-/// ([`GraphicsDecoder::cut_pass_here`]).
-const PASS_LOOK_OPS: u32 = 64;
+/// The count of the cuts inside a render pass ([`super::split`], "Inside a render pass").
+pub(super) const PASS_CUTS: &str = "pass-cuts";
 
-/// When a run of render ops looks at whether to cut its pass.
+/// The render passes a cut was due in and not made, counted once each, as their queue held no
+/// room for another command buffer.
+const PASS_KEPT_ROOM: &str = "pass-cut-kept-room";
+
+/// The render passes a cut was due in and not made, counted once each, as their command buffer
+/// was not to be committed yet ([`GraphicsDecoder::may_commit_now`]).
+const PASS_KEPT_ORDER: &str = "pass-cut-kept-order";
+
+/// The render passes a cut was due in and not made, counted once each, as their context's gate was
+/// another's, or the platform refused the next part.
+const PASS_KEPT_GATE: &str = "pass-cut-kept-gate";
+
+/// Counts a render pass a cut was due in and that the platform keeps whole for `why`.
+fn pass_kept(why: PassWhole) {
+    reims_vgpu_vulkan::answer::count_kind(why.code());
+}
+
+/// How many ops of a render pass the walk carries out between two looks at whether to cut it
+/// ([`GraphicsDecoder::cut_pass_here`]): a look reads the clock, 0.1% of what so many take.
+pub(super) const PASS_LOOK_OPS: u32 = 256;
+
+/// The looks of a run of render ops at whether to cut its pass.
 struct PassLooks {
     /// The ops left until the next look.
     left: u32,
-    /// The bytes of the run's stream left at its start, and how many cuts it took.
+    /// The time of the first look, and the bytes of the stream left then.
+    began: Option<(MonoTime, usize)>,
+    /// The least walked before a cut of its pass ([`super::split::pass_cut_least`]), once asked.
+    least: Option<Duration>,
+    /// Whether its pass was counted as kept whole.
+    told: bool,
+    /// How many of the cuts a test asked for it took ([`EVEN_CUTS`]).
     #[cfg(test)]
-    of: (usize, usize),
+    taken: usize,
 }
 
 impl PassLooks {
-    /// The looks of a run that starts at `ops`: none where its buffer is not cut (`split`).
-    fn of(ops: &[u8], split: &Option<Splitting>) -> PassLooks {
-        let _ = ops;
+    /// The looks of a run now to start: none where its buffer is not cut (`split`).
+    fn of(split: Option<&Splitting>) -> PassLooks {
         PassLooks {
-            left: match split.as_ref().is_some_and(|s| !s.whole) {
+            left: match split.is_some_and(|s| !s.whole) {
                 true => PASS_LOOK_OPS,
                 false => u32::MAX,
             },
+            began: None,
+            least: None,
+            told: false,
             #[cfg(test)]
-            of: (ops.len(), 0),
+            taken: 0,
         }
     }
 
@@ -5367,33 +5419,49 @@ impl PassLooks {
         true
     }
 
+    /// Whether a cut of its pass, whose attachments hold `bytes`, is due: its part was walked
+    /// `walked`, and its pass, since the first look, `spent` for the ops from `from` bytes of the
+    /// stream left to `left` ([`super::split`], "Inside a render pass").
+    fn cut_due(
+        &mut self,
+        walked: Duration,
+        (spent, from, left): (Duration, usize, usize),
+        bytes: impl FnOnce() -> u64,
+    ) -> bool {
+        if walked < super::split::PASS_CUT_LEAST {
+            return false;
+        }
+        let least = *(self.least).get_or_insert_with(|| super::split::pass_cut_least(bytes()));
+        walked >= least && super::split::walk_left(spent, from.saturating_sub(left), left) >= least
+    }
+
+    /// Whether its pass, kept whole now, is to be counted so: once a pass.
+    fn tells(&mut self) -> bool {
+        !std::mem::replace(&mut self.told, true)
+    }
+
     /// No look any more.
     fn end(&mut self) {
         self.left = u32::MAX;
-    }
-
-    /// Whether the pass is to be cut here, `left` bytes of its stream left.
-    fn cuts(&mut self, left: usize) -> bool {
-        #[cfg(test)]
-        {
-            let (bytes, taken) = self.of;
-            let cuts = PASS_CUTS.get();
-            let here = taken < cuts && bytes - left >= bytes * (taken + 1) / (cuts + 1);
-            self.of.1 += usize::from(here);
-            here
-        }
-        #[cfg(not(test))]
-        {
-            let _ = left;
-            false
-        }
     }
 }
 
 #[cfg(test)]
 thread_local! {
-    /// How many times this thread's walks cut each render pass, at even places of its bytes.
-    pub(super) static PASS_CUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times this thread's walks cut each render pass, at even places of its bytes, for a
+    /// measurement; `None` for the rule's cuts.
+    pub(super) static EVEN_CUTS: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Whether a pass of `bytes` of ops, `left` of them left and `taken` of its cuts taken, is cut here
+/// where [`EVEN_CUTS`] says how many times.
+#[cfg(test)]
+fn even_cut(bytes: usize, left: usize, taken: &mut usize) -> Option<bool> {
+    let cuts = EVEN_CUTS.get()?;
+    let here = *taken < cuts && bytes - left >= bytes * (*taken + 1) / (cuts + 1);
+    *taken += usize::from(here);
+    Some(here)
 }
 
 /// What the walk sends together ([`GraphicsDecoder::gathered`]), which a test of the walk an op at
@@ -15366,6 +15434,141 @@ mod tests {
             assert_eq!(b.join().unwrap(), Ok(()));
         });
         assert_eq!(commits(), ["parts", "parts", "parts", "other"]);
+    }
+
+    /// [`splitting`], its clock moved on 1 ms at each look of a render pass at whether to cut it
+    /// ([`PASS_LOOK_OPS`]) and by nothing else.
+    fn cutting() -> Split {
+        let split = splitting();
+        let clock = Arc::clone(&split.p);
+        (split.dec).set_walk_hook(Some(Arc::new(move |index| {
+            if index == usize::MAX {
+                (clock.virtual_clock()).advance(super::super::split::PASS_CUT_LEAST);
+            }
+        })));
+        split
+    }
+
+    /// `n` draws, each of its own place in the stream.
+    fn many_draws(n: u64) -> Vec<u8> {
+        (0..n).flat_map(|i| draw_ops(2, 16 * i, i)).collect()
+    }
+
+    /// What the process counted under `code`.
+    fn counted(code: &str) -> u64 {
+        (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+            .find(|(c, _)| c == code)
+            .map_or(0, |(_, n)| n)
+    }
+
+    /// A render pass of many draws is cut in parts as it is walked, each after 1 ms of walk, but
+    /// not where less than that is left, each cut counted ([`super::super::split`], "Inside a
+    /// render pass"). One encoder is made for it, sent the same commands in the same order as the
+    /// pass whole, and the buffer completes once, after its last part, with a failed part's error.
+    #[test]
+    fn a_long_pass_is_cut_in_parts_with_one_outcome() {
+        use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsErrorText};
+        let each = u64::from(PASS_LOOK_OPS);
+        // Its looks fall two ops short of each `each`th draw: the first tells no rate yet, and at
+        // the eighth two draws are left.
+        let ops = pass_of(&many_draws(8 * each));
+        let commands = |p: &Arc<FakePlatform>, mark| {
+            (p.call_log().since(mark).into_iter())
+                .filter(|c| c.class == "MTLRenderCommandEncoder")
+                .map(|c| (c.obj, c.sel))
+                .collect::<Vec<_>>()
+        };
+        let Split {
+            p, mut dec, posted, ..
+        } = cutting();
+        let cuts = counted(PASS_CUTS);
+        let mark = p.call_log().mark();
+        let message = command_buffer_message(360, 90, &ops);
+        assert_eq!(dec.decode(&p.device(), &message).unwrap(), Ok(()));
+        assert_eq!(p.call_log().calls_to("splitPass").len(), 6);
+        assert_eq!(counted(PASS_CUTS) - cuts, 6);
+        let sels = p.call_log().sels_since(mark);
+        let made = "renderCommandEncoderWithDescriptor:";
+        assert_eq!(sels.iter().filter(|s| **s == made).count(), 1);
+        let cut = commands(&p, mark);
+        assert!(cut.iter().all(|(obj, _)| *obj == cut[0].0), "one encoder");
+        let parts = p.world().committed();
+        assert_eq!(parts.len(), 7);
+        posted.lock().clear();
+        let failed = NsErrorText {
+            domain: "MTLCommandBufferErrorDomain".to_owned(),
+            code: 3,
+            description: "Page Fault".to_owned(),
+        };
+        for (n, part) in parts[..6].iter().enumerate() {
+            let (status, error) = match n {
+                2 => (CommandBufferStatus::ERROR, Some(failed.clone())),
+                _ => (CommandBufferStatus::COMPLETED, None),
+            };
+            assert!((p.world()).complete(*part, status, error, CompleteOn::Caller));
+        }
+        assert!(posted.lock().is_empty(), "posted before its last part");
+        p.world().complete_all(CompleteOn::Caller);
+        let posted = posted.lock();
+        assert_eq!(posted.len(), 1);
+        assert_eq!((posted[0].0, posted[0].1), (RGFX_EVT_CB_COMPLETE, 360));
+        assert_ne!(posted[0].2, RGFX_CB_OK, "the failed part's error");
+
+        // The same pass whole: on a platform that cuts none, the first cut due counted alone.
+        let (p, mut dec) = setup();
+        dec.set_context(Some(0));
+        let clock = Arc::clone(&p);
+        dec.set_walk_hook(Some(Arc::new(move |_| {
+            (clock.virtual_clock()).advance(super::super::split::PASS_CUT_LEAST);
+        })));
+        let unbuilt = PassWhole::Unbuilt.code();
+        let before = counted(unbuilt);
+        let mark = p.call_log().mark();
+        let message = command_buffer_message(361, 91, &ops);
+        assert_eq!(dec.decode(&p.device(), &message).unwrap(), Ok(()));
+        assert_eq!(counted(unbuilt) - before, 1);
+        assert_eq!(p.world().committed().len(), 1);
+        let sent = |calls: Vec<(ObjId, &'static str)>| -> Vec<_> {
+            calls.into_iter().map(|(_, sel)| sel).collect()
+        };
+        assert_eq!(sent(cut), sent(commands(&p, mark)));
+    }
+
+    /// A pass is not cut behind work its queue committed and not yet complete, its buffer's own
+    /// part among it, nor before its attachments' store and load are a small part of what was
+    /// walked and what is left.
+    #[test]
+    fn a_pass_is_cut_only_where_the_gpu_would_wait_for_long() {
+        use super::super::split::{PASS_CUT_LEAST, pass_cut_least, walk_left};
+        let Split { p, mut dec, .. } = cutting();
+        dec.set_cut_behind_work(false);
+        let ops = pass_of(&many_draws(8 * u64::from(PASS_LOOK_OPS)));
+        let message = command_buffer_message(370, 95, &ops);
+        assert_eq!(dec.decode(&p.device(), &message).unwrap(), Ok(()));
+        assert_eq!(p.call_log().calls_to("splitPass").len(), 1);
+        assert_eq!(
+            p.world().committed().len(),
+            2,
+            "one part out holds the next cut"
+        );
+
+        let ms = Duration::from_millis;
+        assert_eq!(pass_cut_least(0), PASS_CUT_LEAST);
+        assert_eq!(pass_cut_least(50 << 20), ms(8));
+        assert_eq!(walk_left(ms(3), 100, 150), Duration::from_micros(4_500));
+        assert_eq!(walk_left(ms(3), 0, 150), Duration::ZERO);
+        // 50 MiB of attachments, at 1 ms for each 100 bytes of ops.
+        let due = |walked, left| {
+            let mut looks = PassLooks::of(None);
+            looks.cut_due(
+                ms(walked),
+                (ms(walked), 100 * walked as usize + left, left),
+                || 50 << 20,
+            )
+        };
+        assert!(due(8, 800));
+        assert!(!due(7, 800), "too little walked");
+        assert!(!due(8, 700), "too little left");
     }
 
     /// A command buffer whose walk faults after a part has its failure at its stand-in's

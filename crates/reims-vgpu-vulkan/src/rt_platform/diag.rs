@@ -1036,6 +1036,8 @@ pub struct Target {
     pub format: rt::PixelFormat,
     /// Its texture's sample count.
     pub samples: u32,
+    /// The bytes of a slice of its texture's level, which a cut of the pass stores and loads.
+    pub bytes: u64,
     /// Its texture's name on a lost device's lines: its guest object id and its role
     /// (`super::fault`'s `Named`).
     pub name: super::fault::Name,

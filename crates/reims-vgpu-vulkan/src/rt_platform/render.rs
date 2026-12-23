@@ -341,6 +341,11 @@ impl RtRenderEncoder {
         })
     }
 
+    /// The bytes of its pass's attachments, which a cut stores and loads.
+    pub(super) fn attachment_bytes(&self) -> u64 {
+        self.targets.iter().map(|t| t.bytes).sum()
+    }
+
     /// Ends the pass so far in the command buffer that holds it, and goes on with it in the one
     /// of `next`, rt's, with `mark` its mark of the encoder open and `kept` what it keeps
     /// (`rt::RenderCommandEncoder::continue_in`): every binding, state and declaration stays, and

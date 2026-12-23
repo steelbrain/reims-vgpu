@@ -12,7 +12,7 @@
 //! next part.
 //!
 //! **Where a part is cut.** At an encoder's end that another encoder follows, by a cut as by a
-//! deal ("Two threads at once"). Between encoders a stream holds only framing ops, which put no
+//! deal ("Two threads at once"), and by a cut inside a long render pass ("Inside a render pass"). Between encoders a stream holds only framing ops, which put no
 //! work on the GPU: an event's signal or wait, and what the walk reads at the take. The bundle
 //! puts the buffer's ask for its submission (`SUBMITTED`) last, after its last encoder, on every
 //! buffer of a queue that presents, WindowServer's among them. A cut at the last encoder's end so
@@ -76,6 +76,35 @@
 //! encoders went to the GPU in three parts of 22.3, 855.1 and 923.8 ms, one of 541 dispatches in
 //! parts of 0.2, 66.2 and 507.3 ms, and the compositor's buffers committed behind them waited 442
 //! to 523 ms to start, the desktop's frames 550 ms apart (m3-max-38035, read by lane splitcut).
+//!
+//! **Inside a render pass.** A frame drawn in one long pass has no encoder's end to cut at, so the
+//! GPU waited for the walk of the whole pass: of a WebGL page's 30,000 draws a frame, 6.0 ms of a
+//! 36 ms frame on a Radeon 780M and 9.1 of 51 ms on an Iris Xe (measured, from the walk's start to
+//! the pass's on the GPU). So the walk also cuts an open pass (`CommandBuffer::split_pass`): the
+//! pass ends in the part so far, its attachments stored, and goes on in the next part, which loads
+//! them, with everything set on its encoder as it was. The walk looks each
+//! [`PASS_LOOK_OPS`](super::cmdbuf::PASS_LOOK_OPS) ops of a pass and cuts where all of these hold:
+//! - nothing its queue committed is incomplete, the buffer's own parts among it (`behind_work`):
+//!   behind such work the GPU has work already, and a cut would only add to it;
+//! - the part was walked [`PASS_CUT_LEAST`] at least, and [`PASS_CUT_TIMES`] times what the cut's
+//!   store and load of the attachments cost ([`pass_cut_least`]);
+//! - the ops left in the buffer, at the pass's own rate of time to bytes so far ([`walk_left`]),
+//!   take the walk as long again, so the GPU has that long to gain;
+//! - the queue holds room for another command buffer, the buffer could be committed now
+//!   (`GraphicsDecoder::may_commit_now`), and its context's gate is free or its own, as for a cut
+//!   at an encoder's end;
+//! - the platform cuts the pass (`CommandBuffer::pass_kept_whole`): the Vulkan platform keeps
+//!   whole a pass of more than one sample, so one that resolves; one with a `Memoryless`
+//!   attachment, or an attachment rendered through another image; one that has read an attachment,
+//!   or counts its draws' samples now; and one whose command buffer holds a copy of host pages,
+//!   has protection options or was refused memory.
+//!
+//! A buffer dealt to two threads, and a pass with a slot that holds a refused object, are not cut
+//! inside a pass. What the pieces keep of one another is the platform's: its order of the draws,
+//! its bindings and state, its fences (a fence the pass updates is updated in the last piece alone,
+//! and one it waited for is waited for in each) and its visibility results. Each cut is counted
+//! ([`PASS_CUTS`](super::cmdbuf::PASS_CUTS)), and each pass a cut was due in and not made, once,
+//! by its reason (`pass-cut-kept-*`, docs/degradation-codes.md).
 //!
 //! **How far ahead of the GPU.** Every command queue of the guest's may share one `VkQueue`
 //! (metal2vulkan's `queue_share.rs`: RADV's single graphics queue, any device with fewer queues
@@ -276,6 +305,38 @@ use super::sequencer::RangeOp;
 /// the GPU's wait for the part before it at their boundary. The fastest of those measured (the
 /// module docs, "What it gains").
 pub(crate) const SPLIT_AFTER: Duration = Duration::from_micros(250);
+
+/// The least a part is walked before the walk cuts it inside a render pass, and the least of the
+/// buffer left to walk then ("Inside a render pass"): on a Radeon 780M, the walk's commit of the
+/// part and its make of the next are 1% of it.
+pub(crate) const PASS_CUT_LEAST: Duration = Duration::from_millis(1);
+
+/// How many times a cut's own cost ([`PASS_CUT_NS_A_MIB`]) that least is, at the least.
+const PASS_CUT_TIMES: u64 = 20;
+
+/// What a cut of a render pass costs the GPU, in nanoseconds a MiB of the pass's attachments,
+/// which the earlier part stores and the later one loads: 0.5 ms at the most for the 63 MiB of a
+/// 3840 x 2160 colour and depth attachment on a Radeon 780M, 0.06 ms on an RTX 5080 Laptop GPU
+/// (measured by metal2vulkan).
+const PASS_CUT_NS_A_MIB: u64 = 8_000;
+
+/// The least walked, and left to walk, for a cut inside a render pass whose attachments hold
+/// `bytes` ("Inside a render pass"): [`PASS_CUT_LEAST`], or [`PASS_CUT_TIMES`] the cut's cost.
+pub(crate) fn pass_cut_least(bytes: u64) -> Duration {
+    let cost = bytes.saturating_mul(PASS_CUT_NS_A_MIB) >> 20;
+    PASS_CUT_LEAST.max(Duration::from_nanos(cost.saturating_mul(PASS_CUT_TIMES)))
+}
+
+/// How long the walk of the `left` bytes of ops left takes, at the rate of the `walked` bytes that
+/// took it `spent`; none where it walked none.
+pub(crate) fn walk_left(spent: Duration, walked: usize, left: usize) -> Duration {
+    let Some(times) = (left as u128).checked_div(walked as u128) else {
+        return Duration::ZERO;
+    };
+    let rest = (left as u128 % walked as u128) * spent.as_nanos() / walked as u128;
+    let nanos = (times.saturating_mul(spent.as_nanos())).saturating_add(rest);
+    Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
+}
 
 /// The GPU time, as estimated ([`Estimate`]), a part cut behind its queue's incomplete work is
 /// walked to ("How many parts"): a refresh at 60 Hz, as [`PACE_AHEAD`], so a buffer of another

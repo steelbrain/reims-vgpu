@@ -308,10 +308,12 @@ impl RenderPassDesc<'_, RtPlatform> {
     pub fn targets(&self) -> Vec<Target> {
         let one = |a: Attached<'_>| {
             let d = a.texture.rt().descriptor();
+            let side = |texels: u32| u64::from(texels.checked_shr(a.at[0]).unwrap_or(0).max(1));
             Target {
                 point: a.point,
                 format: d.pixel_format,
                 samples: d.sample_count,
+                bytes: side(d.width) * side(d.height) * texel_bytes(d.pixel_format),
                 name: a.texture.named().name(),
                 made: std::sync::Arc::clone(a.texture.made()),
             }
@@ -372,6 +374,17 @@ impl RenderPassDesc<'_, RtPlatform> {
             rec_done!(rec_call!("m2v.setStencilAttachment", &pass, a), ());
         }
         Some(pass)
+    }
+}
+
+/// The bytes of a texel of `format`, one a pass renders, by its `MTLPixelFormat`: 8 from
+/// `RG32Uint` to `RGBA16Float` and 16 from `RGBA32Uint` on, else 4, as the narrower ones' cost is
+/// no less.
+fn texel_bytes(format: rt::PixelFormat) -> u64 {
+    match format.as_raw() {
+        103..=115 => 8,
+        123..=125 => 16,
+        _ => 4,
     }
 }
 
