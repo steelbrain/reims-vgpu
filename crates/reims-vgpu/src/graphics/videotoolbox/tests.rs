@@ -22,11 +22,12 @@ use reims_vgpu_graphics::wire::{
 };
 
 use reims_vgpu_video::codec::encode::{
-    Codec as EncodeCodec, EncoderSettings, InputFormat, Profile,
+    Coded, Codec as EncodeCodec, EncoderSettings, InputFormat, Profile,
 };
 use reims_vgpu_video::codec::h264::avcc;
 use reims_vgpu_video::codec::h264::nal::LengthPrefixed;
 use reims_vgpu_video::codec::hevc::hvcc;
+use reims_vgpu_video::core::backend::BackendError as VideoError;
 use reims_vgpu_video::core::runtime::StdRuntime;
 use reims_vgpu_video::paravirt::encoder::TICKS_PER_SECOND;
 use reims_vgpu_video::paravirt::{Decoded, EncoderConfig, LandedBy, SourceFrame};
@@ -1002,8 +1003,8 @@ const ENCODED: [Profile; 2] = [Profile::H264High, Profile::HevcMain10];
 /// in a lent surface's pages, are encoded through the arm by the device's GPU's copy into
 /// VideoToolbox's pool buffer, from a surface at a pitch of its rows rounded up to 64 bytes and
 /// from one whose planes start elsewhere with rows 256 bytes wider, and by the CPU's copy where no
-/// buffer is handed over: each encode gives its own frame's sample back, at its frame's times,
-/// the first a sync sample with the configuration record; each sample decoded back on the
+/// buffer is handed over: each frame's sample comes back in order, at its frame's times, though
+/// the pages are written over for the next frame while earlier ones are under way, the first a sync sample with the configuration record; each sample decoded back on the
 /// hardware decoder is its frame on values (no bias, a PSNR floor, the moving square where the
 /// frame put it); the pages are as they were; each frame is counted as the GPU's copy, with its
 /// rows' KiB and an import made or kept, or the CPU's; and the three surfaces give the same
@@ -1101,6 +1102,23 @@ fn frames_in_the_lent_pages_encode_as_written_and_decode_back() {
                 let mut guest = VtGuestEncoder::<RtPlatform>::new(&device, &runtime, &config)
                     .expect("a session");
                 let mut samples = Vec::new();
+                let mut take = |coded: Vec<Coded<VideoError>>| {
+                    for sample in coded {
+                        let n = samples.len();
+                        let sample = sample.expect("a sample");
+                        assert_eq!(sample.id, n as u64, "{profile:?}, {what}: in order");
+                        assert_eq!(
+                            sample.pts,
+                            n as i64 * frame_ticks,
+                            "{profile:?}, {what}: its frame's time"
+                        );
+                        assert!(
+                            !sample.data.is_empty(),
+                            "{profile:?}, {what}: frame {n} dropped"
+                        );
+                        samples.push(sample);
+                    }
+                };
                 for (n, (planes, _)) in frames.iter().enumerate() {
                     memory.pages.fill(UNTOUCHED);
                     for ((&(offset, stride), plane), count) in at.iter().zip(planes).zip(rows) {
@@ -1126,25 +1144,13 @@ fn frames_in_the_lent_pages_encode_as_written_and_decode_back() {
                         memory.pages.bytes() == before.as_slice(),
                         "{profile:?}, {what}: frame {n}: the pages as they were"
                     );
-                    let [sample] = &coded[..] else {
-                        panic!("{profile:?}, {what}: frame {n}: one sample back: {coded:?}");
-                    };
-                    let sample = sample.as_ref().expect("a sample");
-                    assert_eq!(sample.id, n as u64, "{profile:?}, {what}: its frame's");
-                    assert_eq!(
-                        sample.pts, frame.pts,
-                        "{profile:?}, {what}: its frame's time"
-                    );
-                    assert!(
-                        !sample.data.is_empty(),
-                        "{profile:?}, {what}: frame {n} dropped"
-                    );
-                    samples.push(sample.clone());
+                    take(coded);
                 }
-                let rest = guest.flush().expect("a flush");
-                assert!(
-                    rest.is_empty(),
-                    "{profile:?}, {what}: nothing held back: {rest:?}"
+                take(guest.flush().expect("a flush"));
+                assert_eq!(
+                    samples.len(),
+                    frames.len(),
+                    "{profile:?}, {what}: a sample a frame"
                 );
                 drop(guest);
                 drop(buffer);

@@ -386,6 +386,93 @@ fn encode_all(config: &EncoderConfig, frames: &[Frame]) -> Vec<Output> {
     outputs
 }
 
+/// The output callback puts each output in its place with its own status, whoever hears of it, and
+/// takes no hold of the encoder's state that lasts.
+#[test]
+fn the_callback_gives_each_output_its_own_status() {
+    let shared = Arc::<Shared>::default();
+    let refcon = Arc::into_raw(Arc::clone(&shared));
+    for (tag, status) in [(1, 0), (2, -12912), (3, 0)] {
+        // SAFETY: a hold of `shared`, let go of below, and no sample.
+        unsafe {
+            output(
+                refcon.cast_mut().cast(),
+                ptr::without_provenance_mut(tag),
+                status,
+                0,
+                ptr::null(),
+            );
+        }
+    }
+    // SAFETY: the hold made above, let go of once.
+    unsafe { Arc::decrement_strong_count(refcon) };
+    let came: Vec<_> = (shared.outputs.lock().iter())
+        .map(|raw| (raw.tag, raw.status))
+        .collect();
+    assert_eq!(came, [(1, 0), (2, -12912), (3, 0)]);
+    assert_eq!(Arc::strong_count(&shared), 1);
+}
+
+/// On the hardware encoder at 3840x2160: with nothing set, no more than [`UNDER_WAY`] frames are
+/// out as an encode returns, and every frame comes out in order; with `MaxFrameDelayCount` 0,
+/// none is out as an encode returns, set before the first frame or between two; and an encoder
+/// that ends with frames out ends once each is out, and lets go of what its callback writes.
+#[test]
+#[ignore = "needs VideoToolbox's hardware encoder: run on a Mac host"]
+fn frames_are_under_way_as_the_guest_lets_them_be_and_an_end_waits_for_them() {
+    let runtime = StdRuntime::shared();
+    for profile in [Profile::H264High, Profile::HevcMain] {
+        let free = config(profile, 3840, 2160);
+        let mut at_once = free.clone();
+        at_once.settings.max_frame_delay = Some(0);
+        let source = Frame::new(profile.input_format(), 3840, 2160, 0);
+        let give = |encoder: &mut Encoder, n: u64| {
+            let buffer = encoder.frame_buffer().expect("a pool buffer");
+            source.write(&buffer);
+            let encoded = (encoder.encode(&buffer, n as i64 * 1500, 1500, false, n)).expect("one");
+            assert_eq!(encoded.late, 0, "{profile:?} frame {n}");
+            encoded.outputs
+        };
+        let tags = |outputs: &[Output]| -> Vec<u64> {
+            (outputs.iter())
+                .map(|output| {
+                    let sample = output.result.as_ref().expect("an encode");
+                    assert!(sample.is_some(), "{profile:?} frame {}", output.tag);
+                    output.tag
+                })
+                .collect()
+        };
+
+        let mut encoder = Encoder::new(&free, Arc::clone(&runtime)).expect("a session");
+        let (mut came, mut most) = (Vec::new(), 0);
+        for n in 0..12 {
+            came.extend(give(&mut encoder, n));
+            most = most.max(encoder.pending);
+        }
+        assert!(most <= UNDER_WAY, "{profile:?}: {most} out at once");
+        eprintln!("{profile:?}: at most {most} frames out as an encode returned");
+        encoder.retune(&at_once).expect("a delay of 0");
+        came.extend(give(&mut encoder, 12));
+        assert_eq!(encoder.pending, 0, "{profile:?}: past the set, none is out");
+        assert_eq!(tags(&came), (0..13).collect::<Vec<_>>(), "{profile:?}");
+
+        let mut encoder = Encoder::new(&at_once, Arc::clone(&runtime)).expect("a session");
+        for n in 0..3 {
+            assert_eq!(tags(&give(&mut encoder, n)), [n], "{profile:?}: its own");
+        }
+
+        let mut encoder = Encoder::new(&free, Arc::clone(&runtime)).expect("a session");
+        for n in 0..3 {
+            give(&mut encoder, n);
+        }
+        let out = encoder.pending;
+        let shared = Arc::downgrade(&encoder.shared);
+        drop(encoder);
+        assert!(shared.upgrade().is_none(), "{profile:?}: with {out} out");
+        eprintln!("{profile:?}: ended with {out} frames out");
+    }
+}
+
 /// The profiles the round trip runs, where the host's hardware encodes them.
 const ROUND_TRIP: [Profile; 5] = [
     Profile::H264Main,
@@ -624,9 +711,11 @@ fn the_hosts_encoders_are_measured() {
     for profile in [Profile::H264High, Profile::HevcMain] {
         let format = profile.input_format();
         let frames: Vec<Frame> = (0..30).map(|n| Frame::new(format, 1920, 1080, n)).collect();
-        // The arm's way: each encode() waits for its frame's output, up to OUTPUT_WAIT.
-        let mut encoder =
-            Encoder::new(&config(profile, 1920, 1080), Arc::clone(&runtime)).expect("a session");
+        // One frame at a time, as the arm encodes for a guest that set MaxFrameDelayCount 0:
+        // each encode() waits for its frame's output, up to OUTPUT_WAIT.
+        let mut one = config(profile, 1920, 1080);
+        one.settings.max_frame_delay = Some(0);
+        let mut encoder = Encoder::new(&one, Arc::clone(&runtime)).expect("a session");
         let delays: Vec<String> = [0, 1, 2, 3, -1]
             .into_iter()
             .map(|count| {

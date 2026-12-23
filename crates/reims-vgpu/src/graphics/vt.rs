@@ -56,7 +56,7 @@ use reims_vgpu_video::core::surfaces::{PlaneLayout, SurfaceLayout};
 use reims_vgpu_video::paravirt::status::{self, OsStatus};
 use reims_vgpu_video::paravirt::{
     Backend, BackendDecoder, BackendEncoder, Codec, Decoded, DecoderConfig, EncoderBackend,
-    EncoderConfig, LentSurface, OutputAlignment, SourceFrame, Stream, TileLimits, TileRegion,
+    EncoderConfig, LentSurface, OutputAlignment, Ready, SourceFrame, Stream, TileLimits, TileRegion,
 };
 use reims_vgpu_vulkan::core::num::ToUsize as _;
 use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};
@@ -565,6 +565,14 @@ impl<P: Platform> BackendEncoder for VtEncoder<P> {
             Ok(coded) => Ok(statuses(coded)),
             Err(error) => Err(encode_failed(&error)),
         }
+    }
+
+    fn rings(&mut self, ready: Ready) {
+        self.encoder.rings(ready);
+    }
+
+    fn come_out(&mut self) -> Vec<Coded<OsStatus>> {
+        statuses(self.encoder.come_out())
     }
 
     fn flush(&mut self) -> Result<Vec<Coded<OsStatus>>, OsStatus> {

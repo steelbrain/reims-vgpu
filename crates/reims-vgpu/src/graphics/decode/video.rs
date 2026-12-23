@@ -75,7 +75,7 @@ use reims_vgpu_video::core::device_memory::{DeviceMemory, HostView, MemoryIdenti
 use reims_vgpu_video::core::device_memory::{DmaBufError, SurfaceDmaBuf};
 use reims_vgpu_video::core::surfaces::{SurfaceError, SurfaceLayout};
 use reims_vgpu_video::paravirt::{
-    self, Encoder, EncoderConfig, OutputAlignment, SourceFrame, Stream,
+    self, Encoder, EncoderConfig, OutputAlignment, Ready, SourceFrame, Stream,
 };
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
@@ -347,6 +347,14 @@ pub trait GuestEncoder<P: Platform>: Send {
         source: &GuestSource<'_, P>,
         frame: &SourceFrame,
     ) -> Result<Vec<Coded<VideoError>>, VideoError>;
+    /// What to ring where frames come out after the call that took them returned, for
+    /// [`Self::come_out`] to be called; an encoder that gives them back in its calls alone rings
+    /// nothing.
+    fn rings(&mut self, _ready: Ready) {}
+    /// Each frame that came out since the last call, in decode order, waiting for none.
+    fn come_out(&mut self) -> Vec<Coded<VideoError>> {
+        Vec::new()
+    }
     /// Encodes the frames it holds back, and returns each with its own result.
     fn flush(&mut self) -> Result<Vec<Coded<VideoError>>, VideoError>;
     /// Takes `config` from the next frame on: after the first frame, of a change that makes a new

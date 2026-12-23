@@ -55,7 +55,7 @@ pub use decoder::{
 };
 pub use encoder::{BackendEncoder, Encoder, EncoderBackend, EncoderConfig, SourceFrame};
 pub use host::{Answer, Codec, Decoder, Host};
-pub use session::{LentSurface, Link, surface_release};
+pub use session::{LentSurface, Link, Ready, surface_release};
 
 /// Why guest bytes could not be read.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

@@ -738,7 +738,8 @@ impl Counts {
 impl Worker {
     fn run(mut self, jobs: &Receiver<Job>) {
         let shared = Arc::clone(&self.shared);
-        self.counts.unread = shared.serve(jobs, |bytes, surfaces| self.handle(bytes, surfaces));
+        // A decoder's backend answers each picture in its call, and has nothing ready later.
+        self.counts.unread = shared.serve(&mut self, jobs, Self::handle, |_| ());
         self.shared
             .let_go(&std::mem::take(&mut self.fragment_surfaces));
         if let Some(line) = self.counts.line(self.codec) {

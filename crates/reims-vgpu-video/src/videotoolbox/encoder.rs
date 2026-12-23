@@ -10,12 +10,21 @@
 //!   the host has none for the stream.
 //! - **No frame held back**: the session reorders no frames (`AllowFrameReordering` false) and,
 //!   where it takes it, holds none (`MaxFrameDelayCount` 0), whatever the guest set, so each
-//!   frame's sample comes out before the next frame goes in, and [`Encoder::encode`] returns it: a
-//!   paravirtual session emits samples only as its backend returns them. A guest that allows
-//!   reordering gets a stream of I and P pictures, as the NVENC arm gives one. A session that
+//!   frame's sample comes out without another frame going in. A guest that allows reordering
+//!   gets a stream of I and P pictures, as the NVENC arm gives one. A session that
 //!   refuses `MaxFrameDelayCount` 0 (`kVTPropertyNotSupportedErr`) is made without it: the M3
 //!   Max's hardware H.264 and HEVC sessions list the property as supported and refuse 0 (-12900,
 //!   macOS 27.0.1, **measured**, potluck jobs m3-max-85189 and m3-max-85229).
+//! - **Up to three frames are under way** ([`UNDER_WAY`]): [`Encoder::encode`] gives VideoToolbox
+//!   a frame while two are out, and returns what came out meanwhile; the rest is taken as it comes
+//!   ([`Encoder::come_out`], [`Encoder::rings`]) or at the flush, always in VideoToolbox's order.
+//!   The hardware takes one while it codes another. On the M3 Max, of 180 frames offered at 60 a
+//!   second, one at a time left out 34 to 58 at 3840x2160 and 2 to 12 at 1920x1080, two at a time
+//!   up to 4, and three none; and with three a frame came out no later after it went in (p50 17.7
+//!   to 18.8 ms at 3840x2160, against 17.8 to 23.1 with one; **measured**, macOS 27.0.1, H.264
+//!   High and HEVC Main, two runs each, the Mac busy, potluck job m3-max-112722).
+//!   A guest that set `MaxFrameDelayCount` has no more than that many frames out as a call
+//!   returns, as the property says: at 0, each frame's output comes in its own call.
 //! - **A sample** is VideoToolbox's own: its NAL units behind four-byte lengths, its times, its
 //!   sync and dependency attachments, and the configuration record (`avcC`, `hvcC`) of its format
 //!   description, given with the first sample and the first after it changes.
@@ -23,14 +32,14 @@
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::codec::encode::{Codec as EncodeCodec, InputFormat, Profile, RateControl};
 use crate::core::fourcc::FourCc;
 use crate::core::runtime::{Bell, Runtime};
 use crate::core::sync::Mutex;
-use crate::paravirt::EncoderConfig;
+use crate::paravirt::{EncoderConfig, Ready};
 use crate::paravirt::encoder::{
     auto_level_profile, colour_names, entropy_name, profile_level_name,
 };
@@ -41,8 +50,12 @@ use super::{
     number_i64, string, text_of,
 };
 
-/// How long [`Encoder::encode`] waits for VideoToolbox's output of the frames it took: past it,
-/// the frames still out come with a later call's.
+/// The most frames VideoToolbox is given before the first of them is out (module doc).
+const UNDER_WAY: usize = 3;
+
+/// How long [`Encoder::encode`] waits for VideoToolbox's output of the frames it took, and an
+/// encoder's end for that of the frames still out: past it, the frames still out come with a
+/// later call's.
 const OUTPUT_WAIT: Duration = Duration::from_secs(2);
 
 /// A compression property the session is given (module doc).
@@ -279,14 +292,17 @@ struct Raw {
 struct Shared {
     outputs: Mutex<VecDeque<Raw>>,
     bell: Bell,
+    /// What else hears of an output ([`Encoder::rings`]).
+    ready: OnceLock<Ready>,
 }
 
 /// VideoToolbox's output callback: the frame's sample buffer, retained, or its status, into the
-/// [`Shared`] the session's refcon points at, then a ring of its bell.
+/// [`Shared`] the session's refcon points at, then a ring of its bell and of what hears of it.
 ///
 /// # Safety
-/// `refcon` is the session's `Shared`, which outlives the session; `sample` is null or a live
-/// sample buffer.
+/// `refcon` is a strong hold of the session's `Shared`, which the encoder's end lets go of only
+/// once the output of every frame the session took is in it; `sample` is null or a live sample
+/// buffer.
 unsafe extern "C" fn output(
     refcon: *mut c_void,
     source_frame: *mut c_void,
@@ -294,9 +310,14 @@ unsafe extern "C" fn output(
     info: u32,
     sample: ffi::CMSampleBufferRef,
 ) {
-    // SAFETY: the session's refcon is its encoder's boxed `Shared`, which the encoder drops only
-    // after the session is invalidated, which ends its callbacks.
-    let shared = unsafe { &*refcon.cast_const().cast::<Shared>() };
+    let shared = refcon.cast_const().cast::<Shared>();
+    // SAFETY: the session's hold of its `Shared`, made by `Arc::into_raw`, is there until this
+    // frame's output is in it. The hold taken here keeps it for the rings past that, which the
+    // encoder's end may overtake.
+    let shared = unsafe {
+        Arc::increment_strong_count(shared);
+        Arc::from_raw(shared)
+    };
     let raw = Raw {
         tag: source_frame.addr() as u64,
         status,
@@ -308,6 +329,9 @@ unsafe extern "C" fn output(
     };
     shared.outputs.lock().push_back(raw);
     shared.bell.ring();
+    if let Some(ready) = shared.ready.get() {
+        ready.ring();
+    }
 }
 
 /// A sample VideoToolbox gave (module doc).
@@ -340,13 +364,14 @@ pub struct Output {
     pub result: Result<Option<Sample>, VtError>,
 }
 
-/// What one call to [`Encoder::encode`] gives: the outputs that came, in decode order, and how
-/// many of the frames the session took are still out once its wait ended.
+/// What one call to [`Encoder::encode`] gives: the outputs that came, in decode order, and, where
+/// a wait of its ended before the output it waited for, how many frames are still out.
 #[derive(Debug)]
 pub struct Encoded {
     /// The outputs, in the order VideoToolbox gave them.
     pub outputs: Vec<Output>,
-    /// Frames taken whose output had not come by the wait's end.
+    /// The frames still out where the call's wait ended first ([`OUTPUT_WAIT`]); else 0, however
+    /// many are under way.
     pub late: usize,
 }
 
@@ -383,8 +408,8 @@ impl FrameBuffer {
 /// A compression session of one stream on the hardware encoder (module doc).
 pub struct Encoder {
     session: Cf,
-    /// The output callback's state, boxed so that its address, the session's refcon, holds.
-    shared: Box<Shared>,
+    /// The output callback's state, of which the session's refcon is another hold.
+    shared: Arc<Shared>,
     runtime: Arc<dyn Runtime>,
     /// The ticks a second of the stream's times.
     timescale: i32,
@@ -392,10 +417,12 @@ pub struct Encoder {
     record_key: Cf,
     /// The configuration record the samples last carried.
     record: Option<Arc<[u8]>>,
-    /// Frames VideoToolbox took whose output has not come.
+    /// Frames VideoToolbox took whose output has not been taken.
     pending: usize,
-    /// How long [`Encoder::encode`] waits for its frame's output: [`OUTPUT_WAIT`], which the
-    /// measurement test shortens.
+    /// The most frames out as [`Encoder::encode`] returns: the guest's `MaxFrameDelayCount`.
+    delay: Option<u32>,
+    /// How long [`Encoder::encode`] waits for an output: [`OUTPUT_WAIT`], which the measurement
+    /// test shortens.
     output_wait: Duration,
 }
 
@@ -408,10 +435,15 @@ impl Encoder {
         let signed = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
         let specification = hardware_required()?;
         let attributes = source_attributes(s.input_format(), s.width, s.height)?;
-        let shared = Box::<Shared>::default();
+        let record_key = string(match codec {
+            Codec::H264 => "avcC",
+            Codec::Hevc => "hvcC",
+        })?;
+        let shared = Arc::<Shared>::default();
+        let refcon = Arc::into_raw(Arc::clone(&shared));
         let mut session: ffi::VTCompressionSessionRef = ptr::null();
-        // SAFETY: the specification and attributes are live objects the call retains; the
-        // refcon is the boxed `Shared`, which the encoder drops after invalidating the session;
+        // SAFETY: the specification and attributes are live objects the call retains; the refcon
+        // is a hold of `shared` of the session's own, which the encoder's end lets go of;
         // `session` takes the created session's retain.
         let status = unsafe {
             ffi::VTCompressionSessionCreate(
@@ -423,23 +455,29 @@ impl Encoder {
                 attributes.as_ptr(),
                 ptr::null(),
                 Some(output),
-                ptr::from_ref::<Shared>(&shared).cast_mut().cast(),
+                refcon.cast_mut().cast(),
                 &raw mut session,
             )
         };
-        checked("VTCompressionSessionCreate", status)?;
-        let session = Cf::created(session).ok_or(VtError::new("VTCompressionSessionCreate", -1))?;
+        let made = checked("VTCompressionSessionCreate", status)
+            .and_then(|()| Cf::created(session).ok_or(VtError::new("VTCompressionSessionCreate", -1)));
+        let session = match made {
+            Ok(session) => session,
+            Err(error) => {
+                // SAFETY: the hold made above, which no session took.
+                unsafe { Arc::decrement_strong_count(refcon) };
+                return Err(error);
+            }
+        };
         let mut encoder = Self {
             session,
             shared,
             runtime,
             timescale: i32::try_from(s.timescale).unwrap_or(i32::MAX).max(1),
-            record_key: string(match codec {
-                Codec::H264 => "avcC",
-                Codec::Hevc => "hvcC",
-            })?,
+            record_key,
             record: None,
             pending: 0,
+            delay: s.max_frame_delay,
             output_wait: OUTPUT_WAIT,
         };
         let (delay, properties): (Vec<_>, Vec<_>) = (properties_of(config).into_iter())
@@ -490,11 +528,34 @@ impl Encoder {
     }
 
     /// Gives the running session `config`'s rate and timing ([`rate_properties`],
-    /// [`timing_properties`]) from the next frame.
+    /// [`timing_properties`]), and its `MaxFrameDelayCount`, from the next frame.
     pub fn retune(&mut self, config: &EncoderConfig) -> Result<(), VtError> {
         let mut properties = rate_properties(config);
         properties.extend(timing_properties(config));
-        self.set_all(&properties)
+        self.set_all(&properties)?;
+        self.delay = config.settings.max_frame_delay;
+        Ok(())
+    }
+
+    /// Has `ready` rung as each output comes, for [`Encoder::come_out`] to be called; told once.
+    pub fn rings(&self, ready: Ready) {
+        // Told again, it goes on ringing the first.
+        let _ = self.shared.ready.set(ready);
+    }
+
+    /// The outputs that came since the last call, in VideoToolbox's order, waiting for none.
+    pub fn come_out(&mut self) -> Vec<Output> {
+        self.drain()
+    }
+
+    /// Waits until at most `most` of the frames VideoToolbox took are out, up to `within`:
+    /// whether it is so.
+    fn out_at_most(&self, most: usize, within: Duration) -> bool {
+        let deadline = self.runtime.deadline_in(within);
+        let few = || self.pending.saturating_sub(self.shared.outputs.lock().len()) <= most;
+        (self.shared.bell)
+            .wait_until(&*self.runtime, deadline, || few().then_some(()))
+            .is_some()
     }
 
     /// A pixel buffer of the session's pool, for a source frame to be written into.
@@ -515,8 +576,9 @@ impl Encoder {
     }
 
     /// Encodes `frame`, its source written in, as the frame tagged `tag` at `pts` for `duration`
-    /// ticks (0 for unknown), a key frame where `force_key_frame`, and returns what came out once
-    /// every frame the session took has come, or [`OUTPUT_WAIT`] has passed.
+    /// ticks (0 for unknown), a key frame where `force_key_frame`, and returns what came out. It
+    /// gives VideoToolbox the frame once fewer than [`UNDER_WAY`] are out, and returns once no
+    /// more are than the guest's `MaxFrameDelayCount`, each wait up to [`OUTPUT_WAIT`].
     pub fn encode(
         &mut self,
         frame: &FrameBuffer,
@@ -551,6 +613,7 @@ impl Encoder {
         };
         let tag_pointer =
             ptr::without_provenance_mut::<c_void>(usize::try_from(tag).unwrap_or(usize::MAX));
+        let room = self.out_at_most(UNDER_WAY - 1, self.output_wait);
         let mut info = 0u32;
         // SAFETY: a live session and pixel buffer, which the session retains while it encodes;
         // the properties are live or null; `info` is written.
@@ -567,16 +630,12 @@ impl Encoder {
         };
         checked("VTCompressionSessionEncodeFrame", status)?;
         self.pending += 1;
-        let pending = self.pending;
-        let deadline = self.runtime.deadline_in(self.output_wait);
-        let shared = &*self.shared;
-        let _ = shared.bell.wait_until(&*self.runtime, deadline, || {
-            (shared.outputs.lock().len() >= pending).then_some(())
-        });
+        let delay = (self.delay).map_or(UNDER_WAY, |n| usize::try_from(n).unwrap_or(UNDER_WAY));
+        let in_time = room && self.out_at_most(delay, self.output_wait);
         let outputs = self.drain();
         Ok(Encoded {
             outputs,
-            late: self.pending,
+            late: if in_time { 0 } else { self.pending },
         })
     }
 
@@ -724,9 +783,16 @@ impl Encoder {
 
 impl Drop for Encoder {
     fn drop(&mut self) {
-        // SAFETY: a live session, invalidated once, which ends its output callbacks before
-        // `shared` goes.
+        // The frames still out come out first, so that no callback finds the session gone.
+        let all_out = self.out_at_most(0, OUTPUT_WAIT);
+        // SAFETY: a live session, invalidated once.
         unsafe { ffi::VTCompressionSessionInvalidate(self.session.as_ptr()) };
+        if all_out {
+            // SAFETY: the session's hold, made by `Arc::into_raw`, let go of once: every frame's
+            // output is in `shared`, so no callback has yet to take a hold of its own. Where one
+            // never came, the hold stays, for a callback that comes after all.
+            unsafe { Arc::decrement_strong_count(Arc::as_ptr(&self.shared)) };
+        }
     }
 }
 

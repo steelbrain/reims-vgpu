@@ -76,9 +76,12 @@ and HEVC's at 16384x16384, and each session made at a size encoded a frame there
 macOS 27.0.1, potluck job m3-max-85262). A session requires the hardware encoder and is made
 with the properties the guest set, its frames neither reordered nor held back:
 `AllowFrameReordering` false, and `MaxFrameDelayCount` 0 where the session takes it, which the
-M3 Max's sessions list as supported and refuse at every value (−12900). Each encode waits for its
-own frame's sample, which came back at each call, in 5.4 ms at 1080p for H.264 and 5.9 ms for
-HEVC (p50 of 12, same job). Each frame reaches VideoToolbox by one copy on the device's GPU, from
+M3 Max's sessions list as supported and refuse at every value (−12900). With one frame at a time,
+a frame's sample came back in 5.4 ms at 1080p for H.264 and 5.9 ms for HEVC (p50 of 12, same job).
+Up to three frames are under way at once, and each sample goes to the guest as it comes out,
+whether or not the guest sends another frame; a guest that set `MaxFrameDelayCount` has no more
+frames out than that as its encode is answered (`videotoolbox::encoder`'s module doc, with what
+three bring at 4K60). Each frame reaches VideoToolbox by one copy on the device's GPU, from
 the Shared buffer over the guest surface's pages into a pixel buffer of the session's pool, an
 IOSurface, one copy a plane where the pitches agree, else one a row: a known gap
 ([bugs.md](bugs.md), D35). The CPU's copy is the fallback, each frame counted as

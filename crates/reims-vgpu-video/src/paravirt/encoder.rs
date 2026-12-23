@@ -34,6 +34,10 @@
 //!   encode goes at once, and so does a waiting frame's surface where a frame of its number
 //!   comes. The reply carries the encode's status and info flags 0. With no encoder it answers
 //!   `kVTInvalidSessionErr`.
+//! - **An encoder may give a frame back after its `efrm` was answered**: from a later message's
+//!   call, or by itself, where it rings the session ([`Ready`]), whose thread then takes what came
+//!   out ([`BackendEncoder::come_out`]) between two messages. So the guest has each frame as it
+//!   comes, whether or not it sends another.
 //! - **Emission**: each sample the encoder gives goes to the guest in `Eemt` (waited for
 //!   [`EMIT_REPLY_WAIT`]) with the frame's UUID, as a sample buffer of one sample: its data, the
 //!   frame's own times and the decode time, its attachments, and the stream's format
@@ -66,7 +70,8 @@
 //! by the encoder at the session's end; each failure with its statuses. It also counts its
 //! emits the guest did not answer within [`EMIT_REPLY_WAIT`], an `esta` it refused, the
 //! property sets its running encoder refused, its messages it could not read, and the time each
-//! backend encode took.
+//! of the backend's encode calls took, which is a frame's whole encode only where the encoder
+//! gives the frame back in it.
 
 mod properties;
 #[cfg(target_os = "macos")]
@@ -90,7 +95,9 @@ use crate::paravirt::plist::Value;
 use crate::paravirt::sample_buffer::{
     MEDIA_TYPE_VIDEO, SampleBuffer, SampleTiming, SerializedFormatDescription, SerializedValue,
 };
-use crate::paravirt::session::{Handled, Job, LentSurface, Link, Session, Shared, reply_to};
+use crate::paravirt::session::{
+    Handled, Job, LentSurface, Link, Ready, Session, Shared, reply_to,
+};
 use crate::paravirt::status::{self, OsStatus};
 use crate::paravirt::{ENCODER_PROPERTY_REFUSED, WireError, names};
 
@@ -189,6 +196,14 @@ pub trait BackendEncoder: Send {
         source: &dyn LentSurface,
         frame: &SourceFrame,
     ) -> Result<Vec<Coded<OsStatus>>, OsStatus>;
+    /// What to ring where frames come out after the call that took them returned, for the session
+    /// to take them ([`Self::come_out`]): told once, before the first frame. An encoder that gives
+    /// frames back in its calls alone rings nothing.
+    fn rings(&mut self, _ready: Ready) {}
+    /// What came out since the last call, in decode order, waiting for nothing.
+    fn come_out(&mut self) -> Vec<Coded<OsStatus>> {
+        Vec::new()
+    }
     /// Encodes every frame it holds and returns their samples.
     fn flush(&mut self) -> Result<Vec<Coded<OsStatus>>, OsStatus>;
     /// Takes `config` from the next frame on, or the status a property set that asked for it is
@@ -368,7 +383,8 @@ impl Counts {
 impl Worker {
     fn run(mut self, jobs: &Receiver<Job>) {
         let shared = Arc::clone(&self.shared);
-        self.counts.unread = shared.serve(jobs, |bytes, surfaces| self.handle(bytes, surfaces));
+        self.counts.unread =
+            shared.serve(&mut self, jobs, Self::handle, Self::emit_what_came_out);
         let held = (self.pending.values())
             .filter(|pending| pending.submitted && !pending.emitted)
             .count();
@@ -380,6 +396,17 @@ impl Worker {
             log::info!("{line}");
             #[cfg(test)]
             self.shared.said_at_end(line);
+        }
+    }
+
+    /// Emits what the encoder rang for; past the session's close, nothing.
+    fn emit_what_came_out(&mut self) {
+        if self.shared.closed() {
+            return;
+        }
+        let came = (self.running.as_mut()).map_or_else(Vec::new, |encoder| encoder.come_out());
+        for coded in came {
+            self.emit(coded);
         }
     }
 
@@ -545,7 +572,8 @@ impl Worker {
             }
         }
         match self.backend.open(config) {
-            Ok(encoder) => {
+            Ok(mut encoder) => {
+                encoder.rings(self.shared.ready());
                 self.running = Some(encoder);
                 self.dimensions = Some((width, height));
                 self.format = None;

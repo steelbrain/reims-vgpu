@@ -41,6 +41,36 @@ fn releases(sent: &Sent) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// What tells a session's thread that something is ready reaches it in the order of the guest's
+/// messages, and keeps no session: the thread ends with the session's handle though it is still
+/// held, and a ring past that does nothing.
+#[test]
+fn a_ring_reaches_the_threads_queue_and_keeps_no_session() {
+    let (said, heard) = channel();
+    let runtime = StdRuntime::shared();
+    let session = Session::start(
+        GuestUuid([1; 16]),
+        "a test's session",
+        &*runtime,
+        None,
+        move |shared, jobs| {
+            said.send(Some(shared.ready())).unwrap();
+            while let Ok(job) = jobs.recv() {
+                assert!(matches!(job, Job::Ready));
+                said.send(None).unwrap();
+            }
+        },
+    )
+    .expect("a session");
+    let within = Duration::from_secs(5);
+    let ready = (heard.recv_timeout(within).unwrap()).expect("what to ring");
+    ready.ring();
+    assert!(heard.recv_timeout(within).unwrap().is_none());
+    let ended = session.close();
+    assert!(ended.wait_until(&*runtime, runtime.deadline_in(within)));
+    ready.ring();
+}
+
 /// A reply that comes as its request's wait ends, after the wait gave up and before the request
 /// stops waiting, is answered no more than a later one: the request fails, and the surface the
 /// reply lent goes back, once.

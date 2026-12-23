@@ -82,6 +82,23 @@ enum Step {
 /// What the fake backend's encoders answer their next encodes, in order, before their mode.
 type Script = Arc<Mutex<std::collections::VecDeque<Step>>>;
 
+/// What the fake encoder holds comes out as, in order, once it is asked what came out, and what
+/// it rings then.
+#[derive(Clone, Default)]
+struct Coming {
+    steps: Script,
+    ready: Arc<Mutex<Option<Ready>>>,
+}
+
+impl Coming {
+    /// The oldest frames held come out as `steps`, one each, by themselves.
+    fn come(&self, steps: impl IntoIterator<Item = Step>) {
+        self.steps.lock().extend(steps);
+        let ready = self.ready.lock().clone();
+        ready.expect("the encoder was told what to ring").ring();
+    }
+}
+
 /// What the fake backend was given.
 #[derive(Default)]
 struct Calls {
@@ -103,6 +120,7 @@ struct FakeBackend {
     dropped: Arc<AtomicUsize>,
     /// What its encoders answer their next encodes.
     script: Script,
+    coming: Coming,
 }
 
 /// Where a fake encoder holds each encode before it reads its source ([`FakeEncoder::hold`]): it
@@ -144,6 +162,7 @@ struct FakeEncoder {
     gate: Option<Gate>,
     dropped: Arc<AtomicUsize>,
     script: Script,
+    coming: Coming,
 }
 
 impl Drop for FakeEncoder {
@@ -164,6 +183,7 @@ impl EncoderBackend for FakeBackend {
             gate: self.gate.clone(),
             dropped: Arc::clone(&self.dropped),
             script: Arc::clone(&self.script),
+            coming: self.coming.clone(),
         }))
     }
 }
@@ -244,6 +264,26 @@ impl BackendEncoder for FakeEncoder {
         }
     }
 
+    fn rings(&mut self, ready: Ready) {
+        *self.coming.ready.lock() = Some(ready);
+    }
+
+    fn come_out(&mut self) -> Vec<Coded<OsStatus>> {
+        let steps: Vec<Step> = self.coming.steps.lock().drain(..).collect();
+        (steps.into_iter())
+            .map(|step| {
+                let frame = self.held.remove(0);
+                match step {
+                    Step::Failed(status) => Err(FailedSample {
+                        id: frame.id,
+                        error: Some(status),
+                    }),
+                    _ => self.sample(&frame, 0),
+                }
+            })
+            .collect()
+    }
+
     fn flush(&mut self) -> Result<Vec<Coded<OsStatus>>, OsStatus> {
         let mut held = std::mem::take(&mut self.held);
         held.pop();
@@ -289,6 +329,8 @@ struct Guest {
     counted: Counted,
     /// What the backend's encoders answer their next encodes.
     script: Script,
+    /// What the frames the backend's encoder holds come out as by themselves.
+    coming: Coming,
 }
 
 impl Guest {
@@ -328,6 +370,7 @@ impl Guest {
         let calls = Recorded::default();
         let dropped = Arc::<AtomicUsize>::default();
         let script = Script::default();
+        let coming = Coming::default();
         let backend = Arc::new(FakeBackend {
             calls: Arc::clone(&calls),
             mode,
@@ -335,6 +378,7 @@ impl Guest {
             gate,
             dropped: Arc::clone(&dropped),
             script: Arc::clone(&script),
+            coming: coming.clone(),
         });
         let (sender, sent) = mpsc::channel();
         let counted = Counted::default();
@@ -348,6 +392,7 @@ impl Guest {
             codec,
             counted,
             script,
+            coming,
         };
         assert_eq!(guest.create(Some(listed)), 0, "the create is taken");
         guest
@@ -984,6 +1029,67 @@ fn frames_the_encoder_holds_are_emitted_at_complete_and_a_lost_one_with_an_error
     assert_eq!(guest.next_release(), vec![12]);
     let (_, reply) = guest.next_of(b"ecfr");
     assert_eq!(status_of(&reply), Some(0));
+}
+
+/// Frames an encoder has under way as their `efrm`s are answered come out by themselves, with no
+/// further message of the guest's: each emitted in the encoder's order with its own result, an
+/// error on the second its status and no sample while the frames beside it have theirs, and each
+/// frame's surface goes back as it is emitted, not before.
+#[test]
+fn three_frames_under_way_come_out_in_order_each_with_its_own_result() {
+    let guest = Guest::new(Mode::Hold, Ok(()));
+    guest.started(64, 48);
+    for frame in 0..3 {
+        guest.frame(frame, 10 + frame as u64, None);
+        let (_, reply) = guest.next_of(b"efrm");
+        assert_eq!(status_of(&reply), Some(0));
+    }
+    assert!(guest.quiet(), "nothing out, so nothing goes back");
+
+    let failed = status::VIDEO_ENCODER_MALFUNCTION;
+    guest
+        .coming
+        .come([Step::Sample, Step::Failed(failed), Step::Sample]);
+    guest.describe();
+    for (frame, status) in [(0, 0), (1, failed), (2, 0)] {
+        let (emitted, sample) = guest.emitted();
+        let message = Message::parse(&emitted).unwrap();
+        assert_eq!(message.s64(names::FRAME).unwrap(), Some(frame));
+        assert_eq!(status_of(&emitted), Some(status), "frame {frame}'s own");
+        assert_eq!(sample.is_some(), status == 0, "frame {frame}'s sample");
+        assert_eq!(guest.next_release(), vec![10 + frame as u64]);
+    }
+
+    guest.request(b"ecfr", 9, Vec::new(), |m| {
+        m.time(names::PRESENTATION_TIME, MediaTime::INVALID);
+    });
+    let (_, reply) = guest.next_of(b"ecfr");
+    assert_eq!(status_of(&reply), Some(0), "none was left to complete");
+    assert!(guest.quiet());
+}
+
+/// A session invalidated with frames under way drops its encoder, then gives their surfaces back
+/// in one `rels`, then answers; and what still rings for the encoder gone, the session's own
+/// thread or another's, reaches nobody, the session closed or not.
+#[test]
+fn an_invalidate_with_frames_under_way_ends_the_encoder_before_their_surfaces_go() {
+    let guest = Guest::new(Mode::Hold, Ok(()));
+    guest.started(64, 48);
+    for frame in 0..3 {
+        guest.frame(frame, 20 + frame as u64, None);
+        guest.next_of(b"efrm");
+    }
+    guest.request(b"einv", 9, Vec::new(), |_| {});
+    assert_eq!(guest.next_release(), vec![20, 21, 22]);
+    assert_eq!(guest.dropped.load(Ordering::SeqCst), 1, "before the `rels`");
+    let (_, reply) = guest.next_of(b"einv");
+    assert_eq!(status_of(&reply), Some(0));
+
+    guest.coming.come([Step::Sample]);
+    assert!(guest.quiet(), "a ring for no encoder");
+    guest.request(b"-uui", 10, Vec::new(), |_| {});
+    guest.coming.come([Step::Sample]);
+    assert!(guest.quiet(), "a ring for no session");
 }
 
 #[test]

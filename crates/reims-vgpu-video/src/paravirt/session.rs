@@ -28,7 +28,7 @@
 //! the session writes the guest's memory.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
@@ -129,6 +129,8 @@ pub(crate) struct Shared {
     closed: AtomicBool,
     /// The device's reset ended the session ([`Self::end`]).
     ended: AtomicBool,
+    /// The session's queue, which its handle keeps: none before its start.
+    queue: Weak<Sender<Job>>,
     /// What runs as a request's wait ends with no answer, before the request stops waiting: the
     /// tests' way into the instant a reply may come in.
     #[cfg(test)]
@@ -154,6 +156,7 @@ impl Shared {
             next_request: AtomicU64::new(1),
             closed: AtomicBool::new(false),
             ended: AtomicBool::new(false),
+            queue: Weak::new(),
             #[cfg(test)]
             at_timeout: Mutex::new(None),
             #[cfg(test)]
@@ -237,23 +240,33 @@ impl Shared {
         Ok(())
     }
 
-    /// The session's thread's work: hands each message of `jobs` to `handle` until the handle's
-    /// end of the queue goes, and lets go of what the message lent and `handle` did not take.
-    /// How many messages it could not read ([`MESSAGE_UNREAD`]).
-    pub(crate) fn serve(
+    /// The session's thread's work: hands `worker` each message of `jobs` (`handle`), and each
+    /// ring of its backend's (`ready`, [`Ready`]), until the handle's end of the queue goes, and
+    /// lets go of what a message lent and `handle` did not take. How many messages it could not
+    /// read ([`MESSAGE_UNREAD`]).
+    pub(crate) fn serve<W>(
         &self,
+        worker: &mut W,
         jobs: &Receiver<Job>,
-        mut handle: impl FnMut(&[u8], &mut Vec<Arc<dyn LentSurface>>) -> Handled,
+        handle: fn(&mut W, &[u8], &mut Vec<Arc<dyn LentSurface>>) -> Handled,
+        ready: fn(&mut W),
     ) -> u64 {
         let mut unread = 0;
         while let Ok(job) = jobs.recv() {
-            let mut surfaces = job.surfaces;
+            let Job::Message {
+                bytes,
+                mut surfaces,
+            } = job
+            else {
+                ready(worker);
+                continue;
+            };
             // Past the session's close, the guest's or the device's reset's, no message is
             // carried out: none writes the guest's memory.
             let handled = if self.closed() {
                 Ok(())
             } else {
-                handle(&job.bytes, &mut surfaces)
+                handle(worker, &bytes, &mut surfaces)
             };
             if let Err(error) = handled {
                 unread += 1;
@@ -285,6 +298,11 @@ impl Shared {
         if let Some(link) = link {
             link.trace(kind, values);
         }
+    }
+
+    /// What tells the session's thread that its backend has something ready ([`Ready`]).
+    pub(crate) fn ready(&self) -> Ready {
+        Ready(Weak::clone(&self.queue))
     }
 
     /// Closes the session, as the guest does: nothing more is sent but the `rels` of what the
@@ -458,16 +476,39 @@ impl Shared {
     }
 }
 
-/// A message for a session's thread.
-pub(crate) struct Job {
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) surfaces: Vec<Arc<dyn LentSurface>>,
+/// What a session's thread is given to do.
+pub(crate) enum Job {
+    /// A message of the guest's, with the surfaces it lent.
+    Message {
+        bytes: Vec<u8>,
+        surfaces: Vec<Arc<dyn LentSurface>>,
+    },
+    /// What the session's backend has ready, to be taken from it ([`Ready`]).
+    Ready,
+}
+
+/// Tells a session's thread, from any thread, that its backend has something ready, which the
+/// thread then takes from it in the order of its messages. It does not keep the session: once
+/// that has gone, a ring does nothing.
+#[derive(Clone, Debug)]
+pub struct Ready(Weak<Sender<Job>>);
+
+impl Ready {
+    /// Has the session's thread take what is ready.
+    pub fn ring(&self) {
+        if let Some(queue) = self.0.upgrade() {
+            // A thread that has ended has nothing to take it.
+            let _ = queue.send(Job::Ready);
+        }
+    }
 }
 
 /// A session's handle, which the host keeps by its UUID. Dropping it ends the session's thread
 /// once its current message is done.
 pub(crate) struct Session {
-    queue: Sender<Job>,
+    /// The one lasting hold of the queue, whose end ends the thread: a [`Ready`] holds it only as
+    /// it rings.
+    queue: Arc<Sender<Job>>,
     shared: Arc<Shared>,
     /// Ends, unanswered, as the session's thread ends ([`Ended`]).
     ended: Answer<()>,
@@ -503,8 +544,11 @@ impl Session {
         link: Option<Arc<dyn Link>>,
         worker: impl FnOnce(Arc<Shared>, Receiver<Job>) + Send + 'static,
     ) -> std::io::Result<Self> {
-        let shared = Arc::new(Shared::new(uuid, link));
         let (queue, jobs) = channel();
+        let queue = Arc::new(queue);
+        let mut shared = Shared::new(uuid, link);
+        shared.queue = Arc::downgrade(&queue);
+        let shared = Arc::new(shared);
         let theirs = Arc::clone(&shared);
         let (done, ended) = runtime::answer();
         let run = move || {
@@ -565,14 +609,16 @@ impl Session {
             self.shared.deliver_reply(header.reply_id, bytes, surfaces);
             return status::NO_ERROR;
         }
-        let job = Job {
+        let job = Job::Message {
             bytes: bytes.to_vec(),
             surfaces,
         };
         match self.queue.send(job) {
             Ok(()) => status::NO_ERROR,
             Err(std::sync::mpsc::SendError(job)) => {
-                self.shared.let_go(&job.surfaces);
+                if let Job::Message { surfaces, .. } = job {
+                    self.shared.let_go(&surfaces);
+                }
                 status::SESSION_NOT_FOUND
             }
         }

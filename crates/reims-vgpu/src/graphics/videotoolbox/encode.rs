@@ -2,7 +2,8 @@
 //! `super::super::vt`): an arm64 guest's encoders, one for each codec of which the host's hardware
 //! encodes a profile (`super::VtVideo::guest_encoders`), each a hardware session made with the
 //! properties the guest set (`reims_vgpu_video::videotoolbox::Encoder`, whose module doc says how
-//! they are given back to VideoToolbox, and why no frame is reordered or held back).
+//! they are given back to VideoToolbox, why no frame is reordered or held back, and how many are
+//! under way at once).
 //!
 //! - **A frame is not encoded in place.** VideoToolbox's hardware encoder reads an IOSurface, and
 //!   no public call makes one over memory the process already has: IOSurface's properties name no
@@ -30,12 +31,16 @@
 //!   time VideoToolbox gave none of is the frame's presentation time), an IDR picture's type where
 //!   it is a sync sample and a P picture's otherwise, its attachments' flags, and the
 //!   configuration record with the first sample and the first after it changes. A frame
-//!   VideoToolbox dropped comes back with no data; one whose output had not come by the session's
-//!   wait comes with a later call's, counted ([`OUTPUTS_LATE`]).
+//!   VideoToolbox dropped comes back with no data. A frame's output comes back from its own call,
+//!   a later one or [`GuestEncoder::come_out`], as it came; frames still out where a call's wait
+//!   for an output ended without it are counted ([`OUTPUTS_LATE`]).
+//! - **The guest's surface is read before its call returns**: the copy into the pool buffer is
+//!   waited for, and VideoToolbox then holds that buffer alone until the frame is out.
 //! - **A change** before the first frame makes a new session of it. After the first frame the
-//!   running session takes the bitrate, the frame rate and the key-frame interval from the next
-//!   frame, its rate control `rate_past_first_frame`'s, and the rest is taken and left out, the
-//!   running sequence keeping it to its end, as the other arms' encoders do.
+//!   running session takes the bitrate, the frame rate, the key-frame interval and
+//!   `MaxFrameDelayCount` from the next frame, its rate control `rate_past_first_frame`'s, and
+//!   the rest is taken and left out, the running sequence keeping it to its end, as the other
+//!   arms' encoders do.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -44,7 +49,7 @@ use reims_vgpu_video::codec::encode::{Coded, EncodedSample, FailedSample, FrameT
 use reims_vgpu_video::core::backend::BackendError as VideoError;
 use reims_vgpu_video::core::runtime::Runtime;
 use reims_vgpu_video::core::surfaces::PlaneLayout;
-use reims_vgpu_video::paravirt::{EncoderConfig, SourceFrame};
+use reims_vgpu_video::paravirt::{EncoderConfig, Ready, SourceFrame};
 use reims_vgpu_video::videotoolbox::{self as vt, Encoder, Output};
 use reims_vgpu_vulkan::core::num::ToUsize as _;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
@@ -70,7 +75,7 @@ pub(crate) const IMPORTS_MADE: &str = "video-vt-encode-imports-made";
 /// The counts' code of an import of a pool buffer's IOSurface kept from an earlier frame.
 pub(crate) const IMPORTS_REUSED: &str = "video-vt-encode-imports-reused";
 
-/// The counts' code of a frame whose output had not come by the session's wait (module doc).
+/// The counts' code of a frame still out where a call's wait for an output ended (module doc).
 pub(crate) const OUTPUTS_LATE: &str = "video-vt-encode-outputs-late";
 
 /// A VideoToolbox paravirtual encoder on the host's own (module doc), its source frames read from
@@ -87,6 +92,8 @@ pub(super) struct VtGuestEncoder<P: Platform> {
     queue: Option<P::CommandQueue>,
     /// The frames VideoToolbox took whose output has not come, oldest first.
     pending: VecDeque<SourceFrame>,
+    /// What to ring as an output comes, which a new session is told too.
+    ready: Option<Ready>,
 }
 
 /// The error of a session's make, to the arm: a stream or property VideoToolbox does not take
@@ -127,6 +134,7 @@ impl<P: Platform> VtGuestEncoder<P> {
             imports: Imports::counted(IMPORTS_MADE, IMPORTS_REUSED),
             queue: None,
             pending: VecDeque::new(),
+            ready: None,
         })
     }
 
@@ -274,6 +282,16 @@ impl<P: Platform> GuestEncoder<P> for VtGuestEncoder<P> {
         Ok(self.coded(encoded.outputs))
     }
 
+    fn rings(&mut self, ready: Ready) {
+        self.encoder.rings(ready.clone());
+        self.ready = Some(ready);
+    }
+
+    fn come_out(&mut self) -> Vec<Coded<VideoError>> {
+        let outputs = self.encoder.come_out();
+        self.coded(outputs)
+    }
+
     /// Every frame VideoToolbox holds, and each frame's result; a frame taken that gives nothing
     /// back is the session's to answer as lost.
     fn flush(&mut self) -> Result<Vec<Coded<VideoError>>, VideoError> {
@@ -285,14 +303,17 @@ impl<P: Platform> GuestEncoder<P> for VtGuestEncoder<P> {
         coded
     }
 
-    /// Before the first frame a new session of `config`; after it the bitrate, the frame rate and
-    /// the key-frame interval from the next frame, its rate control `rate_past_first_frame`'s, and
+    /// Before the first frame a new session of `config`; after it the bitrate, the frame rate, the
+    /// key-frame interval and `MaxFrameDelayCount` from the next frame, its rate control `rate_past_first_frame`'s, and
     /// the rest left out (module doc). A change the session refuses leaves it as it was.
     fn reconfigure(&mut self, config: &EncoderConfig) -> Result<(), VideoError> {
         if !self.encoded {
             if *config != self.config {
                 self.encoder =
                     Encoder::new(config, Arc::clone(&self.runtime)).map_err(open_error)?;
+                if let Some(ready) = &self.ready {
+                    self.encoder.rings(ready.clone());
+                }
                 self.config = config.clone();
             }
             return Ok(());
@@ -305,6 +326,7 @@ impl<P: Platform> GuestEncoder<P> for VtGuestEncoder<P> {
         taken.settings.frame_rate = asked.frame_rate;
         taken.settings.key_frame_interval = asked.key_frame_interval;
         taken.settings.key_frame_interval_duration = asked.key_frame_interval_duration;
+        taken.settings.max_frame_delay = asked.max_frame_delay;
         if taken != self.config {
             self.encoder.retune(&taken).map_err(open_error)?;
             self.config = taken;
