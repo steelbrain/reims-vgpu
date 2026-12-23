@@ -89,6 +89,10 @@ impl SharedEvent<RtPlatform> for RtObj<rt::SharedEvent> {
         let slot = crate::core::testkit::capture::current_slot();
         let recorded = crate::recorder::event_key(self);
         let notification = move |_value: u64| {
+            // It posts the event's signal to the guest and raises its interrupt: on the guest's
+            // wake path (`crate::os::ask_wake_slice`), on a thread that may run no completed
+            // handler, which would have asked.
+            crate::os::ask_wake_slice();
             // A callout on rt's thread: marked ours, so a panic here aborts.
             let _env = enter_ours();
             if let Some(id) = recorded {
@@ -166,5 +170,25 @@ mod tests {
         assert_eq!(waited, Ok(false));
         assert_eq!(counted(ours), before.1 + 1);
         assert_eq!(counted(metal), before.0);
+    }
+
+    /// On the GPU the test holds: a notification posts to the guest and raises its interrupt, so
+    /// it runs with the wake slice (`crate::os::ask_wake_slice`), here on a device that ran no
+    /// completed handler, whose first would ask for its thread.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_notification_runs_with_the_wake_slice_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let event = device.new_shared_event().expect("a shared event");
+        let listener = platform.new_shared_event_listener();
+        let (tell, told) = mpsc::channel::<u64>();
+        let block: Notification = Box::new(move || {
+            let _ = tell.send(crate::os::own_slice());
+        });
+        assert_eq!(event.notify_listener(&listener, 1, block), Ok(()));
+        assert_eq!(event.set_signaled_value(1), Ok(()));
+        let ran = told.recv_timeout(Duration::from_secs(10));
+        assert_eq!(ran, Ok(crate::os::WAKE_SLICE_NS));
     }
 }
