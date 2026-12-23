@@ -1076,6 +1076,16 @@ fn a_connection_says_every_five_seconds_how_it_does() {
     assert_eq!(played.reports(), [""; 0]);
     played.after(Duration::from_secs(5));
     assert_eq!(played.reports(), ["quality -70 dBm 866700 kbit/s"]);
+
+    // The access point is not heard any more, which NetworkManager says 15 s later; and here it
+    // comes back.
+    let flags = |flags| [("InterfaceFlags", Arg::Word(flags))];
+    played.change(RADIO, DEVICE, &flags(1));
+    played.after(Duration::from_secs(10));
+    assert_eq!(played.reports(), [""; 0], "neither old figures nor an end");
+    played.change(RADIO, DEVICE, &flags(0x1_0003));
+    played.after(Duration::from_secs(5));
+    assert_eq!(played.reports(), ["quality -70 dBm 866700 kbit/s"]);
     assert!(
         Played::on(false).follower.next().is_none(),
         "nothing to wake for"

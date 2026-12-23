@@ -26,6 +26,7 @@ const NM: &str = "org.freedesktop.NetworkManager";
 const NM_PATH: &str = "/org/freedesktop/NetworkManager";
 const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
 const ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
+const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const PROFILE: &str = "org.freedesktop.NetworkManager.Settings.Connection";
 const SETTINGS: &str = "org.freedesktop.NetworkManager.Settings";
 const SETTINGS_PATH: &str = "/org/freedesktop/NetworkManager/Settings";
@@ -104,25 +105,39 @@ fn sweep(uuid: &str) {
 }
 
 /// Says each state the radio goes through, by NetworkManager's numbers, and its reason: 60 is
-/// where NetworkManager asks for a key.
+/// where NetworkManager asks for a key. And as the kernel has the link or loses it.
 fn watch(radio: &str) {
     let mut caller = Caller::new();
-    let rule = format!("type='signal',interface='{DEVICE}',member='StateChanged',path='{radio}'");
-    let args = [Arg::Text(&rule)];
-    let root = "/org/freedesktop/DBus";
-    let watching = caller.ask(bus::BUS, root, bus::BUS, "AddMatch", &args);
-    watching.unwrap();
+    for (interface, member) in [(DEVICE, "StateChanged"), (PROPERTIES, "PropertiesChanged")] {
+        let rule =
+            format!("type='signal',interface='{interface}',member='{member}',path='{radio}'");
+        let args = [Arg::Text(&rule)];
+        let root = "/org/freedesktop/DBus";
+        let watching = caller.ask(bus::BUS, root, bus::BUS, "AddMatch", &args);
+        watching.unwrap();
+    }
     caller.incoming.wait(None).unwrap();
     let began = now();
+    let mut linked = None;
     thread("trial-watch", move || {
         while let Ok(message) = caller.incoming.next() {
-            if message.head.member.as_deref() != Some("StateChanged") {
-                continue;
-            }
+            let at = began.elapsed().as_millis();
             let args = message.args().unwrap_or_default();
-            if let [Value::Number(state), _, Value::Number(reason)] = args[..] {
-                let at = began.elapsed().as_millis();
-                say(&format!("  at {at} ms state {state}, reason {reason}"));
+            match &args[..] {
+                [Value::Number(state), _, Value::Number(reason)]
+                    if message.head.member.as_deref() == Some("StateChanged") =>
+                {
+                    say(&format!("  at {at} ms state {state}, reason {reason}"));
+                }
+                [_, changed, _] => {
+                    let flags = changed.at("InterfaceFlags").and_then(Value::number);
+                    let link = flags.map(|flags| flags & 2 != 0);
+                    if link.is_some() && link != linked {
+                        linked = link;
+                        say(&format!("  at {at} ms the link is there: {}", link == Some(true)));
+                    }
+                }
+                _ => {}
             }
         }
     })
@@ -200,9 +215,8 @@ impl Caller {
     }
 
     fn property(&mut self, path: &str, interface: &str, name: &str) -> Value {
-        let properties = "org.freedesktop.DBus.Properties";
         let args = [Arg::Text(interface), Arg::Text(name)];
-        self.call(path, properties, "Get", &args).remove(0)
+        self.call(path, PROPERTIES, "Get", &args).remove(0)
     }
 
     fn objects(&mut self) -> Vec<(String, Value)> {

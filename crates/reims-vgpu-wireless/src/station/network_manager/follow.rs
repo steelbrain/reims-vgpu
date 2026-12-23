@@ -744,6 +744,17 @@ impl Follower {
         }
     }
 
+    /// Whether the radio hears the access point it is on. NetworkManager holds the connection for
+    /// 15 s after it does not, for the access point may come back, and has its last figures
+    /// until then. That is not told as an end: macOS takes a network's addresses away at once.
+    fn linked(&self) -> bool {
+        // NMDeviceInterfaceFlags.
+        const LOWER_UP: i64 = 2;
+        let radio = self.radio.as_deref().unwrap_or_default();
+        let flags = self.objects.number(radio, DEVICE, "InterfaceFlags");
+        flags.is_none_or(|flags| flags & LOWER_UP != 0)
+    }
+
     fn quality_now(&self) -> Option<Quality> {
         let radio = self.radio.as_ref()?;
         let point = self.objects.object(radio, WIRELESS, "ActiveAccessPoint")?;
@@ -1249,7 +1260,7 @@ impl Follower {
         }
         if self.quality.is_some_and(|due| due <= now) {
             self.quality = Some(now + QUALITY_EVERY);
-            if let Some(quality) = self.quality_now() {
+            if let Some(quality) = self.quality_now().filter(|_| self.linked()) {
                 (self.reports)(Report::Quality(quality));
             }
         }
