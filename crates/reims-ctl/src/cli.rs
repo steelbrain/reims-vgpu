@@ -656,8 +656,9 @@ fn create_examples_on(host: Host) -> String {
     reims-ctl create mac --ipsw 15.6.1
 
     # An IPSW of your own, read where it is, of a macOS from 14 that Apple still lets be
-    # installed; one that would show no picture yet is refused, naming one to take. The VM's first start runs its first boot, which makes macOS's Data volume and
-    # resets the VM, then finishes it and starts it again on its own
+    # installed; one that would show no picture yet is refused, naming one to take. The VM's first
+    # start runs its first boot, which makes macOS's Data volume and resets the VM, then finishes
+    # it and starts it again on its own
     reims-ctl create mac --ipsw {ipsw}",
         installer = path("~/Downloads/BaseSystem.dmg"),
         old_disk = path("~/vms/old/disk.qcow2"),
