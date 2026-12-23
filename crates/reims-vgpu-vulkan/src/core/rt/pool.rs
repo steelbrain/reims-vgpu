@@ -1,13 +1,9 @@
-//! The platform's real autorelease pool around a unit of work: [`Pool`] and [`around`].
+//! The platform's real autorelease pool around a unit of work: [`Pool`].
 //!
 //! A `Pool` pushes the real pool when it is made and pops it when it drops, so what Metal
 //! autoreleases inside it (its `+0` returns: an uncommitted command buffer, its encoders) is freed
 //! there. Without it an uncommitted buffer lives on, and the queue's 65th `-commandBuffer` blocks.
-//!
-//! A raise out of [`around`] leaves the pool pushed, as clang's `@autoreleasepool` does (its pop is
-//! a normal cleanup only): the enclosing pop, which pops every pool pushed inside it, frees what
-//! Metal autoreleased there after the catcher's report. With no real pool (the testkit) a `Pool`
-//! does nothing.
+//! With no real pool (the testkit) a `Pool` does nothing.
 //!
 //! The threads core starts (a queue's worker, a named thread) also keep a last-resort pool, for
 //! what is autoreleased on them outside any unit: [`drain_idle`] pops it and pushes the next once
@@ -16,9 +12,7 @@
 use std::cell::Cell;
 use std::ffi::c_void;
 
-use crate::core::platform::os::Autorelease;
 use crate::core::platform::os::autorelease::NativePool;
-use crate::core::raise::RaiseResult;
 
 #[cfg(test)]
 thread_local! {
@@ -38,27 +32,16 @@ pub(crate) fn native() -> Option<NativePool> {
 #[derive(Debug)]
 pub struct Pool {
     /// The pushed pool (`objc_autoreleasePoolPush`'s token); `None` on a platform with no real
-    /// pool, and once a raise has left it pushed.
+    /// pool.
     token: Option<*mut c_void>,
 }
 
 impl Pool {
     /// Pushes the platform's real pool.
-    pub fn push(_os: &impl Autorelease) -> Pool {
-        Pool::here()
-    }
-
-    /// [`Pool::push`], for a site with no platform at hand (a resource's last release, an API
-    /// entry).
     pub fn here() -> Pool {
         Pool {
             token: native().map(|n| (n.push)()),
         }
-    }
-
-    /// Leaves the pool pushed, for the enclosing pop to take (a raise).
-    fn leave_pushed(mut self) {
-        self.token = None;
     }
 }
 
@@ -73,24 +56,6 @@ impl Drop for Pool {
             (n.pop)(token);
         }
     }
-}
-
-/// Runs `f` inside a real pool: popped when `f` returns `Ok`, left pushed when it returns `Err`
-/// (module doc).
-pub fn around<T>(_os: &impl Autorelease, f: impl FnOnce() -> RaiseResult<T>) -> RaiseResult<T> {
-    around_here(f)
-}
-
-/// [`around`], for a site with no platform at hand (a resource's paging walk).
-pub(crate) fn around_here<T>(f: impl FnOnce() -> RaiseResult<T>) -> RaiseResult<T> {
-    let pool = Pool::here();
-    let r = f();
-    if r.is_err() {
-        pool.leave_pushed();
-    } else {
-        drop(pool);
-    }
-    r
 }
 
 thread_local! {
@@ -176,53 +141,22 @@ pub(crate) mod test_native {
 mod tests {
     use super::test_native::{events, note, with_test_native};
     use super::*;
-    use crate::core::raise::{Raise, RaiseId};
-    use crate::core::testkit::FakePlatform;
 
     /// A pool pops at its drop, after the work inside it
     #[test]
     fn a_pool_pops_at_its_drop() {
         with_test_native(|| {
-            let p = FakePlatform::new();
-            let pool = Pool::push(&p);
+            let pool = Pool::here();
             note("body");
             drop(pool);
             assert_eq!(events(), ["push 0x100", "body", "pop 0x100"]);
         });
     }
 
-    /// `around` pops its pool when the work returns, and leaves it pushed on a raise: the
-    /// enclosing pop takes it
-    #[test]
-    fn around_pops_on_ok_and_leaves_the_pool_pushed_on_a_raise() {
-        with_test_native(|| {
-            let p = FakePlatform::new();
-            assert_eq!(around(&p, || Ok(7)), Ok(7));
-            let outer = Pool::push(&p);
-            let r: RaiseResult<()> = around(&p, || Err(Raise::new(RaiseId::Test { name: "p" })));
-            assert!(r.is_err());
-            note("caught");
-            drop(outer);
-            assert_eq!(
-                events(),
-                [
-                    "push 0x100",
-                    "pop 0x100",
-                    "push 0x101",
-                    "push 0x102",
-                    "caught",
-                    "pop 0x101"
-                ]
-            );
-        });
-    }
-
     /// With no real pool (the testkit) a pool does nothing
     #[test]
     fn with_no_real_pool_a_pool_does_nothing() {
-        let p = FakePlatform::new();
-        drop(Pool::push(&p));
-        assert_eq!(around(&p, || Ok(1)), Ok(1));
+        drop(Pool::here());
         assert!(events().is_empty());
     }
 

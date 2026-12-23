@@ -8,6 +8,5 @@ pub mod clock;
 pub mod threads;
 pub mod vm;
 
-pub use autorelease::Autorelease;
 pub use clock::{Clock, Deadline, MonoTime, TimedOut, WallTime};
 pub use threads::Threads;

@@ -4,14 +4,11 @@
 //! The platform installs it once, at its construction ([`install_native`]): a [`NativePool`] of
 //! `objc_autoreleasePoolPush` and `objc_autoreleasePoolPop`. It is process-wide rather than a
 //! method of the platform because a pool is pushed where no platform is at hand (a resource's
-//! last release, a core thread's last-resort pool). [`Autorelease`] is what `rt::pool::Pool::push`
-//! and `rt::pool::around` take. Only what Metal autoreleases goes to it: core's own values drop
-//! where Rust's scoping puts them.
+//! last release, a core thread's last-resort pool). Only what Metal autoreleases goes to it:
+//! core's own values drop where Rust's scoping puts them.
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
-
-use crate::core::platform::Platform;
 
 /// The platform's real autorelease pool.
 #[derive(Debug, Clone, Copy)]
@@ -33,8 +30,3 @@ pub fn install_native(native: NativePool) {
 pub(crate) fn installed() -> Option<NativePool> {
     NATIVE.get().copied()
 }
-
-/// The platform's autorelease pools, as `rt::pool::Pool::push` and `rt::pool::around` take them.
-pub trait Autorelease {}
-
-impl<P: Platform> Autorelease for P {}
