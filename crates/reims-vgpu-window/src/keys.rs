@@ -11,6 +11,13 @@
 //! are down. Every event's flags are the whole state, so a change missed while the window did
 //! not have the keyboard is made good at the next event. Where an event carries no
 //! device-dependent bits (a synthesized one), the side is taken from the key the event names.
+//!
+//! Caps Lock toggles, in the host and in the guest each for itself, so a press of it while another
+//! of the host's windows has the keyboard leaves the guest behind. [`CAPS_LOCK`] keeps where the
+//! host's was as the guest's last followed it, and a window that finds the host's elsewhere, as it
+//! gains the keyboard and at each key after, sends the guest one press more.
+
+use std::sync::atomic::{AtomicU8, Ordering};
 
 /// A key went down or up: a USB HID keyboard usage (page 0x07).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +37,14 @@ impl KeyEvent {
     /// `usage` went up.
     pub fn up(usage: u16) -> KeyEvent {
         KeyEvent { usage, down: false }
+    }
+
+    /// Caps Lock pressed and let go.
+    pub fn caps_lock_pressed() -> [KeyEvent; 2] {
+        [
+            KeyEvent::down(USAGE_CAPS_LOCK),
+            KeyEvent::up(USAGE_CAPS_LOCK),
+        ]
     }
 }
 
@@ -68,9 +83,79 @@ impl Modifiers {
 }
 
 /// `kVK_CapsLock`.
-const KVK_CAPS_LOCK: u16 = 0x39;
+pub const KVK_CAPS_LOCK: u16 = 0x39;
 /// Keyboard Caps Lock.
-const USAGE_CAPS_LOCK: u16 = 0x39;
+pub const USAGE_CAPS_LOCK: u16 = 0x39;
+/// `NSEventModifierFlagCapsLock` (`NX_ALPHASHIFTMASK`): the host's Caps Lock is on.
+pub const FLAG_CAPS_LOCK: u64 = 1 << 16;
+
+/// The host's Caps Lock, on or off, as the guest's was last in step with it.
+///
+/// The guest's own is its business: a press toggles it, whatever it does with one, and only a press
+/// it was not sent puts the two out of step. So a host whose Caps Lock does something else (another
+/// key's work, a switch of the input source) changes nothing here: a press the guest was sent leaves
+/// the host's next state taken as it is.
+#[derive(Debug)]
+pub struct CapsLock {
+    /// [`Self::OFF`], [`Self::ON`], or [`Self::NEXT`]: in step, with the host's as it is next seen.
+    host: AtomicU8,
+}
+
+/// The guest's, of the one keyboard every window of the process types on.
+pub static CAPS_LOCK: CapsLock = CapsLock::new();
+
+impl CapsLock {
+    const OFF: u8 = 0;
+    const ON: u8 = 1;
+    const NEXT: u8 = 2;
+
+    /// A guest that starts has Caps Lock off.
+    pub const fn new() -> CapsLock {
+        CapsLock {
+            host: AtomicU8::new(CapsLock::OFF),
+        }
+    }
+
+    /// The guest was sent a press of Caps Lock.
+    pub fn pressed(&self) {
+        self.host.store(CapsLock::NEXT, Ordering::Relaxed);
+    }
+
+    /// The host's is on, or off (`on`), seen at a key other than Caps Lock itself: whether the guest
+    /// needs a press to follow, which the caller sends.
+    pub fn follows(&self, on: bool) -> bool {
+        let was = self.host.swap(u8::from(on), Ordering::Relaxed);
+        was != CapsLock::NEXT && was != u8::from(on)
+    }
+
+    /// The window loses the keyboard with the host's on, or off (`on`): what is seen after a press
+    /// is seen now, before another window has the next.
+    pub fn left(&self, on: bool) {
+        let _ = self.host.compare_exchange(
+            CapsLock::NEXT,
+            u8::from(on),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+    }
+}
+
+impl Default for CapsLock {
+    fn default() -> CapsLock {
+        CapsLock::new()
+    }
+}
+
+/// The guest's driver started, at a boot or after a reset: its Caps Lock is off. From any thread.
+pub fn guest_started() {
+    CAPS_LOCK.host.store(CapsLock::OFF, Ordering::Relaxed);
+}
+
+/// The guest goes on from where it was saved: its Caps Lock is as it was then, which is taken for
+/// the host's. From any thread.
+pub fn guest_resumed() {
+    CAPS_LOCK.pressed();
+}
 
 /// A modifier key.
 struct Modifier {
@@ -207,8 +292,7 @@ impl KeyState {
     pub fn flags_changed(&mut self, mac_keycode: u16, modifier_flags: u64) -> Vec<KeyEvent> {
         let mut events = self.sync(Some(mac_keycode), modifier_flags);
         if mac_keycode == KVK_CAPS_LOCK {
-            events.push(KeyEvent::down(USAGE_CAPS_LOCK));
-            events.push(KeyEvent::up(USAGE_CAPS_LOCK));
+            events.extend(KeyEvent::caps_lock_pressed());
         }
         events
     }
@@ -439,6 +523,30 @@ mod tests {
             vec![down(0xE1), down(0x39), up(0x39)]
         );
         assert_eq!(keys.release_all(), vec![up(0xE1)]);
+    }
+
+    /// The guest needs a press where the host's Caps Lock changed with none sent, and none where it
+    /// was sent one, whatever the host did with it
+    #[test]
+    fn caps_lock_changed_out_of_sight_needs_a_press() {
+        let caps = CapsLock::new();
+        assert!(!caps.follows(false));
+        assert!(caps.follows(true), "on before the guest started");
+        assert!(!caps.follows(true));
+        assert!(caps.follows(false), "off in another window");
+        // The press goes to the guest, and turns the host's on.
+        caps.pressed();
+        assert!(!caps.follows(true));
+        assert!(!caps.follows(true));
+        // A press that leaves the host's as it is, its key doing something else there.
+        caps.pressed();
+        assert!(!caps.follows(true));
+        // On as the window loses the keyboard, then off elsewhere.
+        caps.pressed();
+        caps.left(true);
+        assert!(caps.follows(false));
+        caps.left(true);
+        assert!(!caps.follows(false), "nothing to see where none was sent");
     }
 
     /// `Modifiers::from_flags` reads the device-independent bits

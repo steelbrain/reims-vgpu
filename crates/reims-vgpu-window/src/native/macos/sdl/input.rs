@@ -54,9 +54,10 @@ impl Input {
         self.0.window_closing();
     }
 
-    /// The window gained the keyboard: nothing follows, as macOS's window holds no keyboard grab
-    /// (`crate::grab`).
+    /// The window gained the keyboard: the guest's Caps Lock follows the host's. Neither grab nor
+    /// title does, as macOS's window holds no keyboard grab (`crate::grab`).
     pub(crate) fn focus_gained(&mut self) -> bool {
+        self.0.focus_gained();
         false
     }
 

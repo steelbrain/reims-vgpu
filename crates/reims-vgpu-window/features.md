@@ -661,7 +661,12 @@ Unset or unparsable values give the defaults below.
 - Left and right Shift, Control, Option and Command are told apart.
   `test: keys::left_and_right_modifiers_are_told_apart`,
   `test: keys::a_synthesized_modifier_takes_its_side_from_the_key`
-- Caps Lock toggles as on a Mac keyboard. `manual`
+- Caps Lock toggles as on a Mac keyboard, and follows the host's: pressed while
+  another of the host's windows has the keyboard, it reaches the guest as the
+  window gains the keyboard, or before its next key.
+  `test: keys::caps_lock_changed_out_of_sight_needs_a_press`,
+  `test: native::macos::input::caps_lock_pressed_elsewhere_reaches_the_guest_with_the_keyboard`,
+  `manual`
 - Held keys repeat at the guest's own rate; host repeats are dropped.
   `test: keys::host_repeats_are_dropped`,
   `test: native::macos::input::host_repeats_are_dropped_at_the_view`
@@ -1314,6 +1319,9 @@ runtime's own device. The switches above apply, and `resolution=` too.
   ISO keys arrive as on a real ISO keyboard; media keys are dropped.
   `test: native::sdl_thread::keymap::scancodes_are_usb_usages`,
   `test: native::sdl_thread::keymap::keys_off_the_keyboard_page_are_dropped`
+- Caps Lock follows the host's, as on macOS (Keyboard).
+  `test: native::sdl_thread::input::caps_lock_pressed_elsewhere_reaches_the_guest_with_the_keyboard`,
+  `manual`
 - Held keys repeat at the guest's rate; host repeats are dropped. No stuck
   keys: losing the keyboard, the release chord or closing lifts every key, and
   so does the compositor taking the keyboard while the window keeps its focus

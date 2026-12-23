@@ -82,7 +82,9 @@ use crate::geometry::{self, Rect};
 use crate::grab::{self, Grab, HostOs};
 use crate::handle::Window;
 use crate::keymap;
-use crate::keys::{FLAG_COMMAND, KeyEvent, KeyState, Modifiers};
+use crate::keys::{
+    CAPS_LOCK, FLAG_CAPS_LOCK, FLAG_COMMAND, KVK_CAPS_LOCK, KeyEvent, KeyState, Modifiers,
+};
 use crate::scroll::{self, Gesture, Scroll, ScrollInput};
 
 // CoreGraphics' own, which objc2-core-graphics binds only with its `libc` feature.
@@ -604,11 +606,20 @@ impl InputLogic {
         }
     }
 
+    /// The host's Caps Lock is as `flags`, an event's or the window's gain of the keyboard, has it:
+    /// changed while another window had the keyboard, the guest's follows ([`CAPS_LOCK`]).
+    fn host_caps_lock(&mut self, flags: u64) {
+        if CAPS_LOCK.follows(flags & FLAG_CAPS_LOCK != 0) {
+            self.send_keys(KeyEvent::caps_lock_pressed().to_vec());
+        }
+    }
+
     /// A key went down (`keyDown:`).
     fn key_down(&mut self, key: KeyInput) {
         if key.repeat {
             return;
         }
+        self.host_caps_lock(key.flags);
         self.sync_modifiers(key.flags);
         if let Some(usage) = keymap::usb_usage(key.keycode, self.iso) {
             let event = self.keys.key_down(usage, false);
@@ -640,6 +651,10 @@ impl InputLogic {
     /// ([`Self::let_go_away`]). macOS's window holds no keyboard grab, so the chord lets go
     /// of nothing else ([`Grab::release_chord`]).
     fn flags_changed(&mut self, key: KeyInput) {
+        if key.keycode == KVK_CAPS_LOCK {
+            CAPS_LOCK.pressed();
+        }
+        self.host_caps_lock(key.flags);
         let events = self.keys.flags_changed(key.keycode, key.flags);
         self.send_keys(events);
         let held = self.game.is_on() || self.away.is_away();
@@ -1001,6 +1016,14 @@ impl InputState {
         let taken = self.logic.app_key(down, key_input(event, true));
         self.finish();
         taken
+    }
+
+    /// The window became key: the guest's Caps Lock follows the host's, as it is now
+    /// (`+[NSEvent modifierFlags]`).
+    pub(crate) fn focus_gained(&mut self) {
+        let flags = msg::get("modifierFlags", NSEvent::modifierFlags_class);
+        self.logic.host_caps_lock(flags.0 as u64);
+        self.finish();
     }
 
     /// The window stopped being key: every key and button held goes up, and a game's lock lets
@@ -1529,6 +1552,34 @@ mod tests {
         assert!(!logic.app_key(true, key(KVK_A, 0)));
         assert!(!logic.app_key(false, key(KVK_A, 0)));
         assert_eq!(sent(&mut logic), vec![down(COMMAND), down(Q), up(Q)]);
+    }
+
+    /// Caps Lock pressed in another of the host's windows reaches the guest as the window becomes
+    /// key again, or before its next key or modifier; one pressed in the window goes as it is
+    /// pressed, and once
+    #[test]
+    fn caps_lock_pressed_elsewhere_reaches_the_guest_with_the_keyboard() {
+        let caps_lock = [down(0x39), up(0x39)];
+        let mut logic = InputLogic::new(false);
+        logic.host_caps_lock(FLAG_CAPS_LOCK);
+        assert_eq!(sent(&mut logic), caps_lock);
+        logic.host_caps_lock(FLAG_CAPS_LOCK);
+        logic.key_down(key(KVK_A, FLAG_CAPS_LOCK));
+        logic.key_up(key(KVK_A, FLAG_CAPS_LOCK));
+        assert_eq!(sent(&mut logic), [down(A), up(A)]);
+        logic.flags_changed(key(KVK_CAPS_LOCK, 0));
+        assert_eq!(sent(&mut logic), caps_lock);
+        logic.key_down(key(KVK_A, 0));
+        assert_eq!(
+            sent(&mut logic),
+            [down(A)],
+            "the guest's is off, as the host's"
+        );
+        logic.focus_lost();
+        sent(&mut logic);
+        // Another window's now: on, seen at the first key.
+        logic.key_down(key(KVK_Q, FLAG_CAPS_LOCK));
+        assert_eq!(sent(&mut logic), [caps_lock[0], caps_lock[1], down(Q)]);
     }
 
     /// The pointer is sent over the image alone, and outside it only in a drag; ⌃⌥⌘ with no game's

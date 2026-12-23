@@ -220,6 +220,12 @@ define_class!(
             self.person_sized("full screen");
         }
 
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn window_did_become_key(&self, _notification: &NSNotification) {
+            let _env = BlockEnv::foreign();
+            self.ivars().view.focus_gained();
+        }
+
         #[unsafe(method(windowDidResignKey:))]
         fn window_did_resign_key(&self, _notification: &NSNotification) {
             let _env = BlockEnv::foreign();

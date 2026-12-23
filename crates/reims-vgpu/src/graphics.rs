@@ -2760,6 +2760,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             self.device
                 .import_snapshot(&dev_snap)
                 .map_err(|_| Error::InvalidArgument)?;
+            reims_vgpu_window::guest_resumed();
             self.open_awaited_windows(&dev_snap.displays);
             // A window of a display after display 0 opens at the guest's take or a later plug, each
             // of which uses BAR 5, and stays open across a reset.
@@ -7295,6 +7296,7 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
     }
 
     fn driver_ready(&self, taken: u64, taken_ext: u32) {
+        reims_vgpu_window::guest_started();
         let decoder = self.control.decoder();
         decoder.set_managed_at_copy(taken & RGFX_FEATURE_MANAGED_AT_COPY != 0);
         decoder.set_surface_hold(taken_ext & RGFX_FEATURE_EXT_SURFACE_HOLD != 0);

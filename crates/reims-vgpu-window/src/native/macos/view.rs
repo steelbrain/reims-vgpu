@@ -561,6 +561,13 @@ impl DisplayView {
             })
     }
 
+    /// The window became key.
+    pub(crate) fn focus_gained(&self) {
+        if let Ok(mut input) = self.ivars().input.try_borrow_mut() {
+            input.focus_gained();
+        }
+    }
+
     /// The window stopped being key.
     pub(crate) fn focus_lost(&self) {
         if let Ok(mut input) = self.ivars().input.try_borrow_mut() {

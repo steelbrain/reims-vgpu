@@ -101,6 +101,7 @@ pub use config::{
     ScrollPhase, WheelFn, WindowCallbacks, WindowConfig,
 };
 pub use handle::{DrawnCursor, DrawnOverlay, FrameSink, Glyph, ImagePlace, PixelRect, Window};
+pub use keys::{guest_resumed, guest_started};
 pub use present::{Drawn, Look, Presenter, VulkanTarget, WindowSystem};
 pub use screens::HostScreen;
 

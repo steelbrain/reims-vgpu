@@ -44,7 +44,8 @@
 //!   is the window's too ([`crate::grab::full_screen_chord`]): it takes the window into full
 //!   screen or out of it ([`Reaction::full_screen`]), and its Enter never reaches the guest, down,
 //!   repeat or up, while its Ctrl and Alt, sent as they went down, come up as the person lets
-//!   go.
+//!   go. Caps Lock pressed while another window has the keyboard reaches the guest as this one
+//!   gains it, or before its next key ([`Input::host_caps_lock`]).
 //! - **No stuck keys**: losing the keyboard, the release chord and closing send an up for every
 //!   key held; losing the keyboard and closing lift the buttons held too, and so does the start of
 //!   a modal loop of Windows' over the window ([`Input::modal_loop_started`]: moving or sizing
@@ -96,7 +97,7 @@ use crate::config::{
 use crate::game::Game;
 use crate::geometry::{self, Rect};
 use crate::grab::{self, Grab};
-use crate::keys::{KeyEvent, KeyState, Modifiers};
+use crate::keys::{CAPS_LOCK, KeyEvent, KeyState, Modifiers, USAGE_CAPS_LOCK};
 use crate::scroll::POINTS_PER_LINE;
 
 /// What the window knows when an event reaches it.
@@ -733,6 +734,9 @@ impl Input {
             };
         }
         if let Some(event) = self.keys.key_down(usage, repeat) {
+            if usage == USAGE_CAPS_LOCK {
+                CAPS_LOCK.pressed();
+            }
             self.end_glide();
             self.out.push(ToHost::Key(event));
         }
@@ -748,6 +752,20 @@ impl Input {
             return reaction;
         }
         Reaction::default()
+    }
+
+    /// The host's Caps Lock is on, or off (`on`), seen as the window gains the keyboard, or at a key
+    /// other than Caps Lock going down, ahead of it: changed while another window had the keyboard,
+    /// the guest's follows ([`CAPS_LOCK`]). Not while the guest has it held, as the host's changes
+    /// at its press or at its up.
+    pub(crate) fn host_caps_lock(&mut self, on: bool) {
+        if !self.focused || self.question || self.keys.is_held(USAGE_CAPS_LOCK) {
+            return;
+        }
+        if CAPS_LOCK.follows(on) {
+            let pressed = KeyEvent::caps_lock_pressed();
+            self.out.extend(pressed.map(ToHost::Key));
+        }
     }
 
     /// The keys held as the release chord last let the keyboard grab go, in the order they went
@@ -1077,6 +1095,32 @@ mod tests {
                 ToHost::Key(KeyEvent::up(0x04))
             ]
         );
+    }
+
+    /// Caps Lock pressed in another of the host's windows reaches the guest as the window gains the
+    /// keyboard, or before its next key; one pressed in the window goes as it is pressed, and once
+    #[test]
+    fn caps_lock_pressed_elsewhere_reaches_the_guest_with_the_keyboard() {
+        let caps_lock = KeyEvent::caps_lock_pressed().map(ToHost::Key);
+        let mut input = Input::new();
+        input.host_caps_lock(true);
+        assert_eq!(input.take(), vec![], "without the keyboard");
+        input.focus_gained();
+        input.host_caps_lock(true);
+        assert_eq!(input.take(), caps_lock);
+        input.host_caps_lock(true);
+        assert_eq!(input.take(), vec![]);
+        // Pressed in the window: another key while it is held says nothing of it.
+        input.key(USAGE_CAPS_LOCK, true, false);
+        input.host_caps_lock(true);
+        input.key(USAGE_CAPS_LOCK, false, false);
+        input.host_caps_lock(false);
+        assert_eq!(input.take(), caps_lock);
+        // On in another window.
+        input.focus_lost();
+        input.focus_gained();
+        input.host_caps_lock(true);
+        assert_eq!(input.take(), caps_lock);
     }
 
     /// The window holds the keyboard grab with no click, and the title names the release chord

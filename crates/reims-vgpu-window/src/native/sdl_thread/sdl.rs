@@ -85,6 +85,7 @@ use crate::close::{self, Answer};
 use crate::geometry::{Insets, Lead, Rect, Shape};
 use crate::grab::{self, KeyboardChange};
 use crate::handle::Window;
+use crate::keys::CAPS_LOCK;
 use crate::screens;
 use crate::sdl::shell::{self, DEFAULT_MODE, Opened, Shell};
 use crate::sdl::units::{self, Units};
@@ -157,11 +158,14 @@ impl Input {
 
     /// The window gained the keyboard: whether the keyboard's grab or the title follows.
     pub(crate) fn focus_gained(&mut self) -> bool {
-        self.0.focus_gained().held_changed
+        let held_changed = self.0.focus_gained().held_changed;
+        self.0.host_caps_lock(caps_lock());
+        held_changed
     }
 
     /// The window lost the keyboard: whether the title follows.
     pub(crate) fn focus_lost(&mut self) -> bool {
+        CAPS_LOCK.left(caps_lock());
         self.0.focus_lost().held_changed
     }
 
@@ -1005,6 +1009,9 @@ pub(crate) fn input_event(shell: &mut Shell, kind: u32, event: &SDL_Event) -> bo
         k if k == SDL_EVENT_KEY_DOWN.0 || k == SDL_EVENT_KEY_UP.0 => {
             // SAFETY: a key event.
             let key = unsafe { event.key };
+            if key.down && !key.repeat && key.scancode != SDL_SCANCODE_CAPSLOCK {
+                (shell.input.0).host_caps_lock((key.r#mod & SDL_KMOD_CAPS) != SDL_KMOD_NONE);
+            }
             let reaction = keymap::usb_usage(key.scancode.0)
                 .map(|usage| shell.input.0.key(usage, key.down, key.repeat))
                 .unwrap_or_default();
@@ -1015,6 +1022,14 @@ pub(crate) fn input_event(shell: &mut Shell, kind: u32, event: &SDL_Event) -> bo
         }
         _ => false,
     }
+}
+
+/// Whether the host's Caps Lock is on, as SDL last heard of it: its window systems tell it as the
+/// window gains the keyboard, and SDL keeps it as the window loses it (read from SDL 3.4.22's
+/// code).
+fn caps_lock() -> bool {
+    // SAFETY: SDL's video runs on this thread.
+    (unsafe { SDL_GetModState() } & SDL_KMOD_CAPS) != SDL_KMOD_NONE
 }
 
 /// Locks the host's pointer as a drag goes past the image's edge, or as it drives the guest's
