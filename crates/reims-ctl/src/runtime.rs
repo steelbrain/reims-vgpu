@@ -1704,15 +1704,8 @@ fn context_of(
             bundle,
         }),
         disk_qcow2_version: crate::vm::qcow2_version(&vm.disk()),
-        disk_holds_macos: disk_holds_macos(vm),
         qemu,
     }
-}
-
-/// Whether the system disk of `vm`, an x86-64 VM with an installer attached, holds macOS, or may
-/// ([`qemu::Ctx::disk_holds_macos`]); false, never read, for any other.
-fn disk_holds_macos(vm: &Vm) -> bool {
-    has_installer(vm) && crate::macos::may_hold(vm)
 }
 
 /// Whether `vm` has an installer attached.
@@ -8120,29 +8113,23 @@ mod tests {
         );
     }
 
-    /// A VM whose disk holds macOS with its installer still attached keeps its guest's flushes and
-    /// is told of the installer at each start; one with a new disk drops them and is told nothing;
-    /// one whose disk doesn't read keeps them.
+    /// A VM whose disk holds macOS with its installer still attached is told of the installer at
+    /// each start; one with a new disk, or one that doesn't read, is told nothing.
     #[test]
-    fn an_installed_vm_keeps_its_flushes_with_the_installer_attached() {
+    fn an_installed_vm_is_told_of_the_installer_left_attached() {
         let env = crate::testenv::Env::new("installer-left");
         let more = "installer = \"/isos/BaseSystem.img\"\n";
         let mut vm = sata_era_vm(&env.root.join("old"), more);
         vm.config.disk_format = ImageFormat::Raw;
         std::fs::write(vm.disk(), vec![0u8; 1 << 16]).unwrap();
-        assert!(!disk_holds_macos(&vm));
         assert_eq!(left_installer(&vm), None);
         crate::macos::tests::macos_disk(&vm.disk(), "26.7.2", "25G332");
-        assert!(disk_holds_macos(&vm));
         let told = prepare(&mut vm, &mut |_| {});
         let line = "old holds macOS, and its installer is still attached: once the install is \
                     done, reims-ctl eject old takes it out at the next start";
         assert!(told.iter().any(|w| w == line), "{told:?}");
         std::fs::remove_file(vm.disk()).unwrap();
-        assert!(disk_holds_macos(&vm));
         assert_eq!(left_installer(&vm), None);
-        vm.config.q35.as_mut().unwrap().installer = None;
-        assert!(!disk_holds_macos(&vm));
     }
 
     /// An offline installer's steps say to install with the network off, before the VM starts,

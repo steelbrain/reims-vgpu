@@ -1014,11 +1014,13 @@ directory (qcow2 for a new disk), on QEMU's defaults (`cache=writeback`,
 `aio=threads`) but for a qcow2 image's L2 cache, which may grow to 32 MiB
 (`l2-cache-size=32M`: QEMU's own limit on Linux, and 8 MiB on Windows,
 which maps 64 GiB of a disk of 64 KiB clusters, half a new disk; QEMU
-keeps it to what the image's size needs). While an installer is attached and
-the disk holds no macOS yet, the guest's flushes are dropped too
-(`cache.no-flush=on`), as an install would wait for each: a power cut or a host
-crash then can damage the disk, and the install starts over. The disk is on
-NVMe for a VM reims-ctl makes. A VM whose settings name no controller, as those of a VM
+keeps it to what the image's size needs). Each guest flush reaches the host's
+disk, an install's too. Dropping an install's (`cache.no-flush=on`) made one
+of macOS 26.7.5 reach Setup Assistant in 955 s rather than 1,120 s, one run of
+each on NVMe over bcachefs (2026-12-23, a two-minute build beside the slower
+run). A macOS that restarts keeps its QEMU, though, so the VM would drop them
+until its next start, days of work later perhaps, and a power cut or a host
+crash then can damage the disk. The disk is on NVMe for a VM reims-ctl makes. A VM whose settings name no controller, as those of a VM
 made before NVMe was the default do, has it on AHCI until a start with no
 installer attached moves it to NVMe and names NVMe in the settings; settings
 that name another controller keep it ("x86-64 macOS guests: the disk on
