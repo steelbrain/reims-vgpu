@@ -972,8 +972,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   On X11 it is the window's `_NET_WM_ICON`. On Wayland SDL gives it to the
   compositor through xdg-toplevel-icon-v1 where the compositor has it;
   where it does not, the compositor has only the window's app ID,
-  `reims-vgpu`, whose desktop entry reims-ctl's install writes with no
-  icon. On a Windows host it is the window's icon (`WM_SETICON`), which the
+  `reims-vgpu`, whose desktop entry reims-ctl writes with the icon theme's
+  `computer`. On a Windows host it is the window's icon (`WM_SETICON`), which the
   taskbar and the title bar show. Where SDL refuses it, a debug line says
   why and the window opens without it.
   `test: icon::the_icon_decodes_at_its_size`, `manual` (the task bar on a

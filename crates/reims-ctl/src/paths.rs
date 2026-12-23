@@ -76,6 +76,12 @@ pub fn data_dir() -> PathBuf {
     }
 }
 
+/// reims-ctl's app entry, among those of the user's own a desktop reads (app_entry.rs).
+#[cfg(target_os = "linux")]
+pub fn app_entry_file() -> PathBuf {
+    xdg("XDG_DATA_HOME", &[".local", "share"]).join("applications/reims-vgpu.desktop")
+}
+
 pub fn cache_dir() -> PathBuf {
     xdg("XDG_CACHE_HOME", &[".cache"]).join("reims-ctl")
 }
