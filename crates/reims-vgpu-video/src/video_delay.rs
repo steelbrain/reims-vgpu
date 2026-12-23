@@ -11,9 +11,8 @@
 //! alone.
 //!
 //! Only test builds and the `testkit` feature have them. Every other build gets [`at`] as an
-//! empty inline function whose [`Delay`] holds nothing: no lock, atomic or environment read, and
-//! no code of this module's own (`cargo xtask hooks` checks that a default build of the crate
-//! has none of its symbols).
+//! empty inline function whose [`Delay`] holds nothing: no lock, atomic or environment read. `cargo
+//! xtask testkit` holds the feature to dev-dependencies, so no product build has them.
 
 #[cfg(not(any(test, feature = "testkit")))]
 pub use off::{Delay, at};
@@ -84,6 +83,8 @@ mod off {
     /// No delay.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct Delay;
+
+    const _: () = assert!(size_of::<Delay>() == 0);
 
     impl Delay {
         /// No delay.

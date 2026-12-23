@@ -8,7 +8,6 @@ mod dist;
 #[cfg(test)]
 mod handovers;
 mod header;
-mod hooks;
 mod lint;
 mod metallibs;
 mod tools;
@@ -36,7 +35,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "testkit",
-        about: "core's testkit module is gated, and only dev-dependencies turn its feature on (D50)",
+        about: "core's testkit module is gated, and only dev-dependencies turn a crate's testkit feature on (D50)",
         run: cmd_testkit,
     },
     Command {
@@ -48,11 +47,6 @@ const COMMANDS: &[Command] = &[
         name: "codes",
         about: "write docs/degradation-codes.md, the register of every degradation code, from the library's sources; --check fails when the committed register differs, or when a count names its code in a shape the scanner does not read",
         run: codes::cmd_codes,
-    },
-    Command {
-        name: "hooks",
-        about: "the video crate's library built for x86-64 Linux with its default features names nothing of its test-only delays (video_delay) and holds no RVG_VIDEO_SEED, and its testkit build names the module",
-        run: hooks::cmd_hooks,
     },
     Command {
         name: "dist",
@@ -72,7 +66,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "check",
-        about: "paths, testkit, header --check, codes --check, the records of the prebuilt option ROM and guest kexts (make -C firmware prebuilt-check, make -C guest prebuilt-check), rustfmt, clippy, hooks, cargo nextest and the doc-tests; on a Mac, also clippy for x86-64 Linux, links to Homebrew's Vulkan loader and KosmicKrisp in ../lib of each test binary's directory (cargo nextest list); off Windows, clippy for x86-64 Windows; --lints runs all but the tests, --tests the tests alone",
+        about: "paths, testkit, header --check, codes --check, the records of the prebuilt option ROM and guest kexts (make -C firmware prebuilt-check, make -C guest prebuilt-check), rustfmt, clippy, cargo nextest and the doc-tests; on a Mac, also clippy for x86-64 Linux, links to Homebrew's Vulkan loader and KosmicKrisp in ../lib of each test binary's directory (cargo nextest list); off Windows, clippy for x86-64 Windows; --lints runs all but the tests, --tests the tests alone",
         run: cmd_check,
     },
 ];
@@ -416,8 +410,6 @@ fn cmd_check(args: &[String]) -> Res<bool> {
             // Nothing else here builds for Windows, which links no jemalloc.
             ok &= cross_clippy(WINDOWS_TARGET, &[])?;
         }
-        // No build but the tests' has the video crate's test-only delays.
-        ok &= hooks::cmd_hooks(&[])?;
     }
     if !flag(args, "--no-cargo") && tests {
         let features = TESTED_FEATURES;

@@ -1,7 +1,8 @@
 //! The tree's lints that read files, not code:
-//! - the testkit manifest check (D50): the testkit stays out of the product. The Vulkan crate's
+//! - the testkit manifest check (D50): the testkits stay out of the product. The Vulkan crate's
 //!   `core` module declares its `testkit` module under `#[cfg(any(test, feature = "testkit"))]`,
-//!   and only dev-dependencies turn the crate's feature on, so a product build cannot name it;
+//!   and only dev-dependencies turn on any crate's feature of that name, so a product build cannot
+//!   name it, and has none of the video crate's test-only delays (`video_delay`);
 //! - the paths' check ([`windows_paths`]): every path git tracks checks out on Windows.
 
 /// A check's result: errors fail the command.
@@ -39,13 +40,13 @@ pub fn testkit_manifests(lib: &str, manifests: &[(String, String)]) -> Report {
             }
             let dev = section.contains("dev-dependencies");
             let deps = section.contains("dependencies");
-            if deps && !dev && t.starts_with("reims-vgpu-vulkan") && t.contains("\"testkit\"") {
+            if deps && !dev && t.contains("\"testkit\"") {
                 rep.errors.push(format!(
                     "{path}:{}: the `testkit` feature outside [dev-dependencies] (D50)",
                     i + 1
                 ));
             }
-            if section == "[features]" && t.starts_with("default") && t.contains("\"testkit\"") {
+            if section == "[features]" && t.starts_with("default") && t.contains("testkit\"") {
                 rep.errors.push(format!(
                     "{path}:{}: `testkit` in the default features (D50)",
                     i + 1
@@ -208,12 +209,23 @@ mod tests {
         let lib = "#[cfg(any(test, feature = \"testkit\"))]\npub mod testkit;\npub mod real;\n";
         let manifests = vec![(
             "crates/a/Cargo.toml".to_owned(),
-            "[dependencies]\nreims-vgpu-vulkan = { path = \"x\", features = [\"testkit\"] }\n[dev-dependencies]\nreims-vgpu-vulkan = { path = \"x\", features = [\"testkit\"] }\n[features]\ndefault = [\"testkit\"]\n".to_owned(),
+            concat!(
+                "[dependencies]\n",
+                "reims-vgpu-vulkan = { path = \"x\", features = [\"testkit\"] }\n",
+                "reims-vgpu-video = { path = \"x\", features = [\"testkit\"] }\n",
+                "[dev-dependencies]\n",
+                "reims-vgpu-vulkan = { path = \"x\", features = [\"testkit\"] }\n",
+                "[features]\n",
+                "testkit = [\"reims-vgpu-video/testkit\"]\n",
+                "default = [\"reims-vgpu-video/testkit\"]\n",
+            )
+            .to_owned(),
         )];
         let r = testkit_manifests(lib, &manifests);
-        assert_eq!(r.errors.len(), 2, "{:#?}", r.errors);
-        assert!(r.errors[0].contains("Cargo.toml:2"));
-        assert!(r.errors[1].contains("Cargo.toml:6"));
+        assert_eq!(r.errors.len(), 3, "{:#?}", r.errors);
+        for (error, line) in r.errors.iter().zip([2, 3, 8]) {
+            assert!(error.contains(&format!("Cargo.toml:{line}:")), "{error}");
+        }
         assert!(testkit_manifests(lib, &[]).errors.is_empty());
         let ungated = testkit_manifests("pub mod testkit;\n", &[]);
         assert_eq!(ungated.errors.len(), 1);

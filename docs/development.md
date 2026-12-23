@@ -501,7 +501,7 @@ cargo xtask metallibs      # on a Mac: the Vulkan platform's metallibs and their
 
 | command | what it does |
 |---|---|
-| `testkit` | core's `testkit` module is gated, and only dev-dependencies turn its feature on (D50) |
+| `testkit` | core's `testkit` module is gated, and only dev-dependencies turn a crate's `testkit` feature on (D50) |
 | `header [--check]` | `include/reims_vgpu.h` from cbindgen; `--check` fails when the committed header drifts from cbindgen's output |
 | `codes [--check]` | [degradation-codes.md](degradation-codes.md), the register of every degradation code, from the library's sources; `--check` fails when the committed register differs from them, or when a count names its code in a shape the scanner does not read |
 | `dist` | the library as a plain library, below |
