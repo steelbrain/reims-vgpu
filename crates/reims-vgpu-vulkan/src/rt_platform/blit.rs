@@ -24,8 +24,6 @@
 //!   other slices' and levels' bytes the host reads take the GPU's too, which for a Managed
 //!   texture whose host writes reached the GPU (`replaceRegion`, `didModifyRange`) are the
 //!   bytes they hold.
-//! - **Nothing to record**: `optimizeContentsFor{CPU,GPU}Access:` (rt lays a texture out one way,
-//!   and Metal's optimize changes no texel).
 //! - **Indirect command buffers** (`super::icb`): a reset of a range of commands
 //!   (`resetCommandsInBuffer:withRange:`) is rt's, each command then drawing nothing, and so is a
 //!   copy of a range from one buffer to another
@@ -928,10 +926,6 @@ fn encode(
         BlitCmd::GenerateMipmaps { texture } => {
             e.generate_mipmaps(texture.ok_or(NIL)?.rt())?;
         }
-        BlitCmd::OptimizeForCpu { .. }
-        | BlitCmd::OptimizeForCpuSlice { .. }
-        | BlitCmd::OptimizeForGpu { .. }
-        | BlitCmd::OptimizeForGpuSlice { .. } => {}
         BlitCmd::SynchronizeResource { resource } => match resource {
             // Metal encodes nothing for nil.
             None => {}
@@ -1702,12 +1696,6 @@ mod tests {
                 level: 0,
             },
             BlitCmd::SynchronizeResource { resource: None },
-            BlitCmd::OptimizeForCpu { texture: &t },
-            BlitCmd::OptimizeForGpuSlice {
-                texture: &t,
-                slice: 0,
-                level: 0,
-            },
         ];
         assert_eq!(blit(&queue, cmds), done);
         assert_eq!(read(&managed, 64), [0x77; 64]);

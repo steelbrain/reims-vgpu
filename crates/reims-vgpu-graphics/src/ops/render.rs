@@ -107,14 +107,14 @@ pub const RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION: u16 = 0x101f;
 /// Op `SET_STENCIL_STORE_ACTION` ([`RgfxOpSetStencilStoreAction`]):
 /// `setStencilStoreAction:`.
 pub const RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION: u16 = 0x1020;
-/// Op `SET_STENCIL_STORE_ACTION_OPTIONS` ([`RgfxOpSetStencilStoreActionOptions`]):
-/// `setStencilStoreActionOptions:`.
+/// Op `SET_STENCIL_STORE_ACTION_OPTIONS`: `setStencilStoreActionOptions:`, which the host takes,
+/// whatever its body, and drops. Only older bundles send it.
 pub const RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION_OPTIONS: u16 = 0x1021;
 /// Op `SET_COLOR_STORE_ACTION` ([`RgfxOpSetColorStoreAction`]):
 /// `setColorStoreAction:atIndex:`.
 pub const RGFX_OP_RENDER_SET_COLOR_STORE_ACTION: u16 = 0x1022;
-/// Op `SET_COLOR_STORE_ACTION_OPTIONS` ([`RgfxOpSetColorStoreActionOptions`]):
-/// `setColorStoreActionOptions:atIndex:`.
+/// Op `SET_COLOR_STORE_ACTION_OPTIONS`: `setColorStoreActionOptions:atIndex:`, which the host
+/// takes, whatever its body, and drops. Only older bundles send it.
 pub const RGFX_OP_RENDER_SET_COLOR_STORE_ACTION_OPTIONS: u16 = 0x1023;
 /// Op `SET_VISIBILITY_RESULT_MODE` ([`RgfxOpSetVisibilityResultMode`]):
 /// `setVisibilityResultMode:offset:`.
@@ -211,8 +211,8 @@ pub const RGFX_OP_RENDER_USE_RESOURCES: u16 = 0x104d;
 /// Op `USE_RESOURCES_STAGES` ([`RgfxOpUseResourcesStages`]):
 /// `useResources:count:usage:stages:`.
 pub const RGFX_OP_RENDER_USE_RESOURCES_STAGES: u16 = 0x104e;
-/// Op `SET_DEPTH_STORE_ACTION_OPTIONS` ([`RgfxOpSetDepthStoreActionOptions`]):
-/// `setDepthStoreActionOptions:`.
+/// Op `SET_DEPTH_STORE_ACTION_OPTIONS`: `setDepthStoreActionOptions:`, which the host takes,
+/// whatever its body, and drops. Only older bundles send it.
 pub const RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION_OPTIONS: u16 = 0x104f;
 
 // The object and mesh stages' bindings and the mesh draws, where the guest took
@@ -758,26 +758,6 @@ pub struct RgfxOpSetStencilStoreAction {
     pub store_action: u64,
 }
 
-/// `setStencilStoreActionOptions:`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetStencilStoreActionOptions {
-    /// `MTLStoreActionOptions`.
-    pub store_action_options: u64,
-}
-
-/// `setDepthStoreActionOptions:`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetDepthStoreActionOptions {
-    /// `MTLStoreActionOptions`.
-    pub store_action_options: u64,
-}
-
 /// `setColorStoreAction:atIndex:`.
 #[repr(C)]
 #[derive(
@@ -786,18 +766,6 @@ pub struct RgfxOpSetDepthStoreActionOptions {
 pub struct RgfxOpSetColorStoreAction {
     /// `MTLStoreAction`.
     pub store_action: u64,
-    /// The colour attachment index.
-    pub color_attachment_index: u64,
-}
-
-/// `setColorStoreActionOptions:atIndex:`.
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxOpSetColorStoreActionOptions {
-    /// `MTLStoreActionOptions`.
-    pub store_action_options: u64,
     /// The colour attachment index.
     pub color_attachment_index: u64,
 }

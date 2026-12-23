@@ -671,9 +671,6 @@ impl RtRenderEncoder {
                 }
             }
             RenderCmd::EndEncoding
-            | RenderCmd::SetColorStoreActionOptions { .. }
-            | RenderCmd::SetDepthStoreActionOptions { .. }
-            | RenderCmd::SetStencilStoreActionOptions { .. }
             | RenderCmd::SetThreadgroupMemoryLength { .. }
             | RenderCmd::SetObjectThreadgroupMemoryLength { .. } => {}
             // The tile stage's binds are taken and do nothing.

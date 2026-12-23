@@ -188,15 +188,6 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
             vec![Arg::U64(store_action), Arg::U64(color_attachment_index)],
         )
     }
-            RenderCmd::SetColorStoreActionOptions { store_action_options, color_attachment_index } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![
-                Arg::U64(store_action_options),
-                Arg::U64(color_attachment_index),
-            ],
-        )
-    }
             RenderCmd::SetCullMode { cull_mode } => {
         self.render_act(Policy::Caught, sel, vec![Arg::U64(cull_mode)])
     }
@@ -214,9 +205,6 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
     }
             RenderCmd::SetDepthStoreAction { store_action } => {
         self.render_act(Policy::Caught, sel, vec![Arg::U64(store_action)])
-    }
-            RenderCmd::SetDepthStoreActionOptions { store_action_options } => {
-        self.render_act(Policy::Caught, sel, vec![Arg::U64(store_action_options)])
     }
             RenderCmd::SetFragmentBuffer { buffer, offset, index } => {
         self.render_act(Policy::Fatal,
@@ -307,12 +295,6 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
     }
             RenderCmd::SetStencilStoreAction { store_action } => {
         self.render_act(Policy::Caught, sel, vec![Arg::U64(store_action)])
-    }
-            RenderCmd::SetStencilStoreActionOptions { store_action_options } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![Arg::U64(store_action_options)],
-        )
     }
             RenderCmd::SetTessellationFactorBuffer { buffer, offset, instance_stride } => {
         self.render_act(Policy::Caught,

@@ -359,18 +359,17 @@
 // Op `GENERATE_MIPMAPS` ([`RgfxBlitOpGenerateMipmaps`]): `generateMipmapsForTexture:`.
 #define RGFX_OP_BLIT_GENERATE_MIPMAPS 12301
 
-// Op `OPTIMIZE_FOR_CPU` ([`RgfxBlitOpOptimizeForCpu`]): `optimizeContentsForCPUAccess:`.
+// Op `OPTIMIZE_FOR_CPU`: `optimizeContentsForCPUAccess:`, which the host takes, whatever its
+// body, and drops, as it does the three after it. Only older bundles send them.
 #define RGFX_OP_BLIT_OPTIMIZE_FOR_CPU 12304
 
-// Op `OPTIMIZE_FOR_CPU_SLICE` ([`RgfxBlitOpOptimizeForCpuSlice`]):
-// `optimizeContentsForCPUAccess:slice:level:`.
+// Op `OPTIMIZE_FOR_CPU_SLICE`: `optimizeContentsForCPUAccess:slice:level:`.
 #define RGFX_OP_BLIT_OPTIMIZE_FOR_CPU_SLICE 12305
 
-// Op `OPTIMIZE_FOR_GPU` ([`RgfxBlitOpOptimizeForGpu`]): `optimizeContentsForGPUAccess:`.
+// Op `OPTIMIZE_FOR_GPU`: `optimizeContentsForGPUAccess:`.
 #define RGFX_OP_BLIT_OPTIMIZE_FOR_GPU 12306
 
-// Op `OPTIMIZE_FOR_GPU_SLICE` ([`RgfxBlitOpOptimizeForGpuSlice`]):
-// `optimizeContentsForGPUAccess:slice:level:`.
+// Op `OPTIMIZE_FOR_GPU_SLICE`: `optimizeContentsForGPUAccess:slice:level:`.
 #define RGFX_OP_BLIT_OPTIMIZE_FOR_GPU_SLICE 12307
 
 // Op `OPTIMIZE_INDIRECT_COMMAND_BUFFER` ([`RgfxBlitOpOptimizeIndirectCommandBuffer`]):
@@ -625,16 +624,16 @@
 // `setStencilStoreAction:`.
 #define RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION 4128
 
-// Op `SET_STENCIL_STORE_ACTION_OPTIONS` ([`RgfxOpSetStencilStoreActionOptions`]):
-// `setStencilStoreActionOptions:`.
+// Op `SET_STENCIL_STORE_ACTION_OPTIONS`: `setStencilStoreActionOptions:`, which the host takes,
+// whatever its body, and drops. Only older bundles send it.
 #define RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION_OPTIONS 4129
 
 // Op `SET_COLOR_STORE_ACTION` ([`RgfxOpSetColorStoreAction`]):
 // `setColorStoreAction:atIndex:`.
 #define RGFX_OP_RENDER_SET_COLOR_STORE_ACTION 4130
 
-// Op `SET_COLOR_STORE_ACTION_OPTIONS` ([`RgfxOpSetColorStoreActionOptions`]):
-// `setColorStoreActionOptions:atIndex:`.
+// Op `SET_COLOR_STORE_ACTION_OPTIONS`: `setColorStoreActionOptions:atIndex:`, which the host
+// takes, whatever its body, and drops. Only older bundles send it.
 #define RGFX_OP_RENDER_SET_COLOR_STORE_ACTION_OPTIONS 4131
 
 // Op `SET_VISIBILITY_RESULT_MODE` ([`RgfxOpSetVisibilityResultMode`]):
@@ -766,8 +765,8 @@
 // `useResources:count:usage:stages:`.
 #define RGFX_OP_RENDER_USE_RESOURCES_STAGES 4174
 
-// Op `SET_DEPTH_STORE_ACTION_OPTIONS` ([`RgfxOpSetDepthStoreActionOptions`]):
-// `setDepthStoreActionOptions:`.
+// Op `SET_DEPTH_STORE_ACTION_OPTIONS`: `setDepthStoreActionOptions:`, which the host takes,
+// whatever its body, and drops. Only older bundles send it.
 #define RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION_OPTIONS 4175
 
 // Op `SET_OBJECT_BUFFERS` ([`RgfxOpBindRange`] then [`RgfxBufferBinding`] records):
@@ -4204,42 +4203,6 @@ typedef struct {
   uint64_t texture_obj_id;
 } RgfxBlitOpGenerateMipmaps;
 
-// `optimizeContentsForCPUAccess:`. The texture must name an object (nil faults
-// the stream).
-typedef struct {
-  // The texture (must not be nil).
-  uint64_t texture_obj_id;
-} RgfxBlitOpOptimizeForCpu;
-
-// `optimizeContentsForCPUAccess:slice:level:`. The texture must name an object
-// (nil faults the stream).
-typedef struct {
-  // The texture (must not be nil).
-  uint64_t texture_obj_id;
-  // `slice`.
-  uint64_t slice;
-  // `level`.
-  uint64_t level;
-} RgfxBlitOpOptimizeForCpuSlice;
-
-// `optimizeContentsForGPUAccess:`. The texture must name an object (nil faults
-// the stream).
-typedef struct {
-  // The texture (must not be nil).
-  uint64_t texture_obj_id;
-} RgfxBlitOpOptimizeForGpu;
-
-// `optimizeContentsForGPUAccess:slice:level:`. The texture must name an object
-// (nil faults the stream).
-typedef struct {
-  // The texture (must not be nil).
-  uint64_t texture_obj_id;
-  // `slice`.
-  uint64_t slice;
-  // `level`.
-  uint64_t level;
-} RgfxBlitOpOptimizeForGpuSlice;
-
 // `optimizeIndirectCommandBuffer:withRange:`. The indirect command buffer must
 // name an object (nil faults the stream).
 typedef struct {
@@ -6505,14 +6468,6 @@ typedef struct {
   uint64_t color_attachment_index;
 } RgfxOpSetColorStoreAction;
 
-// `setColorStoreActionOptions:atIndex:`.
-typedef struct {
-  // `MTLStoreActionOptions`.
-  uint64_t store_action_options;
-  // The colour attachment index.
-  uint64_t color_attachment_index;
-} RgfxOpSetColorStoreActionOptions;
-
 // `setCullMode:`.
 typedef struct {
   // `MTLCullMode`.
@@ -6548,12 +6503,6 @@ typedef struct {
   // `MTLStoreAction`.
   uint64_t store_action;
 } RgfxOpSetDepthStoreAction;
-
-// `setDepthStoreActionOptions:`.
-typedef struct {
-  // `MTLStoreActionOptions`.
-  uint64_t store_action_options;
-} RgfxOpSetDepthStoreActionOptions;
 
 // `setFragmentBuffer:offset:atIndex:`. The buffer may be nil (`0`).
 typedef struct {
@@ -6673,12 +6622,6 @@ typedef struct {
   // `MTLStoreAction`.
   uint64_t store_action;
 } RgfxOpSetStencilStoreAction;
-
-// `setStencilStoreActionOptions:`.
-typedef struct {
-  // `MTLStoreActionOptions`.
-  uint64_t store_action_options;
-} RgfxOpSetStencilStoreActionOptions;
 
 // `setTessellationFactorBuffer:offset:instanceStride:`. The buffer may be nil (`0`).
 typedef struct {

@@ -255,34 +255,12 @@ pub(crate) fn decode_op<P: Platform>(
             objs.texture_written(m.texture_obj_id);
             send!(BlitCmd::GenerateMipmaps { texture });
         }
-        RGFX_OP_BLIT_OPTIMIZE_FOR_CPU => {
-            let m: RgfxBlitOpOptimizeForCpu = body(tag, payload)?;
-            let texture = objs.require_texture(m.texture_obj_id)?;
-            send!(BlitCmd::OptimizeForCpu { texture });
-        }
-        RGFX_OP_BLIT_OPTIMIZE_FOR_CPU_SLICE => {
-            let m: RgfxBlitOpOptimizeForCpuSlice = body(tag, payload)?;
-            let texture = objs.require_texture(m.texture_obj_id)?;
-            send!(BlitCmd::OptimizeForCpuSlice {
-                texture,
-                slice: m.slice,
-                level: m.level,
-            });
-        }
-        RGFX_OP_BLIT_OPTIMIZE_FOR_GPU => {
-            let m: RgfxBlitOpOptimizeForGpu = body(tag, payload)?;
-            let texture = objs.require_texture(m.texture_obj_id)?;
-            send!(BlitCmd::OptimizeForGpu { texture });
-        }
-        RGFX_OP_BLIT_OPTIMIZE_FOR_GPU_SLICE => {
-            let m: RgfxBlitOpOptimizeForGpuSlice = body(tag, payload)?;
-            let texture = objs.require_texture(m.texture_obj_id)?;
-            send!(BlitCmd::OptimizeForGpuSlice {
-                texture,
-                slice: m.slice,
-                level: m.level,
-            });
-        }
+        // The host lays a texture out one way, so an optimize does nothing. A bundle an update
+        // left in place still sends them.
+        RGFX_OP_BLIT_OPTIMIZE_FOR_CPU
+        | RGFX_OP_BLIT_OPTIMIZE_FOR_CPU_SLICE
+        | RGFX_OP_BLIT_OPTIMIZE_FOR_GPU
+        | RGFX_OP_BLIT_OPTIMIZE_FOR_GPU_SLICE => {}
         RGFX_OP_BLIT_OPTIMIZE_INDIRECT_COMMAND_BUFFER => {
             let m: RgfxBlitOpOptimizeIndirectCommandBuffer = body(tag, payload)?;
             let icb = objs.require_indirect_command_buffer(m.icb_obj_id)?;
@@ -778,54 +756,41 @@ mod tests {
         assert_eq!(c[0].sel, "generateMipmapsForTexture:");
         assert_eq!(c[0].args[0], texture_id(&dec, 4));
 
-        // The texture-only slice/level ops, each on texture 4.
-        for (tag, sel) in [
-            (
-                RGFX_OP_BLIT_OPTIMIZE_FOR_CPU_SLICE,
-                "optimizeContentsForCPUAccess:slice:level:",
-            ),
-            (
-                RGFX_OP_BLIT_OPTIMIZE_FOR_GPU_SLICE,
-                "optimizeContentsForGPUAccess:slice:level:",
-            ),
-            (
+        // synchronizeTexture:slice:level:
+        let mark = p.call_log().mark();
+        let m = RgfxBlitOpSynchronizeTexture {
+            texture_obj_id: 4,
+            slice: 1,
+            level: 2,
+        };
+        assert!(
+            decode_op(
                 RGFX_OP_BLIT_SYNCHRONIZE_TEXTURE,
-                "synchronizeTexture:slice:level:",
-            ),
-        ] {
-            let mark = p.call_log().mark();
-            let m = RgfxBlitOpSynchronizeTexture {
-                texture_obj_id: 4,
-                slice: 1,
-                level: 2,
-            };
-            assert!(decode_op(tag, &body_of(&m), &dec, &enc, OnFault::Return).unwrap());
-            let c = p.call_log().since(mark);
-            assert_eq!(c[0].sel, sel);
-            assert_eq!(
-                c[0].args,
-                vec![texture_id(&dec, 4), Arg::U64(1), Arg::U64(2)]
-            );
-        }
+                &body_of(&m),
+                &dec,
+                &enc,
+                OnFault::Return,
+            )
+            .unwrap()
+        );
+        let c = p.call_log().since(mark);
+        assert_eq!(c[0].sel, "synchronizeTexture:slice:level:");
+        assert_eq!(
+            c[0].args,
+            vec![texture_id(&dec, 4), Arg::U64(1), Arg::U64(2)]
+        );
 
-        // The texture-only whole-resource ops, each on texture 4.
-        for (tag, sel) in [
-            (
-                RGFX_OP_BLIT_OPTIMIZE_FOR_CPU,
-                "optimizeContentsForCPUAccess:",
-            ),
-            (
-                RGFX_OP_BLIT_OPTIMIZE_FOR_GPU,
-                "optimizeContentsForGPUAccess:",
-            ),
+        // The optimizes for one side's access are taken, whatever they name, and call nothing.
+        let mark = p.call_log().mark();
+        for tag in [
+            RGFX_OP_BLIT_OPTIMIZE_FOR_CPU,
+            RGFX_OP_BLIT_OPTIMIZE_FOR_CPU_SLICE,
+            RGFX_OP_BLIT_OPTIMIZE_FOR_GPU,
+            RGFX_OP_BLIT_OPTIMIZE_FOR_GPU_SLICE,
         ] {
-            let mark = p.call_log().mark();
-            let m = RgfxBlitOpOptimizeForCpu { texture_obj_id: 4 };
             assert!(decode_op(tag, &body_of(&m), &dec, &enc, OnFault::Return).unwrap());
-            let c = p.call_log().since(mark);
-            assert_eq!(c[0].sel, sel);
-            assert_eq!(c[0].args, vec![texture_id(&dec, 4)]);
         }
+        assert!(p.call_log().since(mark).is_empty());
 
         // optimizeIndirectCommandBuffer:withRange: and resetCommandsInBuffer:withRange:
         for (tag, sel) in [

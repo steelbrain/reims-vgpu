@@ -194,11 +194,6 @@ pub enum RenderCmd<'a, P: Platform> {
         store_action: u64,
         color_attachment_index: u64,
     },
-    /// `setColorStoreActionOptions:atIndex:`
-    SetColorStoreActionOptions {
-        store_action_options: u64,
-        color_attachment_index: u64,
-    },
     /// `setCullMode:`
     SetCullMode { cull_mode: u64 },
     /// `setDepthBias:slopeScale:clamp:`
@@ -215,8 +210,6 @@ pub enum RenderCmd<'a, P: Platform> {
     },
     /// `setDepthStoreAction:`
     SetDepthStoreAction { store_action: u64 },
-    /// `setDepthStoreActionOptions:`
-    SetDepthStoreActionOptions { store_action_options: u64 },
     /// `setFragmentBuffer:offset:atIndex:`
     SetFragmentBuffer {
         buffer: Option<&'a P::Buffer>,
@@ -293,8 +286,6 @@ pub enum RenderCmd<'a, P: Platform> {
     },
     /// `setStencilStoreAction:`
     SetStencilStoreAction { store_action: u64 },
-    /// `setStencilStoreActionOptions:`
-    SetStencilStoreActionOptions { store_action_options: u64 },
     /// `setTessellationFactorBuffer:offset:instanceStride:`
     SetTessellationFactorBuffer {
         buffer: Option<&'a P::Buffer>,
@@ -432,13 +423,11 @@ impl<P: Platform> RenderCmd<'_, P> {
             }
             Self::SetBlendColorRed { .. } => "setBlendColorRed:green:blue:alpha:",
             Self::SetColorStoreAction { .. } => "setColorStoreAction:atIndex:",
-            Self::SetColorStoreActionOptions { .. } => "setColorStoreActionOptions:atIndex:",
             Self::SetCullMode { .. } => "setCullMode:",
             Self::SetDepthBias { .. } => "setDepthBias:slopeScale:clamp:",
             Self::SetDepthClipModeSpi { .. } => "setDepthClipModeSPI:",
             Self::SetDepthStencilState { .. } => "setDepthStencilState:",
             Self::SetDepthStoreAction { .. } => "setDepthStoreAction:",
-            Self::SetDepthStoreActionOptions { .. } => "setDepthStoreActionOptions:",
             Self::SetFragmentBuffer { .. } => "setFragmentBuffer:offset:atIndex:",
             Self::SetBufferOffset { stage, .. } => by_stage!(stage, "BufferOffset:atIndex:"),
             Self::SetBuffers { stage, .. } => by_stage!(stage, "Buffers:offsets:withRange:"),
@@ -462,7 +451,6 @@ impl<P: Platform> RenderCmd<'_, P> {
                 "setStencilFrontReferenceValue:backReferenceValue:"
             }
             Self::SetStencilStoreAction { .. } => "setStencilStoreAction:",
-            Self::SetStencilStoreActionOptions { .. } => "setStencilStoreActionOptions:",
             Self::SetTessellationFactorBuffer { .. } => {
                 "setTessellationFactorBuffer:offset:instanceStride:"
             }

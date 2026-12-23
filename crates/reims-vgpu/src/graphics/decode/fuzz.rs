@@ -3070,17 +3070,9 @@ fn seeded_blit(rng: &mut Rng, tag: u16) -> Vec<u8> {
         // A texture whole, as each of these ops' bodies starts.
         RGFX_OP_BLIT_GENERATE_MIPMAPS
         | RGFX_OP_BLIT_OPTIMIZE_FOR_CPU
-        | RGFX_OP_BLIT_OPTIMIZE_FOR_GPU => texture(rng).to_le_bytes().to_vec(),
-        // Its one slice and level, as these ops' bodies continue.
-        RGFX_OP_BLIT_OPTIMIZE_FOR_CPU_SLICE | RGFX_OP_BLIT_OPTIMIZE_FOR_GPU_SLICE => {
-            RgfxBlitOpOptimizeForGpuSlice {
-                texture_obj_id: texture(rng),
-                slice: 0,
-                level: 0,
-            }
-            .as_bytes()
-            .to_vec()
-        }
+        | RGFX_OP_BLIT_OPTIMIZE_FOR_CPU_SLICE
+        | RGFX_OP_BLIT_OPTIMIZE_FOR_GPU
+        | RGFX_OP_BLIT_OPTIMIZE_FOR_GPU_SLICE => texture(rng).to_le_bytes().to_vec(),
         RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE => {
             let (resource_kind, resource_obj_id) = match rng.below(6) {
                 0 => (RGFX_BLIT_RESOURCE_NIL, 0),

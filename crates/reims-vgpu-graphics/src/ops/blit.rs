@@ -43,15 +43,14 @@ pub const RGFX_OP_BLIT_COPY_INDIRECT_COMMAND_BUFFER: u16 = 0x3008;
 pub const RGFX_OP_BLIT_FILL_BUFFER: u16 = 0x3009;
 /// Op `GENERATE_MIPMAPS` ([`RgfxBlitOpGenerateMipmaps`]): `generateMipmapsForTexture:`.
 pub const RGFX_OP_BLIT_GENERATE_MIPMAPS: u16 = 0x300d;
-/// Op `OPTIMIZE_FOR_CPU` ([`RgfxBlitOpOptimizeForCpu`]): `optimizeContentsForCPUAccess:`.
+/// Op `OPTIMIZE_FOR_CPU`: `optimizeContentsForCPUAccess:`, which the host takes, whatever its
+/// body, and drops, as it does the three after it. Only older bundles send them.
 pub const RGFX_OP_BLIT_OPTIMIZE_FOR_CPU: u16 = 0x3010;
-/// Op `OPTIMIZE_FOR_CPU_SLICE` ([`RgfxBlitOpOptimizeForCpuSlice`]):
-/// `optimizeContentsForCPUAccess:slice:level:`.
+/// Op `OPTIMIZE_FOR_CPU_SLICE`: `optimizeContentsForCPUAccess:slice:level:`.
 pub const RGFX_OP_BLIT_OPTIMIZE_FOR_CPU_SLICE: u16 = 0x3011;
-/// Op `OPTIMIZE_FOR_GPU` ([`RgfxBlitOpOptimizeForGpu`]): `optimizeContentsForGPUAccess:`.
+/// Op `OPTIMIZE_FOR_GPU`: `optimizeContentsForGPUAccess:`.
 pub const RGFX_OP_BLIT_OPTIMIZE_FOR_GPU: u16 = 0x3012;
-/// Op `OPTIMIZE_FOR_GPU_SLICE` ([`RgfxBlitOpOptimizeForGpuSlice`]):
-/// `optimizeContentsForGPUAccess:slice:level:`.
+/// Op `OPTIMIZE_FOR_GPU_SLICE`: `optimizeContentsForGPUAccess:slice:level:`.
 pub const RGFX_OP_BLIT_OPTIMIZE_FOR_GPU_SLICE: u16 = 0x3013;
 /// Op `OPTIMIZE_INDIRECT_COMMAND_BUFFER` ([`RgfxBlitOpOptimizeIndirectCommandBuffer`]):
 /// `optimizeIndirectCommandBuffer:withRange:`.
@@ -353,58 +352,6 @@ pub struct RgfxBlitOpFillBuffer {
 pub struct RgfxBlitOpGenerateMipmaps {
     /// The texture, or 0 for nil.
     pub texture_obj_id: u64,
-}
-
-/// `optimizeContentsForCPUAccess:`. The texture must name an object (nil faults
-/// the stream).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxBlitOpOptimizeForCpu {
-    /// The texture (must not be nil).
-    pub texture_obj_id: u64,
-}
-
-/// `optimizeContentsForCPUAccess:slice:level:`. The texture must name an object
-/// (nil faults the stream).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxBlitOpOptimizeForCpuSlice {
-    /// The texture (must not be nil).
-    pub texture_obj_id: u64,
-    /// `slice`.
-    pub slice: u64,
-    /// `level`.
-    pub level: u64,
-}
-
-/// `optimizeContentsForGPUAccess:`. The texture must name an object (nil faults
-/// the stream).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxBlitOpOptimizeForGpu {
-    /// The texture (must not be nil).
-    pub texture_obj_id: u64,
-}
-
-/// `optimizeContentsForGPUAccess:slice:level:`. The texture must name an object
-/// (nil faults the stream).
-#[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct RgfxBlitOpOptimizeForGpuSlice {
-    /// The texture (must not be nil).
-    pub texture_obj_id: u64,
-    /// `slice`.
-    pub slice: u64,
-    /// `level`.
-    pub level: u64,
 }
 
 /// `optimizeIndirectCommandBuffer:withRange:`. The indirect command buffer must

@@ -314,30 +314,6 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
             BlitCmd::GenerateMipmaps { texture } => {
                 self.blit_act(Policy::Caught, sel, vec![Arg::opt(texture)])
             }
-            BlitCmd::OptimizeForCpu { texture } => {
-                self.blit_act(Policy::Caught, sel, vec![Arg::obj(texture)])
-            }
-            BlitCmd::OptimizeForCpuSlice {
-                texture,
-                slice,
-                level,
-            } => self.blit_act(
-                Policy::Caught,
-                sel,
-                vec![Arg::obj(texture), Arg::U64(slice), Arg::U64(level)],
-            ),
-            BlitCmd::OptimizeForGpu { texture } => {
-                self.blit_act(Policy::Caught, sel, vec![Arg::obj(texture)])
-            }
-            BlitCmd::OptimizeForGpuSlice {
-                texture,
-                slice,
-                level,
-            } => self.blit_act(
-                Policy::Caught,
-                sel,
-                vec![Arg::obj(texture), Arg::U64(slice), Arg::U64(level)],
-            ),
             BlitCmd::OptimizeIndirectCommandBuffer {
                 indirect_command_buffer,
                 range,

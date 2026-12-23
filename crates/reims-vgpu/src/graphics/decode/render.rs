@@ -840,29 +840,14 @@ pub(crate) fn decode_op<P: Platform>(
                 store_action: m.store_action,
             });
         }
-        RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION_OPTIONS => {
-            let m: RgfxOpSetStencilStoreActionOptions = body(tag, payload)?;
-            send!(RenderCmd::SetStencilStoreActionOptions {
-                store_action_options: m.store_action_options,
-            });
-        }
-        RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION_OPTIONS => {
-            let m: RgfxOpSetDepthStoreActionOptions = body(tag, payload)?;
-            send!(RenderCmd::SetDepthStoreActionOptions {
-                store_action_options: m.store_action_options,
-            });
-        }
+        // The host's stores have no options. A bundle an update left in place still sends them.
+        RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION_OPTIONS
+        | RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION_OPTIONS
+        | RGFX_OP_RENDER_SET_COLOR_STORE_ACTION_OPTIONS => {}
         RGFX_OP_RENDER_SET_COLOR_STORE_ACTION => {
             let m: RgfxOpSetColorStoreAction = body(tag, payload)?;
             send!(RenderCmd::SetColorStoreAction {
                 store_action: m.store_action,
-                color_attachment_index: m.color_attachment_index,
-            });
-        }
-        RGFX_OP_RENDER_SET_COLOR_STORE_ACTION_OPTIONS => {
-            let m: RgfxOpSetColorStoreActionOptions = body(tag, payload)?;
-            send!(RenderCmd::SetColorStoreActionOptions {
-                store_action_options: m.store_action_options,
                 color_attachment_index: m.color_attachment_index,
             });
         }
@@ -1655,24 +1640,6 @@ mod tests {
                 "setStencilStoreAction:",
             ),
             (
-                RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION_OPTIONS,
-                RgfxOpSetStencilStoreActionOptions {
-                    store_action_options: 1,
-                }
-                .as_bytes()
-                .to_vec(),
-                "setStencilStoreActionOptions:",
-            ),
-            (
-                RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION_OPTIONS,
-                RgfxOpSetDepthStoreActionOptions {
-                    store_action_options: 1,
-                }
-                .as_bytes()
-                .to_vec(),
-                "setDepthStoreActionOptions:",
-            ),
-            (
                 RGFX_OP_RENDER_SET_COLOR_STORE_ACTION,
                 RgfxOpSetColorStoreAction {
                     store_action: 1,
@@ -1681,16 +1648,6 @@ mod tests {
                 .as_bytes()
                 .to_vec(),
                 "setColorStoreAction:atIndex:",
-            ),
-            (
-                RGFX_OP_RENDER_SET_COLOR_STORE_ACTION_OPTIONS,
-                RgfxOpSetColorStoreActionOptions {
-                    store_action_options: 1,
-                    color_attachment_index: 0,
-                }
-                .as_bytes()
-                .to_vec(),
-                "setColorStoreActionOptions:atIndex:",
             ),
             (
                 RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE,
@@ -2278,7 +2235,23 @@ mod tests {
         let got = p.call_log().sels_since(mark);
         assert_eq!(got, expected);
         // The whole remaining set was exercised.
-        assert_eq!(expected.len(), 86);
+        assert_eq!(expected.len(), 83);
+    }
+
+    /// The store actions' options, which only older bundles send, are taken and call nothing.
+    #[test]
+    fn a_store_action_s_options_are_taken_and_dropped() {
+        let (p, dec) = setup();
+        let (_cb, enc) = encoder(&p);
+        let mark = p.call_log().mark();
+        for tag in [
+            RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION_OPTIONS,
+            RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION_OPTIONS,
+            RGFX_OP_RENDER_SET_COLOR_STORE_ACTION_OPTIONS,
+        ] {
+            assert!(decode_op(tag, &[0; 16], &dec, &enc, &results(2), ON).unwrap());
+        }
+        assert!(p.call_log().sels_since(mark).is_empty());
     }
 
     /// An array-tailed op resolves each element and passes the slices through: the

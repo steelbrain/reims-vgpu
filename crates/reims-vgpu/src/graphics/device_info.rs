@@ -140,8 +140,7 @@ enum Piece {
     /// Placement in an `Automatic` heap, and `heapTextureSizeAndAlignWithDescriptor:` (resource
     /// heaps).
     AutomaticHeaps,
-    /// A pass's sample positions and `setDepthStoreActionOptions:` (programmable sample
-    /// positions).
+    /// A pass's sample positions (programmable sample positions).
     SamplePositions,
     /// `MTLIOCommandQueue` and its file handles (fast resource loading).
     IoCommandQueues,
@@ -261,10 +260,9 @@ const APPLE_PIECES: [(i64, &[Piece]); 11] = {
 /// The pieces the lane carries: argument encoders (the host's layout, `ARGUMENT_LAYOUT`, and the
 /// sampler ids `SAMPLER_STATE` answers), texture views (`TEXTURE_VIEW`), placement in an Automatic
 /// heap with the heap texture size (`HEAP_TEXTURE_SIZE_AND_ALIGN`), a pass's sample positions
-/// (after its colour records, `RGFX_PASS_FLAG_SAMPLE_POSITIONS`) with
-/// `SET_DEPTH_STORE_ACTION_OPTIONS`, indirect command buffers, render and compute, with the
-/// memory barriers of a compute one's commands (`ICB_CREATE`, `ICB_WRITE` and `ICB_SLOTS`, and
-/// their executions' render and compute ops), and two the bundle does in the guest with no wire
+/// (after its colour records, `RGFX_PASS_FLAG_SAMPLE_POSITIONS`), indirect command buffers, render
+/// and compute, with the memory barriers of a compute one's commands (`ICB_CREATE`, `ICB_WRITE`
+/// and `ICB_SLOTS`, and their executions' render and compute ops), and two the bundle does in the guest with no wire
 /// message: binary archives (`RgfxBinaryArchive`: no compiled code crosses) and IO queues
 /// (Metal's own IO queue and file handles over the bundle's device, `RgfxMetalDevice+IO.h`), and
 /// mesh shading

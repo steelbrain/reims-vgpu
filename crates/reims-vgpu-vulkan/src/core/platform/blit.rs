@@ -168,30 +168,6 @@ pub enum BlitCmd<'a, P: Platform> {
     },
     /// `generateMipmapsForTexture:`
     GenerateMipmaps { texture: Option<&'a P::Texture> },
-    /// `optimizeContentsForCPUAccess:`
-    /// nil: `texture` — never nil: it comes from `getTextureForReferenceNonNull:`, which
-    /// throws on nil.
-    OptimizeForCpu { texture: &'a P::Texture },
-    /// `optimizeContentsForCPUAccess:slice:level:`
-    /// nil: `texture` — never nil: it comes from `getTextureForReferenceNonNull:`, which
-    /// throws on nil.
-    OptimizeForCpuSlice {
-        texture: &'a P::Texture,
-        slice: u64,
-        level: u64,
-    },
-    /// `optimizeContentsForGPUAccess:`
-    /// nil: `texture` — never nil: it comes from `getTextureForReferenceNonNull:`, which
-    /// throws on nil.
-    OptimizeForGpu { texture: &'a P::Texture },
-    /// `optimizeContentsForGPUAccess:slice:level:`
-    /// nil: `texture` — never nil: it comes from `getTextureForReferenceNonNull:`, which
-    /// throws on nil.
-    OptimizeForGpuSlice {
-        texture: &'a P::Texture,
-        slice: u64,
-        level: u64,
-    },
     /// `optimizeIndirectCommandBuffer:withRange:`
     /// nil: `indirect_command_buffer` — never nil: it comes from the decoder's
     /// `getIndirectCommandBufferForReferenceNonNull:`, which throws on nil.
@@ -259,10 +235,6 @@ impl<P: Platform> BlitCmd<'_, P> {
             Self::EndEncoding => "endEncoding",
             Self::FillBuffer { .. } => "fillBuffer:range:value:",
             Self::GenerateMipmaps { .. } => "generateMipmapsForTexture:",
-            Self::OptimizeForCpu { .. } => "optimizeContentsForCPUAccess:",
-            Self::OptimizeForCpuSlice { .. } => "optimizeContentsForCPUAccess:slice:level:",
-            Self::OptimizeForGpu { .. } => "optimizeContentsForGPUAccess:",
-            Self::OptimizeForGpuSlice { .. } => "optimizeContentsForGPUAccess:slice:level:",
             Self::OptimizeIndirectCommandBuffer { .. } => {
                 "optimizeIndirectCommandBuffer:withRange:"
             }
