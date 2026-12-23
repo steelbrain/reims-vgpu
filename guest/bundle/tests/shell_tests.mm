@@ -22094,7 +22094,8 @@ void test_iosurface_planes()
 	}
 	drainRing(fx.ring); // the textures' and the buffer's destroys
 
-	// A surface without planes: its plane at the copy's start, no chroma, no matrix value.
+	// A surface without planes: its plane at the copy's start, no chroma, and no matrix, which
+	// nothing converts with, whatever its value.
 	NSDictionary *flat = @{
 		(id)kIOSurfaceWidth : @16,
 		(id)kIOSurfaceHeight : @16,
@@ -22103,6 +22104,7 @@ void test_iosurface_planes()
 	};
 	IOSurfaceRef plain = IOSurfaceCreate((__bridge CFDictionaryRef)flat);
 	CHECK(plain != nullptr);
+	IOSurfaceSetValue(plain, CFSTR("IOSurfaceYCbCrMatrix"), CFSTR("ITU_R_709_2"));
 	@autoreleasepool {
 		RgfxIOSurfaceTexture *t = overPlane(plain, MTLPixelFormatBGRA8Unorm, 16, 16, 0);
 		CHECK(t != nil && src.length == IOSurfaceGetBytesPerRow(plain) * 16 && src.size == 8192);

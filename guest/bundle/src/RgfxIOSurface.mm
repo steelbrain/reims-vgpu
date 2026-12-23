@@ -870,7 +870,8 @@ struct RgfxSurfaceShadow {
 	}
 
 	/// What a texture over the surface tells the host of it (RgfxSurfaceFacts), its YCbCr
-	/// matrix as it is now.
+	/// matrix as it is now where the view has a chroma plane: only a texture that converts from
+	/// a second plane uses it.
 	RgfxSurfaceFacts facts() const
 	{
 		RgfxSurfaceFacts f = {};
@@ -881,8 +882,8 @@ struct RgfxSurfaceShadow {
 		if (planes.size() >= 2) {
 			f.chroma_offset = planes[1].offset;
 			f.chroma_bytes_per_row = planes[1].pitch;
+			f.ycbcr_matrix = ycbcrMatrix(surface);
 		}
-		f.ycbcr_matrix = ycbcrMatrix(surface);
 		return f;
 	}
 
