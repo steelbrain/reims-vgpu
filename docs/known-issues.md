@@ -711,6 +711,8 @@ If an older reims-ctl made your Intel Mac VM, macOS gets offered its updates onl
 resuming a suspended VM. Before you install one, shut the VM down and run `reims-ctl snapshot take
 NAME`, as only a snapshot, not a suspend, lets you go back to the macOS you had.
 
+We've installed updates this way on macOS 15 and macOS 26, and haven't tried it on macOS 13 and 14.
+
 ## An Intel Mac VM on vmware-svga isn't offered macOS updates
 
 On an x86-64 VM with `--graphics vmware-svga`, Software Update offers Safari's updates but none of
