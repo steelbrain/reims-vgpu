@@ -2336,7 +2336,7 @@ mod encode;
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) use encode::{
     EncodeFrame, EncodeSource, Encoded, FrameSource, HostEncodeSession, HostEncodedFrame,
-    HostEncoder,
+    HostEncoder, new_sequence, rate_bits, variable_rates,
 };
 
 #[cfg(test)]

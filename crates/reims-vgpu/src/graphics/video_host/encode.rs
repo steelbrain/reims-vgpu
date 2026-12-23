@@ -31,10 +31,11 @@
 use std::sync::{Arc, mpsc};
 
 use reims_vgpu_graphics::ops::video::{
-    RGFX_VIDEO_ENCODE_FAILED, RGFX_VIDEO_ENCODE_OK, RGFX_VIDEO_ENCODE_OVERFLOW,
-    RGFX_VIDEO_ENCODED_KEYFRAME, RGFX_VIDEO_ENCODED_PARAMETER_SETS, RGFX_VIDEO_ENTROPY_CABAC,
-    RGFX_VIDEO_ENTROPY_CAVLC, RGFX_VIDEO_RATE_CBR, RGFX_VIDEO_RATE_CQP, RGFX_VIDEO_RATE_VBR,
-    RgfxVideoEncodeResult, RgfxVideoEncodeSettings,
+    RGFX_VIDEO_ENCODE_FAILED, RGFX_VIDEO_ENCODE_INTERACTIVE, RGFX_VIDEO_ENCODE_OK,
+    RGFX_VIDEO_ENCODE_OVERFLOW, RGFX_VIDEO_ENCODE_REORDERED, RGFX_VIDEO_ENCODED_KEYFRAME,
+    RGFX_VIDEO_ENCODED_PARAMETER_SETS, RGFX_VIDEO_ENTROPY_CABAC, RGFX_VIDEO_ENTROPY_CAVLC,
+    RGFX_VIDEO_RATE_CBR, RGFX_VIDEO_RATE_CQP, RGFX_VIDEO_RATE_VBR, RgfxVideoEncodeResult,
+    RgfxVideoEncodeSettings,
 };
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010,
@@ -280,6 +281,44 @@ pub(crate) fn check_settings(codec: u32, settings: &RgfxVideoEncodeSettings) -> 
         ));
     }
     Ok(())
+}
+
+/// A rate in bits a second as the arms' encoders take one: a u32's largest past one, and at least
+/// one.
+pub(crate) fn rate_bits(rate: u64) -> u32 {
+    u32::try_from(rate).unwrap_or(u32::MAX).max(1)
+}
+
+/// Ours: a VBR's peak where the guest sets none, as a share of its average: 1.05.
+const PEAK_NUMERATOR: u64 = 21;
+const PEAK_DENOMINATOR: u64 = 20;
+
+/// The average and the peak of `settings`' VBR, in bits a second, the peak no less than the
+/// average.
+pub(crate) fn variable_rates(settings: &RgfxVideoEncodeSettings) -> (u32, u32) {
+    let average = rate_bits(settings.average_bitrate);
+    let peak = match settings.max_bitrate {
+        0 => (u64::from(average).checked_mul(PEAK_NUMERATOR))
+            .map_or(u32::MAX, |b| rate_bits(b / PEAK_DENOMINATOR)),
+        peak => rate_bits(peak),
+    };
+    (average, peak.max(average))
+}
+
+/// Whether `new` starts a new sequence after `old` (the wire's settings doc): another size,
+/// format, profile, level, entropy coder, B-frames, keyframe interval, colour or frame order
+/// ([`RGFX_VIDEO_ENCODE_REORDERED`], and [`RGFX_VIDEO_ENCODE_INTERACTIVE`], which the caps of
+/// NVENC's arm alone offer).
+pub(crate) fn new_sequence(old: &RgfxVideoEncodeSettings, new: &RgfxVideoEncodeSettings) -> bool {
+    let sequence = |s: &RgfxVideoEncodeSettings| {
+        (
+            (s.width, s.height, s.format, s.profile, s.level),
+            (s.entropy, s.b_frames, s.key_frame_interval),
+            (s.color_primaries, s.transfer, s.matrix, s.full_range),
+            s.flags & (RGFX_VIDEO_ENCODE_REORDERED | RGFX_VIDEO_ENCODE_INTERACTIVE),
+        )
+    };
+    sequence(old) != sequence(new)
 }
 
 /// The bytes a sample of `settings`' format takes.

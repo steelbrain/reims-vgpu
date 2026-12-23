@@ -76,7 +76,7 @@ use reims_vgpu_vulkan::core::sync::Mutex;
 
 use super::super::video_host::{
     BackendError, EncodeFrame, Encoded, FrameSource, HostEncodedFrame, HostEncoder, OutputPlane,
-    SourcePlane,
+    SourcePlane, new_sequence, rate_bits, variable_rates,
 };
 use super::{ENCODE_NAME, H264_TOP_LEVEL, HEVC_TOP_LEVEL};
 use fill::Filled;
@@ -85,11 +85,6 @@ pub(super) use guest::{NvGuestEncoder, guest_encoders};
 
 mod fill;
 mod guest;
-
-/// Ours, as the VA-API arm's: a VBR's peak where the guest sets none, as a share of its
-/// average: 1.05.
-const PEAK_NUMERATOR: u64 = 21;
-const PEAK_DENOMINATOR: u64 = 20;
 
 /// Ours, as the VA-API arm's: the frame rate where the guest says none.
 const DEFAULT_FRAME_RATE: (u32, u32) = (30, 1);
@@ -239,12 +234,6 @@ pub(super) fn encode_caps(
     }
 }
 
-/// A rate in bits a second as the NVIDIA crate's settings take it: a u32's largest past one, and
-/// at least one.
-fn bits(rate: u64) -> u32 {
-    u32::try_from(rate).unwrap_or(u32::MAX).max(1)
-}
-
 /// The rate control `settings` asks for (module doc).
 fn rate_of(settings: &RgfxVideoEncodeSettings) -> EncodeRateControl {
     let qp = |qp: u32| qp.min(51);
@@ -255,18 +244,13 @@ fn rate_of(settings: &RgfxVideoEncodeSettings) -> EncodeRateControl {
             bidirectional: qp(settings.qp_b),
         },
         RGFX_VIDEO_RATE_CBR => EncodeRateControl::ConstantBitRate {
-            bits_per_second: bits(settings.average_bitrate),
+            bits_per_second: rate_bits(settings.average_bitrate),
         },
         _ => {
-            let average = bits(settings.average_bitrate);
-            let peak = match settings.max_bitrate {
-                0 => (u64::from(average).checked_mul(PEAK_NUMERATOR))
-                    .map_or(u32::MAX, |b| bits(b / PEAK_DENOMINATOR)),
-                peak => bits(peak),
-            };
+            let (average, peak) = variable_rates(settings);
             EncodeRateControl::VariableBitRate {
                 average_bits_per_second: average,
-                peak_bits_per_second: peak.max(average),
+                peak_bits_per_second: peak,
                 target_quality: None,
             }
         }
@@ -375,21 +359,6 @@ pub(super) fn params_of(
         preset,
         tuning,
     })
-}
-
-/// Whether `new` starts a new sequence after `old` (the wire's settings doc): another size,
-/// format, profile, level, entropy coder, B-frames, keyframe interval, colour or frame order
-/// (`RGFX_VIDEO_ENCODE_REORDERED`).
-fn new_sequence(old: &RgfxVideoEncodeSettings, new: &RgfxVideoEncodeSettings) -> bool {
-    let sequence = |s: &RgfxVideoEncodeSettings| {
-        (
-            (s.width, s.height, s.format, s.profile, s.level),
-            (s.entropy, s.b_frames, s.key_frame_interval),
-            (s.color_primaries, s.transfer, s.matrix, s.full_range),
-            s.flags & (RGFX_VIDEO_ENCODE_REORDERED | RGFX_VIDEO_ENCODE_INTERACTIVE),
-        )
-    };
-    sequence(old) != sequence(new)
 }
 
 /// A session's encoder, as its frames share it.
