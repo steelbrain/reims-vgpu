@@ -12619,7 +12619,8 @@ impl<P: Platform> Caches<P> {
         if done.is_ok() {
             state.leave(&uses.blocks, &uses.follows);
         } else {
-            // Never run, so nothing waits behind it.
+            // Never run, so nothing waits behind it, but a copy asked meanwhile, which waits for
+            // its end value: its stand-in signals past it ([`Self::signal_end`]).
             state.unhold(&uses.blocks);
         }
         uses.blocks.clear();
@@ -12628,6 +12629,22 @@ impl<P: Platform> Caches<P> {
         self.moved.notify_all();
         self.tell(tell);
         done
+    }
+
+    /// Has `cb`, which stands in on queue `queue` for a command buffer that was not carried out,
+    /// signal the queue's end event past every value a buffer of the queue took for its own: a
+    /// copy may wait on the GPU for the one it stands for, whose commit was refused after its
+    /// [`SurfaceCaches::after`]. Called in that buffer's turn. Nothing where no buffer of the
+    /// queue used a cache. Where no stand-in is committed either, the queue's next buffer that
+    /// uses a cache signals past it.
+    pub(super) fn signal_end(&self, queue: u64, cb: &P::CommandBuffer) -> RaiseResult<()> {
+        match self.lock().ends.get_mut(&queue) {
+            Some((event, value)) => {
+                *value += 1;
+                cb.encode_signal(Some(EventRef::Shared(event)), *value)
+            }
+            None => Ok(()),
+        }
     }
 
     /// Reserve the pieces of an immediate fill of a cache's shapes where its buffer lacks
@@ -16024,6 +16041,39 @@ pub(super) mod tests {
             })
             .collect();
         flagged_message(queue, cb_obj_id, &flagged, asks)
+    }
+
+    /// A command buffer whose commit the platform refuses had taken an end value, which a copy of
+    /// its caches asked next waits for on the GPU: its stand-in on its queue signals the end event
+    /// past it, so the copy goes on, however long the queue uses no cache again
+    #[test]
+    fn a_refused_commit_s_stand_in_signals_the_end_a_copy_waits_for() {
+        let mut r = cached();
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, true)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+        let ends = |r: &Rig| {
+            let state = r.dec.caches();
+            let (event, value) = &state.ends[&1];
+            (event.signaled_value(), *value)
+        };
+        let (_, before) = ends(&r);
+        let message = surfaces_message(1, 0x101, &[(BLOCK, 0, true)], false);
+        let refused = Step::raise("NSInternalInconsistencyException", "refused");
+        r.p.script().push("commit", refused);
+        assert!(refusing(|| r.dec.decode(&r.device, &message)).is_err());
+        r.dec.end_message();
+        let taken = before + 1;
+        assert_eq!(ends(&r), (before, taken), "taken, and not signalled");
+        let mark = r.p.call_log().mark();
+        download(&r, BLOCK);
+        let calls = r.p.call_log().since(mark);
+        let waits = |c: &Call| c.sel == WAIT && c.args[1].as_u64() == Some(taken);
+        assert!(calls.iter().any(waits), "the download waits for it");
+
+        assert!(r.dec.stand_in_for_failed(&r.device, &message).unwrap());
+        r.dec.end_message();
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert!(ends(&r).0 >= taken, "signalled: {:?}", ends(&r));
     }
 
     /// Command buffer `cb_obj_id` on queue `queue`, which uses each (block, generation,

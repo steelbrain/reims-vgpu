@@ -3025,9 +3025,10 @@ impl<P: Platform> GraphicsDecoder<P> {
             let held = Arc::clone(held);
             cb.add_submission_handler(ON, Box::new(move || held.release()))?;
         }
-        // In its queue's order ([`super::lane`]): its signal, its turn of its completion post,
+        // In its queue's order ([`super::lane`]): its signals, its turn of its completion post,
         // and its commit.
         self.wait_turn();
+        self.surface_caches.signal_end(queue_obj_id, &cb)?;
         let turn = counts.completions.turn();
         let signalled =
             self.order_signal(device, queue_obj_id, &counts.order, seqno, names, &cb)?;
