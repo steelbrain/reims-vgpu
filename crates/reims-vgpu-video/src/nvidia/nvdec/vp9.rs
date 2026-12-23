@@ -20,12 +20,16 @@
 //! the decoder before is refused as a picture's error, as are the frames after
 //! it that predict from them, until an intra frame fills the slots again: a
 //! stream makes one only by growing past the size its session gave it.
+//!
+//! NVDEC keeps the segment map of the frame last decoded and reads it for the
+//! next whatever its size, where VP9 has a frame of another size start from an
+//! empty one: a hidden frame empties it first (`blank`).
 
 use std::ffi::{c_int, c_short, c_uint, c_ushort};
 use std::sync::Arc;
 
-use crate::codec::vp9::header::FrameHeader;
-use crate::codec::vp9::{Accelerator, Format, FrameParams};
+use crate::codec::vp9::header::{self, FrameHeader, State};
+use crate::codec::vp9::{Accelerator, Format, FrameParams, quant};
 use crate::core::backend::Chroma;
 
 use super::decoder::{
@@ -37,6 +41,8 @@ use super::ffi::{self, Zeroed};
 use super::{ChromaFormat, NvdecCodec};
 use crate::nvidia::cuda::Gpu;
 use crate::nvidia::error::Error;
+
+mod blank;
 
 /// VP9's reference slots.
 const SLOTS: usize = 8;
@@ -52,6 +58,9 @@ pub(crate) struct NvdecVp9 {
     decoder: Option<(Decoder, DecoderSpec)>,
     /// The size of the frames of the format last configured, each new picture's.
     size: (u32, u32),
+    /// The size of the frame last decoded, whose segment map the decoder
+    /// keeps: `None` where it has decoded none, or failed the last.
+    mapped: Option<(u32, u32)>,
     /// The frames sent: each in place, its own bytes of the sample.
     pub(crate) in_place: InPlace,
 }
@@ -62,12 +71,30 @@ impl NvdecVp9 {
             gpu,
             decoder: None,
             size: (0, 0),
+            mapped: None,
             in_place: InPlace::default(),
         }
     }
 
     fn decoder(&self) -> Result<&Decoder, Error> {
         active(self.decoder.as_ref().map(|(decoder, _)| decoder))
+    }
+
+    /// Has the decoder keep an empty segment map of the size of the frame of
+    /// `h`: decodes a [`blank::blank_frame`] into `picture`, the frame's own
+    /// surface, which the frame itself is then decoded over.
+    fn empty_the_map(&self, h: &FrameHeader, picture: &Picture) -> Result<(), Error> {
+        let frame = blank::blank_frame(h);
+        let (header, _) = header::parse(&frame, &State::default(), &[None; SLOTS])?;
+        let params = FrameParams {
+            header: &header,
+            segments: &quant::segment_params(&header),
+            references: [const { None }; SLOTS],
+            frame: &frame,
+        };
+        let decoder = self.decoder()?;
+        let mut pic = picture_parameters(decoder, picture, &params)?;
+        decoder.decode(&mut pic, &frame, Slices::Starts(&[0]))
     }
 }
 
@@ -127,7 +154,7 @@ impl Accelerator for NvdecVp9 {
             )));
         }
         if let Some(next) = next_spec(self.decoder.as_ref().map(|(_, made)| made), &spec(format)) {
-            self.decoder = None;
+            (self.decoder, self.mapped) = (None, None);
             self.decoder = Some((Decoder::new(Arc::clone(&self.gpu), &next)?, next));
         }
         self.size = (format.width, format.height);
@@ -149,11 +176,17 @@ impl Accelerator for NvdecVp9 {
         picture: &Picture,
         params: &FrameParams<'_, Picture>,
     ) -> Result<(), Error> {
+        if blank::reads_an_empty_map(params.header, self.mapped.take()) {
+            self.empty_the_map(params.header, picture)?;
+        }
         let decoder = self.decoder()?;
         let mut pic = picture_parameters(decoder, picture, params)?;
         // One slice, the frame whole, at its start.
         let decoded = decoder.decode(&mut pic, params.frame, Slices::Starts(&[0]));
         self.in_place.in_place += 1;
+        if decoded.is_ok() {
+            self.mapped = Some((params.header.width, params.header.height));
+        }
         decoded
     }
 }
@@ -304,7 +337,6 @@ fn vp9_parameters(h: &FrameHeader, references: [u8; 3]) -> CUVIDVP9PICPARAMS {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codec::vp9::header::{self, State};
     use crate::codec::vp9::tests::{FrameSpec, SegmentationSpec};
 
     /// The value of the field `bits` in `word`.

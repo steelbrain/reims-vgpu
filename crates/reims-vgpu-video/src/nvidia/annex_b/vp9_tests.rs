@@ -206,7 +206,8 @@ fn a_stream_whose_inter_frames_change_size_decodes_to_libvpx_frames() {
 
 /// Each picture of the stream of spatial layers is libvpx's: its largest layer,
 /// which predicts from the smaller ones before it, in the one decoder made for
-/// it at the first and smallest frame. All three frames of each sample are sent
+/// it at the first and smallest frame, and whose segment maps each start from an
+/// empty one, never from another layer's. All three frames of each sample are sent
 /// in place.
 #[test]
 #[ignore = "needs an NVIDIA GPU that decodes VP9 profile 0: run on the NVIDIA host"]

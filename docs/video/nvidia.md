@@ -300,9 +300,15 @@ the model.
   NV12 and profile 2 at 10 and 12 bits into P016, the samples at the top of their words, on one
   decoder of the stream's format as large as the size its session gives it, or its largest frame
   so far where that is larger, each frame decoded and
-  mapped at its own size (`cudaVideoCodec_VP9`, 10); the caps' entry lists each
-  profile where NVDEC answers VP9 at 8 or 10 bits, and a 12-bit stream's session is taken where
-  NVDEC's caps of VP9 at 12 bits list it at its size (reims-vgpu's `declines_vp9`).
+  mapped at its own size (`cudaVideoCodec_VP9`, 10). NVDEC reads the segment map of the frame it
+  decoded last whatever its size, where VP9 takes another size's as empty: before a frame of
+  another size that reads the map, a layer of a video call's stream, the arm decodes a hidden
+  intra-only frame of that size, whose map is empty (`src/nvidia/nvdec/vp9/blank.rs`): without
+  it 6 of the 60 layers of a stream of 20 samples were libvpx's, and with it all 60, on an
+  RTX 2080 and an RTX 3090 (potluck jobs m3-max-113046 and m3-max-113064, 2026-12-23). The
+  caps' entry lists each profile where NVDEC answers VP9 at 8 or 10 bits, and a 12-bit stream's
+  session is taken where NVDEC's caps of VP9 at 12 bits list it at its size (reims-vgpu's
+  `declines_vp9`).
 - **HEVC.** The references by surface index with their order counts and
   long-term flags; `RefPicSetStCurrBefore`, `StCurrAfter` and `LtCurr` as
   indices into them, in the order 8.3.2 derives them, which the codec
@@ -540,6 +546,8 @@ its place at the next frame, which is an IDR picture
     `a_stream_whose_inter_frames_change_size_decodes_to_libvpx_frames`, its
     stream whose inter frames change its size, every frame at its own size
     (an RTX 3090, potluck job m3-max-79818, 2026-12-02);
+    `a_stream_of_spatial_layers_decodes_to_libvpx_frames`, its stream of
+    three spatial layers, each sample's largest;
   - `what_each_lock_returns` and
     `a_lock_past_its_deadline_stalls_the_session_until_nvenc_is_done`
     (`src/nvidia/nvenc/encoder.rs`): NVENC's locks ([bugs.md](bugs.md), U19);
