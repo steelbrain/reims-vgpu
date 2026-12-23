@@ -971,7 +971,10 @@ fn a_join_is_told_as_the_network_lets_the_host_in() {
     assert_eq!(played.named().0, ["Update2"]);
     played.state(120, 5);
     assert_eq!(played.reports(), ["down"]);
-    assert!(played.calls().is_empty(), "NetworkManager goes on by itself");
+    assert!(
+        played.calls().is_empty(),
+        "NetworkManager goes on by itself"
+    );
 }
 
 /// macOS joins a network again at once where the link ends, and later each time a join fails.

@@ -666,8 +666,8 @@ impl Follower {
             return Standing::Down;
         };
         let state = self.device("State");
-        let up = state == CONNECTED
-            || self.is_early(active) && (ADDRESSING..CONNECTED).contains(&state);
+        let up =
+            state == CONNECTED || self.is_early(active) && (ADDRESSING..CONNECTED).contains(&state);
         if !up || self.elsewhere() {
             return Standing::Down;
         }
@@ -682,7 +682,9 @@ impl Follower {
     }
 
     fn is_early(&self, active: &str) -> bool {
-        self.early.as_ref().is_some_and(|(early, _)| early == active)
+        self.early
+            .as_ref()
+            .is_some_and(|(early, _)| early == active)
     }
 
     /// Takes the join's connection as one from its Wi-Fi link on: macOS gives a join up after
