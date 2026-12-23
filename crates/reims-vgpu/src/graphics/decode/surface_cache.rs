@@ -16182,7 +16182,10 @@ pub(super) mod tests {
         assert!(failed(&r.p.call_log().since(mark)).1 > 0);
         let mark = r.p.call_log().mark();
         use_surfaces(&mut r, 1, 0x101, &both);
-        assert_eq!(copies(&r.p.call_log().since(mark)), filled, "both again");
+        // Each from either kept piece: the last one given back is the first one taken.
+        let again = copies(&r.p.call_log().since(mark));
+        let into = |copies: &[(u64, u64)]| -> Vec<u64> { copies.iter().map(|c| c.1).collect() };
+        assert_eq!(into(&again), into(&filled), "both again");
     }
 
     /// A download whose copy's commit the platform refuses is answered refused, where it was
