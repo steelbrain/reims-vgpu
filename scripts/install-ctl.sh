@@ -24,11 +24,11 @@
 #      three tries; on a Mac, Homebrew's, and Xcode's command line tools are
 #      needed), and rustup through rustup.rs, beside any other cargo, whose
 #      installer asks its own questions;
-#   2. fetches vendor/qemu, QEMU's source, where it is empty or with --update,
-#      without QEMU's own submodules (its build fetches what it needs), and says
-#      where vendor/qemu has another commit checked out than the one this
-#      checkout names, as a git pull by hand leaves it, which QEMU then builds
-#      from; cargo fetches metal2vulkan itself, at the commit the library's
+#   2. fetches vendor/qemu, QEMU's source, where it is empty or a fetch of it
+#      was interrupted, or with --update, without QEMU's own submodules (its
+#      build fetches what it needs), and says where vendor/qemu has another
+#      commit checked out than the one this checkout names, as a git pull by
+#      hand leaves it, which QEMU then builds from; cargo fetches metal2vulkan itself, at the commit the library's
 #      Cargo.toml names;
 #   3. builds the library (cargo xtask dist) on Vulkan and QEMU on it, in
 #      ~/.cache/reims-ctl, and installs QEMU, with the library's stage helper
@@ -79,9 +79,8 @@
 # it skipped them: on Linux, the kernel's version, KVM, /dev/udmabuf and its
 # group, vm.max_map_count, MGLRU's min_ttl_ms, the udev rule for USB
 # passthrough and the kvm group; on Windows, the Windows Hypervisor Platform. A
-# Mac has none to skip: its one
-# check for VMs, of its macOS release, decides whether mesa, a dependency, is
-# installed. It never skips what the build needs or refuses: the host's OS and
+# Mac has none to skip: its one check for VMs, of its macOS release, decides
+# whether mesa, a dependency, is installed. It never skips what the build needs or refuses: the host's OS and
 # architecture, the CLANG64 shell, a path with a space, the dependencies and
 # their installs, rustup, vendor/qemu, and --skip-qemu's need of an installed
 # QEMU. reims-ctl doctor checks the host whenever you run it.
@@ -777,11 +776,21 @@ fi
 
 # ------------------------------------------------------------------ sources
 
+# qemu_half_fetched: whether git was stopped, as by Ctrl-C, while it wrote
+# vendor/qemu's files: it writes their index last, so there is none yet.
+qemu_half_fetched() {
+  local qemu="$ROOT/vendor/qemu"
+  [[ -e "$qemu/.git" && ! -f "$(git -C "$qemu" rev-parse --absolute-git-dir)/index" ]]
+}
+
 # vendor/qemu at the commit this checkout names: shallow, else whole (a server
-# that refuses a shallow fetch of a commit by its hash).
+# that refuses a shallow fetch of a commit by its hash). Half fetched, git
+# writes over the files that are there, which it refuses without --force.
 fetch_qemu() {
-  git -C "$ROOT" submodule update --init --depth 1 vendor/qemu ||
-    git -C "$ROOT" submodule update --init vendor/qemu ||
+  local force=""
+  if qemu_half_fetched; then force=--force; fi
+  git -C "$ROOT" submodule update --init $force --depth 1 vendor/qemu ||
+    git -C "$ROOT" submodule update --init $force vendor/qemu ||
     die "could not fetch vendor/qemu's commit $(git -C "$ROOT" ls-tree HEAD vendor/qemu | awk '{print $3}') from $(git -C "$ROOT" config -f .gitmodules --get submodule.vendor/qemu.url): check that you can read that repository; a commit it does not have was not pushed to it"
 }
 
@@ -803,9 +812,9 @@ if [[ $SKIP_QEMU == 0 ]]; then
   # worktree (docs/lessons.md).
   gitdir="$(git -C "$ROOT" rev-parse --absolute-git-dir)"
   commondir="$(cd "$ROOT" && cd "$(git rev-parse --git-common-dir)" && pwd)"
-  if [[ ! -f "$ROOT/vendor/qemu/configure" ]]; then
+  if [[ ! -f "$ROOT/vendor/qemu/configure" ]] || qemu_half_fetched; then
     if [[ "$gitdir" != "$commondir" ]]; then
-      die "this is a git worktree, and vendor/qemu is empty: run $SELF in the main checkout, or clone vendor/qemu into this worktree yourself"
+      die "this is a git worktree, and vendor/qemu is empty or half fetched: run $SELF in the main checkout, or clone vendor/qemu into this worktree yourself"
     fi
     say "Fetching QEMU's source (vendor/qemu, without its own submodules)"
     fetch_qemu

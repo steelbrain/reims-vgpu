@@ -1460,6 +1460,64 @@ mod tests {
         );
     }
 
+    /// A fetch of vendor/qemu stopped while git wrote its files, as by Ctrl-C, leaves some of them
+    /// and no index: the installer sees that, though `configure` is there, and its next fetch
+    /// writes every file, where git without --force refuses to write over the ones that are.
+    #[test]
+    fn the_installer_finishes_an_interrupted_fetch_of_vendor_qemu() {
+        let dir = std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
+        let text =
+            std::fs::read_to_string(Path::new(&dir).join("../../scripts/install-ctl.sh")).unwrap();
+        assert!(text.contains("vendor/qemu/configure\" ]] || qemu_half_fetched; then"));
+        let functions = ["qemu_half_fetched", "fetch_qemu"].map(|n| script_function(&text, n));
+        let d = std::env::temp_dir().join(format!("reims-ctl-half-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (qemu, repo) = (d.join("qemu"), d.join("repo"));
+        for r in [&qemu, &repo] {
+            std::fs::create_dir_all(r).unwrap();
+            scratch_git(r, &["init", "-q"]);
+        }
+        scratch_commit(&qemu, "configure", "one");
+        let named = scratch_commit(&qemu, "meson.build", "two");
+        let later = scratch_commit(&qemu, "configure", "three");
+        let q = qemu.to_str().unwrap();
+        scratch_git(&repo, &["submodule", "add", "-q", q, "vendor/qemu"]);
+        let source = repo.join("vendor/qemu");
+        scratch_git(&source, &["checkout", "-q", &named]);
+        scratch_git(&repo, &["add", "vendor/qemu"]);
+        scratch_git(&repo, &["commit", "-q", "-m", "qemu"]);
+        let bash = |script: &str| {
+            let mut bash = bash();
+            for v in crate::update::GIT_REPOSITORY_ENV {
+                bash.env_remove(v);
+            }
+            let [half, fetch] = &functions;
+            bash.arg("-c")
+                .arg(format!(
+                    "set -euo pipefail\ndie() {{ echo \"$*\" >&2; exit 1; }}\n{half}{fetch}{script}"
+                ))
+                .env("ROOT", &repo)
+                .env("GIT_ALLOW_PROTOCOL", "file")
+                .output()
+                .unwrap()
+        };
+        let half = || bash("qemu_half_fetched").status.success();
+        let whole = half();
+        // As git is stopped in a first fetch: on the remote's own commit, with no index yet.
+        scratch_git(&source, &["checkout", "-q", &later]);
+        std::fs::remove_file(repo.join(".git/modules/vendor/qemu/index")).unwrap();
+        std::fs::remove_file(source.join("meson.build")).unwrap();
+        let stopped = half();
+        let fetched = bash("fetch_qemu");
+        let after = half();
+        let files = ["configure", "meson.build"].map(|f| std::fs::read_to_string(source.join(f)));
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!((whole, stopped, after), (false, true, false));
+        assert!(fetched.status.success(), "{fetched:?}");
+        assert_eq!(files.map(|f| f.unwrap().trim().to_string()), ["one", "two"]);
+    }
+
     /// The PowerShell install.ps1 runs in: on Windows, Windows PowerShell, by its path, which a
     /// new PowerShell window runs `irm ... | iex` in; elsewhere PowerShell 7, pwsh, from PATH,
     /// for the tests ignored there. git in it works on the repository each test names alone.
