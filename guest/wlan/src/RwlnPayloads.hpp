@@ -137,7 +137,11 @@ inline const char *rwlnNetworkFault(const RwlNetwork &network, uint32_t behind)
 		return "name";
 	if (network.elements_length > RWL_ELEMENTS_MAX || network.elements_length > behind)
 		return "elements";
-	if (network.bssid[0] & 1)
+	// macOS takes an answer about the network joined that has no address for none, and ends the link.
+	uint8_t address = 0;
+	for (const uint8_t byte : network.bssid)
+		address |= byte;
+	if ((network.bssid[0] & 1) || address == 0)
 		return "address";
 	if (network.channel == 0)
 		return "channel";

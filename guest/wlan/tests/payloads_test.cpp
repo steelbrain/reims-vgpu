@@ -65,6 +65,8 @@ void networks()
 	n = network(RWL_BAND_2, 1, 1, 20);
 	n.bssid[0] = 1;
 	check(says(rwlnNetworkFault(n, 0), "address"), "a group's address");
+	n.bssid[0] = n.bssid[5] = 0;
+	check(says(rwlnNetworkFault(n, 0), "address"), "no address");
 	n = network(RWL_BAND_2, 0, 0, 20);
 	check(says(rwlnNetworkFault(n, 0), "channel"), "no channel");
 
