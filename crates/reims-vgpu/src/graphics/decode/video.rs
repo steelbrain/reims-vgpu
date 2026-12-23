@@ -691,9 +691,7 @@ pub(crate) struct PlanePlace {
 
 /// Whether `luma` and `chroma` show the two planes of one buffer's surface whole.
 fn both_planes(luma: &PlanePlace, chroma: &PlanePlace) -> bool {
-    luma.whole == Some(0)
-        && chroma.whole == Some(1)
-        && luma.buffer_obj_id == chroma.buffer_obj_id
+    luma.whole == Some(0) && chroma.whole == Some(1) && luma.buffer_obj_id == chroma.buffer_obj_id
 }
 
 /// The plane `plane` of a surface whose facts are `facts` that a texture `width` by `height`

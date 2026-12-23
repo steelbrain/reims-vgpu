@@ -66,14 +66,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         answered(message, |ok| {
             let r#type = read::<RgfxMsgHeader>(message).map_or(0, |header| header.r#type);
             let (obj_id, pipeline_obj_id, table_length) = match r#type {
-                RGFX_CMD_FUNCTION_HANDLE_CREATE => {
-                    read::<RgfxFunctionHandleCreate>(message)
-                        .map(|m| (m.obj_id, m.pipeline_obj_id, None))
-                }
-                RGFX_CMD_FUNCTION_TABLE_CREATE => {
-                    read::<RgfxFunctionTableCreate>(message)
-                        .map(|m| (m.obj_id, m.pipeline_obj_id, Some(m.function_count)))
-                }
+                RGFX_CMD_FUNCTION_HANDLE_CREATE => read::<RgfxFunctionHandleCreate>(message)
+                    .map(|m| (m.obj_id, m.pipeline_obj_id, None)),
+                RGFX_CMD_FUNCTION_TABLE_CREATE => read::<RgfxFunctionTableCreate>(message)
+                    .map(|m| (m.obj_id, m.pipeline_obj_id, Some(m.function_count))),
                 _ => None,
             }
             .ok_or(RGFX_STATUS_INVALID_ARGUMENT)?;
@@ -87,9 +83,10 @@ impl<P: Platform> GraphicsDecoder<P> {
             };
             if let Some(function_count) = table_length {
                 let length = pipeline.visible_function_table_length(function_count);
-                let (own_block, table) = self.in_a_block(obj_id, MemoryClass::Shared, length, || {
-                    pipeline.new_visible_function_table(function_count)
-                });
+                let (own_block, table) =
+                    self.in_a_block(obj_id, MemoryClass::Shared, length, || {
+                        pipeline.new_visible_function_table(function_count)
+                    });
                 let table = table?.ok_or(RGFX_STATUS_REFUSED)?;
                 let made = RgfxFunctionPointerState {
                     gpu_resource_id: table.gpu_resource_id(),

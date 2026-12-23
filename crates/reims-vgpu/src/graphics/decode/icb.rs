@@ -1902,7 +1902,7 @@ mod tests {
     }
 
     /// What a command's `map` holds at `index`: 0 for nothing.
-    fn bound(map: &BTreeMap<u64, u64>, index: u64) -> u64 {
+    fn held_at(map: &BTreeMap<u64, u64>, index: u64) -> u64 {
         map.get(&index).copied().unwrap_or(0)
     }
 
@@ -2922,8 +2922,8 @@ mod tests {
         for i in 0..3 {
             let c = icb.render_command(i).unwrap().unwrap().recorded();
             assert_eq!(c.draw.unwrap().vertex_count, 3, "command {i}");
-            assert_ne!(bound(&c.vertex_buffers, 0), 0, "command {i}");
-            let fragment = bound(&c.fragment_buffers, 0);
+            assert_ne!(held_at(&c.vertex_buffers, 0), 0, "command {i}");
+            let fragment = held_at(&c.fragment_buffers, 0);
             assert_eq!(fragment == 0, i == 0, "command {i}");
         }
         dec.end_message();
@@ -3025,9 +3025,9 @@ mod tests {
             };
             let c = icb.render_command(index).unwrap().unwrap().recorded();
             let standing = [
-                bound(&c.vertex_buffers, 0) != 0,
-                bound(&c.vertex_buffers, 1) != 0,
-                bound(&c.fragment_buffers, 0) != 0,
+                held_at(&c.vertex_buffers, 0) != 0,
+                held_at(&c.vertex_buffers, 1) != 0,
+                held_at(&c.fragment_buffers, 0) != 0,
                 c.draw.is_some_and(|d| d.vertex_count == 3),
             ];
             assert_eq!(standing, stand, "command {index}");
@@ -3102,9 +3102,9 @@ mod tests {
                     .recorded();
                 let standing = [
                     c.pipeline != 0,
-                    bound(&c.vertex_buffers, 0) != 0,
-                    bound(&c.vertex_buffers, 1) != 0,
-                    bound(&c.fragment_buffers, 0) != 0,
+                    held_at(&c.vertex_buffers, 0) != 0,
+                    held_at(&c.vertex_buffers, 1) != 0,
+                    held_at(&c.fragment_buffers, 0) != 0,
                     c.draw.is_some_and(|d| d.vertex_count == 3),
                     c.barrier,
                 ];
@@ -3178,9 +3178,9 @@ mod tests {
                     .recorded();
                 let standing = [
                     c.pipeline != 0,
-                    bound(&c.kernel_buffers, 0) != 0,
-                    bound(&c.kernel_buffers, 1) != 0,
-                    bound(&c.threadgroup_memory, 0) == 512,
+                    held_at(&c.kernel_buffers, 0) != 0,
+                    held_at(&c.kernel_buffers, 1) != 0,
+                    held_at(&c.threadgroup_memory, 0) == 512,
                     c.stage_in_region.size.depth == 6,
                     c.imageblock[0] == 16,
                     c.dispatch.is_some(),

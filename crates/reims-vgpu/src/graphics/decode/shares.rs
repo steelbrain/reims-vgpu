@@ -12,7 +12,7 @@
 //! event, by a command buffer's signal (where the host posts it to that holder,
 //! [`cmdbuf`](super::cmdbuf)'s `Signals`) or by its CPU (`SHARED_EVENT_SET_VALUE`, as the host
 //! carries it out), is posted to every other holder, for its own id, on the completion ring of
-//! the queue it named as it took the name ([`Holder::listen`]). Each post is tried at once,
+//! the queue it named as it took the name ([`Listener::listen`]). Each post is tried at once,
 //! waiting for nothing: where the ring has no room, or another thread posts there, it is kept,
 //! its value only rising, and posted again by a thread of its own ([`Posts`]), so a process that
 //! stops taking its rings holds up no other process's posts, nor the thread that signalled. A

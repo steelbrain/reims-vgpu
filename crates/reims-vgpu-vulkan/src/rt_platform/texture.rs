@@ -1844,6 +1844,7 @@ fn counted_copy(bytes: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::platform::Platform as _;
 
     /// A refused texture's detail names its descriptor's pixel format, size, levels, array
     /// length, sample count, texture type and usage, as Metal numbers them, and the storage mode
