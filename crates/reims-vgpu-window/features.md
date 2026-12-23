@@ -1064,11 +1064,12 @@ runtime's own device. The switches above apply, and `resolution=` too.
   images where the compositor offers it, else FIFO; the render thread alone
   waits for an image, and a window the compositor stops showing slows only
   its own drawing. With FIFO, where the GPU's driver tells when a present
-  shows, each frame is drawn once the one before it is on the screen, so one
-  at most waits behind it, or two where the window system shows a frame late
-  that way. `manual`,
+  shows, two frames at most wait behind the one on the screen, and one once
+  the screen has shown 16 s of frames in step; a frame shown late has two
+  wait again. `manual`,
   `test: reims-vgpu-vulkan::swapchain::a_fifo_window_draws_its_next_frame_as_the_last_one_shows`,
-  `test: reims-vgpu-vulkan::swapchain::a_fifo_window_keeps_two_frames_waiting_where_one_shows_late`
+  `test: reims-vgpu-vulkan::swapchain::a_fifo_window_keeps_two_frames_waiting_where_one_shows_late`,
+  `test: reims-vgpu-vulkan::swapchain::a_fifo_window_keeps_two_frames_waiting_where_some_show_a_little_late`
 - Sharp at any scale, fractional ones included: one drawable pixel per
   screen pixel, the swapchain made again whenever the window's pixels
   change, across screens and scale changes. `manual`
