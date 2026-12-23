@@ -253,25 +253,11 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         Ok(next)
     }
 
-    /// Logged: as scripted ([`PartCut`], [`crate::core::testkit::script::Step::value`]), else
-    /// [`PartCut::Cut`] while the world splits command buffers, and otherwise
-    /// [`PartCut::Whole`] as for a command buffer committed, where `part` makes none; committed
-    /// as at `commit` where it answers [`PartCut::Cut`].
-    fn commit_part(&self, on: OnFault) -> RaiseResult<PartCut> {
-        let splits = self.world().splits();
-        let cut = self.thr(Policy::On(on), "commitPart", vec![], || match splits {
-            true => PartCut::Cut,
-            false => PartCut::Whole(KeptWhole::Committed),
-        })?;
-        if cut == PartCut::Cut {
-            super::super::objects::commit_obj(self.obj());
-        }
-        Ok(cut)
-    }
-
-    /// Logged, with `later`'s id; `later` let go of.
-    fn fold(&self, later: <FakePlatform as Platform>::CommandBuffer) {
-        fatal(self.act(Policy::Fatal, "fold", vec![Arg::obj(&later)]));
+    /// Logged, and committed as at `commit`; raises as scripted.
+    fn commit_part(&self, on: OnFault) -> RaiseResult<()> {
+        self.act(Policy::On(on), "commitPart", vec![])?;
+        super::super::objects::commit_obj(self.obj());
+        Ok(())
     }
 
     /// Logged under [`FAIL_OUT_OF_MEMORY`], as no selector of Metal's names it; the test completes

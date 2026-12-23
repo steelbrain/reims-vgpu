@@ -8,8 +8,8 @@
 //! against a refresh of 8.33 ms. So at an encoder's end, once the part walked so far took
 //! [`SPLIT_AFTER`], the walk hands the platform that part (`CommandBuffer::split`), which commits
 //! it on the buffer's queue and answers a command buffer of the queue that goes on from it, and
-//! the walk goes on in that one. The platform keeps a buffer whole where a part would answer
-//! otherwise than the whole (its docs list where).
+//! the walk goes on in that one. The platform keeps a buffer whole where it cannot make the
+//! next part.
 //!
 //! **Where a part is cut.** At an encoder's end that another encoder follows, by a cut as by a
 //! deal ("Two threads at once"). Between encoders a stream holds only framing ops, which put no
@@ -251,11 +251,7 @@
 //! buffer's completion. A walk
 //! that faults or stops in a chunk answers as the first such chunk in their order does, as a
 //! whole walk that faults there after its parts: the parts committed before it ran, and nothing
-//! at or after it is committed. Where a part fails from one of its encoders on (a draw of
-//! primitive type 9, a store into read-only memory), the platform keeps it whole and every later
-//! chunk's command buffer is folded into it in their order (`CommandBuffer::fold`): every
-//! encoder after the failing one runs nothing, in it as in a whole buffer, and its commit answers
-//! as one buffer's. Chunks no helper has started by the end of the lane's first are taken back
+//! at or after it is committed. Chunks no helper has started by the end of the lane's first are taken back
 //! and walked by the lane's thread into the buffer's current part, as a walk goes on, so a walk
 //! never waits for a helper to come free. Each op is walked once, on one thread or the other:
 //! what a walk does once a buffer (its names found, its uses of laid-out device caches told at

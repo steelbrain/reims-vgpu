@@ -146,63 +146,6 @@ pub struct CompletedInfo {
     pub gpu_times_ns: Option<(u64, u64)>,
 }
 
-/// What [`CommandBuffer::commit_part`] made of a command buffer at the end of a range.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PartCut {
-    /// Committed as a part: the rest goes on in the command buffer [`CommandBuffer::part`] made.
-    Cut,
-    /// Not committed: it fails from one of its encoders on, every one after it running nothing.
-    Fails,
-    /// Not committed: it may not be cut, for the reason given, and runs every encoder encoded
-    /// into it.
-    Whole(KeptWhole),
-}
-
-/// Why a command buffer may not be cut into parts, but for how Metal's GPU fails it from an
-/// encoder on ([`PartCut::Fails`]), as the Vulkan platform keeps it whole ([`PartCut::Whole`];
-/// `rt_platform/command.rs`'s `kept_whole_by`): each set by the commands named, so a
-/// caller that walks a buffer's chunks on two threads at once takes none whose commands set one
-/// (`reims-vgpu`'s `decode/cmdbuf.rs`, `deal`, whose tests pin the two lists together).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeptWhole {
-    /// An encoder is open.
-    OpenEncoder,
-    /// An indirect command buffer's execution, whose commands its commit reads
-    /// (`executeCommandsInBuffer:…`, render or compute).
-    Execution,
-    /// Its progress is kept to its completion: a pass of a rasterization rate map, and an
-    /// indirect command buffer's execution, reset or copy, or residency (`useResource:`), in a
-    /// render, compute or blit encoder.
-    Progress,
-    /// A block of command predication is open, or a unit's record emptied it (compute
-    /// encoders).
-    Predication,
-    /// It was committed.
-    Committed,
-}
-
-impl KeptWhole {
-    /// Every reason, in the order the Vulkan platform asks them.
-    pub const ALL: [KeptWhole; 5] = [
-        KeptWhole::OpenEncoder,
-        KeptWhole::Execution,
-        KeptWhole::Progress,
-        KeptWhole::Predication,
-        KeptWhole::Committed,
-    ];
-
-    /// Its name in the log.
-    pub fn code(self) -> &'static str {
-        match self {
-            KeptWhole::OpenEncoder => "open-encoder",
-            KeptWhole::Execution => "execution",
-            KeptWhole::Progress => "progress",
-            KeptWhole::Predication => "predication",
-            KeptWhole::Committed => "committed",
-        }
-    }
-}
-
 /// The domain of the error a command buffer completes with where the platform's read of it, as
 /// its completed handler ran, died in the refusal scope the handler's registration carried
 /// ([`crate::core::raise::refusals::carry`]): the platform failed it there, where outside every scope
@@ -408,8 +351,8 @@ pub trait CommandBuffer<P: Platform>: Handle {
     /// one command buffer's outcome: its handlers go on the last part, every part's failure is
     /// the command buffer's. `None` where the platform keeps the command buffer whole, which it
     /// then is, unchanged: the default, as Metal's commit starts the GPU's work at once; and where
-    /// a part would answer otherwise than the whole, as the platform's docs list. Reached both under a handler and with none: `on`
-    /// says which this call is.
+    /// it cannot make the next part. Reached both under a handler and with none: `on` says which
+    /// this call is.
     fn split(&self, on: OnFault) -> RaiseResult<Option<P::CommandBuffer>> {
         let _ = on;
         Ok(None)
@@ -417,24 +360,14 @@ pub trait CommandBuffer<P: Platform>: Handle {
     /// The platform's own, no Metal call: a command buffer of the same queue, made now and not
     /// committed, for the caller to encode a later range of this one's work into, on this thread
     /// or another while this one's is encoded, and to commit after this one is committed as a
-    /// part ([`Self::commit_part`]), as a part itself or as the last. `None` where this one may not be cut
-    /// now ([`Self::split`]'s refusals). Its make waits as `split`'s does; the caller leaves
-    /// room.
+    /// part ([`Self::commit_part`]), as a part itself or as the last. `None` where [`Self::split`]
+    /// answers it. Its make waits as `split`'s does; the caller leaves room.
     fn part(&self, on: OnFault) -> RaiseResult<Option<P::CommandBuffer>>;
     /// The platform's own, no Metal call, at the end of the range encoded into this one before
-    /// the one [`Self::part`] made, no encoder open: commits this one as a part, as
-    /// [`Self::split`] does, where it may be cut ([`PartCut::Cut`]); else commits nothing, and
-    /// answers [`PartCut::Fails`] where it fails from one of its encoders on, every encoder
-    /// after it running nothing, as Metal's GPU fails a command buffer for what its encoders did
-    /// (the caller then folds the later one into it, [`Self::fold`], and commits it as the
-    /// whole), and [`PartCut::Whole`] with its reason otherwise ([`KeptWhole`]).
-    fn commit_part(&self, on: OnFault) -> RaiseResult<PartCut>;
-    /// The platform's own, no Metal call: this command buffer, which fails from one of its
-    /// encoders on ([`PartCut::Fails`]), takes in what `later`, a command buffer [`Self::part`]
-    /// made for a later range and encoded, noted of how Metal's GPU fails it, as though its
-    /// encoders had been this one's, after this one's own; `later` is let go of uncommitted. Its
-    /// encoders run nothing in either: they follow the one this fails from.
-    fn fold(&self, later: P::CommandBuffer);
+    /// the one [`Self::part`] made: commits this one as a part, as [`Self::split`] does. An
+    /// encoder open, or a commit before this one, is a fault of the caller's and raises: the
+    /// later ranges are in other command buffers, so this one cannot go on as the whole.
+    fn commit_part(&self, on: OnFault) -> RaiseResult<()>;
     /// The platform's own, no Metal call, before the commit: the command buffer ends with
     /// Metal's `MTLCommandBufferErrorOutOfMemory` (8) in `MTLCommandBufferErrorDomain`, its status
     /// an error, whatever its work does, unless it ends with an error of its own: a command of it

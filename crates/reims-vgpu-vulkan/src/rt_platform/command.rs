@@ -131,16 +131,13 @@
 //!   buffer committed ahead of it.
 //! - **Parts.** A part is an ordinary rt command buffer of the same queue, committed on it: `split`
 //!   commits the work so far and answers the next part, `part` makes one uncommitted, and
-//!   `commit_part` commits the command buffer as a part. rt's submit thread groups the queue's
-//!   submissions itself.
-//!   A command buffer is kept whole ([`KeptWhole`], in its order) while an encoder is open, and
-//!   once committed. rt's indirect command buffers are read by the GPU as an execution runs,
-//!   whichever part holds it (`super::icb`), and rt builds no rate map, residency or command
-//!   predication, so no other reason holds; and it notes no way Metal's GPU fails a command
-//!   buffer from an encoder on, so `commit_part` never answers [`PartCut::Fails`] and
-//!   `fold`, the Vulkan platform's with nothing noted, lets the later part go. The guest buffer's
-//!   status, error, GPU times and handlers are core's, from its parts. Each part's entry in its
-//!   device's command buffers in flight says which part it is, by its number among the parts
+//!   `commit_part` commits the command buffer as a part, raising where it may not be cut. rt's
+//!   submit thread groups the queue's submissions itself. A command buffer may be cut but while an
+//!   encoder is open, and once committed. rt's indirect command buffers are read by the GPU as an
+//!   execution runs, whichever part holds it (`super::icb`), and rt builds no rate map, residency
+//!   or command predication, so nothing else keeps one whole. The guest buffer's status, error,
+//!   GPU times and handlers are core's, from its parts. Each part's entry in its device's command
+//!   buffers in flight says which part it is, by its number among the parts
 //!   committed, and how many there are, or have been so far while the last is to come
 //!   (`super::fault::CbParts`): a `split` or `commit_part` commits a part that is not the last.
 //! - **Its tag**: each commit gives rt's command buffer the guest's command buffer's object id
@@ -179,7 +176,7 @@ use metal2vulkan_runtime as rt;
 
 use crate::core::collections::hasher::KeyBuild;
 use crate::core::platform::command::{
-    CommandBuffer, CompletedHandler, CompletedInfo, EscapedCopies, KeptWhole, PartCut,
+    CommandBuffer, CompletedHandler, CompletedInfo, EscapedCopies,
     ScheduledHandler, WorkNames, run_completed,
 };
 use crate::core::platform::event::EventRef;
@@ -607,7 +604,7 @@ pub struct RtCommandBuffer {
     queue: rt::CommandQueue,
     /// The device, which `device` answers.
     device: RtObj<RtDevice>,
-    /// The handlers until the commit (the module's docs), and what keeps it whole.
+    /// The handlers until the commit (the module's docs), and whether it was made.
     held: Mutex<Held>,
     /// Its encoders made and not yet ended ([`OpenMark`]).
     open: Arc<AtomicUsize>,
@@ -1042,18 +1039,13 @@ impl RtCommandBuffer {
         }
     }
 
-    /// Why it may not be cut now: the first of [`KeptWhole::ALL`] that holds (the module's docs).
-    fn kept_whole_by(&self) -> Option<KeptWhole> {
-        let committed = self.held.lock().committed;
-        let open = self.open.load(Ordering::SeqCst) != 0;
-        let holds = |reason: KeptWhole| match reason {
-            KeptWhole::OpenEncoder => open,
-            KeptWhole::Committed => committed,
-            // The GPU reads rt's indirect command buffers as an execution runs, and rt builds no
-            // rate map, residency or command predication.
-            KeptWhole::Execution | KeptWhole::Progress | KeptWhole::Predication => false,
-        };
-        KeptWhole::ALL.into_iter().find(|&reason| holds(reason))
+    /// Why it may not be cut into parts now, as rt refuses a commit: an encoder is open, or it
+    /// was committed.
+    fn uncuttable(&self) -> Option<rt::Refusal> {
+        if self.open.load(Ordering::SeqCst) != 0 {
+            return Some(rt::Refusal::EncoderOpen);
+        }
+        (self.held.lock().committed).then_some(rt::Refusal::Committed)
     }
 
     /// The next part, made on its queue: waits, as `commandBuffer` does, while the queue's most
@@ -1208,8 +1200,8 @@ impl Kept {
 }
 
 /// One encoder of a command buffer, open from its make until it ends or goes, rt ending an
-/// encoder let go of open: the command buffer counts its open encoders, which keep it whole
-/// ([`KeptWhole::OpenEncoder`]).
+/// encoder let go of open: the command buffer counts its open encoders, and is not cut into
+/// parts while one is (`RtCommandBuffer`'s `uncuttable`).
 pub struct OpenMark {
     /// The command buffer's count of open encoders.
     open: Arc<AtomicUsize>,
@@ -1902,7 +1894,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         let recorded_call = crate::recorder::rec_call!("m2v.split", self);
         let recorded_answer = crate::recorder::run(
             || -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
-                if self.kept_whole_by().is_some() {
+                if self.uncuttable().is_some() {
                     return Ok(None);
                 }
                 let Some(next) = self.next_part() else {
@@ -1924,7 +1916,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         let recorded_answer = crate::recorder::run(
             || -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
                 let _ = on;
-                if self.kept_whole_by().is_some() {
+                if self.uncuttable().is_some() {
                     return Ok(None);
                 }
                 Ok(self.next_part())
@@ -1934,37 +1926,24 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         recorded_answer
     }
 
-    /// Committed as a part where it may be cut ([`PartCut::Cut`]); else nothing, and why it is
-    /// kept whole. Never [`PartCut::Fails`] (the module's docs).
-    fn commit_part(&self, on: OnFault) -> RaiseResult<PartCut> {
-        let mut recorded_call = crate::recorder::rec_call!("m2v.commitPart", self);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<PartCut> {
-            if let Some(reason) = self.kept_whole_by() {
-                return Ok(PartCut::Whole(reason));
+    /// Committed as a part; the platform's raise, counted, where it may not be cut (the module's
+    /// docs).
+    fn commit_part(&self, on: OnFault) -> RaiseResult<()> {
+        let sel = "m2v.commitPart";
+        let mut recorded_call = crate::recorder::rec_call!(sel, self);
+        let recorded_answer = crate::recorder::run(|| -> RaiseResult<()> {
+            if let Some(refusal) = self.uncuttable() {
+                return Err(rt_raise(sel, &rt::Error::Refused(refusal)));
             }
             self.cut.store(true, Ordering::Relaxed);
-            self.commit(on)?;
-            Ok(PartCut::Cut)
+            self.commit(on)
         });
-        // Whether it was cut, which a player follows: `"Cut"` alone commits.
-        if let Ok(cut) = &recorded_answer {
-            crate::recorder::answer(&mut recorded_call, "cut", || {
-                crate::recorder::text_value(cut)
-            });
+        // That it was cut, by which a player commits it.
+        if recorded_answer.is_ok() {
+            crate::recorder::part_cut(&mut recorded_call);
         }
         crate::recorder::rec_done!(recorded_call, recorded_answer);
         recorded_answer
-    }
-
-    /// The Vulkan platform's fold with nothing noted: rt notes no way Metal's GPU fails a command
-    /// buffer from an encoder on, so `commit_part` never answers [`PartCut::Fails`] and no caller
-    /// folds. Lets `later` go uncommitted.
-    fn fold(&self, later: <RtPlatform as Platform>::CommandBuffer) {
-        let recorded_call = crate::recorder::rec_call!("m2v.fold", self, later);
-        crate::recorder::run(|| {
-            drop(later);
-        });
-        crate::recorder::rec_done!(recorded_call, ());
     }
 
     /// Keeps `escapes`, its process's escaped copies, which each commit of it or of a part cut
@@ -2972,12 +2951,10 @@ mod tests {
 
     /// Command buffers on the GPU the test holds: handlers in core's order whatever the order
     /// added, each completed handler told the status and GPU times; a handler added after the
-    /// commit, and a second commit, refused and counted; kept whole once committed, and while it
-    /// signals as scheduled; signals and waits on an
-    /// event and a shared event across queues; a signal as scheduled set before the scheduled
-    /// handlers added after it; nil events refused and counted; compute and render encoders
-    /// unbuilt, nil and counted; protection options other than 0 counted; a wait in a scheduled
-    /// handler refused, counted, and returning.
+    /// commit, and a second commit, refused and counted, and no part once committed; signals
+    /// and waits on an event and a shared event across queues; nil events refused and counted; a
+    /// render encoder Metal refuses nil and counted; a wait in a scheduled handler refused,
+    /// counted, and returning.
     #[test]
     fn command_buffers_on_vulkan() {
         let platform = RtPlatform::new();
@@ -3007,7 +2984,6 @@ mod tests {
         assert_eq!(first.add_scheduled_handler(on, note("scheduled")), Ok(()));
         assert_eq!(first.add_completion_seen_handler(on, see("seen")), Ok(()));
         assert_eq!(first.add_submission_handler(on, note("submission")), Ok(()));
-        let whole = |why| -> RaiseResult<PartCut> { Ok(PartCut::Whole(why)) };
         let before = counted(metal);
         assert_eq!(first.commit(on), Ok(()));
         assert_eq!(first.add_completed_handler(on, see("late")), Ok(()));
@@ -3017,7 +2993,7 @@ mod tests {
         assert_eq!(first.wait_until_completed(on), Ok(()));
         assert_eq!(first.status(), CommandBufferStatus::COMPLETED);
         assert_eq!(first.error(), None);
-        assert_eq!(first.commit_part(on), whole(KeptWhole::Committed));
+        assert!(first.commit_part(on).is_err());
         let order = ran.lock();
         let names: Vec<&str> = order.iter().map(|(name, _)| *name).collect();
         assert_eq!(names, ["submission", "scheduled", "seen", "completed"]);
@@ -3095,7 +3071,7 @@ mod tests {
         assert_eq!(counted(metal), before);
     }
 
-    /// Parts on the GPU the test holds: kept whole while an encoder is open; cut once it ended,
+    /// Parts on the GPU the test holds: none while an encoder is open; cut once it ended,
     /// each part an rt command buffer of the same queue, run in their order (a fill, a copy of it
     /// in the part made before the fill's commit, and a copy of that in the part `split`
     /// answered); never marked to join the next; an encoder let go of unended no longer open.
@@ -3111,7 +3087,6 @@ mod tests {
         };
         let buffer = device.new_buffer_of_length(on, 48, 0);
         let buffer = buffer.expect("never a raise").expect("a buffer");
-        let whole = |why| -> RaiseResult<PartCut> { Ok(PartCut::Whole(why)) };
         let encode = |made: &RtObj<RtCommandBuffer>, cmd: BlitCmd<'_, RtPlatform>| {
             let encoder = made.blit_encoder(on).expect("never a raise");
             let encoder = encoder.expect("a blit encoder");
@@ -3140,7 +3115,7 @@ mod tests {
         let encoder = encode(&first, fill());
         assert!(matches!(first.part(on), Ok(None)));
         assert!(matches!(first.split(on), Ok(None)));
-        assert_eq!(first.commit_part(on), whole(KeptWhole::OpenEncoder));
+        assert!(first.commit_part(on).is_err());
         assert_eq!(
             encoder.encode(on, BlitCmd::EndEncoding),
             Ok(crate::core::platform::Encoded::RECORDED)
@@ -3151,13 +3126,13 @@ mod tests {
             encoder.encode(on, BlitCmd::EndEncoding),
             Ok(crate::core::platform::Encoded::RECORDED)
         );
-        assert_eq!(first.commit_part(on), Ok(PartCut::Cut));
-        assert_eq!(first.commit_part(on), whole(KeptWhole::Committed));
+        assert_eq!(first.commit_part(on), Ok(()));
+        assert!(first.commit_part(on).is_err());
         let third = second
             .split(on)
             .expect("never a raise")
             .expect("the next part");
-        assert_eq!(second.commit_part(on), whole(KeptWhole::Committed));
+        assert!(second.commit_part(on).is_err());
         let encoder = encode(&third, copy(16, 32));
         assert_eq!(
             encoder.encode(on, BlitCmd::EndEncoding),
@@ -3179,7 +3154,7 @@ mod tests {
         // An encoder let go of unended: rt ends it.
         let let_go = made();
         drop(encode(&let_go, fill()));
-        assert_eq!(let_go.commit_part(on), Ok(PartCut::Cut));
+        assert_eq!(let_go.commit_part(on), Ok(()));
         assert_eq!(let_go.wait_until_completed(on), Ok(()));
         assert_eq!(let_go.status(), completed);
         // A part cut and none after it: one committed, its last to come.

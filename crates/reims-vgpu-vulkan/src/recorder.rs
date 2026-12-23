@@ -1536,6 +1536,14 @@ pub fn answer(active: &mut Option<Active>, key: &'static str, value: impl FnOnce
     }
 }
 
+/// The answer of an `m2v.commitPart` that committed its command buffer, which a player reads.
+const PART_CUT: (&str, &str) = ("cut", "Cut");
+
+/// Answers an `m2v.commitPart` that committed its command buffer ([`PART_CUT`]).
+pub fn part_cut(active: &mut Option<Active>) {
+    answer(active, PART_CUT.0, || Value::Str(PART_CUT.1.to_owned()));
+}
+
 /// `object`'s `gpuResourceID` as `read` answers it, recorded as a call of Metal's getter on it
 /// with its answer `gpuResourceID`: the ID the program saw, which a replay gives again where its
 /// runtime can. A getter that raises answers nothing.
@@ -1657,12 +1665,6 @@ pub fn no_copy_contents_with(
 
 /// The selector of a no-copy buffer over host memory.
 const NO_COPY_BYTES: &str = "newBufferWithBytesNoCopy:length:options:deallocator:";
-
-/// `x` as its `Debug` text reads, read now ([`debug_value`]): an enum value without data is its
-/// name, one with data `{Name: value}`.
-pub fn text_value<T: std::fmt::Debug>(x: &T) -> Value {
-    parse_text(&debug_text(x))
-}
 
 /// Before `didModifyRange:` of a `Managed` buffer, an announce: the range's bytes, as a write of
 /// each chunk whose bytes differ from its comparison point or from those the stream last
@@ -2690,12 +2692,12 @@ impl State {
             _ => None,
         };
         // A split that made the next part committed the command buffer, and so did a part's
-        // commit that cut it ([`before_commit`]).
+        // commit that did not raise ([`before_commit`]).
         let committed = match call.selector.as_str() {
             "commit" => true,
             "m2v.split" => call.result != 0,
             "m2v.commitPart" => (call.answers.iter())
-                .any(|(k, v)| k == "cut" && matches!(v, Value::Str(s) if s == "Cut")),
+                .any(|(k, v)| k == PART_CUT.0 && matches!(v, Value::Str(s) if s == PART_CUT.1)),
             _ => false,
         };
         match call.selector.as_str() {
@@ -4559,39 +4561,18 @@ mod tests {
         (calls, blobs)
     }
 
-    /// `m2v.commitPart` answers whether it cut its command buffer, `cut`, as an enum's value:
-    /// `"Cut"`, `"Fails"` or `{Whole: reason}`, through the stream and back.
+    /// `m2v.commitPart` answers that it cut its command buffer as a player reads it, `cut` with
+    /// `"Cut"`, through the stream and back.
     #[test]
     fn a_commit_part_answers_its_cut() {
-        use crate::core::platform::command::{KeptWhole, PartCut};
-        let cuts = [
-            PartCut::Cut,
-            PartCut::Fails,
-            PartCut::Whole(KeptWhole::Committed),
-        ];
-        let calls = cuts
-            .iter()
-            .map(|cut| {
-                let mut active = Some(begin(enter_recording(), || {
-                    ("m2v.commitPart", 3, Vec::new())
-                }));
-                answer(&mut active, "cut", || text_value(cut));
-                queued(active)
-            })
-            .collect();
-        let (calls, _) = written(calls);
-        let answers: Vec<_> = calls.iter().map(|c| c.answers.clone()).collect();
-        let cut = |v| vec![("cut".to_owned(), v)];
+        let mut active = Some(begin(enter_recording(), || {
+            ("m2v.commitPart", 3, Vec::new())
+        }));
+        part_cut(&mut active);
+        let (calls, _) = written(vec![queued(active)]);
         assert_eq!(
-            answers,
-            [
-                cut(Value::Str("Cut".to_owned())),
-                cut(Value::Str("Fails".to_owned())),
-                cut(Value::Map(vec![(
-                    "Whole".to_owned(),
-                    Value::Str("Committed".to_owned())
-                )])),
-            ]
+            calls[0].answers,
+            [("cut".to_owned(), Value::Str("Cut".to_owned()))]
         );
     }
 

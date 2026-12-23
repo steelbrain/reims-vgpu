@@ -174,8 +174,7 @@ use reims_vgpu_vulkan::core::platform::Encoded;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder};
 use reims_vgpu_vulkan::core::platform::caps::{DeviceCaps, SAMPLE_COUNTS};
 use reims_vgpu_vulkan::core::platform::command::{
-    CommandBuffer, CommandQueue, CompletedHandler, CompletedInfo, KeptWhole, PartCut,
-    ScheduledHandler, WorkNames,
+    CommandBuffer, CommandQueue, CompletedHandler, CompletedInfo, ScheduledHandler, WorkNames,
 };
 use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder};
 use reims_vgpu_vulkan::core::platform::device::GpuDevice;
@@ -886,18 +885,6 @@ impl<P: Platform> Walked<P> {
     }
 }
 
-/// The part of a walk dealt to two threads that the platform keeps whole by how Metal's GPU
-/// fails it from one of its encoders on ([`PartCut::Fails`]), which every later chunk's command
-/// buffer is folded into ([`GraphicsDecoder::commit_dealt`]).
-enum Kept<P: Platform> {
-    /// None: each chunk is committed as a part.
-    No,
-    /// One apart from the walk's current command buffer.
-    Apart(P::CommandBuffer),
-    /// The walk's current command buffer.
-    Here,
-}
-
 /// A walk dealt to two threads, on the lane's thread ([`GraphicsDecoder::walk_dealt`]).
 struct Deal<'a, P: Platform> {
     /// Its chunks, each a range of its op stream.
@@ -915,14 +902,10 @@ struct Deal<'a, P: Platform> {
     in_flight: Arc<AtomicUsize>,
     /// Its queue's count of those committed ([`QueueCounts::out`](super::tables::QueueCounts::out)).
     out: Arc<AtomicUsize>,
-    /// This thread's chunks walked and not yet committed or folded, at their index.
+    /// This thread's chunks walked and not yet committed, at their index.
     own: Vec<Option<Walked<P>>>,
-    /// The next chunk to commit or fold.
+    /// The next chunk to commit.
     next: usize,
-    /// The part kept whole, where one is.
-    kept: Kept<P>,
-    /// A part was committed.
-    parts_out: bool,
     /// The place among its queue's command buffers of the walk's current one, but for the
     /// buffer's own, whose place goes on to its last part.
     place: Option<InFlight>,
@@ -3687,8 +3670,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             out,
             own: (0..n).map(|_| None).collect(),
             next: 0,
-            kept: Kept::No,
-            parts_out: false,
             place: None,
             handed,
             queue,
@@ -3733,8 +3714,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         walked
     }
 
-    /// [`Self::walk_dealt`] on this thread: its chunks walked, and every chunk committed or folded
-    /// in their order.
+    /// [`Self::walk_dealt`] on this thread: its chunks walked, and every chunk committed in
+    /// their order.
     fn deal_here(
         &self,
         ops: &[u8],
@@ -3851,14 +3832,10 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// be committed now and its gate is free ([`Self::may_commit_now`], [`SplitGate::try_split`]);
     /// else nothing, and the walk goes on, unless `end`, at the walk's end, where it waits to
     /// commit as its commit would ([`Self::wait_to_commit`], [`SplitGate::split`]). The last chunk
-    /// is not committed: its command buffer is `cb` from then on, the buffer's last part. A part
-    /// the platform keeps whole only by how Metal's GPU fails it from one of its encoders on
-    /// ([`PartCut::Fails`]) is kept: every later chunk's command buffer is folded into it in
-    /// their order ([`CommandBuffer::fold`]), its encoders running nothing either way, and it is
-    /// `cb` at the end, its commit the whole's. One kept whole for a reason of [`KeptWhole`] fails
-    /// the buffer ([`kept_whole`]). The first chunk in their order whose walk faulted or stopped
-    /// answers for the walk, nothing at or after it committed. What each chunk's walk saw written
-    /// of laid-out device caches goes to the buffer's in their order.
+    /// is not committed: its command buffer is `cb` from then on, the buffer's last part. The first
+    /// chunk in their order whose walk faulted or stopped answers for the walk, nothing at or after
+    /// it committed. What each chunk's walk saw written of laid-out device caches goes to the
+    /// buffer's in their order.
     ///
     /// [`SplitGate::try_split`]: super::split::SplitGate::try_split
     /// [`SplitGate::split`]: super::split::SplitGate::split
@@ -3879,7 +3856,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             let j = deal.next;
             // A part goes now where it could be committed now, as a cut does; at the walk's end,
             // once every wait of its commit is met, holding its context's gate then.
-            if j < last && matches!(deal.kept, Kept::No) && s.hold.is_none() {
+            if j < last && s.hold.is_none() {
                 let now = (self.may_commit_now())
                     .then(|| self.shared.split_gate.try_split(s.context))
                     .flatten();
@@ -3971,78 +3948,31 @@ impl<P: Platform> GraphicsDecoder<P> {
                     ns(clock.now_mono().saturating_duration_since(deal.handed)),
                 ],
             );
-            // Folded into the part kept whole, where one is; else the last part, or a part
-            // committed.
-            match (std::mem::replace(&mut deal.kept, Kept::No), walked_into) {
-                (Kept::Apart(whole), Some((later, _))) => {
-                    whole.fold(later);
-                    deal.kept = Kept::Apart(whole);
-                    continue;
+            if j == last {
+                // The last part: its place is the buffer's.
+                if let Some((part, _)) = walked_into {
+                    *cb = part;
                 }
-                (Kept::Apart(whole), None) => {
-                    let later = std::mem::replace(cb, whole);
-                    cb.fold(later);
-                    deal.place = None;
-                    deal.kept = Kept::Here;
-                    continue;
-                }
-                (Kept::Here, Some((later, _))) => {
-                    cb.fold(later);
-                    deal.kept = Kept::Here;
-                    continue;
-                }
-                (Kept::Here, None) => {
-                    return Err(op_fault(
-                        "a dealt chunk was walked into the part kept whole",
-                    ));
-                }
-                (Kept::No, walked_into) if j == last => {
-                    // The last part: its place is the buffer's.
-                    if let Some((part, _)) = walked_into {
-                        *cb = part;
-                    }
-                    deal.place = None;
-                    continue;
-                }
-                (Kept::No, walked_into) => {
-                    // A part, committed: one walked into `cb` is let go of once the last chunk's
-                    // command buffer takes its place there. The part's handler holds its place
-                    // among its queue's command buffers, or one of its own for the buffer's
-                    // first, whose place goes on to its last part.
-                    let (part, place) = match walked_into {
-                        Some((part, place)) => (Some(part), place),
-                        None => (None, deal.place.take()),
-                    };
-                    let place = (place
-                        .unwrap_or_else(|| InFlight::new(&deal.in_flight, &deal.out)))
-                    .commits();
-                    let parts = Arc::clone(
-                        (s.parts).get_or_insert_with(|| Arc::new(Parts::on(Arc::clone(&s.rate)))),
-                    );
-                    let committing = part.as_ref().unwrap_or(&*cb);
-                    committing.add_completion_seen_handler(ON, parts.part_handler(place, None))?;
-                    match committing.commit_part(ON)? {
-                        PartCut::Cut => {
-                            deal.parts_out = true;
-                            self.note_part_cut();
-                        }
-                        PartCut::Fails => {
-                            // Kept whole, as a cut the platform refuses keeps it
-                            // ([`Self::split_here`]): the handler just added sees its completion,
-                            // and the gate stays held only where parts are out.
-                            s.whole = true;
-                            if !deal.parts_out {
-                                s.hold = None;
-                            }
-                            deal.kept = match part {
-                                Some(part) => Kept::Apart(part),
-                                None => Kept::Here,
-                            };
-                        }
-                        PartCut::Whole(reason) => return Err(kept_whole(reason)),
-                    }
-                }
+                deal.place = None;
+                continue;
             }
+            // A part, committed: one walked into `cb` is let go of once the last chunk's command
+            // buffer takes its place there. The part's handler holds its place among its queue's
+            // command buffers, or one of its own for the buffer's first, whose place goes on to
+            // its last part.
+            let (part, place) = match walked_into {
+                Some((part, place)) => (Some(part), place),
+                None => (None, deal.place.take()),
+            };
+            let place = (place.unwrap_or_else(|| InFlight::new(&deal.in_flight, &deal.out)))
+                .commits();
+            let parts = Arc::clone(
+                (s.parts).get_or_insert_with(|| Arc::new(Parts::on(Arc::clone(&s.rate)))),
+            );
+            let committing = part.as_ref().unwrap_or(&*cb);
+            committing.add_completion_seen_handler(ON, parts.part_handler(place, None))?;
+            committing.commit_part(ON)?;
+            self.note_part_cut();
         }
         Ok(Ok(()))
     }
@@ -5158,46 +5088,6 @@ fn encoder_follows(mut rest: &[u8]) -> bool {
     false
 }
 
-/// The degradation a command buffer dealt to two threads counts where the platform keeps it
-/// whole at a chunk's end for a reason of [`KeptWhole`] ([`kept_whole`]).
-pub(super) const KEPT_WHOLE: &str = "two-ranges-kept-whole";
-
-/// Whether this process logged a buffer kept whole for each reason of [`KeptWhole::ALL`], at the
-/// reason's place there: the line is logged the first time alone, the rest counted
-/// ([`KEPT_WHOLE`], docs/conventions.md).
-static KEPT_WHOLE_LOGGED: [AtomicBool; KeptWhole::ALL.len()] =
-    [const { AtomicBool::new(false) }; KeptWhole::ALL.len()];
-
-/// The fault of a command buffer dealt to two threads ([`GraphicsDecoder::walk_dealt`]) that
-/// the platform keeps whole at a chunk's end for `reason`, no encoder failing it: its later chunks
-/// were walked into other command buffers, which then run nothing, so the buffer fails at its
-/// stand-in, where a walk of it whole would not. [`deal`] takes no buffer with an op that sets
-/// any [`KeptWhole`] reason, and its tests pin the two lists together; so it is not reached, and
-/// where it is, it shows: counted as a degradation ([`KEPT_WHOLE`]) and logged once per reason
-/// (docs/conventions.md). It fails the buffer rather than walk its later chunks again.
-fn kept_whole(reason: KeptWhole) -> Raise {
-    reims_vgpu_vulkan::answer::count_kind(KEPT_WHOLE);
-    let at = KeptWhole::ALL
-        .iter()
-        .position(|&r| r == reason)
-        .unwrap_or(0);
-    if !KEPT_WHOLE_LOGGED[at].swap(true, Ordering::Relaxed) {
-        log::error!(
-            target: "reims_vgpu::graphics", kind:% = reason.code();
-            "a command buffer dealt to two threads was kept whole at a chunk's end ({}), no \
-             encoder failing it: it fails, its later chunks being in other command buffers; the \
-             deal's choice of buffers lets in an op that keeps one whole (logged once per \
-             reason, counted as {KEPT_WHOLE})",
-            reason.code()
-        );
-    }
-    op_fault(format_args!(
-        "the platform kept a command buffer dealt to two threads whole at a chunk's end ({}): \
-         its later chunks are in other command buffers",
-        reason.code()
-    ))
-}
-
 /// The least op bytes of a command buffer dealt to two threads at once ([`deal`]): one of fewer
 /// walks in a fraction of a millisecond, as long as handing chunks over takes on the walk's
 /// thread and the helper's wake.
@@ -5232,14 +5122,14 @@ const DEALT_BEHIND_WORK: usize = 2;
 /// (`SURFACE_USE`, `SUBMITTED`, `SURFACE_ORDER`, `COMMIT_ORDER`, `GUEST_TIMES`), and none of them a
 /// pass of a rasterization rate map, an indirect command buffer's execution, reset, copy or
 /// optimization, or a residency of resources (`useResource:`, which may name an indirect command
-/// buffer), each of which a platform may keep a command buffer whole for ([`KeptWhole`]); and no
-/// synchronize of a resource or a texture, which copies what the walk saw written before it, in
-/// every chunk before its own ([`GraphicsDecoder::synchronize_surface`]). So no event's signal or
-/// wait, compute or video encoder, rate map, indirect command buffer or synchronize lies in any
-/// chunk, every chunk holds an encoder, and the platform cuts the buffer at each chunk's end, or
-/// keeps it whole only where it fails from an encoder in it on ([`PartCut`]). `None` otherwise, and
-/// for a stream that does not parse, which the walk then faults at. Reads each op's header, and a
-/// render pass's flags; a stream shorter than `min_bytes` is not read.
+/// buffer), as no frame measured gained by dealing them; and no synchronize of a resource or a
+/// texture, which copies what the walk saw written before it, in every chunk before its own
+/// ([`GraphicsDecoder::synchronize_surface`]). So no event's signal or wait, compute or video
+/// encoder, rate map, indirect command buffer or synchronize lies in any chunk, every chunk holds
+/// an encoder, and the platform cuts the buffer at each chunk's end
+/// ([`CommandBuffer::commit_part`]). `None` otherwise, and for a stream that does not parse, which
+/// the walk then faults at. Reads each op's header, and a render pass's flags; a stream shorter
+/// than `min_bytes` is not read.
 fn deal(ops: &[u8], min_bytes: usize, chunk_bytes: usize, most: usize) -> Option<Vec<usize>> {
     if ops.len() < min_bytes || most < 2 {
         return None;
@@ -16303,11 +16193,11 @@ mod tests {
         assert_eq!(deal(&short, 0, 0, 64), None, "a stream that does not parse");
     }
 
-    /// The ops of the guest's whose commands keep a command buffer whole for `reason`, each with
-    /// the encoder it lies in, which [`deal`] keeps out of a buffer dealt to two threads
-    /// ([`kept_whole`]): a match over every reason the platform keeps one whole for
-    /// ([`KeptWhole`]), so a new reason does not build until its ops are named here.
-    fn keeping_whole(reason: KeptWhole) -> Vec<Vec<u8>> {
+    /// [`deal`] takes no buffer with a compute encoder, a pass of a rasterization rate map, an
+    /// indirect command buffer's execution, reset, copy or optimization, or a residency: each
+    /// makes a stream it would cut one it does not, wherever it lies.
+    #[test]
+    fn deal_takes_no_compute_rate_map_indirect_command_or_residency() {
         use reims_vgpu_graphics::ops::render::{
             RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER, RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT,
             RGFX_OP_RENDER_USE_RESOURCES, RGFX_OP_RENDER_USE_RESOURCES_STAGES,
@@ -16343,78 +16233,46 @@ mod tests {
             ]
             .concat()
         };
-        let executions = [
+        assert!(deal(&passes(8), 0, 0, 64).is_some());
+        for (at, ops) in [
+            compute,
+            rate_map,
             render_with(RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER),
             render_with(RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT),
-            compute.clone(),
-        ];
-        match reason {
-            // The chunks are cut at an encoder's end, and a walk ends each encoder it opens.
-            KeptWhole::OpenEncoder => vec![],
-            KeptWhole::Execution => executions.to_vec(),
-            KeptWhole::Progress => [
-                vec![rate_map],
-                executions.to_vec(),
-                vec![
-                    render_with(RGFX_OP_RENDER_USE_RESOURCES),
-                    render_with(RGFX_OP_RENDER_USE_RESOURCES_STAGES),
-                    blit_with(RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER),
-                    blit_with(RGFX_OP_BLIT_COPY_INDIRECT_COMMAND_BUFFER),
-                    blit_with(RGFX_OP_BLIT_OPTIMIZE_INDIRECT_COMMAND_BUFFER),
-                ],
-            ]
-            .concat(),
-            KeptWhole::Predication => vec![compute],
-            // The walk commits a chunk's command buffer once, as a part or as the whole.
-            KeptWhole::Committed => vec![],
-        }
-    }
-
-    /// Every reason the platform keeps a command buffer whole for, but how its GPU fails it, is
-    /// set only by ops [`deal`] keeps out of a buffer dealt to two threads, so [`kept_whole`] is
-    /// not reached: each op [`keeping_whole`] names makes a stream it would cut one it does not,
-    /// wherever it lies.
-    #[test]
-    fn deal_keeps_out_every_op_that_keeps_a_buffer_whole() {
-        assert!(deal(&passes(8), 0, 0, 64).is_some());
-        for reason in KeptWhole::ALL {
-            for ops in keeping_whole(reason) {
-                for before in [0, 1, 4, 8] {
-                    let stream = [passes(before), ops.clone(), passes(8 - before)].concat();
-                    assert_eq!(deal(&stream, 0, 0, 64), None, "{reason:?} after {before}");
-                }
+            render_with(RGFX_OP_RENDER_USE_RESOURCES),
+            render_with(RGFX_OP_RENDER_USE_RESOURCES_STAGES),
+            blit_with(RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER),
+            blit_with(RGFX_OP_BLIT_COPY_INDIRECT_COMMAND_BUFFER),
+            blit_with(RGFX_OP_BLIT_OPTIMIZE_INDIRECT_COMMAND_BUFFER),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for before in [0, 1, 4, 8] {
+                let stream = [passes(before), ops.clone(), passes(8 - before)].concat();
+                assert_eq!(deal(&stream, 0, 0, 64), None, "stream {at} after {before}");
             }
         }
     }
 
-    /// A dealt command buffer the platform keeps whole at a chunk's end for a reason of its own
-    /// ([`PartCut::Whole`]) fails at its stand-in, counted as a degradation ([`KEPT_WHOLE`]), no
-    /// chunk walked again, the chunks before it committed and nothing at or after it, and its
-    /// context's gate let go; the line is logged for the first buffer kept whole for its reason
-    /// alone, each counted.
+    /// A dealt command buffer whose commit of a part the platform raises at fails at its stand-in,
+    /// no chunk walked again, the chunks before it committed and nothing at or after it, and its
+    /// context's gate let go.
     #[test]
-    fn a_dealt_buffer_kept_whole_at_a_chunk_s_end_is_counted() {
+    fn a_dealt_buffer_whose_part_s_commit_raises_fails_at_its_stand_in() {
         let Split {
             p, mut dec, posted, ..
         } = dealing();
         let device = p.device();
-        let counted = || {
-            (reims_vgpu_vulkan::answer::counts().into_iter())
-                .find(|(code, _)| code == KEPT_WHOLE)
-                .map_or(0, |(_, n)| n)
-        };
-        let logs = reims_vgpu_vulkan::core::testkit::logs::capture();
-        let before = counted();
-        // Kept whole at chunk 0's end, then at chunk 3's.
-        for (n, (seqno, skip)) in [(395, 0), (396, 3)].into_iter().enumerate() {
-            let whole = Step::value(PartCut::Whole(KeptWhole::Progress));
-            p.script().after("commitPart", skip, whole);
+        // At chunk 0's commit, then at chunk 3's.
+        for (seqno, skip) in [(395, 0), (396, 3)] {
+            let raise = Step::raise("NSInternalInconsistencyException", "refused");
+            p.script().after("commitPart", skip, raise);
             let begun = dec.walks_begun();
             let mark = p.call_log().mark();
             let message = command_buffer_message(seqno, 120, &numbered(8));
             assert!(refusing(|| dec.decode(&device, &message)).is_err());
             assert_eq!(p.script().pending(), 0, "{seqno}: its script ran");
-            assert_eq!(counted(), before + n as u64 + 1, "{seqno}: counted");
             assert_eq!(dec.walks_begun(), begun + 1, "its walk begun once");
             let dealt = dealt_chunks(&walk_calls(&p, mark));
             assert_eq!(
@@ -16430,14 +16288,6 @@ mod tests {
             );
             assert!(dec.shared.split_gate.try_split(0).is_some());
         }
-        let lines = (logs.take().into_iter())
-            .filter(|(level, target, line)| {
-                *level == log::Level::Error
-                    && target == "reims_vgpu::graphics"
-                    && line.contains("was kept whole at a chunk's end (progress)")
-            })
-            .count();
-        assert_eq!(lines, 1, "logged for the first alone");
     }
 
     /// A dealt command buffer that the platform makes no command buffer for one of its chunks of
@@ -16977,113 +16827,6 @@ mod tests {
             "its parts"
         );
         assert_eq!(answered(&posted), answered_whole);
-    }
-
-    /// A part of a dealt buffer that fails from one of its encoders on keeps the buffer whole
-    /// from it, as a whole walk's cut would, whichever thread walked it: every later chunk's
-    /// command buffer folded into it in their order, never committed, the parts before it
-    /// committed, each op walked once, and the buffer's records and its error as a whole walk's.
-    #[test]
-    fn a_dealt_part_that_fails_from_an_encoder_on_takes_in_every_later_chunk() {
-        use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsErrorText};
-        let Split {
-            p,
-            mut dec,
-            posted,
-            records,
-        } = dealing();
-        let device = p.device();
-        let ops = numbered(8);
-        dec.set_deal_min_bytes(None);
-        let mark = p.call_log().mark();
-        assert_eq!(
-            dec.decode(&device, &command_buffer_message(379, 109, &ops))
-                .unwrap(),
-            Ok(())
-        );
-        let whole = whole_shapes(&walk_calls(&p, mark));
-        p.world().complete_all(CompleteOn::Caller);
-        posted.lock().clear();
-        dec.set_deal_min_bytes(Some(0));
-        // The chunk whose part fails (its index among the commits): the first, kept whole with
-        // no part out; one of this thread's; one of the helper's; and the last but one, this
-        // thread's last, whose command buffer is the walk's.
-        for (seqno, failing) in [(380, 0), (381, 2), (382, 3), (383, 6)] {
-            p.script()
-                .after("commitPart", failing, Step::value(PartCut::Fails));
-            let mark = p.call_log().mark();
-            assert_eq!(
-                dec.decode(&device, &command_buffer_message(seqno, 110, &ops))
-                    .unwrap(),
-                Ok(())
-            );
-            let dealt = dealt_chunks(&walk_calls(&p, mark));
-            assert_eq!(shapes(&dealt), whole, "{seqno}: each op walked once");
-            let cbs = cbs_of(&dealt);
-            let sels = p.call_log().sels_since(mark);
-            assert_eq!(
-                sels.iter().filter(|s| **s == "commitPart").count(),
-                failing as usize + 1,
-                "{seqno}: no commit tried after the part kept whole"
-            );
-            let folds = p.call_log().calls_to("fold");
-            let folded: Vec<_> = (folds.iter().rev().take(7 - failing as usize).rev())
-                .map(|c| c.args[0].as_obj().unwrap())
-                .collect();
-            assert_eq!(
-                folded,
-                cbs[failing as usize + 1..],
-                "{seqno}: every later chunk folded, in their order"
-            );
-            let into = folds.iter().rev().take(7 - failing as usize);
-            assert!(
-                into.into_iter().all(|c| c.obj == cbs[failing as usize]),
-                "{seqno}: into the part kept whole"
-            );
-            let parts = p.world().committed();
-            assert_eq!(
-                parts,
-                cbs[..=failing as usize],
-                "{seqno}: the parts before it, then the whole"
-            );
-            records.lock().clear();
-            let error = NsErrorText {
-                domain: "MTLCommandBufferErrorDomain".to_owned(),
-                code: 3,
-                description: "Page Fault".to_owned(),
-            };
-            let last = *parts.last().unwrap();
-            assert!(p.world().set_gpu_times(last, 10, 30));
-            let failed = CommandBufferStatus::ERROR;
-            assert!(
-                p.world()
-                    .complete(last, failed, Some(error), CompleteOn::Caller)
-            );
-            p.world().complete_all(CompleteOn::Caller);
-            assert_eq!(
-                answered(&posted),
-                [
-                    (RGFX_EVT_CB_SCHEDULED, RGFX_CB_OK),
-                    (
-                        RGFX_EVT_CB_COMPLETE,
-                        reims_vgpu_graphics::wire::RGFX_CB_PAGE_FAULT
-                    )
-                ],
-                "{seqno}"
-            );
-            let r = records.lock()[0];
-            if failing == 0 {
-                assert_eq!(
-                    (r.cb_obj_id, r.gpu_start_ns, r.gpu_end_ns),
-                    (seqno, 10, 30),
-                    "its one part's GPU times, counted once"
-                );
-            }
-            assert!(
-                dec.shared.split_gate.try_split(0).is_some(),
-                "{seqno}: the gate let go"
-            );
-        }
     }
 
     /// A dealt walk that faults in a chunk has its failure at its stand-in's completion alone, as
