@@ -20,10 +20,15 @@
 //! `[0, 1, 0, 0]` and `[0, 0, 1, 0]`, compared as floats) is staged off: it gives each finite
 //! input back exactly (`1 * x + 0 * y + 0 * z + 0` is `x`), so the display shows the red, green
 //! and blue it shows without it, and the window draws no colour pass for it (WindowServer sets
-//! identity matrices during its fades, and no gamma table: measured on an x86-64 macOS 26 guest).
-//! A gamma table that is a linear ramp stays on: its interpolation gives the identity only to
-//! within a few ulps, and it clamps its input, so leaving it out could change a pixel of a float
-//! surface.
+//! identity matrices at its login and during its fades: measured on an x86-64 macOS 26 guest).
+//! A post-gamma table that is the linear ramp, each entry `k` of `n` as near `k / (n - 1)` in
+//! every channel as a 16-bit table keeps it, is staged off too: a fade ends on it, and so may a
+//! display with no calibration start, and with it on every later frame would take the colour's
+//! pass and none could go to the window's plane directly (`direct`). Nothing follows that stage
+//! but the window's unorm drawable, which clamps as the table does. An 8-bit surface shows the
+//! same bytes without it; a value of a deeper one that falls between two of the drawable's may
+//! round to the other. The tables before the matrix stay on whatever they hold: the matrix takes
+//! their clamped output.
 //!
 //! **What the window does with it.** The window's sink draws the display through the colour
 //! (`sink`) while any stage is on: each gamma stage interpolates linearly between its entries,
@@ -36,7 +41,8 @@
 use std::sync::Arc;
 
 use reims_vgpu_graphics::wire::{
-    RGFX_COLOR_MATRIX, RGFX_COLOR_MAX_ENTRIES, RgfxColorEntry, RgfxDisplayColor,
+    RGFX_COLOR_MATRIX, RGFX_COLOR_MAX_ENTRIES, RGFX_COLOR_POST_GAMMA, RgfxColorEntry,
+    RgfxDisplayColor,
 };
 
 /// The stages, by their `RGFX_COLOR_*` number.
@@ -87,6 +93,36 @@ const IDENTITY: [[f32; 4]; 3] = [
 /// Whether a matrix stage's `rows` are the identity's, compared as floats (`-0.0` is `0.0`).
 fn is_identity_matrix(rows: &[[f32; 4]]) -> bool {
     rows.len() == IDENTITY.len() && rows.iter().zip(&IDENTITY).all(|(row, one)| row == one)
+}
+
+/// How far a post-gamma entry may lie from its input for the table to be the linear ramp: past the
+/// step a 16-bit table cuts off, as a calibration's tables are kept in 16 bits, and far under half
+/// an 8-bit step.
+const RAMP_SLACK: f32 = 1.5 / 65535.0;
+
+/// Whether a gamma stage's `entries` are the linear ramp to within [`RAMP_SLACK`] (the module doc).
+fn is_linear_ramp(entries: &[[f32; 4]]) -> bool {
+    let steps = entries.len().saturating_sub(1);
+    #[expect(
+        clippy::as_conversions,
+        reason = "an index of at most RGFX_COLOR_MAX_ENTRIES, which an f32 holds exactly"
+    )]
+    let input = |k: usize| k as f32 / steps as f32;
+    steps > 0
+        && entries.iter().enumerate().all(|(k, [r, g, b, _])| {
+            [r, g, b]
+                .iter()
+                .all(|v| (**v - input(k)).abs() <= RAMP_SLACK)
+        })
+}
+
+/// Whether stage `stage`'s `table` shows what the display shows without it (the module doc).
+fn shows_nothing(stage: u32, table: &[[f32; 4]]) -> bool {
+    match stage {
+        RGFX_COLOR_MATRIX => is_identity_matrix(table),
+        RGFX_COLOR_POST_GAMMA => is_linear_ramp(table),
+        _ => false,
+    }
 }
 
 /// Why a `DISPLAY_COLOR` part was dropped.
@@ -162,8 +198,7 @@ impl ColorStaging {
         if so_far.len() == usize::try_from(count).unwrap_or(usize::MAX) {
             let table = std::mem::take(so_far);
             *building = None;
-            let on = !table.is_empty()
-                && !(color.stage == RGFX_COLOR_MATRIX && is_identity_matrix(&table));
+            let on = !table.is_empty() && !shows_nothing(color.stage, &table);
             self.staged.stages[stage] = Some(on.then(|| Table::from(table)));
         }
         Ok(())
@@ -192,7 +227,7 @@ impl ColorStaging {
 
 #[cfg(test)]
 mod tests {
-    use reims_vgpu_graphics::wire::{RGFX_COLOR_POST_GAMMA, RGFX_COLOR_PRE_GAMMA};
+    use reims_vgpu_graphics::wire::{RGFX_COLOR_PLANE_GAMMA, RGFX_COLOR_PRE_GAMMA};
 
     use super::*;
 
@@ -315,29 +350,83 @@ mod tests {
         );
     }
 
+    /// What a stage of `rows`, sent in one part, is staged as.
+    fn staged(stage: u32, rows: &[[f32; 4]]) -> Option<Option<Table>> {
+        let mut s = ColorStaging::default();
+        let color = RgfxDisplayColor {
+            stage,
+            entry_count: u32::try_from(rows.len()).unwrap(),
+            part_entries: u32::try_from(rows.len()).unwrap(),
+            ..RgfxDisplayColor::default()
+        };
+        let entries: Vec<RgfxColorEntry> = rows
+            .iter()
+            .map(|r| {
+                let [x, y, z, w] = r.map(f32::to_bits);
+                RgfxColorEntry { x, y, z, w }
+            })
+            .collect();
+        s.part(&color, &entries).unwrap();
+        s.take().unwrap().stages[usize::try_from(stage).unwrap()].clone()
+    }
+
+    /// The linear ramp of `n` entries, each value given to `of`.
+    fn ramp(n: u16, of: impl Fn(f32) -> f32) -> Vec<[f32; 4]> {
+        (0..n)
+            .map(|k| {
+                let v = of(f32::from(k) / f32::from(n - 1));
+                [v, v, v, 0.0]
+            })
+            .collect()
+    }
+
+    /// A fade's end and a display with no calibration leave no table on: a post-gamma table that
+    /// is the linear ramp, exactly or as a 16-bit table holds it, whatever its entries' unused
+    /// fourth, is staged off, and turns off the fade's table before it. A table one 8-bit step off
+    /// in one channel of one entry stays on, and so do a fade's step, a table of one entry and a
+    /// ramp from 1 to 0; a ramp before the matrix stays on too.
+    #[test]
+    fn a_linear_post_gamma_ramp_is_staged_off() {
+        let post = RGFX_COLOR_POST_GAMMA;
+        let stored = |bits: f32| move |v: f32| (v * bits).floor() / bits;
+        for n in [2, 256, 1024] {
+            assert_eq!(staged(post, &ramp(n, |v| v)), Some(None), "{n}");
+            assert_eq!(staged(post, &ramp(n, stored(65535.0))), Some(None), "{n}");
+        }
+        let mut fourth = ramp(256, |v| v);
+        fourth[7][3] = 1.0;
+        assert_eq!(staged(post, &fourth), Some(None));
+
+        for channel in 0..3 {
+            let mut off = ramp(256, |v| v);
+            off[200][channel] += 1.0 / 255.0;
+            assert_eq!(staged(post, &off).flatten().as_deref(), Some(&off[..]));
+        }
+        for on in [
+            ramp(256, |v| v * 0.99),
+            ramp(256, |v| 1.0 - v),
+            ramp(256, |v| v.powf(1.01)),
+            vec![[0.0; 4]],
+        ] {
+            assert_eq!(staged(post, &on).flatten().as_deref(), Some(&on[..]));
+        }
+        for stage in [RGFX_COLOR_PLANE_GAMMA, RGFX_COLOR_PRE_GAMMA] {
+            assert!(staged(stage, &ramp(256, |v| v)).unwrap().is_some());
+        }
+
+        let mut color = DisplayColor::default();
+        for (table, off) in [(ramp(256, |v| v * 0.5), false), (ramp(256, |v| v), true)] {
+            let mut change = ColorChange::default();
+            change.stages[usize::try_from(post).unwrap()] = staged(post, &table);
+            color.apply(change);
+            assert_eq!(color.is_identity(), off);
+        }
+    }
+
     /// A matrix stage set to the identity is staged off, `-0.0` counting as `0.0`, and turns off
-    /// a matrix set before; a matrix one float off the identity, its offset included, stays on,
-    /// and so does a linear gamma ramp
+    /// a matrix set before; a matrix one float off the identity, its offset included, stays on.
     #[test]
     fn an_identity_matrix_is_staged_off() {
-        let staged = |stage: u32, rows: &[[f32; 4]]| {
-            let mut s = ColorStaging::default();
-            let color = RgfxDisplayColor {
-                stage,
-                entry_count: u32::try_from(rows.len()).unwrap(),
-                part_entries: u32::try_from(rows.len()).unwrap(),
-                ..RgfxDisplayColor::default()
-            };
-            let entries: Vec<RgfxColorEntry> = rows
-                .iter()
-                .map(|r| {
-                    let [x, y, z, w] = r.map(f32::to_bits);
-                    RgfxColorEntry { x, y, z, w }
-                })
-                .collect();
-            s.part(&color, &entries).unwrap();
-            s.take().unwrap().stages[usize::try_from(stage).unwrap()].clone()
-        };
         let mut identity = IDENTITY;
         assert_eq!(staged(RGFX_COLOR_MATRIX, &identity), Some(None));
         identity[0][1] = -0.0;
@@ -355,16 +444,6 @@ mod tests {
         let mut nan = IDENTITY;
         nan[1][1] = f32::NAN;
         assert!(staged(RGFX_COLOR_MATRIX, &nan).unwrap().is_some());
-        let ramp: Vec<[f32; 4]> = (0..256u16)
-            .map(|k| {
-                let v = f32::from(k) / 255.0;
-                [v, v, v, 0.0]
-            })
-            .collect();
-        for stage in [RGFX_COLOR_PRE_GAMMA, RGFX_COLOR_POST_GAMMA] {
-            assert!(staged(stage, &ramp).unwrap().is_some());
-        }
-
         // Applied, the identity turns off the matrix set before.
         let mut color = DisplayColor::default();
         let mut change = ColorChange::default();

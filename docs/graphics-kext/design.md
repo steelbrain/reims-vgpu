@@ -4512,18 +4512,19 @@ stages the parts on the presents' lane and the present it accepts next applies
 them, with the frame it shows; each stage keeps its table until a transaction
 sets it again, and the device's reset turns them all off, though it keeps the
 scanout: kept, a reset in the middle of a fade would leave the window black,
-with no transaction left to undo it. While any stage is on, the window draws
-the display through them (`crates/reims-vgpu/src/graphics/color.rs`,
-`sink.rs`), each table interpolated linearly between its entries (how a Mac's
-display engine samples between them is not measured). A colour with no matrix
-is drawn through a table of every input value, which the colour's own pass
-draws once per colour from a ramp, so each frame costs a lookup per channel and
-the bytes stay the pass's. Selectors 10 and 11 (the
-pipe's linearization before the matrix and its gamma after it, in
-IOPresentment's configuration format), 12 (a surface copy) and 13 (triage) stay
-refused: no WindowServer seen calls them, and IOPresentment sends 11 only for a
-gamma entry of the configuration type (1), which the AMD adds as a second entry
-where its display path has it and the device control does not answer.
+with no transaction left to undo it. An identity matrix and a post-gamma table
+that is the linear ramp to 16 bits, which a fade ends on, turn their stage off.
+While any stage is on, the window draws the display through them
+(`crates/reims-vgpu/src/graphics/color.rs`, `sink.rs`), each table interpolated
+linearly between its entries (how a Mac's display engine samples between them
+is not measured). A colour with no matrix is drawn through a table of every
+input value, which the colour's own pass draws once per colour from a ramp, so
+each frame costs a lookup per channel and the bytes stay the pass's. Selectors
+10 and 11 (the pipe's linearization before the matrix and its gamma after it,
+in IOPresentment's configuration format), 12 (a surface copy) and 13 (triage)
+stay refused: no WindowServer seen calls them, and IOPresentment sends 11 only
+for a gamma entry of the configuration type (1), which the AMD adds as a second
+entry where its display path has it and the device control does not answer.
 
 **The display's sleep.** A Mac's display goes dark when the OS puts it to
 sleep (Energy Saver's timer, `pmset displaysleepnow`), and lights with the
