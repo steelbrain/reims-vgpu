@@ -240,8 +240,7 @@ fn gib(bytes: u64) -> String {
 // ------------------------------------------------------------------ stopping
 
 /// Set to stop every restore of this process, and every conversion of an x86-64 VM's disk or DMG
-/// installer: at
-/// Ctrl-C ([`stop_at_interrupt`]), or as the interface quits.
+/// installer: at Ctrl-C ([`stop_at_interrupt`]), or as the interface quits.
 static CANCEL: AtomicBool = AtomicBool::new(false);
 
 /// The creates of arm64 VMs running in this process, each from its restore's start to its

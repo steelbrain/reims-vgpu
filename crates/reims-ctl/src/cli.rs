@@ -921,11 +921,11 @@ pub struct CreateArgs {
     #[arg(long)]
     pub installer: Option<PathBuf>,
     /// On an arm64 Mac, arm64 Linux, or x86-64 Linux or Windows: the IPSW to restore an arm64
-    /// VM's macOS from. latest is the current macOS, and a version is that release (15.6.1), or the newest
-    /// that begins with it (15): each is downloaded from Apple once and kept (reims-ctl
-    /// downloads lists it), and the examples name the earlier ones there are. A path is an IPSW
-    /// of your own, read where it is. The VM's first start runs its first boot, which makes its
-    /// Data volume and resets the VM, and then finishes it
+    /// VM's macOS from. latest is the current macOS, and a version is that release (15.6.1), or
+    /// the newest that begins with it (15): each is downloaded from Apple once and kept
+    /// (reims-ctl downloads lists it), and the examples name the earlier ones there are. A path
+    /// is an IPSW of your own, read where it is. The VM's first start runs its first boot, which
+    /// makes its Data volume and resets the VM, and then finishes it
     #[arg(long, value_name = "latest|VERSION|PATH", conflicts_with_all = ["macos", "installer", "disk", "opencore"])]
     pub ipsw: Option<String>,
     /// An OpenCore image of your own to copy, with OVMF_CODE.fd and OVMF_VARS.fd beside it
@@ -3109,7 +3109,12 @@ fn doctor_on(
 /// doctor's vulkan line on Linux: `gpus`, and a failure where there are none.
 fn vulkan_line(gpus: &[gpu::GpuInfo]) -> (bool, String) {
     if gpus.is_empty() {
-        return (false, "no GPU found".into());
+        return (
+            false,
+            "no GPU found: install your GPU's Vulkan driver and the Vulkan loader, libvulkan.so.1 \
+             (scripts/install-ctl.sh installs the loader)"
+                .into(),
+        );
     }
     let labels: Vec<String> = gpus.iter().map(|g| g.label()).collect();
     (true, labels.join("; "))
@@ -4545,7 +4550,13 @@ mod tests {
             vulkan(&apple),
             ["ok   vulkan: Apple M1 (integrated, asahi_icd.aarch64.json)"]
         );
-        assert_eq!(vulkan(&Vec::new), ["FAIL vulkan: no GPU found"]);
+        let none = vulkan(&Vec::new);
+        assert!(
+            none.len() == 1
+                && none[0]
+                    .starts_with("FAIL vulkan: no GPU found: install your GPU's Vulkan driver"),
+            "{none:?}"
+        );
     }
 
     /// Ctrl-C is a create's to take only while it makes the VM: the start after it, which can wait
