@@ -37,36 +37,29 @@
 #       database that names them, reimsos.db with reimsos.files, by which installed systems update
 #       (os/pkg/reimsos-settings/reimsos-channel). Stops where one has a name GitHub would change:
 #       pacman asks for the name the database gives.
-#   .github/release.sh notes weekly|nightly VERSION COMMIT DIR
-#       A release's notes, for the files in DIR: with Reims OS's ISO, package list and packages, a
-#       word on them; without them, that Reims OS's jobs failed in the run that made the release.
-#   .github/release.sh last-weekly < LISTING
-#       The tag of the newest weekly release in LISTING, `gh release list --json
-#       tagName,isPrerelease,isDraft,publishedAt`; nothing where there is none.
 #   .github/release.sh weekly-due NOW < LISTING
-#       Whether a weekly release is due at NOW (seconds since the epoch), true or false: on a
-#       Monday in UTC, and on any day once the newest weekly in LISTING was published more than 7
-#       days before, so a week whose Monday run failed still gets one. Whether master's head has
-#       it already is the workflow's check, by its tag.
+#       Whether a weekly release is due at NOW (seconds since the epoch), true or false: on a Monday
+#       in UTC, and on any day once the newest weekly in LISTING, `gh release list --json
+#       tagName,isPrerelease,isDraft,publishedAt`, was published more than 7 days before, so a week
+#       whose Monday run failed still gets one. Whether master's head has it already is the
+#       workflow's check, by its tag.
 #   .github/release.sh nightly-out NOW < LISTING
 #       Whether LISTING has a nightly published on NOW's day in UTC (seconds since the epoch), true
 #       or false: whether the day's second scheduled run has nothing to make up for.
-#   .github/release.sh prune-select NOW KEEP < LISTING
-#       The nightly releases in LISTING to delete at NOW (seconds since the epoch), a tag a line:
-#       those published more than 7 days before NOW, but KEEP, the nightly of master's head.
 #   .github/release.sh prune-selftest
-#       prune-select, last-weekly, weekly-due and nightly-out on listings of weeklies and
-#       nightlies of every kind, against their answers, and what publish says of GitHub's refusal
-#       on a repository whose workflow files moved and on one where they did not.
+#       The nightlies prune deletes, the last weekly, weekly-due and nightly-out on listings of
+#       weeklies and nightlies of every kind, against their answers, and what publish says of
+#       GitHub's refusal on a repository whose workflow files moved and on one where they did not.
 #   .github/release.sh publish nightly|weekly VERSION COMMIT DIR [--dry-run]
 #       Publishes the release of COMMIT with the files in DIR (the four archives, Reims OS's ISO,
 #       package list and packages where its jobs passed, and SHA256SUMS over them): the nightly,
-#       tagged nightly-VERSION and marked as a pre-release, or the weekly, tagged VERSION, marked
-#       as the latest release, with GitHub's notes since the last weekly after its own. Where
-#       GitHub refuses it because master's workflow files changed since the run began, says so.
-#       With --dry-run, prints the command instead.
+#       tagged nightly-VERSION and marked as a pre-release, or the weekly, tagged VERSION, marked as
+#       the latest release, with GitHub's notes since the last weekly after its own. Its own have a
+#       word on Reims OS's files or, without them, that its jobs failed. Where GitHub refuses it
+#       because master's workflow files changed since the run began, says so. With --dry-run, prints
+#       the command instead.
 #   .github/release.sh prune VERSION [--dry-run]
-#       Deletes, with their tags, the nightly releases prune-select picks at this moment, keeping
+#       Deletes, with their tags, the nightly releases published more than 7 days before, keeping
 #       nightly-VERSION, the nightly of master's head. With --dry-run, prints them instead.
 #   .github/release.sh rehearse VERSION COMMIT DIR
 #       A publish done for real and read back, only in the workflow's run on a push to
@@ -83,8 +76,8 @@
 # master (GITHUB_EVENT_NAME and GITHUB_REF, which GitHub sets), whose steps alone run them without
 # --dry-run; anywhere else they stop before any change. rehearse and rehearsal-cleanup change them
 # only in its run on a push to steelbrain/release-rehearsal, and stop anywhere else. A rehearsal's
-# tag, rehearsal-VERSION, is neither a weekly's nor a nightly's, so prune and last-weekly never
-# take it.
+# tag, rehearsal-VERSION, is neither a weekly's nor a nightly's, so prune and the weekly's notes
+# never take it.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -806,13 +799,13 @@ CASES
   echo "prune-selftest: ok"
 }
 
-# scheduled: stops unless this runs in the workflow's run on its schedule, on master.
 # rehearsing WHAT: stops WHAT unless this is the release workflow's run on a push to
 # steelbrain/release-rehearsal, the one run that makes and deletes a rehearsal release.
 rehearsing() {
   [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/heads/steelbrain/release-rehearsal ]] ||
     die "$1 makes and deletes a rehearsal release only in the release workflow's run on a push to steelbrain/release-rehearsal; this is ${GITHUB_EVENT_NAME:-no workflow run} on ${GITHUB_REF:-no ref}"
 }
+# scheduled WHAT: stops WHAT unless this runs in the workflow's run on its schedule, on master.
 scheduled() {
   [[ ${GITHUB_EVENT_NAME:-} == schedule && ${GITHUB_REF:-} == refs/heads/master ]] ||
     die "$1 changes releases only in the release workflow's run on its schedule, on master; this is ${GITHUB_EVENT_NAME:-no workflow run} on ${GITHUB_REF:-no ref}: give --dry-run"
@@ -991,11 +984,8 @@ case $cmd in
   check) [[ $# == 3 ]] || die "usage: check ARCHIVE PLATFORM VERSION"; check "$@" ;;
   routes) [[ $# == 4 ]] || die "usage: routes ARCHIVE PLATFORM VERSION STAGE"; routes "$@" ;;
   repository) [[ $# == 2 ]] || die "usage: repository REPO DIR"; repository "$@" ;;
-  notes) [[ $# == 4 ]] || die "usage: notes weekly|nightly VERSION COMMIT DIR"; notes "$@" ;;
-  last-weekly) [[ $# == 0 ]] || die "usage: last-weekly < LISTING"; last_weekly ;;
   weekly-due) [[ $# == 1 ]] || die "usage: weekly-due NOW < LISTING"; weekly_due "$@" ;;
   nightly-out) [[ $# == 1 ]] || die "usage: nightly-out NOW < LISTING"; nightly_out "$@" ;;
-  prune-select) [[ $# == 2 ]] || die "usage: prune-select NOW KEEP < LISTING"; prune_select "$@" ;;
   prune-selftest) [[ $# == 0 ]] || die "usage: prune-selftest"; prune_selftest ;;
   publish)
     [[ $# == 4 || ($# == 5 && $5 == --dry-run) ]] || die "usage: publish nightly|weekly VERSION COMMIT DIR [--dry-run]"

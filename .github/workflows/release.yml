@@ -1,50 +1,9 @@
-# Releases of reims-vgpu's binaries (docs/development.md, "Releases"): each day at 08:00 UTC, on
-# master's head, a nightly release, tagged nightly-<version> and marked as a pre-release, and on
-# Mondays a weekly release too, tagged <version>, both from one build; a day after a Monday whose
-# run made none catches the week up. A second run, at 12:00 UTC, does the same where the first
-# published no nightly that day, on master's head of that moment, and otherwise ends in its first
-# job: a push that changes a file in .github/workflows on master while a run builds has GitHub
-# refuse that run's release (release.sh, refused). A commit's version is its committer date in UTC
-# and the first 7 characters of its hash, 2026-12-05.c5bc54c, which the binaries print
-# (crates/reims-ctl/src/build_version.rs). A release the head already has is not made again.
-# Each run then deletes, with their tags, the nightlies published more than 7 days before, but the
-# head's own; a weekly is never deleted.
-#
-# Each platform's build is scripts/install-ctl.sh, as a user's install runs it, into a staging
-# directory. The Linux builds run in Debian 13's container, so the archives link Debian 13's
-# libraries and need its glibc, release.sh's GLIBC_FLOOR, or a newer one. .github/release.sh packs
-# what the install holds into an archive, with the guest's kexts and option ROM its reims-ctl
-# embeds, and checks the archive unpacked in an empty directory, with no install and no checkout:
-# on Linux, that each of its programs loads in the container and needs no newer glibc, and on
-# every platform, that the guest's files are the bytes its reims-ctl embeds. The publish job
-# writes SHA256SUMS over the archives and attaches all of them to each release it makes.
-#
-# Beside those builds, from the same commit and with the same version, the Reims OS job builds
-# Reims OS (os/): its packages (os/build-pkgs.sh), reims-vgpu's among them, a build of the commit
-# of its own against Arch Linux's libraries rather than the Linux archive, which links Debian's;
-# and its installer ISO (os/build-iso.sh), which carries them; then it boots each of the ISO's UEFI
-# entries and its BIOS entry in a VM with KVM (os/check-boot.sh), and fails where the runner gives
-# no KVM, and checks what the installer's driver step, chwd, gives an NVIDIA card
-# (os/check-chwd.sh). The check job installs the packages in new containers, and updates one from a
-# server that answers as GitHub's release pages do (os/check-pkgs.sh).
-# Where both pass, the release gets the ISO, its package list, and the packages with their pacman
-# database, from which installed systems update, and SHA256SUMS covers them;
-# where either fails, the binaries are published all the same, the release's notes say that Reims
-# OS's jobs failed, and the run ends failed.
-#
-# A push that changes this file, .github/release.sh, os/, scripts/install-ctl.sh (each platform's
-# build) or scripts/install.ps1 (which runs install-ctl.sh on a user's Windows), on any branch but
-# master, runs all of it as a test, but makes no release and no tag and deletes nothing: the steps
-# that do run only on the schedule on master (their `if`, and release.sh, which checks it again).
-# It prints the version, what each archive holds, their checksums, the commands that would make
-# the releases, with their notes, and the nightlies a scheduled run would delete. It also builds
-# the commit as a user does, with no version given, by install-ctl.sh and by that install's
-# `reims-ctl update`, whose reims-ctl must print the archive's version line.
-#
-# A push to steelbrain/release-rehearsal, and nothing else, also rehearses a publish for real: the
-# nightly's release, tagged rehearsal-<version>, which neither the prune nor the weekly's notes
-# take, is made, read back, and deleted with its tag, which is then read back as gone. Its steps'
-# `if` and release.sh both check the ref.
+# Releases of reims-vgpu's binaries and of Reims OS (docs/development.md, "Releases"): at 08:00 UTC
+# each day, on master's head, and at 12:00 UTC where that made no nightly. Only those two runs, on
+# master, publish and delete. A push that changes this file, .github/release.sh, os/,
+# scripts/install-ctl.sh or scripts/install.ps1 on any other branch runs all of it as a test, and
+# prints what a scheduled run would do; a push to steelbrain/release-rehearsal also publishes a
+# release for real, reads it back and deletes it.
 #
 # What a job reaches: GitHub (this repository; vendor/qemu's fork at its gitlink; metal2vulkan,
 # reims-util and Ambrosia at what the tree pins; QEMU's subprojects from QEMU's mirrors on GitHub;
