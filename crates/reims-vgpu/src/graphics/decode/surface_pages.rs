@@ -509,7 +509,7 @@ use reims_vgpu_vulkan::core::platform::device::{GpuDevice as _, NoCopyDeallocato
 use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, MonoTime};
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Heap as _};
 use reims_vgpu_vulkan::core::platform::values::{
-    BufferDesc, HeapDesc, OptionSet, PagesAccess, PagesPlane, pages_why_as,
+    BufferDesc, HeapDesc, OptionSet, PagesAccess, PagesPlane,
 };
 use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::{RaiseResult, refusals};
@@ -2590,7 +2590,7 @@ impl<P: Platform> SurfaceViews<P> {
         block_size: u64,
         context: Option<u32>,
     ) -> RaiseResult<Option<Arc<SurfaceView<P>>>> {
-        let (runs, length, copies, imports, (access, why), owner, load) = {
+        let (runs, length, copies, imports, access, owner, load) = {
             let mut v = views.lock();
             let Some(p) = (v.private.get(&block))
                 .filter(|p| block_size <= p.block_size && context.is_none_or(|c| c == p.context))
@@ -2601,13 +2601,12 @@ impl<P: Platform> SurfaceViews<P> {
                 return Ok(Some(Arc::clone(view)));
             }
             let (runs, length) = (p.runs.clone(), p.length);
-            let (access, why) = (p.access, p.why);
-            let owner = p.context;
+            let (access, owner) = (p.access, p.context);
             if let Some((view, again)) = v.take_cached(block, &runs, access) {
                 let imports = v.known_imports.clone();
                 drop(v);
                 if again {
-                    let asked = (imports, access, why);
+                    let asked = (imports, access);
                     let at = (block, owner, runs.as_slice());
                     return Self::import_again(views, platform, device, at, view, asked);
                 }
@@ -2631,7 +2630,7 @@ impl<P: Platform> SurfaceViews<P> {
                 length,
                 v.over_copies(access.read_only()),
                 v.known_imports.clone(),
-                (access, why),
+                access,
                 owner,
                 views_debug().then(|| v.cache_load()),
             )
@@ -2661,14 +2660,12 @@ impl<P: Platform> SurfaceViews<P> {
             }
             Ok(view) => {
                 mapped = now();
-                // The platform's copies of the pages count by the guest's why, where it gave one.
                 let held = trail::Held::over(Some(owner), Some(block), runs.iter().copied());
-                let import = pages_why_as(why, || match &imports {
-                    Some(imports) => known_import_over(imports, device, &view, access, held)
-                        .map(|made| made.map(|(import, switch)| (import, Some(switch)))),
-                    None => import_over(device, &view, held)
-                        .map(|made| made.map(|import| (import, None))),
-                })?;
+                let import = match &imports {
+                    Some(imports) => known_import_over(imports, device, &view, access, held)?
+                        .map(|(import, switch)| (import, Some(switch))),
+                    None => import_over(device, &view, held)?.map(|import| (import, None)),
+                };
                 match import {
                     Some((import, switch)) => Ok((view, Some(import), switch)),
                     None => Err(PagesRefusal::NoBuffer),
@@ -2802,27 +2799,26 @@ impl<P: Platform> SurfaceViews<P> {
     /// The import of `view`, the cache's view of `runs` that the pages block at `block` of context
     /// `owner` took though its import was dropped ([`Self::take_cached`]; the module doc, "The
     /// cache"), made again as at the view's make ([`Self::private_view`]), the platform's known
-    /// import asked as `access` where it knows views' imports (`imports`), its copies counted by
-    /// the guest's `why`, with `views` unlocked: the view, the block's with the import and the
-    /// cache's again with it, and stamped where the views' lines are on. `None` where the import
-    /// is not made, which is counted, or the block went meanwhile; the cache's view is then one
-    /// whose import was dropped again.
+    /// import asked as `access` where it knows views' imports (`imports`), with `views` unlocked:
+    /// the view, the block's with the import and the cache's again with it, and stamped where the
+    /// views' lines are on. `None` where the import is not made, which is counted, or the block
+    /// went meanwhile; the cache's view is then one whose import was dropped again.
     fn import_again(
         views: &ViewsLock<P>,
         platform: &P,
         device: &P::Device,
         (block, owner, runs): (u64, u32, &[(u64, u64)]),
         view: Arc<SurfaceView<P>>,
-        (imports, access, why): (Option<ViewImports<P>>, PagesAccess, u8),
+        (imports, access): (Option<ViewImports<P>>, PagesAccess),
     ) -> RaiseResult<Option<Arc<SurfaceView<P>>>> {
         let clock = platform.clock();
         let begun = views_debug().then(|| clock.now_mono());
         let held = trail::Held::over(Some(owner), Some(block), runs.iter().copied());
-        let made = pages_why_as(why, || match &imports {
+        let made = match &imports {
             Some(imports) => known_import_over(imports, device, &view, access, held)
                 .map(|made| made.map(|(import, switch)| (import, Some(switch)))),
             None => import_over(device, &view, held).map(|made| made.map(|import| (import, None))),
-        });
+        };
         let imported = begun.map(|begun| clock.now_mono().saturating_duration_since(begun));
         let stamp = |what: &str| {
             if let (Some(begun), Some(imported)) = (begun, imported) {
@@ -7311,10 +7307,10 @@ pub(super) mod tests {
     /// A read-only pages block that is not unchanging is counted by the why its `SURFACE_PAGES`
     /// carries in bits 8 to 11, with its bytes and page runs ([`whys`]); a writable block, an
     /// unchanging one and their whys are not. A texture made over a buffer over such a block is
-    /// counted by the why too, with the 4 KiB pages and page runs of its range
+    /// counted too, and its line says the 4 KiB pages and page runs of its range
     /// ([`SurfaceViews::read_only_range`]), and one over a writable block is not
     #[test]
-    fn a_read_only_pages_block_and_its_textures_are_counted_by_the_guests_why() {
+    fn a_read_only_pages_block_is_counted_by_the_guests_why_and_its_textures_once() {
         let mut r = rig(16);
         let page = r.page;
         r.dec.hold_resource_ids(0, 1);
@@ -7380,7 +7376,7 @@ pub(super) mod tests {
                 .find(|(c, _)| c == code)
                 .map_or(0, |(_, n)| n)
         };
-        let code = whys::TEXTURE_CODES[shadowed_why];
+        let code = whys::TEXTURES_CODE;
         let textures = counted(code);
         assert_eq!(
             r.pages_buffer_of(10, 0, BLOCK, 0, 4 * page, READ_ONLY_OPTION),

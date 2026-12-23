@@ -237,11 +237,9 @@
 //! use a copy, the bytes the syncs went through (the writable copies' compared, the read-only
 //! ones' written, the unchanging ones' written again), and their nanoseconds, of which the
 //! writable copies' completions' part ([`MERGE_NS_CODE`]); the most KiB the live copies' blocks
-//! and their bases held at once ([`LIVE_MOST_KIB_CODE`], [`BASE_MOST_KIB_CODE`]); the commits and
-//! bytes of the read-only copies by the guest's why ([`WHY_COMMITS_CODES`],
-//! [`WHY_BYTES_CODES`], `crate::core::platform::values::pages_why`); and as each copy of pages
-//! whose writes are dropped is made, its KiB, by whether the pages are unchanging and how their
-//! process maps them ([`UNCHANGING_KIB_CODE`], [`UNCHANGING_COW_KIB_CODE`],
+//! and their bases held at once ([`LIVE_MOST_KIB_CODE`], [`BASE_MOST_KIB_CODE`]); as each copy of
+//! pages whose writes are dropped is made, its KiB, by whether the pages are unchanging and how
+//! their process maps them ([`UNCHANGING_KIB_CODE`], [`UNCHANGING_COW_KIB_CODE`],
 //! [`READ_ONLY_KIB_CODE`]); and the escaped copies the commits declared to rt
 //! ([`DECLARATIONS_CODE`]), with the commits that declared one ([`DECLARING_COMMITS_CODE`]).
 
@@ -313,54 +311,8 @@ pub const NS_CODES: [&str; KINDS] = [
     "rt-copied-unchanging-sync-ns",
 ];
 
-/// The codes whose counts are the commits that sync a copy of read-only pages ("Writes dropped"),
-/// by the guest's why the pages are not unchanging (the index,
-/// `crate::core::platform::values::pages_why`).
-pub const WHY_COMMITS_CODES: [&str; WHYS] = [
-    "rt-copied-read-only-why-0-commits",
-    "rt-copied-read-only-why-1-commits",
-    "rt-copied-read-only-why-2-commits",
-    "rt-copied-read-only-why-3-commits",
-    "rt-copied-read-only-why-4-commits",
-    "rt-copied-read-only-why-5-commits",
-    "rt-copied-read-only-why-6-commits",
-    "rt-copied-read-only-why-7-commits",
-    "rt-copied-read-only-why-8-commits",
-    "rt-copied-read-only-why-9-commits",
-    "rt-copied-read-only-why-10-commits",
-    "rt-copied-read-only-why-11-commits",
-    "rt-copied-read-only-why-12-commits",
-    "rt-copied-read-only-why-13-commits",
-    "rt-copied-read-only-why-14-commits",
-    "rt-copied-read-only-why-15-commits",
-];
-
-/// The codes whose counts are the bytes of copies of read-only pages the commits wrote, by the
-/// guest's why ([`WHY_COMMITS_CODES`]).
-pub const WHY_BYTES_CODES: [&str; WHYS] = [
-    "rt-copied-read-only-why-0-bytes",
-    "rt-copied-read-only-why-1-bytes",
-    "rt-copied-read-only-why-2-bytes",
-    "rt-copied-read-only-why-3-bytes",
-    "rt-copied-read-only-why-4-bytes",
-    "rt-copied-read-only-why-5-bytes",
-    "rt-copied-read-only-why-6-bytes",
-    "rt-copied-read-only-why-7-bytes",
-    "rt-copied-read-only-why-8-bytes",
-    "rt-copied-read-only-why-9-bytes",
-    "rt-copied-read-only-why-10-bytes",
-    "rt-copied-read-only-why-11-bytes",
-    "rt-copied-read-only-why-12-bytes",
-    "rt-copied-read-only-why-13-bytes",
-    "rt-copied-read-only-why-14-bytes",
-    "rt-copied-read-only-why-15-bytes",
-];
-
 /// The kinds of copies ([`Kind`], [`kind_at`]).
 const KINDS: usize = 3;
-
-/// The guest's whys a copy is counted by ([`WHY_COMMITS_CODES`]): the four bits that carry one.
-const WHYS: usize = 16;
 
 /// The code whose count is the KiB of the copies made of unchanging pages whose process maps them
 /// with no write in their maximum protection ([`import`], [`Kind::Unchanging`]).
@@ -408,13 +360,11 @@ pub const DECLARING_COMMITS_CODE: &str = "rt-copied-escaped-declaring-commits";
 
 /// The counters of the codes the commits and the completions count at each sync, with no lock
 /// (`crate::answer::Counter`): [`COMMITS_CODES`], [`BYTES_CODES`], [`NS_CODES`],
-/// [`WHY_COMMITS_CODES`], [`WHY_BYTES_CODES`], [`IN_BYTES_CODE`], [`BACK_BYTES_CODE`],
-/// [`SYNC_NS_CODE`], [`MERGE_NS_CODE`], [`DECLARATIONS_CODE`] and [`DECLARING_COMMITS_CODE`].
+/// [`IN_BYTES_CODE`], [`BACK_BYTES_CODE`], [`SYNC_NS_CODE`], [`MERGE_NS_CODE`],
+/// [`DECLARATIONS_CODE`] and [`DECLARING_COMMITS_CODE`].
 static COMMITS: [Counter; KINDS] = Counter::each(COMMITS_CODES);
 static BYTES: [Counter; KINDS] = Counter::each(BYTES_CODES);
 static NS: [Counter; KINDS] = Counter::each(NS_CODES);
-static WHY_COMMITS: [Counter; WHYS] = Counter::each(WHY_COMMITS_CODES);
-static WHY_BYTES: [Counter; WHYS] = Counter::each(WHY_BYTES_CODES);
 static IN_BYTES: Counter = Counter::new(IN_BYTES_CODE);
 static BACK_BYTES: Counter = Counter::new(BACK_BYTES_CODE);
 static SYNC_NS: Counter = Counter::new(SYNC_NS_CODE);
@@ -530,9 +480,6 @@ struct Tally {
     /// By kind ([`kind_at`]): whether a copy of it was synced, the bytes the syncs went through,
     /// and their nanoseconds.
     kinds: [(bool, u64, u64); KINDS],
-    /// The copies of read-only pages synced, by the guest's why: whether one was, and the bytes
-    /// the syncs went through.
-    whys: [(bool, u64); WHYS],
 }
 
 impl Tally {
@@ -553,15 +500,9 @@ impl Tally {
         *synced = true;
         *all = all.saturating_add(bytes);
         *ns = ns.saturating_add(took);
-        if copied.kind == Kind::Drops
-            && let Some((used, all)) = self.whys.get_mut(usize::from(copied.why))
-        {
-            *used = true;
-            *all = all.saturating_add(bytes);
-        }
     }
 
-    /// Counts what was noted: at a commit (`commit`), one commit for each kind and why synced.
+    /// Counts what was noted: at a commit (`commit`), one commit for each kind synced.
     fn count(&self, commit: bool) {
         for (k, &(synced, bytes, ns)) in self.kinds.iter().enumerate() {
             if !synced {
@@ -574,12 +515,6 @@ impl Tally {
                 BYTES[k].count_by(bytes);
             }
             NS[k].count_by(ns);
-        }
-        for (why, &(used, bytes)) in self.whys.iter().enumerate() {
-            if used {
-                WHY_COMMITS[why].count();
-                WHY_BYTES[why].count_by(bytes);
-            }
         }
     }
 }
@@ -640,10 +575,7 @@ pub(super) unsafe fn import(
     // aligned and taken for the copy alone, mapped while a handle of it lives, which the copy
     // holds.
     let copied = unsafe { Copied::new(pages, len.to_usize(), kind, (copy, cap, Some(block))) };
-    let mut copied = copied.ok_or(Uncopied::NoMemory)?;
-    if kind == Kind::Drops {
-        copied.why = crate::core::platform::values::pages_why();
-    }
+    let copied = copied.ok_or(Uncopied::NoMemory)?;
     let code = match kind {
         Kind::Merges => None,
         Kind::Drops => Some(READ_ONLY_KIB_CODE),
@@ -1558,10 +1490,6 @@ pub struct Copied {
     base: Mutex<Base>,
     /// What it does with the GPU's writes and the CPU's ([`Kind`]).
     kind: Kind,
-    /// The guest's why the pages of a copy of read-only pages that may change are not unchanging,
-    /// as its import was made (`crate::core::platform::values::pages_why`), which it is counted
-    /// by; 0 for any other.
-    why: u8,
     /// The bytes of the pages it copies.
     len: usize,
     /// The copy's memory, rt's Shared block taken for it alone ([`import`]), whose handle keeps
@@ -1655,7 +1583,6 @@ impl Copied {
             copy,
             base: Mutex::new(base),
             kind,
-            why: 0,
             len,
             block,
             release: Mutex::new(None),
@@ -2671,7 +2598,7 @@ mod tests {
     /// use can write it writes the whole of the pages into it, which puts back every byte the GPU
     /// changed, a byte both sides changed among them, and takes the CPU's, and so does the next
     /// sync after it; a completion leaves it as it is, a use that can write it among its uses.
-    /// Each commit is counted, with the bytes it went through, by kind and by the guest's why.
+    /// Each commit is counted, with the bytes it went through, by kind.
     #[test]
     fn a_dropping_copy_takes_its_pages_whole_at_each_commit_and_never_writes_them() {
         let mut pages = chunks(2);
@@ -2680,10 +2607,9 @@ mod tests {
         // SAFETY: the pages are the test's own, written below only through `home`.
         unsafe { home.as_ptr().write_bytes(0x11, len) };
         // SAFETY: the pages live until the test's end, past the copy.
-        let mut copied = unsafe { copy_of(home, len, Kind::Drops) }.expect("a copy");
+        let copied = unsafe { copy_of(home, len, Kind::Drops) }.expect("a copy");
         assert!(copied.kind.drops());
         assert_eq!(copied.base.lock().chunks(), 0, "no base");
-        copied.why = 5;
         let copied = Arc::new(copied);
 
         // The GPU writes a word in the first chunk and a byte in the second, which the CPU also
@@ -2715,8 +2641,7 @@ mod tests {
         assert_eq!(bytes(home, len), cpu, "the pages hold only the CPU's bytes");
 
         let codes = [COMMITS_CODES[1], BYTES_CODES[1]];
-        let whys = [WHY_COMMITS_CODES[5], WHY_BYTES_CODES[5]];
-        let (counts, why_counts) = (codes.map(counted), whys.map(counted));
+        let counts = codes.map(counted);
         copy_in(&uses);
         assert_eq!(
             bytes(copied.copy, len),
@@ -2728,8 +2653,6 @@ mod tests {
             codes.map(counted),
             [counts[0] + 1, counts[1] + len.to_u64()]
         );
-        let why_now = [why_counts[0] + 1, why_counts[1] + len.to_u64()];
-        assert_eq!(whys.map(counted), why_now, "by the guest's why");
         assert_eq!(
             copied.copy_in(std::iter::once(0..len / CHUNK)).0,
             len.to_u64(),

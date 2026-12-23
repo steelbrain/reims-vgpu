@@ -7102,7 +7102,7 @@ and the kext's refusal of the unchanging block (8). The host takes any value
 and only counts by it: the
 read-only blocks that are not unchanging, with their bytes and page runs, in
 the views' summary line, and the textures made over them
-(`read-only-pages-textures-why-N` in the degradation counts), each pixel
+(`read-only-pages-textures` in the degradation counts), each pixel
 format, size and why logged once with the bytes and page runs of its range.
 
 The bundle counts its classifications (makes, bytes by clause and by why for

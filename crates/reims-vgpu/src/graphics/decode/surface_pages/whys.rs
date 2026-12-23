@@ -2,8 +2,8 @@
 //! the module doc, "Unchanging pages"): a diagnostic, which the host counts by and does nothing
 //! else with, the guest seeing nothing of it. The views count the read-only blocks that are not
 //! unchanging by it ([`WhyCounts`], logged with the views' summary), and the decoder each texture
-//! made over such a block ([`note_texture`]): by why ([`TEXTURE_CODES`]), the first of each pixel
-//! format, size and why logged with the bytes and page runs of the texture's range.
+//! made over such a block ([`note_texture`], [`TEXTURES_CODE`]), the first of each pixel format,
+//! size and why logged with the bytes and page runs of the texture's range.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -87,26 +87,9 @@ pub(crate) fn line(whys: &[WhyCounts; WHYS]) -> Option<String> {
     any.then_some(line)
 }
 
-/// The kinds each texture made over a read-only pages block that is not unchanging is counted
-/// as, once each, in the degradation counts' line, by its block's why (the index).
-pub(crate) const TEXTURE_CODES: [&str; WHYS] = [
-    "read-only-pages-textures-why-0",
-    "read-only-pages-textures-why-1",
-    "read-only-pages-textures-why-2",
-    "read-only-pages-textures-why-3",
-    "read-only-pages-textures-why-4",
-    "read-only-pages-textures-why-5",
-    "read-only-pages-textures-why-6",
-    "read-only-pages-textures-why-7",
-    "read-only-pages-textures-why-8",
-    "read-only-pages-textures-why-9",
-    "read-only-pages-textures-why-10",
-    "read-only-pages-textures-why-11",
-    "read-only-pages-textures-why-12",
-    "read-only-pages-textures-why-13",
-    "read-only-pages-textures-why-14",
-    "read-only-pages-textures-why-15",
-];
+/// The code of a texture made over a read-only pages block that is not unchanging, counted once
+/// each; its block's why is in the line of its kind's first ([`note_texture`]).
+pub(crate) const TEXTURES_CODE: &str = "read-only-pages-textures";
 
 /// The bytes of a texture's range over a read-only pages block that is not unchanging, and the
 /// block's ([`super::SurfaceViews::read_only_range`]).
@@ -131,13 +114,10 @@ const TEXTURES_LOGGED_MOST: usize = 64;
 static TEXTURES_LOGGED: Mutex<BTreeSet<(u32, u32, u32, u8)>> = Mutex::new(BTreeSet::new());
 
 /// Counts a texture of `desc` made over `range` of a read-only pages block that is not unchanging
-/// ([`TEXTURE_CODES`]); the first of each pixel format, size and why is logged, of at most
+/// ([`TEXTURES_CODE`]); the first of each pixel format, size and why is logged, of at most
 /// [`TEXTURES_LOGGED_MOST`].
 pub(crate) fn note_texture(desc: &RgfxTextureDescriptor, range: &TextureRange) {
-    let code = TEXTURE_CODES.get(usize::from(range.why)).copied();
-    if let Some(code) = code {
-        reims_vgpu_vulkan::answer::count_kind(code);
-    }
+    reims_vgpu_vulkan::answer::count_kind(TEXTURES_CODE);
     let key = (desc.pixel_format, desc.width, desc.height, range.why);
     let first = {
         let mut logged = TEXTURES_LOGGED.lock();
@@ -148,7 +128,7 @@ pub(crate) fn note_texture(desc: &RgfxTextureDescriptor, range: &TextureRange) {
             target: "reims_vgpu::graphics",
             "a {}x{} texture of pixel format {} over a read-only pages block not unchanging (why \
              {}, {}): {} KiB of its pages in {} page runs, of the block's {} KiB in {} runs; \
-             counted as {}",
+             counted as {TEXTURES_CODE}",
             desc.width,
             desc.height,
             desc.pixel_format,
@@ -157,8 +137,7 @@ pub(crate) fn note_texture(desc: &RgfxTextureDescriptor, range: &TextureRange) {
             range.bytes.div_ceil(1024),
             range.runs,
             range.block_bytes.div_ceil(1024),
-            range.block_runs,
-            code.unwrap_or("none")
+            range.block_runs
         );
     }
 }

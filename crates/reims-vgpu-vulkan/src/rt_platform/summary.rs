@@ -72,9 +72,8 @@
 //! ([`copied_line`]), from the process's counts by code (`crate::answer::counted_kinds`), which
 //! the degradation counts line gives only at a device's make and reset, at a host's ask and at the
 //! process's exit: what rose since the part before, for each kind of copy (writable, read-only,
-//! unchanging) its commits that synced one, the bytes the syncs went through and their time; then
-//! the read-only copies' commits and bytes by the guest's why, those that rose alone. Read at the
-//! part, from counts the syncs keep anyway: nothing more is done as pages are synced.
+//! unchanging) its commits that synced one, the bytes the syncs went through and their time. Read
+//! at the part, from counts the syncs keep anyway: nothing more is done as pages are synced.
 
 use std::time::Duration;
 
@@ -117,7 +116,7 @@ impl Part {
 /// The copied pages' part (the module doc) of what rose from `before` to `now`, each the counts by
 /// code; a count that fell reads as it is.
 pub(crate) fn copied_line(before: &[(&str, u64)], now: &[(&str, u64)]) -> String {
-    use super::copied::{BYTES_CODES, COMMITS_CODES, NS_CODES, WHY_BYTES_CODES, WHY_COMMITS_CODES};
+    use super::copied::{BYTES_CODES, COMMITS_CODES, NS_CODES};
     let count = |counts: &[(&str, u64)], code: &str| -> u64 {
         (counts.iter())
             .filter(|&&(c, _)| c == code)
@@ -141,23 +140,7 @@ pub(crate) fn copied_line(before: &[(&str, u64)], now: &[(&str, u64)]) -> String
             )
         })
         .collect();
-    let whys: Vec<String> = (WHY_COMMITS_CODES.into_iter().zip(WHY_BYTES_CODES))
-        .enumerate()
-        .filter_map(|(why, (commits, bytes))| {
-            let (commits, bytes) = (rose(commits), rose(bytes));
-            (commits != 0 || bytes != 0)
-                .then(|| format!("why {why} commits {commits} bytes {bytes}"))
-        })
-        .collect();
-    format!(
-        "rt copied: {}; read-only by why: {}",
-        kinds.join(", "),
-        if whys.is_empty() {
-            "none".to_owned()
-        } else {
-            whys.join(", ")
-        }
-    )
+    format!("rt copied: {}", kinds.join(", "))
 }
 
 /// The live textures (each image and each view) and buffers of the process's latest device, as
@@ -602,19 +585,14 @@ mod tests {
         );
     }
 
-    /// The copied pages' part says what rose for each kind, a kind with none as 0, and the
-    /// read-only copies by the guest's why, the whys that rose alone; a count that fell, or one
-    /// counted first since the part before, reads as it is.
+    /// The copied pages' part says what rose for each kind, a kind with none as 0; a count that
+    /// fell, or one counted first since the part before, reads as it is.
     #[test]
-    fn a_copied_part_says_what_rose_by_kind_and_why() {
+    fn a_copied_part_says_what_rose_by_kind() {
         let before = [
             ("rt-copied-writable-commits", 10),
             ("rt-copied-writable-compared-bytes", 40_960),
             ("rt-copied-writable-sync-ns", 1_000_000),
-            ("rt-copied-read-only-why-3-commits", 2),
-            ("rt-copied-read-only-why-3-bytes", 8_192),
-            ("rt-copied-read-only-why-5-commits", 1),
-            ("rt-copied-read-only-why-5-bytes", 4_096),
             ("rt-copied-unchanging-commits", 9),
             ("other-kind", 7),
         ];
@@ -622,28 +600,21 @@ mod tests {
             ("rt-copied-writable-commits", 14),
             ("rt-copied-writable-compared-bytes", 40_960 + 16_384),
             ("rt-copied-writable-sync-ns", 1_000_000 + 2_500_000),
-            ("rt-copied-read-only-why-3-commits", 2 + 3),
-            ("rt-copied-read-only-why-3-bytes", 8_192 + 12_288),
-            ("rt-copied-read-only-why-5-commits", 1),
-            ("rt-copied-read-only-why-5-bytes", 4_096),
             ("rt-copied-read-only-commits", 3),
             ("rt-copied-read-only-copied-bytes", 12_288),
             ("rt-copied-read-only-sync-ns", 125_000),
-            ("rt-copied-read-only-why-12-commits", 1),
-            ("rt-copied-read-only-why-12-bytes", 65_536),
             ("rt-copied-unchanging-commits", 4),
             ("other-kind", 9),
         ];
         assert_eq!(
             copied_line(&before, &now),
             "rt copied: writable commits 4 bytes 16384 sync 2.500 ms, read-only commits 3 bytes \
-             12288 sync 0.125 ms, unchanging commits 4 bytes 0 sync 0.000 ms; read-only by why: \
-             why 3 commits 3 bytes 12288, why 12 commits 1 bytes 65536"
+             12288 sync 0.125 ms, unchanging commits 4 bytes 0 sync 0.000 ms"
         );
         assert_eq!(
             copied_line(&now, &now),
             "rt copied: writable commits 0 bytes 0 sync 0.000 ms, read-only commits 0 bytes 0 sync \
-             0.000 ms, unchanging commits 0 bytes 0 sync 0.000 ms; read-only by why: none"
+             0.000 ms, unchanging commits 0 bytes 0 sync 0.000 ms"
         );
     }
 }
