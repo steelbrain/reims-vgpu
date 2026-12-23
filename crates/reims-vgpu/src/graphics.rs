@@ -2208,7 +2208,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 ),
             ));
         }
-        Self::gpu_idle(control, Refused::save)
+        Self::gpu_idle(control, Refused::save)?;
+        // An answer or a completion given since the rings stopped, by a thread that may not raise
+        // (a window's draw, whose end lets go of a released block) or onto a ring with no room, was
+        // handed over: posted here, as the host writes the rings' pages from here on.
+        self.quiesce_rings()
     }
 
     /// Waits until the device owes the guest nothing it waits for: the completion of a command

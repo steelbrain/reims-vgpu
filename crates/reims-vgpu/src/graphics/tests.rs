@@ -11533,6 +11533,47 @@ fn a_shown_uncached_block_s_release_waits_for_the_next_present() {
     assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
 }
 
+/// A release answered while the device is quiesced by a thread that may not raise, as a window's
+/// draw is, whose end lets go of the released block: the answer is on its ring as the quiesce
+/// returns, since the host that saves the VM writes the ring's page from then on, and the save
+/// posts nothing after it
+#[test]
+fn a_release_a_draw_s_end_answers_is_posted_before_the_quiesce_returns() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, _platform) = headless_on(&raised);
+    let (mut guest, _ring) = surface_and_queue(&device);
+    let status = answered(&device, &mut guest, present_surface(0x77));
+    assert_eq!(status, RGFX_STATUS_OK);
+    // What a window's draw of the surface holds.
+    let drawn = device.control.presented[0]
+        .shown()
+        .expect("the surface shown");
+    let status = answered(&device, &mut guest, present_surface(0));
+    assert_eq!(status, RGFX_STATUS_OK);
+    guest.send(&device, object_destroy(obj(1, 3)));
+    guest.send(&device, object_destroy(obj(1, 2)));
+    guest.send(&device, block_release(1, BLOCK, 0x1_0000));
+    let release = guest.seqno;
+    assert!(quiet(&guest), "answered while a draw reads the surface");
+
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            reims_vgpu_graphics::raise_elsewhere(move || drop(drawn));
+        });
+        device.quiesce().expect("the device quiesced");
+    });
+    // SAFETY: as `Guest`'s helpers.
+    let posted = unsafe { guest.load_u64(RGFX_CONTROL_COMPLETE_OFFSET as usize) };
+    assert_ne!(
+        posted, guest.consumed,
+        "the answer is not on its ring as the quiesce returns"
+    );
+    assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
+    device.unquiesce();
+    assert!(quiet(&guest), "answered twice");
+}
+
 /// A refresh of 60 Hz, as the window's direct route's own tests have it.
 #[cfg(target_os = "linux")]
 const ROUTE_R: u64 = 16_666_667;
