@@ -84,6 +84,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) MTLResourceID gpuResourceID;
 @property(nonatomic, readonly) BOOL supportIndirectCommandBuffers;
 @property(nonatomic, readonly) MTLShaderValidation shaderValidation;
+@property(nonatomic, readonly, nullable) id reflection;
 @property(nonatomic, readonly) NSUInteger allocatedSize;
 - (NSUInteger)imageblockMemoryLengthForDimensions:(MTLSize)imageblockDimensions;
 - (uint64_t)uniqueIdentifier;
