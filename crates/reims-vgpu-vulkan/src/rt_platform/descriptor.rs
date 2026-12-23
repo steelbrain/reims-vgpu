@@ -176,6 +176,8 @@ struct Attached<'a> {
     texture: &'a RtObj<RtTexture>,
     /// Its level and slice.
     at: [u32; 2],
+    /// Its store action, Metal's raw value.
+    store_action: u32,
     /// Its resolve texture, with the level and slice resolved into.
     resolve: Option<(&'a RtObj<RtTexture>, [u32; 2])>,
 }
@@ -186,6 +188,7 @@ impl<'a> Attached<'a> {
             point,
             texture: a.texture,
             at: [a.level, a.slice],
+            store_action: a.store_action,
             resolve: (a.resolve.as_ref()).map(|r| (r.texture, [r.level, r.slice])),
         }
     }
@@ -309,14 +312,17 @@ impl RenderPassDesc<'_, RtPlatform> {
         let one = |a: Attached<'_>| {
             let d = a.texture.rt().descriptor();
             let side = |texels: u32| u64::from(texels.checked_shr(a.at[0]).unwrap_or(0).max(1));
+            let texels = side(d.width) * side(d.height) * texel_bytes(d.pixel_format);
+            let bytes = texels * u64::from(d.sample_count.max(1));
+            // `MultisampleResolve` and `StoreAndMultisampleResolve`, and `Unknown`, which rt
+            // resolves where a resolve texture is set.
+            let resolves = matches!(a.store_action, 2..=4) && a.resolve.is_some();
             Target {
                 point: a.point,
                 format: d.pixel_format,
                 samples: d.sample_count,
-                bytes: side(d.width)
-                    * side(d.height)
-                    * texel_bytes(d.pixel_format)
-                    * u64::from(d.sample_count.max(1)),
+                bytes,
+                resolved: if resolves { bytes + texels } else { 0 },
                 name: a.texture.named().name(),
                 made: std::sync::Arc::clone(a.texture.made()),
             }

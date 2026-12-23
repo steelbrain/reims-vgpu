@@ -185,6 +185,17 @@ impl PassWhole {
     }
 }
 
+/// What a cut of an open render pass has the GPU move ([`CommandBuffer::pass_moved`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PassMoved {
+    /// The bytes of its attachments, every sample's, which the earlier part stores and the later
+    /// one loads.
+    pub attachments: u64,
+    /// The bytes its resolves read and write: each part resolves as it ends, so a cut runs each
+    /// once more.
+    pub resolves: u64,
+}
+
 /// The domain of the error a command buffer completes with where the platform's read of it, as
 /// its completed handler ran, died in the refusal scope the handler's registration carried
 /// ([`crate::core::raise::refusals::carry`]): the platform failed it there, where outside every scope
@@ -403,11 +414,11 @@ pub trait CommandBuffer<P: Platform>: Handle {
         let _ = encoder;
         Some(PassWhole::Unbuilt)
     }
-    /// The platform's own, no Metal call: the bytes of the attachments of the pass of `encoder`,
-    /// which a cut of it stores and loads again. 0 by default, for a platform that cuts none.
-    fn pass_bytes(&self, encoder: &P::RenderEncoder) -> u64 {
+    /// The platform's own, no Metal call: what a cut of the pass of `encoder` has the GPU move.
+    /// Nothing by default, for a platform that cuts none.
+    fn pass_moved(&self, encoder: &P::RenderEncoder) -> PassMoved {
         let _ = encoder;
-        0
+        PassMoved::default()
     }
     /// The platform's own, no Metal call: [`Self::split`] inside the render pass of `encoder`,
     /// this command buffer's one open encoder. The pass ends in this one, its attachments stored,

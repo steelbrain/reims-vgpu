@@ -87,7 +87,7 @@
 //! - nothing its queue committed is incomplete, the buffer's own parts among it (`behind_work`):
 //!   behind such work the GPU has work already, and a cut would only add to it;
 //! - the part was walked [`PASS_CUT_LEAST`] at least, and [`PASS_CUT_TIMES`] times what the cut's
-//!   store and load of the attachments cost ([`pass_cut_least`]);
+//!   store and load of the attachments, and its resolve of them, cost ([`pass_cut_least`]);
 //! - the ops left in the buffer, at the pass's own rate of time to bytes so far ([`walk_left`]),
 //!   take the walk as long again, so the GPU has that long to gain;
 //! - the queue holds room for another command buffer, the buffer could be committed now
@@ -292,7 +292,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use reims_vgpu_vulkan::core::platform::command::{CompletedHandler, CompletedInfo};
+use reims_vgpu_vulkan::core::platform::command::{CompletedHandler, CompletedInfo, PassMoved};
 use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
 use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsErrorText};
 use reims_vgpu_vulkan::core::sync::{Condvar, Mutex};
@@ -320,10 +320,16 @@ const PASS_CUT_TIMES: u64 = 20;
 /// (measured by metal2vulkan).
 const PASS_CUT_NS_A_MIB: u64 = 8_000;
 
-/// The least walked, and left to walk, for a cut inside a render pass whose attachments hold
-/// `bytes` ("Inside a render pass"): [`PASS_CUT_LEAST`], or [`PASS_CUT_TIMES`] the cut's cost.
-pub(crate) fn pass_cut_least(bytes: u64) -> Duration {
-    let cost = bytes.saturating_mul(PASS_CUT_NS_A_MIB) >> 20;
+/// What a resolve costs the GPU, in nanoseconds a MiB of the samples it reads and the texels it
+/// writes: 60 GB/s, what a Radeon 780M is taken to move (estimated, not measured).
+const PASS_RESOLVE_NS_A_MIB: u64 = 17_500;
+
+/// The least walked, and left to walk, for a cut inside a render pass that has the GPU move
+/// `moved` ("Inside a render pass"): [`PASS_CUT_LEAST`], or [`PASS_CUT_TIMES`] the cut's cost.
+pub(crate) fn pass_cut_least(moved: PassMoved) -> Duration {
+    let cost = |bytes: u64, ns_a_mib| bytes.saturating_mul(ns_a_mib) >> 20;
+    let cost = (cost(moved.attachments, PASS_CUT_NS_A_MIB))
+        .saturating_add(cost(moved.resolves, PASS_RESOLVE_NS_A_MIB));
     PASS_CUT_LEAST.max(Duration::from_nanos(cost.saturating_mul(PASS_CUT_TIMES)))
 }
 

@@ -1039,6 +1039,8 @@ pub struct Target {
     /// The bytes of a slice of its texture's level, each sample's, which a cut of the pass stores
     /// and loads; 0 for a stencil attachment in the depth attachment's texture.
     pub bytes: u64,
+    /// The bytes its resolve reads and writes, 0 where its store action resolves nothing.
+    pub resolved: u64,
     /// Its texture's name on a lost device's lines: its guest object id and its role
     /// (`super::fault`'s `Named`).
     pub name: super::fault::Name,

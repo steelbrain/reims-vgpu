@@ -156,7 +156,7 @@ use metal2vulkan::metal::{
 use metal2vulkan_runtime as rt;
 
 use crate::core::num::{ToUsize as _, bit32};
-use crate::core::platform::command::PassWhole;
+use crate::core::platform::command::{PassMoved, PassWhole};
 use crate::core::platform::render::{
     Instances, RenderCmd, RenderEncoder, RenderStage, RunCmd, VertexDraw, Vertices, encode_each,
 };
@@ -341,9 +341,12 @@ impl RtRenderEncoder {
         })
     }
 
-    /// The bytes of its pass's attachments, which a cut stores and loads.
-    pub(super) fn attachment_bytes(&self) -> u64 {
-        self.targets.iter().map(|t| t.bytes).sum()
+    /// What a cut of its pass has the GPU move.
+    pub(super) fn moved(&self) -> PassMoved {
+        PassMoved {
+            attachments: self.targets.iter().map(|t| t.bytes).sum(),
+            resolves: self.targets.iter().map(|t| t.resolved).sum(),
+        }
     }
 
     /// Ends the pass so far in the command buffer that holds it, and goes on with it in the one
@@ -4494,7 +4497,8 @@ mod tests {
     }
 
     /// A cut stores and loads each sample of a pass's attachments, and the texels of a packed depth
-    /// and stencil texture once.
+    /// and stencil texture once; an attachment that resolves reads its samples and writes a texel
+    /// for them once more.
     #[test]
     fn a_pass_s_bytes_are_its_samples_on_vulkan() {
         let platform = RtPlatform::new();
@@ -4524,8 +4528,29 @@ mod tests {
                 stencil: Some(AttachmentDesc::stencil(&depth)),
                 ..RenderPassDesc::of_color(AttachmentDesc::color(&color))
             };
-            let bytes: Vec<u64> = pass.targets().iter().map(|t| t.bytes).collect();
-            assert_eq!(bytes, [8 * 4 * 4 * samples, 8 * 4 * 8 * samples, 0]);
+            let bytes = |pass: &RenderPassDesc<'_, RtPlatform>| -> Vec<(u64, u64)> {
+                (pass.targets().iter().map(|t| (t.bytes, t.resolved))).collect()
+            };
+            let (colors, depths) = (8 * 4 * 4 * samples, 8 * 4 * 8 * samples);
+            assert_eq!(bytes(&pass), [(colors, 0), (depths, 0), (0, 0)]);
+            let one = texture(80, 1);
+            let resolving = RenderPassDesc {
+                colors: RenderPassDesc::of_color(AttachmentDesc {
+                    // `MTLStoreActionMultisampleResolve`.
+                    store_action: 2,
+                    resolve: Some(ResolveDesc {
+                        texture: &one,
+                        level: 0,
+                        slice: 0,
+                        depth_plane: 0,
+                    }),
+                    ..AttachmentDesc::color(&color)
+                })
+                .colors,
+                ..pass
+            };
+            let resolved = [(colors, colors + 8 * 4 * 4), (depths, 0), (0, 0)];
+            assert_eq!(bytes(&resolving), resolved);
         }
     }
 

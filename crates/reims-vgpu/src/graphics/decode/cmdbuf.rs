@@ -174,8 +174,8 @@ use reims_vgpu_vulkan::core::platform::Encoded;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder};
 use reims_vgpu_vulkan::core::platform::caps::{DeviceCaps, SAMPLE_COUNTS};
 use reims_vgpu_vulkan::core::platform::command::{
-    CommandBuffer, CommandQueue, CompletedHandler, CompletedInfo, PassWhole, ScheduledHandler,
-    WorkNames,
+    CommandBuffer, CommandQueue, CompletedHandler, CompletedInfo, PassMoved, PassWhole,
+    ScheduledHandler, WorkNames,
 };
 use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder};
 use reims_vgpu_vulkan::core::platform::device::GpuDevice;
@@ -3461,7 +3461,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let walked = now.saturating_duration_since(s.since);
         let (began, from) = *looks.began.get_or_insert((now, rest.len()));
         let ops = (now.saturating_duration_since(began), from, rest.len());
-        let due = !self.behind_work(&s.out) && looks.cut_due(walked, ops, || cb.pass_bytes(enc));
+        let due = !self.behind_work(&s.out) && looks.cut_due(walked, ops, || cb.pass_moved(enc));
         #[cfg(test)]
         let due = even_cut(from, rest.len(), &mut looks.taken).unwrap_or(due);
         if !due {
@@ -5419,19 +5419,19 @@ impl PassLooks {
         true
     }
 
-    /// Whether a cut of its pass, whose attachments hold `bytes`, is due: its part was walked
+    /// Whether a cut of its pass, which has the GPU move `moved`, is due: its part was walked
     /// `walked`, and its pass, since the first look, `spent` for the ops from `from` bytes of the
     /// stream left to `left` ([`super::split`], "Inside a render pass").
     fn cut_due(
         &mut self,
         walked: Duration,
         (spent, from, left): (Duration, usize, usize),
-        bytes: impl FnOnce() -> u64,
+        moved: impl FnOnce() -> PassMoved,
     ) -> bool {
         if walked < super::split::PASS_CUT_LEAST {
             return false;
         }
-        let least = *(self.least).get_or_insert_with(|| super::split::pass_cut_least(bytes()));
+        let least = *(self.least).get_or_insert_with(|| super::split::pass_cut_least(moved()));
         walked >= least && super::split::walk_left(spent, from.saturating_sub(left), left) >= least
     }
 
@@ -15553,8 +15553,13 @@ mod tests {
         );
 
         let ms = Duration::from_millis;
-        assert_eq!(pass_cut_least(0), PASS_CUT_LEAST);
-        assert_eq!(pass_cut_least(50 << 20), ms(8));
+        let moved = |attachments, resolves| PassMoved {
+            attachments,
+            resolves,
+        };
+        assert_eq!(pass_cut_least(moved(0, 0)), PASS_CUT_LEAST);
+        assert_eq!(pass_cut_least(moved(50 << 20, 0)), ms(8));
+        assert_eq!(pass_cut_least(moved(50 << 20, 20 << 20)), ms(15));
         assert_eq!(walk_left(ms(3), 100, 150), Duration::from_micros(4_500));
         assert_eq!(walk_left(ms(3), 0, 150), Duration::ZERO);
         // 50 MiB of attachments, at 1 ms for each 100 bytes of ops.
@@ -15563,7 +15568,7 @@ mod tests {
             looks.cut_due(
                 ms(walked),
                 (ms(walked), 100 * walked as usize + left, left),
-                || 50 << 20,
+                || moved(50 << 20, 0),
             )
         };
         assert!(due(8, 800));

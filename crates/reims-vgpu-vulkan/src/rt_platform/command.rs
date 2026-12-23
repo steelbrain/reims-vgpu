@@ -183,8 +183,8 @@ use metal2vulkan_runtime as rt;
 
 use crate::core::collections::hasher::KeyBuild;
 use crate::core::platform::command::{
-    CommandBuffer, CompletedHandler, CompletedInfo, EscapedCopies, PassWhole, ScheduledHandler,
-    WorkNames, run_completed,
+    CommandBuffer, CompletedHandler, CompletedInfo, EscapedCopies, PassMoved, PassWhole,
+    ScheduledHandler, WorkNames, run_completed,
 };
 use crate::core::platform::event::EventRef;
 use crate::core::platform::os::Clock as _;
@@ -1936,8 +1936,8 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         encoder.kept_whole(&self.open)
     }
 
-    fn pass_bytes(&self, encoder: &<RtPlatform as Platform>::RenderEncoder) -> u64 {
-        encoder.attachment_bytes()
+    fn pass_moved(&self, encoder: &<RtPlatform as Platform>::RenderEncoder) -> PassMoved {
+        encoder.moved()
     }
 
     /// The pass so far ended in this one, which is committed as a part, `encoder` going on with
