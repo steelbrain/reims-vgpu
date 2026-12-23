@@ -1679,7 +1679,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     }
 
     /// How many of the guest's completion records were handed over to the queues' threads to
-    /// post, from threads that may not post them (the sinks' `post_from_handler`).
+    /// post, from threads that may not wait for room on their ring.
     #[cfg(any(test, feature = "testkit"))]
     pub fn handed_over(&self) -> u64 {
         self.device.handed_over()
@@ -5378,17 +5378,20 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let signal: SignalSink = Arc::new(move |record: RgfxEventSignalled, then: Then| {
             signal_poster.post_unwaiting(record.as_bytes(), Some(then));
         });
-        // A buffer's submission handler posts these, on whichever thread runs it
-        // ([`post_from_handler`]).
+        // A buffer's submission handler posts these, on rt's submit thread
+        // ([`RT_HANDLER_THREADS`]) or, for a buffer rt fails before it takes its work, on the
+        // thread that finds it complete. A buffer's transition to scheduled, and every later one
+        // of its queue, waits for its submission handlers, and a wait for room there would hold
+        // the record's mutex, which the buffer's completion handler takes: none waits.
         let scheduled_poster = poster.clone();
         let scheduled: ScheduledSink = Arc::new(move |record: RgfxCbScheduled| {
-            post_from_handler(&scheduled_poster, record.as_bytes());
+            scheduled_poster.post_unwaiting(record.as_bytes(), None);
         });
         let wanted_poster = poster.clone();
         let wanted: WantedSink = Arc::new(move |seqno| wanted_poster.want_scheduled(seqno));
         let submitted_poster = poster.clone();
         let submitted: SubmittedSink = Arc::new(move |record: RgfxCbSubmitted| {
-            post_from_handler(&submitted_poster, record.as_bytes());
+            submitted_poster.post_unwaiting(record.as_bytes(), None);
         });
         let reflection_poster = poster.clone();
         let reflection: ReflectionSink = Arc::new(move |reply: PipelineReply| {
@@ -7560,29 +7563,6 @@ fn stepped<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// Posts a command buffer's `CB_SUBMITTED` or `CB_SCHEDULED` `record` through `poster`, waiting
-/// for nothing: on a thread the header names for the device's raise (`RvgGraphicsRaiseFn`: the
-/// device's and the decoder's own threads, and the platform's that run a buffer's handlers), at
-/// once where the ring has room and no record is handed over before it, raising the queue's
-/// vector there, else handed to the queue's service thread
-/// (`CompletionPoster::post_unwaiting`); handed to it always, which posts it and raises there,
-/// where a submission handler runs inside a commit on any other thread ([`foreign_committer`]).
-/// The rt platform runs submission handlers on rt's own threads, never inside a commit: on its
-/// submit thread, before the buffer's submission goes to the driver (after it, for one that
-/// presents a drawable), one held for a shared event's value among them
-/// ([`RT_HANDLER_THREADS`]). A platform may run them, other buffers' among them, inside a commit
-/// (`reims_vgpu_vulkan::core::platform::command::committing`), as the testkit's does. A
-/// buffer's transition to scheduled, and every later one of its queue, waits for its submission
-/// handlers, and a wait for room on any of those threads would hold the record's mutex, which the
-/// buffer's completion handler takes, across the wait: none waits.
-fn post_from_handler(poster: &CompletionPoster, record: &[u8]) {
-    if foreign_committer() {
-        poster.post_elsewhere(record);
-    } else {
-        poster.post_unwaiting(record, None);
-    }
-}
-
 /// The GPU run of a `CB_COMPLETE` whose GPU start and end are `times`, as long before now as they
 /// lie, with what its completed handler read, `handled`, on that clock, for the presents'
 /// late-show lines ([`present::Ran`]): now is read on the clock the record's times count
@@ -7597,17 +7577,6 @@ fn rt_now() -> u64 {
     host_time()
 }
 
-/// Whether this thread runs a submission handler inside a platform commit
-/// (`reims_vgpu_vulkan::core::platform::command::inside_commit`) and is none of the threads the
-/// header names for the device's raise ([`RAISE_THREADS`]). A handler run outside a commit runs
-/// on the platform's own thread.
-fn foreign_committer() -> bool {
-    reims_vgpu_vulkan::core::platform::command::inside_commit()
-        && !std::thread::current()
-            .name()
-            .is_some_and(|name| RAISE_THREADS.iter().any(|named| name.starts_with(named)))
-}
-
 /// rt's threads that run a command buffer's handlers, and so post onto its queue's ring and raise
 /// its vector inline: its submit thread, which runs its submission and scheduled handlers, and its
 /// completion thread, which runs its completed handlers but those handed on
@@ -7615,25 +7584,6 @@ fn foreign_committer() -> bool {
 /// host's trace times the device's posts on them (`qraise`, `qhanded`,
 /// `reims_vgpu_graphics::Host::trace`).
 const RT_HANDLER_THREADS: [&str; 2] = ["m2v-submit", "m2v-complete"];
-
-/// The names, or their prefixes, of the library's threads `RvgGraphicsRaiseFn` names: the
-/// control thread, ring 0's threads, which carry out the contexts', the presents' and the blocks'
-/// lanes (`reims_vgpu_graphics`' lanes name them), the refresh thread, a queue's service thread
-/// and its lane's, a compile's thread, the surfaces', views', ICB makes' and closes' workers'
-/// threads, and the threads that move a staged copy of a cache into its pages.
-const RAISE_THREADS: [&str; 11] = [
-    "reims-vgpu.graphics-control",
-    "reims-vgpu.graphics-ring0-",
-    "reims-vgpu.graphics-refresh",
-    "reims-vgpu.graphics-queue-",
-    "reims-vgpu.graphics-lane-",
-    "reims-vgpu.graphics-compile-",
-    "reims-vgpu.graphics-surfaces-",
-    "reims-vgpu.graphics-views-",
-    "reims-vgpu.icb-create-",
-    "reims-vgpu.graphics-closes-",
-    "reims-vgpu.graphics-into-pages-",
-];
 
 /// What the window and its sink share: the scanout the guest set, whether the display's panel is
 /// off, the drawable the window's render thread last drew into (its size in pixels, and its

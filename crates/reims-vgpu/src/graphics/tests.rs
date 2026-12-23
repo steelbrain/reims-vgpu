@@ -2697,44 +2697,6 @@ fn a_raise_may_call_the_device_at_once() {
     reset(&device);
 }
 
-/// [`RAISE_THREADS`] holds the names of the threads of the library's that raise: one of ring 0's
-/// threads raises at a present the host answers at once with no window, on the presents' lane,
-/// and its name is among them
-#[test]
-fn raise_threads_hold_ring_0_s_threads_names() {
-    let raises = Raises::default();
-    let config = GraphicsConfig {
-        callbacks: GraphicsCallbacks {
-            raise_interrupt: Some(noting_raises(&raises, || true)),
-            ..GraphicsCallbacks::default()
-        },
-        guest_arch: GuestArch::X86_64,
-        ..GraphicsConfig::default()
-    };
-    let device = GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config).unwrap();
-    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
-    let mut guest = Guest::new(&device);
-    guest.arm();
-    guest.send(&device, present_surface(0));
-    let scanout = guest.seqno;
-    assert_eq!(answer_of(&mut guest, scanout), RGFX_STATUS_OK);
-    assert!(eventually(|| !raises.lock().is_empty()), "nothing raised");
-    let names: Vec<Option<String>> = (raises.lock().iter())
-        .map(|(name, _, _)| name.clone())
-        .collect();
-    assert!(
-        (names.iter().flatten()).any(|name| name.starts_with("reims-vgpu.graphics-ring0-")),
-        "raised on {names:?}"
-    );
-    for name in &names {
-        assert!(
-            (name.as_deref())
-                .is_some_and(|name| RAISE_THREADS.iter().any(|named| name.starts_with(named))),
-            "raised on {name:?}, which RAISE_THREADS does not name"
-        );
-    }
-}
-
 /// The window shows the guest's cursor once it has an image, while the guest shows it and the
 /// display's panel is on, telling the window only of a change
 #[test]
@@ -17033,74 +16995,8 @@ fn submitted_then_scheduled(ring: &mut QueueRing, cb_obj_id: u64) {
     assert!(scheduled, "no CB_SCHEDULED of {cb_obj_id:#x}");
 }
 
-/// A decoder's command buffer whose submission handler runs inside a commit on a thread the
-/// header names for no raise, as a platform may run every ready buffer's in a commit (the
-/// testkit's does; the Vulkan platform's runtime runs only the committed buffer's own there),
-/// posts nothing there: here the window's render thread commits a draw of its own, holding
-/// a lock of its own as a host's thread holds QEMU's BQL, and its commit takes the buffer held
-/// before it. The buffer's `CB_SUBMITTED` and `CB_SCHEDULED` reach the guest from the queue's
-/// service thread, which raises there and may wait there for the lock the render thread holds
-/// across its commit: the raise never comes on the committing thread
-#[test]
-fn a_foreign_commit_hands_a_decoder_buffer_s_records_to_its_queue_s_thread() {
-    use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
-
-    let caller = Arc::new(parking_lot::Mutex::new(()));
-    let raises = Raises::default();
-    let waits_for = Arc::clone(&caller);
-    let raise = noting_raises(&raises, move || {
-        waits_for.try_lock_for(Duration::from_secs(1)).is_some()
-    });
-    let (device, platform, mut guest, mut ring) = one_queue_raising(0x1_0000, raise);
-    guest.send(&device, shared_event_create(obj(1, 7), 0));
-    platform.world().hold_submissions();
-    ring.send(&device, waiting_and_asking(obj(1, 1), 100, obj(1, 7), 1));
-    committed(&platform, 1);
-    assert!(!ring.has_event(), "posted before its scheduling");
-    ring.arm();
-
-    let draw_queue = platform.device().new_command_queue().expect("a queue");
-    platform.world().release_submissions_at_next_commit();
-    let (committing, holding) = (Arc::clone(&caller), Arc::clone(&raises));
-    let window = std::thread::Builder::new()
-        .name("reims-vgpu.window".into())
-        .spawn(move || {
-            let draw = no_catch(draw_queue.command_buffer(OnFault::Die)).expect("a buffer");
-            let held = committing.lock();
-            no_catch(draw.commit(OnFault::Die));
-            let raised_inside = holding.lock().len();
-            drop(held);
-            (std::thread::current().id(), raised_inside)
-        })
-        .unwrap();
-    let (window, raised_inside) = window.join().unwrap();
-
-    // The guest that armed takes nothing until the interrupt
-    // (`a_command_buffer_submission_completes_on_the_ring`).
-    assert!(eventually(|| !raises.lock().is_empty()), "nothing raised");
-    submitted_then_scheduled(&mut ring, 100);
-    assert_eq!(raised_inside, 0, "raised inside the render thread's commit");
-    let raises = raises.lock().clone();
-    assert_eq!(raises.len(), 1, "{raises:?}");
-    let (name, thread, found) = &raises[0];
-    assert_ne!(*thread, window, "raised on the committing thread");
-    assert!(
-        name.as_deref()
-            .is_some_and(|n| n.starts_with("reims-vgpu.graphics-queue-")),
-        "raised on {name:?}"
-    );
-    assert!(
-        found,
-        "the raise could not take the lock the committer let go"
-    );
-    assert_eq!(device.handed_over(), 2);
-    platform.world().complete_all(CompleteOn::Thread);
-}
-
-/// The host's read of the display calls nothing back and waits for no room on a completion ring,
-/// though its commit, on the host's thread, takes a decoder's buffer held before it whose queue's
-/// completion ring is full: the buffer's `CB_SUBMITTED` and `CB_SCHEDULED` are handed to the
-/// queue's service thread, which posts them, and raises, once the guest has made room
+/// The host's read of the display calls nothing back and waits for no room on a completion ring:
+/// it returns while a queue's completion ring is full, posts nothing onto it and raises nothing
 #[test]
 fn a_read_of_the_display_calls_nothing_back_and_waits_for_no_full_ring() {
     use reims_vgpu_graphics::ops::{RGFX_OP_SIGNAL_EVENT, RgfxOpEvent};
@@ -17144,10 +17040,6 @@ fn a_read_of_the_display_calls_nothing_back_and_waits_for_no_full_ring() {
     let handed = device.handed_over();
     assert!(handed > 0, "the completion posted onto a full ring");
 
-    platform.world().hold_submissions();
-    ring.send(&device, waiting_and_asking(obj(1, 1), 101, obj(1, 7), 1000));
-    committed(&platform, 1);
-    platform.world().release_submissions_at_next_commit();
     let device = Arc::new(device);
     let reader = Arc::clone(&device);
     let (read_tx, read_rx) = std::sync::mpsc::channel();
@@ -17164,11 +17056,6 @@ fn a_read_of_the_display_calls_nothing_back_and_waits_for_no_full_ring() {
     host.join().unwrap();
     assert!(read, "the read failed");
     assert_eq!(produced(&ring), full, "posted onto a full ring");
-    assert_eq!(
-        device.handed_over() - handed,
-        2,
-        "the buffer's records were not handed over"
-    );
     assert!(
         raises
             .lock()
@@ -17176,173 +17063,7 @@ fn a_read_of_the_display_calls_nothing_back_and_waits_for_no_full_ring() {
             .all(|(_, thread, _)| *thread != host_thread),
         "raised inside the read"
     );
-
-    // The guest makes room: the signals, the first buffer's completion and the second's records
-    // all come, the second's from the queue's service thread.
-    ring.arm();
-    let mut submitted = false;
-    let mut signalled = 0;
-    while !submitted || signalled < SIGNALS {
-        let Some(bytes) = ring.event() else {
-            break;
-        };
-        let header = RgfxMsgHeader::read_from_prefix(&bytes).unwrap().0;
-        match header.r#type {
-            RGFX_EVT_EVENT_SIGNALLED => signalled += 1,
-            RGFX_EVT_CB_SUBMITTED => {
-                let posted = RgfxCbSubmitted::read_from_bytes(&bytes).unwrap();
-                assert_eq!(posted.cb_obj_id, 101);
-                submitted = true;
-            }
-            RGFX_EVT_CB_COMPLETE => {}
-            other => panic!("an event of type {other:#x}"),
-        }
-    }
-    assert!(submitted, "no CB_SUBMITTED of the held buffer");
-    assert_eq!(signalled, SIGNALS);
-    let scheduled = eventually(|| {
-        ring.has_event();
-        ring.scheduled.iter().any(|&(_, cb)| cb == 101)
-    });
-    assert!(scheduled, "no CB_SCHEDULED of the held buffer");
-    for (name, thread, _) in raises.lock().iter() {
-        assert_ne!(*thread, host_thread, "raised inside the read");
-        let name = name.as_deref().unwrap_or_default();
-        assert!(
-            name.starts_with("reims-vgpu.graphics-") || name == "com.Metal.CompletionQueueDispatch",
-            "raised on {name:?}"
-        );
-    }
     platform.world().complete_all(CompleteOn::Thread);
-}
-
-/// A decoder's command buffer whose submission handler runs inside a commit on one of the
-/// device's threads, which the header names for the raise, posts its records there, as before:
-/// here the queue's next buffer's commit, on its queue's thread, takes the buffer held before it.
-/// Nothing is handed over, and the raise comes on that thread
-#[test]
-fn a_commit_on_the_device_s_thread_posts_a_decoder_buffer_s_records_there() {
-    let raises = Raises::default();
-    let (device, platform, mut guest, mut ring) =
-        one_queue_raising(0x1_0000, noting_raises(&raises, || true));
-    guest.send(&device, shared_event_create(obj(1, 7), 0));
-    platform.world().hold_submissions();
-    ring.send(&device, waiting_and_asking(obj(1, 1), 100, obj(1, 7), 1));
-    committed(&platform, 1);
-    assert!(!ring.has_event(), "posted before its scheduling");
-    ring.arm();
-    platform.world().release_submissions_at_next_commit();
-    ring.send(&device, command_buffer(obj(1, 1), 101));
-    // The guest that armed takes nothing until the interrupt
-    // (`a_command_buffer_submission_completes_on_the_ring`).
-    assert!(eventually(|| !raises.lock().is_empty()), "nothing raised");
-    submitted_then_scheduled(&mut ring, 100);
-    assert_eq!(device.handed_over(), 0, "a record was handed over");
-    let raises = raises.lock().clone();
-    assert_eq!(raises.len(), 1, "{raises:?}");
-    let name = raises[0].0.as_deref().unwrap_or_default();
-    assert!(
-        name.starts_with("reims-vgpu.graphics-queue-")
-            || name.starts_with("reims-vgpu.graphics-lane-"),
-        "raised on {name:?}"
-    );
-    platform.world().complete_all(CompleteOn::Thread);
-}
-
-/// What a decoder buffer's records cost when a commit on a thread the raise is not named for
-/// takes the buffer ([`a_foreign_commit_hands_a_decoder_buffer_s_records_to_its_queue_s_thread`])
-/// and hands them to the queue's service thread, against one on a device's thread, which posts
-/// them inline: the commit call's time on the committing thread, and the time from the commit's
-/// start to the buffer's `CB_SCHEDULED` on the ring, with the queue's thread asleep before each, as
-/// between frames. Prints the mean, median, 90th and 99th percentiles and the most, in
-/// microseconds: a measurement, run by hand (`--run-ignored only --no-capture`, in a release
-/// build).
-#[test]
-#[ignore = "a measurement, run by hand"]
-#[allow(clippy::disallowed_methods)] // a measurement: the wall clock's time
-fn a_handed_over_record_s_cost() {
-    use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
-    use std::time::Instant;
-
-    const ROUNDS: usize = 1000;
-    let raised = Arc::new(AtomicU32::new(0));
-    let (device, platform, mut guest, mut ring) = one_queue(&raised);
-    guest.send(&device, shared_event_create(obj(1, 7), 0));
-    // A committer on a thread named `name`: at each word it commits a draw of its own, and
-    // answers when the commit began and how long it took.
-    let committer = |name: &str| {
-        let queue = platform.device().new_command_queue().expect("a queue");
-        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
-        let (done_tx, done_rx) = std::sync::mpsc::channel::<(Instant, Duration)>();
-        std::thread::Builder::new()
-            .name(name.into())
-            .spawn(move || {
-                for () in go_rx {
-                    let draw = no_catch(queue.command_buffer(OnFault::Die)).expect("a buffer");
-                    let start = Instant::now();
-                    no_catch(draw.commit(OnFault::Die));
-                    let _ = done_tx.send((start, start.elapsed()));
-                }
-            })
-            .unwrap();
-        (go_tx, done_rx)
-    };
-    // (handed over, inline)
-    let committers = [
-        committer("reims-vgpu.window"),
-        committer("reims-vgpu.graphics-lane-bench"),
-    ];
-    let submit_off = ring.submit_off;
-    let mut commit_us: [Vec<f64>; 2] = Default::default();
-    let mut scheduled_us: [Vec<f64>; 2] = Default::default();
-    for (round, cb) in (0..2 * ROUNDS).zip(5000_u64..) {
-        let kind = round % 2;
-        platform.world().hold_submissions();
-        ring.send(&device, waiting_and_asking(obj(1, 1), cb, obj(1, 7), 1));
-        committed(&platform, 1);
-        wait_idle(&device, submit_off);
-        // A pause as the guest's, so the queue's thread sleeps as it does between frames.
-        std::thread::sleep(Duration::from_micros(200));
-        ring.arm();
-        platform.world().release_submissions_at_next_commit();
-        committers[kind].0.send(()).unwrap();
-        let (start, took) = committers[kind].1.recv().unwrap();
-        while !ring.scheduled.iter().any(|&(_, id)| id == cb) {
-            if ring.has_event() {
-                let posted = RgfxCbSubmitted::read_from_bytes(&ring.event().unwrap()).unwrap();
-                assert_eq!(
-                    (posted.header.r#type, posted.cb_obj_id),
-                    (RGFX_EVT_CB_SUBMITTED, cb)
-                );
-            }
-            assert!(start.elapsed() < Duration::from_secs(2), "no CB_SCHEDULED");
-            std::hint::spin_loop();
-        }
-        scheduled_us[kind].push(start.elapsed().as_secs_f64() * 1e6);
-        commit_us[kind].push(took.as_secs_f64() * 1e6);
-        assert!(complete_until_event(&platform, &mut ring), "no completion");
-        let complete = RgfxCbComplete::read_from_bytes(&ring.event().unwrap()).unwrap();
-        assert_eq!((complete.cb_obj_id, complete.status), (cb, RGFX_CB_OK));
-        ring.scheduled.clear();
-    }
-    assert_eq!(device.handed_over(), 2 * ROUNDS as u64);
-    let stats = |name: &str, us: &[f64]| {
-        let mut us = us.to_vec();
-        us.sort_by(f64::total_cmp);
-        let n = us.len();
-        let mean = us.iter().sum::<f64>() / n as f64;
-        println!(
-            "{name}: mean {mean:.2} p50 {:.2} p90 {:.2} p99 {:.2} max {:.2} us (n {n})",
-            us[n / 2],
-            us[n * 9 / 10],
-            us[n * 99 / 100],
-            us[n - 1]
-        );
-    };
-    stats("commit call, handed over", &commit_us[0]);
-    stats("commit call, inline", &commit_us[1]);
-    stats("commit to CB_SCHEDULED, handed over", &scheduled_us[0]);
-    stats("commit to CB_SCHEDULED, inline", &scheduled_us[1]);
 }
 
 /// A host's hardware video for [`video_caps`]: one HEVC decode, landing its pictures in place at

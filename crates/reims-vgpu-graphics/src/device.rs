@@ -95,25 +95,23 @@
 //! queue's service.
 //!
 //! **The host's calls.** No call of the host's into the device waits for its threads but
-//! [`Device::quiesce`], for a save of the VM, which waits for them within 5 s and refuses past
-//! that ([`QuiesceRefused`]), and no callback of the host's runs inside one but
-//! [`Device::mmio_write_taking`]'s and `quiesce`'s, which takes the guest's messages on the
-//! calling thread and may raise there: each runs on a
-//! thread of the device's, or, for [`Host::raise_interrupt`], on the thread that posts its event,
-//! with no lock held that a call of the device's waits for, directly or through a thread of the
-//! device's ([`Host`]), so a callback may call the device at once, and may wait for something the
-//! host holds while it calls the device (QEMU's BQL). [`Device::mmio_write`]'s reset waits only
-//! for the message the control thread is taking, which never waits for the host, and for the
-//! host's settle ([`Host::reset_settles`]), which waits for no thread of the device's, and which a
-//! reset made inside the device's raise does not ask for. A completion
-//! record a thread that may not raise hands over ([`CompletionPoster::post_elsewhere`]), and one a
-//! thread that may not wait finds no room for, or finds records handed over before
-//! ([`CompletionPoster::post_unwaiting`]), is posted, and raised for, by its queue's service thread,
-//! or by the next thread of the device's that posts onto that ring, which posts it first. A
-//! command's answer the host gives off the control thread ([`CompleteAnswer::answer`]) waits for no
-//! room either: one the control completion ring has no room for, that finds answers handed over
-//! before it, or that is given where its thread may not raise ([`raise_elsewhere`]), is posted by
-//! the control thread, ahead of its own posts.
+//! [`Device::quiesce`], for a save of the VM, which waits for them within 5 s and refuses past that
+//! ([`QuiesceRefused`]), and no callback of the host's runs inside one but
+//! [`Device::mmio_write_taking`]'s and `quiesce`'s, which takes the guest's messages on the calling
+//! thread and may raise there: each runs on a thread of the device's, or, for
+//! [`Host::raise_interrupt`], on the thread that posts its event, with no lock held that a call of
+//! the device's waits for, directly or through a thread of the device's ([`Host`]), so a callback
+//! may call the device at once, and may wait for something the host holds while it calls the device
+//! (QEMU's BQL). [`Device::mmio_write`]'s reset waits only for the message the control thread is
+//! taking, which never waits for the host, and for the host's settle ([`Host::reset_settles`]),
+//! which waits for no thread of the device's, and which a reset made inside the device's raise does
+//! not ask for. A completion record a thread that may not wait finds no room for, or finds records
+//! handed over before ([`CompletionPoster::post_unwaiting`]), is posted, and raised for, by its
+//! queue's service thread, or by the next thread of the device's that posts onto that ring, which
+//! posts it first. A command's answer the host gives off the control thread
+//! ([`CompleteAnswer::answer`]) waits for no room either: one the control completion ring has no
+//! room for, that finds answers handed over before it, or that is given where its thread may not
+//! raise ([`raise_elsewhere`]), is posted by the control thread, ahead of its own posts.
 //!
 //! **An answer on the doorbell's thread.** A `DOORBELL` write of a command queue's ring through
 //! [`Device::mmio_write_taking`] offers the queue's next `COMMAND_BUFFER` to the host on the
@@ -1409,7 +1407,7 @@ pub(crate) struct Shared {
     /// its completion poster hold it, so neither keeps the device alive.
     weak_self: OnceLock<Weak<Shared>>,
     /// How many completion records were handed over to the queues' threads to post
-    /// ([`CompletionPoster::post_elsewhere`], [`CompletionPoster::post_unwaiting`]).
+    /// ([`CompletionPoster::post_unwaiting`]).
     handed_over: AtomicU64,
     /// When the last line of `handed_over` was written, on the host's monotonic clock
     /// ([`Shared::tell_queue_ring`]).
@@ -2153,9 +2151,8 @@ pub(crate) struct QueueShared {
     /// What the posts that hand records over noted of the ring's full spells and waits, for the
     /// service thread to tell.
     untold: Mutex<Untold>,
-    /// The records a thread that may not post onto the completion ring, or may not wait for room
-    /// on it, handed over ([`CompletionPoster::post_elsewhere`],
-    /// [`CompletionPoster::post_unwaiting`]), for the service thread, or the next thread of the
+    /// The records a thread that may not wait for room on the completion ring handed over
+    /// ([`CompletionPoster::post_unwaiting`]), for the service thread, or the next thread of the
     /// device's that posts onto the ring, to post in their order.
     handed: Mutex<Handed>,
     /// Whether `handed` holds a record or a thread is posting them: every post onto the
@@ -2202,7 +2199,7 @@ pub(crate) struct QueueShared {
 pub type Then = Box<dyn FnOnce() + Send>;
 
 /// A queue's records handed over to be posted onto its completion ring
-/// ([`CompletionPoster::post_elsewhere`], [`CompletionPoster::post_unwaiting`]).
+/// ([`CompletionPoster::post_unwaiting`]).
 #[derive(Default)]
 struct Handed {
     /// The records, oldest first.
@@ -2790,8 +2787,7 @@ impl Device {
     }
 
     /// How many completion records were handed over to the queues' threads to post, from threads
-    /// that may not post them ([`CompletionPoster::post_elsewhere`]) or may not wait for room
-    /// ([`CompletionPoster::post_unwaiting`]).
+    /// that may not wait for room ([`CompletionPoster::post_unwaiting`]).
     pub fn handed_over(&self) -> u64 {
         self.shared.handed_over.load(Ordering::Relaxed)
     }
@@ -3647,20 +3643,19 @@ impl CompletionPoster {
         !matches!(posted, Post::NoRoom | Post::Busy)
     }
 
-    /// [`Self::post`], waiting for no room and for no other thread, from a thread that may not
-    /// wait (a platform's thread that runs a command buffer's submission or completion handlers,
-    /// or its shared events' notifications, whose waits hold up every queue's work behind them),
-    /// then `then` ([`Then`]). Where no record is handed over before it on the ring
-    /// ([`Self::post_elsewhere`], or by an earlier call of this) and the ring has room, `message`
-    /// is posted here, the ring's vector raised here as [`Self::post`] raises it, and `then` run
-    /// here. Otherwise it is handed to the queue's service thread, behind those records, which
-    /// posts it, raises the vector and runs `then` there, in their order, waiting for room as it
-    /// waits for its own posts; every post onto the ring from then on goes after it, as after a
-    /// record [`Self::post_elsewhere`] hands over. The only locks it takes are the ring's, held
-    /// elsewhere only across a write into it, and the records', held only across a hand-over or
-    /// a take of one. Where the device has ended, the queue is gone, or a reset came since the
-    /// work began, `message` is dropped and `then` run here. A poster of the control ring posts
-    /// as [`CompleteAnswer::answer`] posts, then runs `then` here.
+    /// [`Self::post`], waiting for no room and for no other thread, from a thread that may not wait
+    /// (a platform's thread that runs a command buffer's submission or completion handlers, or its
+    /// shared events' notifications, whose waits hold up every queue's work behind them), then
+    /// `then` ([`Then`]). Where no record is handed over before it on the ring (by an earlier call
+    /// of this) and the ring has room, `message` is posted here, the ring's vector raised here as
+    /// [`Self::post`] raises it, and `then` run here. Otherwise it is handed to the queue's service
+    /// thread, behind those records, which posts it, raises the vector and runs `then` there, in
+    /// their order, waiting for room as it waits for its own posts; every post onto the ring from
+    /// then on goes after it. The only locks it takes are the ring's, held elsewhere only across a
+    /// write into it, and the records', held only across a hand-over or a take of one. Where the
+    /// device has ended, the queue is gone, or a reset came since the work began, `message` is
+    /// dropped and `then` run here. A poster of the control ring posts as
+    /// [`CompleteAnswer::answer`] posts, then runs `then` here.
     pub fn post_unwaiting(&self, message: &[u8], then: Option<Then>) {
         let Some(shared) = self.shared.upgrade() else {
             return run(then);
@@ -3692,28 +3687,6 @@ impl CompletionPoster {
         };
         if let Some(queue) = queue.upgrade() {
             shared.want_scheduled(&queue, seqno, self.epoch);
-        }
-    }
-
-    /// [`Self::post`], from a thread that may neither post onto the ring nor raise its vector: a
-    /// thread of the host's, or one of the library's the host's raise callback is not named for
-    /// (the window's render thread, a commit's inside a call of the host's into the library),
-    /// which runs a command buffer's submission handler inside its commit. The message is handed
-    /// to the queue's service thread, which posts it and raises the vector, after the records
-    /// handed over before it; every post onto the ring from then on goes after it. This waits for
-    /// nothing and raises nothing: a full ring holds back the service thread, not this one. A
-    /// poster of the control ring, onto which no submission handler posts, posts at once.
-    pub fn post_elsewhere(&self, message: &[u8]) {
-        let Some(shared) = self.shared.upgrade() else {
-            return;
-        };
-        match &self.queue {
-            None => shared.post_waiting(message, self.epoch),
-            Some((queue, _)) => {
-                if let Some(queue) = queue.upgrade() {
-                    shared.hand_over(&queue, message, self.epoch);
-                }
-            }
         }
     }
 }
@@ -7182,7 +7155,7 @@ impl Shared {
             }
             if self.quiesced.load(Ordering::Acquire) {
                 let since = waited_since.unwrap_or(0);
-                return self.hand_over_then(queue, message, epoch, None, since, 0);
+                return self.hand_over(queue, message, epoch, None, since, 0);
             }
             queue.room.wait(seen, self.room_poll());
         }
@@ -7917,18 +7890,13 @@ impl Shared {
         }
     }
 
-    /// Hands `message`, posted at reset count `epoch`, to `queue`'s service thread to post
-    /// ([`CompletionPoster::post_elsewhere`]), after the records handed over before it, and wakes
-    /// that thread unless a thread is posting them already. Waits for nothing.
-    fn hand_over(&self, queue: &QueueShared, message: &[u8], epoch: u64) {
-        self.hand_over_then(queue, message, epoch, None, 0, 0);
-    }
-
-    /// [`Self::hand_over`], `then` run once `message` is posted or dropped ([`Then`]), and, where
-    /// the post that handed it found the ring with no room, since when (`no_room_since`, 0 where
-    /// it did not look); dropped at once, and `then` run here, where the queue's service thread
-    /// has ended. `trip_from` is [`HandedRecord::trip_from`].
-    fn hand_over_then(
+    /// Hands `message`, posted at reset count `epoch`, to `queue`'s service thread to post, after
+    /// the records handed over before it, and wakes that thread unless a thread is posting them
+    /// already. Waits for nothing. `then` is run once `message` is posted or dropped ([`Then`]);
+    /// `no_room_since` is since when the post that handed it found the ring with no room, 0 where
+    /// it did not look. `message` is dropped at once, and `then` run here, where the queue's
+    /// service thread has ended. `trip_from` is [`HandedRecord::trip_from`].
+    fn hand_over(
         &self,
         queue: &QueueShared,
         message: &[u8],
@@ -7978,7 +7946,7 @@ impl Shared {
             if trip_from != 0 {
                 trip::count(trip::Count::HandedOver);
             }
-            self.hand_over_then(queue, message, epoch, then, behind_since(queue), trip_from);
+            self.hand_over(queue, message, epoch, then, behind_since(queue), trip_from);
             if !self.post_handed(queue) {
                 queue.wake.wake();
             }
@@ -8001,7 +7969,7 @@ impl Shared {
         if trip_from != 0 {
             trip::count(trip::Count::HandedOver);
         }
-        self.hand_over_then(queue, message, epoch, then, now_ns(), trip_from);
+        self.hand_over(queue, message, epoch, then, now_ns(), trip_from);
     }
 
     /// `queue`'s service thread has ended: no record handed over from now on is posted

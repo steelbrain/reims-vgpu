@@ -6512,14 +6512,12 @@ idle queue 0.39 ms after the commit on the RTX 5080 host (car 12, `submit_probe`
 no submission handler where it holds nothing. Any other buffer gets it at its commit, behind an
 order on the GPU ("Surface order", below), or once the host's platform has taken the buffer's
 work for the GPU: the buffer's submission handler posts it. On
-metal2vulkan it runs on the thread that took the buffer's last batch for its `VkQueue`, once
+metal2vulkan it runs on the runtime's submit thread, once
 every wait of the buffer is satisfied, before the buffer reads `Scheduled`, and nothing
-committed later on the queue runs before the buffer. That thread may be any that commits, since
-the runtime takes the ready batches inside a commit: where it is not one
-the header names for the device's raise (the window's render thread,
-the host's inside `rvg_graphics_device_display_frame_at`), the handler hands the buffer's records to
-its queue's service thread, which posts them and raises, and every later post onto that ring
-goes after them (`a_foreign_commit_hands_a_decoder_buffer_s_records_to_its_queue_s_thread`). A buffer the platform fails before it takes its work runs no submission
+committed later on the queue runs before the buffer. The handler waits for no room on the ring:
+what finds none goes to the queue's service thread, which posts it and raises, and every later post
+onto that ring goes after it
+(`a_seen_handler_and_a_submission_handler_facing_a_full_completion_ring_return_at_once`). A buffer the platform fails before it takes its work runs no submission
 handler, and its completion handler posts its `CB_SCHEDULED` first
 (`a_buffer_never_submitted_is_scheduled_ahead_of_its_completion`). The guest's
 buffer is then submitted (`commitAndWaitUntilSubmitted` returns, before the scheduled handlers

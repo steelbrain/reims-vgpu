@@ -183,16 +183,11 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         Ok(made)
     }
 
-    /// Its submission handlers, and those of the buffers the world takes at this commit
-    /// ([`World::release_submissions_at_next_commit`]), run inside the call, marked so
-    /// ([`crate::core::platform::command::committing`]), as the Vulkan platform's runtime runs them.
-    ///
-    /// [`World::release_submissions_at_next_commit`]: crate::core::testkit::objects::World::release_submissions_at_next_commit
+    /// Its submission handlers run inside the call, where the Vulkan platform's runtime runs them
+    /// on a thread of its own.
     fn commit(&self, on: OnFault) -> RaiseResult<()> {
         self.act(Policy::On(on), "commit", vec![])?;
-        crate::core::platform::command::committing(|| {
-            super::super::objects::commit_obj(self.obj())
-        });
+        super::super::objects::commit_obj(self.obj());
         Ok(())
     }
 
