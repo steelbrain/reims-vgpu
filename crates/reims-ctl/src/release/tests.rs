@@ -364,7 +364,10 @@ fn an_update_reads_what_release_sh_writes() {
         let tree = tree_at(&env.root.join(pack(OLD).1), OLD);
         assert_eq!(tree.platform, platform);
         let committed = tree.committed.as_deref().unwrap();
-        assert!(committed.len() == 20 && committed.ends_with('Z'), "{committed}");
+        assert!(
+            committed.len() == 20 && committed.ends_with('Z'),
+            "{committed}"
+        );
 
         let (archive, name) = pack(NEW);
         let linux = platform.starts_with("linux");
@@ -372,12 +375,20 @@ fn an_update_reads_what_release_sh_writes() {
             packed(&env.root, &name)
         } else {
             // Of a zip, which not every host's tar makes, what an update asks for is enough.
-            BTreeMap::from([("SHA256SUMS".into(), format!("{:064}  {archive}\n", 0).into_bytes())])
+            BTreeMap::from([(
+                "SHA256SUMS".into(),
+                format!("{:064}  {archive}\n", 0).into_bytes(),
+            )])
         };
         let pages = Pages::new(vec![(NEW.into(), files)]);
         let updated = update(&tree, &pages.site(), None, &PLENTY);
         let asked = pages.server.paths();
-        assert!(asked.last().unwrap().ends_with(&format!("/{NEW}/{archive}")));
+        assert!(
+            asked
+                .last()
+                .unwrap()
+                .ends_with(&format!("/{NEW}/{archive}"))
+        );
         assert_eq!(updated.ok(), linux.then_some(Outcome::Current));
     }
 }
