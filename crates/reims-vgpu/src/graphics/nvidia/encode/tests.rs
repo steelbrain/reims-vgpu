@@ -1451,7 +1451,8 @@ fn a_late_frame_starts_the_session_again_once_nvenc_is_done<P: Platform>(
     let rate = (state.lock().encoder.as_ref()).map(|e| e.params().rate_control);
     assert_eq!(rate, Some(rate_of(&changed)), "the settings sent meanwhile");
     drop(session);
-    let filled = fills.lock().filler.as_ref().map(Filler::filled);
+    let fills = fills.lock();
+    let filled = fills.filler.as_ref().map(Filler::filled);
     assert_eq!(filled, Ok(4), "frame 2 alone not copied");
     let of_codec = if codec == RGFX_VIDEO_CODEC_H264 {
         AnnexBCodec::H264
