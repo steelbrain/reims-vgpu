@@ -141,10 +141,10 @@
 #              reboot's RESET, and the shutdown command's exit. check-boot-test.py tests it.
 #   screen     the display at the end, as QMP's screendump has it (screen.png, else screen.ppm), is
 #              not one colour or nearly so: its commonest colour covers at most 50% of it, and it
-#              has at least 1024 distinct colours. The check waits up to 180 s for such a picture
-#              to stand, the same one 5 s apart, and prints how long that took: where the host has
-#              every pipeline to compile, the Dock and the wallpaper come after the menu bar and
-#              the widgets, which stand on one grey until then (94.6% of the screen, 87% with the
+#              has at least 1024 distinct colours. The check waits up to 180 s, 900 s under TCG,
+#              for such a picture to stand, the same one 5 s apart, and prints how long: where the
+#              host has every pipeline to compile, the Dock and the wallpaper come after the menu
+#              bar and the widgets, which stand on one grey until then (94.6% of the screen, 87% with the
 #              Dock; measured on 26.6.2). A desktop composited empty is one colour while
 #              WindowServer still presents, which metal-app, measuring presentation and not pixels,
 #              passes. Measured on 2026-11-11 over the screendumps of 69 passing boots under HVF
