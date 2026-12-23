@@ -629,7 +629,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           cargo nextest run --target x86_64-pc-windows-gnullvm --no-fail-fast --features "$TESTED_FEATURES" \
-            -p reims-vgpu-graphics -p reims-vgpu-vulkan -p reims-vgpu-window -p reims-vgpu -p reims-vgpu-c
+            -p reims-vgpu-graphics -p reims-vgpu-vulkan -p reims-vgpu-window -p reims-vgpu -p reims-vgpu-c \
+            -p reims-vgpu-video
       - name: Bound the cache
         if: ${{ !cancelled() }}
         shell: bash
