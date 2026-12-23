@@ -326,9 +326,8 @@ the device info (`GraphicsDevice::with_platform`, in `graphics.rs`):
   Each answer is the arm's video API's own (the arms' docs), but for VA-API's largest H.264
   size, kept under the 65,535 macroblocks its drivers decode: radeonsi's 4096x4096 and iHD's
   8192x8192 are answered as 4096x4080 ([bugs.md](bugs.md), U28).
-- **The flags**: `RGFX_VIDEO_CAPS_OUTPUT_CACHED` where the kext makes device caches of every
-  surface it asks one for (`RGFX_FEATURE_SURFACE_CACHE`, every host, within a budget), and the
-  arm lands pictures in them: NVDEC by its own GPU work, where CUDA imports the device's
+- **The flags**: `RGFX_VIDEO_CAPS_OUTPUT_CACHED` always, as every surface has a device cache
+  (`RGFX_FEATURE_SURFACE_CACHE`, within a budget) and every arm lands its pictures in them: NVDEC by its own GPU work, where CUDA imports the device's
   exportable buffers ([nvidia.md](nvidia.md)), the device's caches of surfaces of two planes
   (the outputs' NV12 and P010, as the layout a cached block's `SURFACE_PAGES` carries gives
   them) then made exportable as their memory is made (at its first use, such as a decode that
@@ -337,8 +336,8 @@ the device info (`GraphicsDevice::with_platform`, in `graphics.rs`):
   any buffer; VA-API by the runtime device's copy
   of the decode surface, or the CPU's through the session's staging ([vaapi.md](vaapi.md)).
   The guest's video driver then asks its output surfaces cached
-  (`guest/bundle/src/RgfxMetalDevice+Video.mm`), with their layout, as for any other surface;
-  elsewhere it asks them uncached. A cache made for a surface whose first plane starts past its
+  (`guest/bundle/src/RgfxMetalDevice+Video.mm`), with their layout, as for any other surface.
+  A cache made for a surface whose first plane starts past its
   first byte, as CoreVideo's 32 bytes into their surface, has the platform place that byte where
   its textures over the cache's memory may start in place (on the Vulkan platform a multiple of
   256 bytes), so textures over the planes lie in the cache

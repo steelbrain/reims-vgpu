@@ -543,16 +543,11 @@ answers for the device (`rt_platform::HostGpu`). The arm
      planes' host bytes, or into the session's staging where a plane lies
      in a device cache.
 
-  Its outputs lie in device caches wherever the kext makes them: the arm
-  lands pictures in them (`lands_in_device_caches`), so the device answers
-  `RGFX_VIDEO_CAPS_OUTPUT_CACHED` on every host that makes caches, a GPU of
-  its own memory or one that shares the CPU's ([devices.md](devices.md),
-  "The flags"), and the guest's decoder asks its outputs cached. On a GPU
-  that shares the CPU's memory, an output whose textures would not lie in
-  place in its pages, or whose view has no room for its mappings, takes a
-  cache, which the GPU's copy writes, its first plane on a multiple of 256
-  bytes of the cache's memory; one whose textures lie in place stays in its
-  pages.
+  Its outputs lie in device caches, as every surface does: the device
+  answers `RGFX_VIDEO_CAPS_OUTPUT_CACHED` on a GPU of its own memory and on
+  one that shares the CPU's ([devices.md](devices.md), "The flags"), and the
+  guest's decoder asks its outputs cached. The first plane of a cache the
+  GPU's copy writes is on a multiple of 256 bytes of the cache's memory.
 
   A session logs each reason its pictures take the third way once, as
   `a picture copied by the CPU: rows of 1920 bytes: the driver imports
