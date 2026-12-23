@@ -514,9 +514,9 @@ exception is `raise_interrupt` on every thread, around a STATUS write of 0 and
 completed handlers, and take the decoder's locks below, which the library may hold around a raise
 (section 1, "Waiting"), so `raise_interrupt` must not wait for a lock the host holds around them.
 QEMU's waits for none: it writes the vector's irqfd, or takes the vector's `msi_lock`, which the
-vector's mask and unmask hold under the BQL and which waits for nothing else, for WHPX's request, or
-schedules a bottom half (`reims_graphics_pci_raise_interrupt_cb`). `raise_interrupt` may run under
-these:
+vector's mask and unmask hold under the BQL and which waits for nothing else, for WHPX's request or
+HVF's, or schedules a bottom half (`reims_graphics_pci_raise_interrupt_cb`). `raise_interrupt` may
+run under these:
 - a command queue's claim on its next message, on the queue's service thread and inside
   `rvg_graphics_device_mmio_write_taking`;
 - there, at a command buffer's `CB_SUBMITTED` answered on the calling thread, the decoder's

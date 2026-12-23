@@ -291,9 +291,12 @@ is its transport:
   and MSI-X is enabled, and KVM injects it on the raising thread. On WHPX
   with the hypervisor's APIC (kernel-irqchip) the raising thread requests the
   enabled, unmasked vector's MSI from the hypervisor itself
-  (`whpx_send_msi_direct`, WHvRequestInterrupt). Elsewhere (HVF, TCG, a
-  masked vector, WHPX without kernel-irqchip) a BH sends it under the BQL.
-  The BH waits for the main loop.
+  (`whpx_send_msi_direct`, WHvRequestInterrupt), and on HVF with the
+  hypervisor's GIC (kernel-irqchip) it pulses the SPI that vector's message
+  names (`hvf_pulse_spi`, `hv_gic_set_spi`), which the unmask worked out from
+  the GICv2m frame. Elsewhere (TCG, a masked vector, WHPX and HVF without
+  kernel-irqchip) a BH sends it under the BQL. The BH waits for the main
+  loop.
 - On WHPX, with kernel-irqchip and no interrupt request pending, the vCPU loop
   runs a vCPU without the BQL (`whpx_vcpu_pre_run`), as KVM's does, so one
   that exits to the device's lockless BARs, to ring a doorbell, does not wait
