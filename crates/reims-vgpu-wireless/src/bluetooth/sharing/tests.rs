@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use super::{HELLO, Host, KEPT, Sharing, forwards, merge, named, valid_identity};
 use crate::bluetooth::commands::{self, KNOWN, supported_commands};
 use crate::bluetooth::h4::{self, Limits, Split, Splitter};
-use crate::bluetooth::{Config, Device, MAX_PENDING};
+use crate::bluetooth::{Config, Device, MAX_PENDING, identity};
 
 /// The controller's address.
 const ADDRESS: [u8; 6] = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06];
