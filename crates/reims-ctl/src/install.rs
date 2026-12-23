@@ -1677,7 +1677,7 @@ mod tests {
         let used = text
             .matches("CARGO_TARGET_DIR=\"$BUILDS/ctl-target\" cargo install")
             .count();
-        assert_eq!(used, 2, "reims-ctl and reims-restore");
+        assert_eq!(used, 1, "reims-ctl");
         assert!(text.contains("|| export CARGO_TARGET_DIR=\"$(cygpath -w \"$BUILDS\")\"\n"));
     }
 
