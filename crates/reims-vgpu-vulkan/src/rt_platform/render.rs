@@ -2267,10 +2267,11 @@ mod tests {
     /// byte for byte, over a colour and a depth attachment, both cleared and both loaded, each
     /// draw blended over those before it and tested against their depths, and the depth
     /// attachment's `DontCare` store kept across each cut. What was set before a cut (the pipeline
-    /// state, the depth state, the scissor and the vertex buffer, whose offset alone changes after
-    /// it) holds after it, and the visibility result of a mode ended before a cut is the whole's.
-    /// The earlier part completes with the later one uncommitted; the later one has the encoder
-    /// open, keeps the pipeline state set last, and is cut and committed as any part once it ends.
+    /// state, the depth state, the scissor, the viewport and the vertex buffer at its offset)
+    /// holds for the draw right after it, and the visibility result of a mode ended before a cut is
+    /// the whole's. The earlier part completes with the later one uncommitted; the later one has
+    /// the encoder open, keeps the pipeline state set last, and is cut and committed as any part
+    /// once it ends.
     #[test]
     fn a_pass_cut_draws_as_the_whole_on_vulkan() {
         const SIDE: u64 = 64;
@@ -2316,7 +2317,7 @@ mod tests {
                     (n * 41) as u8,
                     (n * 97) as u8,
                     (n * 13) as u8,
-                    (40 + n * 3) as u8,
+                    (60 + n * 2) as u8,
                 ]
             })
             .collect();
@@ -2365,6 +2366,25 @@ mod tests {
                         assert_eq!(cb.pass_kept_whole(&encoder), Some(PassWhole::Visibility));
                         encode(RenderCmd::SetVisibilityResultMode { mode: 0, offset: 0 });
                     }
+                    // Each draw a small rectangle of its own, over some of those before it, in
+                    // front of some and behind others: so a pixel shows draws of many places of
+                    // the pass, and what a cut lost would show.
+                    let depth = 0.05 + (n * 41 % 60) as f64 * 0.015;
+                    encode(RenderCmd::SetViewport {
+                        viewport: MtlViewport {
+                            origin_x: (n * 13 % 41) as f64,
+                            origin_y: (n * 23 % 43) as f64,
+                            width: 22.0 - (n % 5) as f64,
+                            height: 20.0 - (n % 3) as f64,
+                            znear: depth,
+                            zfar: 1.0,
+                        },
+                    });
+                    encode(RenderCmd::SetBufferOffset {
+                        stage: RenderStage::Vertex,
+                        offset: n as u64 * 36,
+                        index: 0,
+                    });
                     if cuts.contains(&n) {
                         assert_eq!(cb.pass_kept_whole(&encoder), None);
                         let next = cb.split_pass(on, &encoder).unwrap().expect("a cut");
@@ -2381,24 +2401,6 @@ mod tests {
                         drop(of);
                         cb = next;
                     }
-                    // Each draw's depth: about half of them hidden by those before, and some of
-                    // the counted ones in front of all the first pass drew.
-                    let depth = 0.9 - (n * 37 % 60) as f64 * 0.003 - n as f64 * 0.012;
-                    encode(RenderCmd::SetViewport {
-                        viewport: MtlViewport {
-                            origin_x: (n % 7) as f64,
-                            origin_y: (n % 11) as f64,
-                            width: SIDE as f64 - (n % 13) as f64,
-                            height: SIDE as f64 - (n % 5) as f64,
-                            znear: depth,
-                            zfar: 1.0,
-                        },
-                    });
-                    encode(RenderCmd::SetBufferOffset {
-                        stage: RenderStage::Vertex,
-                        offset: n as u64 * 36,
-                        index: 0,
-                    });
                     encode(RenderCmd::DrawPrimitives {
                         primitive_type: TRIANGLE,
                         vertex_start: 0,
