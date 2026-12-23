@@ -176,11 +176,12 @@ struct Run {
 }
 
 /// What a report says of `vm`'s run, made first, before anything else of the report runs on the
-/// host. For a running VM, which QEMU runs it ([`run::identify`]): where reims-ctl start did not
-/// start it, state.txt says so and the head names the library build of that QEMU's program and the
-/// last start's apart; and its library is asked for its counts twice, `span` apart, each ask
-/// waiting up to `wait` ([`ask_pacing`]). For a stopped VM, why it stopped ([`not_running`]).
-/// The head names the library build the VM's QEMU log names then, where it is the VM's.
+/// host. For a running VM, whether its guest stands still, and why ([`runtime::paused`]), and which
+/// QEMU runs it ([`run::identify`]): where reims-ctl start did not start it, state.txt says so and
+/// the head names the library build of that QEMU's program and the last start's apart; and its
+/// library is asked for its counts twice, `span` apart, each ask waiting up to `wait`
+/// ([`ask_pacing`]). For a stopped VM, why it stopped ([`not_running`]). The head names the library
+/// build the VM's QEMU log names then, where it is the VM's.
 fn the_run(vm: &Vm, span: Duration, wait: Duration) -> Run {
     let log = vm.qemu_log();
     let install = crate::install::Install::load().ok().flatten();
@@ -201,14 +202,15 @@ fn the_run(vm: &Vm, span: Duration, wait: Duration) -> Run {
         };
     };
     let running = run::identify(vm, p);
+    let runs = match runtime::paused(vm, wait) {
+        Ok(Some(why)) => format!("paused, pid {p}: {}", why.explain(vm)),
+        _ => format!("running, pid {p}"),
+    };
     let asked = ask_pacing(&vm.qmp_socket(), &log, span, wait);
     let (state, library) = match running.says() {
-        None => (
-            format!("running, pid {p}\n{asked}\n"),
-            Library::Log(in_log()),
-        ),
+        None => (format!("{runs}\n{asked}\n"), Library::Log(in_log())),
         Some(says) => (
-            format!("running, pid {p}\n{says}\n{asked}\n"),
+            format!("{runs}\n{says}\n{asked}\n"),
             Library::Running {
                 commit: running.exe.as_deref().and_then(run::install_commit),
                 exe: running.exe.clone(),
@@ -1577,6 +1579,27 @@ mod tests {
         let last = "the last start's library build d6d41e8aaaaa on metal2vulkan 0b0ac58eb0f6, in \
                     logs/qemu.log of 2026-12-06 22:00:21 +0000";
         assert!(head.contains(last), "{said}");
+    }
+
+    /// The state.txt of a running VM whose guest stands still says so and why, in the words of the
+    /// VM's state.
+    #[test]
+    fn a_state_says_that_a_running_vm_is_paused() {
+        let env = crate::testenv::Env::new("report-paused");
+        let vm = vm_logging(&env, "exec qemu-system-x86_64 \\\n  -name t\n----\n");
+        let mut qemu = crate::runtime::test_qemu(&vm.pidfile(), 30);
+        let socket = vm.qmp_socket_made();
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&socket);
+        let paused = "{\"return\": {\"status\": \"paused\"}}";
+        let _ = fake_qmp(&socket, paused, Instant::now());
+        let state = the_run(&vm, Duration::ZERO, ANSWERED).state;
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+        let _ = std::fs::remove_file(&socket);
+        let why = runtime::Paused::Asked.explain(&vm);
+        let starts = format!("paused, pid {}: {why}\n", qemu.id());
+        assert!(state.starts_with(&starts), "{state}");
     }
 
     /// The library's build is the last a QEMU log names: a report's ask's line, or the line its
