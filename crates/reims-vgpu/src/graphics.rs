@@ -144,6 +144,7 @@ use reims_vgpu_vulkan::core::rt::SerialQueue;
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::first_time;
 use reims_vgpu_vulkan::rt_platform::RestoreFence;
+use reims_vgpu_vulkan::rt_platform::device::RUNTIME_THREADS;
 use reims_vgpu_vulkan::rt_platform::fault::Role;
 use reims_vgpu_window::{FrameSink, Window, WindowConfig, geometry};
 use zerocopy::{FromBytes, IntoBytes};
@@ -5349,11 +5350,11 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let signal: SignalSink = Arc::new(move |record: RgfxEventSignalled, then: Then| {
             signal_poster.post_unwaiting(record.as_bytes(), Some(then));
         });
-        // A buffer's submission handler posts these, on rt's submit thread
-        // ([`RT_HANDLER_THREADS`]) or, for a buffer rt fails before it takes its work, on the
-        // thread that finds it complete. A buffer's transition to scheduled, and every later one
-        // of its queue, waits for its submission handlers, and a wait for room there would hold
-        // the record's mutex, which the buffer's completion handler takes: none waits.
+        // A buffer's submission handler posts these, on rt's submit thread or, for a buffer rt fails
+        // before it takes its work, on the thread that finds it complete. A buffer's transition to
+        // scheduled, and every later one of its queue, waits for its submission handlers, and a wait
+        // for room there would hold the record's mutex, which the buffer's completion handler takes:
+        // none waits.
         let scheduled_poster = poster.clone();
         let scheduled: ScheduledSink = Arc::new(move |record: RgfxCbScheduled| {
             scheduled_poster.post_unwaiting(record.as_bytes(), None);
@@ -6930,13 +6931,15 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
         reims_vgpu_vulkan::core::trace::event(kind, values);
     }
 
-    /// Where the trace is on, on rt's threads that run a command buffer's handlers
-    /// ([`RT_HANDLER_THREADS`]).
+    /// Where the trace is on, on the runtime's threads: its submit thread, which runs a command
+    /// buffer's submission and scheduled handlers, and its completion thread, which runs its
+    /// completed handlers but those handed on (`reims-vgpu.rt-handed-on`), post onto the buffer's
+    /// queue's ring and raise its vector inline; the others run no handler.
     fn times_posts_here(&self) -> bool {
         reims_vgpu_vulkan::core::trace::on()
             && std::thread::current()
                 .name()
-                .is_some_and(|name| RT_HANDLER_THREADS.contains(&name))
+                .is_some_and(|name| RUNTIME_THREADS.contains(&name))
     }
 
     fn ring_degraded(&self, kind: RingDegradation) {
@@ -7549,14 +7552,6 @@ fn ran_before_now(times: (u64, u64), handled: present::Handled) -> Option<presen
 fn rt_now() -> u64 {
     host_time()
 }
-
-/// rt's threads that run a command buffer's handlers, and so post onto its queue's ring and raise
-/// its vector inline: its submit thread, which runs its submission and scheduled handlers, and its
-/// two completion threads, which run its completed handlers but those handed on
-/// (`reims-vgpu.rt-handed-on`; `reims_vgpu_vulkan::rt_platform::command`'s module doc). The
-/// host's trace times the device's posts on them (`qraise`, `qhanded`,
-/// `reims_vgpu_graphics::Host::trace`).
-const RT_HANDLER_THREADS: [&str; 3] = ["m2v-submit", "m2v-complete", "m2v-host"];
 
 /// What the window and its sink share: the scanout the guest set, whether the display's panel is
 /// off, the drawable the window's render thread last drew into (its size in pixels, and its
