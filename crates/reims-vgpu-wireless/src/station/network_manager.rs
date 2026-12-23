@@ -19,6 +19,13 @@
 //!    saved, as a network joined on the host is, for this user alone, and at the priority of the
 //!    user's own profiles for the network: of those, NetworkManager uses the last that worked.
 //!
+//! It is told as up once the network has let the host in, before the host has its own address:
+//! macOS gives a join up after 10 s, a host's DHCP can take longer, and the guest's address is the
+//! VM's network's to give. Where NetworkManager then ends the connection without one, after 45 s,
+//! that is told as its end, and a later join of the same network is told only once the host has an
+//! address there, since macOS would else join it again at once each time. The host's own
+//! connections are told only once they stand.
+//!
 //! NetworkManager ends a radio's connection as it starts another. So a join that fails, or is
 //! given up, has the earlier connection made again; it has less time than one that costs no
 //! connection; and one of a network the radio does not hear is refused before it costs any.

@@ -319,6 +319,12 @@ The Wi-Fi station's guest shares the one connection the host's radio has. The gu
 its Wi-Fi comes on and at each change, whoever made it, and a join of the guest's is the host's: the
 host stays on that network after the guest turned its Wi-Fi off or the VM ended.
 
+A join is over for the guest once the network has let the host in, while the host may still wait for
+its own address: the guest has its address from the VM's network at once, and reaches the internet
+once the host does. A host that gets no address there leaves the network after NetworkManager's
+45 s, and the guest is told that the link ended. Until a connection to that network stands once, or
+the guest leaves a network, a later join of it is told only once the host has an address.
+
 macOS leaves a network where a person disconnects from it, but may do so as it sleeps, shuts down or
 changes networks too. What `rvg_station_request` does with a leave goes by whose the connection is:
 

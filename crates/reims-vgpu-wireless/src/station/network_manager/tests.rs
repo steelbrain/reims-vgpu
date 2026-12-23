@@ -339,10 +339,15 @@ impl Played {
         }
     }
 
-    fn connects(&mut self, path: &str, point: &str) {
+    /// The network lets the host in, which then asks for an address.
+    fn associates(&mut self, point: &str) {
         let on = [("ActiveAccessPoint", Arg::Path(point))];
         self.change(RADIO, WIRELESS, &on);
         self.state(70, 0);
+    }
+
+    fn connects(&mut self, path: &str, point: &str) {
+        self.associates(point);
         self.change(path, ACTIVE, &[("State", Arg::Word(2))]);
         self.state(100, 0);
     }
@@ -951,21 +956,111 @@ fn a_join_without_an_end_is_over_in_time() {
 }
 
 #[test]
-fn a_link_whose_addresses_are_late_is_a_connection() {
+fn a_join_is_told_as_the_network_lets_the_host_in() {
     let mut played = Played::on(false);
     played.join_loft(&saved("Attic"));
     played.starts("AddAndActivateConnection2", JOINED, NEW_PROFILE, None);
-    played.change(RADIO, WIRELESS, &[("ActiveAccessPoint", Arg::Path(LOFT))]);
-    played.state(70, 0);
-    assert_eq!(played.reports(), [""; 0]);
-    played.after(Duration::from_secs(28));
+    played.associates(LOFT);
     assert_eq!(played.reports(), ["up Loft"]);
-    assert!(played.calls().is_empty(), "saved only once it is up");
+    // The host's DHCP takes its time, longer than any bound on a join.
+    played.after(Duration::from_secs(40));
+    assert_eq!(played.reports(), ["quality -52 dBm 433300 kbit/s"]);
+    assert!(played.calls().is_empty(), "saved only once it stands");
     played.state(100, 0);
     assert_eq!(played.reports(), [""; 0]);
     assert_eq!(played.named().0, ["Update2"]);
     played.state(120, 5);
     assert_eq!(played.reports(), ["down"]);
+    assert!(played.calls().is_empty(), "NetworkManager goes on by itself");
+}
+
+/// macOS joins a network again at once where the link ends, and later each time a join fails.
+#[test]
+fn a_network_without_addresses_is_told_as_up_once() {
+    let member = "AddAndActivateConnection2";
+    let mut played = Played::on(true);
+    played.join_loft(&saved("Attic"));
+    played.starts(member, JOINED, NEW_PROFILE, Some(HOME));
+    played.associates(LOFT);
+    assert_eq!(played.reports(), ["up Attic", "down", "up Loft"]);
+    played.state(120, 5);
+    assert_eq!(played.reports(), ["down"], "and no failed join");
+    let calls = played.calls();
+    let args = find(&calls, "ActivateConnection").args().unwrap();
+    assert_eq!(args[0].text(), Some(HOME_PROFILE), "back where it was");
+    assert_eq!(calls.len(), 1, "and nothing is saved");
+
+    played.join_loft(&saved("Attic"));
+    played.starts(member, LATER, NEXT_PROFILE, Some(JOINED));
+    played.associates(LOFT);
+    assert_eq!(played.reports(), [""; 0]);
+    played.after(Duration::from_secs(15));
+    assert_eq!(played.reports(), ["join failed: timeout"]);
+    let calls = played.calls();
+    let args = find(&calls, "ActivateConnection").args().unwrap();
+    assert_eq!(args[0].text(), Some(HOME_PROFILE));
+
+    // Once the host has an address there, the network is like any other.
+    played.join_loft(&saved("Attic"));
+    played.starts(member, JOINED, NEW_PROFILE, Some(LATER));
+    played.connects(JOINED, LOFT);
+    assert_eq!(played.reports(), ["up Loft"]);
+    played.change(RADIO, DEVICE, &[("ActiveConnection", Arg::Path("/"))]);
+    played.state(30, 39);
+    played.calls();
+    played.join_loft(&saved("Attic"));
+    played.starts(member, LATER, NEXT_PROFILE, None);
+    played.associates(LOFT);
+    assert_eq!(played.reports(), ["down", "up Loft"]);
+}
+
+#[test]
+fn leaving_while_the_host_waits_for_an_address_ends_the_connection() {
+    let member = "AddAndActivateConnection2";
+    let mut played = Played::on(false);
+    played.join_loft(&saved("Attic"));
+    played.starts(member, JOINED, NEW_PROFILE, None);
+    played.associates(LOFT);
+    played.follower.leave();
+    assert_eq!(played.named().0, ["Disconnect"]);
+    played.state(110, 39);
+    played.change(RADIO, DEVICE, &[("ActiveConnection", Arg::Path("/"))]);
+    played.state(30, 39);
+    played.remove(JOINED, ACTIVE);
+    assert_eq!(played.reports(), ["up Loft", "down"]);
+    assert!(played.calls().is_empty(), "nothing is saved");
+    // That was the guest's doing, not the network's.
+    played.join_loft(&saved("Attic"));
+    played.starts(member, LATER, NEXT_PROFILE, None);
+    played.associates(LOFT);
+    assert_eq!(played.reports(), ["up Loft"]);
+}
+
+#[test]
+fn a_join_in_place_of_one_without_an_address_yet_goes_back_past_it() {
+    let shed = "/org/freedesktop/NetworkManager/AccessPoint/3";
+    let mut played = Played::on(true);
+    played.add(shed, &point("Shed", "02:00:00:00:0A:03", WPA2));
+    let points = [("AccessPoints", Arg::Paths(&[ATTIC, LOFT, shed]))];
+    played.change(RADIO, WIRELESS, &points);
+    played.join("Loft", Security::Wpa2, Key::None);
+    let calls = played.calls();
+    played.answer(&calls, "GetSettings", &[Arg::Groups(&saved("Loft"))]);
+    played.add(LOFT_PROFILE, &profile());
+    played.starts("ActivateConnection", JOINED, LOFT_PROFILE, Some(HOME));
+    played.associates(LOFT);
+    played.remove(LOFT_PROFILE, PROFILE);
+    played.join("Shed", Security::Wpa2, Key::Pmk(Secret::new(&[1; 32])));
+    let calls = played.calls();
+    played.answer(&calls, "GetSettings", &[Arg::Groups(&saved("Attic"))]);
+    let member = "AddAndActivateConnection2";
+    played.starts(member, LATER, NEW_PROFILE, Some(JOINED));
+    played.state(60, 8);
+    let told = ["up Attic", "down", "up Loft", "down", "join failed: key"];
+    assert_eq!(played.reports(), told);
+    let calls = played.calls();
+    let args = find(&calls, "ActivateConnection").args().unwrap();
+    assert_eq!(args[0].text(), Some(HOME_PROFILE));
 }
 
 #[test]
@@ -1046,7 +1141,8 @@ fn what_the_host_does_by_itself_is_told() {
     played.add(HOME, &active(HOME_PROFILE, 1));
     played.change(RADIO, DEVICE, &[("ActiveConnection", Arg::Path(HOME))]);
     played.state(50, 0);
-    assert_eq!(played.reports(), [""; 0]);
+    played.associates(ATTIC);
+    assert_eq!(played.reports(), [""; 0], "only once it stands");
     played.connects(HOME, ATTIC);
     assert_eq!(played.reports(), ["up Attic"]);
     // Another access point of the same connection comes without an end between.

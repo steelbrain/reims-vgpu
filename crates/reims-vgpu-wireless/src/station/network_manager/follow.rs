@@ -45,7 +45,7 @@ const WIFI: i64 = 2;
 // NMDeviceState.
 const DISCONNECTED: i64 = 30;
 const NEEDS_KEY: i64 = 60;
-/// The Wi-Fi link is up from here on; the rest is the host's addresses.
+/// The Wi-Fi link is up from here on, the key taken; the rest is the host's addresses.
 const ADDRESSING: i64 = 70;
 const CONNECTED: i64 = 100;
 const ENDING: i64 = 110;
@@ -174,8 +174,13 @@ pub(super) struct Follower {
     /// The Wi-Fi device followed.
     radio: Option<String>,
     told: Option<Told>,
-    /// A join's connection that is told of before the host has its addresses.
-    early: Option<String>,
+    /// A join's connection whose Wi-Fi link is up while the host waits for its addresses, and its
+    /// network's name.
+    early: Option<(String, Name)>,
+    /// The networks whose connection ended before the host had an address: a join of one is told
+    /// of only once it stands. macOS joins again at once where a link ends, and would do so for
+    /// good, but waits longer each time a join fails.
+    addressless: Vec<Name>,
     quality: Option<Instant>,
     scan: Option<Scan>,
     join: Option<Joining>,
@@ -208,6 +213,7 @@ impl Follower {
             radio: None,
             told: None,
             early: None,
+            addressless: Vec::new(),
             quality: None,
             scan: None,
             join: None,
@@ -625,7 +631,8 @@ impl Follower {
     /// first.
     fn choose(&mut self) {
         let followed = self.radio.as_ref().and_then(|radio| self.usable(radio));
-        if followed == Some(true) || followed.is_some() && self.join.is_some() {
+        let busy = self.join.is_some() || self.told.is_some();
+        if followed == Some(true) || followed.is_some() && busy {
             return;
         }
         let order = |radio: &&str| {
@@ -659,8 +666,8 @@ impl Follower {
             return Standing::Down;
         };
         let state = self.device("State");
-        let early = self.early.as_deref() == Some(active);
-        let up = state == CONNECTED || early && (ADDRESSING..CONNECTED).contains(&state);
+        let up = state == CONNECTED
+            || self.is_early(active) && (ADDRESSING..CONNECTED).contains(&state);
         if !up || self.elsewhere() {
             return Standing::Down;
         }
@@ -671,6 +678,24 @@ impl Follower {
                 active: active.to_owned(),
             },
             _ => Standing::Unclear,
+        }
+    }
+
+    fn is_early(&self, active: &str) -> bool {
+        self.early.as_ref().is_some_and(|(early, _)| early == active)
+    }
+
+    /// Takes the join's connection as one from its Wi-Fi link on: macOS gives a join up after
+    /// 10 s, and a host can wait longer for its addresses, which the guest needs none of.
+    fn associated(&mut self) {
+        let state = self.device("State");
+        if let Some(joining) = &self.join
+            && let Some(active) = &joining.active
+            && self.active() == Some(active.as_str())
+            && (ADDRESSING..CONNECTED).contains(&state)
+            && !self.addressless.contains(&joining.join.name)
+        {
+            self.early = Some((active.clone(), joining.join.name.clone()));
         }
     }
 
@@ -691,11 +716,17 @@ impl Follower {
                 self.fail(JoinFailure::Other);
             }
         }
+        self.associated();
         match self.standing() {
             Standing::Up { heard, active } => {
+                let name = heard.network.name.clone();
                 self.up(heard, active, now);
-                if self.join.is_none() && self.given_up.is_none() {
-                    self.earlier = None;
+                if self.device("State") == CONNECTED {
+                    self.early = None;
+                    self.addressless.retain(|without| *without != name);
+                    if self.join.is_none() && self.given_up.is_none() {
+                        self.earlier = None;
+                    }
                 }
             }
             Standing::Down => self.down(),
@@ -1063,8 +1094,7 @@ impl Follower {
         let mut options = vec![("persist", Arg::Text("volatile"))];
         if self.trial {
             connection.push(("autoconnect", Arg::Bool(false)));
-            // The trial's access point gives no addresses.
-            for (family, method) in [("ipv4", "disabled"), ("ipv6", "link-local")] {
+            for (family, method) in [("ipv4", "auto"), ("ipv6", "link-local")] {
                 let ways = vec![
                     ("method", Arg::Text(method)),
                     ("never-default", Arg::Bool(true)),
@@ -1115,6 +1145,22 @@ impl Follower {
     /// The radio went into `state`.
     fn device_is(&mut self, state: i64, reason: i64, now: Instant) {
         let on = self.active().map(str::to_owned);
+        if state == FAILED
+            && let Some(ended) = on.as_deref().filter(|on| self.is_early(on))
+            && let Some((_, name)) = self.early.take()
+        {
+            log::warn!(target: "reims_vgpu::station", reason:% = reason;
+                "station: the host's connection to a network the guest joined ended before the \
+                 host had an address there, for NetworkManager's reason {reason}");
+            if !self.addressless.contains(&name) {
+                self.addressless.push(name);
+            }
+            self.down();
+            if self.join.is_none() {
+                self.back(Some(ended));
+                return;
+            }
+        }
         let Some(joining) = &mut self.join else {
             return;
         };
@@ -1176,7 +1222,8 @@ impl Follower {
     /// The profile of the host's connection, up or being made, before a join; where another join
     /// has taken its place, running or failed, the one from before that.
     fn before(&self) -> Option<String> {
-        let tried = self.tried.as_deref().filter(|_| self.told.is_none());
+        let stands = self.told.is_some() && self.early.is_none();
+        let tried = self.tried.as_deref().filter(|_| !stands);
         let on = self.active().filter(|on| tried != Some(*on));
         on.and_then(|on| self.objects.object(on, ACTIVE, "Connection"))
             .filter(|profile| !self.passing(profile))
@@ -1228,6 +1275,7 @@ impl Follower {
         self.join = None;
         self.given_up = None;
         self.earlier = None;
+        self.addressless.clear();
         let allowed = self.rights.is_some_and(|rights| rights.control);
         let radio = self.radio.clone().filter(|_| allowed && !self.elsewhere());
         if let Some(radio) = radio {
@@ -1256,7 +1304,7 @@ impl Follower {
             }
         }
         if self.join.as_ref().is_some_and(|join| join.due <= now) {
-            self.late(now);
+            self.fail(JoinFailure::Timeout);
         }
         if self.quality.is_some_and(|due| due <= now) {
             self.quality = Some(now + QUALITY_EVERY);
@@ -1264,22 +1312,6 @@ impl Follower {
                 (self.reports)(Report::Quality(quality));
             }
         }
-    }
-
-    /// The join's time is over. Where its Wi-Fi link is up and the host only waits for its
-    /// addresses, that is a connection, which would else be lost to the guest.
-    fn late(&mut self, now: Instant) {
-        if let Some(active) = self
-            .join
-            .as_ref()
-            .and_then(|joining| joining.active.clone())
-            && self.active() == Some(active.as_str())
-            && (ADDRESSING..CONNECTED).contains(&self.device("State"))
-        {
-            self.early = Some(active);
-            self.look(now);
-        }
-        self.fail(JoinFailure::Timeout);
     }
 }
 
