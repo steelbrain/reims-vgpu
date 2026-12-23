@@ -14376,6 +14376,159 @@ void test_command_buffers_share_their_queues_stores()
 	drainRing(f.control);
 }
 
+// A render pass's record carries its descriptor whole: the attachments set, the gaps between them
+// as absent ones, the resolve targets, the depth and the stencil attachment and the target's size;
+// and making its encoder, a render or a parallel one, asks each attachment for its texture and its
+// resolve target once.
+void test_render_pass_record_and_its_reads()
+{
+	QueueFixture f;
+	@autoreleasepool {
+		MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+		MTLRenderPassColorAttachmentDescriptor *second = rp.colorAttachments[1];
+		second.texture = handle(42);
+		second.resolveTexture = handle(43);
+		second.clearColor = MTLClearColorMake(0.25, 0.5, 0.75, 1.0);
+		second.loadAction = MTLLoadActionClear;
+		second.storeAction = MTLStoreActionStoreAndMultisampleResolve;
+		second.level = 1;
+		second.slice = 2;
+		second.resolveLevel = 3;
+		second.resolveSlice = 4;
+		MTLRenderPassColorAttachmentDescriptor *fourth = rp.colorAttachments[3];
+		fourth.texture = handle(44);
+		fourth.loadAction = MTLLoadActionLoad;
+		fourth.storeAction = MTLStoreActionStore;
+		fourth.depthPlane = 5;
+		rp.colorAttachments[6].resolveTexture = handle(45); // of no attachment: not carried
+		rp.depthAttachment.texture = handle(46);
+		rp.depthAttachment.resolveTexture = handle(47);
+		rp.depthAttachment.clearDepth = 0.5;
+		rp.depthAttachment.loadAction = MTLLoadActionClear;
+		rp.depthAttachment.storeAction = MTLStoreActionMultisampleResolve;
+		rp.depthAttachment.depthResolveFilter = MTLMultisampleDepthResolveFilterMax;
+		rp.depthAttachment.resolveLevel = 6;
+		rp.stencilAttachment.texture = handle(48);
+		rp.stencilAttachment.clearStencil = 0x7f;
+		rp.stencilAttachment.loadAction = MTLLoadActionClear;
+		rp.stencilAttachment.storeAction = MTLStoreActionStore;
+		rp.stencilAttachment.slice = 7;
+		rp.renderTargetWidth = 640;
+		rp.renderTargetHeight = 480;
+		rp.renderTargetArrayLength = 2;
+		rp.defaultRasterSampleCount = 4;
+
+		// The record, field by field; an absent attachment's other fields are its descriptor's.
+		auto bits = [](double v) {
+			uint64_t b = 0;
+			std::memcpy(&b, &v, sizeof(b));
+			return b;
+		};
+		RgfxRenderPassDesc pass = {};
+		pass.color_count = 4;
+		pass.flags = RGFX_PASS_FLAG_RT_SIZE | RGFX_PASS_FLAG_RT_ARRAY_LENGTH |
+		             RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT;
+		pass.render_target_array_length = 2;
+		pass.render_target_width = 640;
+		pass.render_target_height = 480;
+		pass.default_raster_sample_count = 4;
+		pass.depth.texture_obj_id = 46;
+		pass.depth.resolve_texture_obj_id = 47;
+		pass.depth.clear_depth_bits = bits(0.5);
+		pass.depth.load_action = MTLLoadActionClear;
+		pass.depth.store_action = MTLStoreActionMultisampleResolve;
+		pass.depth.resolve_level = 6;
+		pass.depth.depth_resolve_filter = MTLMultisampleDepthResolveFilterMax;
+		pass.stencil.texture_obj_id = 48;
+		pass.stencil.load_action = MTLLoadActionClear;
+		pass.stencil.store_action = MTLStoreActionStore;
+		pass.stencil.slice = 7;
+		pass.stencil.clear_stencil = 0x7f;
+		RgfxRenderPassColorAttachment colors[4] = {};
+		for (NSUInteger i = 0; i < 4; i++) {
+			MTLRenderPassColorAttachmentDescriptor *a = rp.colorAttachments[i];
+			colors[i].clear_color_bits[0] = bits(a.clearColor.red);
+			colors[i].clear_color_bits[1] = bits(a.clearColor.green);
+			colors[i].clear_color_bits[2] = bits(a.clearColor.blue);
+			colors[i].clear_color_bits[3] = bits(a.clearColor.alpha);
+			colors[i].load_action = static_cast<uint32_t>(a.loadAction);
+			colors[i].store_action = static_cast<uint32_t>(a.storeAction);
+		}
+		colors[1].texture_obj_id = 42;
+		colors[1].resolve_texture_obj_id = 43;
+		colors[1].level = 1;
+		colors[1].slice = 2;
+		colors[1].resolve_level = 3;
+		colors[1].resolve_slice = 4;
+		colors[3].texture_obj_id = 44;
+		colors[3].depth_plane = 5;
+		std::vector<uint8_t> want(sizeof(pass) + sizeof(colors));
+		std::memcpy(want.data(), &pass, sizeof(pass));
+		std::memcpy(want.data() + RGFX_RENDER_PASS_COLOR_OFFSET, colors, sizeof(colors));
+
+		// Each attachment's reads of a getter, counted while an encoder is made. A class that takes
+		// the getter from another's is watched once.
+		using Reads = std::map<const void *, int>;
+		auto readsOf = [&](SEL getter, void (^make)()) {
+			__block Reads counts;
+			std::map<Method, std::pair<IMP, IMP>> watched;
+			for (id a in @[ rp.colorAttachments[0], rp.depthAttachment, rp.stencilAttachment ]) {
+				Method m = class_getInstanceMethod(object_getClass(a), getter);
+				CHECK(m != nullptr);
+				if (m == nullptr || watched.count(m) != 0)
+					continue;
+				const IMP genuine = method_getImplementation(m);
+				const IMP counting = imp_implementationWithBlock(^id(id self) {
+					counts[(__bridge const void *)self]++;
+					return ((id(*)(id, SEL))genuine)(self, getter);
+				});
+				watched[m] = {genuine, counting};
+				method_setImplementation(m, counting);
+			}
+			make();
+			for (const auto &w : watched) {
+				method_setImplementation(w.first, w.second.first);
+				imp_removeBlock(w.second.second);
+			}
+			return counts;
+		};
+		Reads once;
+		for (NSUInteger i = 0; i < 8; i++)
+			once[(__bridge const void *)rp.colorAttachments[i]] = 1;
+		once[(__bridge const void *)rp.depthAttachment] = 1;
+		once[(__bridge const void *)rp.stencilAttachment] = 1;
+		CHECK(once.size() == 10);
+
+		std::vector<std::pair<Reads, Reads>> compared; // each encoder's, and what they are to be
+		for (const bool parallel : {false, true}) {
+			for (const SEL getter : {@selector(texture), @selector(resolveTexture)}) {
+				// A parallel encoder copies the descriptor for its sub-encoders, whose own reads,
+				// where Metal's copy makes any, are not the record's.
+				Reads expected = once;
+				if (parallel)
+					for (const auto &r : readsOf(getter, ^{ (void)[rp copy]; }))
+						expected[r.first] += r.second;
+				id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+				__block id<MTLCommandEncoder> e = nil;
+				const Reads reads = readsOf(getter, ^{
+					e = parallel ? (id<MTLCommandEncoder>)[cb parallelRenderCommandEncoderWithDescriptor:rp]
+					             : (id<MTLCommandEncoder>)[cb renderCommandEncoderWithDescriptor:rp];
+				});
+				CHECK(e != nil);
+				compared.push_back({reads, expected});
+				[e endEncoding];
+				[cb commit];
+				drainRing(f.control);
+				const auto ops = postedOps(f.submit);
+				CHECK(!ops.empty() && ops[0].first == RGFX_OP_ENCODER_BEGIN_RENDER);
+				CHECK(!ops.empty() && ops[0].second == want);
+			}
+		}
+		for (const auto &c : compared)
+			CHECK(c.first == c.second);
+	}
+}
+
 // A render encoder sends the object and mesh stages' commands and the mesh draws where the host
 // makes mesh pipelines, and drops them elsewhere (an encoder of no device, a unit test's, makes
 // none until told).
@@ -26517,6 +26670,43 @@ void test_iosurface_cached()
 		[[cb renderCommandEncoderWithDescriptor:rp] endEncoding];
 		CHECK(is(uses(cb), block, 8, RGFX_SURFACE_USE_WRITES));
 
+		// A pass's surfaces are named in its attachments' order, each one's resolve target after
+		// it, the depth and stencil attachments last: a resolve target of no attachment too.
+		CVPixelBufferRef bgra2 = pixelBuffer(kCVPixelFormatType_32BGRA);
+		@autoreleasepool {
+			RgfxIOSurfaceTexture *t2 =
+			    overSurface(CVPixelBufferGetIOSurface(bgra2), MTLTextureUsageRenderTarget);
+			CHECK(t2 != nil);
+			const uint64_t block2 = src.next - 0x1000;
+			CHECK(block2 != block);
+			drainRing(control);
+			auto namesInOrder = [&](MTLRenderPassDescriptor *d, uint64_t first, uint64_t second) {
+				id<MTLCommandBuffer> pass = [queue commandBuffer];
+				[[pass renderCommandEncoderWithDescriptor:d] endEncoding];
+				const std::vector<RgfxOpSurfaceUse> got = uses(pass);
+				return got.size() == 2 && got[0].block_offset == first && got[1].block_offset == second &&
+				       got[0].flags == RGFX_SURFACE_USE_WRITES && got[1].flags == RGFX_SURFACE_USE_WRITES;
+			};
+			MTLRenderPassDescriptor *two = [MTLRenderPassDescriptor renderPassDescriptor];
+			two.colorAttachments[0].texture = t;
+			two.colorAttachments[2].texture = t2;
+			CHECK(namesInOrder(two, block, block2));
+			two.colorAttachments[0].texture = t2;
+			two.colorAttachments[0].resolveTexture = t;
+			CHECK(namesInOrder(two, block2, block));
+			two = [MTLRenderPassDescriptor renderPassDescriptor];
+			two.colorAttachments[5].resolveTexture = t2;
+			two.depthAttachment.texture = t;
+			CHECK(namesInOrder(two, block2, block));
+			two = [MTLRenderPassDescriptor renderPassDescriptor];
+			two.depthAttachment.resolveTexture = t2;
+			two.stencilAttachment.texture = t;
+			CHECK(namesInOrder(two, block2, block));
+		}
+		CVPixelBufferRelease(bgra2);
+		rgfxIOSurfaceKeepFlush(); // the views kept past their textures go too
+		drainRing(control);
+
 		// A blit's source, and a resource used with Write usage.
 		id<MTLBuffer> buffer = [RgfxBuffer bufferWithLength:16 * 16 * 4
 		                                            options:MTLResourceStorageModeShared
@@ -27303,6 +27493,7 @@ int main(int argc, char **argv)
 		test_parallel_sub_encoders_start_from_defaults();
 		test_gl_renderer_spi();
 		test_command_buffers_share_their_queues_stores();
+		test_render_pass_record_and_its_reads();
 		test_mesh_commands_follow_the_host();
 		test_parallel_sub_encoders_on_threads();
 		test_command_buffer_keeps_once();

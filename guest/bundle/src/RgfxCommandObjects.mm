@@ -483,12 +483,28 @@ uint64_t f64bits(double v)
 	return bits;
 }
 
-/// Fills a colour attachment record from a Metal descriptor.
-void fillColor(RgfxRenderPassColorAttachment *c, MTLRenderPassColorAttachmentDescriptor *d)
+/// The colour attachments a render pass has.
+constexpr uint32_t kRgfxPassColors = 8;
+
+/// The textures a render pass's descriptor holds, each read of it once: a getter's answer is
+/// retained and let go again, and an app may make thousands of passes a second.
+struct RgfxPassTextures {
+	struct Attachment {
+		id<MTLTexture> texture;
+		id<MTLTexture> resolve;
+	};
+	Attachment colors[kRgfxPassColors];
+	Attachment depth;
+	Attachment stencil;
+};
+
+/// Fills a colour attachment record from a Metal descriptor, whose textures are `t`.
+void fillColor(RgfxRenderPassColorAttachment *c, MTLRenderPassColorAttachmentDescriptor *d,
+               const RgfxPassTextures::Attachment &t)
 {
 	*c = {};
-	c->texture_obj_id = rgfxId(d.texture);
-	c->resolve_texture_obj_id = rgfxId(d.resolveTexture);
+	c->texture_obj_id = rgfxId(t.texture);
+	c->resolve_texture_obj_id = rgfxId(t.resolve);
 	MTLClearColor cc = d.clearColor;
 	c->clear_color_bits[0] = f64bits(cc.red);
 	c->clear_color_bits[1] = f64bits(cc.green);
@@ -505,23 +521,25 @@ void fillColor(RgfxRenderPassColorAttachment *c, MTLRenderPassColorAttachmentDes
 	c->resolve_depth_plane = static_cast<uint32_t>(d.resolveDepthPlane);
 }
 
-/// Records on `enc` the textures the pass `d` writes, its attachments and their resolve
-/// targets: those over an IOSurface or over app memory (a no-copy buffer's), and every one as
-/// the command buffer's to keep.
-void noteRenderPassWrites(RgfxEncoder *enc, MTLRenderPassDescriptor *d)
+/// Records on `enc` the textures a pass writes, its attachments and their resolve targets: those
+/// over an IOSurface or over app memory (a no-copy buffer's), and every one as the command
+/// buffer's to keep.
+void noteRenderPassWrites(RgfxEncoder *enc, const RgfxPassTextures &textures)
 {
-	auto note = [enc](id<MTLTexture> t) {
+	auto note = [enc](__unsafe_unretained id<MTLTexture> t) {
+		if (t == nil)
+			return;
 		rgfxIOSurfaceNoteWrite(enc, t);
 		(void)rgfxWrites(enc, t);
 	};
-	for (uint32_t i = 0; i < 8; i++) {
-		note(d.colorAttachments[i].texture);
-		note(d.colorAttachments[i].resolveTexture);
+	for (const RgfxPassTextures::Attachment &color : textures.colors) {
+		note(color.texture);
+		note(color.resolve);
 	}
-	note(d.depthAttachment.texture);
-	note(d.depthAttachment.resolveTexture);
-	note(d.stencilAttachment.texture);
-	note(d.stencilAttachment.resolveTexture);
+	note(textures.depth.texture);
+	note(textures.depth.resolve);
+	note(textures.stencil.texture);
+	note(textures.stencil.resolve);
 }
 
 /// The sample positions `d` holds (setSamplePositions:count:), as the pass's record carries them;
@@ -624,48 +642,55 @@ RgfxRenderTargetSize rgfxTargetSize(MTLRenderPassDescriptor *d)
 
 /// Translates pass `d` into the wire's pass descriptor `desc` (its size, depth and stencil) and its
 /// colour attachments, `colors`, and answers how many those are: the highest set attachment's index
-/// + 1, so a gap stays as an absent attachment. Its supportColorAttachmentMapping (macOS 26) is not
-/// carried, so each fragment output lands in the attachment of its index: the device answers no
+/// + 1, so a gap stays as an absent attachment. `textures` takes every texture the pass holds. Its
+/// supportColorAttachmentMapping (macOS 26) is not carried, so each fragment output lands in the attachment of its index: the device answers no
 /// Apple family, and a colour attachment map the encoder is given is logged and dropped
 /// (setColorAttachmentMap:). With it and no map, the M3 Max under macOS 27 draws so too, where
 /// the AMD Radeon Pro 5300M and the Intel UHD 630 under macOS 26.7.1 draw no colour at all
 /// (measured), and Metal's docs say neither: the lane takes the M3's.
 uint32_t fillRenderPass(MTLRenderPassDescriptor *d, RgfxRenderPassDesc *desc,
-                        std::vector<RgfxRenderPassColorAttachment> *colors)
+                        RgfxRenderPassColorAttachment (&colors)[kRgfxPassColors],
+                        RgfxPassTextures *textures)
 {
 	*desc = {};
 
 	uint32_t count = 0;
-	for (uint32_t i = 0; i < 8; i++) {
-		if (rgfxId(d.colorAttachments[i].texture) != 0) {
+	MTLRenderPassColorAttachmentDescriptorArray *attachments = d.colorAttachments;
+	for (uint32_t i = 0; i < kRgfxPassColors; i++) {
+		MTLRenderPassColorAttachmentDescriptor *attachment = attachments[i];
+		textures->colors[i].texture = attachment.texture;
+		textures->colors[i].resolve = attachment.resolveTexture;
+		if (rgfxId(textures->colors[i].texture) != 0) {
 			count = i + 1;
 		}
 	}
-	colors->resize(count);
 	for (uint32_t i = 0; i < count; i++) {
-		fillColor(&(*colors)[i], d.colorAttachments[i]);
+		fillColor(&colors[i], attachments[i], textures->colors[i]);
 	}
 
 	uint32_t flags = 0;
-	if (d.renderTargetWidth != 0 || d.renderTargetHeight != 0) {
+	const NSUInteger width = d.renderTargetWidth, height = d.renderTargetHeight;
+	if (width != 0 || height != 0) {
 		flags |= RGFX_PASS_FLAG_RT_SIZE;
-		desc->render_target_width = static_cast<uint32_t>(d.renderTargetWidth);
-		desc->render_target_height = static_cast<uint32_t>(d.renderTargetHeight);
+		desc->render_target_width = static_cast<uint32_t>(width);
+		desc->render_target_height = static_cast<uint32_t>(height);
 	}
-	if (d.renderTargetArrayLength != 0) {
+	if (const NSUInteger length = d.renderTargetArrayLength; length != 0) {
 		flags |= RGFX_PASS_FLAG_RT_ARRAY_LENGTH;
-		desc->render_target_array_length = static_cast<uint32_t>(d.renderTargetArrayLength);
+		desc->render_target_array_length = static_cast<uint32_t>(length);
 	}
-	if (d.defaultRasterSampleCount != 0) {
+	if (const NSUInteger samples = d.defaultRasterSampleCount; samples != 0) {
 		flags |= RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT;
-		desc->default_raster_sample_count = static_cast<uint32_t>(d.defaultRasterSampleCount);
+		desc->default_raster_sample_count = static_cast<uint32_t>(samples);
 	}
 	desc->flags = flags;
 
 	MTLRenderPassDepthAttachmentDescriptor *dep = d.depthAttachment;
-	if (rgfxId(dep.texture) != 0) {
-		desc->depth.texture_obj_id = rgfxId(dep.texture);
-		desc->depth.resolve_texture_obj_id = rgfxId(dep.resolveTexture);
+	textures->depth.texture = dep.texture;
+	textures->depth.resolve = dep.resolveTexture;
+	if (const uint64_t texture = rgfxId(textures->depth.texture); texture != 0) {
+		desc->depth.texture_obj_id = texture;
+		desc->depth.resolve_texture_obj_id = rgfxId(textures->depth.resolve);
 		desc->depth.clear_depth_bits = f64bits(dep.clearDepth);
 		desc->depth.load_action = static_cast<uint32_t>(dep.loadAction);
 		desc->depth.store_action = static_cast<uint32_t>(dep.storeAction);
@@ -680,9 +705,11 @@ uint32_t fillRenderPass(MTLRenderPassDescriptor *d, RgfxRenderPassDesc *desc,
 	}
 
 	MTLRenderPassStencilAttachmentDescriptor *st = d.stencilAttachment;
-	if (rgfxId(st.texture) != 0) {
-		desc->stencil.texture_obj_id = rgfxId(st.texture);
-		desc->stencil.resolve_texture_obj_id = rgfxId(st.resolveTexture);
+	textures->stencil.texture = st.texture;
+	textures->stencil.resolve = st.resolveTexture;
+	if (const uint64_t texture = rgfxId(textures->stencil.texture); texture != 0) {
+		desc->stencil.texture_obj_id = texture;
+		desc->stencil.resolve_texture_obj_id = rgfxId(textures->stencil.resolve);
 		desc->stencil.load_action = static_cast<uint32_t>(st.loadAction);
 		desc->stencil.store_action = static_cast<uint32_t>(st.storeAction);
 		desc->stencil.store_action_options = static_cast<uint32_t>(st.storeActionOptions);
@@ -2286,18 +2313,19 @@ enum RgfxStage : unsigned {
 {
 	[self rgfxEndAtSecondEncoder:"renderCommandEncoderWithDescriptor:"];
 	RgfxRenderPassDesc desc = {};
-	std::vector<RgfxRenderPassColorAttachment> colors;
-	uint32_t count = fillRenderPass(renderPassDescriptor, &desc, &colors);
+	RgfxRenderPassColorAttachment colors[kRgfxPassColors];
+	RgfxPassTextures textures;
+	uint32_t count = fillRenderPass(renderPassDescriptor, &desc, colors, &textures);
 	RgfxRenderPassSamplePositions positions;
 	const bool programmed = fillSamplePositions(renderPassDescriptor, &positions);
 	if (programmed && !rgfxTakesSamplePositions(self.device, positions))
 		return nil;
-	noteRenderPassWrites(_encoder, renderPassDescriptor);
+	noteRenderPassWrites(_encoder, textures);
 	RgfxRenderPassVisibility visibility;
 	const bool visible = fillVisibility(_encoder, renderPassDescriptor, &visibility);
 	RgfxRenderPassRateMap rateMap;
 	const bool mapped = fillRateMap(_encoder, renderPassDescriptor, &rateMap);
-	_encoder->beginRenderPass(desc, colors.empty() ? nullptr : colors.data(), count,
+	_encoder->beginRenderPass(desc, count == 0 ? nullptr : colors, count,
 	                          programmed ? &positions : nullptr, visible ? &visibility : nullptr,
 	                          mapped ? &rateMap : nullptr);
 	RgfxRenderCommandEncoder *enc = [[RgfxRenderCommandEncoder alloc] initWithEncoder:_encoder
@@ -2422,18 +2450,19 @@ enum RgfxStage : unsigned {
 {
 	[self rgfxEndAtSecondEncoder:"parallelRenderCommandEncoderWithDescriptor:"];
 	RgfxRenderPassDesc desc = {};
-	std::vector<RgfxRenderPassColorAttachment> colors;
-	uint32_t count = fillRenderPass(renderPassDescriptor, &desc, &colors);
+	RgfxRenderPassColorAttachment colors[kRgfxPassColors];
+	RgfxPassTextures textures;
+	uint32_t count = fillRenderPass(renderPassDescriptor, &desc, colors, &textures);
 	RgfxRenderPassSamplePositions positions;
 	const bool programmed = fillSamplePositions(renderPassDescriptor, &positions);
 	if (programmed && !rgfxTakesSamplePositions(self.device, positions))
 		return nil;
-	noteRenderPassWrites(_encoder, renderPassDescriptor);
+	noteRenderPassWrites(_encoder, textures);
 	RgfxRenderPassVisibility visibility;
 	const bool visible = fillVisibility(_encoder, renderPassDescriptor, &visibility);
 	RgfxRenderPassRateMap rateMap;
 	const bool mapped = fillRateMap(_encoder, renderPassDescriptor, &rateMap);
-	_encoder->beginRenderPass(desc, colors.empty() ? nullptr : colors.data(), count,
+	_encoder->beginRenderPass(desc, count == 0 ? nullptr : colors, count,
 	                          programmed ? &positions : nullptr, visible ? &visibility : nullptr,
 	                          mapped ? &rateMap : nullptr);
 	RgfxParallelRenderCommandEncoder *enc =
