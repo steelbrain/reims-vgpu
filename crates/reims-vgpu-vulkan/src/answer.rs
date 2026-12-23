@@ -28,6 +28,7 @@
 //!   scope, refuses the op that met it.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::core::raise::death::{DeathId, DeathKind, fatal_with_detail};
@@ -158,8 +159,33 @@ pub fn out_of_host_memory_count() -> u64 {
 /// which of the two it is, as its first count said. What a code counts is said where it is
 /// declared, which a search of the sources for it finds; the counts lines' rules are
 /// docs/conventions.md ("Each degradation is logged once per boot, then counted").
-static COUNTED: crate::core::sync::Mutex<Vec<(&'static str, Count, Sort)>> =
-    crate::core::sync::Mutex::new(Vec::new());
+static COUNTED: crate::core::sync::Mutex<Counted> = crate::core::sync::Mutex::new(Counted {
+    kinds: Vec::new(),
+    places: BTreeMap::new(),
+});
+
+/// The table of [`COUNTED`].
+struct Counted {
+    /// Each kind, in the order each was first counted.
+    kinds: Vec<(&'static str, Count, Sort)>,
+    /// Each code's place in [`Self::kinds`], its first: a boot counts some 240 kinds and up to 342
+    /// (measured), and a page that makes surfaces counts about 14 for each it makes.
+    places: BTreeMap<&'static str, usize>,
+}
+
+impl Counted {
+    /// The count listed under `code`, its first where it has two.
+    fn of(&mut self, code: &str) -> Option<&mut Count> {
+        let at = *self.places.get(code)?;
+        Some(&mut self.kinds[at].1)
+    }
+
+    /// Lists `count` last, under `code`, of `sort`.
+    fn list(&mut self, code: &'static str, count: Count, sort: Sort) {
+        self.places.entry(code).or_insert(self.kinds.len());
+        self.kinds.push((code, count, sort));
+    }
+}
 
 /// What a code counts, which picks its counts line ([`counts_lines`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -272,14 +298,14 @@ impl Counter {
     fn list(&'static self, n: u64) {
         let mut counted = COUNTED.lock();
         if !self.listed.load(Ordering::Relaxed) {
-            match counted.iter_mut().find(|(c, ..)| *c == self.code) {
-                Some((_, own @ Count::Own(_), _)) => {
+            match counted.of(self.code) {
+                Some(own @ Count::Own(_)) => {
                     add_to(&self.total, own.get());
                     *own = Count::Of(&self.total);
                 }
                 // A second counter of the code is listed apart; the line sums the two.
-                Some((_, Count::Of(_), _)) | None => {
-                    counted.push((self.code, Count::Of(&self.total), Sort::Measure));
+                Some(Count::Of(_)) | None => {
+                    counted.list(self.code, Count::Of(&self.total), Sort::Measure);
                 }
             }
             self.listed.store(true, Ordering::Release);
@@ -355,9 +381,9 @@ fn count_in(code: &'static str, n: u64, sort: Sort) {
         return;
     }
     let mut counted = COUNTED.lock();
-    match counted.iter_mut().find(|(c, ..)| *c == code) {
-        Some((_, k, _)) => k.add(n),
-        None => counted.push((code, Count::Own(n), sort)),
+    match counted.of(code) {
+        Some(k) => k.add(n),
+        None => counted.list(code, Count::Own(n), sort),
     }
 }
 
@@ -368,9 +394,9 @@ fn count_in(code: &'static str, n: u64, sort: Sort) {
 pub fn count_kinds_as(values: &[(&'static str, u64)]) {
     let mut counted = COUNTED.lock();
     for &(code, n) in values {
-        match counted.iter_mut().find(|(c, ..)| *c == code) {
-            Some((_, k, _)) => k.set(n),
-            None => counted.push((code, Count::Own(n), Sort::Measure)),
+        match counted.of(code) {
+            Some(k) => k.set(n),
+            None => counted.list(code, Count::Own(n), Sort::Measure),
         }
     }
 }
@@ -498,7 +524,7 @@ pub fn refusing() -> Option<&'static str> {
 /// The kinds counted by code ([`count_kind`], [`count_measure`]), each with how many times, in
 /// the order each was first counted: the recorder's stats file writes them.
 pub fn counted_kinds() -> Vec<(&'static str, u64)> {
-    (COUNTED.lock().iter())
+    (COUNTED.lock().kinds.iter())
         .map(|(c, n, _)| (*c, n.get()))
         .collect()
 }
@@ -517,7 +543,7 @@ pub fn counts() -> Vec<(String, u64)> {
 fn counts_by_sort() -> [Vec<(String, u64)>; 2] {
     let counted = COUNTED.lock();
     let of = |sort: Sort| {
-        (counted.iter())
+        (counted.kinds.iter())
             .filter(move |(.., s)| *s == sort)
             .map(|(c, n, _)| ((*c).to_owned(), n.get()))
     };
@@ -653,6 +679,20 @@ mod tests {
         count_kind(code);
         count_kind(code);
         assert_eq!(counted(), Some((code.to_owned(), 2)));
+    }
+
+    /// Codes of one text are one kind, wherever each caller's text lies, and each kind keeps its
+    /// place and its count among others counted before and after it
+    #[test]
+    fn codes_of_one_text_are_one_kind() {
+        let code = |n: u64| -> &'static str { format!("test-one-text-{n}").leak() };
+        for n in [3, 1, 2, 1, 3, 3] {
+            count_measure_by(code(n), n);
+        }
+        let kinds: Vec<_> = (counted_kinds().into_iter())
+            .filter(|(c, _)| c.starts_with("test-one-text-"))
+            .collect();
+        assert_eq!(kinds, [(code(3), 9), (code(1), 2), (code(2), 2)]);
     }
 
     /// A kind set by code ([`count_kinds_as`]) is in the counts with the value it was
