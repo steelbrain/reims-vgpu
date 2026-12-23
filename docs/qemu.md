@@ -2717,8 +2717,9 @@ describes the machine and how to run it on Ambrosia.
 one ("arm64 guests: the boot check of our configuration", below), with:
 - the image of Ambrosia's release that `crates/reims-ctl/src/ambrosia.rs`
   pins, 0.1.4, by its zip's and its image's SHA-256. The installer's
-  `reims-ctl __record-install` downloads it into the data directory, and a
-  start downloads it where it is missing;
+  `reims-ctl __record-install` downloads it into the data directory, as an
+  update of a prebuilt release does where there is an arm64 VM, and a start
+  downloads it where it is missing;
 - the device, `reims-graphics-pci`;
 - the configuration bundle, loaded at 0x120000000: the device's module,
   which reims-ctl's build makes from `firmware/ambrosia` with clang and the

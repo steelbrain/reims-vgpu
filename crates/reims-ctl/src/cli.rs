@@ -341,6 +341,10 @@ pub enum Cmd {
     #[cfg(target_os = "linux")]
     #[command(name = "__shutdown-lock", hide = true)]
     ShutdownLock { name: String, pid: i32 },
+    /// What an update of a prebuilt release runs of the new reims-ctl: downloads the Ambrosia it
+    /// boots arm64 VMs on, where there is such a VM
+    #[command(name = "__fetch-ambrosia", hide = true)]
+    FetchAmbrosia,
     #[command(name = "__record-install", hide = true)]
     RecordInstall {
         #[arg(long)]
@@ -1173,7 +1177,10 @@ fn own(cmd: &Cmd) -> bool {
     if matches!(cmd, Cmd::ShutdownLock { .. }) {
         return true;
     }
-    matches!(cmd, Cmd::VulkanProbe | Cmd::RecordInstall { .. })
+    matches!(
+        cmd,
+        Cmd::VulkanProbe | Cmd::FetchAmbrosia | Cmd::RecordInstall { .. }
+    )
 }
 
 pub fn main(cli: Cli) -> Result<i32> {
@@ -1399,6 +1406,11 @@ pub fn main(cli: Cli) -> Result<i32> {
         Cmd::Doctor => return doctor(host),
         Cmd::Tui => unreachable!(),
         Cmd::VulkanProbe => return Ok(gpu::probe_main()),
+        Cmd::FetchAmbrosia => {
+            if let Some(note) = fetch_ambrosia(&registered_vms()) {
+                println!("{note}");
+            }
+        }
         #[cfg(target_os = "linux")]
         Cmd::ShutdownLock { name, pid } => {
             crate::shutdown_lock::run(&Registry::load()?.open(&name)?, pid);
@@ -3537,6 +3549,21 @@ fn registered_vms() -> Vec<Vm> {
         .unwrap_or_default()
 }
 
+/// Downloads the Ambrosia this reims-ctl boots arm64 VMs on where one of `vms` is one and it is not
+/// kept, so that its next start needs no network. What could not be downloaded, which that start
+/// then does.
+fn fetch_ambrosia(vms: &[Vm]) -> Option<String> {
+    let arm64 = |vm: &Vm| vm.config.profile == Profile::VmappleArm64;
+    if !vms.iter().any(arm64) {
+        return None;
+    }
+    let e = crate::ambrosia::image().err()?;
+    Some(format!(
+        "The arm64 VMs' firmware was not downloaded: {e:#}. The next start of one downloads it, \
+         which needs the network."
+    ))
+}
+
 /// Whether the VM's start opens the library's window: on reims-vgpu's own device, unless its
 /// variables give `REIMS_VGPU_WINDOW=0`, which keeps QEMU's device headless.
 fn opens_window(vm: &Vm) -> bool {
@@ -5136,6 +5163,26 @@ mod tests {
         assert_eq!(stopping_at_interrupt(true, handled), [true; 2]);
         assert_eq!(handled(), [false; 2]);
         assert_eq!(stopping_at_interrupt(false, handled), [false; 2]);
+    }
+
+    /// An update of a prebuilt release fetches the arm64 VMs' firmware where there is such a VM,
+    /// and one it could not download is told, with what follows (the tests download nothing).
+    #[test]
+    fn an_update_fetches_ambrosia_for_an_arm64_vm_alone() {
+        let _env = Env::new("fetch-ambrosia");
+        let mut vm = Vm {
+            dir: "/nonexistent/reims-ctl/t".into(),
+            config: toml::from_str(&config("")).unwrap(),
+        };
+        assert_eq!(fetch_ambrosia(&[]), None);
+        assert_eq!(fetch_ambrosia(std::slice::from_ref(&vm)), None);
+        vm.config.profile = Profile::VmappleArm64;
+        let note = fetch_ambrosia(std::slice::from_ref(&vm)).unwrap();
+        assert!(note.contains("the tests download nothing"), "{note}");
+        assert!(note.ends_with("which needs the network."), "{note}");
+        let line = ["reims-ctl", "__fetch-ambrosia"];
+        let command = Cli::try_parse_from(line).unwrap().command.unwrap();
+        assert!(own(&command));
     }
 
     /// doctor fails on /dev/kvm only where a VM this host runs needs KVM: on x86-64 Linux an

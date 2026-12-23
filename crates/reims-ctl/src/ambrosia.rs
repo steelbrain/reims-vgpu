@@ -6,8 +6,9 @@
 //! `ambrosia-<version>.zip`, is downloaded once and checked against [`ZIP_SHA256`], and its
 //! `ambrosia-<version>/ambrosia.bin`, checked against [`IMAGE_SHA256`], is kept in the data
 //! directory's `ambrosia` ([`image`]). An image there whose bytes are not the pinned ones is
-//! downloaded again. `reims-ctl __record-install` downloads it on a host that runs arm64 VMs, so a
-//! VM's start needs no network, and a start downloads it where it is missing.
+//! downloaded again. `reims-ctl __record-install` downloads it on a host that runs arm64 VMs, and an
+//! update of a prebuilt release where there is such a VM (`__fetch-ambrosia`), so a VM's start
+//! needs no network, and a start downloads it where it is missing.
 //!
 //! A release's zip is the same bytes on any host that builds it (Ambrosia's docs/building.md), so
 //! its SHA-256 pins the release: a new Ambrosia is a new [`VERSION`] and both hashes, together.

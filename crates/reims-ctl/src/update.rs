@@ -195,6 +195,8 @@ pub fn update(channel: Option<Channel>, go_on: impl FnOnce(&str) -> bool) -> Res
     let source = Source::here()?;
     source.keep_suspended(go_on)?;
     let _awake = crate::awake::hold();
+    // A checkout's install downloads the arm64 VMs' firmware itself (__record-install).
+    let prebuilt = !matches!(source, Source::Checkout);
     let done = match source {
         Source::Checkout => from_checkout(channel),
         Source::Archive(tree) => {
@@ -212,6 +214,11 @@ pub fn update(channel: Option<Channel>, go_on: impl FnOnce(&str) -> bool) -> Res
     }?;
     if let Some(slower) = slower_start(Host::current()).filter(|_| done == Outcome::Updated) {
         println!("{slower}");
+    }
+    if done == Outcome::Updated && prebuilt {
+        // The new reims-ctl's, whose Ambrosia this one does not know; it says itself what failed.
+        let new = restart_path(std::env::current_exe()?);
+        let _ = run_on_console(Command::new(new).arg("__fetch-ambrosia"));
     }
     if done == Outcome::Updated {
         let vms = crate::vm::Registry::load().unwrap_or_default().vms;
