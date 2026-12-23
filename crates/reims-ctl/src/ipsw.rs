@@ -103,7 +103,7 @@ impl Source for Apple {
         progress: &mut dyn FnMut(&str),
         cancel: &AtomicBool,
     ) -> Result<PathBuf> {
-        let mut shown = crate::restore::Shown::default();
+        let mut shown = crate::work::Download::default();
         reims_restore::download::download(
             &Client::apple(),
             e,
@@ -111,7 +111,7 @@ impl Source for Apple {
             &mut |ev| match ev {
                 Event::Step(s) | Event::Note(s) => progress(&s),
                 Event::Progress { what, done, total } => {
-                    if let Some(line) = shown.line(&what, done, total) {
+                    if let Some(line) = shown.line(&what, done, Some(total)) {
                         progress(&line);
                     }
                 }

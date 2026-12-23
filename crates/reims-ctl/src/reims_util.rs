@@ -35,6 +35,7 @@ use crate::opencore::Identity;
 use crate::paths;
 use crate::prebuilt::{self, Kext};
 use crate::vm::Graphics;
+use crate::work::Download;
 use anyhow::{Context, Result, bail};
 pub(crate) use reims_restore::pipeline::size;
 use serde::Deserialize;
@@ -566,8 +567,8 @@ enum Event {
 }
 
 /// Runs reims-util with `--json` and `args`, passing its steps and notes to `progress`, and its
-/// progress as a whole percent of its step, at most once a second but for the first and the
-/// last; returns its result.
+/// progress as [`Download`] tells it, at most once a second but for the first and the last;
+/// returns its result.
 fn run(args: &[&OsStr], progress: &mut dyn FnMut(&str)) -> Result<serde_json::Value> {
     let bin = binary()?;
     // A stale reims-util is said once a process, at the first run.
@@ -597,7 +598,7 @@ fn run(args: &[&OsStr], progress: &mut dyn FnMut(&str)) -> Result<serde_json::Va
         s
     });
     let mut step = String::new();
-    let mut shown = crate::work::Paced::default();
+    let mut shown = Download::default();
     let mut result = None;
     let stdout = child.stdout.take().context("reims-util's output")?;
     for line in BufReader::new(stdout).lines() {
@@ -607,22 +608,13 @@ fn run(args: &[&OsStr], progress: &mut dyn FnMut(&str)) -> Result<serde_json::Va
         match event {
             Event::Step { message } => {
                 step = lower_first(&message);
-                shown = crate::work::Paced::default();
+                shown = Download::default();
                 progress(&step);
             }
             Event::Note { message } => progress(&message),
             Event::Progress { done, total } => {
-                let (at, last, text) = match total {
-                    Some(t) if t > 0 => {
-                        let pct = done.min(t) * 100 / t;
-                        (pct, pct == 100, format!("{step}: {pct}% of {}", size(t)))
-                    }
-                    // Nothing yet of a size not known yet says nothing.
-                    _ if done == 0 => continue,
-                    _ => (done / 100_000_000, false, format!("{step}: {}", size(done))),
-                };
-                if shown.due(at, last) {
-                    progress(&text);
+                if let Some(line) = shown.line(&step, done, total) {
+                    progress(&line);
                 }
             }
             Event::Done { result: r } => result = Some(Ok(r)),
