@@ -105,7 +105,7 @@ pub use buffer::{
 };
 pub use command::RtCommandBuffer;
 pub use compute::RtComputeEncoder;
-pub use descriptor::{PassFields, RateMapFields, TextureFields};
+pub use descriptor::{RateMapFields, RecordedPassDescriptor, TextureFields};
 pub use device::RtDevice;
 pub use function_table::{RtFunctionHandle, RtFunctionTable};
 pub use heap::RtHeap;
@@ -475,31 +475,13 @@ impl Platform for RtPlatform {
     type IndirectRenderCommand<'a> = RtIndirectRenderCommand<'a>;
     type IndirectComputeCommand<'a> = Unmade<kinds::IndirectComputeCommand>;
     type TextureDescriptor = RtObj<TextureFields>;
-    type RenderPassDescriptor = RtObj<PassFields>;
     type RateMapDescriptor = RtObj<RateMapFields>;
     type RateMapLayerDescriptor = Unmade<kinds::RateMapLayerDescriptor>;
     type Clock = OsClock;
     type DispatchVariant = rt::DispatchVariant;
 
-    fn new_render_pass_descriptor(&self) -> RtObj<PassFields> {
-        let recorded_call = crate::recorder::rec_call!("MTLRenderPassDescriptor.new", self);
-        let recorded_answer =
-            crate::recorder::run(|| -> RtObj<PassFields> { RtObj::new(PassFields::default()) });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
-    }
-
     fn new_shared_event_listener(&self) -> RtObj<Listener> {
         RtObj::new(Listener)
-    }
-
-    fn render_pass_descriptor(&self) -> RtObj<PassFields> {
-        let recorded_call =
-            crate::recorder::rec_call!("MTLRenderPassDescriptor.renderPassDescriptor", self);
-        let recorded_answer =
-            crate::recorder::run(|| -> RtObj<PassFields> { RtObj::new(PassFields::default()) });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
     }
 
     /// Unbuilt: nil ([`Unbuilt::RateMap`]), as Metal answers for a count it refuses.

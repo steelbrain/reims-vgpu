@@ -320,7 +320,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         // over the pages where it may, of the usage the texture declares (`shapes`, "In place").
         let usage = u64::from(d.usage);
         let plane = match key.storage {
-            true => caches.writable_plane(&self.platform, device, block, &key, usage),
+            true => caches.writable_plane(device, block, &key, usage),
             false => None,
         };
         let ask = InPlaceAsk {
@@ -328,7 +328,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             generation: surface_cache::cpu_generation(&self.shared.region, block),
         };
         let held =
-            plane.or_else(|| caches.shape(&self.platform, device, block, key, (&image, ask)));
+            plane.or_else(|| caches.shape(device, block, key, (&image, ask)));
         let Some(mut held) = held else {
             return unshaped(|_| {});
         };
@@ -364,7 +364,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             let image = TextureDesc { usage: 0, ..image };
             // A storage shape serves every texture of its extent: the Unknown usage in place too.
             let ask = InPlaceAsk { usage: 0, ..ask };
-            let Some(storage) = caches.shape(&self.platform, device, block, key, (&image, ask))
+            let Some(storage) = caches.shape(device, block, key, (&image, ask))
             else {
                 return unshaped(|_| {});
             };
@@ -4167,73 +4167,39 @@ mod tests {
         fills(calls).into_iter().map(|(b, _, i)| (b, i)).collect()
     }
 
-    /// The render passes' descriptors the fake platform makes.
-    #[cfg(unix)]
-    type Passes = Arc<Mutex<Vec<<FakePlatform as Platform>::RenderPassDescriptor>>>;
-
     /// A render pass begun ([`shapes::fill_clears`]).
     #[cfg(unix)]
     const PASS: &str = "renderCommandEncoderWithDescriptor:";
 
-    /// A render pass's colour attachment's (load action, store action, clear colour).
+    /// The argument of each render pass begun in `calls`: the pass.
     #[cfg(unix)]
-    type Attachment = (Option<u64>, Option<u64>, Option<ClearColor>);
-
-    /// The attachment of a pass that clears its image to zeros and stores it:
-    /// `MTLLoadActionClear`, `MTLStoreActionStore`, 0.0 in each channel.
-    #[cfg(unix)]
-    const CLEARS: Attachment = (
-        Some(2),
-        Some(1),
-        Some(ClearColor {
-            red: 0.0,
-            green: 0.0,
-            blue: 0.0,
-            alpha: 0.0,
-        }),
-    );
-
-    /// The render passes' descriptors the fake platform makes from here on, kept alive (up to
-    /// `n`), so a test reads what each pass's attachments were set to.
-    #[cfg(unix)]
-    fn keep_passes(r: &Rig, n: usize) -> Passes {
-        use reims_vgpu_vulkan::core::platform::Handle as _;
-        use reims_vgpu_vulkan::core::testkit::objects::kind;
-        let kept = Passes::default();
-        for _ in 0..n {
-            let kept = Arc::clone(&kept);
-            (r.p.world()).on_new::<kind::RenderPassDescriptor>(move |p| {
-                kept.lock().push(p.clone_ref());
-            });
-        }
-        kept
+    fn passes(calls: &[Call]) -> Vec<&Arg> {
+        (calls.iter().filter(|c| c.sel == PASS))
+            .map(|c| &c.args[0])
+            .collect()
     }
 
-    /// The image of each render pass begun in `calls`, each of one colour attachment, and that
-    /// attachment's (load action, store action, clear colour); each pass's descriptor one that
-    /// `kept` holds.
+    /// The pass that clears `r`'s image `id`, its one colour attachment, to zeros and stores it, as
+    /// [`passes`] holds it: `MTLLoadActionClear`, `MTLStoreActionStore`, 0.0 in each channel.
     #[cfg(unix)]
-    fn passes(calls: &[Call], kept: &Passes) -> Vec<(u64, Attachment)> {
-        use reims_vgpu_vulkan::core::platform::Handle as _;
-        use reims_vgpu_vulkan::core::testkit::impls::descriptor::PassModel;
-        let kept = kept.lock();
-        (calls.iter())
-            .filter(|c| c.sel == PASS)
-            .map(|c| {
-                let id = c.args[0].as_obj();
-                let pass = (kept.iter().find(|p| Some(p.id()) == id)).expect("a kept descriptor");
-                pass.with_model(|m: &PassModel| {
-                    assert_eq!(
-                        m.colors.keys().collect::<Vec<_>>(),
-                        [&0u64],
-                        "one attachment"
-                    );
-                    let a = &m.colors[&0];
-                    let image = a.texture_id().map_or(0, |t| t.0);
-                    (image, (a.load_action, a.store_action, a.clear_color))
-                })
-            })
-            .collect()
+    fn clears(r: &Rig, id: u64) -> Arg {
+        use reims_vgpu_vulkan::core::platform::ObjId;
+        use reims_vgpu_vulkan::core::platform::values::{AttachmentDesc, RenderPassDesc};
+        use reims_vgpu_vulkan::core::testkit::objects::kind;
+        let image = r.p.world().find(ObjId(id)).expect("a live object");
+        let image = image.cast::<kind::Texture>().expect("a texture");
+        let pass: RenderPassDesc<'_, FakePlatform> = RenderPassDesc::of_color(AttachmentDesc {
+            load_action: 2,
+            store_action: 1,
+            clear: ClearColor {
+                red: 0.0,
+                green: 0.0,
+                blue: 0.0,
+                alpha: 0.0,
+            },
+            ..AttachmentDesc::color(&image)
+        });
+        Arg::val(&pass)
     }
 
     /// A video cache's planes (`surface_cache::exported`) owe their fill at their make, as any new
@@ -4252,7 +4218,6 @@ mod tests {
         use reims_vgpu_vulkan::core::testkit::impls::device::EXPORTED_SURFACE_PLANE;
         let mut r = video_shaped();
         let cache = cache_id(&r);
-        let kept = keep_passes(&r, 4);
         let mark = r.p.call_log().mark();
         let luma = plane_texture(&mut r, 21, 0);
         let calls = r.p.call_log().since(mark);
@@ -4262,7 +4227,7 @@ mod tests {
             .filter(|&&s| s == EXPORTED_SURFACE_PLANE)
             .count();
         assert_eq!(surfaces, 2, "the surface's planes: {sels:?}");
-        assert!(passes(&calls, &kept).is_empty(), "no clear: {sels:?}");
+        assert!(passes(&calls).is_empty(), "no clear: {sels:?}");
         assert!(fills(&calls).is_empty(), "no copy into them");
         assert!(
             !sels.contains(&"newBufferWithLength:options:"),
@@ -4303,7 +4268,7 @@ mod tests {
         assert!(fills(&calls).is_empty(), "none at the decode's begin");
         assert!(copies(&calls).is_empty(), "the decode takes the first fill");
         assert!(
-            passes(&calls, &kept).is_empty(),
+            passes(&calls).is_empty(),
             "no clear at the decode's begin"
         );
         let counts = r.dec.caches().counts().shapes;
@@ -4857,7 +4822,6 @@ mod tests {
         use super::super::surface_cache::Reach;
         let mut r = video_shaped();
         let cache = cache_id(&r);
-        let kept = keep_passes(&r, 8);
         plane_texture(&mut r, 21, 0);
         plane_texture(&mut r, 22, 1);
         let queue = r.device.new_command_queue().unwrap();
@@ -4905,7 +4869,7 @@ mod tests {
             0,
             "no zeros of the cache's buffer"
         );
-        assert!(passes(&calls, &kept).is_empty(), "no clear");
+        assert!(passes(&calls).is_empty(), "no clear");
         let filled = filled_images(&calls);
         assert!(filled.is_empty(), "no copy into them: {filled:?}");
         let memory = (r.dec.caches().buffer(BLOCK)).is_some_and(|b| b.memory_made());
@@ -4941,7 +4905,6 @@ mod tests {
         use super::super::surface_cache::Reach;
         let mut r = video_shaped();
         let cache = cache_id(&r);
-        let kept = keep_passes(&r, 8);
         let luma = plane_texture(&mut r, 21, 0);
         let chroma = plane_texture(&mut r, 22, 1);
         let queue = r.device.new_command_queue().unwrap();
@@ -4968,8 +4931,8 @@ mod tests {
         r.p.world().complete_all(CompleteOn::Caller);
         let calls = r.p.call_log().since(mark);
         assert_eq!(
-            passes(&calls, &kept),
-            [(luma, CLEARS), (chroma, CLEARS)],
+            passes(&calls),
+            [&clears(&r, luma), &clears(&r, chroma)],
             "each cleared"
         );
         let filled = filled_images(&calls);
@@ -9085,7 +9048,7 @@ mod tests {
                             usage: 0x3,
                             generation: None,
                         };
-                        let found = caches.shape(&*p, device, BLOCK, key, (&image, ask));
+                        let found = caches.shape(device, BLOCK, key, (&image, ask));
                         assert!(found.is_some(), "texture 25's shape");
                     }
                     let descriptor = p.texture_descriptor(desc);
@@ -9213,9 +9176,8 @@ mod tests {
             ),
             None,
         );
-        let (caches, p, device) = (
+        let (caches, device) = (
             Arc::clone(&r.dec.surface_caches),
-            Arc::clone(&r.p),
             r.device.clone_ref(),
         );
         std::thread::scope(|scope| {
@@ -9234,7 +9196,7 @@ mod tests {
                     usage: 0x2,
                     generation: Some(0),
                 };
-                let held = caches.shape(&*p, &device, BLOCK, key, (&image, ask));
+                let held = caches.shape(&device, BLOCK, key, (&image, ask));
                 held.and_then(|(shape, _)| caches.in_place_usage(BLOCK, &shape))
             });
             in_window.recv().unwrap();
@@ -9278,9 +9240,8 @@ mod tests {
                 opened.fetch_add(1, Ordering::SeqCst);
             },
         );
-        let (caches, p, device) = (
+        let (caches, device) = (
             Arc::clone(&r.dec.surface_caches),
-            Arc::clone(&r.p),
             r.device.clone_ref(),
         );
         std::thread::scope(|scope| {
@@ -9299,7 +9260,7 @@ mod tests {
                     usage: 0x2,
                     generation: Some(0),
                 };
-                let held = caches.shape(&*p, &device, BLOCK, key, (&image, ask));
+                let held = caches.shape(&device, BLOCK, key, (&image, ask));
                 held.is_some()
             });
             in_ahead.recv().unwrap();
@@ -9389,7 +9350,7 @@ mod tests {
         let image = shape_image_desc(80, &key);
         let caches = &r.dec.surface_caches;
         assert!(
-            (caches.shape(&*r.p, &r.device, BLOCK, key, (&image, ask))).is_some(),
+            (caches.shape(&r.device, BLOCK, key, (&image, ask))).is_some(),
             "a shape over the new pages"
         );
         let imports = imports.lock();

@@ -4,8 +4,7 @@
 //! views). A texture the fake made with no texture model is no attachment here.
 //!
 //! - **Metal's values** (`rt_pass`): a load or store action, a depth or stencil resolve filter or
-//!   a visibility result type no Metal enumeration has, and a level, slice, resolve level, resolve
-//!   slice or resolve depth plane past 32 bits.
+//!   a visibility result type no Metal enumeration has.
 //! - **An attachment's texture**: one of a depth or stencil format as a colour attachment, one
 //!   with no depth as the depth attachment, one with no stencil as the stencil attachment; one
 //!   whose usage is set and holds no render target; a level, slice or plane past the texture's, or
@@ -25,16 +24,13 @@ use metal2vulkan::metal::format;
 use metal2vulkan::pipeline::SampledType;
 use metal2vulkan::vk::ImageAspectFlags;
 
-use super::super::objects::{AnyHandle, Fk, Model, kind};
-use super::descriptor::{AttachmentModel, PassModel};
+use super::super::objects::{Fk, Model, kind};
+use super::super::platform::FakePlatform;
+use crate::core::platform::Handle as _;
+use crate::core::platform::values::{AttachmentDesc, RenderPassDesc};
 
 /// `MTLTextureUsageRenderTarget`.
 const RENDER_TARGET: u64 = 4;
-
-/// Whether the Vulkan platform makes no render encoder of `pass` (the module's docs).
-pub fn the_platform_refuses(pass: &Fk<kind::RenderPassDescriptor>) -> bool {
-    pass.with_model(|m: &PassModel| refused(m))
-}
 
 /// What a pass's rules read of a texture.
 #[derive(Clone, Copy)]
@@ -51,11 +47,8 @@ struct Tex {
     usage: u64,
 }
 
-/// The texture `handle` names, where it is one of a texture model.
-fn tex(handle: &Option<Option<AnyHandle>>) -> Option<Tex> {
-    let Some(Some(h)) = handle else {
-        return None;
-    };
+/// What `h` is, where it is a texture of a texture model.
+fn tex(h: &Fk<kind::Texture>) -> Option<Tex> {
     let id = h.id().0;
     match &h.obj().state().model {
         Model::Texture(t) => {
@@ -135,63 +128,85 @@ fn extent(t: &Tex, level: u64) -> (u64, u64) {
     (side(t.width), side(t.height))
 }
 
-/// Which attachment point.
+/// Which attachment point; the depth attachment's with its clear.
 #[derive(Clone, Copy, PartialEq)]
 enum Point {
     Color,
-    Depth,
+    Depth(f64),
     Stencil,
 }
 
-/// Whether the runtime refuses attachment `a` at `point` of a pass of `layers` layers; its
+/// An attachment of a pass, whatever it clears to.
+type Attached<'a, C> = Option<AttachmentDesc<'a, FakePlatform, C>>;
+
+/// Whether the platform refuses attachment `a` at `point` of a pass of `layers` layers; its
 /// texture, where it has one.
-fn attachment(a: &AttachmentModel, point: Point, layers: u64) -> (bool, Option<Tex>) {
-    let Some(t) = tex(&a.texture) else {
+fn attachment<C>(a: &Attached<'_, C>, point: Point, layers: u64) -> (bool, Option<Tex>) {
+    let Some(a) = a else {
         return (false, None);
     };
-    let level = a.level.unwrap_or(0);
-    let slice = a.slice.unwrap_or(0);
-    // Metal's defaults: a colour attachment's DontCare load and Store store, a depth or stencil
-    // attachment's Clear load and DontCare store.
-    let (load, store) = match point {
-        Point::Color => (a.load_action.unwrap_or(0), a.store_action.unwrap_or(1)),
-        _ => (a.load_action.unwrap_or(2), a.store_action.unwrap_or(0)),
+    let filters = match point {
+        Point::Color => 0,
+        Point::Depth(_) => 2,
+        Point::Stencil => 1,
     };
+    // An action or a filter no Metal enumeration has.
+    if a.load_action > 2 || a.store_action > 5 || a.resolve_filter > filters {
+        return (true, None);
+    }
+    let Some(t) = tex(a.texture) else {
+        return (false, None);
+    };
+    let (level, slice) = (u64::from(a.level), u64::from(a.slice));
     let format = match point {
         Point::Color => depth_stencil(t.pixel_format),
-        Point::Depth => !has(t.pixel_format, ImageAspectFlags::DEPTH),
+        Point::Depth(_) => !has(t.pixel_format, ImageAspectFlags::DEPTH),
         Point::Stencil => !has(t.pixel_format, ImageAspectFlags::STENCIL),
     };
     let usage = t.usage != 0 && t.usage & RENDER_TARGET == 0;
-    let plane = (point == Point::Color).then(|| a.depth_plane.unwrap_or(0));
+    let plane = (point == Point::Color).then_some(u64::from(a.depth_plane));
     let view = no_view(&t, level, slice, plane, layers);
-    let named = matches!(a.resolve_texture, Some(Some(_)));
+    let named = a.resolve.is_some();
     // MultisampleResolve and StoreAndMultisampleResolve resolve; Unknown resolves where a resolve
     // texture is named.
-    let resolves = matches!(store, 2 | 3);
-    let resolving = (resolves || store == 4) && named;
+    let resolves = matches!(a.store_action, 2 | 3);
+    let resolving = (resolves || a.store_action == 4) && named;
     let resolve = resolving && resolve_refused(a, point, &t, level, layers);
     // A depth clear outside 0 to 1, where the depth attachment clears.
-    let clear = a.clear_depth.unwrap_or(1.0);
-    let clear = point == Point::Depth && load == 2 && !(0.0..=1.0).contains(&clear);
-    let refused = format || usage || view || (resolves && !named) || resolve || store == 5 || clear;
+    let clear =
+        matches!(point, Point::Depth(to) if a.load_action == 2 && !(0.0..=1.0).contains(&to));
+    let refused = format
+        || usage
+        || view
+        || (resolves && !named)
+        || resolve
+        || a.store_action == 5
+        || clear;
     (refused, Some(t))
 }
 
 /// Whether the runtime refuses the resolve of attachment `a` at `point`, of texture `t` at
 /// `level`, into its resolve texture.
-fn resolve_refused(a: &AttachmentModel, point: Point, t: &Tex, level: u64, layers: u64) -> bool {
+fn resolve_refused<C>(
+    a: &AttachmentDesc<'_, FakePlatform, C>,
+    point: Point,
+    t: &Tex,
+    level: u64,
+    layers: u64,
+) -> bool {
     if point == Point::Color && !float(t.pixel_format) {
         return true;
     }
-    if point == Point::Stencil && a.stencil_resolve_filter.unwrap_or(0) == 1 {
+    if point == Point::Stencil && a.resolve_filter == 1 {
         return true;
     }
-    let Some(r) = tex(&a.resolve_texture) else {
+    let Some(into) = &a.resolve else {
         return false;
     };
-    let resolve_level = a.resolve_level.unwrap_or(0);
-    let resolve_slice = a.resolve_slice.unwrap_or(0);
+    let Some(r) = tex(into.texture) else {
+        return false;
+    };
+    let (resolve_level, resolve_slice) = (u64::from(into.level), u64::from(into.slice));
     let renders = r.usage == 0 || r.usage & RENDER_TARGET != 0;
     let colour_2d = matches!(r.texture_type, 2 | 3 | 5 | 6) && !depth_stencil(r.pixel_format);
     t.samples == 1
@@ -202,62 +217,34 @@ fn resolve_refused(a: &AttachmentModel, point: Point, t: &Tex, level: u64, layer
         || extent(&r, resolve_level) != extent(t, level)
 }
 
-/// Whether `rt_pass` takes no pass of attachment `a`: an action no Metal enumeration has, or a
-/// level, slice or resolve place past 32 bits.
-fn metal_refuses(a: &AttachmentModel) -> bool {
-    let wide = |v: Option<u64>| v.is_some_and(|v| u32::try_from(v).is_err());
-    a.load_action.is_some_and(|v| v > 2)
-        || a.store_action.is_some_and(|v| v > 5)
-        || [
-            a.level,
-            a.slice,
-            a.resolve_level,
-            a.resolve_slice,
-            a.resolve_depth_plane,
-        ]
-        .into_iter()
-        .any(wide)
-}
-
-/// Whether the Vulkan platform makes no encoder of the pass `m` keeps (the module's docs).
-fn refused(m: &PassModel) -> bool {
-    let mut attachments = m.colors.values().chain([&m.depth, &m.stencil]);
-    if attachments.any(metal_refuses)
-        || m.depth.depth_resolve_filter.is_some_and(|v| v > 2)
-        || m.stencil.stencil_resolve_filter.is_some_and(|v| v > 1)
-        || m.visibility_result_type.is_some_and(|v| v > 1)
+/// Whether the Vulkan platform makes no render encoder of `pass` (the module's docs).
+pub fn the_platform_refuses(pass: &RenderPassDesc<'_, FakePlatform>) -> bool {
+    if pass.visibility_result_type > 1 {
+        return true;
+    }
+    let layers = u64::from(pass.render_target_array_length).max(1);
+    let clear = pass.depth.as_ref().map_or(1.0, |a| a.clear);
+    let mut attachments: Vec<_> = (pass.colors.iter())
+        .map(|a| attachment(a, Point::Color, layers))
+        .collect();
+    attachments.push(attachment(&pass.depth, Point::Depth(clear), layers));
+    attachments.push(attachment(&pass.stencil, Point::Stencil, layers));
+    if attachments.iter().any(|(refused, _)| *refused) {
+        return true;
+    }
+    if let (Some(d), Some(s)) = (&pass.depth, &pass.stencil)
+        && let (Some(depth), Some(stencil)) = (tex(d.texture), tex(s.texture))
+        && (depth.id != stencil.id || (d.level, d.slice) != (s.level, s.slice))
     {
         return true;
     }
-    let layers = m.render_target_array_length.unwrap_or(0).max(1);
-    let mut targets = Vec::new();
-    for a in m.colors.values() {
-        let (refused, t) = attachment(a, Point::Color, layers);
-        if refused {
-            return true;
-        }
-        targets.extend(t);
-    }
-    let (depth_refused, depth) = attachment(&m.depth, Point::Depth, layers);
-    let (stencil_refused, stencil) = attachment(&m.stencil, Point::Stencil, layers);
-    if depth_refused || stencil_refused {
-        return true;
-    }
-    if let (Some(d), Some(s)) = (depth, stencil) {
-        let place = |a: &AttachmentModel| (a.level.unwrap_or(0), a.slice.unwrap_or(0));
-        if d.id != s.id || place(&m.depth) != place(&m.stencil) {
-            return true;
-        }
-    }
-    targets.extend(depth);
-    targets.extend(stencil);
+    let targets: Vec<Tex> = attachments.into_iter().filter_map(|(_, t)| t).collect();
     match targets.first() {
         Some(first) => targets.iter().any(|t| t.samples != first.samples),
         None => {
-            let width = m.render_target_width.unwrap_or(0);
-            let height = m.render_target_height.unwrap_or(0);
-            let samples = m.default_raster_sample_count.unwrap_or(0);
-            width == 0 || height == 0 || samples == 0
+            pass.render_target_width == 0
+                || pass.render_target_height == 0
+                || pass.default_raster_sample_count == 0
         }
     }
 }

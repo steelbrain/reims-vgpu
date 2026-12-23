@@ -38,7 +38,7 @@ use crate::core::sync::{Condvar, Mutex, MutexGuard};
 use super::calllog::{Arg, CallLog};
 use super::clock::VirtualClock;
 use super::guest_ram::{PAGE_SIZE, RawRegion};
-use super::impls::descriptor::{PassModel, TextureDescriptorModel};
+use super::impls::descriptor::TextureDescriptorModel;
 use super::impls::device::DeviceModel;
 use super::impls::encoders::EncoderModel;
 use super::impls::function_table::FunctionTableModel;
@@ -112,7 +112,6 @@ pub mod kind {
         IndirectRenderCommand => "MTLIndirectRenderCommand",
         IndirectComputeCommand => "MTLIndirectComputeCommand",
         TextureDescriptor => "MTLTextureDescriptor",
-        RenderPassDescriptor => "MTLRenderPassDescriptor",
         RateMapDescriptor => "MTLRasterizationRateMapDescriptor",
         RateMapLayerDescriptor => "MTLRasterizationRateLayerDescriptor",
     }
@@ -576,8 +575,6 @@ pub enum Model {
     Device(DeviceModel),
     /// A texture descriptor.
     TextureDescriptor(TextureDescriptorModel),
-    /// A render pass descriptor and its attachments.
-    Pass(Box<PassModel>),
     /// A rasterization rate map descriptor.
     RateMapDescriptor(RateMapDescriptorModel),
 }
@@ -619,7 +616,6 @@ model_of! {
     LayerModel => Layer,
     DeviceModel => Device,
     TextureDescriptorModel => TextureDescriptor,
-    PassModel => Pass,
     RateMapDescriptorModel => RateMapDescriptor,
 }
 

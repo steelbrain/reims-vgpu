@@ -6,10 +6,9 @@
 //!   (its recorder's counts by selector: binds, draws, fences, barriers, scissors, viewports,
 //!   pipeline and sampler states). Any other command answers `None`, and is read from its text.
 //!   Every render command of an indirect command buffer is read here ([`icb_command`]).
-//! - **The pass descriptor's sets** (`m2v.setPass`, `m2v.set*Attachment`), whose `Debug` names
-//!   objects by their pointers. An object property set to nil is object 0, which no object is,
-//!   where the text reads nil for it and for one left unset alike: a player clears the one and
-//!   keeps what the descriptor had for the other.
+//! - **A render pass's sets** (`m2v.setPass`, `m2v.set*Attachment`): what the pass gives, a
+//!   number of the pass's own at Metal's default of 0 and a property the pass has no field of nil,
+//!   which a player leaves as they are.
 //! - **Objects** are their stream ids where the stream made them, else nil, counted as the text's
 //!   `Unrecorded(..)` and `ObjId(..)` of an unknown pointer are.
 
@@ -22,7 +21,7 @@ use crate::core::platform::types::{
     ClearColor, MtlRegion, MtlScissorRect, MtlSize, MtlViewport, NsRange,
 };
 use crate::core::platform::values::{
-    ColorAttachmentSet, DepthAttachmentSet, PassSet, StencilAttachmentSet,
+    AttachmentDesc, RenderPassDesc,
 };
 use crate::core::platform::{Handle, Platform};
 
@@ -64,16 +63,6 @@ impl<'a> Cx<'a> {
     fn objs<H: Handle>(&mut self, hs: &[Option<&H>]) -> Value {
         Value::List(hs.iter().map(|h| self.opt(*h)).collect())
     }
-
-    /// A set's object, `Option<Option<&H>>`: `Some(Some(h))` is `h`'s object, `Some(None)`, a
-    /// property set to nil, object 0, which no object is, and `None`, one left unset, nil.
-    fn set_obj<H: Handle>(&mut self, h: Option<Option<&H>>) -> Value {
-        match h {
-            Some(Some(h)) => self.obj(h),
-            Some(None) => Value::Object(0),
-            None => Value::Nil,
-        }
-    }
 }
 
 /// An unsigned integer.
@@ -89,10 +78,6 @@ pub fn sint(v: i64) -> Value {
 /// A double: any NaN is the one NaN, as `NaN` reads.
 pub fn double(v: f64) -> Value {
     Value::F64(if v.is_nan() { f64::NAN } else { v })
-}
-
-fn opt_uint(v: Option<u64>) -> Value {
-    v.map_or(Value::Nil, uint)
 }
 
 fn uints(v: &[u64]) -> Value {
@@ -150,15 +135,13 @@ fn viewport(v: MtlViewport) -> Value {
     ])
 }
 
-fn clear_color(c: Option<ClearColor>) -> Value {
-    c.map_or(Value::Nil, |c| {
-        map([
-            ("red", double(c.red)),
-            ("green", double(c.green)),
-            ("blue", double(c.blue)),
-            ("alpha", double(c.alpha)),
-        ])
-    })
+fn clear_color(c: ClearColor) -> Value {
+    map([
+        ("red", double(c.red)),
+        ("green", double(c.green)),
+        ("blue", double(c.blue)),
+        ("alpha", double(c.alpha)),
+    ])
 }
 
 /// An encoder's command: its selector, and its arguments where they are read from its fields.
@@ -496,107 +479,72 @@ pub fn icb_command<C: Command>(cmd: &C, cx: &mut Cx<'_>) -> Value {
     Value::Map(vec![(cmd.sel().to_owned(), Value::List(args))])
 }
 
-/// `m2v.setPass`'s set, in its `Debug`'s order: the objects, then the values.
-pub fn pass_set<P: Platform>(s: &PassSet<'_, P>, cx: &mut Cx<'_>) -> Value {
+/// `m2v.setPass`'s set: the objects, then the values.
+pub fn pass_set<P: Platform>(s: &RenderPassDesc<'_, P>, cx: &mut Cx<'_>) -> Value {
+    let given = |v: u32| if v == 0 { Value::Nil } else { uint(u64::from(v)) };
     map([
-        (
-            "visibilityResultBuffer",
-            cx.set_obj(s.visibility_result_buffer),
-        ),
-        ("rasterizationRateMap", cx.set_obj(s.rasterization_rate_map)),
-        ("visibilityResultType", opt_uint(s.visibility_result_type)),
-        (
-            "renderTargetArrayLength",
-            opt_uint(s.render_target_array_length),
-        ),
-        ("renderTargetWidth", opt_uint(s.render_target_width)),
-        ("renderTargetHeight", opt_uint(s.render_target_height)),
-        (
-            "defaultRasterSampleCount",
-            opt_uint(s.default_raster_sample_count),
-        ),
-        (
-            "defaultColorSampleCount",
-            opt_uint(s.default_color_sample_count),
-        ),
-        (
-            "imageblockSampleLength",
-            opt_uint(s.imageblock_sample_length),
-        ),
-        (
-            "threadgroupMemoryLength",
-            opt_uint(s.threadgroup_memory_length),
-        ),
-        ("tileWidth", opt_uint(s.tile_width)),
-        ("tileHeight", opt_uint(s.tile_height)),
+        ("visibilityResultBuffer", cx.opt(s.visibility_result_buffer)),
+        ("rasterizationRateMap", cx.opt(s.rasterization_rate_map)),
+        ("visibilityResultType", given(s.visibility_result_type)),
+        ("renderTargetArrayLength", given(s.render_target_array_length)),
+        ("renderTargetWidth", given(s.render_target_width)),
+        ("renderTargetHeight", given(s.render_target_height)),
+        ("defaultRasterSampleCount", given(s.default_raster_sample_count)),
+        ("defaultColorSampleCount", Value::Nil),
+        ("imageblockSampleLength", Value::Nil),
+        ("threadgroupMemoryLength", Value::Nil),
+        ("tileWidth", Value::Nil),
+        ("tileHeight", Value::Nil),
     ])
 }
 
-/// The fields an attachment's set shares, in its `Debug`'s order: the two textures, then the
-/// values up to its own.
-macro_rules! attachment_common {
-    ($s:expr, $cx:expr) => {
-        [
-            ("texture", $cx.set_obj($s.texture)),
-            ("resolveTexture", $cx.set_obj($s.resolve_texture)),
-            ("level", opt_uint($s.level)),
-            ("slice", opt_uint($s.slice)),
-            ("depthPlane", opt_uint($s.depth_plane)),
-            ("resolveLevel", opt_uint($s.resolve_level)),
-            ("resolveSlice", opt_uint($s.resolve_slice)),
-            ("resolveDepthPlane", opt_uint($s.resolve_depth_plane)),
-            ("loadAction", opt_uint($s.load_action)),
-            ("storeAction", opt_uint($s.store_action)),
-            ("storeActionOptions", opt_uint($s.store_action_options)),
-        ]
-    };
-}
-
-fn attachment(common: [(&str, Value); 11], own: [(&str, Value); 2]) -> Value {
-    Value::Map(
-        common
-            .into_iter()
-            .chain(own)
-            .map(|(k, v)| (k.to_owned(), v))
-            .collect(),
-    )
+/// An attachment's set: the two textures, the values every attachment has, then its own.
+fn attachment<P: Platform, C, const N: usize>(
+    s: &AttachmentDesc<'_, P, C>,
+    own: [(&str, Value); N],
+    cx: &mut Cx<'_>,
+) -> Value {
+    let word = |v: u32| uint(u64::from(v));
+    let into = s.resolve.as_ref();
+    let place = |v: Option<u32>| v.map_or(Value::Nil, word);
+    let common = [
+        ("texture", cx.obj(s.texture)),
+        ("resolveTexture", cx.opt(into.map(|r| r.texture))),
+        ("level", word(s.level)),
+        ("slice", word(s.slice)),
+        ("depthPlane", word(s.depth_plane)),
+        ("resolveLevel", place(into.map(|r| r.level))),
+        ("resolveSlice", place(into.map(|r| r.slice))),
+        ("resolveDepthPlane", place(into.map(|r| r.depth_plane))),
+        ("loadAction", word(s.load_action)),
+        ("storeAction", word(s.store_action)),
+        ("storeActionOptions", word(s.store_action_options)),
+    ];
+    let pairs = common.into_iter().chain(own);
+    Value::Map(pairs.map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
 /// `m2v.setColorAttachment`'s set.
-pub fn color_attachment<P: Platform>(s: &ColorAttachmentSet<'_, P>, cx: &mut Cx<'_>) -> Value {
-    let common = attachment_common!(s, cx);
-    Value::Map(
-        common
-            .into_iter()
-            .chain([("clearColor", clear_color(s.clear_color))])
-            .map(|(k, v)| (k.to_owned(), v))
-            .collect(),
-    )
+pub fn color_attachment<P: Platform>(
+    s: &AttachmentDesc<'_, P, ClearColor>,
+    cx: &mut Cx<'_>,
+) -> Value {
+    attachment(s, [("clearColor", clear_color(s.clear))], cx)
 }
 
 /// `m2v.setDepthAttachment`'s set.
-pub fn depth_attachment<P: Platform>(s: &DepthAttachmentSet<'_, P>, cx: &mut Cx<'_>) -> Value {
-    let common = attachment_common!(s, cx);
-    attachment(
-        common,
-        [
-            ("clearDepth", s.clear_depth.map_or(Value::Nil, double)),
-            ("depthResolveFilter", opt_uint(s.depth_resolve_filter)),
-        ],
-    )
+pub fn depth_attachment<P: Platform>(s: &AttachmentDesc<'_, P, f64>, cx: &mut Cx<'_>) -> Value {
+    let filter = uint(u64::from(s.resolve_filter));
+    let own = [("clearDepth", double(s.clear)), ("depthResolveFilter", filter)];
+    attachment(s, own, cx)
 }
 
 /// `m2v.setStencilAttachment`'s set.
-pub fn stencil_attachment<P: Platform>(s: &StencilAttachmentSet<'_, P>, cx: &mut Cx<'_>) -> Value {
-    let common = attachment_common!(s, cx);
-    attachment(
-        common,
-        [
-            (
-                "clearStencil",
-                s.clear_stencil.map_or(Value::Nil, |v| uint(u64::from(v))),
-            ),
-            ("stencilResolveFilter", opt_uint(s.stencil_resolve_filter)),
-        ],
-    )
+pub fn stencil_attachment<P: Platform>(s: &AttachmentDesc<'_, P, u32>, cx: &mut Cx<'_>) -> Value {
+    let word = |v: u32| uint(u64::from(v));
+    let own = [
+        ("clearStencil", word(s.clear)),
+        ("stencilResolveFilter", word(s.resolve_filter)),
+    ];
+    attachment(s, own, cx)
 }

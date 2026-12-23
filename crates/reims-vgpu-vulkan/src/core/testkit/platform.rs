@@ -25,7 +25,7 @@ use super::vm::FakeVm;
 use crate::core::platform::os::Threads;
 use crate::core::platform::os::vm::HostVm;
 use crate::core::platform::types::MtlSize;
-use crate::core::platform::values::{RateMapDesc, TextureDesc};
+use crate::core::platform::values::{RateMapDesc, RenderPassDesc, TextureDesc};
 use crate::core::platform::{Handle, ObjId, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::rt::SerialQueue;
@@ -137,21 +137,16 @@ impl FakePlatform {
         self.device.clone_ref()
     }
 
-    /// A render pass descriptor of no attachment that the Vulkan platform makes an encoder of,
-    /// for a test that is not about the pass: a render target of 64 by 64 pixels and one sample,
-    /// which the platform asks of a pass of no attachment (`impls::pass`). Neither logged nor
-    /// scripted, as [`Platform::new_render_pass_descriptor`].
-    pub fn new_sized_pass(&self) -> Fk<kind::RenderPassDescriptor> {
-        use crate::core::platform::descriptor::RenderPassDescriptor;
-        use crate::core::platform::values::PassSet;
-        let pass: Fk<kind::RenderPassDescriptor> = self.fresh();
-        pass.set_pass(&PassSet {
-            render_target_width: Some(64),
-            render_target_height: Some(64),
-            default_raster_sample_count: Some(1),
-            ..PassSet::default()
-        });
-        pass
+    /// A render pass of no attachment that the Vulkan platform makes an encoder of, for a test
+    /// that is not about the pass: a render target of 64 by 64 pixels and one sample, which the
+    /// platform asks of a pass of no attachment (`impls::pass`).
+    pub fn sized_pass<'a>() -> RenderPassDesc<'a, FakePlatform> {
+        RenderPassDesc {
+            render_target_width: 64,
+            render_target_height: 64,
+            default_raster_sample_count: 1,
+            ..RenderPassDesc::default()
+        }
     }
 
     /// A class method whose position is observable: logged, then its scripted step.
@@ -165,8 +160,8 @@ impl FakePlatform {
         self.world.script.next_for(ObjId(0), class, sel)
     }
 
-    /// A fresh descriptor from a class method no one observes the position of (`+new`,
-    /// `+renderPassDescriptor`): neither logged nor scripted.
+    /// A fresh descriptor from a class method no one observes the position of (`+new`): neither
+    /// logged nor scripted.
     fn fresh<K: super::objects::Kind>(&self) -> Fk<K> {
         self.world.new_obj(Model::None)
     }
@@ -201,24 +196,15 @@ impl Platform for FakePlatform {
     type IndirectRenderCommand<'a> = Fk<kind::IndirectRenderCommand>;
     type IndirectComputeCommand<'a> = Fk<kind::IndirectComputeCommand>;
     type TextureDescriptor = Fk<kind::TextureDescriptor>;
-    type RenderPassDescriptor = Fk<kind::RenderPassDescriptor>;
     type RateMapDescriptor = Fk<kind::RateMapDescriptor>;
     type RateMapLayerDescriptor = Fk<kind::RateMapLayerDescriptor>;
     type Clock = VirtualClock;
     type DispatchVariant = FakeVariant;
 
-    fn new_render_pass_descriptor(&self) -> Self::RenderPassDescriptor {
-        self.fresh()
-    }
-
     fn new_shared_event_listener(&self) -> Self::SharedEventListener {
         self.class_call("MTLSharedEventListener", "new", vec![])
             .getter("new");
         self.world.new_obj(Model::None)
-    }
-
-    fn render_pass_descriptor(&self) -> Self::RenderPassDescriptor {
-        self.fresh()
     }
 
     fn new_rate_map_layer(
@@ -295,12 +281,9 @@ mod tests {
         let b = p.texture_descriptor(&TextureDesc::default());
         assert_ne!(a.id(), b.id());
         let _ = p.rate_map_descriptor(&RateMapDesc::default());
-        let _ = p.new_render_pass_descriptor();
-        let _ = p.render_pass_descriptor();
         let m = p.call_log().mark();
         let _ = p.new_shared_event_listener();
         assert_eq!(p.call_log().sels_since(m), ["new"]);
-        assert_eq!(p.call_log().count("renderPassDescriptor"), 0);
     }
 
     /// The registry lookup finds only the fake's device

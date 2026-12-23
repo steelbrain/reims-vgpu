@@ -451,11 +451,10 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
-use reims_vgpu_vulkan::core::platform::descriptor::RenderPassDescriptor as _;
 use reims_vgpu_vulkan::core::platform::render::{RenderCmd, RenderEncoder as _};
 use reims_vgpu_vulkan::core::platform::resource::Texture as _;
 use reims_vgpu_vulkan::core::platform::types::{ClearColor, MtlOrigin, MtlSize, PixelFormatInfo};
-use reims_vgpu_vulkan::core::platform::values::ColorAttachmentSet;
+use reims_vgpu_vulkan::core::platform::values::{AttachmentDesc, RenderPassDesc};
 use reims_vgpu_vulkan::core::platform::{Encoded, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
 
@@ -1996,13 +1995,10 @@ pub(crate) fn fill_after<P: Platform>(
     Ok(whole)
 }
 
-/// Metal's `MTLTextureUsageRenderTarget`, `MTLLoadActionClear` and `MTLStoreActionStore`: what
-/// a fill by clears asks of a shape's image and its pass ([`fill_clears`]).
+/// Metal's `MTLTextureUsageRenderTarget` and `MTLLoadActionClear`: what a fill by clears asks of a
+/// shape's image and its pass ([`fill_clears`]).
 const USAGE_RENDER_TARGET: u64 = 0x4;
-#[cfg_attr(windows, allow(dead_code))]
-const LOAD_ACTION_CLEAR: u64 = 2;
-#[cfg_attr(windows, allow(dead_code))]
-const STORE_ACTION_STORE: u64 = 1;
+const LOAD_ACTION_CLEAR: u32 = 2;
 
 /// Whether `shape` takes a fill by a clear ([`fill_clears`]): a plane shape whose image declares
 /// `RenderTarget` usage, as a video cache's planes do, each of unsigned normalized samples
@@ -2023,15 +2019,14 @@ pub(crate) fn clears_fit<P: Platform>(
 
 /// Encodes in `cb`, for each shape of `table` that `pick` picks, a render pass of its own whose
 /// one colour attachment is the shape's image, loaded by a clear to 0.0 and stored, with no draw
-/// (`pass_of`'s for the shape, a [`zeros_pass`]): the zeros its cache's buffer, which holds no
+/// (a [`zeros_pass`]): the zeros its cache's buffer, which holds no
 /// memory yet, reads (the module doc, "Zeros"), with no copy and no source. Each shape then owes
 /// no fill and holds no write the buffer lacks, as [`fill`] leaves it, counted in `counts` as a
 /// fill and as a clear. The caller made sure each takes a clear ([`clears_fit`]): one that does
-/// not, or that `pass_of` gives no pass, is left owing its fill; so is one whose pass the platform
+/// not is left owing its fill; so is one whose pass the platform
 /// made no encoder for or refused the end of, the fill then refused (`super`'s module doc,
 /// "Refused copies").
 pub(crate) fn fill_clears<P: Platform>(
-    pass_of: impl Fn(&Shape<P::Texture>) -> RaiseResult<Option<P::RenderPassDescriptor>>,
     cb: &P::CommandBuffer,
     table: &mut ShapeTable<P::Texture>,
     pick: impl Fn(&Shape<P::Texture>) -> bool,
@@ -2040,10 +2035,7 @@ pub(crate) fn fill_clears<P: Platform>(
     const ON: OnFault = OnFault::Return;
     let mut whole = Encoded::RECORDED;
     for shape in (table.iter_mut()).filter(|s| pick(s) && takes_clear::<P>(s)) {
-        let Some(pass) = pass_of(shape)? else {
-            continue;
-        };
-        let Some(encoder) = cb.render_encoder(ON, &pass)? else {
+        let Some(encoder) = cb.render_encoder(ON, &zeros_pass(&shape.image))? else {
             whole = Encoded::REFUSED;
             continue;
         };
@@ -2059,27 +2051,16 @@ pub(crate) fn fill_clears<P: Platform>(
     Ok(whole)
 }
 
-/// A render pass of `platform`'s whose one colour attachment is `image`, loaded by a clear to
-/// 0.0 and stored: with no draw, it writes the image's zeros, with no copy and no source
-/// ([`fill_clears`]; a video plane's clear before a short picture lands, `video_host`'s
-/// `Landing::writes_only`). `image` is a plane shape's image that takes a clear ([`takes_clear`]).
-/// On Windows nothing makes one: a video plane's surface there lies over Direct3D 11 textures
-/// (`graphics::drawn`).
-#[cfg_attr(windows, allow(dead_code))]
-pub(crate) fn zeros_pass<P: Platform>(
-    platform: &P,
-    image: &P::Texture,
-) -> RaiseResult<P::RenderPassDescriptor> {
-    let pass = platform.render_pass_descriptor();
-    let attachment = ColorAttachmentSet {
-        texture: Some(Some(image)),
-        load_action: Some(LOAD_ACTION_CLEAR),
-        store_action: Some(STORE_ACTION_STORE),
-        clear_color: Some(ClearColor::default()),
-        ..ColorAttachmentSet::default()
-    };
-    pass.set_color_attachment(OnFault::Return, 0, &attachment)?;
-    Ok(pass)
+/// A render pass whose one colour attachment is `image`, loaded by a clear to 0.0 and stored: with
+/// no draw, it writes the image's zeros, with no copy and no source ([`fill_clears`]; a video
+/// plane's clear before a short picture lands, `video_host`'s `Landing::writes_only`). `image` is a
+/// plane shape's image that takes a clear ([`takes_clear`]).
+pub(crate) fn zeros_pass<P: Platform>(image: &P::Texture) -> RenderPassDesc<'_, P> {
+    RenderPassDesc::of_color(AttachmentDesc {
+        load_action: LOAD_ACTION_CLEAR,
+        clear: ClearColor::default(),
+        ..AttachmentDesc::color(image)
+    })
 }
 
 /// `shape` took its fill ([`fill`], [`fill_from`], [`fill_clears`]): it owes none and holds no
@@ -3044,10 +3025,8 @@ mod tests {
         use reims_vgpu_vulkan::core::platform::command::CommandQueue as _;
         use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
         use reims_vgpu_vulkan::core::platform::values::TextureDesc;
-        use reims_vgpu_vulkan::core::sync::Mutex;
         use reims_vgpu_vulkan::core::testkit::FakePlatform;
-        use reims_vgpu_vulkan::core::testkit::impls::descriptor::PassModel;
-        use reims_vgpu_vulkan::core::testkit::objects::kind;
+        use reims_vgpu_vulkan::core::testkit::calllog::Arg;
 
         use crate::platform::ApiPlatform as _;
         const ON: OnFault = OnFault::Die;
@@ -3071,7 +3050,7 @@ mod tests {
             ..key(32, 2)
         };
         let plane = image(30, 0x1 | 0x4 | 0x10);
-        let plane_id = plane.id();
+        let plane_image = plane.clone_ref();
         let mut table = ShapeTable::default();
         drop(table.insert_plane(chroma, plane, true, 0));
         drop(table.insert(key(32, 4), image(80, 0), true, 1));
@@ -3089,20 +3068,12 @@ mod tests {
             "a plane takes one"
         );
 
-        let kept = Arc::new(Mutex::new(Vec::new()));
-        for _ in 0..3 {
-            let kept = Arc::clone(&kept);
-            (platform.world()).on_new::<kind::RenderPassDescriptor>(move |p| {
-                kept.lock().push(p.clone_ref());
-            });
-        }
         let queue = device.new_command_queue().unwrap();
         let cb = queue.command_buffer(ON).unwrap().unwrap();
         let mark = platform.call_log().mark();
         let mut counts = ShapeCounts::default();
-        let pass_of = |s: &Shape<_>| zeros_pass(&platform, &s.image).map(Some);
         assert!(
-            fill_clears::<FakePlatform>(pass_of, &cb, &mut table, |s| s.owed, &mut counts)
+            fill_clears::<FakePlatform>(&cb, &mut table, |s| s.owed, &mut counts)
                 .unwrap()
                 .recorded()
         );
@@ -3113,25 +3084,22 @@ mod tests {
             ["renderCommandEncoderWithDescriptor:", "endEncoding"],
             "one pass, ended with no draw"
         );
-        let kept = kept.lock();
-        assert_eq!(kept.len(), 1, "one pass made");
-        let pass = &kept[0];
-        assert_eq!(calls[0].args[0].as_obj(), Some(pass.id()));
-        pass.with_model(|m: &PassModel| {
-            assert_eq!(
-                m.colors.keys().collect::<Vec<_>>(),
-                [&0u64],
-                "one attachment"
-            );
-            let a = &m.colors[&0];
-            assert_eq!(a.texture_id(), Some(plane_id), "the plane's image");
-            assert_eq!((a.load_action, a.store_action), (Some(2), Some(1)));
-            assert_eq!(
-                a.clear_color,
-                Some(ClearColor::default()),
-                "0.0 in each channel"
-            );
+        let pass: RenderPassDesc<'_, FakePlatform> = RenderPassDesc::of_color(AttachmentDesc {
+            load_action: 2,
+            store_action: 1,
+            clear: ClearColor {
+                red: 0.0,
+                green: 0.0,
+                blue: 0.0,
+                alpha: 0.0,
+            },
+            ..AttachmentDesc::color(&plane_image)
         });
+        assert_eq!(
+            calls[0].args,
+            [Arg::val(&pass)],
+            "the plane's image, cleared to 0.0 in each channel and stored"
+        );
         assert_eq!(
             (counts.zero_cleared, counts.zero_cleared_bytes),
             (1, 32 * 64 * 2),
@@ -3256,9 +3224,8 @@ mod tests {
         }
         let mut counts = ShapeCounts::default();
         let cb = queue.command_buffer(ON).unwrap().unwrap();
-        let pass_of = |s: &Shape<_>| zeros_pass(&*platform, &s.image).map(Some);
         assert!(
-            fill_clears::<V>(pass_of, &cb, &mut table, |s| s.owed, &mut counts)
+            fill_clears::<V>(&cb, &mut table, |s| s.owed, &mut counts)
                 .unwrap()
                 .recorded()
         );

@@ -68,14 +68,14 @@ use reims_vgpu_graphics::wire::{
 use reims_vgpu_vulkan::core::memory::map::MemoryMap as CoreMemoryMap;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
-use reims_vgpu_vulkan::core::platform::descriptor::RenderPassDescriptor as _;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::render::{
     Instances, RenderCmd, RenderEncoder as _, RunCmd, VertexDraw, Vertices,
 };
 use reims_vgpu_vulkan::core::platform::resource::Library as _;
 use reims_vgpu_vulkan::core::platform::values::{
-    ColorAttachmentDesc, ColorAttachmentSet, FullRenderPipelineDesc, SamplerDesc, TextureDesc,
+    AttachmentDesc, ColorAttachmentDesc, FullRenderPipelineDesc, RenderPassDesc, SamplerDesc,
+    TextureDesc,
 };
 use reims_vgpu_vulkan::core::raise::OnFault;
 use zerocopy::IntoBytes;
@@ -218,8 +218,17 @@ impl Shape {
 
     /// The load action of pass `pass` of a command buffer: the first clears the target, the
     /// rest load it.
-    fn load(pass: usize) -> u64 {
+    fn load(pass: usize) -> u32 {
         if pass == 0 { CLEAR } else { LOAD }
+    }
+
+    /// Pass `pass` of a command buffer, into `target`.
+    fn pass<P: Platform>(target: &P::Texture, pass: usize) -> RenderPassDesc<'_, P> {
+        RenderPassDesc::of_color(AttachmentDesc {
+            load_action: Shape::load(pass),
+            store_action: STORE,
+            ..AttachmentDesc::color(target)
+        })
     }
 }
 /// Repetitions a run times, after [`WARM`] repetitions.
@@ -294,9 +303,9 @@ const MESHES: u64 = 4;
 const BGRA8: u64 = 80;
 const SAMPLED_USAGE: u64 = 1;
 const TARGET_USAGE: u64 = 1 | 4;
-const CLEAR: u64 = 2;
-const LOAD: u64 = 1;
-const STORE: u64 = 1;
+const CLEAR: u32 = 2;
+const LOAD: u32 = 1;
+const STORE: u32 = 1;
 const TRIANGLE: u64 = 3;
 const TRIANGLE_STRIP: u64 = 4;
 /// The target's side, and a texture's.
@@ -709,8 +718,8 @@ fn command_buffer(shape: Shape, cb: usize, cb_obj_id: u64) -> Vec<u8> {
     for (pass, steps) in steps(shape, cb).into_iter().enumerate() {
         let color = RgfxRenderPassColorAttachment {
             texture_obj_id: TARGET_ID,
-            load_action: Shape::load(pass) as u32,
-            store_action: STORE as u32,
+            load_action: Shape::load(pass),
+            store_action: STORE,
             clear_color_bits: [0, 0, 0, 1.0f64.to_bits()],
             ..RgfxRenderPassColorAttachment::default()
         };
@@ -884,7 +893,6 @@ fn make_chunks<P: ApiPlatform>(
 struct Bench<P: ApiPlatform> {
     shape: Shape,
     chunks: Chunks,
-    platform: Arc<P>,
     device: P::Device,
     decoder: GraphicsDecoder<P>,
     completed: mpsc::Receiver<u64>,
@@ -1010,7 +1018,6 @@ impl<P: ApiPlatform> Bench<P> {
         Bench {
             shape,
             chunks,
-            platform,
             device,
             decoder,
             completed,
@@ -1188,15 +1195,7 @@ impl<P: ApiPlatform> Bench<P> {
             for cb_sent in &sent {
                 let cb = queue.command_buffer(o).unwrap().unwrap();
                 for (p, pass_sent) in cb_sent.iter().enumerate() {
-                    let pass = self.platform.render_pass_descriptor();
-                    let attachment = ColorAttachmentSet {
-                        texture: Some(Some(target)),
-                        load_action: Some(Shape::load(p)),
-                        store_action: Some(STORE),
-                        ..ColorAttachmentSet::default()
-                    };
-                    pass.set_color_attachment(o, 0, &attachment).unwrap();
-                    let e = cb.render_encoder(o, &pass).unwrap().unwrap();
+                    let e = cb.render_encoder(o, &Shape::pass(target, p)).unwrap().unwrap();
                     e.encoding(|| {
                         for run in pass_sent {
                             e.encode_run(o, run).unwrap().go_on();
@@ -1251,15 +1250,7 @@ fn through_runtime(bench: &Bench<reims_vgpu_vulkan::RtPlatform>) -> Spent {
     };
     let (queue, target) = bench.queue_and_target();
     let passes = [0, 1].map(|p| {
-        let pass = bench.platform.render_pass_descriptor();
-        let attachment = ColorAttachmentSet {
-            texture: Some(Some(target)),
-            load_action: Some(Shape::load(p)),
-            store_action: Some(STORE),
-            ..ColorAttachmentSet::default()
-        };
-        pass.set_color_attachment(OnFault::Die, 0, &attachment)
-            .unwrap();
+        let pass = Shape::pass::<reims_vgpu_vulkan::RtPlatform>(target, p);
         pass.rt_pass().unwrap()
     });
     let sampler = bench.sampler().rt();

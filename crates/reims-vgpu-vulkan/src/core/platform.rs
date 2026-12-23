@@ -125,8 +125,6 @@ pub trait Platform: Sized + Send + Sync + 'static {
     // The descriptors core keeps as objects (D5): the others are values (`values`).
     /// `MTLTextureDescriptor *`.
     type TextureDescriptor: descriptor::TextureDescriptor<Self>;
-    /// `MTLRenderPassDescriptor *`.
-    type RenderPassDescriptor: descriptor::RenderPassDescriptor<Self>;
     /// `MTLRasterizationRateMapDescriptor *`.
     type RateMapDescriptor: rate_map::RateMapDescriptor<Self>;
     /// `MTLRasterizationRateLayerDescriptor *`.
@@ -143,14 +141,9 @@ pub trait Platform: Sized + Send + Sync + 'static {
     type DispatchVariant: Copy + Eq + std::hash::Hash + std::fmt::Debug + Send + Sync + 'static;
 
     // Class methods, one per class core instantiates.
-    /// sel: new — (`[MTLRenderPassDescriptor new]`, +1).
-    fn new_render_pass_descriptor(&self) -> Self::RenderPassDescriptor;
     /// sel: new — (`MTLSharedEventListener`: the graphics lane's, which its notifications run
     /// on).
     fn new_shared_event_listener(&self) -> Self::SharedEventListener;
-    /// sel: renderPassDescriptor — (`+[MTLRenderPassDescriptor
-    /// renderPassDescriptor]`, autoreleased).
-    fn render_pass_descriptor(&self) -> Self::RenderPassDescriptor;
     /// sel: initWithSampleCount:
     /// (`[[MTLRasterizationRateLayerDescriptor alloc] initWithSampleCount:]`). The sample storage
     /// is filled in place afterwards, through the layer's own methods. Nil is Metal's answer for

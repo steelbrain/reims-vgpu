@@ -191,7 +191,7 @@ use crate::core::platform::command::{
 use crate::core::platform::event::EventRef;
 use crate::core::platform::os::Clock as _;
 use crate::core::platform::types::{CommandBufferStatus, NsErrorText};
-use crate::core::platform::values::{ComputePassDesc, NilCause};
+use crate::core::platform::values::{ComputePassDesc, NilCause, RenderPassDesc};
 use crate::core::platform::{Handle, ObjId, Platform};
 use crate::core::raise::refusals;
 use crate::core::raise::{OnFault, RaiseId, RaiseResult};
@@ -1782,44 +1782,43 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         error_of(&self.rt, &self.failure, &self.kept.3)
     }
 
-    /// rt's render encoder of the pass the descriptor keeps: nil where Metal refuses the pass (an
-    /// action Metal has none of, a level or slice past 32 bits) or rt refuses it (another encoder
-    /// open, the command buffer committed, an attachment rt renders into none of), counted, and
-    /// told the command buffer ([`Kept::refused`]).
+    /// rt's render encoder of `pass`: nil where Metal refuses the pass (an action Metal has none
+    /// of) or rt refuses it (another encoder open, the command buffer committed, an attachment rt
+    /// renders into none of), counted, and told the command buffer ([`Kept::refused`]).
     fn render_encoder(
         &self,
         on: OnFault,
-        render_pass_descriptor: &<RtPlatform as Platform>::RenderPassDescriptor,
+        pass: &RenderPassDesc<'_, RtPlatform>,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::RenderEncoder>> {
-        let recorded_call = crate::recorder::rec_call!(
-            "renderCommandEncoderWithDescriptor:",
-            self,
-            render_pass_descriptor
-        );
+        let named = pass.recorded();
+        let named = named.as_ref();
+        let recorded_call =
+            crate::recorder::rec_call!("renderCommandEncoderWithDescriptor:", self, named);
         let recorded_answer = crate::recorder::run(
             || -> RaiseResult<Option<<RtPlatform as Platform>::RenderEncoder>> {
                 let _ = on;
                 let sel = "renderCommandEncoderWithDescriptor:";
-                let pass = match render_pass_descriptor.rt_pass() {
-                    Ok(pass) => pass,
+                pass.count_sample_positions();
+                let rt_pass = match pass.rt_pass() {
+                    Ok(rt_pass) => rt_pass,
                     Err(why) => return Ok(refused_metal(sel, &why)),
                 };
-                Ok(match self.rt.render_command_encoder(&pass) {
+                Ok(match self.rt.render_command_encoder(&rt_pass) {
                     Ok(encoder) => {
-                        super::precision::noted(sel, pass.precision_notes());
+                        super::precision::noted(sel, rt_pass.precision_notes());
                         let (mark, kept) = (self.opened(), self.kept.clone());
-                        let targets = render_pass_descriptor.targets();
+                        let targets = pass.targets();
                         for target in &targets {
                             kept.uses().add_made(&target.made, Use::Rendered);
                         }
                         let blocks = targets.iter().filter_map(|t| t.made.block());
                         super::copied::store_outs(sel, blocks);
-                        render_pass_descriptor.note_copies(kept.copies());
-                        for tiled in render_pass_descriptor.tiled() {
+                        pass.note_copies(kept.copies());
+                        for tiled in pass.tiled() {
                             kept.takes().used_tiled(&tiled);
                         }
                         let operands = self.names_operands();
-                        let default_samples = pass.default_raster_sample_count;
+                        let default_samples = rt_pass.default_raster_sample_count;
                         Some(RtObj::new(RtRenderEncoder::new(
                             encoder,
                             mark,
@@ -1831,7 +1830,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                     }
                     Err(error) => {
                         self.kept.refused(&error);
-                        let what = render_pass_descriptor.detail(&pass);
+                        let what = pass.detail(&rt_pass);
                         super::unbuilt::refusal_detail(sel, &error, Some(&what));
                         rt_refused(sel, &error);
                         None
@@ -2659,10 +2658,9 @@ mod tests {
     #[test]
     fn a_host_command_buffer_in_flight_is_listed_with_its_operands_on_vulkan() {
         use super::super::fault::{self, Role};
-        use crate::core::platform::descriptor::RenderPassDescriptor as _;
         use crate::core::platform::render::{RenderCmd, RenderEncoder as _};
         use crate::core::platform::types::{MtlOrigin, MtlSize};
-        use crate::core::platform::values::{ColorAttachmentSet, TextureDesc};
+        use crate::core::platform::values::{AttachmentDesc, TextureDesc};
 
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
@@ -2713,14 +2711,10 @@ mod tests {
             blit.encode(on, BlitCmd::EndEncoding),
             Ok(crate::core::platform::Encoded::RECORDED)
         );
-        let pass = platform.new_render_pass_descriptor();
-        let clear = ColorAttachmentSet {
-            texture: Some(Some(&image)),
-            load_action: Some(2),
-            store_action: Some(1),
-            ..ColorAttachmentSet::default()
-        };
-        assert_eq!(pass.set_color_attachment(on, 0, &clear), Ok(()));
+        let pass = RenderPassDesc::of_color(AttachmentDesc {
+            load_action: 2,
+            ..AttachmentDesc::color(&image)
+        });
         let render = made.render_encoder(on, &pass).expect("never a raise");
         let render = render.expect("a render encoder");
         for index in [0, 1] {
@@ -3166,7 +3160,7 @@ mod tests {
         // unbuilt protection options; the command buffer still runs.
         let refused = counted(metal);
         let protection = counted(Unbuilt::Protection.code());
-        let pass = platform.new_render_pass_descriptor();
+        let pass = RenderPassDesc::default();
         assert!(matches!(nil.render_encoder(on, &pass), Ok(None)));
         assert_eq!(counted(metal), refused + 1);
         assert_eq!(nil.set_protection_options(on, 0), Ok(()));

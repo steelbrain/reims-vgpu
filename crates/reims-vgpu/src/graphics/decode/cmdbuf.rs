@@ -178,7 +178,6 @@ use reims_vgpu_vulkan::core::platform::command::{
     ScheduledHandler, WorkNames,
 };
 use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder};
-use reims_vgpu_vulkan::core::platform::descriptor::RenderPassDescriptor;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice;
 use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent as _};
 use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, MonoTime};
@@ -188,7 +187,7 @@ use reims_vgpu_vulkan::core::platform::render::{
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::platform::types::{ClearColor, MtlSamplePosition};
 use reims_vgpu_vulkan::core::platform::values::{
-    ColorAttachmentSet, ComputePassDesc, DepthAttachmentSet, PassSet, StencilAttachmentSet,
+    AttachmentDesc, COLOR_ATTACHMENTS, ComputePassDesc, RenderPassDesc, ResolveDesc,
 };
 use reims_vgpu_vulkan::core::platform::{Handle, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseId, RaiseResult};
@@ -4921,7 +4920,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         Ok(())
     }
 
-    /// Builds a `P::RenderPassDescriptor` from an `ENCODER_BEGIN_RENDER` op's body
+    /// The render pass of an `ENCODER_BEGIN_RENDER` op's body
     /// (an [`RgfxRenderPassDesc`] then its `color_count`
     /// [`RgfxRenderPassColorAttachment`] records, then its sample positions, its visibility
     /// result buffer and its rasterization rate map where its flags say so), with what the pass's
@@ -4933,24 +4932,21 @@ impl<P: Platform> GraphicsDecoder<P> {
         &self,
         body: &[u8],
         makes: impl Fn(u32) -> bool,
-    ) -> RaiseResult<(P::RenderPassDescriptor, render::PassFacts)> {
+    ) -> RaiseResult<(RenderPassDesc<'_, P>, render::PassFacts)> {
         let (desc, _) = RgfxRenderPassDesc::read_from_prefix(body).map_err(|_| {
             op_fault("ENCODER_BEGIN_RENDER: body too short for the pass descriptor")
         })?;
-        let pass = self.platform.new_render_pass_descriptor();
-
-        let mut set = PassSet::default();
+        let mut pass = RenderPassDesc::default();
         if desc.flags & RGFX_PASS_FLAG_RT_ARRAY_LENGTH != 0 {
-            set.render_target_array_length = Some(desc.render_target_array_length as u64);
+            pass.render_target_array_length = desc.render_target_array_length;
         }
         if desc.flags & RGFX_PASS_FLAG_RT_SIZE != 0 {
-            set.render_target_width = Some(desc.render_target_width as u64);
-            set.render_target_height = Some(desc.render_target_height as u64);
+            pass.render_target_width = desc.render_target_width;
+            pass.render_target_height = desc.render_target_height;
         }
         if desc.flags & RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT != 0 {
-            set.default_raster_sample_count = Some(desc.default_raster_sample_count as u64);
+            pass.default_raster_sample_count = desc.default_raster_sample_count;
         }
-        pass.set_pass(&set);
         // The rt platform's boot diagnostics count the pass where it takes a view of a video plane
         // image as an attachment, by its shape.
         let mut attached = reims_vgpu_vulkan::rt_platform::diag::PassAttachments::default();
@@ -4979,21 +4975,28 @@ impl<P: Platform> GraphicsDecoder<P> {
                     attached.colour(self.video_plane(a.resolve_texture_obj_id), true);
                 }
             }
-            let aset = ColorAttachmentSet {
-                texture: Some(Some(tex)),
-                resolve_texture: resolve.map(Some),
-                level: Some(a.level as u64),
-                slice: Some(a.slice as u64),
-                depth_plane: Some(a.depth_plane as u64),
-                resolve_level: resolve.as_ref().map(|_| a.resolve_level as u64),
-                resolve_slice: resolve.as_ref().map(|_| a.resolve_slice as u64),
-                resolve_depth_plane: resolve.as_ref().map(|_| a.resolve_depth_plane as u64),
-                load_action: Some(a.load_action as u64),
-                store_action: Some(a.store_action as u64),
-                store_action_options: Some(a.store_action_options as u64),
-                clear_color: Some(clear_color(a.clear_color_bits)),
-            };
-            pass.set_color_attachment(ON, i as u64, &aset)?;
+            let slot = pass.colors.get_mut(i).ok_or_else(|| {
+                // Metal's raise at the subscript past the last attachment.
+                Raise::platform("objectAtIndexedSubscript:")
+                    .with_detail(format!("colour attachment {i} of {COLOR_ATTACHMENTS}"))
+            })?;
+            *slot = Some(AttachmentDesc {
+                texture: tex,
+                level: a.level,
+                slice: a.slice,
+                depth_plane: a.depth_plane,
+                load_action: a.load_action,
+                store_action: a.store_action,
+                store_action_options: a.store_action_options,
+                clear: clear_color(a.clear_color_bits),
+                resolve: resolve.map(|texture| ResolveDesc {
+                    texture,
+                    level: a.resolve_level,
+                    slice: a.resolve_slice,
+                    depth_plane: a.resolve_depth_plane,
+                }),
+                resolve_filter: 0,
+            });
         }
 
         // The pass's sample positions, after the colour records, then its visibility result
@@ -5007,19 +5010,18 @@ impl<P: Platform> GraphicsDecoder<P> {
                 .ok_or_else(|| {
                     op_fault("ENCODER_BEGIN_RENDER: no whole sample positions after the colours")
                 })?;
-            let positions: Vec<MtlSamplePosition> = p.position_bits[..p.count as usize]
+            pass.sample_positions = p.position_bits[..p.count as usize]
                 .iter()
                 .map(|&[x, y]| MtlSamplePosition {
                     x: f32::from_bits(x),
                     y: f32::from_bits(y),
                 })
                 .collect();
-            if !sample_positions_taken(&positions, &makes) {
+            if !sample_positions_taken(&pass.sample_positions, &makes) {
                 return Err(op_fault(
                     "ENCODER_BEGIN_RENDER: sample positions Metal does not take",
                 ));
             }
-            pass.set_sample_positions(&positions)?;
             off += size_of::<RgfxRenderPassSamplePositions>();
         }
         let mut facts = render::PassFacts::default();
@@ -5039,11 +5041,8 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             let buffer = self.require_buffer(v.buffer_obj_id)?;
             facts.visibility_length = Some(buffer.length());
-            pass.set_pass(&PassSet {
-                visibility_result_buffer: Some(Some(buffer)),
-                visibility_result_type: Some(u64::from(v.result_type)),
-                ..PassSet::default()
-            });
+            pass.visibility_result_buffer = Some(buffer);
+            pass.visibility_result_type = v.result_type;
             off += size_of::<RgfxRenderPassVisibility>();
         }
         if desc.flags & RGFX_PASS_FLAG_RATE_MAP != 0 {
@@ -5053,11 +5052,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 .ok_or_else(|| {
                     op_fault("ENCODER_BEGIN_RENDER: no whole rasterization rate map record")
                 })?;
-            let map = self.require_rate_map(r.map_obj_id)?;
-            pass.set_pass(&PassSet {
-                rasterization_rate_map: Some(Some(map)),
-                ..PassSet::default()
-            });
+            pass.rasterization_rate_map = Some(self.require_rate_map(r.map_obj_id)?);
         }
 
         if desc.depth.texture_obj_id != 0 {
@@ -5067,22 +5062,23 @@ impl<P: Platform> GraphicsDecoder<P> {
             self.texture_written(d.texture_obj_id);
             self.texture_written(d.resolve_texture_obj_id);
             attached.depth_or_stencil(self.video_plane(d.resolve_texture_obj_id));
-            let dset = DepthAttachmentSet {
-                texture: Some(Some(tex)),
-                resolve_texture: resolve.map(Some),
-                level: Some(d.level as u64),
-                slice: Some(d.slice as u64),
-                depth_plane: Some(d.depth_plane as u64),
-                resolve_level: resolve.as_ref().map(|_| d.resolve_level as u64),
-                resolve_slice: resolve.as_ref().map(|_| d.resolve_slice as u64),
-                resolve_depth_plane: resolve.as_ref().map(|_| d.resolve_depth_plane as u64),
-                load_action: Some(d.load_action as u64),
-                store_action: Some(d.store_action as u64),
-                store_action_options: Some(d.store_action_options as u64),
-                clear_depth: Some(f64::from_bits(d.clear_depth_bits)),
-                depth_resolve_filter: Some(d.depth_resolve_filter as u64),
-            };
-            pass.set_depth_attachment(&dset);
+            pass.depth = Some(AttachmentDesc {
+                texture: tex,
+                level: d.level,
+                slice: d.slice,
+                depth_plane: d.depth_plane,
+                load_action: d.load_action,
+                store_action: d.store_action,
+                store_action_options: d.store_action_options,
+                clear: f64::from_bits(d.clear_depth_bits),
+                resolve: resolve.map(|texture| ResolveDesc {
+                    texture,
+                    level: d.resolve_level,
+                    slice: d.resolve_slice,
+                    depth_plane: d.resolve_depth_plane,
+                }),
+                resolve_filter: d.depth_resolve_filter,
+            });
         }
 
         if desc.stencil.texture_obj_id != 0 {
@@ -5092,22 +5088,23 @@ impl<P: Platform> GraphicsDecoder<P> {
             self.texture_written(s.texture_obj_id);
             self.texture_written(s.resolve_texture_obj_id);
             attached.depth_or_stencil(self.video_plane(s.resolve_texture_obj_id));
-            let sset = StencilAttachmentSet {
-                texture: Some(Some(tex)),
-                resolve_texture: resolve.map(Some),
-                level: Some(s.level as u64),
-                slice: Some(s.slice as u64),
-                depth_plane: Some(s.depth_plane as u64),
-                resolve_level: resolve.as_ref().map(|_| s.resolve_level as u64),
-                resolve_slice: resolve.as_ref().map(|_| s.resolve_slice as u64),
-                resolve_depth_plane: resolve.as_ref().map(|_| s.resolve_depth_plane as u64),
-                load_action: Some(s.load_action as u64),
-                store_action: Some(s.store_action as u64),
-                store_action_options: Some(s.store_action_options as u64),
-                clear_stencil: Some(s.clear_stencil),
-                stencil_resolve_filter: Some(s.stencil_resolve_filter as u64),
-            };
-            pass.set_stencil_attachment(&sset);
+            pass.stencil = Some(AttachmentDesc {
+                texture: tex,
+                level: s.level,
+                slice: s.slice,
+                depth_plane: s.depth_plane,
+                load_action: s.load_action,
+                store_action: s.store_action,
+                store_action_options: s.store_action_options,
+                clear: s.clear_stencil,
+                resolve: resolve.map(|texture| ResolveDesc {
+                    texture,
+                    level: s.resolve_level,
+                    slice: s.resolve_slice,
+                    depth_plane: s.resolve_depth_plane,
+                }),
+                resolve_filter: s.stencil_resolve_filter,
+            });
         }
 
         reims_vgpu_vulkan::rt_platform::diag::plane_pass(&attached);
@@ -5602,8 +5599,6 @@ mod tests {
     use reims_vgpu_video::core::device_memory::MemoryIdentity;
     use reims_vgpu_vulkan::core::platform::Handle;
     use reims_vgpu_vulkan::core::platform::ObjId;
-    use reims_vgpu_vulkan::core::platform::descriptor::RenderPassDescriptor;
-    use reims_vgpu_vulkan::core::platform::values::AttachmentState;
     use reims_vgpu_vulkan::core::sync::Mutex;
     use reims_vgpu_vulkan::core::testkit::FakePlatform;
     use reims_vgpu_vulkan::core::testkit::HeldCall;
@@ -12996,13 +12991,9 @@ mod tests {
             .build_render_pass(&begin_render_body(), |_| true)
             .unwrap();
         assert_eq!(facts.visibility_length, None);
-        assert_eq!(
-            pass.color_attachment_state(0).unwrap(),
-            AttachmentState {
-                load_action: 2,
-                store_action: 1,
-            }
-        );
+        let color = pass.colors[0].as_ref().expect("colour attachment 0");
+        assert_eq!((color.load_action, color.store_action), (2, 1));
+        assert!(pass.colors[1..].iter().all(Option::is_none));
     }
 
     /// A pass's sample positions, after its colour records, are set on the platform's pass as
@@ -13012,7 +13003,6 @@ mod tests {
     /// the flag sets none.
     #[test]
     fn a_render_pass_takes_its_sample_positions() {
-        use reims_vgpu_vulkan::core::testkit::impls::descriptor::PassModel;
         let (p, dec) = setup();
         let mut caps = (*p.device().caps()).clone();
         caps.sample_counts = [Ok(true), Ok(true), Ok(true), Ok(false)];
@@ -13036,24 +13026,20 @@ mod tests {
             body
         };
         let (pass, _) = dec.build_render_pass(&with(&positions), |_| true).unwrap();
-        let set = pass.with_model(|m: &PassModel| m.sample_positions.clone());
         assert_eq!(
-            set,
-            Some(vec![
+            pass.sample_positions,
+            [
                 MtlSamplePosition { x: 0.25, y: 0.75 },
                 MtlSamplePosition {
                     x: 0.5625,
                     y: 0.125
                 },
-            ])
+            ]
         );
         let (plain, _) = dec
             .build_render_pass(&begin_render_body(), |_| true)
             .unwrap();
-        assert_eq!(
-            plain.with_model(|m: &PassModel| m.sample_positions.clone()),
-            None
-        );
+        assert!(plain.sample_positions.is_empty());
         let short = with(&positions);
         assert!(
             dec.build_render_pass(&short[..short.len() - 8], |_| true)
@@ -13114,7 +13100,6 @@ mod tests {
     /// neither.
     #[test]
     fn a_render_pass_takes_its_visibility_result_buffer() {
-        use reims_vgpu_vulkan::core::testkit::impls::descriptor::PassModel;
         let (_p, dec) = setup();
         let Some(ObjHandle::Buffer(buffer)) = dec.object(2) else {
             panic!("no buffer 2");
@@ -13130,29 +13115,19 @@ mod tests {
             let body = begin_render_with_visibility(2, result_type, positions);
             let (pass, facts) = dec.build_render_pass(&body, |_| true).unwrap();
             assert_eq!(facts.visibility_length, Some(65536));
-            let set = pass.with_model(|m: &PassModel| {
-                (
-                    m.visibility_result_buffer_id(),
-                    m.visibility_result_type,
-                    m.sample_positions.as_ref().map(Vec::len),
-                )
-            });
+            assert_eq!(pass.visibility_result_buffer.map(|b| b.id()), Some(id));
+            assert_eq!(pass.visibility_result_type, result_type);
             assert_eq!(
-                set,
-                (Some(id), Some(u64::from(result_type)), positions.map(|_| 2))
+                pass.sample_positions.len(),
+                positions.map_or(0, |_| 2)
             );
         }
         let (plain, facts) = dec
             .build_render_pass(&begin_render_body(), |_| true)
             .unwrap();
         assert_eq!(facts.visibility_length, None);
-        assert_eq!(
-            plain.with_model(|m: &PassModel| (
-                m.visibility_result_buffer_id(),
-                m.visibility_result_type
-            )),
-            (None, None)
-        );
+        assert!(plain.visibility_result_buffer.is_none());
+        assert_eq!(plain.visibility_result_type, 0);
         let whole = begin_render_with_visibility(2, 0, None);
         assert!(
             dec.build_render_pass(&whole[..whole.len() - 4], |_| true)
@@ -13172,7 +13147,6 @@ mod tests {
     #[test]
     fn a_render_pass_takes_its_rasterization_rate_map() {
         use reims_vgpu_vulkan::core::platform::values::RateMapDesc;
-        use reims_vgpu_vulkan::core::testkit::impls::descriptor::PassModel;
         let (p, dec) = setup();
         let map = p
             .device()
@@ -13197,18 +13171,12 @@ mod tests {
             let (pass, _) = dec
                 .build_render_pass(&with(0x40, visibility), |_| true)
                 .unwrap();
-            assert_eq!(
-                pass.with_model(|m: &PassModel| m.rasterization_rate_map_id()),
-                Some(id)
-            );
+            assert_eq!(pass.rasterization_rate_map.map(|m| m.id()), Some(id));
         }
         let (plain, _) = dec
             .build_render_pass(&begin_render_body(), |_| true)
             .unwrap();
-        assert_eq!(
-            plain.with_model(|m: &PassModel| m.rasterization_rate_map_id()),
-            None
-        );
+        assert!(plain.rasterization_rate_map.is_none());
         let whole = with(0x40, false);
         assert!(
             dec.build_render_pass(&whole[..whole.len() - 4], |_| true)

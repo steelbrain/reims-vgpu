@@ -72,7 +72,7 @@ table is retired and not reused.
 | D2 | Modules by area and responsibility, not one file per Objective-C class. | The code is Rust; the contract binds behaviour, not file shape. |
 | D3 | Core is generic over one `P: Platform` whose associated types name every Metal object kind. `dyn` only for the host's callbacks, the display executor and the OS services. | A handle flows into another Metal call (a texture into an encoder) with its kind checked at compile time. |
 | D4 | One typed platform method per Metal method the library calls, and one enum variant per encoder and ICB command (`BlitCmd`, `ComputeCmd`, `RenderCmd`, `IcbRenderCmd`, `IcbComputeCmd`), with no table of ops between the caller and Metal. The platform's dispatch is one exhaustive `match` per command family, and it names each call by its selector and raise policy (4.3, 4.6). A call whose position the guest or host observes (a creation, release or retain, an aliasing setter, a command, a call with raw guest values) is sent where the caller makes it; a getter or device query is not ordered. | A send per guest operation, in order, with raw guest values: Metal's results, aborts and numbering follow the calls a process makes. |
-| D5 | A descriptor the library only fills in and hands to a creator is a value (`platform/values.rs`), which the platform applies to a fresh Metal descriptor inside the creator, sending its setters in the order the value's type states. A descriptor Metal checks when it is set (the texture descriptor's pixel format, the render pass's sample positions, the rate map's layers), or whose attachments retain what they are given (the render pass), stays a Metal object behind a handle (4.3). | Metal folds some properties and aliases others, so the platform sends the raw values to a real descriptor in a fixed order rather than model them; an object stays where Metal's check at the setter, or a retain, is observable. |
+| D5 | A descriptor the library only fills in and hands to a creator is a value (`platform/values.rs`), which the platform applies to a fresh Metal descriptor inside the creator, sending its setters in the order the value's type states. A descriptor Metal checks when it is set (the texture descriptor's pixel format, the rate map's layers) stays a Metal object behind a handle (4.3). | Metal folds some properties and aliases others, so the platform sends the raw values to a real descriptor in a fixed order rather than model them; an object stays where Metal's check at the setter is observable. |
 | D6 | Handles are not `Clone`. Another reference is `.clone_ref()`; `Drop` is the release. | An IOSurface's retain count is visible, so no retain is taken that the count would show. |
 | D7 | The raise channel is a value (`Raise`, `RaiseResult`), decided at the raise by its site: `Err` where a handler is always live, a death where none ever is, before any `Drop` runs, and the caller's `OnFault` where both are reached (6.2). There is no real `NSException` throw per raise. | The runtime's two-phase unwinder: with no handler, phase 1 fails and the process ends before any cleanup. Which frames handle a raise is fixed by the code's paths, so each site knows it. |
 | D8 | Three outcome channels, never converted into one another: expected failures, raises, deaths (6). | The contract observes each separately: a refusal or error, a fault the guest is told of, a process death. |
@@ -267,13 +267,13 @@ calls it.
 - **Device capabilities** are one `DeviceCaps` (`platform/caps.rs`): every query is sent once per
   device, and the platform keeps the answers by registry ID.
 - **A descriptor the library only fills in** is a value (`platform/values.rs`: buffer, heap,
-  sampler, depth-stencil, ICB, compute pass, the render and compute pipelines, and the texture and
-  rate map values a made descriptor starts from). Each type's doc states the order its setters are
-  sent in, which the Vulkan platform (`rt_platform`) and the fake follow. The
-  storage properties that alias one another (`resourceOptions`, `storageMode`,
-  `hazardTrackingMode`) are an ordered `OptionSet` list, applied in the order they were recorded.
-- **A descriptor the library keeps** is a Metal object (`platform/descriptor.rs`, D5): the texture
-  descriptor, the render pass descriptor, and the rate map descriptor and its layers.
+  sampler, depth-stencil, ICB, the compute and render passes, the render and compute pipelines, and
+  the texture and rate map values a made descriptor starts from). Each type's doc states the order
+  its setters are sent in, which the Vulkan platform (`rt_platform`) and the fake follow. The
+  storage properties that alias one another (`resourceOptions`, `storageMode`, `hazardTrackingMode`)
+  are an ordered `OptionSet` list, applied in the order they were recorded. - **A descriptor the
+  library keeps** is a Metal object (`platform/descriptor.rs`, D5): the texture
+  descriptor, and the rate map descriptor and its layers.
 - **An ICB command's arguments** are values (`DrawArgs`, `DispatchThreadsArgs`, …) read whole from
   Metal's private argument objects.
 

@@ -1417,10 +1417,8 @@ mod tests {
     /// copying nothing.
     #[test]
     fn plane_copies_on_vulkan() {
-        use crate::core::platform::descriptor::RenderPassDescriptor as _;
         use crate::core::platform::render::{RenderCmd, RenderEncoder as _};
-        use crate::core::platform::values::{DepthAttachmentSet, StencilAttachmentSet};
-        use crate::rt_platform::PassFields;
+        use crate::core::platform::values::{AttachmentDesc, RenderPassDesc};
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let on = OnFault::Return;
@@ -1453,21 +1451,19 @@ mod tests {
         );
 
         // A pass that clears and stores both planes.
-        let pass = RtObj::new(PassFields::default());
-        pass.set_depth_attachment(&DepthAttachmentSet {
-            texture: Some(Some(&both)),
-            load_action: Some(2),
-            store_action: Some(1),
-            clear_depth: Some(0.25),
-            ..DepthAttachmentSet::default()
-        });
-        pass.set_stencil_attachment(&StencilAttachmentSet {
-            texture: Some(Some(&both)),
-            load_action: Some(2),
-            store_action: Some(1),
-            clear_stencil: Some(0x5a),
-            ..StencilAttachmentSet::default()
-        });
+        let pass = RenderPassDesc {
+            depth: Some(AttachmentDesc {
+                store_action: 1,
+                clear: 0.25,
+                ..AttachmentDesc::depth(&both)
+            }),
+            stencil: Some(AttachmentDesc {
+                store_action: 1,
+                clear: 0x5a,
+                ..AttachmentDesc::stencil(&both)
+            }),
+            ..RenderPassDesc::default()
+        };
         let made = queue.command_buffer(on).expect("never a raise");
         let made = made.expect("a command buffer");
         let encoder = made.render_encoder(on, &pass).expect("never a raise");

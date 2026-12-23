@@ -1318,7 +1318,7 @@ fn scissor(r: MtlScissorRect) -> rt::ScissorRect {
 
 /// The copies used by a command, apart from the buffers noted on a successful bind
 /// ([`CopiedSlots::bind`]), textures ([`Kept::used`]) and its pass's attachments
-/// ([`super::PassFields::note_copies`]). A draw can write the slots its pipeline
+/// ([`RenderPassDesc::note_copies`]). A draw can write the slots its pipeline
 /// names. Keep every bound slot writable for an execution of indirect commands.
 fn note_copies(buffers: &mut CopiedBuffers, used: &Used, cmd: &RenderCmd<'_, RtPlatform>) {
     if !super::copied::any() {
@@ -1750,7 +1750,6 @@ mod tests {
     use crate::core::platform::blit::{BlitCmd, BlitEncoder as _};
     use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _};
     use crate::core::platform::compute::{ComputeCmd, ComputeEncoder as _};
-    use crate::core::platform::descriptor::RenderPassDescriptor as _;
     use crate::core::platform::device::GpuDevice as _;
     use crate::core::platform::icb::{
         IcbRenderCmd, IndirectCommandBuffer as _, IndirectRenderCommand as _,
@@ -1761,14 +1760,15 @@ mod tests {
     use crate::core::platform::types::{ClearColor, CommandBufferStatus, MtlSize, NsRange};
     use crate::core::platform::values::IcbDesc;
     use crate::core::platform::values::{
-        AttributeDesc, BufferLayoutDesc, ColorAttachmentDesc, ColorAttachmentSet, DepthStencilDesc,
-        FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, OptionSet, PassSet,
+        AttachmentDesc, AttributeDesc, BufferLayoutDesc, ColorAttachmentDesc, DepthStencilDesc,
+        FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, OptionSet, RenderPassDesc,
+        ResolveDesc,
         SamplerDesc, TessellationDesc, TextureDesc, VertexDesc,
     };
     use crate::rt_platform::blit::REPORTED;
     use crate::rt_platform::unbuilt::RtRefusal;
     use crate::rt_platform::{
-        PassFields, RtCommandBuffer, RtComputePipeline, RtDevice, RtFunction, RtIcb, RtTexture,
+        RtCommandBuffer, RtComputePipeline, RtDevice, RtFunction, RtIcb, RtTexture,
     };
 
     /// A vertex function fed through a vertex descriptor: attribute 0 a `float2` position, 1 a
@@ -1985,7 +1985,7 @@ mod tests {
 
     /// A pass of `texture` as colour attachment 0, of `load_action` (cleared to opaque red) and a
     /// `Store` store.
-    fn pass(texture: &RtObj<RtTexture>, load_action: u64) -> RtObj<PassFields> {
+    fn pass(texture: &RtObj<RtTexture>, load_action: u32) -> RenderPassDesc<'_, RtPlatform> {
         let red = ClearColor {
             red: 1.0,
             alpha: 1.0,
@@ -1998,27 +1998,21 @@ mod tests {
     /// `Store` store.
     fn pass_cleared(
         texture: &RtObj<RtTexture>,
-        load_action: u64,
+        load_action: u32,
         clear: ClearColor,
-    ) -> RtObj<PassFields> {
-        let pass = RtObj::new(PassFields::default());
-        let set = ColorAttachmentSet {
-            texture: Some(Some(texture)),
-            load_action: Some(load_action),
-            store_action: Some(1),
-            clear_color: Some(clear),
-            ..ColorAttachmentSet::default()
-        };
-        let set = pass.set_color_attachment(OnFault::Return, 0, &set);
-        assert_eq!(set, Ok(()));
-        pass
+    ) -> RenderPassDesc<'_, RtPlatform> {
+        RenderPassDesc::of_color(AttachmentDesc {
+            load_action,
+            clear,
+            ..AttachmentDesc::color(texture)
+        })
     }
 
     /// Encodes `cmds` into one render encoder of `pass`, in a command buffer `made`, ends it,
     /// commits the command buffer and waits for it: its status then.
     fn run(
         made: &RtObj<RtCommandBuffer>,
-        pass: &RtObj<PassFields>,
+        pass: &RenderPassDesc<'_, RtPlatform>,
         cmds: Vec<RenderCmd<'_, RtPlatform>>,
     ) -> CommandBufferStatus {
         let on = OnFault::Return;
@@ -2336,11 +2330,10 @@ mod tests {
         ) else {
             return Err("no render target");
         };
-        let pass = pass(&target, 2);
-        pass.set_pass(&PassSet {
-            visibility_result_buffer: Some(Some(&results)),
-            ..PassSet::default()
-        });
+        let pass = RenderPassDesc {
+            visibility_result_buffer: Some(&results),
+            ..pass(&target, 2)
+        };
         let draw_a = VertexDraw {
             buffer: Some(&a),
             offset: 0,
@@ -3272,12 +3265,10 @@ mod tests {
         // SAFETY: the Shared buffer's contents are mapped, 16 bytes long.
         unsafe { results.contents().as_ptr::<u8>().write_bytes(0xa5, 16) };
         let passes = counted(Unbuilt::RenderPass.code());
-        let kept = pass(&target, 2);
-        kept.set_pass(&PassSet {
-            visibility_result_buffer: Some(Some(&results)),
-            ..PassSet::default()
-        });
-        assert_eq!(counted(Unbuilt::RenderPass.code()), passes);
+        let kept = RenderPassDesc {
+            visibility_result_buffer: Some(&results),
+            ..pass(&target, 2)
+        };
         let d = kept.rt_pass().expect("rt's descriptor");
         assert!(d.visibility_result_buffer.is_some());
         let draw = vec![
@@ -3297,6 +3288,7 @@ mod tests {
             },
         ];
         assert_eq!(run(&made(), &kept, draw), done);
+        assert_eq!(counted(Unbuilt::RenderPass.code()), passes);
         assert_eq!(texels(), every(green));
         // SAFETY: as above; the command buffer has completed.
         let bytes = unsafe { std::slice::from_raw_parts(results.contents().as_ptr::<u8>(), 16) };
@@ -3342,12 +3334,11 @@ mod tests {
         let held = [0x7_0000_0005_u64, 1 << 63];
         // SAFETY: as above; no command buffer is in flight, and the buffer holds 16 bytes.
         unsafe { (results.contents().as_ptr::<u64>()).copy_from_nonoverlapping(held.as_ptr(), 2) };
-        let accumulated = pass(&target, 2);
-        accumulated.set_pass(&PassSet {
-            visibility_result_buffer: Some(Some(&results)),
-            visibility_result_type: Some(1),
-            ..PassSet::default()
-        });
+        let accumulated = RenderPassDesc {
+            visibility_result_buffer: Some(&results),
+            visibility_result_type: 1,
+            ..pass(&target, 2)
+        };
         let gaps = counted(RtRefusal::Gap.code());
         assert_eq!(run(&made(), &accumulated, draws()), done);
         assert_eq!(counted(RtRefusal::Gap.code()), gaps);
@@ -3358,11 +3349,10 @@ mod tests {
 
         // A visibility result type Metal has none of: Metal's refusal at the encoder's creation,
         // nil, counted.
-        let unknown = pass(&target, 2);
-        unknown.set_pass(&PassSet {
-            visibility_result_type: Some(2),
-            ..PassSet::default()
-        });
+        let unknown = RenderPassDesc {
+            visibility_result_type: 2,
+            ..pass(&target, 2)
+        };
         let before = counted(metal);
         assert!(matches!(made().render_encoder(on, &unknown), Ok(None)));
         assert_eq!(counted(metal), before + 1);
@@ -3374,19 +3364,19 @@ mod tests {
             made().render_encoder(on, &pass(&target, 7)),
             Ok(None)
         ));
-        let empty = platform.new_render_pass_descriptor();
+        let empty = RenderPassDesc::default();
         assert!(matches!(made().render_encoder(on, &empty), Ok(None)));
         assert_eq!(counted(metal), before + 2);
 
         // A pass of no attachment with a size and a sample count runs, and leaves the target as
         // it was.
-        empty.set_pass(&PassSet {
-            render_target_width: Some(4),
-            render_target_height: Some(4),
-            default_raster_sample_count: Some(1),
-            ..PassSet::default()
-        });
-        assert_eq!(run(&made(), &empty, Vec::new()), done);
+        let sized = RenderPassDesc {
+            render_target_width: 4,
+            render_target_height: 4,
+            default_raster_sample_count: 1,
+            ..RenderPassDesc::default()
+        };
+        assert_eq!(run(&made(), &sized, Vec::new()), done);
         assert_eq!(counted(metal), before + 2);
         assert_eq!(texels(), every(green));
 
@@ -4179,22 +4169,14 @@ mod tests {
         let (red, green, blue) = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]);
         // A pass of `slice` of the target as colour attachment 0, cleared to `clear` and stored,
         // of render target array length `layers`.
-        let layered = |slice: u64, clear: ClearColor, layers: u64| {
-            let pass = RtObj::new(PassFields::default());
-            let set = ColorAttachmentSet {
-                texture: Some(Some(&target)),
-                slice: Some(slice),
-                load_action: Some(2),
-                store_action: Some(1),
-                clear_color: Some(clear),
-                ..ColorAttachmentSet::default()
-            };
-            assert_eq!(pass.set_color_attachment(on, 0, &set), Ok(()));
-            pass.set_pass(&PassSet {
-                render_target_array_length: Some(layers),
-                ..PassSet::default()
-            });
-            pass
+        let layered = |slice, clear, layers| RenderPassDesc {
+            render_target_array_length: layers,
+            ..RenderPassDesc::of_color(AttachmentDesc {
+                slice,
+                load_action: 2,
+                clear,
+                ..AttachmentDesc::color(&target)
+            })
         };
         let opaque = |red, green, blue| ClearColor {
             red,
@@ -4278,22 +4260,23 @@ mod tests {
         });
         // A cleared pass of `samples` with store action `store` (opaque red), resolving into
         // `into`.
-        let pass = |store: u64, into: Option<&RtObj<RtTexture>>| {
-            let pass = RtObj::new(PassFields::default());
-            let set = ColorAttachmentSet {
-                texture: Some(Some(&samples)),
-                resolve_texture: Some(into),
-                load_action: Some(2),
-                store_action: Some(store),
-                clear_color: Some(ClearColor {
+        let pass = |store_action, into: Option<_>| {
+            RenderPassDesc::of_color(AttachmentDesc {
+                load_action: 2,
+                store_action,
+                clear: ClearColor {
                     red: 1.0,
                     alpha: 1.0,
                     ..ClearColor::default()
+                },
+                resolve: into.map(|texture| ResolveDesc {
+                    texture,
+                    level: 0,
+                    slice: 0,
+                    depth_plane: 0,
                 }),
-                ..ColorAttachmentSet::default()
-            };
-            assert_eq!(pass.set_color_attachment(on, 0, &set), Ok(()));
-            pass
+                ..AttachmentDesc::color(&samples)
+            })
         };
         let resolve = 2;
         let done = CommandBufferStatus::COMPLETED;
@@ -4528,15 +4511,17 @@ mod tests {
             ..TextureDesc::default()
         };
         let samples = made_with(|| texture(samples), texture_notes).expect("a 4-sample texture");
-        let resolving = RtObj::new(PassFields::default());
-        let set = ColorAttachmentSet {
-            texture: Some(Some(&samples)),
-            resolve_texture: Some(Some(&target)),
-            load_action: Some(2),
-            store_action: Some(2),
-            ..ColorAttachmentSet::default()
-        };
-        assert_eq!(resolving.set_color_attachment(on, 0, &set), Ok(()));
+        let resolving = RenderPassDesc::of_color(AttachmentDesc {
+            load_action: 2,
+            store_action: 2,
+            resolve: Some(ResolveDesc {
+                texture: &target,
+                level: 0,
+                slice: 0,
+                depth_plane: 0,
+            }),
+            ..AttachmentDesc::color(&samples)
+        });
         let resolve = rt::PrecisionNote::DeviceRoundedResolve.code();
         let before = note_counts();
         assert_eq!(run(&made(), &resolving, Vec::new()), done);
@@ -6426,7 +6411,7 @@ mod tests {
             made.expect("never a raise").expect("a render target")
         };
         let target = texture(4);
-        let commands = |pass: &RtObj<PassFields>, cmds: Vec<RenderCmd<'_, RtPlatform>>| {
+        let commands = |pass: &RenderPassDesc<'_, RtPlatform>, cmds: Vec<RenderCmd<'_, RtPlatform>>| {
             let made = queue.command_buffer(on).expect("never a raise");
             let made = made.expect("a command buffer");
             assert_eq!(run(&made, pass, cmds), CommandBufferStatus::COMPLETED);

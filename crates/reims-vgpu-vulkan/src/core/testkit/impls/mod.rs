@@ -445,7 +445,7 @@ mod tests {
         let p = FakePlatform::new();
         let q = p.device().new_command_queue().unwrap();
         let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
-        let pass = p.new_sized_pass();
+        let pass = FakePlatform::sized_pass();
         let e = cb.render_encoder(OnFault::Die, &pass).unwrap().unwrap();
         // A draw with no pipeline state set is the platform's refusal (`impls::encoders`).
         let state = p.world().new_obj::<kind::RenderPipeline>(Model::None);
@@ -860,21 +860,19 @@ mod tests {
         use crate::core::platform::EventRef;
         use crate::core::platform::blit::{BlitCmd, BlitEncoder};
         use crate::core::platform::compute::{ComputeCmd, ComputeEncoder};
-        use crate::core::platform::descriptor::RenderPassDescriptor;
-        use crate::core::platform::values::{ComputePassDesc, PassSet};
+        use crate::core::platform::values::{ComputePassDesc, RenderPassDesc};
         const SIGNAL: &str = "encodeSignalEvent:value:";
         let p = FakePlatform::new();
         let d = p.device();
         let q = d.new_command_queue().unwrap();
         let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
         let (refused, signalled) = (d.new_shared_event().unwrap(), d.new_shared_event().unwrap());
-        let pass = p.new_render_pass_descriptor();
-        pass.set_pass(&PassSet {
-            render_target_width: Some(8),
-            render_target_height: Some(8),
-            default_raster_sample_count: Some(1),
-            ..PassSet::default()
-        });
+        let pass = RenderPassDesc {
+            render_target_width: 8,
+            render_target_height: 8,
+            default_raster_sample_count: 1,
+            ..RenderPassDesc::default()
+        };
         let compute_pass = ComputePassDesc::default();
         let blit = cb.blit_encoder(OnFault::Die).unwrap().unwrap();
         assert!(cb.blit_encoder(OnFault::Die).unwrap().is_none());
@@ -934,38 +932,29 @@ mod tests {
     /// of a render target, are made
     #[test]
     fn a_pass_the_platform_refuses_makes_no_encoder() {
-        use crate::core::platform::descriptor::RenderPassDescriptor;
-        use crate::core::platform::values::{ColorAttachmentSet, PassSet};
+        use crate::core::platform::types::ClearColor;
+        use crate::core::platform::values::{AttachmentDesc, RenderPassDesc};
+        type Pass<'a> = RenderPassDesc<'a, FakePlatform>;
+        type Color<'a> = AttachmentDesc<'a, FakePlatform, ClearColor>;
         const RENDER_TARGET: u64 = 0x5;
-        /// A colour attachment of `texture`.
-        fn of(texture: &Fk<kind::Texture>) -> ColorAttachmentSet<'_, FakePlatform> {
-            ColorAttachmentSet {
-                texture: Some(Some(texture)),
-                ..ColorAttachmentSet::default()
-            }
-        }
         let p = FakePlatform::new();
         let d = p.device();
         let q = d.new_command_queue().unwrap();
-        let made = |pass: &Fk<kind::RenderPassDescriptor>| {
+        let made = |pass: Pass<'_>| {
             let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
-            cb.render_encoder(OnFault::Die, pass).unwrap().is_some()
+            cb.render_encoder(OnFault::Die, &pass).unwrap().is_some()
         };
-        let sized = |width, height, samples| {
-            let pass = p.new_render_pass_descriptor();
-            pass.set_pass(&PassSet {
-                render_target_width: width,
-                render_target_height: height,
-                default_raster_sample_count: samples,
-                ..PassSet::default()
-            });
-            pass
+        let sized = |width, height, samples| Pass {
+            render_target_width: width,
+            render_target_height: height,
+            default_raster_sample_count: samples,
+            ..Pass::default()
         };
-        assert!(!made(&p.new_render_pass_descriptor()), "no size");
-        assert!(!made(&sized(None, Some(8), Some(1))), "no width");
-        assert!(!made(&sized(Some(8), None, Some(1))), "no height");
-        assert!(!made(&sized(Some(8), Some(8), None)), "no sample count");
-        assert!(made(&sized(Some(8), Some(8), Some(1))));
+        assert!(!made(Pass::default()), "no size");
+        assert!(!made(sized(0, 8, 1)), "no width");
+        assert!(!made(sized(8, 0, 1)), "no height");
+        assert!(!made(sized(8, 8, 0)), "no sample count");
+        assert!(made(sized(8, 8, 1)));
         let texture = |pixel_format, usage, sample_count| {
             let desc = p.texture_descriptor(&TextureDesc {
                 texture_type: if sample_count > 1 { 4 } else { 2 },
@@ -978,36 +967,31 @@ mod tests {
             });
             d.new_texture(OnFault::Die, &desc).unwrap().unwrap()
         };
-        let colours = |sets: &[ColorAttachmentSet<'_, FakePlatform>]| {
-            let pass = p.new_render_pass_descriptor();
-            for (index, set) in (0..).zip(sets) {
-                pass.set_color_attachment(OnFault::Die, index, set).unwrap();
-            }
-            pass
-        };
+        let of = |t| Pass::of_color(Color::color(t));
         let read = texture(80, 0x1, 1);
         let target = texture(80, RENDER_TARGET, 1);
         let depth = texture(252, RENDER_TARGET, 1);
         let four = texture(80, RENDER_TARGET, 4);
-        assert!(!made(&colours(&[of(&read)])), "no render target");
-        assert!(made(&colours(&[of(&target)])));
-        assert!(!made(&colours(&[of(&depth)])), "a depth format");
-        let stored = |store_action| ColorAttachmentSet {
-            store_action: Some(store_action),
-            ..of(&four)
+        assert!(!made(of(&read)), "no render target");
+        assert!(made(of(&target)));
+        assert!(!made(of(&depth)), "a depth format");
+        let stored = |store_action| {
+            Pass::of_color(Color {
+                store_action,
+                ..Color::color(&four)
+            })
         };
-        assert!(!made(&colours(&[stored(2)])), "a resolve into nothing");
-        assert!(!made(&colours(&[stored(5)])), "CustomSampleDepthStore");
-        assert!(made(&colours(&[stored(1)])));
-        let loaded = ColorAttachmentSet {
-            load_action: Some(3),
-            ..of(&target)
-        };
-        assert!(!made(&colours(&[loaded])), "no Metal load action");
-        assert!(
-            !made(&colours(&[of(&target), of(&four)])),
-            "two sample counts"
-        );
+        assert!(!made(stored(2)), "a resolve into nothing");
+        assert!(!made(stored(5)), "CustomSampleDepthStore");
+        assert!(made(stored(1)));
+        let loaded = Pass::of_color(Color {
+            load_action: 3,
+            ..Color::color(&target)
+        });
+        assert!(!made(loaded), "no Metal load action");
+        let mut two = of(&target);
+        two.colors[1] = Some(Color::color(&four));
+        assert!(!made(two), "two sample counts");
         let sent = p.call_log().count("renderCommandEncoderWithDescriptor:");
         assert_eq!(sent, 13, "every make sent");
     }
@@ -1550,7 +1534,7 @@ mod tests {
         let d = p.device();
         let q = d.new_command_queue().unwrap();
         let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
-        let pass = p.new_sized_pass();
+        let pass = FakePlatform::sized_pass();
         let e = cb.render_encoder(OnFault::Die, &pass).unwrap().unwrap();
         let state = p.world().new_obj::<kind::RenderPipeline>(Model::None);
         let icb = p.world().new_obj::<kind::Icb>(Model::None);
@@ -1768,7 +1752,7 @@ mod tests {
         let d = p.device();
         let q = d.new_command_queue().unwrap();
         let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
-        let pass = p.new_sized_pass();
+        let pass = FakePlatform::sized_pass();
         let e = cb.render_encoder(OnFault::Die, &pass).unwrap().unwrap();
         let state = p.world().new_obj::<kind::RenderPipeline>(Model::None);
         let icb = p.world().new_obj::<kind::Icb>(Model::None);
@@ -1974,10 +1958,9 @@ mod tests {
     #[test]
     fn a_render_command_off_its_buffers_or_its_pass_is_refused() {
         use crate::core::platform::Encoded;
-        use crate::core::platform::descriptor::RenderPassDescriptor;
         use crate::core::platform::render::{RenderCmd, RenderEncoder};
         use crate::core::platform::types::NsRange;
-        use crate::core::platform::values::{ColorAttachmentSet, PassSet};
+        use crate::core::platform::values::{AttachmentDesc, ResolveDesc};
         const RECORDED: Encoded = Encoded::RECORDED;
         const REFUSED: Encoded = Encoded::REFUSED;
         let p = FakePlatform::new();
@@ -1993,24 +1976,18 @@ mod tests {
             .unwrap()
             .unwrap();
         let texture = p.world().new_obj::<kind::Texture>(Model::None);
-        let pass = p.new_sized_pass();
-        let counts: PassSet<'_, FakePlatform> = PassSet {
-            visibility_result_buffer: Some(Some(&results)),
-            ..PassSet::default()
-        };
-        pass.set_pass(&counts);
-        let plain: ColorAttachmentSet<'_, FakePlatform> = ColorAttachmentSet {
-            texture: Some(Some(&texture)),
-            ..ColorAttachmentSet::default()
-        };
-        let resolved: ColorAttachmentSet<'_, FakePlatform> = ColorAttachmentSet {
-            texture: Some(Some(&texture)),
-            resolve_texture: Some(Some(&texture)),
-            ..ColorAttachmentSet::default()
-        };
-        pass.set_color_attachment(OnFault::Die, 0, &plain).unwrap();
-        pass.set_color_attachment(OnFault::Die, 1, &resolved)
-            .unwrap();
+        let mut pass = FakePlatform::sized_pass();
+        pass.visibility_result_buffer = Some(&results);
+        pass.colors[0] = Some(AttachmentDesc::color(&texture));
+        pass.colors[1] = Some(AttachmentDesc {
+            resolve: Some(ResolveDesc {
+                texture: &texture,
+                level: 0,
+                slice: 0,
+                depth_plane: 0,
+            }),
+            ..AttachmentDesc::color(&texture)
+        });
         let e = cb.render_encoder(OnFault::Die, &pass).unwrap().unwrap();
         let state = p.world().new_obj::<kind::RenderPipeline>(Model::None);
         let icb = p.world().new_obj::<kind::Icb>(Model::None);
@@ -2127,7 +2104,7 @@ mod tests {
         let depth = RenderCmd::SetDepthStoreAction { store_action: 2 };
         assert_eq!(send(depth), RECORDED, "the pass names no depth attachment");
         assert_eq!(send(RenderCmd::EndEncoding), RECORDED);
-        let none = p.new_sized_pass();
+        let none = FakePlatform::sized_pass();
         let bare = cb.render_encoder(OnFault::Die, &none).unwrap().unwrap();
         let counted = bare.encode(OnFault::Die, mode(1, 0)).unwrap();
         assert_eq!(counted, REFUSED, "a pass with no visibility result buffer");

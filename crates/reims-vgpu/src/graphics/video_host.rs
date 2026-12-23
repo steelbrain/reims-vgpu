@@ -966,11 +966,7 @@ impl<P: Platform> Stage<P> {
         let mut fills = Vec::new();
         for plane in planes {
             if let Some(target) = &plane.surface {
-                let clear = target
-                    .clear
-                    .as_ref()
-                    .ok_or("a plane's clear: no clear pass")?;
-                let encoder = (cb.render_encoder(OnFault::Return, clear))
+                let encoder = (cb.render_encoder(OnFault::Return, &target.clear()))
                     .map_err(|r| fault("its render encoder", r))?
                     .ok_or("a plane's clear: no render encoder")?;
                 (encoder.encode(OnFault::Return, RenderCmd::EndEncoding))

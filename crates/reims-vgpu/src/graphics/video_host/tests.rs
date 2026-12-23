@@ -61,24 +61,18 @@ fn bytes(b: &FakeBuffer) -> Vec<u8> {
     unsafe { std::slice::from_raw_parts(b.contents().as_ptr::<u8>(), b.length() as usize) }.to_vec()
 }
 
-/// A plane's clear to zeros as the surface cache makes it (`shapes::zeros_pass`): a render pass
-/// whose one colour attachment is `image`, loaded by a clear and stored.
-fn zeros_pass(
-    p: &FakePlatform,
-    image: &<P as Platform>::Texture,
-) -> <P as Platform>::RenderPassDescriptor {
-    use reims_vgpu_vulkan::core::platform::descriptor::RenderPassDescriptor as _;
-    use reims_vgpu_vulkan::core::platform::values::ColorAttachmentSet;
-    let pass = p.render_pass_descriptor();
-    let attachment = ColorAttachmentSet {
-        texture: Some(Some(image)),
-        load_action: Some(2),
-        store_action: Some(1),
-        ..ColorAttachmentSet::default()
-    };
-    pass.set_color_attachment(OnFault::Return, 0, &attachment)
-        .unwrap();
-    pass
+/// The argument of a render encoder's make for a plane's clear to zeros: a pass whose one colour
+/// attachment is `image`, loaded by a clear and stored.
+fn clears(image: &<P as Platform>::Texture) -> Arg {
+    use reims_vgpu_vulkan::core::platform::types::ClearColor;
+    use reims_vgpu_vulkan::core::platform::values::{AttachmentDesc, RenderPassDesc};
+    let pass: RenderPassDesc<'_, P> = RenderPassDesc::of_color(AttachmentDesc {
+        load_action: 2,
+        store_action: 1,
+        clear: ClearColor::default(),
+        ..AttachmentDesc::color(image)
+    });
+    Arg::val(&pass)
 }
 
 /// What the decoder and its pictures saw, in order.
@@ -916,7 +910,6 @@ impl InCache {
             offset: 0,
             bytes_per_row: 128,
             rows: 64,
-            clear: None,
             zeros: false,
         });
         (self.s)
@@ -2546,7 +2539,6 @@ fn a_short_picture_in_a_cache_s_surface_has_its_images_cleared_first() {
         .unwrap();
     let laid = made.memory.layout().to_vec();
     let life = MemoryLife::new();
-    let clears = [0, 1].map(|n| zeros_pass(&p, &made.planes[n]));
     let target = |n: usize| SurfaceTarget {
         memory: Arc::clone(&made.memory),
         identity: life.identity(),
@@ -2554,7 +2546,6 @@ fn a_short_picture_in_a_cache_s_surface_has_its_images_cleared_first() {
         offset: laid[n].offset,
         bytes_per_row: laid[n].row_pitch,
         rows: descs[n].height,
-        clear: Some(clears[n].clone_ref()),
         zeros: false,
     };
     let mut stage = Stage {
@@ -2581,8 +2572,8 @@ fn a_short_picture_in_a_cache_s_surface_has_its_images_cleared_first() {
     land_in(Picture::InPlaceOnly(SHORT), &output, &mut stage).unwrap();
     let passes = p.call_log().calls_to(RENDER);
     assert_eq!(passes.len(), 2);
-    assert_eq!(passes[0].args, [Arg::obj(&clears[0])]);
-    assert_eq!(passes[1].args, [Arg::obj(&clears[1])]);
+    assert_eq!(passes[0].args, [clears(&made.planes[0])]);
+    assert_eq!(passes[1].args, [clears(&made.planes[1])]);
     assert!(p.call_log().calls_to(FILL).is_empty());
 }
 
@@ -2617,7 +2608,6 @@ fn a_picture_that_fails_to_land_in_planes_owed_zeros_has_them_cleared() {
         .unwrap();
     let laid = made.memory.layout().to_vec();
     let life = MemoryLife::new();
-    let clears = [0, 1].map(|n| zeros_pass(&p, &made.planes[n]));
     let target = |n: usize, zeros: bool| SurfaceTarget {
         memory: Arc::clone(&made.memory),
         identity: life.identity(),
@@ -2625,7 +2615,6 @@ fn a_picture_that_fails_to_land_in_planes_owed_zeros_has_them_cleared() {
         offset: laid[n].offset,
         bytes_per_row: laid[n].row_pitch,
         rows: descs[n].height,
-        clear: Some(clears[n].clone_ref()),
         zeros,
     };
     let log = Log::default();
@@ -2655,7 +2644,7 @@ fn a_picture_that_fails_to_land_in_planes_owed_zeros_has_them_cleared() {
             .map(|c| c.args.clone())
             .collect();
         let want = match zeros {
-            true => vec![vec![Arg::obj(&clears[0])], vec![Arg::obj(&clears[1])]],
+            true => vec![vec![clears(&made.planes[0])], vec![clears(&made.planes[1])]],
             false => Vec::new(),
         };
         assert_eq!(passes, want, "zeros {zeros}");

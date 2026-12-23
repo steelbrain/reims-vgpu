@@ -181,23 +181,19 @@ metal2vulkan_runtime::render_encoder::fill_push
 <reims_vgpu_vulkan::rt_platform::copied::Used>::add
 <alloc::vec::Vec<core::option::Option<alloc::rcs::arc::Arc<reims_vgpu_vulkan::rt_platform::diag::Made>>>>::resize
 <alloc::raw_vec::RawVec<&alloc::rcs::arc::Arc<std::os::fd::owned::OwnedFd>>>::grow_one
-<alloc::vec::Vec<alloc::rcs::arc::Arc<reims_vgpu_vulkan::rt_platform::tiled::Tiled>> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<alloc::rcs::arc::Arc<reims_vgpu_vulkan::rt_platform::tiled::Tiled>, core::iter::adapters::filter_map::FilterMap<core::iter::adapters::chain::Chain<core::slice::iter::Iter<reims_vgpu_vulkan::rt_platform::descriptor::Attachment>, core::array::iter::IntoIter<&reims_vgpu_vulkan::rt_platform::descriptor::Attachment, 2>>, <reims_vgpu_vulkan::rt_platform::descriptor::PassFields>::tiled::{closure#0}>>>::from_iter
-<reims_vgpu_vulkan::rt_platform::descriptor::PassFields>::note_copies
+<reims_vgpu_vulkan::core::platform::values::RenderPassDesc<reims_vgpu_vulkan::rt_platform::RtPlatform>>::note_copies
 alloc::vec::in_place_collect::from_iter_in_place::<core::iter::adapters::filter::Filter<alloc::vec::into_iter::IntoIter<alloc::rcs::arc::Arc<reims_vgpu_vulkan::rt_platform::tiled::Tiled>>, <reims_vgpu_vulkan::rt_platform::tiled::Takes>::take::{closure#0}>, alloc::rcs::arc::Arc<reims_vgpu_vulkan::rt_platform::tiled::Tiled>>
 <alloc::vec::into_iter::IntoIter<alloc::rcs::arc::Arc<reims_vgpu_vulkan::rt_platform::tiled::Tiled>> as core::ops::drop::Drop>::drop
 <reims_vgpu_vulkan::rt_platform::RtObj<reims_vgpu_vulkan::rt_platform::command::RtCommandBuffer> as reims_vgpu_vulkan::core::platform::command::CommandBuffer<reims_vgpu_vulkan::rt_platform::RtPlatform>>::render_encoder
 <reims_vgpu_vulkan::rt_platform::texture::Reads>::note
 reims_vgpu_vulkan::rt_platform::copied::store_outs::<core::iter::adapters::filter_map::FilterMap<core::slice::iter::Iter<reims_vgpu_vulkan::rt_platform::diag::Target>, <reims_vgpu_vulkan::rt_platform::RtObj<reims_vgpu_vulkan::rt_platform::command::RtCommandBuffer> as reims_vgpu_vulkan::core::platform::command::CommandBuffer<reims_vgpu_vulkan::rt_platform::RtPlatform>>::render_encoder::{closure#0}::{closure#0}>>
-<reims_vgpu_vulkan::rt_platform::descriptor::PassFields>::targets
-<alloc::vec::Vec<reims_vgpu_vulkan::rt_platform::diag::Target> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<reims_vgpu_vulkan::rt_platform::diag::Target, core::iter::adapters::chain::Chain<core::iter::adapters::chain::Chain<core::iter::adapters::filter_map::FilterMap<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<reims_vgpu_vulkan::rt_platform::descriptor::Attachment>>, <reims_vgpu_vulkan::rt_platform::descriptor::PassFields>::targets::{closure#1}>, core::option::IntoIter<reims_vgpu_vulkan::rt_platform::diag::Target>>, core::option::IntoIter<reims_vgpu_vulkan::rt_platform::diag::Target>>>>::from_iter
-<core::iter::adapters::chain::Chain<core::iter::adapters::chain::Chain<core::iter::adapters::filter_map::FilterMap<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<reims_vgpu_vulkan::rt_platform::descriptor::Attachment>>, <reims_vgpu_vulkan::rt_platform::descriptor::PassFields>::targets::{closure#1}>, core::option::IntoIter<reims_vgpu_vulkan::rt_platform::diag::Target>>, core::option::IntoIter<reims_vgpu_vulkan::rt_platform::diag::Target>> as core::iter::traits::iterator::Iterator>::next
+<reims_vgpu_vulkan::core::platform::values::RenderPassDesc<reims_vgpu_vulkan::rt_platform::RtPlatform>>::targets
 <metal2vulkan_runtime::texture::Texture>::gpu_resource_id
 core::ptr::drop_glue::<metal2vulkan_runtime::pass::RenderPassDescriptor>
 core::ptr::drop_glue::<metal2vulkan_runtime::pass::RenderPassColorAttachmentDescriptor>
 <[metal2vulkan_runtime::pass::RenderPassColorAttachmentDescriptor; 8] as core::default::Default>::default
 core::ptr::drop_glue::<metal2vulkan_runtime::pass::RenderPassDepthAttachmentDescriptor>
-<reims_vgpu_vulkan::rt_platform::descriptor::PassFields>::rt_pass
-<reims_vgpu_vulkan::rt_platform::descriptor::Attachment>::rt
+<reims_vgpu_vulkan::core::platform::values::RenderPassDesc<reims_vgpu_vulkan::rt_platform::RtPlatform>>::rt_pass
 alloc::fmt::format::format_inner
 core::fmt::write
 <usize as core::fmt::Display>::fmt
@@ -393,7 +389,6 @@ reims_vgpu_vulkan::core::raise::refusals::refusing::<core::result::Result<core::
 <reims_vgpu::graphics::decode::surface_cache::Caches<reims_vgpu_vulkan::rt_platform::RtPlatform>>::shares_plane
 <reims_vgpu::graphics::decode::GraphicsDecoder<reims_vgpu_vulkan::rt_platform::RtPlatform>>::split_here
 <reims_vgpu::graphics::decode::split::QueueRate>::get
-<reims_vgpu_vulkan::rt_platform::RtObj<reims_vgpu_vulkan::rt_platform::descriptor::PassFields> as reims_vgpu_vulkan::core::platform::descriptor::RenderPassDescriptor<reims_vgpu_vulkan::rt_platform::RtPlatform>>::set_pass
 <alloc::vec::Vec<(u64, reims_vgpu::graphics::decode::surface_cache::shapes::ShapeRef)> as core::ops::drop::Drop>::drop
 <reims_vgpu_vulkan::rt_platform::diag::PassAttachments>::colour
 <hashbrown::raw::RawTable<(u64, core::option::Option<core::ptr::non_null::NonNull<reims_vgpu::graphics::decode::tables::Entry<reims_vgpu_vulkan::rt_platform::RtPlatform>>>)> as core::ops::drop::Drop>::drop
@@ -403,11 +398,6 @@ reims_vgpu::graphics::decode::work::render_encoder
 <reims_vgpu::graphics::decode::GraphicsDecoder<reims_vgpu_vulkan::rt_platform::RtPlatform>>::texture_written
 reims_vgpu_vulkan::rt_platform::diag::plane_pass
 <reims_vgpu_vulkan::rt_platform::diag::PlanePass>::of
-<reims_vgpu_vulkan::rt_platform::RtPlatform as reims_vgpu_vulkan::core::platform::Platform>::new_render_pass_descriptor
-<reims_vgpu_vulkan::rt_platform::RtObj<reims_vgpu_vulkan::rt_platform::descriptor::PassFields> as reims_vgpu_vulkan::core::platform::descriptor::RenderPassDescriptor<reims_vgpu_vulkan::rt_platform::RtPlatform>>::set_color_attachment
-<reims_vgpu_vulkan::rt_platform::descriptor::Attachment>::set
-<reims_vgpu_vulkan::rt_platform::RtObj<reims_vgpu_vulkan::rt_platform::descriptor::PassFields> as core::ops::drop::Drop>::drop
-<alloc::rcs::arc::Arc<reims_vgpu_vulkan::rt_platform::descriptor::PassFields>>::drop_slow
 <reims_vgpu_vulkan::rt_platform::RtObj<reims_vgpu_vulkan::rt_platform::texture::RtTexture> as core::ops::drop::Drop>::drop
 <reims_vgpu_vulkan::rt_platform::RtObj<reims_vgpu_vulkan::rt_platform::command::RtCommandBuffer> as core::ops::drop::Drop>::drop
 <alloc::rcs::arc::Arc<reims_vgpu_vulkan::rt_platform::command::RtCommandBuffer>>::drop_slow

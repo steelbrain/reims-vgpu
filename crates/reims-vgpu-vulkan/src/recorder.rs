@@ -684,7 +684,7 @@ fn cmd_args_of(v: Value) -> Vec<Value> {
 }
 
 /// The values of arguments by kind, by autoref specialisation: host memory, bytes, strings and
-/// events are read as such, integers, booleans, ranges and the pass descriptor's sets from their
+/// events are read as such, integers, booleans, ranges and a render pass's sets from their
 /// fields ([`typed`]), anything else that prints itself from its `Debug` text, and the
 /// rest (blocks and handlers) is nil.
 pub mod spec {
@@ -693,9 +693,8 @@ pub mod spec {
     use crate::core::platform::event::EventRef;
     use crate::core::platform::host_range::HostRange;
     use crate::core::platform::types::NsRange;
-    use crate::core::platform::values::{
-        ColorAttachmentSet, DepthAttachmentSet, PassSet, StencilAttachmentSet,
-    };
+    use crate::core::platform::types::ClearColor;
+    use crate::core::platform::values::{AttachmentDesc, RenderPassDesc};
 
     /// Integers, booleans and ranges, as their text reads.
     pub trait ViaScalar {
@@ -728,27 +727,27 @@ pub mod spec {
         }
     }
 
-    /// The pass descriptor's sets, from their fields.
+    /// A render pass's sets, from their fields.
     pub trait ViaSet {
         /// The value.
         fn rec_value(&self) -> Value;
     }
-    impl<P: Platform> ViaSet for &&V<'_, &PassSet<'_, P>> {
+    impl<P: Platform> ViaSet for &&V<'_, &RenderPassDesc<'_, P>> {
         fn rec_value(&self) -> Value {
             with_cx(|cx| typed::pass_set(self.0, cx))
         }
     }
-    impl<P: Platform> ViaSet for &&V<'_, &ColorAttachmentSet<'_, P>> {
+    impl<P: Platform> ViaSet for &&V<'_, &AttachmentDesc<'_, P, ClearColor>> {
         fn rec_value(&self) -> Value {
             with_cx(|cx| typed::color_attachment(self.0, cx))
         }
     }
-    impl<P: Platform> ViaSet for &&V<'_, &DepthAttachmentSet<'_, P>> {
+    impl<P: Platform> ViaSet for &&V<'_, &AttachmentDesc<'_, P, f64>> {
         fn rec_value(&self) -> Value {
             with_cx(|cx| typed::depth_attachment(self.0, cx))
         }
     }
-    impl<P: Platform> ViaSet for &&V<'_, &StencilAttachmentSet<'_, P>> {
+    impl<P: Platform> ViaSet for &&V<'_, &AttachmentDesc<'_, P, u32>> {
         fn rec_value(&self) -> Value {
             with_cx(|cx| typed::stencil_attachment(self.0, cx))
         }
@@ -1030,6 +1029,13 @@ pub trait Receiver {
 impl<T: Send + Sync + 'static> Receiver for crate::rt_platform::RtObj<T> {
     fn stream_id(&self) -> u64 {
         receiver_id(self)
+    }
+}
+
+/// A class method's, which no object receives.
+impl Receiver for () {
+    fn stream_id(&self) -> u64 {
+        0
     }
 }
 
@@ -3387,15 +3393,12 @@ fn is_command_buffer(type_name: &str) -> bool {
 }
 
 /// Whether objects of the type `type_name` are descriptors, which keep what their calls name for
-/// the encoders made of them: the rt platform's texture, pass and rate map descriptors, and any
-/// other type named a descriptor.
+/// the encoders made of them: the rt platform's texture and rate map descriptors, and any other
+/// type named a descriptor, the pass's among them (`RecordedPassDescriptor`).
 fn is_descriptor(type_name: &str) -> bool {
     {
-        use crate::rt_platform::{PassFields, RateMapFields, TextureFields};
-        if is::<PassFields>(type_name)
-            || is::<TextureFields>(type_name)
-            || is::<RateMapFields>(type_name)
-        {
+        use crate::rt_platform::{RateMapFields, TextureFields};
+        if is::<TextureFields>(type_name) || is::<RateMapFields>(type_name) {
             return true;
         }
     }
@@ -4204,19 +4207,15 @@ mod tests {
         );
     }
 
-    /// The pass descriptor's sets read from their fields are the values their `Debug` text,
-    /// which names objects by pointer, reads as, but for an object set to nil (object 0): objects
-    /// made and not, nil sets, set values and non-finite colours
+    /// A render pass's sets hold what the pass gives: its objects by their ids, one the stream
+    /// never made nil and counted, as a property it does not give is nil.
     #[test]
-    fn typed_sets_are_the_values_their_text_reads_as() {
+    fn a_pass_s_sets_hold_what_it_gives() {
         use crate::core::platform::Handle as _;
         use crate::core::platform::types::ClearColor;
-        use crate::core::platform::values::{
-            ColorAttachmentSet, DepthAttachmentSet, PassSet, StencilAttachmentSet,
-        };
+        use crate::core::platform::values::{AttachmentDesc, RenderPassDesc, ResolveDesc};
         use crate::core::testkit::objects::Model;
         use crate::core::testkit::{FakePlatform, Fk, kind};
-        type F = FakePlatform;
 
         let p = FakePlatform::new();
         let w = p.world();
@@ -4225,113 +4224,110 @@ mod tests {
         let buf: Fk<kind::Buffer> = w.new_obj(Model::None);
         let made = [(tex.id().0, 21), (buf.id().0, 22)];
         let ids = |p: u64| made.iter().find(|m| m.0 == p).map(|m| m.1);
-        // The text reads nil for an object set to nil (`Some(None)`) and for one left unset; the
-        // set's value is object 0 for the first.
-        let check = |read: &dyn Fn(&mut typed::Cx<'_>) -> Value, text: String| {
+        // The pairs of a set's value that are not nil, and the objects it did not find.
+        let given = |read: &dyn Fn(&mut typed::Cx<'_>) -> Value| {
             let mut cx = typed::Cx::new(&ids);
-            let v = read(&mut cx);
-            let (mut want, notes) = debug_value::parse(&text, &ids);
-            assert!(!notes.unread, "{text}");
-            assert_eq!(cx.unrecorded, notes.unrecorded, "{text}");
-            let objects = [
-                ("visibilityResultBuffer", "visibility_result_buffer"),
-                ("rasterizationRateMap", "rasterization_rate_map"),
-                ("texture", "texture"),
-                ("resolveTexture", "resolve_texture"),
-            ];
-            for (key, field) in objects {
-                let nil = format!(" {field}: Some(None)");
-                if (text.contains(&format!("{{{nil}")) || text.contains(&format!(",{nil}")))
-                    && let Value::Map(fields) = &mut want
-                    && let Some((_, f)) = fields.iter_mut().find(|(k, _)| k == key)
-                {
-                    *f = Value::Object(0);
-                }
-            }
-            assert_eq!(record("s", &[v]), record("s", &[want]), "{text}");
+            let Value::Map(pairs) = read(&mut cx) else {
+                panic!("no map");
+            };
+            let given = pairs.into_iter().filter(|(_, v)| *v != Value::Nil);
+            (given.collect::<Vec<_>>(), cx.unrecorded)
         };
-        let passes: [PassSet<'_, F>; 3] = [
-            PassSet::default(),
-            PassSet {
-                visibility_result_buffer: Some(Some(&buf)),
-                visibility_result_type: Some(1),
-                render_target_width: Some(1920),
-                render_target_height: Some(1080),
-                tile_width: Some(32),
-                ..PassSet::default()
+        let pairs = |pairs: &[(&str, Value)]| -> Vec<(String, Value)> {
+            (pairs.iter().map(|(k, v)| ((*k).to_owned(), v.clone()))).collect()
+        };
+        let n = Value::Uint;
+
+        let none = RenderPassDesc::<FakePlatform>::default();
+        assert_eq!(given(&|cx| typed::pass_set(&none, cx)), (Vec::new(), 0));
+        let pass: RenderPassDesc<'_, FakePlatform> = RenderPassDesc {
+            visibility_result_buffer: Some(&buf),
+            visibility_result_type: 1,
+            render_target_width: 1920,
+            render_target_height: 1080,
+            render_target_array_length: 2,
+            default_raster_sample_count: 4,
+            ..RenderPassDesc::default()
+        };
+        let want = pairs(&[
+            ("visibilityResultBuffer", Value::Object(22)),
+            ("visibilityResultType", n(1)),
+            ("renderTargetArrayLength", n(2)),
+            ("renderTargetWidth", n(1920)),
+            ("renderTargetHeight", n(1080)),
+            ("defaultRasterSampleCount", n(4)),
+        ]);
+        assert_eq!(given(&|cx| typed::pass_set(&pass, cx)), (want, 0));
+
+        let into = |texture| {
+            Some(ResolveDesc {
+                texture,
+                level: 4,
+                slice: 5,
+                depth_plane: 6,
+            })
+        };
+        let color: AttachmentDesc<'_, FakePlatform, ClearColor> = AttachmentDesc {
+            level: 1,
+            slice: 2,
+            depth_plane: 3,
+            load_action: 2,
+            store_action_options: 1,
+            clear: ClearColor {
+                red: 0.5,
+                green: f64::INFINITY,
+                blue: 0.25,
+                alpha: 1.0,
             },
-            PassSet {
-                visibility_result_buffer: Some(None),
-                rasterization_rate_map: Some(None),
-                render_target_array_length: Some(0),
-                default_raster_sample_count: Some(4),
-                default_color_sample_count: Some(4),
-                imageblock_sample_length: Some(16),
-                threadgroup_memory_length: Some(1024),
-                tile_height: Some(16),
-                ..PassSet::default()
-            },
-        ];
-        for s in &passes {
-            check(&|cx| typed::pass_set(s, cx), format!("{s:?}"));
-        }
-        let colors: [ColorAttachmentSet<'_, F>; 3] = [
-            ColorAttachmentSet::default(),
-            ColorAttachmentSet {
-                texture: Some(Some(&tex)),
-                resolve_texture: Some(Some(&lost)),
-                level: Some(1),
-                slice: Some(2),
-                depth_plane: Some(3),
-                resolve_level: Some(4),
-                resolve_slice: Some(5),
-                resolve_depth_plane: Some(6),
-                load_action: Some(2),
-                store_action: Some(1),
-                store_action_options: Some(0),
-                clear_color: Some(ClearColor {
-                    red: 0.5,
-                    green: f64::NAN,
-                    blue: -0.0,
-                    alpha: f64::INFINITY,
-                }),
-            },
-            ColorAttachmentSet {
-                texture: Some(None),
-                clear_color: Some(ClearColor::default()),
-                ..ColorAttachmentSet::default()
-            },
-        ];
-        for s in &colors {
-            check(&|cx| typed::color_attachment(s, cx), format!("{s:?}"));
-        }
-        let depths: [DepthAttachmentSet<'_, F>; 2] = [
-            DepthAttachmentSet::default(),
-            DepthAttachmentSet {
-                texture: Some(Some(&tex)),
-                load_action: Some(2),
-                clear_depth: Some(1.0),
-                depth_resolve_filter: Some(1),
-                resolve_texture: Some(None),
-                ..DepthAttachmentSet::default()
-            },
-        ];
-        for s in &depths {
-            check(&|cx| typed::depth_attachment(s, cx), format!("{s:?}"));
-        }
-        let stencils: [StencilAttachmentSet<'_, F>; 2] = [
-            StencilAttachmentSet::default(),
-            StencilAttachmentSet {
-                texture: Some(Some(&lost)),
-                store_action: Some(0),
-                clear_stencil: Some(u32::MAX),
-                stencil_resolve_filter: Some(0),
-                ..StencilAttachmentSet::default()
-            },
-        ];
-        for s in &stencils {
-            check(&|cx| typed::stencil_attachment(s, cx), format!("{s:?}"));
-        }
+            resolve: into(&lost),
+            ..AttachmentDesc::color(&tex)
+        };
+        let clear = pairs(&[
+            ("red", Value::F64(0.5)),
+            ("green", Value::F64(f64::INFINITY)),
+            ("blue", Value::F64(0.25)),
+            ("alpha", Value::F64(1.0)),
+        ]);
+        let want = pairs(&[
+            ("texture", Value::Object(21)),
+            ("level", n(1)),
+            ("slice", n(2)),
+            ("depthPlane", n(3)),
+            ("resolveLevel", n(4)),
+            ("resolveSlice", n(5)),
+            ("resolveDepthPlane", n(6)),
+            ("loadAction", n(2)),
+            ("storeAction", n(1)),
+            ("storeActionOptions", n(1)),
+            ("clearColor", Value::Map(clear)),
+        ]);
+        assert_eq!(given(&|cx| typed::color_attachment(&color, cx)), (want, 1));
+
+        let depth: AttachmentDesc<'_, FakePlatform, f64> = AttachmentDesc {
+            resolve: into(&tex),
+            resolve_filter: 1,
+            ..AttachmentDesc::depth(&tex)
+        };
+        let (depth, _) = given(&|cx| typed::depth_attachment(&depth, cx));
+        assert!(depth.contains(&("resolveTexture".to_owned(), Value::Object(21))));
+        let own = pairs(&[
+            ("loadAction", n(2)),
+            ("storeAction", n(0)),
+            ("storeActionOptions", n(0)),
+            ("clearDepth", Value::F64(1.0)),
+            ("depthResolveFilter", n(1)),
+        ]);
+        assert_eq!(depth[depth.len() - 5..], own);
+        let stencil: AttachmentDesc<'_, FakePlatform, u32> = AttachmentDesc {
+            clear: u32::MAX,
+            ..AttachmentDesc::stencil(&tex)
+        };
+        let (stencil, _) = given(&|cx| typed::stencil_attachment(&stencil, cx));
+        let own = pairs(&[
+            ("clearStencil", n(u64::from(u32::MAX))),
+            ("stencilResolveFilter", n(0)),
+        ]);
+        assert_eq!(stencil[stencil.len() - 2..], own);
     }
 
     /// Integers, booleans and ranges are the values their text reads as; any other argument is
@@ -4570,35 +4566,6 @@ mod tests {
         );
     }
 
-    /// An attachment's texture set to nil is object 0, and one left unset nil, through the stream
-    /// and back, so a player tells them apart.
-    #[test]
-    fn an_object_set_to_nil_is_object_0() {
-        use crate::core::platform::values::ColorAttachmentSet;
-        use crate::core::testkit::FakePlatform;
-        let set: ColorAttachmentSet<'_, FakePlatform> = ColorAttachmentSet {
-            texture: Some(None),
-            level: Some(1),
-            ..ColorAttachmentSet::default()
-        };
-        let none = |_: u64| None::<u64>;
-        let mut cx = typed::Cx::new(&none);
-        let call = Call {
-            selector: "m2v.setColorAttachment".to_owned(),
-            receiver: 4,
-            args: vec![Value::Uint(0), typed::color_attachment(&set, &mut cx)],
-            ..Call::default()
-        };
-        let (calls, _) = written(vec![call]);
-        let Some(Value::Map(fields)) = calls[0].args.get(1) else {
-            panic!("the set did not read back: {:?}", calls[0]);
-        };
-        let get = |key: &str| fields.iter().find(|(k, _)| k == key).map(|(_, v)| v);
-        assert_eq!(get("texture"), Some(&Value::Object(0)));
-        assert_eq!(get("resolveTexture"), Some(&Value::Nil));
-        assert_eq!(get("level"), Some(&Value::Uint(1)));
-    }
-
     /// A buffer made as a copy of host memory carries the bytes it starts with, its descriptor's
     /// `contents`, through the stream and back: a blob where they are long, inline where short.
     #[test]
@@ -4832,19 +4799,21 @@ mod tests {
         (platform, device)
     }
 
-    /// A draw batch records the original Metal calls in order, including each new buffer offset.
+    /// A draw batch records the original Metal calls in order, including each new buffer offset;
+    /// before them, its pass's descriptor is made, takes the pass and each attachment, and is
+    /// named by the encoder's creation, after which it goes.
     #[test]
     fn on_vulkan_draw_batches_record_each_bind_and_draw() {
         use crate::core::platform::Platform as _;
         use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _, WorkNames};
-        use crate::core::platform::descriptor::RenderPassDescriptor as _;
         use crate::core::platform::device::GpuDevice as _;
         use crate::core::platform::render::{
             RenderCmd, RenderEncoder as _, RunCmd, VertexDraw, Vertices,
         };
         use crate::core::platform::resource::Library as _;
         use crate::core::platform::values::{
-            ColorAttachmentDesc, ColorAttachmentSet, FullRenderPipelineDesc, TextureDesc,
+            AttachmentDesc, ColorAttachmentDesc, FullRenderPipelineDesc, RenderPassDesc,
+            TextureDesc,
         };
         use crate::core::raise::OnFault;
 
@@ -4903,20 +4872,10 @@ mod tests {
                         return Err("no command buffer");
                     };
                     cb.names_work(&std::sync::Arc::new(WorkNames::new(1)));
-                    let pass = platform.render_pass_descriptor();
-                    assert_eq!(
-                        pass.set_color_attachment(
-                            on,
-                            0,
-                            &ColorAttachmentSet {
-                                texture: Some(Some(&target)),
-                                load_action: Some(2),
-                                store_action: Some(1),
-                                ..ColorAttachmentSet::default()
-                            }
-                        ),
-                        Ok(())
-                    );
+                    let pass = RenderPassDesc::of_color(AttachmentDesc {
+                        load_action: 2,
+                        ..AttachmentDesc::color(&target)
+                    });
                     let Ok(Some(encoder)) = cb.render_encoder(on, &pass) else {
                         return Err("no render encoder");
                     };
@@ -4959,6 +4918,23 @@ mod tests {
                         .map(|c| (c.selector.as_str(), c.args.as_slice()))
                         .collect();
                     assert_eq!(selectors_and_args.len(), 6, "{calls:?}");
+                    let named = "MTLRenderPassDescriptor.renderPassDescriptor";
+                    let at = calls.iter().position(|c| c.selector == named);
+                    let at = at.ok_or("no pass in the stream")?;
+                    let pass = calls[at].result;
+                    let on_pass: Vec<_> = (calls[at + 1..].iter())
+                        .filter(|c| c.receiver == pass || c.args.contains(&Value::Object(pass)))
+                        .map(|c| (c.selector.as_str(), c.result))
+                        .collect();
+                    assert_eq!(
+                        on_pass,
+                        [
+                            ("m2v.setPass", 0),
+                            ("m2v.setColorAttachment", 0),
+                            ("renderCommandEncoderWithDescriptor:", receiver),
+                            ("release", 0),
+                        ]
+                    );
                     let bind =
                         |offset| [Value::Object(buffer), Value::Uint(offset), Value::Uint(0)];
                     let primitives = [Value::Uint(3), Value::Uint(0), Value::Uint(3)];

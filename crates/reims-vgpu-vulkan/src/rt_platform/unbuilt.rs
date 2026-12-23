@@ -113,10 +113,9 @@ pub enum Unbuilt {
     /// other than one plane of depth and stencil (`MTLBlitOption`: PVRTC rows, or more than one
     /// option). Each encodes nothing.
     Blit,
-    /// A render pass descriptor's properties rt's pass has no field of: imageblock and threadgroup
-    /// memory lengths, tile sizes and sample positions. A set of one other than Metal's default
-    /// (sample positions other than Metal's default positions of their count, `super::descriptor`)
-    /// keeps nothing, and the pass renders without it.
+    /// A render pass's sample positions, which rt's pass has no field of, where they are other than
+    /// Metal's default positions of their count (`super::descriptor`): the pass renders without
+    /// them.
     RenderPass,
     /// Rasterization rate maps, their descriptors and layers: rt has none. A layer's creation
     /// answers nil, and a descriptor keeps no layer.
@@ -188,7 +187,7 @@ impl Unbuilt {
             Unbuilt::Protection => "a command buffer's protection options",
             Unbuilt::FillTexture => "a fill of a texture with bytes",
             Unbuilt::Blit => "a colour fill, a pattern fill or a copy with blit options",
-            Unbuilt::RenderPass => "a render pass's memory lengths, tiles or samples",
+            Unbuilt::RenderPass => "a render pass with sample positions of its own",
             Unbuilt::RateMap => "a rasterization rate map",
             Unbuilt::Icb => "an indirect command's barrier, stride or getter, or a buffer's index",
             Unbuilt::DynamicLibrary => "a dynamic library",

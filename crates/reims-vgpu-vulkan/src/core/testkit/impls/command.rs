@@ -18,6 +18,7 @@ use super::encoders::EncoderModel;
 use super::fatal;
 use crate::core::platform::command::*;
 use crate::core::platform::types::{CommandBufferStatus, NsErrorText};
+use crate::core::platform::values::RenderPassDesc;
 use crate::core::platform::{EventRef, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::testkit::script::Policy;
@@ -367,15 +368,14 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
     fn render_encoder(
         &self,
         on: OnFault,
-        render_pass_descriptor: &<FakePlatform as Platform>::RenderPassDescriptor,
+        pass: &RenderPassDesc<'_, FakePlatform>,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::RenderEncoder>> {
-        let model = EncoderModel::for_render_pass(self.obj().id(), render_pass_descriptor);
-        let refused =
-            recording_refused(self) || super::pass::the_platform_refuses(render_pass_descriptor);
+        let model = EncoderModel::for_render_pass(self.obj().id(), pass);
+        let refused = recording_refused(self) || super::pass::the_platform_refuses(pass);
         let made = self.make(
             Policy::On(on),
             "renderCommandEncoderWithDescriptor:",
-            vec![Arg::obj(render_pass_descriptor)],
+            vec![Arg::val(pass)],
             |w| {
                 let model = Model::RenderEncoder(model);
                 (!refused).then(|| w.new_obj::<kind::RenderEncoder>(model))

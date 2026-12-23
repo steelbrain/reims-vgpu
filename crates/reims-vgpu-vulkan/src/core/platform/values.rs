@@ -1,6 +1,5 @@
 //! Descriptors as values: plain Rust data that the platform turns into a Metal descriptor inside
-//! the creator that takes it, and the `*Set` values that set a made descriptor's properties in
-//! one call.
+//! the creator that takes it.
 //!
 //! A value holds no Metal object of its own and takes no retain: an object it names is a
 //! borrowed `&P::X`. The platform sends a value's setters in the order its type states, which is
@@ -10,7 +9,7 @@
 use std::fmt;
 
 use super::host_range::HostRange;
-use super::types::{ClearColor, MtlSize, Swizzle};
+use super::types::{ClearColor, MtlSamplePosition, MtlSize, Swizzle};
 use super::{Handle, ObjId, Platform};
 use crate::core::host::HostPtr;
 
@@ -1086,146 +1085,193 @@ pub struct RateMapDesc {
     pub min_factor: Option<f32>,
 }
 
-/// What core reads back from a render pass attachment: Metal's own reading of what was set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct AttachmentState {
-    /// `loadAction`.
-    pub load_action: u64,
-    /// `storeAction`.
-    pub store_action: u64,
+/// How many colour attachments a render pass has.
+pub const COLOR_ATTACHMENTS: usize = 8;
+
+/// `MTLRenderPassDescriptor` (with its private properties), as a value: the platform reads it as
+/// it makes the pass's encoder, and nothing keeps it. Each property not given is Metal's default:
+/// no attachment, no buffer, no rate map, 0 and `MTLVisibilityResultTypeReset`.
+#[allow(missing_docs)] // each field is the property it is named after
+pub struct RenderPassDesc<'a, P: Platform> {
+    /// Each names a texture; an attachment of none is none.
+    pub colors: [Option<AttachmentDesc<'a, P, ClearColor>>; COLOR_ATTACHMENTS],
+    pub depth: Option<AttachmentDesc<'a, P, f64>>,
+    pub stencil: Option<AttachmentDesc<'a, P, u32>>,
+    /// `setSamplePositions:count:`; none are the device's own.
+    pub sample_positions: Vec<MtlSamplePosition>,
+    pub render_target_width: u32,
+    pub render_target_height: u32,
+    pub render_target_array_length: u32,
+    pub default_raster_sample_count: u32,
+    pub visibility_result_buffer: Option<&'a P::Buffer>,
+    /// `MTLVisibilityResultType` (macOS 26): 0 `Reset`, 1 `Accumulate`.
+    pub visibility_result_type: u32,
+    pub rasterization_rate_map: Option<&'a P::RateMap>,
 }
 
-/// Implements `Default` and a `Debug` that shows objects by identity, for a `*Set` of `Option`
-/// fields.
-macro_rules! set_struct_impls {
-    ($name:ident { $($obj:ident),* } { $($val:ident),* }) => {
-        impl<P: Platform> Default for $name<'_, P> {
-            fn default() -> Self {
-                $name { $($obj: None,)* $($val: None,)* }
-            }
+impl<P: Platform> Default for RenderPassDesc<'_, P> {
+    fn default() -> Self {
+        RenderPassDesc {
+            colors: [const { None }; COLOR_ATTACHMENTS],
+            depth: None,
+            stencil: None,
+            sample_positions: Vec::new(),
+            render_target_width: 0,
+            render_target_height: 0,
+            render_target_array_length: 0,
+            default_raster_sample_count: 0,
+            visibility_result_buffer: None,
+            visibility_result_type: 0,
+            rasterization_rate_map: None,
         }
+    }
+}
 
-        impl<P: Platform> fmt::Debug for $name<'_, P> {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.debug_struct(stringify!($name))
-                    $(.field(stringify!($obj), &self.$obj.map(id_of)))*
-                    $(.field(stringify!($val), &self.$val))*
-                    .finish()
-            }
+impl<'a, P: Platform> RenderPassDesc<'a, P> {
+    /// A pass of the one colour attachment `color`.
+    pub fn of_color(color: AttachmentDesc<'a, P, ClearColor>) -> Self {
+        let mut pass = RenderPassDesc::default();
+        pass.colors[0] = Some(color);
+        pass
+    }
+}
+
+/// Its objects by identity.
+impl<P: Platform> fmt::Debug for RenderPassDesc<'_, P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RenderPassDesc")
+            .field("colors", &self.colors)
+            .field("depth", &self.depth)
+            .field("stencil", &self.stencil)
+            .field("sample_positions", &self.sample_positions)
+            .field("render_target_width", &self.render_target_width)
+            .field("render_target_height", &self.render_target_height)
+            .field(
+                "render_target_array_length",
+                &self.render_target_array_length,
+            )
+            .field(
+                "default_raster_sample_count",
+                &self.default_raster_sample_count,
+            )
+            .field(
+                "visibility_result_buffer",
+                &id_of(self.visibility_result_buffer),
+            )
+            .field("visibility_result_type", &self.visibility_result_type)
+            .field("rasterization_rate_map", &id_of(self.rasterization_rate_map))
+            .finish()
+    }
+}
+
+/// An attachment of a render pass that a load action of `MTLLoadActionClear` clears to `clear`: a
+/// colour attachment's colour, the depth attachment's depth or the stencil attachment's value
+/// ([`AttachmentDesc::color`], [`AttachmentDesc::depth`], [`AttachmentDesc::stencil`], each of
+/// Metal's defaults). Actions and filters are Metal's raw values.
+#[allow(missing_docs)] // each field is the property it is named after
+pub struct AttachmentDesc<'a, P: Platform, C> {
+    pub texture: &'a P::Texture,
+    pub level: u32,
+    pub slice: u32,
+    pub depth_plane: u32,
+    pub load_action: u32,
+    pub store_action: u32,
+    pub store_action_options: u32,
+    pub clear: C,
+    /// Its resolve texture and the place in it.
+    pub resolve: Option<ResolveDesc<'a, P>>,
+    /// The depth attachment's `depthResolveFilter` or the stencil attachment's
+    /// `stencilResolveFilter`; a colour attachment has none.
+    pub resolve_filter: u32,
+}
+
+/// What an attachment resolves into: `resolveTexture`, `resolveLevel`, `resolveSlice` and
+/// `resolveDepthPlane`.
+#[allow(missing_docs)] // each field is the property it is named after
+pub struct ResolveDesc<'a, P: Platform> {
+    pub texture: &'a P::Texture,
+    pub level: u32,
+    pub slice: u32,
+    pub depth_plane: u32,
+}
+
+impl<'a, P: Platform> AttachmentDesc<'a, P, ClearColor> {
+    /// A colour attachment of `texture`: a `DontCare` load, a `Store` store, clearing to opaque
+    /// black.
+    pub fn color(texture: &'a P::Texture) -> Self {
+        let black = ClearColor {
+            alpha: 1.0,
+            ..ClearColor::default()
+        };
+        AttachmentDesc::of(texture, (0, 1), black)
+    }
+}
+
+impl<'a, P: Platform> AttachmentDesc<'a, P, f64> {
+    /// The depth attachment of `texture`: a `Clear` load to 1, a `DontCare` store.
+    pub fn depth(texture: &'a P::Texture) -> Self {
+        AttachmentDesc::of(texture, (2, 0), 1.0)
+    }
+}
+
+impl<'a, P: Platform> AttachmentDesc<'a, P, u32> {
+    /// The stencil attachment of `texture`: a `Clear` load to 0, a `DontCare` store.
+    pub fn stencil(texture: &'a P::Texture) -> Self {
+        AttachmentDesc::of(texture, (2, 0), 0)
+    }
+}
+
+impl<'a, P: Platform, C> AttachmentDesc<'a, P, C> {
+    /// One of `texture` at level, slice and plane 0, with no resolve.
+    fn of(texture: &'a P::Texture, (load_action, store_action): (u32, u32), clear: C) -> Self {
+        AttachmentDesc {
+            texture,
+            level: 0,
+            slice: 0,
+            depth_plane: 0,
+            load_action,
+            store_action,
+            store_action_options: 0,
+            clear,
+            resolve: None,
+            resolve_filter: 0,
         }
-    };
+    }
 }
 
-/// The render pass descriptor's own properties, each sent when set (`Some(None)` sends nil).
-/// Order: visibility result buffer and type, render target array length, width and height,
-/// default raster and colour sample counts, rasterization rate map, imageblock sample length,
-/// threadgroup memory length, tile width and height.
-#[allow(missing_docs)] // each field is its setter's argument, named after it
-pub struct PassSet<'a, P: Platform> {
-    pub visibility_result_buffer: Option<Option<&'a P::Buffer>>,
-    /// `setVisibilityResultType:` (macOS 26): `MTLVisibilityResultType`, 0 `Reset`, 1
-    /// `Accumulate`.
-    pub visibility_result_type: Option<u64>,
-    pub render_target_array_length: Option<u64>,
-    pub render_target_width: Option<u64>,
-    pub render_target_height: Option<u64>,
-    pub default_raster_sample_count: Option<u64>,
-    /// `setDefaultColorSampleCount:` (SPI).
-    pub default_color_sample_count: Option<u64>,
-    pub rasterization_rate_map: Option<Option<&'a P::RateMap>>,
-    pub imageblock_sample_length: Option<u64>,
-    pub threadgroup_memory_length: Option<u64>,
-    pub tile_width: Option<u64>,
-    pub tile_height: Option<u64>,
+impl<P: Platform, C: fmt::Debug> fmt::Debug for AttachmentDesc<'_, P, C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AttachmentDesc")
+            .field("texture", &self.texture.id())
+            .field("level", &self.level)
+            .field("slice", &self.slice)
+            .field("depth_plane", &self.depth_plane)
+            .field("load_action", &self.load_action)
+            .field("store_action", &self.store_action)
+            .field("store_action_options", &self.store_action_options)
+            .field("clear", &self.clear)
+            .field("resolve", &self.resolve)
+            .field("resolve_filter", &self.resolve_filter)
+            .finish()
+    }
 }
 
-set_struct_impls!(PassSet { visibility_result_buffer, rasterization_rate_map } {
-    visibility_result_type, render_target_array_length, render_target_width, render_target_height,
-    default_raster_sample_count, default_color_sample_count, imageblock_sample_length,
-    threadgroup_memory_length, tile_width, tile_height
-});
-
-/// A colour attachment's properties, each sent when set (`Some(None)` sends nil). Order:
-/// texture, resolve texture, level, slice, depth plane, resolve level, slice and depth
-/// plane, load and store actions, store action options, then the clear colour.
-#[allow(missing_docs)] // each field is its setter's argument, named after it
-pub struct ColorAttachmentSet<'a, P: Platform> {
-    pub texture: Option<Option<&'a P::Texture>>,
-    pub resolve_texture: Option<Option<&'a P::Texture>>,
-    pub level: Option<u64>,
-    pub slice: Option<u64>,
-    pub depth_plane: Option<u64>,
-    pub resolve_level: Option<u64>,
-    pub resolve_slice: Option<u64>,
-    pub resolve_depth_plane: Option<u64>,
-    pub load_action: Option<u64>,
-    pub store_action: Option<u64>,
-    pub store_action_options: Option<u64>,
-    pub clear_color: Option<ClearColor>,
+impl<P: Platform> fmt::Debug for ResolveDesc<'_, P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResolveDesc")
+            .field("texture", &self.texture.id())
+            .field("level", &self.level)
+            .field("slice", &self.slice)
+            .field("depth_plane", &self.depth_plane)
+            .finish()
+    }
 }
-
-set_struct_impls!(ColorAttachmentSet { texture, resolve_texture } {
-    level, slice, depth_plane, resolve_level, resolve_slice, resolve_depth_plane, load_action,
-    store_action, store_action_options, clear_color
-});
-
-/// The depth attachment's properties, each sent when set (`Some(None)` sends nil). Order:
-/// texture, resolve texture, level, slice, depth plane, resolve level, slice and depth plane,
-/// load and store actions, store action options, then the clear depth, then the resolve
-/// filter.
-#[allow(missing_docs)] // each field is its setter's argument, named after it
-pub struct DepthAttachmentSet<'a, P: Platform> {
-    pub texture: Option<Option<&'a P::Texture>>,
-    pub resolve_texture: Option<Option<&'a P::Texture>>,
-    pub level: Option<u64>,
-    pub slice: Option<u64>,
-    pub depth_plane: Option<u64>,
-    pub resolve_level: Option<u64>,
-    pub resolve_slice: Option<u64>,
-    pub resolve_depth_plane: Option<u64>,
-    pub load_action: Option<u64>,
-    pub store_action: Option<u64>,
-    pub store_action_options: Option<u64>,
-    pub clear_depth: Option<f64>,
-    pub depth_resolve_filter: Option<u64>,
-}
-
-set_struct_impls!(DepthAttachmentSet { texture, resolve_texture } {
-    level, slice, depth_plane, resolve_level, resolve_slice, resolve_depth_plane, load_action,
-    store_action, store_action_options, clear_depth, depth_resolve_filter
-});
-
-/// The stencil attachment's properties, each sent when set (`Some(None)` sends nil). Order:
-/// texture, resolve texture, level, slice, depth plane, resolve level, slice and depth plane,
-/// load and store actions, store action options, then the clear stencil, then the resolve
-/// filter.
-#[allow(missing_docs)] // each field is its setter's argument, named after it
-pub struct StencilAttachmentSet<'a, P: Platform> {
-    pub texture: Option<Option<&'a P::Texture>>,
-    pub resolve_texture: Option<Option<&'a P::Texture>>,
-    pub level: Option<u64>,
-    pub slice: Option<u64>,
-    pub depth_plane: Option<u64>,
-    pub resolve_level: Option<u64>,
-    pub resolve_slice: Option<u64>,
-    pub resolve_depth_plane: Option<u64>,
-    pub load_action: Option<u64>,
-    pub store_action: Option<u64>,
-    pub store_action_options: Option<u64>,
-    pub clear_stencil: Option<u32>,
-    pub stencil_resolve_filter: Option<u64>,
-}
-
-set_struct_impls!(StencilAttachmentSet { texture, resolve_texture } {
-    level, slice, depth_plane, resolve_level, resolve_slice, resolve_depth_plane, load_action,
-    store_action, store_action_options, clear_stencil, stencil_resolve_filter
-});
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::platform::command::{CommandBuffer, CommandQueue};
-    use crate::core::platform::descriptor::{RenderPassDescriptor, TextureDescriptor};
+    use crate::core::platform::descriptor::TextureDescriptor;
     use crate::core::platform::device::GpuDevice;
     use crate::core::platform::rate_map::RateMapDescriptor;
     use crate::core::platform::resource::{
@@ -1292,69 +1338,6 @@ mod tests {
             Some(layer.id())
         );
         assert!(d.layer(OnFault::Die, 1).unwrap().is_none());
-    }
-
-    /// The render pass's typed sets reach the pass and its attachments, with no ordered call
-    #[test]
-    fn render_pass_sets() {
-        let p = FakePlatform::new();
-        let pass = p.new_render_pass_descriptor();
-        let t = p
-            .device()
-            .new_texture(OnFault::Die, &p.texture_descriptor(&TextureDesc::default()))
-            .unwrap()
-            .unwrap();
-        let m = p.call_log().mark();
-        pass.set_pass(&PassSet {
-            render_target_width: Some(4),
-            tile_height: Some(8),
-            visibility_result_buffer: Some(None),
-            ..PassSet::default()
-        });
-        assert_eq!(
-            pass.pass(|p| (p.render_target_width, p.tile_height)),
-            (Some(4), Some(8))
-        );
-        pass.set_color_attachment(
-            OnFault::Die,
-            2,
-            &ColorAttachmentSet {
-                texture: Some(Some(&t)),
-                load_action: Some(2),
-                store_action: Some(1),
-                clear_color: Some(ClearColor::default()),
-                ..ColorAttachmentSet::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            pass.color(
-                2,
-                crate::core::testkit::impls::descriptor::AttachmentModel::texture_id
-            ),
-            Some(t.id())
-        );
-        assert_eq!(
-            pass.color_attachment_state(2).unwrap(),
-            AttachmentState {
-                load_action: 2,
-                store_action: 1
-            }
-        );
-        pass.set_depth_attachment(&DepthAttachmentSet {
-            clear_depth: Some(1.0),
-            store_action: Some(3),
-            ..DepthAttachmentSet::default()
-        });
-        pass.set_stencil_attachment(&StencilAttachmentSet {
-            load_action: Some(1),
-            clear_stencil: Some(7),
-            ..StencilAttachmentSet::default()
-        });
-        assert_eq!(pass.depth_attachment_state().store_action, 3);
-        assert_eq!(pass.stencil_attachment_state().load_action, 1);
-        assert!(sels(&p, m).is_empty(), "no ordered call");
-        assert!(format!("{:?}", PassSet::<FakePlatform>::default()).starts_with("PassSet {"));
     }
 
     /// The fake's creators from values log the creator with the value, and model what Metal's

@@ -211,16 +211,17 @@ use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::command::{
     CommandBuffer as _, CommandQueue as _, CompletedInfo,
 };
-use reims_vgpu_vulkan::core::platform::descriptor::RenderPassDescriptor as _;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, MonoTime};
 use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
 use reims_vgpu_vulkan::core::platform::render::{RenderCmd, RenderEncoder as _};
 use reims_vgpu_vulkan::core::platform::resource::Texture as _;
 use reims_vgpu_vulkan::core::platform::types::{
-    ClearColor, CommandBufferStatus, MtlOrigin, MtlRegion, MtlSize,
+    CommandBufferStatus, MtlOrigin, MtlRegion, MtlSize,
 };
-use reims_vgpu_vulkan::core::platform::values::{ColorAttachmentSet, PagesAccess, TextureDesc};
+use reims_vgpu_vulkan::core::platform::values::{
+    AttachmentDesc, PagesAccess, RenderPassDesc, TextureDesc,
+};
 use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult, refusals};
 use reims_vgpu_vulkan::core::sync::Mutex;
@@ -264,18 +265,16 @@ pub(crate) const TABLE_REFUSED_CODE: &str = "display-table-refused";
 pub(crate) const FRAME_REFUSED_CODE: &str = "display-frame-refused";
 
 /// `MTLLoadActionDontCare`.
-const LOAD_ACTION_DONT_CARE: u64 = 0;
+const LOAD_ACTION_DONT_CARE: u32 = 0;
 /// `MTLLoadActionLoad`.
-const LOAD_ACTION_LOAD: u64 = 1;
+const LOAD_ACTION_LOAD: u32 = 1;
 /// `MTLLoadActionClear`.
-const LOAD_ACTION_CLEAR: u64 = 2;
-/// `MTLStoreActionStore`.
-const STORE_ACTION_STORE: u64 = 1;
+const LOAD_ACTION_CLEAR: u32 = 2;
 
 /// The load action of a render pass that draws over `at` of `texture`, clipped to it: none where
 /// `at` covers every pixel of it, which the draw then writes (no fragment function of the
 /// display's discards, and none blends), else a clear to black first (the module doc, "Clears").
-fn pass_load<P: Platform>(texture: &P::Texture, at: PixelRect) -> u64 {
+fn pass_load<P: Platform>(texture: &P::Texture, at: PixelRect) -> u32 {
     let whole = PixelRect {
         x: 0,
         y: 0,
@@ -1451,18 +1450,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         let Some(prepared) = prepared else {
             return;
         };
-        let pass = self.platform.render_pass_descriptor();
-        no_catch(pass.set_color_attachment(
-            OnFault::Die,
-            0,
-            &ColorAttachmentSet {
-                texture: Some(Some(texture)),
-                load_action: Some(LOAD_ACTION_LOAD),
-                store_action: Some(STORE_ACTION_STORE),
-                ..ColorAttachmentSet::default()
-            },
-        ));
-        let Some(encoder) = no_catch(command_buffer.render_encoder(OnFault::Die, &pass)) else {
+        let Some(encoder) = self.open_pass(command_buffer, texture, LOAD_ACTION_LOAD) else {
             fold(recorded, Encoded::REFUSED);
             return;
         };
@@ -2202,30 +2190,17 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     }
 
     /// The encoder of a render pass of `command_buffer` that stores into `texture`, with load
-    /// action `load`, a clear's to opaque black; `None` where the platform refuses it.
+    /// action `load_action`, a clear's to opaque black; `None` where the platform refuses it.
     fn open_pass(
         &self,
         command_buffer: &P::CommandBuffer,
         texture: &P::Texture,
-        load: u64,
+        load_action: u32,
     ) -> Option<P::RenderEncoder> {
-        let pass = self.platform.render_pass_descriptor();
-        no_catch(pass.set_color_attachment(
-            OnFault::Die,
-            0,
-            &ColorAttachmentSet {
-                texture: Some(Some(texture)),
-                load_action: Some(load),
-                store_action: Some(STORE_ACTION_STORE),
-                clear_color: Some(ClearColor {
-                    red: 0.0,
-                    green: 0.0,
-                    blue: 0.0,
-                    alpha: 1.0,
-                }),
-                ..ColorAttachmentSet::default()
-            },
-        ));
+        let pass = RenderPassDesc::of_color(AttachmentDesc {
+            load_action,
+            ..AttachmentDesc::color(texture)
+        });
         no_catch(command_buffer.render_encoder(OnFault::Die, &pass))
     }
 

@@ -5444,11 +5444,9 @@ mod tests {
 
         use super::super::copied::{BYTES_CODES, CHUNK};
         use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _};
-        use crate::core::platform::descriptor::RenderPassDescriptor as _;
         use crate::core::platform::resource::{Library as _, Texture as _};
         use crate::core::platform::types::{ClearColor, MtlSize};
-        use crate::core::platform::values::{ColorAttachmentSet, SamplerDesc};
-        use crate::rt_platform::PassFields;
+        use crate::core::platform::values::{AttachmentDesc, RenderPassDesc, SamplerDesc};
         const SAMPLE: &[u8] = include_bytes!("../../../../tests/shaders/compute_sample.metallib");
         /// The surface's rows, of either plane, and its chroma plane's first byte.
         const ROW: u64 = 256;
@@ -5733,19 +5731,15 @@ mod tests {
                     assert_eq!(compared() - before, 2 * page + CHUNK.to_u64());
 
                     // A pass into that same texture still writes both planes.
-                    let pass = RtObj::new(PassFields::default());
-                    let clear = ColorAttachmentSet {
-                        texture: Some(Some(&texture)),
-                        load_action: Some(2),
-                        store_action: Some(1),
-                        clear_color: Some(ClearColor {
+                    let pass = RenderPassDesc::of_color(AttachmentDesc {
+                        load_action: 2,
+                        clear: ClearColor {
                             red: 1.0,
                             alpha: 1.0,
                             ..ClearColor::default()
-                        }),
-                        ..ColorAttachmentSet::default()
-                    };
-                    assert_eq!(pass.set_color_attachment(on, 0, &clear), Ok(()));
+                        },
+                        ..AttachmentDesc::color(&texture)
+                    });
                     render_and_wait_of(&queue, None, &pass, vec![]);
                     assert_eq!(read(c.pages, 4), [0; 4]);
                     assert_eq!(read(c.pages.wrapping_add(ROW), 4), [0; 4]);
@@ -7009,11 +7003,9 @@ mod tests {
     fn read_only_copies_drop_the_gpu_s_writes_on_vulkan() {
         use super::super::copied::{BYTES_CODES, COMMITS_CODES, STORE_OUTS_CODE};
         use crate::core::num::ToUsize as _;
-        use crate::core::platform::descriptor::RenderPassDescriptor as _;
         use crate::core::platform::render::{RenderCmd, RenderEncoder as _};
         use crate::core::platform::types::{ClearColor, CommandBufferStatus, NsRange};
-        use crate::core::platform::values::ColorAttachmentSet;
-        use crate::rt_platform::PassFields;
+        use crate::core::platform::values::{AttachmentDesc, RenderPassDesc};
 
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
@@ -7108,19 +7100,15 @@ mod tests {
         let texture = texture
             .expect("never a raise")
             .expect("a texture over the buffer");
-        let pass = RtObj::new(PassFields::default());
-        let set = ColorAttachmentSet {
-            texture: Some(Some(&texture)),
-            load_action: Some(2),
-            store_action: Some(1),
-            clear_color: Some(ClearColor {
+        let pass = RenderPassDesc::of_color(AttachmentDesc {
+            load_action: 2,
+            clear: ClearColor {
                 red: 1.0,
                 alpha: 1.0,
                 ..ClearColor::default()
-            }),
-            ..ColorAttachmentSet::default()
-        };
-        assert_eq!(pass.set_color_attachment(on, 0, &set), Ok(()));
+            },
+            ..AttachmentDesc::color(&texture)
+        });
         let store_outs = counted(STORE_OUTS_CODE);
         let commands = queue.command_buffer(on).expect("never a raise");
         let commands = commands.expect("a command buffer");
@@ -8464,7 +8452,7 @@ mod tests {
     fn render_and_wait_of(
         queue: &<RtPlatform as crate::core::platform::Platform>::CommandQueue,
         escapes: Option<&crate::core::platform::command::EscapedCopies>,
-        pass: &RtObj<super::super::descriptor::PassFields>,
+        pass: &crate::core::platform::values::RenderPassDesc<'_, RtPlatform>,
         cmds: Vec<crate::core::platform::render::RenderCmd<'_, RtPlatform>>,
     ) {
         use crate::core::platform::render::{RenderCmd, RenderEncoder as _};
@@ -8562,8 +8550,8 @@ mod tests {
         );
     }
 
-    /// Prepares `Private` target, written texture, argument buffer, and render pass for
-    /// [`draw_argwrite_private`] ahead of any `coherence()` window.
+    /// Prepares the `Private` written texture, argument buffer and target
+    /// [`draw_argwrite_private`] draws with, ahead of any `coherence()` window.
     fn argwrite_private_setup(
         platform: &RtPlatform,
         device: &RtObj<RtDevice>,
@@ -8571,12 +8559,9 @@ mod tests {
     ) -> (
         RtObj<super::super::texture::RtTexture>,
         RtObj<RtBuffer>,
-        RtObj<super::super::descriptor::PassFields>,
+        RtObj<super::super::texture::RtTexture>,
     ) {
-        use crate::core::platform::descriptor::RenderPassDescriptor as _;
         use crate::core::platform::resource::Texture as _;
-        use crate::core::platform::types::ClearColor;
-        use crate::core::platform::values::ColorAttachmentSet;
 
         let on = OnFault::Return;
         let target = device
@@ -8606,22 +8591,7 @@ mod tests {
             .expect("never a raise")
             .expect("private written");
         let args = private_bytes(device, queue, &written.gpu_resource_id().to_le_bytes());
-        let pass = RtObj::new(super::super::descriptor::PassFields::default());
-        assert_eq!(
-            pass.set_color_attachment(
-                on,
-                0,
-                &ColorAttachmentSet {
-                    texture: Some(Some(&target)),
-                    load_action: Some(2),
-                    store_action: Some(0),
-                    clear_color: Some(ClearColor::default()),
-                    ..ColorAttachmentSet::default()
-                },
-            ),
-            Ok(())
-        );
-        (written, args, pass)
+        (written, args, target)
     }
 
     /// Runs a writing unbound render pass (`tri_vert` + `render_argwrite`, `writes_unbound`)
@@ -8632,18 +8602,25 @@ mod tests {
         argwrite: &RtObj<super::super::render_pipeline::RtRenderPipeline>,
         written: &RtObj<super::super::texture::RtTexture>,
         args: &RtObj<RtBuffer>,
-        pass: &RtObj<super::super::descriptor::PassFields>,
+        target: &RtObj<super::super::texture::RtTexture>,
         escapes: Option<&crate::core::platform::command::EscapedCopies>,
     ) {
         use crate::core::platform::blit::ResourceRef;
         use crate::core::platform::render::{RenderCmd, RenderStage};
-        use crate::core::platform::types::NsRange;
+        use crate::core::platform::types::{ClearColor, NsRange};
+        use crate::core::platform::values::{AttachmentDesc, RenderPassDesc};
 
         let declared = [Some(ResourceRef::Texture(written))];
+        let pass = RenderPassDesc::of_color(AttachmentDesc {
+            load_action: 2,
+            store_action: 0,
+            clear: ClearColor::default(),
+            ..AttachmentDesc::color(target)
+        });
         render_and_wait_of(
             queue,
             escapes,
-            pass,
+            &pass,
             vec![
                 RenderCmd::UseResources {
                     resources: &declared,
@@ -8778,14 +8755,14 @@ mod tests {
             let escapes_w = EscapedCopies::default();
             escapes_w.add(&cw.buffer.escaped_copy().expect("the copy under the buffer"));
             cw.mark(&queue);
-            let (written_tex, write_args, write_pass) =
+            let (written_tex, write_args, write_target) =
                 argwrite_private_setup(&platform, &device, &queue);
             draw_argwrite_private(
                 &queue,
                 &argwrite,
                 &written_tex,
                 &write_args,
-                &write_pass,
+                &write_target,
                 Some(&escapes_w),
             );
             assert_eq!(
@@ -8885,7 +8862,7 @@ mod tests {
             for c in [&address, &residency, &resident] {
                 c.mark(&queue);
             }
-            let (written_tex, write_args, write_pass) =
+            let (written_tex, write_args, write_target) =
                 argwrite_private_setup(&platform, &device, &queue);
             let counts = codes.map(counted);
             // 1. Another process's unbound write declares none of our escaped copies.
@@ -8894,7 +8871,7 @@ mod tests {
                 &argwrite,
                 &written_tex,
                 &write_args,
-                &write_pass,
+                &write_target,
                 Some(&others),
             );
             assert_eq!(
@@ -8990,7 +8967,7 @@ mod tests {
                 &argwrite,
                 &written_tex,
                 &write_args,
-                &write_pass,
+                &write_target,
                 Some(&escapes_w),
             );
             let [
@@ -9583,10 +9560,8 @@ mod tests {
     /// (`a_kernel_s_texture_write_over_a_merging_copy_is_merged_back_on_vulkan`).
     #[test]
     fn a_pass_s_store_into_a_texture_over_a_merging_copy_is_merged_back_on_vulkan() {
-        use crate::core::platform::descriptor::RenderPassDescriptor as _;
         use crate::core::platform::types::ClearColor;
-        use crate::core::platform::values::ColorAttachmentSet;
-        use crate::rt_platform::PassFields;
+        use crate::core::platform::values::{AttachmentDesc, RenderPassDesc};
 
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
@@ -9595,19 +9570,15 @@ mod tests {
         let c = over_a_copy(&device, false);
         assert!(!c.drops, "a copy whose GPU writes reach the pages");
         let (texture, pitch) = rgba_over(&platform, &device, &c, 0x4);
-        let pass = RtObj::new(PassFields::default());
-        let set = ColorAttachmentSet {
-            texture: Some(Some(&texture)),
-            load_action: Some(2),
-            store_action: Some(1),
-            clear_color: Some(ClearColor {
+        let pass = RenderPassDesc::of_color(AttachmentDesc {
+            load_action: 2,
+            clear: ClearColor {
                 red: 1.0,
                 alpha: 1.0,
                 ..ClearColor::default()
-            }),
-            ..ColorAttachmentSet::default()
-        };
-        assert_eq!(pass.set_color_attachment(on, 0, &set), Ok(()));
+            },
+            ..AttachmentDesc::color(&texture)
+        });
         render_and_wait_of(&queue, None, &pass, vec![]);
         for y in 0..2 {
             let at = c.pages.wrapping_add(y * pitch);

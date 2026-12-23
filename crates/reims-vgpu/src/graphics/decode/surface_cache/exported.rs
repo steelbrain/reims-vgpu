@@ -299,17 +299,11 @@ impl<P: Platform> CacheSurface<P> {
         self.made.is_some()
     }
 
-    /// The clear to zeros of the surface's plane that the plane shape keyed `key` is
-    /// ([`PlaneSurface::clears`]), for a fill of the plane by clears
-    /// (`SurfaceCaches::fill_shapes`); `None` where the cache has no exported surface, `key` is
-    /// no plane of it, or the platform raised at its clears (planes over Direct3D 11 textures
-    /// take no clear here, their draw clearing the textures).
-    pub(super) fn clear_of(&self, key: &ShapeKey) -> Option<P::RenderPassDescriptor> {
-        let Some(MadeSurface::Exported(made)) = &self.made else {
-            return None;
-        };
-        let n = made.keys.iter().position(|k| k == key)?;
-        (made.clears.as_ref()).map(|clears| clears[n].clone_ref())
+    /// Whether a fill of the plane shape keyed `key` by a clear of its image fills it
+    /// (`SurfaceCaches::fill_shapes`): a plane of the cache's exported surface. Planes over
+    /// Direct3D 11 textures take no clear here, their draw clearing the textures.
+    pub(super) fn takes_clear(&self, key: &ShapeKey) -> bool {
+        matches!(&self.made, Some(MadeSurface::Exported(made)) if made.keys.contains(key))
     }
 
     /// Whether the host's video writes the cache's memory itself
@@ -387,12 +381,6 @@ pub(super) struct PlaneSurface<P: Platform> {
     rows: [u64; 2],
     /// Each plane's shape's key, luma's then chroma's.
     keys: [ShapeKey; 2],
-    /// Each plane's clear to zeros, a render pass of its image alone
-    /// ([`shapes::zeros_pass`](super::shapes::zeros_pass)), for the host's video to clear a
-    /// plane a short picture lands in or a picture failed to land in (`video_host`'s
-    /// `Landing::writes_only` and `land_pictures`), and for a fill of the planes by clears
-    /// (`SurfaceCaches::fill_shapes`); `None` where the platform raised at one.
-    clears: Option<[P::RenderPassDescriptor; 2]>,
 }
 
 /// What a surface is asked of ([`CacheSurface::plane_ask`]): its handle, each plane's description,
@@ -476,7 +464,6 @@ impl<P: Platform> CacheSurface<P> {
                 offset: laid.offset,
                 bytes_per_row: laid.row_pitch,
                 rows: made.rows[n],
-                clear: (made.clears.as_ref()).map(|clears| clears[n].clone_ref()),
                 zeros,
             })
         };
@@ -661,17 +648,16 @@ impl<P: Platform> SurfaceCaches<P> {
     }
 
     /// Adds `made`, the surface `ask` asked, to the block at `block`'s cache, its planes its
-    /// plane shapes, each owing a fill from the buffer, and `clears` each plane's clear: a
-    /// reference to the shape `key` and its image. Where the cache went, or holds a shape of either plane, since the ask, `made` is
-    /// not taken. What goes (`made`'s where not taken, and the shapes past the bound), for the
-    /// caller to let go of with the lock let go of.
+    /// plane shapes, each owing a fill from the buffer: a reference to the shape `key` and its
+    /// image. Where the cache went, or holds a shape of either plane, since the ask, `made` is not
+    /// taken. What goes (`made`'s where not taken, and the shapes past the bound), for the caller
+    /// to let go of with the lock let go of.
     fn add_planes(
         &mut self,
         block: u64,
         key: &ShapeKey,
         ask: &SurfaceAsk,
         made: ExportedSurface<P>,
-        clears: Option<[P::RenderPassDescriptor; 2]>,
     ) -> (Option<Held<P::Texture>>, Gone<P>) {
         let ExportedSurface { planes, memory } = made;
         let rows = ask.planes.map(|p| p.height + u64::from(p.rows_below));
@@ -684,7 +670,6 @@ impl<P: Platform> SurfaceCaches<P> {
                 life: MemoryLife::new(),
                 rows,
                 keys,
-                clears,
             })
         };
         let insert = ShapeTable::insert_plane;
@@ -765,31 +750,6 @@ fn let_go<T>(block: u64, gone: T) {
     }
 }
 
-/// Each of `planes`' clear to zeros ([`PlaneSurface::clears`]), the surface's that the block at
-/// `block`'s cache takes; `None`, logged, where `platform` raised at one.
-fn plane_clears<P: Platform>(
-    platform: &P,
-    block: u64,
-    planes: &[P::Texture],
-) -> Option<[P::RenderPassDescriptor; 2]> {
-    let [luma, chroma] = planes else {
-        return None;
-    };
-    let made = super::shapes::zeros_pass(platform, luma)
-        .and_then(|luma| Ok([luma, super::shapes::zeros_pass(platform, chroma)?]));
-    match made {
-        Ok(clears) => Some(clears),
-        Err(raise) => {
-            log::warn!(
-                target: "reims_vgpu::graphics", kind:% = raise;
-                "the IOSurface block at {block:#x}: the platform raised at its video planes' \
-                 clears ({raise:?}); a short picture there fails to land"
-            );
-            None
-        }
-    }
-}
-
 /// What [`SurfaceCaches::add_planes`] leaves to let go of: images, and a surface's memory not taken.
 type Gone<P> = NotTaken<P, Arc<dyn SurfaceMemory>>;
 
@@ -815,7 +775,6 @@ impl<P: Platform> Caches<P> {
     /// to make the shape's image of its own.
     pub(super) fn plane_shape(
         &self,
-        platform: &P,
         device: &P::Device,
         block: u64,
         key: &ShapeKey,
@@ -838,8 +797,7 @@ impl<P: Platform> Caches<P> {
                     self.state.lock().counts.shapes.surfaces_refused += 1;
                     return None;
                 };
-                let clears = plane_clears(platform, block, &made.planes);
-                let (found, gone) = self.lock().add_planes(block, key, &ask, made, clears);
+                let (found, gone) = self.lock().add_planes(block, key, &ask, made);
                 let_go(block, gone);
                 found
             }
@@ -899,7 +857,6 @@ impl<P: Platform> Caches<P> {
     /// Windows Direct3D 11 drawn planes), and where `key`'s extent is no plane's whole.
     pub(crate) fn writable_plane(
         &self,
-        platform: &P,
         device: &P::Device,
         block: u64,
         key: &ShapeKey,
@@ -912,7 +869,7 @@ impl<P: Platform> Caches<P> {
         if let Some(found) = self.lock().find_writable_plane(block, key, usage)? {
             return Some(found);
         }
-        let held = self.plane_shape(platform, device, block, &key.as_plain())?;
+        let held = self.plane_shape(device, block, &key.as_plain())?;
         (usage & !held.1.usage() == 0).then_some(held)
     }
 
@@ -1313,7 +1270,7 @@ mod tests {
         let refused = r
             .dec
             .surface_caches
-            .plane_shape(&r.p, &r.device, BLOCK, &luma_key);
+            .plane_shape(&r.device, BLOCK, &luma_key);
         assert!(refused.is_none());
         assert_eq!(r.dec.caches().counts().shapes.surfaces_refused, 1);
 
@@ -1327,7 +1284,7 @@ mod tests {
         let made = r
             .dec
             .surface_caches
-            .plane_shape(&r.p, &r.device, BLOCK, &luma_key);
+            .plane_shape(&r.device, BLOCK, &luma_key);
         assert!(made.is_some(), "exported surface planes created and cached");
         assert_eq!(r.dec.caches().counts().shapes.surfaces, 1);
     }

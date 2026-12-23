@@ -50,12 +50,11 @@ use metal2vulkan::metal::{
 
 use super::super::objects::{AnyHandle, Fk, Kind, Model, kind};
 use super::super::platform::FakePlatform;
-use super::descriptor::PassModel;
 use super::icb::IcbModel;
 use crate::core::platform::compute::ComputeCmd;
 use crate::core::platform::render::{RenderCmd, RenderStage};
 use crate::core::platform::types::{MtlSize, MtlViewport, NsRange};
-use crate::core::platform::values::ComputePassDesc;
+use crate::core::platform::values::{ComputePassDesc, RenderPassDesc};
 use crate::core::platform::{Encoded, ObjId};
 
 /// A compute encoder's buffer table, and a render encoder's vertex buffer table.
@@ -128,22 +127,18 @@ impl EncoderModel {
 
     /// The model of a render encoder that the command buffer `made_by` made for `pass`: its
     /// visibility result buffer's length and its attachments.
-    pub fn for_render_pass(made_by: ObjId, pass: &Fk<kind::RenderPassDescriptor>) -> EncoderModel {
-        let (visibility, attachments) = pass.with_model(|m: &PassModel| {
-            let named = |h: &Option<Option<AnyHandle>>| matches!(h, Some(Some(_)));
-            let visibility = match &m.visibility_result_buffer {
-                Some(Some(buffer)) => Some(buffer.clone_ref()),
-                _ => None,
-            };
-            let colors = m.colors.iter().map(|(&index, a)| (index, a));
-            let all = colors.chain([(DEPTH, &m.depth), (STENCIL, &m.stencil)]);
-            let attachments = (all.filter(|(_, a)| named(&a.texture)))
-                .map(|(at, a)| (at, named(&a.resolve_texture)))
-                .collect();
-            (visibility, attachments)
-        });
+    pub fn for_render_pass(
+        made_by: ObjId,
+        pass: &RenderPassDesc<'_, FakePlatform>,
+    ) -> EncoderModel {
+        let colors = (0..).zip(&pass.colors);
+        let mut attachments: BTreeMap<u64, bool> = colors
+            .filter_map(|(at, a)| Some((at, a.as_ref()?.resolve.is_some())))
+            .collect();
+        attachments.extend(pass.depth.iter().map(|a| (DEPTH, a.resolve.is_some())));
+        attachments.extend((pass.stencil.iter()).map(|a| (STENCIL, a.resolve.is_some())));
         EncoderModel {
-            visibility: visibility.map(|buffer| any_length(&buffer)),
+            visibility: (pass.visibility_result_buffer).map(|buffer| any_length(&buffer.erase())),
             attachments,
             ..EncoderModel::made_by(made_by)
         }

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::event::EventRef;
 use super::types::{CommandBufferStatus, NsErrorText};
-use super::values::ComputePassDesc;
+use super::values::{ComputePassDesc, RenderPassDesc};
 use super::{Handle, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::sync::Mutex;
@@ -386,7 +386,7 @@ pub trait CommandBuffer<P: Platform>: Handle {
     fn render_encoder(
         &self,
         on: OnFault,
-        render_pass_descriptor: &P::RenderPassDescriptor,
+        pass: &RenderPassDesc<'_, P>,
     ) -> RaiseResult<Option<P::RenderEncoder>>;
     /// sel: setProtectionOptions: SPI — (the type-5 envelope),
     /// Declared on `MTLCommandBufferSPI` (`uint64_t`).

@@ -8317,8 +8317,8 @@ impl<P: Platform> SurfaceCaches<P> {
     /// ([`Self::wait_last_fill`]). The shapes the cache's zeros fill take none first
     /// ([`Self::take_zeros`]). A fill that would copy the cache's buffer's zeros
     /// ([`SurfaceCache::fills_zeros`]) into plane shapes alone, each taking a clear
-    /// ([`shapes::clears_fit`]) and its surface holding that clear (`exported`'s
-    /// `CacheSurface::clear_of`), clears their images instead, with the buffer's memory left
+    /// ([`shapes::clears_fit`]) and its surface holding them (`exported`'s
+    /// `CacheSurface::takes_clear`), clears their images instead, with the buffer's memory left
     /// unmade (the module doc of `shapes`, "Zeros"; [`shapes::fill_clears`]); a fill that owes
     /// another shape copies through the buffer, its memory made. The transfer event's value at
     /// which it is done; `None` where it made none, as where nothing was left to fill. A shape
@@ -8355,7 +8355,7 @@ impl<P: Platform> SurfaceCaches<P> {
             && shapes::clears_fit::<P>(&cache.shapes, |s| s.owed)
             && (cache.shapes.iter())
                 .filter(|s| s.owed)
-                .all(|s| cache.surface.clear_of(&s.key).is_some());
+                .all(|s| cache.surface.takes_clear(&s.key));
         let Some(cb) = transfer.queue.command_buffer(ON)? else {
             self.fill_not_made(block, WHAT, "no command buffer");
             return Ok(None);
@@ -8377,10 +8377,8 @@ impl<P: Platform> SurfaceCaches<P> {
         let mut read = None;
         let mut filled = || -> RaiseResult<(Vec<u64>, Encoded)> {
             if clearing {
-                let (surface, counts) = (&cache.surface, &mut self.counts.shapes);
-                let pass_of = |s: &shapes::Shape<P::Texture>| Ok(surface.clear_of(&s.key));
-                let cleared =
-                    shapes::fill_clears::<P>(pass_of, &cb, &mut cache.shapes, owed, counts)?;
+                let counts = &mut self.counts.shapes;
+                let cleared = shapes::fill_clears::<P>(&cb, &mut cache.shapes, owed, counts)?;
                 return Ok((Vec::new(), cleared));
             }
             let staging = (timed, &self.spares, &mut reserve);
@@ -11177,23 +11175,21 @@ impl<P: Platform> Caches<P> {
 
     /// The shape `key` of the block at `block`'s cache, its image made of `desc` where the cache
     /// holds none yet, with the lock let go of, and added ([`SurfaceCaches::add_shape`]): a
-    /// reference to it and its image. A video cache's plane is its surface's, whose fill at its
-    /// make may clear by `platform`'s render passes ([`Self::plane_shape`]). Its image is placed
-    /// where its first fill is made with its make ([`Self::placed_shape`]), in a block taken now,
-    /// where its fill would copy more than zeros ([`Self::fills_zeros`]); else it is the
-    /// platform's own as before. `None` where the caches take the default form, the block has no
-    /// cache, or the platform made no image (counted). What goes is let go of with no lock held,
-    /// a refusal logged. A storage shape beside a plain shape of its extent asks the plain one's
-    /// promotion ([`SurfaceCaches::ask_promotion`]).
+    /// reference to it and its image. A video cache's plane is its surface's
+    /// ([`Self::plane_shape`]). Its image is placed where its first fill is made with its make
+    /// ([`Self::placed_shape`]), in a block taken now, where its fill would copy more than zeros
+    /// ([`Self::fills_zeros`]); else it is the platform's own as before. `None` where the caches
+    /// take the default form, the block has no cache, or the platform made no image (counted). What
+    /// goes is let go of with no lock held, a refusal logged. A storage shape beside a plain shape
+    /// of its extent asks the plain one's promotion ([`SurfaceCaches::ask_promotion`]).
     pub(crate) fn shape(
         &self,
-        platform: &P,
         device: &P::Device,
         block: u64,
         key: ShapeKey,
         (desc, ask): (&TextureDesc, InPlaceAsk),
     ) -> Option<Held<P::Texture>> {
-        let held = self.shape_of(platform, device, block, key, (desc, ask))?;
+        let held = self.shape_of(device, block, key, (desc, ask))?;
         let mut st = self.lock();
         // What an image in place it may move to later takes ([`shapes`]' "In place").
         if let Some(cache) = st.by_block.get_mut(&block) {
@@ -11218,7 +11214,6 @@ impl<P: Platform> Caches<P> {
     /// pages keeps the why ([`shapes::ShapeTable::refused`]), which a later begin may see pass.
     fn shape_of(
         &self,
-        platform: &P,
         device: &P::Device,
         block: u64,
         key: ShapeKey,
@@ -11231,7 +11226,7 @@ impl<P: Platform> Caches<P> {
             Some(None) => {}
         }
         // A video cache's plane takes its surface's ([`exported`]).
-        if let Some(found) = self.plane_shape(platform, device, block, &key) {
+        if let Some(found) = self.plane_shape(device, block, &key) {
             return Some(found);
         }
         let refused = match self.in_place_shape(device, block, key, desc, ask) {
@@ -24929,7 +24924,7 @@ pub(super) mod tests {
         };
         r.dec
             .surface_caches
-            .shape(&*r.p, &r.device, BLOCK, key, (&desc, ask))
+            .shape(&r.device, BLOCK, key, (&desc, ask))
     }
 
     /// The two kept pieces idle again, none left reserved for the block.
