@@ -1050,10 +1050,15 @@ It was built in stages, which the sections are named after:
       VideoToolbox ranks the encoder by, as an AMD Mac's (`VTRating` 350,
       `VTQualityRating` 50 on a Radeon Pro 5300M's, macOS 26.7.1): AppleGVA's
       `h264.gva` is listed as hardware, and a session requiring hardware is
-      made and encodes on the host's encoder. It encodes HEVC Main and Main
-      10 where the caps list an HEVC encoder of both with a constant QP,
-      through the HEVC encoder plug-in's Intel route ("HEVC encode takes the
-      plug-in's Intel route", below).
+      made and encodes on the host's encoder. On a host that decodes and
+      encodes no H.264 it publishes `IOGVAEncoderRestricted` in their place
+      (`rgfxHidesH264Encoder`), with which VideoToolbox keeps `h264.gva` off
+      its list; without it the encoder was listed there, and no session that
+      required it could be made (**measured**, macOS 26.7.2 guest, RTX 3090
+      host with its NVENC library hidden, 2026-12-17). It encodes HEVC Main
+      and Main 10 where the caps list an HEVC encoder of both with a constant
+      QP, through the HEVC encoder plug-in's Intel route ("HEVC encode takes
+      the plug-in's Intel route", below).
     - **Routing:** AppleGVA hands a session to the AMD driver only on the
       Macs without an Intel GPU, or where `com.apple.AppleGVA`'s
       `gvaForceAMDKE` is set; elsewhere, an iMac20,1 among them, it looks for

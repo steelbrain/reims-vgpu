@@ -122,6 +122,24 @@ static void x86Rules()
 	RgfxVideoCaps uncounted = alone;
 	uncounted.codec_count = 0;
 	CHECK(!rgfxH264Encode(uncounted));
+	// AppleGVA's H.264 encoder is hidden where the video driver is named and the caps list no
+	// H.264 encoder it can run on: decoders alone, H.264's or HEVC's, an HEVC encoder beside them,
+	// an H.264 encoder of no rate control.
+	CHECK(rgfxHidesH264Encoder(caps(RGFX_VIDEO_HEVC_MAIN, 153)));
+	CHECK(rgfxHidesH264Encoder(h264));
+	CHECK(rgfxHidesH264Encoder(hevcOnly));
+	RgfxVideoCaps besideHevc = encoder;
+	besideHevc.codecs[2].codec = RGFX_VIDEO_CODEC_HEVC;
+	CHECK(rgfxHidesH264Encoder(besideHevc));
+	RgfxVideoCaps besideNoRate = encoder;
+	besideNoRate.encode[2].rate_controls = 0;
+	CHECK(rgfxHidesH264Encoder(besideNoRate));
+	// Not where the host encodes H.264, nor where no video driver is named, whose encoder is not
+	// listed.
+	CHECK(!rgfxHidesH264Encoder(encoder));
+	CHECK(!rgfxHidesH264Encoder(alone));
+	CHECK(!rgfxHidesH264Encoder(none));
+	CHECK(!rgfxHidesH264Encoder(old));
 	// HEVC encode is published where the caps list an HEVC encoder of Main from NV12 and Main 10
 	// from P010 with a constant QP among its rate controls, that codes a frame in place of the
 	// last, up to its level: after the decoders, or alone.
@@ -213,6 +231,7 @@ static void arm64Rules()
 	const RgfxVideoCaps both = caps(RGFX_VIDEO_HEVC_MAIN | RGFX_VIDEO_HEVC_MAIN_10, 186);
 	CHECK(!rgfxDecodesVideo(both));
 	CHECK(!rgfxHevcDecode(both, &d));
+	CHECK(!rgfxHidesH264Encoder(both));
 	RgfxVideoCaps h264 = both;
 	h264.codec_count = 1;
 	CHECK(!rgfxDecodesVideo(h264));

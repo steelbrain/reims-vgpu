@@ -1139,6 +1139,12 @@ void RgfxAccelerator::publishVideoCodecs()
 		OSSafeReleaseNULL(rating);
 		OSSafeReleaseNULL(h264);
 	}
+	// A host that decodes and encodes no H.264: AppleGVA's encoder stays off VideoToolbox's list,
+	// where no session on it could be made, and apps take macOS's software encoder.
+	if (rgfxHidesH264Encoder(caps)) {
+		setProperty("IOGVAEncoderRestricted", kOSBooleanTrue);
+		IOLog("RgfxAccelerator: the host encodes no H.264: AppleGVA's encoder is hidden\n");
+	}
 	RgfxHevcEncode hevcEncode;
 	if (rgfxHevcEncode(caps, &hevcEncode))
 		hevcEncodeLevel = hevcEncode.maxLevel;

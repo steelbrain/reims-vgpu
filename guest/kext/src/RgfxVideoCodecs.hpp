@@ -27,6 +27,14 @@
  * them where the host encodes H.264, as an AMD Mac's accelerator does (350 and 50 on a Radeon Pro
  * 5300M's, macOS 26.7.1), and none elsewhere.
  *
+ * Without the ratings VideoToolbox still lists that encoder, wherever a service names a video codec
+ * (IOGVACodec), which AppleGVA's decoders need as well. An app that asks the list for a hardware
+ * encoder and requires it then gets no session on a host that decodes and encodes no H.264. Where
+ * a service carries IOGVAEncoderRestricted, of any value, VideoToolbox hides the encoder from the
+ * list, but from a caller that asks for the hidden ones, and nothing else reads the key (read in
+ * macOS 14.6.1's x86-64 frameworks). So the accelerator carries it on such a host
+ * (rgfxHidesH264Encoder), and never where the host encodes H.264.
+ *
  * AppleGVA's vendor-driver route, which our bundle's video driver serves, is x86-64's. On an arm64
  * guest the keys bring no session to it: with them, on a host that decodes H.264 and HEVC,
  * VideoToolbox answered VTIsHardwareDecodeSupported true for HEVC, yet a session requiring a
@@ -124,6 +132,14 @@ static inline bool rgfxH264Encode(const RgfxVideoCaps &caps)
 {
 	const int32_t i = rgfxCodecAt(caps, RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_ENCODE);
 	return i >= 0 && caps.codecs[i].profiles != 0 && caps.encode[i].rate_controls != 0;
+}
+
+// Whether the accelerator hides AppleGVA's H.264 encoder (IOGVAEncoderRestricted): where it names
+// the video driver, so that VideoToolbox would list the encoder, and `caps` lists no H.264 encoder
+// for it to run on.
+static inline bool rgfxHidesH264Encoder(const RgfxVideoCaps &caps)
+{
+	return rgfxDecodesVideo(caps) && !rgfxH264Encode(caps);
 }
 
 // The ratings the accelerator's HEVC encoder publishes (IOGVAHEVCEncodeCapabilities): as for
