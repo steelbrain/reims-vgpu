@@ -1280,6 +1280,27 @@ fn not_empty(dir: &Path) -> anyhow::Error {
     )
 }
 
+/// Makes `dir` for a VM, where it isn't there, for the user alone (0700), as it holds the VM's
+/// disk: a Mac's accounts can read each other's home directories. So is reims-ctl's own directory
+/// of VMs; any other on the way to `dir` takes the user's umask, and one that is there already
+/// keeps its mode. Whether `dir` was made.
+fn make_dir(dir: &Path) -> std::io::Result<bool> {
+    let made = |d: &Path| match crate::os::create_private_dir(d) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && d.is_dir() => Ok(false),
+        Err(e) => Err(e),
+    };
+    let vms = paths::default_vms_dir();
+    if dir.starts_with(&vms) {
+        std::fs::create_dir_all(paths::data_dir())?;
+        made(&vms)?;
+    }
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    made(dir)
+}
+
 /// Takes `dir` for a VM being made: makes it, or takes it as it is where it is empty, and marks
 /// it, so that another create into it finds it taken, though its own check came before this
 /// one's download. A directory an interrupted create left is emptied and taken: everything in
@@ -1287,8 +1308,7 @@ fn not_empty(dir: &Path) -> anyhow::Error {
 /// ([`leftover`]). Its downloads are not in it but in the installers' directory, where the next
 /// create's download carries on.
 fn claim(dir: &Path, progress: &mut dyn FnMut(&str)) -> Result<Claim> {
-    let made = !dir.exists();
-    std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    let made = make_dir(dir).with_context(|| format!("create {}", dir.display()))?;
     if std::fs::read_dir(dir)?.next().is_some() {
         let Some(marker) = leftover(dir)? else {
             return Err(not_empty(dir));
@@ -3686,6 +3706,30 @@ esac
         let e = format!("{:#}", r.unwrap_err());
         assert!(e.contains("is not empty"), "{e}");
         assert!(Registry::load().unwrap().find("a").is_none());
+    }
+
+    /// The directory a create makes for a VM is the user's alone, and so is reims-ctl's own
+    /// directory of VMs; one on the way to a directory the user names isn't, and one that is there
+    /// already keeps its mode.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_vms_directory_is_the_users_alone() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let env = crate::testenv::Env::new("claim-mode");
+        let mode = |d: &Path| std::fs::metadata(d).unwrap().mode() & 0o777;
+        let own = paths::default_vms_dir();
+        drop(claim(&own.join("mac"), &mut |_| {}).unwrap());
+        assert_eq!((mode(&own), mode(&own.join("mac"))), (0o700, 0o700));
+        // What the umask leaves of a directory made with no mode of its own.
+        let plain = env.root.join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        let given = env.root.join("drive").join("mac");
+        drop(claim(&given, &mut |_| {}).unwrap());
+        assert_eq!(mode(&given), 0o700);
+        assert_eq!(mode(&env.root.join("drive")), mode(&plain));
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!claim(&plain, &mut |_| {}).unwrap().made);
+        assert_eq!(mode(&plain), 0o755);
     }
 
     /// Of two creates into one directory, the one that takes it second finds it taken while the
