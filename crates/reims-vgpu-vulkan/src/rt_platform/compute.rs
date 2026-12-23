@@ -89,7 +89,7 @@ use super::copied::Used;
 use super::diag::{FunctionName, Use};
 use super::fault::{EncoderKind, EncoderNames, Naming};
 use super::stage::{StageKey, skipped, unfilled_at_dispatch};
-use super::unbuilt::{Unbuilt, naming_functions};
+use super::unbuilt::naming_functions;
 use super::{RtObj, RtPlatform};
 
 /// An index, a length or a size past rt's 32 bits.
