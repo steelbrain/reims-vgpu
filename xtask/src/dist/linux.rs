@@ -27,11 +27,12 @@ use std::path::{Path, PathBuf};
 
 use super::archive::{
     LOCALIZED, api_functions, check_globals, defined_globals, native_static_libs, nm_args,
+    with_json_messages,
 };
 use super::order;
 use super::{
-    LIB, Options, c_api_args, helper_args, install, install_helper, layout, pc_file, strs,
-    strs_with, write,
+    LIB, LIBRARY_TYPES, Options, c_api_args, helper_args, install, install_helper, layout, pc_file,
+    strs, strs_with, write,
 };
 use crate::tools::Tools;
 use crate::util::Res;
@@ -44,31 +45,16 @@ fn soname() -> String {
     format!("lib{LIB}.so")
 }
 
-/// The `cargo rustc` arguments that build `reims-vgpu-c`'s libraries (cdylib and staticlib) in
-/// the profile, on the platform. Cargo names the cdylib after the crate, so the link gives it the
-/// library's own soname.
+/// The `cargo rustc` arguments that build `reims-vgpu-c`'s libraries ([`LIBRARY_TYPES`]) in the
+/// profile, on the platform, with rustc's note of the native libraries a static link of the
+/// archive needs. Cargo names the cdylib after the crate, so the link gives it the library's own
+/// soname.
 pub fn cargo_args(o: &Options) -> Vec<String> {
     let mut args = vec!["rustc".to_owned()];
     args.extend(c_api_args(o));
-    args.extend(strs(&["--", "-C"]));
+    args.extend(strs(&LIBRARY_TYPES));
+    args.extend(strs(&["--", "--print", "native-static-libs", "-C"]));
     args.push(format!("link-arg=-Wl,-soname,{}", soname()));
-    args
-}
-
-/// The `cargo rustc` arguments that make rustc print the native libraries a static link of the
-/// archive needs, in a note among Cargo's JSON messages on stdout.
-pub fn static_libs_args(o: &Options) -> Vec<String> {
-    let mut args = vec!["rustc".to_owned()];
-    args.extend(c_api_args(o));
-    args.extend(strs(&[
-        "--crate-type",
-        "staticlib",
-        "--message-format",
-        "json",
-        "--",
-        "--print",
-        "native-static-libs",
-    ]));
     args
 }
 
@@ -79,6 +65,7 @@ pub fn dist(tools: &mut dyn Tools, o: &Options, target_dir: &Path, header: &Path
     tools.run(&cargo, &cargo_args(o))?;
     let built = target_dir.join(o.profile.dir());
     let [archive, shared, pc, include, helper] = layout().map(|p| o.out.join(p));
+    let libs = native_static_libs(&tools.output(&cargo, &with_json_messages(cargo_args(o)))?)?;
 
     localize(
         tools,
@@ -89,9 +76,6 @@ pub fn dist(tools: &mut dyn Tools, o: &Options, target_dir: &Path, header: &Path
     )?;
     install(&built.join("libreims_vgpu_c.so"), &shared, 0o755)?;
     install(header, &include, 0o644)?;
-    // Asked after the tree has its libraries: this build of the archive alone replaces the one
-    // in the target dir, not the one installed.
-    let libs = native_static_libs(&tools.output(&cargo, &static_libs_args(o))?)?;
     write(&pc, &pc_file(env!("CARGO_PKG_VERSION"), &libs))?;
     install_helper(tools, &helper_build_args(o), &built, &helper)?;
     Ok(o.out.clone())
@@ -206,20 +190,12 @@ mod tests {
     }
 
     #[test]
-    fn cargo_args_build_the_c_api_crate_with_its_soname() {
+    fn cargo_args_build_the_two_libraries_alone_with_their_soname() {
         assert_eq!(
             cargo_args(&options(&[], Path::new("/t"))).join(" "),
             "rustc --profile release -p reims-vgpu-c --lib \
-             -- -C link-arg=-Wl,-soname,libreims_vgpu.so"
-        );
-    }
-
-    #[test]
-    fn static_libs_args_build_the_archive_alone_and_print_its_libraries() {
-        assert_eq!(
-            static_libs_args(&options(&["--profile", "dev"], Path::new("/t"))).join(" "),
-            "rustc --profile dev -p reims-vgpu-c --lib \
-             --crate-type staticlib --message-format json -- --print native-static-libs"
+             --crate-type cdylib,staticlib \
+             -- --print native-static-libs -C link-arg=-Wl,-soname,libreims_vgpu.so"
         );
     }
 
@@ -324,13 +300,15 @@ mod tests {
         let packed = work.join("libreims_vgpu.a");
         let archive = out.join("lib/libreims_vgpu.a");
         let calls = tools.log.lines();
+        // The libraries are built once: the second call is the first, asked for rustc's note.
         assert!(
-            calls[0].ends_with(" -- -C link-arg=-Wl,-soname,libreims_vgpu.so"),
+            calls[0].ends_with(&format!(" {}", cargo_args(&o).join(" "))),
             "{}",
             calls[0]
         );
+        assert_eq!(calls[1].replacen(" --message-format json", "", 1), calls[0]);
         assert_eq!(
-            calls[1..6],
+            calls[2..7],
             [
                 format!(
                     "ld -r --whole-archive {} -o {}",
@@ -346,11 +324,6 @@ mod tests {
                 format!("ar rcsD {} {}", packed.display(), object.display()),
                 format!("nm -g --defined-only -P {}", archive.display()),
             ]
-        );
-        assert!(
-            calls[6].ends_with(" -- --print native-static-libs"),
-            "{}",
-            calls[6]
         );
         assert!(
             calls[7].ends_with(

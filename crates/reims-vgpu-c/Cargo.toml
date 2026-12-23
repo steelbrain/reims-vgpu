@@ -10,7 +10,8 @@ license.workspace = true
 [lib]
 # cdylib: the dist tree's lib/libreims_vgpu.dylib (@rpath/libreims_vgpu.dylib), which the C
 # harness links (built as @rpath/libreims_vgpu_c.dylib on macOS, build.rs); staticlib:
-# lib/libreims_vgpu.a, which QEMU links; rlib so Rust tests link it.
+# lib/libreims_vgpu.a, which QEMU links; rlib so Rust tests link it. `cargo xtask dist` builds
+# the first two alone: beside an rlib Cargo leaves out the release profile's `lto`.
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]

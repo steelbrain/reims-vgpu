@@ -37,7 +37,7 @@ use std::collections::BTreeSet;
 
 use super::archive::{
     API_PREFIX, LOCALIZED, api_functions, check_globals, defined_globals, native_static_libs,
-    nm_args,
+    nm_args, with_json_messages,
 };
 use super::{
     LIB, Options, c_api_args, helper_args, install, install_helper, layout, pc_file, strs,
@@ -81,15 +81,6 @@ pub fn cargo_args(o: &Options) -> Vec<String> {
     args
 }
 
-/// [`cargo_args`] with Cargo's JSON messages on stdout: the same build, which Cargo finds fresh
-/// and whose messages, rustc's note among them, it prints again.
-pub fn static_libs_args(o: &Options) -> Vec<String> {
-    let mut args = cargo_args(o);
-    let rustc = args.iter().position(|a| a == "--").unwrap_or(args.len());
-    args.splice(rustc..rustc, strs(&["--message-format", "json"]));
-    args
-}
-
 /// Builds and writes the tree with `tools`; `header` is the committed header. Returns the output
 /// directory.
 pub fn dist(tools: &mut dyn Tools, o: &Options, target_dir: &Path, header: &Path) -> Res<PathBuf> {
@@ -100,7 +91,7 @@ pub fn dist(tools: &mut dyn Tools, o: &Options, target_dir: &Path, header: &Path
     let work = target_dir.join(LOCALIZED);
 
     let api = localize(tools, &built.join("libreims_vgpu_c.a"), &work, &archive)?;
-    let libs = native_static_libs(&tools.output(&cargo, &static_libs_args(o))?)?;
+    let libs = native_static_libs(&tools.output(&cargo, &with_json_messages(cargo_args(o)))?)?;
     link_shared(tools, &archive, &api, &libs, &work, &shared)?;
     install(header, &include, 0o644)?;
     write(&pc, &pc_file(env!("CARGO_PKG_VERSION"), &libs))?;
@@ -279,9 +270,9 @@ mod tests {
 
     /// The JSON build is the same build, so Cargo finds it fresh
     #[test]
-    fn static_libs_args_are_the_build_with_json_messages() {
+    fn json_messages_change_nothing_else_of_the_build() {
         let o = options(&["--profile", "dev"], Path::new("t"));
-        let mut json = static_libs_args(&o);
+        let mut json = with_json_messages(cargo_args(&o));
         assert_eq!(
             json.join(" "),
             "rustc --profile dev -p reims-vgpu-c --lib \

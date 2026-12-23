@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use super::strs_with;
+use super::{strs, strs_with};
 use crate::util::Res;
 
 /// The directory under the target dir the archive is localized in.
@@ -12,6 +12,15 @@ pub const LOCALIZED: &str = "dist-localized";
 
 /// The prefix of every symbol the archive keeps global: the C API's functions.
 pub const API_PREFIX: &str = "rvg_";
+
+/// `cargo rustc`'s arguments `args` with Cargo's JSON messages on stdout: the same build, which
+/// Cargo finds fresh and whose messages, rustc's note of the native libraries among them, it
+/// prints again.
+pub fn with_json_messages(mut args: Vec<String>) -> Vec<String> {
+    let rustc = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    args.splice(rustc..rustc, strs(&["--message-format", "json"]));
+    args
+}
 
 /// `Libs.private` from rustc's `native-static-libs: ...` note in `cargo`'s output, in rustc's
 /// order. A note that names none is refused: the archive always needs the C library.
@@ -94,7 +103,6 @@ pub fn check_globals(archive: &Path, globals: impl IntoIterator<Item = String>) 
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::super::strs;
     use super::*;
 
     /// What `cargo rustc --message-format json -- --print native-static-libs` prints on Linux:

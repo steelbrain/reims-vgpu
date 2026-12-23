@@ -22,8 +22,8 @@
 use std::path::{Path, PathBuf};
 
 use super::{
-    LIB, Options, c_api_args, helper_args, install, install_helper, layout, pc_file, strs,
-    strs_with, write,
+    LIB, LIBRARY_TYPES, Options, c_api_args, helper_args, install, install_helper, layout, pc_file,
+    strs, strs_with, write,
 };
 use crate::tools::Tools;
 use crate::util::Res;
@@ -39,13 +39,14 @@ pub const DEPLOYMENT_TARGET: &str = "11.0";
 /// The dylib's install name.
 pub const INSTALL_NAME: &str = "@rpath/libreims_vgpu.dylib";
 
-/// The `cargo build` arguments: `reims-vgpu-c`'s libraries (cdylib and staticlib) in the profile,
-/// on the platform, for [`DEPLOYMENT_TARGET`], its C with [`C_FLAGS`]: each an `[env]` entry,
+/// The `cargo rustc` arguments: `reims-vgpu-c`'s libraries ([`LIBRARY_TYPES`]) in the profile, on
+/// the platform, for [`DEPLOYMENT_TARGET`], its C with [`C_FLAGS`]: each an `[env]` entry,
 /// which rustc, its wrapper and every build script see, and which a value set in the environment
 /// overrides.
 pub fn cargo_args(o: &Options) -> Vec<String> {
-    let mut args = vec!["build".to_owned()];
+    let mut args = vec!["rustc".to_owned()];
     args.extend(c_api_args(o));
+    args.extend(strs(&LIBRARY_TYPES));
     args.extend(configs());
     args
 }
@@ -280,7 +281,7 @@ mod tests {
         let o = parse_args(&[], Path::new("/t")).unwrap();
         assert_eq!(
             cargo_args(&o).join(" "),
-            "build --profile release -p reims-vgpu-c --lib \
+            "rustc --profile release -p reims-vgpu-c --lib --crate-type cdylib,staticlib \
              --config env.MACOSX_DEPLOYMENT_TARGET=\"11.0\" \
              --config env.CFLAGS_aarch64_apple_darwin=\"-fno-common\""
         );
@@ -407,7 +408,7 @@ mod tests {
         let archive = out.join("lib/libreims_vgpu.a");
         let calls = tools.log.lines();
         assert!(calls[0].ends_with(
-            " build --profile release -p reims-vgpu-c --lib \
+            " rustc --profile release -p reims-vgpu-c --lib --crate-type cdylib,staticlib \
              --config env.MACOSX_DEPLOYMENT_TARGET=\"11.0\" \
              --config env.CFLAGS_aarch64_apple_darwin=\"-fno-common\""
         ));

@@ -105,6 +105,13 @@ pub fn parse_args(args: &[String], target_dir: &Path) -> Res<Options> {
     })
 }
 
+/// The crate types Linux and macOS build `reims-vgpu-c` as, in the place of its manifest's: the
+/// two libraries of the tree, without the rlib the Rust tests link. Cargo optimises across crates
+/// at the link (the release profile's `lto`) only where every type it builds can take it, and an
+/// rlib cannot: with one, it builds the libraries without, and says nothing.
+#[cfg_attr(windows, allow(dead_code))]
+pub const LIBRARY_TYPES: [&str; 2] = ["--crate-type", "cdylib,staticlib"];
+
 /// The Cargo arguments every OS's build of the library starts its own with, after the
 /// subcommand: `reims-vgpu-c`'s libraries in the profile.
 pub fn c_api_args(o: &Options) -> Vec<String> {
