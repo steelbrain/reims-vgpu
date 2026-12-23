@@ -18,9 +18,10 @@
 # take: pacman then refuses an update that would leave reims-ctl or its QEMU without one of them.
 #
 # It also owns the host's settings that scripts/install-ctl.sh offers to write by hand: the udev
-# rule that gives USB devices other than hubs to the kvm group and to the user at the screen, at
-# the path and with the line reims-ctl checks (crates/reims-ctl/src/usb.rs, UDEV_RULE_FILE and
-# UDEV_RULE); udmabuf, loaded at the start, through which the guest's memory reaches the GPU
+# rules for USB devices given to a VM, at the path and with the lines that script writes, which
+# reims-ctl checks (crates/reims-ctl/src/usb.rs, UDEV_RULE and UDEV_HOLD_RULE): devices other
+# than hubs to the kvm group and to the user at the screen, and usbmuxd off an iPhone or iPad
+# while a VM given it runs; udmabuf, loaded at the start, through which the guest's memory reaches the GPU
 # (systemd's own rules give /dev/udmabuf to kvm and to the user at the screen); and MGLRU's
 # min_ttl_ms at 0. vm.max_map_count stays at Arch Linux's 1,048,576, which CachyOS's settings
 # keep.
@@ -105,11 +106,16 @@ package() {
     ln -s /opt/reims-vgpu/LICENSE /opt/reims-vgpu/LICENSES /opt/reims-vgpu/THIRD-PARTY.txt \
         "$pkgdir/usr/share/licenses/$pkgname/"
 
-    install -dm755 "$pkgdir/etc/udev/rules.d"
-    printf '%s\n' '# reims-ctl: USB devices for VMs (reims-ctl usb --help)' \
-        'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{bDeviceClass}!="09", GROUP="kvm", MODE="0664", TAG+="uaccess"' \
-        > "$pkgdir/etc/udev/rules.d/70-reims-ctl-usb.rules"
-    chmod 644 "$pkgdir/etc/udev/rules.d/70-reims-ctl-usb.rules"
+    # The udev rules, read from the script that writes them on other systems, whose lines
+    # reims-ctl's tests hold to its own.
+    local usb_rule_file="" usb_rule_header="" usb_rule="" usb_hold_rule=""
+    # shellcheck disable=SC1090 # four assignments of the script's
+    source <(grep -E '^usb_(rule_file|rule_header|rule|hold_rule)=' "$REIMS_SRC/scripts/install-ctl.sh")
+    [[ $usb_rule_file == "/${backup[0]}" && -n $usb_rule_header && -n $usb_rule && -n $usb_hold_rule ]] ||
+        { echo "scripts/install-ctl.sh does not name the udev rules as this package reads them" >&2; return 1; }
+    install -dm755 "$pkgdir${usb_rule_file%/*}"
+    printf '%s\n' "$usb_rule_header" "$usb_rule" "$usb_hold_rule" > "$pkgdir$usb_rule_file"
+    chmod 644 "$pkgdir$usb_rule_file"
     install -dm755 "$pkgdir/usr/lib/modules-load.d"
     printf '%s\n' '# The guest memory reaches the GPU through /dev/udmabuf (reims-ctl doctor).' udmabuf \
         > "$pkgdir/usr/lib/modules-load.d/reims-vgpu.conf"
