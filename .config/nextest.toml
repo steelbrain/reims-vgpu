@@ -36,6 +36,7 @@ filter = '''
       | test(=graphics::decode::composite_cost::on_rt_composite_cost)
       | test(=graphics::decode::dispatch_cost::on_rt_dispatch_cost)
       | test(=graphics::decode::draw_cost::on_rt_draw_cost)
+      | test(=graphics::decode::draw_cost::fish::on_rt_fish_cost)
       | test(=graphics::nvidia::encode::tests::the_in_place_check_leaves_no_nvenc_session)))
 '''
 threads-required = "num-test-threads"
@@ -78,6 +79,7 @@ filter = '''
       | test(=graphics::decode::composite_cost::on_rt_composite_cost)
       | test(=graphics::decode::dispatch_cost::on_rt_dispatch_cost)
       | test(=graphics::decode::draw_cost::on_rt_draw_cost)
+      | test(=graphics::decode::draw_cost::fish::on_rt_fish_cost)
       | test(=graphics::nvidia::encode::tests::the_in_place_check_leaves_no_nvenc_session)))
 '''
 test-group = "@global"
