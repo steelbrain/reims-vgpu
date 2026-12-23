@@ -1824,6 +1824,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         self.device.request_stop()
     }
 
+    /// Tells the guest to set its clock forward to the machine's (the wire's `RESUMED`), where its
+    /// driver took the bit and has started, as a load of the VM tells it: the host slept, or the
+    /// VM was stopped and runs again. Waits for nothing.
+    pub fn resumed(&self) {
+        self.device.resumed();
+    }
+
     /// The region's first byte: BAR 2's memory, which the host maps into the guest, write-back.
     /// It stays mapped until the device and its window's GPU work have ended.
     pub fn region_base(&self) -> *mut u8 {

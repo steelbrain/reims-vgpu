@@ -5931,6 +5931,22 @@ the clock its firmware keeps. The resume does the same:
   (0x109, `RgfxResumed`, its header alone) onto the control completion ring
   once as a saved VM is loaded, before the guest runs, and raises its vector
   as the VM first runs. A guest that did not take it is told nothing.
+- **A host's sleep, and a stop.** The host tells a guest the same as it wakes
+  from sleep and as a VM QEMU had stopped runs again
+  (`rvg_graphics_device_resumed`; QEMU learns of the wake from the host,
+  `system/host-wake.c`, and looks at nothing meanwhile). Whether the guest's
+  counter counted that time depends on the host: KVM's guests lose a sleep in
+  which the host's TSC began again at zero (ACPI S3), and none of one in which
+  it ran on (s2idle), nor of a stop. The guest is told each time, as it keeps a
+  clock that is right.
+- **arm64 guests** are told nothing: an arm64 kernel's `clock_wakeup_calendar`
+  takes the time asleep from the counter itself (read from xnu's source), so
+  QEMU has the counter count it. Under HVF the counter follows
+  `mach_continuous_time`, which counts the host's sleep, and runs on while the
+  VM is stopped (`target/arm/hvf/hvf.c`); under KVM the host's counter runs on
+  through a sleep, and `vmapple` keeps KVM's from standing still at a stop
+  (`kvm-no-adjvtime`). The guest's uptime counts that time too. Under TCG a
+  guest's clock stays behind by both.
 - **The kext.** The x86-64 kext takes the bit. At each `RESUMED` it enters one
   thread call, which asks RgfxGate (`callPlatformFunction`, `rgfx-resumed`)
   with no lock of the kext's held, as reading the machine's clock may wait for

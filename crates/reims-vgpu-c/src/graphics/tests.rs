@@ -1217,6 +1217,55 @@ fn a_write_of_the_counts_writes_their_line_before_it_returns() {
     );
 }
 
+/// The host's word that it slept, or that the VM runs again after a stop, reaches a guest whose
+/// started driver took the wire's `RESUMED` (`FEATURES_EXT` bit 8), at each call, and no other
+#[test]
+fn a_resumed_guest_is_told_at_each_call_where_it_took_resumed() {
+    use reims_vgpu_graphics::wire::{
+        RGFX_CONTROL_COMPLETE_OFFSET, RGFX_EVT_RESUMED, RGFX_FEATURE_EXT_RESUMED,
+        RGFX_FEATURE_EXT_STOP_REQUEST, RGFX_REG_DRIVER_FEATURES_EXT, RGFX_REG_STATUS,
+        RGFX_STATUS_DRIVER_READY,
+    };
+    /// The ring's header, then its messages, of which a `RESUMED` is the 16 bytes of its header.
+    const RING_HEADER: usize = 256;
+    const TOLD: usize = 16;
+    let cb = callbacks();
+    let c = config(&cb);
+    for (takes, told) in [
+        (RGFX_FEATURE_EXT_RESUMED, 2),
+        (RGFX_FEATURE_EXT_STOP_REQUEST, 0),
+    ] {
+        let mut device = std::ptr::null_mut();
+        let mut size = 0;
+        // SAFETY: a live config and out-pointer; then a live device, whose region is read inside
+        // its bounds before the release.
+        unsafe {
+            assert_eq!(rvg_graphics_device_create(&c, &mut device), RVG_OK);
+            rvg_graphics_device_resumed(device);
+            rvg_graphics_device_mmio_write_taking(
+                device,
+                RGFX_REG_DRIVER_FEATURES_EXT.into(),
+                takes,
+            );
+            rvg_graphics_device_mmio_write_taking(
+                device,
+                RGFX_REG_STATUS.into(),
+                RGFX_STATUS_DRIVER_READY,
+            );
+            rvg_graphics_device_resumed(device);
+            rvg_graphics_device_resumed(device);
+            let ring = rvg_graphics_device_region(device, &mut size)
+                .cast::<u8>()
+                .add(RGFX_CONTROL_COMPLETE_OFFSET as usize + RING_HEADER);
+            let posted = (0..4)
+                .filter(|n| ring.add(n * TOLD).cast::<u32>().read_volatile() == RGFX_EVT_RESUMED)
+                .count();
+            rvg_graphics_device_release(device);
+            assert_eq!(posted, told, "takes {takes:#x}");
+        }
+    }
+}
+
 /// Every host offers the wire's `STOP_REQUEST` (`FEATURES_EXT` bit 5), and a request reaches only
 /// a guest whose driver took it since the last reset: 0 before any driver, 1 once one took it, 0
 /// again after a reset

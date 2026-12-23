@@ -2844,10 +2844,11 @@ impl Device {
         true
     }
 
-    /// Tells the guest that its VM was suspended and has come back
+    /// Tells the guest that time passed which its clock may not have counted
     /// ([`RGFX_FEATURE_EXT_RESUMED`]): posts one `RESUMED` onto the control completion ring where
-    /// the guest's driver took the bit and has started, and nothing where it did not. A load's
-    /// call, once the device runs again. Waits for nothing.
+    /// the guest's driver took the bit and has started, and nothing where it did not. Called at a
+    /// load of a suspended VM, once the device runs again, at the host's wake from sleep, and as a
+    /// stopped VM runs again. Waits for nothing.
     pub fn resumed(&self) {
         let shared = &self.shared;
         let epoch = shared.epoch.load(Ordering::Acquire);

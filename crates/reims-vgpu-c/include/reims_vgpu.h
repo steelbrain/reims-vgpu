@@ -1405,6 +1405,19 @@ void rvg_graphics_device_reset(RvgGraphicsDevice *device);
 // `device` is a live graphics device handle.
 uint32_t rvg_graphics_device_request_stop(RvgGraphicsDevice *device);
 
+// Tells the guest that time passed which its clock may not have counted: the host slept, or the
+// VM was stopped and runs again. Where the guest's driver took the wire's RESUMED since the
+// device's last reset and has started, which the x86-64 kext does, the device posts it, and the
+// guest's kernel sets its wall clock forward to the machine's clock, never back
+// (docs/graphics-kext/design.md, "The resume"); elsewhere nothing happens. A guest whose clock is
+// right keeps it, so the host need not know whether the guest's counter counted the time. Not for
+// a load: rvg_graphics_device_snapshot_load tells the guest itself. On any thread, the host's
+// lock held or not: waits for nothing. Calls back: `raise_interrupt`, on the calling thread.
+//
+// # Safety
+// `device` is a live graphics device handle.
+void rvg_graphics_device_resumed(RvgGraphicsDevice *device);
+
 // What the device's display shows now, read back into `dst`: the guest's scanout, or the
 // IOSurface its display pipe presents, through the display's colour, drawn as the device's
 // window draws it into a drawable of the display's mode, the size the guest is told (the
