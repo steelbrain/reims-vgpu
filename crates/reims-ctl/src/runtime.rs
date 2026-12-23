@@ -933,17 +933,20 @@ fn kernel_version(release: &str) -> Option<(u32, u32)> {
     Some((v.next()?.parse().ok()?, v.next()?.parse().ok()?))
 }
 
+/// The value of `name` in `os_release`, an /etc/os-release.
+pub fn os_release_field(os_release: &str, name: &str) -> Option<String> {
+    let value = |l: &str| Some(l.strip_prefix(name)?.strip_prefix('=')?.to_owned());
+    let value = os_release.lines().find_map(value)?;
+    Some(value.trim_matches(['"', '\'']).to_owned())
+}
+
 /// How the distribution that `os_release` names, an /etc/os-release, gives a kernel of
 /// [`MIN_LINUX`] or later, for one whose release doesn't have it by an ordinary update. Read from
 /// their package lists on 2026-12-23: Debian 13 has 6.12, and 7.3 in its backports; Ubuntu 24.04
 /// and 26.04 have 7.0 at the most, and 26.10 has 7.3. scripts/install-ctl.sh's `newer_kernel` says
 /// the same.
 pub fn newer_kernel(os_release: &str) -> Option<String> {
-    let field = |name: &str| {
-        let value = |l: &str| Some(l.strip_prefix(name)?.strip_prefix('=')?.to_owned());
-        let value = os_release.lines().find_map(value)?;
-        Some(value.trim_matches(['"', '\'']).to_owned())
-    };
+    let field = |name| os_release_field(os_release, name);
     let arch = if cfg!(target_arch = "aarch64") {
         "arm64"
     } else {
@@ -4080,9 +4083,9 @@ pub fn memory_note(
 /// host port where QEMU could not forward one of the VM's ([`forward_note`]), and, where QEMU
 /// could not lock the VM's disk and the start found a copy an earlier start's compaction left
 /// (`left_copy`, [`crate::compact::at_start`]), that compaction's qemu-img as what may hold it;
-/// where the library opened no GPU, that the VM can't run here and what may help; and the update
-/// that brings a QEMU that runs, where a library it loads is gone
-/// ([`library_gone`]), but for a suspended VM, which comes back on the QEMU it ran on.
+/// where the library opened no GPU, that the VM can't run here and what may help; and the way
+/// on where a library it loads isn't there ([`crate::install::library_note`]), but for a suspended
+/// VM, which comes back on the QEMU it ran on.
 fn exited_message(vm: &Vm, log: &str, how: Option<RamRefused>, left_copy: bool) -> String {
     let saved = crate::suspend::saved(vm);
     let mut said = format!("QEMU exited:\n{log}");
@@ -4132,11 +4135,10 @@ fn exited_message(vm: &Vm, log: &str, how: Option<RamRefused>, left_copy: bool) 
         said.push('\n');
         said.push_str(&no_gpu_opened(vm.name(), closed_render_node()));
     }
-    if library_gone(log) && !saved {
-        said.push_str(
-            "\nA library that reims-vgpu's QEMU loads is gone, as after an update of this system. \
-             Run reims-ctl update to get a QEMU that runs here",
-        );
+    let qemu = crate::install::qemu_binary_or_default(vm.config.profile);
+    if !saved && let Some(note) = crate::install::library_note(&qemu, log) {
+        said.push('\n');
+        said.push_str(&note);
     }
     said
 }
@@ -4158,17 +4160,6 @@ fn no_gpu_opened(name: &str, closed: Option<String>) -> String {
         "{name} can't run on this computer as it is: {why}. reims-ctl doctor says whether that \
          was enough"
     )
-}
-
-/// Whether `log`, the tail of QEMU's log, says that a library QEMU loads isn't there: the last
-/// words of Linux's dynamic loader and of macOS's.
-fn library_gone(log: &str) -> bool {
-    [
-        "error while loading shared libraries:",
-        "Library not loaded:",
-    ]
-    .iter()
-    .any(|s| log.contains(s))
 }
 
 /// Whether `log`, the tail of QEMU's log, says QEMU could not take its lock on `disk`: QEMU ends
@@ -5685,6 +5676,19 @@ mod tests {
             let said = exited_message(vm, log, None, false);
             assert!(said.contains("Run reims-ctl update"), "{said}");
         }
+        // A release archive's QEMU loads this system's libraries, so an update brings none.
+        let root = env.root.join("unpacked");
+        std::fs::create_dir_all(root.join("qemu/bin")).unwrap();
+        std::fs::write(root.join("THIRD-PARTY.txt"), "").unwrap();
+        let qemu = root.join("qemu/bin").join(vm.config.profile.qemu_binary());
+        std::fs::write(&qemu, "").unwrap();
+        env.set("REIMS_CTL_QEMU", &qemu);
+        let said = exited_message(vm, linux, None, false);
+        let note = "QEMU needs a library this system doesn't have, libfdt.so.1. To get it, install";
+        assert!(
+            said.contains(note) && !said.contains("reims-ctl update"),
+            "{said}"
+        );
         crate::suspend::suspended_on(&vm.dir, &[]);
         assert!(!exited_message(vm, linux, None, false).contains("reims-ctl update"));
     }

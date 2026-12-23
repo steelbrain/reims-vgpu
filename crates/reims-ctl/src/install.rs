@@ -562,22 +562,202 @@ fn alsa_playback(dir: &Path, may_open: fn(&Path) -> bool) -> bool {
     })
 }
 
-/// `qemu --version`'s first line.
-pub fn qemu_version(qemu: &Path) -> Option<String> {
-    let o = std::process::Command::new(qemu)
+/// What the program at `p` prints of its version; an error with what it says where it fails.
+pub fn says_version(p: &Path) -> Result<String> {
+    let name = p.file_name().unwrap_or_default().to_string_lossy();
+    let out = std::process::Command::new(p)
         .arg("--version")
+        .stdin(std::process::Stdio::null())
         .output()
-        .ok()?;
-    String::from_utf8_lossy(&o.stdout)
-        .lines()
-        .next()
-        .map(String::from)
+        .with_context(|| format!("run {name}"))?;
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr);
+        bail!("{name}: {}: {}", out.status, why.trim());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// `qemu --version`'s first line; an error with what it says where it fails, and the way on where
+/// a library it loads isn't there ([`library_note`]).
+pub fn qemu_version(qemu: &Path) -> Result<String> {
+    let said = says_version(qemu).map_err(|why| {
+        let why = format!("{why:#}");
+        match library_note(qemu, &why) {
+            Some(note) => anyhow::anyhow!("{why}. {note}"),
+            None => anyhow::anyhow!(why),
+        }
+    })?;
+    Ok(said.lines().next().unwrap_or_default().to_string())
+}
+
+/// The library that `said`, a program's last words, says isn't there: Linux's dynamic loader names
+/// it so, and macOS's.
+fn missing_library(said: &str) -> Option<&str> {
+    let after = |words: &str| Some(said.split_once(words)?.1.trim_start());
+    if let Some(rest) = after("error while loading shared libraries:") {
+        return rest.split([':', '\n']).next();
+    }
+    after("Library not loaded:")?.split_whitespace().next()
+}
+
+/// The way on where `said`, `qemu`'s last words, says that a library it loads isn't there: the
+/// packages to install where it is a release archive's, whose programs load the system's
+/// libraries, and the update that builds one for the libraries here where it was built here.
+pub fn library_note(qemu: &Path, said: &str) -> Option<String> {
+    let named = missing_library(said)?;
+    // `qemu/bin` and an update's `qemu-<version>/bin` lie in the archive's root.
+    let list = qemu.ancestors().nth(3).map(|r| r.join("THIRD-PARTY.txt"));
+    let Some(list) = list.and_then(|l| std::fs::read_to_string(l).ok()) else {
+        return Some(
+            "A library that reims-vgpu's QEMU loads is gone, as after an update of this system. \
+             Run reims-ctl update to get a QEMU that runs here"
+                .into(),
+        );
+    };
+    let mut libraries = libraries_not_found(qemu);
+    if !libraries.iter().any(|l| l == named) {
+        libraries.insert(0, named.to_string());
+    }
+    let os_release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+    Some(packages_note(&libraries, &list, &os_release))
+}
+
+/// Every library `program` loads that Linux's dynamic loader does not find, where the loader's own
+/// error names the first alone: what `ldd` asks it.
+fn libraries_not_found(program: &Path) -> Vec<String> {
+    if !cfg!(target_os = "linux") {
+        return Vec::new();
+    }
+    let out = std::process::Command::new(program)
+        .env("LD_TRACE_LOADED_OBJECTS", "1")
+        .stdin(std::process::Stdio::null())
+        .output();
+    let said = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    not_found(&said.unwrap_or_default())
+}
+
+/// The libraries a trace of the loader's (`ldd`) lists as not found.
+fn not_found(trace: &str) -> Vec<String> {
+    let name = |l: &str| Some(l.trim().strip_suffix("=> not found")?.trim().to_string());
+    trace.lines().filter_map(name).collect()
+}
+
+/// How to install `libraries`, which a release archive's QEMU loads and this system lacks: by
+/// `list`, the archive's THIRD-PARTY.txt, which names Debian's package of each, on the
+/// distribution `os_release` names, an /etc/os-release, and by Homebrew's path of each on macOS.
+fn packages_note(libraries: &[String], list: &str, os_release: &str) -> String {
+    let (what, it, the_package) = match libraries.len() {
+        1 => ("a library", "it", "the package that has it"),
+        _ => ("libraries", "them", "the packages that have them"),
+    };
+    let field = |name| crate::runtime::os_release_field(os_release, name).unwrap_or_default();
+    let ids = format!("{} {}", field("ID"), field("ID_LIKE"));
+    let of = |names: &[&str]| ids.split_whitespace().any(|i| names.contains(&i));
+    // A library's package in what `package` gives, each once; None where one has none.
+    let named = |package: &dyn Fn(&str) -> Option<String>| {
+        let mut all = Vec::new();
+        for p in libraries.iter().map(|l| package(l)) {
+            let p = p?;
+            if !all.contains(&p) {
+                all.push(p);
+            }
+        }
+        Some(all.join(" "))
+    };
+    let provided = || named(&|l| Some(format!("'{l}()(64bit)'"))).unwrap_or_default();
+    let debian = |l: &str| {
+        let line = |t: &str| Some(t.trim().strip_prefix(&format!("- {l} ["))?.to_string());
+        let package = list.lines().find_map(line)?;
+        Some(package.strip_suffix(']')?.to_string())
+    };
+    let formula = |l: &str| {
+        let (_, rest) = l.split_once("/opt/homebrew/opt/")?;
+        Some(rest.split('/').next()?.to_string())
+    };
+    let how = if of(&["fedora", "rhel"]) {
+        Some(format!(": sudo dnf install {}", provided()))
+    } else if of(&["suse", "opensuse"]) {
+        Some(format!(": sudo zypper install {}", provided()))
+    } else if of(&["debian", "ubuntu"]) {
+        named(&debian).map(|p| format!(": sudo apt install {p}"))
+    } else if of(&["arch"]) {
+        let all = libraries.join(" ");
+        Some(format!(
+            ", which pacman -F {all} names after sudo pacman -Fy"
+        ))
+    } else {
+        named(&formula).map(|p| format!(": brew install {p}"))
+    };
+    let how = how.unwrap_or_default();
+    format!(
+        "QEMU needs {what} this system doesn't have, {}. To get {it}, install {the_package}{how}",
+        libraries.join(", ")
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testenv::{bash, between, repo_file, script_function};
+
+    /// An archive's QEMU that lacks libraries names the packages that have them, as the system it is
+    /// on installs one: each distribution the archives run on, and macOS.
+    #[test]
+    fn a_missing_library_names_what_installs_it() {
+        let linux = ["libepoxy.so.0", "libgtk-3.so.0", "libgdk-3.so.0"].map(String::from);
+        let list = "  - libepoxy.so.0 [libepoxy0]\n  - libgdk-3.so.0 [libgtk-3-0t64]\n  \
+                    - libgtk-3.so.0 [libgtk-3-0t64]\n";
+        let install = |libraries: &[String], os_release: &str| {
+            let said = packages_note(libraries, list, os_release);
+            said.split_once("install the package")
+                .unwrap()
+                .1
+                .to_string()
+        };
+        for (os_release, how) in [
+            (
+                "NAME=\"Fedora Linux\"\nID=fedora\n",
+                ": sudo dnf install 'libepoxy.so.0()(64bit)'",
+            ),
+            (
+                "ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n",
+                ": sudo zypper install 'libepoxy.so.0()(64bit)'",
+            ),
+            (
+                "ID=cachyos\nID_LIKE=arch\n",
+                ", which pacman -F libepoxy.so.0 names after sudo pacman -Fy",
+            ),
+            (
+                "ID=ubuntu\nID_LIKE=debian\n",
+                ": sudo apt install libepoxy0",
+            ),
+            ("ID=other\n", ""),
+        ] {
+            assert_eq!(
+                install(&linux[..1], os_release),
+                format!(" that has it{how}")
+            );
+        }
+        assert_eq!(
+            packages_note(&linux, list, "ID=debian\n"),
+            "QEMU needs libraries this system doesn't have, libepoxy.so.0, libgtk-3.so.0, \
+             libgdk-3.so.0. To get them, install the packages that have them: sudo apt install \
+             libepoxy0 libgtk-3-0t64"
+        );
+        let mac = ["/opt/homebrew/opt/dtc/lib/libfdt.1.dylib".to_string()];
+        assert_eq!(install(&mac, ""), " that has it: brew install dtc");
+    }
+
+    /// The loader's trace gives every library that isn't there, where its error names one.
+    #[test]
+    fn a_loader_s_trace_lists_each_library_not_found() {
+        let trace = "\tlinux-vdso.so.1 (0x00007ffd)\n\tlibepoxy.so.0 => not found\n\tlibc.so.6 => \
+                     /usr/lib/libc.so.6 (0x00007f)\n\tlibfdt.so.1 => not found\n";
+        assert_eq!(not_found(trace), ["libepoxy.so.0", "libfdt.so.1"]);
+        let said = "qemu-img: error while loading shared libraries: libz.so.1: cannot open shared";
+        assert_eq!(missing_library(said), Some("libz.so.1"));
+        assert_eq!(missing_library("qemu-img: no such option"), None);
+    }
 
     /// A reims-ctl unpacked from a release archive finds the archive's QEMU, `qemu/bin` beside its
     /// `bin`.

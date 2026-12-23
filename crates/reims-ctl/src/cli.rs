@@ -3128,15 +3128,14 @@ fn doctor_on(
         let what = what.as_str();
         match install::qemu_binary(p) {
             Ok(q) => {
-                line(
-                    true,
-                    what,
-                    format!(
-                        "{} ({})",
-                        q.display(),
-                        install::qemu_version(&q).unwrap_or_default()
-                    ),
-                );
+                let version = match install::qemu_version(&q) {
+                    Ok(version) => version,
+                    Err(why) => {
+                        line(false, what, format!("{} can't start: {why:#}", q.display()));
+                        continue;
+                    }
+                };
+                line(true, what, format!("{} ({version})", q.display()));
                 let b = install::audio_backends(&q);
                 line(
                     true,
@@ -3910,6 +3909,37 @@ mod tests {
             cpu_line(ARMV9),
             "ok   cpu: pointer authentication and LSE atomics"
         );
+    }
+
+    /// A QEMU that can't start fails its line, which says what QEMU said and the way on.
+    #[test]
+    fn doctor_fails_a_qemu_that_cannot_start() {
+        let env = Env::new("doctor-qemu-dead");
+        let host = Host::current();
+        let profile = host.default_profile().unwrap();
+        let bin = env.root.join("qemu").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let script = "#!/bin/sh\necho \"$0: error while loading shared libraries: libfdt.so.1: \
+                      cannot open shared object file\" >&2\nexit 127\n";
+        let qemu = crate::testenv::program(&bin.join(profile.qemu_binary()), script);
+        env.set("REIMS_CTL_QEMU", &qemu);
+        let fails = || {
+            let mut lines = Vec::new();
+            let code =
+                doctor_on(host, &|| Some((7, 3)), &Vec::new, &mut |l| lines.push(l)).unwrap();
+            assert_ne!(code, 0);
+            let line = lines.iter().find(|l| l.contains(" qemu: ")).unwrap();
+            let start = format!("FAIL qemu: {} can't start: ", qemu.display());
+            assert!(line.starts_with(&start), "{line}");
+            assert!(
+                !lines.iter().any(|l| l.contains("audio backends")),
+                "{lines:?}"
+            );
+            line.clone()
+        };
+        assert!(fails().contains("Run reims-ctl update"));
+        std::fs::write(env.root.join("THIRD-PARTY.txt"), "").unwrap();
+        assert!(fails().contains("QEMU needs a library this system doesn't have, libfdt.so.1."));
     }
 
     /// `create --help`'s examples head the x86-64 guest's by the host's own system where it

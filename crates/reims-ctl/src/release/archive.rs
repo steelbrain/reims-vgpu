@@ -27,6 +27,7 @@
 //! place, never written over the old ones, whose pages the kernel holds to their signature.
 
 use super::{Age, Kind, Site};
+use crate::install::{qemu_version, says_version};
 use crate::paths::tilde;
 use crate::update::Outcome;
 use anyhow::{Context, Result, bail};
@@ -363,40 +364,29 @@ fn room(host: &Host, root: &Path, need: u64) -> Result<()> {
 }
 
 /// Runs reims-ctl and each QEMU of the release of `version` unpacked at `new`, each to print its
-/// version, and gives what the one that fails says.
+/// version, and gives what the one that fails says, and the packages to install where this system
+/// lacks a library that a QEMU loads.
 pub fn runs(new: &Path, version: &str) -> Result<()> {
     let exe = std::env::consts::EXE_SUFFIX;
     let said = says_version(&new.join("bin").join(format!("reims-ctl{exe}")))?;
     if !said.starts_with(&format!("reims-ctl {version} ")) {
         bail!("reims-ctl{exe} says it is {}", said.trim());
     }
-    qemus_run(&new.join("qemu"))
+    qemus(&new.join("qemu"))?.try_for_each(|q| qemu_version(&q).map(drop))
 }
 
 /// Runs each QEMU of the build in `qemu`, to print its version, and gives what the one that fails
 /// says, as where an update of the system took a library it loads.
 pub fn qemus_run(qemu: &Path) -> Result<()> {
-    for e in std::fs::read_dir(qemu.join("bin"))?.flatten() {
-        if e.file_name().to_string_lossy().starts_with("qemu-system-") {
-            says_version(&e.path())?;
-        }
-    }
-    Ok(())
+    qemus(qemu)?.try_for_each(|q| says_version(&q).map(drop))
 }
 
-/// What the program at `p` prints of its version; an error with what it says where it fails.
-fn says_version(p: &Path) -> Result<String> {
-    let name = p.file_name().unwrap_or_default().to_string_lossy();
-    let out = Command::new(p)
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .with_context(|| format!("run {name}"))?;
-    if !out.status.success() {
-        let why = String::from_utf8_lossy(&out.stderr);
-        bail!("{name}: {}: {}", out.status, why.trim());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+/// The QEMU of each guest architecture that the build in `qemu` holds.
+fn qemus(qemu: &Path) -> Result<impl Iterator<Item = PathBuf>> {
+    let is_one =
+        |e: &std::fs::DirEntry| e.file_name().to_string_lossy().starts_with("qemu-system-");
+    let all = std::fs::read_dir(qemu.join("bin"))?.flatten();
+    Ok(all.filter(is_one).map(|e| e.path()))
 }
 
 /// Puts the release of `version`, unpacked at `new`, into `root`: its QEMU beside the installed

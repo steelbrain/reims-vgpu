@@ -607,6 +607,15 @@ fn the_new_programs_are_run_first() {
     let e = runs(&root, NEW).unwrap_err().to_string();
     assert!(e.starts_with("qemu-system-aarch64: "), "{e}");
     assert!(e.ends_with("libslirp.so.0: not found"), "{e}");
+    let script = "#!/bin/sh\necho 'q: error while loading shared libraries: libslirp.so.0: gone' \
+                  >&2\nexit 127\n";
+    put("qemu/bin/qemu-system-aarch64", script);
+    std::fs::write(root.join("THIRD-PARTY.txt"), "").unwrap();
+    let e = runs(&root, NEW).unwrap_err().to_string();
+    assert!(
+        e.contains("a library this system doesn't have, libslirp.so.0."),
+        "{e}"
+    );
 }
 
 /// What an archive takes unpacked is read from it: a zip's from its list, a .tar.gz's from its end.

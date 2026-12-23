@@ -528,7 +528,7 @@ impl App {
             .map(|q| {
                 install::qemu_version(&q)
                     .map(|v| v.replace("QEMU emulator version ", "QEMU "))
-                    .unwrap_or_else(|| paths::tilde(&q))
+                    .unwrap_or_else(|_| paths::tilde(&q))
             });
         app.reload()?;
         if !app.rows.is_empty() {
