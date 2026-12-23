@@ -208,10 +208,14 @@ fn a_central_pairs_the_mouse_over_the_radio() {
     let find = c.ask(handle, ATT, &[0x08, 1, 0, 0xff, 0xff, 0x4d, 0x2a]);
     let [lo, hi] = (u16::from_le_bytes([find[0][2], find[0][3]]) + 1).to_le_bytes();
     assert_eq!(on(ATT, &c.rounds(1001)), Vec::<Vec<u8>>::new());
-    assert_eq!(c.ask(handle, ATT, &[0x12, lo, hi, 1, 0]), [[0x13]]);
-    let moved = on(ATT, &c.rounds(1000));
-    assert_eq!(moved.len(), 40);
-    assert_eq!(c.mouse.moves, 40);
+    // The answer comes first; a movement due in the same round comes after it.
+    let asked = c.ask(handle, ATT, &[0x12, lo, hi, 1, 0]);
+    assert_eq!(asked[0], [0x13]);
+    assert!(asked[1..].iter().all(|p| p[0] == 0x1b), "{asked:02x?}");
+    let before = u32::try_from(asked.len()).unwrap() - 1;
+    assert_eq!(c.mouse.moves, before);
+    assert_eq!(on(ATT, &c.rounds(1000)).len(), 40);
+    assert_eq!(c.mouse.moves, before + 40);
     assert!(c.rig.r.violations.is_empty(), "{:?}", c.rig.r.violations);
     let [lo, hi] = handle.to_le_bytes();
     c.command(0x0406, &[lo, hi, 0x13]);

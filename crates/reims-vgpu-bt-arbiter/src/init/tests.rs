@@ -152,7 +152,7 @@ fn each_stack_is_told_only_what_it_may_send() {
     for op in [0x2007, 0x203e, 0x2047, 0x202e, 0x0c12] {
         assert!(!bits::has(&guest, op), "{op:#06x}");
     }
-    // On R with one set, the host's, the guest is told of no advertising.
+    // On R with one set, the host's, the guest is told of no advertising, but still connects.
     let mut one = ready(Caps {
         sets: 1,
         ..Caps::default()
@@ -161,7 +161,7 @@ fn each_stack_is_told_only_what_it_may_send() {
     for op in [0x2006, 0x2036, 0x2039] {
         assert!(!bits::has(&guest, op), "{op:#06x}");
     }
-    assert!(bits::has(&guest, 0x2043));
+    assert!(bits::has(&guest, 0x200d));
 }
 
 /// What R claims and then fails at the init is taken out of both stacks' claims, each probed
