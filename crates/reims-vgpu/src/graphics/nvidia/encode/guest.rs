@@ -27,7 +27,6 @@
 //!   sequence keeping its settings to its end, as the VA-API arm's. Past the first frame a
 //!   constant QP, a `Quality`'s, stays as it is.
 
-use std::collections::VecDeque;
 use std::sync::Arc;
 
 use reims_vgpu_video::codec::encode::gop::KeyFrames;
@@ -75,7 +74,6 @@ fn params_of(config: &EncoderConfig) -> EncodeParams {
         rate_control: s.rate_control,
         buffer_milliseconds: s.buffer_milliseconds,
         gop_length: None,
-        b_frames: 0,
         coding_order: false,
         level: s.level.map(u32::from),
         cabac: (s.profile.codec() == EncodeCodec::H264).then(|| s.h264_entropy() == Entropy::Cabac),
@@ -92,30 +90,17 @@ fn params_of(config: &EncoderConfig) -> EncodeParams {
     }
 }
 
-/// An encoder's samples of the access units NVENC writes (module doc), and the frames it took
-/// whose samples are not out yet.
+/// An encoder's samples of the access units NVENC writes (module doc).
 struct Samples {
     record: Record,
-    /// The frames NVENC took, oldest first: with no B-frames, its access units come out in the
-    /// order they went in.
-    pending: VecDeque<SourceFrame>,
     /// Whether the next frame is made an IDR picture: a frame NVENC did not take, or whose
     /// sample failed, left the guest's stream without a picture it may predict from.
     restart: bool,
 }
 
 impl Samples {
-    /// The samples of NVENC's `bitstreams`, in decode order, each with its own result.
-    fn of(&mut self, bitstreams: Vec<Bitstream>) -> Vec<Coded<VideoError>> {
-        (bitstreams.into_iter())
-            .filter_map(|bitstream| self.sample(bitstream))
-            .collect()
-    }
-
-    /// The sample of the oldest pending frame in `bitstream`, or why there is none; `None` where
-    /// no frame is pending, which NVENC never answers.
-    fn sample(&mut self, bitstream: Bitstream) -> Option<Coded<VideoError>> {
-        let frame = self.pending.pop_front()?;
+    /// The sample of `frame`, which NVENC took, in `bitstream`, or why there is none.
+    fn sample(&mut self, frame: &SourceFrame, bitstream: Bitstream) -> Coded<VideoError> {
         let failed = |error| {
             Err(FailedSample {
                 id: frame.id,
@@ -126,7 +111,7 @@ impl Samples {
             Ok(packet) => packet,
             Err(error) => {
                 self.restart = true;
-                return Some(failed(video_error(error)));
+                return failed(video_error(error));
             }
         };
         let idr = packet.picture_type == PictureType::Idr;
@@ -134,11 +119,11 @@ impl Samples {
             Ok(data) => data,
             Err(why) => {
                 self.restart = true;
-                return Some(failed(VideoError::Malfunction(why.0)));
+                return failed(VideoError::Malfunction(why.0));
             }
         };
         let intra = matches!(packet.picture_type, PictureType::Idr | PictureType::Intra);
-        Some(Ok(EncodedSample {
+        Ok(EncodedSample {
             id: frame.id,
             data,
             pts: frame.pts,
@@ -154,7 +139,7 @@ impl Samples {
             depends_on_others: !intra,
             is_depended_on: packet.picture_type.is_reference(),
             configuration: self.record.take_due(),
-        }))
+        })
     }
 }
 
@@ -191,7 +176,6 @@ impl<P: Platform> NvGuestEncoder<P> {
             config: config.clone(),
             samples: Samples {
                 record,
-                pending: VecDeque::new(),
                 restart: false,
             },
             key_frames: KeyFrames::new(
@@ -214,7 +198,7 @@ impl<P: Platform> NvGuestEncoder<P> {
         Ok((encoder, record))
     }
 
-    /// NVENC's packets of `frame` from `source`, as frame `index`: copied by the GPU where the
+    /// What came of the frame in `source`, as frame `index`: copied by the GPU where the
     /// source has a buffer and the copy is not declined, else read by the CPU (module doc).
     /// `Err` is a frame NVENC did not take.
     fn submit(
@@ -222,7 +206,7 @@ impl<P: Platform> NvGuestEncoder<P> {
         source: &GuestSource<'_, P>,
         index: u64,
         force_idr: bool,
-    ) -> Result<Vec<Bitstream>, VideoError> {
+    ) -> Result<Bitstream, VideoError> {
         self.encoder.renew().map_err(video_error)?;
         let settings = &self.config.settings;
         let planes = source_planes(source, settings)?;
@@ -237,8 +221,8 @@ impl<P: Platform> NvGuestEncoder<P> {
                     (index, force_idr, false),
                 )
                 .map_err(|error| VideoError::Malfunction(error.to_string()))?;
-            if let Some(bitstreams) = filled {
-                return Ok(bitstreams);
+            if let Some(bitstream) = filled {
+                return Ok(bitstream);
             }
         }
         let view = (source.memory.host_view())
@@ -250,9 +234,9 @@ impl<P: Platform> NvGuestEncoder<P> {
             index,
             force_idr,
         };
-        let bitstreams = self.encoder.encode(&raw).map_err(video_error)?;
+        let bitstream = self.encoder.encode(&raw).map_err(video_error)?;
         drop(view);
-        Ok(bitstreams)
+        Ok(bitstream)
     }
 }
 
@@ -265,8 +249,8 @@ impl<P: Platform> GuestEncoder<P> for NvGuestEncoder<P> {
         let index = self.next_index;
         let force = frame.force_key_frame || self.samples.restart;
         let force_idr = self.key_frames.place(frame.pts, force) == 0;
-        let bitstreams = match self.submit(source, index, force_idr) {
-            Ok(bitstreams) => bitstreams,
+        let bitstream = match self.submit(source, index, force_idr) {
+            Ok(bitstream) => bitstream,
             Err(error) => {
                 self.samples.restart = true;
                 return Err(error);
@@ -277,13 +261,12 @@ impl<P: Platform> GuestEncoder<P> for NvGuestEncoder<P> {
         if force_idr {
             self.samples.restart = false;
         }
-        self.samples.pending.push_back(*frame);
-        Ok(self.samples.of(bitstreams))
+        Ok(vec![self.samples.sample(frame, bitstream)])
     }
 
+    /// None: each frame's sample came out as it was encoded.
     fn flush(&mut self) -> Result<Vec<Coded<VideoError>>, VideoError> {
-        let bitstreams = self.encoder.flush().map_err(video_error)?;
-        Ok(self.samples.of(bitstreams))
+        Ok(Vec::new())
     }
 
     /// The bitrate and the frame rate go to the encoder from the next frame, and the key-frame

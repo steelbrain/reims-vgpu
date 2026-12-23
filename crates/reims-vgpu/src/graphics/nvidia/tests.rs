@@ -65,7 +65,6 @@ fn params(profile: Profile, width: u32, height: u32) -> EncodeParams {
         },
         buffer_milliseconds: 1000,
         gop_length: Some(30),
-        b_frames: 0,
         coding_order: false,
         level: None,
         cabac: None,
@@ -260,88 +259,83 @@ fn lands_in_an_imported_device_cache<P: Platform>(
         decoder
             .parameter_sets(encoder.sequence_parameters())
             .expect("the parameter sets");
-        let mut pictures = 0;
         for n in 0..6 {
             let (luma, chroma) = frame(1920, 1080, n);
-            let packets = (encoder.encode(&RawFrame {
+            let packet = (encoder.encode(&RawFrame {
                 luma: (&luma, 1920),
                 chroma: (&chroma, 1920),
                 index: n,
                 force_idr: n == 0,
             }))
-            .expect("a frame NVENC takes");
-            for packet in packets {
-                let packet = packet.expect("a packet");
-                let mut picture = (decoder.decode(&packet.data))
-                    .expect("a decode")
-                    .expect("a picture");
-                assert_eq!(picture.crop(), (0, 0, 1920, 1080), "{codec:?} picture {n}");
-                picture.take_rows(height);
-                copy::<P>(&queue, &fill, &cache, len);
-                let plane = |offset, rows| DevicePlane {
-                    buffer: &imported,
-                    offset,
-                    bytes_per_row: pitch,
-                    row_bytes: 1920,
-                    rows,
-                };
-                // SAFETY: the planes lie apart in the cache, which no GPU work of the
-                // runtime's reaches until the call returns.
-                let written = unsafe {
-                    picture.write_into_device(
-                        (width, height),
-                        plane(luma_at, height),
-                        plane(chroma_at, height / 2),
-                        Box::new(()),
-                    )
-                };
-                written.expect("the decode").expect("the GPU's copy");
-                cache.external_write_done().expect("the acquire");
-                copy::<P>(&queue, &cache, &read_back, len);
-                let read = picture.read_back((width, height)).expect("a read back");
-                // H.264's coded picture is 1088 rows, its macroblocks' 16; HEVC's may be the
-                // crop's 1080, its coding blocks' 8.
-                let read_rows: Vec<u32> = read.planes().iter().map(|plane| plane.rows).collect();
-                if codec == AnnexBCodec::H264 {
-                    assert_eq!(
-                        read_rows,
-                        [1088, 544],
-                        "{codec:?} picture {n}: the coded rows"
-                    );
-                } else {
-                    assert!(
-                        read_rows == [1088, 544] || read_rows == [1080, 540],
-                        "{codec:?} picture {n}: {read_rows:?}"
-                    );
-                }
-                // SAFETY: the Shared buffer's `len` bytes, which the copy above finished
-                // writing.
-                let bytes = unsafe {
-                    std::slice::from_raw_parts(read_back.contents().as_ptr::<u8>(), length)
-                };
-                assert!(
-                    bytes[..luma_at].iter().all(|&b| b == UNTOUCHED),
-                    "{codec:?} picture {n}: the bytes before the planes"
+            .expect("a frame NVENC takes")
+            .expect("a packet");
+            let mut picture = (decoder.decode(&packet.data))
+                .expect("a decode")
+                .expect("a picture");
+            assert_eq!(picture.crop(), (0, 0, 1920, 1080), "{codec:?} picture {n}");
+            picture.take_rows(height);
+            copy::<P>(&queue, &fill, &cache, len);
+            let plane = |offset, rows| DevicePlane {
+                buffer: &imported,
+                offset,
+                bytes_per_row: pitch,
+                row_bytes: 1920,
+                rows,
+            };
+            // SAFETY: the planes lie apart in the cache, which no GPU work of the
+            // runtime's reaches until the call returns.
+            let written = unsafe {
+                picture.write_into_device(
+                    (width, height),
+                    plane(luma_at, height),
+                    plane(chroma_at, height / 2),
+                    Box::new(()),
+                )
+            };
+            written.expect("the decode").expect("the GPU's copy");
+            cache.external_write_done().expect("the acquire");
+            copy::<P>(&queue, &cache, &read_back, len);
+            let read = picture.read_back((width, height)).expect("a read back");
+            // H.264's coded picture is 1088 rows, its macroblocks' 16; HEVC's may be the
+            // crop's 1080, its coding blocks' 8.
+            let read_rows: Vec<u32> = read.planes().iter().map(|plane| plane.rows).collect();
+            if codec == AnnexBCodec::H264 {
+                assert_eq!(
+                    read_rows,
+                    [1088, 544],
+                    "{codec:?} picture {n}: the coded rows"
                 );
-                for (read, at) in read.planes().iter().zip([luma_at, chroma_at]) {
-                    assert_eq!(read.bytes_per_row, 1920);
-                    for row in 0..usize::try_from(read.rows).expect("rows") {
-                        let landed = &bytes[at + row * pitch..][..pitch];
-                        assert_eq!(
-                            &landed[..1920],
-                            &read.bytes[row * 1920..][..1920],
-                            "{codec:?} picture {n}, row {row} of the plane at {at}"
-                        );
-                        assert!(
-                            landed[1920..].iter().all(|&b| b == UNTOUCHED),
-                            "{codec:?} picture {n}: bytes past row {row} of the plane at {at}"
-                        );
-                    }
+            } else {
+                assert!(
+                    read_rows == [1088, 544] || read_rows == [1080, 540],
+                    "{codec:?} picture {n}: {read_rows:?}"
+                );
+            }
+            // SAFETY: the Shared buffer's `len` bytes, which the copy above finished
+            // writing.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(read_back.contents().as_ptr::<u8>(), length)
+            };
+            assert!(
+                bytes[..luma_at].iter().all(|&b| b == UNTOUCHED),
+                "{codec:?} picture {n}: the bytes before the planes"
+            );
+            for (read, at) in read.planes().iter().zip([luma_at, chroma_at]) {
+                assert_eq!(read.bytes_per_row, 1920);
+                for row in 0..usize::try_from(read.rows).expect("rows") {
+                    let landed = &bytes[at + row * pitch..][..pitch];
+                    assert_eq!(
+                        &landed[..1920],
+                        &read.bytes[row * 1920..][..1920],
+                        "{codec:?} picture {n}, row {row} of the plane at {at}"
+                    );
+                    assert!(
+                        landed[1920..].iter().all(|&b| b == UNTOUCHED),
+                        "{codec:?} picture {n}: bytes past row {row} of the plane at {at}"
+                    );
                 }
-                pictures += 1;
             }
         }
-        assert_eq!(pictures, 6, "{codec:?}");
     }
     drop(imported);
     drop(life);
@@ -413,17 +407,15 @@ fn an_encode_first_processs_waits_run_on_the_arms_runtime() {
             let mut encoder =
                 NvencEncoder::new(Arc::clone(&video.gpu), &params).expect("an NVENC session");
             let (luma, chroma) = frame(1920, 1080, 0);
-            let packets = (encoder.encode(&RawFrame {
+            let packet = (encoder.encode(&RawFrame {
                 luma: (&luma, 1920),
                 chroma: (&chroma, 1920),
                 index: 0,
                 force_idr: true,
             }))
-            .expect("a frame NVENC takes");
-            assert!(!packets.is_empty(), "no access unit for the IDR picture");
-            for packet in packets {
-                packet.expect("a packet");
-            }
+            .expect("a frame NVENC takes")
+            .expect("a packet");
+            assert!(!packet.data.is_empty(), "an IDR picture of no bytes");
             let started = naming.started.lock().clone();
             assert!(
                 started.contains(&"reims-vgpu-video.nvenc-locks"),
@@ -543,84 +535,79 @@ fn a_videotoolbox_picture_lands_in_the_lent_surfaces_pages_as_it_reads_back() {
                     buffer: None,
                     buffer_on_ask: None,
                 };
-                let mut pictures = 0;
                 for n in 0..7 {
                     let (y, uv) = frame(columns, rows, n);
-                    let packets = (encoder.encode(&RawFrame {
+                    let packet = (encoder.encode(&RawFrame {
                         luma: (&y, columns),
                         chroma: (&uv, columns),
                         index: n,
                         force_idr: n == 0,
                     }))
-                    .expect("a frame NVENC takes");
-                    for packet in packets {
-                        let packet = packet.expect("a packet");
-                        let sets: &[u8] = if pictures == 0 {
-                            encoder.sequence_parameters()
-                        } else {
-                            &[]
+                    .expect("a frame NVENC takes")
+                    .expect("a packet");
+                    let sets: &[u8] = if n == 0 {
+                        encoder.sequence_parameters()
+                    } else {
+                        &[]
+                    };
+                    if n == 6 {
+                        let output = GuestOutput {
+                            layout: wide.clone(),
+                            memory: &memory,
+                            buffer: None,
+                            buffer_on_ask: None,
                         };
-                        if n == 6 {
-                            let output = GuestOutput {
-                                layout: wide.clone(),
-                                memory: &memory,
-                                buffer: None,
-                                buffer_on_ask: None,
-                            };
-                            let refused = guest.decode(sets, &packet.data, &output);
-                            let said = match &refused {
-                                Err(VideoError::Unsupported(why)) => why.as_str(),
-                                _ => "",
-                            };
-                            assert!(
-                                said.contains("1-byte samples for a 'x420' surface"),
-                                "{at}: an 8-bit picture in an x420 surface: {refused:?}"
-                            );
-                            continue;
-                        }
-                        memory.pages.fill(UNTOUCHED);
-                        let landed = guest.decode(sets, &packet.data, &output);
+                        let refused = guest.decode(sets, &packet.data, &output);
+                        let said = match &refused {
+                            Err(VideoError::Unsupported(why)) => why.as_str(),
+                            _ => "",
+                        };
                         assert!(
-                            matches!(landed, Ok(HARDWARE)),
-                            "{at}: picture {n}: {landed:?}"
+                            said.contains("1-byte samples for a 'x420' surface"),
+                            "{at}: an 8-bit picture in an x420 surface: {refused:?}"
                         );
-                        let picture = (reference.decode(&packet.data))
-                            .expect("a decode")
-                            .expect("a picture");
-                        let read = picture.read_back((width, height)).expect("a read back");
-                        let bytes = memory.pages.bytes();
-                        assert!(
-                            bytes[..luma_at].iter().all(|&b| b == UNTOUCHED),
-                            "{at}: picture {n}: the bytes before the planes"
-                        );
-                        for (read, plane) in read.planes().iter().zip([luma, chroma]) {
-                            assert_eq!(read.bytes_per_row, columns, "{at}");
-                            for row in 0..usize::try_from(read.rows).expect("rows") {
-                                let first = plane.offset + row * pitch;
-                                assert_eq!(
-                                    &bytes[first..][..columns],
-                                    &read.bytes[row * columns..][..columns],
-                                    "{at}: picture {n}, row {row} of the plane at {}",
-                                    plane.offset
-                                );
-                                assert!(
-                                    bytes[first + columns..first + pitch]
-                                        .iter()
-                                        .all(|&b| b == UNTOUCHED),
-                                    "{at}: picture {n}: bytes past row {row} of the plane at {}",
-                                    plane.offset
-                                );
-                            }
-                        }
-                        let chroma_end = chroma.offset + pitch * rows / 2;
-                        assert!(
-                            bytes[chroma_end..].iter().all(|&b| b == UNTOUCHED),
-                            "{at}: picture {n}: the bytes past the chroma"
-                        );
-                        pictures += 1;
+                        continue;
                     }
+                    memory.pages.fill(UNTOUCHED);
+                    let landed = guest.decode(sets, &packet.data, &output);
+                    assert!(
+                        matches!(landed, Ok(HARDWARE)),
+                        "{at}: picture {n}: {landed:?}"
+                    );
+                    let picture = (reference.decode(&packet.data))
+                        .expect("a decode")
+                        .expect("a picture");
+                    let read = picture.read_back((width, height)).expect("a read back");
+                    let bytes = memory.pages.bytes();
+                    assert!(
+                        bytes[..luma_at].iter().all(|&b| b == UNTOUCHED),
+                        "{at}: picture {n}: the bytes before the planes"
+                    );
+                    for (read, plane) in read.planes().iter().zip([luma, chroma]) {
+                        assert_eq!(read.bytes_per_row, columns, "{at}");
+                        for row in 0..usize::try_from(read.rows).expect("rows") {
+                            let first = plane.offset + row * pitch;
+                            assert_eq!(
+                                &bytes[first..][..columns],
+                                &read.bytes[row * columns..][..columns],
+                                "{at}: picture {n}, row {row} of the plane at {}",
+                                plane.offset
+                            );
+                            assert!(
+                                bytes[first + columns..first + pitch]
+                                    .iter()
+                                    .all(|&b| b == UNTOUCHED),
+                                "{at}: picture {n}: bytes past row {row} of the plane at {}",
+                                plane.offset
+                            );
+                        }
+                    }
+                    let chroma_end = chroma.offset + pitch * rows / 2;
+                    assert!(
+                        bytes[chroma_end..].iter().all(|&b| b == UNTOUCHED),
+                        "{at}: picture {n}: the bytes past the chroma"
+                    );
                 }
-                assert_eq!(pictures, 6, "{at}");
             }
         }
     });
@@ -790,49 +777,44 @@ fn a_tile_right_of_the_first_column_in_the_bottom_row_lands_in_the_lent_surfaces
                 buffer: None,
                 buffer_on_ask: None,
             };
-            let mut pictures = 0;
             for n in 0..6 {
                 let (y, uv) = frame(columns, rows, n);
-                let packets = (encoder.encode(&RawFrame {
+                let packet = (encoder.encode(&RawFrame {
                     luma: (&y, columns),
                     chroma: (&uv, columns),
                     index: n,
                     force_idr: n == 0,
                 }))
-                .expect("a frame NVENC takes");
-                for packet in packets {
-                    let packet = packet.expect("a packet");
-                    let sets: &[u8] = if pictures == 0 {
-                        encoder.sequence_parameters()
-                    } else {
-                        &[]
-                    };
-                    memory.pages.fill(UNTOUCHED);
-                    let region = [0, 0, width, height];
-                    let landed = guest.decode_region(sets, &packet.data, &output, region);
-                    assert!(
-                        matches!(landed, Ok(HARDWARE)),
-                        "{at}: picture {n}: {landed:?}"
-                    );
-                    let picture = (reference.decode(&packet.data))
-                        .expect("a decode")
-                        .expect("a picture");
-                    let read = picture.read_back((width, height)).expect("a read back");
-                    let mut expected = vec![UNTOUCHED; length];
-                    for (read, plane) in read.planes().iter().zip(&tile.planes) {
-                        assert_eq!(read.bytes_per_row, columns, "{at}");
-                        for row in 0..usize::try_from(read.rows).expect("rows") {
-                            expected[plane.offset + row * pitch..][..columns]
-                                .copy_from_slice(&read.bytes[row * columns..][..columns]);
-                        }
+                .expect("a frame NVENC takes")
+                .expect("a packet");
+                let sets: &[u8] = if n == 0 {
+                    encoder.sequence_parameters()
+                } else {
+                    &[]
+                };
+                memory.pages.fill(UNTOUCHED);
+                let region = [0, 0, width, height];
+                let landed = guest.decode_region(sets, &packet.data, &output, region);
+                assert!(
+                    matches!(landed, Ok(HARDWARE)),
+                    "{at}: picture {n}: {landed:?}"
+                );
+                let picture = (reference.decode(&packet.data))
+                    .expect("a decode")
+                    .expect("a picture");
+                let read = picture.read_back((width, height)).expect("a read back");
+                let mut expected = vec![UNTOUCHED; length];
+                for (read, plane) in read.planes().iter().zip(&tile.planes) {
+                    assert_eq!(read.bytes_per_row, columns, "{at}");
+                    for row in 0..usize::try_from(read.rows).expect("rows") {
+                        expected[plane.offset + row * pitch..][..columns]
+                            .copy_from_slice(&read.bytes[row * columns..][..columns]);
                     }
-                    let bytes = memory.pages.bytes();
-                    let first = bytes.iter().zip(&expected).position(|(a, b)| a != b);
-                    assert_eq!(first, None, "{at}: picture {n}: the first byte off");
-                    pictures += 1;
                 }
+                let bytes = memory.pages.bytes();
+                let first = bytes.iter().zip(&expected).position(|(a, b)| a != b);
+                assert_eq!(first, None, "{at}: picture {n}: the first byte off");
             }
-            assert_eq!(pictures, 6, "{at}");
         }
     });
 }

@@ -41,9 +41,8 @@
 //! stalled (`Session`): its thread makes no more NVENC calls. When the
 //! session drops, it hands the thread its handles, buffers, inputs' memory
 //! and configuration ([`Finishing`]). Once the lock returns, the thread
-//! unlocks the buffer, ends the stream and locks each other buffer still
-//! submitted, as an encoder drains its session before it is destroyed
-//! (`encoder`'s `Drop`), then destroys the session, lets go of the inputs'
+//! unlocks the buffer, locks each other buffer still submitted, so that
+//! nothing is in flight, then destroys the session, lets go of the inputs'
 //! memory and ends. A lock that never returns keeps the thread, the session
 //! and all it holds until the process ends; `crate::nvidia::wait`'s list
 //! keeps a record of it for as long.

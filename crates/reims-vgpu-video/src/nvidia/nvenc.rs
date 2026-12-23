@@ -234,30 +234,27 @@ enum BufferKind {
     },
 }
 
-/// What [`Session::encode_picture`] submits.
+/// What [`Session::encode_picture`] submits: a frame from an input buffer,
+/// uploaded at `pitch`, or from registered device memory, at its own pitch
+/// (`pitch` unread), mapped until the picture's output is locked, into a
+/// bitstream buffer.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Submission {
-    /// A frame from an input buffer, uploaded at `pitch`, or from
-    /// registered device memory, at its own pitch (`pitch` unread), mapped
-    /// until the picture's output is locked, into a bitstream buffer:
-    /// `index` numbers it (`frameIdx`), `timestamp` comes back with its
-    /// packet, and `idr` makes it an IDR picture with its parameter sets
-    /// before it. `unadvanced` codes it without advancing the encoder's
-    /// state, which state buffer 0 then holds as it would be after it
-    /// ([`Session::restore_state`]). `planned` is its plan in a session
-    /// without picture type decision.
-    Frame {
-        input: Buffer,
-        output: Buffer,
-        pitch: u32,
-        index: u32,
-        timestamp: u64,
-        idr: bool,
-        unadvanced: bool,
-        planned: Option<PicturePlan>,
-    },
-    /// The end of the stream: every frame NVENC holds comes out.
-    End,
+pub(crate) struct Submission {
+    pub(crate) input: Buffer,
+    pub(crate) output: Buffer,
+    pub(crate) pitch: u32,
+    /// Its number (`frameIdx`).
+    pub(crate) index: u32,
+    /// What comes back with its packet.
+    pub(crate) timestamp: u64,
+    /// Whether it is an IDR picture, with its parameter sets before it.
+    pub(crate) idr: bool,
+    /// Whether it is coded without advancing the encoder's state, which
+    /// state buffer 0 then holds as it would be after it
+    /// ([`Session::restore_state`]).
+    pub(crate) unadvanced: bool,
+    /// Its plan in a session without picture type decision.
+    pub(crate) planned: Option<PicturePlan>,
 }
 
 /// A picture as a session without picture type decision (`enablePTD` 0)
@@ -767,23 +764,14 @@ impl Session {
         }
     }
 
-    /// Ends the stream, where frames are submitted, and locks each buffer
-    /// still submitted, in order, unlocking it at once, so that nothing is
-    /// in flight as the session is destroyed (`encoder`'s `Drop`): for a
-    /// stalled session's lock thread, where each lock waits with no bound.
+    /// Locks each buffer still submitted, in order, unlocking it at once, so
+    /// that nothing is in flight as the session is destroyed: for a stalled
+    /// session's lock thread, where each lock waits with no bound.
     fn drain(&self) {
         let submitted = self.submitted.take().0;
         let Some(call) = self.nvenc.api.nvEncLockBitstream else {
             return;
         };
-        let frames = submitted.iter().any(|&output| {
-            self.buffers
-                .iter()
-                .any(|kept| kept.handle == output && kept.kind == BufferKind::Bitstream)
-        });
-        if frames && let Err(e) = self.encode_picture(Submission::End) {
-            log::warn!(kind:% = e; "{e}");
-        }
         for output in submitted {
             match locks::lock_now(call, self.encoder, &self.gpu, output) {
                 Ok(Lock { status, .. }) if status == ffi::NV_ENC_SUCCESS => {
@@ -800,82 +788,58 @@ impl Session {
         }
     }
 
-    /// Submits `submission` (`nvEncEncodePicture`), its frame at its input
-    /// buffer's size and format, as a progressive frame. "Need more input",
-    /// while NVENC holds frames back for B pictures, is an answer rather
-    /// than an error.
-    pub(crate) fn encode_picture(&self, submission: Submission) -> Result<NVENCSTATUS, Error> {
+    /// Submits `submission` (`nvEncEncodePicture`), at its input buffer's
+    /// size and format, as a progressive frame. "Need more input", NVENC's
+    /// answer where it holds the frame back, is an error as any other: no
+    /// session here asks for what holds one (`encoder`).
+    pub(crate) fn encode_picture(&self, submission: Submission) -> Result<(), Error> {
         let encode = entry!(self.nvenc, nvEncEncodePicture)?;
         self.check_not_stalled()?;
         let _current = self.gpu.push()?;
-        // The mapping of a registered input, and the output it is undone
-        // with.
-        let mut mapped = None;
+        let output = self.output(submission.output, &[BufferKind::Bitstream])?;
+        self.submitted.borrow().check_free(output)?;
+        let input = self.picture_input(submission.input)?;
         let mut picture = ffi::NV_ENC_PIC_PARAMS::zeroed();
         picture.version = ffi::NV_ENC_PIC_PARAMS_VER;
-        match submission {
-            Submission::Frame {
-                input,
-                output,
-                pitch,
-                index,
-                timestamp,
-                idr,
-                unadvanced,
-                planned,
-            } => {
-                let output = self.output(output, &[BufferKind::Bitstream])?;
-                self.submitted.borrow().check_free(output)?;
-                let input = self.picture_input(input)?;
-                mapped = input.mapped.map(|mapped| (output, mapped));
-                picture.inputWidth = input.width;
-                picture.inputHeight = input.height;
-                picture.inputPitch = input.pitch.unwrap_or(pitch);
-                picture.inputBuffer = input.handle;
-                picture.outputBitstream = output;
-                picture.bufferFmt = input.format;
-                picture.pictureStruct = ffi::NV_ENC_PIC_STRUCT_FRAME;
-                picture.inputTimeStamp = timestamp;
-                // The header: monotonically increasing from 0 where
-                // lookahead levels or the ultra high quality tuning are
-                // used.
-                picture.frameIdx = index;
-                if idr {
-                    picture.encodePicFlags =
-                        ffi::NV_ENC_PIC_FLAG_FORCEIDR | ffi::NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
-                }
-                if unadvanced {
-                    picture.encodePicFlags |= ffi::NV_ENC_PIC_FLAG_DISABLE_ENC_STATE_ADVANCE;
-                    picture.stateBufferIdx = 0;
-                }
-                if let Some(plan) = planned {
-                    picture.pictureType = plan.picture_type;
-                    (picture.codecPicParams).set_order(plan.hevc, plan.display_poc, plan.reference);
-                }
-            }
-            Submission::End => picture.encodePicFlags = ffi::NV_ENC_PIC_FLAG_EOS,
+        picture.inputWidth = input.width;
+        picture.inputHeight = input.height;
+        picture.inputPitch = input.pitch.unwrap_or(submission.pitch);
+        picture.inputBuffer = input.handle;
+        picture.outputBitstream = output;
+        picture.bufferFmt = input.format;
+        picture.pictureStruct = ffi::NV_ENC_PIC_STRUCT_FRAME;
+        picture.inputTimeStamp = submission.timestamp;
+        // The header: monotonically increasing from 0 where lookahead
+        // levels or the ultra high quality tuning are used.
+        picture.frameIdx = submission.index;
+        if submission.idr {
+            picture.encodePicFlags =
+                ffi::NV_ENC_PIC_FLAG_FORCEIDR | ffi::NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
+        }
+        if submission.unadvanced {
+            picture.encodePicFlags |= ffi::NV_ENC_PIC_FLAG_DISABLE_ENC_STATE_ADVANCE;
+            picture.stateBufferIdx = 0;
+        }
+        if let Some(plan) = submission.planned {
+            picture.pictureType = plan.picture_type;
+            (picture.codecPicParams).set_order(plan.hevc, plan.display_poc, plan.reference);
         }
         // SAFETY: a live session; the parameters are live and versioned,
         // and name two of this session's own buffers, not locked, or a
-        // mapping of a registered input of its and one of its buffers, or
-        // none for the end.
+        // mapping of a registered input of its and one of its buffers.
         let status = unsafe { encode(self.encoder, &raw mut picture) };
-        if status != ffi::NV_ENC_ERR_NEED_MORE_INPUT
-            && let Err(e) = self.check("nvEncEncodePicture", status)
-        {
+        if let Err(e) = self.check("nvEncEncodePicture", status) {
             // Not taken: NVENC reads nothing of the input.
-            if let Some((_, mapped)) = mapped {
+            if let Some(mapped) = input.mapped {
                 self.unmap(mapped);
             }
             return Err(e);
         }
-        if !picture.outputBitstream.is_null() {
-            self.submitted.borrow_mut().submit(picture.outputBitstream);
+        self.submitted.borrow_mut().submit(output);
+        if let Some(mapped) = input.mapped {
+            self.mapped.borrow_mut().push((output, mapped));
         }
-        if let Some(mapped) = mapped {
-            self.mapped.borrow_mut().push(mapped);
-        }
-        Ok(status)
+        Ok(())
     }
 
     /// The parameter sets (`nvEncGetSequenceParams`), Annex B, at most
@@ -1102,11 +1066,7 @@ impl Session {
     /// `crate::nvidia::wait`'s list until the thread has destroyed it. With no lock
     /// thread, which a stalled session always has, it is leaked whole.
     fn finish_on(&mut self, locks: Option<Locks>, output: *mut c_void, locking: Locking) {
-        let submitted = self.submitted.take();
-        let what = format!(
-            "an NVENC session, its lock of a picture and {} submitted after it",
-            submitted.0.len().saturating_sub(1)
-        );
+        let what = "an NVENC session and its lock of a picture".to_owned();
         let session = Session {
             nvenc: self.nvenc,
             encoder: self.encoder,
@@ -1114,7 +1074,7 @@ impl Session {
             config: self.config.take(),
             buffers: std::mem::take(&mut self.buffers),
             imports: std::mem::take(&mut self.imports),
-            submitted: RefCell::new(submitted),
+            submitted: RefCell::new(self.submitted.take()),
             mapped: RefCell::new(self.mapped.take()),
             locks: OnceCell::from(None),
             stuck: RefCell::new(None),

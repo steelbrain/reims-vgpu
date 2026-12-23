@@ -414,10 +414,10 @@ DPB names it follows NVIDIA's parser, measured on 2026-10-24:
 
 `NvencEncoder` (`src/nvidia/nvenc/encoder.rs`) is an NVENC session in NVENC's
 synchronous mode, the only one on Linux: raw 4:2:0 frames in, NV12 or P010,
-H.264 or HEVC access units out, in decode order.
+H.264 or HEVC access units out, each frame's before the next frame goes in.
 
-- **Pictures in and out.** Each frame is copied into an NVENC input buffer
-  (`encode`), or read where another API's GPU wrote it, in memory CUDA
+- **Pictures in and out.** Each frame is copied into the session's one NVENC
+  input buffer (`encode`), or read where another API's GPU wrote it, in memory CUDA
   imported (`encode_device`, a `DeviceFrame`): registered with the session
   at its pitch on its first frame (`nvEncRegisterResource`, a CUDA device
   pointer), mapped for each frame (`nvEncMapInputResource`) and unmapped
@@ -425,23 +425,21 @@ H.264 or HEVC access units out, in decode order.
   session holds the import, and the import the exporter's buffer
   (`ImportedBuffer::holding`), until it is destroyed: a late session's once
   NVENC is done with it, however long ago its encoder went.
-  Each is encoded with `frameIdx` counting from 0 in submission order;
-  `NV_ENC_ERR_NEED_MORE_INPUT` means nothing yet, and after a success the
-  pending output buffers are locked in submission order, each its picture
-  in coding order. A flush sends a picture with the end-of-stream flag
-  alone, and the encoder flushes before it is destroyed, since destroying
-  it with frames in flight crashed in the driver (in libnvcuvid, under
-  `nvEncDestroyEncoder`, with lookahead on).
+  Each is encoded with `frameIdx` counting from 0 in submission order, and
+  its one bitstream buffer is locked, and read, before the next. Nothing
+  here has NVENC hold a frame back (no B pictures of its own, no lookahead),
+  so `NV_ENC_ERR_NEED_MORE_INPUT`, its answer then, is an error, and a
+  session ends with no frame in flight, without an end-of-stream picture.
 - **Configuration.** The preset asked (P1 to P7) and its tuning, then:
-  lookahead off (below); `frameIntervalP` the B-frames plus 1, B-frames
-  never references; NVENC decides each picture's type (`enablePTD`) by its
+  lookahead off (below); `frameIntervalP` 1; NVENC decides each picture's type (`enablePTD`) by its
   GOP length, and an IDR picture is forced where the caller asks for one.
   Frames in coding order (`EncodeParams::coding_order`, each at its place,
   its `frameIdx`) turn NVENC's decision off: the session plans each picture
   as the VA crate's encoder does (`CodingOrder`, [vaapi.md](vaapi.md),
   "Shape"), and sets its type, its order count (`displayPOCSyntax`, twice
   the place for H.264) and whether it is a reference (`refPicFlag`), with
-  `frameIntervalP` 2 where the profile has B slices. H.264 Baseline is
+  `frameIntervalP` 2 where the profile has B slices, whose pictures are
+  never references. H.264 Baseline is
   coded at POC type 2, whose order counts follow the coding order
   ([bugs.md](bugs.md), B103).
   NVENC writes its own parameter sets, before each IDR picture, and slice

@@ -9,7 +9,6 @@
 //!   PROFILE        h264-baseline h264-main h264-high hevc-main hevc-main10
 //!   --gpu SEL      a CUDA ordinal, a PCI bus ID, or a DRM node (renderD128)
 //!   --fps N/D      frames a second (30/1)
-//!   --bframes N    B pictures between references (0)
 //!   --gop N        frames from one IDR picture to the next (none: only the
 //!                  first, and those --idr asks for)
 //!   --rc MODE      cqp:I,P,B | cbr:BPS | vbr:AVG,PEAK[,QUALITY] (cqp:24,26,28)
@@ -31,7 +30,7 @@ mod linux {
 
     use reims_vgpu_video::codec::encode::{FrameRate, Profile, RateControl};
     use reims_vgpu_video::nvidia::{
-        Bitstream, EncodeParams, Gpu, GpuSelector, NvencEncoder, RawFrame, Tuning,
+        EncodeParams, Gpu, GpuSelector, NvencEncoder, Packet, RawFrame, Tuning,
     };
 
     type Failure = Box<dyn std::error::Error>;
@@ -117,7 +116,6 @@ mod linux {
                 },
                 buffer_milliseconds: 1000,
                 gop_length: None,
-                b_frames: 0,
                 coding_order: false,
                 level: None,
                 cabac: None,
@@ -142,7 +140,6 @@ mod linux {
                     let (n, d) = text.split_once('/').ok_or("--fps wants N/D")?;
                     options.params.frame_rate = FrameRate::new(n.parse()?, d.parse()?);
                 }
-                "--bframes" => options.params.b_frames = next("--bframes")?.parse()?,
                 "--gop" => options.params.gop_length = Some(next("--gop")?.parse()?),
                 "--rc" => options.params.rate_control = parse_rate_control(&next("--rc")?)?,
                 "--idr" => {
@@ -173,25 +170,16 @@ mod linux {
         Ok(options)
     }
 
-    /// Writes each packet; the first bitstream that does not read fails the
-    /// run.
-    fn write_packets(
-        out: &mut impl Write,
-        bitstreams: Vec<Bitstream>,
-        written: &mut u64,
-    ) -> Result<(), Failure> {
-        for packet in bitstreams {
-            let packet = packet?;
-            out.write_all(&packet.data)?;
-            println!(
-                "packet frame={} type={:?} bytes={} qp={}",
-                packet.index,
-                packet.picture_type,
-                packet.data.len(),
-                packet.average_qp
-            );
-            *written += 1;
-        }
+    /// Writes `packet`, and prints its line.
+    fn write_packet(out: &mut impl Write, packet: &Packet) -> Result<(), Failure> {
+        out.write_all(&packet.data)?;
+        println!(
+            "packet frame={} type={:?} bytes={} qp={}",
+            packet.index,
+            packet.picture_type,
+            packet.data.len(),
+            packet.average_qp
+        );
         Ok(())
     }
 
@@ -224,7 +212,7 @@ mod linux {
         let mut input = File::open(&options.input)?;
         let mut out = BufWriter::new(File::create(&options.output)?);
         let mut frame = vec![0u8; luma_bytes + chroma_bytes];
-        let (mut index, mut written) = (0u64, 0u64);
+        let mut index = 0u64;
         while options.frames.is_none_or(|limit| index < limit) {
             match input.read_exact(&mut frame) {
                 Ok(()) => {}
@@ -244,17 +232,11 @@ mod linux {
                 index,
                 force_idr: index == 0 || options.idr.contains(&index),
             };
-            let packets = encoder.encode(&raw)?;
-            write_packets(&mut out, packets, &mut written)?;
+            write_packet(&mut out, &encoder.encode(&raw)??)?;
             index += 1;
         }
-        let packets = encoder.flush()?;
-        write_packets(&mut out, packets, &mut written)?;
         out.flush()?;
-        eprintln!("{index} frames in, {written} packets out");
-        if written != index {
-            return Err(format!("{index} frames gave {written} packets").into());
-        }
+        eprintln!("{index} frames encoded");
         Ok(())
     }
 }

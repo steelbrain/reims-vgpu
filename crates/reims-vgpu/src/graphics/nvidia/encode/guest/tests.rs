@@ -24,7 +24,6 @@ fn support(profile: Profile, max_width: u32, max_height: u32) -> EncodeProfileSu
         min_height: 49,
         max_width,
         max_height,
-        max_b_frames: 4,
         constant_bit_rate: true,
         variable_bit_rate: true,
         max_references: 7,
@@ -103,7 +102,6 @@ fn the_nvenc_settings_of_a_guests() {
             },
             buffer_milliseconds: 500,
             gop_length: None,
-            b_frames: 0,
             coding_order: false,
             level: Some(42),
             cabac: Some(true),
@@ -174,8 +172,8 @@ fn packet(index: u64, picture_type: PictureType, units: &[&[u8]]) -> Bitstream {
     })
 }
 
-/// Each packet NVENC writes is the oldest pending frame's sample, at its times, its decode time
-/// its presentation time: an IDR picture's a sync sample that depends on nothing, with the
+/// Each packet NVENC writes is its frame's sample, at its times, its decode time its presentation
+/// time: an IDR picture's a sync sample that depends on nothing, with the
 /// record on the first sample and where its parameter sets changed, a P picture's not; its
 /// parameter sets are taken out. A bitstream that does not read, or holds no slice, fails its
 /// frame alone and makes the next frame an IDR picture.
@@ -184,23 +182,24 @@ fn a_packet_is_its_frames_sample_without_its_parameter_sets() {
     let first = sps(31);
     let mut samples = Samples {
         record: Record::of_annex_b(EncodeCodec::H264, &annex_b(&[&first, PPS])).expect("a record"),
-        pending: VecDeque::new(),
         restart: false,
     };
     let record = samples.record.current();
-    for id in 0..5 {
-        samples.pending.push_back(SourceFrame {
-            id,
-            pts: 1000 + i64::try_from(id).expect("an id") * 3000,
-            duration: 3000,
-            force_key_frame: false,
-        });
-    }
-    let coded = samples.of(vec![
+    let frame = |id: u64| SourceFrame {
+        id,
+        pts: 1000 + i64::try_from(id).expect("an id") * 3000,
+        duration: 3000,
+        force_key_frame: false,
+    };
+    let coded = [
         packet(0, PictureType::Idr, &[&first, PPS, IDR]),
         packet(1, PictureType::Predicted, &[P]),
         Err(Error::Unsupported("a lock".to_owned())),
-    ]);
+    ];
+    let coded: Vec<_> = (0..)
+        .zip(coded)
+        .map(|(id, bitstream)| samples.sample(&frame(id), bitstream))
+        .collect();
     let [Ok(idr), Ok(p), Err(failed)] = &coded[..] else {
         panic!("{coded:?}");
     };
@@ -231,23 +230,15 @@ fn a_packet_is_its_frames_sample_without_its_parameter_sets() {
     assert!(samples.restart);
     samples.restart = false;
     let new = sps(40);
-    let coded = samples.of(vec![
-        packet(3, PictureType::Predicted, &[PPS]),
-        packet(4, PictureType::Idr, &[&new, PPS, IDR]),
-    ]);
-    let [Err(no_slice), Ok(changed)] = &coded[..] else {
-        panic!("{coded:?}");
-    };
+    let no_slice = samples.sample(&frame(3), packet(3, PictureType::Predicted, &[PPS]));
+    let no_slice = no_slice.expect_err("no slice");
     assert_eq!(no_slice.id, 3);
     assert!(matches!(no_slice.error, Some(VideoError::Malfunction(_))));
     assert!(samples.restart);
+    let changed = packet(4, PictureType::Idr, &[&new, PPS, IDR]);
+    let changed = samples.sample(&frame(4), changed).expect("a sample");
     assert_eq!(changed.id, 4);
     assert!(changed.configuration.as_deref().is_some_and(|r| r[3] == 40));
-    assert!(
-        samples
-            .of(vec![packet(5, PictureType::Predicted, &[P])])
-            .is_empty()
-    );
 }
 
 /// The stream the hardware test encodes: 640x360.

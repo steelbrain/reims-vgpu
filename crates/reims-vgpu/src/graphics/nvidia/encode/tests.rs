@@ -52,7 +52,6 @@ fn support(profile: Profile, min: u32, max: u32, cbr: bool) -> EncodeProfileSupp
         min_height: min,
         max_width: max,
         max_height: max,
-        max_b_frames: 4,
         constant_bit_rate: cbr,
         variable_bit_rate: true,
         max_references: 7,
@@ -123,15 +122,15 @@ fn a_frame_after_one_the_guest_did_not_get_starts_afresh() {
     let mut key_next = false;
     let mut out = [0; 16];
 
-    assert!(finish_packets(&mut key_next, vec![unread()], &mut out).is_err());
+    assert!(finish_frame(&mut key_next, unread(), &mut out).is_err());
     assert!(key_next, "after an access unit that could not be read");
 
-    let got = finish_packets(&mut key_next, vec![packet()], &mut out).expect("a frame that fits");
+    let got = finish_frame(&mut key_next, packet(), &mut out).expect("a frame that fits");
     assert!(!got.overflow);
     assert_eq!(out, [7; 16]);
     assert!(!key_next, "after one the guest got");
 
-    let big = finish_packets(&mut key_next, vec![packet()], &mut out[..8]).expect("its size");
+    let big = finish_frame(&mut key_next, packet(), &mut out[..8]).expect("its size");
     assert!(big.overflow);
     assert!(key_next, "after one that did not fit");
 }
@@ -202,8 +201,8 @@ fn an_entry_s_rate_controls_are_cqp_and_what_nvenc_lists() {
 
 /// The NVIDIA crate's settings of the wire's: the profile of each bit, 30 frames a second where
 /// it says none, a VBR's peak 1.05 times its average where it sets none, a second's buffer
-/// where it gives no window, the level, entropy, keyframe interval and colour as given, preset
-/// P1 for quality up to 50 and P1 to P7 over 50 to 100, and no B-frames.
+/// where it gives no window, the level, entropy, keyframe interval and colour as given, and preset
+/// P1 for quality up to 50 and P1 to P7 over 50 to 100.
 #[test]
 fn the_nvenc_settings_of_the_wire_s() {
     let base = settings(RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_HIGH, 1920, 1080);
@@ -220,10 +219,7 @@ fn the_nvenc_settings_of_the_wire_s() {
         }
     );
     assert_eq!(made.buffer_milliseconds, 1000);
-    assert_eq!(
-        (made.gop_length, made.b_frames, made.level),
-        (None, 0, None)
-    );
+    assert_eq!((made.gop_length, made.level), (None, None));
     assert_eq!(
         (made.cabac, made.colour, made.full_range),
         (None, None, false)
@@ -236,7 +232,6 @@ fn the_nvenc_settings_of_the_wire_s() {
     };
     let made_reordered = params_of(RGFX_VIDEO_CODEC_H264, &reordered).unwrap();
     assert!(made_reordered.coding_order);
-    assert_eq!(made_reordered.b_frames, 0);
     let made = params_of(
         RGFX_VIDEO_CODEC_H264,
         &RgfxVideoEncodeSettings {

@@ -68,7 +68,6 @@ fn access_units_decode_in_place_and_land_by_the_gpu_as_they_read_back() {
         let params = EncodeParams {
             width,
             height,
-            b_frames: 0,
             coding_order: false,
             ..params(profile)
         };
@@ -81,59 +80,54 @@ fn access_units_decode_in_place_and_land_by_the_gpu_as_they_read_back() {
             life: MemoryLife::new(),
             pages: Pages::new(len),
         };
-        let mut pictures = 0;
         for n in 0..8 {
             let (luma, chroma, row) = noise(&params, n);
-            let packets = encoder
+            let packet = encoder
                 .encode(&RawFrame {
                     luma: (&luma, row),
                     chroma: (&chroma, row),
                     index: n,
                     force_idr: n == 0,
                 })
-                .expect("a frame NVENC takes");
-            for packet in packets {
-                let packet = packet.expect("a packet");
-                let picture = (decoder.decode(&packet.data))
-                    .expect("a decode")
-                    .expect("a picture");
-                memory.pages.fill(UNTOUCHED);
-                let plane = |offset, rows| MemoryPlane {
-                    memory: &memory,
-                    offset,
-                    bytes_per_row: pitch,
-                    row_bytes: 1920,
-                    rows,
-                };
-                // SAFETY: the planes lie apart in the test's memory, which
-                // nothing else writes until the call returns.
-                let written = unsafe {
-                    picture.write_into(
-                        (width, height),
-                        plane(0, height),
-                        plane(chroma_at, height / 2),
-                        Box::new(()),
-                    )
-                };
-                written.expect("the decode").expect("the GPU's write");
-                let read = picture.read_back((width, height)).expect("a read back");
-                let bytes = memory.pages.bytes();
-                for (read, at) in read.planes().iter().zip([0, chroma_at]) {
-                    assert_eq!(read.bytes_per_row, 1920);
-                    for row in 0..usize::try_from(read.rows).expect("rows") {
-                        let written = &bytes[at + row * pitch..][..pitch];
-                        assert_eq!(
-                            &written[..1920],
-                            &read.bytes[row * 1920..][..1920],
-                            "{codec:?} picture {n}, row {row} of the plane at {at}"
-                        );
-                        assert!(written[1920..].iter().all(|&b| b == UNTOUCHED));
-                    }
+                .expect("a frame NVENC takes")
+                .expect("a packet");
+            let picture = (decoder.decode(&packet.data))
+                .expect("a decode")
+                .expect("a picture");
+            memory.pages.fill(UNTOUCHED);
+            let plane = |offset, rows| MemoryPlane {
+                memory: &memory,
+                offset,
+                bytes_per_row: pitch,
+                row_bytes: 1920,
+                rows,
+            };
+            // SAFETY: the planes lie apart in the test's memory, which
+            // nothing else writes until the call returns.
+            let written = unsafe {
+                picture.write_into(
+                    (width, height),
+                    plane(0, height),
+                    plane(chroma_at, height / 2),
+                    Box::new(()),
+                )
+            };
+            written.expect("the decode").expect("the GPU's write");
+            let read = picture.read_back((width, height)).expect("a read back");
+            let bytes = memory.pages.bytes();
+            for (read, at) in read.planes().iter().zip([0, chroma_at]) {
+                assert_eq!(read.bytes_per_row, 1920);
+                for row in 0..usize::try_from(read.rows).expect("rows") {
+                    let written = &bytes[at + row * pitch..][..pitch];
+                    assert_eq!(
+                        &written[..1920],
+                        &read.bytes[row * 1920..][..1920],
+                        "{codec:?} picture {n}, row {row} of the plane at {at}"
+                    );
+                    assert!(written[1920..].iter().all(|&b| b == UNTOUCHED));
                 }
-                pictures += 1;
             }
         }
-        assert_eq!(pictures, 8);
         assert_eq!(
             decoder.bitstreams(),
             Bitstreams {
@@ -162,7 +156,6 @@ fn a_plane_past_its_registration_is_never_copied() {
     let params = EncodeParams {
         width,
         height,
-        b_frames: 0,
         coding_order: false,
         ..params(Profile::H264High)
     };
@@ -183,47 +176,42 @@ fn a_plane_past_its_registration_is_never_copied() {
     let kept = crate::nvidia::zero_copy::registered(&gpu, &first);
     assert_eq!(kept.expect("a registration").pinned(), chroma_at);
     let (luma, chroma, row) = noise(&params, 0);
-    let packets = encoder
+    let packet = encoder
         .encode(&RawFrame {
             luma: (&luma, row),
             chroma: (&chroma, row),
             index: 0,
             force_idr: true,
         })
-        .expect("a frame NVENC takes");
-    let mut pictures = 0;
-    for packet in packets {
-        let packet = packet.expect("a packet");
-        let picture = (decoder.decode(&packet.data))
-            .expect("a decode")
-            .expect("a picture");
-        pages.fill(UNTOUCHED);
-        let plane = |offset, rows| MemoryPlane {
-            memory: &grown,
-            offset,
-            bytes_per_row: pitch,
-            row_bytes: 1920,
-            rows,
-        };
-        // SAFETY: the planes lie apart in the test's memory, which nothing
-        // else writes until the call returns.
-        let written = unsafe {
-            picture.write_into(
-                (width, height),
-                plane(0, height),
-                plane(chroma_at, height / 2),
-                Box::new(()),
-            )
-        };
-        let unwritten = written.expect("the decode").expect_err("a refusal");
-        assert!(unwritten.past_registration, "{unwritten}");
-        assert!(
-            pages.bytes().iter().all(|&b| b == UNTOUCHED),
-            "every byte as it was"
-        );
-        pictures += 1;
-    }
-    assert_eq!(pictures, 1);
+        .expect("a frame NVENC takes")
+        .expect("a packet");
+    let picture = (decoder.decode(&packet.data))
+        .expect("a decode")
+        .expect("a picture");
+    pages.fill(UNTOUCHED);
+    let plane = |offset, rows| MemoryPlane {
+        memory: &grown,
+        offset,
+        bytes_per_row: pitch,
+        row_bytes: 1920,
+        rows,
+    };
+    // SAFETY: the planes lie apart in the test's memory, which nothing
+    // else writes until the call returns.
+    let written = unsafe {
+        picture.write_into(
+            (width, height),
+            plane(0, height),
+            plane(chroma_at, height / 2),
+            Box::new(()),
+        )
+    };
+    let unwritten = written.expect("the decode").expect_err("a refusal");
+    assert!(unwritten.past_registration, "{unwritten}");
+    assert!(
+        pages.bytes().iter().all(|&b| b == UNTOUCHED),
+        "every byte as it was"
+    );
 }
 
 /// An H.264 and an HEVC stream of NVENC's started at a P picture, as a session started or a seek
@@ -242,7 +230,6 @@ fn a_stream_started_at_a_p_picture_answers_picture_errors_until_its_idr_picture(
         let params = EncodeParams {
             width: 1920,
             height: 1080,
-            b_frames: 0,
             coding_order: false,
             ..params(profile)
         };
@@ -250,17 +237,16 @@ fn a_stream_started_at_a_p_picture_answers_picture_errors_until_its_idr_picture(
         let mut units = Vec::new();
         for n in 0..8 {
             let (luma, chroma, row) = noise(&params, n);
-            let packets = encoder
+            let packet = encoder
                 .encode(&RawFrame {
                     luma: (&luma, row),
                     chroma: (&chroma, row),
                     index: n,
                     force_idr: n == 0 || n == 5,
                 })
-                .expect("a frame NVENC takes");
-            for packet in packets {
-                units.push(packet.expect("a packet").data);
-            }
+                .expect("a frame NVENC takes")
+                .expect("a packet");
+            units.push(packet.data);
         }
         assert_eq!(units.len(), 8, "{codec:?}");
         let mut decoder = AnnexBDecoder::new(&gpu, codec, &runtime);
@@ -306,7 +292,6 @@ fn a_failed_picture_is_copied_and_decoded_on_from_or_refused() {
         let params = EncodeParams {
             width: 1920,
             height: 1080,
-            b_frames: 0,
             coding_order: false,
             ..params(profile)
         };
@@ -314,17 +299,16 @@ fn a_failed_picture_is_copied_and_decoded_on_from_or_refused() {
         let mut units = Vec::new();
         for n in 0..8 {
             let (luma, chroma, row) = noise(&params, n);
-            let packets = encoder
+            let packet = encoder
                 .encode(&RawFrame {
                     luma: (&luma, row),
                     chroma: (&chroma, row),
                     index: n,
                     force_idr: n == 0,
                 })
-                .expect("a frame NVENC takes");
-            for packet in packets {
-                units.push(packet.expect("a packet").data);
-            }
+                .expect("a frame NVENC takes")
+                .expect("a packet");
+            units.push(packet.data);
         }
         assert_eq!(units.len(), 8, "{codec:?}");
         // The fourth picture, a P picture, its slice cut to half.
@@ -393,7 +377,6 @@ fn the_pictures_after_one_that_does_not_decode_come_out() {
     let params = EncodeParams {
         width: 1920,
         height: 1080,
-        b_frames: 0,
         coding_order: false,
         ..params(Profile::H264High)
     };
@@ -401,17 +384,16 @@ fn the_pictures_after_one_that_does_not_decode_come_out() {
     let mut units = Vec::new();
     for n in 0..8 {
         let (luma, chroma, row) = noise(&params, n);
-        let packets = encoder
+        let packet = encoder
             .encode(&RawFrame {
                 luma: (&luma, row),
                 chroma: (&chroma, row),
                 index: n,
                 force_idr: n == 0,
             })
-            .expect("a frame NVENC takes");
-        for packet in packets {
-            units.push(packet.expect("a packet").data);
-        }
+            .expect("a frame NVENC takes")
+            .expect("a packet");
+        units.push(packet.data);
     }
     assert_eq!(units.len(), 8);
     // The fourth picture, a P picture: its first NAL unit's header, past its start code.
@@ -449,19 +431,16 @@ fn encoded(gpu: &Arc<Gpu>, params: &EncodeParams, frames: u64) -> (Vec<u8>, Vec<
     let mut units = Vec::new();
     for n in 0..frames {
         let (luma, chroma, row) = noise(params, n);
-        let packets = encoder
+        let packet = encoder
             .encode(&RawFrame {
                 luma: (&luma, row),
                 chroma: (&chroma, row),
                 index: n,
                 force_idr: n == 0,
             })
-            .expect("a frame NVENC takes");
-        units.extend(
-            packets
-                .into_iter()
-                .map(|packet| packet.expect("a packet").data),
-        );
+            .expect("a frame NVENC takes")
+            .expect("a packet");
+        units.push(packet.data);
     }
     (encoder.sequence_parameters().to_vec(), units)
 }
@@ -513,7 +492,6 @@ fn a_smaller_stream_on_a_kept_larger_decoder_decodes_as_on_its_own() {
         let sized = |width, height| EncodeParams {
             width,
             height,
-            b_frames: 0,
             coding_order: false,
             ..params(profile)
         };
@@ -701,7 +679,6 @@ fn a_kept_decoder_short_of_surfaces_is_given_more_and_decodes_as_one_made() {
         let params = EncodeParams {
             width: 400,
             height: 258,
-            b_frames: 0,
             coding_order: false,
             ..params(profile)
         };
@@ -761,7 +738,6 @@ fn a_decode_reaches_nvdec_while_the_picture_before_it_is_copied() {
     let params = EncodeParams {
         width: 1920,
         height: 1080,
-        b_frames: 0,
         coding_order: false,
         ..params(Profile::H264High)
     };
@@ -834,7 +810,6 @@ fn a_decoder_maps_one_picture_at_a_time() {
     let params = EncodeParams {
         width: 1920,
         height: 1080,
-        b_frames: 0,
         coding_order: false,
         ..params(Profile::H264High)
     };

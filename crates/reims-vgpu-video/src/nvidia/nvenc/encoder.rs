@@ -8,15 +8,20 @@
 //! it, in memory CUDA imported ([`NvencEncoder::encode_device`]), and reads
 //! each access unit back. A key frame is
 //! forced where the caller asks for one; NVENC places the rest by its GOP
-//! length. B pictures are never references here, so a reference is encoded
-//! at most one frame ahead of its display order.
+//! length.
+//!
+//! **NVENC holds no frame back**: a frame goes in and its access unit comes
+//! out of the same call, before the next frame goes in, so a session has one
+//! input buffer and one bitstream buffer. It asks for nothing that holds one:
+//! no B pictures NVENC would place itself, and no lookahead ([`configure`]).
 //!
 //! A session in coding order ([`EncodeParams::coding_order`]) takes frames
 //! in the order an encoder above it codes them, each at its place in
 //! display order, and plans each picture itself, as the codec crate's
 //! encoder does (`gop`'s `CodingOrder`): NVENC's picture type decision is
 //! off, and each picture goes with its type, whether it is a reference and
-//! its order count in display order.
+//! its order count in display order. B pictures, one at a time, are never
+//! references here.
 //!
 //! An interactive session ([`NvencEncoder::new_interactive`]) is H.264 in
 //! display order with no B pictures, whose pictures this module plans too,
@@ -51,7 +56,6 @@
 //! its place ([`NvencEncoder::encode_in_place`]), from NVENC's state before
 //! it: the same place in the stream, at the rate control's settings then.
 
-use std::collections::VecDeque;
 use std::sync::Arc;
 
 use super::ffi::{self, GUID, Zeroed};
@@ -104,7 +108,7 @@ fn buffer_format(profile: Profile) -> ffi::NV_ENC_BUFFER_FORMAT {
 pub enum Tuning {
     /// For files and streams that may be buffered.
     HighQuality,
-    /// For live streams: no B pictures by default.
+    /// For live streams.
     LowLatency,
 }
 
@@ -126,13 +130,10 @@ pub struct EncodeParams {
     /// The frames from one IDR picture to the next; none for NVENC never
     /// placing one of its own.
     pub gop_length: Option<u32>,
-    /// The B pictures between references; 0 for none.
-    pub b_frames: u32,
     /// Whether frames come in the order they are coded, each at its place
-    /// in display order, its index (module doc): with no B pictures of
-    /// NVENC's own (`b_frames` 0), a frame sent after a later one is a B
-    /// picture where the profile and NVENC have them, else a P picture
-    /// nothing predicts from.
+    /// in display order, its index (module doc): a frame sent after a later
+    /// one is a B picture where the profile and NVENC have them, else a P
+    /// picture nothing predicts from.
     pub coding_order: bool,
     /// The level as the bitstream numbers it, or none for NVENC's choice.
     pub level: Option<u32>,
@@ -189,11 +190,11 @@ impl PictureType {
     }
 }
 
-/// One pending bitstream's own result: its packet, or why it does not
-/// read. A bitstream that does not read names no frame.
+/// What came of a frame NVENC took: its packet, or why its bitstream does
+/// not read.
 pub type Bitstream = Result<Packet, Error>;
 
-/// One encoded access unit, in decode order.
+/// One encoded access unit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Packet {
     /// The access unit as NVENC writes it: Annex B, with parameter sets
@@ -239,12 +240,6 @@ pub struct DeviceFrame<'a> {
     pub force_idr: bool,
 }
 
-/// An input buffer and a bitstream buffer of the session.
-struct Slot {
-    input: Buffer,
-    output: Buffer,
-}
-
 /// Device memory registered with the session as input
 /// ([`NvencEncoder::encode_device`]), at a pitch. The session holds it as
 /// long as NVENC has it ([`Session::register_input`]), past this encoder
@@ -262,20 +257,14 @@ const MOST_DEVICE_INPUTS: usize = 8;
 /// An NVENC encoder.
 pub struct NvencEncoder {
     params: EncodeParams,
-    slots: Vec<Slot>,
-    /// The slot the next frame goes in.
-    next: usize,
-    /// Slots submitted whose bitstreams are not read yet, oldest first.
-    pending: VecDeque<usize>,
-    /// The frames NVENC may hold before it writes one: the B pictures.
-    held: u32,
+    /// What a frame's bytes are copied into, and what its access unit is
+    /// read from, before the next frame (module doc).
+    input: Buffer,
+    output: Buffer,
     /// The frames submitted, which number them for NVENC (`frameIdx`).
     submitted: u32,
     /// The parameter sets, Annex B, as `nvEncGetSequenceParams` gives them.
     sequence_parameters: Vec<u8>,
-    /// The registered input each slot's pending frame reads, if it is
-    /// device memory.
-    slot_inputs: Vec<Option<Buffer>>,
     /// The lock's `pictureType` of each access unit read, kept in tests to
     /// print what the driver answers.
     #[cfg(test)]
@@ -290,7 +279,7 @@ pub struct NvencEncoder {
     restart: bool,
     /// The planner of a session in coding order (module doc).
     coding: Option<CodingOrder>,
-    /// Guest-selected references, with no B pictures or lookahead.
+    /// Guest-selected references.
     interactive: Option<Interactive>,
     session: Session,
     /// The device memory registered as input.
@@ -341,10 +330,6 @@ fn plan_of(planned: crate::codec::encode::gop::Planned<()>, hevc: bool) -> Pictu
     }
 }
 
-/// Ours: input and bitstream buffers beyond what NVENC holds, so that a
-/// frame never waits for a buffer to come back.
-const EXTRA_SLOTS: usize = 3;
-
 #[derive(Default)]
 struct Interactive {
     order: u32,
@@ -386,7 +371,7 @@ impl NvencEncoder {
     /// H.264 in display order with explicit reference decisions. An enhancement
     /// picture uses the last reference and does not enter the reference chain.
     pub fn new_interactive(gpu: Arc<Gpu>, params: &EncodeParams) -> Result<Self, Error> {
-        if params.profile.codec() == Codec::Hevc || params.b_frames != 0 || params.coding_order {
+        if params.profile.codec() == Codec::Hevc || params.coding_order {
             return Err(Error::Unsupported(
                 "interactive H.264 requires display order".into(),
             ));
@@ -402,14 +387,8 @@ impl NvencEncoder {
     }
 
     /// [`Self::new`] of a session that codes frames in place (module doc),
-    /// with a state buffer: one without B pictures. `Err` where NVENC
-    /// refuses the state buffer.
+    /// with a state buffer. `Err` where NVENC refuses the state buffer.
     pub fn new_in_place(gpu: Arc<Gpu>, params: &EncodeParams) -> Result<Self, Error> {
-        if params.b_frames > 0 {
-            return Err(Error::Unsupported(
-                "frames coded in place in a stream with B pictures".to_owned(),
-            ));
-        }
         Self::open(gpu, params, true, false)
     }
 
@@ -434,13 +413,7 @@ impl NvencEncoder {
         let bidirectional = params.coding_order
             && has_b_pictures(params.profile)
             && session.capability(codec, ffi::caps::NUM_MAX_BFRAMES)? >= 1;
-        configure(
-            &mut config,
-            &EncodeParams {
-                b_frames: params.b_frames.max(u32::from(bidirectional)),
-                ..params.clone()
-            },
-        );
+        configure(&mut config, params, bidirectional);
         let mut init = ffi::NV_ENC_INITIALIZE_PARAMS::zeroed();
         init.version = ffi::NV_ENC_INITIALIZE_PARAMS_VER;
         init.encodeGUID = codec;
@@ -461,15 +434,16 @@ impl NvencEncoder {
         init.tuningInfo = tuning;
         init.numStateBuffers = u32::from(holds);
         session.initialize(init, config)?;
-        let mut encoder = Self {
+        let format = buffer_format(params.profile);
+        let input = session.create_input(params.width, params.height, format)?;
+        let output = session.create_bitstream()?;
+        let sequence_parameters = session.sequence_parameters(SEQUENCE_PARAMETERS_BYTES)?;
+        Ok(Self {
             params: params.clone(),
-            slots: Vec::new(),
-            next: 0,
-            pending: VecDeque::new(),
-            held: params.b_frames,
+            input,
+            output,
             submitted: 0,
-            sequence_parameters: Vec::new(),
-            slot_inputs: Vec::new(),
+            sequence_parameters,
             #[cfg(test)]
             lock_types: std::cell::RefCell::default(),
             holds,
@@ -481,24 +455,7 @@ impl NvencEncoder {
                 .then(|| CodingOrder::new(params.gop_length, None, bidirectional)),
             session,
             device_inputs: Vec::new(),
-        };
-        let count = usize::try_from(encoder.held).unwrap_or(0) + 1 + EXTRA_SLOTS;
-        for _ in 0..count {
-            let slot = Slot {
-                input: encoder.session.create_input(
-                    params.width,
-                    params.height,
-                    buffer_format(params.profile),
-                )?,
-                output: encoder.session.create_bitstream()?,
-            };
-            encoder.slots.push(slot);
-            encoder.slot_inputs.push(None);
-        }
-        encoder.sequence_parameters = encoder
-            .session
-            .sequence_parameters(SEQUENCE_PARAMETERS_BYTES)?;
-        Ok(encoder)
+        })
     }
 
     /// Before a frame: `Err` where a picture of the session ran past its
@@ -531,53 +488,38 @@ impl NvencEncoder {
         &self.sequence_parameters
     }
 
-    /// The frames NVENC may hold before their packets come out: the B
-    /// pictures before each reference.
-    pub fn delay(&self) -> u32 {
-        self.held
+    /// Encodes one frame, returning what came of it ([`Bitstream`]). `Err`
+    /// is a frame NVENC did not take.
+    pub fn encode(&mut self, frame: &RawFrame<'_>) -> Result<Bitstream, Error> {
+        let pitch = self.upload(frame)?;
+        self.submit(self.input, pitch, frame.index, frame.force_idr)
     }
 
-    /// Encodes one frame, returning the bitstreams that come out: none
-    /// while NVENC holds frames back for B pictures, then each held one in
-    /// decode order, each with its own result. `Err` is a frame NVENC did
-    /// not take.
-    pub fn encode(&mut self, frame: &RawFrame<'_>) -> Result<Vec<Bitstream>, Error> {
-        let slot_index = self.free_slot()?;
-        let input = self.slots[slot_index].input;
-        let pitch = self.session.upload(
-            input,
+    /// Copies `frame` into the input buffer, and answers NVENC's pitch.
+    fn upload(&self, frame: &RawFrame<'_>) -> Result<u32, Error> {
+        self.session.upload(
+            self.input,
             frame.luma,
             frame.chroma,
             self.row_bytes(),
             self.rows(),
-        )?;
-        self.submit(slot_index, input, pitch, frame.index, frame.force_idr)
+        )
     }
 
     /// [`Self::encode`] of `frame` in place of the last frame coded, whose
     /// packet the caller drops (module doc): the same frame again, its index
     /// the last one's, coded from NVENC's state before the last one, at the
-    /// rate control's settings now. Its one packet comes out at once. `Err`
-    /// is a frame not taken: where the session codes no frame in place or
+    /// rate control's settings now. `Err` is a frame not taken: where the session codes no frame in place or
     /// holds none to code again, the index is not the last frame's, or it
     /// asks an IDR picture in place of a frame that is not one, the last
     /// frame is gone with it, and the next frame is coded from NVENC's state
     /// before it; where the frame does not reach NVENC, or NVENC does not
     /// take it, the last frame stays, to code again in place.
-    pub fn encode_in_place(&mut self, frame: &RawFrame<'_>) -> Result<Vec<Bitstream>, Error> {
+    pub fn encode_in_place(&mut self, frame: &RawFrame<'_>) -> Result<Bitstream, Error> {
         let unkept = self.unkept_for(frame.index, frame.force_idr)?;
-        let slot_index = self.free_slot()?;
-        let input = self.slots[slot_index].input;
-        let pitch = self.session.upload(
-            input,
-            frame.luma,
-            frame.chroma,
-            self.row_bytes(),
-            self.rows(),
-        )?;
+        let pitch = self.upload(frame)?;
         self.code(
-            slot_index,
-            input,
+            self.input,
             pitch,
             frame.index,
             unkept.idr || frame.force_idr,
@@ -587,14 +529,10 @@ impl NvencEncoder {
 
     /// [`Self::encode_in_place`] of a frame NVENC reads where another API's
     /// GPU wrote it, as [`Self::encode_device`] takes it.
-    pub fn encode_device_in_place(
-        &mut self,
-        frame: &DeviceFrame<'_>,
-    ) -> Result<Vec<Bitstream>, Error> {
+    pub fn encode_device_in_place(&mut self, frame: &DeviceFrame<'_>) -> Result<Bitstream, Error> {
         let unkept = self.unkept_for(frame.index, frame.force_idr)?;
-        let (slot_index, registered) = self.device_slot(frame)?;
+        let registered = self.device_input(frame.input, frame.pitch)?;
         self.code(
-            slot_index,
             registered,
             frame.pitch,
             frame.index,
@@ -645,17 +583,6 @@ impl NvencEncoder {
             .inspect_err(|_| self.restart = true)
     }
 
-    /// [`Self::keep`] as a frame or the end comes, which go on where NVENC
-    /// refuses, with a warning.
-    fn keep_going(&mut self) {
-        if let Err(e) = self.keep() {
-            log::warn!(
-                kind:% = e;
-                "NVENC's state after a frame: {e}; the next frame is an IDR picture"
-            );
-        }
-    }
-
     /// Drops the last frame coded, whose packet the caller dropped: the next
     /// frame is coded from NVENC's state before it.
     pub fn drop_last(&mut self) {
@@ -666,35 +593,12 @@ impl NvencEncoder {
     /// ([`DeviceFrame`]), as [`Self::encode`] encodes one it copies: the
     /// memory is registered with the session on its first frame at its
     /// pitch, and mapped for each frame until its packet comes out. The
-    /// caller writes it, and waits for the writes, before the call, and not
-    /// again until the frame's packet came out. `Err` is a frame NVENC did
-    /// not take: memory of another GPU, too short or at a pitch NVENC does
-    /// not take, or still read for a frame not out yet.
-    pub fn encode_device(&mut self, frame: &DeviceFrame<'_>) -> Result<Vec<Bitstream>, Error> {
-        let (slot_index, registered) = self.device_slot(frame)?;
-        self.submit(
-            slot_index,
-            registered,
-            frame.pitch,
-            frame.index,
-            frame.force_idr,
-        )
-    }
-
-    /// The slot `frame` goes in, and its memory's registration
-    /// ([`Self::encode_device`]).
-    fn device_slot(&mut self, frame: &DeviceFrame<'_>) -> Result<(usize, Buffer), Error> {
+    /// caller writes it, and waits for the writes, before the call. `Err`
+    /// is a frame NVENC did not take: memory of another GPU, too short or at
+    /// a pitch NVENC does not take.
+    pub fn encode_device(&mut self, frame: &DeviceFrame<'_>) -> Result<Bitstream, Error> {
         let registered = self.device_input(frame.input, frame.pitch)?;
-        let in_flight =
-            (self.pending.iter()).any(|&slot| self.slot_inputs[slot] == Some(registered));
-        if in_flight {
-            return Err(Error::Unsupported(
-                "device memory NVENC still reads for a frame not out yet".to_owned(),
-            ));
-        }
-        let slot_index = self.free_slot()?;
-        self.slot_inputs[slot_index] = Some(registered);
-        Ok((slot_index, registered))
+        self.submit(registered, frame.pitch, frame.index, frame.force_idr)
     }
 
     /// The bytes of a frame's row: its width in samples of its bit depth.
@@ -712,16 +616,6 @@ impl NvencEncoder {
     /// A frame's luma rows.
     fn rows(&self) -> usize {
         usize::try_from(self.params.height).unwrap_or(0)
-    }
-
-    /// The slot the next frame goes in, where its last frame is out.
-    fn free_slot(&self) -> Result<usize, Error> {
-        if self.pending.contains(&self.next) {
-            return Err(Error::Unsupported(
-                "NVENC holds more frames than it has buffers".to_owned(),
-            ));
-        }
-        Ok(self.next)
     }
 
     /// `import`'s registration with the session at `pitch`: the one made
@@ -769,18 +663,22 @@ impl NvencEncoder {
         Ok(registered)
     }
 
-    /// Submits the frame in `input` at `pitch` into `slot_index`'s
-    /// bitstream buffer, after the last frame, and reads what comes out
+    /// Codes the frame in `input` at `pitch` after the last frame, which is
+    /// the stream's from here on, and reads what comes out
     /// ([`Self::encode`]).
     fn submit(
         &mut self,
-        slot_index: usize,
         input: Buffer,
         pitch: u32,
         index: u64,
         force_idr: bool,
-    ) -> Result<Vec<Bitstream>, Error> {
-        self.keep_going();
+    ) -> Result<Bitstream, Error> {
+        if let Err(e) = self.keep() {
+            log::warn!(
+                kind:% = e;
+                "NVENC's state after a frame: {e}; the next frame is an IDR picture"
+            );
+        }
         let frame_idx = self.submitted;
         let idr = force_idr || self.restart;
         let hevc = self.params.profile.codec() == Codec::Hevc;
@@ -790,54 +688,40 @@ impl NvencEncoder {
             (self.coding.as_mut()).map(|coding| plan_of(coding.push((), index, 0, idr), hevc))
         };
         let idr = planned.map_or(idr, |plan| plan.picture_type == ffi::NV_ENC_PIC_TYPE_IDR);
-        self.code(slot_index, input, pitch, index, idr, (frame_idx, planned))
+        self.code(input, pitch, index, idr, (frame_idx, planned))
             // In coding order the planner took the frame NVENC did not: the
             // next one starts again.
             .inspect_err(|_| self.restart |= self.coding.is_some() || self.interactive.is_some())
     }
 
-    /// Codes the frame in `input` at `pitch` into `slot_index`'s bitstream
-    /// buffer as `frame_idx`, with its plan in coding order, and reads what
-    /// comes out; in a session that codes frames in place, without advancing
-    /// NVENC's state (module doc).
+    /// Codes the frame in `input` at `pitch` as `frame_idx`, with its plan in
+    /// coding order, and reads what comes out; in a session that codes
+    /// frames in place, without advancing NVENC's state (module doc).
     fn code(
         &mut self,
-        slot_index: usize,
         input: Buffer,
         pitch: u32,
         index: u64,
         idr: bool,
         (frame_idx, planned): (u32, Option<PicturePlan>),
-    ) -> Result<Vec<Bitstream>, Error> {
-        let status = self.session.encode_picture(Submission::Frame {
+    ) -> Result<Bitstream, Error> {
+        self.session.encode_picture(Submission {
             input,
-            output: self.slots[slot_index].output,
+            output: self.output,
             pitch,
             index: frame_idx,
             timestamp: index,
             idr,
             unadvanced: self.holds,
             planned,
-        });
-        let status = match status {
-            Ok(status) => status,
-            Err(e) => {
-                self.slot_inputs[slot_index] = None;
-                return Err(e);
-            }
-        };
+        })?;
         if !self.holds {
             self.submitted = self.submitted.wrapping_add(1);
         }
         self.restart = false;
-        self.next = (slot_index + 1) % self.slots.len();
-        self.pending.push_back(slot_index);
-        if status == ffi::NV_ENC_ERR_NEED_MORE_INPUT {
-            return Ok(Vec::new());
-        }
-        let bitstreams = self.drain();
+        let bitstream = self.read_bitstream();
         if self.holds
-            && let [Ok(packet)] = bitstreams.as_slice()
+            && let Ok(packet) = &bitstream
         {
             self.unkept = Some(Unkept {
                 index,
@@ -847,37 +731,13 @@ impl NvencEncoder {
                 planned,
             });
         }
-        Ok(bitstreams)
+        Ok(bitstream)
     }
 
-    /// Ends the stream: the last frame coded is the stream's
-    /// ([`Self::keep`]), and every frame NVENC still holds comes out, each
-    /// with its own result. `Err` is an end NVENC did not take.
-    pub fn flush(&mut self) -> Result<Vec<Bitstream>, Error> {
-        self.keep_going();
-        if self.pending.is_empty() {
-            return Ok(Vec::new());
-        }
-        self.session.encode_picture(Submission::End)?;
-        Ok(self.drain())
-    }
-
-    /// Reads every pending bitstream, oldest first: NVENC fills them in
-    /// decode order. Each has its own result, so a lock that fails loses
-    /// no packet read before it or after it.
-    fn drain(&mut self) -> Vec<Bitstream> {
-        let mut bitstreams = Vec::with_capacity(self.pending.len());
-        while let Some(slot_index) = self.pending.pop_front() {
-            let output = self.slots[slot_index].output;
-            bitstreams.push(self.read_bitstream(output));
-            self.slot_inputs[slot_index] = None;
-        }
-        bitstreams
-    }
-
-    fn read_bitstream(&self, output: Buffer) -> Result<Packet, Error> {
+    /// The packet of the frame last submitted.
+    fn read_bitstream(&self) -> Bitstream {
         let (data, index, picture_type, average_qp) =
-            self.session.lock_bitstream(output, |locked| {
+            self.session.lock_bitstream(self.output, |locked| {
                 let size = usize::try_from(locked.bitstreamSizeInBytes).unwrap_or(0);
                 let data = if locked.bitstreamBufferPtr.is_null() {
                     Vec::new()
@@ -949,9 +809,6 @@ pub struct EncodeProfileSupport {
     pub max_width: u32,
     /// The tallest picture (`NV_ENC_CAPS_HEIGHT_MAX`).
     pub max_height: u32,
-    /// The most B pictures in a row (`NV_ENC_CAPS_NUM_MAX_BFRAMES`); 0 for
-    /// none, and always 0 for H.264 Baseline.
-    pub max_b_frames: u32,
     /// Whether NVENC holds a stream to a constant bitrate
     /// (`NV_ENC_CAPS_SUPPORTED_RATECONTROL_MODES` lists CBR). A constant QP
     /// is the mode numbered 0, which the mask cannot list: it is always
@@ -1012,11 +869,6 @@ pub fn encode_profiles(gpu: Arc<Gpu>) -> Result<Vec<EncodeProfileSupport>, Error
             min_height: cap(ffi::caps::HEIGHT_MIN)?,
             max_width: cap(ffi::caps::WIDTH_MAX)?,
             max_height: cap(ffi::caps::HEIGHT_MAX)?,
-            max_b_frames: if has_b_pictures(profile) {
-                cap(ffi::caps::NUM_MAX_BFRAMES)?
-            } else {
-                0
-            },
             constant_bit_rate: rate_modes & ffi::NV_ENC_PARAMS_RC_CBR.cast_unsigned() != 0,
             variable_bit_rate: rate_modes & ffi::NV_ENC_PARAMS_RC_VBR.cast_unsigned() != 0,
             max_references: if cap(ffi::caps::SUPPORT_MULTIPLE_REF_FRAMES)? != 0 {
@@ -1033,8 +885,8 @@ pub fn encode_profiles(gpu: Arc<Gpu>) -> Result<Vec<EncodeProfileSupport>, Error
 /// Whether NVENC on `gpu` codes frames of `profile` in place: a session of
 /// it at `width` by `height` at a constant QP, with a state buffer
 /// ([`NvencEncoder::new_in_place`]), codes a frame, the frame again in its
-/// place at another QP, and a frame after it, each one access unit. `Err`,
-/// with why, where it does not.
+/// place at another QP, and a frame after it. `Err`, with why, where it does
+/// not.
 pub fn codes_in_place(
     gpu: Arc<Gpu>,
     profile: Profile,
@@ -1054,7 +906,6 @@ pub fn codes_in_place(
         rate_control: at_qp(30),
         buffer_milliseconds: 1000,
         gop_length: None,
-        b_frames: 0,
         coding_order: false,
         level: None,
         cabac: None,
@@ -1076,44 +927,13 @@ pub fn codes_in_place(
         index,
         force_idr,
     };
-    let one = |bitstreams: Vec<Bitstream>, index: u64| -> Result<(), Error> {
-        match bitstreams.as_slice() {
-            [Ok(packet)] if packet.index == index => Ok(()),
-            [Err(e)] => Err(e.clone()),
-            other => Err(Error::Unsupported(format!(
-                "{} access units for frame {index}",
-                other.len()
-            ))),
-        }
-    };
-    one(encoder.encode(&frame(0, true))?, 0)?;
+    encoder.encode(&frame(0, true))??;
     encoder.reconfigure(at_qp(33), params.frame_rate)?;
-    one(encoder.encode_in_place(&frame(0, true))?, 0)?;
+    encoder.encode_in_place(&frame(0, true))??;
     encoder.keep()?;
     encoder.reconfigure(at_qp(30), params.frame_rate)?;
-    one(encoder.encode(&frame(1, false))?, 1)?;
+    encoder.encode(&frame(1, false))??;
     encoder.keep()
-}
-
-impl Drop for NvencEncoder {
-    fn drop(&mut self) {
-        // Frames NVENC still holds are ended and read first: destroying
-        // the session with them in flight crashed in the driver
-        // (libnvcuvid, under nvEncDestroyEncoder, with lookahead on; RTX
-        // 5080 Laptop GPU, driver 615.71.09, 2026-10-24).
-        if !self.pending.is_empty() {
-            match self.flush() {
-                Ok(bitstreams) => {
-                    for e in bitstreams.into_iter().filter_map(Result::err) {
-                        log::warn!(kind:% = e; "{e}");
-                    }
-                }
-                Err(e) => log::warn!(kind:% = e; "{e}"),
-            }
-        }
-        // The session destroys its buffers, then itself, as its field
-        // drops after this.
-    }
 }
 
 /// The parameter set buffer's size: NVENC's limit for a sequence header
@@ -1158,13 +978,6 @@ fn check_params(session: &Session, params: &EncodeParams, codec: GUID) -> Result
         return Err(Error::Unsupported(
             "NVENC does not encode 10 bits".to_owned(),
         ));
-    }
-    let max_b_frames = u32::try_from(cap(ffi::caps::NUM_MAX_BFRAMES)?).unwrap_or(0);
-    if params.b_frames > max_b_frames || (params.b_frames > 0 && !has_b_pictures(params.profile)) {
-        return Err(Error::Unsupported(format!(
-            "NVENC encodes at most {max_b_frames} B pictures in a row for {:?}",
-            params.profile
-        )));
     }
     if params.cabac == Some(true) && cap(ffi::caps::SUPPORT_CABAC)? == 0 {
         return Err(Error::Unsupported("NVENC has no CABAC".to_owned()));
@@ -1227,20 +1040,20 @@ fn set_rate_control(rc: &mut ffi::NV_ENC_RC_PARAMS, params: &EncodeParams) {
 }
 
 /// Makes `config`, a preset's of the profile, encode what else `params` ask
-/// for.
-pub(crate) fn configure(config: &mut ffi::NV_ENC_CONFIG, params: &EncodeParams) {
+/// for, with B pictures one at a time, planned here, where `bidirectional`.
+fn configure(config: &mut ffi::NV_ENC_CONFIG, params: &EncodeParams, bidirectional: bool) {
     config.version = ffi::NV_ENC_CONFIG_VER;
     // B pictures need a finite GOP (the header: with an infinite GOP
     // "frameIntervalP should be set to 1"). Ours, with none asked for: a
     // GOP longer than any session runs, so that NVENC places no IDR
     // picture of its own.
-    let gop = params.gop_length.unwrap_or(if params.b_frames > 0 {
+    let gop = params.gop_length.unwrap_or(if bidirectional {
         0x7fff_ffff
     } else {
         ffi::NVENC_INFINITE_GOPLENGTH
     });
     config.gopLength = gop;
-    config.frameIntervalP = i32::try_from(params.b_frames + 1).unwrap_or(1);
+    config.frameIntervalP = 1 + i32::from(bidirectional);
     set_rate_control(&mut config.rcParams, params);
     // Ours: no lookahead. P6 and P7 at high quality turn it on, 28 frames
     // deep (RTX 5080 Laptop GPU, 2026-10-24), and NVENC then writes a frame only
@@ -1340,7 +1153,6 @@ pub(crate) mod tests {
             },
             buffer_milliseconds: 1000,
             gop_length: Some(30),
-            b_frames: 2,
             coding_order: false,
             level: None,
             cabac: None,
@@ -1355,9 +1167,9 @@ pub(crate) mod tests {
     #[test]
     fn a_config_asks_for_what_the_params_say() {
         let mut config = ffi::NV_ENC_CONFIG::zeroed();
-        configure(&mut config, &params(Profile::H264High));
+        configure(&mut config, &params(Profile::H264High), false);
         assert_eq!(config.version, ffi::NV_ENC_CONFIG_VER);
-        assert_eq!((config.gopLength, config.frameIntervalP), (30, 3));
+        assert_eq!((config.gopLength, config.frameIntervalP), (30, 1));
         assert_eq!(config.rcParams.rateControlMode, ffi::NV_ENC_PARAMS_RC_CBR);
         assert_eq!(config.rcParams.averageBitRate, 2_000_000);
         // SAFETY: an H.264 config was made.
@@ -1372,12 +1184,31 @@ pub(crate) mod tests {
         assert_eq!(h264.flags & ffi::bits::h264::repeatSPSPPS.mask(), 1 << 12);
     }
 
+    /// B pictures planned here are one between references, in a GOP that is
+    /// finite, as NVENC wants one with B pictures, and longer than a session.
+    #[test]
+    fn b_pictures_planned_here_have_a_finite_gop() {
+        let endless = EncodeParams {
+            gop_length: None,
+            ..params(Profile::H264High)
+        };
+        for (bidirectional, gop, interval) in [
+            (false, ffi::NVENC_INFINITE_GOPLENGTH, 1),
+            (true, 0x7fff_ffff, 2),
+        ] {
+            let mut config = ffi::NV_ENC_CONFIG::zeroed();
+            configure(&mut config, &endless, bidirectional);
+            assert_eq!((config.gopLength, config.frameIntervalP), (gop, interval));
+            assert_eq!(config.rcParams.lookaheadDepth, 0);
+        }
+    }
+
     #[test]
     fn baseline_is_cavlc_and_hevc_main_10_is_ten_bits() {
         let mut config = ffi::NV_ENC_CONFIG::zeroed();
         let mut baseline = params(Profile::H264ConstrainedBaseline);
         baseline.cabac = Some(true);
-        configure(&mut config, &baseline);
+        configure(&mut config, &baseline, false);
         // SAFETY: an H.264 config was made.
         let h264 = unsafe { config.encodeCodecConfig.h264Config };
         assert_eq!(
@@ -1385,7 +1216,7 @@ pub(crate) mod tests {
             ffi::NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC
         );
         let mut config = ffi::NV_ENC_CONFIG::zeroed();
-        configure(&mut config, &params(Profile::HevcMain10));
+        configure(&mut config, &params(Profile::HevcMain10), false);
         // SAFETY: an HEVC config was made.
         let hevc = unsafe { config.encodeCodecConfig.hevcConfig };
         assert_eq!(hevc.outputBitDepth, ffi::NV_ENC_BIT_DEPTH_10);
@@ -1568,7 +1399,6 @@ pub(crate) mod tests {
             (Profile::H264High, true),
         ] {
             let params = EncodeParams {
-                b_frames: 0,
                 gop_length: None,
                 rate_control: rate(30),
                 cabac: Some(cabac),
@@ -1587,14 +1417,12 @@ pub(crate) mod tests {
                 encoder.set_disposable(disposable);
                 encoder.reconfigure(rate(if disposable { 33 } else { 30 }), params.frame_rate)?;
                 let (luma, chroma, row) = noise(&params, index);
-                let packets = encoder.encode(&RawFrame {
+                let packet = encoder.encode(&RawFrame {
                     luma: (&luma, row),
                     chroma: (&chroma, row),
                     index,
                     force_idr: index == 8,
-                })?;
-                assert_eq!(packets.len(), 1);
-                let packet = packets.into_iter().next().unwrap()?;
+                })??;
                 assert_eq!(packet.index, index);
                 let pictures = pictures_of(false, &packet.data, &mut sets)?;
                 assert_eq!(pictures.len(), 1);
@@ -1650,7 +1478,6 @@ pub(crate) mod tests {
                     references += 1;
                 }
             }
-            assert!(encoder.flush()?.is_empty());
         }
         Ok(())
     }
@@ -1688,7 +1515,6 @@ pub(crate) mod tests {
         ] {
             let what = format!("{profile:?} places {places:?}");
             let params = EncodeParams {
-                b_frames: 0,
                 coding_order: true,
                 gop_length: None,
                 cabac: None,
@@ -1699,14 +1525,12 @@ pub(crate) mod tests {
             let mut sets = (Vec::new(), Vec::new());
             for (n, &place) in places.iter().enumerate() {
                 let (luma, chroma, row) = noise(&params, place);
-                let packets = encoder.encode(&RawFrame {
+                let packet = encoder.encode(&RawFrame {
                     luma: (&luma, row),
                     chroma: (&chroma, row),
                     index: place,
                     force_idr: false,
-                })?;
-                assert_eq!(packets.len(), 1, "{what} frame {n}");
-                let packet = packets.into_iter().next().unwrap()?;
+                })??;
                 assert_eq!(packet.index, place, "{what} frame {n}");
                 let pictures = pictures_of(hevc, &packet.data, &mut sets)?;
                 assert_eq!(pictures.len(), 1, "{what} frame {n}");
@@ -1738,7 +1562,6 @@ pub(crate) mod tests {
                 };
                 assert_eq!(packet.picture_type, want, "{what} frame {n}");
             }
-            assert!(encoder.flush()?.is_empty(), "{what}");
         }
         Ok(())
     }
@@ -1798,7 +1621,6 @@ pub(crate) mod tests {
         }
         places.push(15);
         let params = EncodeParams {
-            b_frames: 0,
             coding_order: true,
             gop_length: None,
             cabac: None,
@@ -1812,14 +1634,12 @@ pub(crate) mod tests {
         for (n, &place) in places.iter().enumerate() {
             let what = format!("frame {n} at place {place}");
             let (luma, chroma, row) = noise(&params, place);
-            let packets = encoder.encode(&RawFrame {
+            let packet = encoder.encode(&RawFrame {
                 luma: (&luma, row),
                 chroma: (&chroma, row),
                 index: place,
                 force_idr: false,
-            })?;
-            assert_eq!(packets.len(), 1, "{what}");
-            let packet = packets.into_iter().next().unwrap()?;
+            })??;
             assert_eq!(packet.index, place, "{what}");
             let behind = n > 0 && place < places[n - 1];
             let idr = n == 0;
@@ -1874,7 +1694,6 @@ pub(crate) mod tests {
                 references += 1;
             }
         }
-        assert!(encoder.flush()?.is_empty());
         Ok(())
     }
 
@@ -1891,7 +1710,6 @@ pub(crate) mod tests {
             &crate::nvidia::cuda::GpuSelector::First,
         )?);
         let params = EncodeParams {
-            b_frames: 0,
             coding_order: true,
             gop_length: None,
             cabac: None,
@@ -1919,13 +1737,11 @@ pub(crate) mod tests {
                 index: place,
                 force_idr: false,
             };
-            let packets = if again {
-                encoder.encode_in_place(&frame)?
+            let packet = if again {
+                encoder.encode_in_place(&frame)??
             } else {
-                encoder.encode(&frame)?
+                encoder.encode(&frame)??
             };
-            assert_eq!(packets.len(), 1, "try {n}");
-            let packet = packets.into_iter().next().unwrap()?;
             assert_eq!(packet.index, place, "try {n}");
             let pictures = pictures_of(true, &packet.data, &mut sets)?;
             assert_eq!(pictures.len(), 1, "try {n}");
@@ -1943,7 +1759,6 @@ pub(crate) mod tests {
             tries.push((packet.picture_type, reference));
         }
         assert_eq!(tries[0].0, PictureType::Idr);
-        assert!(encoder.flush()?.is_empty());
         Ok(())
     }
 
@@ -1964,11 +1779,10 @@ pub(crate) mod tests {
         let params = EncodeParams {
             width: 3840,
             height: 2160,
-            b_frames: 0,
             coding_order: false,
             ..params(Profile::HevcMain)
         };
-        let mut encoder = NvencEncoder::new(Arc::clone(&gpu), &params)?;
+        let encoder = NvencEncoder::new(Arc::clone(&gpu), &params)?;
         let session = &encoder.session;
         let api = &session.nvenc.api;
         let (lock, unlock) = (
@@ -1979,10 +1793,10 @@ pub(crate) mod tests {
         for n in 0..12u32 {
             let (luma, chroma, row) = &frames[usize::try_from(n % 4).unwrap_or(0)];
             let row = *row;
-            let Slot { input, output } = encoder.slots[usize::try_from(n).unwrap_or(0) % 2];
+            let (input, output) = (encoder.input, encoder.output);
             let pitch = session.upload(input, (luma, row), (chroma, row), row, 2160)?;
             let submitting = StdRuntime.now();
-            session.encode_picture(Submission::Frame {
+            session.encode_picture(Submission {
                 input,
                 output,
                 pitch,
@@ -2044,14 +1858,13 @@ pub(crate) mod tests {
             // next picture may be submitted into it.
             session.submitted.borrow_mut().locked(handle);
         }
-        encoder.pending.clear();
         Ok(())
     }
 
     /// A lock past its deadline, here one far shorter than a 4K encode,
-    /// fails its picture and the pictures after it as stalled, and each
-    /// later call at once; the session, once dropped, is kept until its lock
-    /// thread has finished and destroyed it (`nvenc::locks`).
+    /// fails its picture as stalled, and each later call at once; the
+    /// session, once dropped, is kept until its lock thread has finished and
+    /// destroyed it (`nvenc::locks`).
     #[test]
     #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
     fn a_lock_past_its_deadline_stalls_the_session_until_nvenc_is_done() -> Result<(), Error> {
@@ -2067,55 +1880,26 @@ pub(crate) mod tests {
         let params = EncodeParams {
             width: 3840,
             height: 2160,
-            b_frames: 2,
             coding_order: false,
             ..params(Profile::HevcMain)
         };
         let mut encoder = NvencEncoder::new(Arc::clone(&gpu), &params)?;
-        let frames: Vec<_> = (0..3).map(|n| noise(&params, n)).collect();
-        let encode = |encoder: &mut NvencEncoder, n: u64| {
-            let (luma, chroma, row) = &frames[usize::try_from(n % 3).unwrap_or(0)];
+        let (luma, chroma, row) = noise(&params, 0);
+        let encode = |encoder: &mut NvencEncoder, index: u64| {
             encoder.encode(&RawFrame {
-                luma: (luma, *row),
-                chroma: (chroma, *row),
-                index: n,
-                force_idr: n == 0,
+                luma: (&luma, row),
+                chroma: (&chroma, row),
+                index,
+                force_idr: index == 0,
             })
         };
-        let names = |bitstreams: &[Bitstream]| -> Vec<String> {
-            bitstreams
-                .iter()
-                .map(|b| match b {
-                    Ok(packet) => format!("packet of frame {}", packet.index),
-                    Err(e) => e.to_string(),
-                })
-                .collect()
-        };
-        // The IDR picture comes out at once; NVENC holds the next two for B
-        // pictures, then all three come out.
-        let mut out = Vec::new();
-        for n in 0..4 {
-            out.extend(encode(&mut encoder, n)?);
-        }
-        assert!(
-            out.len() == 4 && out.iter().all(Result::is_ok),
-            "{:?}",
-            names(&out)
-        );
+        assert_eq!(encode(&mut encoder, 0)??.index, 0);
         WAIT.set(Some(Duration::from_micros(100)));
         let kept = KEPT_EVER.load(Ordering::SeqCst);
-        let mut out = Vec::new();
-        for n in 4..7 {
-            out.extend(encode(&mut encoder, n)?);
-        }
-        let stalled = |b: &Bitstream| matches!(b, Err(Error::Stalled(_)));
-        assert!(
-            out.len() == 3 && out.iter().all(stalled),
-            "{:?}",
-            names(&out)
-        );
+        let late = encode(&mut encoder, 1)?;
+        assert!(matches!(late, Err(Error::Stalled(_))), "{late:?}");
         let start = StdRuntime.now();
-        let later = encode(&mut encoder, 7);
+        let later = encode(&mut encoder, 2);
         assert!(matches!(later, Err(Error::Stalled(_))), "{later:?}");
         assert!(StdRuntime.elapsed_since(start) < Duration::from_millis(5));
         WAIT.set(None);
@@ -2129,9 +1913,8 @@ pub(crate) mod tests {
     }
 
     /// The memory a frame is read from is held until NVENC is done with it, whoever else let go
-    /// of it: with a frame late as its encoder drops, with one found late in the drop itself (a
-    /// frame NVENC held for its B pictures, which the drop asks for), and with the session made
-    /// again in a late one's place. It is let go of once the late session is destroyed.
+    /// of it: with a frame late as its encoder drops, and with the session made again in a late
+    /// one's place. It is let go of once the late session is destroyed.
     #[test]
     #[cfg(target_os = "linux")]
     #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
@@ -2147,37 +1930,23 @@ pub(crate) mod tests {
         let gpu = Arc::new(Gpu::open(&GpuSelector::First)?);
         let exporter = Exporter::on(&gpu);
         let size = exporter.size;
-        // Each with its B pictures, its last frame, which is late, and whether another session
-        // takes its place.
-        for (b_frames, last, again) in [(0, 0u32, false), (2, 1, false), (0, 0, true)] {
-            let what = format!("{b_frames} B pictures, made again: {again}");
-            let slow = Schedule::new().with(Point::EncodeWait, last, Duration::from_secs(1));
+        // Each frame is late, and another session takes the late one's place where `again`.
+        for again in [false, true] {
+            let what = format!("made again: {again}");
+            let slow = Schedule::new().with(Point::EncodeWait, 0, Duration::from_secs(1));
             let _slow = video_delay::install(slow, Arc::clone(runtime()));
-            let params = EncodeParams {
-                b_frames,
-                ..params(Profile::H264High)
-            };
-            let mut encoder = NvencEncoder::new(Arc::clone(&gpu), &params)?;
+            let mut encoder = NvencEncoder::new(Arc::clone(&gpu), &params(Profile::H264High))?;
             let input = ImportedBuffer::import(&gpu, exporter.fd(), size, 0, size, true)?;
             let input = Arc::new(input);
             let held = Arc::downgrade(&input);
-            for n in 0..=last {
-                if n == last {
-                    WAIT.set(Some(Duration::from_millis(50)));
-                }
-                let out = encoder.encode_device(&DeviceFrame {
-                    input: &input,
-                    pitch: 768,
-                    index: u64::from(n),
-                    force_idr: false,
-                })?;
-                let expected = match (n == last, b_frames) {
-                    (false, _) => matches!(out[..], [Ok(_)]),
-                    (true, 0) => matches!(out[..], [Err(Error::Stalled(_))]),
-                    (true, _) => out.is_empty(),
-                };
-                assert!(expected, "{what}: frame {n}: {out:?}");
-            }
+            WAIT.set(Some(Duration::from_millis(50)));
+            let late = encoder.encode_device(&DeviceFrame {
+                input: &input,
+                pitch: 768,
+                index: 0,
+                force_idr: false,
+            })?;
+            assert!(matches!(late, Err(Error::Stalled(_))), "{what}: {late:?}");
             drop(input);
             if again {
                 WAIT.set(None);

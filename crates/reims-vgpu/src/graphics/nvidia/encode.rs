@@ -273,7 +273,6 @@ pub(super) fn params_of(
             window => window,
         },
         gop_length: (settings.key_frame_interval > 0).then_some(settings.key_frame_interval),
-        b_frames: 0,
         coding_order: settings.flags & RGFX_VIDEO_ENCODE_REORDERED != 0,
         level: (settings.level > 0).then_some(settings.level),
         cabac: match settings.entropy {
@@ -370,7 +369,7 @@ impl<P: Platform> Fills<P> {
         );
     }
 
-    /// The packets of frame `index` of `size`, encoded by `encoder` from `planes`, luma and
+    /// What came of frame `index` of `size`, encoded by `encoder` from `planes`, luma and
     /// chroma, where they lie, copied by the GPU into memory NVENC reads (module doc); `None`
     /// where the copy or NVENC's read of it was declined, or the platform refused a command of
     /// the copy, nothing encoded, which is said once a process: the frame is uploaded. `Err`
@@ -381,7 +380,7 @@ impl<P: Platform> Fills<P> {
         [luma, chroma]: [&OutputPlane<P>; 2],
         size: (u32, u32),
         (index, force_idr, in_place): (u64, bool, bool),
-    ) -> Result<Option<Vec<Bitstream>>, BackendError> {
+    ) -> Result<Option<Bitstream>, BackendError> {
         let declined = match &mut self.filler {
             Ok(filler) => {
                 let sample = if encoder.params().profile.bit_depth() > 8 {
@@ -403,7 +402,7 @@ impl<P: Platform> Fills<P> {
                             encoder.encode_device(&frame)
                         };
                         match encoded {
-                            Ok(packets) => return Ok(Some(packets)),
+                            Ok(bitstream) => return Ok(Some(bitstream)),
                             // NVENC took nothing of the frame: it is uploaded, and so are the
                             // session's frames from here on.
                             Err(error) => {
@@ -571,8 +570,8 @@ impl<P: Platform> NvencFrame<P> {
         if let Some(encoder) = state.encoder.as_mut() {
             encoder.renew()?;
         }
-        if let Some(packets) = self.filled(state, source, force_idr)? {
-            return finish_packets(&mut state.key_next, packets, out);
+        if let Some(bitstream) = self.filled(state, source, force_idr)? {
+            return finish_frame(&mut state.key_next, bitstream, out);
         }
         let source = source.host()?;
         let encoder = state.encoder.as_mut().ok_or("an encode with no settings")?;
@@ -582,15 +581,15 @@ impl<P: Platform> NvencFrame<P> {
             index: self.frame.frame_index,
             force_idr,
         };
-        let packets = if in_place {
+        let bitstream = if in_place {
             encoder.encode_in_place(&raw)?
         } else {
             encoder.encode(&raw)?
         };
-        finish_packets(&mut state.key_next, packets, out)
+        finish_frame(&mut state.key_next, bitstream, out)
     }
 
-    /// The frame's packets, encoded from `source`'s planes where they lie, copied by the GPU into
+    /// What came of the frame, encoded from `source`'s planes where they lie, copied by the GPU into
     /// memory NVENC reads (module doc); `None` where the copy or NVENC's read of it was declined,
     /// nothing encoded, which is said once a process. `Err` where the copy failed once on the
     /// GPU, or NVENC did not take the frame it read.
@@ -599,7 +598,7 @@ impl<P: Platform> NvencFrame<P> {
         state: &mut State,
         source: &FrameSource<'_, P>,
         force_idr: bool,
-    ) -> Result<Option<Vec<Bitstream>>, BackendError> {
+    ) -> Result<Option<Bitstream>, BackendError> {
         let encoder = state.encoder.as_mut().ok_or("an encode with no settings")?;
         (self.fills.lock()).encode_filled(
             encoder,
@@ -610,23 +609,17 @@ impl<P: Platform> NvencFrame<P> {
     }
 }
 
-/// Writes the one access unit of `packets`, the frame's, into `out` where it fits (module doc),
-/// and answers what came of it, and in `key_next` ([`State`]) whether the next frame starts
-/// afresh.
-fn finish_packets(
+/// Writes the frame's access unit, `bitstream`, into `out` where it fits (module doc), and answers
+/// what came of it, and in `key_next` ([`State`]) whether the next frame starts afresh.
+fn finish_frame(
     key_next: &mut bool,
-    mut packets: Vec<Bitstream>,
+    bitstream: Bitstream,
     out: &mut [u8],
 ) -> Result<Encoded, BackendError> {
     // NVENC took the frame, which is in its references: where the guest does not get it, one that
     // did not fit or whose access unit could not be read, the next one predicts from nothing.
     *key_next = true;
-    let packet = match (packets.pop(), packets.len()) {
-        (Some(Ok(packet)), 0) => packet,
-        (Some(Err(error)), 0) => return Err(format!("the frame's access unit: {error}").into()),
-        (None, _) => return Err("NVENC gave no access unit for the frame".into()),
-        (Some(_), n) => return Err(format!("NVENC gave {} access units", n + 1).into()),
-    };
+    let packet = bitstream.map_err(|error| format!("the frame's access unit: {error}"))?;
     let keyframe = packet.picture_type == PictureType::Idr;
     let mut encoded = Encoded {
         size: packet.data.len() as u64,
