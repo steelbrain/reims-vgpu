@@ -815,9 +815,9 @@ pub(crate) mod tests {
         assert!(reims_ctl.contains(&read), "reims-ctl reads it by this name");
     }
 
-    /// A VM whose one candidate is a CPU implementation, by its type and whatever its name, or whose
-    /// user picked one, is warned of in the words reims-ctl looks for; one on a GPU, with a CPU
-    /// implementation beside it or not, is not
+    /// A VM whose one candidate is a CPU implementation, by its type and whatever its name, or
+    /// whose user picked one, is warned of in the words reims-ctl looks for; one on a GPU, with a
+    /// CPU implementation beside it or not, is not
     #[test]
     fn a_vm_drawn_on_the_cpu_is_warned_of() {
         let card = |name: &str, kind| seen(name, kind, GIB, 1);

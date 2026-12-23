@@ -2642,16 +2642,19 @@ fn below_floor_line(name: &str, driver: vk::DriverId, below: &rt::floor::BelowFl
     format!("{name}: {below}")
 }
 
-/// What reims-ctl reads of the host's Vulkan devices, as before a create's download, from the stage
-/// helper's program run with [`LIST_DEVICES`]: a line for each device the loader lists, in its order,
-/// `gpu` or `cpu` (a CPU implementation), then its name, then what it lacks of rt's floor, none where
-/// it is a candidate for the platform's device ([`open`]), all parted by tabs; then [`LISTED`]. No
-/// device is made.
+/// What reims-ctl reads of the host's Vulkan devices, as before a create's download, from the
+/// stage helper's program run with [`LIST_DEVICES`]: a line for each device the loader lists, in
+/// its order, `gpu` or `cpu` (a CPU implementation), then its name, then each thing it lacks of
+/// rt's floor, none where it is a candidate for the platform's device ([`open`]), all parted by
+/// tabs; then [`LISTED`]. No device is made. A host with no Vulkan loader or driver lists none.
 ///
 /// # Errors
-/// rt's refusal to make its instance or to list the devices.
+/// Another refusal of rt's to make its instance, or one to list the devices.
 pub fn device_lines() -> Result<Vec<String>, rt::Error> {
-    let instance = crate::os::rt_instance(&crate::os::rt_instance_extensions())?;
+    let instance = match crate::os::rt_instance(&crate::os::rt_instance_extensions()) {
+        Err(error) if no_driver(&error) => return Ok(vec![LISTED.to_owned()]),
+        made => made?,
+    };
     let (_, raw) = instance.raw();
     let mut lines: Vec<String> = (instance.physical_devices()?.iter())
         .map(|physical| {
@@ -2667,8 +2670,15 @@ pub fn device_lines() -> Result<Vec<String>, rt::Error> {
     Ok(lines)
 }
 
-/// The stage helper's argument that asks for [`device_lines`], where a `deviceUUID` in hex asks for
-/// a fill.
+/// Whether rt made no instance as the host has no Vulkan loader, or no driver the loader finds.
+fn no_driver(error: &rt::Error) -> bool {
+    let none = vk::Result::ERROR_INCOMPATIBLE_DRIVER;
+    matches!(error, rt::Error::Loader(_))
+        || matches!(error, rt::Error::Vulkan { result, .. } if *result == none)
+}
+
+/// The stage helper's argument that asks for [`device_lines`], where a `deviceUUID` in hex asks
+/// for a fill.
 pub(crate) const LIST_DEVICES: &str = "devices";
 
 /// The last of [`device_lines`], without which the list is not whole.
@@ -4453,8 +4463,9 @@ mod tests {
         );
     }
 
-    /// A device's line for reims-ctl has its kind by its type, its name and each thing it lacks, on
-    /// one line whatever its name holds; and reims-ctl has the program, argument and end it uses.
+    /// A device's line for reims-ctl has its kind by its type, its name and each thing it lacks,
+    /// on one line whatever its name holds; a host with no driver is told from another failure; and
+    /// reims-ctl has the program, argument, end and words these use.
     #[test]
     fn a_device_s_line_names_what_it_lacks() {
         let below = rt::floor::BelowFloor {
@@ -4471,6 +4482,15 @@ mod tests {
             device_line(vk::PhysicalDeviceType::CPU, "llvmpipe", None),
             "cpu\tllvmpipe"
         );
+        let failed = |result| rt::Error::Vulkan {
+            call: "vkCreateInstance",
+            result,
+        };
+        assert!(no_driver(&failed(vk::Result::ERROR_INCOMPATIBLE_DRIVER)));
+        assert!(!no_driver(&failed(vk::Result::ERROR_OUT_OF_HOST_MEMORY)));
+        // reims-ctl's words for a start that found no driver, as ash gives that result.
+        let runtime = include_str!("../../../reims-ctl/src/runtime.rs");
+        assert!(runtime.contains(&format!("\"{}\"", vk::Result::ERROR_INCOMPATIBLE_DRIVER)));
         let reims_ctl = include_str!("../../../reims-ctl/src/gpu.rs");
         for read in [
             format!("const HELPER: &str = \"{}\";", super::super::stage::HELPER),

@@ -4713,9 +4713,9 @@ mod tests {
         );
     }
 
-    /// doctor's vulkan line fails where every device is a CPU implementation, by its kind, and where
-    /// the library's check finds no GPU a VM can run on, with what the GPU lacks; it is ok where
-    /// that check finds one, and where it is not known.
+    /// doctor's vulkan line fails where every device is a CPU implementation, by its kind, and
+    /// where the library's check finds no GPU a VM can run on, with what the GPU lacks; it is ok
+    /// where that check finds one, and where it is not known.
     #[test]
     fn doctor_fails_a_host_that_can_only_draw_on_the_cpu() {
         let listed = |name: &str, kind: &str| -> gpu::GpuInfo {

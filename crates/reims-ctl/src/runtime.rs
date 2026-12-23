@@ -3153,6 +3153,10 @@ pub fn every_driver_after(log: &str, own: Option<&Path>, inv: &Invocation) -> Op
 /// reims-vgpu-vulkan's `rt_platform::unbuilt`), whose tests hold this constant to it.
 const NO_GPU_OPENED: &str = "rt-refused-no-device";
 
+/// What that line says instead where the host has no Vulkan driver the loader finds: ash's words
+/// for `VK_ERROR_INCOMPATIBLE_DRIVER`, to which the same tests hold this.
+const NO_DRIVER: &str = "Unable to find a Vulkan driver";
+
 /// How long a start waits before it runs QEMU once more, after its `tries`th try ended `how`
 /// ([`ram_refused`]): [`COMMIT_RETRY`] after a first try Windows refused the VM's RAM
 /// ([`RamRefused::Commit`]); otherwise no more tries, and a second refusal among them ends the
@@ -3604,7 +3608,7 @@ fn exited_message(vm: &Vm, log: &str, how: Option<RamRefused>, left_copy: bool) 
             vm.name()
         ));
     }
-    if log.contains(NO_GPU_OPENED) {
+    if log.contains(NO_GPU_OPENED) || log.contains(NO_DRIVER) {
         said.push_str(&format!(
             "\n{} can't run on this computer as it is: no GPU here has all that VMs need of its \
              Vulkan driver. Install your GPU's own driver, or a newer one; reims-ctl doctor says \
@@ -5118,8 +5122,8 @@ mod tests {
         assert!(every_driver_after(other, Some(own), &limited).is_none());
     }
 
-    /// A start whose library opened no GPU says in plain words that the VM can't run here, after the
-    /// library's; another end does not.
+    /// A start whose library opened no GPU, or found no Vulkan driver, says in plain words that the
+    /// VM can't run here, after the library's; another end does not.
     #[test]
     fn a_start_with_no_gpu_it_can_use_says_so() {
         let env = crate::testenv::Env::new("no-gpu-opened");
@@ -5133,6 +5137,10 @@ mod tests {
                 && said.contains(&format!("\n{} can't run on this computer as it is: ", vm.name())),
             "{said}"
         );
+        let none = "metal2vulkan-runtime refused it (vkCreateInstance failed: Unable to find a \
+                    Vulkan driver); refused (rt-refused-vulkan), the first of its kind";
+        let said = exited_message(vm, none, None, false);
+        assert!(said.contains(" can't run on this computer as it is: "), "{said}");
         let other = exited_message(vm, "qemu-system-x86_64: no disk", None, false);
         assert_eq!(other, "QEMU exited:\nqemu-system-x86_64: no disk");
     }

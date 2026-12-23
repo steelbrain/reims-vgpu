@@ -367,8 +367,8 @@ fn mark_shared(gpus: &mut [GpuInfo]) {
     }
 }
 
-/// The program of the library's beside QEMU, its argument that lists the host's Vulkan devices by the
-/// library's own check, and the line that ends a whole list. They are the library's names
+/// The program of the library's beside QEMU, its argument that lists the host's Vulkan devices by
+/// the library's own check, and the line that ends a whole list. They are the library's names
 /// (reims-vgpu-vulkan's `rt_platform::device::device_lines`), whose tests hold these to them.
 const HELPER: &str = "reims-vgpu-compile";
 const LIST_DEVICES: &str = "devices";
