@@ -34,16 +34,6 @@ pub struct TextureDescriptorModel {
 }
 
 impl TextureDescriptor<FakePlatform> for Fk<kind::TextureDescriptor> {
-    fn set_resource_options(&self, resource_options: u64) {
-        self.set_logged("setResourceOptions:", vec![Arg::U64(resource_options)]);
-        self.with_desc(|d| d.resource_options = resource_options);
-        self.with_model_mut(|m: &mut TextureDescriptorModel| m.options_set = true);
-    }
-
-    fn set_usage(&self, usage: u64) {
-        self.with_desc(|d| d.usage = usage);
-    }
-
     fn storage_mode(&self) -> u64 {
         self.desc().storage_mode()
     }

@@ -151,17 +151,6 @@ pub trait Platform: Sized + Send + Sync + 'static {
     /// sel: renderPassDescriptor — (`+[MTLRenderPassDescriptor
     /// renderPassDescriptor]`, autoreleased).
     fn render_pass_descriptor(&self) -> Self::RenderPassDescriptor;
-    /// sel: texture2DDescriptorWithPixelFormat:width:height:mipmapped:
-    /// (autoreleased).
-    /// Reached both under a handler and with none: `on` says which this call is.
-    fn texture_2d_descriptor(
-        &self,
-        on: OnFault,
-        pixel_format: u64,
-        width: u64,
-        height: u64,
-        mipmapped: bool,
-    ) -> RaiseResult<Self::TextureDescriptor>;
     /// sel: initWithSampleCount:
     /// (`[[MTLRasterizationRateLayerDescriptor alloc] initWithSampleCount:]`). The sample storage
     /// is filled in place afterwards, through the layer's own methods. Nil is Metal's answer for

@@ -502,31 +502,6 @@ impl Platform for RtPlatform {
         recorded_answer
     }
 
-    fn texture_2d_descriptor(
-        &self,
-        on: OnFault,
-        pixel_format: u64,
-        width: u64,
-        height: u64,
-        mipmapped: bool,
-    ) -> RaiseResult<RtObj<TextureFields>> {
-        let recorded_call = crate::recorder::rec_call!(
-            "MTLTextureDescriptor.texture2DDescriptorWithPixelFormat:width:height:mipmapped:",
-            self,
-            pixel_format,
-            width,
-            height,
-            mipmapped
-        );
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<RtObj<TextureFields>> {
-            let _ = on;
-            let desc = descriptor::texture_2d_desc(pixel_format, width, height, mipmapped);
-            Ok(RtObj::new(TextureFields::new(desc)))
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
-    }
-
     /// Unbuilt: nil ([`Unbuilt::RateMap`]), as Metal answers for a count it refuses.
     fn new_rate_map_layer(
         &self,
@@ -1148,18 +1123,18 @@ mod tests {
         assert_eq!(counters.gauges(), rt::Gauges::default());
     }
 
-    /// A texture descriptor reads back what was set, as Metal's does; each made one is an object
+    /// A texture descriptor reads back what it was made of, as Metal's does; each made one is an object
     /// of its own.
     #[test]
-    fn a_texture_descriptor_reads_back_what_was_set() {
+    fn a_texture_descriptor_reads_back_its_values() {
         type D = RtObj<TextureFields>;
         let platform = RtPlatform::new();
         let d: D = platform.texture_descriptor(&TextureDesc {
             pixel_format: 80,
             texture_type: 3,
+            resource_options: Some(0x20),
             ..TextureDesc::default()
         });
-        TextureDescriptor::<RtPlatform>::set_resource_options(&d, 0x20);
         assert_eq!(TextureDescriptor::<RtPlatform>::pixel_format(&d), 80);
         assert_eq!(TextureDescriptor::<RtPlatform>::texture_type(&d), 3);
         assert_eq!(TextureDescriptor::<RtPlatform>::storage_mode(&d), 2);

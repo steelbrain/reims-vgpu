@@ -65,10 +65,10 @@ use reims_vgpu_graphics::region::Region;
 use reims_vgpu_graphics::{ScanoutRoom, Screen};
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
-use reims_vgpu_vulkan::core::platform::descriptor::TextureDescriptor as _;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlOrigin, MtlSize};
+use reims_vgpu_vulkan::core::platform::values::TextureDesc;
 use reims_vgpu_vulkan::core::platform::{Encoded, Platform};
 use reims_vgpu_vulkan::core::raise::OnFault;
 use reims_vgpu_vulkan::core::sync::Mutex;
@@ -563,16 +563,14 @@ impl<P: ApiPlatform> DisplayRead<P> {
         width: u32,
         height: u32,
     ) -> Result<P::Texture, Error> {
-        // Metal's `+0` descriptor goes at the entry's pool.
-        let descriptor = no_catch(self.platform.texture_2d_descriptor(
-            OnFault::Die,
-            BGRA8_UNORM,
-            u64::from(width),
-            u64::from(height),
-            false,
-        ));
-        descriptor.set_usage(READ_USAGE);
-        descriptor.set_resource_options(READ_RESOURCE_OPTIONS);
+        let descriptor = self.platform.texture_descriptor(&TextureDesc {
+            pixel_format: BGRA8_UNORM,
+            width: u64::from(width),
+            height: u64::from(height),
+            usage: READ_USAGE,
+            resource_options: Some(READ_RESOURCE_OPTIONS),
+            ..TextureDesc::default()
+        });
         let texture = no_catch(draw.device.new_texture(OnFault::Die, &descriptor));
         let texture = texture.ok_or(Error::Metal)?;
         // A lost device's lines name it so (`fault_walk::name_role`).

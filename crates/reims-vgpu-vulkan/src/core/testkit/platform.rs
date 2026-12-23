@@ -17,9 +17,8 @@ use std::sync::Arc;
 use super::calllog::{Arg, CallLog};
 use super::clock::VirtualClock;
 use super::faults::Faults;
-use super::impls::descriptor::TextureDescriptorModel;
 use super::impls::device::DeviceModel;
-use super::objects::{FakeVariant, Fk, Model, TexDesc, World, kind};
+use super::objects::{FakeVariant, Fk, Model, World, kind};
 use super::script::Script;
 use super::threads::FakeThreads;
 use super::vm::FakeVm;
@@ -213,46 +212,6 @@ impl Platform for FakePlatform {
         self.fresh()
     }
 
-    fn texture_2d_descriptor(
-        &self,
-        on: OnFault,
-        pixel_format: u64,
-        width: u64,
-        height: u64,
-        mipmapped: bool,
-    ) -> RaiseResult<Self::TextureDescriptor> {
-        let sel = "texture2DDescriptorWithPixelFormat:width:height:mipmapped:";
-        let step = self.class_call(
-            "MTLTextureDescriptor",
-            sel,
-            vec![
-                Arg::U64(pixel_format),
-                Arg::U64(width),
-                Arg::U64(height),
-                Arg::Bool(mipmapped),
-            ],
-        );
-        step.throws(Policy::On(on), sel)?;
-        let levels = if mipmapped {
-            let m = width.max(height).max(1);
-            u64::from(64u32.wrapping_sub(m.leading_zeros()))
-        } else {
-            1
-        };
-        Ok(self
-            .world
-            .new_obj(Model::TextureDescriptor(TextureDescriptorModel {
-                desc: TexDesc {
-                    pixel_format,
-                    width,
-                    height,
-                    mipmap_level_count: levels,
-                    ..TexDesc::default()
-                },
-                options_set: false,
-            })))
-    }
-
     fn new_rate_map_layer(
         &self,
         on: OnFault,
@@ -333,25 +292,6 @@ mod tests {
         let _ = p.new_shared_event_listener();
         assert_eq!(p.call_log().sels_since(m), ["new"]);
         assert_eq!(p.call_log().count("renderPassDescriptor"), 0);
-    }
-
-    /// The 2D descriptor factory sets its fields and mip count
-    #[test]
-    fn texture2d_descriptor() {
-        let p = FakePlatform::new();
-        let d = p
-            .texture_2d_descriptor(OnFault::Die, 80, 256, 64, true)
-            .unwrap();
-        assert_eq!(TextureDescriptor::pixel_format(&d), 80);
-        assert_eq!(d.desc().mipmap_level_count, 9);
-        let d = p
-            .texture_2d_descriptor(OnFault::Die, 80, 1, 1, true)
-            .unwrap();
-        assert_eq!(d.desc().mipmap_level_count, 1);
-        let d = p
-            .texture_2d_descriptor(OnFault::Die, 80, 5, 3, false)
-            .unwrap();
-        assert_eq!((d.desc().width, d.desc().height), (5, 3));
     }
 
     /// The registry lookup finds only the fake's device

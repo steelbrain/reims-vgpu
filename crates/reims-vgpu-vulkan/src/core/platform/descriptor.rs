@@ -20,15 +20,9 @@ use super::{Handle, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
 
 /// `MTLTextureDescriptor` (with its private selectors), made from a `TextureDesc` value
-/// (`Platform::texture_descriptor`) or by the class method
-/// `texture2DDescriptorWithPixelFormat:…`. `P` is architecture 4.1's bound
+/// (`Platform::texture_descriptor`), and read alone from then on. `P` is architecture 4.1's bound
 /// (`TextureDescriptor<Self>`); no method names another handle.
 pub trait TextureDescriptor<P: Platform>: Handle {
-    // The properties core sets on a made descriptor, and the ones it reads back.
-    /// sel: setResourceOptions: — the parent resource's options, set after the build.
-    fn set_resource_options(&self, resource_options: u64);
-    /// sel: setUsage: — on a descriptor the class method made.
-    fn set_usage(&self, usage: u64);
     /// sel: storageMode
     fn storage_mode(&self) -> u64;
     /// sel: pixelFormat

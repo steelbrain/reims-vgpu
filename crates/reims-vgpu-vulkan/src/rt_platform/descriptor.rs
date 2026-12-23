@@ -64,23 +64,18 @@ use super::tiled::Tiled;
 use super::unbuilt::{Unbuilt, refuse, refuse_with};
 use super::{RtBuffer, RtObj, RtPlatform, RtTexture};
 
-/// `MTLTextureDescriptor`: the values set, as Metal's descriptor keeps them.
-pub struct TextureFields(Mutex<TextureDesc>);
+/// `MTLTextureDescriptor`: its values.
+pub struct TextureFields(TextureDesc);
 
 impl TextureFields {
     /// A descriptor of `desc`'s values.
     pub fn new(desc: TextureDesc) -> TextureFields {
-        TextureFields(Mutex::new(desc))
+        TextureFields(desc)
     }
 
-    /// The values set so far.
+    /// The values.
     pub fn desc(&self) -> TextureDesc {
-        *self.0.lock()
-    }
-
-    /// The values, to set or read.
-    fn lock(&self) -> MutexGuard<'_, TextureDesc> {
-        self.0.lock()
+        self.0
     }
 }
 
@@ -88,8 +83,8 @@ impl TextureFields {
 const USAGE_0X8: u32 = 0x8;
 
 /// rt's descriptor of a texture descriptor's values `d`: each raw value as rt's type of it, the
-/// storage mode of bits 4 to 7 of the resource options (Shared before any set), and each channel
-/// from itself before a swizzle is set. A usage of 0x8 alone is `ShaderRead`: Metal makes a texture
+/// storage mode of bits 4 to 7 of the resource options (Shared where none were given), and each
+/// channel from itself without a swizzle. A usage of 0x8 alone is `ShaderRead`: Metal makes a texture
 /// of 0x8 alone as one of `ShaderRead` alone in every respect it shows, its heap size included,
 /// and not as one of `Unknown` usage, which rt takes as every usage (measured, `crate::gpu::desc`'s
 /// docs); the texture answers the guest a usage of 0 all the same. The private values (`resourceIndex`, `protectionOptions`,
@@ -144,49 +139,16 @@ pub fn storage_number(mode: rt::StorageMode) -> u32 {
     }
 }
 
-/// The values of `texture2DDescriptorWithPixelFormat:width:height:mipmapped:`: a 2D texture of
-/// the format and size, of every level down to 1×1 where it is mipmapped (the levels of the larger
-/// side), and Metal's defaults for the rest.
-pub fn texture_2d_desc(pixel_format: u64, width: u64, height: u64, mipmapped: bool) -> TextureDesc {
-    let levels = if mipmapped {
-        u64::from(u64::BITS - width.max(height).max(1).leading_zeros())
-    } else {
-        1
-    };
-    TextureDesc {
-        pixel_format,
-        width,
-        height,
-        mipmap_level_count: levels,
-        ..TextureDesc::default()
-    }
-}
-
 impl<P: Platform> TextureDescriptor<P> for RtObj<TextureFields> {
-    fn set_resource_options(&self, resource_options: u64) {
-        let recorded_call =
-            crate::recorder::rec_call!("setResourceOptions:", self, resource_options);
-        crate::recorder::run(|| {
-            self.lock().resource_options = Some(resource_options);
-        });
-        crate::recorder::rec_done!(recorded_call, ());
-    }
-    fn set_usage(&self, usage: u64) {
-        let recorded_call = crate::recorder::rec_call!("setUsage:", self, usage);
-        crate::recorder::run(|| {
-            self.lock().usage = usage;
-        });
-        crate::recorder::rec_done!(recorded_call, ());
-    }
-    /// Bits 4 to 7 of the resource options, as Metal's descriptor reads them: 0 before any set.
+    /// Bits 4 to 7 of the resource options, as Metal's descriptor reads them: 0 where none were given.
     fn storage_mode(&self) -> u64 {
-        (self.lock().resource_options.unwrap_or(0) >> 4) & 0xf
+        (self.0.resource_options.unwrap_or(0) >> 4) & 0xf
     }
     fn pixel_format(&self) -> u64 {
-        self.lock().pixel_format
+        self.0.pixel_format
     }
     fn texture_type(&self) -> u64 {
-        self.lock().texture_type
+        self.0.texture_type
     }
 }
 
@@ -1120,19 +1082,6 @@ mod tests {
         let own = own.expect("never a raise").expect("a texture");
         let named = AttachedTexture::of(&own).to_string();
         assert!(named.ends_with(", ordinary"), "{named}");
-    }
-
-    /// A mipmapped 2D descriptor has the levels of its larger side down to 1×1; one not mipmapped
-    /// has one, as Metal's class method makes them.
-    #[test]
-    fn a_2d_descriptor_has_the_levels_of_its_larger_side() {
-        assert_eq!(texture_2d_desc(70, 1024, 512, true).mipmap_level_count, 11);
-        assert_eq!(texture_2d_desc(70, 1000, 3, true).mipmap_level_count, 10);
-        assert_eq!(texture_2d_desc(70, 1, 1, true).mipmap_level_count, 1);
-        assert_eq!(texture_2d_desc(70, 1024, 512, false).mipmap_level_count, 1);
-        let d = texture_2d_desc(80, 16, 8, false);
-        assert_eq!((d.pixel_format, d.width, d.height), (80, 16, 8));
-        assert_eq!(d.texture_type, TextureDesc::default().texture_type);
     }
 
     /// rt's descriptor takes each value as rt's type of it, the storage mode from the resource
