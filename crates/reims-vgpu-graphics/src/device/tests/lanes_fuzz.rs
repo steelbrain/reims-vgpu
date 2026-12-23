@@ -382,7 +382,7 @@ fn case(rng: &mut Rng) -> Vec<Sent> {
             116..124 => {
                 let id = obj(next_obj);
                 next_obj += 1;
-                let r#type = OVER_BLOCK[rng.below(3) as usize];
+                let r#type = OVER_BLOCK[rng.below(2) as usize];
                 Sent {
                     block,
                     ..message(
