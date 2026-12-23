@@ -226,8 +226,13 @@ mod tests {
             "{late}"
         );
         // An older build's of the same wire version, which an update left at a full disk.
-        let kept =
-            bundle_line(bundle(RGFX_GUEST_BUNDLE_NOT_ADMITTED, 0, RGFX_GATE_FAILED, 28)).unwrap();
+        let kept = bundle_line(bundle(
+            RGFX_GUEST_BUNDLE_NOT_ADMITTED,
+            0,
+            RGFX_GATE_FAILED,
+            28,
+        ))
+        .unwrap();
         assert!(
             kept.contains("macOS loads no other, so macOS draws its desktop in software")
                 && kept.contains("error 28, ENOSPC, no space left"),
