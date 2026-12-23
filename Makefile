@@ -133,7 +133,8 @@ vulkan-links:
 # their own, so they build without the metal2vulkan the library's workspace
 # fetches. The cheapest step first, and the first failure stops it. clippy for
 # x86_64-pc-windows-gnullvm, the Windows build, is the one check on the Mac or
-# Linux that sees a break of it (docs/lessons.md): its build scripts compile
+# Linux that sees a break of it, as a dependency written for Unix alone
+# makes: its build scripts compile
 # C for Windows (ring's, under ureq's rustls) with MinGW's gcc and ar, which
 # a Mac has from Homebrew's mingw-w64. Where they are missing it says so and
 # stops, before any step runs. It adds the target to the toolchain, which
