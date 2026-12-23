@@ -693,7 +693,10 @@ impl RtSwapchain {
             };
         }
         if !self.wait_turn() {
-            return self.lost_device();
+            return match self.device_lost() {
+                true => self.lost_device(),
+                false => Acquired::Retry,
+            };
         }
         let Some(chain) = &self.chain else {
             return Acquired::Failed;
@@ -768,8 +771,8 @@ impl RtSwapchain {
 
     /// Waits for the draw's turn, where the swapchain presents with FIFO and the device waits for
     /// a present to show ([`Turn`]), in the window system in calls of at most [`TAKE_NS`], as
-    /// [`take_image`]: whether the device is not lost. The wait counts as the window system's
-    /// ([`RtSwapchain::behind`]).
+    /// [`take_image`]: whether it came, and the device is not lost. The wait counts as the window
+    /// system's ([`RtSwapchain::behind`]).
     fn wait_turn(&mut self) -> bool {
         let (Some(api), Some(chain)) = (&self.present_wait, &self.chain) else {
             return true;
@@ -792,14 +795,14 @@ impl RtSwapchain {
                 }
             }
         };
-        (self.turn).wait(self.presents.made, self.refresh, now, shows);
+        let came = (self.turn).wait(self.presents.made, self.refresh, now, shows);
         long.end("window-turn");
         self.blocked = self.blocked.saturating_add(now().saturating_sub(began));
         if let Some(e) = failed {
             // The take answers what else it says of the swapchain.
             self.note("vkWaitForPresentKHR", e);
         }
-        !self.device_lost()
+        came && !self.device_lost()
     }
 
     /// Waits up to [`WAIT_NS`] for `early`'s acquire fence and calls rt's `drawable_acquired`

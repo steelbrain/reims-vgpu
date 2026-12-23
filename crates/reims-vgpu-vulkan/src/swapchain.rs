@@ -52,9 +52,13 @@
 //! on without it; two in a row have two wait again, as a frame out of step does. One alone is a
 //! frame that was itself drawn late (the first of a surface's, whose pipeline compiles, 15 ms on an
 //! Iris Xe). With two waiting, FIFO shows a frame each refresh, so the frames then tell the
-//! screen's refresh, where it is longer than the one the window was told. A wait ends after
-//! [`WAIT_NS`], as a window that is not shown is told of no present. With MAILBOX nothing waits and
-//! no present carries a number: the newest frame replaces the one before it.
+//! screen's refresh, where it is longer than the one the window was told. With MAILBOX nothing waits
+//! and no present carries a number: the newest frame replaces the one before it.
+//!
+//! A window that is not shown is told of no present. Its wait ends after [`WAIT_NS`], and where two
+//! frames wait by then the draw presents nothing and is tried again, as where no image came: a
+//! present more could find the queue full, and be held in `vkQueuePresentKHR` for as long as the
+//! window is not shown, with every submission of the guest's behind it.
 //!
 //! KosmicKrisp's surface makes three images whatever the number asked for, waits up to a second in
 //! `vkAcquireNextImageKHR` where the layer has no drawable free, whatever the timeout asked, and
@@ -577,21 +581,22 @@ impl Turn {
     /// Waits for the draw's turn, `made` presents made, on a screen refreshed every `refresh`
     /// nanoseconds, 0 where it is not known, or less often where its frames showed it. `now` is the
     /// time, and `shows` waits up to the nanoseconds it is given for a present to show: whether it
-    /// does. An error of its ends the wait, as [`WAIT_NS`] does, and that present is waited for no
-    /// more. A frame shown late ends it too, the first time.
+    /// does. An error of its ends the wait, and that present is waited for no more. A frame shown
+    /// late ends it too, the first time. Whether the draw may present: not where [`WAIT_NS`] have
+    /// passed and two frames wait still.
     pub(crate) fn wait(
         &mut self,
         made: u64,
         refresh: u64,
         now: impl Fn() -> u64,
         mut shows: impl FnMut(u64, u64) -> Result<bool, vk::Result>,
-    ) {
+    ) -> bool {
         let (began, mut waited) = (now(), false);
         loop {
             let two = refresh == 0 || self.steady < self.needed();
             let number = if two { made.saturating_sub(1) } else { made };
             if number <= self.shown {
-                return;
+                return true;
             }
             // The first call waits for nothing, so that a frame shown before the draw came is told
             // from one the draw saw shown.
@@ -604,11 +609,15 @@ impl Turn {
                 let refresh = refresh.max(self.apart.unwrap_or(0));
                 if !two && since > refresh + refresh / 2 {
                     if !std::mem::replace(&mut self.late, true) {
-                        return;
+                        return true;
                     }
                     self.out_of_step();
                 }
                 continue;
+            }
+            if shown == Ok(false) {
+                self.seen = None;
+                return made.saturating_sub(1) <= self.shown;
             }
             if waited && shown == Ok(true) && since > 0 {
                 if two {
@@ -618,7 +627,7 @@ impl Turn {
             }
             self.shown = number;
             self.seen = (waited && shown == Ok(true)).then_some((number, at));
-            return;
+            return true;
         }
     }
 
@@ -927,7 +936,9 @@ mod tests {
                 if clock.get() > 20 * SECOND && frames.len() % 4 == 3 {
                     clock.set(clock.get() + self.pause);
                 }
-                turn.wait(frames.len() as u64, self.told, || clock.get(), shows);
+                if !turn.wait(frames.len() as u64, self.told, || clock.get(), shows) {
+                    continue;
+                }
                 let drawn = clock.get();
                 // The draw, up to its present.
                 let slow = self.slow && frames.len() % 50 == 49;
@@ -1083,9 +1094,11 @@ mod tests {
     }
 
     /// A draw waits for no present of a swapchain before its own, for one that does not show no
-    /// longer than [`WAIT_NS`] and once, and for one it cannot wait for not at all
+    /// longer than [`WAIT_NS`], and for one it cannot wait for not at all. While none shows, two
+    /// frames wait at most: the draws after them present nothing, and the first after one showed
+    /// goes on
     #[test]
-    fn a_fifo_window_waits_once_for_a_frame_that_does_not_show() {
+    fn a_fifo_window_presents_nothing_more_while_its_frames_do_not_show() {
         // One frame waits.
         let mut turn = Turn {
             steady: STEADY_FOR,
@@ -1100,24 +1113,35 @@ mod tests {
                 clock.set(clock.get() + timeout);
                 answer
             };
-            turn.wait(made, REFRESH, || clock.get(), shows);
-            asked.borrow().clone()
+            let goes_on = turn.wait(made, REFRESH, || clock.get(), shows);
+            (goes_on, asked.borrow().clone())
         };
+        let none = Vec::new();
         turn.begin(3);
-        assert!(wait(&mut turn, 3, Ok(false)).is_empty(), "none of its own");
-        let calls = wait(&mut turn, 4, Ok(false));
-        assert_eq!((calls[0], clock.get()), (4, WAIT_NS));
-        assert!(wait(&mut turn, 4, Ok(false)).is_empty(), "not again");
+        assert_eq!(wait(&mut turn, 3, Ok(false)), (true, none.clone()));
+        let (goes_on, calls) = wait(&mut turn, 4, Ok(false));
+        assert_eq!((goes_on, calls[0], clock.get()), (true, 4, WAIT_NS));
+        for n in 2..5 {
+            let (goes_on, calls) = wait(&mut turn, 5, Ok(false));
+            assert_eq!((goes_on, calls[0], clock.get()), (false, 5, n * WAIT_NS));
+        }
+        assert_eq!(wait(&mut turn, 5, Ok(true)), (true, vec![5]), "it shows");
         let gone = Err(vk::Result::ERROR_SURFACE_LOST_KHR);
-        assert_eq!(wait(&mut turn, 5, gone), [5]);
-        assert!(wait(&mut turn, 5, gone).is_empty());
-        // Two may wait where the refresh is not known.
-        turn.wait(
-            6,
+        assert_eq!(wait(&mut turn, 6, gone), (true, vec![6]));
+        assert_eq!(wait(&mut turn, 6, gone), (true, none));
+        // Two may wait where the refresh is not known, and no more.
+        assert!(turn.wait(
+            7,
             0,
             || clock.get(),
             |number, _| panic!("waited for {number}"),
-        );
+        ));
+        let shows = |number: u64, timeout: u64| {
+            assert_eq!(number, 7);
+            clock.set(clock.get() + timeout);
+            Ok(false)
+        };
+        assert!(!turn.wait(8, 0, || clock.get(), shows));
     }
 
     /// Limits the wrong way round give the smallest the surface allows, not a panic
