@@ -8,8 +8,7 @@
 //! - a shared block's release comes after every message published before it of each other context
 //!   that shared the block since its last release;
 //! - a resource id chunk or small chunk of ids another context held comes after that context's
-//!   close published before it, and a new context's first message on its lane after every close
-//!   published before it;
+//!   close published before it;
 //! - a block's `SURFACE_PAGES` and `SURFACE_DOWNLOAD`s are carried out in their ring order; a
 //!   context's message on its lane after the context's `SURFACE_PAGES` published before it; a
 //!   buffer or heap over a block's pages, a buffer over a surface's pages and a block's release
@@ -433,7 +432,6 @@ fn case(rng: &mut Rng) -> Vec<Sent> {
 /// only once the earlier one is (the module doc), worked out from the messages alone.
 fn order(sent: &[Sent]) -> Vec<(usize, usize)> {
     let mut pairs = Vec::new();
-    let mut first_of: HashMap<u32, usize> = HashMap::new();
     let mut holders: HashMap<u64, HashSet<u32>> = HashMap::new();
     // By small chunk: chunk `k` of 64 ids is small chunks `4k` to `4k + 3`.
     let mut chunk_holder: HashMap<u64, u32> = HashMap::new();
@@ -459,14 +457,6 @@ fn order(sent: &[Sent]) -> Vec<(usize, usize)> {
                 && earlier.block == later.block;
             if same_lane || after_pages || reads_block || made_over {
                 pairs.push((j, i));
-            }
-        }
-        if matches!(lane, Lane::Context(_)) && !first_of.contains_key(&later.context) {
-            first_of.insert(later.context, i);
-            for (j, earlier) in sent[..i].iter().enumerate() {
-                if earlier.r#type == RGFX_CMD_CONTEXT_CLOSE {
-                    pairs.push((j, i));
-                }
             }
         }
         match later.r#type {

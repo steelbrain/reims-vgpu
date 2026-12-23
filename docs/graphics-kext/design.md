@@ -3478,11 +3478,8 @@ messages change, and only for messages published before it
 - a `BLOCK_GRANT` in the scanout's span waits for every lane: a grant takes the
   span from whoever held it, and WindowServer's contexts are granted it in turn;
 - a `RESOURCE_ID_CHUNK` or `RESOURCE_ID_SMALL_CHUNK` of ids another context
-  held waits for that context's close,
-  and a context's first message for every close before it, whatever the
-  context's number (the kext numbers contexts at their opens, and a process
-  may post its first message after one opened later): the kext frees a closed
-  context's chunks and its slot of GPU addresses once the close is answered;
+  held waits for that context's close, until which the host may hold textures
+  at those ids;
 - a context's message waits for each block's lane through the context's last
   `SURFACE_PAGES` on it, and a command buffer for its context's messages on
   the blocks' lanes too, as when they shared the context's lane;
@@ -3498,6 +3495,14 @@ messages change, and only for messages published before it
   device's stop and the asking thread's abort end that wait); a
   `SURFACE_DOWNLOAD` waits for no other lane, as on the control thread
   before.
+
+A context's first message waits for no close: the kext gives a closed context's
+number, GPU addresses, blocks and resource ids to no one before the close is
+answered, which the host does after it has carried it out, so a close not yet
+carried out holds nothing a new context names. A close waits behind its own
+context's messages, one that waits for a pipeline's compile among them, so a
+process that ends in a long compile would otherwise hold up every process
+started before that compile ends.
 
 `reims_vgpu_graphics`'s `device::lanes` lists every message that names a block or
 its pages by offset, and what orders each against the block's lane.
@@ -3539,10 +3544,11 @@ host; measured). Tested by
 `a_shared_block_s_release_waits_for_its_other_holders`,
 `an_unshared_block_s_release_waits_for_no_other_context`,
 `a_scanout_grant_waits_for_every_context_s_messages_before_it`,
-`a_chunk_or_a_new_context_waits_for_the_close_before_it`,
+`a_chunk_waits_for_the_close_of_the_context_that_held_it`,
 `a_shared_block_s_release_behind_a_holder_s_close_waits_for_none_of_its_releases`,
 `a_reset_waits_for_a_close_s_slow_release`,
-`a_context_s_first_message_waits_for_the_close_before_it_whatever_its_number`,
+`a_new_context_s_first_message_waits_for_no_close`,
+`a_new_context_s_queue_is_not_held_by_a_close_behind_a_slow_compile`,
 `a_sync_create_is_answered_before_its_context_s_later_messages_are_carried_out`,
 `a_context_s_answer_comes_before_one_published_ahead_of_it_by_another_context`,
 `a_reset_drops_what_the_lanes_have_not_begun`,

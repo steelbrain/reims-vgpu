@@ -4164,6 +4164,56 @@ fn another_context_s_command_buffer_is_not_held_by_a_slow_compile() {
     assert_eq!(device.decoder_object_count(), 3);
 }
 
+/// A process that closes while a message of its waits for a pipeline's compile holds up no process
+/// started after it: the new context's queue is created and its command buffer runs while the
+/// close waits, and the close is answered once the compile ends
+#[test]
+fn a_new_context_s_queue_is_not_held_by_a_close_behind_a_slow_compile() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, platform) = headless_on(&raised);
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    make_library(&device, &mut guest, obj(1, 10));
+    device.control.pool.hold();
+    guest.send(&device, compute_pipeline_create(obj(1, 11), obj(1, 10)));
+    let mut table = RgfxFunctionTableCreate::default();
+    table.header.r#type = RGFX_CMD_FUNCTION_TABLE_CREATE;
+    table.obj_id = obj(1, 12);
+    table.pipeline_obj_id = obj(1, 11);
+    table.function_count = 3;
+    guest.send(&device, table.as_bytes().to_vec());
+    guest.send(&device, context_close(1));
+    let close = guest.seqno;
+
+    const SUBMIT_OFF: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET;
+    const COMPLETE_OFF: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x2_0000;
+    const RING_DATA: u32 = 0x1_0000;
+    let rings = (SUBMIT_OFF, COMPLETE_OFF);
+    assert_eq!(
+        create_queue(&device, &mut guest, 2, 1, rings, RING_DATA, 0),
+        RGFX_STATUS_OK
+    );
+    let mut ring = QueueRing::new(&device, SUBMIT_OFF, COMPLETE_OFF, u64::from(RING_DATA));
+    ring.send(&device, command_buffer(obj(2, 1), 100));
+    assert!(
+        complete_until_event(&platform, &mut ring),
+        "context 2's command buffer was held by context 1's close"
+    );
+    let done = RgfxCbComplete::read_from_bytes(&ring.event().unwrap()).unwrap();
+    assert_eq!((done.cb_obj_id, done.status), (100, RGFX_CB_OK));
+
+    device.control.pool.release();
+    // The pipeline's reflection and the table's state come before it.
+    loop {
+        let bytes = guest.event_unstored().expect("the close was answered");
+        let (header, _) = RgfxMsgHeader::read_from_prefix(&bytes).unwrap();
+        if header.seqno == close {
+            assert_eq!(header.r#type, RGFX_EVT_COMPLETE);
+            break;
+        }
+    }
+}
+
 /// A display command behind a pipeline create on ring 0 is answered while the pipeline compiles
 #[test]
 fn a_display_command_behind_a_slow_compile_is_answered() {

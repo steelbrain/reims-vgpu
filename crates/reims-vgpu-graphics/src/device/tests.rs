@@ -6294,40 +6294,23 @@ fn a_scanout_grant_waits_for_every_context_s_messages_before_it() {
 }
 
 /// A resource id chunk granted to a context after another held it waits for that context's close
-/// published before it, a small chunk of it as the whole chunk does, and a new context's first
-/// message waits for every close published before it: the kext frees a closed context's chunks
-/// and its slot of GPU addresses once it stops waiting for the close's answer, so the close may
-/// still hold textures at the chunk's ids and buffers in the slot.
+/// published before it, a small chunk of it as the whole chunk does: until the close is carried
+/// out, the host may still hold textures at the chunk's ids.
 #[test]
-fn a_chunk_or_a_new_context_waits_for_the_close_before_it() {
+fn a_chunk_waits_for_the_close_of_the_context_that_held_it() {
     const A: u32 = 6;
     const B: u32 = 5;
-    const C: u32 = 7;
-    // B's chunk, of a context with messages before A's (not a new one), then B's small chunk 13,
-    // of chunk 3's ids 193 to 256, then C's first message.
+    // B's chunk, then B's small chunk 13, of chunk 3's ids 193 to 256.
     for (late, r#type) in [
         (id_chunk(B, 3), RGFX_CMD_RESOURCE_ID_CHUNK),
         (
             id_grant(RGFX_CMD_RESOURCE_ID_SMALL_CHUNK, B, 13),
             RGFX_CMD_RESOURCE_ID_SMALL_CHUNK,
         ),
-        (
-            object_message(
-                RGFX_CMD_EVENT_CREATE,
-                u64::from(C) << RGFX_CONTEXT_OBJ_ID_SHIFT,
-            ),
-            RGFX_CMD_EVENT_CREATE,
-        ),
     ] {
         let seen = OrderSeen::new();
         let mut rig = seen.rig();
-        rig.send(object_message(
-            RGFX_CMD_EVENT_CREATE,
-            u64::from(B) << RGFX_CONTEXT_OBJ_ID_SHIFT,
-        ));
         rig.send(id_chunk(A, 3));
-        // Each on its own context's lane, in either order.
-        seen.wait_for(RGFX_CMD_EVENT_CREATE, 1);
         seen.wait_for(RGFX_CMD_RESOURCE_ID_CHUNK, 1);
         seen.hold(&mut rig, A);
         let held = seen.types();
@@ -6341,28 +6324,33 @@ fn a_chunk_or_a_new_context_waits_for_the_close_before_it() {
     }
 }
 
-/// A context's first message waits for every close published before it, whichever context has
-/// the higher number: the kext numbers contexts at their opens, and a process may post its first
-/// message after a process opened later has posted its own.
+/// A new context's first messages are carried out and answered while another context's close waits
+/// behind that context's slow message, whichever of them has the higher number: the kext gives
+/// nothing of a closed context to another before the close is answered, so a process that ends in
+/// a long compile holds up none started after it.
 #[test]
-fn a_context_s_first_message_waits_for_the_close_before_it_whatever_its_number() {
+fn a_new_context_s_first_message_waits_for_no_close() {
     const A: u32 = 6;
-    const OPENED_LATER: u32 = 8;
-    const OPENED_EARLIER: u32 = 7;
     let obj = |context: u32| u64::from(context) << RGFX_CONTEXT_OBJ_ID_SHIFT;
     let seen = OrderSeen::new();
     let mut rig = seen.rig();
     seen.hold(&mut rig, A);
     let held = seen.types();
-    rig.send(context_close(A));
-    rig.send(object_message(RGFX_CMD_EVENT_CREATE, obj(OPENED_LATER)));
-    rig.send(object_message(RGFX_CMD_FENCE_CREATE, obj(OPENED_EARLIER)));
-    settle();
-    assert_eq!(seen.types(), held, "a first message overtook the close");
+    let close = rig.send(context_close(A));
+    for new in [8, 5] {
+        rig.send(id_chunk(new, new));
+        let create = rig.send(object_message(RGFX_CMD_RENDER_PIPELINE_CREATE, obj(new)));
+        let answer = rig.event().expect("a new context waited for the close");
+        let (header, _) = RgfxMsgHeader::read_from_prefix(&answer).unwrap();
+        assert_eq!(
+            (header.r#type, header.seqno),
+            (RGFX_EVT_PIPELINE_REFLECTION, create)
+        );
+    }
+    let new = [RGFX_CMD_RESOURCE_ID_CHUNK, RGFX_CMD_RENDER_PIPELINE_CREATE];
+    assert_eq!(seen.types()[held.len()..], [new, new].concat());
     seen.release();
-    seen.wait_for(RGFX_CMD_EVENT_CREATE, 1);
-    seen.wait_for(RGFX_CMD_FENCE_CREATE, 1);
-    assert_eq!(seen.types()[held.len()], RGFX_CMD_CONTEXT_CLOSE);
+    assert_eq!(rig.complete(), (close, RGFX_STATUS_OK));
 }
 
 /// A context's synchronous create is answered while another context's create is carried out, and

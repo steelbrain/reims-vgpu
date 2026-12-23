@@ -36,11 +36,8 @@
 //! - a `BLOCK_GRANT` in the scanout's span, for every lane: a grant takes the span from whoever
 //!   held it, and WindowServer's contexts are granted it in turn;
 //! - a `RESOURCE_ID_CHUNK` or `RESOURCE_ID_SMALL_CHUNK` of ids another context held, for that
-//!   context's `CONTEXT_CLOSE`, and a context's first message, for every `CONTEXT_CLOSE` not yet
-//!   carried out (whatever its number: the kext numbers contexts at their opens, which come in
-//!   another order than their first messages): the kext frees a closed context's chunks and its
-//!   slot of GPU addresses once the close is answered, so a close not yet carried out may still
-//!   hold textures at the chunk's ids and buffers in the slot;
+//!   context's `CONTEXT_CLOSE`: until it is carried out, the host may still hold textures at the
+//!   chunk's ids. The kext grants a closed context's chunk again only once the close is answered;
 //! - a message of context `c`'s on `c`'s lane, for each block's lane through its last
 //!   `SURFACE_PAGES` for `c` handed before it: `c`'s later messages see the block as its pages
 //!   left it, as when they shared one lane;
@@ -103,6 +100,13 @@
 //!   races a CPU lock's download in the guest races it here too, as before.
 //! - `SET_SCANOUT` and `SET_CURSOR` name the scanout's and the cursor's spans, which hold no
 //!   process's block.
+//!
+//! **What waits for no lane.** A context's first message waits for no `CONTEXT_CLOSE`. The kext
+//! gives a closed context's number, GPU addresses, blocks and resource ids to no one before the
+//! close is answered (`guest/kext/src/RgfxCloseTable.hpp`), and the host answers it after it has
+//! carried it out, so a close not yet carried out holds nothing a new context names. A close waits
+//! behind its own context's messages, one that waits for a pipeline's compile among them, and
+//! would hold up every process started meanwhile.
 //!
 //! Each wait is for a job handed before the waiter, and each lane with a job has a thread, so the
 //! oldest job not yet carried out is never waiting: the waits end, by induction on the ring
@@ -302,10 +306,6 @@ struct State {
     /// ids) was last granted to, by a `RESOURCE_ID_SMALL_CHUNK` or its chunk's
     /// `RESOURCE_ID_CHUNK`.
     chunks: HashMap<u32, u32>,
-    /// The contexts a message was handed for since the device was made or reset. The kext numbers
-    /// contexts once each, at their opens, but a context may post its first message after one
-    /// opened later posts its own.
-    seen: HashSet<u32>,
     /// The jobs on the blocks' lanes not yet carried out that a context's command buffers wait
     /// for (its `SURFACE_PAGES`), by context, then ring 0's count through each, then block.
     pending: BTreeSet<(u32, u64, u64)>,
@@ -453,9 +453,6 @@ impl State {
             Key::Block(block) => return self.block_edges(block, message, note, region),
         };
         let mut edges = Vec::new();
-        if self.seen.insert(context) {
-            edges.extend(self.last_matching(|n| n.r#type == RGFX_CMD_CONTEXT_CLOSE));
-        }
         match note.r#type {
             RGFX_CMD_BLOCK_SHARE => {
                 if let Some(share) = read::<RgfxBlockGrant>(message) {
@@ -1015,7 +1012,6 @@ impl Lanes {
         }
         state.holders.clear();
         state.chunks.clear();
-        state.seen.clear();
         state.pending.clear();
         state.cached.clear();
         let wakes = state.wakes();
