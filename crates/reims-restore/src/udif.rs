@@ -353,6 +353,11 @@ pub(crate) mod tests {
     /// A UDIF image written from scratch: one partition holding `data`, in 4-sector chunks
     /// of each kind in turn, with a run of zeroes left as a zero-fill chunk.
     pub fn synthetic(data: &[u8]) -> Vec<u8> {
+        synthetic_with(data, |_| {})
+    }
+
+    /// [`synthetic`], its partition's chunk table changed by `edit` before it is written.
+    fn synthetic_with(data: &[u8], edit: impl FnOnce(&mut [u8])) -> Vec<u8> {
         assert_eq!(data.len() % 2048, 0);
         let mut fork = Vec::new();
         let mut table = Vec::new();
@@ -408,6 +413,7 @@ pub(crate) mod tests {
         for c in &chunks {
             table.extend_from_slice(c);
         }
+        edit(&mut table);
         let mut part = plist::Dictionary::new();
         part.insert("Name".into(), Value::String("Apple_APFS : 1".into()));
         part.insert("Data".into(), Value::Data(table));
@@ -464,14 +470,21 @@ pub(crate) mod tests {
         assert_eq!(img.read_at(data.len() as u64, &mut buf).unwrap(), 0);
     }
 
+    /// A table whose sectors or offsets add up past the largest number is an error, not a panic
+    /// or an offset that starts again from 0.
     #[test]
-    fn a_chunk_at_an_offset_no_image_has_is_an_error() {
-        let mut raw = synthetic(&pattern(2048 * 4));
-        // The koly trailer's data fork offset, which every chunk's is added to.
-        let koly = raw.len() - 512;
-        raw[koly + 24..koly + 32].copy_from_slice(&u64::MAX.to_be_bytes());
-        let e = Udif::open(raw).err().unwrap();
-        assert!(format!("{e:#}").contains("no image holds"), "{e:#}");
+    fn a_table_of_numbers_no_image_has_is_an_error() {
+        let far = u64::MAX.to_be_bytes();
+        // Chunk 1's offset in the file, from the table's own of one byte; the table's first
+        // sector; and its count of them.
+        for (at, base) in [(204 + 40 + 24, 1u64), (8, 0), (16, 0)] {
+            let raw = synthetic_with(&pattern(2048 * 4), |table| {
+                table[24..32].copy_from_slice(&base.to_be_bytes());
+                table[at..at + 8].copy_from_slice(&far);
+            });
+            let e = Udif::open(raw).err().unwrap();
+            assert!(format!("{e:#}").contains("no image holds"), "{at}: {e:#}");
+        }
     }
 
     #[test]
