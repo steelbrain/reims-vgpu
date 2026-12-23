@@ -1164,6 +1164,27 @@ mod tests {
         }
     }
 
+    /// No macOS is given two of the set's Wi-Fi kexts, which are one source built for macOS 26 and
+    /// for 15 (guest/wlan): both would match the one device. A release without either has none.
+    #[test]
+    fn a_release_is_given_one_wifi_kext_at_most() {
+        let Some(set) = super::SET else { return };
+        let numbers =
+            |v: &str| -> Vec<u32> { v.split('.').map(|n| n.parse().expect("X.Y.Z")).collect() };
+        for release in ["20.6.0", "23.6.0", "24.6.0", "25.6.0"] {
+            let darwin = numbers(release);
+            let given: Vec<&str> = set
+                .iter()
+                .filter(|k| k.bundle.starts_with("ReimsWlan"))
+                .filter(|k| k.min_kernel.is_none_or(|v| numbers(v) <= darwin))
+                .filter(|k| k.max_kernel.is_none_or(|v| darwin <= numbers(v)))
+                .map(|k| k.bundle)
+                .collect();
+            let most = usize::from(darwin >= numbers("24.6.0"));
+            assert!(given.len() <= most, "Darwin {release}: {given:?}");
+        }
+    }
+
     /// The ROM embedded is the one committed, which firmware/prebuilt/ReimsGraphics.toml
     /// records, and the record's sources are the tree's: a change to what the ROM is built
     /// from without `make -C firmware prebuilt` fails here (firmware/prebuilt.sh --check).
