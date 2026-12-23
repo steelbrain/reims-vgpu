@@ -428,7 +428,9 @@ fn run(sink: Option<Arc<dyn FrameSink>>) {
 fn serve(started: bool) {
     if !started {
         QUEUE.lock().phase = Phase::Failed;
-        drop(std::mem::take(&mut QUEUE.lock().jobs));
+        // Dropped with the queue let go of: a job's drop may post another.
+        let left = std::mem::take(&mut QUEUE.lock().jobs);
+        drop(left);
         *SCREENS.lock() = Some(Vec::new());
         SCREENS_TAKEN.notify_all();
         return;
