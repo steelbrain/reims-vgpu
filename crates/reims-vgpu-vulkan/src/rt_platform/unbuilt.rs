@@ -73,8 +73,9 @@ pub const RT_DOMAIN: &str = "metal2vulkan-runtime";
 /// A piece of the rt platform not built yet, which the calls that reach it refuse ([`refuse`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Unbuilt {
-    /// What of buffers is not built yet (`super::buffer`): a Private buffer of bytes
-    /// (`newBufferWithDescriptor:` with contents), which a copy on the GPU fills. It answers nil.
+    /// What of buffers is not built (`super::buffer`): a buffer of bytes the device copies
+    /// (`newBufferWithDescriptor:` with contents, not no-copy), which no caller asks for: the
+    /// guest's Metal bundle writes such bytes itself. It answers nil.
     Buffer,
     /// A texture over a plane of an IOSurface (`newTextureWithDescriptor:iosurface:plane:`) of a
     /// format that reads beside its plane (a two-plane YCbCr or XR10 format over a surface of two
@@ -183,7 +184,7 @@ impl Unbuilt {
     /// What the piece is, for the first refusal's line.
     pub const fn what(self) -> &'static str {
         match self {
-            Unbuilt::Buffer => "a Private buffer of bytes",
+            Unbuilt::Buffer => "a buffer of bytes the device copies",
             Unbuilt::IosurfaceTexture => "a texture over an IOSurface's plane",
             Unbuilt::SharedTexture => "a shared texture",
             Unbuilt::Heap => "a sparse heap",
@@ -1607,8 +1608,8 @@ mod tests {
     fn the_first_refusal_s_line_names_the_call_and_the_code() {
         assert_eq!(
             refusal_line(Unbuilt::Buffer, "newBufferWithDescriptor:", None),
-            "reims-vgpu: newBufferWithDescriptor:: a Private buffer of bytes is not built on \
-             metal2vulkan-runtime; refused (rt-unbuilt-buffer), the first of its kind\n"
+            "reims-vgpu: newBufferWithDescriptor:: a buffer of bytes the device copies is not \
+             built on metal2vulkan-runtime; refused (rt-unbuilt-buffer), the first of its kind\n"
         );
         assert_eq!(
             refusal_line(Unbuilt::RateMap, "test", Some(&"a map of 2 layers")),

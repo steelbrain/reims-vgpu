@@ -214,8 +214,8 @@
 //! buffer, option bit 24 on a buffer the device makes, a Private no-copy buffer, a deallocator of a
 //! buffer that is not no-copy, a texture over a plane past 0 of a surface without planes. What rt
 //! refuses is nil, counted under rt's kind, but for a linear texture of a shape rt makes no
-//! texture over a buffer of (below). A Private buffer of bytes, which a copy on the GPU
-//! fills, is unbuilt ([`Unbuilt::Buffer`]), and so is a texture over a surface's plane of a format
+//! texture over a buffer of (below). A buffer of bytes the device copies, which no caller asks for,
+//! is unbuilt ([`Unbuilt::Buffer`]), and so is a texture over a surface's plane of a format
 //! that reads beside the plane ([`Unbuilt::IosurfaceTexture`]), but for a texture over plane 0 of
 //! a two-plane surface of the five YCbCr formats rt holds as their planes, which rt makes
 //! over both planes ([`ycbcr_conversion`], which says where they stay unbuilt).
@@ -1359,7 +1359,7 @@ fn deferred_as(
 
 /// `newBufferWithDescriptor:` of `desc` on `device`: a no-copy one as [`over_host_memory`]'s, its
 /// deallocator given the bytes' address and the length; another as [`of_length`]'s, at the
-/// pinned address where it lies in a known block, and holding a copy of the contents where given.
+/// pinned address where it lies in a known block, one of contents unbuilt ([`Unbuilt::Buffer`]).
 /// Nil where Metal or rt refuses it, counted, with what it was for, the deallocator then dropped
 /// unrun.
 pub fn of_desc(
@@ -1408,64 +1408,20 @@ pub fn of_desc(
                 &"a deallocator of a buffer that is not no-copy",
             ))
         }
-        (contents, false, None) => {
-            let o = match options(raw, false) {
-                Ok(o) => o,
-                Err(why) => return other(refused_metal(SEL, &why)),
-            };
-            let Some(bytes) = contents else {
-                return made(device, SEL, length, o, pin, zero_from);
-            };
-            if o.storage == Storage::Private {
-                refuse_create(Unbuilt::Buffer, SEL);
-                return Err(NilCause::Other);
-            }
-            if bytes.len() != length {
-                let why = format!("contents of {} bytes for {length}", bytes.len());
-                return other(refused_metal(SEL, &why));
-            }
-            let buffer = made(device, SEL, length, o, pin, None)?;
-            copy_in(SEL, &buffer, bytes);
-            Ok(buffer)
+        (Some(_), false, None) => {
+            refuse_create(Unbuilt::Buffer, SEL);
+            Err(NilCause::Other)
         }
+        (None, false, None) => match options(raw, false) {
+            Ok(o) => made(device, SEL, length, o, pin, zero_from),
+            Err(why) => other(refused_metal(SEL, &why)),
+        },
     }
 }
 
 /// `deallocator`, which runs with the bytes' address `at` and the buffer's `length`.
 fn with_bytes(deallocator: BufferDeallocator, at: HostPtr, length: u64) -> NoCopyDeallocator {
     Box::new(move || deallocator(at, length))
-}
-
-/// Copies `bytes`, guest memory, into `buffer`'s contents, as long as its length, and names them
-/// to a Managed buffer's device copy. They are read once, through the pointer; a range at or near
-/// NULL dies, as Metal's read of it faults (`crate::gpu::resource::first_bytes`).
-fn copy_in(sel: &'static str, buffer: &RtObj<RtBuffer>, bytes: HostRange<'_>) {
-    let (first, length) = (bytes.ptr().addr(), bytes.len().to_usize());
-    if length == 0 {
-        return;
-    }
-    if first < crate::core::host::ZERO_REGION_END || first.checked_add(length).is_none() {
-        crate::answer::metal_reads_near_null(sel, &format!("{length} bytes at {first:#x}"));
-    }
-    let Some(contents) = buffer.rt().contents() else {
-        return;
-    };
-    // In a copy's block, where the device placed it at its pin, rt's mapping is the copy's: the
-    // chunks the buffer lies over take their bases first (`super::copied`'s docs, "Written on the
-    // CPU through rt").
-    super::copied::before_cpu_write_of_buffer(buffer);
-    // SAFETY: `HostRange::new`'s contract keeps the `length` bytes at `first` mapped and readable
-    // for the call; the buffer's contents are `length` bytes of a block the platform took for it
-    // alone, mapped for the block's life, so the two do not overlap. The copy is made through raw
-    // pointers alone: no reference covers the guest's bytes, which may change under it.
-    unsafe {
-        std::ptr::copy_nonoverlapping(bytes.ptr().as_ptr::<u8>(), contents.as_ptr(), length);
-    }
-    if buffer.storage_mode() == MANAGED
-        && let Err(error) = buffer.rt().did_modify_range(0, bytes.len())
-    {
-        rt_refused(sel, &error);
-    }
 }
 
 /// A buffer the device makes, of `length` bytes and options `o`, for `sel`: at the guest's `pin`
@@ -7502,73 +7458,6 @@ mod tests {
             drop(pinned);
             drop(device.known_blocks().forget(block.id));
         }
-    }
-
-    /// On the GPU the test holds: the bytes of a buffer made with them, not no-copy, that the
-    /// device places at its pin in the block of a copy whose GPU writes reach the pages are
-    /// written into the copy, outside any command buffer, and stay there: the next command buffer
-    /// that reads the buffer reads them, the pages unwritten, and a command buffer that can write
-    /// the chunk they lie in writes them into the pages at its completion
-    /// (`super::super::copied`'s docs, "Written on the CPU through rt").
-    #[test]
-    fn bytes_of_a_buffer_pinned_in_a_copy_s_block_stay_until_a_write_merges_them_on_vulkan() {
-        use crate::core::num::ToUsize as _;
-
-        let platform = RtPlatform::new();
-        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let on = OnFault::Return;
-        let queue = device.new_command_queue().expect("a command queue");
-        let page = device.facts().page_size;
-        let layout = Layout::from_size_align((2 * page).to_usize(), page.to_usize());
-        let layout = layout.expect("a layout");
-        // SAFETY: the layout's size is not 0.
-        let memory = unsafe { std::alloc::alloc_zeroed(layout) };
-        assert!(!memory.is_null());
-        // SAFETY: the test's own memory, never freed.
-        unsafe { memory.write_bytes(0x11, (2 * page).to_usize()) };
-        let pages = HostPtr::from_ptr(memory);
-        let access = PagesAccess::Writable;
-        POINTER_REFUSED.set(true);
-        let known = import_known(&device, "a test's view", pages, 2 * page, access, || {});
-        POINTER_REFUSED.set(false);
-        let (block, _, at) = known.expect("an import known to the device");
-        assert!(super::super::copied::of(block.id).is_some(), "a copy");
-        let given = [0x5a_u8; 64];
-        let desc = BufferDesc {
-            pin_block: Some(block.id.get()),
-            contents: Some(HostRange::of_slice(&given)),
-            ..pinned(at + 64, 0, None)
-        };
-        let made = device.new_buffer(desc).expect("never a raise");
-        let pinned = made.expect("a buffer pinned in the copy's block, made with bytes");
-        assert!(pinned.copied().is_some(), "it holds the copy");
-        let out = device.new_buffer_of_length(on, 64, 0);
-        let out = out.expect("never a raise").expect("a buffer");
-        let read_back = BlitCmd::CopyBufferToBuffer {
-            source_buffer: Some(&pinned),
-            source_offset: 0,
-            destination_buffer: Some(&out),
-            destination_offset: 0,
-            size: 64,
-        };
-        blit_and_wait(&queue, vec![read_back]);
-        let read_out = read(out.contents(), 64);
-        assert_eq!(read_out, given, "the bytes given, read by the GPU");
-        let the_pages = read(pages.wrapping_add(64), 64);
-        assert_eq!(the_pages, [0x11; 64], "the pages not written yet");
-        // The buffer's first 4 bytes, copied onto it from `out`: a write of the chunk they lie in.
-        let rewrite = BlitCmd::CopyBufferToBuffer {
-            source_buffer: Some(&out),
-            source_offset: 0,
-            destination_buffer: Some(&pinned),
-            destination_offset: 0,
-            size: 4,
-        };
-        blit_and_wait(&queue, vec![rewrite]);
-        let the_pages = read(pages.wrapping_add(64), 64);
-        assert_eq!(the_pages, given, "the bytes given in the pages");
-        drop(pinned);
-        drop(device.known_blocks().forget(block.id));
     }
 
     /// On the GPU the test holds: a Managed buffer over a copy of host pages, its pointer refused,

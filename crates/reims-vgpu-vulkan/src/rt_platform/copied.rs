@@ -74,13 +74,11 @@
 //!   rt's recorded commands actually write"), at each sync while such a command buffer is in
 //!   flight and at the first after ("Writes dropped"), and one of unchanging pages whole again
 //!   at each completion ("Unchanging pages").
-//! - **Written on the CPU through rt** ([`before_cpu_write`], [`before_cpu_write_of_buffer`]): two
-//!   writes put bytes in the copy, not the pages, outside any command buffer: `replaceRegion:` of
-//!   a texture over a copy, and the bytes of a buffer made with them, not no-copy, that the device
-//!   places at its pin in a copy's block (`super::buffer`'s `copy_in`). The chunks the object lies
-//!   over are synced first as a commit's use that can write them syncs them, so each has its
-//!   base, and the bytes written stay in the copy until a completion whose work can write them
-//!   writes them into the pages.
+//! - **Written on the CPU through rt** ([`before_cpu_write`]): `replaceRegion:` of a texture over
+//!   a copy puts its bytes in the copy, not the pages, outside any command buffer. The chunks the
+//!   texture lies over are synced first as a commit's use that can write them syncs them, so each
+//!   has its base, and the bytes written stay in the copy until a completion whose work can write
+//!   them writes them into the pages.
 //! - **Named to a device copy** ([`Pending`], [`modified`], [`made`]): a Managed buffer over a
 //!   copy, on a GPU with memory of its own, has a device copy of rt's, which the GPU's work reads
 //!   and writes in place of the copy: rt touches the copy for it only to fill the device copy from
@@ -1207,19 +1205,6 @@ pub(super) fn before_cpu_write(texture: &super::texture::RtTexture) {
     };
     let used = Used::default();
     used.texture_bytes(copied, texture, true);
-    sync_in(&used.take(), false);
-}
-
-/// [`before_cpu_write`] of `buffer`'s bytes, before the platform writes them on the CPU through
-/// rt's mapping of its block, where it lies in a copy's: a buffer made with bytes, not no-copy,
-/// that the device placed at its pin in a copy's block (the module's docs, "Written on the CPU
-/// through rt").
-pub(super) fn before_cpu_write_of_buffer(buffer: &RtBuffer) {
-    let Some(copied) = buffer.copied() else {
-        return;
-    };
-    let used = Used::default();
-    used.buffer_whole(copied, buffer);
     sync_in(&used.take(), false);
 }
 
