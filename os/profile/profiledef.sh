@@ -25,6 +25,7 @@ file_permissions=(
   ["/usr/local/bin/reimsos-live-session"]="0:0:755"
   ["/usr/local/bin/reimsos-live-installer"]="0:0:755"
   ["/usr/local/bin/reimsos-live-keyboard"]="0:0:755"
+  ["/usr/local/bin/reimsos-live-disk"]="0:0:755"
   ["/usr/local/bin/reimsos-install-packages"]="0:0:755"
   ["/usr/local/bin/reimsos-boot-entries"]="0:0:755"
   ["/usr/local/bin/reimsos-kernels"]="0:0:755"
