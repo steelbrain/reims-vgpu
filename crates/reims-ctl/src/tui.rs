@@ -3004,7 +3004,7 @@ impl App {
                     .and_then(|r| r.vm.as_ref().ok())
                     .map_or(Profile::Q35X86_64, |v| v.config.profile);
                 let max = usb::devices_max(profile);
-                draw_usb(f, area, vm, max, running, &rows, devices, *choice);
+                draw_given(f, area, usb_view(vm, max, running, &rows, devices), *choice);
             }
             Some(Overlay::Disks {
                 vm,
@@ -3019,7 +3019,8 @@ impl App {
                     .and_then(|r| r.vm.as_ref().ok())
                     .and_then(|vm| vm.config.q35.as_ref())
                     .map_or(0, |q| q.host_disk_ports().len());
-                draw_disks(f, area, vm, running, &rows, own, most, *choice);
+                let view = disks_view(vm, running, &rows, own, most, *choice);
+                draw_given(f, area, view, *choice);
             }
             Some(Overlay::Downloads { items, choice }) => draw_downloads(f, area, items, *choice),
             Some(Overlay::Snapshots { vm, items, choice }) => {
@@ -4094,178 +4095,149 @@ fn list_popup(
     );
 }
 
-/// Draws the USB devices' view of the VM `vm`: each of `rows` with a box checked where the VM
-/// has the device, its name, IDs and notes, `choice` highlighted, what lets QEMU open the
-/// devices this user can't, and the most devices its machine takes, `max`.
-#[allow(clippy::too_many_arguments)]
-fn draw_usb(
-    f: &mut Frame,
-    area: Rect,
+/// The view of what a VM is given of this host's, its USB devices or its disks ([`draw_given`]).
+struct GivenView {
+    title: String,
+    /// What the list is, and what giving the VM one of it does.
+    intro: String,
+    /// What is said where nothing is listed, or not all of it.
+    none: Option<String>,
+    rows: Vec<GivenRow>,
+    /// What lets QEMU open what this user can't.
+    hints: Vec<String>,
+    /// What the keys do.
+    keys: String,
+}
+
+/// A row of [`GivenView`]: a device's or a disk's name, its IDs or its file, what to say of it,
+/// whether the VM has it, and whether this host does.
+struct GivenRow {
+    name: String,
+    what: String,
+    notes: Vec<String>,
+    given: bool,
+    here: bool,
+}
+
+/// The USB devices' view of the VM `vm`, whose machine takes `max` of them.
+fn usb_view(
     vm: &str,
     max: usize,
     running: bool,
     rows: &[usb::Row],
     devices: &[usb::HostDevice],
-    choice: usize,
-) {
-    let width = area.width.saturating_sub(4).min(100);
-    let inner_w = width.saturating_sub(4) as usize;
-    let mut lines: Vec<Line> = Vec::new();
+) -> GivenView {
     let when = if running {
         "at once, while it runs"
     } else {
         "from its next start"
     };
-    lines.push(
-        Line::from(format!(
-            "This host's USB devices. One you give {vm} is the guest's, {when}, until the VM \
-             stops or you take it back; one not plugged in joins the guest when it is."
-        ))
-        .dim(),
-    );
-    lines.push(Line::from(""));
-    let first_row = lines.len();
     // Why none is listed, where QEMU's libusb, which lists them on Windows, can't be loaded.
     let unlisted = devices.is_empty().then(usb::unlisted).flatten();
-    if rows.is_empty() || unlisted.is_some() {
-        lines.push(Line::from(usb::none_listed(unlisted)));
-    }
-    let name_w = rows
-        .iter()
-        .map(|r| r.name().chars().count())
-        .max()
-        .unwrap_or(0)
-        .min(inner_w.saturating_sub(24).clamp(12, 44));
-    let mut closed = false;
-    for (i, r) in rows.iter().enumerate() {
-        let name = cut(r.name(), name_w);
-        let notes = r.notes(devices);
-        // The hint below is for devices QEMU can't open, not for one holding a disk the host uses,
-        // which the guard refuses whatever its driver.
-        closed |= (r.device.as_ref()).is_some_and(|d| !d.usable() && d.holds().is_none());
-        let text = format!(
-            "{} [{}] {name:<name_w$}  {}{}",
-            if i == choice { "›" } else { " " },
-            if r.chosen.is_some() { "x" } else { " " },
-            r.id(),
-            if notes.is_empty() {
-                String::new()
-            } else {
-                format!("  {}", notes.join(", "))
-            }
-        );
-        lines.push(row_line(text, i == choice, r.device.is_none()));
-    }
-    lines.push(Line::from(""));
-    if closed {
-        lines.push(
-            Line::from(format!("QEMU can't open what you can't: {}.", usb::fix()))
-                .style(Style::new().fg(Color::Yellow)),
-        );
-    }
-    lines.push(
-        Line::from(format!(
+    // The hint is for devices QEMU can't open, not for one holding a disk the host uses, which the
+    // guard refuses whatever its driver.
+    let closed = (rows.iter().filter_map(|r| r.device.as_ref()))
+        .any(|d| !d.usable() && d.holds().is_none())
+        .then(|| format!("QEMU can't open what you can't: {}.", usb::fix()));
+    GivenView {
+        title: format!("{vm}: USB devices"),
+        intro: format!(
+            "This host's USB devices. One you give {vm} is the guest's, {when}, until the VM \
+             stops or you take it back; one not plugged in joins the guest when it is."
+        ),
+        none: (rows.is_empty() || unlisted.is_some()).then(|| usb::none_listed(unlisted)),
+        rows: (rows.iter())
+            .map(|r| GivenRow {
+                name: r.name().into(),
+                what: r.id(),
+                notes: r.notes(devices),
+                given: r.chosen.is_some(),
+                here: r.device.is_some(),
+            })
+            .collect(),
+        hints: closed.into_iter().collect(),
+        keys: format!(
             "Space give or take back · r rescan · Esc close · up to {max} devices for {vm}"
-        ))
-        .dim(),
-    );
-    let chosen = first_row + choice.min(rows.len().saturating_sub(1));
-    list_popup(
-        f,
-        area,
-        width,
-        inner_w,
-        &format!("{vm}: USB devices"),
-        lines,
-        chosen,
-    );
+        ),
+    }
 }
 
-/// Draws the disks' view of the VM `vm`: each of `rows` with a box checked where the VM has
-/// the disk, its name and size, its file and notes, `choice` highlighted, and what lets QEMU
-/// open the selected disk where this user can't. `own` are the devices that hold the VM's
-/// images, and `most` the disks it takes.
-#[allow(clippy::too_many_arguments)]
-fn draw_disks(
-    f: &mut Frame,
-    area: Rect,
+/// The disks' view of the VM `vm`, `choice` the selected one of `rows`. `own` are the devices that
+/// hold the VM's images, and `most` the disks it takes.
+fn disks_view(
     vm: &str,
     running: bool,
     rows: &[disks::Row],
     own: &[disks::Dev],
     most: usize,
     choice: usize,
-) {
-    let width = area.width.saturating_sub(4).min(100);
-    let inner_w = width.saturating_sub(4) as usize;
-    let mut lines: Vec<Line> = Vec::new();
+) -> GivenView {
     let when = if running {
         "from its next start (until it stops, it keeps the ones it started with)"
     } else {
         "from its next start"
     };
-    lines.push(
-        Line::from(format!(
+    // What lets QEMU open the selected disk, where this user can't and the host leaves it be.
+    let closed = (rows.get(choice))
+        .and_then(|r| r.disk.as_ref())
+        .filter(|d| !d.usable() && disks::refusal(d, own).is_none())
+        .map(|d| format!("QEMU can't open what you can't: {}", disks::fix(d)));
+    GivenView {
+        title: format!("{vm}: host disks"),
+        intro: format!(
             "This host's disks. One you give {vm} is the guest's, whole, {when}. A disk this \
              host uses can't be given: a guest writing it would destroy it."
-        ))
-        .dim(),
-    );
-    lines.push(Line::from(""));
-    let first_row = lines.len();
-    if rows.is_empty() {
-        lines.push(Line::from("This host has no disks to list."));
+        ),
+        none: (rows.is_empty()).then(|| "This host has no disks to list.".into()),
+        rows: (rows.iter())
+            .map(|r| GivenRow {
+                name: r.name(),
+                what: r.path().display().to_string(),
+                notes: r.notes(own),
+                given: r.chosen.is_some(),
+                here: r.disk.is_some(),
+            })
+            .collect(),
+        hints: (closed.iter().flat_map(|c| c.lines()))
+            .map(String::from)
+            .collect(),
+        keys: format!("Space give or take back · r rescan · Esc close · up to {most} disks a VM"),
     }
-    let name_w = rows
-        .iter()
-        .map(|r| r.name().chars().count())
+}
+
+/// Draws `v`: a box before each row, checked where the VM has it, and `choice` highlighted.
+fn draw_given(f: &mut Frame, area: Rect, v: GivenView, choice: usize) {
+    let width = area.width.saturating_sub(4).min(100);
+    let inner_w = width.saturating_sub(4) as usize;
+    let mut lines = vec![Line::from(v.intro).dim(), Line::from("")];
+    let first_row = lines.len();
+    lines.extend(v.none.map(Line::from));
+    let name_w = (v.rows.iter())
+        .map(|r| r.name.chars().count())
         .max()
         .unwrap_or(0)
         .min(inner_w.saturating_sub(24).clamp(12, 44));
-    for (i, r) in rows.iter().enumerate() {
-        let name = cut(&r.name(), name_w);
-        let notes = r.notes(own);
+    for (i, r) in v.rows.iter().enumerate() {
+        let name = cut(&r.name, name_w);
         let text = format!(
             "{} [{}] {name:<name_w$}  {}{}",
             if i == choice { "›" } else { " " },
-            if r.chosen.is_some() { "x" } else { " " },
-            r.path().display(),
-            if notes.is_empty() {
+            if r.given { "x" } else { " " },
+            r.what,
+            if r.notes.is_empty() {
                 String::new()
             } else {
-                format!("  {}", notes.join(", "))
+                format!("  {}", r.notes.join(", "))
             }
         );
-        lines.push(row_line(text, i == choice, r.disk.is_none()));
+        lines.push(row_line(text, i == choice, !r.here));
     }
     lines.push(Line::from(""));
-    // What lets QEMU open the selected disk, where this user can't and the host leaves it be.
-    if let Some(d) = rows
-        .get(choice)
-        .and_then(|r| r.disk.as_ref())
-        .filter(|d| !d.usable() && disks::refusal(d, own).is_none())
-    {
-        let fix = format!("QEMU can't open what you can't: {}", disks::fix(d));
-        for l in fix.lines() {
-            lines.push(Line::from(l.to_string()).style(Style::new().fg(Color::Yellow)));
-        }
-    }
-    lines.push(
-        Line::from(format!(
-            "Space give or take back · r rescan · Esc close · up to {most} disks a VM"
-        ))
-        .dim(),
-    );
-    let chosen = first_row + choice.min(rows.len().saturating_sub(1));
-    list_popup(
-        f,
-        area,
-        width,
-        inner_w,
-        &format!("{vm}: host disks"),
-        lines,
-        chosen,
-    );
+    let yellow = Style::new().fg(Color::Yellow);
+    lines.extend(v.hints.into_iter().map(|h| Line::from(h).style(yellow)));
+    lines.push(Line::from(v.keys).dim());
+    let chosen = first_row + choice.min(v.rows.len().saturating_sub(1));
+    list_popup(f, area, width, inner_w, &v.title, lines, chosen);
 }
 
 /// A profile's choice in the new VM's question (open_create).
