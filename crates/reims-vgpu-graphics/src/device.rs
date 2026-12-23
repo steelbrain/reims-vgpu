@@ -8076,11 +8076,11 @@ impl Shared {
     /// now, waiting for no room, with no lock held across a post, and runs what follows each
     /// right after it ([`Then`]); one posted after a reset since it was handed over is dropped as a
     /// post drops it, and so is each once the queue's service thread has ended
-    /// ([`Self::close_handed`]). True where none is left; false where one found no room (it is kept, first,
-    /// for a later look) or another thread is posting them (which posts any handed over meanwhile
-    /// in its turn). A record that found no room, and its spell of the ring, are noted for the
-    /// service thread to tell ([`Self::tell_queue_ring`]). Timed for the host's trace where it
-    /// times posts on this thread (`qhanded`, [`Host::trace`]).
+    /// ([`Self::close_handed`]). True where none is left; false where one found no room (it is
+    /// kept, first, for a later look) or another thread is posting them (which posts any handed
+    /// over meanwhile in its turn). A record that found no room, and its spell of the ring, are
+    /// noted for the service thread to tell ([`Self::tell_queue_ring`]). Timed for the host's trace
+    /// where it times posts on this thread (`qhanded`, [`Host::trace`]).
     fn post_handed(&self, queue: &QueueShared) -> bool {
         if !self.host.times_posts_here() {
             return self.post_handed_counted(queue).0;
