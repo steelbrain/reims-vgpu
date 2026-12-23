@@ -1190,36 +1190,7 @@ impl App {
                 body,
                 options,
                 choice,
-            }) => match k.code {
-                KeyCode::Left | KeyCode::Up | KeyCode::BackTab => {
-                    let c = (choice + options.len() - 1) % options.len();
-                    self.overlay = Some(Overlay::Confirm {
-                        title,
-                        body,
-                        options,
-                        choice: c,
-                    });
-                }
-                KeyCode::Right | KeyCode::Down | KeyCode::Tab => {
-                    let c = (choice + 1) % options.len();
-                    self.overlay = Some(Overlay::Confirm {
-                        title,
-                        body,
-                        options,
-                        choice: c,
-                    });
-                }
-                KeyCode::Enter => self.act(options[choice].1.clone()),
-                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('n') => {}
-                _ => {
-                    self.overlay = Some(Overlay::Confirm {
-                        title,
-                        body,
-                        options,
-                        choice,
-                    })
-                }
-            },
+            }) => self.confirm_key(k, title, body, options, choice),
             Some(Overlay::Menu {
                 vm,
                 choice,
@@ -1262,6 +1233,30 @@ impl App {
                 kind: TextKind::Help,
             });
         }
+    }
+
+    fn confirm_key(
+        &mut self,
+        k: KeyEvent,
+        title: String,
+        body: String,
+        options: Vec<(&'static str, Action)>,
+        choice: usize,
+    ) {
+        let n = options.len();
+        let choice = match k.code {
+            KeyCode::Left | KeyCode::Up | KeyCode::BackTab => (choice + n - 1) % n,
+            KeyCode::Right | KeyCode::Down | KeyCode::Tab => (choice + 1) % n,
+            KeyCode::Enter => return self.act(options[choice].1.clone()),
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('n') => return,
+            _ => choice,
+        };
+        self.overlay = Some(Overlay::Confirm {
+            title,
+            body,
+            options,
+            choice,
+        });
     }
 
     fn menu_key(&mut self, k: KeyEvent, vm: String, choice: VmCommand, at: Position, all: bool) {
