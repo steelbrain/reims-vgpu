@@ -155,7 +155,7 @@ use metal2vulkan_runtime as rt;
 
 use crate::core::num::{ToUsize as _, bit32};
 use crate::core::platform::render::{
-    Instances, RenderCmd, RenderEncoder, RunCmd, VertexDraw, Vertices, encode_each,
+    Instances, RenderCmd, RenderEncoder, RenderStage, RunCmd, VertexDraw, Vertices, encode_each,
 };
 use crate::core::platform::types::{MtlScissorRect, MtlViewport};
 use crate::core::platform::{Encoded, Handle, ObjId};
@@ -761,12 +761,14 @@ impl RtRenderEncoder {
             | RenderCmd::SetDepthStoreActionOptions { .. }
             | RenderCmd::SetStencilStoreActionOptions { .. }
             | RenderCmd::SetThreadgroupMemoryLength { .. }
-            | RenderCmd::SetObjectThreadgroupMemoryLength { .. }
-            | RenderCmd::SetTileBufferOffset { .. }
-            | RenderCmd::SetTileBuffers { .. }
-            | RenderCmd::SetTileSamplerStatesLodClamps { .. }
-            | RenderCmd::SetTileSamplerStates { .. }
-            | RenderCmd::SetTileTextures { .. } => {}
+            | RenderCmd::SetObjectThreadgroupMemoryLength { .. } => {}
+            // The tile stage's binds are taken and do nothing.
+            RenderCmd::SetBufferOffset { stage, .. }
+            | RenderCmd::SetBuffers { stage, .. }
+            | RenderCmd::SetSamplerStatesLodClamps { stage, .. }
+            | RenderCmd::SetSamplerStates { stage, .. }
+            | RenderCmd::SetTextures { stage, .. }
+                if stage == RenderStage::Tile => {}
             RenderCmd::ExecuteCommandsIndirect {
                 indirect_commandbuffer,
                 indirect_range_buffer,
@@ -894,28 +896,54 @@ impl RtRenderEncoder {
                     .fragment
                     .bind(index, buffer, self.kept.copies());
             }
-            RenderCmd::SetVertexBufferOffset { offset, index } => {
-                e.set_vertex_buffer_offset(offset, small(index)?)?;
+            RenderCmd::SetBufferOffset {
+                stage,
+                offset,
+                index,
+            } => {
+                let index = small(index)?;
+                match stage {
+                    RenderStage::Vertex => e.set_vertex_buffer_offset(offset, index)?,
+                    RenderStage::Fragment => e.set_fragment_buffer_offset(offset, index)?,
+                    RenderStage::Object => e.set_object_buffer_offset(offset, index)?,
+                    RenderStage::Mesh => e.set_mesh_buffer_offset(offset, index)?,
+                    RenderStage::Tile => {}
+                }
             }
             RenderCmd::SetVertexBufferOffsetAttributeStride {
                 offset,
                 stride,
                 index,
             } => e.set_vertex_buffer_offset_with_attribute_stride(offset, stride, small(index)?)?,
-            RenderCmd::SetFragmentBufferOffset { offset, index } => {
-                e.set_fragment_buffer_offset(offset, small(index)?)?;
-            }
-            RenderCmd::SetVertexBuffers {
+            RenderCmd::SetBuffers {
+                stage,
                 buffers,
                 offsets,
                 range,
             } => {
                 let at = slots(range, &[buffers.len(), offsets.len()])?;
                 for ((buffer, &offset), index) in buffers.iter().zip(offsets).zip(at) {
-                    e.set_vertex_buffer(buffer.map(|b| b.rt()), offset, index)?;
-                    copied_buffers
-                        .vertex
-                        .bind(index, *buffer, self.kept.copies());
+                    let bound = buffer.map(|b| b.rt());
+                    let copied = match stage {
+                        RenderStage::Vertex => {
+                            e.set_vertex_buffer(bound, offset, index)?;
+                            &mut copied_buffers.vertex
+                        }
+                        RenderStage::Fragment => {
+                            e.set_fragment_buffer(bound, offset, index)?;
+                            &mut copied_buffers.fragment
+                        }
+                        RenderStage::Object => {
+                            e.set_object_buffer(bound, offset, index)?;
+                            &mut copied_buffers.object
+                        }
+                        RenderStage::Mesh => {
+                            e.set_mesh_buffer(bound, offset, index)?;
+                            &mut copied_buffers.mesh
+                        }
+                        RenderStage::Tile => break,
+                    };
+                    copied.bind(index, *buffer, self.kept.copies());
                 }
             }
             RenderCmd::SetVertexBuffersAttributeStrides {
@@ -938,151 +966,58 @@ impl RtRenderEncoder {
                         .bind(index, *buffer, self.kept.copies());
                 }
             }
-            RenderCmd::SetFragmentBuffers {
-                buffers,
-                offsets,
-                range,
-            } => {
-                let at = slots(range, &[buffers.len(), offsets.len()])?;
-                for ((buffer, &offset), index) in buffers.iter().zip(offsets).zip(at) {
-                    e.set_fragment_buffer(buffer.map(|b| b.rt()), offset, index)?;
-                    copied_buffers
-                        .fragment
-                        .bind(index, *buffer, self.kept.copies());
-                }
-            }
             RenderCmd::SetFragmentTexture { texture, index } => {
                 let index = small(index)?;
                 e.set_fragment_texture(texture.map(|t| t.rt()), index)?;
                 self.bound(seen, 1, index, texture);
             }
-            RenderCmd::SetVertexTextures { textures, range } => {
-                let at = slots(range, &[textures.len()])?;
-                for (texture, index) in textures.iter().zip(at) {
-                    e.set_vertex_texture(texture.map(|t| t.rt()), index)?;
-                    self.bound(seen, 0, index, *texture);
-                }
-            }
-            RenderCmd::SetFragmentTextures { textures, range } => {
-                let at = slots(range, &[textures.len()])?;
-                for (texture, index) in textures.iter().zip(at) {
-                    e.set_fragment_texture(texture.map(|t| t.rt()), index)?;
-                    self.bound(seen, 1, index, *texture);
-                }
-            }
-            RenderCmd::SetVertexSamplerStates { samplers, range } => {
-                let at = slots(range, &[samplers.len()])?;
-                for (sampler, index) in samplers.iter().zip(at) {
-                    e.set_vertex_sampler_state(sampler.map(|s| s.rt()), index)?;
-                }
-            }
-            RenderCmd::SetFragmentSamplerStates { samplers, range } => {
-                let at = slots(range, &[samplers.len()])?;
-                for (sampler, index) in samplers.iter().zip(at) {
-                    e.set_fragment_sampler_state(sampler.map(|s| s.rt()), index)?;
-                }
-            }
-            RenderCmd::SetVertexSamplerStatesLodClamps {
-                samplers,
-                lod_min_clamps,
-                lod_max_clamps,
+            RenderCmd::SetTextures {
+                stage,
+                textures,
                 range,
             } => {
-                let lengths = [samplers.len(), lod_min_clamps.len(), lod_max_clamps.len()];
-                let at = slots(range, &lengths)?;
-                let clamps = lod_min_clamps.iter().zip(lod_max_clamps);
-                for ((sampler, (&min, &max)), index) in samplers.iter().zip(clamps).zip(at) {
-                    let sampler = sampler.map(|s| s.rt());
-                    e.set_vertex_sampler_state_with_lod_clamps(sampler, min, max, index)?;
-                }
-            }
-            RenderCmd::SetFragmentSamplerStatesLodClamps {
-                samplers,
-                lod_min_clamps,
-                lod_max_clamps,
-                range,
-            } => {
-                let lengths = [samplers.len(), lod_min_clamps.len(), lod_max_clamps.len()];
-                let at = slots(range, &lengths)?;
-                let clamps = lod_min_clamps.iter().zip(lod_max_clamps);
-                for ((sampler, (&min, &max)), index) in samplers.iter().zip(clamps).zip(at) {
-                    let sampler = sampler.map(|s| s.rt());
-                    e.set_fragment_sampler_state_with_lod_clamps(sampler, min, max, index)?;
-                }
-            }
-            RenderCmd::SetObjectBuffers {
-                buffers,
-                offsets,
-                range,
-            } => {
-                let at = slots(range, &[buffers.len(), offsets.len()])?;
-                for ((buffer, &offset), index) in buffers.iter().zip(offsets).zip(at) {
-                    e.set_object_buffer(buffer.map(|b| b.rt()), offset, index)?;
-                    (copied_buffers.object).bind(index, *buffer, self.kept.copies());
-                }
-            }
-            RenderCmd::SetObjectBufferOffset { offset, index } => {
-                e.set_object_buffer_offset(offset, small(index)?)?;
-            }
-            RenderCmd::SetObjectTextures { textures, range } => {
                 let at = slots(range, &[textures.len()])?;
                 for (texture, index) in textures.iter().zip(at) {
-                    e.set_object_texture(texture.map(|t| t.rt()), index)?;
+                    let bound = texture.map(|t| t.rt());
+                    match stage {
+                        RenderStage::Vertex => {
+                            e.set_vertex_texture(bound, index)?;
+                            self.bound(seen, 0, index, *texture);
+                            continue;
+                        }
+                        RenderStage::Fragment => {
+                            e.set_fragment_texture(bound, index)?;
+                            self.bound(seen, 1, index, *texture);
+                            continue;
+                        }
+                        RenderStage::Object => e.set_object_texture(bound, index)?,
+                        RenderStage::Mesh => e.set_mesh_texture(bound, index)?,
+                        RenderStage::Tile => break,
+                    }
                     if let Some(t) = texture {
                         self.kept.used(t, Use::DrawSlot);
                     }
                 }
             }
-            RenderCmd::SetObjectSamplerStates { samplers, range } => {
+            RenderCmd::SetSamplerStates {
+                stage,
+                samplers,
+                range,
+            } => {
                 let at = slots(range, &[samplers.len()])?;
                 for (sampler, index) in samplers.iter().zip(at) {
-                    e.set_object_sampler_state(sampler.map(|s| s.rt()), index)?;
-                }
-            }
-            RenderCmd::SetObjectSamplerStatesLodClamps {
-                samplers,
-                lod_min_clamps,
-                lod_max_clamps,
-                range,
-            } => {
-                let lengths = [samplers.len(), lod_min_clamps.len(), lod_max_clamps.len()];
-                let at = slots(range, &lengths)?;
-                let clamps = lod_min_clamps.iter().zip(lod_max_clamps);
-                for ((sampler, (&min, &max)), index) in samplers.iter().zip(clamps).zip(at) {
                     let sampler = sampler.map(|s| s.rt());
-                    e.set_object_sampler_state_with_lod_clamps(sampler, min, max, index)?;
-                }
-            }
-            RenderCmd::SetMeshBuffers {
-                buffers,
-                offsets,
-                range,
-            } => {
-                let at = slots(range, &[buffers.len(), offsets.len()])?;
-                for ((buffer, &offset), index) in buffers.iter().zip(offsets).zip(at) {
-                    e.set_mesh_buffer(buffer.map(|b| b.rt()), offset, index)?;
-                    (copied_buffers.mesh).bind(index, *buffer, self.kept.copies());
-                }
-            }
-            RenderCmd::SetMeshBufferOffset { offset, index } => {
-                e.set_mesh_buffer_offset(offset, small(index)?)?;
-            }
-            RenderCmd::SetMeshTextures { textures, range } => {
-                let at = slots(range, &[textures.len()])?;
-                for (texture, index) in textures.iter().zip(at) {
-                    e.set_mesh_texture(texture.map(|t| t.rt()), index)?;
-                    if let Some(t) = texture {
-                        self.kept.used(t, Use::DrawSlot);
+                    match stage {
+                        RenderStage::Vertex => e.set_vertex_sampler_state(sampler, index)?,
+                        RenderStage::Fragment => e.set_fragment_sampler_state(sampler, index)?,
+                        RenderStage::Object => e.set_object_sampler_state(sampler, index)?,
+                        RenderStage::Mesh => e.set_mesh_sampler_state(sampler, index)?,
+                        RenderStage::Tile => {}
                     }
                 }
             }
-            RenderCmd::SetMeshSamplerStates { samplers, range } => {
-                let at = slots(range, &[samplers.len()])?;
-                for (sampler, index) in samplers.iter().zip(at) {
-                    e.set_mesh_sampler_state(sampler.map(|s| s.rt()), index)?;
-                }
-            }
-            RenderCmd::SetMeshSamplerStatesLodClamps {
+            RenderCmd::SetSamplerStatesLodClamps {
+                stage,
                 samplers,
                 lod_min_clamps,
                 lod_max_clamps,
@@ -1092,8 +1027,22 @@ impl RtRenderEncoder {
                 let at = slots(range, &lengths)?;
                 let clamps = lod_min_clamps.iter().zip(lod_max_clamps);
                 for ((sampler, (&min, &max)), index) in samplers.iter().zip(clamps).zip(at) {
-                    let sampler = sampler.map(|s| s.rt());
-                    e.set_mesh_sampler_state_with_lod_clamps(sampler, min, max, index)?;
+                    let s = sampler.map(|s| s.rt());
+                    match stage {
+                        RenderStage::Vertex => {
+                            e.set_vertex_sampler_state_with_lod_clamps(s, min, max, index)?;
+                        }
+                        RenderStage::Fragment => {
+                            e.set_fragment_sampler_state_with_lod_clamps(s, min, max, index)?;
+                        }
+                        RenderStage::Object => {
+                            e.set_object_sampler_state_with_lod_clamps(s, min, max, index)?;
+                        }
+                        RenderStage::Mesh => {
+                            e.set_mesh_sampler_state_with_lod_clamps(s, min, max, index)?;
+                        }
+                        RenderStage::Tile => {}
+                    }
                 }
             }
         }
@@ -1480,11 +1429,10 @@ fn note_names(names: &mut EncoderNames, cmd: &RenderCmd<'_, RtPlatform>) {
                 names.bound_buffers.add_named(buffer.named());
             }
         }
-        RenderCmd::SetFragmentBuffers { buffers, .. }
-        | RenderCmd::SetMeshBuffers { buffers, .. }
-        | RenderCmd::SetObjectBuffers { buffers, .. }
-        | RenderCmd::SetVertexBuffersAttributeStrides { buffers, .. }
-        | RenderCmd::SetVertexBuffers { buffers, .. } => {
+        RenderCmd::SetBuffers { stage, .. } | RenderCmd::SetTextures { stage, .. }
+            if *stage == RenderStage::Tile => {}
+        RenderCmd::SetBuffers { buffers, .. }
+        | RenderCmd::SetVertexBuffersAttributeStrides { buffers, .. } => {
             for buffer in buffers.iter().flatten() {
                 names.bound_buffers.add_named(buffer.named());
             }
@@ -1494,10 +1442,7 @@ fn note_names(names: &mut EncoderNames, cmd: &RenderCmd<'_, RtPlatform>) {
                 operands.reads.add_named(texture.named());
             }
         }
-        RenderCmd::SetFragmentTextures { textures, .. }
-        | RenderCmd::SetMeshTextures { textures, .. }
-        | RenderCmd::SetObjectTextures { textures, .. }
-        | RenderCmd::SetVertexTextures { textures, .. } => {
+        RenderCmd::SetTextures { textures, .. } => {
             if let Some(operands) = &mut names.operands {
                 for texture in textures.iter().flatten() {
                     operands.reads.add_named(texture.named());
@@ -3055,7 +3000,8 @@ mod tests {
                     offset: 0,
                     index: 0,
                 },
-                RenderCmd::SetFragmentBuffers {
+                RenderCmd::SetBuffers {
+                    stage: RenderStage::Fragment,
                     buffers: &[Some(&result)],
                     offsets: &[0],
                     range: NsRange::new(0, 1),
@@ -3479,7 +3425,8 @@ mod tests {
                 instance_count: 1 << 32,
             },
             RenderCmd::SetCullMode { cull_mode: 7 },
-            RenderCmd::SetVertexBuffers {
+            RenderCmd::SetBuffers {
+                stage: RenderStage::Vertex,
                 buffers: &[Some(&buffer)],
                 offsets: &[],
                 range: NsRange::new(0, 1),
@@ -4517,7 +4464,8 @@ mod tests {
             RenderCmd::SetDepthStencilState {
                 depth_stencil_state: Some(&depth),
             },
-            RenderCmd::SetFragmentSamplerStates {
+            RenderCmd::SetSamplerStates {
+                stage: RenderStage::Fragment,
                 samplers: &samplers,
                 range: NsRange {
                     location: 0,
@@ -6504,7 +6452,8 @@ mod tests {
             pipeline_state: Some(state),
         };
         let bound = [Some(&colours)];
-        let buffer = RenderCmd::SetMeshBuffers {
+        let buffer = RenderCmd::SetBuffers {
+            stage: RenderStage::Mesh,
             buffers: &bound,
             offsets: &[0],
             range: NsRange::new(0, 1),
@@ -6516,7 +6465,8 @@ mod tests {
             threads_per_mesh_threadgroup: row(4),
         };
         assert_eq!(drawn(vec![state(&plain), buffer, columns(4)]), [blue; 4]);
-        let at = RenderCmd::SetMeshBufferOffset {
+        let at = RenderCmd::SetBufferOffset {
+            stage: RenderStage::Mesh,
             offset: 256,
             index: 0,
         };
@@ -6528,7 +6478,8 @@ mod tests {
 
         // Sixteen threads in groups of four: four threadgroups, and `threads_per_grid` in alpha.
         let grid = mesh_state(&device, None, "m_grid");
-        let slot_1 = RenderCmd::SetMeshBuffers {
+        let slot_1 = RenderCmd::SetBuffers {
+            stage: RenderStage::Mesh,
             buffers: &bound,
             offsets: &[256],
             range: NsRange::new(1, 1),
@@ -6573,18 +6524,21 @@ mod tests {
         let range = NsRange::new(0, 1);
         let samples = mesh_state(&device, None, "m_tex");
         for set in [
-            RenderCmd::SetMeshSamplerStates {
+            RenderCmd::SetSamplerStates {
+                stage: RenderStage::Mesh,
                 samplers: &samplers,
                 range,
             },
-            RenderCmd::SetMeshSamplerStatesLodClamps {
+            RenderCmd::SetSamplerStatesLodClamps {
+                stage: RenderStage::Mesh,
                 samplers: &samplers,
                 lod_min_clamps: &[0.0],
                 lod_max_clamps: &[1.0],
                 range,
             },
         ] {
-            let textures = RenderCmd::SetMeshTextures {
+            let textures = RenderCmd::SetTextures {
+                stage: RenderStage::Mesh,
                 textures: &textures,
                 range,
             };
@@ -6618,11 +6572,13 @@ mod tests {
             threads(8, 4, 4),
         ] {
             for set in [
-                RenderCmd::SetObjectSamplerStates {
+                RenderCmd::SetSamplerStates {
+                    stage: RenderStage::Object,
                     samplers: &samplers,
                     range,
                 },
-                RenderCmd::SetObjectSamplerStatesLodClamps {
+                RenderCmd::SetSamplerStatesLodClamps {
+                    stage: RenderStage::Object,
                     samplers: &samplers,
                     lod_min_clamps: &[0.0],
                     lod_max_clamps: &[1.0],
@@ -6631,21 +6587,25 @@ mod tests {
             ] {
                 let cmds = vec![
                     state(&cells),
-                    RenderCmd::SetObjectBuffers {
+                    RenderCmd::SetBuffers {
+                        stage: RenderStage::Object,
                         buffers: &object,
                         offsets: &[0],
                         range,
                     },
-                    RenderCmd::SetObjectBufferOffset {
+                    RenderCmd::SetBufferOffset {
+                        stage: RenderStage::Object,
                         offset: 16,
                         index: 0,
                     },
-                    RenderCmd::SetObjectTextures {
+                    RenderCmd::SetTextures {
+                        stage: RenderStage::Object,
                         textures: &textures,
                         range,
                     },
                     set,
-                    RenderCmd::SetMeshBuffers {
+                    RenderCmd::SetBuffers {
+                        stage: RenderStage::Mesh,
                         buffers: &mesh,
                         offsets: &[0],
                         range,
@@ -6702,7 +6662,8 @@ mod tests {
                     offset: 0,
                     index: 0,
                 },
-                RenderCmd::SetMeshBuffers {
+                RenderCmd::SetBuffers {
+                    stage: RenderStage::Mesh,
                     buffers: &colour,
                     offsets: &[0],
                     range: NsRange::new(0, 1),
@@ -6804,7 +6765,8 @@ mod tests {
             RenderCmd::SetRenderPipelineState {
                 pipeline_state: Some(&state),
             },
-            RenderCmd::SetMeshBuffers {
+            RenderCmd::SetBuffers {
+                stage: RenderStage::Mesh,
                 buffers: &buffers,
                 offsets: &[0, 0, 0],
                 range: NsRange::new(0, 3),

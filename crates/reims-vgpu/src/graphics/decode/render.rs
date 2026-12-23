@@ -29,7 +29,7 @@ use std::cell::Cell;
 // The render-op tags and body structs (`Rgfx*`): the whole render group, so a glob.
 use reims_vgpu_graphics::ops::render::*;
 use reims_vgpu_vulkan::core::platform::Platform;
-use reims_vgpu_vulkan::core::platform::render::{RenderCmd, RenderEncoder};
+use reims_vgpu_vulkan::core::platform::render::{RenderCmd, RenderEncoder, RenderStage};
 use reims_vgpu_vulkan::core::platform::types::{
     MtlOrigin, MtlRegion, MtlScissorRect, MtlSize, MtlViewport, NsRange,
     VertexAmplificationViewMapping,
@@ -1154,7 +1154,8 @@ pub(crate) fn decode_op<P: Platform>(
             }
             enc.encode(
                 on,
-                RenderCmd::SetVertexBufferOffset {
+                RenderCmd::SetBufferOffset {
+                    stage: RenderStage::Vertex,
                     offset: m.offset,
                     index: m.index,
                 },
@@ -1172,7 +1173,8 @@ pub(crate) fn decode_op<P: Platform>(
             }
             enc.encode(
                 on,
-                RenderCmd::SetFragmentBufferOffset {
+                RenderCmd::SetBufferOffset {
+                    stage: RenderStage::Fragment,
                     offset: m.offset,
                     index: m.index,
                 },
@@ -1190,7 +1192,8 @@ pub(crate) fn decode_op<P: Platform>(
             }
             enc.encode(
                 on,
-                RenderCmd::SetTileBufferOffset {
+                RenderCmd::SetBufferOffset {
+                    stage: RenderStage::Tile,
                     offset: m.offset,
                     index: m.index,
                 },
@@ -1439,7 +1442,8 @@ pub(crate) fn decode_op<P: Platform>(
             let offsets = offsets_of(&es);
             enc.encode(
                 on,
-                RenderCmd::SetVertexBuffers {
+                RenderCmd::SetBuffers {
+                    stage: RenderStage::Vertex,
                     buffers: buffers.as_slice(),
                     offsets: offsets.as_slice(),
                     range: NsRange {
@@ -1464,7 +1468,8 @@ pub(crate) fn decode_op<P: Platform>(
             let offsets = offsets_of(&es);
             enc.encode(
                 on,
-                RenderCmd::SetFragmentBuffers {
+                RenderCmd::SetBuffers {
+                    stage: RenderStage::Fragment,
                     buffers: buffers.as_slice(),
                     offsets: offsets.as_slice(),
                     range: NsRange {
@@ -1489,7 +1494,8 @@ pub(crate) fn decode_op<P: Platform>(
             let offsets = offsets_of(&es);
             enc.encode(
                 on,
-                RenderCmd::SetTileBuffers {
+                RenderCmd::SetBuffers {
+                    stage: RenderStage::Tile,
                     buffers: buffers.as_slice(),
                     offsets: offsets.as_slice(),
                     range: NsRange {
@@ -1549,7 +1555,8 @@ pub(crate) fn decode_op<P: Platform>(
             bind_textures(objs, &es, at, &mut textures)?;
             enc.encode(
                 on,
-                RenderCmd::SetVertexTextures {
+                RenderCmd::SetTextures {
+                    stage: RenderStage::Vertex,
                     textures: textures.as_slice(),
                     range: NsRange {
                         location: m.range_location,
@@ -1572,7 +1579,8 @@ pub(crate) fn decode_op<P: Platform>(
             bind_textures(objs, &es, at, &mut textures)?;
             enc.encode(
                 on,
-                RenderCmd::SetFragmentTextures {
+                RenderCmd::SetTextures {
+                    stage: RenderStage::Fragment,
                     textures: textures.as_slice(),
                     range: NsRange {
                         location: m.range_location,
@@ -1595,7 +1603,8 @@ pub(crate) fn decode_op<P: Platform>(
             bind_textures(objs, &es, at, &mut textures)?;
             enc.encode(
                 on,
-                RenderCmd::SetTileTextures {
+                RenderCmd::SetTextures {
+                    stage: RenderStage::Tile,
                     textures: textures.as_slice(),
                     range: NsRange {
                         location: m.range_location,
@@ -1620,7 +1629,8 @@ pub(crate) fn decode_op<P: Platform>(
             bind_samplers(objs, &es, at, &mut samplers)?;
             enc.encode(
                 on,
-                RenderCmd::SetVertexSamplerStates {
+                RenderCmd::SetSamplerStates {
+                    stage: RenderStage::Vertex,
                     samplers: samplers.as_slice(),
                     range: NsRange {
                         location: m.range_location,
@@ -1643,7 +1653,8 @@ pub(crate) fn decode_op<P: Platform>(
             bind_samplers(objs, &es, at, &mut samplers)?;
             enc.encode(
                 on,
-                RenderCmd::SetFragmentSamplerStates {
+                RenderCmd::SetSamplerStates {
+                    stage: RenderStage::Fragment,
                     samplers: samplers.as_slice(),
                     range: NsRange {
                         location: m.range_location,
@@ -1666,7 +1677,8 @@ pub(crate) fn decode_op<P: Platform>(
             bind_samplers(objs, &es, at, &mut samplers)?;
             enc.encode(
                 on,
-                RenderCmd::SetTileSamplerStates {
+                RenderCmd::SetSamplerStates {
+                    stage: RenderStage::Tile,
                     samplers: samplers.as_slice(),
                     range: NsRange {
                         location: m.range_location,
@@ -1690,7 +1702,8 @@ pub(crate) fn decode_op<P: Platform>(
             let (mins, maxs) = (min_clamps_of(&es), max_clamps_of(&es));
             enc.encode(
                 on,
-                RenderCmd::SetVertexSamplerStatesLodClamps {
+                RenderCmd::SetSamplerStatesLodClamps {
+                    stage: RenderStage::Vertex,
                     samplers: samplers.as_slice(),
                     lod_min_clamps: mins.as_slice(),
                     lod_max_clamps: maxs.as_slice(),
@@ -1716,7 +1729,8 @@ pub(crate) fn decode_op<P: Platform>(
             let (mins, maxs) = (min_clamps_of(&es), max_clamps_of(&es));
             enc.encode(
                 on,
-                RenderCmd::SetFragmentSamplerStatesLodClamps {
+                RenderCmd::SetSamplerStatesLodClamps {
+                    stage: RenderStage::Fragment,
                     samplers: samplers.as_slice(),
                     lod_min_clamps: mins.as_slice(),
                     lod_max_clamps: maxs.as_slice(),
@@ -1742,7 +1756,8 @@ pub(crate) fn decode_op<P: Platform>(
             let (mins, maxs) = (min_clamps_of(&es), max_clamps_of(&es));
             enc.encode(
                 on,
-                RenderCmd::SetTileSamplerStatesLodClamps {
+                RenderCmd::SetSamplerStatesLodClamps {
+                    stage: RenderStage::Tile,
                     samplers: samplers.as_slice(),
                     lod_min_clamps: mins.as_slice(),
                     lod_max_clamps: maxs.as_slice(),
@@ -1767,7 +1782,8 @@ pub(crate) fn decode_op<P: Platform>(
             }
             enc.encode(
                 on,
-                RenderCmd::SetObjectBufferOffset {
+                RenderCmd::SetBufferOffset {
+                    stage: RenderStage::Object,
                     offset: m.offset,
                     index: m.index,
                 },
@@ -1788,7 +1804,8 @@ pub(crate) fn decode_op<P: Platform>(
             let offsets = offsets_of(&es);
             enc.encode(
                 on,
-                RenderCmd::SetObjectBuffers {
+                RenderCmd::SetBuffers {
+                    stage: RenderStage::Object,
                     buffers: buffers.as_slice(),
                     offsets: offsets.as_slice(),
                     range: NsRange {
@@ -1812,7 +1829,8 @@ pub(crate) fn decode_op<P: Platform>(
             bind_textures(objs, &es, at, &mut textures)?;
             enc.encode(
                 on,
-                RenderCmd::SetObjectTextures {
+                RenderCmd::SetTextures {
+                    stage: RenderStage::Object,
                     textures: textures.as_slice(),
                     range: NsRange {
                         location: m.range_location,
@@ -1835,7 +1853,8 @@ pub(crate) fn decode_op<P: Platform>(
             bind_samplers(objs, &es, at, &mut samplers)?;
             enc.encode(
                 on,
-                RenderCmd::SetObjectSamplerStates {
+                RenderCmd::SetSamplerStates {
+                    stage: RenderStage::Object,
                     samplers: samplers.as_slice(),
                     range: NsRange {
                         location: m.range_location,
@@ -1859,7 +1878,8 @@ pub(crate) fn decode_op<P: Platform>(
             let (mins, maxs) = (min_clamps_of(&es), max_clamps_of(&es));
             enc.encode(
                 on,
-                RenderCmd::SetObjectSamplerStatesLodClamps {
+                RenderCmd::SetSamplerStatesLodClamps {
+                    stage: RenderStage::Object,
                     samplers: samplers.as_slice(),
                     lod_min_clamps: mins.as_slice(),
                     lod_max_clamps: maxs.as_slice(),
@@ -1882,7 +1902,8 @@ pub(crate) fn decode_op<P: Platform>(
             }
             enc.encode(
                 on,
-                RenderCmd::SetMeshBufferOffset {
+                RenderCmd::SetBufferOffset {
+                    stage: RenderStage::Mesh,
                     offset: m.offset,
                     index: m.index,
                 },
@@ -1903,7 +1924,8 @@ pub(crate) fn decode_op<P: Platform>(
             let offsets = offsets_of(&es);
             enc.encode(
                 on,
-                RenderCmd::SetMeshBuffers {
+                RenderCmd::SetBuffers {
+                    stage: RenderStage::Mesh,
                     buffers: buffers.as_slice(),
                     offsets: offsets.as_slice(),
                     range: NsRange {
@@ -1927,7 +1949,8 @@ pub(crate) fn decode_op<P: Platform>(
             bind_textures(objs, &es, at, &mut textures)?;
             enc.encode(
                 on,
-                RenderCmd::SetMeshTextures {
+                RenderCmd::SetTextures {
+                    stage: RenderStage::Mesh,
                     textures: textures.as_slice(),
                     range: NsRange {
                         location: m.range_location,
@@ -1950,7 +1973,8 @@ pub(crate) fn decode_op<P: Platform>(
             bind_samplers(objs, &es, at, &mut samplers)?;
             enc.encode(
                 on,
-                RenderCmd::SetMeshSamplerStates {
+                RenderCmd::SetSamplerStates {
+                    stage: RenderStage::Mesh,
                     samplers: samplers.as_slice(),
                     range: NsRange {
                         location: m.range_location,
@@ -1974,7 +1998,8 @@ pub(crate) fn decode_op<P: Platform>(
             let (mins, maxs) = (min_clamps_of(&es), max_clamps_of(&es));
             enc.encode(
                 on,
-                RenderCmd::SetMeshSamplerStatesLodClamps {
+                RenderCmd::SetSamplerStatesLodClamps {
+                    stage: RenderStage::Mesh,
                     samplers: samplers.as_slice(),
                     lod_min_clamps: mins.as_slice(),
                     lod_max_clamps: maxs.as_slice(),

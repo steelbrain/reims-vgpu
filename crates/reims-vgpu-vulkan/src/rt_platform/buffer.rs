@@ -8729,7 +8729,7 @@ mod tests {
         escapes: Option<&crate::core::platform::command::EscapedCopies>,
     ) {
         use crate::core::platform::blit::ResourceRef;
-        use crate::core::platform::render::RenderCmd;
+        use crate::core::platform::render::{RenderCmd, RenderStage};
         use crate::core::platform::types::NsRange;
 
         let declared = [Some(ResourceRef::Texture(written))];
@@ -8745,7 +8745,8 @@ mod tests {
                 RenderCmd::SetRenderPipelineState {
                     pipeline_state: Some(argwrite),
                 },
-                RenderCmd::SetFragmentBuffers {
+                RenderCmd::SetBuffers {
+                    stage: RenderStage::Fragment,
                     buffers: &[Some(args)],
                     offsets: &[0],
                     range: NsRange::new(0, 1),

@@ -20,10 +20,39 @@ use super::types::{
 use super::{Encoded, Handle, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
 
+/// A stage of a render pipeline, whose slots of its own a command binds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderStage {
+    /// The vertex function's.
+    Vertex,
+    /// The fragment function's.
+    Fragment,
+    /// A tile render pipeline's.
+    Tile,
+    /// A mesh render pipeline's object stage.
+    Object,
+    /// A mesh render pipeline's mesh stage.
+    Mesh,
+}
+
+/// The selector of the form `set<Stage>`, then `$rest`, of a [`RenderStage`].
+macro_rules! by_stage {
+    ($stage:expr, $rest:literal) => {
+        match $stage {
+            RenderStage::Vertex => concat!("setVertex", $rest),
+            RenderStage::Fragment => concat!("setFragment", $rest),
+            RenderStage::Tile => concat!("setTile", $rest),
+            RenderStage::Object => concat!("setObject", $rest),
+            RenderStage::Mesh => concat!("setMesh", $rest),
+        }
+    };
+}
+
 /// One `MTLRenderCommandEncoder` command.
 ///
-/// One variant per selector, whose fields are the selector's arguments in order;
-/// [`RenderEncoder::encode`] sends one.
+/// One variant per selector, whose fields are the selector's arguments in order, but for a run of
+/// binds or a buffer's offset, one variant for the five stages' selectors, whose first field is
+/// the stage; [`RenderEncoder::encode`] sends one.
 #[derive(Debug)]
 #[allow(missing_docs)] // the fields are the selector's arguments
 pub enum RenderCmd<'a, P: Platform> {
@@ -282,30 +311,44 @@ pub enum RenderCmd<'a, P: Platform> {
         offset: u64,
         index: u64,
     },
-    /// `setFragmentBufferOffset:atIndex:`
-    SetFragmentBufferOffset { offset: u64, index: u64 },
-    /// `setFragmentBuffers:offsets:withRange:`
+    /// `set<Stage>BufferOffset:atIndex:`
+    SetBufferOffset {
+        stage: RenderStage,
+        offset: u64,
+        index: u64,
+    },
+    /// `set<Stage>Buffers:offsets:withRange:`
     /// `buffers`: its length is `range.length`.
     /// `offsets`: its length is `range.length`.
-    SetFragmentBuffers {
+    SetBuffers {
+        stage: RenderStage,
         buffers: &'a [Option<&'a P::Buffer>],
         offsets: &'a [u64],
         range: NsRange,
     },
-    /// `setFragmentSamplerStates:lodMinClamps:lodMaxClamps:withRange:`
+    /// `set<Stage>SamplerStates:withRange:`
+    /// `samplers`: its length is `range.length`.
+    SetSamplerStates {
+        stage: RenderStage,
+        samplers: &'a [Option<&'a P::SamplerState>],
+        range: NsRange,
+    },
+    /// `set<Stage>SamplerStates:lodMinClamps:lodMaxClamps:withRange:`
     /// `samplers`: its length is `range.length`.
     /// `lod_min_clamps`: its length is `range.length`. `lod_max_clamps`: its length is
     /// `range.length`.
-    SetFragmentSamplerStatesLodClamps {
+    SetSamplerStatesLodClamps {
+        stage: RenderStage,
         samplers: &'a [Option<&'a P::SamplerState>],
         lod_min_clamps: &'a [f32],
         lod_max_clamps: &'a [f32],
         range: NsRange,
     },
-    /// `setFragmentSamplerStates:withRange:`
-    /// `samplers`: its length is `range.length`.
-    SetFragmentSamplerStates {
-        samplers: &'a [Option<&'a P::SamplerState>],
+    /// `set<Stage>Textures:withRange:`
+    /// `textures`: its length is `range.length`.
+    SetTextures {
+        stage: RenderStage,
+        textures: &'a [Option<&'a P::Texture>],
         range: NsRange,
     },
     /// `setFragmentTexture:atIndex:`
@@ -313,81 +356,10 @@ pub enum RenderCmd<'a, P: Platform> {
         texture: Option<&'a P::Texture>,
         index: u64,
     },
-    /// `setFragmentTextures:withRange:`
-    /// `textures`: its length is `range.length`.
-    SetFragmentTextures {
-        textures: &'a [Option<&'a P::Texture>],
-        range: NsRange,
-    },
     /// `setFrontFacingWinding:`
     SetFrontFacingWinding { front_facing_winding: u64 },
     /// `setLineWidth:` (SPI)
     SetLineWidth { line_width: f32 },
-    /// `setMeshBufferOffset:atIndex:` (the graphics lane's only, as every mesh and object
-    /// stage command)
-    SetMeshBufferOffset { offset: u64, index: u64 },
-    /// `setMeshBuffers:offsets:withRange:`
-    /// `buffers`: its length is `range.length`.
-    /// `offsets`: its length is `range.length`.
-    SetMeshBuffers {
-        buffers: &'a [Option<&'a P::Buffer>],
-        offsets: &'a [u64],
-        range: NsRange,
-    },
-    /// `setMeshSamplerStates:lodMinClamps:lodMaxClamps:withRange:`
-    /// `samplers`: its length is `range.length`.
-    /// `lod_min_clamps`: its length is `range.length`. `lod_max_clamps`: its length is
-    /// `range.length`.
-    SetMeshSamplerStatesLodClamps {
-        samplers: &'a [Option<&'a P::SamplerState>],
-        lod_min_clamps: &'a [f32],
-        lod_max_clamps: &'a [f32],
-        range: NsRange,
-    },
-    /// `setMeshSamplerStates:withRange:`
-    /// `samplers`: its length is `range.length`.
-    SetMeshSamplerStates {
-        samplers: &'a [Option<&'a P::SamplerState>],
-        range: NsRange,
-    },
-    /// `setMeshTextures:withRange:`
-    /// `textures`: its length is `range.length`.
-    SetMeshTextures {
-        textures: &'a [Option<&'a P::Texture>],
-        range: NsRange,
-    },
-    /// `setObjectBufferOffset:atIndex:`
-    SetObjectBufferOffset { offset: u64, index: u64 },
-    /// `setObjectBuffers:offsets:withRange:`
-    /// `buffers`: its length is `range.length`.
-    /// `offsets`: its length is `range.length`.
-    SetObjectBuffers {
-        buffers: &'a [Option<&'a P::Buffer>],
-        offsets: &'a [u64],
-        range: NsRange,
-    },
-    /// `setObjectSamplerStates:lodMinClamps:lodMaxClamps:withRange:`
-    /// `samplers`: its length is `range.length`.
-    /// `lod_min_clamps`: its length is `range.length`. `lod_max_clamps`: its length is
-    /// `range.length`.
-    SetObjectSamplerStatesLodClamps {
-        samplers: &'a [Option<&'a P::SamplerState>],
-        lod_min_clamps: &'a [f32],
-        lod_max_clamps: &'a [f32],
-        range: NsRange,
-    },
-    /// `setObjectSamplerStates:withRange:`
-    /// `samplers`: its length is `range.length`.
-    SetObjectSamplerStates {
-        samplers: &'a [Option<&'a P::SamplerState>],
-        range: NsRange,
-    },
-    /// `setObjectTextures:withRange:`
-    /// `textures`: its length is `range.length`.
-    SetObjectTextures {
-        textures: &'a [Option<&'a P::Texture>],
-        range: NsRange,
-    },
     /// `setObjectThreadgroupMemoryLength:atIndex:`
     SetObjectThreadgroupMemoryLength { length: u64, index: u64 },
     /// `setPointSize:` (SPI)
@@ -437,38 +409,6 @@ pub enum RenderCmd<'a, P: Platform> {
         offset: u64,
         index: u64,
     },
-    /// `setTileBufferOffset:atIndex:`
-    SetTileBufferOffset { offset: u64, index: u64 },
-    /// `setTileBuffers:offsets:withRange:`
-    /// `buffers`: its length is `range.length`.
-    /// `offsets`: its length is `range.length`.
-    SetTileBuffers {
-        buffers: &'a [Option<&'a P::Buffer>],
-        offsets: &'a [u64],
-        range: NsRange,
-    },
-    /// `setTileSamplerStates:lodMinClamps:lodMaxClamps:withRange:`
-    /// `samplers`: its length is `range.length`.
-    /// `lod_min_clamps`: its length is `range.length`. `lod_max_clamps`: its length is
-    /// `range.length`.
-    SetTileSamplerStatesLodClamps {
-        samplers: &'a [Option<&'a P::SamplerState>],
-        lod_min_clamps: &'a [f32],
-        lod_max_clamps: &'a [f32],
-        range: NsRange,
-    },
-    /// `setTileSamplerStates:withRange:`
-    /// `samplers`: its length is `range.length`.
-    SetTileSamplerStates {
-        samplers: &'a [Option<&'a P::SamplerState>],
-        range: NsRange,
-    },
-    /// `setTileTextures:withRange:`
-    /// `textures`: its length is `range.length`.
-    SetTileTextures {
-        textures: &'a [Option<&'a P::Texture>],
-        range: NsRange,
-    },
     /// `setTriangleFillMode:`
     SetTriangleFillMode { fill_mode: u64 },
     /// `setVertexAmplificationCount:viewMappings:`
@@ -483,8 +423,6 @@ pub enum RenderCmd<'a, P: Platform> {
         offset: u64,
         index: u64,
     },
-    /// `setVertexBufferOffset:atIndex:`
-    SetVertexBufferOffset { offset: u64, index: u64 },
     /// `setVertexBufferOffset:attributeStride:atIndex:`
     SetVertexBufferOffsetAttributeStride {
         offset: u64,
@@ -498,36 +436,6 @@ pub enum RenderCmd<'a, P: Platform> {
         buffers: &'a [Option<&'a P::Buffer>],
         offsets: &'a [u64],
         strides: &'a [u64],
-        range: NsRange,
-    },
-    /// `setVertexBuffers:offsets:withRange:`
-    /// `buffers`: its length is `range.length`.
-    /// `offsets`: its length is `range.length`.
-    SetVertexBuffers {
-        buffers: &'a [Option<&'a P::Buffer>],
-        offsets: &'a [u64],
-        range: NsRange,
-    },
-    /// `setVertexSamplerStates:lodMinClamps:lodMaxClamps:withRange:`
-    /// `samplers`: its length is `range.length`.
-    /// `lod_min_clamps`: its length is `range.length`. `lod_max_clamps`: its length is
-    /// `range.length`.
-    SetVertexSamplerStatesLodClamps {
-        samplers: &'a [Option<&'a P::SamplerState>],
-        lod_min_clamps: &'a [f32],
-        lod_max_clamps: &'a [f32],
-        range: NsRange,
-    },
-    /// `setVertexSamplerStates:withRange:`
-    /// `samplers`: its length is `range.length`.
-    SetVertexSamplerStates {
-        samplers: &'a [Option<&'a P::SamplerState>],
-        range: NsRange,
-    },
-    /// `setVertexTextures:withRange:`
-    /// `textures`: its length is `range.length`.
-    SetVertexTextures {
-        textures: &'a [Option<&'a P::Texture>],
         range: NsRange,
     },
     /// `setViewport:`
@@ -654,30 +562,16 @@ impl<P: Platform> RenderCmd<'_, P> {
             Self::SetDepthStoreAction { .. } => "setDepthStoreAction:",
             Self::SetDepthStoreActionOptions { .. } => "setDepthStoreActionOptions:",
             Self::SetFragmentBuffer { .. } => "setFragmentBuffer:offset:atIndex:",
-            Self::SetFragmentBufferOffset { .. } => "setFragmentBufferOffset:atIndex:",
-            Self::SetFragmentBuffers { .. } => "setFragmentBuffers:offsets:withRange:",
-            Self::SetFragmentSamplerStatesLodClamps { .. } => {
-                "setFragmentSamplerStates:lodMinClamps:lodMaxClamps:withRange:"
+            Self::SetBufferOffset { stage, .. } => by_stage!(stage, "BufferOffset:atIndex:"),
+            Self::SetBuffers { stage, .. } => by_stage!(stage, "Buffers:offsets:withRange:"),
+            Self::SetSamplerStates { stage, .. } => by_stage!(stage, "SamplerStates:withRange:"),
+            Self::SetSamplerStatesLodClamps { stage, .. } => {
+                by_stage!(stage, "SamplerStates:lodMinClamps:lodMaxClamps:withRange:")
             }
-            Self::SetFragmentSamplerStates { .. } => "setFragmentSamplerStates:withRange:",
+            Self::SetTextures { stage, .. } => by_stage!(stage, "Textures:withRange:"),
             Self::SetFragmentTexture { .. } => "setFragmentTexture:atIndex:",
-            Self::SetFragmentTextures { .. } => "setFragmentTextures:withRange:",
             Self::SetFrontFacingWinding { .. } => "setFrontFacingWinding:",
             Self::SetLineWidth { .. } => "setLineWidth:",
-            Self::SetMeshBufferOffset { .. } => "setMeshBufferOffset:atIndex:",
-            Self::SetMeshBuffers { .. } => "setMeshBuffers:offsets:withRange:",
-            Self::SetMeshSamplerStatesLodClamps { .. } => {
-                "setMeshSamplerStates:lodMinClamps:lodMaxClamps:withRange:"
-            }
-            Self::SetMeshSamplerStates { .. } => "setMeshSamplerStates:withRange:",
-            Self::SetMeshTextures { .. } => "setMeshTextures:withRange:",
-            Self::SetObjectBufferOffset { .. } => "setObjectBufferOffset:atIndex:",
-            Self::SetObjectBuffers { .. } => "setObjectBuffers:offsets:withRange:",
-            Self::SetObjectSamplerStatesLodClamps { .. } => {
-                "setObjectSamplerStates:lodMinClamps:lodMaxClamps:withRange:"
-            }
-            Self::SetObjectSamplerStates { .. } => "setObjectSamplerStates:withRange:",
-            Self::SetObjectTextures { .. } => "setObjectTextures:withRange:",
             Self::SetObjectThreadgroupMemoryLength { .. } => {
                 "setObjectThreadgroupMemoryLength:atIndex:"
             }
@@ -701,30 +595,16 @@ impl<P: Platform> RenderCmd<'_, P> {
             }
             Self::SetTessellationFactorScale { .. } => "setTessellationFactorScale:",
             Self::SetThreadgroupMemoryLength { .. } => "setThreadgroupMemoryLength:offset:atIndex:",
-            Self::SetTileBufferOffset { .. } => "setTileBufferOffset:atIndex:",
-            Self::SetTileBuffers { .. } => "setTileBuffers:offsets:withRange:",
-            Self::SetTileSamplerStatesLodClamps { .. } => {
-                "setTileSamplerStates:lodMinClamps:lodMaxClamps:withRange:"
-            }
-            Self::SetTileSamplerStates { .. } => "setTileSamplerStates:withRange:",
-            Self::SetTileTextures { .. } => "setTileTextures:withRange:",
             Self::SetTriangleFillMode { .. } => "setTriangleFillMode:",
             Self::SetVertexAmplificationCount { .. } => "setVertexAmplificationCount:viewMappings:",
             Self::SetVertexAmplificationMode { .. } => "setVertexAmplificationMode:value:",
             Self::SetVertexBuffer { .. } => "setVertexBuffer:offset:atIndex:",
-            Self::SetVertexBufferOffset { .. } => "setVertexBufferOffset:atIndex:",
             Self::SetVertexBufferOffsetAttributeStride { .. } => {
                 "setVertexBufferOffset:attributeStride:atIndex:"
             }
             Self::SetVertexBuffersAttributeStrides { .. } => {
                 "setVertexBuffers:offsets:attributeStrides:withRange:"
             }
-            Self::SetVertexBuffers { .. } => "setVertexBuffers:offsets:withRange:",
-            Self::SetVertexSamplerStatesLodClamps { .. } => {
-                "setVertexSamplerStates:lodMinClamps:lodMaxClamps:withRange:"
-            }
-            Self::SetVertexSamplerStates { .. } => "setVertexSamplerStates:withRange:",
-            Self::SetVertexTextures { .. } => "setVertexTextures:withRange:",
             Self::SetViewport { .. } => "setViewport:",
             Self::SetViewportTransformEnabled { .. } => "setViewportTransformEnabled:",
             Self::SetViewports { .. } => "setViewports:count:",
@@ -836,7 +716,7 @@ impl<P: Platform> RunCmd<'_, P> {
                 index,
             },
             RunCmd::VertexBufferOffset { offset, index } => {
-                RenderCmd::SetVertexBufferOffset { offset, index }
+                RenderCmd::SetBufferOffset { stage: RenderStage::Vertex, offset, index }
             }
             RunCmd::FragmentBuffer {
                 buffer,
@@ -848,12 +728,13 @@ impl<P: Platform> RunCmd<'_, P> {
                 index,
             },
             RunCmd::FragmentBufferOffset { offset, index } => {
-                RenderCmd::SetFragmentBufferOffset { offset, index }
+                RenderCmd::SetBufferOffset { stage: RenderStage::Fragment, offset, index }
             }
             RunCmd::FragmentTexture { texture, index } => {
                 RenderCmd::SetFragmentTexture { texture, index }
             }
-            RunCmd::FragmentSampler { ref sampler, index } => RenderCmd::SetFragmentSamplerStates {
+            RunCmd::FragmentSampler { ref sampler, index } => RenderCmd::SetSamplerStates {
+                stage: RenderStage::Fragment,
                 samplers: std::slice::from_ref(sampler),
                 range: NsRange {
                     location: index,

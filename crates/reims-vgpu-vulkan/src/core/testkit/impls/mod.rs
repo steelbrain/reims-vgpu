@@ -1544,7 +1544,7 @@ mod tests {
         use crate::core::platform::Encoded;
         const RECORDED: Encoded = Encoded::RECORDED;
         const REFUSED: Encoded = Encoded::REFUSED;
-        use crate::core::platform::render::{RenderCmd, RenderEncoder};
+        use crate::core::platform::render::{RenderCmd, RenderEncoder, RenderStage};
         use crate::core::platform::types::NsRange;
         let p = FakePlatform::new();
         let d = p.device();
@@ -1571,8 +1571,8 @@ mod tests {
             execution_range: NsRange::new(0, 1),
         };
         let set = |pipeline_state| RenderCmd::SetRenderPipelineState { pipeline_state };
-        let vertex_offset = |index| RenderCmd::SetVertexBufferOffset { offset: 4, index };
-        let fragment_offset = |index| RenderCmd::SetFragmentBufferOffset { offset: 4, index };
+        let vertex_offset = |index| RenderCmd::SetBufferOffset { stage: RenderStage::Vertex, offset: 4, index };
+        let fragment_offset = |index| RenderCmd::SetBufferOffset { stage: RenderStage::Fragment, offset: 4, index };
         assert_eq!(send(draw()), REFUSED, "no pipeline state set");
         assert_eq!(send(execute()), REFUSED, "no pipeline state set");
         assert_eq!(send(set(Some(&state))), RECORDED);
@@ -1593,7 +1593,8 @@ mod tests {
             REFUSED,
             "the fragment table's slot"
         );
-        let fragments = RenderCmd::SetFragmentBuffers {
+        let fragments = RenderCmd::SetBuffers {
+            stage: RenderStage::Fragment,
             buffers: &buffers,
             offsets: &[0],
             range: NsRange::new(1, 1),
@@ -1761,7 +1762,7 @@ mod tests {
         use crate::core::platform::Encoded;
         const RECORDED: Encoded = Encoded::RECORDED;
         const REFUSED: Encoded = Encoded::REFUSED;
-        use crate::core::platform::render::{RenderCmd, RenderEncoder};
+        use crate::core::platform::render::{RenderCmd, RenderEncoder, RenderStage};
         use crate::core::platform::types::{MtlScissorRect, MtlViewport, NsRange};
         let p = FakePlatform::new();
         let d = p.device();
@@ -1912,12 +1913,14 @@ mod tests {
             index,
         };
         assert_eq!(send(fragment_texture(128)), REFUSED, "past 128 slots");
-        let samplers = RenderCmd::SetFragmentSamplerStates {
+        let samplers = RenderCmd::SetSamplerStates {
+            stage: RenderStage::Fragment,
             samplers: &[None],
             range: NsRange::new(16, 1),
         };
         assert_eq!(send(samplers), REFUSED, "past 16 slots");
-        let buffers = RenderCmd::SetVertexBuffers {
+        let buffers = RenderCmd::SetBuffers {
+            stage: RenderStage::Vertex,
             buffers: &[None],
             offsets: &[],
             range: NsRange::new(0, 1),

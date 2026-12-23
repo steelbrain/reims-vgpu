@@ -293,13 +293,13 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
             vec![Arg::opt(buffer), Arg::U64(offset), Arg::U64(index)],
         )
     }
-            RenderCmd::SetFragmentBufferOffset { offset, index } => {
+            RenderCmd::SetBufferOffset { offset, index, .. } => {
         self.render_act(Policy::Caught,
             sel,
             vec![Arg::U64(offset), Arg::U64(index)],
         )
     }
-            RenderCmd::SetFragmentBuffers { buffers, offsets, range } => {
+            RenderCmd::SetBuffers { buffers, offsets, range, .. } => {
         self.render_act(Policy::Caught,
             sel,
             vec![
@@ -309,7 +309,13 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
             ],
         )
     }
-            RenderCmd::SetFragmentSamplerStatesLodClamps { samplers, lod_min_clamps, lod_max_clamps, range } => {
+            RenderCmd::SetSamplerStates { samplers, range, .. } => {
+        self.render_act(Policy::Caught,
+            sel,
+            vec![Arg::objs(samplers), Arg::val(&range)],
+        )
+    }
+            RenderCmd::SetSamplerStatesLodClamps { samplers, lod_min_clamps, lod_max_clamps, range, .. } => {
         self.render_act(Policy::Caught,
             sel,
             vec![
@@ -320,22 +326,16 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
             ],
         )
     }
-            RenderCmd::SetFragmentSamplerStates { samplers, range } => {
+            RenderCmd::SetTextures { textures, range, .. } => {
         self.render_act(Policy::Caught,
             sel,
-            vec![Arg::objs(samplers), Arg::val(&range)],
+            vec![Arg::objs(textures), Arg::val(&range)],
         )
     }
             RenderCmd::SetFragmentTexture { texture, index } => {
         self.render_act(Policy::Fatal,
             sel,
             vec![Arg::opt(texture), Arg::U64(index)],
-        )
-    }
-            RenderCmd::SetFragmentTextures { textures, range } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![Arg::objs(textures), Arg::val(&range)],
         )
     }
             RenderCmd::SetFrontFacingWinding { front_facing_winding } => {
@@ -420,88 +420,10 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
             vec![Arg::U64(length), Arg::U64(offset), Arg::U64(index)],
         )
     }
-            RenderCmd::SetMeshBufferOffset { offset, index }
-            | RenderCmd::SetObjectBufferOffset { offset, index }
-            | RenderCmd::SetObjectThreadgroupMemoryLength { length: offset, index } => {
+            RenderCmd::SetObjectThreadgroupMemoryLength { length: offset, index } => {
         self.render_act(Policy::Caught,
             sel,
             vec![Arg::U64(offset), Arg::U64(index)],
-        )
-    }
-            RenderCmd::SetMeshBuffers { buffers, offsets, range }
-            | RenderCmd::SetObjectBuffers { buffers, offsets, range } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![
-                Arg::objs(buffers),
-                Arg::U64s(offsets.to_vec()),
-                Arg::val(&range),
-            ],
-        )
-    }
-            RenderCmd::SetMeshSamplerStatesLodClamps { samplers, lod_min_clamps, lod_max_clamps, range }
-            | RenderCmd::SetObjectSamplerStatesLodClamps { samplers, lod_min_clamps, lod_max_clamps, range } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![
-                Arg::objs(samplers),
-                Arg::F32s(lod_min_clamps.to_vec()),
-                Arg::F32s(lod_max_clamps.to_vec()),
-                Arg::val(&range),
-            ],
-        )
-    }
-            RenderCmd::SetMeshSamplerStates { samplers, range }
-            | RenderCmd::SetObjectSamplerStates { samplers, range } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![Arg::objs(samplers), Arg::val(&range)],
-        )
-    }
-            RenderCmd::SetMeshTextures { textures, range }
-            | RenderCmd::SetObjectTextures { textures, range } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![Arg::objs(textures), Arg::val(&range)],
-        )
-    }
-            RenderCmd::SetTileBufferOffset { offset, index } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![Arg::U64(offset), Arg::U64(index)],
-        )
-    }
-            RenderCmd::SetTileBuffers { buffers, offsets, range } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![
-                Arg::objs(buffers),
-                Arg::U64s(offsets.to_vec()),
-                Arg::val(&range),
-            ],
-        )
-    }
-            RenderCmd::SetTileSamplerStatesLodClamps { samplers, lod_min_clamps, lod_max_clamps, range } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![
-                Arg::objs(samplers),
-                Arg::F32s(lod_min_clamps.to_vec()),
-                Arg::F32s(lod_max_clamps.to_vec()),
-                Arg::val(&range),
-            ],
-        )
-    }
-            RenderCmd::SetTileSamplerStates { samplers, range } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![Arg::objs(samplers), Arg::val(&range)],
-        )
-    }
-            RenderCmd::SetTileTextures { textures, range } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![Arg::objs(textures), Arg::val(&range)],
         )
     }
             RenderCmd::SetTriangleFillMode { fill_mode } => {
@@ -525,12 +447,6 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
             vec![Arg::opt(buffer), Arg::U64(offset), Arg::U64(index)],
         )
     }
-            RenderCmd::SetVertexBufferOffset { offset, index } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![Arg::U64(offset), Arg::U64(index)],
-        )
-    }
             RenderCmd::SetVertexBufferOffsetAttributeStride { offset, stride, index } => {
         self.render_act(Policy::Caught,
             sel,
@@ -546,39 +462,6 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
                 Arg::U64s(strides.to_vec()),
                 Arg::val(&range),
             ],
-        )
-    }
-            RenderCmd::SetVertexBuffers { buffers, offsets, range } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![
-                Arg::objs(buffers),
-                Arg::U64s(offsets.to_vec()),
-                Arg::val(&range),
-            ],
-        )
-    }
-            RenderCmd::SetVertexSamplerStatesLodClamps { samplers, lod_min_clamps, lod_max_clamps, range } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![
-                Arg::objs(samplers),
-                Arg::F32s(lod_min_clamps.to_vec()),
-                Arg::F32s(lod_max_clamps.to_vec()),
-                Arg::val(&range),
-            ],
-        )
-    }
-            RenderCmd::SetVertexSamplerStates { samplers, range } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![Arg::objs(samplers), Arg::val(&range)],
-        )
-    }
-            RenderCmd::SetVertexTextures { textures, range } => {
-        self.render_act(Policy::Caught,
-            sel,
-            vec![Arg::objs(textures), Arg::val(&range)],
         )
     }
             RenderCmd::SetViewport { viewport } => {

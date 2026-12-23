@@ -53,7 +53,7 @@ use super::super::platform::FakePlatform;
 use super::descriptor::PassModel;
 use super::icb::IcbModel;
 use crate::core::platform::compute::ComputeCmd;
-use crate::core::platform::render::RenderCmd;
+use crate::core::platform::render::{RenderCmd, RenderStage};
 use crate::core::platform::types::{MtlSize, MtlViewport, NsRange};
 use crate::core::platform::values::ComputePassDesc;
 use crate::core::platform::{Encoded, ObjId};
@@ -852,19 +852,21 @@ pub(super) fn render_refusal(
         RenderCmd::SetVertexBuffer { index, .. } | RenderCmd::SetFragmentBuffer { index, .. } => {
             slot(index, BUFFER_SLOTS)
         }
-        RenderCmd::SetVertexBufferOffset { index, .. }
+        RenderCmd::SetBufferOffset {
+            stage: RenderStage::Vertex,
+            index,
+            ..
+        }
         | RenderCmd::SetVertexBufferOffsetAttributeStride { index, .. } => {
             slot(index, BUFFER_SLOTS).or(no_buffer(m, VERTEX, index))
         }
-        RenderCmd::SetFragmentBufferOffset { index, .. } => {
-            slot(index, BUFFER_SLOTS).or(no_buffer(m, FRAGMENT, index))
-        }
-        RenderCmd::SetVertexBuffers {
-            buffers,
-            offsets,
-            range,
-        }
-        | RenderCmd::SetFragmentBuffers {
+        RenderCmd::SetBufferOffset {
+            stage: RenderStage::Fragment,
+            index,
+            ..
+        } => slot(index, BUFFER_SLOTS).or(no_buffer(m, FRAGMENT, index)),
+        RenderCmd::SetBuffers {
+            stage: RenderStage::Vertex | RenderStage::Fragment,
             buffers,
             offsets,
             range,
@@ -880,21 +882,18 @@ pub(super) fn render_refusal(
             BUFFER_SLOTS,
         ),
         RenderCmd::SetFragmentTexture { index, .. } => slot(index, TEXTURE_SLOTS),
-        RenderCmd::SetVertexTextures { textures, range }
-        | RenderCmd::SetFragmentTextures { textures, range } => {
-            list(range, &[textures.len()], TEXTURE_SLOTS)
-        }
-        RenderCmd::SetVertexSamplerStates { samplers, range }
-        | RenderCmd::SetFragmentSamplerStates { samplers, range } => {
-            list(range, &[samplers.len()], SAMPLER_SLOTS)
-        }
-        RenderCmd::SetVertexSamplerStatesLodClamps {
-            samplers,
-            lod_min_clamps,
-            lod_max_clamps,
+        RenderCmd::SetTextures {
+            stage: RenderStage::Vertex | RenderStage::Fragment,
+            textures,
             range,
-        }
-        | RenderCmd::SetFragmentSamplerStatesLodClamps {
+        } => list(range, &[textures.len()], TEXTURE_SLOTS),
+        RenderCmd::SetSamplerStates {
+            stage: RenderStage::Vertex | RenderStage::Fragment,
+            samplers,
+            range,
+        } => list(range, &[samplers.len()], SAMPLER_SLOTS),
+        RenderCmd::SetSamplerStatesLodClamps {
+            stage: RenderStage::Vertex | RenderStage::Fragment,
             samplers,
             lod_min_clamps,
             lod_max_clamps,
@@ -928,13 +927,21 @@ pub(super) fn render_kept(cmd: &RenderCmd<'_, FakePlatform>) -> Kept {
         RenderCmd::SetFragmentBuffer { buffer, index, .. } => {
             Kept::binds(FRAGMENT, one(*index), [buffer.is_some()])
         }
-        RenderCmd::SetVertexBuffers { buffers, range, .. }
+        RenderCmd::SetBuffers {
+            stage: RenderStage::Vertex,
+            buffers,
+            range,
+            ..
+        }
         | RenderCmd::SetVertexBuffersAttributeStrides { buffers, range, .. } => {
             Kept::binds(VERTEX, *range, buffers.iter().map(Option::is_some))
         }
-        RenderCmd::SetFragmentBuffers { buffers, range, .. } => {
-            Kept::binds(FRAGMENT, *range, buffers.iter().map(Option::is_some))
-        }
+        RenderCmd::SetBuffers {
+            stage: RenderStage::Fragment,
+            buffers,
+            range,
+            ..
+        } => Kept::binds(FRAGMENT, *range, buffers.iter().map(Option::is_some)),
         _ => Kept::default(),
     }
 }

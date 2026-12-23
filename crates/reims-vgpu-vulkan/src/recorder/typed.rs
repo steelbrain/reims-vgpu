@@ -17,7 +17,7 @@ use super::format::Value;
 use crate::core::platform::blit::BlitCmd;
 use crate::core::platform::compute::ComputeCmd;
 use crate::core::platform::icb::IcbRenderCmd;
-use crate::core::platform::render::RenderCmd;
+use crate::core::platform::render::{RenderCmd, RenderStage};
 use crate::core::platform::types::{
     ClearColor, MtlRegion, MtlScissorRect, MtlSize, MtlViewport, NsRange,
 };
@@ -277,25 +277,31 @@ impl<P: Platform> Command for RenderCmd<'_, P> {
                 offset,
                 index,
             } => vec![cx.opt(*buffer), uint(*offset), uint(*index)],
-            C::SetFragmentBufferOffset { offset, index }
-            | C::SetVertexBufferOffset { offset, index } => vec![uint(*offset), uint(*index)],
-            C::SetFragmentBuffers {
-                buffers,
-                offsets,
-                range,
+            // The object, mesh and tile stages' are not typed.
+            C::SetBufferOffset { stage, .. }
+            | C::SetBuffers { stage, .. }
+            | C::SetSamplerStates { stage, .. }
+            | C::SetTextures { stage, .. }
+                if !matches!(stage, RenderStage::Vertex | RenderStage::Fragment) =>
+            {
+                return None;
             }
-            | C::SetVertexBuffers {
+            C::SetBufferOffset { offset, index, .. } => vec![uint(*offset), uint(*index)],
+            C::SetBuffers {
+                stage: _,
                 buffers,
                 offsets,
                 range,
             } => vec![cx.objs(buffers), uints(offsets), ns_range(*range)],
-            C::SetFragmentSamplerStates { samplers, range }
-            | C::SetVertexSamplerStates { samplers, range } => {
+            C::SetSamplerStates {
+                samplers, range, ..
+            } => {
                 vec![cx.objs(samplers), ns_range(*range)]
             }
             C::SetFragmentTexture { texture, index } => vec![cx.opt(*texture), uint(*index)],
-            C::SetFragmentTextures { textures, range }
-            | C::SetVertexTextures { textures, range } => {
+            C::SetTextures {
+                textures, range, ..
+            } => {
                 vec![cx.objs(textures), ns_range(*range)]
             }
             C::SetFrontFacingWinding {

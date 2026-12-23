@@ -3772,7 +3772,7 @@ mod tests {
         use crate::core::platform::blit::BlitCmd as B;
         use crate::core::platform::compute::ComputeCmd as Cc;
         use crate::core::platform::icb::IcbRenderCmd as Ir;
-        use crate::core::platform::render::RenderCmd as R;
+        use crate::core::platform::render::{RenderCmd as R, RenderStage};
         use crate::core::platform::types::{
             MtlOrigin, MtlRegion, MtlScissorRect, MtlSize, MtlViewport, NsRange,
         };
@@ -3948,29 +3948,35 @@ mod tests {
                 offset: u64::MAX,
                 index: 1,
             },
-            R::SetFragmentBufferOffset {
+            R::SetBufferOffset {
+                stage: RenderStage::Fragment,
                 offset: 256,
                 index: 1,
             },
-            R::SetVertexBufferOffset {
+            R::SetBufferOffset {
+                stage: RenderStage::Vertex,
                 offset: 4096,
                 index: 2,
             },
-            R::SetFragmentBuffers {
+            R::SetBuffers {
+                stage: RenderStage::Fragment,
                 buffers: &bufs,
                 offsets: &offs,
                 range: NsRange::new(0, 3),
             },
-            R::SetVertexBuffers {
+            R::SetBuffers {
+                stage: RenderStage::Vertex,
                 buffers: &no_bufs,
                 offsets: &[],
                 range: NsRange::new(4, 0),
             },
-            R::SetFragmentSamplerStates {
+            R::SetSamplerStates {
+                stage: RenderStage::Fragment,
                 samplers: &samps,
                 range: NsRange::new(0, 2),
             },
-            R::SetVertexSamplerStates {
+            R::SetSamplerStates {
+                stage: RenderStage::Vertex,
                 samplers: &samps,
                 range: NsRange::new(14, 2),
             },
@@ -3982,11 +3988,13 @@ mod tests {
                 texture: None,
                 index: 0,
             },
-            R::SetFragmentTextures {
+            R::SetTextures {
+                stage: RenderStage::Fragment,
                 textures: &texs,
                 range: NsRange::new(1, 2),
             },
-            R::SetVertexTextures {
+            R::SetTextures {
+                stage: RenderStage::Vertex,
                 textures: &texs,
                 range: NsRange::new(0, 2),
             },
