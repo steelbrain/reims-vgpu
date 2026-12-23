@@ -20,7 +20,7 @@
 //!   class `QOS_CLASS_DEFAULT` (`<sys/qos.h>`; the tests read it back), so a walk thread passes
 //!   its class to none of them and nothing drops it, where Linux's floor is inherited and dropped
 //!   (`os/linux/hints.rs`). A lane's thread gives itself the hint as it starts. The runtime's
-//!   threads and MoltenVK's are theirs.
+//!   threads and KosmicKrisp's are theirs.
 //!
 //! The first hint's outcome is logged once.
 

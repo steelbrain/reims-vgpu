@@ -12,8 +12,8 @@
 //!
 //! Models (deliberately small, and **not** measured Metal behaviour unless a comment says so):
 //! - buffers are real memory (or alias a caller's pointer for no-copy buffers);
-//! - GPU VAs come from a bump allocator starting at `0x10000090000` (the first buffer VA the
-//!   suite's `textures_placement_written` records);
+//! - GPU VAs come from a bump allocator starting at `0x10000090000`, a Mac's first buffer
+//!   address (measured);
 //! - resource indices are the smallest free index from 1 in a space, honouring forced indices
 //!   and reservations, freed when the object dies (Metal reuses a released texture's index);
 //! - ICB commands are per-index child objects recording what their commands set;
@@ -135,8 +135,7 @@ impl Space {
     pub const ICB: Space = Space(5);
 }
 
-/// The first GPU VA the fake hands out: the first buffer VA the suite's
-/// `textures_placement_written` records.
+/// The first GPU VA the fake hands out: a Mac's first buffer address (measured).
 pub const GPU_VA_BASE: u64 = 0x100_0009_0000;
 
 /// The largest allocation the fake backs with real memory; a larger shared buffer is nil.

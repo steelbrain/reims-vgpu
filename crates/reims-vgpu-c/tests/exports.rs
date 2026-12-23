@@ -7,7 +7,7 @@
 //!   host's callback types, which stay `extern "C-unwind"` for `ffi::host_call`'s catch;
 //! - the header declares exactly the exports, and the dylib exports every one of them.
 //!
-//! Test code (`tests.rs`, `testkit.rs`, the files of a `tests` directory and a file's trailing
+//! Test code (`tests.rs`, the files of a `tests` directory and a file's trailing
 //! `mod tests`) is not product code.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -149,7 +149,7 @@ fn product_files(dir: &Path, out: &mut Vec<(String, String)>) {
             if name != "tests" {
                 product_files(&p, out);
             }
-        } else if name.ends_with(".rs") && name != "tests.rs" && name != "testkit.rs" {
+        } else if name.ends_with(".rs") && name != "tests.rs" {
             let rel = p.strip_prefix(crate_dir()).unwrap().display().to_string();
             out.push((rel, std::fs::read_to_string(&p).unwrap()));
         }

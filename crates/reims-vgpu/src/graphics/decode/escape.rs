@@ -734,10 +734,8 @@ mod tests {
     /// that address, which the encoder makes resident (`useResource:usage:`) as Metal requires of
     /// a buffer a function reaches through memory, reads the pages' old bytes before the guest's
     /// CPU writes them, and after, their new ones: this holds the Vulkan platform's runtime's own
-    /// copy in, at a commit, of each copy its encoders' uses name (metal2vulkan's
-    /// `command_buffer/mod.rs`, "Every byte the CPU changed in the pages of a copied host
-    /// buffer"), where a reach of a buffer no encoder made resident, undefined in Metal, reads
-    /// zero (its `residency.rs`).
+    /// copy in, at a commit, of each copy its encoders' uses name, where a reach of a buffer no
+    /// encoder made resident, undefined in Metal, reads zero.
     fn an_escaped_copy_over_read_only_pages<P: ApiPlatform>(keeps_copies: bool) {
         use reims_vgpu_graphics::wire::{
             RGFX_CMD_SURFACE_PAGES, RGFX_CURSOR_SPAN, RgfxPageRun, RgfxSurfacePages,

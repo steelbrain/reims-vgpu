@@ -28,7 +28,7 @@
 //! black and white, reads each band's number where its bits and their complement agree, and
 //! checks every flat cell and the stripes against the number's picture. Each frame is called
 //! ([`Call`]): its number, and its faults: [`Fault::Green`] (most of it the colour of a picture
-//! of zeros: luma, Cb and Cr each under 64, as `rec-judge.py` measures a recording),
+//! of zeros: luma, Cb and Cr each under 64),
 //! [`Fault::PartGreen`] (some of it), [`Fault::Unreadable`] (no band reads), [`Fault::Torn`] (the
 //! bands disagree, or one does not read), [`Fault::Wrong`] (cells whose levels are not the
 //! number's picture's), and, from the frames before it, [`Fault::Repeated`] (a number shown

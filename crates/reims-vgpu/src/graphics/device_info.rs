@@ -477,16 +477,9 @@ fn lane_working_set(platform: Option<u64>, unified: bool, guest_ram: Option<u64>
 
 /// The most `maxBufferLength` answers, whatever the platform and the working set: 2 GiB, the
 /// Intel UHD 630 Mac's own answer (2147483648 bytes, docs/graphics-kext/dgpu-oracle.md, Q9).
-/// The Vulkan platform's runtime keeps a shader's offset from a buffer argument's bound address in
-/// 32 bits, so a shader's access 4 GiB or more past it lands exactly 4 GiB lower, in the same
-/// buffer, with no fault: metal2vulkan's test `scratch_accesses_past_4_gib` (job 42921,
-/// metal2vulkan development 4e02a34a38) read or wrote the word 4 GiB below in all 24 of its
-/// accesses past 4 GiB, on the CPU interpreter, lavapipe and RDNA3, and its own word in each
-/// access within 4 GiB. metal2vulkan's new runtime has one direct access form for a buffer
-/// argument, which needs a buffer of at most 2 GiB; at 2 GiB it timed level with or ahead of the
-/// old runtime's on every row metal2vulkan timed (an RX 550, an RX 7900 XTX, an RTX 2080). Each
-/// Mac answers its own GPU's (an AMD Radeon Pro 5300M 3208642560 bytes, an Apple M3 Max
-/// 41747087360), so a guest's frameworks take 2 GiB as a real Mac's answer.
+/// The Vulkan platform's runtime has one direct access form for a buffer argument, which needs a
+/// buffer of at most 2 GiB. Each Mac answers its own GPU's (an AMD Radeon Pro 5300M 3208642560
+/// bytes, an Apple M3 Max 41747087360), so a guest's frameworks take 2 GiB as a real Mac's answer.
 const BUFFER_LENGTH_CAP: u64 = 1 << 31;
 
 /// `maxBufferLength`: the platform's, but at most three quarters of `recommended_max_working_set`,
@@ -539,7 +532,7 @@ fn lane_limits(mut limits: Limits, guest: GuestArch) -> Limits {
 ///   so with no it blended against NaN and drew the menu bar black in 14.6.1, 15.6.1, 26.6.2 and
 ///   27.0.1 guests (Metal on the M3 Max writes the same NaN for that pipeline and its buffers).
 ///   The platform answers yes where
-///   its compile layer fetches a colour attachment at all (MoltenVK, RADV, ANV and NVIDIA); a
+///   its compile layer fetches a colour attachment at all (KosmicKrisp, RADV, ANV and NVIDIA); a
 ///   pipeline that fetches an attachment of a format the runtime does not fetch on the host's GPU
 ///   (the one- and two-channel 8-bit sRGB formats on ANV and NVIDIA, and the packed 16-bit ones
 ///   and `RGB9E5Float` on NVIDIA) is a gap its creator answers nil for

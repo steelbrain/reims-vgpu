@@ -4364,12 +4364,10 @@ mod tests {
     /// commits command buffers of buffer fills, the next as the oldest completes: 3 in flight of
     /// a GiB of fills each, as
     /// `texture::tests::released_textures_go_while_the_gpu_stays_busy_on_vulkan` keeps, and 8 in
-    /// flight of one 4-byte fill each, as the busy arm of metal2vulkan-runtime's
-    /// `every_device_times_a_host_memory_import_by_part` keeps beside its import of 17 MiB. It
-    /// releases the buffer, which no work uses, once the load is in flight, and keeps the load up
-    /// until the deallocator ran or `LOADED` passed. Where it did not run by then, the load stops,
-    /// and the test waits up to `AFTER` more to say which it saw: the deallocator run only once
-    /// the load stopped, or never.
+    /// flight of one 4-byte fill each. It releases the buffer, which no work uses, once the load is
+    /// in flight, and keeps the load up until the deallocator ran or `LOADED` passed. Where it did
+    /// not run by then, the load stops, and the test waits up to `AFTER` more to say which it saw:
+    /// the deallocator run only once the load stopped, or never.
     #[test]
     fn a_released_no_copy_buffer_is_deallocated_while_the_gpu_stays_busy_on_vulkan() {
         use std::collections::VecDeque;
@@ -8673,9 +8671,8 @@ mod tests {
     /// and flushes the write declarations' before the submission and flushes then invalidates
     /// them before the completion (rt's README, "Shared memory's coherence"), with no call
     /// failing; where it does not, its counts stay as they were. rt reads a host-coherent type as
-    /// not coherent only in its own tests (its `m2v_shared_view`, whose suite checks
-    /// `declare_read_block`'s flush), so on a device whose Shared memory is host-coherent the
-    /// flush arms here do not run.
+    /// not coherent only in its own tests, which check `declare_read_block`'s flush, so on a device
+    /// whose Shared memory is host-coherent the flush arms here do not run.
     #[test]
     fn an_escaped_copy_is_declared_to_rt_at_the_commit_that_syncs_it_on_vulkan() {
         use super::super::copied::{DECLARATIONS_CODE, DECLARING_COMMITS_CODE};

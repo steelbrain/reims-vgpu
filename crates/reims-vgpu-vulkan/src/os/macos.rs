@@ -38,7 +38,7 @@ pub type OsThreads = MacThreads;
 pub type OsVm = MacVm;
 
 /// Installs what the process's platform needs before it runs: the Objective-C autorelease pool
-/// core's pools push, which MoltenVK and Foundation autorelease into.
+/// core's pools push, which KosmicKrisp and Foundation autorelease into.
 pub fn install_process_services() {
     autorelease::install();
 }
@@ -55,9 +55,9 @@ pub fn make_ended(_took: std::time::Duration) {}
 
 /// `registryID` of the system default `MTLDevice` (`MTLCreateSystemDefaultDevice()`), asked
 /// of Metal once, on the first call that finds a device: `None` where Metal has none. It is
-/// the registry ID of the device MoltenVK runs the runtime's default device on where the Mac
-/// has one GPU, as Metal's default and the runtime's are then the same GPU. (MoltenVK names
-/// its `MTLDevice` only through `VK_EXT_metal_objects`, which the runtime asks no device of.)
+/// the registry ID of the device KosmicKrisp runs the runtime's default device on where the Mac
+/// has one GPU, as Metal's default and the runtime's are then the same GPU. (KosmicKrisp names
+/// no `MTLDevice`: it lists no `VK_EXT_metal_objects`.)
 pub fn default_registry_id() -> Option<u64> {
     static ID: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     if let Some(id) = ID.get() {

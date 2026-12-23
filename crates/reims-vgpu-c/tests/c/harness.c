@@ -7,7 +7,7 @@
  * one destroy; and the Wi-Fi chip model's device.
  *
  * Every rvg_ function the header declares is called at least once (tests/c_harness.rs checks
- * that). The device checks need a GPU the Vulkan platform runs on (over MoltenVK on a Mac).
+ * that). The device checks need a GPU the Vulkan platform runs on (over KosmicKrisp on a Mac).
  * On Windows the host's doorbell is an event and the guest's RAM a pagefile-backed section, as
  * QEMU makes them there; elsewhere a pipe and a shared mapping of a file.
  *

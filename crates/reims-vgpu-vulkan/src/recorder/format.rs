@@ -1,4 +1,4 @@
-//! The replay stream's bytes, format version 2 (metal2vulkan's `replay-v2-spec.md`): its header,
+//! The replay stream's bytes, format version 2: its header,
 //! its three record kinds (a name, a blob, a call) and the values a call carries, written by
 //! [`Stream`] and read back by [`read`].
 //!

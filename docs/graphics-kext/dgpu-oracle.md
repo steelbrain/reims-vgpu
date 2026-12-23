@@ -69,8 +69,7 @@ Every x86 Mac behaved this way. Where the M3 does otherwise, the answer is diver
 agreed:
 - *(class 2: the lane keeps the M3's, which copies less)* **DontCare stores keep color.** A
   pass with store action DontCare writes its draws and clears to memory on both x86 GPUs. On the
-  M3 it drops them, and m2v copies nothing back for a DontCare store (`render/shadows.rs`), as
-  the M3 does (Q4).
+  M3 it drops them, and m2v copies nothing back for a DontCare store, as the M3 does (Q4).
 - *(class 2: the lane keeps the M3's)* **Untracked resources are ordered across command
   buffers.** An untracked buffer written by one command buffer and read by the next on the same
   queue, with no event, is ordered on both x86 GPUs and races on the M3 (Q6).
@@ -849,32 +848,30 @@ over every buffer, inside its length too, which the Intel makes; that is not abo
 and the device makes it, as the Intel does *(class 2)*.
 
 Our stack: the host's platform keeps a texture's bytes past its buffer's length in a tail of the
-texture's own, zero when made, which every GPU path reads and writes (metal2vulkan's
-`linear_plan.rs`, "Length"), while the guest's memory past the buffer is another allocation's or
-none. The bundle's `getBytes:` and `replaceRegion:` copy the bytes inside the length in place,
-and those past it by a blit on the device's copy queue that the call waits for
-(`rgfxCopyRegion`), so every path sees one memory past the length: the M3's answer inside its
-allocation, and inside the envelope past the x86 Macs' allocations, where they differ *(class
-2)*. It costs one round trip to the host for each call whose region has a byte past the length,
-and nothing else. Before it the CPU's copies read and wrote the guest's memory past the buffer,
-another allocation's bytes, which no GPU path saw. A no-copy buffer's bytes past its length are
-the app's own memory, which Metal's CPU paths reach on all three, dying where the app's mapping
-ends *(class 3)*: the bundle copies them in place, as Metal does, and the GPU's paths there use
-the tail, as each GPU's read memory of its own past the app's mapping (the table's last row). Past
-the length inside the app's last page is not measured. Under an Apple GPU's rules (`rgfxAppleGPU`:
-an arm64 guest's device) the bundle answers nil past the M3's bound from arm64, the table's
-`resourceSize` (`rgfxAppleAllocation`), sending nothing; the x86 guest's device makes them, as
-the x86 Macs do, short of the host's platform's own bound above *(class 3 for each guest)*. The
-shell tests check both: `test_buffer_texture_copies_past_the_length_reach_the_tail` and
+texture's own, zero when made, which every GPU path reads and writes, while the guest's memory past
+the buffer is another allocation's or none. The bundle's `getBytes:` and `replaceRegion:` copy the
+bytes inside the length in place, and those past it by a blit on the device's copy queue that the
+call waits for (`rgfxCopyRegion`), so every path sees one memory past the length: the M3's answer
+inside its allocation, and inside the envelope past the x86 Macs' allocations, where they differ
+*(class 2)*. It costs one round trip to the host for each call whose region has a byte past the
+length, and nothing else. Before it the CPU's copies read and wrote the guest's memory past the
+buffer, another allocation's bytes, which no GPU path saw. A no-copy buffer's bytes past its length
+are the app's own memory, which Metal's CPU paths reach on all three, dying where the app's mapping
+ends *(class 3)*: the bundle copies them in place, as Metal does, and the GPU's paths there use the
+tail, as each GPU's read memory of its own past the app's mapping (the table's last row). Past the
+length inside the app's last page is not measured. Under an Apple GPU's rules (`rgfxAppleGPU`: an
+arm64 guest's device) the bundle answers nil past the M3's bound from arm64, the table's
+`resourceSize` (`rgfxAppleAllocation`), sending nothing; the x86 guest's device makes them, as the
+x86 Macs do, short of the host's platform's own bound above *(class 3 for each guest)*. The shell
+tests check both: `test_buffer_texture_copies_past_the_length_reach_the_tail` and
 `test_apple_textures_past_a_buffers_allocation_answer_nil`. Over a buffer of 16 KiB or more the
-host's platform counts as the M3 does (metal2vulkan's `linear_plan.rs`, "Length"): a 2D
-texture's and a texture buffer's last texel, a 2D array's slices' end, against the length
-rounded up to 16 KiB, or a heap's buffer's heap's size. A buffer over pages, a no-copy buffer's
-or one over the device's region, it counts from the host pointer's offset in its 16 KiB page,
-which the guest does not know; the bundle counts the length rounded up to 16 KiB for those on
-either guest (`rgfxHostAllocation`), never past the host's bound, and so answers nil for a
-no-copy buffer's texture the M3 makes where its bytes start into a page and cross one more page
-than its length alone *(class 2)*.
+host's platform counts as the M3 does: a 2D texture's and a texture buffer's last texel, a 2D
+array's slices' end, against the length rounded up to 16 KiB, or a heap's buffer's heap's size. A
+buffer over pages, a no-copy buffer's or one over the device's region, it counts from the host
+pointer's offset in its 16 KiB page, which the guest does not know; the bundle counts the length
+rounded up to 16 KiB for those on either guest (`rgfxHostAllocation`), never past the host's bound,
+and so answers nil for a no-copy buffer's texture the M3 makes where its bytes start into a page and
+cross one more page than its length alone *(class 2)*.
 
 ## Q12: texture descriptors Metal's validation ends the process at
 

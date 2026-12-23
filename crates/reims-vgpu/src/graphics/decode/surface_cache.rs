@@ -12645,10 +12645,9 @@ impl<P: Platform> Caches<P> {
     /// a present's fill follow both. A copy out of a block the buffer only reads, asked
     /// meanwhile, may be committed first, waiting on the GPU for the buffer's end event's value,
     /// as a wait for a signal committed later on another queue does: Metal's GPU waits for it,
-    /// and metal2vulkan's scheduler holds the copy until the signal is submitted (its
-    /// `event_timeline.rs`, "What the scheduler knows"). Neither copy writes what the buffer uses,
-    /// so no order by commit crosses that wait. The queue's later buffers sign their end values
-    /// after it, as each is finished after its commit in turn.
+    /// and metal2vulkan's scheduler holds the copy until the signal is submitted. Neither copy
+    /// writes what the buffer uses, so no order by commit crosses that wait. The queue's later
+    /// buffers sign their end values after it, as each is finished after its commit in turn.
     ///
     /// An early copy needs nothing more of the lock: it is committed on the buffer's own queue
     /// right behind the buffer, as the queue's next buffer is committed only once this one has

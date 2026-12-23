@@ -137,7 +137,7 @@ host's ffmpeg: H.264 High, HEVC Main and Main 10, VP9 and AV1, each whose encode
 1920x1080, 30 fps and 40 s by default, each tagged BT.709 at limited range. `selfcheck.sh judge` decodes a file with ffmpeg in
 software and judges each frame from its pixels: repeated, out of order, torn (its bands
 disagree), wrong (its cells are not its number's picture's: a stale reference, swapped chroma),
-green or partly green (a picture of zeros, as `rec-judge.py` measures it), unreadable, and the
+green or partly green (a picture of zeros), unreadable, and the
 runs of numbers no frame showed (dropped). A decode is judged as a file, every frame once in
 order; a recording with `--recording`, the picture in its `--crop` region, where a picture held
 over several frames, and the frames before and after the stream, are no fault. `selfcheck.sh
