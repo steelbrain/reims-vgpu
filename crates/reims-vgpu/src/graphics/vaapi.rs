@@ -52,10 +52,9 @@
 //!      multiple of, and in whole rows where it writes them so. A picture written into a cache is
 //!      acquired as a decode into it is (`Buffer::external_write_done`, or the cache's surface's
 //!      `SurfaceMemory::external_writes_done`). The run writes the planes' whole even width and
-//!      height within the coded picture, which [`layout`] tells the guest to make room for, and
-//!      where the planes' crop is no taller than the picture's, the coded rows below it that the
-//!      planes hold ([`Place::coded`]: 1088 of a 1080-row crop's), as a Mac's decoder writes its
-//!      coded picture into its surface.
+//!      height within the coded picture, and where the planes' crop is no taller than the
+//!      picture's, the coded rows below it that the planes hold ([`Place::coded`]: 1088 of a
+//!      1080-row crop's), as a Mac's decoder writes its coded picture into its surface.
 //!      CoreVideo's planes, 32 bytes into their pages, are written so by no driver: radeonsi
 //!      imports planes 256 bytes apart alone, iHD writes its luma plane only at its dma-buf's
 //!      first byte and its chroma plane only whole rows after it (`docs/video/bugs.md`, U26). A
