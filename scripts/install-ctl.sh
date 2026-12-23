@@ -31,8 +31,9 @@
 #      hand leaves it, which QEMU then builds from; cargo fetches metal2vulkan
 #      itself, at the commit the library's Cargo.toml names;
 #   3. builds the library (cargo xtask dist) on Vulkan and QEMU on it, in
-#      ~/.cache/reims-ctl, and installs QEMU, with the library's stage helper
-#      beside its binaries, into
+#      ~/.cache/reims-ctl, and installs QEMU, with the library's stage helper,
+#      and on Linux the Bluetooth sharing service's program, which only
+#      reims-ctl bluetooth-sharing install sets up, beside its binaries, into
 #      ~/.local/share/reims-ctl/qemu/<build>. A build never replaces another: a
 #      running VM keeps the binary it started with;
 #   4. installs reims-ctl with cargo install (into ~/.cargo/bin, or
@@ -1110,6 +1111,9 @@ if [[ $SKIP_QEMU == 0 ]]; then
   else
     DESTDIR="$STAGE" ninja -C "$BUILD" install >/dev/null
     cp "$DIST/bin/$HELPER" "$STAGE$PREFIX/bin/"
+    # The Bluetooth sharing service's program, which nothing runs from there:
+    # reims-ctl bluetooth-sharing install installs the service from it.
+    [[ $OS != Linux ]] || cp "$DIST/bin/reims-vgpu-bt-arbiter" "$STAGE$PREFIX/bin/"
   fi
   if [[ $OS == Darwin ]]; then
     mac_vulkan_links "$STAGE$PREFIX/lib"

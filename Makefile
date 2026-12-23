@@ -8,7 +8,9 @@
 #               vendor/qemu's qemu-system-x86_64 with reims-graphics-pci on
 #               its C API, linked statically through pkg-config, in
 #               build/qemu (docs/qemu.md), with a copy of the dist tree's
-#               stage helper, reims-vgpu-compile, beside it
+#               stage helper, reims-vgpu-compile, beside it, and on Linux
+#               of the Bluetooth sharing service's program,
+#               reims-vgpu-bt-arbiter
 #   make vulkan-links
 #               on a Mac, links in build/lib to Homebrew's Vulkan loader and
 #               Mesa's KosmicKrisp driver, which the library's rt platform
@@ -42,6 +44,9 @@ RUST_DIST := $(RUST_TARGET)/dist-vulkan
 # from beside the process's executable
 # (crates/reims-vgpu-vulkan/src/rt_platform/stage.rs).
 HELPER := reims-vgpu-compile$(if $(filter Windows_NT,$(OS)),.exe)
+# The Bluetooth sharing service's program, which reims-ctl installs the service
+# from (crates/reims-ctl/src/bluetooth_sharing.rs): a Linux dist tree has it.
+ARBITER := $(if $(filter Linux,$(shell uname -s)),reims-vgpu-bt-arbiter)
 
 .PHONY: all qemu vulkan-links check-ctl clean
 
@@ -99,6 +104,7 @@ qemu: all vendor/qemu/configure vulkan-links
 	@git -C "$(QEMU_SRC)" rev-parse HEAD >"$(QEMU_BUILD)/qemu-source" 2>/dev/null || rm -f "$(QEMU_BUILD)/qemu-source"
 	ninja -C "$(QEMU_BUILD)" $(filter-out -j,$(filter -j%,$(MAKEFLAGS))) qemu-system-x86_64
 	cp -p "$(RUST_DIST)/bin/$(HELPER)" "$(QEMU_BUILD)/$(HELPER)"
+	$(if $(ARBITER),cp -p "$(RUST_DIST)/bin/$(ARBITER)" "$(QEMU_BUILD)/$(ARBITER)")
 
 # On a Mac, the library's rt platform loads the Vulkan loader and Mesa's
 # KosmicKrisp driver only from beside the process's executable or from ../lib

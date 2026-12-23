@@ -11,6 +11,9 @@
 //! - `bin/reims-vgpu-compile` (`.exe` on Windows), the program the library starts beside its
 //!   host's executable to compile a kernel past rt's stage bound ([`HELPER`]). A host's install
 //!   puts it beside the host's executable.
+//! - on Linux, `bin/reims-vgpu-bt-arbiter`, the program of the host's Bluetooth sharing service
+//!   ([`ARBITER`]), which QEMU's install puts beside QEMU too, for reims-ctl to install the
+//!   service from.
 //! - `lib/pkgconfig/reims-vgpu.pc`. Its `Libs.private` names every library a static link of the
 //!   archive needs.
 //! - `share/doc/reims-vgpu/`: the license, `LICENSE` and the texts in `LICENSES/` it points at,
@@ -66,6 +69,8 @@ pub const WIRE_HEADERS: [(&str, &str); 2] = [
 /// The stage helper's program (`reims_vgpu_vulkan::rt_platform::stage`), `reims-vgpu-vulkan`'s,
 /// in the tree's `bin` with the OS's executable suffix ([`helper_file`]).
 pub const HELPER: &str = "reims-vgpu-compile";
+/// The Bluetooth sharing service's program, `reims-vgpu-bt-arbiter`'s, in a Linux tree's `bin`.
+pub const ARBITER: &str = "reims-vgpu-bt-arbiter";
 /// The file that states the license, in the repository and in the tree's [`doc_dir`].
 pub const LICENSE: &str = "LICENSE";
 /// The directory of the license's texts, `<SPDX identifier>.txt` each, in the repository and in
@@ -148,13 +153,16 @@ pub fn helper_file() -> String {
     format!("{HELPER}{}", std::env::consts::EXE_SUFFIX)
 }
 
-/// The Cargo arguments that build the helper, [`HELPER`], in the profile, with the OS's `own`:
-/// `reims-vgpu-c` is selected beside its package, so the crates the two share are resolved with
-/// the library's build's features, and built once.
+/// The Cargo arguments that build the helper, [`HELPER`], and on Linux [`ARBITER`], in the
+/// profile, with the OS's `own`: `reims-vgpu-c` is selected beside their packages, so the crates
+/// they share are resolved with the library's build's features, and built once.
 fn helper_args(o: &Options, own: &[String]) -> Vec<String> {
     let mut args = strs(&["build", "--profile", o.profile.0.as_str()]);
     args.extend(strs(&["-p", "reims-vgpu-c", "-p", "reims-vgpu-vulkan"]));
     args.extend(strs(&["--bin", HELPER]));
+    if cfg!(target_os = "linux") {
+        args.extend(strs(&["-p", ARBITER, "--bin", ARBITER]));
+    }
     args.extend_from_slice(own);
     args
 }
@@ -181,6 +189,10 @@ fn dist(tools: &mut dyn Tools, o: &Options, target_dir: &Path, header: &Path) ->
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     tools.run(&cargo, &helper_args(o, &own))?;
     install(&built.join(helper_file()), &helper, 0o755)?;
+    if cfg!(target_os = "linux") {
+        let arbiter = o.out.join("bin").join(ARBITER);
+        install(&built.join(ARBITER), &arbiter, 0o755)?;
+    }
     Ok(o.out.clone())
 }
 
@@ -203,8 +215,8 @@ pub fn pc_file(version: &str, libs_private: &[String]) -> String {
     )
 }
 
-/// The files `dist` writes under its output directory, relative to it: the archive, the package,
-/// the headers and the helper.
+/// The files `dist` writes under its output directory on every OS, relative to it: the archive,
+/// the package, the headers and the helper.
 pub fn layout() -> [String; 6] {
     [
         format!("lib/lib{LIB}.a"),
@@ -397,6 +409,7 @@ pub(crate) mod testing {
         let release = super::native::build_dir(&target).join("release");
         put(&release.join("libreims_vgpu_c.a"), "archive");
         put(&release.join(super::helper_file()), "helper");
+        put(&release.join(super::ARBITER), "arbiter");
         let header = root.join("reims_vgpu.h");
         put(&header, "header");
         (root, target, header)
