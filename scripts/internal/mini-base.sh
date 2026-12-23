@@ -34,7 +34,7 @@
 #   reads only its own copy, and keeps building once the base is gone.
 # With --nv, where nothing QEMU's build reads changed since the base (install-ctl.sh's kept_qemu
 # paths), seed also copies the base's installed QEMU into nv/data/reims-ctl/qemu and writes
-# nv/minibase.skip-qemu, for the job to run install-ctl.sh --skip-qemu.
+# nv/minibase.skip-qemu, for the job to run install-ctl.sh --skip-qemu (MINIBASE_QEMU=0: never).
 # QEMU's build directory is not copied: its build.ninja names the source directory by its absolute
 # path on every compile (vendor/qemu/meson.build's -iquote), so at another path ninja rebuilds it
 # all.
@@ -157,7 +157,7 @@ seed() {
 
   # QEMU, where nothing it is built from changed.
   local qemu=none
-  if [ $nv = 1 ] && [ -e "$base/nv/data/reims-ctl/qemu/current" ]; then
+  if [ $nv = 1 ] && [ "${MINIBASE_QEMU:-1}" = 1 ] && [ -e "$base/nv/data/reims-ctl/qemu/current" ]; then
     local paths=(vendor/qemu crates firmware xtask Cargo.toml Cargo.lock rust-toolchain.toml .cargo ':!crates/reims-ctl')
     if git diff --quiet "$bc" HEAD -- "${paths[@]}" && git diff --quiet HEAD -- "${paths[@]}"; then
       local qd id
