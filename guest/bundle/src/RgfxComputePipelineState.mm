@@ -557,17 +557,17 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 	p.function.constants = [rf rgfxConstants];
 	p.function.constant_count = [rf rgfxConstantCount];
 	if (descriptor.threadGroupSizeIsMultipleOfThreadExecutionWidth)
-		p.flags |= RGFX_COMPUTE_PIPELINE_TG_MULTIPLE_OF_EXEC_WIDTH;
+		p.msg.flags |= RGFX_COMPUTE_PIPELINE_TG_MULTIPLE_OF_EXEC_WIDTH;
 	if (descriptor.supportIndirectCommandBuffers)
-		p.flags |= RGFX_COMPUTE_PIPELINE_SUPPORT_ICB;
+		p.msg.flags |= RGFX_COMPUTE_PIPELINE_SUPPORT_ICB;
 	// A kernel's function of OpenCL mode (newFunctionWithPluginData:bitcodeType:, made only where
 	// the host makes such pipelines): the host links it for OpenCL mode, and answers the maximum
 	// threads per threadgroup of one of reqd_work_group_size.
 	if ([rf rgfxClBindings] != nullptr)
-		p.flags |= RGFX_COMPUTE_PIPELINE_OPENCL_MODE;
-	p.max_total_threads_per_threadgroup =
+		p.msg.flags |= RGFX_COMPUTE_PIPELINE_OPENCL_MODE;
+	p.msg.max_total_threads_per_threadgroup =
 	    static_cast<uint32_t>(descriptor.maxTotalThreadsPerThreadgroup);
-	p.max_call_stack_depth = static_cast<uint32_t>(descriptor.maxCallStackDepth);
+	p.msg.max_call_stack_depth = static_cast<uint32_t>(descriptor.maxCallStackDepth);
 
 	std::vector<RgfxVertexBufferLayout> layouts;
 	std::vector<RgfxVertexAttribute> attributes;
@@ -578,8 +578,8 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 	p.stage_input_attributes = attributes.empty() ? nullptr : attributes.data();
 	p.stage_input_attribute_count = static_cast<uint32_t>(attributes.size());
 	if (stageInput != nil) {
-		p.stage_input_index_type = static_cast<uint32_t>(stageInput.indexType);
-		p.stage_input_index_buffer_index = static_cast<uint32_t>(stageInput.indexBufferIndex);
+		p.msg.stage_input_index_type = static_cast<uint32_t>(stageInput.indexType);
+		p.msg.stage_input_index_buffer_index = static_cast<uint32_t>(stageInput.indexBufferIndex);
 	}
 	p.linked = linked.refs.empty() ? nullptr : linked.refs.data();
 	p.linked_count = static_cast<uint32_t>(linked.refs.size());
@@ -608,7 +608,7 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 	                                              label:descriptor.label
 	                                             device:device
 	                                         serializer:serializer];
-	[state rgfxTakeDescriptor:descriptor flags:p.flags];
+	[state rgfxTakeDescriptor:descriptor flags:p.msg.flags];
 	if (state != nil) {
 		state->_requiredThreads = threads.maxTotalThreads;
 		state->_air = [rf rgfxAirFunction];

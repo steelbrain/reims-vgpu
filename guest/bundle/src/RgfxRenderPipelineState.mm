@@ -367,12 +367,12 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 		p.label = label.c_str();
 	}
 
-	p.raster_sample_count = static_cast<uint32_t>(descriptor.rasterSampleCount);
+	p.msg.raster_sample_count = static_cast<uint32_t>(descriptor.rasterSampleCount);
 
-	p.color_attachment_count = fillColors(descriptor.colorAttachments, p.colors);
+	p.msg.color_attachment_count = fillColors(descriptor.colorAttachments, p.msg.colors);
 
-	p.depth_pixel_format = static_cast<uint32_t>(descriptor.depthAttachmentPixelFormat);
-	p.stencil_pixel_format = static_cast<uint32_t>(descriptor.stencilAttachmentPixelFormat);
+	p.msg.depth_pixel_format = static_cast<uint32_t>(descriptor.depthAttachmentPixelFormat);
+	p.msg.stencil_pixel_format = static_cast<uint32_t>(descriptor.stencilAttachmentPixelFormat);
 
 	uint32_t flags = 0;
 	if (descriptor.isAlphaToCoverageEnabled)
@@ -385,28 +385,28 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 		flags |= RGFX_RENDER_PIPELINE_SUPPORT_ICB;
 	if (descriptor.isTessellationFactorScaleEnabled)
 		flags |= RGFX_RENDER_PIPELINE_TESSELLATION_FACTOR_SCALE;
-	p.flags = flags;
-	p.input_primitive_topology = static_cast<uint32_t>(descriptor.inputPrimitiveTopology);
-	p.max_vertex_amplification_count =
+	p.msg.flags = flags;
+	p.msg.input_primitive_topology = static_cast<uint32_t>(descriptor.inputPrimitiveTopology);
+	p.msg.max_vertex_amplification_count =
 	    static_cast<uint32_t>(descriptor.maxVertexAmplificationCount);
 	// The tessellation state a post-tessellation vertex function draws its patches with.
-	p.tessellation_partition_mode = static_cast<uint32_t>(descriptor.tessellationPartitionMode);
-	p.max_tessellation_factor = wire32(descriptor.maxTessellationFactor);
-	p.tessellation_factor_format = static_cast<uint32_t>(descriptor.tessellationFactorFormat);
-	p.tessellation_control_point_index_type =
+	p.msg.tessellation_partition_mode = static_cast<uint32_t>(descriptor.tessellationPartitionMode);
+	p.msg.max_tessellation_factor = wire32(descriptor.maxTessellationFactor);
+	p.msg.tessellation_factor_format = static_cast<uint32_t>(descriptor.tessellationFactorFormat);
+	p.msg.tessellation_control_point_index_type =
 	    static_cast<uint32_t>(descriptor.tessellationControlPointIndexType);
-	p.tessellation_factor_step_function =
+	p.msg.tessellation_factor_step_function =
 	    static_cast<uint32_t>(descriptor.tessellationFactorStepFunction);
-	p.tessellation_output_winding_order =
+	p.msg.tessellation_output_winding_order =
 	    static_cast<uint32_t>(descriptor.tessellationOutputWindingOrder);
 	// The call stack depths reached MTLRenderPipelineDescriptor in macOS 12, asked by selector as
 	// compressionType is (RgfxTexture.mm); a descriptor without them has Metal's depth of 1.
-	p.max_vertex_call_stack_depth = 1;
-	p.max_fragment_call_stack_depth = 1;
+	p.msg.max_vertex_call_stack_depth = 1;
+	p.msg.max_fragment_call_stack_depth = 1;
 	if ([descriptor respondsToSelector:@selector(maxVertexCallStackDepth)])
-		p.max_vertex_call_stack_depth = wire32(descriptor.maxVertexCallStackDepth);
+		p.msg.max_vertex_call_stack_depth = wire32(descriptor.maxVertexCallStackDepth);
 	if ([descriptor respondsToSelector:@selector(maxFragmentCallStackDepth)])
-		p.max_fragment_call_stack_depth = wire32(descriptor.maxFragmentCallStackDepth);
+		p.msg.max_fragment_call_stack_depth = wire32(descriptor.maxFragmentCallStackDepth);
 	RgfxRenderPipelinePrivateState privateState = {};
 	if (serializer->carriesPrivateRenderState()) {
 		privateState = privateStateOf(descriptor);
@@ -586,10 +586,10 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 		p.label = label.c_str();
 	}
 
-	p.raster_sample_count = static_cast<uint32_t>(descriptor.rasterSampleCount);
-	p.color_attachment_count = fillColors(descriptor.colorAttachments, p.colors);
-	p.depth_pixel_format = static_cast<uint32_t>(descriptor.depthAttachmentPixelFormat);
-	p.stencil_pixel_format = static_cast<uint32_t>(descriptor.stencilAttachmentPixelFormat);
+	p.msg.raster_sample_count = static_cast<uint32_t>(descriptor.rasterSampleCount);
+	p.msg.color_attachment_count = fillColors(descriptor.colorAttachments, p.msg.colors);
+	p.msg.depth_pixel_format = static_cast<uint32_t>(descriptor.depthAttachmentPixelFormat);
+	p.msg.stencil_pixel_format = static_cast<uint32_t>(descriptor.stencilAttachmentPixelFormat);
 
 	uint32_t flags = 0;
 	if (descriptor.isAlphaToCoverageEnabled)
@@ -606,18 +606,19 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 		flags |= RGFX_MESH_PIPELINE_OBJECT_TG_MULTIPLE_OF_EXEC_WIDTH;
 	if (descriptor.meshThreadgroupSizeIsMultipleOfThreadExecutionWidth)
 		flags |= RGFX_MESH_PIPELINE_MESH_TG_MULTIPLE_OF_EXEC_WIDTH;
-	p.flags = flags;
-	p.max_total_threads_per_object_threadgroup =
+	p.msg.flags = flags;
+	p.msg.max_total_threads_per_object_threadgroup =
 	    wire32(descriptor.maxTotalThreadsPerObjectThreadgroup);
-	p.max_total_threads_per_mesh_threadgroup = wire32(descriptor.maxTotalThreadsPerMeshThreadgroup);
-	p.max_total_threadgroups_per_mesh_grid = wire32(descriptor.maxTotalThreadgroupsPerMeshGrid);
-	p.payload_memory_length = wire32(descriptor.payloadMemoryLength);
-	p.max_vertex_amplification_count = wire32(descriptor.maxVertexAmplificationCount);
+	p.msg.max_total_threads_per_mesh_threadgroup =
+	    wire32(descriptor.maxTotalThreadsPerMeshThreadgroup);
+	p.msg.max_total_threadgroups_per_mesh_grid = wire32(descriptor.maxTotalThreadgroupsPerMeshGrid);
+	p.msg.payload_memory_length = wire32(descriptor.payloadMemoryLength);
+	p.msg.max_vertex_amplification_count = wire32(descriptor.maxVertexAmplificationCount);
 	// requiredThreads* reached the mesh descriptor in macOS 26; before it they are unset (0,0,0).
 	if ([descriptor respondsToSelector:@selector(requiredThreadsPerObjectThreadgroup)]) {
-		fillSize(p.required_threads_per_object_threadgroup,
+		fillSize(p.msg.required_threads_per_object_threadgroup,
 		         descriptor.requiredThreadsPerObjectThreadgroup);
-		fillSize(p.required_threads_per_mesh_threadgroup,
+		fillSize(p.msg.required_threads_per_mesh_threadgroup,
 		         descriptor.requiredThreadsPerMeshThreadgroup);
 	}
 

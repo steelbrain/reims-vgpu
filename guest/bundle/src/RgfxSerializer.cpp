@@ -48,7 +48,47 @@ struct TailAppend {
 		}
 		return at;
 	}
+
+	/// Appends the `count` items at `items`, setting `at` to their offset and `n` to their count.
+	template <typename T>
+	void run(const T *items, uint32_t count, uint32_t &at, uint32_t &n) const
+	{
+		at = (*this)(items, size_t(count) * sizeof(T));
+		n = count;
+	}
+
+	/// Appends the bytes of `name`, a C string or null, setting `at` to their offset and `len` to
+	/// their count.
+	void name(const char *name, uint32_t &at, uint32_t &len) const
+	{
+		run(name, name != nullptr ? static_cast<uint32_t>(std::strlen(name)) : 0, at, len);
+	}
 };
+
+/// The message of the `head_n` bytes at `head` and `tail` after them, zeros to a multiple of 8;
+/// empty where it is longer than `max`.
+std::vector<uint8_t> wholeMessage(const void *head, uint32_t head_n,
+                                  const std::vector<uint8_t> &tail, uint32_t max)
+{
+	const uint64_t total = roundUp8(head_n + tail.size());
+	if (total > max)
+		return {};
+	std::vector<uint8_t> message(static_cast<size_t>(total), 0);
+	std::memcpy(message.data(), head, head_n);
+	if (!tail.empty())
+		std::memcpy(message.data() + head_n, tail.data(), tail.size());
+	return message;
+}
+
+/// wholeMessage of `msg` with its header stamped, as a question to the device goes (`ask`).
+template <typename Msg>
+std::vector<uint8_t> wholeQuestion(uint32_t type, Msg &msg, const std::vector<uint8_t> &tail,
+                                   uint32_t max)
+{
+	msg.header.type = type;
+	msg.header.size = static_cast<uint32_t>(roundUp8(sizeof(msg) + tail.size()));
+	return wholeMessage(&msg, sizeof(msg), tail, max);
+}
 
 } // namespace
 
@@ -293,27 +333,20 @@ static uint32_t askArgumentLayout(RgfxSerializer::AskFn ask, void *askContext, R
 {
 	if (ask == nullptr)
 		return kRgfxNoAnswer;
-	const uint32_t head = sizeof(RgfxArgumentLayoutQuery);
 	std::vector<uint8_t> tail;
-	TailAppend append{head, tail};
+	TailAppend append{sizeof(RgfxArgumentLayoutQuery), tail};
 	RgfxArgumentLayoutQuery msg = {};
 	msg.obj_id = ids.allocObjId();
 	msg.reply_offset = reply_offset;
 	msg.reply_length = reply_length;
 	msg.source = source;
 	fill(msg, append);
-	const uint64_t total = (uint64_t(head) + tail.size() + 7) & ~uint64_t(7);
-	if (total > max_size)
+	const std::vector<uint8_t> buf = wholeQuestion(RGFX_CMD_ARGUMENT_LAYOUT, msg, tail, max_size);
+	if (buf.empty())
 		return kRgfxNoAnswer;
-	msg.header.type = RGFX_CMD_ARGUMENT_LAYOUT;
-	msg.header.size = static_cast<uint32_t>(total);
-	std::vector<uint8_t> buf(static_cast<size_t>(total), 0);
-	std::memcpy(buf.data(), &msg, sizeof(msg));
-	if (!tail.empty())
-		std::memcpy(buf.data() + head, tail.data(), tail.size());
 	RgfxComplete answer = {};
 	uint32_t length = 0;
-	if (!ask(askContext, buf.data(), static_cast<uint32_t>(total), &answer, sizeof(answer),
+	if (!ask(askContext, buf.data(), static_cast<uint32_t>(buf.size()), &answer, sizeof(answer),
 	         &length) ||
 	    length < sizeof(answer) || answer.header.type != RGFX_EVT_COMPLETE)
 		return kRgfxNoAnswer;
@@ -327,8 +360,7 @@ uint32_t RgfxSerializer::argumentLayoutOfDescriptors(const RgfxArgumentDescripto
 	return askArgumentLayout(
 	    m_ask, m_askContext, m_ids, m_control.dataSize(), RGFX_ARGUMENT_SOURCE_DESCRIPTORS,
 	    reply_offset, reply_length, [&](RgfxArgumentLayoutQuery &msg, auto &append) {
-		    msg.count = count;
-		    msg.descriptors_offset = append(descriptors, size_t(count) * sizeof(*descriptors));
+		    append.run(descriptors, count, msg.descriptors_offset, msg.count);
 	    });
 }
 
@@ -340,15 +372,10 @@ uint32_t RgfxSerializer::argumentLayoutOfFunction(RgfxObjId library, const char 
 	return askArgumentLayout(
 	    m_ask, m_askContext, m_ids, m_control.dataSize(), RGFX_ARGUMENT_SOURCE_FUNCTION,
 	    reply_offset, reply_length, [&](RgfxArgumentLayoutQuery &msg, auto &append) {
-		    const uint32_t len =
-		        entry_point ? static_cast<uint32_t>(std::strlen(entry_point)) : 0;
 		    msg.library_obj_id = library;
 		    msg.buffer_index = buffer_index;
-		    msg.name_offset = append(entry_point, len);
-		    msg.name_len = len;
-		    msg.constants_offset =
-		        append(constants, size_t(constant_count) * sizeof(RgfxFunctionConstant));
-		    msg.constant_count = constant_count;
+		    append.name(entry_point, msg.name_offset, msg.name_len);
+		    append.run(constants, constant_count, msg.constants_offset, msg.constant_count);
 	    });
 }
 
@@ -1540,37 +1567,27 @@ RgfxLinkedFunction linkedFunctionRecord(const TailAppend &append, const RgfxLink
 {
 	RgfxLinkedFunction m = {};
 	m.library_obj_id = r.function.library;
-	const uint32_t len =
-	    r.function.entry_point ? static_cast<uint32_t>(std::strlen(r.function.entry_point)) : 0;
-	m.name_offset = append(r.function.entry_point, len);
-	m.name_len = len;
-	m.constants_offset =
-	    append(r.function.constants, r.function.constant_count * sizeof(RgfxFunctionConstant));
-	m.constant_count = r.function.constant_count;
+	append.name(r.function.entry_point, m.name_offset, m.name_len);
+	append.run(r.function.constants, r.function.constant_count, m.constants_offset,
+	           m.constant_count);
 	m.list = r.list;
 	m.options = r.options;
-	if (r.list == RGFX_LINKED_GROUP && r.group != nullptr) {
-		const uint32_t glen = static_cast<uint32_t>(std::strlen(r.group));
-		m.group_offset = append(r.group, glen);
-		m.group_len = glen;
-	}
-	if (r.specialized_name != nullptr) {
-		const uint32_t slen = static_cast<uint32_t>(std::strlen(r.specialized_name));
-		m.specialized_name_offset = append(r.specialized_name, slen);
-		m.specialized_name_len = slen;
-	}
+	if (r.list == RGFX_LINKED_GROUP && r.group != nullptr)
+		append.name(r.group, m.group_offset, m.group_len);
+	if (r.specialized_name != nullptr)
+		append.name(r.specialized_name, m.specialized_name_offset, m.specialized_name_len);
 	return m;
 }
 
 /// Appends `count` linked functions to a pipeline create's tail, each as linkedFunctionRecord does,
-/// then their records, whose offset it answers.
-uint32_t appendLinkedFunctions(const TailAppend &append, const RgfxLinkedFunctionRef *refs,
-                               uint32_t count)
+/// then their records, setting `at` to the records' offset and `n` to their count.
+void appendLinkedFunctions(const TailAppend &append, const RgfxLinkedFunctionRef *refs,
+                           uint32_t count, uint32_t &at, uint32_t &n)
 {
 	std::vector<RgfxLinkedFunction> records(count);
 	for (uint32_t i = 0; i < count; i++)
 		records[i] = linkedFunctionRecord(append, refs[i]);
-	return append(records.data(), count * sizeof(RgfxLinkedFunction));
+	append.run(records.data(), count, at, n);
 }
 
 } // namespace
@@ -1587,17 +1604,13 @@ void RgfxSerializer::postPipeline(uint32_t type, const void *head, uint32_t head
                                   const std::vector<uint8_t> &tail, RgfxCreated &out,
                                   RgfxPipelinePost *post)
 {
-	const uint64_t total = roundUp8(head_n + tail.size());
-	if (total > m_control.dataSize() || total > UINT32_MAX) {
+	const std::vector<uint8_t> built = wholeMessage(head, head_n, tail, m_control.dataSize());
+	if (built.empty()) {
 		out.posted = false;
 		return;
 	}
-	std::vector<uint8_t> built(static_cast<size_t>(total), 0);
-	std::memcpy(built.data(), head, head_n);
-	if (!tail.empty())
-		std::memcpy(built.data() + head_n, tail.data(), tail.size());
 	const uint8_t *message = built.data();
-	const uint32_t size = static_cast<uint32_t>(total);
+	const uint32_t size = static_cast<uint32_t>(built.size());
 	if (post != nullptr && post->known != nullptr && m_control.defers()) {
 		post->key = RgfxKnownPipelines::keyOf(type, message, size);
 		post->keyed = true;
@@ -1636,72 +1649,37 @@ RgfxCreated RgfxSerializer::createRenderPipeline(const RgfxRenderPipelineParams 
 	RgfxCreated out = {};
 	out.obj_id = m_ids.allocObjId();
 
-	// The functions, label and vertex descriptor go in the message tail, each
-	// addressed by a byte offset from the message start (the fixed head's size
-	// plus the segment's position in the tail).
-	const uint32_t head = sizeof(RgfxRenderPipelineCreate);
-	std::vector<uint8_t> tail;
-	TailAppend append{head, tail};
-	auto nameLen = [](const char *s) -> uint32_t {
-		return s ? static_cast<uint32_t>(std::strlen(s)) : 0;
-	};
-
-	RgfxRenderPipelineCreate msg = {};
+	RgfxRenderPipelineCreate msg = p.msg;
 	msg.obj_id = out.obj_id;
 	msg.vertex_library_obj_id = p.vertex.library;
 	msg.fragment_library_obj_id = p.fragment.library;
-	// The private state, where the create carries it, follows the head first of all.
+	msg.flags |= (p.private_state != nullptr ? RGFX_RENDER_PIPELINE_PRIVATE_STATE : 0) |
+	             (m_sharesPipelines ? RGFX_RENDER_PIPELINE_ANSWER_KEY : 0);
+
+	// The functions, label and vertex descriptor go in the message tail, each addressed by a byte
+	// offset from the message start; the private state, where the create carries it, follows the
+	// head first of all.
+	std::vector<uint8_t> tail;
+	const TailAppend append{sizeof(msg), tail};
 	if (p.private_state != nullptr)
 		(void)append(p.private_state, sizeof(*p.private_state));
+	append.name(p.vertex.entry_point, msg.vertex_name_offset, msg.vertex_name_len);
+	append.name(p.fragment.entry_point, msg.fragment_name_offset, msg.fragment_name_len);
+	append.name(p.label, msg.label_offset, msg.label_len);
+	append.run(p.vertex.constants, p.vertex.constant_count, msg.vertex_constants_offset,
+	           msg.vertex_constant_count);
+	append.run(p.fragment.constants, p.fragment.constant_count, msg.fragment_constants_offset,
+	           msg.fragment_constant_count);
+	append.run(p.vertex_layouts, p.vertex_layout_count, msg.vertex_layouts_offset,
+	           msg.vertex_layout_count);
+	append.run(p.vertex_attributes, p.vertex_attribute_count, msg.vertex_attributes_offset,
+	           msg.vertex_attribute_count);
+	appendLinkedFunctions(append, p.vertex_linked, p.vertex_linked_count, msg.vertex_linked_offset,
+	                      msg.vertex_linked_count);
+	appendLinkedFunctions(append, p.fragment_linked, p.fragment_linked_count,
+	                      msg.fragment_linked_offset, msg.fragment_linked_count);
 
-	uint32_t vlen = nameLen(p.vertex.entry_point);
-	msg.vertex_name_offset = append(p.vertex.entry_point, vlen);
-	msg.vertex_name_len = vlen;
-	uint32_t flen = nameLen(p.fragment.entry_point);
-	msg.fragment_name_offset = append(p.fragment.entry_point, flen);
-	msg.fragment_name_len = flen;
-	uint32_t llen = nameLen(p.label);
-	msg.label_offset = append(p.label, llen);
-	msg.label_len = llen;
-	msg.vertex_constants_offset =
-	    append(p.vertex.constants, p.vertex.constant_count * sizeof(RgfxFunctionConstant));
-	msg.vertex_constant_count = p.vertex.constant_count;
-	msg.fragment_constants_offset =
-	    append(p.fragment.constants, p.fragment.constant_count * sizeof(RgfxFunctionConstant));
-	msg.fragment_constant_count = p.fragment.constant_count;
-	msg.vertex_layouts_offset =
-	    append(p.vertex_layouts, p.vertex_layout_count * sizeof(RgfxVertexBufferLayout));
-	msg.vertex_layout_count = p.vertex_layout_count;
-	msg.vertex_attributes_offset =
-	    append(p.vertex_attributes, p.vertex_attribute_count * sizeof(RgfxVertexAttribute));
-	msg.vertex_attribute_count = p.vertex_attribute_count;
-	msg.vertex_linked_offset = appendLinkedFunctions(append, p.vertex_linked, p.vertex_linked_count);
-	msg.vertex_linked_count = p.vertex_linked_count;
-	msg.fragment_linked_offset =
-	    appendLinkedFunctions(append, p.fragment_linked, p.fragment_linked_count);
-	msg.fragment_linked_count = p.fragment_linked_count;
-
-	msg.raster_sample_count = p.raster_sample_count;
-	uint32_t ncolor = p.color_attachment_count > 8 ? 8 : p.color_attachment_count;
-	msg.color_attachment_count = ncolor;
-	for (uint32_t i = 0; i < ncolor; i++)
-		msg.colors[i] = p.colors[i];
-	msg.depth_pixel_format = p.depth_pixel_format;
-	msg.stencil_pixel_format = p.stencil_pixel_format;
-	msg.flags = p.flags | (p.private_state != nullptr ? RGFX_RENDER_PIPELINE_PRIVATE_STATE : 0) |
-	            (m_sharesPipelines ? RGFX_RENDER_PIPELINE_ANSWER_KEY : 0);
-	msg.input_primitive_topology = p.input_primitive_topology;
-	msg.max_vertex_amplification_count = p.max_vertex_amplification_count;
-	msg.tessellation_partition_mode = p.tessellation_partition_mode;
-	msg.max_tessellation_factor = p.max_tessellation_factor;
-	msg.tessellation_factor_format = p.tessellation_factor_format;
-	msg.tessellation_control_point_index_type = p.tessellation_control_point_index_type;
-	msg.tessellation_factor_step_function = p.tessellation_factor_step_function;
-	msg.tessellation_output_winding_order = p.tessellation_output_winding_order;
-	msg.max_vertex_call_stack_depth = p.max_vertex_call_stack_depth;
-	msg.max_fragment_call_stack_depth = p.max_fragment_call_stack_depth;
-
-	postPipeline(RGFX_CMD_RENDER_PIPELINE_CREATE, &msg, head, tail, out, post);
+	postPipeline(RGFX_CMD_RENDER_PIPELINE_CREATE, &msg, sizeof(msg), tail, out, post);
 	return out;
 }
 
@@ -1710,68 +1688,34 @@ RgfxCreated RgfxSerializer::createMeshRenderPipeline(const RgfxMeshRenderPipelin
 	RgfxCreated out = {};
 	out.obj_id = m_ids.allocObjId();
 
-	// The functions, label, constants and linked functions go in the message tail, each addressed
-	// by a byte offset from the message start, as a render pipeline's.
-	const uint32_t head = sizeof(RgfxMeshRenderPipelineCreate);
-	std::vector<uint8_t> tail;
-	TailAppend append{head, tail};
-	auto nameLen = [](const char *s) -> uint32_t {
-		return s ? static_cast<uint32_t>(std::strlen(s)) : 0;
-	};
-
-	RgfxMeshRenderPipelineCreate msg = {};
+	RgfxMeshRenderPipelineCreate msg = p.msg;
 	msg.obj_id = out.obj_id;
 	msg.object_library_obj_id = p.object.library;
 	msg.mesh_library_obj_id = p.mesh.library;
 	msg.fragment_library_obj_id = p.fragment.library;
-	uint32_t olen = nameLen(p.object.entry_point);
-	msg.object_name_offset = append(p.object.entry_point, olen);
-	msg.object_name_len = olen;
-	uint32_t mlen = nameLen(p.mesh.entry_point);
-	msg.mesh_name_offset = append(p.mesh.entry_point, mlen);
-	msg.mesh_name_len = mlen;
-	uint32_t flen = nameLen(p.fragment.entry_point);
-	msg.fragment_name_offset = append(p.fragment.entry_point, flen);
-	msg.fragment_name_len = flen;
-	uint32_t llen = nameLen(p.label);
-	msg.label_offset = append(p.label, llen);
-	msg.label_len = llen;
-	msg.object_constants_offset =
-	    append(p.object.constants, p.object.constant_count * sizeof(RgfxFunctionConstant));
-	msg.object_constant_count = p.object.constant_count;
-	msg.mesh_constants_offset =
-	    append(p.mesh.constants, p.mesh.constant_count * sizeof(RgfxFunctionConstant));
-	msg.mesh_constant_count = p.mesh.constant_count;
-	msg.fragment_constants_offset =
-	    append(p.fragment.constants, p.fragment.constant_count * sizeof(RgfxFunctionConstant));
-	msg.fragment_constant_count = p.fragment.constant_count;
-	msg.object_linked_offset = appendLinkedFunctions(append, p.object_linked, p.object_linked_count);
-	msg.object_linked_count = p.object_linked_count;
-	msg.mesh_linked_offset = appendLinkedFunctions(append, p.mesh_linked, p.mesh_linked_count);
-	msg.mesh_linked_count = p.mesh_linked_count;
-	msg.fragment_linked_offset =
-	    appendLinkedFunctions(append, p.fragment_linked, p.fragment_linked_count);
-	msg.fragment_linked_count = p.fragment_linked_count;
 
-	msg.raster_sample_count = p.raster_sample_count;
-	uint32_t ncolor = p.color_attachment_count > 8 ? 8 : p.color_attachment_count;
-	msg.color_attachment_count = ncolor;
-	for (uint32_t i = 0; i < ncolor; i++)
-		msg.colors[i] = p.colors[i];
-	msg.depth_pixel_format = p.depth_pixel_format;
-	msg.stencil_pixel_format = p.stencil_pixel_format;
-	msg.flags = p.flags;
-	msg.max_total_threads_per_object_threadgroup = p.max_total_threads_per_object_threadgroup;
-	msg.max_total_threads_per_mesh_threadgroup = p.max_total_threads_per_mesh_threadgroup;
-	msg.max_total_threadgroups_per_mesh_grid = p.max_total_threadgroups_per_mesh_grid;
-	msg.payload_memory_length = p.payload_memory_length;
-	msg.max_vertex_amplification_count = p.max_vertex_amplification_count;
-	for (int i = 0; i < 3; i++) {
-		msg.required_threads_per_object_threadgroup[i] = p.required_threads_per_object_threadgroup[i];
-		msg.required_threads_per_mesh_threadgroup[i] = p.required_threads_per_mesh_threadgroup[i];
-	}
+	// The functions, label, constants and linked functions go in the message tail, as a render
+	// pipeline's.
+	std::vector<uint8_t> tail;
+	const TailAppend append{sizeof(msg), tail};
+	append.name(p.object.entry_point, msg.object_name_offset, msg.object_name_len);
+	append.name(p.mesh.entry_point, msg.mesh_name_offset, msg.mesh_name_len);
+	append.name(p.fragment.entry_point, msg.fragment_name_offset, msg.fragment_name_len);
+	append.name(p.label, msg.label_offset, msg.label_len);
+	append.run(p.object.constants, p.object.constant_count, msg.object_constants_offset,
+	           msg.object_constant_count);
+	append.run(p.mesh.constants, p.mesh.constant_count, msg.mesh_constants_offset,
+	           msg.mesh_constant_count);
+	append.run(p.fragment.constants, p.fragment.constant_count, msg.fragment_constants_offset,
+	           msg.fragment_constant_count);
+	appendLinkedFunctions(append, p.object_linked, p.object_linked_count, msg.object_linked_offset,
+	                      msg.object_linked_count);
+	appendLinkedFunctions(append, p.mesh_linked, p.mesh_linked_count, msg.mesh_linked_offset,
+	                      msg.mesh_linked_count);
+	appendLinkedFunctions(append, p.fragment_linked, p.fragment_linked_count,
+	                      msg.fragment_linked_offset, msg.fragment_linked_count);
 
-	postPipeline(RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, &msg, head, tail, out, nullptr);
+	postPipeline(RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, &msg, sizeof(msg), tail, out, nullptr);
 	return out;
 }
 
@@ -1781,45 +1725,30 @@ RgfxCreated RgfxSerializer::createComputePipeline(const RgfxComputePipelineParam
 	RgfxCreated out = {};
 	out.obj_id = m_ids.allocObjId();
 
-	const uint32_t head = sizeof(RgfxComputePipelineCreate);
-	std::vector<uint8_t> tail;
-	TailAppend append{head, tail};
-
-	RgfxComputePipelineCreate msg = {};
+	RgfxComputePipelineCreate msg = p.msg;
 	msg.obj_id = out.obj_id;
 	msg.function_library_obj_id = p.function.library;
-	uint32_t nlen = p.function.entry_point
-	                    ? static_cast<uint32_t>(std::strlen(p.function.entry_point))
-	                    : 0;
-	msg.name_offset = append(p.function.entry_point, nlen);
-	msg.name_len = nlen;
-	msg.constants_offset =
-	    append(p.function.constants, p.function.constant_count * sizeof(RgfxFunctionConstant));
-	msg.constant_count = p.function.constant_count;
-	msg.flags = p.flags | (m_sharesPipelines ? RGFX_COMPUTE_PIPELINE_ANSWER_KEY : 0);
-	msg.max_total_threads_per_threadgroup = p.max_total_threads_per_threadgroup;
-	msg.max_call_stack_depth = p.max_call_stack_depth;
-	msg.stage_input_layouts_offset = append(
-	    p.stage_input_layouts, p.stage_input_layout_count * sizeof(RgfxVertexBufferLayout));
-	msg.stage_input_layout_count = p.stage_input_layout_count;
-	msg.stage_input_attributes_offset = append(
-	    p.stage_input_attributes, p.stage_input_attribute_count * sizeof(RgfxVertexAttribute));
-	msg.stage_input_attribute_count = p.stage_input_attribute_count;
-	msg.stage_input_index_type = p.stage_input_index_type;
-	msg.stage_input_index_buffer_index = p.stage_input_index_buffer_index;
-	msg.linked_offset = appendLinkedFunctions(append, p.linked, p.linked_count);
-	msg.linked_count = p.linked_count;
+	msg.flags |= m_sharesPipelines ? RGFX_COMPUTE_PIPELINE_ANSWER_KEY : 0;
+
+	const uint32_t head = sizeof(msg);
+	std::vector<uint8_t> tail;
+	const TailAppend append{head, tail};
+	append.name(p.function.entry_point, msg.name_offset, msg.name_len);
+	append.run(p.function.constants, p.function.constant_count, msg.constants_offset,
+	           msg.constant_count);
+	append.run(p.stage_input_layouts, p.stage_input_layout_count, msg.stage_input_layouts_offset,
+	           msg.stage_input_layout_count);
+	append.run(p.stage_input_attributes, p.stage_input_attribute_count,
+	           msg.stage_input_attributes_offset, msg.stage_input_attribute_count);
+	appendLinkedFunctions(append, p.linked, p.linked_count, msg.linked_offset, msg.linked_count);
 	// The dynamic libraries end the message: their install names first, then, from a multiple of
 	// 8, the run of records the host reads from the message's end.
 	if (p.library_count > 0) {
 		std::vector<RgfxPipelineLibrary> records(p.library_count);
 		for (uint32_t i = 0; i < p.library_count; i++) {
 			records[i].obj_id = p.libraries[i].library;
-			if (const char *name = p.libraries[i].install_name) {
-				const uint32_t n = static_cast<uint32_t>(std::strlen(name));
-				records[i].name_offset = append(name, n);
-				records[i].name_len = n;
-			}
+			if (const char *name = p.libraries[i].install_name)
+				append.name(name, records[i].name_offset, records[i].name_len);
 		}
 		tail.resize(roundUp8(head + tail.size()) - head, 0);
 		append(records.data(), records.size() * sizeof(RgfxPipelineLibrary));
@@ -1858,23 +1787,18 @@ RgfxCreated RgfxSerializer::createFunctionHandle(RgfxObjId pipeline,
 	if (!m_functionPointers || m_ask == nullptr)
 		return out;
 	out.obj_id = m_ids.allocObjId();
-	const uint32_t head = sizeof(RgfxFunctionHandleCreate);
 	std::vector<uint8_t> tail;
-	TailAppend append{head, tail};
+	const TailAppend append{sizeof(RgfxFunctionHandleCreate), tail};
 	RgfxFunctionHandleCreate msg = {};
 	msg.obj_id = out.obj_id;
 	msg.pipeline_obj_id = pipeline;
 	msg.function = linkedFunctionRecord(append, function);
-	const uint64_t total = roundUp8(head + tail.size());
-	if (total > m_control.dataSize() / 2)
+	const std::vector<uint8_t> buf =
+	    wholeQuestion(RGFX_CMD_FUNCTION_HANDLE_CREATE, msg, tail, m_control.dataSize() / 2);
+	if (buf.empty())
 		return out;
-	msg.header.type = RGFX_CMD_FUNCTION_HANDLE_CREATE;
-	msg.header.size = static_cast<uint32_t>(total);
-	std::vector<uint8_t> buf(static_cast<size_t>(total), 0);
-	std::memcpy(buf.data(), &msg, sizeof(msg));
-	if (!tail.empty())
-		std::memcpy(buf.data() + head, tail.data(), tail.size());
-	askFunctionPointer(m_ask, m_askContext, buf.data(), static_cast<uint32_t>(total), out, state);
+	askFunctionPointer(m_ask, m_askContext, buf.data(), static_cast<uint32_t>(buf.size()), out,
+	                   state);
 	return out;
 }
 

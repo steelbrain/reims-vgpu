@@ -1783,14 +1783,14 @@ void test_pipeline_messages()
 	rp.fragment.library = 10;
 	rp.fragment.entry_point = "frag_main";
 	rp.label = "pipe";
-	rp.raster_sample_count = 1;
-	rp.color_attachment_count = 1;
-	rp.colors[0].pixel_format = 80; // BGRA8Unorm
-	rp.colors[0].blending_enabled = 1;
-	rp.colors[0].source_rgb_blend_factor = 1;      // One
-	rp.colors[0].destination_rgb_blend_factor = 5; // OneMinusSourceAlpha
-	rp.colors[0].write_mask = 0xf;
-	rp.depth_pixel_format = 252; // Depth32Float
+	rp.msg.raster_sample_count = 1;
+	rp.msg.color_attachment_count = 1;
+	rp.msg.colors[0].pixel_format = 80; // BGRA8Unorm
+	rp.msg.colors[0].blending_enabled = 1;
+	rp.msg.colors[0].source_rgb_blend_factor = 1;      // One
+	rp.msg.colors[0].destination_rgb_blend_factor = 5; // OneMinusSourceAlpha
+	rp.msg.colors[0].write_mask = 0xf;
+	rp.msg.depth_pixel_format = 252; // Depth32Float
 	RgfxVertexBufferLayout layout = {};
 	layout.buffer_index = 0;
 	layout.stride = 32;
@@ -1801,18 +1801,18 @@ void test_pipeline_messages()
 	attr.format = 29; // Float4
 	rp.vertex_attributes = &attr;
 	rp.vertex_attribute_count = 1;
-	rp.flags = RGFX_RENDER_PIPELINE_RASTERIZATION_ENABLED |
+	rp.msg.flags = RGFX_RENDER_PIPELINE_RASTERIZATION_ENABLED |
 	           RGFX_RENDER_PIPELINE_TESSELLATION_FACTOR_SCALE;
 	// A tessellation state of no default but the factor format's (Half, Metal's only), and call
 	// stack depths of their own.
-	rp.tessellation_partition_mode = 3;           // FractionalEven
-	rp.max_tessellation_factor = 32;
-	rp.tessellation_factor_format = 0;            // Half
-	rp.tessellation_control_point_index_type = 2; // UInt32
-	rp.tessellation_factor_step_function = 1;     // PerPatch
-	rp.tessellation_output_winding_order = 1;     // CounterClockwise
-	rp.max_vertex_call_stack_depth = 2;
-	rp.max_fragment_call_stack_depth = 3;
+	rp.msg.tessellation_partition_mode = 3;           // FractionalEven
+	rp.msg.max_tessellation_factor = 32;
+	rp.msg.tessellation_factor_format = 0;            // Half
+	rp.msg.tessellation_control_point_index_type = 2; // UInt32
+	rp.msg.tessellation_factor_step_function = 1;     // PerPatch
+	rp.msg.tessellation_output_winding_order = 1;     // CounterClockwise
+	rp.msg.max_vertex_call_stack_depth = 2;
+	rp.msg.max_fragment_call_stack_depth = 3;
 
 	RgfxCreated r = ser.createRenderPipeline(rp);
 	CHECK(r.posted);
@@ -1860,8 +1860,8 @@ void test_pipeline_messages()
 	cp.function.entry_point = "cmain";
 	cp.function.constants = &k;
 	cp.function.constant_count = 1;
-	cp.max_total_threads_per_threadgroup = 256;
-	cp.flags = RGFX_COMPUTE_PIPELINE_SUPPORT_ICB;
+	cp.msg.max_total_threads_per_threadgroup = 256;
+	cp.msg.flags = RGFX_COMPUTE_PIPELINE_SUPPORT_ICB;
 
 	RgfxCreated c = ser.createComputePipeline(cp);
 	CHECK(c.posted);
@@ -1923,20 +1923,20 @@ void test_mesh_pipeline_messages()
 	mp.fragment.library = 12;
 	mp.fragment.entry_point = "fmain";
 	mp.label = "meshes";
-	mp.raster_sample_count = 4;
-	mp.color_attachment_count = 2;
-	mp.colors[1].pixel_format = 80;
-	mp.colors[1].write_mask = 0xf;
-	mp.depth_pixel_format = 252;
-	mp.flags = RGFX_RENDER_PIPELINE_RASTERIZATION_ENABLED |
+	mp.msg.raster_sample_count = 4;
+	mp.msg.color_attachment_count = 2;
+	mp.msg.colors[1].pixel_format = 80;
+	mp.msg.colors[1].write_mask = 0xf;
+	mp.msg.depth_pixel_format = 252;
+	mp.msg.flags = RGFX_RENDER_PIPELINE_RASTERIZATION_ENABLED |
 	           RGFX_MESH_PIPELINE_MESH_TG_MULTIPLE_OF_EXEC_WIDTH;
-	mp.max_total_threads_per_object_threadgroup = 64;
-	mp.max_total_threads_per_mesh_threadgroup = 32;
-	mp.max_total_threadgroups_per_mesh_grid = 8;
-	mp.payload_memory_length = 256;
-	mp.required_threads_per_object_threadgroup[0] = 2;
-	mp.required_threads_per_mesh_threadgroup[0] = 4;
-	mp.required_threads_per_mesh_threadgroup[2] = 1;
+	mp.msg.max_total_threads_per_object_threadgroup = 64;
+	mp.msg.max_total_threads_per_mesh_threadgroup = 32;
+	mp.msg.max_total_threadgroups_per_mesh_grid = 8;
+	mp.msg.payload_memory_length = 256;
+	mp.msg.required_threads_per_object_threadgroup[0] = 2;
+	mp.msg.required_threads_per_mesh_threadgroup[0] = 4;
+	mp.msg.required_threads_per_mesh_threadgroup[2] = 1;
 
 	RgfxCreated r = ser.createMeshRenderPipeline(mp);
 	CHECK(r.posted);

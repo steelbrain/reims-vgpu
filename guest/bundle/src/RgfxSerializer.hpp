@@ -126,27 +126,22 @@ struct RgfxPipelineLibraryRef {
 	const char *install_name;
 };
 
-/// A render pipeline's descriptor, as MTLRenderPipelineDescriptor gives it, in
-/// plain fields the serialiser packs into RgfxRenderPipelineCreate. `colors[0..
-/// color_attachment_count)` are in use; the vertex descriptor's `layouts` and
-/// `attributes`, and each stage's linked functions, may be null when their counts
-/// are 0; `label` may be null.
+/// A render pipeline's descriptor, as MTLRenderPipelineDescriptor gives it. The caller sets what
+/// the descriptor's own values are in `msg`, the create as it goes to the wire (its colours, of
+/// which `color_attachment_count` are in use, formats, tessellation state, call stack depths and
+/// RGFX_RENDER_PIPELINE_* flags), and gives what follows it apart: the functions, the vertex
+/// descriptor's `layouts` and `attributes` and each stage's linked functions, which may be null
+/// where their counts are 0, and `label`, which may be null. The serialiser fills the object ids,
+/// every offset and length of what follows, and the flags that are the message's own.
 struct RgfxRenderPipelineParams {
+	RgfxRenderPipelineCreate msg;
 	RgfxFunctionRef vertex;
 	RgfxFunctionRef fragment;
 	const char *label;
-	uint32_t raster_sample_count;
-	uint32_t color_attachment_count; // <= 8
-	RgfxColorAttachmentDesc colors[8];
-	uint32_t depth_pixel_format;
-	uint32_t stencil_pixel_format;
 	const RgfxVertexBufferLayout *vertex_layouts;
 	uint32_t vertex_layout_count;
 	const RgfxVertexAttribute *vertex_attributes;
 	uint32_t vertex_attribute_count;
-	uint32_t flags; // RGFX_RENDER_PIPELINE_*
-	uint32_t input_primitive_topology;
-	uint32_t max_vertex_amplification_count;
 	const RgfxLinkedFunctionRef *vertex_linked;
 	uint32_t vertex_linked_count;
 	const RgfxLinkedFunctionRef *fragment_linked;
@@ -154,41 +149,17 @@ struct RgfxRenderPipelineParams {
 	/// The descriptor's private state, sent after the head with RGFX_RENDER_PIPELINE_PRIVATE_STATE;
 	/// null for none.
 	const RgfxRenderPipelinePrivateState *private_state;
-	/// The tessellation state, each Metal's raw value (tessellationFactorScaleEnabled is
-	/// RGFX_RENDER_PIPELINE_TESSELLATION_FACTOR_SCALE in `flags`).
-	uint32_t tessellation_partition_mode;
-	uint32_t max_tessellation_factor;
-	uint32_t tessellation_factor_format;
-	uint32_t tessellation_control_point_index_type;
-	uint32_t tessellation_factor_step_function;
-	uint32_t tessellation_output_winding_order;
-	uint32_t max_vertex_call_stack_depth;
-	uint32_t max_fragment_call_stack_depth;
 };
 
-/// A mesh render pipeline's descriptor, as MTLMeshRenderPipelineDescriptor gives it, in plain
-/// fields the serialiser packs into RgfxMeshRenderPipelineCreate: the object and fragment
-/// functions may name none (library 0, null name); `colors[0..color_attachment_count)` are in use;
-/// each stage's linked functions may be null when their counts are 0; `label` may be null. A
-/// maximum, payload length or required size of 0 leaves Metal's.
+/// A mesh render pipeline's descriptor, as MTLMeshRenderPipelineDescriptor gives it, in the parts
+/// RgfxRenderPipelineParams has: the object and fragment functions may name none (library 0, null
+/// name). A maximum, payload length or required size of 0 leaves Metal's.
 struct RgfxMeshRenderPipelineParams {
+	RgfxMeshRenderPipelineCreate msg;
 	RgfxFunctionRef object;
 	RgfxFunctionRef mesh;
 	RgfxFunctionRef fragment;
 	const char *label;
-	uint32_t raster_sample_count;
-	uint32_t color_attachment_count; // <= 8
-	RgfxColorAttachmentDesc colors[8];
-	uint32_t depth_pixel_format;
-	uint32_t stencil_pixel_format;
-	uint32_t flags; // RGFX_RENDER_PIPELINE_* and RGFX_MESH_PIPELINE_*
-	uint32_t max_total_threads_per_object_threadgroup;
-	uint32_t max_total_threads_per_mesh_threadgroup;
-	uint32_t max_total_threadgroups_per_mesh_grid;
-	uint32_t payload_memory_length;
-	uint32_t max_vertex_amplification_count;
-	uint32_t required_threads_per_object_threadgroup[3];
-	uint32_t required_threads_per_mesh_threadgroup[3];
 	const RgfxLinkedFunctionRef *object_linked;
 	uint32_t object_linked_count;
 	const RgfxLinkedFunctionRef *mesh_linked;
@@ -197,22 +168,18 @@ struct RgfxMeshRenderPipelineParams {
 	uint32_t fragment_linked_count;
 };
 
-/// A compute pipeline's descriptor in plain fields the serialiser packs into
-/// RgfxComputePipelineCreate. The stage-input descriptor's `layouts` and
-/// `attributes` (their step functions MTLStepFunction, their formats
-/// MTLAttributeFormat), the linked functions and the dynamic libraries may be null when their
-/// counts are 0.
+/// A compute pipeline's descriptor, in the parts RgfxRenderPipelineParams has: in `msg` its
+/// RGFX_COMPUTE_PIPELINE_* flags, its limits (0 leaves Metal's) and the stage-input descriptor's
+/// index type and buffer. The stage-input descriptor's `layouts` and `attributes` (their step
+/// functions MTLStepFunction, their formats MTLAttributeFormat), the linked functions and the
+/// dynamic libraries may be null when their counts are 0.
 struct RgfxComputePipelineParams {
+	RgfxComputePipelineCreate msg;
 	RgfxFunctionRef function;
-	uint32_t flags; // RGFX_COMPUTE_PIPELINE_*
-	uint32_t max_total_threads_per_threadgroup; // 0 leaves Metal's
-	uint32_t max_call_stack_depth;
 	const RgfxVertexBufferLayout *stage_input_layouts;
 	uint32_t stage_input_layout_count;
 	const RgfxVertexAttribute *stage_input_attributes;
 	uint32_t stage_input_attribute_count;
-	uint32_t stage_input_index_type;
-	uint32_t stage_input_index_buffer_index;
 	const RgfxLinkedFunctionRef *linked;
 	uint32_t linked_count;
 	const RgfxPipelineLibraryRef *libraries; // where the host makes dynamic libraries alone
