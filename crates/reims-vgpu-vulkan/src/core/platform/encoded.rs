@@ -2,8 +2,9 @@
 //! caller takes. The blit encoder answers it ([`super::blit::BlitEncoder::encode`]); it names no
 //! encoder of its own, so another encoder's commands may answer it too.
 
-/// What an encoder's `encode` did with its command: recorded it into the encoder's command
-/// buffer, or recorded nothing, the platform having refused it (on the rt platform,
+/// What an encoder's `encode` did with its command, or a texture's `replace_region` with its
+/// bytes: recorded it into the encoder's command buffer, or wrote them into the texture; or did
+/// nothing, the platform having refused it (on the rt platform,
 /// metal2vulkan-runtime's refusal, a piece it has not built or Metal's own refusal, each counted
 /// where it stopped under its kind: `rt-refused-<kind>`, `rt-unbuilt-<piece>`). Every caller
 /// takes it, as an ignored one does not compile (the workspace denies `unused_must_use`): each

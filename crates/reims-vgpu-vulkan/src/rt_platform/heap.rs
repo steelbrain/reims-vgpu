@@ -853,7 +853,7 @@ mod tests {
             let region = MtlRegion::new(MtlOrigin::new(0, 0, 0), MtlSize::new(1001, 1, 1));
             let written =
                 texture.replace_region(region, 0, 0, HostRange::of_slice(&texels), 4004, 0);
-            assert_eq!(written, Ok(()));
+            assert_eq!(written, Ok(crate::core::platform::Encoded::RECORDED));
             let buffer = heap.new_buffer_of_length(row, 0, offset);
             let buffer = buffer
                 .expect("never a raise")

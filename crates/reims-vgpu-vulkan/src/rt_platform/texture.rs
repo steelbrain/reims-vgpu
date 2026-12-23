@@ -115,12 +115,12 @@ use std::sync::{Arc, OnceLock, Weak};
 use metal2vulkan_runtime as rt;
 
 use crate::core::num::{ToU64 as _, ToUsize as _};
-use crate::core::platform::Handle as _;
 use crate::core::platform::host_range::HostRange;
 use crate::core::platform::resource::{GpuResource, Texture};
 use crate::core::platform::texture_contents::{Contents, ContentsInfo};
 use crate::core::platform::types::{MtlRegion, NsRange, Swizzle};
 use crate::core::platform::values::{NilCause, TextureDesc};
+use crate::core::platform::{Encoded, Handle as _};
 use crate::core::raise::RaiseResult;
 use crate::core::sync::Mutex;
 use crate::recorder::recorded;
@@ -1791,9 +1791,10 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
     /// at or near NULL dies, as Metal's read of it faults (`crate::gpu::resource::guest_bytes` and
     /// `first_bytes`). What rt refuses (a Private
     /// texture, a region outside the level or off its format's block grid, rows that do not cover
-    /// it) changes nothing, counted, where Metal's validation aborts. Of a tiled texture's level 0
-    /// rt writes its buffer's bytes, which its next use takes again whole (rt's tiled form); of one
-    /// the platform takes itself it writes the image, as at any level (`super::tiled`).
+    /// it) changes nothing, counted and answered refused, where Metal's validation aborts. Of a
+    /// tiled texture's level 0 rt writes its buffer's bytes, which its next use takes again whole
+    /// (rt's tiled form); of one the platform takes itself it writes the image, as at any level
+    /// (`super::tiled`).
     fn replace_region(
         &self,
         region: MtlRegion,
@@ -1802,7 +1803,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         pixel_bytes: HostRange<'_>,
         bytes_per_row: u64,
         bytes_per_image: u64,
-    ) -> RaiseResult<()> {
+    ) -> RaiseResult<Encoded> {
         recorded!(
             (
                 "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:",
@@ -1814,7 +1815,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
                 bytes_per_row,
                 bytes_per_image
             ),
-            || -> RaiseResult<()> {
+            || -> RaiseResult<Encoded> {
                 let (Some(r), Ok(level), Ok(slice)) = (
                     rt_region(region),
                     u32::try_from(level),
@@ -1822,7 +1823,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
                 ) else {
                     let why = format!("the region {region:?} of level {level} and slice {slice}");
                     refused_as(REPLACE, RtRefusal::Refused, &why);
-                    return Ok(());
+                    return Ok(Encoded::REFUSED);
                 };
                 // A texture over a buffer may lie over the very bytes it is given, and rt writes it
                 // with a nonoverlapping copy: those bytes are copied first, as before (the module's
@@ -1843,8 +1844,9 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
                         .replace_region(r, level, slice, bytes, bytes_per_row, bytes_per_image)
                 {
                     rt_refused(REPLACE, &error);
+                    return Ok(Encoded::REFUSED);
                 }
-                Ok(())
+                Ok(Encoded::RECORDED)
             }
         )
     }
@@ -2550,7 +2552,8 @@ mod tests {
         let (copies, metal) = (counted(COPY_CODE), counted(RtRefusal::Refused.code()));
         let shared = make(&small).expect("a Shared texture");
         let pixels = HostRange::of_slice(&bytes);
-        assert_eq!(shared.replace_region(region, 0, 0, pixels, 16, 0), Ok(()));
+        let replaced = shared.replace_region(region, 0, 0, pixels, 16, 0);
+        assert_eq!(replaced, Ok(Encoded::RECORDED));
         // A texture over no buffer: rt reads the bytes in place, with no copy counted.
         assert_eq!(counted(COPY_CODE), copies);
         assert_eq!(counted(RtRefusal::Refused.code()), metal);
@@ -2564,7 +2567,8 @@ mod tests {
             (index(&image), image.gpu_resource_id() & 0xffff_ffff),
             (0, 0)
         );
-        assert_eq!(image.replace_region(region, 0, 0, pixels, 16, 0), Ok(()));
+        let replaced = image.replace_region(region, 0, 0, pixels, 16, 0);
+        assert_eq!(replaced, Ok(Encoded::RECORDED));
         let view = image.new_texture_view_at_index(70, 10);
         let view = view
             .expect("never a raise")
@@ -2580,7 +2584,8 @@ mod tests {
         };
         let private = make(&private).expect("a Private texture");
         assert_eq!(private.storage_mode(), 2);
-        assert_eq!(private.replace_region(region, 0, 0, pixels, 16, 0), Ok(()));
+        let replaced = private.replace_region(region, 0, 0, pixels, 16, 0);
+        assert_eq!(replaced, Ok(Encoded::REFUSED));
         assert_eq!(counted(RtRefusal::Refused.code()), metal + 1);
         assert!(
             make(&TextureDesc {
@@ -2627,7 +2632,8 @@ mod tests {
                 .expect("an image for views");
             let bytes = [byte; 64];
             let pixels = HostRange::of_slice(&bytes);
-            assert_eq!(made.replace_region(region, 0, 0, pixels, 16, 0), Ok(()));
+            let replaced = made.replace_region(region, 0, 0, pixels, 16, 0);
+            assert_eq!(replaced, Ok(Encoded::RECORDED));
             made
         };
         let read = |texture: &RtObj<RtTexture>| {
@@ -2691,7 +2697,8 @@ mod tests {
                 .expect("an image for views");
             let bytes = [byte; 64];
             let pixels = HostRange::of_slice(&bytes);
-            assert_eq!(made.replace_region(region, 0, 0, pixels, 16, 0), Ok(()));
+            let replaced = made.replace_region(region, 0, 0, pixels, 16, 0);
+            assert_eq!(replaced, Ok(Encoded::RECORDED));
             made
         };
         let read = |texture: &RtObj<RtTexture>| {

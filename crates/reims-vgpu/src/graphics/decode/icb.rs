@@ -4500,7 +4500,7 @@ mod tests {
         let row = MtlRegion::new(MtlOrigin::new(0, 0, 0), MtlSize::new(4, 1, 1));
         let bytes = HostRange::of_slice(texels.as_flattened());
         let replaced = sampled.replace_region(row, 0, 0, bytes, 16, 0);
-        replaced.expect("never a raise");
+        replaced.expect("never a raise").go_on();
         // `sample_k` reads left of the texture, at `(i + 0.5) / 4 - 1`: repeated, texel `i`.
         let sampler = device.new_sampler_state(&SamplerDesc {
             s_address_mode: Some(2), // MTLSamplerAddressModeRepeat

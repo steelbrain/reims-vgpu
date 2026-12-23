@@ -9359,7 +9359,7 @@ mod tests {
         let row = [0x5a_u8; 256];
         let region = MtlRegion::new(MtlOrigin::new(0, 0, 0), MtlSize::new(64, 1, 1));
         let replaced = texture.replace_region(region, 0, 0, HostRange::of_slice(&row), 256, 0);
-        assert_eq!(replaced, Ok(()));
+        assert_eq!(replaced, Ok(crate::core::platform::Encoded::RECORDED));
         blit_and_wait(&queue, vec![read_texture()]);
         let rows = [[0x5a; 256], [0x11; 256]].concat();
         assert_eq!(

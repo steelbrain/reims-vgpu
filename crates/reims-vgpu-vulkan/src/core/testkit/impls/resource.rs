@@ -22,7 +22,7 @@ use crate::core::platform::stage::Site;
 use crate::core::platform::texture_contents::{Contents, ContentsInfo};
 use crate::core::platform::types::{MtlRegion, MtlSize, NsRange, Swizzle};
 use crate::core::platform::values::SurfacePlane;
-use crate::core::platform::{Handle as _, HostRange, ObjId, Platform};
+use crate::core::platform::{Encoded, Handle as _, HostRange, ObjId, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::testkit::script::{Policy, Step};
 
@@ -649,6 +649,8 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
         self.texture(|m| m.desc.pixel_format)
     }
 
+    /// Logged; refused, the texture written nothing, where the script answers nil for it
+    /// ([`Step::Nil`]).
     fn replace_region(
         &self,
         region: MtlRegion,
@@ -657,10 +659,10 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
         pixel_bytes: HostRange<'_>,
         bytes_per_row: u64,
         bytes_per_image: u64,
-    ) -> RaiseResult<()> {
-        self.act(
-            Policy::Caught,
-            "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:",
+    ) -> RaiseResult<Encoded> {
+        const SEL: &str = "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:";
+        let step = self.call(
+            SEL,
             vec![
                 Arg::val(&region),
                 Arg::U64(level),
@@ -669,7 +671,13 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
                 Arg::U64(bytes_per_row),
                 Arg::U64(bytes_per_image),
             ],
-        )
+        );
+        step.throws(Policy::Caught, SEL)?;
+        Ok(if step.is_nil() {
+            Encoded::REFUSED
+        } else {
+            Encoded::RECORDED
+        })
     }
 
     fn resource_index(&self) -> u64 {

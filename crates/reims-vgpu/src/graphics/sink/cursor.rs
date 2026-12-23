@@ -282,7 +282,7 @@ pub(super) fn overlay_placement(
 
 /// `glyph`'s pixels in a texture of the platform's own (the module doc), RGBA8, premultiplied,
 /// read by shaders, a row its bytes do not reach transparent; `None` for a glyph with no pixels,
-/// or where the platform makes no texture.
+/// or where the platform makes no texture or refuses its pixels.
 fn glyph_texture<P: ApiPlatform>(
     platform: &Arc<P>,
     device: &P::Device,
@@ -305,7 +305,7 @@ fn glyph_texture<P: ApiPlatform>(
         ..TextureDesc::default()
     };
     let texture = platform.own_texture(device, &desc)?;
-    no_catch(texture.replace_region(
+    let written = no_catch(texture.replace_region(
         MtlRegion::new(MtlOrigin::new(0, 0, 0), MtlSize::new(width, height, 1)),
         0,
         0,
@@ -313,7 +313,7 @@ fn glyph_texture<P: ApiPlatform>(
         row,
         row * height,
     ));
-    Some(texture)
+    written.recorded().then_some(texture)
 }
 
 /// Premultiplies RGBA `pixels` by their alpha, each channel rounded to nearest.

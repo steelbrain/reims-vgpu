@@ -1834,7 +1834,8 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
 
     /// The ramp a table of a surface of pixel format `format` is drawn from: a texture of that
     /// format whose pixel k holds value k in every channel, made at its first use; `None` where
-    /// the format takes no table or the platform refuses the texture.
+    /// the format takes no table or the platform refuses the texture or its values, which the
+    /// next draw asks again.
     fn ramp(&self, format: u64) -> Option<P::Texture> {
         let mut ramps = self.ramps.lock();
         if let Some((_, ramp)) = ramps.iter().find(|(f, _)| *f == format) {
@@ -1848,7 +1849,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         // SAFETY: the bytes live across the call, which copies them out and keeps no pointer.
         let pixels =
             unsafe { HostRange::new(HostPtr::from_ptr(bytes.as_ptr().cast_mut()), length) };
-        no_catch(ramp.replace_region(
+        let written = no_catch(ramp.replace_region(
             MtlRegion {
                 origin: MtlOrigin::new(0, 0, 0),
                 size: MtlSize::new(values, 1, 1),
@@ -1859,6 +1860,10 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             length,
             length,
         ));
+        // One never written holds no value: a table drawn from it would show none of the colour.
+        if !written.recorded() {
+            return None;
+        }
         ramps.push((format, ramp.clone_ref()));
         Some(ramp)
     }
@@ -3577,6 +3582,37 @@ mod tests {
         assert_eq!(fragment_textures(&platform, mark), [(read, 0)]);
     }
 
+    /// Where the platform refuses the ramp's values, the ramp is not kept: that frame takes the
+    /// colour's pass, and the next draw makes a ramp and writes it, and draws the frame through
+    /// its table. Every table was drawn from a ramp that held nothing before
+    #[test]
+    fn a_ramp_whose_values_are_refused_is_made_again() {
+        use reims_vgpu_vulkan::core::testkit::Step;
+        let (platform, draw, presented, drawable) = rig();
+        let log = platform.call_log();
+        let post: Table = Arc::from(vec![[0.0, 0.0, 0.0, 0.0], [0.5, 0.25, 1.0, 0.0]]);
+        set_color(&presented, 1, [None, None, None, Some(post)]);
+
+        platform.script().push(REPLACE, Step::Nil);
+        let mark = log.mark();
+        let _ = draw.encode(&drawable, WHOLE, None, None).expect("a draw");
+        assert_eq!(count_since(&platform, mark, REPLACE), 1);
+        assert_eq!(count_since(&platform, mark, DRAW), 1, "the pass alone");
+        let read = scanout_read(&draw);
+        assert_eq!(fragment_textures(&platform, mark), [(read, 0)]);
+        assert!(draw.ramps.lock().is_empty(), "no ramp kept");
+
+        let mark = log.mark();
+        let _ = draw.encode(&drawable, WHOLE, None, None).expect("a draw");
+        assert_eq!(count_since(&platform, mark, REPLACE), 1, "written now");
+        assert_eq!(count_since(&platform, mark, DRAW), 2, "the table's too");
+        let ramp = draw.ramps.lock()[0].1.id();
+        let textures = fragment_textures(&platform, mark);
+        assert_eq!(textures.first(), Some(&(ramp, 0)));
+        assert_eq!(textures.last(), Some(&(read, 0)));
+        assert_eq!(textures.len(), 3, "the frame through the table");
+    }
+
     /// Where the platform refuses the draw of the colour's table at encode (the fake's nil for
     /// its draw), the table holds nothing drawn: that frame takes the colour's pass, its buffers
     /// bound and no table sampled, and the refusal is kept for the colour, counted once
@@ -4657,7 +4693,8 @@ mod tests {
                     u64::from(W) * 4,
                     length,
                 )
-                .unwrap();
+                .unwrap()
+                .go_on();
             texture
         };
         let show = |texture: &P::Texture| {
@@ -4878,7 +4915,8 @@ mod tests {
                         u64::from(W) * 4,
                         length,
                     )
-                    .unwrap();
+                    .unwrap()
+                    .go_on();
                 ShownTexture {
                     texture,
                     view: Arc::default(),
@@ -4982,7 +5020,8 @@ mod tests {
                     u64::from(width) * 4,
                     length,
                 )
-                .unwrap();
+                .unwrap()
+                .go_on();
         };
         let swap: Table = Arc::from(vec![
             [0.0, 0.0, 1.0, 0.0],
@@ -5214,7 +5253,8 @@ mod tests {
                 side as u64 * 4,
                 pixels.len() as u64,
             )
-            .unwrap();
+            .unwrap()
+            .go_on();
         let rect = PixelRect {
             x: 0,
             y: 0,
@@ -5349,7 +5389,8 @@ mod tests {
                     (WIDTH * 4) as u64,
                     pixels.len() as u64,
                 )
-                .unwrap();
+                .unwrap()
+                .go_on();
             surface
         };
         let rect = PixelRect {

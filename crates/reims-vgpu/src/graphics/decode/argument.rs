@@ -840,7 +840,8 @@ mod tests {
                 N as u64 * 4,
                 0,
             )
-            .unwrap();
+            .unwrap()
+            .go_on();
         let inner = words(&device, layouts[2].encoded_length as usize / 4, |_| 0);
         let nested = members_of(&layouts, &members, 2);
         put(&inner, nested[0].2, c.gpu_address().as_bytes());
@@ -933,7 +934,8 @@ mod tests {
             };
             let bytes = HostRange::of_slice(texels.as_bytes());
             made.replace_region(whole, 0, 0, bytes, N as u64 * 4, 0)
-                .unwrap();
+                .unwrap()
+                .go_on();
             made
         };
         let (plain, storage) = (image(0x5, 11), image(0, 7));

@@ -5384,7 +5384,8 @@ mod tests {
                 let pixels = [0x7fu8; 64];
                 let region = MtlRegion::new(MtlOrigin::new(0, 0, 0), MtlSize::new(4, 4, 1));
                 (images[0].replace_region(region, 0, 0, HostRange::of_slice(&pixels), 16, 64))
-                    .unwrap();
+                    .unwrap()
+                    .go_on();
                 let views: Vec<_> = (images.iter())
                     .map(|image| image.new_texture_view(value.pixel_format).unwrap())
                     .map(|view| view.expect("a view of the image"))

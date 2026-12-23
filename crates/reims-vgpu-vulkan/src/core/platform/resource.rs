@@ -16,7 +16,7 @@ use super::made_again::ImportCapture;
 use super::texture_contents::{Contents, ContentsInfo};
 use super::types::{MtlRegion, MtlSize, NsRange, Swizzle};
 use super::values::SurfacePlane;
-use super::{Handle, Platform};
+use super::{Encoded, Handle, Platform};
 use crate::core::host::HostPtr;
 use crate::core::raise::{OnFault, RaiseResult};
 
@@ -432,7 +432,8 @@ pub trait Texture<P: Platform>: GpuResource<P> {
     /// sel: replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:
     /// `pixel_bytes` covers the bytes Metal copies out of the region (`bytes_per_row` and
     /// `bytes_per_image` as the caller computed them); only its pointer is sent. Metal copies
-    /// synchronously and keeps no pointer.
+    /// synchronously and keeps no pointer. Whether the platform took the bytes: refused, the
+    /// texture holds what it held.
     fn replace_region(
         &self,
         region: MtlRegion,
@@ -441,7 +442,7 @@ pub trait Texture<P: Platform>: GpuResource<P> {
         pixel_bytes: HostRange<'_>,
         bytes_per_row: u64,
         bytes_per_image: u64,
-    ) -> RaiseResult<()>;
+    ) -> RaiseResult<Encoded>;
     /// sel: resourceIndex SPI
     fn resource_index(&self) -> u64;
     /// sel: sampleCount

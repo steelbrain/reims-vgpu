@@ -598,7 +598,9 @@ fn objects<P: ApiPlatform>(
             size: MtlSize::new(TEXTURE_SIDE, TEXTURE_SIDE, 1),
         };
         let row = TEXTURE_SIDE * 4;
-        (skin.replace_region(region, 0, 0, HostRange::of_slice(&texels), row, 0)).unwrap();
+        (skin.replace_region(region, 0, 0, HostRange::of_slice(&texels), row, 0))
+            .unwrap()
+            .go_on();
         out.push((TEXTURE_ID + n, ObjHandle::Texture(skin)));
     }
     let library = test_shaders().join("draw_fish.metallib");

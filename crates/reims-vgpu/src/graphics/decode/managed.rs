@@ -111,7 +111,7 @@ use reims_vgpu_vulkan::core::platform::device::GpuDevice;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer, Texture};
 use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlRegion, MtlSize, NsRange};
 use reims_vgpu_vulkan::core::platform::values::{BufferDesc, NilCause, OptionSet};
-use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
+use reims_vgpu_vulkan::core::platform::{Encoded, Handle, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult};
 use reims_vgpu_vulkan::counted;
 use zerocopy::IntoBytes as _;
@@ -269,15 +269,11 @@ impl<P: Platform> Refill<P> {
                         depth: l.size[2],
                     },
                 };
+                let bytes_per_row = l.bytes_per_row;
                 let bytes_per_image = if three_d { l.bytes_per_image } else { 0 };
-                (self.texture).replace_region(
-                    whole,
-                    level,
-                    slice,
-                    bytes,
-                    l.bytes_per_row,
-                    bytes_per_image,
-                )?;
+                (self.texture)
+                    .replace_region(whole, level, slice, bytes, bytes_per_row, bytes_per_image)?
+                    .go_on();
             }
         }
         Ok(())
@@ -904,25 +900,21 @@ impl<P: Platform> GraphicsDecoder<P> {
             // `region` keeps mapped.
             let bytes = unsafe { HostRange::new(first, span) };
             let _keep = &keep;
-            texture.replace_region(
-                MtlRegion {
-                    origin: MtlOrigin {
-                        x: origin[0],
-                        y: origin[1],
-                        z: origin[2],
-                    },
-                    size: MtlSize {
-                        width: size[0],
-                        height: size[1],
-                        depth: size[2],
-                    },
+            let whole = MtlRegion {
+                origin: MtlOrigin {
+                    x: origin[0],
+                    y: origin[1],
+                    z: origin[2],
                 },
-                level,
-                slice,
-                bytes,
-                bytes_per_row,
-                bytes_per_image,
-            )
+                size: MtlSize {
+                    width: size[0],
+                    height: size[1],
+                    depth: size[2],
+                },
+            };
+            texture
+                .replace_region(whole, level, slice, bytes, bytes_per_row, bytes_per_image)
+                .map(Encoded::go_on)
         });
         Ok(())
     }

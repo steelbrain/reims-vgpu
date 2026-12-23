@@ -15369,7 +15369,9 @@ lacks {part}"
             origin: MtlOrigin::new(ox, oy, 0),
             size: MtlSize::new(w, h, 1),
         };
-        (t.replace_region(region, 0, 0, HostRange::of_slice(&texels), w * 4, 0)).unwrap();
+        (t.replace_region(region, 0, 0, HostRange::of_slice(&texels), w * 4, 0))
+            .unwrap()
+            .go_on();
         let buffer = tiled_buffer_bytes(&dec);
         let replaced = tiled_read_two(&dec, &device, &queue);
         TiledReplaced {
