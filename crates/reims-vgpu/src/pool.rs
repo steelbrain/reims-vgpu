@@ -106,7 +106,7 @@ mod takes;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ptr::NonNull;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -117,6 +117,7 @@ use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
 use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
 use reims_vgpu_vulkan::core::trace;
 use reims_vgpu_vulkan::os::OsVm;
+use reims_vgpu_vulkan::first_time;
 
 pub(crate) use addresses::HostAddresses;
 #[cfg(test)]
@@ -1867,8 +1868,7 @@ impl Shared {
         let at = contents.as_ptr().addr();
         if !(at.to_u64().is_multiple_of(page) && block.len.is_multiple_of(page)) {
             // The process's first with a line, each counted.
-            static LOGGED: AtomicBool = AtomicBool::new(false);
-            if !LOGGED.swap(true, Ordering::Relaxed) {
+            if first_time!() {
                 log::warn!(
                     "pool: block {} of {:#x} bytes at host address {at:#x} is not whole host \
                      pages of {page:#x} bytes: it goes back unmapped ({UNALIGNED_CODE})",

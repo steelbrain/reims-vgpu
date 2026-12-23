@@ -660,6 +660,7 @@ use reims_vgpu_vulkan::core::sync::{
     Condvar, Mutex, MutexGuard, ReentrantMutex, ReentrantMutexGuard,
 };
 use reims_vgpu_vulkan::rt_platform::RestoreFence;
+use reims_vgpu_vulkan::first_time;
 
 use super::cmdbuf::OnQueue;
 use super::refusing;
@@ -684,29 +685,6 @@ type HashSet<K> = std::collections::HashSet<K, KeyBuild>;
 pub(crate) use exported::planes_line;
 
 use shapes::{Held, ShapeCounts, ShapeKey, ShapeTable};
-
-/// Whether an encoder was refused for writing two shapes of one plane
-/// ([`shapes::UNORDERED_WRITES`]): its line is logged the first time alone, the rest counted
-/// (docs/conventions.md).
-static UNORDERED_LOGGED: AtomicBool = AtomicBool::new(false);
-
-/// Whether a shape was made over a plane holding one of the other kind ([`shapes::ORDER_CASE`]):
-/// its line is logged the first time alone, the rest counted (docs/conventions.md).
-static ORDER_CASE_LOGGED: AtomicBool = AtomicBool::new(false);
-
-/// Whether the platform refused a promotion ([`shapes::PROMOTIONS_REFUSED`]): its line is logged
-/// the first time alone, the rest counted (docs/conventions.md).
-static PROMOTION_REFUSED_LOGGED: AtomicBool = AtomicBool::new(false);
-
-/// Whether a command named a cache's buffer that lacked the pages ([`shapes::LACKING_NAMED`]):
-/// its line is logged the first time alone, the rest counted (docs/conventions.md).
-static LACKING_LOGGED: AtomicBool = AtomicBool::new(false);
-
-/// Whether a begin or a naming of pages went on past its bound ([`Caches::wait_unmade`]) while a
-/// make in place over the pages of a block it names went on
-/// ([`shapes::HOLD_BEGIN_WAITS_GAVE_UP`]): its line is logged the first time alone, the rest
-/// counted (docs/conventions.md).
-static HOLD_GAVE_UP_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// The copies run under a live raise handler (the ring loop's, or the entry of the ring-0 thread
 /// that asks for them).
@@ -6202,7 +6180,7 @@ impl<P: Platform> SurfaceCaches<P> {
             if keys[..at].iter().any(|(_, k)| k.same_plane(&key)) {
                 self.counts.shapes.unordered += 1;
                 reims_vgpu_vulkan::answer::count_kind(shapes::UNORDERED_WRITES);
-                if !UNORDERED_LOGGED.swap(true, Ordering::Relaxed) {
+                if first_time!() {
                     log::warn!(
                         target: "reims_vgpu::graphics", kind:% = shapes::UNORDERED_WRITES;
                         "the IOSurface block at {block:#x}: an encoder may have written two \
@@ -6423,7 +6401,7 @@ impl<P: Platform> SurfaceCaches<P> {
         if order_case {
             self.counts.shapes.order_case += 1;
             reims_vgpu_vulkan::answer::count_kind(shapes::ORDER_CASE);
-            if !ORDER_CASE_LOGGED.swap(true, Ordering::Relaxed) {
+            if first_time!() {
                 log::info!(
                     target: "reims_vgpu::graphics", kind:% = shapes::ORDER_CASE;
                     "the IOSurface block at {block:#x}: a {} shape made over its plane {}, which \
@@ -6576,7 +6554,7 @@ impl<P: Platform> SurfaceCaches<P> {
         if !copied || from.retarget_views(&onto).is_none() {
             self.counts.shapes.promotions_refused += 1;
             reims_vgpu_vulkan::answer::count_kind(shapes::PROMOTIONS_REFUSED);
-            if !PROMOTION_REFUSED_LOGGED.swap(true, Ordering::Relaxed) {
+            if first_time!() {
                 log::info!(
                     target: "reims_vgpu::graphics", kind:% = shapes::PROMOTIONS_REFUSED;
                     "the IOSurface block at {block:#x}: the platform refused a plain shape's \
@@ -12407,7 +12385,7 @@ impl<P: Platform> Caches<P> {
         if gave_up {
             counts.hold_begin_gave_up += 1;
             reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_BEGIN_WAITS_GAVE_UP);
-            if !HOLD_GAVE_UP_LOGGED.swap(true, Ordering::Relaxed) {
+            if first_time!() {
                 log::warn!(
                     target: "reims_vgpu::graphics", kind:% = shapes::HOLD_BEGIN_WAITS_GAVE_UP;
                     "a begin or naming of pages waited {bound:?} for a make in place over a \
@@ -13465,7 +13443,7 @@ impl<P: Platform> Caches<P> {
             && self.lock().named_lacking(block, buffer.memory_made())
         {
             reims_vgpu_vulkan::answer::count_kind(shapes::LACKING_NAMED);
-            if !LACKING_LOGGED.swap(true, Ordering::Relaxed) {
+            if first_time!() {
                 log::warn!(
                     target: "reims_vgpu::graphics", kind:% = shapes::LACKING_NAMED;
                     "a command names the buffer of the IOSurface block at {block:#x}'s device \

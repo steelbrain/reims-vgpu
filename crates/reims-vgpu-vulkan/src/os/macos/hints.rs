@@ -24,7 +24,7 @@
 //!
 //! The first hint's outcome is logged once.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use crate::first_time;
 
 /// The class a walk thread asks for: user-initiated, QEMU's HVF vCPU threads' own.
 const WALK_CLASS: libc::qos_class_t = libc::qos_class_t::QOS_CLASS_USER_INITIATED;
@@ -42,8 +42,7 @@ pub(crate) fn hint_walk_thread() {
             std::io::Error::from_raw_os_error(e)
         ),
     };
-    static LOGGED: AtomicBool = AtomicBool::new(false);
-    if !LOGGED.swap(true, Ordering::Relaxed) {
+    if first_time!() {
         log::info!("{line}");
     }
 }

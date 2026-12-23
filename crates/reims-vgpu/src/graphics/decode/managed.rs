@@ -102,7 +102,7 @@
 //! are the platform's, and its runtime carries them with the host copy's bytes.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use reims_vgpu_graphics::managed::LinearLayout;
 use reims_vgpu_graphics::ops::RgfxUploadWritten;
@@ -122,6 +122,7 @@ use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlRegion, MtlSize, Ns
 use reims_vgpu_vulkan::core::platform::values::{BufferDesc, NilCause, OptionSet};
 use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult};
+use reims_vgpu_vulkan::first_time;
 use zerocopy::IntoBytes as _;
 
 use super::super::copy_counts;
@@ -137,10 +138,6 @@ use super::{
 /// address"): kept there, as the create makes it without the bit, and counted per create. The
 /// protocol's side: docs/graphics-kext/design.md, "Managed buffers at their copies".
 pub(crate) const MANAGED_AT_COPY_UNKEPT: &str = "managed-at-copy-unkept";
-
-/// Whether a create counted as [`MANAGED_AT_COPY_UNKEPT`] was logged: its line is logged the
-/// first time alone, the rest counted (docs/conventions.md).
-static AT_COPY_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// The degradation code of an `UPLOADS_WRITTEN` record the host drops, of an object that is no
 /// `Managed` buffer or of bytes past one, its command buffer running on: counted per record
@@ -693,7 +690,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         // bit makes it, since Metal makes the buffer (the module doc, "At the copy's address").
         if (self.shared.managed_at_copy).load(Ordering::Acquire) && pin != Some(made) {
             reims_vgpu_vulkan::answer::count_kind(MANAGED_AT_COPY_UNKEPT);
-            if !AT_COPY_LOGGED.swap(true, Ordering::Relaxed) {
+            if first_time!() {
                 log::warn!(
                     target: "reims_vgpu::graphics", kind:% = MANAGED_AT_COPY_UNKEPT;
                     "the Managed buffer {:#x} at its CPU copy {:#x}'s address {:#x}: the \

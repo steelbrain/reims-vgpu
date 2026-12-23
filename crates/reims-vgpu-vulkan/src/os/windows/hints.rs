@@ -18,7 +18,7 @@
 //!
 //! The first hint's outcome is logged once.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use crate::first_time;
 
 use windows_sys::Win32::System::Threading::{
     GetCurrentThread, SetThreadInformation, THREAD_POWER_THROTTLING_CURRENT_VERSION,
@@ -55,8 +55,7 @@ pub(crate) fn hint_walk_thread() {
             std::io::Error::last_os_error()
         )
     };
-    static LOGGED: AtomicBool = AtomicBool::new(false);
-    if !LOGGED.swap(true, Ordering::Relaxed) {
+    if first_time!() {
         log::info!("{line}");
     }
 }

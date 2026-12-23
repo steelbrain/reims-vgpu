@@ -273,7 +273,9 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(any(target_os = "linux", test))]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use metal2vulkan_runtime as rt;
@@ -296,6 +298,7 @@ use crate::core::raise::death::{DeathId, DeathKind, fatal_with_detail};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::sync::Mutex;
 use crate::gpu::device::descriptor_options;
+use crate::first_time;
 
 use super::copied::Kind;
 use super::descriptor::rt_texture_descriptor;
@@ -2005,7 +2008,7 @@ fn not_again(
         return;
     }
     crate::answer::count_kind(IMPORTS_NOT_AGAIN);
-    if !NOT_AGAIN_SAID.swap(true, Ordering::Relaxed) {
+    if first_time!() {
         log::info!(
             target: TARGET,
             "{sel}: the pages of a no-copy buffer or heap were imported so that no later process \
@@ -2227,11 +2230,6 @@ const UNPINNABLE: &str = "the pages lie in a view mapped through dma-bufs, whose
 /// take such an import again at its GPU address.
 #[cfg(target_os = "linux")]
 const TO_TAKE_AGAIN: &str = "a suspended VM's import is made again at its GPU address so";
-
-/// Whether the process logged its first import that no later process takes again
-/// ([`IMPORTS_NOT_AGAIN`]).
-#[cfg(target_os = "linux")]
-static NOT_AGAIN_SAID: AtomicBool = AtomicBool::new(false);
 
 /// Why the pages of a view mapped through dma-bufs were refused with no pointer asked of rt: they
 /// could not all be mapped from their files, the views' budget near (`crate::os`'s
@@ -2584,8 +2582,8 @@ fn dma_bufs(
             let first = at.as_ptr().addr().to_u64();
             let again = None;
             mapped.0.lock().insert(block.id, Mapped { first, again });
-            crate::answer::count_measure(IMPORTS_DMA_BUFS);
-            if !DMA_BUFS_SAID.swap(true, Ordering::Relaxed) {
+            crate::answer::count_kind(IMPORTS_DMA_BUFS);
+            if first_time!() {
                 log::info!(
                     target: TARGET,
                     "{sel}: the pages of a no-copy buffer or heap, more than one dma-buf holds, \
@@ -2668,10 +2666,6 @@ fn dma_bufs_refused(sel: &'static str, said: usize, why: &dyn std::fmt::Display)
     }
 }
 
-/// Whether the process logged its first import made as several dma-bufs ([`dma_bufs`]).
-#[cfg(target_os = "linux")]
-static DMA_BUFS_SAID: AtomicBool = AtomicBool::new(false);
-
 /// Whether the process logged its first import not made as several dma-bufs ([`dma_bufs`]), for
 /// each reason: rt binds none here, the host made none, rt refused them.
 #[cfg(target_os = "linux")]
@@ -2683,7 +2677,7 @@ static DMA_BUFS_REFUSED_SAID: [AtomicBool; 3] = [const { AtomicBool::new(false) 
 fn dma_buf_made(sel: &'static str, kind: &'static str, len: u64, why: &dyn std::fmt::Display) {
     crate::answer::count_measure(IMPORTS_DMA_BUF);
     super::diag::import_path(kind, ImportPath::DmaBuf, len);
-    if !DMA_BUF_SAID.swap(true, Ordering::Relaxed) {
+    if first_time!() {
         log::info!(
             target: TARGET,
             "{sel}: the pages of a no-copy buffer or heap were imported as a dma-buf of the \
@@ -2702,7 +2696,7 @@ fn both_refused(sel: &'static str, dma_buf: &rt::Error, pointer: &rt::Error) {
         return;
     }
     crate::answer::count_kind(IMPORTS_DMA_BUF_AND_POINTER_REFUSED);
-    if !BOTH_REFUSED_SAID.swap(true, Ordering::Relaxed) {
+    if first_time!() {
         log::info!(
             target: TARGET,
             "{sel}: metal2vulkan-runtime refused both a dma-buf of the pages of a no-copy buffer \
@@ -2711,11 +2705,6 @@ fn both_refused(sel: &'static str, dma_buf: &rt::Error, pointer: &rt::Error) {
         );
     }
 }
-
-/// Whether the process logged its first import whose dma-buf and pointer rt both refused
-/// ([`both_refused`]).
-#[cfg(target_os = "linux")]
-static BOTH_REFUSED_SAID: AtomicBool = AtomicBool::new(false);
 
 /// The import of `pages`, the `len` bytes of whole pages at their address, for `sel`, for a make
 /// of `codes`, whose dma-buf was refused as `no`, rt's release of it running `then`: counted as
@@ -2808,7 +2797,7 @@ fn copied(
             (homes.0.lock()).insert(block.id, Mapped { first, again: None });
             super::diag::copy_made(block.id);
             crate::answer::count_kind(IMPORTS_COPIED);
-            if !COPIED_SAID.swap(true, Ordering::Relaxed) {
+            if first_time!() {
                 log::info!(
                     target: TARGET,
                     "{sel}: the pages of a no-copy buffer or heap were imported as a copy ({why}), \
@@ -2819,7 +2808,7 @@ fn copied(
             Some((block, 0))
         }
         Err(uncopied) => {
-            if !UNCOPIED_SAID.swap(true, Ordering::Relaxed) {
+            if first_time!() {
                 log::warn!(
                     target: TARGET,
                     "{sel}: the pages of a no-copy buffer or heap were imported neither by their \
@@ -2831,12 +2820,6 @@ fn copied(
         }
     }
 }
-
-/// Whether the process logged its first import made as a copy ([`copied`]).
-static COPIED_SAID: AtomicBool = AtomicBool::new(false);
-
-/// Whether the process logged its first copy refused ([`copied`]).
-static UNCOPIED_SAID: AtomicBool = AtomicBool::new(false);
 
 /// Counts the refusal of a copy of read-only pages for `sel` ([`import_pages`]), `uncopied` why:
 /// rt's refusal of its block, or the host's memory or rt's mapping of the block, a limit.
@@ -2850,10 +2833,6 @@ fn refused_uncopied(sel: &'static str, uncopied: &super::copied::Uncopied) {
         }
     }
 }
-
-/// Whether the process logged its first import made as a dma-buf.
-#[cfg(target_os = "linux")]
-static DMA_BUF_SAID: AtomicBool = AtomicBool::new(false);
 
 /// Counts rt's refusal `error` of an import of `len` bytes for `sel`, for a make whose imports are
 /// counted as `kind` ([`IMPORTS_REFUSED`]). `None`.
@@ -2951,14 +2930,11 @@ fn imports_rise() {
     }
 }
 
-/// Whether the process made a buffer or heap at rt's address for a pin yet.
-static UNPINNED: AtomicBool = AtomicBool::new(false);
-
 /// Counts a buffer or heap pinned at `pin` and made at rt's address ([`UNPINNED_CODE`]); the
 /// process's first writes its line.
 pub(super) fn unpinned(sel: &'static str, pin: u64) {
     crate::answer::count_kind(UNPINNED_CODE);
-    if !UNPINNED.swap(true, Ordering::Relaxed) {
+    if first_time!() {
         log::warn!(
             target: TARGET,
             "{sel}: the guest pinned it at {pin:#x}, in no block the device knows that it names, \
@@ -2968,14 +2944,11 @@ pub(super) fn unpinned(sel: &'static str, pin: u64) {
     }
 }
 
-/// Whether the process made a no-copy buffer or a heap of option bit 24 yet.
-static READ_ONLY_SAID: AtomicBool = AtomicBool::new(false);
-
 /// Counts a no-copy buffer or a heap of option bit 24 ([`READ_ONLY_CODE`]); the process's first
 /// writes its line.
 pub(super) fn read_only(sel: &'static str) {
     crate::answer::count_kind(READ_ONLY_CODE);
-    if !READ_ONLY_SAID.swap(true, Ordering::Relaxed) {
+    if first_time!() {
         log::warn!(
             target: TARGET,
             "{sel}: option bit 24 (read-only) is taken and answered without, and the GPU's \
@@ -3419,7 +3392,6 @@ impl RtObj<RtBuffer> {
 /// process's first such logging the format, its kind ([`tiled_levels_gap_kind`]) and the gap.
 /// Any other refusal is rt's kind's alone, the make nil.
 fn tiled_levels_gap(sel: &'static str, d: &rt::TextureDescriptor, error: &rt::Error) -> bool {
-    static LOGGED: AtomicBool = AtomicBool::new(false);
     let gap = match error {
         rt::Error::Unsupported(rt::Gap::TextureOverBuffer { .. }) => "TextureOverBuffer",
         rt::Error::Unsupported(rt::Gap::MipmapFilter { .. }) => "MipmapFilter",
@@ -3429,7 +3401,7 @@ fn tiled_levels_gap(sel: &'static str, d: &rt::TextureDescriptor, error: &rt::Er
         return false;
     }
     crate::answer::count_kind(TILED_LEVELS_GAP_CODE);
-    if !LOGGED.swap(true, Ordering::Relaxed) {
+    if first_time!() {
         log::warn!(
             target: "reims_vgpu_vulkan::rt_platform",
             "{sel}: a tiled texture of {} levels of {:?}, a {} format, {}x{}: level 0 alone, by \

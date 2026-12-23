@@ -37,6 +37,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use parking_lot::RwLock;
 use reims_vgpu_vulkan::core::raise::refusals;
 use reims_vgpu_vulkan::core::sync::{Condvar, Mutex};
+use reims_vgpu_vulkan::first_time;
 
 use super::super::worker::Worker;
 use super::Now;
@@ -328,8 +329,7 @@ fn let_go_of<G>(gone: G) {
 /// A make on the spares' thread that died, `refusal`: logged the first time alone
 /// (docs/conventions.md); the asks then make their own until a make succeeds.
 fn make_refused(refusal: &refusals::Refusal) {
-    static LOGGED: AtomicBool = AtomicBool::new(false);
-    if !LOGGED.swap(true, Ordering::Relaxed) {
+    if first_time!() {
         log::warn!(
             target: "reims_vgpu::graphics", kind:% = refusal;
             "a spare made ahead was refused: {refusal}; an ask that finds no spare makes its own"

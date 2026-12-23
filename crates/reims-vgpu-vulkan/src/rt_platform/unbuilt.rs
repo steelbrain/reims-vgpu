@@ -63,6 +63,7 @@ use crate::core::platform::types::NsErrorText;
 use crate::core::platform::values::NilCause;
 use crate::core::raise::Raise;
 use crate::core::sync::Mutex;
+use crate::first_time;
 
 use super::diag::FunctionName;
 
@@ -849,14 +850,13 @@ pub const IMAGEBLOCK_LENGTH: &str = "rt-refused-imageblock-length";
 /// (`Gap::ImageblockLength`) is counted under [`IMAGEBLOCK_LENGTH`], apart from rt's other gaps,
 /// and the process's first writes its line on stderr; any other under its kind's.
 pub fn rt_refused_imageblock(sel: &'static str, error: &rt::Error) {
-    static SAID_IMAGEBLOCK: AtomicBool = AtomicBool::new(false);
     if !matches!(error, rt::Error::Unsupported(rt::Gap::ImageblockLength)) {
         rt_refused(sel, error);
         return;
     }
     crate::answer::count_kind(IMAGEBLOCK_LENGTH);
     diagnosed(sel, error);
-    if !SAID_IMAGEBLOCK.swap(true, Ordering::Relaxed) {
+    if first_time!() {
         say(&format!(
             "reims-vgpu: {sel}: metal2vulkan-runtime refused it ({error}); refused \
              ({IMAGEBLOCK_LENGTH}), the first of its kind\n"
@@ -878,7 +878,6 @@ pub const HEAP_TEXTURE_PLACE: &str = "rt-refused-heap-texture-place";
 /// one, apart from Metal's refusals, and the process's first writes its line on stderr; its kind
 /// rt's own rule's, [`RtRefusal::Ours`]. `None` for any other error, which the caller counts.
 fn heap_texture_place(sel: &'static str, error: &rt::Error) -> Option<RtRefusal> {
-    static SAID_HEAP_PLACE: AtomicBool = AtomicBool::new(false);
     if !metal_places(error) {
         return None;
     }
@@ -887,7 +886,7 @@ fn heap_texture_place(sel: &'static str, error: &rt::Error) -> Option<RtRefusal>
     if let Some(code) = crate::answer::refusing() {
         crate::answer::count_kind(code);
     }
-    if !SAID_HEAP_PLACE.swap(true, Ordering::Relaxed) {
+    if first_time!() {
         say(&format!(
             "reims-vgpu: {sel}: metal2vulkan-runtime refused it ({error}), where Metal places it; \
              refused ({HEAP_TEXTURE_PLACE}), the first of its kind\n"

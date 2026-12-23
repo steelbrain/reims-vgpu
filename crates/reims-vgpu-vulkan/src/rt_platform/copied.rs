@@ -261,6 +261,7 @@ use crate::core::platform::os::Clock as _;
 use crate::core::platform::os::clock::MonoTime;
 use crate::core::platform::values::PagesAccess;
 use crate::core::sync::Mutex;
+use crate::first_time;
 
 use super::RtPlatform;
 use super::buffer::RtBuffer;
@@ -1062,7 +1063,7 @@ pub(super) fn store_outs(sel: &'static str, mut blocks: impl Iterator<Item = rt:
         return;
     }
     crate::answer::count_kind(STORE_OUTS_CODE);
-    if !STORE_OUT_SAID.swap(true, Ordering::Relaxed) {
+    if first_time!() {
         log::warn!(
             target: super::TARGET,
             "{sel}: a render pass stores into a texture over pages whose GPU writes are dropped; \
@@ -1071,9 +1072,6 @@ pub(super) fn store_outs(sel: &'static str, mut blocks: impl Iterator<Item = rt:
         );
     }
 }
-
-/// Whether the process logged its first render pass over a copy whose writes are dropped.
-static STORE_OUT_SAID: AtomicBool = AtomicBool::new(false);
 
 /// Writes into each of `copies`, those a command buffer uses, the bytes the CPU changed in its
 /// pages since they last agreed, or, into a copy of pages whose GPU writes are dropped, the chunks
@@ -1361,7 +1359,7 @@ fn merge_back(copies: &[CopyUse], reset: bool) {
     synced(&BACK_BYTES, tally.written, &clock, began);
     if skipped > 0 {
         crate::answer::count_kind_by(SKIPPED_AT_RESET_CODE, skipped);
-        if !SKIPPED_AT_RESET_SAID.swap(true, Ordering::Relaxed) {
+        if first_time!() {
             log::info!(
                 target: super::TARGET,
                 "a command buffer made before the device's reset completed after it: the GPU's \
@@ -1371,9 +1369,6 @@ fn merge_back(copies: &[CopyUse], reset: bool) {
         }
     }
 }
-
-/// Whether the process logged its first copy left unmerged after a reset ([`merge_back`]).
-static SKIPPED_AT_RESET_SAID: AtomicBool = AtomicBool::new(false);
 
 /// Counts a sync's `written` bytes by `counter`, and its time since `began` on `clock`.
 fn synced(counter: &'static Counter, written: u64, clock: &crate::os::OsClock, began: MonoTime) {

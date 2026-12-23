@@ -150,6 +150,7 @@ use reims_vgpu_vulkan::core::rt::SerialQueue;
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::rt_platform::RestoreFence;
 use reims_vgpu_vulkan::rt_platform::fault::Role;
+use reims_vgpu_vulkan::first_time;
 use reims_vgpu_window::{FrameSink, Window, WindowConfig, geometry};
 use zerocopy::{FromBytes, IntoBytes};
 
@@ -4753,8 +4754,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let (context, asked) = (take.context, take.length);
         let answer: PrivateTakeAnswer = Box::new(move |taken| match taken {
             Ok((gpu_address, length)) => {
-                static TOLD: AtomicBool = AtomicBool::new(false);
-                if !TOLD.swap(true, Ordering::Relaxed) {
+                if first_time!() {
                     log::info!(
                         target: "reims_vgpu::graphics",
                         "the first Private block: context {context}'s, {length:#x} bytes at \
@@ -7407,8 +7407,7 @@ fn with_table_runs(
     }
     (sum >= surface.surface.length).then(|| {
         // Diagnostics: the first surface of a boot whose runs came in a run table.
-        static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !TOLD.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        if first_time!() {
             log::info!(
                 target: "reims_vgpu::graphics",
                 "VideoToolbox: a lent surface of {} bytes came with a run table of {} runs \

@@ -62,6 +62,7 @@ use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::{EscapedCopies, EscapedCopy};
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::recorder;
+use reims_vgpu_vulkan::first_time;
 
 use super::tables::Entry;
 use super::{DecodeError, GraphicsDecoder, ObjHandle, context_of, read};
@@ -94,10 +95,6 @@ pub(crate) const ESCAPED_COPY_COMMITS: &str = "escaped-copy-commits";
 /// The counter of [`ESCAPED_COPY_COMMITS`], counted at each command buffer begun with no lock
 /// (`reims_vgpu_vulkan::answer::Counter`).
 static ESCAPED_COPY_COMMITS_COUNTER: Counter = Counter::new(ESCAPED_COPY_COMMITS);
-
-/// Whether this process logged a command buffer of [`ESCAPED_COPY_COMMITS`]: the first is
-/// logged, the rest counted.
-static COMMIT_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// Whether this process logged an escape by each act of [`ESCAPED_BY`], at its index: the first
 /// is logged, the rest counted.
@@ -342,7 +339,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             return;
         };
         ESCAPED_COPY_COMMITS_COUNTER.count();
-        if !COMMIT_LOGGED.swap(true, Ordering::Relaxed) {
+        if first_time!() {
             log::info!(
                 target: "reims_vgpu::graphics",
                 "a command buffer of context {context}, which holds {held} escaped no-copy \

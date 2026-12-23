@@ -50,7 +50,6 @@
 //! are not the surface's bytes in whole guest pages, or that the host maps no part of, are
 //! refused still.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use reims_vgpu_graphics::wire::{
     RGFX_STATUS_OK, RGFX_STATUS_REFUSED, RgfxPageRun, RgfxSurfacePages, RgfxTextureFromIOSurface,
@@ -62,6 +61,7 @@ use reims_vgpu_vulkan::core::platform::values::{PagesPlane, TextureDesc};
 use reims_vgpu_vulkan::core::raise::RaiseResult;
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::gpu::no_texture::{views_with_usage, views_without_usage};
+use reims_vgpu_vulkan::first_time;
 
 use super::surface_cache::shapes::{
     self, DRAWN_FORMAT_STORAGE, FORMAT_STORAGE, ShapeCounts, ShapeKey, ShapeUse,
@@ -100,11 +100,6 @@ pub(super) fn shape_image_desc(pixel_format: u64, key: &ShapeKey) -> TextureDesc
     }
 }
 
-/// Whether a texture over a plain shape took the storage shape for its format was logged
-/// ([`FORMAT_STORAGE`]): its line is logged the first time alone, the rest counted
-/// (docs/conventions.md).
-static FORMAT_STORAGE_LOGGED: AtomicBool = AtomicBool::new(false);
-
 /// The counts' code of a texture in format `view` over a drawn plane shape of format `plane`
 /// that took the storage shape of its extent ([`DRAWN_FORMAT_STORAGE`]), made once a pair and
 /// kept for the process (the counts keep codes as `&'static str`), and whether the pair is met
@@ -126,10 +121,6 @@ fn drawn_format_code(plane: u64, view: u64) -> (&'static str, bool) {
 /// The degradation code of a block refused as uncached in the per-shape form, which the kext
 /// gives a copy block instead (module doc).
 pub(super) const UNCACHED_COPIED: &str = "rt-surface-uncached-copied";
-
-/// Whether a block was refused as uncached ([`UNCACHED_COPIED`]): its line is logged the first
-/// time alone, the rest counted (docs/conventions.md).
-static UNCACHED_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// The degradation code of a block named cached in the per-shape form whose pages the host made
 /// no view of, or no buffer over, which takes its cache with its pages copied by the host's CPU
@@ -226,7 +217,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.surface_caches
             .count_shapes(|c| c.uncached_refused += 1);
         reims_vgpu_vulkan::answer::count_kind(UNCACHED_COPIED);
-        if !UNCACHED_LOGGED.swap(true, Ordering::Relaxed) {
+        if first_time!() {
             log::warn!(
                 target: "reims_vgpu::graphics", kind:% = UNCACHED_COPIED;
                 "the IOSurface block at {block:#x}: named with no device cache, which every \
@@ -425,7 +416,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         caches.count_shapes(|c| c.format_storage += 1);
         reims_vgpu_vulkan::answer::count_kind(FORMAT_STORAGE);
         reims_vgpu_vulkan::rt_platform::diag::plain_view_refused(shape_format, pixel_format);
-        if !FORMAT_STORAGE_LOGGED.swap(true, Ordering::Relaxed) {
+        if first_time!() {
             log::info!(
                 target: "reims_vgpu::graphics", kind:% = FORMAT_STORAGE;
                 "the texture {:#x} over plane {} of the IOSurface {}: in format {pixel_format}, \
@@ -614,7 +605,7 @@ fn takes_storage(m: &RgfxTextureFromIOSurface) -> bool {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     use reims_vgpu_graphics::wire::RGFX_STATUS_OK;
     use reims_vgpu_vulkan::core::testkit::FakePlatform;

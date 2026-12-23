@@ -59,6 +59,7 @@ use crate::core::platform::blit::{BlitCmd, BlitEncoder, ResourceRef};
 use crate::core::platform::types::{MtlOrigin, MtlSize, NsRange};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::sync::Mutex;
+use crate::first_time;
 
 use super::command::{Kept, OpenMark};
 use super::copied::{CHUNK, Used};
@@ -479,9 +480,8 @@ pub const TILED_LEVEL_READS_CODE: &str = "rt-tiled-level-reads";
 /// Counts a copy into a buffer from level `level` (past the first) of the tiled texture `texture`
 /// is, or is a view of, for `sel` ([`TILED_LEVEL_READS_CODE`]); the process's first logs its line.
 fn tiled_level_read(sel: &'static str, texture: &RtTexture, level: u32) {
-    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     crate::answer::count_measure(TILED_LEVEL_READS_CODE);
-    if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+    if first_time!() {
         let d = texture.rt().descriptor();
         log::warn!(
             target: "reims_vgpu_vulkan::rt_platform",

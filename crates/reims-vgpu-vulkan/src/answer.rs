@@ -287,6 +287,16 @@ impl Counter {
     }
 }
 
+/// Whether this is the first time the process reaches the place it is written at: for a line that is
+/// logged once, the rest counted (docs/conventions.md).
+#[macro_export]
+macro_rules! first_time {
+    () => {{
+        static REACHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        !REACHED.swap(true, std::sync::atomic::Ordering::Relaxed)
+    }};
+}
+
 /// Counts one more of the degradation of code `code`: a fallback, refusal, failure or unsupported
 /// case, on the degradations' line ([`write_counts`]). Its own line is the caller's to log, once
 /// per kind (docs/conventions.md).

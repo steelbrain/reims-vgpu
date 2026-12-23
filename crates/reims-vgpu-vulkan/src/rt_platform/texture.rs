@@ -110,7 +110,7 @@
 
 use std::collections::{BTreeSet, VecDeque};
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
 use metal2vulkan_runtime as rt;
@@ -125,6 +125,7 @@ use crate::core::platform::types::{MtlRegion, NsRange, Swizzle};
 use crate::core::platform::values::{NilCause, TextureDesc};
 use crate::core::raise::RaiseResult;
 use crate::core::sync::Mutex;
+use crate::first_time;
 
 use super::buffer::RtBuffer;
 use super::copied::Copied;
@@ -1269,7 +1270,7 @@ impl RtObj<RtDevice> {
                     _ => UNPLACED_REFUSED_CODE,
                 };
                 crate::answer::count_kind(code);
-                if !UNPLACED_LOGGED.swap(true, Ordering::Relaxed) {
+                if first_time!() {
                     log::info!(
                         kind:% = code;
                         "a shape's image of format {} and {}x{}: rt places none in a block of its \
@@ -2045,19 +2046,12 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
     }
 }
 
-/// Whether the process copied a `replaceRegion:`'s bytes yet.
-static COPIED: AtomicBool = AtomicBool::new(false);
-
-/// Whether an image for views rt placed none of was logged
-/// ([`RtObj::new_placed_texture_for_views`]).
-static UNPLACED_LOGGED: AtomicBool = AtomicBool::new(false);
-
 /// Counts a `replaceRegion:` copy of `bytes` bytes ([`COPY_CODE`], [`COPY_BYTES_CODE`]); the
 /// process's first writes its line.
 fn counted_copy(bytes: usize) {
     crate::answer::count_measure(COPY_CODE);
     crate::answer::count_measure_by(COPY_BYTES_CODE, u64::try_from(bytes).unwrap_or(u64::MAX));
-    if !COPIED.swap(true, Ordering::Relaxed) {
+    if first_time!() {
         log::warn!(
             target: "reims_vgpu_vulkan::rt_platform",
             "{REPLACE}: the guest's bytes are copied before metal2vulkan-runtime takes them, a \

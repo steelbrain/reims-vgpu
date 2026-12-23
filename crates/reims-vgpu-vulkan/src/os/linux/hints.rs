@@ -117,7 +117,6 @@
 //! `m3-max-101899`, the same host).
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::core::sync::Mutex;
 
@@ -161,8 +160,7 @@ pub(crate) fn hint_walk_thread() {
             format!("walk threads give the scheduler no hint: sched_setattr refused it ({e})")
         }
     };
-    static LOGGED: AtomicBool = AtomicBool::new(false);
-    if !LOGGED.swap(true, Ordering::Relaxed) {
+    if crate::first_time!() {
         log::info!("{line}");
     }
 }
