@@ -1,8 +1,8 @@
 //! What the render, compute and blit decoders ([`super::render`], [`super::compute`],
 //! [`super::blit`]) read an op's body with: its fixed head ([`body`]), the records that follow it
-//! where they lie ([`tail`]), and the lists they hand an encoder ([`Listed`]), of bindings
-//! ([`bind_each`]) and of resources ([`resolve_resources`]) among them. A body too short for what
-//! its op reads faults the exec, the fault naming the encoder's kind by the op's group.
+//! where they lie ([`body_and_tail`]), and the lists they hand an encoder ([`Listed`]), of
+//! bindings ([`bind_each`]) and of resources ([`resolve_resources`]) among them. A body too short
+//! for what its op reads faults the exec, the fault naming the encoder's kind by the op's group.
 
 use std::marker::PhantomData;
 
@@ -38,18 +38,43 @@ fn short_body(tag: u16) -> Raise {
     ))
 }
 
-/// The `count` records of `E` that follow a head of `head_len` bytes in `payload`, read in place,
-/// or an exec fault when the body is too short for them.
+/// An op's head that an array of records follows: which records, and how many. Each decoder lists
+/// its own ([`tailed`]), for its walk and for its `names`.
+pub(super) trait Tailed: FromBytes {
+    /// The records.
+    type Entry: FromBytes + Immutable;
+
+    /// How many records follow the head.
+    fn count(&self) -> u64;
+}
+
+/// Heads that an array follows ([`Tailed`]), a line each: the head, its records and the head's
+/// field that counts them.
+macro_rules! tailed {
+    ($($head:ident: [$entry:ident; $count:ident],)*) => {
+        $(impl $crate::graphics::decode::op_body::Tailed for $head {
+            type Entry = $entry;
+
+            #[inline]
+            fn count(&self) -> u64 {
+                self.$count
+            }
+        })*
+    };
+}
+pub(super) use tailed;
+
+/// Op body `H` from the start of `payload` and the records that follow it, read in place, or an
+/// exec fault when the body is too short for either.
 #[inline]
-pub(super) fn tail<E: FromBytes + Immutable>(
+pub(super) fn body_and_tail<H: Tailed>(
     tag: u16,
     payload: &[u8],
-    head_len: usize,
-    count: usize,
-) -> RaiseResult<Tail<'_, E>> {
-    match records(payload, head_len, count) {
-        Some(tail) => Ok(tail),
-        None => Err(short_tail(tag, count)),
+) -> RaiseResult<(H, Tail<'_, H::Entry>)> {
+    let head: H = body(tag, payload)?;
+    match records(payload, &head) {
+        Some(tail) => Ok((head, tail)),
+        None => Err(short_tail(tag, head.count())),
     }
 }
 
@@ -57,7 +82,7 @@ pub(super) fn tail<E: FromBytes + Immutable>(
 /// [`short_body`]'s.
 #[cold]
 #[inline(never)]
-fn short_tail(tag: u16, count: usize) -> Raise {
+fn short_tail(tag: u16, count: u64) -> Raise {
     op_fault(format_args!(
         "{} op {tag:#06x}: body too short for its {count} records",
         encoder_of(tag)
@@ -74,14 +99,12 @@ fn encoder_of(tag: u16) -> &'static str {
     }
 }
 
-/// [`tail`]'s records, `None` where the body is too short for them.
+/// The records that follow `head` in `payload`, `None` where the body is too short for them.
 #[inline]
-fn records<E: FromBytes + Immutable>(
-    payload: &[u8],
-    head_len: usize,
-    count: usize,
-) -> Option<Tail<'_, E>> {
-    let span = count.checked_mul(size_of::<E>())?;
+fn records<'p, H: Tailed>(payload: &'p [u8], head: &H) -> Option<Tail<'p, H::Entry>> {
+    let head_len = size_of::<H>();
+    let count = usize::try_from(head.count()).ok()?;
+    let span = count.checked_mul(size_of::<H::Entry>())?;
     let end = head_len.checked_add(span)?;
     let bytes = payload.get(head_len..end)?;
     Some(Tail {
@@ -97,10 +120,9 @@ pub(super) fn head<T: FromBytes>(payload: &[u8]) -> Option<T> {
     T::read_from_prefix(payload).ok().map(|(t, _)| t)
 }
 
-/// The `count` records of `E` after head `H`, as [`tail`] reads them, for such a walk: `None`
-/// where the body is too short for them.
-pub(super) fn run<H, E: FromBytes + Immutable>(payload: &[u8], count: u64) -> Option<Tail<'_, E>> {
-    records(payload, size_of::<H>(), usize::try_from(count).ok()?)
+/// The records after head `H`, for such a walk: `None` where the body is too short for either.
+pub(super) fn run<H: Tailed>(payload: &[u8]) -> Option<Tail<'_, H::Entry>> {
+    records(payload, &head::<H>(payload)?)
 }
 
 /// Each of `ids` but nil to `found`, the walk's: whether it wants more.
@@ -111,7 +133,8 @@ pub(super) fn each(
     ids.into_iter().filter(|&id| id != 0).all(found)
 }
 
-/// An op's records of `E`, in its body ([`tail`]): read where they lie, each as it is asked for.
+/// An op's records of `E`, in its body ([`body_and_tail`]): read where they lie, each as it is
+/// asked for.
 pub(super) struct Tail<'p, E> {
     bytes: &'p [u8],
     count: usize,
@@ -125,7 +148,7 @@ impl<'p, E: FromBytes + Immutable> Tail<'p, E> {
         self.count
     }
 
-    /// Each record, in order. Each lies whole in the body ([`tail`] checked their span), so
+    /// Each record, in order. Each lies whole in the body ([`records`] checked their span), so
     /// each reads.
     #[inline]
     pub(super) fn iter(&self) -> impl Iterator<Item = E> + 'p {
