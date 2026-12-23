@@ -97,14 +97,13 @@ IOReturn putVersion(apple80211_version_data *data, const char *text)
 
 IOService *ReimsWlan::probe(IOService *provider, SInt32 *score)
 {
-	if (!super::probe(provider, score))
-		return nullptr;
+	// Before the family's own probe, which would be called by a slot this macOS may not have there.
 	if (!rwlnKernelKnown(version)) {
 		IOLog("ReimsWlan: no Wi-Fi on this macOS, whose Wi-Fi classes the kext does not know: %s\n",
 		      version);
 		return nullptr;
 	}
-	return this;
+	return super::probe(provider, score) ? this : nullptr;
 }
 
 bool ReimsWlan::start(IOService *provider)
