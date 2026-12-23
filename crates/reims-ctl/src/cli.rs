@@ -891,8 +891,9 @@ pub struct CreateArgs {
     #[arg(long)]
     pub disk_size: Option<String>,
     /// An existing disk image: qcow2 or raw, or another format qemu-img reads (VDI, VMDK, VHD),
-    /// which is converted to qcow2 in the VM's directory and left as it is; one encrypted, over a
-    /// backing file or holding snapshots is refused
+    /// which is converted to qcow2 in the VM's directory and left as it is. One over a backing
+    /// file is copied with the images under it into one disk. An encrypted one is refused, and so
+    /// is one to convert that holds snapshots
     #[arg(long, conflicts_with = "disk_size")]
     pub disk: Option<PathBuf>,
     /// How an existing disk is used: copy (instant, a reflink, where the disk and the VM's

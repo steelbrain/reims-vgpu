@@ -319,7 +319,7 @@ fn a_snapshot_keeps_and_restores_a_vms_disk_files_and_settings() {
     assert_eq!(crate::record::left_beside(&record), Vec::<PathBuf>::new());
 }
 
-/// A qcow2 disk over a backing file, as a create copies one it is given, keeps its snapshots
+/// A qcow2 disk over a backing file, as a VM can use one in place, keeps its snapshots
 /// inside itself as any qcow2 disk does: their table is in its own header, and the backing file
 /// stays as it was. The list shows them, what one alone holds is known, a restore puts the disk
 /// back, and a delete takes its internal snapshot out.
