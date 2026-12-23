@@ -1728,7 +1728,8 @@
 // [`RGFX_FEATURE_EXT_SURFACE_HOLD`], [`RGFX_FEATURE_EXT_DISPLAY_RATE`],
 // [`RGFX_FEATURE_EXT_DISPLAY_CONNECT`], [`RGFX_FEATURE_EXT_STOP_REQUEST`],
 // [`RGFX_FEATURE_EXT_QUEUE_COUNT`], [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`],
-// [`RGFX_FEATURE_EXT_RESUMED`] and [`RGFX_FEATURE_EXT_MANAGED_PLACE`] where the host offers them;
+// [`RGFX_FEATURE_EXT_RESUMED`], [`RGFX_FEATURE_EXT_MANAGED_PLACE`] and
+// [`RGFX_FEATURE_EXT_PIPELINE_AWAIT`] where the host offers them;
 // 0 from a host older than it, as at any offset a host does not know. A write is ignored. Bit 1 is
 // offered by no host: hosts built before the hold word left the block's header offered
 // `SURFACE_HOLD` there, with the word in the header, and kexts built before it take it; a write of
@@ -1911,6 +1912,13 @@
 // host offers it where its GPU shares the CPU's memory, as every `Managed` texture is two copies
 // on any other; the x86-64 and arm64e kexts take it.
 #define RGFX_FEATURE_EXT_MANAGED_PLACE (1 << 10)
+
+// `FEATURES_EXT` bit 11, feature bit 75, `PIPELINE_AWAIT`: ring 0 carries
+// [`RGFX_CMD_PIPELINE_AWAIT`], which the host answers once the pipeline it names has ended its
+// compile, so a guest's asynchronous create calls its handler once the driver has compiled the
+// pipeline, as Metal does: the create's own reply comes before the driver's last step. Used with
+// no take. Every host offers it.
+#define RGFX_FEATURE_EXT_PIPELINE_AWAIT (1 << 11)
 
 // A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
 // and the accelerator registered for it.
@@ -2689,6 +2697,17 @@
 // every status but `OK` as two copies. Carried out after the sender's messages before it, the
 // texture's create among them, and behind no command buffer. Makes nothing.
 #define RGFX_CMD_MANAGED_TEXTURE_PLACE 578
+
+// Command `PIPELINE_AWAIT` ([`RgfxPipelineAwait`]), where the host offers
+// [`RGFX_FEATURE_EXT_PIPELINE_AWAIT`]: answered by [`RGFX_EVT_COMPLETE`] once no create of the
+// sender's pipeline `obj_id` that came before it is being compiled any more: after the driver's
+// last step, whether it made the pipeline or not, at once where that has ended or the id names no
+// pipeline, and at the pipeline's destroy or its context's close, whichever comes first. The
+// status is [`RGFX_STATUS_OK`] in each case, as a refusal is the reply of the create; it is
+// [`RGFX_STATUS_INVALID_ARGUMENT`] for a message too short. Carried out after the sender's
+// messages before it, the create among them; it holds up nothing behind it and makes nothing. The
+// device's reset drops it unanswered, as every answer.
+#define RGFX_CMD_PIPELINE_AWAIT 579
 
 // `CONTEXT_CLOSE` ([`RgfxContextClose`]), on ring 0 from the accelerator kext: the process that
 // held context `context` closed the device or died. The host ends the context's command queues
@@ -6849,6 +6868,15 @@ typedef struct {
   // The texture, one a `MANAGED_TEXTURE_CREATE` of the sender's made.
   uint64_t obj_id;
 } RgfxManagedTexturePlace;
+
+// `PIPELINE_AWAIT`: when pipeline `obj_id` has ended its compile, answered by an [`RgfxComplete`].
+typedef struct {
+  // [`RGFX_CMD_PIPELINE_AWAIT`].
+  RgfxMsgHeader header;
+  // The pipeline, one a `RENDER_PIPELINE_CREATE`, a `MESH_RENDER_PIPELINE_CREATE` or a
+  // `COMPUTE_PIPELINE_CREATE` of the sender's makes.
+  uint64_t obj_id;
+} RgfxPipelineAwait;
 
 // One dynamic library a compute pipeline's kernel links, of the run that ends its
 // [`RgfxComputePipelineCreate`]: dynamic library `obj_id`, one of the sender's, preloaded

@@ -6,7 +6,8 @@
 //! logged, keeps no answer and stores the pipeline as made; a make held for its stage's fill
 //! answers after the fill, before its finish; and a store after a later create of its id (its
 //! context given its number again, or after the device's reset) stores nothing and ends no wait
-//! for that create.
+//! for that create. And a guest's `PIPELINE_AWAIT` of the pipeline (`compile`, "An await"), which
+//! is answered at the store, or at whatever else ends the create, and holds up nothing meanwhile.
 
 use std::time::Duration;
 
@@ -632,4 +633,190 @@ fn a_store_after_a_reset_and_a_create_of_its_id_again_leaves_the_new_create() {
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
     let mut guest = Guest::new(&device);
     an_old_store_crosses_no_new_create(&device, &platform, &mut guest, (&first, &second));
+}
+
+/// A `PIPELINE_AWAIT` of pipeline `obj_id`.
+fn pipeline_await(obj_id: u64) -> Vec<u8> {
+    RgfxPipelineAwait {
+        header: RgfxMsgHeader::of(RGFX_CMD_PIPELINE_AWAIT, 0, 0),
+        obj_id,
+    }
+    .as_bytes()
+    .to_vec()
+}
+
+/// The next event of ring 0, a `COMPLETE`: its seqno and status.
+fn next_complete(guest: &mut Guest) -> (u64, u32) {
+    let bytes = next_event(guest, RGFX_EVT_COMPLETE);
+    let done = RgfxComplete::read_from_bytes(&bytes).unwrap();
+    (done.header.seqno, done.status)
+}
+
+/// A device whose guest made state 11 of [`CONTEXT`] and has its reply, its make's finish held at
+/// the call returned, and then sent a `PIPELINE_AWAIT` of it: the device, its platform, the guest,
+/// the held finish, the state's id and the await's seqno.
+fn awaiting() -> (
+    GraphicsDevice<FakePlatform>,
+    Arc<FakePlatform>,
+    Guest,
+    HeldCall,
+    u64,
+    u64,
+) {
+    let (device, platform, mut guest, _ring) = with_states(&[]);
+    let held = hold_finish(platform.world());
+    let id = obj(CONTEXT, 11);
+    guest.send(&device, compute_pipeline_create(id, obj(CONTEXT, 10)));
+    reply_unstored(&mut guest, id, RGFX_PIPELINE_OK);
+    assert!(held.reached(REACHED), "the make was never finished");
+    guest.send(&device, pipeline_await(id));
+    let asked = guest.seqno;
+    (device, platform, guest, held, id, asked)
+}
+
+/// A `PIPELINE_AWAIT` of a pipeline whose create was answered and whose finish is slow is answered
+/// once the pipeline is stored, and holds up none of its context's later messages; one of a
+/// pipeline stored is answered at once
+#[test]
+fn an_await_is_answered_once_its_pipeline_is_stored() {
+    let (device, _platform, mut guest, held, id, asked) = awaiting();
+    // A later create and message of the context's go on meanwhile.
+    let other = obj(CONTEXT, 12);
+    guest.send(&device, compute_pipeline_create(other, obj(CONTEXT, 10)));
+    expect_reflection(&mut guest, other, RGFX_PIPELINE_OK);
+    carried_out_of(&device, &mut guest, CONTEXT);
+    assert!(
+        guest.quiet_for(50),
+        "the await was answered before its pipeline's store"
+    );
+    assert_eq!(device.control.pending.awaited(), 1);
+    held.open();
+    assert_eq!(next_complete(&mut guest), (asked, RGFX_STATUS_OK));
+    assert!(
+        !pending(&device, id),
+        "the await was answered before its pipeline's store"
+    );
+    let stored = answered(&device, &mut guest, pipeline_await(id));
+    assert_eq!(stored, RGFX_STATUS_OK);
+}
+
+/// A `PIPELINE_AWAIT` is answered however its create ends: at once for one refused, whether as it
+/// was prepared or by its make, and for an id no create named; once the finish has failed, for a
+/// late failure, a lost device's among them; and one too short is refused
+#[test]
+fn an_await_is_answered_for_a_create_that_made_no_pipeline() {
+    let failure = |code| NsErrorText {
+        domain: "VkResult".to_owned(),
+        code,
+        description: "a failure".to_owned(),
+    };
+    let (device, platform, mut guest, _ring) = with_states(&[]);
+    let world = platform.world();
+    let (unprepared, unmade, unfinished) =
+        (obj(CONTEXT, 11), obj(CONTEXT, 12), obj(CONTEXT, 13));
+    guest.send(&device, compute_pipeline_create(unprepared, obj(CONTEXT, 99)));
+    expect_reflection(&mut guest, unprepared, RGFX_PIPELINE_REFUSED);
+    world.script.push(MAKE, Step::Error(failure(-3)));
+    guest.send(&device, compute_pipeline_create(unmade, obj(CONTEXT, 10)));
+    expect_reflection(&mut guest, unmade, RGFX_PIPELINE_REFUSED);
+    // VK_ERROR_DEVICE_LOST.
+    world.script.push(FINISH, Step::Error(failure(-4)));
+    guest.send(&device, compute_pipeline_create(unfinished, obj(CONTEXT, 10)));
+    reply_unstored(&mut guest, unfinished, RGFX_PIPELINE_OK);
+    for id in [unprepared, unmade, unfinished, obj(CONTEXT, 14)] {
+        let status = answered(&device, &mut guest, pipeline_await(id));
+        assert_eq!(status, RGFX_STATUS_OK, "{id:#x}");
+    }
+    let mut short = pipeline_await(unmade);
+    short.truncate(size_of::<RgfxMsgHeader>());
+    let status = answered(&device, &mut guest, short);
+    assert_eq!(status, RGFX_STATUS_INVALID_ARGUMENT);
+    assert_eq!(device.control.pending.awaited(), 0);
+}
+
+/// A pipeline's destroy, and its context's close (its process closed the device or died), answer
+/// its await with the finish still held, the close's before its own answer: the compile's end then
+/// answers nothing more
+#[test]
+fn an_await_is_answered_at_its_pipeline_s_destroy_and_at_its_context_s_close() {
+    for close in [false, true] {
+        let (device, _platform, mut guest, held, id, asked) = awaiting();
+        let ends = if close {
+            context_close(CONTEXT)
+        } else {
+            object_destroy(id)
+        };
+        guest.send(&device, ends);
+        assert_eq!(next_complete(&mut guest), (asked, RGFX_STATUS_OK));
+        if close {
+            assert_eq!(next_complete(&mut guest), (guest.seqno, RGFX_STATUS_OK));
+        }
+        held.open();
+        assert!(
+            eventually(|| !pending(&device, id)),
+            "the finish never ended"
+        );
+        assert!(guest.quiet_for(20), "the await was answered twice");
+        assert_eq!(device.control.pending.awaited(), 0);
+    }
+}
+
+/// The device's reset drops an await unanswered, as every answer of before it: the rebooted
+/// guest's ring has no record of it, the finish's end included
+#[test]
+fn a_reset_drops_an_await_unanswered() {
+    let (device, _platform, _guest, held, id, _asked) = awaiting();
+    device.reset();
+    reset_done(&device);
+    assert!(
+        eventually(|| !pending(&device, id) && device.control.pending.awaited() == 0),
+        "the reset kept the await"
+    );
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    held.open();
+    assert!(guest.quiet_for(50), "an await of before the reset was answered");
+}
+
+/// Hundreds of awaits at once take no thread of the host's and hold up nothing, the pipelines of
+/// other creates among it: each is answered once, all at their pipeline's store
+#[test]
+fn hundreds_of_awaits_wait_on_no_thread() {
+    const MORE: u64 = 400;
+    let (device, _platform, mut guest, held, id, asked) = awaiting();
+    for _ in 0..MORE {
+        guest.send(&device, pipeline_await(id));
+    }
+    // Answered on the context's lane, behind every await.
+    carried_out_of(&device, &mut guest, CONTEXT);
+    assert_eq!(u64::from(device.control.pending.awaited()), 1 + MORE);
+    held.open();
+    let mut seqnos: Vec<u64> = (0..=MORE)
+        .map(|_| {
+            let (seqno, status) = next_complete(&mut guest);
+            assert_eq!(status, RGFX_STATUS_OK);
+            seqno
+        })
+        .collect();
+    seqnos.sort_unstable();
+    let sent: Vec<u64> = (asked..=asked + MORE).collect();
+    assert_eq!(seqnos, sent);
+    assert!(eventually(|| device.control.pending.awaited() == 0));
+}
+
+/// A quiesce, which comes before a snapshot, waits for an await's answer: the answer is on the
+/// guest's ring in the memory the snapshot goes with, so none is owed after a load
+#[test]
+fn a_quiesce_waits_for_an_await_s_answer() {
+    let (device, _platform, mut guest, held, _id, asked) = awaiting();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(100));
+            held.open();
+        });
+        assert_eq!(kind(device.quiesce()), Ok(()));
+    });
+    assert_eq!(device.control.pending.awaited(), 0);
+    assert_eq!(next_complete(&mut guest), (asked, RGFX_STATUS_OK));
+    device.unquiesce();
 }

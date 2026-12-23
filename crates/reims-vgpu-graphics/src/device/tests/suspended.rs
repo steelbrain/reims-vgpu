@@ -283,6 +283,7 @@ const COMMANDS: &[(&[&str], Leaves)] = &[
             "ARGUMENT_LAYOUT",
             "RATE_MAP_QUERY",
             "MANAGED_TEXTURE_PLACE",
+            "PIPELINE_AWAIT",
         ],
         Leaves::Elsewhere("nothing: a question, answered"),
     ),

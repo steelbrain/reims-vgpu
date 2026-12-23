@@ -23,11 +23,19 @@
 //! reply the device's reset dropped (`CompletionPoster::post`) is counted as posted. A create
 //! still waiting is in none of the amounts until its wait ends.
 //!
+//! **The awaits.** Each `PIPELINE_AWAIT` (`compile`, "An await"), one for each of the guest's
+//! asynchronous creates that made a pipeline, counts one more of [`AWAITS_CODE`] as the host takes
+//! it, and one more of [`OWNER_AWAITS_CODE`] where its process owns the scanout, the window server
+//! once the desktop is up. As it is answered, its time from there to the end of the pipeline's
+//! compile counts in [`AWAIT_NS_CODE`], summed, with the longest in [`AWAIT_MAX_NS_CODE`]: how much
+//! later than the create's reply its handler was called.
+//!
 //! **Its cost.** Two reads of the platform's monotonic clock a create, at its take and at its
 //! post, each under the device's lock of its waits, with a push and a removal in the list of the
 //! creates waiting at once; and up to five counts a reply.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use reims_vgpu_graphics::SLOW_ANSWER_NS;
 use reims_vgpu_graphics::wire::{
@@ -57,6 +65,37 @@ pub(crate) const REPLIES_OVER_16MS_CODE: &str = "pipeline-create-replies-over-16
 /// The code of the nanoseconds during which at least one create waited for its reply. No
 /// degradation.
 pub(crate) const WAITING_NS_CODE: &str = "pipeline-create-waiting-ns";
+
+/// The code of the `PIPELINE_AWAIT`s taken. No degradation.
+pub(crate) const AWAITS_CODE: &str = "pipeline-awaits";
+
+/// The code of those the scanout's owner sent. No degradation.
+pub(crate) const OWNER_AWAITS_CODE: &str = "pipeline-awaits-of-scanout-owner";
+
+/// The code of the awaits' nanoseconds, from their take to their answer, summed. No degradation.
+pub(crate) const AWAIT_NS_CODE: &str = "pipeline-await-ns";
+
+/// The code of the longest of those, in nanoseconds, which its count rises to. No degradation.
+pub(crate) const AWAIT_MAX_NS_CODE: &str = "pipeline-await-max-ns";
+
+/// The longest await so far, which [`AWAIT_MAX_NS_CODE`] rises to.
+static AWAIT_MOST: AtomicU64 = AtomicU64::new(0);
+
+/// The host took a `PIPELINE_AWAIT`, of the scanout's owner where `owner`.
+pub(crate) fn await_asked(owner: bool) {
+    count_measure(AWAITS_CODE);
+    if owner {
+        count_measure(OWNER_AWAITS_CODE);
+    }
+}
+
+/// An await was answered `waited` after its take.
+pub(crate) fn await_answered(waited: Duration) {
+    let took = u64::try_from(waited.as_nanos()).unwrap_or(u64::MAX);
+    count_measure_by(AWAIT_NS_CODE, took);
+    let was = AWAIT_MOST.fetch_max(took, Ordering::Relaxed);
+    count_measure_by(AWAIT_MAX_NS_CODE, took.saturating_sub(was));
+}
 
 /// The longest wait so far, which [`REPLY_MAX_NS_CODE`] rises to.
 static REPLY_MOST: AtomicU64 = AtomicU64::new(0);

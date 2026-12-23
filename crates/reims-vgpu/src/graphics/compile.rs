@@ -153,6 +153,14 @@
 //! reset ends every buffer's wait as it begins ([`Pending::resetting`]), and no compile begun
 //! before it is stored, nor finished where its finish had not begun.
 //!
+//! **An await.** Metal calls an asynchronous create's handler once the driver has compiled the
+//! pipeline, and the create's reply comes before that. So the guest's bundle asks, once it has the
+//! reply, to be told when the pipeline is no longer pending (`PIPELINE_AWAIT`,
+//! `GraphicsControl::pipeline_await`), and calls the handler at that answer. The ask leaves its
+//! answer with the pending pipeline ([`Pending::on_end`]), and no thread waits: the thread that
+//! stores the pipeline, or cancels it, gives the answer. It asks for the pipeline no sooner, so the
+//! compiles run in the order they would without it.
+//!
 //! Each create's begin takes a ticket ([`Ticket`]), a number no other create of the device's life
 //! takes, and its store asks for that ticket: an id's pending entry is its newest create's. So a
 //! compile whose pipeline was destroyed or whose context closed, and whose id a later create
@@ -205,7 +213,7 @@ use reims_vgpu_graphics::ops::render::{
 use reims_vgpu_graphics::ops::{
     RGFX_COMMAND_BUFFER_OPS_OFFSET, RGFX_OP_BODY_OFFSET, RgfxCommandBuffer, RgfxOpHeader,
 };
-use reims_vgpu_graphics::wire::{RGFX_CONTEXT_OBJ_ID_SHIFT, RgfxIcbWrite};
+use reims_vgpu_graphics::wire::{RGFX_CONTEXT_OBJ_ID_SHIFT, RgfxIcbWrite, RgfxPipelineAwait};
 use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
 use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
 use reims_vgpu_vulkan::core::trace;
@@ -1334,7 +1342,16 @@ pub(crate) struct Pending {
     resetting: AtomicU32,
     /// Notified as each pending pipeline is done or cancelled, and at a reset.
     done: Condvar,
+    /// What waits for each pending pipeline with no thread of its own, by the pipeline's id
+    /// ([`Self::on_end`]): put in and taken out under `ids`, and called outside it.
+    awaits: Mutex<HashMap<u64, Vec<OnEnd>>>,
+    /// The awaits not yet called through ([`Self::awaited`]).
+    awaited: AtomicU32,
 }
+
+/// What an await runs once its pipeline is no longer pending ([`Pending::on_end`]): on the thread
+/// that ended the wait, and waiting for nothing.
+pub(crate) type OnEnd = Box<dyn FnOnce() + Send>;
 
 impl Pending {
     /// `obj_id` is being compiled: its create's ticket, which its [`Self::live`] and
@@ -1360,20 +1377,62 @@ impl Pending {
             && !*cancelled
         {
             *cancelled = true;
+            let ended = self.awaits.lock().remove(&obj_id);
             drop(ids);
             self.done.notify_all();
+            self.end(ended);
+        }
+    }
+
+    /// Calls `then` once pipeline `obj_id` is not pending or is cancelled: here where it is so
+    /// now, else at its newest create's store or refusal ([`Self::finish`]), at its destroy
+    /// ([`Self::cancel`]) or at its context's close ([`Self::cancel_context`]), on that thread,
+    /// which holds the reset's gate at a store and at a destroy. The device's reset drops it
+    /// uncalled, what it would answer being dropped too. An older create of the id still
+    /// compiling ends no await: its ticket is gone. No thread waits meanwhile, however many
+    /// awaits there are.
+    pub(crate) fn on_end(&self, obj_id: u64, then: OnEnd) {
+        let ids = self.ids.lock();
+        if !uncancelled(&ids, obj_id) {
+            drop(ids);
+            then();
+            return;
+        }
+        self.awaited.fetch_add(1, Ordering::AcqRel);
+        self.awaits.lock().entry(obj_id).or_default().push(then);
+    }
+
+    /// How many awaits ([`Self::on_end`]) are still to be called, or are being called.
+    pub(crate) fn awaited(&self) -> u32 {
+        self.awaited.load(Ordering::Acquire)
+    }
+
+    /// Calls the awaits `ended`, those of pipelines no longer pending, with no lock of the
+    /// table's held.
+    fn end(&self, ended: impl IntoIterator<Item = Vec<OnEnd>>) {
+        for then in ended.into_iter().flatten() {
+            then();
+            self.awaited.fetch_sub(1, Ordering::AcqRel);
         }
     }
 
     /// Context `context`'s close: none of its pending pipelines is stored, and no command buffer
     /// waits for one.
     pub(crate) fn cancel_context(&self, context: u32) {
-        for (id, (cancelled, _)) in self.ids.lock().iter_mut() {
-            if id >> RGFX_CONTEXT_OBJ_ID_SHIFT == u64::from(context) {
+        let of_context = |id: u64| id >> RGFX_CONTEXT_OBJ_ID_SHIFT == u64::from(context);
+        let mut ids = self.ids.lock();
+        for (&id, (cancelled, _)) in ids.iter_mut() {
+            if of_context(id) {
                 *cancelled = true;
             }
         }
+        let ended: Vec<Vec<OnEnd>> = (self.awaits.lock())
+            .extract_if(|&id, _| of_context(id))
+            .map(|(_, ended)| ended)
+            .collect();
+        drop(ids);
         self.done.notify_all();
+        self.end(ended);
     }
 
     /// The device's reset begins: every command buffer's wait on its lane ([`Self::wait_on_lane`])
@@ -1397,8 +1456,14 @@ impl Pending {
         ids.clear();
         self.nonempty.store(false, Ordering::Release);
         self.ends_one();
+        let dropped = std::mem::take(&mut *self.awaits.lock());
         drop(ids);
         self.done.notify_all();
+        for ended in dropped.into_values() {
+            let count = u32::try_from(ended.len()).unwrap_or(u32::MAX);
+            drop(ended);
+            self.awaited.fetch_sub(count, Ordering::AcqRel);
+        }
     }
 
     /// The host's settle that began a reset ([`Self::resetting`]) has ended it with nothing
@@ -1442,14 +1507,17 @@ impl Pending {
     /// its id's entry goes where the create is still its id's newest, and its waiters go on.
     pub(crate) fn finish(&self, ticket: Ticket) {
         let mut ids = self.ids.lock();
+        let mut ended = None;
         if ids.get(&ticket.obj_id).is_some_and(|&(_, n)| n == ticket.n) {
             ids.remove(&ticket.obj_id);
             if ids.is_empty() {
                 self.nonempty.store(false, Ordering::Release);
             }
+            ended = self.awaits.lock().remove(&ticket.obj_id);
         }
         drop(ids);
         self.done.notify_all();
+        self.end(ended);
     }
 
     /// Whether no pipeline the command buffer `message` names is pending, answered waiting for
@@ -1531,6 +1599,12 @@ impl Pending {
         pool.prioritize(&named);
         self.wait_for_ids(&named);
     }
+}
+
+/// The pipeline a `PIPELINE_AWAIT` message asks after; `None` for one too short.
+pub(crate) fn awaited_pipeline(message: &[u8]) -> Option<u64> {
+    let (ask, _) = RgfxPipelineAwait::read_from_prefix(message).ok()?;
+    Some(ask.obj_id)
 }
 
 /// The pipelines an `ICB_WRITE` message's records set, nil left out. The walk stops at a record

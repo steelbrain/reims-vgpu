@@ -1,7 +1,7 @@
 //! A pipeline create's wait for its reply on the counts line (`create_waits`), on the platform's
 //! virtual clock: a create whose make is held waits from its take to its reply, two held at once
 //! wait in one span below their sum, and a create refused as it is prepared is counted at its
-//! reply as every other.
+//! reply as every other. And a `PIPELINE_AWAIT`'s wait to its pipeline's store.
 
 use std::time::Duration;
 
@@ -10,7 +10,8 @@ use reims_vgpu_vulkan::core::testkit::{Step, World};
 use super::prepass::{CONTEXT, with_states};
 use super::*;
 use crate::graphics::create_waits::{
-    REPLIES_CODE, REPLIES_OVER_16MS_CODE, REPLY_MAX_NS_CODE, REPLY_NS_CODE, WAITING_NS_CODE,
+    AWAIT_MAX_NS_CODE, AWAIT_NS_CODE, AWAITS_CODE, OWNER_AWAITS_CODE, REPLIES_CODE,
+    REPLIES_OVER_16MS_CODE, REPLY_MAX_NS_CODE, REPLY_NS_CODE, WAITING_NS_CODE,
 };
 use crate::platform::counted;
 
@@ -141,4 +142,54 @@ fn a_create_refused_as_it_is_prepared_is_counted_at_its_reply() {
         amounts(),
         [before[0] + 1, before[1], before[2], before[3], before[4]]
     );
+}
+
+/// An await counts its time from its take to its pipeline's store, 20 ms, and the scanout owner's
+/// apart from the others': its compiles are the ones that go first
+#[test]
+fn an_await_counts_its_wait_and_the_scanout_owner_s_apart() {
+    use reims_vgpu_vulkan::core::testkit::impls::resource::FINISH;
+
+    const CODES: [&str; 4] = [
+        AWAITS_CODE,
+        OWNER_AWAITS_CODE,
+        AWAIT_NS_CODE,
+        AWAIT_MAX_NS_CODE,
+    ];
+    let (device, platform, mut guest, _ring) = with_states(&[]);
+    let id = obj(CONTEXT, 11);
+    let ask = RgfxPipelineAwait {
+        header: RgfxMsgHeader::of(RGFX_CMD_PIPELINE_AWAIT, 0, 0),
+        obj_id: id,
+    };
+    for owner in [false, true] {
+        let before = CODES.map(counted);
+        if owner {
+            device.control.pool.favour(CONTEXT);
+        }
+        let held = HeldCall::new();
+        platform.world().script.push(FINISH, Step::Hold(held.clone()));
+        guest.send(&device, compute_pipeline_create(id, obj(CONTEXT, 10)));
+        guest.event_unstored().expect("a reflection");
+        guest.send(&device, ask.as_bytes().to_vec());
+        assert!(
+            eventually(|| counted(AWAITS_CODE) == before[0] + 1),
+            "the await was not taken"
+        );
+        assert!(eventually(|| device.control.pending.awaited() == 1));
+        platform.virtual_clock().advance(Duration::from_millis(20));
+        held.open();
+        next_event(&mut guest, RGFX_EVT_COMPLETE);
+        assert!(eventually(|| device.control.pending.awaited() == 0));
+        assert_eq!(
+            CODES.map(counted),
+            [
+                before[0] + 1,
+                before[1] + u64::from(owner),
+                before[2] + 20 * MS,
+                before[3].max(20 * MS),
+            ]
+        );
+        guest.send(&device, object_destroy(id));
+    }
 }

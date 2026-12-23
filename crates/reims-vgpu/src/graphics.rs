@@ -78,16 +78,17 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_ICB_WRITE, RGFX_CMD_LIBRARY_CREATE,
     RGFX_CMD_LIBRARY_FROM_REGION, RGFX_CMD_LIBRARY_LOOKUP, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
     RGFX_CMD_MANAGED_TEXTURE_PLACE, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_OBJECT_DESTROY,
-    RGFX_CMD_PAGES_BUFFER_ADDRESS, RGFX_CMD_RATE_MAP_CREATE, RGFX_CMD_RATE_MAP_QUERY,
-    RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE,
-    RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_UNNAME,
-    RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CMD_SHARED_TEXTURE_NAME, RGFX_CMD_SHARED_TEXTURE_UNNAME,
-    RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH,
-    RGFX_DEVICE_INFO_OFFSET, RGFX_DISPLAYS_MAX, RGFX_EVT_COMPLETE, RGFX_FEATURE_BUFFER_ESCAPED,
-    RGFX_FEATURE_CB_SUBMITTED, RGFX_FEATURE_COMMIT_ORDER, RGFX_FEATURE_CURSOR_COLOR,
-    RGFX_FEATURE_DISPLAY_COLOR, RGFX_FEATURE_DISPLAY_POWER, RGFX_FEATURE_DISPLAY_SCALE,
-    RGFX_FEATURE_DOORBELL_ASKS, RGFX_FEATURE_DOORBELL_PAGES, RGFX_FEATURE_DYNAMIC_LIBRARIES,
-    RGFX_FEATURE_EXT_DISPLAY_RATE, RGFX_FEATURE_EXT_MANAGED_PLACE, RGFX_FEATURE_EXT_QUEUE_COUNT,
+    RGFX_CMD_PAGES_BUFFER_ADDRESS, RGFX_CMD_PIPELINE_AWAIT, RGFX_CMD_RATE_MAP_CREATE,
+    RGFX_CMD_RATE_MAP_QUERY, RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_RENDER_PIPELINE_CREATE,
+    RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME,
+    RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CMD_SHARED_TEXTURE_NAME,
+    RGFX_CMD_SHARED_TEXTURE_UNNAME, RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CONTEXT_OBJ_ID_SHIFT,
+    RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH, RGFX_DEVICE_INFO_OFFSET, RGFX_DISPLAYS_MAX,
+    RGFX_EVT_COMPLETE, RGFX_FEATURE_BUFFER_ESCAPED, RGFX_FEATURE_CB_SUBMITTED,
+    RGFX_FEATURE_COMMIT_ORDER, RGFX_FEATURE_CURSOR_COLOR, RGFX_FEATURE_DISPLAY_COLOR,
+    RGFX_FEATURE_DISPLAY_POWER, RGFX_FEATURE_DISPLAY_SCALE, RGFX_FEATURE_DOORBELL_ASKS,
+    RGFX_FEATURE_DOORBELL_PAGES, RGFX_FEATURE_DYNAMIC_LIBRARIES, RGFX_FEATURE_EXT_DISPLAY_RATE,
+    RGFX_FEATURE_EXT_MANAGED_PLACE, RGFX_FEATURE_EXT_PIPELINE_AWAIT, RGFX_FEATURE_EXT_QUEUE_COUNT,
     RGFX_FEATURE_EXT_RESUMED, RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES, RGFX_FEATURE_EXT_STOP_REQUEST,
     RGFX_FEATURE_EXT_SURFACE_HOLD, RGFX_FEATURE_EXT_TEXTURE_CREATOR,
     RGFX_FEATURE_FUNCTION_POINTERS, RGFX_FEATURE_GUEST_TIMES, RGFX_FEATURE_HOST_TIME,
@@ -1412,17 +1413,19 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // (`DISPLAY_RATE`), asks the guest to shut down where its user stops the VM
             // (`STOP_REQUEST`), makes each guest queue with the count of command buffers the
             // guest's queue holds (`QUEUE_COUNT`), counts textures over buffers by the creator
-            // the guest names (`TEXTURE_CREATOR`, `decode::creator`), and tells the guest that its
-            // VM came back from a suspend (`RESUMED`). One whose GPU shares the CPU's memory lays
-            // a `Managed` texture over its CPU copy where it can, and makes it two copies where
-            // its GPU could not use the copy's bytes in place, and answers the guest which it is
-            // (`MANAGED_PLACE`, `decode::managed`).
+            // the guest names (`TEXTURE_CREATOR`, `decode::creator`), tells the guest that its
+            // VM came back from a suspend (`RESUMED`), and tells it when a pipeline it
+            // asks after has ended its compile (`PIPELINE_AWAIT`, `compile`, "An await"). One whose
+            // GPU shares the CPU's memory lays a `Managed` texture over its CPU copy where it can,
+            // and makes it two copies where its GPU could not use the copy's bytes in place, and
+            // answers the guest which it is (`MANAGED_PLACE`, `decode::managed`).
             let features_ext = RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES
                 | RGFX_FEATURE_EXT_DISPLAY_RATE
                 | RGFX_FEATURE_EXT_STOP_REQUEST
                 | RGFX_FEATURE_EXT_QUEUE_COUNT
                 | RGFX_FEATURE_EXT_TEXTURE_CREATOR
                 | RGFX_FEATURE_EXT_RESUMED
+                | RGFX_FEATURE_EXT_PIPELINE_AWAIT
                 | managed_features(unified_memory)
                 | if unified_memory && decoder.surface_pages_available() {
                     RGFX_FEATURE_EXT_SURFACE_HOLD
@@ -2085,13 +2088,14 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     }
 
     /// Waits until the device owes the guest nothing it waits for: the completion of a command
-    /// buffer taken, its failure where its walk faulted, a pipeline's reply and its store, or a
-    /// command's answer, a present's or a block release's among them, which their displays, whose
-    /// refreshes have stopped, give here. A snapshot records none, so after a load none would
-    /// come. Refused where one is still owed after [`ANSWERS_WITHIN`]: a block release's that
-    /// waits for the guest's next present, a present's whose writer the guest has not submitted,
-    /// or a pipeline's whose stage is still being compiled outside the process
-    /// ([`GraphicsControl::compile`]), which the compile pool's idle does not wait for.
+    /// buffer taken, its failure where its walk faulted, a pipeline's reply, its store and the
+    /// awaits its store answers, or a command's answer, a present's or a block release's among
+    /// them, which their displays, whose refreshes have stopped, give here. A snapshot records
+    /// none, so after a load none would come. Refused where one is still owed after
+    /// [`ANSWERS_WITHIN`]: a block release's that waits for the guest's next present, a present's
+    /// whose writer the guest has not submitted, or a pipeline's whose stage is still being
+    /// compiled outside the process ([`GraphicsControl::compile`]), which the compile pool's idle
+    /// does not wait for.
     fn answers_given(&self, control: &GraphicsControl<P>) -> Result<(), Refused> {
         let step = std::time::Duration::from_millis(1);
         let mut left = ANSWERS_WITHIN;
@@ -2099,7 +2103,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             for presented in &control.presented {
                 presented.answer_stopped();
             }
-            let answers = self.device.answers_owed();
+            // A pipeline's await is owed until it is answered, after its pipeline's store.
+            let answers = (self.device.answers_owed()).saturating_add(control.pending.awaited());
             let pipelines = control.pending.to_store();
             // A walk under way holds its buffer's place among those in flight but where it
             // faulted: its failure is posted once the video work it handed off has ended.
@@ -5209,6 +5214,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 self.managed_texture_place(poster, message, taken_at);
                 return;
             }
+            RGFX_CMD_PIPELINE_AWAIT => {
+                self.pipeline_await(poster, message);
+                return;
+            }
             RGFX_CMD_RATE_MAP_CREATE | RGFX_CMD_RATE_MAP_RESET => {
                 self.rate_map_state(poster, message);
                 return;
@@ -6189,6 +6198,34 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 self.pool.now().saturating_duration_since(at)
             })
         });
+    }
+
+    /// A `PIPELINE_AWAIT` from ring 0: answered through `poster` once the pipeline it names is no
+    /// longer pending ([`Pending::on_end`]), at once where it is not now. It is carried out after
+    /// the sender's messages before it, so the create it follows is pending or has ended. The
+    /// answer waits for nothing where it is given, with the reset's gate held or on a lane, and
+    /// says OK however the compile ended: a refusal is the create's reply. Counted, with its wait
+    /// and whether the scanout's owner asked (`create_waits`).
+    fn pipeline_await(self: &Arc<Self>, poster: &CompletionPoster, message: &[u8]) {
+        let (_, seqno, _) = message_identity(message);
+        let Some(pipeline) = compile::awaited_pipeline(message) else {
+            poster.post(complete(seqno, RGFX_STATUS_INVALID_ARGUMENT).as_bytes());
+            return;
+        };
+        let asked = self.pool.now();
+        create_waits::await_asked(self.pool.favoured() == Some(sender_context(poster, message)));
+        let me = Arc::downgrade(self);
+        let poster = poster.clone();
+        self.pending.on_end(
+            pipeline,
+            Box::new(move || {
+                poster.post_unwaiting(complete(seqno, RGFX_STATUS_OK).as_bytes(), None);
+                if let Some(me) = me.upgrade() {
+                    let waited = me.pool.now().saturating_duration_since(asked);
+                    create_waits::await_answered(waited);
+                }
+            }),
+        );
     }
 
     /// A heap texture size query from ring 0, answered at once through `poster`: the device's

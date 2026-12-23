@@ -232,6 +232,7 @@ include = [
     "RgfxPagesAnswer",
     "RgfxPagesBufferAddress",
     "RgfxManagedTexturePlace",
+    "RgfxPipelineAwait",
     "RgfxPipelineLibrary",
     "RgfxPipelineReflection",
     "RgfxPointerLook",

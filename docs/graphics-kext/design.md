@@ -1866,7 +1866,7 @@ sit in BAR0 from 0x800.
 | 0x03c | `HOST_TIME_HI` | RO | its high 32 bits |
 | 0x040 | `DOORBELL_PAGE_BIND` | WO | under `DOORBELL_PAGES`, binds doorbell page `value & 0xff` of BAR4 to context `value >> 8`, or unbinds it for context 0 ("BAR4: the doorbell pages", below); a reset unbinds every page; reads 0 |
 | 0x054 | `GUEST_BUNDLE` | WO | what the accelerator found of its Metal bundle as WindowServer opened the display, once a boot ("The guest's bundle, told to the host", below); reads 0, and a host that does not know it ignores the write |
-| 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below): bit 0, `SHARED_TEXTURE_NAMES` ("Shared textures across processes"), used with no take; bit 2, `SURFACE_HOLD` ("The surface hold"), taken in `DRIVER_FEATURES_EXT`; bit 3, `DISPLAY_RATE` ("Display"), taken in `DRIVER_FEATURES_EXT`; bit 4, `DISPLAY_CONNECT` ("Displays plugged in and out"), taken in `DRIVER_FEATURES_EXT`; bit 5, `STOP_REQUEST` ("The stop request"), taken in `DRIVER_FEATURES_EXT`; bit 6, `QUEUE_COUNT` ("Command buffers in flight"), taken in `DRIVER_FEATURES_EXT`; bit 7, `TEXTURE_CREATOR` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 8, `RESUMED` ("The resume"), taken in `DRIVER_FEATURES_EXT`; bit 10, `MANAGED_PLACE` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 9 is not to be used again; bit 1 is never offered nor reused (the hold with its word in the block's header, which hosts and kexts built before the word moved offer and take); a write is ignored |
+| 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below): bit 0, `SHARED_TEXTURE_NAMES` ("Shared textures across processes"), used with no take; bit 2, `SURFACE_HOLD` ("The surface hold"), taken in `DRIVER_FEATURES_EXT`; bit 3, `DISPLAY_RATE` ("Display"), taken in `DRIVER_FEATURES_EXT`; bit 4, `DISPLAY_CONNECT` ("Displays plugged in and out"), taken in `DRIVER_FEATURES_EXT`; bit 5, `STOP_REQUEST` ("The stop request"), taken in `DRIVER_FEATURES_EXT`; bit 6, `QUEUE_COUNT` ("Command buffers in flight"), taken in `DRIVER_FEATURES_EXT`; bit 7, `TEXTURE_CREATOR` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 8, `RESUMED` ("The resume"), taken in `DRIVER_FEATURES_EXT`; bit 10, `MANAGED_PLACE` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 11, `PIPELINE_AWAIT` ("When an asynchronous create's handler is called"), used with no take; bit 9 is not to be used again; bit 1 is never offered nor reused (the hold with its word in the block's header, which hosts and kexts built before the word moved offer and take); a write is ignored |
 | 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken (bit 2, `SURFACE_HOLD`; bit 3, `DISPLAY_RATE`; bit 4, `DISPLAY_CONNECT`; bit 5, `STOP_REQUEST`; bit 6, `QUEUE_COUNT`; bit 7, `TEXTURE_CREATOR`; bit 8, `RESUMED`; bit 10, `MANAGED_PLACE`); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
 
 **The wire's version.** `VERSION` reads `RGFX_VERSION`
@@ -2404,6 +2404,8 @@ only where no negotiation can carry it.
 - Bit 73 is reserved: a version 3 host once offered it.
 - Bit 74, `MANAGED_PLACE`: "Managed storage", below. The kexts pass it to the
   bundle as their feature bit 1 << 28 `ManagedPlace`.
+- Bit 75, `PIPELINE_AWAIT`: "When an asynchronous create's handler is called",
+  below.
 
 **BAR2: the region.** A 64-bit prefetchable BAR over host memory (1 GiB),
 mapped write-back by the guest. The device places the control rings at fixed
@@ -5387,6 +5389,35 @@ where that make fails too, the platform answers as encodes it refuses, while a
 Mac's synchronous create answers it as the create's error.
 The host counts it (`pipeline-finish-failed`), logs the first of the process,
 keeps no answer of its key for the next runs, and the VM goes on.
+
+**When an asynchronous create's handler is called.** Metal calls the handler
+of an asynchronous pipeline create once the driver has compiled the pipeline,
+so an app that waits for its handlers before it draws waits for the compiles.
+The create's reply comes before the driver's last step (above), and a known
+create (below) does not wait for its reply at all. So where the host offers
+`PIPELINE_AWAIT`, the bundle makes the pipeline of an asynchronous create as
+it makes a synchronous one's, and before it calls the handler with it posts a
+`PIPELINE_AWAIT` (ring 0, `0x243`) naming the pipeline, whose `COMPLETE` the
+host posts once the pipeline is stored: after the last step, whether it made
+the driver's pipeline or not. The handler gets the pipeline, the reflection
+and the error it would get without the ask. A create the host refused has its
+error in its reply, and its handler is called at once. The host also answers
+an await whose pipeline is not being compiled at once, and one still open at
+the pipeline's destroy or its context's close there; a quiesce waits for each
+open one's answer, so no snapshot holds one; and the device's reset drops them
+with the guest's processes.
+
+An open await holds no thread on either side, however many an app has. On the
+host its answer lies with the pending pipeline, and the thread that stores the
+pipeline posts it (`crates/reims-vgpu/src/graphics/compile.rs`, "An await").
+It does not move the pipeline's compile ahead of others: the replies that
+synchronous creates wait for still go first. The counts line has how many
+awaits the host took, how many the scanout's owner sent, and how long they
+took (`crates/reims-vgpu/src/graphics/create_waits.rs`).
+
+A guest without the ask, or on a host that does not offer it, calls the
+handler once the create returns, as before. The first draw with the pipeline
+then waits for its store.
 
 **Known pipeline creates.** A pipeline create whose message equals, in every
 byte but its header and object id, one the device accepted for the same
