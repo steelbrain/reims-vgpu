@@ -4454,9 +4454,10 @@ macOS's own program shuts down:
   not shut down a third of the timeout in: one that ignored the keys and the
   button, or one whose user has not answered a save prompt. A stop with no
   timeout, which waits for the guest as long as it takes, sends no request.
-  The request asks no session, so it is also what is left for a guest at a
-  locked screen, at the login window or with a second user signed in, where
-  macOS may answer neither the keys nor the button (not measured).
+  The request asks no session, so it is also what is left where macOS answers
+  neither the keys nor the button. At a locked screen an arm64 macOS 27.3 did
+  not shut down at them in 90 s, and did 6 s after the request (measured). The
+  login window and a second user signed in were not measured.
 - **What stays uncovered.** The boot that writes the job: a fresh install's
   first Setup Assistant, and the first boot on kexts that add it. A boot
   that rewrites a changed job still has the one launchd read at its start.
