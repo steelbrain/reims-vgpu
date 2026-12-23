@@ -860,6 +860,11 @@ fn preflight_on(
     // it was given; so are its USB devices that hold one.
     crate::disks::check_start(vm, host)?;
     crate::usb::check_start(vm)?;
+    if c.profile == Profile::VmappleArm64
+        && let Some(why) = crate::host::arm64_cpu_problem(host)
+    {
+        bail!("{why}");
+    }
     if host.os == Os::Linux && c.profile.accel(host) == "kvm" {
         let kvm = std::fs::OpenOptions::new()
             .read(true)
@@ -7610,6 +7615,26 @@ mod tests {
             os: Os::Mac,
             arch: crate::host::Arch::Aarch64,
         }
+    }
+
+    /// An arm64 VM brought to an arm64 Linux host whose CPU has no pointer authentication is
+    /// refused at its start with the reason, before /dev/kvm is asked for; on an x86-64 host, where
+    /// QEMU emulates the CPU, it isn't.
+    #[test]
+    fn a_start_refuses_an_arm64_vm_on_a_cpu_without_pointer_authentication() {
+        use crate::host::tests::{ARMV8_2, with_arm64_features};
+        let env = crate::testenv::Env::new("start-arm64-cpu");
+        let (vm, ..) = restored_vm(&env);
+        let on = |arch| {
+            let host = Host {
+                os: Os::Linux,
+                arch,
+            };
+            with_arm64_features(ARMV8_2, || preflight(&vm, host)).map_err(|e| e.to_string())
+        };
+        let e = on(crate::host::Arch::Aarch64).unwrap_err();
+        assert!(e.starts_with("arm64 macOS needs a CPU with"), "{e}");
+        assert_eq!(on(crate::host::Arch::X86_64), Ok(()));
     }
 
     /// An arm64 VM whose first boot made its Data volume and reset, which an older reims-ctl

@@ -380,6 +380,10 @@ pub fn create_with(
         progress(&format!("{} won't start here yet: {why}", spec.name));
     }
     if profile == Profile::VmappleArm64 {
+        // Before the IPSW's download and its restore, as no update of the host mends its CPU.
+        if let Some(why) = crate::host::arm64_cpu_problem(host) {
+            bail!("{why}");
+        }
         return create_vmapple(spec, progress, restorer, cancel);
     }
     if spec.ipsw.is_some() {
@@ -4362,6 +4366,29 @@ esac
             arch: crate::host::Arch::Aarch64,
         };
         crate::runtime::preflight(&saved, mac).unwrap();
+    }
+
+    /// An arm64 Linux host whose CPU has no pointer authentication is refused before anything is
+    /// downloaded or restored, and no VM is left; one that has it makes the VM.
+    #[test]
+    fn an_arm64_create_refuses_a_cpu_without_pointer_authentication() {
+        use crate::host::tests::{ARMV8_2, ARMV9, with_arm64_features};
+        let env = crate::testenv::Env::new("create-arm64-cpu");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let made = |features: &str| {
+            let mut said = Vec::new();
+            let made = with_arm64_features(features, || {
+                let progress = &mut |s: &str| said.push(s.to_string());
+                create_with(arm64_spec(&env), arm64(), progress, &Fake::Succeeds, &cancel)
+            });
+            (made, said)
+        };
+        let (without, said) = made(ARMV8_2);
+        let e = format!("{:#}", without.unwrap_err());
+        assert!(e.contains("pointer authentication"), "{e}");
+        assert_eq!(said, Vec::<String>::new());
+        assert!(!env.root.join("vms/t").exists());
+        made(ARMV9).0.unwrap();
     }
 
     /// On Linux and Windows on x86-64, whose default is an x86-64 VM, an IPSW makes an arm64 one,

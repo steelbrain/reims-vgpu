@@ -2984,6 +2984,10 @@ fn doctor_on(
             crate::host::without_avx2_from().unwrap_or_else(|| format!("{cpu}, with AVX2"));
         line(avx2, "cpu", detail);
     }
+    // An arm64 Linux host's, on which KVM runs arm64 macOS itself.
+    if let Some((ok, detail)) = crate::host::arm64_cpu_line(host) {
+        line(ok, "cpu", detail);
+    }
     for &p in Profile::supported_on(host) {
         // The default profile's QEMU is "qemu", as it was before a host ran two.
         let what = if p == profile {
@@ -3712,6 +3716,36 @@ mod tests {
             "{without}"
         );
         assert_eq!(cpu_line(true), format!("ok   cpu: {ivy}, with AVX2"));
+    }
+
+    /// On an arm64 Linux host doctor fails a CPU without pointer authentication on its cpu line, as
+    /// a create refuses it, and names one that has it.
+    #[test]
+    fn doctor_fails_an_arm64_cpu_without_pointer_authentication() {
+        use crate::host::tests::{ARMV8_2, ARMV9, with_arm64_features};
+        let _env = Env::new("doctor-arm64-cpu");
+        let host = Host {
+            os: crate::host::Os::Linux,
+            arch: crate::host::Arch::Aarch64,
+        };
+        let cpu_line = |features| {
+            let mut lines = Vec::new();
+            with_arm64_features(features, || {
+                doctor_on(host, &|| Some((7, 3)), &Vec::new, &mut |l| lines.push(l)).unwrap()
+            });
+            (lines.into_iter())
+                .find(|l| l.contains(" cpu: "))
+                .unwrap_or_default()
+        };
+        let without = cpu_line(ARMV8_2);
+        assert!(
+            without.starts_with("FAIL cpu: arm64 macOS needs a CPU with pointer authentication"),
+            "{without}"
+        );
+        assert_eq!(
+            cpu_line(ARMV9),
+            "ok   cpu: pointer authentication and LSE atomics"
+        );
     }
 
     /// `create --help`'s examples head the x86-64 guest's by the host's own system where it

@@ -50,7 +50,8 @@ host that is itself a VM), macOS does its encryption in software and uses more C
 tells you at each start.
 
 arm64 macOS 14 to 27 runs on QEMU too, with Ambrosia, our own arm64 firmware, and the same virtual
-GPU. On an Apple silicon Mac it runs under HVF, macOS's hypervisor, and on arm64 Linux under KVM. An
+GPU. On an Apple silicon Mac it runs under HVF, macOS's hypervisor, and on arm64 Linux under KVM,
+where the CPU needs pointer authentication (`paca` and `pacg` in `/proc/cpuinfo`). An
 x86-64 Linux host runs arm64 VMs as well, with QEMU emulating the CPU (TCG), which is much slower;
 we've checked macOS 14, 15 and 26 that way. An x86-64 Windows PC runs them emulated the same way,
 also much slower. On Windows we have only a contributor's report so far: macOS 27.2.1 restored and
