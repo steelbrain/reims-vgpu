@@ -1114,7 +1114,8 @@ fn an_hevc_picture_lands_in_its_guest_format_as_the_software_decode_has_it() {
                         );
                     }
                 }
-                got.push(format!("{:x}", hash.finalize()));
+                let hash = hash.finalize();
+                got.push(hash.iter().map(|b| format!("{b:02x}")).collect::<String>());
             }
             let conversions = converted() - before;
             let equal = got.len() == want.len() && got.iter().zip(&want).all(|(g, w)| g == w);

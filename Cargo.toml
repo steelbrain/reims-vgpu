@@ -43,8 +43,10 @@ metal2vulkan = { git = "https://github.com/steelbrain/metal2vulkan", rev = "3c27
 # Vulkan, one path for every device, under reims-vgpu-vulkan's `rt_platform` and reims-vgpu's
 # `pool::rt_blocks`.
 metal2vulkan-runtime = { git = "https://github.com/steelbrain/metal2vulkan", rev = "3c27e3cca5083096a018e25455726407f04b16dd" }
-# The hashes of the Vulkan platform's metallib sources (reims-vgpu-vulkan/build.rs).
-sha2 = "0.10.9"
+# The device's keys of libraries and pipelines, and the hashes of the Vulkan platform's metallib
+# sources (reims-vgpu-vulkan/build.rs): metal2vulkan's version, so one is built. It hashes with the
+# CPU's SHA-256 instructions where it has them, on arm64 too.
+sha2 = "0.11.1"
 # A display window's swapchain on Linux (reims-vgpu-vulkan/src/swapchain.rs), at the runtime's
 # version: `loaded` opens the Vulkan loader at run time, as the runtime does.
 ash = { version = "0.38", default-features = false, features = ["std", "loaded"] }
