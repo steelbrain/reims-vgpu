@@ -57,7 +57,7 @@
 //! window system: for an image in `vkAcquireNextImageKHR` (KWin, 6 ms of a refresh on an RTX 5080
 //! Laptop GPU, 15 ms on an Iris Xe) or for its turn in `vkQueuePresentKHR` (sway, 15 ms on a Radeon
 //! 780M), where a window that does not is held for under 0.7 ms in both (**measured** in FIFO on a
-//! 60 Hz output, 2026-12-22, jobs m3-max-111358, m3-max-111442 and m3-max-111443). So the time
+//! 60 Hz output, 2026-12-22, jobs 111358, 111442 and 111443). So the time
 //! spent in the last present's call and in this take's says which it is ([`RtSwapchain::behind`]).
 //!
 //! What such a window lacks is time between its image's fence and the screen's latch of the frame

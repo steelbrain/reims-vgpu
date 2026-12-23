@@ -190,8 +190,8 @@ fn a_profile_whose_config_decodes_none_of_its_formats_is_left_out() {
 /// depth writes that decoder's surfaces of the stream's render targets at its size, as iHD's
 /// answers on an Iris Xe (Main 4:4:4's AYUV and XYUV, Main 12's P012 and P016 of 4:2:0 render
 /// targets at 8, 10 and 12 bits, Main 4:2:2 10's YUY2 and Y210 of 4:2:2 and 4:2:2 10-bit render
-/// targets, Main 4:4:4 12's Y412, each up to 16384x16384; potluck jobs m3-max-77223 and
-/// m3-max-78771): a 4:2:0 stream of 8 or 10 bits on Main 12's P012 there, its NV12 or P010 not
+/// targets, Main 4:4:4 12's Y412, each up to 16384x16384; potluck jobs 77223 and
+/// 78771): a 4:2:0 stream of 8 or 10 bits on Main 12's P012 there, its NV12 or P010 not
 /// listed. It is declined, naming why, everywhere else
 #[test]
 fn an_hevc_range_extensions_stream_decodes_on_its_profiles_decoder_of_its_surfaces_alone() {
@@ -308,7 +308,7 @@ fn an_hevc_range_extensions_stream_decodes_on_its_profiles_decoder_of_its_surfac
 
 /// A VP9 stream past profile 0 and profile 2 at 10 bits decodes where the driver's decoder of its
 /// profile makes the render targets and surfaces of its chroma format and depth, as the Iris Xe's
-/// iHD lists them for 4:4:4 and 12-bit 4:2:0 (potluck jobs m3-max-77550 and m3-max-77586); a
+/// iHD lists them for 4:4:4 and 12-bit 4:2:0 (potluck jobs 77550 and 77586); a
 /// 4:2:2 one, whose surfaces iHD does not list, and the rest on a driver that lists profiles 0 and
 /// 2 at 10 bits alone, as radeonsi does, are declined by the driver's own answers, naming why.
 #[test]

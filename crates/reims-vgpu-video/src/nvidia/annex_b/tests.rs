@@ -367,7 +367,7 @@ fn a_failed_picture_is_copied_and_decoded_on_from_or_refused() {
 /// set) is one picture's error, and each picture after it comes out and reads back whole, decoded
 /// on from the last reference's surface standing in for the lost frame (the codec module's
 /// `Accelerator::conceal`), as a Mac's hardware decoder answers the pictures after a damaged one
-/// with no error and an image (held85's damage run, potluck job m3-max-60715). As reims-vgpu's
+/// with no error and an image (held85's damage run, potluck job 60715). As reims-vgpu's
 /// arm makes it, the decoder copies failed pictures.
 #[test]
 #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]

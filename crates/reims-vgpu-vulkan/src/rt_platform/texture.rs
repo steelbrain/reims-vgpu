@@ -2712,7 +2712,7 @@ mod tests {
     /// platform's own ([`make_texture_buffer`]) of the descriptor's storage mode, Shared and
     /// Private, its bytes the row rounded up to rt's texture-buffer alignment, which the texture
     /// holds and lies over whole (one row, `bytesPerRow` long: on KosmicKrisp 1001 RGBA8 texels
-    /// lie over 4016 bytes, m3-max-64400; where rt answers 4, as on RADV, ANV and NVIDIA, 4004);
+    /// lie over 4016 bytes, job 64400; where rt answers 4, as on RADV, ANV and NVIDIA, 4004);
     /// none is rt's own refusal (`rt-refused-ours`). A format rt makes no texture buffer of is
     /// nil, counted, and not under that code.
     #[test]

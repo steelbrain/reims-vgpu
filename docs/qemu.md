@@ -788,7 +788,7 @@ of a texture in place over that import copies the bytes under the texture
 out and back (a restoring make, `rt-restoring-makes`). **Measured** on an Iris Xe (Mesa 26.2.6's ANV, Linux
 7.3.1-1-cachyos) with a colour-grading benchmark of about 153 s in an x86-64
 macOS 26.7.2 guest, two runs at each limit, alternated (potluck job
-`m3-max-96592`, 2026-12-09). At the kernel's default of 1,024, the guest's
+`96592`, 2026-12-09). At the kernel's default of 1,024, the guest's
 14 to 15 MiB window surfaces, each in more than 1,024 runs, were imported by
 their pointer. In each run, boot included, 206 and 196 restoring makes
 copied 4.07 and 3.44 GB, waited 3.15 and 2.86 s for the GPU work ahead of
@@ -992,7 +992,7 @@ both stay so.
 
 **Where a cold wake's time goes** (measured 2026-11-14; x86-64 macOS 26.7.2
 on reims-graphics-pci, 8 vCPUs, `Skylake-Client-noTSX-IBRS`; exclusive jobs
-on reflink clones with `restrict=on`, `m3-max-29907` and `m3-max-29908`). A
+on reflink clones with `restrict=on`, `jobs 29907` and `29908`). A
 probe in the guest sleeps 2 ms, then times a syscall, a CPUID or its wake
 of a thread blocked as long, and KVM's and the scheduler's tracepoints on
 the host time the same halts. Each figure is a p50.
@@ -1015,7 +1015,7 @@ the host time the same halts. Each figure is a p50.
   own: 3.0 to 4.1 µs on the 8745H, where Linux's takes 4.2 to 4.4 µs (1.0 µs
   back to back), and 0.6 to 0.7 µs on the 13900H, where Linux's takes 1.7 µs
   (0.25 µs). macOS on a MacBook Pro's Core i7-9750H takes 3.3 µs (1.2 µs;
-  job `m3-max-29818`).
+  job `29818`).
 
 **A longer poll.** The jobs below set `kvm.halt_poll_ns` live inside the
 job and put it back at its end. In one boot per host, at 200 µs, 1 ms, 4 ms
@@ -1024,7 +1024,7 @@ and 200 µs again: 30 s of the idle desktop, 40 s of Safari playing H.264
 kcall_split, which times the guest's commit of a Metal command buffer after
 its thread slept (medians of 500). Then Geekbench 7.1.0's Metal timed pass,
 one cold boot per value, in the order 200 µs, 4 ms, 1 ms, 200 µs. Jobs
-`m3-max-30079` on the 8745H's Radeon 780M and `m3-max-29946` on the 13900H's Iris
+`30079` on the 8745H's Radeon 780M and `job 29946` on the 13900H's Iris
 Xe, 2026-11-14. Package W is RAPL's package energy over the window or the
 pass; poll CPUs is KVM's own halt-poll time.
 
@@ -1070,7 +1070,7 @@ spread; and the host polls 0.2 CPUs more during the video, and draws 1.3 to
 
 `-overcommit cpu-pm=on` lets the guest's HLT, MWAIT and PAUSE run without
 exits, so each vCPU keeps a host CPU busy while the guest idles: in boots
-of jobs `m3-max-29907` and `m3-max-29908`, 7.98 CPUs on the 8745H, its package
+of jobs `29907` and `29908`, 7.98 CPUs on the 8745H, its package
 at 5.97 W where the idle windows without it drew 3.2 to 4.0 W, and 8.0 CPUs
 on the 13900H, at 20.1 W where they drew 16.8 to 19.5 W but for one of 23.8 W.
 On the 8745H the cold costs stay: the guest's 2 ms wake took 22 µs and its
@@ -1477,7 +1477,7 @@ it.
   most once a second (`DSOUND_RETRY_NS`). When it works again it logs
   "dsound: playback buffer recovered" (or "capture buffer recovered"). A try
   with no device takes 0.16 ms for playback and 0.1 ms for a recording
-  (**measured**, `m3-max-93512` and `m3-max-93518`).
+  (**measured**, `jobs 93512` and `93518`).
 - While it has no device, an output voice drops the guest's audio at the
   voice's rate, so the guest's stream keeps its pace; an input voice gives
   the guest no audio at all, not silence.
@@ -1489,7 +1489,7 @@ an audiodev of its own, `none`, and records silence; with no output device
 all of the VM's sound is `none`. The start says so, and `doctor` says which
 devices there are.
 
-**Measured** on a Windows host (2026-12-08, job `m3-max-93518`, a 26.7.2
+**Measured** on a Windows host (2026-12-08, job `93518`, a 26.7.2
 x86-64 guest playing a tone): with the default output moved to another and
 back, or the one it played on disabled for 10 s, Windows moved QEMU's sound
 itself and QEMU logged nothing. With every output disabled for 6 s QEMU
@@ -1894,7 +1894,7 @@ traces):
   stops. So a recording started while an output plays gets no audio, though
   AVAudioRecorder reports its 10 s recorded.
 - On macOS 11, `coreaudiod` dies at some sound's end: at the 12th round of
-  system sounds in 11.7.11 (`m3-max-25374`). Its plug-in frees the input's
+  system sounds in 11.7.11 (`job 25374`). Its plug-in frees the input's
   ring as it stops the stream, and the receive buffers the device then
   completes at RELEASE, as virtio's sound device must, are written into it. No
   answer of the device's avoids it. macOS 27.0.1's plug-in keeps the ring until
@@ -1902,7 +1902,7 @@ traces):
 
 On two devices a sound starts the output alone, a recording made during a play
 holds the source's audio in each second, and 11.7.11's daemon lived through 60
-rounds (`m3-max-25414`). QEMU captures only while the guest has receive buffers
+rounds (`job 25414`). QEMU captures only while the guest has receive buffers
 posted, so the host's default source is suspended while the guest only plays.
 The first recording raises the guest's microphone prompt.
 
@@ -1944,7 +1944,7 @@ codec opens first, in the codec's format. Read from code (vendor/qemu's
   of it.
 - A recording keeps its level and its samples too (`in.fixed-settings=off`):
   what isn't the tone at most -150 dB on PipeWire, PulseAudio's server and
-  ALSA's PipeWire plugin (**measured** with no guest, `m3-max-109358`).
+  ALSA's PipeWire plugin (**measured** with no guest, `job 109358`).
 
 **When a sample plays.** The guest posts one 85.33 ms period at a time, on a
 41.67 ms timer of its own: 83.3 ms apart, and 125 ms apart about once in 21.
@@ -1958,7 +1958,7 @@ and what it has in hand is the wait of every sample:
   cursor, and audio written there clicks. So a voice writes only past the write
   cursor, and starts 60 ms past it (`DSOUND_RESERVE_US`): the guest's posts and
   the cursors' 10 ms steps took up to 58.0 ms at the worst start a stream could
-  have had (`m3-max-73700`). Where the audio runs out first, the voice plays
+  have had (`job 73700`). Where the audio runs out first, the voice plays
   silence and is placed again (the trace event `dsound_place_out`, `gap=1`),
   farther past the write cursor where it has learnt to keep more than 60 ms.
 
@@ -1980,24 +1980,24 @@ million (1.7 cents of pitch), with no step in the audio:
   user's host, which woke QEMU 52 to 117 ms late beside other work and broke
   the sound 210 times in 159 minutes. The other voices keep up to 45 ms.
   DirectSound's own frequency is not used, as each change of it clicked
-  (`m3-max-78976`).
+  (`job 78976`).
 - A recording is not corrected.
 
 **Measured** with 26.7.2 x86-64 guests playing steady tones, at rest and with
 the guest's CPU and GPU busy:
 
-| | PipeWire, Radeon RX 550 host (`m3-max-109154`) | DirectSound, Windows host (`m3-max-79145`) |
+| | PipeWire, Radeon RX 550 host (`job 109154`) | DirectSound, Windows host (`job 79145`) |
 |---|---|---|
 | breaks at rest | 0 in 90 s | 0 in 200 s |
 | breaks, the guest busy | 0 in 180 s | 0 in 200 s |
 | what isn't the tone, at full scale | -124.6 dB or less from 3 to 18 kHz | not measured since the voice takes float |
 | a post's first frame waits in QEMU at rest, median / p99 | 33.0 / 54.6 ms | 71.7 / 96.4 ms, DirectSound's 30 ms among them |
 | the same, busy | 32.8 / 54.0 ms | 72.7 / 97.0 ms |
-| the host's clock forced fast | 100 ppm: 0 breaks in 7.6 minutes (`m3-max-109612`) | 227 ppm: 0 breaks in 834 s |
+| the host's clock forced fast | 100 ppm: 0 breaks in 7.6 minutes (`job 109612`) | 227 ppm: 0 breaks in 834 s |
 | the host's clock forced slow | 100 ppm: 0 breaks in 7.6 minutes, the wait 33.9 ms at the end | not measured |
 
 On PulseAudio's server with the clocks forced apart no sound broke either
-(`m3-max-109676`), and it corrects sooner and further than it needs, by up to
+(`job 109676`), and it corrects sooner and further than it needs, by up to
 0.9 cents, as that server asks for sound in steps of 10.7 ms. ALSA was not
 measured with the clocks apart. macOS refused to set the device to 44.1 kHz.
 
@@ -2610,7 +2610,7 @@ that what it shows is the change's:
   host's btrfs `/home` (CachyOS's `compress=zstd:1`) that read is of cold,
   compressed and checksummed data. Measured on the Lexar NM620's host, two
   cold boots of macOS 26.7.2 on each layout of the same disk (2026-11-11,
-  jobs m3-max-19441 and m3-max-19474): the overlay's guest writes took up to
+  jobs 19441 and 19474): the overlay's guest writes took up to
   1.90 and 1.96 s, and the guest's commands waited with none completing for
   100 ms or more 19 and 18 times (8.5 and 4.8 s in all); on the reflink
   clone no write took over 28 ms, and such waits came 6 and 3 times (1.6

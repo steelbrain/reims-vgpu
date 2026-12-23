@@ -147,8 +147,8 @@ Both report the same for the codecs the crate drives:
 - AV1, for an arm64 guest's VideoToolbox alone ([devices.md](devices.md), "AV1 on arm64
   guests"): the RX 7900 XTX decodes `AV1Profile0` up to 8192x4352 at 8 and 10 bits, its
   surfaces from 16x16 (HEVC Main's from 64x64), and lists `AV1Profile2` (Professional) as
-  well, which is not offered (m3-max-77318 and m3-max-77432, 2026-11-27). The smallest
-  surface is the smallest frame offered (`graphics/vaapi.rs`). The Iris Xe's iHD decodes `AV1Profile0` up to 16384x16384 (m3-max-77363).
+  well, which is not offered (jobs 77318 and 77432, 2026-11-27). The smallest
+  surface is the smallest frame offered (`graphics/vaapi.rs`). The Iris Xe's iHD decodes `AV1Profile0` up to 16384x16384 (job 77363).
 - Encode attributes, the same for both encoders: rate control 0x416 (CBR,
   VBR, CQP, QVBR), 128 slices at most. H.264 takes packed headers 0x1f and
   references 0x10002 (two in list 0, one in list 1). HEVC takes references
@@ -375,7 +375,7 @@ while the runs go on. That wait costs the Iris Xe 0.2 to 0.7 ms a decode,
 from its take to its signal, over issuing the runs with no wait on the
 decode: 5.70 and 5.06 ms against 4.99 and 4.85 ms in two 1080p60 plays
 each, the guest's frame counts and presents equal (**measured**
-2026-12-02, iHD 26.3.5, potluck job m3-max-78524).
+2026-12-02, iHD 26.3.5, potluck job 78524).
 
 **What radeonsi takes**, measured with a probe on libva (not in this
 repository) on both AMD GPUs (Mesa 26.2.4, 2026-10-24), each import
@@ -669,12 +669,12 @@ boots the same day, Safari playing 1366x768 and 854x480 clips, every
 picture landed by the hardware in its cache's exported surface, on the
 RX 550 in the copy form and on the 780M in place, so the copier ran in
 neither. **Measured** on the Iris Xe of an i9-13900H (iHD 26.3.5,
-2026-12-03, m3-max-85799): 297 pictures of the suite's 93 streams, 8 and
+2026-12-03, job 85799): 297 pictures of the suite's 93 streams, 8 and
 10 bits at 640x360 to 3840x2160, equal into a device cache and into a lent
 surface alike, none declined, 12 pictures at 1366x766 among them, which
 the scratch takes since its rows' padding is read by no one
 (`GuestTarget::with_padding_unobserved`); before, the copier declined
-them for their rows of 1366 bytes (m3-max-85609). A 1366x766 NV12
+them for their rows of 1366 bytes (job 85609). A 1366x766 NV12
 picture's copy took 1.92 ms on average there, a 1080p one's 2.84 ms.
 
 ## Waiting for the GPU
@@ -776,7 +776,7 @@ lives ([bugs.md](bugs.md), U33). So while a display's device lives
 for a video decode queue with one queue, a reference added for each
 asker, and makes every other queue as before; the vendor does not decide.
 **Measured** on the UHD Graphics 630 (2026-11-20, potluck job
-m3-max-62121): with it two decoders at once decoded a lone decoder's
+62121): with it two decoders at once decoded a lone decoder's
 pictures, 3 runs of 3, and the churn test's ten short decoders the long
 one's, 3 runs of 3, where with a queue each one of the two, and every
 short decoder, decoded wrong pictures. 4K H.264 sessions decoding at
@@ -814,14 +814,14 @@ call, in `D3D12Core.dll` called from `igd12dxva64.dll`.
 **Measured** there again (2026-11-20) with the context's destroy alone
 held: the two-thread test passed twice with the pool's surfaces destroyed
 at once, and twice with the surfaces and the config (potluck job
-m3-max-61642), but rounds of 1, 2 and 4 decoders on one display, each
+61642), but rounds of 1, 2 and 4 decoders on one display, each
 decoding the whole stream at once with each picture waited for and not
-read back, failed in every run of 6 (jobs m3-max-61922, 61930 and
+read back, failed in every run of 6 (jobs 61922, 61930 and
 61939): in the round of 2 or of 4, where the decoders of a round end
 apart and each but the last is let go while the others decode, a
 decoder's `vaEndPicture` failed ("operation failed"). With the surfaces'
-destroy held too, 2 runs of 2 passed (m3-max-61948), as 4 runs of 4 did
-with every destroy held (m3-max-61878 and 61926). The full-pace test of
+destroy held too, 2 runs of 2 passed (job 61948), as 4 runs of 4 did
+with every destroy held (jobs 61878 and 61926). The full-pace test of
 `src/vaapi/va/teardown.rs` runs that shape. A destroy held keeps its
 memory until it is made, which the next paragraph bounds; the log says
 once a process that one was held.
@@ -844,7 +844,7 @@ one that copies a target into a lost frame's stand-in), which as a live
 context would keep what is held from ever being made; a pool that has
 stalled ("Waiting for the GPU") is neither kept nor taken back.
 **Measured** on the same GPU (2026-11-20, job
-m3-max-61642, the churn test in `src/vaapi/va/teardown.rs`: 10 short 4K
+61642, the churn test in `src/vaapi/va/teardown.rs`: 10 short 4K
 H.264 decoders of 8 access units each, one after another beside a long
 one): with each short decoder's context held and its surfaces and config
 destroyed at once, DXGI's local count of the process grew by 34,905,201
@@ -1123,7 +1123,7 @@ as any, predicting from what the DPB holds, a frame the failed sample lost
 stood in for by the copy above: a Mac's hardware decoder answers the
 pictures after a damaged one with no error and an image, concealed, until
 the next IDR picture (**measured** with VideoToolbox on a MacBook Pro of
-2019, macOS 26.7.1, UHD 630, 2026-11-20, potluck job m3-max-60715).
+2019, macOS 26.7.1, UHD 630, 2026-11-20, potluck job 60715).
 
 A slice cut short does not start that state: the parser stops at its
 header, and radeonsi decodes what there is and reports nothing. After such
@@ -1253,13 +1253,13 @@ said:
   and ffmpeg's VUYX. What iHD 26.3.5 on the Iris Xe lists (`vaapi-probe`,
   2026-11-27): `HEVCMain12` with P012 and P016 surfaces, of YUV420,
   YUV420_10 and YUV420_12 render targets, and a picture's decode into NV12
-  fails (`vaEndPicture`'s invalid parameter, potluck job m3-max-78771). So
+  fails (`vaEndPicture`'s invalid parameter, potluck job 78771). So
   its 4:2:0 streams at 8 and 10 bits decode into P012, the stream's samples
   at the top of each 16 bits (**measured**: the conformance suite's Main
   Intra streams at 640x360 and at 1366x766 in 16x16 CTBs and its Main 10
   Intra stream at 1280x720, frame for frame as ffmpeg's NV12 and P010, or as
   x265's reconstruction for the 1366x766 one, which ffmpeg's decode differs
-  from, potluck job m3-max-79060). A frame answers the stream's
+  from, potluck job 79060). A frame answers the stream's
   `bit_depth`; `copy_into` narrows an 8-bit one into NV12 planes, each
   sample's top byte (`Frame::copy_converts`), and copies a 10-bit one into
   P010 planes as it lies;
@@ -1278,7 +1278,7 @@ said:
   pixels is not (1366 wide: 5464 bytes) is written out to the next 64
   bytes, inside the scratch's pitch, whose padding no one reads
   (`PackedTarget::with_padding_unobserved`); a guest's buffer is declined
-  such rows. **Measured** on the Iris Xe (2026-12-03, m3-max-85799): 70
+  such rows. **Measured** on the Iris Xe (2026-12-03, job 85799): 70
   4:4:4 pictures of the suite's streams, the 1366-wide stream's among
   them, written by the GPU as the CPU splits them, none declined.
   What it saves (**measured**, the Iris Xe of an i9-13900H, iHD 26.3.5,
@@ -1431,7 +1431,7 @@ them. The map's prediction probabilities go as 255 where its update is not tempo
   4:2:2 render targets. It decodes no 4:2:2 VP9: forced into YUY2, Y210, Y212, Y216, XYUV, AYUV,
   Y410, Y412 or Y416 surfaces, a 4:2:2 frame's `vaEndPicture` fails. It decodes 12-bit 4:2:0
   into P012 and P016 alike, and 4:4:4 at 12 bits into Y412 and Y416 alike (**measured**, potluck
-  job m3-max-77586, 2026-11-27; the table is `src/vaapi/va/vp9.rs`'s module doc).
+  job 77586, 2026-11-27; the table is `src/vaapi/va/vp9.rs`'s module doc).
 - One context and pool take a stream's frames of one format at every size up to the one its
   session gives the stream (`Vp9Decoder::make_room_for`), or the largest so far where that is
   larger, so that a stream of spatial layers, whose first frame is its smallest, decodes on one;
@@ -1440,7 +1440,7 @@ them. The map's prediction probabilities go as 255 where its update is not tempo
   the frames its slots hold, of the context before. With a context for each size, radeonsi
   decoded the first frame after a change of size and the frames after it wrongly, with no
   error, as ffmpeg's own VA-API decode does, frame for frame (**measured**, the resizing stream
-  below on a Radeon 780M, Mesa 26.2.6, potluck jobs m3-max-79740 and m3-max-79744,
+  below on a Radeon 780M, Mesa 26.2.6, potluck jobs 79740 and 79744,
   2026-12-02).
 - Refused with `Error::Vp9Bitstream(vp9::Error::Unsupported(..))`, before anything reaches the
   driver: 4:4:0, VP9's RGB colour space (a frame's `color_space` 7, or `vpcC`'s matrix
@@ -1455,15 +1455,15 @@ them. The map's prediction probabilities go as 255 where its update is not tempo
 
 The tree's two libvpx streams (`src/codec/vp9/tests`: 640x360, profile 0 and profile 2, three
 superframes each with a hidden altref frame) decode frame by frame equal to vpxdec's MD5s
-(the ignored `vaapi::va::vp9` tests): on the RX 7900 XTX's radeonsi (potluck job m3-max-77352)
-and the Iris Xe's iHD (potluck job m3-max-77387), 2026-11-27. Its seven streams of the other
+(the ignored `vaapi::va::vp9` tests): on the RX 7900 XTX's radeonsi (potluck job 77352)
+and the Iris Xe's iHD (potluck job 77387), 2026-11-27. Its seven streams of the other
 formats (352x288, 20 frames, two superframes each: profile 2 at 12 bits, profile 1 at 4:2:2 and
 4:4:4, profile 3 at 4:2:2 and 4:4:4 at 10 and 12 bits) decode the same way where the driver
 lists their decoder and surfaces: on the Iris Xe the 12-bit 4:2:0 one and the three 4:4:4 ones,
-and on the RX 7900 XTX none (potluck jobs m3-max-77605 and m3-max-77604, 2026-11-27). Its
+and on the RX 7900 XTX none (potluck jobs 77605 and 77604, 2026-11-27). Its
 stream whose inter frames change size (352x288, 30 frames of one pass, made 176x144, 264x216,
 352x288 and 320x240 between inter frames) decodes the same way, every frame at its own size, on
-radeonsi (a Radeon 780M, potluck job m3-max-79777) and iHD (the Iris Xe, m3-max-79848), 2026-12-02.
+radeonsi (a Radeon 780M, potluck job 79777) and iHD (the Iris Xe, job 79848), 2026-12-02.
 
 ## The encoders
 
@@ -1512,7 +1512,7 @@ prints them.
 | HEVC features | | 0x10541050: AMP, SAO, strong intra smoothing, constrained intra, transform skip, cu_qp_delta, deblocking disable supported; none required |
 | HEVC block sizes | | 0xcf: CTB 64, min CB 8, TB 4 to 32, transform depth 0 |
 
-On the Iris Xe (iHD 26.3.5, potluck job m3-max-78571), HEVC Main 4:2:2 10
+On the Iris Xe (iHD 26.3.5, potluck job 78571), HEVC Main 4:2:2 10
 (`VAProfileHEVCMain422_10`) encodes on `EncSlice` alone, YUV422_10 among its
 RT formats, and its surfaces are YUY2 and Y210, packed, of one plane each.
 
@@ -1539,7 +1539,7 @@ with the conformance window ours carried (**read**). So a 1080-row SPS with
 no window came out as 1088 rows with none, and 1368 columns with a window of
 2 as 1408 with the same 2: 1920x1088 and 1406x768 shown, where VCN (a Radeon
 780M) adds the window and iHD (an Iris Xe) writes ours as it is (**measured**,
-2026-12-03, m3-max-85404, m3-max-85407, m3-max-85406 and m3-max-85439 to
+2026-12-03, jobs 85404, 85407, 85406 and 85439 to
 85441). ffmpeg n9.0.2's `hevc_vaapi` showed 1920x1080 and 1366x768 on all
 three: it codes at the alignment the driver states (above, "Small and odd
 sizes"), as ours now does, and the window the driver keeps covers the
@@ -1602,7 +1602,7 @@ picture: the first sample carries the record it belongs with, and
   alone and, sent the level with the picture's other buffers, answers
   success for a level it refused and codes at it (bugs.md, U37): so there
   2 codes at 1, 3 and 5 at 4, and 6 at 7. radeonsi takes every level of
-  its range (a Radeon 780M took level 2, m3-max-79256). reims-vgpu counts a
+  its range (a Radeon 780M took level 2, job 79256). reims-vgpu counts a
   session whose level the driver refused as
   `video-encode-quality-level-adjusted`, and logs it once a session; the
   guest's stream is coded as it asked in every other way.
@@ -1616,7 +1616,7 @@ picture: the first sample carries the record it belongs with, and
   requirement to surface_width and surface_height"), the wider of the two
   in each dimension. radeonsi states 64x16 for HEVC and 16x16 for H.264 on
   an RX 550 and a Radeon 780M, and iHD none on an Iris Xe (**measured**,
-  2026-12-03, m3-max-85418, m3-max-85437 and m3-max-85417), so 1920x1080
+  2026-12-03, jobs 85418, 85437 and 85417), so 1920x1080
   HEVC is coded at 1920x1088 there with a window of 8 rows, and 1366x766 at
   1408x768. The surfaces the encoder makes, and the inputs it imports, are
   of the coded size, and an upload or the GPU's fill repeats the last

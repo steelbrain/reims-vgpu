@@ -35,8 +35,8 @@
 //! (`displayPOCSyntax`), but NVENC takes no POC type (`NV_ENC_CONFIG_H264`
 //! has no field for one; **read**) and writes type 2, whose order counts
 //! follow `frame_num` (**measured** 2026-12-16 on Linux, NVIDIA 620.85.02:
-//! an RTX 2080 on Baseline, Main and High, potluck m3-max-103938, and an
-//! RTX 3090 on Baseline, m3-max-104026). A disposable picture does not
+//! an RTX 2080 on Baseline, Main and High, potluck job 103938, and an
+//! RTX 3090 on Baseline, job 104026). A disposable picture does not
 //! advance `frame_num`, so two in a row would share an order count, which
 //! H.264 forbids at POC type 2 (Rec. ITU-T H.264 (V16) (06/2026),
 //! 7.4.2.1.1; **cited**). The guest never sends two in a row: its driver
@@ -44,7 +44,7 @@
 //! `nal_ref_idc` 0, one frame at a time
 //! (`guest/bundle/src/RgfxVideoDriver.cpp`; **read**), and Apple's encoder
 //! writes no two such access units in a row (**measured** on an M3 Max,
-//! macOS 27.0.1, potluck m3-max-104044: Baseline, Main and High with a base
+//! macOS 27.0.1, potluck job 104044: Baseline, Main and High with a base
 //! layer at half the frame rate; it codes no frame with one at a quarter or
 //! a third).
 //!
@@ -310,7 +310,7 @@ struct Unkept {
 /// given `NV_ENC_PIC_TYPE_NONREF_P`, an RTX 2080 (NVIDIA 620.85.02) wrote an
 /// H.264 one as an IDR picture's slices (`nal_unit_type` 5) with
 /// `nal_ref_idc` 0 and answered IDR in the lock (**measured** 2026-12-16,
-/// potluck m3-max-103981 and m3-max-103989).
+/// potluck jobs 103981 and 103989).
 fn plan_of(planned: crate::codec::encode::gop::Planned<()>, hevc: bool) -> PicturePlan {
     let reference = planned.reference.is_some();
     PicturePlan {

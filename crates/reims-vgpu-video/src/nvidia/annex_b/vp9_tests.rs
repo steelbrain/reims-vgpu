@@ -160,7 +160,7 @@ fn libvpx_streams_on_a_kept_larger_decoder_decode_to_libvpx_frames() {
 /// at 10 bits, and each frame, every one held until no surface is free, more of
 /// them than 2, is libvpx's. The streams' second samples, superframes of two
 /// frames, are the ones that kept decoder, reconfigured to the streams' 11
-/// surfaces, did not decode (m3-max-83719).
+/// surfaces, did not decode (job 83719).
 #[test]
 #[ignore = "needs an NVIDIA GPU that decodes VP9 profiles 0 and 2: run on the NVIDIA host"]
 fn libvpx_streams_take_no_kept_decoder_short_of_surfaces() {

@@ -696,7 +696,7 @@ impl<P: Platform> Tables<P> {
 /// on its queue's thread and closed after its walk on its lane's, holds up neither the lanes'
 /// lookups of the table nor ring 0's makes: as the write lock, the view's taking was 1.2 µs of a
 /// Super Resolution buffer's begin on the Iris Xe host, up to 9.8 µs in one of a hundred
-/// (**measured** 2026-11-14, laps of the begin, gpre m3-max-31335).
+/// (**measured** 2026-11-14, laps of the begin, gpre job 31335).
 #[derive(Default)]
 struct Views {
     /// How many views are open at each clock.

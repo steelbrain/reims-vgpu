@@ -183,7 +183,7 @@
 //! one its own map entry (`mach_vm_region_recurse` walked one an entry), and none was refused, so
 //! no limit was reached. That is 740 views of such a surface at once, where the cache keeps 32 of
 //! them at most ([`CACHED_BYTES`]). `vmmap`'s summary merges a view's entries into one
-//! region: the arm64 guests' boots in job m3-max-12451 (14.6.1 to 27.0.1, 26.6.2 making 403
+//! region: the arm64 guests' boots in job 12451 (14.6.1 to 27.0.1, 26.6.2 making 403
 //! views) showed 4,500 to 15,000 untagged regions in QEMU.
 //!
 //! **Pages blocks** (`RGFX_FEATURE_PAGES_BUFFERS`). A `SURFACE_PAGES` marked
@@ -202,7 +202,7 @@
 //! runs, and a view made again costs its mapping and its import's make and free. **Measured**
 //! 2026-12-04 on an RTX 3090 (NVIDIA 620.70.06), an x86-64 macOS 26.7.2 guest
 //! scrolling Safari, with a Vulkan layer timing the driver's host-pointer imports (job
-//! m3-max-87721, a boot of each form): the imports of 4 MiB or more took 3.2 ms to make and 2.9 ms
+//! 87721, a boot of each form): the imports of 4 MiB or more took 3.2 ms to make and 2.9 ms
 //! to free (medians), 20 such imports a boot with the views kept with their imports, and 42 with
 //! their mappings alone kept, whose frees' median was 1.9 ms; every host-pointer import's free took
 //! 0.65 to 0.77 ms (medians), at most 22.7 ms. A larger view goes at the release, as the cache
@@ -214,7 +214,7 @@
 //! RAM pinned for the GPU, and on a device that lists every live import in every submission (RADV)
 //! each costs every submission while it lives. Where the platform knows a view's import as a block,
 //! the cache keeps it forgotten for now ("Addresses the host gives" below). **Measured** 2026-12-04
-//! on an Iris Xe (job m3-max-87539, a guest scrolling Safari, four boots of each form and one more
+//! on an Iris Xe (job 87539, a guest scrolling Safari, four boots of each form and one more
 //! each with the views' debug lines on): with no pages block's view kept, the 41 views of 4 MiB or
 //! more a boot made took 293 ms in all, 280 ms of it mapping their runs (one view of 7,261 one-page
 //! runs mapped in 10.1 ms) and 12.8 ms importing; with the views kept with their imports, 19 such
@@ -274,9 +274,9 @@
 //! (`read-only-pages-buffers` and `read-only-pages-kib`, [`READ_ONLY_PAGES_BUFFERS`]).
 //! **Measured** 2026-11-16 on a host with a Radeon 780M and an RX 7900 XTX, a macOS 26.7.2 guest's
 //! desktop walk: 101 to 137 of the live pages blocks were read-only blocks with a view
-//! (m3-max-38623, traced), and with none of their views imported each submission during the
+//! (job 38623, traced), and with none of their views imported each submission during the
 //! window drags listed 105 to 111 shared dma-buf files on the Radeon 780M, against 133 to 135
-//! (two walks each: m3-max-38741 and 38743 against 38553 and 38555), and 106 on the RX 7900 XTX,
+//! (two walks each: jobs 38741 and 38743 against 38553 and 38555), and 106 on the RX 7900 XTX,
 //! against 136 (38742 against 38554); during Launchpad's opens and closes as many as before.
 //!
 //! **Addresses the host gives** (`RGFX_FEATURE_IMPORT_ADDRESSES`). Where the guest took it, a

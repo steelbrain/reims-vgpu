@@ -155,7 +155,7 @@ pub trait Accelerator {
 /// reference, where the accelerator makes one ([`Accelerator::conceal`]).
 /// **Measured** on a MacBook Pro of 2019 (macOS 26.7.1, VideoToolbox's
 /// hardware decode, 1080p, its UHD 630; held85's damage run, potluck job
-/// m3-max-60715): after an H.264 P picture cut to half, one with its slice
+/// 60715): after an H.264 P picture cut to half, one with its slice
 /// header's bytes changed, and one whose length prefix runs past its
 /// sample, every picture until the next IDR picture came back with no
 /// error and an image, concealed. A picture that predicts from a frame the

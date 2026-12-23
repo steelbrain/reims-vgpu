@@ -2432,8 +2432,8 @@ pub fn launch_note(name: &str, launch: &Launch) -> Option<String> {
 /// 1 GbE link, x86-64 macOS 26.7.2 on KVM with 8 vCPUs and the Radeon 780M, the boot
 /// harness's walk of the desktop and Safari's pages; QEMU at nice 13 and a cold
 /// `cargo xtask dist` at nice 0 beside it, each in a scope of its own in one slice, the
-/// weights of the kernel's nices that ananicy-cpp gives them on CachyOS; jobs `m3-max-101106`
-/// and `m3-max-101175`): alone, Safari scrolled at 60.1 frames a second with a largest frame
+/// weights of the kernel's nices that ananicy-cpp gives them on CachyOS; jobs `101106`
+/// and `101175`): alone, Safari scrolled at 60.1 frames a second with a largest frame
 /// gap of 21 to 24 ms. Beside the build with no weight asked it scrolled at 7.2 and 3.4 with
 /// gaps of 15.6 to 20.8 s, and at weight 100 at 49.9 and 47.5 with gaps of 633 and 697 ms,
 /// and its autoscroll had gaps of 124 and 192 ms. Higher weights closed more of the gaps: at

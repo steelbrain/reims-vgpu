@@ -332,7 +332,7 @@ impl<P: Platform> NvidiaVideo<P> {
             })
         };
         // NVDEC decodes AV1 from its caps' smallest frame (128x128 on the RTX 3090: **measured**,
-        // 2026-11-27, m3-max-77421): a smaller stream is declined at its session's start
+        // 2026-11-27, job 77421): a smaller stream is declined at its session's start
         // (`super::av1::declines`). A picture
         // NVDEC answers Error or Error_Concealed fails to the guest as a decode error, as every
         // codec's does on VideoToolbox's route (`NvGuestDecoder`, which copies no failed

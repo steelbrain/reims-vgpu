@@ -44,7 +44,7 @@ NVIDIA parser is used: the codec module parses every stream, as for VA-API.
   compares what C sees with what Rust declares: every struct's size and
   offsets, every bit-field, constant, GUID and function signature. It last
   passed on 2026-12-13, on the hosts of an RTX 2080 and of the RTX 5080
-  Laptop GPU (potluck jobs m3-max-98848 and m3-max-98849), with
+  Laptop GPU (potluck jobs 98848 and 98849), with
   `CUVIDRECONFIGUREDECODERINFO` and `cuvidReconfigureDecoder` among its
   checks. The C bit-fields are words in Rust, with each field's shift
   and width (`nvdec::ffi::bits`), in GCC's x86-64 order, which the test
@@ -124,7 +124,7 @@ NVIDIA parser is used: the codec module parses every stream, as for VA-API.
 | HEVC | 4:2:2 8, 10, 12-bit | 144x144 to 8192x8192 | NV16; P216 above 8, each alone |
 
 The 4:2:2 row is `nvidia-probe`'s of 2026-11-27 (615.71.09, potluck job
-m3-max-77563), 262,144 macroblocks. Each has 2 decode engines. NVDEC also
+77563), 262,144 macroblocks. Each has 2 decode engines. NVDEC also
 lists H.264 at 10 bits and 4:2:2, and HEVC 4:4:4, which the device's caps
 do not offer; HEVC's range extensions are decoded for VideoToolbox's
 paravirtual decoders ([devices.md](devices.md)). A
@@ -305,7 +305,7 @@ the model.
   another size that reads the map, a layer of a video call's stream, the arm decodes a hidden
   intra-only frame of that size, whose map is empty (`src/nvidia/nvdec/vp9/blank.rs`): without
   it 6 of the 60 layers of a stream of 20 samples were libvpx's, and with it all 60, on an
-  RTX 2080 and an RTX 3090 (potluck jobs m3-max-113046 and m3-max-113064, 2026-12-23). The
+  RTX 2080 and an RTX 3090 (potluck jobs 113046 and 113064, 2026-12-23). The
   smallest layer may also be under the smallest picture NVDEC's caps name, and such a frame is
   refused in a larger decoder too: it is told as that size in macroblocks, its own size in the VP9
   parameters. The caps' entry lists each profile where NVDEC answers VP9 at 8 or 10 bits, and a
@@ -328,18 +328,18 @@ the model.
   surface of the primary reference's slot, not the slot's number. With the slot's number there,
   and `ref_frame[]` left zero on key frames, libnvcuvid faulted (SIGSEGV, and SIGBUS under gdb)
   inside `cuvidDecodePicture` at the first frame (**measured** on the RTX 3090, driver
-  620.70.06, 2026-11-27, m3-max-77319 and m3-max-77356). A frame naming a slot that holds no
+  620.70.06, 2026-11-27, jobs 77319 and 77356). A frame naming a slot that holds no
   frame is refused before NVDEC sees it (`picture_parameters`). After the fix, every
   `CUVIDPICPARAMS` of our superres stream equalled ffmpeg's byte for byte but for its two
-  pointers, call by call under gdb (m3-max-77392). NVDEC decodes into `decodePicIdx`, which
+  pointers, call by call under gdb (job 77392). NVDEC decodes into `decodePicIdx`, which
   later frames predict from, and writes the frame with film grain into `CurrPicIdx`, which the
   guest gets: its grain is the specification's, each frame of our grain stream equal to
-  libdav1d's (m3-max-77377). On the RTX 3090 (Ampere, driver 620.70.06), the caps answer AV1 at
-  4:2:0 from 128x128 up to 8192x8192, at 8 and 10 bits (m3-max-77421), and NVDEC decodes a superres stream's
+  libdav1d's (job 77377). On the RTX 3090 (Ampere, driver 620.70.06), the caps answer AV1 at
+  4:2:0 from 128x128 up to 8192x8192, at 8 and 10 bits (job 77421), and NVDEC decodes a superres stream's
   inter frames wrongly: of our `aom-superres`, the key frame matched libdav1d's and each of the
   5 inter frames differed, each with status 9 (`cuvidDecodeStatus_Error_Concealed`), and
   ffmpeg's own NVDEC decode gave the same 5 wrong frames (**measured**, 2026-11-27,
-  m3-max-77377 and m3-max-77392; [bugs.md](bugs.md), U36). VideoToolbox's decoders copy no
+  jobs 77377 and 77392; [bugs.md](bugs.md), U36). VideoToolbox's decoders copy no
   failed picture, so each such frame fails to the guest as a decode error.
 
 ### Concealment
@@ -541,12 +541,12 @@ its place at the next frame, which is an IDR picture
     `a_stream_that_starts_after_its_key_frame_decodes_from_the_key_frame`
     (`src/nvidia/annex_b/vp9_tests.rs`): the codec module's two libvpx
     streams, every frame equal to vpxdec's MD5, each frame sent in place,
-    the hidden ones too (an RTX 3090, potluck job m3-max-77353, 2026-11-27);
+    the hidden ones too (an RTX 3090, potluck job 77353, 2026-11-27);
     `a_12_bit_profile_2_stream_decodes_to_libvpx_frames`, its stream of
     profile 2 at 12 bits likewise, into P016; and
     `a_stream_whose_inter_frames_change_size_decodes_to_libvpx_frames`, its
     stream whose inter frames change its size, every frame at its own size
-    (an RTX 3090, potluck job m3-max-79818, 2026-12-02);
+    (an RTX 3090, potluck job 79818, 2026-12-02);
     `a_stream_of_spatial_layers_decodes_to_libvpx_frames`, its stream of
     three spatial layers, each sample's largest;
   - `what_each_lock_returns` and

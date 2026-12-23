@@ -171,18 +171,18 @@ fn correlation(a: &[f64], b: &[f64]) -> f64 {
 ///
 /// The mean's bound is one code value. The others are iHD's worst over `aom-grain`'s 9 frames
 /// and 3 planes, a deviation 4.86% off the specification's and a correlation of 0.8695
-/// (**measured** on the Iris Xe, intel-media-driver 26.3.5, 2026-11-27, m3-max-77438);
-/// radeonsi's and NVDEC's grain is the specification's (m3-max-77429, m3-max-77421). Grain of
+/// (**measured** on the Iris Xe, intel-media-driver 26.3.5, 2026-11-27, job 77438);
+/// radeonsi's and NVDEC's grain is the specification's (jobs 77429, 77421). Grain of
 /// other parameters lies past them on every card, each frame (`WRONG_GRAIN`, the same jobs):
 /// half as strong, 50 to 52% off in deviation; on luma alone, 100%; strong where it is weak,
 /// 23% off and a correlation of -0.87. iHD's grain is the same for the same stream each run
-/// (the same numbers in m3-max-77435 and m3-max-77438), so a driver whose grain moves past these
+/// (the same numbers in jobs 77435 and 77438), so a driver whose grain moves past these
 /// bounds fails the test, and is measured again: the bounds are never widened without a
 /// measurement.
 pub(crate) const GRAIN_MEAN: f64 = 1.0;
-/// iHD's 0.0486 (m3-max-77438).
+/// iHD's 0.0486 (job 77438).
 pub(crate) const GRAIN_STD: f64 = 0.049;
-/// iHD's 0.8695 (m3-max-77438).
+/// iHD's 0.8695 (job 77438).
 pub(crate) const GRAIN_CORRELATION: f64 = 0.869;
 
 /// The worst of a driver's grain residuals against the specification's, over the frames
@@ -272,7 +272,7 @@ pub(crate) type CardFrame = Result<ReadFrame, String>;
 /// synthesis whose residual (`grained` less `plain`, each plane) has the statistics of the
 /// specification's ([`grain_refused`]'s bounds): a driver's grain is its own, and iHD's differs
 /// from the specification's, as ffmpeg's VA-API decode on iHD gives the same frames
-/// (**measured** on the Iris Xe, 2026-11-27, m3-max-77364).
+/// (**measured** on the Iris Xe, 2026-11-27, job 77364).
 pub(crate) fn judge(
     stream: &Stream,
     grained: &[CardFrame],

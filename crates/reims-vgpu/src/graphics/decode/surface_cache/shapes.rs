@@ -2643,7 +2643,7 @@ mod tests {
     /// A storage shape's image in place is viewed in its own textures' formats and in those of
     /// the plain shape of its extent it would promote, whose views its promotion makes its own,
     /// so its move takes `PixelFormatView` for them (an `R8Uint` storage shape beside an
-    /// `R8Unorm` plain one, boot m3-max-85063); a plain shape's are its textures' alone, and so
+    /// `R8Unorm` plain one, boot 85063); a plain shape's are its textures' alone, and so
     /// are a storage shape's with no plain shape of its extent
     #[test]
     fn a_storage_shape_is_viewed_in_the_formats_of_the_plain_shape_it_would_promote() {

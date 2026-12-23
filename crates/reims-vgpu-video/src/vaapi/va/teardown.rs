@@ -25,7 +25,7 @@
 //! On Windows these tests pass by the teardowns held and the contexts kept
 //! (`super::display::Display::release_teardown` and `context_let_go`), one decode queue on the
 //! device or not. Measured on the UHD Graphics 630 under vaon12, with that one queue (potluck job
-//! m3-max-65641, 2026-11-21): the same build with every teardown made at once and no context kept
+//! 65641, 2026-11-21): the same build with every teardown made at once and no context kept
 //! failed every run of the three tests that let a decoder go beside another, each of which passed
 //! with the holds. The full-pace test failed 3 of 3 (`vaEndPicture` failed, or an access
 //! violation, 0xc0000005); the churn test 3 of 3, an access violation 3 to 4 s in, after the first
@@ -394,7 +394,7 @@ fn pictures(decoder: &mut H264Decoder, samples: &[Vec<u8>]) -> Vec<u64> {
 /// UHD Graphics 630 with its context held, its pool's surfaces and its config destroyed at once,
 /// beside a long decoder: the mean step over this test's last nine short decoders, **measured**
 /// with those teardowns so (vaon12 of Mesa 26.2.7 over Intel's Direct3D 12 video driver,
-/// 2026-11-20, potluck job m3-max-61642, 651,022,336 - 336,875,520 bytes over nine). The count is
+/// 2026-11-20, potluck job 61642, 651,022,336 - 336,875,520 bytes over nine). The count is
 /// to grow by less than one such context over those nine.
 #[cfg(windows)]
 const HELD_CONTEXT_LOCAL: u64 = 34_905_201;

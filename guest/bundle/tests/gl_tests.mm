@@ -599,7 +599,7 @@ void test_cl_library()
 // A library made from an OpenCL container's kernels keeps the container as the bytes it was
 // given (newLibraryWithData:, for its shadow), and its entry points' arguments read from the
 // kernels' bitcode in it, as from a library kept over the kernels' .metallib: where they did not,
-// the GL renderer's OpenCL kernels had no arguments (m3-max-3947).
+// the GL renderer's OpenCL kernels had no arguments (job 3947).
 void test_cl_library_arguments()
 {
 	const char *path = getenv("RGFX_AIR_ARGUMENTS");
@@ -1054,7 +1054,7 @@ void test_stage_metadata_normalized()
 		CHECK(!RgfxGLNormalizeStageText(text, compute) && text == normalized);
 	}
 	// A patch control point input's fields as the generator writes them in the kernel of a
-	// tessellated draw (measured: macOS 27.0.1 arm64, m3-max-30158): a bare attribute name after
+	// tessellated draw (measured: macOS 27.0.1 arm64, job 30158): a bare attribute name after
 	// the location, and the key air.arg_type_name where the type name goes. Each field loses the
 	// name and gets its member's type name from the control point function's result, in order, in
 	// a kernel and in a post-tessellation vertex function alike (three fields, an integer's name
@@ -1108,7 +1108,7 @@ void test_stage_metadata_normalized()
 		CHECK(RgfxGLNormalizeStageText(text, patch) && text == vertexFields);
 		// A field that carries the control points' gl_Position: the generator writes the key
 		// air.position after its location (measured: macOS 27.0.1 arm64, the post-tessellation
-		// vertex function of a quad patch's draw, m3-max-30334), which goes as the name does.
+		// vertex function of a quad patch's draw, job 30334), which goes as the name does.
 		const std::string positionField = "!7 = !{!\"air.location_index\", i32 0, i32 1, !\"air.position\", "
 		                                  "!\"air.arg_type_name\", !\"float2\", !\"air.arg_name\", !\"air.position\"}\n";
 		text = vertexHead + field(6, 3, "float4", false) + positionField + vertexTail + field(10, 1, "uint", false);
@@ -1964,7 +1964,7 @@ void test_stage_in_specialized()
 	}
 	// The kernel's reflection lists its stage input region's built-ins as Metal does (measured:
 	// built-in types 15 and 16, of uint2, on the M3 Max under macOS 27.0.1 and the AMD Radeon Pro
-	// 5300M and the Intel UHD Graphics 630 under macOS 26.7.1; m3-max-30339 to 30341).
+	// 5300M and the Intel UHD Graphics 630 under macOS 26.7.1; jobs 30339 to 30341).
 	{
 		auto builtIn = [](uint32_t position, const char *kind, const char *name) {
 			RgfxAirNode n;

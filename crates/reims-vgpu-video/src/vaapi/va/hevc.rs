@@ -192,7 +192,7 @@ fn range_extensions_format(chroma_format_idc: u8, bits: u8) -> Option<(Profile, 
 /// whose Main 12 decoder makes no NV12 or P010 surfaces: iHD's lists P012 and
 /// P016 alone, and fails a picture's decode into NV12 (`vaEndPicture`'s
 /// `VA_STATUS_ERROR_INVALID_PARAMETER` on an Iris Xe, iHD 26.3.5, potluck job
-/// m3-max-78771).
+/// 78771).
 fn range_extensions_formats(chroma_format_idc: u8, bits: u8) -> Vec<(Profile, SurfaceFormat)> {
     let Some(first) = range_extensions_format(chroma_format_idc, bits) else {
         return Vec::new();

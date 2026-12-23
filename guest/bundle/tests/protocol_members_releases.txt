@@ -17,7 +17,7 @@
 # releases' members of them are not yet dumped. The lines naming 27.0.1 are the members of the
 # protocols our classes adopt that macOS 27.0.1's Metal carries and 26.7.1's lacks, with the
 # protocols each adopts (the tool on the M3, macOS 27.0.1, and on the 2019 MacBook, 26.7.1:
-# m3-max-83120, m3-max-83119), so the register, made on macOS 27, stands on a Mac of 26.
+# jobs 83120, 83119), so the register, made on macOS 27, stands on a Mac of 26.
 
 MTLArgumentEncoderSPI setFunctionPointer:atIndex: required 11.7.11
 MTLArgumentEncoderSPI setFunctionPointers:withRange: required 11.7.11

@@ -54,7 +54,7 @@
 //! Measured on another open, `ID3D12Device::OpenSharedHandle` of a texture's NT handle on its
 //! own device, the counter's charge stays past the device's last release, and DXGI's
 //! `QueryVideoMemoryInfo` does not count it (Intel UHD 630 and WARP, 2026-11-26, potluck job
-//! m3-max-75692; reims-vgpu-video's `vaapi::va::d3d12`).
+//! 75692; reims-vgpu-video's `vaapi::va::d3d12`).
 //!
 //! **The import's answers.** rt makes each plane's image as the driver's import query answers
 //! it (`vkGetPhysicalDeviceImageFormatProperties2` with `VkPhysicalDeviceExternalImageFormatInfo`),

@@ -1803,7 +1803,7 @@ mod tests {
     }
 
     /// A plain shape in one colour format promoted into a storage shape in another of its
-    /// texel's size, as boot m3-max-85063's `R8Unorm` plain shape into an `R8Uint` storage one,
+    /// texel's size, as boot 85063's `R8Unorm` plain shape into an `R8Uint` storage one,
     /// takes the plain image's bytes, a write among them, by one copy within one pixel format:
     /// into a view of the storage image in the plain image's format, as Metal's copy between two
     /// textures is of one format (metal2vulkan-runtime refuses any other). Nothing is refused, the
@@ -4331,7 +4331,7 @@ mod tests {
         assert!(r.dec.surface_caches.surface_targets(OTHER).is_some());
     }
 
-    /// The planes of a recording on an RTX 3090 (m3-max-81235, a macOS 26.7.2 guest's screen
+    /// The planes of a recording on an RTX 3090 (job 81235, a macOS 26.7.2 guest's screen
     /// recording, 2026-12-02): a 3648x2038 NV12 picture, its luma 3648x2038 `R8` and its chroma
     /// 1824x1019 `RG8`, each row 3648 bytes, the planes' rows allocated to 2048 and 1024, the
     /// chroma's from the luma's 2048th row.
@@ -8913,7 +8913,7 @@ mod tests {
     /// shape made before the pages moves in place at the first such use's begin, and no later
     /// download copies anything out of the cache or counts a straight download (where the
     /// moves waited for a begin after the unlock's, every lend's lock moved the generation first,
-    /// and a block downloaded every frame: 458 times in m3-max-85387)
+    /// and a block downloaded every frame: 458 times in job 85387)
     #[test]
     fn a_surface_lent_each_frame_moves_in_place_at_the_first_use_that_shows_a_lend_s_unlock() {
         use reims_vgpu_graphics::ops::RGFX_SURFACE_USE_REFILL;

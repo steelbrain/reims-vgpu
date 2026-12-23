@@ -30,7 +30,7 @@
 //! guest's RAM, so a kept one never goes stale, and what the arm made of its memory (the driver's
 //! import of it) is kept with it, as is a buffer over it.
 //!
-//! Measured on 12-02 (an arm64 macOS 27 guest on an M3 Max, job m3-max-80347): a movie player's
+//! Measured on 12-02 (an arm64 macOS 27 guest on an M3 Max, job 80347): a movie player's
 //! decoder session of a 1080p H.264 or HEVC movie (libx264's and libx265's default presets) was
 //! lent 11 to 14 surfaces in rotation, each lent again after up to 11 others, and never on other
 //! pages. A decoder that kept 8 views made a new view, and the arm a new import of it, for 79 to

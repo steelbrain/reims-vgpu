@@ -11,7 +11,7 @@
 //!   guest's pages with no IOSurface, which VideoToolbox encodes, but it costs 2 ms more wall time
 //!   and 0.7 ms more CPU a frame: on the M3 Max a 4K H.264 frame so given took 23.5 ms at the
 //!   median and 994 µs of the process's CPU, against 21.4 ms and 287 µs in a pool buffer, the copy
-//!   into it left out (**measured**, macOS 27.0.1, job m3-max-85287; `docs/video/bugs.md`, D35).
+//!   into it left out (**measured**, macOS 27.0.1, job 85287; `docs/video/bugs.md`, D35).
 //!   The guest's pages would have to be an IOSurface's own: QEMU mapping a host IOSurface's memory
 //!   into the guest at its surface's pages under HVF, with the C API carrying the surface. So each
 //!   frame goes by one copy.

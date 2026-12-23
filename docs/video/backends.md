@@ -121,10 +121,10 @@ decoder (`videotoolbox::decoder`'s ignored test) into the format the guest's dec
 it, against ffmpeg's MD5s, or x265's reconstruction where ffmpeg's decode differs, as a set of
 frames, the session landing them in decode order. `--make` writes the streams and their
 references alone, in a job that holds no GPU; the decodes run in a job holding it. On the M3
-Max all 24 streams matched (potluck jobs m3-max-80026 and m3-max-80028). reims-vgpu's
+Max all 24 streams matched (potluck jobs 80026 and 80028). reims-vgpu's
 `graphics::videotoolbox` ignored test then lands a stream's pictures through the arm into a lent
 surface's pages, against VideoToolbox's own read back of each picture
-(m3-max-80012).
+(job 80012).
 
 `crates/reims-vgpu-video/tools/selfcheck.sh`: the self-checking stream, for a decode or a screen
 recording that no reference decode can be laid beside. Each picture carries its own frame number,
@@ -155,7 +155,7 @@ on a second session's samples, of the same sizes and, past the first, the same b
 `graphics::videotoolbox`'s ignored
 `frames_in_the_lent_pages_encode_as_written_and_decode_back` does the same through the arm, from
 a lent surface's pages by the GPU's copy at two pitches and by the CPU's. Each runs on a Mac,
-holding its GPU (m3-max-85262).
+holding its GPU (job 85262).
 
 x264, x265, kvazaar and ffmpeg are test oracles alone: they write the test streams and the
 reference MD5s under `build/`, and nothing they write is committed. VP9 has no such suite: the

@@ -605,7 +605,7 @@ void others()
 }
 
 // The burst of a 15.6.1 or 26.6.2 login, replayed in WindowServer's order under the release's
-// numbering (measured, jobs m3-max-36411 and m3-max-36238, the same blocks in the same order): the
+// numbering (measured, jobs 36411 and 36238, the same blocks in the same order): the
 // display's half in Display P3, the tone map's defaults for layers 1, 2 and 0, each after a block
 // 0x6b, layer 0's half, and the cursor's half at its first image, about 57 s later. The answers are
 // 27.0.1's: only the cursor's matrix is refused.
@@ -639,7 +639,7 @@ void burstsOf(int major, const char *about)
 }
 
 // The burst of a 14.6.1 login, replayed in WindowServer's order under 14.6.1's numbering
-// (measured, job m3-max-36326): the tone map's defaults for layers 1, 2 and 0, each after a 0x48-byte
+// (measured, job 36326): the tone map's defaults for layers 1, 2 and 0, each after a 0x48-byte
 // block 0x6b; layer 0's half and the display's in Display P3; then the display's own colour space,
 // standard sRGB, whose layers' XYZ2Blend comes a swap before layer 0's Src2XYZ (so layer 0's is
 // refused, as the profile switch's on 27.0.1 and 27.2.1 is); user gamma; and the identity black

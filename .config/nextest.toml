@@ -9,7 +9,7 @@
 # holds the GPU's ring with a spin of its own and times the display's calls against it, so a
 # test made beside another's spin waits for that spin too: run together (nextest's default), a
 # test of the held graphics ring failed 1 of 1 on the Radeon 780M, then passed 6 of 6 alone (jobs
-# m3-max-4299, m3-max-4303, 2026-11-07).
+# 4299, 4303, 2026-11-07).
 [[profile.default.overrides]]
 platform = 'cfg(target_os = "linux")'
 filter = 'binary_id(reims-vgpu-video) & test(/^vaapi::va::(spin|wait::(gpu|held))::/)'
@@ -21,7 +21,7 @@ threads-required = "num-test-threads"
 # ignored tests (`--run-ignored all` or `only`), and then run with nothing else in flight, in
 # whatever filter takes them. One beside other GPU tests fails theirs: on an RTX 3090 (driver
 # 620.70.06), NVDEC decodes failed beside a measurement in 4 of 8 runs, their status 8
-# (cuvidDecodeStatus_Error), and in none of 8 without it (m3-max-53602, m3-max-53622, 2026-11-19).
+# (cuvidDecodeStatus_Error), and in none of 8 without it (jobs 53602, 53622, 2026-11-19).
 # The sessions counted beside the NVIDIA tests are theirs too.
 [[profile.default.overrides]]
 filter = '''
@@ -40,7 +40,7 @@ threads-required = "num-test-threads"
 # queues' channels too, a device taking 17 of them (NVRM: "Instance block allocation ... failed").
 # Measured 2026-11-11, driver 620.70.06: 6 test processes at once passed and 8 failed 4 to 6 of
 # them; a whole leg at 16 test threads failed 20 tests, a different 20 each run, each passing
-# alone (m3-max-15516, m3-max-15566, m3-max-15797, m3-max-15798). The driver makes the devices
+# alone (jobs 15516, 15566, 15797, 15798). The driver makes the devices
 # of every process one at a time (about 0.45 s each for one of 16 queues), so the bound costs
 # the leg little.
 [test-groups]
@@ -49,14 +49,14 @@ vulkan-devices = { max-threads = 3 }
 # The NVIDIA legs end a test that runs past five minutes, so a stuck test fails the leg by name
 # instead of holding it to the job's limit. On an RTX 3090 (driver 620.70.06, 2026-12-02), seven
 # GPU tests in flight stalled together after 2,033 had passed, and the leg was killed at its
-# 10-minute limit with six processes that would not die (m3-max-80466). A test that stays inside the
+# 10-minute limit with six processes that would not die (job 80466). A test that stays inside the
 # driver may still not die: the timeout bounds the leg, not the driver.
 [profile.nvidia]
 slow-timeout = { period = "60s", terminate-after = 5 }
 
 # The tests that make an rt device: the Vulkan crate's but core's and the recorder's not named
 # on_vulkan, reims-vgpu's named on_vulkan or on_rt_, and the C API's. In a run on Linux with no
-# Vulkan driver every test that failed was one of them (2026-12-03, potluck job m3-max-85816).
+# Vulkan driver every test that failed was one of them (2026-12-03, potluck job 85816).
 # The tests that run alone (above, the same filter) stay out of the group, so that what they wait
 # for is every test in flight rather than the group's three.
 [[profile.nvidia.overrides]]

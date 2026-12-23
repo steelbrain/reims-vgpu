@@ -8,7 +8,7 @@
 //! one `super::d3d12` makes the pools' textures on. Intel's Direct3D 12 video driver for the UHD
 //! Graphics 630 (`igd12dxva64.dll` 31.0.101.2145, Windows 10.0.26300) decodes wrong pictures on
 //! a device's later video decode queue while an earlier one lives. **Measured** on 2026-11-20
-//! (potluck job m3-max-62074, twice), each run decoding a 4K H.264 stream's first 8 access units
+//! (potluck job 62074, twice), each run decoding a 4K H.264 stream's first 8 access units
 //! on a lone VA decoder and comparing them with a decoder's alone:
 //! - 8 of 8 pictures wrong when only an idle video decode queue was made on the device first;
 //! - 8 of 8 wrong with that queue plus an `ID3D12VideoDecoder` and an `ID3D12VideoDecoderHeap`;

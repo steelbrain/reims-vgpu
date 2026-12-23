@@ -1923,7 +1923,7 @@ pub mod tests {
     fn the_coded_size_follows_the_drivers_alignment_and_the_sps_shows_the_asked_size()
     -> Result<(), Unsupported> {
         // radeonsi's answers for HEVC (64x16) and H.264 (16x16) on an RX 550 and a Radeon 780M
-        // (m3-max-85418, m3-max-85437); iHD states none (m3-max-85417).
+        // (jobs 85418, 85437); iHD states none (job 85417).
         let cases = [
             (Profile::HevcMain, (1920, 1080), (64, 16), (1920, 1088)),
             (Profile::HevcMain10, (1920, 1080), (64, 16), (1920, 1088)),
@@ -1967,7 +1967,7 @@ pub mod tests {
     /// AppleGVA's frames with reordering allowed, as its encoders send them:
     /// each reference before the B picture shown ahead of it (I0 P2 B1 P4
     /// B3 P6 B5 P7, measured on the Mac's own encoders, oracle job
-    /// m3-max-86942). Each picture's order count follows its place in
+    /// 86942). Each picture's order count follows its place in
     /// display order, each B picture between the references either side of
     /// it, which nothing predicts from; the SPS says one frame may come out
     /// of display order; and each sample comes out as its frame goes in,

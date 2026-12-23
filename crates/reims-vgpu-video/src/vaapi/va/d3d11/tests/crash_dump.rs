@@ -10,7 +10,7 @@
 //! it starts, and WER makes no report for a process in that mode. **Read** on the Windows test
 //! machine (2026-12-04, while a winleg's tests ran): Git's bash, cargo, cargo-nextest and the
 //! test binary each at error mode 0x3; a test's access violation there (potluck job
-//! m3-max-87568) left no Application Error event, while WER logged other programs' crashes. A
+//! 87568) left no Application Error event, while WER logged other programs' crashes. A
 //! process's own top-level filter (`SetUnhandledExceptionFilter`) is asked first, whatever the
 //! error mode.
 //!

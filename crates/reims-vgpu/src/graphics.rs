@@ -495,7 +495,7 @@ fn deferred_budget(features: u64, own_memory: u64) -> u64 {
 /// Where the GPU shares the CPU's memory the caches are host RAM beside the guest's pages. A
 /// quarter, the deferred blocks' budget, held Safari's and a WebGL page's surfaces in place on a
 /// Radeon 780M with an 8 GiB guest (1385 MiB, 454 blocks past it), and its WebGL frames fell from
-/// 33.0 to 24.6 a second; with no bound, the caches held 1762 MiB at most (jobs m3-max-38033 and
+/// 33.0 to 24.6 a second; with no bound, the caches held 1762 MiB at most (jobs 38033 and
 /// 38034).
 ///
 /// Where the GPU has memory of its own the caches are that memory, beside everything else the
@@ -505,12 +505,12 @@ fn deferred_budget(features: u64, own_memory: u64) -> u64 {
 /// 550 (RADV) with no budget, QEMU asked the card for more than it has in a browser's 3D page (by
 /// 201-270 MiB) and in a video (by up to 1283 MiB, most of it the host's video decoder's), the
 /// caches' buffers and referenced shapes holding 2912-3634 MiB at each such moment (jobs
-/// m3-max-63976 and 64138). Two thirds of the card, about 2.7 GB, is under that, so there the
+/// 63976 and 64138). Two thirds of the card, about 2.7 GB, is under that, so there the
 /// budget trims every shape it may; in those walks it would have trimmed elsewhere only where QEMU
 /// asked within 415 MiB of the card's room, where half would have trimmed in a scroll that asked
 /// 2.2 GB of it too. With it, a walk trimmed 193 MiB, and the 3D page still asked 169-203 MiB past
 /// the card: its 462 MiB of unreferenced shapes were dirty or planes, which stay until a copy out
-/// writes them back (job m3-max-64350).
+/// writes them back (job 64350).
 fn cache_budget(own_memory: u64, unified: bool) -> u64 {
     if unified {
         own_memory / 2
@@ -2905,7 +2905,7 @@ const INLINE_WALK_MAX: usize = 2048;
 /// buffer longer than [`INLINE_WALK_MAX`] went from its begin to its walk's start on its lane in
 /// 73.7 us at the mean and 90.3 at the median, most of it the lane thread's wake, where one walked
 /// on the service thread started 3.0 us after its begin (4127 and 5655 buffers with copies of
-/// their `Managed` bytes in; potluck job m3-max-62499's trace; measured). A walk of 2 to 8 KiB
+/// their `Managed` bytes in; potluck job 62499's trace; measured). A walk of 2 to 8 KiB
 /// took 51 to 72 us at the median there: about a wake, which is what a buffer the guest
 /// publishes during the walk waits for its take, its commit coming after this one's in its turn
 /// either way.
@@ -7454,7 +7454,7 @@ fn vt_features(vt: &paravirt::Host) -> u64 {
 /// H.264 decoder or encoder fails −12906 or −12908), and fails every sample of a paravirtual
 /// decode or encode −19092 (a decode's first emitted frame fails the guest's
 /// `VTDecoderSessionEmitDecodedFrame`) (**measured** on an RTX 3090 and a Radeon 780M,
-/// 2026-12-02, potluck jobs m3-max-77800, m3-max-77801 and m3-max-77828; docs/video/devices.md,
+/// 2026-12-02, potluck jobs 77800, 77801 and 77828; docs/video/devices.md,
 /// "VideoToolbox's paravirtual path on x86-64 guests").
 fn vt_lists(
     arch: GuestArch,

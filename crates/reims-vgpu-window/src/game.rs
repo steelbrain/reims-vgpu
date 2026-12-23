@@ -13,7 +13,7 @@
 //! device's own counts) and hands each move to the guest's mouse ([`Game::moved`]), which the
 //! guest accelerates once, as its own settings say: the camera turns as far as the mouse moves.
 //! The hide is the one sign the window has: nothing the guest's kernel shows tells a game's lock
-//! from any other hide (measured on an x86-64 26.7.2 guest, potluck job m3-max-85480: `ioreg -l`
+//! from any other hide (measured on an x86-64 26.7.2 guest, potluck job 85480: `ioreg -l`
 //! and `hidutil list` stayed as they were, beyond the probing program's own user clients, while it
 //! disassociated the cursor, hid it, took GCMouse, hid it until the mouse moved, or did each with
 //! the cursor shown). A cursor hidden until the mouse moves, as macOS hides it while text is
@@ -41,11 +41,11 @@ use crate::config::PointerMotion;
 /// over the image, which the tablet takes, before the host's pointer drives the guest's mouse
 /// ([`Game::begin`]). A hide that outlives a move is a game's: macOS hides the cursor while text
 /// is typed until the mouse moves and shows it at the move, about 1 ms after the move that
-/// reached the guest (lane ptrswitch, potluck job m3-max-75911, an x86-64 26.7.2 guest on an RX
+/// reached the guest (lane ptrswitch, potluck job 75911, an x86-64 26.7.2 guest on an RX
 /// 7900 XTX), where a game keeps it hidden. A count from the hide alone takes the first move
 /// after typing for a game's: that move is lost to the tablet, and the next goes to the guest's
 /// mouse. The settle is past a hide and a show in a row too: WindowServer hides and shows the
-/// cursor a dozen times as it starts (lane gamemouse, potluck job m3-max-35167), and the cursor
+/// cursor a dozen times as it starts (lane gamemouse, potluck job 35167), and the cursor
 /// going from one display to the next is hidden on the one before it shows on the other.
 pub const SETTLE_NS: u64 = 50_000_000;
 

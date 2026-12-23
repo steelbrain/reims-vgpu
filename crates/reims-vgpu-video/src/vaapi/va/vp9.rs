@@ -26,9 +26,9 @@
 //! A stream's surfaces must be among those the driver lists for its profile's
 //! decoder (`vaQuerySurfaceAttributes`), or the decoder refuses it. What iHD
 //! 26.3.5 on the Iris Xe of an i9-13900H lists and decodes (**measured**,
-//! potluck job m3-max-77586, 2026-11-27: `vaapi-probe`, and libvpx's streams
+//! potluck job 77586, 2026-11-27: `vaapi-probe`, and libvpx's streams
 //! of each format decoded into each surface of its chroma format, each frame
-//! against vpxdec's; profiles 0 and 2 at 10 bits, m3-max-77387):
+//! against vpxdec's; profiles 0 and 2 at 10 bits, job 77387):
 //!
 //! | profile, chroma, bits | listed surfaces | equal to vpxdec | the driver fails |
 //! |---|---|---|---|
@@ -47,7 +47,7 @@
 //! make 4:2:2 render targets: a 4:2:2 stream's YUY2, Y210 or Y212 surfaces are
 //! not listed, and it is refused. radeonsi (Mesa 26.2.6) on the RX 7900 XTX
 //! lists NV12 and P010 surfaces for profiles 0 and 2, YUV420 and YUV420_10
-//! render targets, and no profile 1 or 3 decoder (potluck job m3-max-77604).
+//! render targets, and no profile 1 or 3 decoder (potluck job 77604).
 
 use super::buffer::{Buffer, render_decode};
 use super::caps::{Entrypoint, Fourcc, Profile};

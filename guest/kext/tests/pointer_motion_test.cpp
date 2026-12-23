@@ -299,7 +299,7 @@ int main()
 #endif
 	// The transport the mouse names: on arm64 IOHIDKeys.h's Virtual, a string, so a lookup of it
 	// through the mouse's parents stops before display 0's framebuffer and its dictionary of the
-	// same key (a desktop-killing exception in macOS 26.6.2's WindowServer, m3-max-35949); none on
+	// same key (a desktop-killing exception in macOS 26.6.2's WindowServer, job 35949); none on
 	// x86-64, whose framebuffer has none.
 	if (RGFX_GUEST_ARM64)
 		check(kRgfxMouseTransport != nullptr &&

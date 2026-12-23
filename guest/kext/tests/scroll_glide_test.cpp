@@ -37,7 +37,7 @@ static int64_t run(RgfxGlideAxis &axis, uint64_t *now, int32_t *most, int *event
 	return sum;
 }
 
-// Runs of notches as macOS 11.7.11 scrolled them, in lines (potluck job m3-max-108729): `count`
+// Runs of notches as macOS 11.7.11 scrolled them, in lines (potluck job 108729): `count`
 // events of `notches`, `ms` apart, at the scrolling speed `speed`, `lines` in all.
 struct Measured {
 	int32_t speed, notches;

@@ -11,7 +11,7 @@ const DAMAGED: usize = 3;
 /// set) is one picture's error, and each picture after it comes out and reads back, decoded on
 /// from a copy of the last reference standing in for the lost frame (the codec module's
 /// `Accelerator::conceal`), as a Mac's hardware decoder answers the pictures after a damaged one
-/// with no error and an image (held85's damage run, potluck job m3-max-60715).
+/// with no error and an image (held85's damage run, potluck job 60715).
 #[test]
 #[ignore = "needs a VA-API driver that decodes H.264, on its GPU: run on a VA-API host"]
 fn the_pictures_after_one_that_does_not_decode_come_out() {

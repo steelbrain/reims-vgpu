@@ -14,7 +14,7 @@
 //!   guest's source buffers in that format (`Epba`, as `esta` asks, below), and the set's reply
 //!   is that request's status. An M3 Max's session gives `x422` buffers from its pool once
 //!   `HEVC_Main42210_AutoLevel` is set (macOS 27.0.1, measured); asked at `esta` alone, an arm64
-//!   guest's gave `420v` ones after that set (boot m3-max-79012). `eset` of `Paravirtualized`, a
+//!   guest's gave `420v` ones after that set (boot 79012). `eset` of `Paravirtualized`, a
 //!   `,key` that is no string and an `emul` with nothing but `Paravirtualized` get no reply;
 //!   `emul` sets each in turn and answers the first refusal.
 //! - **`esta`** opens the backend's encoder at the source frames' size, `,vdi`. A side under 1
@@ -873,7 +873,7 @@ impl Worker {
     /// description where it is new; the status where the stream has none. Its attachments are
     /// those a Mac's hardware encoder writes, for H.264 and HEVC, reordering frames or not:
     /// `NotSync` where it is, `DependsOnOthers` always, `IsDependedOnByOthers` only as false, and
-    /// no `EarlierDisplayTimesAllowed` (**measured**, an M3 Max, 2026-12-23, m3-max-112839).
+    /// no `EarlierDisplayTimesAllowed` (**measured**, an M3 Max, 2026-12-23, job 112839).
     fn sample_buffer(&mut self, sample: &EncodedSample) -> Result<SampleBuffer, OsStatus> {
         if let Some(record) = &sample.configuration
             && self

@@ -1271,7 +1271,7 @@ fn forbidden() -> Vec<u8> {
 fn after_a_sample_that_fails_the_pictures_after_it_come_out() -> Result<(), Error> {
     // A Mac's hardware decoder answers the pictures after a damaged one
     // with no error and an image, concealed, until the next IDR picture
-    // (the decoder's doc, held85's m3-max-60715).
+    // (the decoder's doc, held85's job 60715).
     let spec = SpsSpec::default();
     let mut d = decoder(OutputOrder::Decode);
     let units = [sps(&spec), pps(false), slice(&idr(), &spec)];

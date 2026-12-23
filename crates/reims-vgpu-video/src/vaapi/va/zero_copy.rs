@@ -35,10 +35,10 @@
 //! decoder cache's idle epoch, which keeps decoders' contexts, is Windows'
 //! alone, where no import is made (below). Four kept contexts, each run once,
 //! freed none of the process's GPU memory as they went by radeonsi's fdinfo
-//! (**measured** on the Radeon 780M, Mesa 26.2.6, 2026-12-03, m3-max-83634),
+//! (**measured** on the Radeon 780M, Mesa 26.2.6, 2026-12-03, job 83634),
 //! and 7,244 KiB of i915's `drm-total-system0`, 28 KiB of it resident, by
 //! iHD's: about 1.8 MiB a context (**measured** on the Iris Xe of a Core i9
-//! 13900H, intel-media-driver 26.3.5, 2026-12-03, m3-max-83635). A driver's
+//! 13900H, intel-media-driver 26.3.5, 2026-12-03, job 83635). A driver's
 //! first run on a context costs it a few milliseconds its later
 //! runs do not, and a guest's decoder makes a new pool of buffers for each
 //! stream: measured on the Radeon 780M (radeonsi, Mesa 26.2.6, 2026-11-19, the
@@ -51,7 +51,7 @@
 //! thumbnail ran on a new context, its run's `vaEndPicture` taking 4.83 to
 //! 6.14 ms of the 5.54 to 6.83 ms from the frame's take to its signal, 12
 //! sessions 80 ms to 5.3 s apart (**measured** on the Radeon 780M, Mesa
-//! 26.2.6, 2026-12-03, m3-max-83333). On Windows, which lends no dma-buf, no
+//! 26.2.6, 2026-12-03, job 83333). On Windows, which lends no dma-buf, no
 //! import is made, and so no context.
 //! Each frame is then one run a strip, from the decode surface's rows into
 //! it, and their syncs: the staged copy back's run, into the guest's pages

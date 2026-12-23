@@ -40,8 +40,8 @@
 # build's job.
 #
 # TEST_RAM's default is 1.25 times the largest commit charge the tests' job was measured at: runs
-# peaked at 14.7 to 18.1 GiB, then one at 20.7 GiB (potluck job m3-max-56017), and a job that
-# reserved 20 was ended over memory at 20.1 GiB (m3-max-61085).
+# peaked at 14.7 to 18.1 GiB, then one at 20.7 GiB (potluck job 56017), and a job that
+# reserved 20 was ended over memory at 20.1 GiB (job 61085).
 #
 # In a job, on Windows, it runs as `windows-tests.sh --job build|test [-p PACKAGE]... [-- ARGS]`.
 set -u

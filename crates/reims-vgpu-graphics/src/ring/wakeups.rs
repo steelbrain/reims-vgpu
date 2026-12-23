@@ -40,7 +40,7 @@
 //! The controls (`#[ignore]`, run with `--run-ignored only`) race the same with one side's fence
 //! dropped, its store release and its load acquire: the guest's, as the guest driver of issue
 //! #158 published, and the host's. Wakes lost per million messages, the guest's fence dropped /
-//! the host's, one run each on 2026-11-15 (jobs m3-max-34985, -34986 and -34987):
+//! the host's, one run each on 2026-11-15 (jobs 34985, -34986 and -34987):
 //!
 //! | CPU | the doorbell | the room |
 //! |---|---|---|

@@ -5,7 +5,7 @@
 //! bytes between it and the surface's pages only where IOSurface's locking asks it to, as a Mac's
 //! GPU does: one of its own memory in that memory, and an Intel GPU, which shares the CPU's, in a
 //! copy of its own too, written into the pages at a CPU lock after a GPU write (**measured** on a
-//! MacBook Pro's UHD 630 under macOS 26.7.1, jobs m3-max-37817 and 37822). A block the kext marks
+//! MacBook Pro's UHD 630 under macOS 26.7.1, jobs 37817 and 37822). A block the kext marks
 //! cached ([`RGFX_SURFACE_PAGES_CACHED`]) gets one here, on any host. A cache is a Private buffer
 //! of the surface's bytes, which every `BUFFER_OVER_SURFACE_PAGES` buffer of the block is, so every
 //! texture over the surface, of any shape, plane or format, lies over the same bytes, as the
@@ -184,7 +184,7 @@
 //!   ([`SyncLanding`]); none where it ends in error, as the guest is told, which leaves the pages
 //!   as they were (a piece may hold another copy's bytes, "Refused copies"). So once the command
 //!   buffer has completed, a read of the pages with no lock sees the GPU's write, as on a Mac
-//!   (**measured** 2026-12-02 on the 5300M, macOS 26.7.1, m3-max-79926: after
+//!   (**measured** 2026-12-02 on the 5300M, macOS 26.7.1, job 79926: after
 //!   `synchronizeResource:` of a texture over an IOSurface, in a command buffer of its own or in
 //!   the encoder after the write, a read with no lock saw the write once the buffer completed; with
 //!   no synchronize it saw the old bytes until the surface's lock).
@@ -219,7 +219,7 @@
 //!   and 3 of them answered failed (status 8), where the same stream decoded on NVDEC with no VM
 //!   beside CUDA copies of the same size and rate into host memory failed none (**measured**
 //!   2026-11-16, an x86-64 macOS 26.7.2 guest's VideoToolbox decode-back of a 2160p H.264
-//!   stream, jobs m3-max-38963 and 39112). A release waits [`RELEASE_TURN_MOST`] at most, far
+//!   stream, jobs 38963 and 39112). A release waits [`RELEASE_TURN_MOST`] at most, far
 //!   inside the 10 s the kext waits for its answer; one that copies nothing takes no turn. The
 //!   pages take the same bytes; the answer comes later.
 //! - **After a recovery of the device** (the platform made its lost GPU again,
@@ -9605,7 +9605,7 @@ impl Unlocked {
     /// and the device has not recovered since the caches last looked
     /// ([`SurfaceCaches::after_recovery`]). The lock, which every queue's begin and every walk's
     /// end of a use takes, took 0.49 µs of a Super Resolution buffer's begin on the Iris Xe host
-    /// to find that (**measured** 2026-11-14, laps of the begin, gpre m3-max-31335).
+    /// to find that (**measured** 2026-11-14, laps of the begin, gpre job 31335).
     /// `recoveries` is the device's count now ([`GpuDevice::recoveries`]).
     fn nothing_to_do(&self, recoveries: u64) -> bool {
         !self.owed.load(Ordering::Acquire) && self.recoveries.load(Ordering::Acquire) == recoveries
@@ -10631,7 +10631,7 @@ fn by_block<'u>(
 /// A commit runs the platform's work at it, a sync of the guest's pages it
 /// imported as copies among it (2.4 ms a commit and up to 9.4 ms on the Radeon 780M host, at most
 /// 0.1 ms of it rt's own commit: **measured** 2026-11-19, a macOS guest's desktop walk, job
-/// m3-max-55211), which under the lock held every begin of a buffer that uses a cache.
+/// 55211), which under the lock held every begin of a buffer that uses a cache.
 struct Commits<P: Platform> {
     /// Owed, in the order encoded.
     owed: Mutex<OwedCommits<P>>,

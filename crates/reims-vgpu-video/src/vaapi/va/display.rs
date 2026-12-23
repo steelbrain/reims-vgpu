@@ -565,10 +565,10 @@ impl Display {
     /// its surfaces and the config, but rounds of 1, 2 and 4 decoders on one display, each
     /// decoding the whole stream at once with each picture waited for and not read back, so that
     /// a decoder of a round is let go while the others decode, failed in every run of 6
-    /// (potluck jobs m3-max-61922, 61930 and 61939): in the round of 2 or of 4, a decoder's
+    /// (potluck jobs 61922, 61930 and 61939): in the round of 2 or of 4, a decoder's
     /// `vaEndPicture` failed ("operation failed"). With the pool's surfaces' teardown held as
-    /// well, 2 runs of 2 passed (m3-max-61948), as 4 of 4 did with every teardown held
-    /// (m3-max-61878 and 61926). So every teardown is held, and a decoder's context is kept
+    /// well, 2 runs of 2 passed (job 61948), as 4 of 4 did with every teardown held
+    /// (jobs 61878 and 61926). So every teardown is held, and a decoder's context is kept
     /// with its pool and its config (`super::caps::Context::new_decoder`), so that a decoder of
     /// its shape takes them back rather than holding more. `super::held` counts the live
     /// contexts and keeps what is held. While a decoder cache is held (`Display::cache_decoders`),

@@ -55,7 +55,7 @@
 //! H.264 stream decoded on a kept 1920x1088 decoder left at that size,
 //! reconfigured only to map each picture, read back other pictures than on a
 //! decoder made for it, the first of them different from run to run
-//! (**measured** on an RTX 3090, driver 620.70.06, 2026-12-03, m3-max-83368).
+//! (**measured** on an RTX 3090, driver 620.70.06, 2026-12-03, job 83368).
 //! Its pictures are then decoded into its larger surfaces at the asked size,
 //! and into the surfaces added. So a session of a new size after a larger one
 //! of its format makes no decoder, nor a VP9 one where the kept one has
@@ -63,16 +63,16 @@
 //! `cuvidCreateDecoder`: 43.3 ms of the 43.4 ms a guest's 400x258 HEVC
 //! thumbnail took in its first session's first decode call, against 0.09-0.10
 //! ms in the sessions after it that took its decoder kept (**measured** on an
-//! RTX 3090, driver 620.70.06, 2026-12-03, m3-max-83275). A kept 1920x1088
+//! RTX 3090, driver 620.70.06, 2026-12-03, job 83275). A kept 1920x1088
 //! H.264 or HEVC decoder taken for 400x264, its reconfiguration included, took
 //! 0.08-0.09 ms, against 18-25 ms for one made in the same process
-//! (**measured**, the same GPU and driver, m3-max-83382). Raised from 2
+//! (**measured**, the same GPU and driver, job 83382). Raised from 2
 //! surfaces to as many as a stream asks, a kept 1024x1024 decoder decoded
 //! H.264, HEVC Main and Main 10 and AV1 streams, each picture held until no
 //! surface was free, to the pictures of a decoder made for them, and was
 //! taken for 400x272 with 8 surfaces in 3.9-4.1 ms, its reconfiguration
 //! included, against 11.6-12.7 ms for one made (**measured**, the same GPU and
-//! driver, m3-max-83708); a VP9 one did not decode its stream's second sample
+//! driver, job 83708); a VP9 one did not decode its stream's second sample
 //! (`adds_surfaces`). In a guest's boot, a thumbnail's first session, 25.8 s
 //! after the GPU's last work, took a kept 1024x1024 HEVC decoder of 5 surfaces
 //! and raised it to 8 in 11.7 ms, against 42.8-43.4 ms of `cuvidCreateDecoder`
@@ -80,14 +80,14 @@
 //! against under 1 ms after a make; a later session of that boot, 26.7 s after
 //! the last work, on a kept decoder with nothing reconfigured, took 30.4 ms to
 //! land its first picture (**measured**, the same GPU and driver,
-//! m3-max-83913, m3-max-83275, m3-max-83451): after such an idle, a session
+//! jobs 83913, 83275, 83451): after such an idle, a session
 //! that made no decoder paid about 30 ms at its first picture's landing, and
 //! one that made its decoder under 1 ms there. In a process working the GPU
 //! with no such idle, a 400x258 HEVC stream's first picture, from its
 //! decoder's start through its decode and read-back, took 7.1-7.4 ms on a kept
 //! 1024x1024 decoder raised from 5 surfaces, 6.9-7.2 ms on one with surfaces
 //! enough and 14.1-15.0 ms on one made (**measured**, the same GPU and driver,
-//! a probe, m3-max-83971).
+//! a probe, job 83971).
 //! A decoder whose work missed its deadline is destroyed, never kept. The
 //! kept decoders hold at most [`KEPT_BYTES`] of decode surfaces between
 //! them, the one kept longest destroyed first past it, and the rest stay for
@@ -527,7 +527,7 @@ fn takes_larger(spec: &DecoderSpec) -> bool {
 /// success, did not decode the stream's second sample, a superframe whose two
 /// frames take surfaces 1 and 2: `cuvidDecodePicture` answered
 /// `CUDA_ERROR_INVALID_VALUE`, where a decoder made for the stream decodes it
-/// (**measured** on an RTX 3090, driver 620.70.06, 2026-12-03, m3-max-83719;
+/// (**measured** on an RTX 3090, driver 620.70.06, 2026-12-03, job 83719;
 /// docs/video/bugs.md, D32).
 fn adds_surfaces(spec: &DecoderSpec) -> bool {
     takes_larger(spec) && spec.codec != NvdecCodec::Vp9

@@ -58,7 +58,7 @@ pub(crate) fn makes_rate_maps(identity: &IdentityCaps) -> bool {
 /// it (the M3 Max, macOS 27.0.1); an x86-64 guest's no, as the x86 Macs' Metal ends the process at
 /// its descriptor, "Heap Descriptor Validation / Shared storage mode disallowed", for either heap
 /// type and with or without its validation layer (measured: the AMD Radeon Pro 5300M and the
-/// Intel UHD Graphics 630, macOS 26.7.1, potluck jobs m3-max-79571 and 79572). The guest's bundle
+/// Intel UHD Graphics 630, macOS 26.7.1, potluck jobs 79571 and 79572). The guest's bundle
 /// ends an x86-64 guest's process there itself and sends nothing (`guest/bundle/src/RgfxHeap.mm`),
 /// so a `HEAP_CREATE` of a Shared heap from one is refused unmade
 /// (`GraphicsDecoder::set_refuses_shared_heaps`). The heaps the bundle lays over its own Shared
@@ -479,7 +479,7 @@ fn lane_working_set(platform: Option<u64>, unified: bool, guest_ram: Option<u64>
 /// Intel UHD 630 Mac's own answer (2147483648 bytes, docs/graphics-kext/dgpu-oracle.md, Q9).
 /// The Vulkan platform's runtime keeps a shader's offset from a buffer argument's bound address in
 /// 32 bits, so a shader's access 4 GiB or more past it lands exactly 4 GiB lower, in the same
-/// buffer, with no fault: metal2vulkan's test `scratch_accesses_past_4_gib` (job m3-max-42921,
+/// buffer, with no fault: metal2vulkan's test `scratch_accesses_past_4_gib` (job 42921,
 /// metal2vulkan development 4e02a34a38) read or wrote the word 4 GiB below in all 24 of its
 /// accesses past 4 GiB, on the CPU interpreter, lavapipe and RDNA3, and its own word in each
 /// access within 4 GiB. metal2vulkan's new runtime has one direct access form for a buffer

@@ -1164,7 +1164,7 @@ fn targets_let_go_give_back_their_memory() {
 /// after a wait for the GPU alike, of the 466,493,440 that its textures held in a shared heap with
 /// an open of each, and of the 265,150,464 that they hold in no shared heap, wrapped; and
 /// 64,036,864 bytes charged (**measured** 2026-11-26, driver 31.0.101.2145, potluck jobs
-/// m3-max-75548, m3-max-75554 and m3-max-75658); the test prints both. Run holding the GPU, on the
+/// 75548, 75554 and 75658); the test prints both. Run holding the GPU, on the
 /// default adapter.
 #[test]
 #[ignore = "needs Direct3D 11 on the default adapter: run on the Windows host"]

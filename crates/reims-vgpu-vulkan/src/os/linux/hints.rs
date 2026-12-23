@@ -90,7 +90,7 @@
 //! `sched_fork` then starts each thread it makes at the kernel's own slice, with the flag cleared,
 //! and a negative nice at 0 (no thread of ours or QEMU's runs at one).
 //!
-//! Measured (job `m3-max-101628`, a Ryzen 7 7840HS with 16 threads, CachyOS's 7.3.8 kernel, as an
+//! Measured (job `101628`, a Ryzen 7 7840HS with 16 threads, CachyOS's 7.3.8 kernel, as an
 //! unprivileged user): a fair task that asked none reads back a slice of 1.6 ms; asks of 10 us to
 //! 100 us read back 100 us and asks of 100 ms to 1 s 100 ms; a thread may ask for itself, for
 //! another thread of its process and for another process of its user, not for another user's
@@ -104,12 +104,12 @@
 //! and one that refuses the request leaves the thread as it was; either is logged once a class,
 //! and nothing else changes.
 //!
-//! Measured (job `m3-max-101926`, a Ryzen 7 8745H with 16 threads, CachyOS's 7.3.8 kernel, as an
+//! Measured (job `101926`, a Ryzen 7 8745H with 16 threads, CachyOS's 7.3.8 kernel, as an
 //! unprivileged user): the child of a thread that set a 100 us slice with
 //! `SCHED_FLAG_RESET_ON_FORK` reads back the kernel's 1.6 ms, and the child of one that set it
 //! without the flag reads back 100 us; a plain std thread started from a thread that asked for
 //! the wake slice without the flag read back 100 us, as a walk's `pool-0` did (smoke
-//! `m3-max-101899`, the same host).
+//! `job 101899`, the same host).
 
 use std::cell::Cell;
 
@@ -499,7 +499,7 @@ mod tests {
     /// `SCHED_FLAG_RESET_ON_FORK` at the kernel's own slice, and one made by a thread that asked
     /// without the flag at its creator's: the kernel's `sched_fork`, which the wake slice relies
     /// on for the threads a third party starts from a thread on the guest's wake path. Measured
-    /// on CachyOS's 7.3.8 (`m3-max-101926`); on the 7.2 floor it is read from `sched_fork`'s
+    /// on CachyOS's 7.3.8 (`job 101926`); on the 7.2 floor it is read from `sched_fork`'s
     /// reset-on-fork block, not measured
     #[test]
     fn the_kernel_starts_the_child_of_a_reset_on_fork_thread_at_its_own_slice() {

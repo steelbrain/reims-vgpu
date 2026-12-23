@@ -189,7 +189,7 @@ const TILE_ROW_ALIGNMENT: u32 = LEAST_ROW_ALIGNMENT;
 /// and a chroma plane whole rows after it (`docs/video/bugs.md`, U26), which the chroma plane, on
 /// the page after the luma's rows, is where those rows are whole pages. 512 does that for every
 /// height that is a multiple of 8; 4096, for every height.
-/// **Measured** in an arm64 macOS 26 guest (2026-12-03, m3-max-84840, a `CVPixelBufferPool` of
+/// **Measured** in an arm64 macOS 26 guest (2026-12-03, job 84840, a `CVPixelBufferPool` of
 /// these attributes, as the guest's VideoToolbox makes its output buffers from `Dpba`'s): at 512
 /// and a page, the luma plane at the buffer's second page and the chroma plane right after the
 /// luma's rows, rows of 2048, 4096 and 1536 bytes for `420v` at 1920x1080, 3840x2160 and
@@ -230,7 +230,7 @@ pub struct OutputAlignment {
 impl OutputAlignment {
     /// The rows and planes of 64 and 256 bytes, which put a picture's rows at its own bytes
     /// rounded to 64 and its luma plane 512 bytes into the buffer's first page (**measured**,
-    /// m3-max-84840, the module doc of [`output_row_alignment`]): for an arm that writes the lent
+    /// job 84840, the module doc of [`output_row_alignment`]): for an arm that writes the lent
     /// pages by a copy of its own at any pitch.
     pub const PICTURES_OWN: OutputAlignment = OutputAlignment {
         row: 64,

@@ -24,7 +24,7 @@
 //!   of its planes' rows ([`GPU_COPIED_KIB`]), and so is each import of an IOSurface it asks for,
 //!   as made or kept from an earlier picture ([`IMPORTS_MADE`], [`IMPORTS_REUSED`]), which shows
 //!   whether [`IMPORTS_KEPT`] holds the surfaces VideoToolbox's pool lends. On the M3 Max it does
-//!   (measured, macOS 27.0.1, boots m3-max-85063 and m3-max-85159): each session's pool lent one
+//!   (measured, macOS 27.0.1, boots 85063 and 85159): each session's pool lent one
 //!   IOSurface for all its pictures, each boot's 13 sessions making 13 imports and keeping them
 //!   for its other 5044 and 5042 pictures.
 //! - **Its output buffers** are asked in the pictures' own alignments, rows of 64 bytes and
@@ -33,8 +33,8 @@
 //!   pictures reach the lent pages by its own copy, at any pitch. With the drivers' rows, 2048
 //!   bytes for a 1080p 8-bit picture, rt refused 92 of the guest's textures over the lent pages
 //!   in place for their pitch (`rt-shape-in-place-refused-pitch`) and made 22 in place in a boot
-//!   (**measured** on the M3 Max, macOS 27.0.1, m3-max-85387), where with 64 the same boot's
-//!   streams made 118 in place and none was refused for its pitch (m3-max-85316).
+//!   (**measured** on the M3 Max, macOS 27.0.1, job 85387), where with 64 the same boot's
+//!   streams made 118 in place and none was refused for its pitch (job 85316).
 //! - **The CPU's copy is the fallback**, through the host's view of the guest's pages, where the
 //!   session hands no buffer or the platform takes no import: counted ([`CPU_COPIED`], logged once
 //!   a reason), so that a run that takes it shows. It follows only a GPU copy refused before

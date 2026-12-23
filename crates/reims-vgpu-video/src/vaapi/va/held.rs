@@ -35,7 +35,7 @@ const IDLE_MAX_ENTRIES: usize = 16;
 const IDLE_MAX_BYTES: u64 = 64 << 20;
 
 /// The bytes a decoder's context held on its own, apart from its surfaces and its config:
-/// **measured** on the UHD Graphics 630 (vaon12, the churn test, potluck job m3-max-61642;
+/// **measured** on the UHD Graphics 630 (vaon12, the churn test, potluck job 61642;
 /// docs/video/vaapi.md, "A decoder's context is kept for a decoder of its shape"), DXGI's local
 /// count of the process grew by 34,905,201 bytes for each 3840x2160 H.264 context kept with its
 /// surfaces and config destroyed, [`CONTEXT_PIXELS`] coded pixels: 4.2 bytes a coded pixel.

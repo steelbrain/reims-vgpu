@@ -217,7 +217,7 @@ pub(super) fn encode_caps(
 ///
 /// No slower preset earns its time at the settings AppleGVA's plug-in forces on an x86 guest's
 /// encodes: constant QP, an IDR every 60 frames, no B-frames. **Measured** on the same 3090 and
-/// driver (2026-11-27, m3-max-77665, read in m3-max-77677): NVENC alone, one frame in flight,
+/// driver (2026-11-27, job 77665, read in job 77677): NVENC alone, one frame in flight,
 /// tuning hq, QP 22 to 34, P1 to P7. The bar was a preset that gains 0.5 dB of luma over P1 at
 /// equal bits (BD-PSNR Y) at one of the two sizes and loses nothing at the other, its encoder
 /// within 3% of P1's rate at both and faster than the guest round trip above (45 to 47 fps at
@@ -237,7 +237,7 @@ pub(super) fn encode_caps(
 /// the same pattern under temporal noise gains 0.15 dB or less at every preset, since its noise
 /// is not coded at these QPs. HEVC's P4 gains +0.23 to +0.34 dB over P1 on the clean source:
 /// about a third or less of the 0.95 dB (Main) and 1.54 dB (Main 10) by which a guest's HEVC on
-/// this 3090 trails the host's own P4 encodes in docs/graphics-kext/design.md (m3-max-77477).
+/// this 3090 trails the host's own P4 encodes in docs/graphics-kext/design.md (job 77477).
 /// The rest of that gap is unread; **inferred**: the host's own runs differ from the plug-in's in
 /// rate control and GOP as well as preset.
 fn preset_of(quality: u32) -> u8 {

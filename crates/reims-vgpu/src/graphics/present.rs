@@ -85,7 +85,7 @@
 //! ahead of the draw: an Iris Xe under a 3D benchmark's scene answered its presents 47.5 ms after
 //! their show at the median, 993 of 1011 with their own draw still running, and the scene
 //! presented 10.2 frames a second against its own 26.4 (**measured** 2026-11-21, job
-//! m3-max-63530).
+//! 63530).
 //!
 //! **Where a present's time goes.** Each answer is logged at debug, on [`TIMING`]'s target:
 //! how long after the device's last refresh its `PRESENT_SURFACE` was taken, how long it waited

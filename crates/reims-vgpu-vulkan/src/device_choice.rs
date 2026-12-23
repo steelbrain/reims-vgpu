@@ -23,7 +23,7 @@
 //!   device-select layer sorts the devices after the loader and lists its own default first
 //!   unless its own variables name a device, so with `VK_LOADER_DEVICE_SELECT` alone naming
 //!   an RTX 3090, the loader's first device was the layer's default, the Radeon 780M beside it
-//!   (**measured**, 2026-11-14, m3-max-30538, Mesa 26.2.6 and the loader 1.4.363).
+//!   (**measured**, 2026-11-14, job 30538, Mesa 26.2.6 and the loader 1.4.363).
 //!   `DRI_PRIME`'s index (`DRI_PRIME=1`, with or without its `!`) selects the Nth GPU other than
 //!   the layer's default, which the library cannot tell, and the layer lists the GPU it selects
 //!   first, so there the pick is the loader's first candidate (read from Mesa's documentation of
@@ -551,7 +551,7 @@ pub(crate) mod tests {
     }
 
     /// A host's devices in the order Mesa's device-select layer lists them with no variable of
-    /// its own set (m3-max-30538): a Radeon 780M, an RTX 3090, lavapipe.
+    /// its own set (job 30538): a Radeon 780M, an RTX 3090, lavapipe.
     fn a_780m_a_3090_and_lavapipe() -> [Seen; 3] {
         [
             with_ids(integrated(11, 1), (0x1002, 0x1900), 0xc5),
@@ -727,7 +727,7 @@ pub(crate) mod tests {
     }
 
     /// The M3 Max's devices with Mesa's KosmicKrisp beside MoltenVK, in the loader's order
-    /// (m3-max-57095): KosmicKrisp, which lists no `VK_EXT_metal_objects`, then MoltenVK, both
+    /// (job 57095): KosmicKrisp, which lists no `VK_EXT_metal_objects`, then MoltenVK, both
     /// integrated.
     fn kosmickrisp_then_moltenvk() -> [Seen; 2] {
         let metal_objects = ash::ext::metal_objects::NAME;

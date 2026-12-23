@@ -286,7 +286,7 @@ mod tests {
     /// A command buffer that ends with an error keeps the GPU times its caller hands in, as a
     /// clean finish does: every error, Metal's codes and those Metal never gives a failed buffer
     /// alike. Metal answers a buffer its GPU ran and then failed with real times that span the run
-    /// (potluck jobs m3-max-97117 and m3-max-97118, docs/graphics-kext/dgpu-oracle.md, Q54); the
+    /// (potluck jobs 97117 and 97118, docs/graphics-kext/dgpu-oracle.md, Q54); the
     /// platform gives none where the GPU ran nothing, and the record then carries 0 for each.
     #[test]
     fn a_failed_buffer_keeps_the_gpu_times_its_caller_hands_in() {

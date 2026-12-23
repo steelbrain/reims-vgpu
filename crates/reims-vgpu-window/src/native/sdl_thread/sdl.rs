@@ -52,7 +52,7 @@
 //! 1.9.0, nested: through either route, with the grab, its shortcuts (Super alone, Super+Q,
 //! Super+A, Alt+Tab) stay unused and their keys reach the guest, a click that focuses the window
 //! included; without it, Super+Q closes the window. Measured 2026-12-03 on KWin 6.8.3 (potluck
-//! jobs m3-max-85442 on Wayland and m3-max-85443 through XWayland, titled and borderless): with
+//! jobs 85442 on Wayland and job 85443 through XWayland, titled and borderless): with
 //! the grab, Super+C, V, Z, Q, W, A, Tab and Space, a bare Super, Ctrl+C, Alt+Tab and Alt+F4 each
 //! reach the guest in full, and KWin asks for no permission; without it KWin takes Super+V, Q, W,
 //! A and Tab, a bare Super, Alt+Tab and Alt+F4, and the guest gets the modifier alone. On Windows
@@ -67,8 +67,8 @@
 //! sends the ups of the keys the grab took. `super::ui` hooks SDL's X11 events for it, and the
 //! window's input lifts every key and button held (`Input::keyboard_taken`). KWin's Overview
 //! under XWayland sends no such event: after the release chord, Super+W left the guest's ⌘ down
-//! without the hook (potluck job m3-max-85443) and with it, until the Overview closed 3.8 s later
-//! (m3-max-85904). On Wayland the compositor's keyboard leave, and on Windows `WM_KILLFOCUS`, are
+//! without the hook (potluck job 85443) and with it, until the Overview closed 3.8 s later
+//! (job 85904). On Wayland the compositor's keyboard leave, and on Windows `WM_KILLFOCUS`, are
 //! SDL's focus loss, which lifts them too.
 
 use std::ffi::{CStr, c_int};
@@ -1178,7 +1178,7 @@ pub(crate) fn wayland_session() -> bool {
 /// running or not (`wayland_session`): on an X server and on Windows. Not on Wayland, and not
 /// through XWayland, whose warp moves only XWayland's own pointer: the compositor's, the one the
 /// person sees, stays where it was (measured on KWin 6.8.3 with Xwayland 24.1.15, potluck job
-/// m3-max-86210: each of two drops' warps put XWayland's pointer over the guest's cursor and left
+/// 86210: each of two drops' warps put XWayland's pointer over the guest's cursor and left
 /// KWin's apart from it; after one, 50 points short, the next move of the mouse took XWayland's
 /// back to KWin's; after the other, 168 points away, XWayland's moved on from the warp's point,
 /// and the guest's cursor with it, away from the pointer the person sees).
@@ -1253,7 +1253,7 @@ pub(crate) fn grab_keyboard(shell: &mut Shell, wanted: bool) {
 /// itself and never hands it to `DefWindowProc`, so Windows' own Alt+F4 never closes the window,
 /// and with the hint at its default SDL closes it at Alt+F4 even through its hook, F4 never
 /// reaching the guest (read from SDL 3.4.22's code, `WIN_WindowProc`; measured on Windows 11 with
-/// the grab, potluck job m3-max-85459: the guest got Alt alone, and the close's question opened).
+/// the grab, potluck job 85459: the guest got Alt alone, and the close's question opened).
 #[cfg(any(target_os = "windows", test))]
 fn close_on_alt_f4(grabbed: bool) -> &'static CStr {
     if grabbed { c"0" } else { c"1" }

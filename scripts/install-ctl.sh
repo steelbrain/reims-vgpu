@@ -1128,7 +1128,7 @@ if [[ $SKIP_QEMU == 0 ]]; then
     # Windows refuses to move a folder while a file in it is open, and just
     # after the stage was written something held one: the move failed with
     # "Permission denied", and the same move succeeded minutes later (measured
-    # on Windows 11, m3-max-36159 and m3-max-36188). Tried for a minute.
+    # on Windows 11, jobs 36159 and 36188). Tried for a minute.
     for _ in $(seq 60); do mv "$STAGE$PREFIX" "$DATA/qemu/$ID" 2>/dev/null && break; sleep 1; done
     [[ -d $DATA/qemu/$ID ]] || mv "$STAGE$PREFIX" "$DATA/qemu/$ID"
   else

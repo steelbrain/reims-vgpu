@@ -71,7 +71,7 @@ Unset or unparsable values give the defaults below.
   a screen comes on, the window's later work and every other display's with
   it, and at QEMU's exit the quiesce waits its 5 s for it, then the exit goes
   on (four X11 opens on a KWin session, its one screen off,
-  m3-max-87109 to m3-max-87130). Where SDL refuses to make a window, its line
+  jobs 87109 to 87130). Where SDL refuses to make a window, its line
   says so as the opening returns ("could not open: SDL could not make it",
   with SDL's error), and where SDL's video does not start, the process says
   so once ("SDL's video did not start, so no window opens", with SDL's
@@ -606,7 +606,7 @@ Unset or unparsable values give the defaults below.
   drove the guest's mouse, and macOS's Screen Sharing hid no cursor, so the
   pointer stayed the absolute one through it too. The hide is the one sign:
   nothing in the guest's kernel tells a game's pointer lock from any other
-  hide (measured on an x86-64 26.7.2 guest, potluck job m3-max-85480). A cursor
+  hide (measured on an x86-64 26.7.2 guest, potluck job 85480). A cursor
   hidden until the mouse moves, as macOS hides it while text is typed, shows
   at that first move, so the pointer never drives the guest's mouse for it
   and no move is lost. The window holds the
@@ -914,7 +914,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   destroyed with the window and its connection, whatever the answer. The X
   window is not mapped for the question: KWin shows no X window while every
   screen is off, and a bound on its showing refused the X route on a
-  blanked screen (m3-max-87158, m3-max-87192), where SDL's window opens
+  blanked screen (jobs 87158, 87192), where SDL's window opens
   once a screen comes on.
   Vulkan's per-platform question, which names no window, is not asked: a
   laptop's NVIDIA GPU beside the Intel GPU KWin composites on, in a user's
@@ -1303,7 +1303,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   1 right of display 0: the guest's cursor stayed on display 1 through three
   small moves after the drop, and the return over display 0 and the release
   chord after a second drop each gave the pointer back, potluck job
-  m3-max-96605)
+  96605)
 - In a game, as on macOS (Pointer), while the window has the keyboard and the
   pointer is over the image: the window locks the host's pointer
   (SDL's relative mode, the compositor's pointer lock on Wayland) and hands

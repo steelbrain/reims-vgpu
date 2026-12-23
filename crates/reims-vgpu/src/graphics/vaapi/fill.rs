@@ -18,7 +18,7 @@
 //!   26.3.5 on an Iris Xe reads a Y210 input in Y tiles whose dma-buf is declared at its block's
 //!   393216 bytes, for a layout of 360448 (336x208), at 8 bytes a pixel, each pixel's luma the
 //!   luma of the input's pixel at twice its column, and coded the stream at 9.4 dB luma; declared
-//!   at 360448, the same input coded at 59.3 dB luma (job m3-max-78945). The import holds the
+//!   at 360448, the same input coded at 59.3 dB luma (job 78945). The import holds the
 //!   buffer. The session keeps its input while the encoder's shape stays and the encoder no
 //!   longer holds it, and makes another otherwise: an encoder made for a new sequence of another
 //!   shape, or a stalled picture's, which the encoder keeps while the GPU may read it.

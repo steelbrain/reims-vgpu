@@ -53,7 +53,7 @@
 //!   moved into the begin (9.1 ms more of it), and the pass's 6296 buffers went from their take to
 //!   their walk's start in 123.9 ms where they took 136.7, 12.8 ± 3.7 ms sooner (8 paired slices);
 //!   over the benchmark's 11 workloads, 22.0 ± 6.5 ms sooner, for 27.1 ms of spins, 4.1 µs at the
-//!   median (Iris Xe host, m3-max-30439 against m3-max-30453; measured). Only a thread woken for a
+//!   median (Iris Xe host, jobs 30439 against 30453; measured). Only a thread woken for a
 //!   job that is to come spins, and only until it comes, its buffer is carried out where it was
 //!   begun ([`Lane::withdraw`]), the lane closes, or the bound passes; the jobs, their order and
 //!   their turns are as they were.
@@ -101,8 +101,8 @@ use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
 /// percentile, three walked as it came at the median and four at the 90th; at eight it waited
 /// 0.03 and 0.05 ms, three walked at the median and five at the 90th (1920 x 1080, RX 7900 XTX
 /// host, the device's trace on; measured). Valley's rate is the same at both: with the trace off,
-/// on metal2vulkan 30a5a88ef6's runtime, one run each (potluck jobs m3-max-21602 at eight and
-/// m3-max-21604 at four), the device presented 15.5 and 15.6 frames a second over Valley's run,
+/// on metal2vulkan 30a5a88ef6's runtime, one run each (potluck jobs 21602 at eight and
+/// job 21604 at four), the device presented 15.5 and 15.6 frames a second over Valley's run,
 /// with 127 and 140 gaps of 100 ms or more between frames, 9% fewer at eight (measured).
 pub(crate) const LANE_THREADS: usize = 8;
 
@@ -115,11 +115,11 @@ pub(crate) const DEFAULT_LANE_MOST: usize = METAL_MAX_COMMAND_BUFFER_COUNT as us
 /// How long a lane's thread woken for a job about to come ([`Lane::expect`]) spins for it before
 /// it waits for a job as an idle thread does. 50 µs, above the whole begin's 99th percentile
 /// (30.6 µs from the buffer's take to its begin's end, with the median at 9.4; 6296 buffers of
-/// Geekbench 7's Super Resolution, Iris Xe host, m3-max-29919; measured): the thread is woken
+/// Geekbench 7's Super Resolution, Iris Xe host, job 29919; measured): the thread is woken
 /// once the buffer's turn is taken, partway into that begin, so the job comes within the bound
 /// unless the begin waits, and a job that comes after it wakes the thread as before. Of the 4715
 /// spins of a Geekbench 7.1 Metal pass, 99.3% ended with their job before it (the same host,
-/// m3-max-30453; measured).
+/// job 30453; measured).
 pub(crate) const EXPECT_SPIN: Duration = Duration::from_micros(50);
 
 thread_local! {

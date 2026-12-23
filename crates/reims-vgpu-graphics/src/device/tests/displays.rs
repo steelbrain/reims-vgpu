@@ -687,7 +687,7 @@ fn the_pointer_over_another_display_tells_the_guest_once() {
 /// A crossing the guest did not carry out, its cursor left on display 0, is over once the host's
 /// pointer is over display 0 again: the pointer over display 1 next is told anew, and a crossing
 /// still owed then is not sent (on 15.6.1 under TCG a missed crossing kept left every later one
-/// onto its display untold, lane a64ptr, potluck job m3-max-36608)
+/// onto its display untold, lane a64ptr, potluck job 36608)
 #[test]
 fn a_missed_crossing_is_over_once_the_pointer_is_back_over_the_cursor() {
     let mut rig = Rig::of_displays(2);
@@ -731,7 +731,7 @@ fn a_missed_crossing_is_over_once_the_pointer_is_back_over_the_cursor() {
 /// A cursor near the edge between two displays shows on both on an arm64 guest, each display
 /// given the part of its image on it, the one not holding the hot spot a part whose hot spot is
 /// held to the image's column at the display's edge (measured on arm64 macOS 27.0.1, potluck job
-/// m3-max-35746): that display's `MOVE_CURSOR` leaves the cursor on the display showing the hot
+/// 35746): that display's `MOVE_CURSOR` leaves the cursor on the display showing the hot
 /// spot, so the pointer over the other display is told the guest; where both show the image's
 /// edge (a hot spot exactly at it), a crossing's own display takes the cursor; and the part over
 /// the edge takes it once the display it was on hides it

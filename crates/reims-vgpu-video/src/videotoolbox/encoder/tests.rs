@@ -598,8 +598,8 @@ fn judge(profile: Profile, frames: &[Frame], outputs: &[Output]) -> (Vec<usize>,
 ///
 /// The samples' bytes and sizes are not held to, as VideoToolbox promises no two sessions the same
 /// samples. An M3 Max with nothing else encoding gives them again but for one byte of the first
-/// (m3-max-85262); beside another session the same frames come out at other sizes, in H.264 and in
-/// HEVC, with every picture as right as alone (m3-max-113075).
+/// (job 85262); beside another session the same frames come out at other sizes, in H.264 and in
+/// HEVC, with every picture as right as alone (job 113075).
 #[test]
 #[ignore = "needs VideoToolbox's hardware encoder and decoder: run on a Mac host"]
 fn a_round_trip_decodes_back_to_the_frames_encoded() {
@@ -849,7 +849,7 @@ fn the_hosts_encoders_are_measured() {
         );
         // H.264's alone: an HEVC session that may reorder, flushed after eight frames, waited
         // minutes in VTCompressionSessionCompleteFrames and failed -17691 (potluck job
-        // m3-max-85234), and the arm never lets a session reorder.
+        // 85234), and the arm never lets a session reorder.
         if profile.codec() == EncodeCodec::H264 {
             let mut reordering = Encoder::new(&config(profile, 1920, 1080), Arc::clone(&runtime))
                 .expect("a session");

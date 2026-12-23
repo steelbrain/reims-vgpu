@@ -19,7 +19,7 @@
 //! counters that never comes down, even past the device's last release; available physical
 //! memory, the commit charge and DXGI's usage (`QueryVideoMemoryInfo`) did not move with it
 //! (over 1440 MiB of charge, measured on the lab's UHD 630 and on the software adapter, WARP,
-//! potluck job m3-max-75692). It stays past the open's release, the texture's and its handle's,
+//! potluck job 75692). It stays past the open's release, the texture's and its handle's,
 //! and the display's `vaTerminate`. vaon12's import of an NT handle
 //! (`VA_SURFACE_ATTRIB_MEM_TYPE_NTHANDLE`) is such an open, charged again at each import of the
 //! same texture. A pool of six 3840x2160 NV12 textures was charged 72 MiB at each import and at

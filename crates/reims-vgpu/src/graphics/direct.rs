@@ -108,7 +108,7 @@ use super::DisplayHold;
 /// the replacing commit, on KWin 6.8.3 composited on an RTX 5080 Laptop GPU under a sweep of the
 /// commit's phase in its frame (0.096 at the 99th percentile); 0.032 on sway 1.12 headless on a
 /// Radeon 780M, and 0.054 on mutter 51.1 headless on the RTX 5080 Laptop GPU (**measured**
-/// 2026-12-14, potluck m3-max-99877, m3-max-99976 and m3-max-99980). Half a refresh leaves the
+/// 2026-12-14, potluck jobs 99877, 99976 and 99980). Half a refresh leaves the
 /// compositor more than twice the longest, and the guest writes a replaced surface again no
 /// sooner than a refresh after its replacement's show, at the answer of the present that
 /// replaced it.

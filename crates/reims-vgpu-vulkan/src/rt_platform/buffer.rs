@@ -4382,7 +4382,7 @@ mod tests {
         // How long the load runs past the release for the deallocator. The work committed before
         // the release is at most 3 command buffers of a GiB of fills, about 0.24 s each on the
         // UHD 630, the slowest GPU the tests run on (the texture test's 60 in 14.3 s,
-        // m3-max-63591): 10 s is some 14 times theirs, for a host loaded by other tests too.
+        // job 63591): 10 s is some 14 times theirs, for a host loaded by other tests too.
         const LOADED: Duration = Duration::from_secs(10);
         // How long the test then waits for the deallocator with the GPU idle, looking every
         // 10 ms: twice `LOADED`, so the test's waits stay near a minute for both loads.

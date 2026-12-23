@@ -32,7 +32,7 @@
 //! cache after a fill waits for it on the GPU.
 //!
 //! **Measured** (2026-11-21, a macOS guest's video walk of 1080p H.264 and HEVC and 4K 10-bit
-//! HEVC, m3-max-66323 on a Radeon 780M over VA-API and m3-max-66312 on an RTX 3090 over NVDEC),
+//! HEVC, job 66323 on a Radeon 780M over VA-API and job 66312 on an RTX 3090 over NVDEC),
 //! while the planes took their fill at their make, a clear on the transfer queue that the first
 //! decode op into each new surface waited for: each new 4K 10-bit surface's first op waited
 //! for it, 14 of 14 on the 780M, 1.9 ms at the median and 2.6 ms at most (26.1 ms in all), and
@@ -83,9 +83,9 @@
 //! plane in at, once, for the next command buffer that reads it; a command buffer that only
 //! reads the planes copies nothing in. **Measured** (2026-11-21, an RX 550, whose driver holds no
 //! dma-buf surface in place): with rt copying such planes in for every command buffer that
-//! sampled them, a macOS guest's walk (m3-max-63386) copied them 15,602 times, 107.15 GB, 2 a
+//! sampled them, a macOS guest's walk (63386) copied them 15,602 times, 107.15 GB, 2 a
 //! present on a scrolling desktop; declining such surfaces instead sent every picture through
-//! the cache's buffer and a fill of its shapes, 2,756 fills of 9,750 MiB a walk (m3-max-66326).
+//! the cache's buffer and a fill of its shapes, 2,756 fills of 9,750 MiB a walk (66326).
 //!
 //! On Windows the surface's planes lie over two Direct3D 11 textures that the host's video draws
 //! its pictures into (`graphics::drawn`), made at the ask and imported by the platform
@@ -202,7 +202,7 @@ const DRAWN_USAGE: u64 = 0x1 | 0x4 | 0x10;
 /// such a surface in place only at its driver's own pitch for the images. On an RTX 3090 that
 /// pitch was off 256 for 1920 by 1080 NV12: at a pitch multiple of 256, a boot's first such
 /// surface was made in the copy form for its first plane's pitch, and 60 of its 74 surfaces in
-/// all (m3-max-53703, 2026-11-19).
+/// all (job 53703, 2026-11-19).
 const PLANE_ALIGNMENT: u64 = 256;
 
 /// The coded rows a plane holds: its rows rounded up to these, luma's and chroma's.

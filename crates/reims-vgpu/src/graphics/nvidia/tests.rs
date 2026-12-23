@@ -1294,7 +1294,7 @@ fn a_4_4_4_pictures_cb_and_cr_are_interleaved_into_the_surfaces_chroma_plane() {
 /// An HEVC 4:2:2 stream's session is taken where NVDEC's caps decode HEVC 4:2:2 at its depth
 /// into NV16 (8 bits) or P216 (past), at its size, and refused otherwise, naming why. The caps are
 /// the cards' own answers (`nvidia-probe`): the RTX 5080 Laptop GPU's (615.71.09, 2026-11-27,
-/// job m3-max-77563), HEVC 4:2:2 at 8 bits into NV16 and at 10 and 12 into P216, each from
+/// job 77563), HEVC 4:2:2 at 8 bits into NV16 and at 10 and 12 into P216, each from
 /// 144x144 up to 8192x8192 and 262,144 macroblocks; and the RTX 3090's (620.70.06, 2026-11-22),
 /// which lists no HEVC 4:2:2 (`cuvidGetDecoderCaps`'s `bIsSupported` 0).
 #[test]
@@ -1464,7 +1464,7 @@ fn vp9_s_caps_are_nvdec_s_answers_and_decline_what_they_lack() {
     assert!(declines(Some(&both), &stream(0, 8, 8192, 8192)).is_some());
     assert!(declines(None, &stream(0, 8, 640, 360)).is_some());
     // Profile 2 at 12 bits, 4:2:0: where NVDEC's caps of VP9 at 12 bits say it decodes it into
-    // P016, at its size (the RTX 3090 lists it: m3-max-77186).
+    // P016, at its size (the RTX 3090 lists it: job 77186).
     let twelve = |codec: NvdecCodec,
                   chroma: ChromaFormat,
                   bits: u32|

@@ -30,7 +30,7 @@
 //! while every screen is off (docs/lessons.md): with a host's one screen off, its
 //! session locked and unlocked, XWayland's window was never mapped and the opening never returned
 //! (**measured** 2026-12-04, on an RTX 2080 and on the Radeon 780M KWin composites on, potluck
-//! m3-max-87109, m3-max-87121 and m3-max-87130), so the UI thread waited to the process's end and
+//! jobs 87109, 87121 and 87130), so the UI thread waited to the process's end and
 //! the start said nothing. The render thread, which starts before the opening is posted, waits for
 //! SDL's window up to `told::OPEN_WAIT` first; where it has not come, it logs so and tells the host
 //! (`crate::told`), with both readings, a screen off or a GPU the window system does not show, then

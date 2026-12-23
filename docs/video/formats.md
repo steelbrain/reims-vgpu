@@ -9,13 +9,13 @@ device gives each guest. The two guest routes are:
 
 What each card lists comes from the drivers' own answers:
 - The Radeon 780M, RX 7900 XTX, Iris Xe and RTX 3090: `vainfo -a`, and for the 3090
-  `cuvidGetDecoderCaps` and NVENC's queries, run on 2026-11-27 in potluck jobs m3-max-77185 to
-  m3-max-77188.
+  `cuvidGetDecoderCaps` and NVENC's queries, run on 2026-11-27 in potluck jobs 77185 to
+  77188.
 - The UHD 630 on Windows: its list in devices.md, "Which hardware".
 - The M3 Max on a Mac host: the sessions that require the hardware decoder VideoToolbox makes,
-  of the streams the arm would list (`hardware_offers`, potluck job m3-max-79934), and the
+  of the streams the arm would list (`hardware_offers`, potluck job 79934), and the
   sessions that require the hardware encoder it makes, of the profiles its encoders list
-  (`encoder_offers`, m3-max-85262).
+  (`encoder_offers`, job 85262).
 
 What the device offers comes from the code:
 - Each arm's caps: `caps_of` and `guest_encoders` in `graphics/vaapi.rs`, `vp9_caps`,
@@ -105,17 +105,17 @@ in software.
 HEVC Main 4:2:2 10 encode on the Iris Xe is offered to arm64 guests. It costs one GPU copy a
 frame, which repacks it. iHD's
 `VAProfileHEVCMain422_10` encoder takes packed surfaces alone, YUY2 and Y210 (potluck job
-m3-max-78571). The guest's encoder hands over `x422` frames, a luma plane and a plane of
+78571). The guest's encoder hands over `x422` frames, a luma plane and a plane of
 interleaved Cb and Cr, 16 bits a sample, as the paravirtual encoder asks and as the M3 Max's own
 encoder asks for that profile (measured on the M3 Max). So the runtime device's GPU repacks each
 frame from its two planes into the encoder's Y210 input (`videoEncodeFillY210`, in
 `graphics/vaapi/fill.rs`): the one copy a 4:2:0 frame takes too, as a repack. No frame of the
 profile goes through the CPU, and the profile would be listed only where that copy is built, on
 Linux hosts. The host's tests on the Iris Xe, which encode it from a guest's frames repacked by
-the GPU and decode it back above 40 dB, ran in potluck job m3-max-78959. An arm64 guest's own
+the GPU and decode it back above 40 dB, ran in potluck job 78959. An arm64 guest's own
 export of it on the Iris Xe, 10 frames at 640x360 from a VideoToolbox session that requires
 hardware, decoded back frame for frame at 65.1 to 68.3 dB luma and 59.0 to 60.7 dB chroma
-(potluck job m3-max-79800, 2026-12-02).
+(potluck job 79800, 2026-12-02).
 
 ## Findings
 
@@ -123,18 +123,18 @@ hardware, decoded back frame for frame at 65.1 to 68.3 dB luma and 59.0 to 60.7 
   extensions profile, but it always hands over a 4:2:0 destination: 10 bits in two planes for
   10- and 12-bit streams, and 8 bits for 8-bit 4:2:2 and 4:4:4. A picture can't land whole in
   it, so the guest keeps its software decoder, which keeps the full picture. Evidence: boots
-  m3-max-77246 and m3-max-77257 (Iris Xe), and commit cf3c32173d.
+  77246 and 77257 (Iris Xe), and commit cf3c32173d.
 - **F3. VP9 decode on x86-64 guests.** AppleGVA hands our driver whole frames but never names
-  each picture's output surface: in boot m3-max-77247 (Radeon 780M), 0 of 60 outputs were named.
-  It refuses profiles 1 and 3 at the session's create (−12910). Boots m3-max-77225 (RTX 3090)
-  and m3-max-77247. VideoToolbox's paravirtual service, which x86-64 guests are kept off, decoded
+  each picture's output surface: in boot 77247 (Radeon 780M), 0 of 60 outputs were named.
+  It refuses profiles 1 and 3 at the session's create (−12910). Boots jobs 77225 (RTX 3090)
+  and 77247. VideoToolbox's paravirtual service, which x86-64 guests are kept off, decoded
   VP9 for an asynchronous caller and failed a synchronous one ([devices.md](devices.md),
-  "VideoToolbox's paravirtual path on x86-64 guests"; boot m3-max-78509, Radeon 780M).
+  "VideoToolbox's paravirtual path on x86-64 guests"; boot 78509, Radeon 780M).
 - **F4. AV1 decode on x86-64 guests.** Neither AppleGVA nor the x86-64 plug-ins have an AV1
   decoder ([devices.md](devices.md), "AV1 on arm64 guests"). VideoToolbox's paravirtual service,
   which x86-64 guests are kept off, decoded AV1 for an asynchronous caller and failed a
   synchronous one ([devices.md](devices.md), "VideoToolbox's paravirtual path on x86-64 guests";
-  boot m3-max-78509, Radeon 780M).
+  boot 78509, Radeon 780M).
 - **F5. MPEG-1, MPEG-2, MPEG-4 Part 2, VC-1 and VP8 decode; VP9 and AV1 encode; H.264 High 4:4:4
   and Stereo encode.** On either guest, no key or codec entry in the guest's frameworks lets a GPU
   driver take these ([known-issues.md](../known-issues.md), "Some video formats don't use your
@@ -143,7 +143,7 @@ hardware, decoded back frame for frame at 65.1 to 68.3 dB luma and 59.0 to 60.7 
   - **On arm64 guests**, the guest's image path looks up Apple's own JPEG and scaler services by
     name, finds neither, and decodes in software. No route an app uses sends a decode, though the
     device's JPEG decoder answers within 1 of the reference when called directly. JPEG encode is
-    closed with it. Evidence: boots m3-max-77292, m3-max-77293 and m3-max-77294, and commits
+    closed with it. Evidence: boots 77292, 77293 and 77294, and commits
     e6a0ceb632 and bd2a54f3f0.
   - **On x86-64 guests**, VideoToolbox's JPEG decoder and encoder are the same two plug-ins as on
     arm64 (`JPEGVideoDecoder` and `JPEGVideoEncoder`, built for x86_64 and arm64e). They load only
@@ -154,7 +154,7 @@ hardware, decoded back frame for frame at 65.1 to 68.3 dB luma and 59.0 to 60.7 
     software. The only user of AppleGVA's JPEG decoder known here is a USB camera's MJPEG
     decode (`UVCFrameProcessorMJPEGDecodeGVA`), which first asks `AVFJPG_GetJPEGDecodeAvailability`.
     No route here brings a camera to a guest. Evidence: that Mac's registry,
-    in potluck job m3-max-78260.
+    in potluck job 78260.
 - **F7. AV1 beyond 4:2:0 at 8 and 10 bits.** The guest's AV1 decoder takes 4:2:0 at 8 and 10
   bits. A 12-bit picture would lose two bits on its way to the guest, and macOS in a VM has no AV1
   decoder of its own ([known-issues.md](../known-issues.md)).
@@ -170,7 +170,7 @@ hardware, decoded back frame for frame at 65.1 to 68.3 dB luma and 59.0 to 60.7 
   - **On x86-64 guests**, no HEVC encoder takes 4:2:2 either. Of VideoToolbox's three HEVC
     encoders, Apple's AVE lists profiles 1 and 2, and the software encoder lists 1, 2 and 3.
     AppleGVA's encoder, the one our driver serves, names no 4:2:2 profile or pixel format in its
-    strings. Evidence: the Intel Mac read in potluck job m3-max-78260, read only and not run.
+    strings. Evidence: the Intel Mac read in potluck job 78260, read only and not run.
   - **On arm64 guests**, VideoToolbox's paravirtualization-aware HEVC encoder lists profiles 1, 2
     and 4. That reaches Main 4:2:2 10, which the Iris Xe encodes (above). Evidence: its `Info.plist` as macOS
     27.0.1 ships it, read on the M3 host on 2026-12-02, not in a guest.
@@ -184,7 +184,7 @@ hardware, decoded back frame for frame at 65.1 to 68.3 dB luma and 59.0 to 60.7 
   too. The VA-API arm opens with no encoder on Windows (`open_on_rt`, `encodes: false`), because the runtime imports no shared Direct3D 12 texture to write an encoder's input
   through. On the lab's Windows GPU there is also nothing to encode with: the UHD 630's `vaon12`
   lists no encoder entrypoint ([devices.md](devices.md), "Which hardware"; potluck job
-  m3-max-78560). Its decoders, and so the Windows column's cells, are the same paragraph's.
+  78560). Its decoders, and so the Windows column's cells, are the same paragraph's.
 - **N2. Mac hosts, beyond H.264 and HEVC.** A Mac host's arm, VideoToolbox's, decodes and
   encodes H.264 and HEVC for arm64 guests ([devices.md](devices.md), "Which hardware"); VP9 and
   AV1 decode, which the M3's VideoToolbox also has, are not built yet. An encode cell's runs are

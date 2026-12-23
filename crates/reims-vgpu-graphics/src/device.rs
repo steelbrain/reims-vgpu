@@ -1474,7 +1474,7 @@ impl Queues {
 /// TCG had not shown the cursor on display 1 100 ms after the `POINTER_OVER` while the pointer
 /// went on over display 1's window, and the positions handed on then put the cursor at their
 /// mirror on display 0, where it stayed (macOS 26.6.2 at two displays, lane a64ptr, potluck job
-/// m3-max-37089).
+/// 37089).
 const CROSSING_HOLD_NS: u64 = 1_000_000_000;
 
 /// How long after a `POINTER_OVER` the guest's cursor hidden on every display, while the guest has
@@ -1485,7 +1485,7 @@ const CROSSING_HOLD_NS: u64 = 1_000_000_000;
 /// `kRgfxCrossingPosts` and `kRgfxLandingWaitNs`); counted as a game's hide, that hide passed
 /// the window's 50 ms in captured drags across displays of arm64 14 and 15.6.1 under TCG, and
 /// the drag drove the guest's mouse, which the guest accelerates, instead of going on (lane
-/// a64ptr, potluck jobs m3-max-36283, m3-max-36434 and m3-max-36435).
+/// a64ptr, potluck jobs 36283, 36434 and 36435).
 const CROSSING_HIDE_NS: u64 = 1_000_000_000;
 
 /// How often, at most, the device sends `POINTER_LOOK` in one hide ([`Shared::look_at_hidden`]),
@@ -1499,9 +1499,9 @@ const LOOK_EVERY_NS: u64 = 50_000_000;
 /// hidden cursor's place in the framebuffer's shared cursor state where it was, whatever moves
 /// the cursor; while a game hides it, the tablet's positions move that place. Measured on x86-64
 /// macOS 26.7.2 (lane sharecur): a game's hidden cursor, disassociated from the mouse, associated,
-/// warped and on a captured display, moved under the tablet (potluck jobs m3-max-78716 and
-/// m3-max-78811); a system recording's stayed where the recording hid it while the tablet and
-/// the guest's mouse moved the cursor (m3-max-78811). So a hide is a game's once the guest
+/// warped and on a captured display, moved under the tablet (potluck jobs 78716 and
+/// 78811); a system recording's stayed where the recording hid it while the tablet and
+/// the guest's mouse moved the cursor (job 78811). So a hide is a game's once the guest
 /// reports its hidden cursor at a new place: a `MOVE_CURSOR` of a cursor hidden already, which
 /// the guest sends where it reads one after a `POINTER_LOOK`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -1731,7 +1731,7 @@ impl CursorShape {
     /// hot spot is held to the image's column at that edge (measured on arm64 macOS 27.0.1, the
     /// 28 x 40 arrow, hot spot 5,5, at 1915 of display 0, 1920 wide: display 1 showed its last 18
     /// columns at pixel 0, hot spot 0,5, 17 ms after display 0's; lane a64ptr, potluck job
-    /// m3-max-35746). A hot spot exactly at the edge shows the same on both displays.
+    /// 35746). A hot spot exactly at the edge shows the same on both displays.
     pub(crate) fn over_edge(&self, at: (i32, i32), pixels: (u32, u32)) -> bool {
         let held = |at: i32, hot: u32, extent: u32, pixels: u32| {
             (hot == 0 && at == 0)

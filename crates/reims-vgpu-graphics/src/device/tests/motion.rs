@@ -231,7 +231,7 @@ fn look(rig: &mut Rig) -> u32 {
 /// A guest that reports where its hidden cursor goes (`HIDDEN_PLACES`) has a hide counted as a
 /// game's only once it reports its hidden cursor at a new place (a `MOVE_CURSOR` of the cursor
 /// still hidden): the tablet's moves of a game's hidden cursor move it (lane sharecur, potluck
-/// jobs m3-max-78716 and m3-max-78811). Until then the window's pointer is the tablet's, and each
+/// jobs 78716 and 78811). Until then the window's pointer is the tablet's, and each
 /// move of it over the window sends `POINTER_LOOK`, one every 50 ms at most, which has the guest
 /// read where its hidden cursor went; none goes while the cursor shows, nor once it followed.
 /// A show, and the next hide, count afresh
@@ -283,7 +283,7 @@ fn a_hide_whose_cursor_follows_the_tablet_is_a_games() {
 
 /// A hide whose cursor stays where the hide left it while the tablet moves is a system
 /// recording's: macOS draws the cursor into the recording and leaves the hidden cursor's place
-/// alone (lane sharecur, potluck job m3-max-78811, x86-64 26.7.2). It is never counted a game's,
+/// alone (lane sharecur, potluck job 78811, x86-64 26.7.2). It is never counted a game's,
 /// so the window's pointer stays the tablet's, absolute, and the guest is asked again every 50 ms
 /// while the tablet moves
 #[test]

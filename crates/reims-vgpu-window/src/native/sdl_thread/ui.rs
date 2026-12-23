@@ -52,8 +52,8 @@
 //! that holds the keyboard grab at Alt+Tab, the keys still sent (read from its code,
 //! `SDL_SendKeyboardKeyInternal`). Measured without the hint, borderless with the grab: on KWin
 //! 6.8.3 Alt+Tab reached the guest in full and another window was then active, in each of 4
-//! trials on Wayland and through XWayland (potluck jobs m3-max-85442, 85443 and 85483); on Windows
-//! 11 the window minimized and the window before it was active, in 6 of 6 (m3-max-85459 and
+//! trials on Wayland and through XWayland (potluck jobs 85442, 85443 and 85483); on Windows
+//! 11 the window minimized and the window before it was active, in 6 of 6 (jobs 85459 and
 //! 85554), where a titled window kept the keyboard in 6 of 6.
 //!
 //! **X11's events** go through a hook of SDL's on Linux (`x11_event`): another client's grab of
@@ -83,7 +83,7 @@
 //! never runs. Measured before they were steps: a QEMU realized paused (`-S`) and quit 3 s later
 //! ended in `SIGSEGV` on a host with an AMD GPU and NVIDIA's driver installed, the UI thread
 //! inside NVIDIA's Vulkan driver's start that the opening's `SDL_CreateWindow` had begun while
-//! QEMU's `exit` ran the exit handlers (potluck job m3-max-86030, its core read in m3-max-86094).
+//! QEMU's `exit` ran the exit handlers (potluck job 86030, its core read in job 86094).
 //! Its events are no steps: their handling calls no GPU's driver.
 //!
 //! **The host's screens** ([`screens`]): a snapshot the UI thread takes once SDL's video starts

@@ -14,7 +14,7 @@
 //!   gets a stream of I and P pictures, as the NVENC arm gives one. A session that
 //!   refuses `MaxFrameDelayCount` 0 (`kVTPropertyNotSupportedErr`) is made without it: the M3
 //!   Max's hardware H.264 and HEVC sessions list the property as supported and refuse 0 (-12900,
-//!   macOS 27.0.1, **measured**, potluck jobs m3-max-85189 and m3-max-85229).
+//!   macOS 27.0.1, **measured**, potluck jobs 85189 and 85229).
 //! - **Up to three frames are under way** ([`UNDER_WAY`]): [`Encoder::encode`] gives VideoToolbox
 //!   a frame while two are out, and returns what came out meanwhile; the rest is taken as it comes
 //!   ([`Encoder::come_out`], [`Encoder::rings`]) or at the flush, always in VideoToolbox's order.
@@ -22,7 +22,7 @@
 //!   second, one at a time left out 34 to 58 at 3840x2160 and 2 to 12 at 1920x1080, two at a time
 //!   up to 4, and three none; and with three a frame came out no later after it went in (p50 17.7
 //!   to 18.8 ms at 3840x2160, against 17.8 to 23.1 with one; **measured**, macOS 27.0.1, H.264
-//!   High and HEVC Main, two runs each, the Mac busy, potluck job m3-max-112722).
+//!   High and HEVC Main, two runs each, the Mac busy, potluck job 112722).
 //!   A guest that set `MaxFrameDelayCount` has no more than that many frames out as a call
 //!   returns, as the property says: at 0, each frame's output comes in its own call.
 //! - **A sample** is VideoToolbox's own: its NAL units behind four-byte lengths, its times, its

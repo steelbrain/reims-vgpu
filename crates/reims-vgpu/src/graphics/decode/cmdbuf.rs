@@ -569,7 +569,7 @@ impl Line {
     /// nothing, here or gone ([`Askable::ask`]). Only the front is looked at: the retain over
     /// every open ask, which took each one's lock (and its record's) on every begin, took 0.47 µs
     /// of a Super Resolution buffer's begin on the Iris Xe host (**measured** 2026-11-14, laps of
-    /// the begin, gpre m3-max-31335).
+    /// the begin, gpre job 31335).
     fn askable(&self, askable: Arc<Askable>) {
         let mut asks = self.asks.lock();
         while asks.front().is_some_and(|a| !a.open()) {
@@ -5266,7 +5266,7 @@ fn deal(
 /// had the lane's thread walk its 471 KiB pass, 12 to 15 ms, only after the 6 ms first chunk,
 /// while the helper walked the second and fourth and then waited: the run's 10,022 dealt walks
 /// took 15.3 ms from the hand-over to the walk's end at the median and 25.3 ms at the 90th
-/// percentile (1920 x 1080, an RX 7900 XTX host, m3-max-32395; measured). From the chunk walks the
+/// percentile (1920 x 1080, an RX 7900 XTX host, job 32395; measured). From the chunk walks the
 /// trace gave, the turns end the walks in 12.6 and 22.7 ms, and this deal in 9.7 and 16.4 ms
 /// (modelled). WindowServer's composite of the app's window waits for the app's frame, which its
 /// commit order holds until that walk ends.
@@ -10349,8 +10349,8 @@ mod tests {
     /// whose create the host refused, a video decode whose picture did not land, and a buffer
     /// committed in parts one of whose parts failed (its parts' GPU time summed from its first
     /// part's start, as a completed one's). This is what Metal answers, measured: a buffer its GPU
-    /// ran and then failed spans the run (an M3 Max under macOS 27.0.1, potluck job m3-max-97117;
-    /// an AMD Radeon Pro 5300M and an Intel UHD Graphics 630 under macOS 26.7.1, m3-max-97118:
+    /// ran and then failed spans the run (an M3 Max under macOS 27.0.1, potluck job 97117;
+    /// an AMD Radeon Pro 5300M and an Intel UHD Graphics 630 under macOS 26.7.1, job 97118:
     /// `oracle_failways`, docs/graphics-kext/dgpu-oracle.md, Q54); only a buffer the watchdog
     /// ended spans 0 (Q8), and the platform gives such a one none. Metal's header names no GPU
     /// times for an `Error` buffer, so its words decide nothing here: the measurement does.
@@ -17088,7 +17088,7 @@ mod tests {
             (&[4, 4, 4, 4, 4, 4][..], &[f, t, f, t, f, t][..]),
             (&[4, 4, 4, 4, 4], &[f, t, f, t, f]),
             (&[5, 7], &[f, t]),
-            // Heaven's frame buffer's chunks, in KiB (m3-max-32395).
+            // Heaven's frame buffer's chunks, in KiB (job 32395).
             (&[161, 135, 471, 51, 1], &[f, f, t, f, f]),
             (&[10, 10, 10, 100], &[f, f, f, t]),
             (&[100, 10, 10, 10], &[f, t, t, t]),

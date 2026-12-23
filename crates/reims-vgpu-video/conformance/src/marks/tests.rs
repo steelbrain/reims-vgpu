@@ -12,7 +12,7 @@ fn scratch() -> PathBuf {
     dir
 }
 
-/// The lists h264-check.sh and hevc-check.sh wrote (potluck job m3-max-85184), two directories'
+/// The lists h264-check.sh and hevc-check.sh wrote (potluck job 85184), two directories'
 /// worth, read from a directory of the test's own; and one directory with no lists.
 fn suites() -> Marks {
     let root = scratch();

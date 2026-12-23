@@ -38,7 +38,7 @@
 //! (`src/events/SDL_events.c`, `SDL_WaitEventTimeoutNS` and `EVENT_POLL_INTERVAL_NS`). Measured on
 //! a host with no session, under `-display none` and no `REIMS_VGPU_WINDOW`: SDL took `kmsdrm`, the
 //! window stayed empty, and the UI thread woke about 990 times a second for the VM's life
-//! (potluck job m3-max-99750). So no window opens there, and SDL's video does not start.
+//! (potluck job 99750). So no window opens there, and SDL's video does not start.
 //!
 //! Where the GPU presents to the compositor, nothing is named and SDL picks as it does on its own:
 //! Wayland, or XWayland where the compositor has no fifo-v1 (`native/sdl_thread/sdl.rs`'s module

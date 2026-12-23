@@ -145,7 +145,7 @@
 //! its flush and the wait took 1.48 ms at the mean for a 1080p picture, 3.74 ms for a 4K NV12
 //! one and 3.87 ms for a 4K P010 one, and the first picture of a device with no pipelines made
 //! 24.8 ms. With targets shared with no keyed mutex (2026-11-23, the same GPU and driver, job
-//! m3-max-70852), 360 pictures of 1080p NV12 and 4K P010 read back by the native device matched
+//! 70852), 360 pictures of 1080p NV12 and 4K P010 read back by the native device matched
 //! `vaGetImage`'s exactly, and a draw, its flush and the wait took 1.511 ms at the mean for a
 //! 1080p picture and 3.970 ms for a 4K P010 one.
 //!

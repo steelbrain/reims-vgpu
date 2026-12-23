@@ -115,7 +115,7 @@ pub fn avx512_xstate_offsets() -> Option<[u32; 3]> {
 /// The first macOS whose x86-64 guests need AVX2 of the host's CPU, which a KVM or WHPX guest's
 /// CPU has only where the host's has: QEMU drops a feature the host lacks from any CPU model.
 /// **Measured** 2026-12-03 under KVM on a Core i9-13900H, with AVX2 hidden from the guest
-/// (potluck jobs m3-max-86342 and m3-max-86386): macOS 13.7.8, 14.8.9, 15.8.2 and 26.7.2 on
+/// (potluck jobs 86342 and 86386): macOS 13.7.8, 14.8.9, 15.8.2 and 26.7.2 on
 /// reims-ctl's Skylake-Client-noTSX-IBRS line with `-avx2`, and 26.7.2 also on that line with
 /// what an Ivy Bridge lacks hidden too (FMA, BMI1, BMI2, MOVBE, LZCNT, RDSEED, ADX, SMAP,
 /// INVPCID, XSAVEC and PCID) and on IvyBridge-IBRS. In every boot the kernel starts and mounts

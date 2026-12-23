@@ -20,7 +20,7 @@
 //! those ops alone, with no GPU work and a submission of its own, which a paced walk waited to
 //! commit: 3,736 of the 31,222 parts of an Iris Xe desk walk, a third of those of its Safari video
 //! step, and 1,676 of the 55,784 of a Radeon 780M's walk with a window drag, every one a split
-//! buffer's last part (perfdiff's walks i-C1 and m-C1, m3-max-38812 and m3-max-38802, read from
+//! buffer's last part (perfdiff's walks i-C1 and m-C1, jobs 38812 and 38802, read from
 //! their traces). The ops after the last encoder go with it into the last part, as in a buffer
 //! committed whole, so what they signal still follows its work.
 //!
@@ -55,7 +55,7 @@
 //! a compute encoder's GPU time follows its grid and not its walk, so the parts before measure
 //! the next one poorly. On the UHD Graphics 630, consecutive parts of an ML burst's buffer took
 //! 0.4 to 102 times their walk, and the rate its first parts measured let a later one run for
-//! 16.6 ms of walk, which took 642 ms of GPU time (lane splitcut, m3-max-38430). A buffer
+//! 16.6 ms of walk, which took 642 ms of GPU time (lane splitcut, job 38430). A buffer
 //! dealt to two threads behind such work is dealt in two chunks, one a thread ("Two threads at
 //! once", below).
 //! Each part is a submission to the driver and a job of its scheduler, and a part committed
@@ -75,7 +75,7 @@
 //! (Windows, macOS 26.7.2 guest), an ML burst's command buffer of 794 dispatches in 582 compute
 //! encoders went to the GPU in three parts of 22.3, 855.1 and 923.8 ms, one of 541 dispatches in
 //! parts of 0.2, 66.2 and 507.3 ms, and the compositor's buffers committed behind them waited 442
-//! to 523 ms to start, the desktop's frames 550 ms apart (m3-max-38035, read by lane splitcut).
+//! to 523 ms to start, the desktop's frames 550 ms apart (job 38035, read by lane splitcut).
 //!
 //! **Inside a render pass.** A frame drawn in one long pass has no encoder's end to cut at, so the
 //! GPU waited for the walk of the whole pass: of a WebGL page's 30,000 draws a frame, 6.0 ms of a
@@ -123,7 +123,7 @@
 //! complete is blind while none completes, as the GPU runs a part far longer than it estimated.
 //! In the burst above, a buffer of 541 dispatches walked parts that its first four, of 0.0 to 0.6
 //! times their walk, estimated at 0.6 ms each, and that took 164, 23, 55, 38 and up to 120 ms,
-//! none seen complete as its 22 parts were committed within 44 ms (lane splitcut, m3-max-38627).
+//! none seen complete as its 22 parts were committed within 44 ms (lane splitcut, job 38627).
 //! One part out never holds the walk, so the GPU runs a part while the walk walks the next, and
 //! a buffer of another queue committed meanwhile waits for about two of the walk's parts at most
 //! ([`PART_GPU`]), or for an encoder longer than that, which no cut divides. Where the GPU keeps
@@ -221,7 +221,7 @@
 //! 28 at most). Their gaps came to 2.3 to 2.6 ms at the median, and their records were posted 79
 //! to 80 us after the last part's own end at the median and 0.44 to 0.95 ms at the 99th
 //! percentile, against 66 to 69 and 115 us for a buffer committed whole (measured, lane splitend's
-//! walk sb-base1, m3-max-35830). Of the readers of these times in macOS 27's frameworks
+//! walk sb-base1, job 35830). Of the readers of these times in macOS 27's frameworks
 //! (QuartzCore's `CA::OGL::MetalContext` completed handlers, SkyLight's hitch telemetry and debug
 //! HUD, RenderBox's frame statistics), none paces frames from them. The
 //! handler the merge runs reads the last part's own GPU end ([`last_part_end`]), for the presents'
@@ -244,7 +244,7 @@
 //! is most of it: WindowServer's frame in Launchpad's open view, one command buffer of about 107
 //! render passes, took a walk of 14.9 ms at the median, 91% of it in the runtime's calls, so its
 //! present was answered two refreshes on (an RTX 3090 host, every driver listed, metal2vulkan
-//! pin 92; m3-max-30753, measured). So a buffer that may be cut, of
+//! pin 92; job 30753, measured). So a buffer that may be cut, of
 //! [`DEAL_MIN_BYTES`](super::cmdbuf::DEAL_MIN_BYTES) of ops and
 //! [`DEAL_MIN_ENCODERS`](super::cmdbuf::DEAL_MIN_ENCODERS) at least, all of them render and
 //! blit encoders that hold no event, rate map, indirect command buffer, residency of resources
@@ -267,8 +267,8 @@
 //! (`CommandBuffer::commit_part`), waiting for the helper only for the chunk it is to commit
 //! next, so the GPU runs each part while the rest is walked: a split into two ranges walked at
 //! once, the later range's work reaching the GPU only at their join, took the walk's end from
-//! 14.8 to 8.2 ms but left the later range's GPU work, 3.7 ms, after it (m3-max-31216 against
-//! m3-max-31226). A part goes where the whole buffer could be committed then, as a cut does; at
+//! 14.8 to 8.2 ms but left the later range's GPU work, 3.7 ms, after it (jobs 31216 against
+//! 31226). A part goes where the whole buffer could be committed then, as a cut does; at
 //! the walk's end, once every wait of the buffer's commit is met. The last chunk's command buffer
 //! is the buffer's last part. The runtime takes command buffers of one queue encoded on several
 //! threads at once and committed in order from one (metal2vulkan's answer, 11-14).
@@ -379,11 +379,11 @@ pub(crate) fn walk_left(spent: Duration, walked: usize, left: usize) -> Duration
 /// queue committed behind a paced walk's parts waits for about two of them at most. Each part
 /// costs its boundary: on a Radeon 780M (RADV), `dispatch_cost`'s heavy shape cut behind work at
 /// 4 ms took 51.0 parts a command buffer against 3.0, and 186.4 ms against 181.8 ms, and at
-/// 16 ms 14.3 parts and 183.5 ms against 181.5 ms (lane splitcut, m3-max-38121 and
-/// m3-max-38356); Geekbench 7's Fluid Simulation took 2% more GPU time at 4 ms (m3-max-38192
-/// against m3-max-38191); an Iris Xe and the M3 Max lost nothing. A boundary's own GPU cost there
+/// 16 ms 14.3 parts and 183.5 ms against 181.5 ms (lane splitcut, jobs 38121 and
+/// 38356); Geekbench 7's Fluid Simulation took 2% more GPU time at 4 ms (jobs 38192
+/// against 38191); an Iris Xe and the M3 Max lost nothing. A boundary's own GPU cost there
 /// is smaller, a full barrier at the part's end and two timestamps, about 34 µs of span at the
-/// median (metal2vulkan's fills of 64 MiB in 3 or 51 parts, m3-max-38426); the rest is not
+/// median (metal2vulkan's fills of 64 MiB in 3 or 51 parts, job 38426); the rest is not
 /// measured, the overlap of independent dispatches lost across a cut its expected cause. Chosen
 /// from those.
 pub(crate) const PART_GPU: Duration = Duration::from_millis(16);
@@ -405,14 +405,14 @@ pub(crate) const PACE_AHEAD: Duration = Duration::from_millis(16);
 /// where nothing estimates their GPU time yet (no part of the buffer is seen complete, and no
 /// buffer of its queue was measured): on the UHD Graphics 630 of a Mac mini 2018 host, a part of
 /// an ML burst's compute encoders took 37 to 69 times its walk in GPU time (lane splitcut's
-/// reading of m3-max-38035), so 1 ms of walk is about 55 ms of its GPU's. Chosen, not measured.
+/// reading of job 38035), so 1 ms of walk is about 55 ms of its GPU's. Chosen, not measured.
 pub(crate) const PACE_UNKNOWN_WALK: Duration = Duration::from_millis(1);
 
 /// The longest a walk waits at one cut with none of its parts seen complete ("How far ahead of
 /// the GPU"), after which it goes on unpaced to its end, as a walk did before it was paced: a
 /// bound on a wait whose completion never comes. A part's own GPU time is what a wait for it
 /// needs, and on the UHD Graphics 630 of a Mac mini 2018 host one compute encoder of an ML burst,
-/// which no cut divides, took 267 ms (lane splitcut, m3-max-38307); twice that. Chosen, not
+/// which no cut divides, took 267 ms (lane splitcut, job 38307); twice that. Chosen, not
 /// measured.
 pub(crate) const PACE_WAIT_MOST: Duration = Duration::from_millis(500);
 
