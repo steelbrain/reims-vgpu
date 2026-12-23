@@ -83,7 +83,6 @@
 
 #include "RgfxAccelerator.hpp"
 #include "RgfxAcceleratorUserClient.hpp"
-#include "RgfxAnswerWait.hpp"
 #include "RgfxIOSurfaceKPI.hpp"
 #include "RgfxPassWanted.hpp"
 #include "RgfxSurfaceCaches.hpp"
@@ -530,8 +529,7 @@ void surfaceControl(void *accelerator, RgfxDeviceCache *cache, uint32_t op, uint
 		// The device's completions of the queues writing the surface: they retire the writes in
 		// place, and once they pass every write, the bundle's retire is all that is left.
 		uint64_t queues[kMaxLookedAt];
-		uint32_t n = rgfxLockPendingQueues(state.table, key, false, queues, kMaxLookedAt,
-		                                   &surfaceId);
+		uint32_t n = rgfxLockPendingQueues(state.table, key, queues, kMaxLookedAt, &surfaceId);
 		IOLockUnlock(state.lock);
 		UInt64 done[kMaxLookedAt];
 		bool lives[kMaxLookedAt];
@@ -607,10 +605,8 @@ void surfaceControl(void *accelerator, RgfxDeviceCache *cache, uint32_t op, uint
 			continue;
 		}
 		if (step == kRgfxCacheDownload) {
-			// Its answer, with no deadline: the pages hold the GPU's writes only once the host's
-			// copy lands, behind the buffers that used the cache.
 			IOLockUnlock(state.lock);
-			const IOReturn r = accel->downloadSurfaceCache(offset, kRgfxWaitUntilAnswered);
+			const IOReturn r = accel->downloadSurfaceCache(offset);
 			IOLockLock(state.lock);
 			const bool ok = r == kIOReturnSuccess;
 			rgfxCacheDownloaded(state.caches, key, made, mark, ok);

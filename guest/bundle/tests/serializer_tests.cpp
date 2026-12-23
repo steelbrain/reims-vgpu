@@ -1380,7 +1380,7 @@ void test_lifecycle_messages()
 	RgfxSerializer ser(writer, ids);
 
 	// Queue.
-	RgfxCreated q = ser.createQueue(0x20000, 0x30000, 0x1000, 0x1000, 2, 1, 64);
+	RgfxCreated q = ser.createQueue(0x20000, 0x30000, 0x1000, 0x1000, 64);
 	CHECK(q.posted);
 	CHECK(q.obj_id == 1);
 	CHECK(q.seqno == 1); // the first message on the ring
@@ -1389,7 +1389,7 @@ void test_lifecycle_messages()
 	CHECK(qm.obj_id == 1);
 	CHECK(qm.submit_offset == 0x20000 && qm.complete_offset == 0x30000);
 	CHECK(qm.submit_data_size == 0x1000 && qm.complete_data_size == 0x1000);
-	CHECK(qm.priority == 2 && qm.vector == 1);
+	CHECK(qm.priority == 0 && qm.vector == 0);
 
 	// Heap (device) and heap over host memory.
 	RgfxCreated h = ser.createHeap(0x10000, 0, 1 /*Placement*/, 4096);

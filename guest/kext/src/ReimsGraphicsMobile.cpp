@@ -447,11 +447,11 @@ void ReimsGraphics::waitRegistrations(UInt32 display)
 	if (!registerLock)
 		return;
 	IOLockLock(registerLock);
-	if (registerWindow.waits(true, mach_absolute_time())) {
+	if (registerWindow.waits(mach_absolute_time())) {
 		registerWindow.take(display);
 		IOLockWakeup(registerLock, &registerWindow.taken, false);
 	}
-	while (registerWindow.readWaits(display, true, mach_absolute_time())) {
+	while (registerWindow.readWaits(display, mach_absolute_time())) {
 		if (IOLockSleepDeadline(registerLock, &registerWindow, registerWindow.deadline,
 		                        THREAD_UNINT) == THREAD_TIMED_OUT)
 			break;

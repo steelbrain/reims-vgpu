@@ -70,16 +70,14 @@ int main()
 	{
 		uint64_t qs[2] = {};
 		uint32_t id = 0;
-		check(rgfxLockPendingQueues(t, kSurface, true, qs, 2, &id) == 2 && id == kId &&
+		check(rgfxLockPendingQueues(t, kSurface, qs, 2, &id) == 2 && id == kId &&
 		          ((qs[0] == kQueue && qs[1] == kQueue2) || (qs[0] == kQueue2 && qs[1] == kQueue)),
 		      "the surface's pending queues, once each");
-		check(rgfxLockPendingQueues(t, kSurface, true, qs, 1, &id) == 1,
+		check(rgfxLockPendingQueues(t, kSurface, qs, 1, &id) == 1,
 		      "no more queues than the room given");
 		check(rgfxLockNote(t, kOther, kQueue, 6, kId, kCopy, kBlock), "a copy's write on the same queue");
-		check(rgfxLockPendingQueues(t, kOther, true, qs, 2, &id) == 0 && id == kId,
-		      "a copy's queue is not one the device's completion retires");
-		check(rgfxLockPendingQueues(t, kOther, false, qs, 2, &id) == 1 && qs[0] == kQueue,
-		      "but it is pending");
+		check(rgfxLockPendingQueues(t, kOther, qs, 2, &id) == 1 && qs[0] == kQueue,
+		      "whose queue is pending too");
 		check(rgfxLockForgetBlock(t, kOther, kBlock), "and goes with its block");
 	}
 	check(rgfxLockRetire(t, kQueue, 6), "WindowServer's write retires");
@@ -127,7 +125,7 @@ int main()
 	{
 		uint64_t qs[1] = {};
 		uint32_t id = 0;
-		check(rgfxLockPendingQueues(t, kSurface, true, qs, 1, &id) == 1 && qs[0] == kQueue,
+		check(rgfxLockPendingQueues(t, kSurface, qs, 1, &id) == 1 && qs[0] == kQueue,
 		      "which the device's completion retires");
 	}
 	check(rgfxLockCompleted(t, kQueue, 10) && !rgfxLockWaits(t, kSurface), "and does");

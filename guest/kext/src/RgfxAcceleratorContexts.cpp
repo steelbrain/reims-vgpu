@@ -3371,7 +3371,7 @@ RgfxPagesNaming RgfxAccelerator::attachSurfacePages(UInt32 context, UInt64 offse
 	return naming;
 }
 
-IOReturn RgfxAccelerator::downloadSurfaceCache(UInt64 offset, UInt32 timeoutMs)
+IOReturn RgfxAccelerator::downloadSurfaceCache(UInt64 offset)
 {
 	RgfxSurfaceDownload message = {};
 	message.block_offset = offset;
@@ -3379,7 +3379,7 @@ IOReturn RgfxAccelerator::downloadSurfaceCache(UInt64 offset, UInt32 timeoutMs)
 	UInt32 answered = 0;
 	IOReturn r = postLifecycle(RGFX_CMD_SURFACE_DOWNLOAD, &message, sizeof(message),
 	                           RGFX_EVT_COMPLETE, &answer, sizeof(answer), &answered, nullptr,
-	                           timeoutMs);
+	                           kRgfxWaitUntilAnswered);
 	if (r != kIOReturnSuccess)
 		return r;
 	return answered >= sizeof(answer) && answer.status == RGFX_STATUS_OK ? kIOReturnSuccess

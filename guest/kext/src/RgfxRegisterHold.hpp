@@ -125,9 +125,8 @@ struct RgfxRegisterWindow {
 	}
 	void end() { open = false; }
 
-	// Whether the window holds a process's read at `now`: open and before its deadline, and the
-	// read a process's (`byProcess`): the kernel's never waits.
-	bool waits(bool byProcess, uint64_t now) const { return open && byProcess && now < deadline; }
+	// Whether the window holds a process's read at `now`: open and before its deadline.
+	bool waits(uint64_t now) const { return open && now < deadline; }
 
 	// The display the window registers after `display`, or RGFX_DISPLAYS_MAX where none is.
 	uint32_t next(uint32_t display) const
@@ -148,9 +147,9 @@ struct RgfxRegisterWindow {
 
 	// Whether that read waits at `now`: in the window, for a display of the window, until the
 	// display after it has matched. A read of the last display's never waits.
-	bool readWaits(uint32_t display, bool byProcess, uint64_t now) const
+	bool readWaits(uint32_t display, uint64_t now) const
 	{
-		if (!waits(byProcess, now) || display >= RGFX_DISPLAYS_MAX || !(displays & (1u << display)))
+		if (!waits(now) || display >= RGFX_DISPLAYS_MAX || !(displays & (1u << display)))
 			return false;
 		const uint32_t after = next(display);
 		return after < RGFX_DISPLAYS_MAX && !(matched & (1u << after));

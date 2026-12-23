@@ -206,7 +206,6 @@ RgfxSerializer::~RgfxSerializer()
 
 RgfxCreated RgfxSerializer::createQueue(uint64_t submit_offset, uint64_t complete_offset,
                                         uint32_t submit_data_size, uint32_t complete_data_size,
-                                        uint32_t priority, uint32_t vector,
                                         uint32_t max_command_buffer_count)
 {
 	RgfxCreated out = {};
@@ -218,8 +217,6 @@ RgfxCreated RgfxSerializer::createQueue(uint64_t submit_offset, uint64_t complet
 	msg.complete_offset = complete_offset;
 	msg.submit_data_size = submit_data_size;
 	msg.complete_data_size = complete_data_size;
-	msg.priority = priority;
-	msg.vector = vector;
 	if (m_queueOpen != nullptr) {
 		uint32_t granted = 0;
 		out.posted = m_queueOpen(m_queueOpenContext, msg, max_command_buffer_count, &granted);

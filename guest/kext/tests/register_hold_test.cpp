@@ -37,7 +37,7 @@ uint32_t runWindow(uint32_t count, uint64_t arrives, bool reads, uint32_t *order
 		if (now < arrives)
 			continue;
 		if (blocked) {
-			blocked = w.readWaits(reading, true, now);
+			blocked = w.readWaits(reading, now);
 			continue;
 		}
 		if (!waiting)
@@ -47,7 +47,7 @@ uint32_t runWindow(uint32_t count, uint64_t arrives, bool reads, uint32_t *order
 		if (reads) {
 			w.take(svc);
 			reading = svc;
-			blocked = w.readWaits(svc, true, now);
+			blocked = w.readWaits(svc, now);
 		}
 	}
 	check(registered == count, "every display registers by the window's deadline");
@@ -173,17 +173,15 @@ int main()
 	check(kRgfxRegisterHoldNs < 30000000000ull, "the hold ends well inside a process's wait");
 
 	// The window after the release: a process's read waits while it is open and before its
-	// deadline; the kernel's reads never wait; a closed window, or one past its deadline, keeps no
-	// read waiting.
+	// deadline; a closed window, or one past its deadline, keeps no read waiting.
 	{
 		RgfxRegisterWindow w;
-		check(!w.waits(true, 0), "no window before a release: no read waits");
+		check(!w.waits(0), "no window before a release: no read waits");
 		w.begin(100, 0x3);
-		check(w.waits(true, 50), "an open window: a process's read waits");
-		check(!w.waits(false, 50), "an open window: the kernel's read never waits");
-		check(!w.waits(true, 100), "at the deadline no read waits");
+		check(w.waits(50), "an open window: a process's read waits");
+		check(!w.waits(100), "at the deadline no read waits");
 		w.end();
-		check(!w.waits(true, 50), "a closed window: no read waits");
+		check(!w.waits(50), "a closed window: no read waits");
 		check(kRgfxRegisterHoldNs + kRgfxRegisterWindowNs < 30000000000ull,
 		      "the hold and the window end inside a process's wait");
 	}
@@ -195,14 +193,13 @@ int main()
 		w.begin(100, 0xb); // displays 0, 1 and 3
 		check(w.next(0) == 1 && w.next(1) == 3 && w.next(3) == RGFX_DISPLAYS_MAX,
 		      "the next display skips one the window does not register");
-		check(w.readWaits(0, true, 10), "display 0's read waits for display 1's service");
-		check(!w.readWaits(0, false, 10), "the kernel's read of display 0's never waits");
-		check(!w.readWaits(2, true, 10), "a display outside the window: its read never waits");
-		check(!w.readWaits(3, true, 10), "the last display's read never waits");
+		check(w.readWaits(0, 10), "display 0's read waits for display 1's service");
+		check(!w.readWaits(2, 10), "a display outside the window: its read never waits");
+		check(!w.readWaits(3, 10), "the last display's read never waits");
 		w.matched |= 1u << 1;
-		check(!w.readWaits(0, true, 10), "display 1 matched: display 0's read goes on");
-		check(w.readWaits(1, true, 10), "display 1's read waits for display 3's service");
-		check(!w.readWaits(1, true, 100), "past the deadline no read waits");
+		check(!w.readWaits(0, 10), "display 1 matched: display 0's read goes on");
+		check(w.readWaits(1, 10), "display 1's read waits for display 3's service");
+		check(!w.readWaits(1, 100), "past the deadline no read waits");
 		check(w.registerWaits(0, 10), "display 0 not taken: display 1 waits to register");
 		w.take(0);
 		check(!w.registerWaits(0, 10), "display 0 taken: display 1 registers");
@@ -210,7 +207,7 @@ int main()
 		      "display 1 not taken: display 3 waits, until the deadline");
 		check(!w.registerWaits(3, 10), "after the last display nothing waits to register");
 		w.end();
-		check(!w.readWaits(1, true, 10) && !w.registerWaits(1, 10), "a closed window holds nothing");
+		check(!w.readWaits(1, 10) && !w.registerWaits(1, 10), "a closed window holds nothing");
 	}
 
 	// A process taking the services from a notification that hands it the last one added first:

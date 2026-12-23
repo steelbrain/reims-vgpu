@@ -249,11 +249,10 @@ inline bool rgfxLockGivesUp(const RgfxLockTable &t, uint64_t key, uint64_t now,
 	return now - *deviceDoneAt >= retireBound;
 }
 
-// The queues whose writes of surface `key` are pending, up to `capacity` of them in `queues`, of
-// those drawn in place only where `inPlace` (the ones the device's completion can retire): how
+// The queues whose writes of surface `key` are pending, up to `capacity` of them in `queues`: how
 // many. `*surfaceId` is the surface's IOSurfaceID where any is pending.
-inline uint32_t rgfxLockPendingQueues(const RgfxLockTable &t, uint64_t key, bool inPlace,
-                                      uint64_t *queues, uint32_t capacity, uint32_t *surfaceId)
+inline uint32_t rgfxLockPendingQueues(const RgfxLockTable &t, uint64_t key, uint64_t *queues,
+                                      uint32_t capacity, uint32_t *surfaceId)
 {
 	uint32_t n = 0;
 	for (uint32_t i = 0; i < t.useCount; i++) {
@@ -261,7 +260,7 @@ inline uint32_t rgfxLockPendingQueues(const RgfxLockTable &t, uint64_t key, bool
 		if (u.key != key)
 			continue;
 		*surfaceId = u.surfaceId;
-		if ((inPlace && !u.inPlace) || n == capacity)
+		if (n == capacity)
 			continue;
 		bool seen = false;
 		for (uint32_t q = 0; q < n && !seen; q++)

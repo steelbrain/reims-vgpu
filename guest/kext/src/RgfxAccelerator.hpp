@@ -641,10 +641,10 @@ public:
 	void retryRefusedBlocks();
 	// A CPU lock of the cached surface whose block is at `offset` follows a GPU write: the host
 	// copies its device cache into its pages (SURFACE_DOWNLOAD). kIOReturnSuccess once answered
-	// OK, waiting in `timeoutMs`'s mode (RgfxAnswerWait.hpp); kIOReturnUnsupported where the host
-	// answered otherwise, else what postLifecycle returned (kIOReturnAborted, kIOReturnNotReady
-	// or kIOReturnTimeout where no answer came).
-	IOReturn downloadSurfaceCache(UInt64 offset, UInt32 timeoutMs);
+	// OK, with no deadline: the pages hold the GPU's writes only once the host's copy lands, behind
+	// the buffers that used the cache. kIOReturnUnsupported where the host answered otherwise, else
+	// what postLifecycle returned (kIOReturnAborted or kIOReturnNotReady where no answer came).
+	IOReturn downloadSurfaceCache(UInt64 offset);
 	// Whether the device answers asks: its framebuffer is up and has not stopped
 	// (ReimsGraphics::answers). A wait for the host with no deadline ends where it does not.
 	bool deviceAnswers();
