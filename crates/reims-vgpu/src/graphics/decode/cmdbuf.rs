@@ -4405,9 +4405,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// error, each as [`Self::walk`] answers it at that op.
     ///
     /// Only an op's binding marks a slot that holds a refused object, or ends its mark
-    /// ([`refused`]). While no slot of the encoder's state holds one, whether one does is read once
-    /// after each op [`render::decode_op`] carries out; from the op that leaves one held, the
-    /// pass's ops go on in [`Self::refused_render_ops`].
+    /// ([`refused`]), so whether a slot of the encoder's state holds one, and a draw is dropped, is
+    /// read again after each op [`render::decode_op`] carries out alone.
     fn render_ops<'o>(
         &self,
         mut ops: &'o [u8],
@@ -4416,9 +4415,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         cb: &mut P::CommandBuffer,
         split: &mut Option<Splitting>,
     ) -> RaiseResult<Result<&'o [u8], DecodeError>> {
-        if pass.refused.drops_draws() {
-            return self.refused_render_ops(ops, enc, pass);
-        }
+        let mut refused = pass.refused.drops_draws();
         let mut run = Run::new();
         let mut looks = PassLooks::of(split.as_ref());
         while !ops.is_empty() {
@@ -4426,54 +4423,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                 run.send(enc)?;
                 self.cut_pass_here(&mut looks, ops, enc, cb, split)?;
             }
-            // The common ops go to the encoder together, in their order; each other op, after
-            // them. While a slot holds a refused object, each op goes alone, as a bind ends its
-            // slot's mark.
-            if !pass.refused.any()
-                && let Some((entry, len)) = self.gathered(ops)
-            {
-                run.push(entry, enc)?;
-                ops = &ops[len..];
-                continue;
-            }
-            run.send(enc)?;
-            let Some((tag, body, len)) = next_op(ops) else {
-                return Ok(Err(DecodeError::Malformed));
-            };
-            if op_group(tag) != RGFX_OP_GROUP_RENDER {
-                break;
-            }
-            match render::decode_op(tag, body, self, enc, pass, ON) {
-                Ok(true) => {}
-                Ok(false) => return Err(unknown_op(tag)),
-                Err(raise) => contain(raise)?,
-            }
-            ops = &ops[len..];
-            // The ops gathered were sent before the op, so none is left behind.
-            if pass.refused.drops_draws() {
-                return self.refused_render_ops(ops, enc, pass);
-            }
-        }
-        run.send(enc)?;
-        Ok(Ok(ops))
-    }
-
-    /// [`Self::render_ops`] while a slot of the encoder's state may hold a refused object: each op
-    /// goes alone while one does, and a draw is dropped. Out of line, as only a pass that binds a
-    /// refused pipeline, depth/stencil state or tessellation factor buffer reaches it.
-    #[cold]
-    #[inline(never)]
-    fn refused_render_ops<'o>(
-        &self,
-        mut ops: &'o [u8],
-        enc: &P::RenderEncoder,
-        pass: &render::PassFacts,
-    ) -> RaiseResult<Result<&'o [u8], DecodeError>> {
-        let mut run = Run::new();
-        // Whether a slot of the encoder's state holds a refused object, read again after each op
-        // that may mark one.
-        let mut refused = pass.refused.drops_draws();
-        while !ops.is_empty() {
             // The common ops go to the encoder together, in their order; each other op, after
             // them. While a slot holds a refused object, each op goes alone, as a bind ends its
             // slot's mark, and while one of the encoder's state does, a draw is dropped.
