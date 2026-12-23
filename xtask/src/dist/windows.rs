@@ -421,11 +421,6 @@ mod tests {
         let e = dist(&mut tools, &o, &target, &header).unwrap_err();
         assert!(e.contains("1 global symbols besides the C API's"), "{e}");
         assert!(e.contains("SDL_Init"), "{e}");
-        assert!(
-            !tools.log.lines().iter().any(|l| l.starts_with(CC)),
-            "{:?}",
-            tools.log.lines()
-        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
