@@ -1,9 +1,9 @@
-// Which processes are told that macOS runs in a VM (kern.hv_vmm_present), where the VM's OpenCore
-// image hides it from all of them. The Mac an x86-64 VM presents has a T2 chip, and the VM has
-// none: Apple's update servers offer such a Mac no macOS update, and offer a VM each one
-// (measured on macOS 26.7.2: docs/lessons.md). So the parts of macOS that look for an update,
-// fetch it and prepare it see the VM, and everything else keeps the hidden answer. No kernel or
-// Graft dependency: tests/vm_present_test.cpp runs the code the kext runs.
+// Who is told that macOS runs in a VM (kern.hv_vmm_present), where the VM's OpenCore image hides it
+// from every process. The Mac an x86-64 VM presents has a T2 chip, and the VM has none: Apple's
+// update servers offer such a Mac no macOS update, and offer a VM each one (measured on macOS
+// 15.8.2 and 26.7.2: docs/lessons.md). So softwareupdated, which asks them, sees the VM, and
+// everything else keeps the hidden answer: Apple ID's akd among others asks too. No kernel or Graft
+// dependency: tests/vm_present_test.cpp runs the code the kext runs.
 #pragma once
 #include <stddef.h>
 #ifdef KERNEL
@@ -30,14 +30,10 @@ static inline bool rgfx_is_vm_present(const char *oid) {
 	return oid != NULL && rgfx_same_name(oid, RGFX_VM_PRESENT);
 }
 
-// Whether the process named `name`, cut at 16 characters, sees the VM: softwareupdated, which asks
-// for an update; the services of com.apple.MobileSoftwareUpdate, which prepare it; and
-// osinstallersetupd, which prepares a whole installer's. Names and not signatures: a process that
-// takes one of them learns only what it can tell from its processor.
+// Whether the process named `name`, cut at 16 characters, sees the VM. A name and not a signature:
+// a process that takes it learns only what it can tell from its processor.
 static inline bool rgfx_sees_vm(const char *name) {
-	return name != NULL && (rgfx_same_name(name, "softwareupdated") ||
-	                        rgfx_same_name(name, "com.apple.Mobile") ||
-	                        rgfx_same_name(name, "osinstallersetup"));
+	return name != NULL && rgfx_same_name(name, "softwareupdated");
 }
 
 // Whether a read of the integer oid `oid` is answered 1. `known` is kern.hv_vmm_present's oid once a

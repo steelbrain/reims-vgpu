@@ -1,6 +1,6 @@
 // macOS updates in an x86-64 VM whose OpenCore image hides the VM: kern.hv_vmm_present answers 1
-// to the processes that look for an update (rgfx_vm_present.h), and what it answered before to all
-// others.
+// to softwareupdated, which looks for an update (rgfx_vm_present.h), and what it answered before to
+// all others.
 //
 // The image hides it by swapping two names in the kernel, so the name reads the count of
 // hibernations, 0 in a VM, through sysctl_handle_int, as every plain integer of the tree is read;
@@ -57,7 +57,7 @@ void installVmPresent()
 	    [](const char *state, const char *reason) {
 		    graft_client_state(kClientID, state, reason);
 	    });
-	graft_client_log(kClientID, routed ? "updates: macOS's updaters see the VM"
+	graft_client_log(kClientID, routed ? "updates: softwareupdated sees the VM"
 	                                   : "updates: not routed, so macOS may be offered no update");
 }
 

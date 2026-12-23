@@ -18,17 +18,12 @@ int main() {
 		check(!rgfx_is_vm_present(other), other);
 	check(!rgfx_is_vm_present(nullptr), "an oid with no name");
 
-	// As the kernel cuts an executable's name.
-	for (const char *full : {"softwareupdated", "osinstallersetupd",
-	                         "com.apple.MobileSoftwareUpdate.UpdateBrainService",
-	                         "com.apple.MobileSoftwareUpdate.CleanupPreparePathService"}) {
-		char name[kRgfxProcName];
-		snprintf(name, sizeof(name), "%s", full);
-		check(rgfx_sees_vm(name), full);
-	}
-	// What must go on seeing none: Safari's video service, the App Store, iCloud, a person's shell.
-	for (const char *other : {"", "softwareupdate", "softwareupdated2", "com.apple.WebKit",
-	                          "com.apple.Mobil", "appstored", "akd", "cloudd", "sysctl", "sandboxd"})
+	check(rgfx_sees_vm("softwareupdated"), "softwareupdated");
+	// What must go on seeing none, each as the kernel cuts its name: Apple ID's daemon and others
+	// that ask, Safari's service and a person's shell.
+	for (const char *other : {"", "softwareupdate", "softwareupdated2", "akd", "mobileassetd",
+	                          "assetsubscriptio", "networkservicepr", "com.apple.WebKit",
+	                          "com.apple.Mobile", "appstored", "cloudd", "sysctl", "sandboxd"})
 		check(!rgfx_sees_vm(other), other);
 	check(!rgfx_sees_vm(nullptr), "no name");
 
