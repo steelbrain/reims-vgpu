@@ -7950,8 +7950,7 @@ typedef struct {
 // `layers_offset`, the descriptor's layers from index 0, each naming its samples. Offsets are
 // bytes from the message start; the message's `size` is the head plus the tail, rounded up to a
 // multiple of 8. The descriptor's minimum factor (SPI) is not carried: it changes nothing a map
-// answers or draws (`reims-vgpu-vulkan`'s `gpu/rate_map.rs`), and neither is its label, which
-// the guest's map answers itself.
+// answers or draws, and neither is its label, which the guest's map answers itself.
 typedef struct {
   // [`RGFX_CMD_RATE_MAP_CREATE`] or [`RGFX_CMD_RATE_MAP_RESET`].
   RgfxMsgHeader header;
