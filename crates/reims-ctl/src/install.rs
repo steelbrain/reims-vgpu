@@ -1452,6 +1452,48 @@ mod tests {
         script[start..start + len].to_string()
     }
 
+    /// install.ps1's run of install-ctl.sh (`Invoke-InstallCtl`) starts it in the checkout with
+    /// its options, where the checkout's folder holds letters outside ASCII, one of them in few
+    /// code pages, a space and an apostrophe, as a user's folder can. Here the script is a
+    /// stand-in that writes a file where it runs.
+    #[test]
+    #[cfg_attr(
+        not(windows),
+        ignore = "runs install.ps1's PowerShell, which Windows has: elsewhere run it with \
+                  --ignored where pwsh is on PATH"
+    )]
+    fn install_ps1_runs_the_installer_in_a_folder_with_letters_outside_ascii() {
+        let dir = std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
+        let ps1 =
+            std::fs::read_to_string(Path::new(&dir).join("../../scripts/install.ps1")).unwrap();
+        assert!(ps1.is_ascii(), "Windows PowerShell reads a file with no mark in the code page");
+        let root = std::env::temp_dir().join(format!("reims-ctl-ps1-run-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let checkout = root.join("José O'Łukasz");
+        std::fs::create_dir_all(checkout.join("scripts")).unwrap();
+        crate::testenv::program(
+            &checkout.join("scripts/install-ctl.sh"),
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > ran\n",
+        );
+        let out = powershell()
+            .arg("-Command")
+            .arg(format!(
+                "{}Invoke-InstallCtl $env:T_BASH $env:T_CHECKOUT ' --yes --update'; \
+                 exit $LASTEXITCODE",
+                ps_function(&ps1, "Invoke-InstallCtl")
+            ))
+            .env("T_BASH", bash().get_program())
+            .env("T_CHECKOUT", &checkout)
+            .env("MSYSTEM", "CLANG64")
+            .output()
+            .unwrap();
+        let ran = std::fs::read_to_string(checkout.join("ran"));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(ran.unwrap(), "--yes\n--update\n");
+    }
+
     /// git in `dir`, as a test makes a repository there, its output trimmed.
     fn scratch_git(dir: &Path, args: &[&str]) -> String {
         let out = crate::update::git_command(dir)

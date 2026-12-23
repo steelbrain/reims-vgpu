@@ -61,6 +61,15 @@ function Step($what, [scriptblock]$do) {
     Say $what
     & $do
 }
+# Runs the checkout's scripts/install-ctl.sh, its options $flags, in MSYS2's login shell $bash. The
+# shell starts in the current directory (CHERE_INVOKING) and is given no path: one that cygpath
+# prints comes back read in the console's code page, which makes other letters of any outside
+# ASCII in a user's folder, and bash finds no such directory.
+function Invoke-InstallCtl($bash, $checkout, $flags) {
+    $env:CHERE_INVOKING = "1"
+    Push-Location -LiteralPath $checkout
+    try { & $bash -lc "scripts/install-ctl.sh$flags" } finally { Pop-Location }
+}
 
 if (-not [Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITECTURE -ne "AMD64") {
     Die "reims-ctl runs VMs on x86-64 Windows; this is $env:PROCESSOR_ARCHITECTURE"
@@ -292,14 +301,10 @@ $env:CHERE_INVOKING = "1"
 Step "bring MSYS2's packages up to date: pacman -Syuu, twice" {
     foreach ($i in 1, 2) { & $bash -lc "pacman -Syuu --noconfirm" }
 }
-# As bash reads it between single quotes: a user's folder may hold an apostrophe, as O'Brien's does.
-$unix = if ($DryRun) { $Checkout } else { (& $bash -lc "cygpath -u '$($Checkout.Replace("'", "'\''"))'").Trim() }
-$unix = $unix.Replace("'", "'\''")
 $flags = if ($Yes) { " --yes" } else { "" }
 if ($update) { $flags += " --update" }
 Step "run scripts/install-ctl.sh$flags in MSYS2's CLANG64 shell, in $Checkout" {
-    Push-Location $Checkout
-    try { & $bash -lc "cd '$unix' && scripts/install-ctl.sh$flags" } finally { Pop-Location }
+    Invoke-InstallCtl $bash $Checkout $flags
     if ($LASTEXITCODE -ne 0) { Die "scripts/install-ctl.sh failed (exit $LASTEXITCODE)" }
 }
 if ($DryRun) { return }
