@@ -76,7 +76,7 @@ fn encoder_of(tag: u16) -> &'static str {
 
 /// [`tail`]'s records, `None` where the body is too short for them.
 #[inline]
-pub(super) fn records<E: FromBytes + Immutable>(
+fn records<E: FromBytes + Immutable>(
     payload: &[u8],
     head_len: usize,
     count: usize,
@@ -89,6 +89,26 @@ pub(super) fn records<E: FromBytes + Immutable>(
         count,
         record: PhantomData,
     })
+}
+
+/// Op body `T`, as [`body`] reads it, for a walk of the objects an op names
+/// ([`super::render::names`], [`super::compute::names`]): `None` where `payload` is too short.
+pub(super) fn head<T: FromBytes>(payload: &[u8]) -> Option<T> {
+    T::read_from_prefix(payload).ok().map(|(t, _)| t)
+}
+
+/// The `count` records of `E` after head `H`, as [`tail`] reads them, for such a walk: `None`
+/// where the body is too short for them.
+pub(super) fn run<H, E: FromBytes + Immutable>(payload: &[u8], count: u64) -> Option<Tail<'_, E>> {
+    records(payload, size_of::<H>(), usize::try_from(count).ok()?)
+}
+
+/// Each of `ids` but nil to `found`, the walk's: whether it wants more.
+pub(super) fn each(
+    found: &mut impl FnMut(u64) -> bool,
+    ids: impl IntoIterator<Item = u64>,
+) -> bool {
+    ids.into_iter().filter(|&id| id != 0).all(found)
 }
 
 /// An op's records of `E`, in its body ([`tail`]): read where they lie, each as it is asked for.

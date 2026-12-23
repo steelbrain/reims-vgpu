@@ -37,7 +37,9 @@ use reims_vgpu_vulkan::core::platform::types::{
 use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
 use zerocopy::FromBytes;
 
-use super::op_body::{Listed, Tail, bind_each, body, resolve_resources, tail};
+use super::op_body::{
+    Listed, Tail, bind_each, body, each, head, resolve_resources, run, tail,
+};
 use super::refused::{self, Bound, Marks, Slot, Stage};
 use super::{GraphicsDecoder, op_fault};
 
@@ -183,29 +185,6 @@ pub(crate) fn draws(tag: u16) -> bool {
 /// decodes has an arm here, those that name no object among them
 /// (`every_render_op_decoded_is_read_for_its_names`).
 pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> bool) -> Option<bool> {
-    /// Op body `T`, as [`body`] reads it.
-    fn head<T: FromBytes>(payload: &[u8]) -> Option<T> {
-        T::read_from_prefix(payload).ok().map(|(t, _)| t)
-    }
-    /// The `count` elements of `E` after head `H`, as [`tail`] reads them: `None` where the body
-    /// is too short for them.
-    fn run<H, E: FromBytes>(payload: &[u8], count: u64) -> Option<impl Iterator<Item = E>> {
-        let count = usize::try_from(count).ok()?;
-        let stride = size_of::<E>();
-        let tail = payload.get(size_of::<H>()..)?;
-        if count > tail.len() / stride {
-            return None;
-        }
-        Some(
-            tail.chunks_exact(stride)
-                .take(count)
-                .filter_map(|e| E::read_from_bytes(e).ok()),
-        )
-    }
-    /// Each of `ids` but nil to `found`: whether it wants more.
-    fn each(found: &mut impl FnMut(u64) -> bool, ids: impl IntoIterator<Item = u64>) -> bool {
-        ids.into_iter().filter(|&id| id != 0).all(found)
-    }
     /// The buffers of buffer-binding array op `H`, whose head holds the array's length.
     fn buffers<H: FromBytes>(
         payload: &[u8],
@@ -214,7 +193,7 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
     ) -> Option<bool> {
         head::<H>(payload)
             .and_then(|m| run::<H, RgfxBufferBinding>(payload, length(&m)))
-            .map(|r| each(found, r.map(|e| e.buffer_obj_id)))
+            .map(|r| each(found, r.iter().map(|e| e.buffer_obj_id)))
     }
     /// The textures of texture-binding array op `H`, as [`buffers`] reads its buffers.
     fn textures<H: FromBytes>(
@@ -224,7 +203,7 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
     ) -> Option<bool> {
         head::<H>(payload)
             .and_then(|m| run::<H, RgfxTextureBinding>(payload, length(&m)))
-            .map(|r| each(found, r.map(|e| e.texture_obj_id)))
+            .map(|r| each(found, r.iter().map(|e| e.texture_obj_id)))
     }
     /// The samplers of sampler-binding array op `H`, as [`buffers`] reads its buffers.
     fn samplers<H: FromBytes>(
@@ -234,7 +213,7 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
     ) -> Option<bool> {
         head::<H>(payload)
             .and_then(|m| run::<H, RgfxSamplerBinding>(payload, length(&m)))
-            .map(|r| each(found, r.map(|e| e.sampler_obj_id)))
+            .map(|r| each(found, r.iter().map(|e| e.sampler_obj_id)))
     }
     /// The samplers of sampler-with-LOD-clamps array op `H`, as [`buffers`] reads its buffers.
     fn samplers_lod<H: FromBytes>(
@@ -244,7 +223,7 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
     ) -> Option<bool> {
         head::<H>(payload)
             .and_then(|m| run::<H, RgfxSamplerLodBinding>(payload, length(&m)))
-            .map(|r| each(found, r.map(|e| e.sampler_obj_id)))
+            .map(|r| each(found, r.iter().map(|e| e.sampler_obj_id)))
     }
     /// The heaps of heap array op `H`, whose head holds the array's count.
     fn heaps<H: FromBytes>(
@@ -254,7 +233,7 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
     ) -> Option<bool> {
         head::<H>(payload)
             .and_then(|m| run::<H, RgfxHeapBinding>(payload, count(&m)))
-            .map(|r| each(found, r.map(|e| e.heap_obj_id)))
+            .map(|r| each(found, r.iter().map(|e| e.heap_obj_id)))
     }
     /// The objects of resource array op `H`, as [`resolve_resources`] resolves them: a nil kind
     /// names none.
@@ -268,7 +247,7 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
             .map(|r| {
                 each(
                     found,
-                    r.filter(|e| e.kind != RGFX_RESOURCE_KIND_NONE)
+                    r.iter().filter(|e| e.kind != RGFX_RESOURCE_KIND_NONE)
                         .map(|e| e.obj_id),
                 )
             })
@@ -392,7 +371,7 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
                         m.range_length,
                     )
                 })
-                .map(|r| each(found, r.map(|e| e.buffer_obj_id)))
+                .map(|r| each(found, r.iter().map(|e| e.buffer_obj_id)))
         }
         RGFX_OP_RENDER_SET_VERTEX_TEXTURES => {
             textures(payload, |m: &RgfxOpSetVertexTextures| m.range_length, found)

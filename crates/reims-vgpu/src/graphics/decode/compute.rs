@@ -55,10 +55,11 @@ use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder};
 use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlRegion, MtlSize, NsRange};
 use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
-use zerocopy::{FromBytes, Immutable};
 
 use super::GraphicsDecoder;
-use super::op_body::{Listed, Tail, bind_each, body, records, resolve_resources, tail};
+use super::op_body::{
+    Listed, Tail, bind_each, body, each, head, resolve_resources, run, tail,
+};
 use super::refused::{self, Bound, Marks, Slot, Stage};
 
 /// Whether compute op `tag` dispatches (or executes an indirect command buffer): one dropped
@@ -84,18 +85,6 @@ pub(crate) fn dispatches(tag: u16) -> bool {
 /// else `Some(true)`. Each op [`decode_op`] decodes has an arm here, those that name no object
 /// among them (`every_compute_op_decoded_is_read_for_its_names`).
 pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> bool) -> Option<bool> {
-    /// Op body `T`, as [`body`] reads it.
-    fn head<T: FromBytes>(payload: &[u8]) -> Option<T> {
-        T::read_from_prefix(payload).ok().map(|(t, _)| t)
-    }
-    /// The `count` records of `E` after head `H`, as [`tail`] reads them.
-    fn run<H, E: FromBytes + Immutable>(payload: &[u8], count: u64) -> Option<Tail<'_, E>> {
-        records(payload, size_of::<H>(), usize::try_from(count).ok()?)
-    }
-    /// Each of `ids` but nil to `found`: whether it wants more.
-    fn each(found: &mut impl FnMut(u64) -> bool, ids: impl IntoIterator<Item = u64>) -> bool {
-        ids.into_iter().filter(|&id| id != 0).all(found)
-    }
     let more = match tag {
         RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE => {
             head::<RgfxComputeOpSetComputePipelineState>(payload)
