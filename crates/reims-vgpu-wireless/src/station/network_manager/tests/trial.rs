@@ -14,6 +14,8 @@
 //! holds the input open: the process ends as it closes. Nothing of any other network is printed.
 
 use std::io::{Read, Write};
+use std::net::{Ipv4Addr, UdpSocket};
+use std::os::fd::AsRawFd;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
@@ -34,9 +36,16 @@ const SETTINGS_PATH: &str = "/org/freedesktop/NetworkManager/Settings";
 /// Two jobs start their sides of a trial within this time of each other.
 const MEET: Duration = Duration::from_secs(480);
 
+/// The access point's address and its one station's, where it gives one: of the block for
+/// benchmarks (RFC 2544), which no network uses.
+const POINT_ADDRESS: Ipv4Addr = Ipv4Addr::new(198, 18, 77, 1);
+const STATION_ADDRESS: Ipv4Addr = Ipv4Addr::new(198, 18, 77, 2);
+
 struct Given {
     key: String,
     hold: Duration,
+    /// When this process ends itself.
+    until: Instant,
     uuid: String,
     names: Vec<String>,
 }
@@ -58,6 +67,7 @@ fn given() -> Given {
     };
     let key = word();
     let [hold, time] = [word(), word()].map(|word| Duration::from_secs(word.parse().unwrap()));
+    let until = now() + time;
     let uuid = word();
     let names: Vec<String> = words.collect();
     assert!(!names.is_empty(), "no name");
@@ -89,6 +99,7 @@ fn given() -> Given {
     Given {
         key,
         hold,
+        until,
         uuid,
         names,
     }
@@ -239,11 +250,101 @@ impl Caller {
     }
 }
 
+/// Answers DHCP on `interface` alone, and there with the one address, a mask and no router: the
+/// station gets no route but to this network.
+fn give_address(interface: &str) {
+    const REQUEST: u8 = 1;
+    const COOKIE: [u8; 4] = [99, 130, 83, 99];
+    const MASK: Ipv4Addr = Ipv4Addr::new(255, 255, 255, 0);
+    // DHCP's messages.
+    const DISCOVER: u8 = 1;
+    const OFFER: u8 = 2;
+    const ASK: u8 = 3;
+    const ACK: u8 = 5;
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 67)).unwrap();
+    // SAFETY: the option's value is `interface`'s bytes, with their length, for a live socket.
+    let bound = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_BINDTODEVICE,
+            interface.as_ptr().cast(),
+            interface.len().try_into().unwrap(),
+        )
+    };
+    assert_eq!(bound, 0, "the socket is this interface's");
+    socket.set_broadcast(true).unwrap();
+    thread("trial-address", move || {
+        let mut heard = [0; 1500];
+        while let Ok((length, _)) = socket.recv_from(&mut heard) {
+            let Some((head, mut options)) = heard[..length].split_at_checked(240) else {
+                continue;
+            };
+            let mut kind = 0;
+            while let [option, length, rest @ ..] = options {
+                match (option, rest.split_at_checked(usize::from(*length))) {
+                    (0, _) => options = &options[1..],
+                    (53, Some(([value], _))) => {
+                        kind = *value;
+                        break;
+                    }
+                    (1..=254, Some((_, next))) => options = next,
+                    _ => break,
+                }
+            }
+            let answer = match kind {
+                DISCOVER => OFFER,
+                ASK => ACK,
+                _ => continue,
+            };
+            if head[0] != REQUEST || head[236..] != COOKIE {
+                continue;
+            }
+            let mut told = vec![0; 240];
+            told[0] = 2;
+            told[1..3].copy_from_slice(&head[1..3]); // the kind of hardware address
+            told[4..8].copy_from_slice(&head[4..8]); // the exchange
+            told[10..12].copy_from_slice(&head[10..12]);
+            told[16..20].copy_from_slice(&STATION_ADDRESS.octets());
+            told[20..24].copy_from_slice(&POINT_ADDRESS.octets());
+            told[28..44].copy_from_slice(&head[28..44]); // the hardware address
+            told[236..].copy_from_slice(&COOKIE);
+            told.extend([53, 1, answer, 54, 4]);
+            told.extend(POINT_ADDRESS.octets());
+            told.extend([51, 4]);
+            told.extend(3600_u32.to_be_bytes());
+            told.extend([1, 4]);
+            told.extend(MASK.octets());
+            told.push(255);
+            told.resize(300, 0);
+            let _ = socket.send_to(&told, (Ipv4Addr::BROADCAST, 68));
+            if answer == ACK {
+                say("the station has an address");
+            }
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 #[ignore = "makes the host's idle Wi-Fi an access point"]
 fn an_access_point() {
+    access_point(false);
+}
+
+#[test]
+#[ignore = "makes an access point that gives addresses, of the host's idle Wi-Fi, as root"]
+fn an_access_point_with_addresses() {
+    access_point(true);
+}
+
+fn access_point(addresses: bool) {
     let Given {
-        key, hold, names, ..
+        key,
+        hold,
+        until,
+        names,
+        ..
     } = given();
     let name = &names[0];
     let mut caller = Caller::new();
@@ -259,6 +360,16 @@ fn an_access_point() {
     };
     let owner = owner();
     let owner: Vec<&str> = owner.iter().map(String::as_str).collect();
+    let address = POINT_ADDRESS.to_string();
+    let address = [("address", Arg::Text(&address)), ("prefix", Arg::Word(24))];
+    let given = [&address[..]];
+    let mut ipv4 = vec![("never-default", Arg::Bool(true))];
+    if addresses {
+        ipv4.push(("method", Arg::Text("manual")));
+        ipv4.push(("address-data", Arg::Maps(&given)));
+    } else {
+        ipv4.push(("method", Arg::Text("disabled")));
+    }
     let settings = [
         (
             "connection",
@@ -287,13 +398,7 @@ fn an_access_point() {
                 ("psk", Arg::Text(&key)),
             ],
         ),
-        (
-            "ipv4",
-            vec![
-                ("method", Arg::Text("disabled")),
-                ("never-default", Arg::Bool(true)),
-            ],
-        ),
+        ("ipv4", ipv4),
         (
             "ipv6",
             vec![
@@ -314,20 +419,24 @@ fn an_access_point() {
     ];
     let made = caller.call(NM_PATH, NM, "AddAndActivateConnection2", &args);
     let active = made[1].text().unwrap().to_owned();
-    let until = now() + Duration::from_secs(40);
+    let late = now() + Duration::from_secs(40);
     while caller.property(&active, ACTIVE, "State").number() != Some(2) {
-        assert!(now() < until, "no access point in 40 s");
+        assert!(now() < late, "no access point in 40 s");
         std::thread::sleep(Duration::from_millis(500));
+    }
+    if addresses {
+        give_address(interface.text().unwrap());
     }
     say("the access point is up");
     // A station that is let in says so to the IPv6 routers and neighbours there might be.
-    let (none, until) = (received(), now() + MEET);
+    let (none, late) = (received(), now() + MEET);
     while received() == none {
-        assert!(now() < until, "no station came");
+        assert!(now() < late, "no station came");
         std::thread::sleep(Duration::from_secs(1));
     }
     say("a station came");
-    std::thread::sleep(hold);
+    let left = until.saturating_duration_since(now());
+    std::thread::sleep(hold.min(left.saturating_sub(Duration::from_secs(20))));
     // The end of this process ends it; asking says that NetworkManager takes that.
     caller.call(NM_PATH, NM, "DeactivateConnection", &[Arg::Path(&active)]);
     say("the access point is down");

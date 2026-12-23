@@ -132,6 +132,9 @@ pub(super) enum Arg<'a> {
     Long(i64),
     #[cfg(test)]
     Paths(&'a [&'a str]),
+    /// Several sets of named values.
+    #[cfg(test)]
+    Maps(&'a [&'a [(&'a str, Arg<'a>)]]),
     /// A state and its reason.
     #[cfg(test)]
     Pair(u32, u32),
@@ -204,6 +207,8 @@ impl Arg<'_> {
             #[cfg(test)]
             Arg::Paths(_) => "ao",
             #[cfg(test)]
+            Arg::Maps(_) => "aa{sv}",
+            #[cfg(test)]
             Arg::Pair(..) => "(uu)",
             #[cfg(test)]
             Arg::Words(_) => "a{ss}",
@@ -258,6 +263,12 @@ impl Arg<'_> {
             }
             #[cfg(test)]
             Arg::Paths(paths) => Arg::Texts(paths).put(out),
+            #[cfg(test)]
+            Arg::Maps(maps) => put_array(out, 4, |out| {
+                for map in *maps {
+                    Arg::Map(map).put(out);
+                }
+            }),
             #[cfg(test)]
             Arg::Pair(first, second) => {
                 pad(out, 8);
