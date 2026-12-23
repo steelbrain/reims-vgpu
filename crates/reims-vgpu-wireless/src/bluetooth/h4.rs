@@ -1,8 +1,9 @@
-//! H4, the byte stream between a host and a controller on a serial port (Core specification,
-//! volume 4, part A): each packet follows one byte naming its kind ([`COMMAND`], [`ACL`],
-//! [`SCO`], [`EVENT`], [`ISO`]), and its header says how long it is. The stream has no other
-//! framing, so a byte that names no kind where a packet should start cannot be framed: the
-//! framer drops it ([`Packet::Unframed`]) and reads the next byte as a packet's start.
+//! H4, the Core specification's byte stream between a host and a controller (volume 4, part A),
+//! which the device's host and the arbiter speak: each packet follows one byte naming its kind
+//! ([`COMMAND`], [`ACL`], [`SCO`], [`EVENT`], [`ISO`]), and its header says how long it is. The
+//! stream has no other framing, so a byte that names no kind where a packet should start cannot
+//! be framed: the framer drops it ([`Packet::Unframed`]) and reads the next byte as a packet's
+//! start.
 //!
 //! A Linux HCI user channel carries one kind more, [`DRV`], between its user and the
 //! controller's driver; only the [`Splitter`], which frames an arbiter's streams, takes it.

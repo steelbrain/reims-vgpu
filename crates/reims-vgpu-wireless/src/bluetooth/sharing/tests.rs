@@ -14,10 +14,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use super::{HELLO, Host, KEPT, Sharing, forwards, merge, named, valid_identity};
-use crate::backplane::{CONFIG_METHOD_ARGC, CONFIG_METHOD_NAME};
 use crate::bluetooth::commands::{self, KNOWN, supported_commands};
 use crate::bluetooth::h4::{self, Limits, Split, Splitter};
-use crate::bluetooth::{Config, Device, MAX_PENDING, identity};
+use crate::bluetooth::{Config, Device, MAX_PENDING};
 
 /// The controller's address.
 const ADDRESS: [u8; 6] = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06];
@@ -258,7 +257,7 @@ fn the_model_names_its_guests_identity_and_sends_le_to_the_arbiter() {
 }
 
 /// While linked, the model answers its own commands at once and never sends them on: its
-/// identity's reads, the stored keys' commands and the vendor commands.
+/// identity's reads, the stored keys' commands and the vendor commands, which it refuses.
 #[test]
 fn the_model_answers_its_own_commands_while_linked() {
     let a = Arbiter::new();
@@ -281,9 +280,9 @@ fn the_model_answers_its_own_commands_while_linked() {
         vec![0; 5],
         "no stored key"
     );
-    d.write(&command(commands::VENDOR_READ_CONFIG, &[]));
-    let config = returns(&take(&d, 6 + 7), commands::VENDOR_READ_CONFIG);
-    assert_eq!(config, [&[0][..], &identity::VENDOR_CONFIG].concat());
+    d.write(&command(0xfc79, &[]));
+    let refused = returns(&take(&d, 6 + 1), 0xfc79);
+    assert_eq!(refused, vec![commands::UNKNOWN_COMMAND]);
     d.write(&command(0x2002, &[]));
     assert_eq!(link.command().0, 0x2002, "the LE read alone went on");
 }
@@ -319,7 +318,7 @@ fn a_linked_model_forwards_the_guests_classic_commands() {
             "{opcode:#06x}: its bit is the arbiter's"
         );
     }
-    let vendor = [0xfc01, 0xfc4c, 0xfc79, commands::VENDOR_FCFE, HELLO];
+    let vendor = [0xfc01, 0xfc4c, 0xfc79, 0xfcfe, HELLO];
     for opcode in KEPT.into_iter().chain(vendor).chain([0x0000]) {
         assert!(!forwards(opcode), "{opcode:#06x} is the model's");
     }
@@ -511,7 +510,7 @@ fn a_link_the_arbiter_takes_nothing_on_is_let_go() {
     assert_eq!(returns(&take(&d, 6 + 4), 0x2002)[0], 0);
 }
 
-/// A power-on (the BTRS method) lets the link go and links again, naming the identity again;
+/// A power-on (the adapter's reset) lets the link go and links again, naming the identity again;
 /// the device's release waits for its links' threads, which let the host go with them.
 #[test]
 fn a_power_on_links_again_and_the_release_ends_the_links() {
@@ -520,8 +519,7 @@ fn a_power_on_links_again_and_the_release_ends_the_links() {
     let d = a.device(&told);
     let mut first = a.take();
     assert_eq!(first.command().0, HELLO);
-    d.config_write(CONFIG_METHOD_ARGC, 0, 4);
-    d.config_write(CONFIG_METHOD_NAME, u32::from_le_bytes(*b"BTRS"), 4);
+    d.reset();
     first.closes();
     let mut second = a.take();
     let (opcode, params) = second.command();

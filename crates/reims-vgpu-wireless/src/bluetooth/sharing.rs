@@ -4,7 +4,7 @@
 //! through it, while the host keeps every link it has.
 //!
 //! The model links where its host can be told of bytes that come on their own ([`Host`]): at the
-//! device's creation and at each power-on (the BTRS method, the machine's reset), it connects to
+//! device's creation and at each power-on (the adapter's reset, its USB port's), it connects to
 //! the arbiter's socket for guests ([`SOCKET`]) and names its guest's LE identity first
 //! ([`HELLO`]). Where nothing listens there, where the arbiter takes another guest and closes
 //! the link, or where the link fails later, the model answers alone, as with no arbiter; a
@@ -15,8 +15,8 @@
 //! arrive, on a thread of the link's own. That is every standard command, BR/EDR's as well as
 //! LE's, but the few the model keeps ([`KEPT`]): the reads of its identity, the stored link
 //! keys' commands, and the flow control and LE host support the guest sets toward its own
-//! controller. The model answers those itself, as without the arbiter, and the vendor commands
-//! of the guest's bring-up. Its claims are its own where it answers, the arbiter's where the
+//! controller. The model answers those itself, as without the arbiter, and refuses the vendor
+//! commands as unknown. Its claims are its own where it answers, the arbiter's where the
 //! arbiter does, and the link manager's features the arbiter's, as the guest's links are the
 //! host adapter's ([`merge`]): the guest's reads of them go to the arbiter, and its answer is
 //! merged with the model's on the way back.
@@ -115,7 +115,7 @@ pub fn named(params: &[u8]) -> Option<[u8; 6]> {
 /// - The stored link keys' commands, which reach the host's adapter from neither stack: the
 ///   model keeps no key, and answers that it has none.
 /// - The flow control the guest sets toward its controller (Set Controller To Host Flow Control,
-///   Host Buffer Size), which is the line's between the guest and the model, and the guest's LE
+///   Host Buffer Size), which is between the guest and the model, and the guest's LE
 ///   host support, which the model's page 1 of the extended features answers back ([`merge`]):
 ///   the host adapter's own are the host's.
 pub const KEPT: [u16; 9] = [

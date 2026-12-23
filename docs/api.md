@@ -13,13 +13,12 @@ Its objects are three devices:
   driver, which binds it but does not yet start it, with the chip's firmware side answered by the
   library (`crates/reims-vgpu-wireless`). QEMU's `reims-wlan-pci`
   (`vendor/qemu/hw/net/reims-wlan-pci.c`) is its host;
-- the Bluetooth controller model (`rvg_bluetooth_device_*`), a controller behind a serial port
-  that the guest's own Bluetooth stack drives over H4, with the controller's answers given by the
+- the Bluetooth controller model (`rvg_bluetooth_device_*`), the controller of a USB Bluetooth
+  adapter that the guest's own Bluetooth stack drives, with the controller's answers given by the
   library (`crates/reims-vgpu-wireless`'s `bluetooth` module). Where the host gives
   `bytes_waiting` and the Bluetooth sharing arbiter runs (`crates/reims-vgpu-bt-arbiter`), the
   model links to it, and the guest's LE reaches the host's own adapter through it. QEMU's
-  `reims-bt-uart` (`vendor/qemu/hw/char/reims-bt-uart.c`), the serial port and its ACPI nodes,
-  is its host.
+  `usb-reims-bt` (`vendor/qemu/hw/usb/dev-reims-bt.c`), the adapter's USB side, is its host.
 
 The header, `crates/reims-vgpu-c/include/reims_vgpu.h`, is the C API's specification: each
 function's comment says what it does, refuses, waits for and calls back, and each callback's type

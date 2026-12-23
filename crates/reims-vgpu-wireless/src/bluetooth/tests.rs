@@ -1,9 +1,8 @@
 use super::commands::{self, KNOWN, UNKNOWN_COMMAND, lookup, supported_commands};
-use super::device::answer_line;
+use super::device::{answer_line, unknown_line};
 use super::h4::{self, Framer, Packet};
 use super::identity;
 use super::{Config, Device, MAX_PENDING};
-use crate::backplane::{CONFIG_METHOD_ARGC, CONFIG_METHOD_ARGS, CONFIG_METHOD_NAME};
 
 const ADDRESS: [u8; 6] = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06];
 
@@ -51,21 +50,6 @@ fn count(d: &Device, label: &str, name: &str) -> (u64, u64) {
         .into_iter()
         .find(|(l, n, _, _)| *l == label && n == name)
         .map_or((0, 0), |(_, _, c, b)| (c, b))
-}
-
-/// Writes one ACPI method's call through the config registers, as the node's stub does.
-fn call(d: &Device, name: &str, args: &[u32]) {
-    d.config_write(
-        CONFIG_METHOD_ARGC,
-        u32::try_from(args.len()).unwrap_or(0),
-        4,
-    );
-    for (i, a) in (0u32..).zip(args) {
-        d.config_write(CONFIG_METHOD_ARGS + 4 * i, *a, 4);
-    }
-    let mut n = [0u8; 4];
-    n.copy_from_slice(&name.as_bytes()[..4]);
-    d.config_write(CONFIG_METHOD_NAME, u32::from_le_bytes(n), 4);
 }
 
 /// The framer gives a command once its last parameter came, however the bytes are split, skips
@@ -220,8 +204,8 @@ fn known_table_bits_are_the_specifications() {
     assert_eq!(map[14] & 0x10, 0);
 }
 
-/// Every opcode outside the vendor group is answered Unknown HCI Command exactly where it has no
-/// entry in the known table; an entry's opcode is answered, its bit set in the map Read Local
+/// Every opcode is answered Unknown HCI Command exactly where it has no entry in the known table,
+/// which no vendor command has; an entry's opcode is answered, its bit set in the map Read Local
 /// Supported Commands answers (Read Local Supported Commands itself has none), and a set bit
 /// is one entry's
 #[test]
@@ -231,9 +215,6 @@ fn supported_commands_map_and_answers_agree() {
     let mut c = commands::Controller::new(ADDRESS);
     let mut answered = 0;
     for opcode in 0..=u16::MAX {
-        if commands::is_vendor(opcode) {
-            continue;
-        }
         let (out, effect) = c.command(opcode, &[0; 8]);
         let unknown = matches!(effect, commands::Effect::Unknown);
         assert_eq!(
@@ -428,7 +409,7 @@ fn reset_acts() {
     assert_eq!(ask(&d, commands::RESET, &[]), vec![0]);
     assert_eq!(ask(&d, 0x0c19, &[]), vec![0, 0]);
     assert_eq!(ask(&d, 0x1009, &[]), [&[0][..], &ADDRESS].concat());
-    assert_eq!(count(&d, "patch", "HCI Reset"), (1, 0));
+    assert_eq!(count(&d, "resets", "HCI Reset"), (1, 0));
     assert_eq!(count(&d, "commands", "command 0x0c03"), (1, 0));
 }
 
@@ -453,8 +434,6 @@ fn identity_reads_answer_the_identity() {
         identity::LMP_SUBVERSION
     );
     assert_eq!(ask(&d, 0x1001, &[]), version);
-    let config = ask(&d, commands::VENDOR_READ_CONFIG, &[]);
-    assert_eq!(config, [&[0][..], &identity::VENDOR_CONFIG].concat());
     assert_eq!(
         ask(&d, 0x1003, &[]),
         [&[0][..], &identity::FEATURES].concat()
@@ -467,8 +446,6 @@ fn identity_reads_answer_the_identity() {
         identity::ACL_BUFFERS.0
     );
     assert_eq!(ask(&d, 0x2002, &[]), vec![0, 251, 0, 8]);
-    // The vendor read of the configuration acts: it is not counted as acknowledged only.
-    assert_eq!(count(&d, "acknowledged", "vendor 0xfc79"), (0, 0));
 }
 
 /// LE Read Advertising Physical Channel Tx Power answers the model's figure, which lies in the
@@ -507,21 +484,15 @@ fn extended_features_answer_is_logged_by_page() {
     );
 }
 
-/// The first ask of a command the model does not know, and of each vendor command (each kind of
-/// 0xfcfe apart), is logged with the bytes sent and answered; a second ask, the patch's blocks
-/// and a known standard command are not; a standard command's line and the address the host
-/// writes show only how many bytes were sent
+/// The first ask of a command the model does not know is logged, with the bytes sent for a vendor
+/// command, at most 32, and only how many for a standard one; a second ask and a known command
+/// are not
 #[test]
-fn unknown_and_vendor_commands_log_their_bytes_at_their_first_ask() {
+fn unknown_commands_are_logged_at_their_first_ask() {
     let d = device();
     crate::test_log::start();
     ask(&d, 0xf007, &[0x01]);
     ask(&d, 0xf007, &[0x01]);
-    ask(&d, commands::VENDOR_FCFE, &[4]);
-    ask(&d, commands::VENDOR_FCFE, &[4]);
-    ask(&d, commands::VENDOR_FCFE, &[7]);
-    ask(&d, commands::VENDOR_WRITE_PATCH, &[0, 0, 0, 0, 1, 2]);
-    ask(&d, commands::VENDOR_WRITE_ADDRESS, &[1, 2, 3, 4, 5, 6]);
     ask(&d, 0x0401, &[0x33, 0x8b, 0x9e, 8, 0]);
     ask(&d, commands::RESET, &[]);
     let lines: Vec<String> = crate::test_log::lines()
@@ -531,12 +502,16 @@ fn unknown_and_vendor_commands_log_their_bytes_at_their_first_ask() {
     assert_eq!(
         lines,
         [
-            "wireless: bluetooth command 0xf007 sent 01; answered 01",
-            "wireless: bluetooth command 0xfcfe sent 04; answered 00 04 00 02",
-            "wireless: bluetooth command 0xfcfe sent 07; answered 00 07 00 00",
-            "wireless: bluetooth command 0xfc01 sent 6 bytes, not shown; answered 00",
-            "wireless: bluetooth command 0x0401 sent 5 bytes, not shown; answered 01",
+            "wireless: bluetooth command 0xf007 is not known: sent 01",
+            "wireless: bluetooth command 0x0401 is not known: sent 5 bytes, not shown",
         ]
+    );
+    assert_eq!(
+        unknown_line(0xfc18, &[0xab; 40]),
+        format!(
+            "wireless: bluetooth command 0xfc18 is not known: sent {}",
+            ["ab"; 32].join(" ")
+        )
     );
 }
 
@@ -551,7 +526,8 @@ fn known_commands_answer_their_lengths() {
     }
 }
 
-/// A standard command the model does not know is refused as unknown, and counted by opcode
+/// A command the model does not know, every vendor command among them, is refused as unknown, and
+/// counted by opcode
 #[test]
 fn unknown_commands_are_refused_and_counted() {
     let d = device();
@@ -561,57 +537,11 @@ fn unknown_commands_are_refused_and_counted() {
         vec![UNKNOWN_COMMAND]
     );
     assert_eq!(count(&d, "commands", "command 0x0401"), (1, 5));
-}
-
-/// The patch is acknowledged: each block counted with its bytes and dropped, each vendor command
-/// that does not act counted by opcode, and the launch restarts the controller, which goes back
-/// to its configured address
-#[test]
-fn patch_is_acknowledged_and_counted() {
-    let d = device();
-    assert_eq!(ask(&d, 0xfc18, &[0, 0, 0x00, 0x87, 0x93, 0x03]), vec![0]);
-    assert_eq!(ask(&d, 0xfc2e, &[]), vec![0]);
-    for _ in 0..3 {
-        let mut block = vec![0x00, 0x00, 0x20, 0x00];
-        block.extend_from_slice(&[0xab; 100]);
-        assert_eq!(ask(&d, commands::VENDOR_WRITE_PATCH, &block), vec![0]);
+    for opcode in [0xfc01, 0xfc18, 0xfc79, 0xfcfe] {
+        assert_eq!(ask(&d, opcode, &[1; 6]), vec![UNKNOWN_COMMAND]);
     }
-    assert_eq!(ask(&d, 0xfc01, &[9, 9, 9, 9, 9, 9]), vec![0]);
-    assert_eq!(d.address(), [9; 6]);
-    assert_eq!(ask(&d, commands::VENDOR_LAUNCH_PATCH, &[0xff; 4]), vec![0]);
     assert_eq!(d.address(), ADDRESS);
-    assert_eq!(count(&d, "patch", "patch block"), (3, 300));
-    assert_eq!(
-        count(&d, "patch", "restart after the patch's launch"),
-        (1, 0)
-    );
-    assert_eq!(count(&d, "acknowledged", "vendor 0xfc18"), (1, 6));
-    assert_eq!(count(&d, "acknowledged", "vendor 0xfc2e"), (1, 0));
-    assert_eq!(count(&d, "acknowledged", "vendor 0xfc4c"), (3, 312));
-    // The vendor commands that act are not in the acknowledged list.
-    assert_eq!(count(&d, "acknowledged", "vendor 0xfc01"), (0, 0));
-    assert_eq!(count(&d, "acknowledged", "vendor 0xfc4e"), (0, 0));
-    // Any other vendor command is acknowledged and counted.
-    assert_eq!(ask(&d, 0xfc99, &[1, 2]), vec![0]);
-    assert_eq!(count(&d, "acknowledged", "vendor 0xfc99"), (1, 2));
-}
-
-/// The vendor command 0xfcfe asking kind 4, the controller's mode, gets the kind, a zero and
-/// mode 2, the plain mode; any other kind gets the kind and two zeros, and is counted as
-/// acknowledged; a command with no parameter byte is kind 0; resets and restarts change neither
-#[test]
-fn fcfe_is_answered_by_kind() {
-    let d = device();
-    assert_eq!(commands::FCFE_KIND_MODE, 4);
-    assert_eq!(ask(&d, commands::VENDOR_FCFE, &[4]), vec![0, 4, 0, 2]);
-    assert_eq!(ask(&d, commands::VENDOR_FCFE, &[7]), vec![0, 7, 0, 0]);
-    assert_eq!(ask(&d, commands::VENDOR_FCFE, &[]), vec![0, 0, 0, 0]);
-    assert_eq!(ask(&d, commands::RESET, &[]), vec![0]);
-    d.reset();
-    assert_eq!(ask(&d, commands::VENDOR_LAUNCH_PATCH, &[]), vec![0]);
-    assert_eq!(ask(&d, commands::VENDOR_FCFE, &[4]), vec![0, 4, 0, 2]);
-    assert_eq!(ask(&d, commands::VENDOR_FCFE, &[7]), vec![0, 7, 0, 0]);
-    assert_eq!(count(&d, "acknowledged", "vendor 0xfcfe"), (3, 2));
+    assert_eq!(count(&d, "commands", "command 0xfc18"), (1, 6));
 }
 
 /// What the host writes, the reads of it answer back
@@ -662,31 +592,10 @@ fn pending_bytes_are_bounded() {
     assert!(count(&d, "other", "answer dropped: the guest did not read").0 > 0);
 }
 
-/// The ACPI methods' calls are counted by name and arguments; BTRS resets the controller to
-/// power-on: its address back to the configured one, and nothing left to read
+/// The adapter's reset puts the controller back to power-on, with nothing left to read, and keeps
+/// the counts
 #[test]
-fn acpi_methods_are_counted_and_btrs_resets() {
-    let d = device();
-    call(&d, "BTRB", &[0]);
-    call(&d, "BTLP", &[0]);
-    assert_eq!(ask(&d, 0xfc01, &[7; 6]), vec![0]);
-    d.write(&command(0x1009, &[]));
-    assert!(d.pending() > 0);
-    call(&d, "BTRS", &[]);
-    assert_eq!(d.pending(), 0);
-    assert_eq!(d.address(), ADDRESS);
-    assert_eq!(count(&d, "methods", "BTRB called with (0x0)"), (1, 0));
-    assert_eq!(count(&d, "methods", "BTLP called with (0x0)"), (1, 0));
-    assert_eq!(count(&d, "methods", "BTRS called"), (1, 0));
-    assert_eq!(count(&d, "patch", "power-on reset"), (1, 0));
-    // A config write outside the method registers is counted, not taken as a call.
-    d.config_write(0x40, 1, 4);
-    assert_eq!(count(&d, "other", "config write 0x040"), (1, 0));
-}
-
-/// The machine's reset puts the controller back to power-on and keeps the counts
-#[test]
-fn machine_reset_keeps_counts() {
+fn adapter_reset_keeps_counts() {
     let d = device();
     d.write(&command(commands::RESET, &[]));
     d.write(&[h4::COMMAND, 0x01]);
@@ -695,5 +604,6 @@ fn machine_reset_keeps_counts() {
     // The half-framed command was dropped: the next command frames from its first byte.
     assert_eq!(ask(&d, 0x1009, &[]), [&[0][..], &ADDRESS].concat());
     assert_eq!(count(&d, "commands", "command 0x0c03"), (1, 0));
+    assert_eq!(count(&d, "resets", "power-on reset"), (1, 0));
     d.write_counts();
 }

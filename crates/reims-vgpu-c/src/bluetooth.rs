@@ -1,8 +1,9 @@
-//! The Bluetooth controller model (`rvg_bluetooth_device_*`, docs/api.md section 4): a controller
-//! on a serial port, which the guest's own Bluetooth stack drives over H4. The host models the
-//! port (its registers, interrupt and lines, and its ACPI node) and passes on each byte the
-//! guest's driver sends; the library answers as the controller (`reims-vgpu-wireless`'s
-//! `bluetooth`), and the host takes the controller's bytes back as the port can hold them.
+//! The Bluetooth controller model (`rvg_bluetooth_device_*`, docs/api.md section 4): the
+//! controller of a USB Bluetooth adapter, which the guest's own Bluetooth stack drives. The host
+//! models the adapter's USB side and passes on each HCI packet the guest sends, in the H4 form
+//! (after one byte naming its kind); the library answers as the controller
+//! (`reims-vgpu-wireless`'s `bluetooth`), and the host takes the controller's packets back in the
+//! same form.
 //!
 //! A host that gives `bytes_waiting` lets the device share the host's own adapter where the
 //! Bluetooth sharing arbiter runs: the device links to it, and its bytes then also come on their
@@ -12,68 +13,26 @@ use std::ffi::c_void;
 use std::sync::Arc;
 
 use reims_vgpu_wireless::bluetooth::sharing::{self, Host, Sharing};
-use reims_vgpu_wireless::bluetooth::{Config, Device, identity};
+use reims_vgpu_wireless::bluetooth::{Config, Device};
 
 use crate::status::{RVG_ERR_INVALID_ARGUMENT, RVG_OK, RvgStatus};
 use crate::table::Ctx;
 use crate::{ffi, handle, null_handle, sized};
 
-/// The PCI vendor ID the controller's serial port presents.
-pub const RVG_BLUETOOTH_PCI_VENDOR_ID: u16 = 0x8086;
-
-/// The PCI device ID the port presents, a low-power serial port's: the model's choice, since the
-/// guest's serial driver matches the port by the name of its ACPI node.
-pub const RVG_BLUETOOTH_PCI_DEVICE_ID: u16 = 0x06a8;
-
-/// The PCI class code the port presents (class, subclass and interface): a communication
-/// controller of the "other" kind.
-pub const RVG_BLUETOOTH_PCI_CLASS: u32 = 0x07_8000;
-
-/// The PCI config registers through which the host's ACPI tables report each call the guest makes
-/// to a method of the port's nodes, which the host passes on (rvg_bluetooth_device_config_write):
-/// first the call's argument count, here. The layout is the Wi-Fi device's
-/// (RVG_WIRELESS_CONFIG_METHOD_ARGC and on).
-pub const RVG_BLUETOOTH_CONFIG_METHOD_ARGC: u32 = 0xe8;
-
-/// Then its arguments, one 32-bit register each from here, at most
-/// RVG_BLUETOOTH_CONFIG_METHOD_MAX_ARGS.
-pub const RVG_BLUETOOTH_CONFIG_METHOD_ARGS: u32 = 0xec;
-
-/// Then, for a method that returns a value, that value, here.
-pub const RVG_BLUETOOTH_CONFIG_METHOD_RET: u32 = 0xf8;
-
-/// Then the method's name, four ASCII bytes with the first lowest, here: its write counts the
-/// call, and a call of BTRS resets the controller to its state at power-on.
-pub const RVG_BLUETOOTH_CONFIG_METHOD_NAME: u32 = 0xfc;
-
-/// How many arguments a call reports (RVG_BLUETOOTH_CONFIG_METHOD_ARGS).
-pub const RVG_BLUETOOTH_CONFIG_METHOD_MAX_ARGS: u32 = 3;
-
 /// The most of the controller's bytes the library keeps waiting for the guest; past it, an
 /// answer is dropped whole and counted.
 pub const RVG_BLUETOOTH_MAX_PENDING: u32 = 0x1_0000;
 
-const _: () = {
-    use reims_vgpu_wireless::backplane;
-    assert!(RVG_BLUETOOTH_PCI_VENDOR_ID == identity::PCI_VENDOR_ID);
-    assert!(RVG_BLUETOOTH_PCI_DEVICE_ID == identity::PCI_DEVICE_ID);
-    assert!(RVG_BLUETOOTH_PCI_CLASS == identity::PCI_CLASS);
-    assert!(RVG_BLUETOOTH_CONFIG_METHOD_ARGC == backplane::CONFIG_METHOD_ARGC);
-    assert!(RVG_BLUETOOTH_CONFIG_METHOD_ARGS == backplane::CONFIG_METHOD_ARGS);
-    assert!(RVG_BLUETOOTH_CONFIG_METHOD_RET == backplane::CONFIG_METHOD_RET);
-    assert!(RVG_BLUETOOTH_CONFIG_METHOD_NAME == backplane::CONFIG_METHOD_NAME);
-    assert!(RVG_BLUETOOTH_CONFIG_METHOD_MAX_ARGS == backplane::CONFIG_METHOD_MAX_ARGS);
+const _: () =
     assert!(RVG_BLUETOOTH_MAX_PENDING as usize == reims_vgpu_wireless::bluetooth::MAX_PENDING);
-};
 
 /// `bytes_waiting(ctx)`: bytes for the guest came on their own, from the Bluetooth sharing
 /// arbiter, and wait for rvg_bluetooth_device_read. Thread: the device's link thread,
 /// `reims-vgpu.bluetooth-arbiter`, never inside a call of the host's, and with no lock of the
 /// library's held that a function of the device takes. It calls none of the device's
 /// functions, and waits for no lock the host holds while it calls them: the device's power-on
-/// (rvg_bluetooth_device_reset, and the BTRS method's rvg_bluetooth_device_config_write) and
-/// its release wait for the link's thread. QEMU's schedules a bottom half, which reads the
-/// bytes on QEMU's main loop, and calls nothing else.
+/// (rvg_bluetooth_device_reset) and its release wait for the link's thread. QEMU's schedules a
+/// bottom half, which reads the bytes on QEMU's main loop, and calls nothing else.
 pub type RvgBluetoothBytesWaitingFn = Option<unsafe extern "C-unwind" fn(ctx: *mut c_void)>;
 
 /// The Bluetooth device's callbacks.
@@ -99,12 +58,11 @@ unsafe impl sized::HostStruct for RvgBluetoothCallbacks {}
 pub struct RvgBluetoothDeviceConfig {
     /// sizeof(RvgBluetoothDeviceConfig) as the host was compiled.
     pub struct_size: u32,
-    /// The controller's address, which it answers until the guest writes another, and goes back
-    /// to at a restart; not all zero.
+    /// The controller's address; not all zero.
     pub address: [u8; 6],
     /// The callbacks, or NULL. With bytes_waiting, the device shares the host's own adapter
-    /// where the Bluetooth sharing arbiter runs: at its create and at each power-on (the BTRS
-    /// method, rvg_bluetooth_device_reset) it links to the arbiter's socket for guests, and the
+    /// where the Bluetooth sharing arbiter runs: at its create and at each power-on
+    /// (rvg_bluetooth_device_reset) it links to the arbiter's socket for guests, and the
     /// guest's LE goes to the host's adapter through it; where none runs, or it takes another
     /// guest, the device answers alone, as without bytes_waiting.
     pub callbacks: *const RvgBluetoothCallbacks,
@@ -273,27 +231,6 @@ pub unsafe extern "C" fn rvg_bluetooth_device_pending(device: *mut RvgBluetoothD
     })
 }
 
-/// A write of `size` bytes of `value` at PCI config `offset` the guest made, which the host
-/// passes on after taking it: the method registers (RVG_BLUETOOTH_CONFIG_METHOD_ARGC to _NAME)
-/// among them. A call of BTRS drops the bytes waiting for the guest, lets the link to the arbiter
-/// go, waits for its thread, and links again, as the create does. Calls back: never.
-///
-/// # Safety
-/// `device` is a live Bluetooth device handle.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rvg_bluetooth_device_config_write(
-    device: *mut RvgBluetoothDevice,
-    offset: u32,
-    value: u32,
-    size: u32,
-) {
-    ffi::export(|| {
-        // SAFETY: the caller's contract.
-        unsafe { live(device, "rvg_bluetooth_device_config_write") }
-            .config_write(offset, value, size);
-    })
-}
-
 /// The machine's reset: the controller back to its state at power-on, the bytes waiting for the
 /// guest dropped, its counts kept. It lets the link to the arbiter go, waits for its thread, and
 /// links again, as the create does. Calls back: never.
@@ -309,10 +246,9 @@ pub unsafe extern "C" fn rvg_bluetooth_device_reset(device: *mut RvgBluetoothDev
 }
 
 /// Writes the device's counts to the library's log, where any came since the last time: every
-/// command by opcode, the vendor commands acknowledged without acting by opcode, the patch's
-/// blocks and the controller's restarts, the ACPI methods' calls, and what the model dropped
-/// (`wireless: bluetooth commands: …` and the like). QEMU calls it once a minute. Calls back:
-/// never.
+/// command by opcode, the controller's resets, its links to the arbiter, and what the model
+/// dropped (`wireless: bluetooth commands: …` and the like). QEMU calls it once a minute. Calls
+/// back: never.
 ///
 /// # Safety
 /// `device` is a live Bluetooth device handle.
@@ -339,8 +275,7 @@ mod tests {
         }
     }
 
-    /// A device answers HCI Reset through write and read, and a config write, a reset and a
-    /// release go through
+    /// A device answers HCI Reset through write and read, and a reset and a release go through
     #[test]
     fn create_answer_release() {
         let c = config();
@@ -357,7 +292,6 @@ mod tests {
             assert_eq!(&buf[..7], &[0x04, 0x0e, 0x04, 0x01, 0x03, 0x0c, 0x00]);
             assert_eq!(rvg_bluetooth_device_read(d, buf.as_mut_ptr(), buf.len()), 0);
             rvg_bluetooth_device_write(d, std::ptr::null(), 0);
-            rvg_bluetooth_device_config_write(d, RVG_BLUETOOTH_CONFIG_METHOD_NAME, 0x5352_5442, 4);
             rvg_bluetooth_device_reset(d);
             rvg_bluetooth_device_write_counts(d);
             rvg_bluetooth_device_release(d);

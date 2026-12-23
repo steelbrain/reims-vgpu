@@ -604,9 +604,9 @@ static void check_wireless(void) {
 }
 
 /* The Bluetooth controller model: refused without a config, with an all-zero address or with an
- * identity that is not a static random address; made with an address and an identity, and without bytes_waiting, so that it answers alone; HCI
- * Reset sent on the line answers its Command Complete, which waits for the guest until read; a
- * BTRS call through the method registers, its reset and counts, and its release. */
+ * identity that is not a static random address; made with an address and an identity, and without
+ * bytes_waiting, so that it answers alone; HCI Reset sent to it answers its Command Complete, which
+ * waits for the guest until read; its reset and counts, and its release. */
 static void check_bluetooth(void) {
     RvgBluetoothCallbacks cb = {sizeof cb, NULL, NULL};
     RvgBluetoothDeviceConfig c = {sizeof c, {0, 0, 0, 0, 0, 0}, &cb, {0, 0, 0, 0, 0, 0}};
@@ -628,8 +628,6 @@ static void check_bluetooth(void) {
     CHECK(rvg_bluetooth_device_read(d, buf, sizeof buf) == sizeof complete);
     CHECK(memcmp(buf, complete, sizeof complete) == 0);
     CHECK(rvg_bluetooth_device_pending(d) == 0);
-    rvg_bluetooth_device_config_write(d, RVG_BLUETOOTH_CONFIG_METHOD_ARGC, 0, 4);
-    rvg_bluetooth_device_config_write(d, RVG_BLUETOOTH_CONFIG_METHOD_NAME, 0x53525442u, 4);
     rvg_bluetooth_device_reset(d);
     rvg_bluetooth_device_write_counts(d);
     rvg_bluetooth_device_release(d);

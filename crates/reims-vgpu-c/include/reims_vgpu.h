@@ -105,37 +105,6 @@
 // Momentum scrolling stopped.
 #define RVG_WINDOW_SCROLL_MOMENTUM_ENDED 3
 
-// The PCI vendor ID the controller's serial port presents.
-#define RVG_BLUETOOTH_PCI_VENDOR_ID 32902
-
-// The PCI device ID the port presents, a low-power serial port's: the model's choice, since the
-// guest's serial driver matches the port by the name of its ACPI node.
-#define RVG_BLUETOOTH_PCI_DEVICE_ID 1704
-
-// The PCI class code the port presents (class, subclass and interface): a communication
-// controller of the "other" kind.
-#define RVG_BLUETOOTH_PCI_CLASS 491520
-
-// The PCI config registers through which the host's ACPI tables report each call the guest makes
-// to a method of the port's nodes, which the host passes on (rvg_bluetooth_device_config_write):
-// first the call's argument count, here. The layout is the Wi-Fi device's
-// (RVG_WIRELESS_CONFIG_METHOD_ARGC and on).
-#define RVG_BLUETOOTH_CONFIG_METHOD_ARGC 232
-
-// Then its arguments, one 32-bit register each from here, at most
-// RVG_BLUETOOTH_CONFIG_METHOD_MAX_ARGS.
-#define RVG_BLUETOOTH_CONFIG_METHOD_ARGS 236
-
-// Then, for a method that returns a value, that value, here.
-#define RVG_BLUETOOTH_CONFIG_METHOD_RET 248
-
-// Then the method's name, four ASCII bytes with the first lowest, here: its write counts the
-// call, and a call of BTRS resets the controller to its state at power-on.
-#define RVG_BLUETOOTH_CONFIG_METHOD_NAME 252
-
-// How many arguments a call reports (RVG_BLUETOOTH_CONFIG_METHOD_ARGS).
-#define RVG_BLUETOOTH_CONFIG_METHOD_MAX_ARGS 3
-
 // The most of the controller's bytes the library keeps waiting for the guest; past it, an
 // answer is dropped whole and counted.
 #define RVG_BLUETOOTH_MAX_PENDING 65536
@@ -287,9 +256,8 @@ typedef uint32_t RvgStatus;
 // `reims-vgpu.bluetooth-arbiter`, never inside a call of the host's, and with no lock of the
 // library's held that a function of the device takes. It calls none of the device's
 // functions, and waits for no lock the host holds while it calls them: the device's power-on
-// (rvg_bluetooth_device_reset, and the BTRS method's rvg_bluetooth_device_config_write) and
-// its release wait for the link's thread. QEMU's schedules a bottom half, which reads the
-// bytes on QEMU's main loop, and calls nothing else.
+// (rvg_bluetooth_device_reset) and its release wait for the link's thread. QEMU's schedules a
+// bottom half, which reads the bytes on QEMU's main loop, and calls nothing else.
 typedef void (*RvgBluetoothBytesWaitingFn)(void *ctx);
 
 // The Bluetooth device's callbacks.
@@ -308,12 +276,11 @@ typedef struct {
 typedef struct {
   // sizeof(RvgBluetoothDeviceConfig) as the host was compiled.
   uint32_t struct_size;
-  // The controller's address, which it answers until the guest writes another, and goes back
-  // to at a restart; not all zero.
+  // The controller's address; not all zero.
   uint8_t address[6];
   // The callbacks, or NULL. With bytes_waiting, the device shares the host's own adapter
-  // where the Bluetooth sharing arbiter runs: at its create and at each power-on (the BTRS
-  // method, rvg_bluetooth_device_reset) it links to the arbiter's socket for guests, and the
+  // where the Bluetooth sharing arbiter runs: at its create and at each power-on
+  // (rvg_bluetooth_device_reset) it links to the arbiter's socket for guests, and the
   // guest's LE goes to the host's adapter through it; where none runs, or it takes another
   // guest, the device answers alone, as without bytes_waiting.
   const RvgBluetoothCallbacks *callbacks;
@@ -1005,18 +972,6 @@ size_t rvg_bluetooth_device_read(RvgBluetoothDevice *device, uint8_t *buf, size_
 // `device` is a live Bluetooth device handle.
 size_t rvg_bluetooth_device_pending(RvgBluetoothDevice *device);
 
-// A write of `size` bytes of `value` at PCI config `offset` the guest made, which the host
-// passes on after taking it: the method registers (RVG_BLUETOOTH_CONFIG_METHOD_ARGC to _NAME)
-// among them. A call of BTRS drops the bytes waiting for the guest, lets the link to the arbiter
-// go, waits for its thread, and links again, as the create does. Calls back: never.
-//
-// # Safety
-// `device` is a live Bluetooth device handle.
-void rvg_bluetooth_device_config_write(RvgBluetoothDevice *device,
-                                       uint32_t offset,
-                                       uint32_t value,
-                                       uint32_t size);
-
 // The machine's reset: the controller back to its state at power-on, the bytes waiting for the
 // guest dropped, its counts kept. It lets the link to the arbiter go, waits for its thread, and
 // links again, as the create does. Calls back: never.
@@ -1026,10 +981,9 @@ void rvg_bluetooth_device_config_write(RvgBluetoothDevice *device,
 void rvg_bluetooth_device_reset(RvgBluetoothDevice *device);
 
 // Writes the device's counts to the library's log, where any came since the last time: every
-// command by opcode, the vendor commands acknowledged without acting by opcode, the patch's
-// blocks and the controller's restarts, the ACPI methods' calls, and what the model dropped
-// (`wireless: bluetooth commands: …` and the like). QEMU calls it once a minute. Calls back:
-// never.
+// command by opcode, the controller's resets, its links to the arbiter, and what the model
+// dropped (`wireless: bluetooth commands: …` and the like). QEMU calls it once a minute. Calls
+// back: never.
 //
 // # Safety
 // `device` is a live Bluetooth device handle.

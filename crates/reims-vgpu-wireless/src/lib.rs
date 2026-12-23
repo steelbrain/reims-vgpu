@@ -35,8 +35,8 @@
 //! the rings' sizes, but not short for a driver that fills every ring; the device holds no more
 //! than its bounds afterwards ([`Device`]).
 //!
-//! Beside the Wi-Fi chip, the crate models the Bluetooth controller a guest's own Bluetooth stack
-//! finds behind a serial port ([`bluetooth`]): a device of its own, with its own lock.
+//! Beside the Wi-Fi chip, the crate models the controller of the USB Bluetooth adapter a guest's
+//! own Bluetooth stack drives ([`bluetooth`]): a device of its own, with its own lock.
 
 pub mod backplane;
 pub mod bluetooth;

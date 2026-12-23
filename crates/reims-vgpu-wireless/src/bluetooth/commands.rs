@@ -10,45 +10,10 @@
 //!   command's bit, where the specification's table has one (Read Local Supported Commands has
 //!   none), is set in the map Read Local Supported Commands answers, and no other bit is.
 //! - Any other standard command gets the status Unknown HCI Command (0x01) and nothing else.
-//! - A vendor command (group 0x3f) gets a status of success. The model acts on four: the read of
-//!   its configuration, which it answers ([`super::identity::VENDOR_CONFIG`]); the read of one
-//!   kind of its information ([`VENDOR_FCFE`]), which it answers by the kind the parameter byte
-//!   asks for, three bytes past the status: [`FCFE_MODE_ANSWER`] for [`FCFE_KIND_MODE`], the
-//!   kind and two zeros for any other ([`Effect::FcfeKind`]); the write of its address, which it
-//!   keeps until the controller next restarts; and the launch of a downloaded patch, after which
-//!   it restarts, as a chip does. It acts on no other: the patch's download, the line's speed,
-//!   sleep, audio routing and whatever else the host sends are acknowledged only
-//!   ([`Effect::Acknowledged`]), with the status alone.
+//! - A vendor command (group 0x3f) gets the same: the controller has no vendor's commands, as an
+//!   adapter the guest's stack takes for a third party's.
 
 use super::identity;
-
-/// The group of a vendor command's opcode (its top 6 bits).
-pub const VENDOR_GROUP: u16 = 0x3f;
-
-/// The vendor command that writes the controller's address.
-pub const VENDOR_WRITE_ADDRESS: u16 = 0xfc01;
-
-/// The vendor command that writes a block of a downloaded patch: a 4-byte address, then the
-/// block.
-pub const VENDOR_WRITE_PATCH: u16 = 0xfc4c;
-
-/// The vendor command that starts a downloaded patch, after which the chip restarts.
-pub const VENDOR_LAUNCH_PATCH: u16 = 0xfc4e;
-
-/// The vendor command that reads the controller's configuration.
-pub const VENDOR_READ_CONFIG: u16 = 0xfc79;
-
-/// The vendor command that reads one kind of the controller's information: its one parameter
-/// byte is the kind asked for. The answer's three bytes past the status are the kind, a byte
-/// the host reads for every kind, and the kind's value.
-pub const VENDOR_FCFE: u16 = 0xfcfe;
-
-/// The kind of [`VENDOR_FCFE`] answer that reads the controller's current mode.
-pub const FCFE_KIND_MODE: u8 = 0x04;
-
-/// The model's answer to [`VENDOR_FCFE`] for [`FCFE_KIND_MODE`], past the status: the kind, a
-/// zero, and mode 2, the plain mode, the only one the model's controller has.
-pub const FCFE_MODE_ANSWER: [u8; 3] = [FCFE_KIND_MODE, 0x00, 0x02];
 
 /// The status of success.
 pub const SUCCESS: u8 = 0x00;
@@ -198,11 +163,6 @@ fn zero_only(value: u8, last: u8) -> u8 {
     }
 }
 
-/// Whether `opcode` is a vendor command's.
-pub fn is_vendor(opcode: u16) -> bool {
-    opcode >> 10 == VENDOR_GROUP
-}
-
 /// What answering a command did, beside its answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
@@ -210,22 +170,12 @@ pub enum Effect {
     None,
     /// The controller went back to its state after a reset (HCI Reset).
     Reset,
-    /// The controller restarted, as a chip does after its patch's launch: back to its state at
-    /// power-on, its configured address with it.
-    Restarted,
-    /// A vendor command the model acknowledged without acting on it.
-    Acknowledged,
-    /// An answer to [`VENDOR_FCFE`] for a kind the model has no value for, this one: the kind
-    /// and two zeros past the status.
-    FcfeKind(u8),
     /// A write of Set Controller To Host Flow Control or Write Default Erroneous Data Reporting:
     /// the value the host sent.
     Setting(u8),
     /// An answer to Read Local Extended Features for this page, which depends on the page the
     /// host asks for: the device logs its bytes at the page's first ask.
     FeaturesPage(u8),
-    /// A block of a downloaded patch, of this many bytes, which the model dropped.
-    PatchBlock(usize),
     /// A command the model does not know.
     Unknown,
 }
@@ -233,8 +183,6 @@ pub enum Effect {
 /// The controller's state: what the host wrote that the model answers back.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Controller {
-    /// The address it was made with, which a restart goes back to.
-    configured: [u8; 6],
     /// The address it answers.
     pub address: [u8; 6],
     name: Vec<u8>,
@@ -268,7 +216,6 @@ impl Controller {
     /// A controller at power-on, with the address `address`.
     pub fn new(address: [u8; 6]) -> Controller {
         Controller {
-            configured: address,
             address,
             name: vec![0; 248],
             scan_enable: 0,
@@ -295,24 +242,12 @@ impl Controller {
 
     /// Back to the state after HCI Reset: every setting at its default, the address kept.
     pub fn reset(&mut self) {
-        let address = self.address;
-        *self = Controller {
-            address,
-            ..Controller::new(self.configured)
-        };
-    }
-
-    /// Back to the state at power-on: the address too.
-    pub fn restart(&mut self) {
-        *self = Controller::new(self.configured);
+        *self = Controller::new(self.address);
     }
 
     /// The answer to the command `opcode` with `params`: the Command Complete event's return
     /// parameters, status first, and what answering it did.
     pub fn command(&mut self, opcode: u16, params: &[u8]) -> (Vec<u8>, Effect) {
-        if is_vendor(opcode) {
-            return self.vendor(opcode, params);
-        }
         let Some(known) = lookup(opcode) else {
             return (vec![UNKNOWN_COMMAND], Effect::Unknown);
         };
@@ -320,35 +255,6 @@ impl Controller {
         // The status is success (0) unless the command's answer sets another.
         let effect = self.standard(opcode, params, &mut out);
         (out, effect)
-    }
-
-    /// A vendor command's answer.
-    fn vendor(&mut self, opcode: u16, params: &[u8]) -> (Vec<u8>, Effect) {
-        match opcode {
-            VENDOR_READ_CONFIG => {
-                let mut out = vec![SUCCESS];
-                out.extend_from_slice(&identity::VENDOR_CONFIG);
-                (out, Effect::None)
-            }
-            VENDOR_WRITE_ADDRESS if params.len() >= 6 => {
-                self.address.copy_from_slice(&params[..6]);
-                (vec![SUCCESS], Effect::None)
-            }
-            VENDOR_LAUNCH_PATCH => (vec![SUCCESS], Effect::Restarted),
-            VENDOR_WRITE_PATCH => (
-                vec![SUCCESS],
-                Effect::PatchBlock(params.len().saturating_sub(4)),
-            ),
-            VENDOR_FCFE => match params.first().copied().unwrap_or(0) {
-                FCFE_KIND_MODE => {
-                    let mut out = vec![SUCCESS];
-                    out.extend_from_slice(&FCFE_MODE_ANSWER);
-                    (out, Effect::None)
-                }
-                kind => (vec![SUCCESS, kind, 0, 0], Effect::FcfeKind(kind)),
-            },
-            _ => (vec![SUCCESS], Effect::Acknowledged),
-        }
     }
 
     /// A known standard command: fills `out`'s return parameters after the status, and keeps

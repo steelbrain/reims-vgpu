@@ -1,23 +1,8 @@
-//! What the controller presents as itself: the PCI identity of the serial port it sits behind, and
-//! its answers to the reads of its version and of its vendor configuration. Each value is the
-//! model's choice. The port's ID is one of a low-power serial port of the platform controller hub
-//! generation the board's machines carry; the guest's serial driver matches the port by the name
-//! of its ACPI node, not by this ID. The controller's answers name version 5.0 of the Core
-//! specification and the company number of the chip family whose patch files the guest's stack
-//! carries for a controller on a serial port. Its revision and link manager subversion are a
-//! firmware version the chip family is publicly documented to report, so the guest's setup tool
-//! reads the version of a controller whose firmware is already in place; the rest only has to stay
-//! the same from one read to the next.
-
-/// The PCI vendor ID the port presents.
-pub const PCI_VENDOR_ID: u16 = 0x8086;
-
-/// The PCI device ID the port presents: a low-power serial port's (the model's choice, above).
-pub const PCI_DEVICE_ID: u16 = 0x06a8;
-
-/// The PCI class the port presents: a communication controller of the "other" kind (class 0x07,
-/// subclass 0x80, interface 0), which no 16550 driver of the guest's claims by class.
-pub const PCI_CLASS: u32 = 0x07_8000;
+//! What the controller presents as itself: its answers to the reads of its version, features and
+//! buffers. Each value is the model's choice, and only has to stay the same from one read to the
+//! next. They name version 5.0 of the Core specification and the company of the USB vendor ID the
+//! host's adapter presents, with a firmware version that company's adapters are publicly
+//! documented to report.
 
 /// The HCI version Read Local Version Information answers: 0x09, version 5.0 of the Core
 /// specification.
@@ -35,11 +20,6 @@ pub const COMPANY: u16 = 0x000f;
 /// The link manager's subversion it answers: the firmware's version, 1.16.91, in its fields of 3,
 /// 5 and 8 bits from the top.
 pub const LMP_SUBVERSION: u16 = 0x305b;
-
-/// The answer to the vendor read of the controller's configuration (opcode
-/// [`super::commands::VENDOR_READ_CONFIG`]), after its status byte: the chip's number, its
-/// target, and its build's base and number, each 16-bit field little-endian.
-pub const VENDOR_CONFIG: [u8; 6] = [0x96, 0x00, 0x01, 0x00, 0x01, 0x00];
 
 /// The ACL buffers Read Buffer Size answers: their length in bytes and their number.
 pub const ACL_BUFFERS: (u16, u16) = (1021, 8);

@@ -1,6 +1,6 @@
 [package]
 name = "reims-vgpu-wireless"
-description = "The Wi-Fi chip model for a VM's own Wi-Fi driver, which binds it but does not yet start it (its registers, its memory, the firmware download and the firmware side of its message rings), and the Bluetooth controller model its own Bluetooth stack drives over a serial port"
+description = "The Wi-Fi chip model for a VM's own Wi-Fi driver, which binds it but does not yet start it (its registers, its memory, the firmware download and the firmware side of its message rings), and the controller of the USB Bluetooth adapter its own Bluetooth stack drives"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
