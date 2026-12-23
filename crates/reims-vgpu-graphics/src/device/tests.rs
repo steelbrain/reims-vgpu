@@ -6127,8 +6127,9 @@ fn a_lane_and_a_queue_that_stand_are_said_in_the_log() {
     const A: u32 = 6;
     const B: u32 = 5;
     const SURFACE: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x20_0000;
+    // Asserted on only once the lanes go on, as a rig with one held never ends.
     let said = |site: &str, n: usize| {
-        assert!(eventually(|| crate::open_wait::lines(site).len() >= n));
+        eventually(|| crate::open_wait::lines(site).len() >= n);
         crate::open_wait::lines(site)
     };
     let seen = OrderSeen::new();
@@ -6143,10 +6144,11 @@ fn a_lane_and_a_queue_that_stand_are_said_in_the_log() {
          context {A}'s lane, which carries out a command of type {RGFX_CMD_BUFFER_CREATE:#x}"
     );
     let open = said("ring-0 lane", 1);
-    assert!(open[0].contains(&what), "{open:?}");
     seen.release();
     assert_eq!(rig.complete(), (release, RGFX_STATUS_OK));
+    assert!(open.len() == 1 && open[0].contains(&what), "{open:?}");
     let ended = said("ring-0 lane", 2);
+    assert_eq!(ended.len(), 2, "{ended:?}");
     assert!(ended[1].starts_with("a wait ended after "), "{ended:?}");
     assert!(ended[1].ends_with(&what), "{ended:?}");
 
@@ -6165,6 +6167,9 @@ fn a_lane_and_a_queue_that_stand_are_said_in_the_log() {
     publish_command_buffer(&rig, QUEUE, 100, 1, true);
     let open = said("queue's gate", 1);
     seen.gate.store(true, Ordering::SeqCst);
+    let done = first_queue_completion(&rig).expect("the command buffer never ran");
+    assert_eq!(done.cb_obj_id, 100);
+    assert_eq!(open.len(), 1, "{open:?}");
     assert!(
         open[0].contains(&format!(
             "context 5's queue {QUEUE:#x} waits, on ring 0, for context 5's lane, which carries \
@@ -6172,8 +6177,6 @@ fn a_lane_and_a_queue_that_stand_are_said_in_the_log() {
         )),
         "{open:?}"
     );
-    let done = first_queue_completion(&rig).expect("the command buffer never ran");
-    assert_eq!(done.cb_obj_id, 100);
 }
 
 /// The release of a shared block whose other holder's lane is behind a slow message holds up none

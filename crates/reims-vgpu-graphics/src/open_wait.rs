@@ -193,7 +193,7 @@ mod tests {
     ) -> (Arc<(Mutex<bool>, Condvar)>, std::thread::JoinHandle<()>) {
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
         let its = Arc::clone(&gate);
-        let thread = std::thread::spawn(move || {
+        let waits = move || {
             let mut open = OpenWait::new(site);
             let mut done = its.0.lock();
             while !*done {
@@ -201,8 +201,9 @@ mod tests {
                     format!("{name} waits for a flag, {done} now")
                 });
             }
-        });
-        (gate, thread)
+        };
+        let thread = std::thread::Builder::new().spawn(waits);
+        (gate, thread.expect("a thread"))
     }
 
     fn end((gate, thread): (Arc<(Mutex<bool>, Condvar)>, std::thread::JoinHandle<()>)) {
@@ -222,8 +223,8 @@ mod tests {
         assert_eq!(lines("short"), Vec::<String>::new());
 
         let held = waiter("held", "b");
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        while lines("held").is_empty() && std::time::Instant::now() < deadline {
+        let deadline = now_ns() + ns(Duration::from_secs(30));
+        while lines("held").is_empty() && now_ns() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
         let open = lines("held");
@@ -257,7 +258,7 @@ mod tests {
         assert!(!wait.due());
         let left = wait.left().expect("not said");
         assert!(left > SAID_AFTER - LATE && left <= SAID_AFTER, "{left:?}");
-        std::thread::sleep(left);
+        std::thread::sleep(left + Duration::from_millis(10));
         assert!(wait.due());
     }
 

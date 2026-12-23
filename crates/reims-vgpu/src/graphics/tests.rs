@@ -10168,7 +10168,9 @@ fn a_present_that_stands_is_said_in_the_log() {
         obj(1, 1)
     );
     assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!((lines.iter()).all(|(level, line)| *level == log::Level::Info && line.ends_with(&what)));
+    assert!(
+        (lines.iter()).all(|(level, line)| *level == log::Level::Info && line.ends_with(&what))
+    );
     assert!(lines[0].1.starts_with("a wait is open for 2."), "{lines:?}");
     assert!(lines[1].1.starts_with("a wait ended after 2."), "{lines:?}");
 }
