@@ -129,6 +129,32 @@ fn an_end_that_takes_no_more_ends_it() {
     assert!(matches!(answer, Err(Broken::Left)), "{answer:?}");
 }
 
+/// A state is whole only with every byte that was read of it in the file: where a piece does not
+/// pack, the last or one before, or no thread can pack at all, the save fails, so its VM runs on.
+#[test]
+fn a_piece_that_is_not_packed_fails_the_save() {
+    let env = Env::new("packed-short");
+    let ends = |stream: &[u8], packer: &(dyn Fn() -> std::io::Result<Packer> + Sync)| {
+        let mut to = File::create(env.root.join("state")).unwrap();
+        let e = pack_by(&mut &*stream, &mut to, &AtomicU64::new(0), &GO, packer).unwrap_err();
+        assert!(e.is::<Unpacked>(), "{e:#}");
+        e.to_string()
+    };
+    for (pieces, lost) in [(1, 0), (6, 5), (6, 2), (40, 20), (40, 39)] {
+        let said = ends(&memory(PIECE * pieces), &|| {
+            let mut zstd = zstd_packer()?;
+            Ok(Box::new(move |index, piece| match index {
+                i if i == lost => Err(ErrorKind::OutOfMemory.into()),
+                _ => zstd(index, piece),
+            }))
+        });
+        let why = std::io::Error::from(ErrorKind::OutOfMemory);
+        assert_eq!(said, format!("pack the state: {why}"), "{lost} of {pieces}");
+    }
+    let said = ends(&memory(9), &|| Err(ErrorKind::OutOfMemory.into()));
+    assert_eq!(said, "pack the state: 0 bytes of its 9 were packed");
+}
+
 /// A save or a load that is given up ends at its socket's next timeout, though QEMU, which stands
 /// still, writes and reads nothing.
 #[test]

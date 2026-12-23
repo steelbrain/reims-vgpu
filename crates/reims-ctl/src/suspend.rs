@@ -896,10 +896,13 @@ fn save_stopped(
         let s = q.execute("query-migrate", None)?;
         match s["status"].as_str().unwrap_or("none") {
             "completed" => break,
-            // Where the file took no more, as on a full disk, QEMU tells only of a closed socket.
+            // Where the file took no more, as on a full disk, or the state could not be packed, QEMU
+            // tells only of a closed socket.
             "failed" => {
-                let full = packing.end().err().filter(|e| e.is::<packed::Unwritten>());
-                return Err(full.unwrap_or_else(|| anyhow!(reason(&s, name))));
+                let ours =
+                    |e: &anyhow::Error| e.is::<packed::Unwritten>() || e.is::<packed::Unpacked>();
+                let why = packing.end().err().filter(ours);
+                return Err(why.unwrap_or_else(|| anyhow!(reason(&s, name))));
             }
             "cancelled" => bail!("it was interrupted"),
             _ => {}

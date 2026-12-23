@@ -63,14 +63,47 @@ impl std::fmt::Display for Unwritten {
 
 impl std::error::Error for Unwritten {}
 
+/// zstd did not pack all of a state, as where the host has no memory for it.
+#[derive(Debug)]
+pub struct Unpacked(String);
+
+impl std::fmt::Display for Unpacked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "pack the state: {}", self.0)
+    }
+}
+
+impl std::error::Error for Unpacked {}
+
+/// What packs the piece of an index, each thread's own: zstd, or a test's.
+type Packer = Box<dyn FnMut(usize, &[u8]) -> std::io::Result<Vec<u8>>>;
+
+fn zstd_packer() -> std::io::Result<Packer> {
+    let mut zstd = zstd::bulk::Compressor::new(LEVEL)?;
+    zstd.include_checksum(true)?;
+    Ok(Box::new(move |_, piece| zstd.compress(piece)))
+}
+
 /// Reads QEMU's stream from `from` to its end into `to`, an empty file, which it leaves whole but
 /// not on the disk yet, and counts into `written` what the file holds. `stop` ends the stream where
-/// it stands, for a save that is given up, once a read of `from` times out ([`LOOK`]).
+/// it stands, for a save that is given up, once a read of `from` times out ([`LOOK`]). Every byte
+/// read is in the file, or it fails: QEMU counts what it wrote as saved, and ends.
 pub fn pack(
     from: &mut dyn Read,
     to: &mut File,
     written: &AtomicU64,
     stop: &AtomicBool,
+) -> Result<()> {
+    pack_by(from, to, written, stop, &zstd_packer)
+}
+
+/// [`pack`], by what `packer` makes for each thread.
+fn pack_by(
+    from: &mut dyn Read,
+    to: &mut File,
+    written: &AtomicU64,
+    stop: &AtomicBool,
+    packer: &(dyn Fn() -> std::io::Result<Packer> + Sync),
 ) -> Result<()> {
     let threads = threads();
     let (spare, spares) = sync_channel::<Vec<u8>>(threads * 2);
@@ -79,13 +112,13 @@ pub fn pack(
     }
     // Room for every buffer: a send waits for nobody.
     let (read, reads) = sync_channel::<(usize, Vec<u8>)>(threads * 2);
-    let (packed, packs) = sync_channel::<(usize, u32, Vec<u8>)>(threads * 2);
+    let (packed, packs) = sync_channel::<Packed>(threads * 2);
     let reads = Mutex::new(reads);
     std::thread::scope(|s| {
         for _ in 0..threads {
             // Each thread's sender drops with it: the writer's channel ends once all have.
             let (reads, packed, spare) = (&reads, packed.clone(), spare.clone());
-            s.spawn(move || pack_pieces(reads, &packed, &spare));
+            s.spawn(move || pack_pieces(reads, &packed, &spare, packer));
         }
         // Theirs alone: where they end early, as the file takes no more, the reader's wait for a
         // buffer ends too.
@@ -97,17 +130,26 @@ pub fn pack(
         let wrote = writer
             .join()
             .unwrap_or_else(|_| Err(anyhow!("its writer died")));
-        wrote.and(answer)
+        let (held, read) = (wrote?, answer?);
+        if held != read {
+            bail!(Unpacked(format!("{held} bytes of its {read} were packed")));
+        }
+        Ok(())
     })
 }
 
-/// Cuts `from` into pieces, each in a buffer of `spares`, to its end.
+/// A packed piece: its index, how much of the stream it holds, and its frame.
+type Packed = (usize, u32, std::io::Result<Vec<u8>>);
+
+/// Cuts `from` into pieces, each in a buffer of `spares`, to its end, and answers how many bytes it
+/// read.
 fn read_pieces(
     from: &mut dyn Read,
     read: &SyncSender<(usize, Vec<u8>)>,
     spares: &Receiver<Vec<u8>>,
     stop: &AtomicBool,
-) -> Result<()> {
+) -> Result<u64> {
+    let mut bytes = 0;
     for index in 0.. {
         let mut piece = spares.recv().context("no thread packs any more")?;
         piece.resize(PIECE, 0);
@@ -125,6 +167,7 @@ fn read_pieces(
             }
         }
         piece.truncate(have);
+        bytes += have as u64;
         if have > 0 && read.send((index, piece)).is_err() {
             bail!("no thread packs any more");
         }
@@ -132,7 +175,7 @@ fn read_pieces(
             break;
         }
     }
-    Ok(())
+    Ok(bytes)
 }
 
 /// Whether a read or write of a socket that failed with `e` is to be tried again: its timeout
@@ -144,24 +187,19 @@ fn passes(e: &std::io::Error) -> bool {
     )
 }
 
-/// Packs pieces until there are no more, or none is taken.
+/// Packs pieces until there are no more, or none is taken. A piece that does not pack goes on as
+/// its error. A thread with no packer leaves the pieces to the others.
 fn pack_pieces(
     reads: &Mutex<Receiver<(usize, Vec<u8>)>>,
-    packed: &SyncSender<(usize, u32, Vec<u8>)>,
+    packed: &SyncSender<Packed>,
     spare: &SyncSender<Vec<u8>>,
+    packer: &(dyn Fn() -> std::io::Result<Packer> + Sync),
 ) {
-    let Ok(mut zstd) = zstd::bulk::Compressor::new(LEVEL) else {
-        return;
-    };
-    if zstd.include_checksum(true).is_err() {
-        return;
-    }
+    let Ok(mut pack) = packer() else { return };
     loop {
         let next = reads.lock().unwrap_or_else(PoisonError::into_inner).recv();
         let Ok((index, piece)) = next else { return };
-        let Ok(frame) = zstd.compress(&piece) else {
-            return;
-        };
+        let frame = pack(index, &piece);
         if packed.send((index, piece.len() as u32, frame)).is_err() {
             return;
         }
@@ -169,21 +207,20 @@ fn pack_pieces(
     }
 }
 
-/// Writes the frames to `to` in their pieces' order, and the table after them.
-fn write_frames(
-    packs: Receiver<(usize, u32, Vec<u8>)>,
-    to: &mut File,
-    written: &AtomicU64,
-) -> Result<()> {
-    let (mut table, mut early) = (Vec::new(), BTreeMap::new());
+/// Writes the frames to `to` in their pieces' order, and the table after them, and answers how much
+/// of the stream they hold.
+fn write_frames(packs: Receiver<Packed>, to: &mut File, written: &AtomicU64) -> Result<u64> {
+    let (mut table, mut early, mut held) = (Vec::new(), BTreeMap::new(), 0);
     let (mut frames, mut at, mut asked) = (0, 0u64, 0u64);
     for (index, bytes, frame) in packs {
+        let frame = frame.map_err(|e| Unpacked(e.to_string()))?;
         early.insert(index, (bytes, frame));
         while let Some((bytes, frame)) = early.remove(&frames) {
             to.write_all(&frame).map_err(Unwritten)?;
             table.extend((frame.len() as u32).to_le_bytes());
             table.extend(bytes.to_le_bytes());
             frames += 1;
+            held += u64::from(bytes);
             at += frame.len() as u64;
             written.store(at, Ordering::Relaxed);
             if at - asked >= WRITE_BACK {
@@ -193,7 +230,7 @@ fn write_frames(
         }
     }
     if !early.is_empty() {
-        bail!("a piece of it could not be packed");
+        bail!(Unpacked("a piece of it is missing".to_string()));
     }
     let mut end = Vec::with_capacity(table.len() + (HEAD + FOOT) as usize);
     end.extend(TABLE.to_le_bytes());
@@ -204,7 +241,7 @@ fn write_frames(
     end.extend(TABLE_END.to_le_bytes());
     to.write_all(&end).map_err(Unwritten)?;
     written.store(at + end.len() as u64, Ordering::Relaxed);
-    Ok(())
+    Ok(held)
 }
 
 /// Why a state is not given to QEMU, or not whole.
