@@ -145,7 +145,10 @@ fn watch(radio: &str) {
                     let link = flags.map(|flags| flags & 2 != 0);
                     if link.is_some() && link != linked {
                         linked = link;
-                        say(&format!("  at {at} ms the link is there: {}", link == Some(true)));
+                        say(&format!(
+                            "  at {at} ms the link is there: {}",
+                            link == Some(true)
+                        ));
                     }
                 }
                 _ => {}
