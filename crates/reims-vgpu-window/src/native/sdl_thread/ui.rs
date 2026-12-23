@@ -1612,6 +1612,47 @@ mod tests {
         panic!("not within 5 s: {what}");
     }
 
+    /// A titled window is on the screen it opens for from its opening, though SDL says nothing of
+    /// a window that stays there: a display made before the host's screens were known runs at that
+    /// screen's rate from its window's opening, not at 60 Hz. In a child, on SDL's offscreen
+    /// driver, as SDL's video is the process's
+    #[test]
+    fn a_titled_window_opens_on_the_screen_its_display_is_told() {
+        use crate::handle::{Window, title};
+        use crate::sdl::shell;
+
+        const TEST: &str = "native::sdl_thread::ui::tests::\
+                            a_titled_window_opens_on_the_screen_its_display_is_told";
+        const CHILD: &str = "RVG_UI_OPENS_CHILD";
+        if std::env::var(CHILD).as_deref() == Ok(TEST) {
+            serve_offscreen();
+            let window = Window::new(crate::WindowConfig::default(), 0, title(0));
+            let opening = Arc::clone(&window);
+            on_ui(move || {
+                // The screens as the opening finds them, one at 144 Hz, listed only after the
+                // display was made.
+                let mut listed = SCREENS.lock();
+                for screen in listed.as_mut().unwrap() {
+                    screen.refresh_hz = 144.0;
+                }
+                drop(listed);
+                assert_eq!(opening.screen(), None);
+                // Made with no Vulkan surface: nothing is drawn.
+                let none = SDL_WindowFlags(0);
+                let opened = super::super::sdl::open_for(&opening, false, none).unwrap();
+                shell::keep(&opening, false, opened);
+                let on = opening.screen().expect("the screen it opens on");
+                assert_eq!(on.refresh_hz, 144.0);
+                assert_eq!(opening.filled_screen(), None);
+                say("on its screen");
+            });
+            // SAFETY: the C library's exit, which never returns.
+            unsafe { exit(0) }
+        }
+        let stderr = offscreen_child(TEST, CHILD);
+        assert!(stderr.contains("on its screen"), "{stderr}");
+    }
+
     /// The full-screen chord takes a titled window into SDL's full screen, where it fills its
     /// screen and its display is told so, as a borderless window's is, and the chord again takes
     /// it back to a titled window of the size it had; the guest gets the chord's Ctrl and Alt, down

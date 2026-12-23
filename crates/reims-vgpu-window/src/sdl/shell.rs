@@ -242,6 +242,10 @@ pub(crate) fn keep(window: &Arc<Window>, borderless: bool, opened: Opened) {
         // the screen's rates it would tell a list cut short, then the whole one.
         if borderless {
             shell.tell_screen();
+        } else if let Some(screen) = crate::screens::screen_for_port(window.port()) {
+            // The display was made at this screen's rate, or, where no screen was known yet, at
+            // 60 Hz: SDL says nothing of a window that stays on the screen it opens on.
+            shell.window.is_on(Some(screen));
         }
         shell.relayout();
         shell.held_changed();
@@ -652,8 +656,9 @@ impl Shell {
     /// time. A window that fills its screen, borderless or full screen, is told that screen
     /// ([`Window::fills`], [`os::filled_screen`]), whose rates its display offers; a titled one
     /// the screen it is on ([`Window::is_on`], [`os::screen_of`]), whose rate alone its display
-    /// offers. Until SDL first says the window moved, a titled window's
-    /// display offers the rate of the screen it opens on ([`crate::screens::screen_for_port`]).
+    /// offers. A titled window's opening tells it the screen it opens for ([`keep`],
+    /// [`crate::screens::screen_for_port`]), whose rate its display offers until SDL first says
+    /// the window moved: SDL's own answer can be another screen until the compositor shows it.
     /// On Wayland, SDL's answer is the output the compositor last said the window's surface
     /// entered (SDL 3.4.22's `Wayland_GetDisplayForWindow`, read from its code).
     fn tell_screen(&self) {

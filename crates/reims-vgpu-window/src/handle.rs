@@ -626,9 +626,10 @@ impl Window {
 
     /// The OS's side found the titled window on `screen` (or on no screen it knows), which it does
     /// not fill, as it tells where the window system says the window is on another screen, where
-    /// the screens change and as the window leaves full screen; at no other time, and from no
-    /// place of the window's it works out. A test of the display stands in for it. The display
-    /// offers its guest that screen's rate alone from then on.
+    /// the screens change and as the window leaves full screen, and on SDL's side at the opening,
+    /// of the screen it opens for; at no other time, and from no place of the window's it works
+    /// out. A test of the display stands in for it. The display offers its guest that screen's
+    /// rate alone from then on.
     pub fn is_on(&self, screen: Option<HostScreen>) {
         self.found(screen, None);
     }

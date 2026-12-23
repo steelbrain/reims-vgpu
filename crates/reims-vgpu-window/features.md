@@ -439,6 +439,7 @@ Unset or unparsable values give the defaults below.
   chose itself (on Wayland, where the compositor places windows).
   `test: screens::a_screen_runs_at_its_current_mode_s_rate`,
   `test: handle::a_window_is_on_the_screen_its_os_last_told`,
+  `test: native::sdl_thread::ui::a_titled_window_opens_on_the_screen_its_display_is_told`,
   `test: reims-vgpu::graphics::tests::displays::a_borderless_window_s_display_offers_the_rates_of_the_screen_it_fills`,
   `test: reims-vgpu::graphics::tests::displays::a_titled_window_s_display_offers_the_rate_of_the_screen_it_is_on`,
   `manual` (a VM boot from an ssh shell; a titled window dragged between two
