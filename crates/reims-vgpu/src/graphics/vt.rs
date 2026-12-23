@@ -888,8 +888,6 @@ mod tests {
     fn an_encoder_the_arm_makes_none_of_is_counted_each_time_and_logged_once_a_kind() {
         use reims_vgpu_graphics::region::Region;
         use reims_vgpu_video::codec::encode::{EncoderSettings, Profile};
-        use reims_vgpu_vulkan::core::logging;
-        use reims_vgpu_vulkan::core::sync::Mutex;
 
         use super::super::decode::GraphicsDecoder;
 
@@ -901,12 +899,7 @@ mod tests {
             settings: EncoderSettings::new(Profile::H264High, width, 1080),
             quality: None,
         };
-        let lines = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&lines);
-        assert!(logging::set_hook(
-            log::LevelFilter::Warn,
-            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-        ));
+        let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Warn);
         let before = counted(VT_ENCODER_OPEN_FAILED);
         for (width, refused) in [
             (8192, status::PARAMETER),
@@ -915,9 +908,8 @@ mod tests {
         ] {
             assert_eq!(backend.open(&config(width)).err(), Some(refused));
         }
-        logging::clear_hook();
+        let lines = lines.end();
         assert_eq!(counted(VT_ENCODER_OPEN_FAILED), before + 3);
-        let lines = lines.lock().clone();
         let said = (lines.iter())
             .filter(|line| line.contains("no VideoToolbox encoder of"))
             .count();
@@ -1138,15 +1130,7 @@ mod tests {
     /// (`vt-decode-failed` does not move).
     #[test]
     fn a_picture_whose_reference_is_missing_is_answered_dropped_not_failed() {
-        use reims_vgpu_vulkan::core::logging;
-        use reims_vgpu_vulkan::core::sync::Mutex;
-
-        let lines = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&lines);
-        assert!(logging::set_hook(
-            log::LevelFilter::Info,
-            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-        ));
+        let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Info);
         let Lent {
             mut decoder,
             surface,
@@ -1160,10 +1144,9 @@ mod tests {
             let answer = decoder.decode(&[], &[0, 0, 0, 1, 0x41, 0x9a], &surface);
             assert_eq!(answer, Ok(Decoded::ReferenceMissing));
         }
-        logging::clear_hook();
+        let lines = lines.end();
         assert_eq!(counted(VT_DECODE_REFERENCE_MISSING), missing + 3);
         assert_eq!(counted(VT_DECODE_FAILED), failed, "no decode failed");
-        let lines = lines.lock().clone();
         let said = (lines.iter())
             .filter(|line| line.contains("predicts from a reference its decoder does not hold"))
             .count();

@@ -1,4 +1,6 @@
-//! A capture of the `log` crate's lines, for a test whose point is a line: [`capture`].
+//! A capture of the `log` crate's lines, for a test whose point is a line: [`capture`]; and
+//! [`written`], the lines the library's own logger writes, for a test whose point is which lines
+//! it writes: at their level the first of each kind alone ([`crate::core::logging`]).
 //!
 //! The first capture installs the test logger, once per process: `log` takes one logger per
 //! process, and whichever is installed first stays. A capture holds a process-wide lock, so the
@@ -22,10 +24,11 @@
 
 #![allow(clippy::panic)] // a test harness reports failure by panicking (17.4: test-only code)
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
+use crate::core::logging;
 use crate::core::sync::{Mutex, MutexGuard};
 
 /// One line: its level, its target and its message.
@@ -91,6 +94,32 @@ impl Drop for Capture {
     fn drop(&mut self) {
         log::set_max_level(LevelFilter::Off);
         LOGGER.lines.lock().clear();
+    }
+}
+
+/// The messages the library's logger writes, kept until [`Written::end`]. Made by [`written`].
+#[must_use = "lines are kept only while it is held"]
+pub struct Written {
+    lines: Arc<Mutex<Vec<String>>>,
+}
+
+/// Keeps each message the library's logger writes at `level` or above, through its hook. Panics
+/// if the process has another `log` logger.
+pub fn written(level: LevelFilter) -> Written {
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&lines);
+    let hook = move |_, _: &str, message: &str| kept.lock().push(message.to_owned());
+    if !logging::set_hook(level, Box::new(hook)) {
+        panic!("another `log` logger is installed in this process");
+    }
+    Written { lines }
+}
+
+impl Written {
+    /// Takes the hook out: the messages written since it was set, in order.
+    pub fn end(self) -> Vec<String> {
+        logging::clear_hook();
+        std::mem::take(&mut *self.lines.lock())
     }
 }
 

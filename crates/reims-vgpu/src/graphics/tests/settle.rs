@@ -243,14 +243,7 @@ fn an_icb_write_setting_a_pipeline_whose_finish_is_slow_waits_for_it() {
 /// them, and its buffer completing; the VM goes on, a later create made and finished
 #[test]
 fn a_failed_finish_is_counted_and_stores_the_pipeline_made() {
-    use reims_vgpu_vulkan::core::logging;
-
-    let lines = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&lines);
-    assert!(logging::set_hook(
-        log::LevelFilter::Warn,
-        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-    ));
+    let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Warn);
     let before = counted(FINISH_FAILED);
     let (device, platform, mut guest, mut ring) = with_states(&[]);
     let world = platform.world();
@@ -288,11 +281,11 @@ fn a_failed_finish_is_counted_and_stores_the_pipeline_made() {
         compute_pipeline_create(obj(CONTEXT, 14), obj(CONTEXT, 10)),
     );
     expect_reflection(&mut guest, obj(CONTEXT, 14), RGFX_PIPELINE_OK);
-    logging::clear_hook();
+    let lines = lines.end();
     assert_eq!(device.decoder_object_count(), 7);
     assert_eq!(world.finished().len(), 4);
     assert_eq!(counted(FINISH_FAILED) - before, 2);
-    let failed: Vec<String> = (lines.lock().iter())
+    let failed: Vec<String> = (lines.iter())
         .filter(|line| line.contains("finish failed"))
         .cloned()
         .collect();

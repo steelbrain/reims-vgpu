@@ -320,25 +320,14 @@ mod tests {
     /// first logged at WARN, the next at debug, both counted
     #[test]
     fn rt_s_refusals_of_one_class_are_one_kind() {
-        use std::sync::Arc;
-
-        use crate::core::logging;
-        use crate::core::sync::Mutex;
-
-        let lines = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&lines);
-        assert!(logging::set_hook(
-            log::LevelFilter::Warn,
-            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-        ));
+        let lines = crate::core::testkit::logs::written(log::LevelFilter::Warn);
         let before = counted(EXPORT_REFUSED_CODE);
         let sel = "newBufferWithLength:options:";
         let no_export = |handle| rt::Error::Limit(rt::Limit::NoExport { handle });
         refused_by_rt(sel, &no_export(rt::ExportHandle::OpaqueFd));
         refused_by_rt(sel, &no_export(rt::ExportHandle::DmaBuf));
-        logging::clear_hook();
+        let lines = lines.end();
         assert_eq!(counted(EXPORT_REFUSED_CODE) - before, 2);
-        let lines = lines.lock().clone();
         let said: Vec<_> = (lines.iter())
             .filter(|line| line.contains("makes no exportable buffer ("))
             .collect();

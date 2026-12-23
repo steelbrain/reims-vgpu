@@ -1673,20 +1673,12 @@ fn a_copy_into_caches_whose_wait_returns_unfinished_is_kept_out_of_use_and_a_sec
 #[test]
 fn a_session_whose_copies_end_in_errors_logs_once_counts_each_and_keeps_nothing() {
     use crate::graphics::tests::completing;
-    use reims_vgpu_vulkan::core::logging;
     let counted = |code: &str| {
         (reims_vgpu_vulkan::answer::counts().into_iter())
             .find(|(c, _)| c == code)
             .map_or(0, |(_, n)| n)
     };
-    let lines = Arc::new(reims_vgpu_vulkan::core::sync::Mutex::new(
-        Vec::<String>::new(),
-    ));
-    let seen = Arc::clone(&lines);
-    assert!(logging::set_hook(
-        log::LevelFilter::Warn,
-        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-    ));
+    let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Warn);
     let p = FakePlatform::new();
     let log = Log::default();
     let s = session(&p, vec![], &log);
@@ -1708,7 +1700,7 @@ fn a_session_whose_copies_end_in_errors_logs_once_counts_each_and_keeps_nothing(
             }
         },
     );
-    logging::clear_hook();
+    let lines = lines.end();
     assert_eq!(
         counted(HANDED_FAILED_CODE) - failed,
         4,
@@ -1720,7 +1712,7 @@ fn a_session_whose_copies_end_in_errors_logs_once_counts_each_and_keeps_nothing(
         1,
         "one staging buffer for every picture"
     );
-    let logged: Vec<String> = (lines.lock().iter())
+    let logged: Vec<String> = (lines.iter())
         .filter(|line| line.contains("a picture did not land: "))
         .cloned()
         .collect();
@@ -2728,20 +2720,12 @@ fn a_4_2_0_picture_covers_half_its_rows_and_columns_of_chroma_rounded_up() {
 /// of each.
 #[test]
 fn each_staging_end_and_held_stall_is_counted_and_logged_once_a_kind() {
-    use reims_vgpu_vulkan::core::logging;
-    use reims_vgpu_vulkan::core::sync::Mutex;
-
     use crate::platform::counted;
     let runtime = StdRuntime::shared();
     // The hold's clock, its waits counted.
     let hold = Counted::new(StdRuntime);
     let holder = std::thread::current().id();
-    let lines = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&lines);
-    assert!(logging::set_hook(
-        log::LevelFilter::Warn,
-        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-    ));
+    let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Warn);
     let before = [STAGING_ENDED_CODE, STALL_HELD_CODE].map(counted);
     let errors: [BackendError; 2] = [
         "the hardware's write ran past its deadline".into(),
@@ -2772,10 +2756,9 @@ fn each_staging_end_and_held_stall_is_counted_and_logged_once_a_kind() {
             "the hold never waited for the device"
         );
     }
-    logging::clear_hook();
+    let lines = lines.end();
     let after = [STAGING_ENDED_CODE, STALL_HELD_CODE].map(counted);
     assert_eq!([after[0] - before[0], after[1] - before[1]], [4, 4]);
-    let lines = lines.lock().clone();
     let said = |what: &str| (lines.iter()).filter(|line| line.contains(what)).count();
     let ended = said("whose wait failed: the session stages no more");
     let held = said("ran past its deadline: its failure");

@@ -1831,15 +1831,7 @@ fn a_4_2_0_stream_outside_nvdecs_caps_is_declined_at_its_start() {
 /// CPU's copy.
 #[test]
 fn a_picture_past_its_registration_is_counted_and_logged_once() {
-    use reims_vgpu_vulkan::core::logging;
-    use reims_vgpu_vulkan::core::sync::Mutex;
-
-    let lines = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&lines);
-    assert!(logging::set_hook(
-        log::LevelFilter::Warn,
-        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-    ));
+    let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Warn);
     let before = crate::platform::counted(PAST_REGISTRATION_CODE);
     let past = |end: usize| Unwritten {
         why: format!("runs to {end}"),
@@ -1851,12 +1843,11 @@ fn a_picture_past_its_registration_is_counted_and_logged_once() {
         unwritten_why(past(131_072)),
         unwritten_why(past(262_144)),
     ];
-    logging::clear_hook();
+    let lines = lines.end();
     let counted = crate::platform::counted(PAST_REGISTRATION_CODE) - before;
     assert_eq!(counted, 3);
     assert_eq!(whys[1], "a plane past its memory");
     assert_eq!(whys[3], "runs to 262144");
-    let lines = lines.lock().clone();
     let said = (lines.iter())
         .filter(|line| line.contains(PAST_REGISTRATION_CODE))
         .count();

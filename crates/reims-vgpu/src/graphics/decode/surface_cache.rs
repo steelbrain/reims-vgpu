@@ -26888,14 +26888,7 @@ pub(super) mod tests {
     /// apart ([`SurfaceCaches::refuse_move`])
     #[test]
     fn a_refused_move_in_place_logs_each_kind_of_its_why_once() {
-        use reims_vgpu_vulkan::core::logging;
-
-        let lines = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&lines);
-        assert!(logging::set_hook(
-            log::LevelFilter::Info,
-            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-        ));
+        let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Info);
         let code = "rt-shape-moved-in-place-refused-dma-buf";
         note_refused_move(0x1000, code, "dma-buf", (115, 48, 48, 0x5));
         note_refused_move(0x1000, code, "dma-buf", (115, 35, 35, 0x5));
@@ -26905,8 +26898,8 @@ pub(super) mod tests {
         for n in 0..REFUSED_KINDS_LOGGED as u64 {
             note_refused_move(0x4000, code, "dma-buf", (80, 64 + n, 8, 0x1));
         }
-        logging::clear_hook();
-        let refused: Vec<String> = (lines.lock().iter())
+        let lines = lines.end();
+        let refused: Vec<String> = (lines.iter())
             .filter(|line| line.contains("was not moved there"))
             .cloned()
             .collect();
@@ -26937,14 +26930,7 @@ pub(super) mod tests {
     /// still logged, the kinds of each kept apart ([`SurfaceCaches::refuse_in_place`])
     #[test]
     fn a_shape_not_made_in_place_logs_each_kind_of_its_why_once() {
-        use reims_vgpu_vulkan::core::logging;
-
-        let lines = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&lines);
-        assert!(logging::set_hook(
-            log::LevelFilter::Info,
-            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-        ));
+        let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Info);
         let code = in_place_refused_code("host-memory");
         note_refused_in_place(0x1000, code, "host-memory", (70, 18, 18, 0x7));
         note_refused_in_place(0x1000, code, "host-memory", (70, 36, 18, 0x7));
@@ -26953,8 +26939,7 @@ pub(super) mod tests {
         note_refused_in_place(0x3000, dma_buf, "dma-buf", (115, 48, 48, 0x5));
         let moved = "rt-shape-moved-in-place-refused-host-memory";
         note_refused_move(0x1000, moved, "host-memory", (70, 18, 18, 0x7));
-        logging::clear_hook();
-        let lines = lines.lock();
+        let lines = lines.end();
         let refused: Vec<&String> = (lines.iter())
             .filter(|line| line.contains("was not made in place over its pages"))
             .collect();

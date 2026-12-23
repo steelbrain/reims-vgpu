@@ -3339,18 +3339,9 @@ mod tests {
 
     /// The lines at WARN that `f` writes, the logger's hook set for them.
     fn warned(f: impl FnOnce()) -> Vec<String> {
-        use reims_vgpu_vulkan::core::logging;
-        use reims_vgpu_vulkan::core::sync::Mutex;
-
-        let lines = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&lines);
-        assert!(logging::set_hook(
-            log::LevelFilter::Warn,
-            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-        ));
+        let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Warn);
         f();
-        logging::clear_hook();
-        lines.lock().clone()
+        lines.end()
     }
 
     /// Each `UPLOADS_WRITTEN` record the host drops is counted ([`UPLOADS_WRITTEN_DROPPED`]),

@@ -367,8 +367,6 @@ mod tests {
     /// of each.
     #[test]
     fn a_function_handle_the_platform_makes_none_of_is_counted_and_logged_once_a_kind() {
-        use reims_vgpu_vulkan::core::logging;
-        use reims_vgpu_vulkan::core::sync::Mutex;
         use reims_vgpu_vulkan::core::testkit::Step;
 
         let (p, dec) = decoder();
@@ -390,12 +388,7 @@ mod tests {
             panic!("library 3 is to be made");
         };
         job.refuse_in_place();
-        let lines = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&lines);
-        assert!(logging::set_hook(
-            log::LevelFilter::Warn,
-            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-        ));
+        let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Warn);
         let before = crate::platform::counted(FUNCTION_HANDLE_UNMADE);
         for (obj_id, library, name) in [
             (0x40, 1, "fp_add1"),
@@ -412,10 +405,9 @@ mod tests {
             assert_eq!(answer.status, RGFX_STATUS_REFUSED);
             assert!(dec.object(obj_id).is_none());
         }
-        logging::clear_hook();
+        let lines = lines.end();
         let unmade = crate::platform::counted(FUNCTION_HANDLE_UNMADE) - before;
         assert_eq!(unmade, 4);
-        let lines = lines.lock().clone();
         let said = |why: &str| (lines.iter()).filter(|line| line.contains(why)).count();
         let nil = said("the library made no linked function 0 of its constants");
         let refused = said("linked function 0's library was refused");

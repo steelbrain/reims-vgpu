@@ -1232,19 +1232,11 @@ mod tests {
     /// reason in an error line; with no source, the identity is empty.
     #[test]
     fn a_snapshot_on_a_source_that_takes_no_block_again_is_refused() {
-        use reims_vgpu_vulkan::core::logging;
-
-        let lines = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&lines);
-        assert!(logging::set_hook(
-            log::LevelFilter::Error,
-            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-        ));
+        let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Error);
         let blocks = ledger(Some(Arc::new(Source::default())));
         let refused = kind(blocks.replay_identity(Refused::save));
-        logging::clear_hook();
+        let lines = lines.end();
         assert_eq!(refused, Err(super::super::Error::HostResources));
-        let lines = lines.lock().clone();
         assert!(
             (lines.iter())
                 .any(|line| line.starts_with("snapshot refused: the VM can't be suspended")),

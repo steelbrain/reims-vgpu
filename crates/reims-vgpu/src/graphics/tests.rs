@@ -1114,7 +1114,6 @@ fn an_object_create_reaches_the_decoder() {
 /// is made
 #[test]
 fn a_kind_of_message_not_carried_out_is_logged_once_and_counted_each_time() {
-    use reims_vgpu_vulkan::core::logging;
     use reims_vgpu_vulkan::core::testkit::Step;
 
     let refused = || {
@@ -1122,12 +1121,7 @@ fn a_kind_of_message_not_carried_out_is_logged_once_and_counted_each_time() {
             .find(|(code, _)| code == "decode-refused")
             .map_or(0, |(_, n)| n)
     };
-    let lines = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&lines);
-    assert!(logging::set_hook(
-        log::LevelFilter::Warn,
-        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-    ));
+    let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Warn);
     let before = refused();
     let raised = Arc::new(AtomicU32::new(0));
     let (device, platform) = headless_on(&raised);
@@ -1138,10 +1132,10 @@ fn a_kind_of_message_not_carried_out_is_logged_once_and_counted_each_time() {
         guest.send(&device, event_create(obj(3, n)));
     }
     carried_out_of(&device, &mut guest, 3);
-    logging::clear_hook();
+    let lines = lines.end();
     assert_eq!(platform.call_log().calls_to("newEvent").len(), 3);
     assert_eq!(refused() - before, 2);
-    let not_carried_out: Vec<String> = (lines.lock().iter())
+    let not_carried_out: Vec<String> = (lines.iter())
         .filter(|line| line.contains("was not carried out"))
         .cloned()
         .collect();
@@ -3494,14 +3488,8 @@ fn a_present_needs_the_surface_s_texture() {
 #[test]
 fn a_present_of_a_surface_with_no_live_texture_is_counted_and_logged_once() {
     use crate::platform::counted;
-    use reims_vgpu_vulkan::core::logging;
 
-    let lines = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&lines);
-    assert!(logging::set_hook(
-        log::LevelFilter::Warn,
-        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-    ));
+    let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Warn);
     let before = counted(PRESENT_SURFACE_NO_TEXTURE);
     let raised = Arc::new(AtomicU32::new(0));
     let (device, _platform) = headless_on(&raised);
@@ -3518,8 +3506,8 @@ fn a_present_of_a_surface_with_no_live_texture_is_counted_and_logged_once() {
             "present {n} of a surface with no live texture"
         );
     }
-    logging::clear_hook();
-    let said = (lines.lock().iter())
+    let lines = lines.end();
+    let said = (lines.iter())
         .filter(|line| line.contains(PRESENT_SURFACE_NO_TEXTURE))
         .cloned()
         .collect::<Vec<_>>();
@@ -9199,19 +9187,12 @@ fn naming_no_function(mut create: Vec<u8>) -> Vec<u8> {
 /// kind is logged at warn, naming its kind, and the rest are folded under it
 #[test]
 fn a_create_naming_no_function_is_counted_apart_from_a_bad_reference() {
-    use reims_vgpu_vulkan::core::logging;
-
     let count = |code: &str| {
         (reims_vgpu_vulkan::answer::counts().into_iter())
             .find(|(c, _)| c == code)
             .map_or(0, |(_, n)| n)
     };
-    let lines = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&lines);
-    assert!(logging::set_hook(
-        log::LevelFilter::Warn,
-        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-    ));
+    let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Warn);
     let before = (count("decode-no-function"), count("decode-bad-reference"));
     let raised = Arc::new(AtomicU32::new(0));
     let (device, _platform) = headless_on(&raised);
@@ -9233,10 +9214,10 @@ fn a_create_naming_no_function_is_counted_apart_from_a_bad_reference() {
     // The library's own creates are still made.
     guest.send(&device, render_pipeline_create(obj(1, 15), obj(1, 10)));
     expect_reflection(&mut guest, obj(1, 15), RGFX_PIPELINE_OK);
-    logging::clear_hook();
+    let lines = lines.end();
     assert_eq!(count("decode-no-function") - before.0, 3);
     assert_eq!(count("decode-bad-reference") - before.1, 1);
-    let not_carried_out: Vec<String> = (lines.lock().iter())
+    let not_carried_out: Vec<String> = (lines.iter())
         .filter(|line| line.contains("was not carried out"))
         .cloned()
         .collect();
@@ -18842,14 +18823,7 @@ fn a_snapshot_save_leaves_the_device_s_quiesce_as_it_found_it() {
 /// Private blocks' checks and of any readback; a device that holds none still saves
 #[test]
 fn a_snapshot_save_is_refused_while_the_guest_holds_an_object() {
-    use reims_vgpu_vulkan::core::logging;
-
-    let lines = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&lines);
-    assert!(logging::set_hook(
-        log::LevelFilter::Error,
-        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-    ));
+    let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Error);
     let raised = Arc::new(AtomicU32::new(0));
     let (device, _platform) = headless_on(&raised);
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
@@ -18858,13 +18832,12 @@ fn a_snapshot_save_is_refused_while_the_guest_holds_an_object() {
     guest.send(&device, event_create(obj(1, 10)));
     assert!(eventually(|| device.decoder_object_count() == 1));
     let held = saved(&device);
-    logging::clear_hook();
+    let lines = lines.end();
     assert!(empty.is_ok_and(|bytes| !bytes.is_empty()));
     let held = held.unwrap_err();
     assert_eq!(held.error(), Error::HostResources);
     assert!(held.why().contains("1 GPU object(s) (1 event)"), "{held:?}");
     assert!(!device.device.is_quiesced());
-    let lines = lines.lock().clone();
     let refused: Vec<&String> = (lines.iter())
         .filter(|line| line.contains("snapshot refused"))
         .collect();
@@ -18884,14 +18857,7 @@ fn a_snapshot_save_is_refused_while_the_guest_holds_an_object() {
 /// thread that gave it
 #[test]
 fn a_snapshot_save_is_refused_while_a_block_release_is_owed_its_answer() {
-    use reims_vgpu_vulkan::core::logging;
-
-    let lines = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&lines);
-    assert!(logging::set_hook(
-        log::LevelFilter::Error,
-        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-    ));
+    let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Error);
     let raised = Arc::new(AtomicU32::new(0));
     let (device, _platform) = headless_on(&raised);
     let (mut guest, _ring) = surface_and_queue(&device);
@@ -18918,7 +18884,7 @@ fn a_snapshot_save_is_refused_while_a_block_release_is_owed_its_answer() {
     let scanout = guest.seqno;
     assert_eq!(answer_of(&mut guest, scanout), RGFX_STATUS_OK);
     assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
-    logging::clear_hook();
+    let lines = lines.end();
     assert_eq!(kind(owed).err(), Some(Error::HostResources));
     assert!(!device.device.is_quiesced());
     // The thread that answered the release lets go of its count just after the answer.
@@ -18926,7 +18892,6 @@ fn a_snapshot_save_is_refused_while_a_block_release_is_owed_its_answer() {
         eventually(|| device.device.answers_owed() == 0),
         "the release is still owed after its answer"
     );
-    let lines = lines.lock().clone();
     let refused: Vec<&String> = (lines.iter())
         .filter(|line| line.contains("snapshot refused"))
         .collect();
@@ -18967,14 +18932,7 @@ fn queue_barrier_is_offered_and_taken_only_where_written() {
 /// offered and none does now.
 #[test]
 fn a_snapshot_load_is_refused_where_its_guest_took_a_feature_the_device_does_not_offer() {
-    use reims_vgpu_vulkan::core::logging;
-
-    let lines = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&lines);
-    assert!(logging::set_hook(
-        log::LevelFilter::Error,
-        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-    ));
+    let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Error);
     let raised = Arc::new(AtomicU32::new(0));
     let taken = |device: &GraphicsDevice<FakePlatform>| {
         let lo = device.mmio_read(RGFX_REG_DRIVER_FEATURES_LO.into());
@@ -19042,9 +19000,8 @@ fn a_snapshot_load_is_refused_where_its_guest_took_a_feature_the_device_does_not
         };
         assert!(refused.why().contains(&bit), "{bit}: {refused:?}");
     }
-    logging::clear_hook();
     // The refusals are of one kind, whose first line alone is an error's.
-    let lines = lines.lock().clone();
+    let lines = lines.end();
     let refusals: Vec<&String> = (lines.iter())
         .filter(|line| line.contains("snapshot load refused"))
         .collect();
@@ -19060,14 +19017,7 @@ fn a_snapshot_load_is_refused_where_its_guest_took_a_feature_the_device_does_not
 /// the save's one error line, and passes one that holds none, each without stopping the device
 #[test]
 fn a_snapshot_check_is_refused_while_the_guest_holds_an_object_and_stops_nothing() {
-    use reims_vgpu_vulkan::core::logging;
-
-    let lines = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&lines);
-    assert!(logging::set_hook(
-        log::LevelFilter::Error,
-        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-    ));
+    let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Error);
     let raised = Arc::new(AtomicU32::new(0));
     let (device, _platform) = headless_on(&raised);
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
@@ -19077,12 +19027,11 @@ fn a_snapshot_check_is_refused_while_the_guest_holds_an_object_and_stops_nothing
     guest.send(&device, event_create(obj(1, 10)));
     assert!(eventually(|| device.decoder_object_count() == 1));
     let held = kind(device.snapshot_check());
-    logging::clear_hook();
+    let lines = lines.end();
     assert_eq!(empty, Ok(()));
     assert!(!empty_quiesced);
     assert_eq!(held, Err(Error::HostResources));
     assert!(!device.device.is_quiesced());
-    let lines = lines.lock().clone();
     let refused: Vec<&String> = (lines.iter())
         .filter(|line| line.contains("snapshot refused"))
         .collect();
@@ -19099,14 +19048,7 @@ fn a_snapshot_check_is_refused_while_the_guest_holds_an_object_and_stops_nothing
 /// of its own. The quiesce and the save leave the device running
 #[test]
 fn a_snapshot_is_refused_while_the_gpu_s_work_does_not_end() {
-    use reims_vgpu_vulkan::core::logging;
-
-    let lines = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&lines);
-    assert!(logging::set_hook(
-        log::LevelFilter::Error,
-        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-    ));
+    let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Error);
     let raised = Arc::new(AtomicU32::new(0));
     let (device, platform) = headless_on(&raised);
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
@@ -19117,11 +19059,10 @@ fn a_snapshot_is_refused_while_the_gpu_s_work_does_not_end() {
     let save = kind(saved(&device));
     assert!(!device.device.is_quiesced());
     let load = kind(loaded(&device, &bytes));
-    logging::clear_hook();
+    let lines = lines.end();
     assert_eq!(quiesce, Err(Error::HostResources));
     assert_eq!(save.err(), Some(Error::HostResources));
     assert_eq!(load, Err(Error::HostResources));
-    let lines = lines.lock().clone();
     let refused = |what: &str| {
         (lines.iter())
             .filter(|line| line.starts_with(what) && line.contains("the GPU's work"))
@@ -19219,17 +19160,9 @@ fn copies_into_pages(platform: &FakePlatform, mark: u64) -> usize {
 
 /// What `run` answers, and the error lines it logs.
 fn with_error_lines<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
-    use reims_vgpu_vulkan::core::logging;
-
-    let lines = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&lines);
-    assert!(logging::set_hook(
-        log::LevelFilter::Error,
-        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-    ));
+    let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Error);
     let answer = run();
-    logging::clear_hook();
-    let lines = lines.lock().clone();
+    let lines = lines.end();
     (answer, lines)
 }
 
@@ -19386,14 +19319,7 @@ fn a_snapshot_load_is_refused_where_another_version_saved_it() {
 /// object, and leaves that device as it was: running, the object still there
 #[test]
 fn a_snapshot_load_is_refused_into_a_device_a_guest_already_used() {
-    use reims_vgpu_vulkan::core::logging;
-
-    let lines = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&lines);
-    assert!(logging::set_hook(
-        log::LevelFilter::Error,
-        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-    ));
+    let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Error);
     let raised = Arc::new(AtomicU32::new(0));
     let (device, _platform) = headless_on(&raised);
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
@@ -19402,11 +19328,10 @@ fn a_snapshot_load_is_refused_into_a_device_a_guest_already_used() {
     guest.send(&device, event_create(obj(1, 10)));
     assert!(eventually(|| device.decoder_object_count() == 1));
     let refused = kind(loaded(&device, &bytes));
-    logging::clear_hook();
+    let lines = lines.end();
     assert_eq!(refused, Err(Error::HostResources));
     assert!(!device.device.is_quiesced());
     assert_eq!(device.decoder_object_count(), 1);
-    let lines = lines.lock().clone();
     let refusals: Vec<&String> = (lines.iter())
         .filter(|line| line.contains("snapshot load refused"))
         .collect();
