@@ -268,8 +268,10 @@ pub struct Ctx {
 /// (`block/file-posix.c`), on Windows with `FSCTL_SET_ZERO_DATA` on the file, marked sparse
 /// (`block/file-win32.c`). The host gets its space back and the file keeps its length. Where the
 /// host's file system has no sparse files, as exFAT, the file keeps the space, and the guest's
-/// next write there takes it again. Without the option a TRIM frees the cluster in the image,
-/// changing its refcount.
+/// next write there takes it again. Without the option a TRIM frees the cluster in the image, and
+/// QEMU can give it to another write before the L2 entry that forgot it is in the file: where QEMU
+/// is killed between the two, the TRIMmed place reads the other write's data. So a qcow2 image
+/// that can't have the option gets no TRIMs.
 ///
 /// It holds for a qcow2 image of version 3 or later ([`Ctx::disk_qcow2_version`]), as every disk
 /// `create` makes is (qemu-img's default): QEMU refuses a version 2 image with the option
@@ -651,21 +653,23 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
             "-device",
             &format!("ide-hd,bus=sata.{},drive=disk,rotation_rate=1", q.disk_port),
         ]),
-        // At the first slot no other device takes, with `discard=unmap`, which passes the guest's
-        // TRIMs to the image, which keeps their clusters where it can
-        // ([`keeps_trimmed_clusters`]) and frees them otherwise, and an iothread of its own
-        // (`io0`), which runs the disk's requests and their completions outside QEMU's main loop.
+        // At the first slot no other device takes, with an iothread of its own (`io0`), which runs
+        // the disk's requests and their completions outside QEMU's main loop. The guest's TRIMs
+        // reach a raw disk, and a qcow2 image where it keeps their clusters
+        // ([`keeps_trimmed_clusters`]).
         DiskController::Virtio => {
             let trims = if keeps_trimmed_clusters(c, ctx) {
-                "discard=unmap,discard-no-unref=on"
+                ",discard=unmap,discard-no-unref=on"
+            } else if c.disk_format == crate::vm::ImageFormat::Raw {
+                ",discard=unmap"
             } else {
-                "discard=unmap"
+                ""
             };
             push(&[
                 "-object",
                 "iothread,id=io0",
                 "-drive",
-                &format!("{disk},{trims}"),
+                &format!("{disk}{trims}"),
                 "-device",
                 "virtio-blk-pci,drive=disk,iothread=io0,addr=0x6",
             ])
@@ -3348,9 +3352,10 @@ pub(crate) mod tests {
     }
 
     /// The system disk keeps the clusters the guest TRIMs only as a qcow2 image of version 3, on
-    /// virtio and on NVMe, on a Linux host and on a Windows one. At version 2, where its header
-    /// doesn't read and as a raw image, virtio passes the guest's TRIMs on to free their clusters
-    /// and NVMe drops them: QEMU refuses a version 2 image with `discard-no-unref`.
+    /// virtio and on NVMe, on a Linux host and on a Windows one. At version 2 and where its header
+    /// doesn't read, both drop the guest's TRIMs: QEMU refuses a version 2 image with
+    /// `discard-no-unref`, and without it a killed QEMU can leave one block's data in another's
+    /// place. A raw disk takes TRIMs on virtio alone.
     #[test]
     fn a_disk_keeps_trimmed_clusters_only_at_qcow2_v3() {
         let windows = Host {
@@ -3391,16 +3396,13 @@ pub(crate) mod tests {
             (windows, None),
         ] {
             let at = format!("{host:?}, version {version:?}");
-            assert_eq!(
-                drive(host, version, DiskController::Virtio, false),
-                format!("{qcow2},discard=unmap"),
-                "{at}"
-            );
-            assert_eq!(
-                drive(host, version, DiskController::Nvme, false),
-                qcow2,
-                "{at}"
-            );
+            for controller in [DiskController::Virtio, DiskController::Nvme] {
+                assert_eq!(
+                    drive(host, version, controller, false),
+                    qcow2,
+                    "{at}, {controller:?}"
+                );
+            }
         }
         // A raw disk, whatever its first bytes read as.
         for (host, version) in [(linux(), None), (linux(), Some(3)), (windows, None)] {

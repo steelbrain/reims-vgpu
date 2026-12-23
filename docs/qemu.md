@@ -967,10 +967,9 @@ that name another controller keep it ("x86-64 macOS guests: the disk on
 NVMe"). AHCI drops the TRIMs the guest sends (QEMU's default
 `discard=ignore`). NVMe and virtio pass them to a qcow2 image of version 3,
 which keeps their clusters (`discard=unmap,discard-no-unref=on`, "x86-64
-macOS guests: the disk on NVMe"); for any other image NVMe drops them and
-virtio passes them on freeing their clusters. Virtio has an iothread of its
-own. On AHCI the guest's flush (FLUSH CACHE
-EXT) is not queued: an x86-64 macOS 26.7.2 guest started no other disk
+macOS guests: the disk on NVMe"); one of version 2 gets none. A raw disk gets
+them on virtio alone. Virtio has an iothread of its own. On AHCI the guest's
+flush (FLUSH CACHE EXT) is not queued: an x86-64 macOS 26.7.2 guest started no other disk
 command while one ran, over 1,069 to 1,368
 flushes a boot. On NVMe it went on reading and writing during its flushes
 (4,870 to 17,485 commands a boot).
@@ -2488,8 +2487,11 @@ guest's TRIMs as on NVMe (above):
 -device virtio-blk-pci,drive=disk,iothread=io0,addr=0x6
 ```
 
-For a version 2 image the drive has `discard=unmap` alone, and a TRIM frees
-the cluster in the image, changing its refcount.
+For a version 2 image the drive has neither option and drops the guest's
+TRIMs, as on NVMe. With `discard=unmap` alone a TRIM would free the cluster in
+the image, and QEMU could write another block's data into it before the table
+that forgot it is in the file: a QEMU killed in between leaves the TRIMmed
+block with the other's data.
 
 macOS's AppleVirtIO (`com.apple.driver.AppleVirtIO`) drives it as an
 `AppleVirtIOBlockStorageDevice`, a solid-state disk. Disk Utility names the
