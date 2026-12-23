@@ -91,7 +91,10 @@ done
 chown -R reimsos-build: "$work"
 for n in "${names[@]}"; do
     echo "build-pkgs: building $n"
-    (cd "$work/$n" && runuser -u reimsos-build -- env PKGDEST="$work/pkgs" makepkg --nodeps --noconfirm) ||
+    # Without RUNNER_TEMP: a release run's is root's, and .github/release.sh's `package`, which
+    # reims-vgpu's build runs, makes its scratch directory there where it is set.
+    (cd "$work/$n" && runuser -u reimsos-build -- env -u RUNNER_TEMP PKGDEST="$work/pkgs" \
+        makepkg --nodeps --noconfirm) ||
         die "$n did not build"
 done
 
