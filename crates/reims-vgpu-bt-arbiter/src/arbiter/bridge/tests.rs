@@ -239,8 +239,10 @@ fn host_asked(a: &mut Arbiter, peer: [u8; 6], handle: u16) {
     assert_eq!(drain(a, End::Host), vec![key_request(peer)]);
 }
 
-/// The guest's VM stops: its view resets, and no guest is attached.
+/// The guest's VM stops: its view resets, and no guest is attached. As in the service, no
+/// address is configured for one: a guest is the one its model names.
 fn vm_off(a: &mut Arbiter) {
+    a.config.guest_address = None;
     a.detach_guest();
     answer_r(a);
     assert!(a.guest_may_attach());
