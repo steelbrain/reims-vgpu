@@ -10548,8 +10548,9 @@ fn a_present_the_window_system_holds_is_said_in_the_log() {
     let said = || lines.lock().clone();
     trace::set_clock(reims_vgpu_vulkan::gpu::timing::trace_clock);
     let (device, _platform) = headless_on(&Arc::new(AtomicU32::new(0)));
-    let (mut guest, _ring) = surface_and_queue(&device);
+    let (mut guest, mut ring) = surface_and_queue(&device);
     // The guest's frame, whose buffer does not run while the call is held.
+    ring.publish(command_buffer_at(obj(1, 1), 100, 5));
     write_writers(&device, BLOCK + WRITERS, &[(obj(1, 1), 5)]);
     guest.send(&device, present_surface(0x77));
     presents_waiting(&device, 1);
