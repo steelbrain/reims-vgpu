@@ -13,7 +13,7 @@ use std::sync::Arc;
 #[cfg(unix)]
 use std::thread::{self, JoinHandle};
 #[cfg(unix)]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 #[cfg(unix)]
@@ -40,6 +40,15 @@ pub struct Config {
 /// The most bytes a link's thread reads from the arbiter at once.
 #[cfg(unix)]
 const LINK_READ: usize = 4096;
+
+/// The most times in [`FAILURES_WITHIN`] the guest is told that its controller failed: past it,
+/// a service that dies again after each return is no longer followed, and the guest's Bluetooth
+/// stays the model's until the guest resets it.
+#[cfg(unix)]
+pub(super) const FAILURES_MOST: usize = 3;
+/// See [`FAILURES_MOST`].
+#[cfg(unix)]
+const FAILURES_WITHIN: Duration = Duration::from_secs(60);
 
 /// The device.
 pub struct Device {
@@ -105,9 +114,27 @@ struct Shared {
     asked: Option<(u16, Vec<u8>)>,
     /// Whether the guest had anything from the arbiter on this link.
     served: bool,
+    /// When the guest was last told that its controller failed, the latest [`FAILURES_MOST`].
+    failures: VecDeque<Instant>,
     /// The last link's thread: one at a time, as a new link waits for the last one's thread
     /// first, and so does the device's release.
     reader: Option<JoinHandle<()>>,
+}
+
+#[cfg(unix)]
+impl Shared {
+    /// Whether the guest may be told now that its controller failed, noted where it may.
+    #[expect(clippy::disallowed_methods, reason = "the crate has no Clock; this only paces")]
+    fn may_fail(&mut self) -> bool {
+        let now = Instant::now();
+        self.failures
+            .retain(|at| now.saturating_duration_since(*at) < FAILURES_WITHIN);
+        let may = self.failures.len() < FAILURES_MOST;
+        if may {
+            self.failures.push_back(now);
+        }
+        may
+    }
 }
 
 impl Device {
@@ -143,6 +170,7 @@ impl Device {
                 merging: None,
                 asked: None,
                 served: false,
+                failures: VecDeque::new(),
                 reader: None,
             });
         }
@@ -540,7 +568,8 @@ impl Inner {
     /// The link to the arbiter goes, counted as `why` where one was up; the model answers alone
     /// until it links again, and where the link failed or ended (`why`), first the command the
     /// arbiter left unanswered. Where the arbiter had served the guest on it, the guest's links
-    /// went with it, and the guest is told that its controller failed, with Hardware Error.
+    /// went with it, and the guest is told that its controller failed, with Hardware Error, once
+    /// for the link and at most [`FAILURES_MOST`] times in [`FAILURES_WITHIN`].
     fn unlink(&mut self, why: Option<&str>) {
         let Some(shared) = self.shared.as_mut() else {
             return;
@@ -552,7 +581,7 @@ impl Inner {
         shared.generation = shared.generation.wrapping_add(1);
         shared.merging = None;
         let asked = shared.asked.take();
-        let served = shared.served;
+        let told = why.is_some() && shared.served && shared.may_fail();
         let Some(why) = why else {
             return;
         };
@@ -562,7 +591,7 @@ impl Inner {
             let (returns, _) = self.controller.command(opcode, &params);
             self.answer(&commands::complete(opcode, &returns));
         }
-        if served {
+        if told {
             self.answer(&h4::event(commands::HARDWARE_ERROR, &[0]));
         }
     }

@@ -7,7 +7,10 @@
 //! guest's first packet after a power-on (the device's creation, or the adapter's reset, its USB
 //! port's), it connects to the arbiter's socket for guests ([`SOCKET`]) and names its guest's LE
 //! identity first ([`HELLO`]). A power-on itself only lets the link go: macOS resets the
-//! adapter's port hundreds of times within a second of its boot, before it sends a packet.
+//! adapter's port hundreds of times within a second of its boot, before it sends a packet, as it
+//! does every device's port. The virtual host controller has each reset done at once, and macOS
+//! then sets the port's reset bit anew, some 85 us later (measured on macOS 26.7.2: 2119 resets
+//! in 177 ms over the ports in use).
 //! Where nothing listens there, where the arbiter takes another guest and closes the link, or
 //! where the link fails later, the model answers alone, as with no arbiter, until the first
 //! packet after the next power-on, or the guest's next HCI Reset: a guest's stack starts anew
@@ -31,7 +34,9 @@
 //! guest's devices are gone and no one told the guest. The model then sends it Hardware Error,
 //! which a controller that failed sends: its stack is to drop its links and reset it, and that
 //! reset links again. An arbiter that closes a link before it answered anything, as one that has
-//! another guest or no adapter does, brings no such event, so a guest never resets in a loop.
+//! another guest or no adapter does, brings no such event, and one that dies again after each
+//! return brings it a few times in a minute at most: past that the guest's Bluetooth is the
+//! model's until the guest resets it of its own, so a guest never resets in a loop.
 
 use std::path::PathBuf;
 use std::sync::Arc;

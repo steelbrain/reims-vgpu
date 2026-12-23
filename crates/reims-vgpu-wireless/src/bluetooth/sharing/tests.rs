@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use super::{HELLO, Host, KEPT, Sharing, forwards, merge, named, valid_identity};
 use crate::bluetooth::commands::{self, KNOWN, supported_commands};
+use crate::bluetooth::device::FAILURES_MOST;
 use crate::bluetooth::h4::{self, Limits, Split, Splitter};
 use crate::bluetooth::{Config, Device, MAX_PENDING, identity};
 
@@ -377,6 +378,31 @@ fn a_command_a_closed_link_left_is_answered_by_the_model() {
         assert_eq!(take(&d, failed.len()), failed);
         assert_eq!(d.pending(), 0, "{opcode:#06x} answered once");
         d.reset();
+    }
+}
+
+/// A service that dies again after each return: the guest is told that its controller failed a
+/// few times, and then no more, though each of its own resets still links.
+#[test]
+fn a_service_that_keeps_dying_does_not_keep_the_guest_resetting() {
+    let a = Arbiter::new();
+    let d = a.silent_device(&Arc::new(Told::default()));
+    let done = commands::complete(0x0c03, &[0]);
+    let failed = h4::event(commands::HARDWARE_ERROR, &[0]);
+    for time in 0..FAILURES_MOST + 2 {
+        d.write(&command(0x0c03, &[]));
+        let mut link = a.take();
+        assert_eq!(link.command().0, HELLO);
+        assert_eq!(link.command().0, 0x0c03);
+        link.send(&done);
+        assert_eq!(take(&d, done.len()), done);
+        drop(link);
+        let ended = u64::try_from(time).unwrap() + 1;
+        counted(&d, "sharing", "link ended: the arbiter closed it", ended);
+        if time < FAILURES_MOST {
+            assert_eq!(take(&d, failed.len()), failed);
+        }
+        assert_eq!(d.pending(), 0, "time {time}");
     }
 }
 
