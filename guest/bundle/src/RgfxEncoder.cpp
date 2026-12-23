@@ -472,13 +472,22 @@ bool RgfxEncoder::finish(uint64_t *out_seqno, const std::function<void()> &while
 		// before the post returns; it gives it back once the buffer is done, or goes. The
 		// builder writes it no more, but for its posted time below.
 		*held = m_block;
-		m_block = {};
 		m_inBlock = false;
-		letStoreGo();
 	}
+	// Its message is the holder's once it is posted; one not posted keeps it, for leaveEvents.
+	const auto handedOver = [&](bool posted) {
+		if (held != nullptr && posted) {
+			m_block = {};
+			letStoreGo();
+		} else if (held != nullptr) {
+			*held = {};
+			m_inBlock = true;
+		}
+		return posted;
+	};
 	if (!timed)
-		return m_ring->post(RGFX_CMD_COMMAND_BUFFER_IN_REGION, &ref, sizeof(ref), out_seqno,
-		                    whileWaiting, beforePublish, false, 0, via);
+		return handedOver(m_ring->post(RGFX_CMD_COMMAND_BUFFER_IN_REGION, &ref, sizeof(ref),
+		                               out_seqno, whileWaiting, beforePublish, false, 0, via));
 	// Its posted time goes into the block as its reference goes on the ring, under the ring's
 	// lock, after the caller's beforePublish and before the publish, which the ring writer's
 	// storeFence orders it before: the wait for the ring is the post's, as a message on the ring
@@ -490,14 +499,16 @@ bool RgfxEncoder::finish(uint64_t *out_seqno, const std::function<void()> &while
 		const uint64_t now = rgfxGuestClockNs();
 		std::memcpy(posted, &now, sizeof(now));
 	};
-	return m_ring->post(RGFX_CMD_COMMAND_BUFFER_IN_REGION, &ref, sizeof(ref), out_seqno,
-	                    whileWaiting, stamped, false, 0, via);
+	return handedOver(m_ring->post(RGFX_CMD_COMMAND_BUFFER_IN_REGION, &ref, sizeof(ref), out_seqno,
+	                               whileWaiting, stamped, false, 0, via));
 }
 
 bool RgfxEncoder::leaveEvents()
 {
-	if (m_ring == nullptr || m_ops == nullptr || m_inBlock)
+	if (m_ring == nullptr || m_ops == nullptr)
 		return false;
+	if (m_inBlock)
+		backToStore(0);
 	uint8_t *const ops = m_ops - m_prefix;
 	uint8_t *to = ops;
 	bool signals = false;

@@ -141,14 +141,14 @@ struct QueueFixture {
 	}
 
 	// The ops of the next command buffer on the submission ring, and its seqno.
-	std::vector<Op> nextOps(uint64_t *seqno)
+	std::vector<Op> nextOps(uint64_t *seqno) { return nextOps(submit, seqno); }
+
+	static std::vector<Op> nextOps(TestRing &submit, uint64_t *seqno)
 	{
 		RgfxMsgHeader h = {};
 		std::vector<uint8_t> bytes;
 		CHECK(submit.next(&h, &bytes));
 		CHECK(h.type == RGFX_CMD_COMMAND_BUFFER);
-		RgfxCommandBuffer cbh = {};
-		std::memcpy(&cbh, bytes.data(), sizeof(cbh));
 		*seqno = h.seqno;
 		std::vector<Op> ops;
 		size_t pos = RGFX_COMMAND_BUFFER_OPS_OFFSET;
@@ -907,6 +907,37 @@ struct RefusingKext {
 	}
 };
 
+// `cb`, which signals `event` at `value` last, was committed behind what the kext never took: its
+// signal alone is on `submit`, and once the host completed it on `completion` it fails with
+// MTLCommandBufferErrorInternal, the event known to be at its value.
+void failsWithItsEventSignalled(id<MTLCommandBuffer> cb, RgfxEvent *event, uint64_t value,
+                                TestRing &submit, TestRing &completion)
+{
+	CHECK(cb.status != MTLCommandBufferStatusError); // not before its place on the ring
+	uint64_t seqno = 0;
+	size_t signals = 0;
+	for (const Op &op : QueueFixture::nextOps(submit, &seqno)) {
+		if (op.tag == RGFX_OP_SUBMITTED || op.tag == RGFX_OP_SCHEDULED_WANTED)
+			continue;
+		CHECK(op.tag == RGFX_OP_SIGNAL_EVENT);
+		const RgfxOpEvent signal = op.as<RgfxOpEvent>();
+		CHECK(signal.event_obj_id == event.rgfxObjId && signal.value == value);
+		signals++;
+	}
+	CHECK(signals == 1);
+	RgfxCbComplete done = {};
+	done.header.type = RGFX_EVT_CB_COMPLETE;
+	done.header.size = sizeof(done);
+	done.header.seqno = seqno;
+	done.cb_obj_id = ((RgfxResource *)cb).rgfxObjId;
+	done.status = RGFX_CB_OK;
+	CHECK(completion.postFromHost(&done, sizeof(done)));
+	[cb waitUntilCompleted];
+	CHECK(cb.status == MTLCommandBufferStatusError);
+	CHECK(cb.error != nil && cb.error.code == MTLCommandBufferErrorInternal);
+	CHECK([event rgfxSignalledValue] == value);
+}
+
 // A heap-placed buffer the kext never took when it was made (RgfxSerializer::createBufferAtOffset
 // holds it to go with others) fails the next command buffer committed, unposted, with
 // MTLCommandBufferErrorInternal, as the buffer may name it, and the next post is refused, as a
@@ -1093,7 +1124,9 @@ void test_commit_behind_an_untaken_buffer_fails()
 // records (posted at the commit). The next command buffer committed fails, unposted, with
 // MTLCommandBufferErrorInternal, as it may read what the write changes; once the kext takes them
 // again, the writes go before the next command buffer, every one, in the order they were made,
-// and it goes on its ring. A write of a texture let go while it waits goes nowhere: its destroy
+// and it goes on its ring. One that signals an event puts its signal on its ring and fails as that
+// completes, so what waits for the event runs. A write of a texture let go while it waits goes
+// nowhere: its destroy
 // goes alone. A write waiting at the device's stop goes nowhere, and the command buffer committed
 // after the stop fails the same way: never dropped while later work runs.
 void test_commit_behind_an_untaken_write_fails()
@@ -1197,12 +1230,21 @@ void test_commit_behind_an_untaken_write_fails()
 		};
 
 		// A region and a didModifyData, refused at once.
+		RgfxEvent *event = [RgfxEvent eventWithDevice:nil serializer:&ser];
+		drainRing(control);
 		kext.refuse = true;
 		const uint8_t texel[4] = {1, 2, 3, 4};
 		[tex replaceRegion:MTLRegionMake2D(1, 2, 1, 1) mipmapLevel:0 withBytes:texel bytesPerRow:4];
 		CHECK(!ser.textureDidModifyData(
 		    tex.rgfxObjId, {RGFX_TEXTURE_MODIFIED_BY_DID_MODIFY_DATA, RGFX_TEXTURE_CREATOR_TILED}));
 		fails(commit(1));
+		id<MTLCommandBuffer> signals = [queue commandBuffer];
+		id<MTLBlitCommandEncoder> fill = [signals blitCommandEncoder];
+		[fill fillBuffer:buf range:NSMakeRange(0, 256) value:1];
+		[fill endEncoding];
+		[signals encodeSignalEvent:event value:9];
+		[signals commit];
+		failsWithItsEventSignalled(signals, event, 9, submit, completion);
 		kext.refuse = false;
 		id<MTLCommandBuffer> next = commit(2);
 		CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_TEXTURE_REPLACE_REGION);
@@ -1417,7 +1459,9 @@ void test_doorbell_page_rings_at_its_first_byte()
 // with a kext without the feature (no setBatchPublish) the held go in a call of their own first,
 // then the bundle publishes and rings. A held create the kext refuses fails the buffer, unposted
 // and unseen, its seqno the next buffer's; held destroys it refuses leave the buffer to the bundle's
-// own publish, as postHeldCreates leaves it.
+// own publish, as postHeldCreates leaves it. One behind a refused create that signals an event
+// puts its signal alone on the ring, by the bundle's own publish, the create still held: a small
+// one, and one whose message lay in a block of the region.
 void test_commit_hands_its_publish_to_the_held()
 {
 	for (int withFeature = 0; withFeature < 2; withFeature++) {
@@ -1538,6 +1582,29 @@ void test_commit_hands_its_publish_to_the_held()
 			CHECK(h.seqno == 3);
 			CHECK(kext.calls == (withFeature ? "PK" : "BD"));
 			complete(fourth, h.seqno);
+
+			RgfxEvent *event = [RgfxEvent eventWithDevice:nil serializer:&ser];
+			drainRing(control);
+			for (int fills : {1, 4000}) {
+				kext.refuse = true;
+				kext.calls.clear();
+				id<MTLBuffer> untaken = [heap newBufferWithLength:256
+				                                          options:MTLResourceStorageModePrivate];
+				id<MTLCommandBuffer> cb = [queue commandBuffer];
+				id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+				for (int i = 0; i < fills; i++)
+					[blit fillBuffer:untaken range:NSMakeRange(4 * (i % 64), 4) value:5];
+				[blit endEncoding];
+				[cb encodeSignalEvent:event value:static_cast<uint64_t>(fills)];
+				[cb commit];
+				CHECK(!control.next(&h, &bytes));
+				CHECK(kext.calls == (withFeature ? "PD" : "BD"));
+				failsWithItsEventSignalled(cb, event, static_cast<uint64_t>(fills), submit,
+				                           completion);
+				kext.refuse = false;
+				CHECK(ser.postHeldCreates());
+				CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_BUFFER_AT_OFFSET);
+			}
 
 			// Held destroys alone that the kext refuses: the buffer goes all the same, published
 			// by the bundle, the destroys still held.

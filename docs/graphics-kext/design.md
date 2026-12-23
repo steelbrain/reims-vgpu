@@ -3121,7 +3121,11 @@ posts nothing more, so GPU work already posted that waits for the value is
 released. While a write waits, a commit fails its command buffer, unposted,
 with `MTLCommandBufferErrorInternal`, as for a buffer behind a held range. So
 every command buffer committed after a write sees it, or fails. That includes a
-command buffer that signals the event after a CPU set of its value.
+command buffer that signals the event after a CPU set of its value. One that
+signals an event, behind a write or a held message, puts its event waits and
+signals alone on its ring and fails as the host completes them, so what waits
+for the event runs; a shared event's value only rises, so a set that goes later
+takes nothing back.
 
 A destroy waits behind the waiting writes and is never held, because a record
 or a table entry may name its object. It drops the waiting writes into its own
