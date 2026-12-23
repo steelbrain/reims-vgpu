@@ -196,14 +196,18 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 120
     env:
-      # The fork's tests the lab runs for it (forkunit): unit tests under tests/unit, and qtests
-      # under tests/qtest, which run against this build's qemu-system-x86_64. audio-pipewire-test
-      # starts PipeWire daemons of its own, from the pipewire package below.
+      # The fork's tests that build on Linux: unit tests under tests/unit, and qtests under
+      # tests/qtest, which run against this build's qemu-system-x86_64. audio-pipewire-test starts
+      # PipeWire daemons of its own, from the pipewire package below. qos-test holds the tests of
+      # QEMU's devices, of which the nvme device's run.
       FORK_TESTS: >-
         unit/test-cutils unit/test-dsound-ring unit/test-audio-rate unit/test-start-reserve
-        unit/test-audio-trim unit/test-whpx-mmio unit/test-reims-pointer qtest/intel-hda-test
-        qtest/virtio-pci-caps-test qtest/usb-hcd-xhci-test
+        unit/test-audio-trim unit/test-whpx-mmio unit/test-reims-pointer unit/test-reims-keys
+        unit/test-hid-keyboard unit/test-prealloc-collapse unit/test-file-quota
+        qtest/intel-hda-test qtest/virtio-pci-caps-test qtest/usb-hcd-xhci-test
         qtest/audio-pipewire-test qtest/reims-wlan-pci-test qtest/reims-bt-uart-test
+        qtest/display-screendump-test qtest/pflash-cfi01-test qtest/bios-tables-test
+        qtest/qos-test
     steps:
       # vendor/qemu alone, at its gitlink, from the fork's public repository; none of QEMU's own
       # submodules.
@@ -305,6 +309,7 @@ jobs:
         run: |
           ulimit -c 0
           cd build/qemu
+          export QTEST_QEMU_BINARY=./qemu-system-x86_64
           targets=()
           for t in $FORK_TESTS; do targets+=("tests/$t"); done
           ninja "${targets[@]}"
@@ -312,12 +317,21 @@ jobs:
           out=$(mktemp)
           for t in $FORK_TESTS; do
             echo "::group::$t"
-            if [ "${t%%/*}" = qtest ]; then
-              QTEST_QEMU_BINARY=./qemu-system-x86_64 timeout 300 "./tests/$t" --tap -k > "$out" 2>&1 || failed+=("$t")
-            else
-              timeout 300 "./tests/$t" --tap -k > "$out" 2>&1 || failed+=("$t")
+            cases=()
+            if [ "$t" = qtest/qos-test ]; then
+              for c in $("./tests/$t" -l | sed -n 's,^# \(/.*/nvme/nvme-tests/.*\),\1,p'); do cases+=(-p "$c"); done
+              [ ${#cases[@]} -gt 0 ] || { echo "::error::$t lists no nvme case"; failed+=("$t"); continue; }
             fi
+            rc=0
+            timeout 900 "./tests/$t" --tap -k "${cases[@]}" > "$out" 2>&1 || rc=$?
             cat "$out"
+            # A program whose every case is skipped, or that has none, still ends with 0.
+            if [ "$rc" != 0 ]; then
+              failed+=("$t")
+            elif ! grep -E '^ok ' "$out" | grep -qv '# SKIP'; then
+              echo "::error::$t ran none of its cases"
+              failed+=("$t")
+            fi
             # audio-pipewire-test skips its cases and passes where it finds no pipewire binary on
             # the PATH: here that is a failure, so the job cannot pass without running them.
             if grep -q "SKIPPED: no pipewire binary on PATH" "$out"; then
