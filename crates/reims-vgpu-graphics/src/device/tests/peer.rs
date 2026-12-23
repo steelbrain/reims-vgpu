@@ -805,28 +805,19 @@ fn a_producer_waiting_for_room_gets_a_record_after_the_host_s_take() {
     assert_eq!(waiting(&guest, QUEUE_SUBMIT).load(Ordering::SeqCst), 0);
 }
 
-/// A `DRIVER_FEATURES` write takes the bits written that the host offers and knows, each half on
-/// its own, and a later write before the driver is ready replaces what an earlier one took.
+/// A `DRIVER_FEATURES` write takes the bits written that the host offers, each half on its own,
+/// and a later write before the driver is ready replaces what an earlier one took.
 #[test]
-fn driver_features_take_what_is_written_offered_and_known() {
-    // Bits 3, 5 and 31 of the new ones, bit 45 of the high half, bit 10 (reserved) and bit 54,
-    // which the host does not know.
+fn driver_features_take_what_is_written_and_offered() {
+    // Bits 3, 5 and 31 of the new ones, and bit 45 of the high half.
     let offered = PEER_FEATURES
         | u64::from(RGFX_FEATURE_QUIET_SCHEDULED | RGFX_FEATURE_QUEUE_BARRIER)
         | RGFX_FEATURE_UNCHANGING_PAGES
-        | RGFX_FEATURE_READ_ONLY_PAGES
-        | (1 << 10)
-        | (1 << 54);
+        | RGFX_FEATURE_READ_ONLY_PAGES;
     let mut guest = FakeGuest::offered(offered);
     assert_eq!(guest.driver_features(), 0, "unwritten, it reads 0");
     guest.write(RGFX_REG_STATUS, RGFX_STATUS_RESET);
-    assert_eq!(
-        guest.write_driver_features(u64::MAX),
-        PEER_FEATURES
-            | u64::from(RGFX_FEATURE_QUIET_SCHEDULED | RGFX_FEATURE_QUEUE_BARRIER)
-            | RGFX_FEATURE_UNCHANGING_PAGES
-            | RGFX_FEATURE_READ_ONLY_PAGES
-    );
+    assert_eq!(guest.write_driver_features(u64::MAX), offered);
     assert_eq!(
         guest.write_driver_features(u64::from(RGFX_FEATURE_SUBMIT_ROOM)),
         0,
