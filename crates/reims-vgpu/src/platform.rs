@@ -14,12 +14,12 @@
 use std::any::Any;
 use std::sync::{Arc, OnceLock, Weak};
 
-use reims_vgpu_vulkan::core::host::{HostPtr, HostQueue};
+use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::values::{PagesAccess, TextureDesc};
 use reims_vgpu_vulkan::core::raise::OnFault;
-use reims_vgpu_vulkan::core::rt::{Executor, Job, SerialQueue};
+use reims_vgpu_vulkan::core::rt::SerialQueue;
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::rt_platform::RestoreFence;
 
@@ -410,7 +410,7 @@ pub(crate) fn counted(code: &str) -> u64 {
 /// The API's state for one platform instance.
 pub(crate) struct ApiState<P: Platform> {
     /// The display thread, made at the first device whose host takes the cursor.
-    display_thread: Mutex<Option<DisplayThread>>,
+    display_thread: Mutex<Option<SerialQueue>>,
     /// The platform the state is of.
     platform: std::marker::PhantomData<fn() -> P>,
 }
@@ -447,36 +447,16 @@ pub(crate) fn api_state<P: Platform>(platform: &Arc<P>) -> Arc<ApiState<P>> {
 
 impl<P: Platform> ApiState<P> {
     /// The display thread, made now if this is the process's first graphics device whose host
-    /// takes the cursor.
-    pub(crate) fn display_thread(&self, platform: &P) -> Arc<dyn HostQueue> {
+    /// takes the cursor: another handle to the process's one queue.
+    pub(crate) fn display_thread(&self, platform: &P) -> SerialQueue {
         let mut slot = self.display_thread.lock();
-        let thread = slot.get_or_insert_with(|| {
-            DisplayThread(SerialQueue::new(platform.threads(), DISPLAY_THREAD_LABEL))
-        });
-        Arc::new(thread.clone())
+        slot.get_or_insert_with(|| SerialQueue::new(platform.threads(), DISPLAY_THREAD_LABEL))
+            .clone()
     }
 }
 
 /// The display thread's label: a diagnostic.
 pub const DISPLAY_THREAD_LABEL: &str = "reims-vgpu.display";
-
-/// The executor the cursor callbacks run on: one serial queue for the process. Another handle is
-/// the same queue.
-#[derive(Clone, Debug)]
-struct DisplayThread(SerialQueue);
-
-impl Executor for DisplayThread {
-    fn exec_async(&self, job: Job) {
-        self.0.exec_async(job);
-    }
-}
-
-impl HostQueue for DisplayThread {
-    /// Another handle to the same queue.
-    fn dispatch_retain(&self) -> Arc<dyn HostQueue> {
-        Arc::new(self.clone())
-    }
-}
 
 #[cfg(target_os = "linux")]
 mod dma_buf;
@@ -703,12 +683,12 @@ mod tests {
         let p = Arc::new(FakePlatform::new());
         let s = api_state(&p);
         let a = s.display_thread(&p);
-        let b = s.display_thread(&p).dispatch_retain();
+        let b = s.display_thread(&p);
         let (tx, rx) = mpsc::channel();
         for i in 0..8 {
             let tx = tx.clone();
             let q = if i % 2 == 0 { &a } else { &b };
-            q.exec_async(Box::new(move || tx.send(i).unwrap()));
+            q.exec_async(move || tx.send(i).unwrap());
         }
         let got: Vec<i32> = (0..8).map(|_| rx.recv().unwrap()).collect();
         assert_eq!(got, (0..8).collect::<Vec<_>>());

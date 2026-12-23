@@ -238,7 +238,7 @@ keeps, each naming its test.
 | `rt` | `SerialQueue`, `BlockEnv`, `Pool`, `Held` and `Hold`, named threads (7) |
 | `sync` | `parking_lot` re-exports, `WriterPrefRwLock` (7) |
 | `platform`, `platform/*` | the `Platform` trait, handle traits, the command enums, descriptor values, device caps, `HostRange`, the OS services (4) |
-| `host` | the executor the device's display jobs run on (`HostQueue`) and the host's opaque values |
+| `host` | the host's opaque values |
 | `memory` | the guest's RAM as the host maps it (`MemoryMap`), mappings of it, and its descriptor reads |
 | `display` | the display's present pipelines, by pixel format (`DisplayPipelineCache`) |
 | `testkit` | (tests only) the fake platform, harnesses and models (13.2) |
@@ -472,7 +472,7 @@ need.
 | reader-writer locks | `sync::WriterPrefRwLock` (`parking_lot::RwLock`) | writer preference: a thread's first read waits behind a queued writer; a nested read on a thread that already holds one goes through at once |
 | weak references | `std::sync::Weak` | fails to upgrade once teardown starts |
 | Metal completion handlers | `Box<dyn FnOnce + Send>` run on Metal's thread | a foreign thread: under `Hold::NONE`, owning no queue, holding none of the committer's locks |
-| the display thread | `reims_vgpu::platform`'s one `SerialQueue` per process, behind core's `HostQueue` (D49) | the device's cursor jobs run on it one at a time, in the order the device queued them; the library never waits for it (api.md section 5) |
+| the display thread | `reims_vgpu::platform`'s one `SerialQueue` per process (D49) | the device's cursor jobs run on it one at a time, in the order the device queued them; the library never waits for it (api.md section 5) |
 
 Which thread runs a block, and the threads' names, are not part of the contract: what crosses the
 API, and its order, is, and the header names the thread each callback arrives on (api.md section 5).
@@ -621,8 +621,8 @@ The Rust API is owned Rust types over the device, which the C API wraps one to o
   API's forwarding on the fake platform, which gets a fixed screen and no sink, so its windows
   never open.
 - **The display thread.** The device's cursor callbacks run on the process's display thread
-  (`platform.rs`, D49): core's `HostQueue` over one `SerialQueue` made at the process's first device
-  whose host takes the cursor.
+  (`platform.rs`, D49): one `SerialQueue` made at the process's first device whose host takes the
+  cursor.
 - **The process's platform.** `singleton.rs` makes the one platform on first use: it installs the
   panic hook (6.5), then the stderr logger if `REIMS_VGPU_LOG` asks for it (14). The platform is
   `RtPlatform`, an `ApiPlatform` (`platform/rt.rs`).

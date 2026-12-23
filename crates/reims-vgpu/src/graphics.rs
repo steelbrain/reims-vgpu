@@ -132,7 +132,6 @@ use reims_vgpu_graphics::{
     Screen, ScreenWake, VtAnswer, VtLink, VtMessage, VtSurface,
 };
 use reims_vgpu_video::paravirt;
-use reims_vgpu_vulkan::core::host::HostQueue;
 use reims_vgpu_vulkan::core::memory::map::MemoryMap as CoreMemoryMap;
 use reims_vgpu_vulkan::core::num::ToU64;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
@@ -149,6 +148,7 @@ use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlOrigin, M
 use reims_vgpu_vulkan::core::platform::values::TextureDesc;
 use reims_vgpu_vulkan::core::platform::{Handle, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseId, RaiseResult};
+use reims_vgpu_vulkan::core::rt::SerialQueue;
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::rt_platform::RestoreFence;
 use reims_vgpu_vulkan::rt_platform::fault::Role;
@@ -8065,7 +8065,7 @@ struct HostCursor {
     /// The host's `cursor_move`.
     moved: Option<CursorMoveFn>,
     /// The display thread, where the host takes any of them.
-    queue: Option<Arc<dyn HostQueue>>,
+    queue: Option<SerialQueue>,
     /// What the host was told: hidden until the guest shows it.
     state: Mutex<CursorState>,
     /// Where the guest last put its cursor's hot spot, each axis kept to 0 to 65535: x in the
@@ -8135,7 +8135,7 @@ impl HostCursor {
     /// Queues `job` onto the display thread.
     fn queue(&self, job: impl FnOnce() + Send + 'static) {
         if let Some(queue) = &self.queue {
-            queue.exec_async(Box::new(job));
+            queue.exec_async(job);
         }
     }
 

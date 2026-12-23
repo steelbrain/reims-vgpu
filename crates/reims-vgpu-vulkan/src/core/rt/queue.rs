@@ -1,4 +1,4 @@
-//! `SerialQueue`: a serial queue of core's own, and the `Executor` trait.
+//! `SerialQueue`: a serial queue of core's own.
 //!
 //! A queue runs its async blocks one at a time, in submission order, on a worker thread the
 //! platform starts for it (`Threads::spawn_worker`); a worker idle for [`IDLE_EXIT`] ends, and
@@ -43,16 +43,6 @@ pub(crate) use crate::core::rt::block_env::current_label;
 use crate::core::rt::block_env::{Owned, Submitted, owned_chain};
 use crate::core::rt::pool;
 use crate::core::sync::{Condvar, Mutex, MutexGuard};
-
-/// A block submitted to a queue.
-pub type Job = Box<dyn FnOnce() + Send + 'static>;
-
-/// Something that runs jobs asynchronously in submission order: a `SerialQueue`, or the host's
-/// queue (`host::HostQueue`).
-pub trait Executor: Send + Sync {
-    /// Runs `job` after every job submitted before it.
-    fn exec_async(&self, job: Job);
-}
 
 /// How long a worker waits with nothing to do before it ends.
 pub const IDLE_EXIT: Duration = Duration::from_secs(5);
@@ -102,7 +92,7 @@ impl Turn {
 /// An async block, and in tests the death slot of the test that submitted it (the worker's idle
 /// drain releases what that block autoreleased under it).
 struct Block {
-    job: Job,
+    job: Box<dyn FnOnce() + Send + 'static>,
     #[cfg(any(test, feature = "testkit"))]
     slot: Option<Arc<crate::core::testkit::capture::DeathSlot>>,
 }
@@ -419,12 +409,6 @@ impl Shared {
         if wake {
             self.work.notify_one();
         }
-    }
-}
-
-impl Executor for SerialQueue {
-    fn exec_async(&self, job: Job) {
-        SerialQueue::exec_async(self, job)
     }
 }
 
@@ -750,18 +734,6 @@ mod tests {
         assert!(a.sync(move || a2.is_current()));
         let a3 = a.clone();
         assert!(a.sync(move || b.sync(move || a3.is_current())));
-    }
-
-    /// Through the Executor trait
-    #[test]
-    fn executor_trait() {
-        let queue = q("q");
-        let e: Arc<dyn Executor> = Arc::new(queue.clone());
-        let (tx, rx) = mpsc::channel();
-        e.exec_async(Box::new(move || {
-            let _ = tx.send(current_label());
-        }));
-        assert_eq!(rx.recv().ok(), Some(Some("q")));
     }
 
     /// Blocks still queued when the last reference drops still run
