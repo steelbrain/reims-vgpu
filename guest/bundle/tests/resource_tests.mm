@@ -731,14 +731,16 @@ void test_texture_answers()
 		CHECK([internals(managed) uniqueIdentifier] == first + 3);
 		const uint64_t a0 = [internals(priv) allocationID], a1 = [internals(shared) allocationID];
 		CHECK(a0 != 0 && a1 != 0 && a0 != a1);
-		// Metal's texture SPI: the handle and the index are gpuResourceID's value; one face but for
+		// Metal's texture SPI: the handle is gpuResourceID's value and the index its low half, the
+		// index the host knows the texture by (RgfxTextureWord.hpp); one face but for
 		// a cube texture's six; no colour space conversion and no compression.
 		auto u64 = [](id object, NSString *name) {
 			return ((uint64_t (*)(id, SEL))objc_msgSend)(object, NSSelectorFromString(name));
 		};
 		for (id t in @[ priv, shared, managed ]) {
 			CHECK(u64(t, @"gpuHandle") == [(id<MTLTexture>)t gpuResourceID]._impl &&
-			      u64(t, @"resourceIndex") == [(id<MTLTexture>)t gpuResourceID]._impl);
+			      u64(t, @"resourceIndex") ==
+			          static_cast<uint32_t>([(id<MTLTexture>)t gpuResourceID]._impl));
 			CHECK(u64(t, @"numFaces") == 1 && u64(t, @"colorSpaceConversionMatrix") == 0 &&
 			      u64(t, @"compressionFeedback") == 0 && u64(t, @"compressionFootprint") == 0);
 		}

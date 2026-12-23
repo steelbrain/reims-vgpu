@@ -24,6 +24,7 @@
 #include "../../kext/src/RgfxUserClientABI.hpp" // kRgfxKextFeatureSharedTextures
 #include "RgfxLog.hpp"
 #include "RgfxTextureUploads.hpp"
+#include "RgfxTextureWord.hpp"
 
 #import <objc/runtime.h>
 
@@ -1297,6 +1298,11 @@ enum RgfxManagedReads : uint8_t {
 	uint64_t _bufferOffset;
 	uint64_t _bufferBytesPerRow;
 	uint32_t _creator;
+	// What a shader that has only the texture's ID reads of it (gpuResourceID's high half,
+	// RgfxTextureWord.hpp), and the swizzle its texels are read through: a view's over its
+	// texture's, where `_desc` holds the view's own.
+	uint32_t _word;
+	uint32_t _readSwizzle;
 	// A view's texture (kept), and the level and slice of it the view starts at; nil and 0 for
 	// a texture that is no view.
 	RgfxTexture *_parent;
@@ -1778,11 +1784,18 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 		_desc = desc;
 		_gpuAddress = gpuAddress;
 		_resourceId = resourceId;
+		_readSwizzle = desc.swizzle;
+		_word = rgfxTextureWord(desc, desc.swizzle);
 		_allowGPUOptimizedContents = YES;
 		_compressionType = MTLTextureCompressionTypeLossless;
 		_number = g_lastTextureNumber.fetch_add(1) + 1;
 	}
 	return self;
+}
+
+- (void)rgfxTakeSurfaceFacts:(const RgfxSurfaceFacts &)facts
+{
+	_word |= rgfxSurfaceWord(_desc.pixel_format, facts);
 }
 
 - (void)rgfxTakeDescriptor:(MTLTextureDescriptor *)descriptor
@@ -1864,19 +1877,13 @@ RGFX_ANSWERS(MTLTextureUsage, usage, static_cast<MTLTextureUsage>(rgfxAnsweredUs
 	    static_cast<MTLTextureSwizzle>((_desc.swizzle >> 24) & 0xff));
 }
 
+// The index the host knows the texture by, and above it what a shader that reads the texture through
+// an argument buffer takes of its format and swizzle (RgfxTextureWord.hpp).
 - (MTLResourceID)gpuResourceID
 {
 	RgfxEscapes(self, RGFX_BUFFER_ESCAPED_RESOURCE_ID);
 	MTLResourceID rid;
-	rid._impl = _resourceId;
-	// A compute kernel needs the format to decode the unsigned image behind the
-	// argument. metal2vulkan's TextureWord for the unswizzled plane: the format,
-	// bit 12 for no alpha, alpha one at every border, red (and green) one at white.
-	const uint64_t format = _desc.pixel_format;
-	if (_resourceId != 0 && (format == kRgfxR10UnormX6 || format == kRgfxRG10UnormX12)) {
-		const uint64_t border = (7 << 9) | (1 << 2) | (format == kRgfxRG10UnormX12 ? 1 << 5 : 0);
-		rid._impl |= (format << 48) | (((1 << 12) | border) << 32);
-	}
+	rid._impl = _resourceId == 0 ? 0 : static_cast<uint64_t>(_word) << 32 | _resourceId;
 	return rid;
 }
 
@@ -2076,6 +2083,10 @@ RGFX_ANSWERS(MTLTextureUsage, usage, static_cast<MTLTextureUsage>(rgfxAnsweredUs
 	                                            serializer:_serializer];
 	if (view != nil) {
 		view->_parent = self;
+		// It reads its texels through its swizzle over its texture's, which a view that names
+		// none keeps.
+		view->_readSwizzle = swizzled ? rgfxSwizzleOver(packed, _readSwizzle) : _readSwizzle;
+		view->_word = rgfxTextureWord(desc, view->_readSwizzle);
 		// Its texels are its texture's: the buffers in flight that name either count for both
 		// (RGFX_RESOURCE_SPI's isComplete and waitUntilComplete).
 		view->_rgfxInFlightAt = _rgfxInFlightAt;
@@ -3111,7 +3122,7 @@ RGFX_ANSWERS(uint64_t, uniqueIdentifier, _number)
 // (MTLIOAccelTexture, macOS 27.0.1), and both x86 Macs' fresh texture answers one value as its
 // handle, its resource index and its identifier (measured: macOS 26.7.1, oracle_spi_members
 // answers). The handle carries the full gpuResourceID. The index stays the id the host
-// numbered the texture by, even for a plane with a format word.
+// numbered the texture by, without the word above it.
 RGFX_ANSWERS(uint64_t, gpuHandle, [self gpuResourceID]._impl)
 
 - (uint64_t)resourceIndex

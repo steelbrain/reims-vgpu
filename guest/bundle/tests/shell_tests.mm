@@ -108,9 +108,11 @@
 #include "RgfxRingWriter.hpp"
 #include "RgfxSerializer.hpp"
 #include "RgfxSubmittedWaits.hpp"
+#include "RgfxTextureWord.hpp"
 #include "reims_graphics_wire.h"
 #include "rgfx_argument_reply.hpp"
 #include "rgfx_test_ring.hpp" // CHECK, g_checks, TestRing, expectMessage
+#include "texture_words.hpp"
 #import "rgfx_test_sdk_compat.hpp" // the macOS 27 SDK's names on an older SDK
 
 
@@ -5410,16 +5412,48 @@ void test_surface_textures_as_an_apple_gpu()
 	CHECK(!rgfxSurfaceMakesNoTextureOf(nil, apple));
 }
 
+// The word of every pixel format's texture under three swizzles, of its texture buffers, and of a
+// two-plane format over every surface it is converted from, is the runtime's (texture_words.hpp).
+void test_texture_words()
+{
+	for (const FormatWords &w : kFormatWords) {
+		RgfxTextureDescriptor d = {};
+		d.pixel_format = w.format;
+		d.texture_type = MTLTextureType2D;
+		const uint32_t swizzles[] = {0x05040302, 0x02030405, 0x03020001};
+		for (size_t i = 0; i < 3; i++)
+			CHECK(rgfxTextureWord(d, swizzles[i]) == w.texture[i]);
+		d.texture_type = MTLTextureTypeTextureBuffer;
+		const uint32_t buffers[][2] = {{1, 1}, {2, 1}, {3, 1}, {4, 1}, {1, 2}, {1, 3}, {1, 0}};
+		for (size_t i = 0; i < 7; i++) {
+			d.width = buffers[i][0];
+			d.usage = buffers[i][1];
+			CHECK(rgfxTextureWord(d, 0x05040302) == w.buffer[i]);
+		}
+	}
+	for (const SurfaceWord &w : kSurfaceWords) {
+		RgfxTextureDescriptor d = {};
+		d.pixel_format = w.format;
+		d.texture_type = MTLTextureType2D;
+		RgfxSurfaceFacts facts = {};
+		facts.surface_pixel_format = w.osType;
+		facts.ycbcr_matrix = w.matrix;
+		CHECK((rgfxTextureWord(d, 0x05040302) | rgfxSurfaceWord(w.format, facts)) == w.word);
+		CHECK(rgfxSurfaceWord(70, facts) == 0);
+	}
+}
+
 // The two linear 10-bit planes keep their low six bits on CPU copies. A texture and
 // a view each give an argument buffer their own index and the format word the shader
-// needs. The host still receives only the index. RGBA8 keeps its plain index.
+// needs, as an RGBA8 one does. The host still receives only the index.
 void test_padded_plane_arguments()
 {
 	for (uint32_t format : {576, 578, 70}) {
 		Fixture fx;
 		@autoreleasepool {
 		const uint32_t bytes = format == 576 ? 2 : 4;
-		const uint64_t word = format == 576 ? 0x02401e04 : format == 578 ? 0x02421e24 : 0;
+		const uint64_t word = format == 576 ? 0x02401e04 : format == 578 ? 0x02421e24
+		                                                            : 0x00460d24;
 		const auto pf = static_cast<MTLPixelFormat>(format);
 		MTLTextureDescriptor *d =
 		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf width:65 height:3 mipmapped:NO];
@@ -5539,7 +5573,7 @@ void test_texture_routing()
 	auto msg = expectMessage<RgfxTextureCreate>(fx.ring, RGFX_CMD_TEXTURE_CREATE);
 	CHECK(msg.header.seqno == 1);
 	CHECK(msg.obj_id == tex.rgfxObjId);
-	CHECK(msg.resource_id == [tex gpuResourceID]._impl);
+	CHECK([tex gpuResourceID]._impl == (0x00500d24ull << 32 | msg.resource_id));
 	CHECK(msg.gpu_address != 0 && msg.heap_obj_id == 0); // device-placed
 	CHECK(msg.desc.pixel_format == MTLPixelFormatBGRA8Unorm);
 	CHECK(msg.desc.texture_type == MTLTextureType2D);
@@ -5589,7 +5623,7 @@ void test_texture_resource_ids()
 			                                           heapOffset:0
 			                                               device:nil
 			                                           serializer:&fx.ser];
-			CHECK(tex != nil && [tex gpuResourceID]._impl == first + i);
+			CHECK(tex != nil && static_cast<uint32_t>([tex gpuResourceID]._impl) == first + i);
 			auto msg = expectMessage<RgfxTextureCreate>(fx.ring, RGFX_CMD_TEXTURE_CREATE);
 			CHECK(msg.resource_id == first + i);
 			[held addObject:tex];
@@ -5619,7 +5653,7 @@ void test_texture_resource_ids()
 	                                             heapOffset:0
 	                                                 device:nil
 	                                             serializer:&fx.ser];
-	CHECK(again != nil && [again gpuResourceID]._impl == first + 10);
+	CHECK(again != nil && static_cast<uint32_t>([again gpuResourceID]._impl) == first + 10);
 	auto msg = expectMessage<RgfxTextureCreate>(fx.ring, RGFX_CMD_TEXTURE_CREATE);
 	CHECK(msg.resource_id == first + 10 && msg.obj_id == again.rgfxObjId);
 	}
@@ -17835,7 +17869,8 @@ void test_managed_texture_cpu_copy()
 		auto create = expectMessage<RgfxManagedTextureCreate>(fx.ring,
 		                                                      RGFX_CMD_MANAGED_TEXTURE_CREATE);
 		CHECK(create.obj_id == tex.rgfxObjId && create.cpu_buffer_obj_id == cpu.obj_id);
-		CHECK(create.resource_id == [tex gpuResourceID]._impl && create.gpu_address != 0);
+		CHECK(create.resource_id == static_cast<uint32_t>([tex gpuResourceID]._impl) &&
+		      create.gpu_address != 0);
 		CHECK(create.bytes_per_block == 4 && create.block_width == 1 &&
 		      create.block_height == 1 && create.flags == RGFX_MANAGED_TEXTURE_LINEAR);
 		CHECK(create.desc.mipmap_level_count == 3 &&
@@ -21318,7 +21353,8 @@ void test_texture_views()
 	CHECK(srgb.gpuResourceID._impl != 0 && srgb.gpuResourceID._impl != tex.gpuResourceID._impl);
 	auto m = expectMessage<RgfxTextureView>(fx.ring, RGFX_CMD_TEXTURE_VIEW);
 	CHECK(m.obj_id == ((RgfxResource *)srgb).rgfxObjId && m.parent_obj_id == tex.rgfxObjId);
-	CHECK(m.resource_id == srgb.gpuResourceID._impl && m.pixel_format == 71 && m.flags == 0);
+	CHECK(m.resource_id == static_cast<uint32_t>(srgb.gpuResourceID._impl) && m.pixel_format == 71 &&
+	      m.flags == 0);
 	CHECK(m.texture_type == 0 && m.level_count == 0 && m.slice_count == 0 && m.swizzle == 0);
 
 	// Of a type, levels and slices: the texture's size at the view's first level.
@@ -21391,6 +21427,21 @@ void test_texture_views()
 	CHECK(inner.swizzle.alpha == MTLTextureSwizzleOne);
 	m = expectMessage<RgfxTextureView>(fx.ring, RGFX_CMD_TEXTURE_VIEW);
 	CHECK(m.parent_obj_id == ((RgfxResource *)red).rgfxObjId);
+	// An argument buffer's reads of each take the border texel through the swizzles above it: red,
+	// red, red and one of `red` and of `inner`, and one, zero, red and red of a view of alpha, zero,
+	// green and blue over it.
+	CHECK(red.gpuResourceID._impl >> 32 == 0x00460f24 &&
+	      inner.gpuResourceID._impl >> 32 == 0x00460f24);
+	id<MTLTexture> over = [red
+	    newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm
+	                      textureType:MTLTextureType2DArray
+	                           levels:NSMakeRange(0, 7)
+	                           slices:NSMakeRange(0, 3)
+	                          swizzle:MTLTextureSwizzleChannelsMake(
+	                                      MTLTextureSwizzleAlpha, MTLTextureSwizzleZero,
+	                                      MTLTextureSwizzleGreen, MTLTextureSwizzleBlue)];
+	m = expectMessage<RgfxTextureView>(fx.ring, RGFX_CMD_TEXTURE_VIEW);
+	CHECK(over.gpuResourceID._impl == (0x00460907ull << 32 | m.resource_id));
 
 	// Views Metal asserts at where no oracle measured whether it does: nil, and nothing posted
 	// (those every x86 Mac's Metal ends the process at are test_metal_ended_views_end_the_process).
@@ -22148,6 +22199,17 @@ void test_iosurface_planes()
 			}
 			drainRing(fx.ring); // the texture's destroy
 		}
+
+		// Both planes as one converted texture, YCBCR10_420_2P (505): its ID also holds the
+		// surface's range, video, and its matrix, BT.2020.
+		@autoreleasepool {
+			RgfxIOSurfaceTexture *t = overPlane(surface, static_cast<MTLPixelFormat>(505), 64, 48, 0);
+			auto made = expectMessage<RgfxSurfaceTextureMessage>(fx.ring,
+			                                                     RGFX_CMD_TEXTURE_FROM_IOSURFACE);
+			CHECK(t != nil &&
+			      t.gpuResourceID._impl == (0x01f99f24ull << 32 | made.texture.resource_id));
+		}
+		drainRing(fx.ring); // the texture's destroy
 
 		// A plane the surface lacks: no texture, nothing sent.
 		CHECK(overPlane(surface, MTLPixelFormatR16Unorm, 64, 48, 2) == nil);
@@ -26837,6 +26899,7 @@ int main(int argc, char **argv)
 		test_shared_event_signalled_while_imported();
 		test_shared_event_token_refusals();
 		test_texture_routing();
+		test_texture_words();
 		test_padded_plane_arguments();
 		test_texture_cpu_copies();
 		test_tiled_texture_over_backing();

@@ -318,7 +318,9 @@ static int runGuesser(uint32_t guessed)
 		uint8_t desc[48] = {};
 		const uint32_t status =
 		    link != NULL && obj != 0
-		        ? link->importTexture(link->context, obj, mine.gpuResourceID._impl, guessed, desc)
+		        // The host's index of the texture is the ID's low half.
+		        ? link->importTexture(link->context, obj, (uint32_t)mine.gpuResourceID._impl, guessed,
+		                              desc)
 		        : 0;
 		printf("guesser: the kext's open by the guessed ID: %s (%u)\n",
 		       status == kShtexNoStatus ? "refused" : "answered", status);

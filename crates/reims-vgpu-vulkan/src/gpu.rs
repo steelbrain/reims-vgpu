@@ -36,21 +36,102 @@ pub(crate) fn runtime_swizzle(s: Swizzle) -> Option<TextureSwizzleChannels> {
 
 #[cfg(test)]
 mod tests {
-    use super::runtime_pixel_format;
-    use metal2vulkan::metal::TextureSwizzleChannels;
     use metal2vulkan::metal::resource_word::TextureWord;
+    use metal2vulkan::metal::{PixelFormat, TextureSwizzle, TextureSwizzleChannels, TextureUsage};
 
-    /// The guest's bundle writes a format's word itself, above the index in the resource ID a
-    /// texture's argument-buffer element takes (`guest/bundle/src/RgfxTexture.mm`,
-    /// `gpuResourceID`), for the two 10-bit plane formats, 576 and 578. The words are the ones its
-    /// own tests hold (`test_padded_plane_arguments`): where the runtime's change, a shader reads
-    /// the planes' codes wrong until the bundle's change with them.
+    use crate::core::platform::values::{SurfaceFacts, SurfaceMatrix};
+    use crate::rt_platform::buffer::ycbcr_conversion;
+
+    /// The words the guest's bundle writes above the index in a texture's resource ID are the
+    /// runtime's, which its shaders read a texture of an argument buffer by: for every pixel
+    /// format, of a texture under three swizzles and of a texture buffer of each width and usage
+    /// that changes its word, and for every two-plane YCbCr surface whose texels the platform
+    /// converts. `guest/bundle/tests/texture_words.hpp` holds them, and the bundle's own tests
+    /// (`test_texture_words`) hold its function (`guest/bundle/src/RgfxTextureWord.hpp`) to that
+    /// file. Where the runtime's change, both change with them, or a guest's shader reads wrong
+    /// colours.
     #[test]
-    fn the_guest_s_words_of_the_ten_bit_planes_are_the_runtime_s() {
-        for (raw, word) in [(576, 0x0240_1e04), (578, 0x0242_1e24)] {
-            let format = runtime_pixel_format(raw).expect("a format of the runtime's");
-            let of = TextureWord::of(format, TextureSwizzleChannels::DEFAULT);
-            assert_eq!(of, Some(TextureWord(word)), "{raw}");
+    fn the_guest_s_texture_words_are_the_runtime_s() {
+        use TextureSwizzle as S;
+        let swizzles = [
+            TextureSwizzleChannels::DEFAULT,
+            TextureSwizzleChannels::new(S::Alpha, S::Blue, S::Green, S::Red),
+            TextureSwizzleChannels::new(S::One, S::Zero, S::Red, S::Green),
+        ];
+        let (read, write) = (TextureUsage::SHADER_READ, TextureUsage::SHADER_WRITE);
+        let buffers = [
+            (1, read),
+            (2, read),
+            (3, read),
+            (4, read),
+            (1, write),
+            (1, read | write),
+            (1, TextureUsage::UNKNOWN),
+        ];
+        let listed = |words: Vec<Option<TextureWord>>| {
+            let words = words.into_iter().map(|word| match word {
+                Some(TextureWord(word)) => format!("{word:#010x}"),
+                None => "0".to_owned(),
+            });
+            words.collect::<Vec<_>>().join(", ")
+        };
+        let mut formats = PixelFormat::ALL.to_vec();
+        formats.sort_by_key(|format| format.as_raw());
+        let mut rows = Vec::new();
+        for &format in &formats {
+            let raw = format.as_raw();
+            let texture = listed(swizzles.map(|s| TextureWord::of(format, s)).to_vec());
+            let buffer = buffers.map(|(w, usage)| TextureWord::of_texture_buffer(format, w, usage));
+            let buffer = listed(buffer.to_vec());
+            if TextureWord::of(format, TextureSwizzleChannels::DEFAULT).is_none() {
+                rows.push(format!("\t{{{raw}, {{{texture}}}, {{{buffer}}}}},"));
+            } else {
+                rows.push(format!("\t{{{raw}, {{{texture}}},"));
+                rows.push(format!("\t {{{buffer}}}}},"));
+            }
         }
+        // By the guest's code of each (`RGFX_YCBCR_MATRIX_*`), 0 a surface of none.
+        let matrices = [
+            None,
+            Some(SurfaceMatrix::Itu601),
+            Some(SurfaceMatrix::Itu709),
+            Some(SurfaceMatrix::Itu2020),
+            Some(SurfaceMatrix::Smpte240M1995),
+            Some(SurfaceMatrix::DciP3),
+            Some(SurfaceMatrix::P3D65),
+            Some(SurfaceMatrix::Other),
+        ];
+        let os_types = ["420v", "420f", "444v", "444f", "x420", "xf20"];
+        for &format in &formats {
+            for os_type in os_types {
+                for (code, ycbcr_matrix) in matrices.into_iter().enumerate() {
+                    let characters = os_type.as_bytes().try_into().expect("four characters");
+                    let facts = SurfaceFacts {
+                        pixel_format: u32::from_be_bytes(characters),
+                        plane_count: 2,
+                        width: 4,
+                        height: 2,
+                        chroma_offset: 512,
+                        chroma_bytes_per_row: 256,
+                        ycbcr_matrix,
+                    };
+                    let Some((range, matrix)) = ycbcr_conversion(format, &facts) else {
+                        continue;
+                    };
+                    // RGB10A8_2P_XR10 lies over two planes and is converted by neither.
+                    let own = TextureSwizzleChannels::DEFAULT;
+                    let word = TextureWord::of_ycbcr(format, own, range, matrix);
+                    if let Some(TextureWord(word)) = word {
+                        let raw = format.as_raw();
+                        rows.push(format!("\t{{{raw}, '{os_type}', {code}, {word:#010x}}},"));
+                    }
+                }
+            }
+        }
+        let file = include_str!("../../../guest/bundle/tests/texture_words.hpp");
+        let held: Vec<_> = (file.lines())
+            .filter(|line| line.starts_with("\t{") || line.starts_with("\t {"))
+            .collect();
+        assert!(held == rows, "the rows are not:\n{}", rows.join("\n"));
     }
 }

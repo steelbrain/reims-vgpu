@@ -3706,7 +3706,7 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
 /// Cr, green Y and blue Cb "whatever the range and matrix"): over a surface of any OSType it takes
 /// the surface's range and matrix where they have rt's values, else video range and BT.601, which
 /// nothing reads.
-fn ycbcr_conversion(
+pub(crate) fn ycbcr_conversion(
     pf: metal2vulkan::metal::PixelFormat,
     facts: &SurfaceFacts,
 ) -> Option<(rt::YCbCrRange, rt::YCbCrMatrix)> {

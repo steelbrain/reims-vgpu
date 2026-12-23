@@ -238,6 +238,12 @@ const RgfxTextureShareLink *_Nullable rgfxOfferedTextureShare(uint64_t kextFeatu
 /// factory calls it on the texture it made; until then the texture answers Metal's defaults.
 - (void)rgfxTakeDescriptor:(nullable MTLTextureDescriptor *)descriptor;
 
+#ifdef __cplusplus
+/// Adds what a two-plane texture's texels are converted by, its surface's range and matrix, to its
+/// gpuResourceID (RgfxTextureWord.hpp). The factory of a texture over a surface calls it.
+- (void)rgfxTakeSurfaceFacts:(const RgfxSurfaceFacts &)facts;
+#endif
+
 @end
 
 /// Ends the process, with Metal's words, at a descriptor Metal's texture descriptor validation

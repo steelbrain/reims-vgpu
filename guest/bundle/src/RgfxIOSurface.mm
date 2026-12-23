@@ -1853,9 +1853,10 @@ void rgfxIOSurfaceNoteSurfaceSeeds(bool on)
 		                    (unsigned long)origin.x, (unsigned long)origin.y, (unsigned long)plane));
 		return nil;
 	}
+	const RgfxSurfaceFacts facts = shadow->facts();
 	RgfxCreated created = serializer->createTextureFromIOSurface(
 	    [(RgfxResource *)shadow->buffer rgfxObjId], p.offset + offset, p.pitch, shadow->surfaceId,
-	    static_cast<uint32_t>(plane), hostDesc, shadow->writersAt, shadow->facts());
+	    static_cast<uint32_t>(plane), hostDesc, shadow->writersAt, facts);
 	if (created.resource_id == 0) {
 		// No resource id left: no texture, as Metal answers one it cannot make.
 		logNoTexture(surface, "resource id", "every texture resource id is taken");
@@ -1880,6 +1881,7 @@ void rgfxIOSurfaceNoteSurfaceSeeds(bool on)
 	t->_plane = plane;
 	t->_offset = offset;
 	t->_rgfxSurfaceRoot = t;
+	[t rgfxTakeSurfaceFacts:facts];
 	[t rgfxTakeDescriptor:descriptor];
 	return t;
 }
