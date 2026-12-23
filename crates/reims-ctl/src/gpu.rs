@@ -439,7 +439,7 @@ pub fn no_usable_gpu(devices: &[Checked]) -> Option<(String, Option<&str>)> {
             };
             let named = d.lacks.iter().take(MOST_NAMED).cloned();
             let named = named.collect::<Vec<_>>().join(", ");
-            format!("{} lacks what VMs need: {named}{more}", d.name)
+            format!("{} lacks what VMs need ({named}{more})", d.name)
         })
         .collect();
     let why = if lacking.is_empty() {
@@ -458,10 +458,15 @@ const MOST_NAMED: usize = 3;
 pub fn no_gpu_note(name: &str, devices: &[Checked]) -> Option<String> {
     Some(match no_usable_gpu(devices)? {
         (why, None) => format!("{name} won't start on this computer as it is: {why}"),
-        (why, Some(cpu)) => format!(
-            "{name} will be very slow on this computer as it is, as it will be drawn on the CPU \
-             ({cpu}): {why}"
-        ),
+        (mut why, Some(cpu)) => {
+            if let Some(first) = why.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            format!(
+                "{name} will be very slow on this computer as it is: no GPU can be used, so the \
+                 CPU draws its picture ({cpu}). {why}"
+            )
+        }
     })
 }
 
@@ -760,14 +765,14 @@ mod tests {
     #[test]
     fn a_host_whose_gpus_cannot_run_a_vm_is_told_why() {
         let note = |said: &str| no_gpu_note("mac", &checked_in(said).unwrap());
-        let old = "gpu\tOld card\tVulkan 1.1.7, below 1.3\n";
+        let old = "gpu\tOld card\tVulkan 1.3; it has 1.1.7\n";
         assert_eq!(
             note(&format!("{old}listed\n")).unwrap(),
-            "mac won't start on this computer as it is: Old card lacks what VMs need: Vulkan \
-             1.1.7, below 1.3. A newer driver may have it"
+            "mac won't start on this computer as it is: Old card lacks what VMs need (Vulkan \
+             1.3; it has 1.1.7). A newer driver may have it"
         );
         let many = note("gpu\tCard\ta\tb\tc\td\te\nlisted\n").unwrap();
-        assert!(many.contains("Card lacks what VMs need: a, b, c and 2 more. "), "{many}");
+        assert!(many.contains("Card lacks what VMs need (a, b, c and 2 more). "), "{many}");
         assert_eq!(
             note("listed\n").unwrap(),
             "mac won't start on this computer as it is: no GPU with a Vulkan driver was found. \
@@ -775,10 +780,12 @@ mod tests {
         );
         assert_eq!(
             note(&format!("{old}cpu\tllvmpipe\nlisted\n")).unwrap(),
-            "mac will be very slow on this computer as it is, as it will be drawn on the CPU \
-             (llvmpipe): Old card lacks what VMs need: Vulkan 1.1.7, below 1.3. A newer driver may \
-             have it"
+            "mac will be very slow on this computer as it is: no GPU can be used, so the CPU draws \
+             its picture (llvmpipe). Old card lacks what VMs need (Vulkan 1.3; it has 1.1.7). A \
+             newer driver may have it"
         );
+        let alone = note("cpu\tllvmpipe\nlisted\n").unwrap();
+        assert!(alone.contains("(llvmpipe). No GPU with a Vulkan driver was found. "), "{alone}");
         assert_eq!(note(&format!("{old}cpu\tllvmpipe\ngpu\tNew\nlisted\n")), None);
         for not_whole in ["", old, "gpu\nlisted\n", "gpu\tCard listed\n"] {
             assert_eq!(checked_in(not_whole), None, "{not_whole:?}");

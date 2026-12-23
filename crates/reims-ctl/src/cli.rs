@@ -4740,12 +4740,15 @@ mod tests {
              found: install it"
         );
         let both = [listed("Old card", "discrete"), cpu];
-        let old = checked("Old card", false, &["Vulkan 1.1.7, below 1.3"]);
+        let old = checked("Old card", false, &["Vulkan 1.3; it has 1.1.7"]);
         let slow = checked("llvmpipe", true, &[]);
         let (ok, said) = line(&both, Some(vec![old, slow.clone()]));
         assert!(!ok);
         assert!(
-            said.contains("no VM can run on a GPU here, as Old card lacks what VMs need: Vulkan 1.1.7"),
+            said.contains(
+                "no VM can run on a GPU here, as Old card lacks what VMs need (Vulkan 1.3; it has \
+                 1.1.7). A newer driver may have it"
+            ),
             "{said}"
         );
         assert!(line(&both, Some(vec![checked("Old card", false, &[]), slow])).0);

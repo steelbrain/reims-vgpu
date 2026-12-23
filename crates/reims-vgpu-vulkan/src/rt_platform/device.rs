@@ -2696,8 +2696,17 @@ fn device_line(
         _ => "gpu",
     };
     let lacks = below.map(|below| below.missing.as_slice()).unwrap_or_default();
+    let lacked = |item: &rt::floor::Missing| match item {
+        rt::floor::Missing::Version(has) => format!(
+            "Vulkan 1.3; it has {}.{}.{}",
+            vk::api_version_major(*has),
+            vk::api_version_minor(*has),
+            vk::api_version_patch(*has)
+        ),
+        item => item.to_string(),
+    };
     let parts = [kind.to_owned(), name.to_owned()].into_iter();
-    (parts.chain(lacks.iter().map(ToString::to_string)))
+    (parts.chain(lacks.iter().map(lacked)))
         .map(|part| part.replace(['\t', '\n'], " "))
         .collect::<Vec<_>>()
         .join("\t")
@@ -4476,7 +4485,7 @@ mod tests {
         };
         assert_eq!(
             device_line(vk::PhysicalDeviceType::DISCRETE_GPU, "Old\tcard", Some(&below)),
-            "gpu\tOld card\tVulkan 1.1.7, below 1.3\tVK_EXT_robustness2"
+            "gpu\tOld card\tVulkan 1.3; it has 1.1.7\tVK_EXT_robustness2"
         );
         assert_eq!(
             device_line(vk::PhysicalDeviceType::CPU, "llvmpipe", None),
