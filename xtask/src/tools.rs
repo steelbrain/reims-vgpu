@@ -143,7 +143,7 @@ mod tests {
         assert_eq!(Profile("test".into()).dir(), "debug");
         assert_eq!(Profile("bench".into()).dir(), "release");
         assert_eq!(Profile("release".into()).dir(), "release");
-        assert_eq!(Profile("checked".into()).dir(), "checked");
+        assert_eq!(Profile("debugging".into()).dir(), "debugging");
     }
 
     #[test]

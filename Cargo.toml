@@ -67,7 +67,8 @@ zerocopy = { version = "0.8.27", features = ["derive"] }
 log = { version = "0.4.34", features = ["kv"] }
 # The macOS sides of the crates. objc2 `exception` is always on; `catch-all` is never enabled
 # (architecture 2.3). objc2's checks (a message to nil, a missing method, the encodings) are
-# debug assertions: on in dev, off in `checked` (the objc2 profile override below).
+# debug assertions: on in dev, so the tests that send to AppKit and Foundation check every send,
+# and off in release (D36).
 objc2 = { version = "0.6.4", features = ["exception"] }
 objc2-foundation = "0.3.2"
 objc2-metal = "0.3.2"
@@ -131,15 +132,3 @@ debug = true
 
 [profile.debugging.package."*"]
 debug = true
-
-[profile.checked]              # the suite's second pass (13.6)
-inherits = "release"
-overflow-checks = true
-debug-assertions = true
-
-# objc2's debug_assertions checks panic on a message to nil, on a missing
-# method and on an encoding the runtime disagrees with. Dev builds keep them,
-# so the tests that send to real Metal check every send they make; the
-# suite's `checked` pass leaves them off, and release has none at all (D36).
-[profile.checked.package.objc2]
-debug-assertions = false

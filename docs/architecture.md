@@ -90,7 +90,7 @@ table is retired and not reused.
 | D33 | A path no guest or host input reaches stays unreached: it is not brought to life. | |
 | D34 | Nothing with a `Drop` is live in a frame an Objective-C exception can unwind: a Metal call runs in a closure that borrows its receiver and arguments (a `Retained` result exists only once the method has returned), and a foreign boundary's body runs in an inner function (4.6). | A foreign unwind runs landing pads; a value dropped there is a release at a point the code never chose (`vulkan/src/os/macos/msg.rs`). |
 | D35 | Every Objective-C call catches its own exception where it starts: a call into AppKit or Foundation runs in the macOS message layer (`vulkan/src/os/macos/msg.rs`), and a call into host code under `host_call` (6.7). No Rust unwind handler sits below the library's Rust code that sends Objective-C messages either: the queues' workers and the device's threads are pthreads the platform starts (`Threads`) with an `extern "C-unwind"` start routine. Every `rvg_` function is `extern "C"` (6.5). | An exception out of a call ends the process at that call, before any frame of the library's unwinds (D34), whatever the caller holds. |
-| D36 | objc2's debug checks are on in dev builds and off in `checked` (`[profile.checked.package.objc2] debug-assertions = false`); release has none. | The checks panic on a message to nil, a missing method and an encoding the runtime disagrees with; the tests that send to real Metal check every send they make. |
+| D36 | objc2's debug checks are on in dev builds; release has none. | The checks panic on a message to nil, a missing method and an encoding the runtime disagrees with; the tests that send to real Metal check every send they make. |
 | D41 | Platform types follow the runtime's encodings: `ResourceAddressRange` is `{MTLAddressRange=QQ}`, the tile dispatch's render target array index is `u32`. | The runtime's `method_getTypeEncoding` gives these types. |
 | D43 | Core denies `unsafe_code` at its root; the modules of 17.3 allow it. | `forbid` cannot be lowered per module. |
 | D44 | One module style: `foo.rs` beside `foo/` (`clippy::mod_module_files`). `reims-vgpu-c` is a `cdylib`, `staticlib` and `rlib`. | The `rlib` lets tests link the C API. |
@@ -217,9 +217,8 @@ reims-vgpu-graphics, reims-vgpu-video-*  <-  reims-vgpu  <-  reims-vgpu-c  <-  Q
 |---|---|---|
 | `release` | the product | `panic = "unwind"` (D9), no overflow checks (wrapping is explicit), thin LTO |
 | `dev` | tests | overflow checks on |
-| `checked` | a second pass of the tests | release with overflow checks and debug assertions |
 
-objc2's debug assertions are on in `dev` and off in `checked` (D36). Every macOS binary is
+objc2's debug assertions are on in `dev` alone (D36). Every macOS binary is
 `aarch64-apple-darwin`, and the Linux library `x86_64-unknown-linux-gnu` (D32). `cargo xtask dist`
 builds the library for macOS 11.0, rustc's default, so the C that objc2's exception helper compiles
 is built for it too.

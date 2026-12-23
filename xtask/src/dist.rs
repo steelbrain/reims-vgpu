@@ -78,7 +78,7 @@ pub struct Options {
 
 /// The usage line.
 pub const USAGE: &str =
-    "usage: cargo xtask dist [--profile dev|release|checked] [--release] [--out DIR]";
+    "usage: cargo xtask dist [--profile dev|release] [--release] [--out DIR]";
 
 /// Parses the arguments. The default is a release build into `<target>/dist-vulkan`
 /// ([`DEFAULT_OUT`]); `--out` wins over it.

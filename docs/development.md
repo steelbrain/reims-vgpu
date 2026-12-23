@@ -635,7 +635,7 @@ frees nothing, so kache keeps it until that target directory is gone.
 
 ```sh
 cargo xtask dist                   # release, into target/dist-vulkan
-cargo xtask dist --profile checked --out /tmp/reims-vgpu
+cargo xtask dist --profile dev --out /tmp/reims-vgpu
 ```
 
 `cargo xtask dist` builds `reims-vgpu-c` and writes the library for a host that links it the way it
@@ -685,15 +685,13 @@ Set in `Cargo.toml` (architecture 2.3):
 | `dev` | `panic = "unwind"`, overflow checks on, `debug = "line-tables-only"`, dependencies without debuginfo | an unannotated arithmetic slip dies in tests. Line tables keep a backtrace's files and lines, at a fraction of full debuginfo's build time and disk |
 | `debugging` | `dev` with full debuginfo, dependencies' too | a debugger session's build (`--profile debugging`), whose variables and types lldb shows |
 | `release` | `panic = "unwind"`, overflow checks off, `debug = "line-tables-only"`, thin LTO | the product. Wrapping is explicit where the guest's values wrap (D19), so the checks add nothing |
-| `checked` | `release` plus overflow checks and debug assertions | a second pass of the tests: a death here is an arithmetic site review missed |
 
 - **`panic = "unwind"` everywhere** (D9). objc2's `exception::catch` needs it. It is not a way to
   survive a panic: `reims-vgpu`'s singleton installs a hook that aborts before anything unwinds, so
   an unintended panic dies at its op with no side effects.
-- **objc2's debug assertions are on in `dev`** and off in `checked`
-  (`[profile.checked.package.objc2]`, D36). They panic on a message to nil, a missing method and an
-  encoding the runtime disagrees with, which the library never sends, so the tests that send to
-  real Metal check each send.
+- **objc2's debug assertions are on in `dev`** alone (D36). They panic on a message to nil, a
+  missing method and an encoding the runtime disagrees with, which the library never sends, so the
+  tests that send to real Metal check each send.
 - objc2's `exception` feature is always on, and `catch-all` never.
 
 ### Features

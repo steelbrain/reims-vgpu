@@ -11,8 +11,8 @@ enable_zone_allocator = "no"
 
 # rustc's parallel front end on every compile, with as many threads as the host has cores
 # (`-Zthreads=0`), through Cargo's profile rustflags, which add to `RUSTFLAGS` rather than give way
-# to it. `test`, `debugging` and `checked` inherit it from `dev` and `release`. The toolchain is
-# nightly for this (rust-toolchain.toml).
+# to it. `test` and `debugging` inherit it from `dev`. The toolchain is nightly for this
+# (rust-toolchain.toml).
 [unstable]
 profile-rustflags = true
 
