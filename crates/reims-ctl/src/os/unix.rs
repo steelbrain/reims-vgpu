@@ -861,6 +861,11 @@ impl Drop for AtInterrupt {
     }
 }
 
+/// The Windows Hypervisor Platform's answer: none, as no other OS has it.
+pub fn whpx_present() -> Option<bool> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

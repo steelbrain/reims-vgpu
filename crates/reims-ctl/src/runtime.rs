@@ -575,11 +575,17 @@ pub fn stopped(log: &str) -> Option<Stopped> {
 
 /// What is wrong with the host or the VM's files for a start, if anything.
 pub fn preflight(vm: &Vm, host: Host) -> Result<()> {
-    preflight_on(vm, host, &host_kernel)
+    preflight_on(vm, host, &host_kernel, &crate::os::whpx_present)
 }
 
-/// [`preflight`], with the running kernel's version read by `kernel`.
-fn preflight_on(vm: &Vm, host: Host, kernel: &dyn Fn() -> Option<(u32, u32)>) -> Result<()> {
+/// [`preflight`], with the running kernel's version read by `kernel`, and the Windows Hypervisor
+/// Platform asked by `whpx`.
+fn preflight_on(
+    vm: &Vm,
+    host: Host,
+    kernel: &dyn Fn() -> Option<(u32, u32)>,
+    whpx: &dyn Fn() -> Option<bool>,
+) -> Result<()> {
     let c = &vm.config;
     c.check()?;
     if !crate::host::Profile::supported_on(host).contains(&c.profile) {
@@ -644,6 +650,9 @@ fn preflight_on(vm: &Vm, host: Host, kernel: &dyn Fn() -> Option<(u32, u32)>) ->
                  yourself to the kvm group (sudo usermod -aG kvm $USER, then log in again)"
             );
         }
+    }
+    if let Some(problem) = c.profile.whpx_problem(host, whpx) {
+        bail!("{problem}");
     }
     if host.os == Os::Linux
         && c.graphics() == Graphics::ReimsVgpu
@@ -4421,8 +4430,9 @@ mod tests {
             os: Os::Linux,
             arch: crate::host::Arch::X86_64,
         };
-        let on =
-            |v: (u32, u32)| preflight_on(&vm, linux, &move || Some(v)).map_err(|e| e.to_string());
+        let on = |v: (u32, u32)| {
+            preflight_on(&vm, linux, &move || Some(v), &|| None).map_err(|e| e.to_string())
+        };
         let (old, floor) = (on((7, 1)), on((7, 2)));
         let _ = std::fs::remove_dir_all(&d);
         let e = old.unwrap_err();
@@ -4431,6 +4441,52 @@ mod tests {
             "{e}"
         );
         assert_eq!(floor, Ok(()));
+    }
+
+    /// A start's check on Windows refuses an x86-64 VM where the Windows Hypervisor Platform is
+    /// off or runs no hypervisor, saying which and what to do, and an arm64 VM, which runs
+    /// without it, on neither.
+    #[test]
+    fn a_start_on_windows_says_what_its_hypervisor_lacks() {
+        let d = std::env::temp_dir().join(format!("reims-ctl-whpx-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for f in ["disk", "opencore", "code", "vars", "aux"] {
+            std::fs::write(d.join(f), "").unwrap();
+        }
+        let vm = |profile: &str, own: &str| {
+            let config = format!(
+                "name = \"t\"\nprofile = \"{profile}\"\ncpus = 2\nmemory_mib = 4096\n\
+                 disk = \"disk\"\n{own}\n"
+            );
+            std::fs::write(d.join(crate::vm::CONFIG_FILE), config).unwrap();
+            Vm::load(&d).unwrap()
+        };
+        let x86 = vm(
+            "q35-x86_64",
+            "[q35]\nopencore = \"opencore\"\nfirmware_code = \"code\"\nfirmware_vars = \"vars\"",
+        );
+        let arm = vm("vmapple-arm64", "[vmapple]\naux = \"aux\"\necid = \"0x1\"");
+        let windows = Host {
+            os: Os::Windows,
+            arch: crate::host::Arch::X86_64,
+        };
+        let on = |vm: &Vm, whpx: Option<bool>| {
+            preflight_on(vm, windows, &|| None, &|| whpx).map_err(|e| e.to_string())
+        };
+        let (off, idle) = (on(&x86, None), on(&x86, Some(false)));
+        let fine = [on(&x86, Some(true)), on(&arm, None), on(&arm, Some(false))];
+        let _ = std::fs::remove_dir_all(&d);
+        let (off, idle) = (off.unwrap_err(), idle.unwrap_err());
+        assert!(
+            off.contains("is off: turn it on in Windows Features"),
+            "{off}"
+        );
+        assert!(off.contains("restart Windows"), "{off}");
+        assert!(
+            idle.contains("turn virtualization (VT-x or AMD-V) on"),
+            "{idle}"
+        );
+        assert_eq!(fine, [Ok(()), Ok(()), Ok(())]);
     }
 
     /// A VM on Windows, `t`, whose settings name its GPU by the manifest `file` alone: under the

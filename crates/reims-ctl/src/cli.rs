@@ -3299,18 +3299,14 @@ fn windows_checks(host: Host, vms: &[Vm], line: &mut dyn FnMut(bool, &str, Strin
         whpx == Some(true) || !required,
         "hypervisor platform",
         match whpx {
-            Some(true) => "on, with a hypervisor running".into(),
             Some(false) if !required => {
                 "on, with no hypervisor running; arm64 VMs run on TCG without it".into()
             }
-            Some(false) => "on, but it answers that no hypervisor runs: turn virtualization \
-                            (VT-x or AMD-V) on in the PC's firmware settings"
-                .into(),
             None if !required => "off; arm64 VMs run on TCG without it (x86-64 VMs need Windows \
                                   Hypervisor Platform)"
                 .into(),
-            None => "off, and VMs need it: turn on Windows Hypervisor Platform in Windows \
-                     Features (optionalfeatures), then restart"
+            _ => crate::host::whpx_problem(whpx)
+                .unwrap_or("on, with a hypervisor running")
                 .into(),
         },
     );

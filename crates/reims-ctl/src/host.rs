@@ -531,6 +531,14 @@ impl Profile {
         }
     }
 
+    /// Why no VM of it starts on `host`, where that is the Windows Hypervisor Platform's doing
+    /// ([`whpx_problem`]), which `whpx` asks (`crate::os::whpx_present`).
+    pub fn whpx_problem(self, host: Host, whpx: impl Fn() -> Option<bool>) -> Option<&'static str> {
+        (self.accel(host) == "whpx")
+            .then(whpx)
+            .and_then(whpx_problem)
+    }
+
     /// QEMU's `-accel` for it on `host`: [`Profile::accel`] with its options. An arm64 guest runs
     /// with the GIC in the kernel on HVF, and on TCG a thread for each vCPU; these are the options
     /// Ambrosia's boot check runs it with (firmware/ambrosia/check-boot.sh).
@@ -567,6 +575,26 @@ impl Profile {
     /// and Windows, and on a Mac on Mesa's KosmicKrisp, over the Mac's one GPU.
     pub fn gpu_choice(self, host: Host) -> bool {
         matches!(host.os, Os::Linux | Os::Windows)
+    }
+}
+
+/// What is wrong with the Windows Hypervisor Platform by its answer `present`
+/// (`crate::os::whpx_present`), and what turns it on; None where a hypervisor runs. `reims-ctl
+/// doctor` says it, and so does a VM's start, whose QEMU would say "WHPX: No accelerator found"
+/// alone.
+pub fn whpx_problem(present: Option<bool>) -> Option<&'static str> {
+    match present {
+        Some(true) => None,
+        Some(false) => Some(
+            "the Windows Hypervisor Platform is on, but no hypervisor runs: restart Windows if \
+             you have just turned it on; otherwise turn virtualization (VT-x or AMD-V) on in the \
+             PC's firmware settings",
+        ),
+        None => Some(
+            "the Windows Hypervisor Platform, which x86-64 VMs run on, is off: turn it on in \
+             Windows Features (optionalfeatures), then restart Windows. If you have just turned \
+             it on, it works after the restart",
+        ),
     }
 }
 

@@ -366,6 +366,10 @@ pub fn create_with(
     if let Some(n) = old_kernel_note(&spec.name, host, graphics, crate::runtime::host_kernel()) {
         progress(&n);
     }
+    // Before the download too; the VM is made all the same.
+    if let Some(why) = profile.whpx_problem(host, crate::os::whpx_present) {
+        progress(&format!("{} won't start here yet: {why}", spec.name));
+    }
     if profile == Profile::VmappleArm64 {
         return create_vmapple(spec, progress, restorer, cancel);
     }
