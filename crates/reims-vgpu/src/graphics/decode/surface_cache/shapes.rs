@@ -284,15 +284,16 @@
 //! it waits for the GPU's work before it and nothing else goes to the GPU meanwhile: a guest sees
 //! frames late by it, however small the shape. The copies a move saves are the shape's fills from
 //! the pages and its copies out into them, one of each for a CPU and a GPU that write a surface by
-//! turns, and no more of either once nothing writes it. So a shape moves there only once the GPU
-//! has spent as long in its copies ([`ShapeTable::copied`]) as the makes that made an image took at
-//! the mean (`SurfaceCaches::move_price`): one whose copies go on moves after about as much time in
-//! them as the move costs, so the two together cost at most about twice the cheaper of them, and
-//! one that is copied a few times never does. Until a make has made an image none has a price, and
-//! the first move is made at once. A new shape's own make in place asks no price, as its image is
-//! made then either way. Where the platform gives a copy's command buffer no GPU times, what its
-//! shapes' copies cost is not known, and they move at the first begin that may, as does every shape
-//! where a make copies nothing back, so that a move costs no such wait.
+//! turns, and no more of either once nothing writes it. So a shape moves there only once its copies
+//! ([`ShapeTable::copied`]) have taken as long, the GPU's time and the host's CPU's together where
+//! the copies are staged, as the makes that made an image took at the mean
+//! (`SurfaceCaches::move_price`): one whose copies go on moves after about as much time in them as
+//! the move costs, so the two together cost at most about twice the cheaper of them, and one that
+//! is copied a few times never does. Until a make has made an image none has a price, and the first
+//! move is made at once. A new shape's own make in place asks no price, as its image is made then
+//! either way. Where the platform gives a copy's command buffer no GPU times, what its shapes'
+//! copies cost is not known, and they move at the first begin that may, as does every shape where a
+//! make copies nothing back, so that a move costs no such wait.
 //!
 //! **The hold.** On rt, over host memory's import on a device of one memory, a make in place
 //! copies the bytes under its image out, moves the image home and copies them back, in a
@@ -820,10 +821,10 @@ struct Tag {
     /// The identity of the shape that took this one's references at its promotion
     /// ([`ShapeTable::promote`]); 0 where none did.
     into: AtomicU64,
-    /// The GPU's time in the copies between its image and the surface's bytes, in nanoseconds,
-    /// its part of each ([`Copied::took`]), counted while it is not in place for a why that may
-    /// pass (the module doc, "What a move costs").
-    /// `u64::MAX` once one of them had no time given.
+    /// The time of the copies between its image and the surface's bytes, the GPU's and the host's
+    /// CPU's, in nanoseconds, its part of each ([`Copied`]), counted while it is not in place for a
+    /// why that may pass (the module doc, "What a move costs"); `u64::MAX` once one of them had no
+    /// GPU time given.
     copy_ns: AtomicU64,
 }
 
@@ -837,6 +838,7 @@ impl Tag {
 
 /// The shapes one command buffer copies from or to the surface's bytes that may move in place
 /// over its pages later, each with its bytes ([`ShapeTable::copied`]).
+#[derive(Clone, Default)]
 pub(crate) struct Copied(Vec<(Arc<Tag>, u64)>);
 
 impl Copied {
@@ -845,13 +847,25 @@ impl Copied {
     /// platform gave the buffer no times: what its shapes' copies cost is not known, and reaches
     /// the price of any move from then on.
     pub(crate) fn took(&self, ns: u64) {
+        match ns {
+            0 => self.0.iter().for_each(|(tag, _)| tag.cost(u64::MAX)),
+            _ => self.share(ns),
+        }
+    }
+
+    /// The host's CPU moved the copies' bytes between the pages and the pieces the GPU copies in
+    /// `ns` nanoseconds ("Staged copies" in `super`'s module doc), shared as [`Self::took`]
+    /// shares the GPU's time.
+    pub(crate) fn staged(&self, ns: u64) {
+        self.share(ns);
+    }
+
+    /// Adds to what each shape's copies cost its part of `ns`, by its bytes.
+    fn share(&self, ns: u64) {
         let whole: u128 = self.0.iter().map(|(_, bytes)| u128::from(*bytes)).sum();
         for (tag, bytes) in &self.0 {
             let part = (u128::from(ns) * u128::from(*bytes)).checked_div(whole);
-            tag.cost(match ns {
-                0 => u64::MAX,
-                _ => u64::try_from(part.unwrap_or(0)).unwrap_or(u64::MAX),
-            });
+            tag.cost(u64::try_from(part.unwrap_or(0)).unwrap_or(u64::MAX));
         }
     }
 }
@@ -1617,7 +1631,7 @@ impl<T> ShapeTable<T> {
     /// Whether a shape may move in place over the surface's pages (the module doc, "In place"):
     /// one of the platform's own image, no plane shape, refused in place at its make for a why
     /// that may pass ([`MOVABLE`]), with a texture made over it, holding no write the buffer
-    /// lacks, whose copies have cost the GPU `price` nanoseconds at least (the module doc, "What a
+    /// lacks, whose copies have cost `price` nanoseconds at least (the module doc, "What a
     /// move costs"). A cache that holds none is passed by at once.
     pub(crate) fn any_movable(&self, price: u64) -> bool {
         self.shapes.iter().any(|s| s.movable(price))
@@ -2598,7 +2612,9 @@ mod tests {
         assert_eq!(first(&table, 100), Some(a.id()));
         assert_eq!(first(&table, 101), Some(b.id()));
         assert!(table.any_movable(300) && !table.any_movable(301));
-        table.copied(|s| s.id() == a.id()).took(400);
+        table.copied(|s| s.id() == a.id()).took(300);
+        table.copied(|s| s.id() == a.id()).staged(100);
+        table.copied(|_| true).staged(0);
         assert_eq!(first(&table, 500), Some(a.id()));
         table.copied(|s| s.id() == c.id()).took(1_000);
         assert!(!table.any_movable(501));

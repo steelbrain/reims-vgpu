@@ -6793,7 +6793,7 @@ impl<P: Platform> SurfaceCaches<P> {
 
     /// The first shape of the block at `block`'s cache that may move in place over its pages
     /// now ([`shapes`]' "In place"): one refused in place at its make for a why that may pass
-    /// ([`shapes::ShapeTable::movable`]), its copies having cost the GPU as much as a move does
+    /// ([`shapes::ShapeTable::movable`]), its copies having cost as much as a move does
     /// ([`Self::move_price`]), the cache idle ([`Self::promotion_idle`]), so no work
     /// in flight reads the shape's views, and a new shape of its key would be made in place at
     /// the CPU's `generation` ([`SurfaceCache::not_in_place`]): the pages then hold every byte
@@ -8130,12 +8130,13 @@ impl<P: Platform> SurfaceCaches<P> {
             writers: cache.writers.saturating_sub(self.later_writers),
             whole: true,
         };
+        let shapes_of = cache.shapes.copied(|s| s.in_place.is_none());
+        if let Some(read) = &mut read {
+            read.copied = shapes_of.clone();
+        }
         // The GPU's time of a shared command buffer is counted once, by its first fill, and for
         // that one's shapes.
-        let gpu = (at.is_none()).then(|| {
-            let shapes = cache.shapes.copied(|s| s.in_place.is_none());
-            (Arc::clone(&self.copy_gpu), shapes)
-        });
+        let gpu = (at.is_none()).then(|| (Arc::clone(&self.copy_gpu), shapes_of));
         // Told as the platform sees the fill done, with no handler thread woken between: the
         // presents and decodes waiting for it go on then.
         cb.add_completion_seen_handler(
@@ -8311,6 +8312,9 @@ impl<P: Platform> SurfaceCaches<P> {
             self.left_over.insert(block, reserve);
         }
         let (back, whole) = filled?;
+        if let Some(read) = &mut read {
+            read.copied = shapes_of.clone();
+        }
         #[cfg(windows)]
         if planes {
             exported::planes_filled(&cache.surface);
@@ -9080,6 +9084,9 @@ impl<P: Platform> SurfaceCaches<P> {
         let gpu = Arc::clone(&self.copy_gpu);
         let shapes_of =
             (cache.shapes).copied(|s| downloaded.contains(&s.id()) || back.contains(&s.id()));
+        if let Some(staged) = &mut staged {
+            staged.copied = shapes_of.clone();
+        }
         match (staged, &second) {
             // Each round's bytes move into the pages as its command buffer completes, on the
             // caches' own threads, in order, the block's turn, and the round after it in its
@@ -14693,6 +14700,8 @@ struct OwedRead<P: Platform> {
     pieces: Vec<P::Buffer>,
     /// Where the caches' copies are staged, the clock that times the read ([`FILLS`]).
     timed: Option<Now>,
+    /// The shapes the read's copy fills, which its time is a cost of.
+    copied: shapes::Copied,
     made: Arc<Landing>,
 }
 
@@ -14711,6 +14720,7 @@ impl<P: Platform> OwedRead<P> {
             places: places.to_vec(),
             pieces: pieces.iter().map(|piece| (**piece).clone_ref()).collect(),
             timed: timed.cloned(),
+            copied: shapes::Copied::default(),
             made: Landing::new(),
         }
     }
@@ -14795,7 +14805,7 @@ impl<P: Platform> Drop for OwedRead<P> {
             }
         }
         if let (Some(now), Some(at)) = (&self.timed, at) {
-            FILLS.took(now, at);
+            self.copied.staged(FILLS.took(now, at));
         }
         self.made.land();
     }
@@ -14812,6 +14822,8 @@ struct Staging<P: Platform> {
     /// Where the caches' copies are staged, the clock that times the copy into the pages
     /// ([`DOWNLOADS`]).
     timed: Option<Now>,
+    /// The shapes a copy out takes the bytes of, which that time is a cost of.
+    copied: shapes::Copied,
     /// Where a copy out circulates its pieces, its rounds.
     rounds: Option<Rounds<P>>,
 }
@@ -14829,7 +14841,7 @@ impl<P: Platform> Staging<P> {
             // so wired.
             unsafe { pages.copy(&spans, true) };
             if let (Some(now), Some(at)) = (&self.timed, at) {
-                DOWNLOADS.took(now, at);
+                self.copied.staged(DOWNLOADS.took(now, at));
             }
         }
         give_back(self.pieces);
@@ -14861,7 +14873,7 @@ impl<P: Platform> Staging<P> {
             // so wired.
             unsafe { pages.copy(&spans, true) };
             if let (Some(now), Some(at)) = (&self.timed, at) {
-                DOWNLOADS.took(now, at);
+                self.copied.staged(DOWNLOADS.took(now, at));
             }
         }
     }
@@ -15682,11 +15694,12 @@ impl StagedCodes {
         reims_vgpu_vulkan::answer::count_measure_by(self.kib, bytes.div_ceil(1024));
     }
 
-    /// The host's CPU's part of one, from `at` to `now`.
-    fn took(&self, now: &Now, at: MonoTime) {
+    /// The host's CPU's part of one, from `at` to `now`: its nanoseconds.
+    fn took(&self, now: &Now, at: MonoTime) -> u64 {
         let took = now().saturating_duration_since(at).as_nanos();
         let took = u64::try_from(took).unwrap_or(u64::MAX);
         reims_vgpu_vulkan::answer::count_measure_by(self.cpu_ns, took);
+        took
     }
 }
 
@@ -16014,6 +16027,7 @@ fn copy_on<P: Platform>(
                 pieces,
                 into,
                 timed,
+                copied: shapes::Copied::default(),
                 rounds,
             });
         }
@@ -16073,6 +16087,7 @@ fn copy_on<P: Platform>(
                 pieces,
                 into: None,
                 timed: None,
+                copied: shapes::Copied::default(),
                 rounds: None,
             });
         }

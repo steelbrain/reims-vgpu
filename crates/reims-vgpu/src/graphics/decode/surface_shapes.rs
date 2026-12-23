@@ -8677,6 +8677,34 @@ mod tests {
         assert_eq!(r.dec.caches().counts().shapes.in_place_writes, 1);
     }
 
+    /// The host's CPU's part of a staged download, which moves the copied bytes into the pages, is
+    /// a cost of the shape's copies beside the GPU's: at a millisecond each, five downloads cost
+    /// what a make in place of five takes (`shapes`, "What a move costs")
+    #[test]
+    fn a_shape_moves_in_place_once_the_cpu_s_part_of_its_downloads_costs_what_a_make_does() {
+        use reims_vgpu_vulkan::core::platform::os::clock::Clock as _;
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        let (mut r, _) = moves_priced(ms(5), Duration::from_micros(1));
+        // Each look at the clock that times the CPU's part is a millisecond after the last.
+        let p = Arc::clone(&r.p);
+        r.dec.caches().set_staged(Arc::new(move || {
+            p.virtual_clock().advance(ms(1));
+            p.clock().now_mono()
+        }));
+        for downloads in 0..=5 {
+            shader_writes(&mut r, 0x200 + downloads, 25);
+            takes(&r, Duration::from_micros(1));
+            complete_staged(&r);
+            let moved = r.dec.caches().counts().shapes.moved_in_place;
+            assert_eq!(moved, u64::from(downloads == 5), "{downloads} downloads");
+            let done = download(&r, BLOCK);
+            takes(&r, Duration::from_micros(1));
+            complete_staged(&r);
+            assert!(done.load(Ordering::SeqCst), "answered");
+        }
+    }
+
     /// A shape whose copies the platform gives no GPU times moves in place at the first begin that
     /// may move it, whatever a make takes, as nothing says what its copies cost (`shapes`, "What a
     /// move costs")
