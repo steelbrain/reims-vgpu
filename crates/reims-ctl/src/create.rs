@@ -1230,7 +1230,7 @@ fn convert_disk(
         let _ = std::fs::remove_file(&part);
         return Err(e);
     }
-    if let Err(e) = std::fs::rename(&part, &dst) {
+    if let Err(e) = crate::os::rename_held(&part, &dst, crate::os::HELD_FILE) {
         let _ = std::fs::remove_file(&part);
         return Err(e).with_context(|| format!("rename {}", part.display()));
     }
@@ -1871,7 +1871,7 @@ fn installer_media_until(
     }
     // The rename can still fail, on Windows where the VM started during the conversion: the
     // part is removed then.
-    if let Err(e) = std::fs::rename(&part, &img) {
+    if let Err(e) = crate::os::rename_held(&part, &img, crate::os::HELD_FILE) {
         let _ = std::fs::remove_file(&part);
         return Err(e).with_context(|| format!("rename {}", part.display()));
     }

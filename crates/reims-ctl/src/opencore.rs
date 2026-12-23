@@ -349,7 +349,8 @@ pub fn match_processor_type(vm: &Vm, value: u16) -> Result<ProcessorTypeChange> 
             }
             Ok(())
         })?;
-        std::fs::rename(&part, &image).with_context(|| format!("replace {}", image.display()))
+        crate::os::rename_held(&part, &image, crate::os::HELD_FILE)
+            .with_context(|| format!("replace {}", image.display()))
     })();
     if let Err(e) = written {
         let _ = std::fs::remove_file(&part);
@@ -1436,7 +1437,7 @@ fn rename_over(from: &Path, to: &Path) -> std::io::Result<()> {
     if read_only.is_some() {
         let _ = crate::os::make_writable(to);
     }
-    let renamed = std::fs::rename(from, to);
+    let renamed = crate::os::rename_held(from, to, crate::os::HELD_FILE);
     if let (Err(_), Some(perm)) = (&renamed, read_only) {
         let _ = std::fs::set_permissions(to, perm);
     }

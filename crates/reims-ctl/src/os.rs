@@ -20,6 +20,52 @@ pub fn say(line: &str) {
     let _ = writeln!(std::io::stdout(), "{line}");
 }
 
+/// How long a rename of a file just written is tried again on Windows ([`rename_held`]).
+pub const HELD_FILE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long a move of a folder just written is tried again on Windows ([`rename_held`]), as
+/// scripts/install-ctl.sh does with an install's QEMU: the move was refused just after the folder
+/// was written, and the same move went through minutes later (measured on Windows 11).
+pub const HELD_FOLDER: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Renames `from` to `to`. Windows refuses to rename a file another program holds open, and a
+/// folder that holds one, and a virus scanner opens files just after they are written: there a
+/// rename refused so is tried again until `bound` has passed, and gives the last refusal then.
+pub fn rename_held(
+    from: &std::path::Path,
+    to: &std::path::Path,
+    bound: std::time::Duration,
+) -> std::io::Result<()> {
+    let bound = if cfg!(windows) {
+        bound
+    } else {
+        Default::default()
+    };
+    let start = std::time::Instant::now();
+    while_held(
+        || std::fs::rename(from, to),
+        || start.elapsed() < bound,
+        std::time::Duration::from_millis(250),
+    )
+}
+
+/// Runs `rename` until it gives anything but Windows' refusal of a file held open, or `again`
+/// says not to try once more, `pause` between two tries.
+fn while_held(
+    mut rename: impl FnMut() -> std::io::Result<()>,
+    again: impl Fn() -> bool,
+    pause: std::time::Duration,
+) -> std::io::Result<()> {
+    // ERROR_ACCESS_DENIED, a folder's refusal, and ERROR_SHARING_VIOLATION, a file's.
+    let held = |e: &std::io::Error| matches!(e.raw_os_error(), Some(5 | 32));
+    loop {
+        match rename() {
+            Err(e) if held(&e) && again() => std::thread::sleep(pause),
+            done => return done,
+        }
+    }
+}
+
 /// Whether the host has a sound output device and a recording device (`sound_devices`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SoundDevices {
@@ -133,4 +179,60 @@ pub struct LocalTime {
     pub hour: u32,
     pub minute: u32,
     pub second: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    /// A rename Windows refuses while another program holds the file goes through once it lets
+    /// go; one held past the bound gives the refusal, and any other error comes at once.
+    #[test]
+    fn a_rename_is_tried_again_while_the_file_is_held() {
+        let tries = Cell::new(0);
+        let run = |refused: i32, times: u32, bound: u32| {
+            tries.set(0);
+            let rename = || {
+                tries.set(tries.get() + 1);
+                if tries.get() > times {
+                    return Ok(());
+                }
+                Err(std::io::Error::from_raw_os_error(refused))
+            };
+            let done = while_held(rename, || tries.get() < bound, Duration::ZERO);
+            (done.map_err(|e| e.raw_os_error().unwrap()), tries.get())
+        };
+        assert_eq!(run(5, 3, 10), (Ok(()), 4));
+        assert_eq!(run(32, 3, 10), (Ok(()), 4));
+        assert_eq!(run(32, 99, 10), (Err(32), 10));
+        assert_eq!(run(2, 1, 10), (Err(2), 1));
+    }
+
+    /// Windows moves a folder just written while a program still holds a file in it, once the
+    /// program lets go within the bound.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_with_a_file_held_open_is_moved_once_it_is_let_go() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = std::env::temp_dir().join(format!("reims-ctl-held-folder-{}", std::process::id()));
+        let (new, place) = (d.join("new"), d.join("place"));
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("f"), "f").unwrap();
+        // FILE_SHARE_READ alone, as a scanner may open it.
+        let held = (std::fs::OpenOptions::new().read(true).share_mode(1))
+            .open(new.join("f"))
+            .unwrap();
+        let refused = rename_held(&new, &place, Duration::ZERO).unwrap_err();
+        assert!(matches!(refused.raw_os_error(), Some(5 | 32)), "{refused}");
+        let lets_go = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            drop(held);
+        });
+        rename_held(&new, &place, HELD_FOLDER).unwrap();
+        lets_go.join().unwrap();
+        assert!(place.join("f").is_file() && !new.exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }

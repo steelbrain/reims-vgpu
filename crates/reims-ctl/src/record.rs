@@ -105,7 +105,7 @@ pub fn replace(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
             std::io::Write::write_all(&mut f, bytes)?;
             f.sync_all()
         })
-        .and_then(|()| std::fs::rename(&tmp, file));
+        .and_then(|()| crate::os::rename_held(&tmp, file, crate::os::HELD_FILE));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }

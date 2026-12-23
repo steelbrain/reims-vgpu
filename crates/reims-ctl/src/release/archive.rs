@@ -435,7 +435,8 @@ fn put_program(from: &Path, to: &Path) -> Result<()> {
 }
 
 fn move_to(from: &Path, to: &Path) -> Result<()> {
-    std::fs::rename(from, to).with_context(|| format!("move {} to {}", tilde(from), tilde(to)))
+    crate::os::rename_held(from, to, crate::os::HELD_FOLDER)
+        .with_context(|| format!("move {} to {}", tilde(from), tilde(to)))
 }
 
 /// Writes every file below `dir` to the disk, so that no rename of one is there before its bytes
