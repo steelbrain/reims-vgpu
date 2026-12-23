@@ -391,6 +391,9 @@ MTLSizeAndAlign rgfxHeapTextureSizeAndAlign(RgfxSerializer *serializer,
 // takes none of the heap: it is made at any offset, past the heap's end too, and answers a
 // heapOffset of 0, as the M3 Max under macOS 27.0.1 answers (metal2vulkan's probe
 // memoryless_load_heap.m, heap-place); the host makes it at any offset.
+//
+// A buffer of no bytes is nil too, sending nothing, as an Automatic heap's and the device's are:
+// the host refuses it.
 
 // Whether `size` bytes at `offset` run past a heap of `heapSize` bytes, noted as a nil of
 // `creator`'s where they do.
@@ -412,6 +415,10 @@ static bool rgfxPlacedPastHeap(const char *creator, uint64_t offset, uint64_t si
                               offset:(NSUInteger)offset
 {
 	if (_type != MTLHeapTypePlacement) {
+		return nil;
+	}
+	if (length == 0) {
+		rgfxNoteNil("MTLHeap newBufferWithLength:options:offset:", "no bytes", "0 bytes");
 		return nil;
 	}
 	if (rgfxPlacedPastHeap("MTLHeap newBufferWithLength:options:offset:", offset, length, _size))

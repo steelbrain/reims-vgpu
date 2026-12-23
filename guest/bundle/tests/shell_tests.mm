@@ -20015,6 +20015,7 @@ void test_placed_resources_past_their_heap_are_nil()
 		CHECK(buffer(0x110000, 0) == nil);
 		CHECK(buffer(1, 0x100000) == nil);
 		CHECK(buffer(1, 0x100001) == nil);
+		CHECK(buffer(0, 0) == nil); // no bytes: the host refuses it as well
 		CHECK(ringEmpty(fx.ring));
 
 		// askTextureSize's 264192 bytes at 128: the last offset that holds it, and one on.
