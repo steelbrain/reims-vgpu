@@ -227,7 +227,7 @@ enum Told {
     /// Something waits ([`Waiting`]) where nothing did.
     Asked,
     /// A message from the bus.
-    Message(Message),
+    Message(Box<Message>),
     /// The bus is lost.
     Lost,
     /// The radio is let go.
@@ -355,7 +355,7 @@ fn connect(path: &Path, follower: &mut Follower) -> Result<Incoming, Refusal> {
 fn listen(mut incoming: Incoming, told: Sender<Told>) -> io::Result<()> {
     thread("reims-vgpu.station-bus", move || {
         while let Ok(message) = incoming.next() {
-            if told.send(Told::Message(message)).is_err() {
+            if told.send(Told::Message(Box::new(message))).is_err() {
                 return;
             }
         }

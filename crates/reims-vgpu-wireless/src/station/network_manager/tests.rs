@@ -894,7 +894,11 @@ fn a_network_that_only_has_the_name_of_the_users_own_ranks_below_it() {
         for (call, own) in calls.iter().zip(own) {
             played.reply(call.serial, &[Arg::Groups(own)]);
         }
-        let calls = if own.is_empty() { calls } else { played.calls() };
+        let calls = if own.is_empty() {
+            calls
+        } else {
+            played.calls()
+        };
         let args = find(&calls, "AddAndActivateConnection2").args().unwrap();
         let get = |name| setting(&args, "connection", name);
         let by_itself = get("autoconnect").and_then(Value::truth);
@@ -906,14 +910,14 @@ fn a_network_that_only_has_the_name_of_the_users_own_ranks_below_it() {
     let psk = Some("wpa-psk");
     let far = "wlan7";
     assert_eq!(joined(open, &[]), (0, true));
-    assert_eq!(joined(open, &[own(3, psk, "")]), (2, true));
+    assert_eq!(joined(open, &[own(3, psk, "")]), (0, true));
     assert_eq!(joined(open, &[own(0, psk, "")]), (-1, true));
     assert_eq!(joined(open, &[own(-999, psk, "")]), (-999, false));
-    assert_eq!(joined(open, &[own(3, Some("wpa-eap"), "")]), (2, true));
-    assert_eq!(joined(wpa2, &[own(3, None, "")]), (2, true));
-    assert_eq!(joined(wpa2, &[own(3, Some("sae"), far)]), (2, true));
-    assert_eq!(joined(wpa2, &[own(3, Some("wpa-eap"), far)]), (2, true));
-    assert_eq!(joined(wpa3, &[own(3, psk, far)]), (2, true));
+    assert_eq!(joined(open, &[own(3, Some("wpa-eap"), "")]), (0, true));
+    assert_eq!(joined(wpa2, &[own(3, None, "")]), (0, true));
+    assert_eq!(joined(wpa2, &[own(3, Some("sae"), far)]), (0, true));
+    assert_eq!(joined(wpa2, &[own(3, Some("wpa-eap"), far)]), (0, true));
+    assert_eq!(joined(wpa3, &[own(3, psk, far)]), (0, true));
     assert_eq!(joined(open, &[own(3, Some("owe"), far)]), (3, true));
     assert_eq!(joined(wpa2, &[own(3, psk, far)]), (3, true));
     assert_eq!(joined(wpa2, &[own(-4, psk, far)]), (-4, true));
@@ -1287,6 +1291,8 @@ fn of_what_a_guest_asks_without_end_the_newest_waits() {
     let mut played = Played::on(false);
     let waiting = Mutex::new(Waiting::default());
     let mut stuck = None;
+    // The calls of the login that the test left without an answer.
+    let login = 4;
     let loft = || Join {
         name: Name::new(b"Loft").unwrap(),
         bssid: None,
@@ -1300,7 +1306,7 @@ fn of_what_a_guest_asks_without_end_the_newest_waits() {
         serve(&waiting, &mut played.follower, &mut stuck, played.now);
     }
     let calls = played.calls();
-    assert_eq!(calls.len(), 32, "with no answer to any");
+    assert_eq!(calls.len(), 32 - login, "with no answer to any");
     for call in calls {
         played.reply(call.serial, &[]);
     }

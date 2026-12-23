@@ -400,7 +400,16 @@ fn a_scan_that_runs_answers_a_newer_one_for_the_same() {
     p.station.request(&scan(102, "cafe"));
     assert_eq!(p.asked(), [Asked::Scan(false), Asked::Scan(true)]);
     p.report(Report::Networks(vec![network("cafe", 6)]));
-    assert_eq!(p.events(), [Seen::Network { id: 102, channel: 6 }, done(102)]);
+    assert_eq!(
+        p.events(),
+        [
+            Seen::Network {
+                id: 102,
+                channel: 6
+            },
+            done(102)
+        ]
+    );
     p.station.request(&scan(103, "cafe"));
     assert_eq!(p.asked(), [Asked::Scan(true)], "that one has ended");
 }
