@@ -930,6 +930,15 @@ fn carried_layout(
     }
 }
 
+/// What a heap lies over, as the trace lines of what is placed in it say it: the guest's pages
+/// at `ram`'s address, or none of them.
+fn heap_memory(ram: Option<(HostPtr, u64)>) -> String {
+    ram.map_or_else(
+        || "no guest pages".to_owned(),
+        |(first, _)| format!("pages at {:#x}", first.addr()),
+    )
+}
+
 /// Whether a `SURFACE_PAGES` logs what the surface views did at `now`, the last log having been
 /// at `last`: the first [`VIEWS_LOGGED_AFTER`] or more after the last log.
 fn views_log_due(now: MonoTime, last: MonoTime) -> bool {
@@ -5957,18 +5966,16 @@ impl<P: Platform> GraphicsDecoder<P> {
                 // offset: the guest's RAM where the heap lies over a pages block's, else the
                 // heap's block of the region. A heap of the GPU's own memory has neither.
                 let (span, ram) = (self.span_of(m.heap_obj_id), self.ram_of(m.heap_obj_id));
-                if let Some((first, _)) = ram {
-                    log::trace!(
-                        target: "reims_vgpu::graphics::surface_pages",
-                        "BUFFER_AT_OFFSET in the heap {:#x} over pages at {:#x}: object {:#x}, \
-                         {:#x} bytes at {:#x}",
-                        m.heap_obj_id,
-                        first.addr(),
-                        m.obj_id,
-                        m.length,
-                        m.offset
-                    );
-                }
+                log::trace!(
+                    target: "reims_vgpu::graphics::surface_pages",
+                    "BUFFER_AT_OFFSET in the heap {:#x} over {}: object {:#x}, {:#x} bytes at \
+                     {:#x}",
+                    m.heap_obj_id,
+                    heap_memory(ram),
+                    m.obj_id,
+                    m.length,
+                    m.offset
+                );
                 let bytes = match (ram, span) {
                     (Some((first, _)), _) => Some(GuestBytes {
                         ram: Some(first),
@@ -6716,11 +6723,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
     }
 
-    /// The region span `obj_id`'s object lies over, where it is one the current context may name
-    /// and lies over one.
-    /// Logs, at trace, a texture `m` placed in a heap over pages (`HEAP_OVER_PAGES`): its
-    /// heap, offset and size there, so a run tells which of a heap's resources lie where in its
-    /// pages.
+    /// Logs, at trace, a texture `m` placed in a heap: its heap, what memory that lies over,
+    /// and the texture's offset and size there, so a run tells which of a heap's resources lie
+    /// where in it, and which share its bytes.
     fn log_placed_texture(
         &self,
         device: &P::Device,
@@ -6731,28 +6736,28 @@ impl<P: Platform> GraphicsDecoder<P> {
         if !log::log_enabled!(target: target, log::Level::Trace) {
             return;
         }
-        let Some((first, _)) = self.ram_of(m.heap_obj_id) else {
-            return;
-        };
         let size = device
             .heap_texture_size_and_align(descriptor)
             .map_or(0, |s| s.size);
         log::trace!(
             target: target,
-            "TEXTURE_CREATE in the heap {:#x} over pages at {:#x}: object {:#x}, {size:#x} bytes \
-             at {:#x}, {}x{}x{} format {} of {} levels",
+            "TEXTURE_CREATE in the heap {:#x} over {}: object {:#x}, {size:#x} bytes at {:#x}, \
+             {}x{}x{} format {} of {} levels and {} slices",
             m.heap_obj_id,
-            first.addr(),
+            heap_memory(self.ram_of(m.heap_obj_id)),
             m.obj_id,
             m.heap_offset,
             m.desc.width,
             m.desc.height,
             m.desc.depth,
             m.desc.pixel_format,
-            m.desc.mipmap_level_count
+            m.desc.mipmap_level_count,
+            m.desc.array_length
         );
     }
 
+    /// The region span `obj_id`'s object lies over, where it is one the current context may name
+    /// and lies over one.
     fn span_of(&self, obj_id: u64) -> Option<(u64, u64)> {
         self.entry(obj_id).and_then(|e| e.span)
     }
