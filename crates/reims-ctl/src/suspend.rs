@@ -104,6 +104,9 @@ pub fn before_an_update(vm: &Vm) -> String {
 /// would not.
 const SNAPSHOT_REFUSAL: &str = "snapshot-refusal";
 
+/// What brings a VM that runs on an older build onto the one installed.
+const START_AGAIN: &str = "Shut macOS down in it once and start it again, then suspend it";
+
 /// How long QEMU has to answer QMP while it saves or loads: it answers nothing while the device
 /// writes or reads the GPU's memory, gigabytes of it on a slow disk.
 pub(crate) const QMP_WAIT: Duration = Duration::from_secs(900);
@@ -746,7 +749,7 @@ fn running_command(pid: i32) -> Result<(PathBuf, Vec<String>)> {
     let exe = std::fs::read_link(format!("/proc/{pid}/exe"))?;
     if !exe.is_file() {
         bail!(
-            "its QEMU, {}, is no longer there: an update removed it",
+            "its QEMU, {}, is no longer there: an update removed it. {START_AGAIN}",
             crate::paths::tilde(&exe)
         );
     }
@@ -775,15 +778,21 @@ fn tsc_frequency(q: &mut Qmp) -> Result<u64> {
 /// Refuses, before a file is written, a USB device is taken out or the guest is paused, what QEMU
 /// would refuse as it began to save the VM `name`: a device that holds a migration up (one of the
 /// host's passed through), and what its graphics device says of a save asked now. The device asks
-/// again as the save begins, as the guest runs on until then. A QEMU from before the property
-/// says it there alone.
+/// again as the save begins, as the guest runs on until then. A device without the property is of a
+/// QEMU from before any could save: the VM has run since before an update.
 fn refuse_now(q: &mut Qmp, name: &str) -> Result<()> {
     let state = q.execute("query-migrate", None)?;
     if let Some(why) = state["blocked-reasons"][0].as_str() {
         return Err(runs_on_for(name, &device_s(why, name)));
     }
     let at = json!({ "path": crate::logs::DISPLAY_PATH, "property": SNAPSHOT_REFUSAL });
-    let said = q.execute("qom-get", Some(at)).unwrap_or_default();
+    let said = match q.execute("qom-get", Some(at)) {
+        Err(e) if e.to_string().contains(SNAPSHOT_REFUSAL) => {
+            let why = "its reims-vgpu is from before an update, and can't save it";
+            return Err(runs_on_for(name, &format!("{why}. {START_AGAIN}")));
+        }
+        said => said.unwrap_or_default(),
+    };
     match said.as_str().unwrap_or_default() {
         "" => Ok(()),
         why => Err(runs_on_for(name, &why.replace("the VM", name))),

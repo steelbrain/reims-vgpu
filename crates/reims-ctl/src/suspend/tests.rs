@@ -316,7 +316,8 @@ fn a_failed_save_whose_guest_does_not_run_on_says_the_way_on() {
 }
 
 /// What QEMU or its graphics device would refuse as a save begins is refused before anything of
-/// it: no command changes the VM, and a QEMU without the device's property goes on to the save
+/// it: no command changes the VM. A QEMU whose device lacks the property is from before an update,
+/// and the way out is told; one without the device goes on to the save
 #[test]
 fn a_refusal_known_before_the_save_changes_nothing() {
     let asked = |tag: &str, blocked: Value, device: Result<Value, String>| {
@@ -353,7 +354,16 @@ fn a_refusal_known_before_the_save_changes_nothing() {
     );
     assert_eq!(asked("sus-now-none", json!({}), Ok(json!(""))), Ok(()));
     let old = Err("Property 'reims-graphics-pci.snapshot-refusal' not found".to_owned());
-    assert_eq!(asked("sus-now-old", json!({}), old), Ok(()));
+    assert_eq!(
+        asked("sus-now-old", json!({}), old),
+        Err(
+            "t was not suspended, and runs on: its reims-vgpu is from before an update, and can't \
+             save it. Shut macOS down in it once and start it again, then suspend it"
+                .to_owned()
+        )
+    );
+    let other = Err("Device '/machine/peripheral/gfx' not found".to_owned());
+    assert_eq!(asked("sus-now-other", json!({}), other), Ok(()));
 }
 
 /// A refusal over what an app is changing or loading, which can pass, is asked again until it does or the
