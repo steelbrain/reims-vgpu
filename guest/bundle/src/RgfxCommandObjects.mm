@@ -747,6 +747,8 @@ struct RgfxBarrierSlot {
 @interface RgfxCommandQueue ()
 - (std::shared_ptr<RgfxUploadPool>)rgfxUploadPool;
 - (std::shared_ptr<RgfxBodyPool>)rgfxBodyPool;
+/// The buffers its next command buffers are built in (RgfxMessageStores).
+- (std::shared_ptr<RgfxMessageStores>)rgfxMessageStores;
 /// Takes a committed message's `bytes` into rgfxMessageReserve.
 - (void)rgfxNoteMessageBytes:(uint64_t)bytes;
 /// At the take of the completion of a buffer whose writes are named to the kext: whether its
@@ -851,6 +853,8 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	// The blocks of its command buffers too large for its ring (RgfxUploads.h), made with the
 	// first such buffer, over the queue's region.
 	std::shared_ptr<RgfxBodyPool> _bodyPool;
+	// The buffers its last command buffers were built in, made with the queue.
+	std::shared_ptr<RgfxMessageStores> _messageStores;
 	// The barrier fences (QUEUE BARRIERS), made with the queue and never changed, and the encoders
 	// made, counted by any thread; none where its barriers are their op (`_barrierOps`, set as it
 	// is made and never changed).
@@ -954,6 +958,7 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 		q->_ids = ids;
 		q->_maxCount = held;
 		q->_slots = dispatch_semaphore_create(static_cast<long>(q->_maxCount));
+		q->_messageStores = std::make_shared<RgfxMessageStores>();
 		// Its command buffers' handlers run on a serial queue of its own, as Metal's do where no
 		// completion queue is set: Metal's has this label and user-interactive QoS, one queue's
 		// handlers run one at a time and two queues' at once (measured on the M3 Max, an AMD
@@ -1144,6 +1149,11 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	if (descriptor != nil)
 		[cb rgfxSetErrorOptions:descriptor.errorOptions];
 	return cb;
+}
+
+- (std::shared_ptr<RgfxMessageStores>)rgfxMessageStores
+{
+	return _messageStores;
 }
 
 // The queue's pool of message blocks, made over its region on first use.
@@ -2191,7 +2201,8 @@ enum RgfxStage : unsigned {
 		// It profiles from its start where its queue does, as Metal's buffer takes the switch.
 		cb->_profilingEnabled.store([queue isProfilingEnabled]);
 		const uint32_t reserve = queue.rgfxMessageReserve;
-		cb->_encoder = new RgfxEncoder(*ring, queue.rgfxObjId, cbObjId, reserve);
+		cb->_encoder =
+		    new RgfxEncoder(*ring, queue.rgfxObjId, cbObjId, reserve, [queue rgfxMessageStores]);
 		// Its stream starts with the guest's times where the device takes them: made now.
 		if (queue.stampsGuestTimes)
 			cb->_encoder->stampGuestTimes(rgfxGuestClockNs());

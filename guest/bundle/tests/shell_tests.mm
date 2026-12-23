@@ -114,6 +114,11 @@
 #import "rgfx_test_sdk_compat.hpp" // the macOS 27 SDK's names on an older SDK
 
 
+// The queue's buffers for its command buffers' messages (RgfxCommandObjects.mm).
+@interface RgfxCommandQueue (TestMessageStores)
+- (std::shared_ptr<RgfxMessageStores>)rgfxMessageStores;
+@end
+
 @interface TestHandle : RgfxResource <MTLBuffer, MTLTexture, MTLRenderPipelineState,
                                       MTLComputePipelineState, MTLDepthStencilState,
                                       MTLSamplerState, MTLFence, MTLHeap,
@@ -14335,6 +14340,42 @@ void test_gl_renderer_spi()
 	}
 }
 
+// A queue's command buffer is built in the buffer its last posted one was (RgfxMessageStores), which
+// is the queue's from the commit that posts it until the next command buffer takes it.
+void test_command_buffers_share_their_queues_stores()
+{
+	QueueFixture f;
+	const std::shared_ptr<RgfxMessageStores> stores = [f.queue rgfxMessageStores];
+	CHECK(stores != nullptr);
+	size_t size = 0;
+	CHECK(stores->take(1, &size) == nullptr);
+	@autoreleasepool {
+		// The first posted has the queue ask room for its size, which the second's buffer has.
+		for (int i = 0; i < 2; i++) {
+			id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+			[[cb blitCommandEncoder] endEncoding];
+			[cb commit];
+			(void)postedOps(f.submit);
+		}
+		uint8_t *built = stores->take(1, &size);
+		CHECK(built != nullptr);
+		size_t spare = 0;
+		while (uint8_t *first = stores->take(1, &spare))
+			free(first);
+		stores->giveBack(built, size);
+		id<MTLCommandBuffer> next = [f.queue commandBuffer];
+		size_t other = 0;
+		CHECK(stores->take(1, &other) == nullptr); // the next one's now
+		[[next blitCommandEncoder] endEncoding];
+		[next commit];
+		(void)postedOps(f.submit);
+		uint8_t *again = stores->take(1, &other);
+		CHECK(again == built && other == size);
+		stores->giveBack(again, other);
+	}
+	drainRing(f.control);
+}
+
 // A render encoder sends the object and mesh stages' commands and the mesh draws where the host
 // makes mesh pipelines, and drops them elsewhere (an encoder of no device, a unit test's, makes
 // none until told).
@@ -27261,6 +27302,7 @@ int main(int argc, char **argv)
 		test_message_reserve();
 		test_parallel_sub_encoders_start_from_defaults();
 		test_gl_renderer_spi();
+		test_command_buffers_share_their_queues_stores();
 		test_mesh_commands_follow_the_host();
 		test_parallel_sub_encoders_on_threads();
 		test_command_buffer_keeps_once();

@@ -23,6 +23,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <mutex>
@@ -2760,6 +2761,127 @@ void test_command_buffer_storage()
 		}
 		CHECK(blocks->taken.size() == 1 && blocks->given.size() == 1 &&
 		      blocks->given[0].ptr == blocks->taken[0].ptr);
+	}
+}
+
+// A queue's builders are given the buffers its last ones were built in (RgfxMessageStores): what each
+// posts is byte for byte what it posts from a buffer of its own, on the ring and in its block, after
+// a longer message, a shorter one, one of pieces and one that did not go; the second of a queue's
+// large buffers does not grow; at most kKept buffers are held, the largest, the one given back last
+// taken first; and a builder that posts nothing keeps its message for leaveEvents.
+void test_command_buffer_stores()
+{
+	// The bytes one builder posts: its fills, the uses put first, and the buffer in what order.
+	struct Case {
+		size_t fills;
+		size_t uses;
+	};
+	const Case cases[] = {{1, 0},     {40, 3},  {5000, 100}, {2, 1},   {30000, 70}, {40, 100},
+	                      {13100, 0}, {300, 2}, {30000, 0},  {5000, 0}, {1, 0}};
+	std::vector<std::vector<uint8_t>> posted[2];
+	std::vector<size_t> startedAt[2];
+	for (int withStores = 0; withStores < 2; withStores++) {
+		TestRing ring(0x1000); // up to 2 KiB a message on the ring
+		ring.setConsumerIdle(1);
+		RgfxRingWriter writer(ring.base(), ring.dataSize, 1, TestRing::doorbell, nullptr);
+		auto stores = withStores ? std::make_shared<RgfxMessageStores>() : nullptr;
+		for (const Case &c : cases) {
+			auto blocks = std::make_shared<TestBlocks>();
+			RgfxEncoder enc(writer, 1, 7, 0x100, stores);
+			enc.setMessageBlocks(blocks, 0x3000);
+			startedAt[withStores].push_back(enc.capacity());
+			enc.beginBlitPass();
+			for (size_t i = 0; i < c.fills; i++)
+				enc.blitFillBuffer(static_cast<RgfxObjId>(i), i, 4, 1);
+			enc.endEncoder();
+			std::vector<RgfxOpSurfaceUse> uses(c.uses);
+			for (size_t i = 0; i < c.uses; i++)
+				uses[i].block_offset = 1000 + i;
+			enc.prependSurfaceUses(uses.data(), uses.size());
+			const uint64_t size = enc.messageSize();
+			RgfxMessageBlock held = {};
+			CHECK(enc.finish(nullptr, {}, {}, &held));
+			RgfxMsgHeader h = {};
+			std::vector<uint8_t> bytes;
+			CHECK(ring.next(&h, &bytes));
+			if (h.type == RGFX_CMD_COMMAND_BUFFER_IN_REGION) {
+				RgfxCommandBufferInRegion ref = {};
+				std::memcpy(&ref, bytes.data(), sizeof(ref));
+				const uint8_t *at = blocks->mem.data() + ref.region_offset;
+				bytes.assign(at, at + ref.byte_length);
+			} else {
+				CHECK(h.type == RGFX_CMD_COMMAND_BUFFER);
+			}
+			CHECK(bytes.size() == size);
+			posted[withStores].push_back(std::move(bytes));
+		}
+	}
+	for (size_t i = 0; i < std::size(cases); i++)
+		CHECK(posted[0][i] == posted[1][i]);
+	// The sixth, after two of 1.2 MB and 200 KB, starts in a buffer grown already, where one of its
+	// own starts at the reserve; so does the last, a one-op buffer.
+	CHECK(startedAt[0][5] < 2048 && startedAt[0].back() < 2048);
+	CHECK(startedAt[1][0] == startedAt[0][0]);
+	CHECK(startedAt[1][5] > 200 * 1024 && startedAt[1].back() > 200 * 1024);
+
+	// At most kKept, the largest; the one given back last first, of those with the room asked.
+	{
+		static_assert(RgfxMessageStores::kKept == 2);
+		RgfxMessageStores stores;
+		size_t size = 0;
+		CHECK(stores.take(1, &size) == nullptr);
+		uint8_t *a = static_cast<uint8_t *>(std::malloc(100));
+		uint8_t *b = static_cast<uint8_t *>(std::malloc(300));
+		uint8_t *c = static_cast<uint8_t *>(std::malloc(200));
+		stores.giveBack(a, 100);
+		stores.giveBack(b, 300);
+		stores.giveBack(c, 200); // the first goes
+		stores.giveBack(static_cast<uint8_t *>(std::malloc(50)), 50); // and this one is not kept
+		CHECK(stores.take(301, &size) == nullptr);
+		CHECK(stores.take(201, &size) == b && size == 300);
+		CHECK(stores.take(1, &size) == c && size == 200);
+		CHECK(stores.take(1, &size) == nullptr);
+		stores.giveBack(b, 300);
+		stores.giveBack(c, 200);
+		CHECK(stores.take(1, &size) == c && size == 200);
+		std::free(c);
+	}
+
+	// Not posted, for want of a block: its message stays, its events go in its place, and only then
+	// is its buffer the next one's.
+	{
+		TestRing ring(0x1000);
+		ring.setConsumerIdle(1);
+		RgfxRingWriter writer(ring.base(), ring.dataSize, 1, TestRing::doorbell, nullptr);
+		auto stores = std::make_shared<RgfxMessageStores>();
+		auto none = std::make_shared<TestBlocks>();
+		none->refuse = true;
+		RgfxEncoder enc(writer, 1, 8, 0x100, stores);
+		enc.setMessageBlocks(none, 0);
+		enc.beginBlitPass();
+		for (int i = 0; i < 200; i++)
+			enc.blitFillBuffer(9, 0, 4, 1);
+		enc.endEncoder();
+		enc.signalEvent(77, 5);
+		RgfxMessageBlock held = {};
+		CHECK(!enc.finish(nullptr, {}, {}, &held));
+		size_t size = 0;
+		CHECK(stores->take(1, &size) == nullptr);
+		CHECK(enc.leaveEvents() && enc.finish());
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		CHECK(ring.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER);
+		OpWalk walk(bytes.data() + RGFX_COMMAND_BUFFER_OPS_OFFSET,
+		            bytes.size() - RGFX_COMMAND_BUFFER_OPS_OFFSET);
+		uint16_t tag = 0, flags = 0;
+		uint32_t len = 0;
+		const uint8_t *body = nullptr;
+		size_t body_len = 0;
+		CHECK(walk.next(&tag, &flags, &len, &body, &body_len) && tag == RGFX_OP_SIGNAL_EVENT &&
+		      walk.done());
+		uint8_t *store = stores->take(1, &size);
+		CHECK(store != nullptr && size > 200 * 40);
+		std::free(store);
 	}
 }
 
@@ -6652,6 +6774,7 @@ int main(int argc, char **argv)
 	test_ring_room_sleeps_count_for_the_line();
 	test_command_buffer_encoder();
 	test_command_buffer_storage();
+	test_command_buffer_stores();
 	test_command_buffer_pieces();
 	test_command_buffer_block_kinds();
 	test_copy_to_block();

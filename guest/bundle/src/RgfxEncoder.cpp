@@ -95,9 +95,51 @@ bool rgfxCopyToBlock(const RgfxMessageBlock &block, uint64_t at, const uint8_t *
 #endif
 }
 
+RgfxMessageStores::~RgfxMessageStores()
+{
+	for (size_t i = 0; i < m_count; i++)
+		std::free(m_held[i].bytes);
+}
+
+uint8_t *RgfxMessageStores::take(size_t least, size_t *size)
+{
+	std::lock_guard<std::mutex> hold(m_lock);
+	for (size_t i = m_count; i-- > 0;) {
+		if (m_held[i].size < least)
+			continue;
+		const Store store = m_held[i];
+		for (m_count--; i < m_count; i++)
+			m_held[i] = m_held[i + 1];
+		*size = store.size;
+		return store.bytes;
+	}
+	return nullptr;
+}
+
+void RgfxMessageStores::giveBack(uint8_t *store, size_t size)
+{
+	Store given = {store, size};
+	std::lock_guard<std::mutex> hold(m_lock);
+	if (m_count == kKept) {
+		size_t least = 0;
+		for (size_t i = 1; i < kKept; i++) {
+			if (m_held[i].size < m_held[least].size)
+				least = i;
+		}
+		if (size < m_held[least].size) {
+			std::free(store);
+			return;
+		}
+		std::free(m_held[least].bytes);
+		for (m_count--; least < m_count; least++)
+			m_held[least] = m_held[least + 1];
+	}
+	m_held[m_count++] = given;
+}
+
 RgfxEncoder::RgfxEncoder(RgfxRingWriter &ring, RgfxObjId queue_obj_id, RgfxObjId cb_obj_id,
-                         size_t reserve)
-    : m_ring(&ring), m_head{},
+                         size_t reserve, std::shared_ptr<RgfxMessageStores> stores)
+    : m_ring(&ring), m_head{}, m_stores(std::move(stores)),
       m_keepStamp(g_nextKeepStamp.fetch_add(1, std::memory_order_relaxed))
 {
 	m_head.queue_obj_id = queue_obj_id;
@@ -107,10 +149,14 @@ RgfxEncoder::RgfxEncoder(RgfxRingWriter &ring, RgfxObjId queue_obj_id, RgfxObjId
 	// guess, and past kPiecesFrom the message goes to a region block (setMessageBlocks, grow).
 	const size_t inline_max = ring.dataSize() / 2;
 	const size_t ops = std::min(reserve, inline_max);
-	const size_t size = kHeadroom + RGFX_COMMAND_BUFFER_OPS_OFFSET + std::max<size_t>(ops, 64);
-	m_store = static_cast<uint8_t *>(std::malloc(size));
+	size_t size = kHeadroom + RGFX_COMMAND_BUFFER_OPS_OFFSET + std::max<size_t>(ops, 64);
+	if (m_stores != nullptr)
+		m_store = m_stores->take(size, &size);
+	if (m_store == nullptr)
+		m_store = static_cast<uint8_t *>(std::malloc(size));
 	if (m_store == nullptr)
 		std::abort();
+	m_storeSize = size;
 	m_ops = m_store + kHeadroom + RGFX_COMMAND_BUFFER_OPS_OFFSET;
 	m_cur = m_ops;
 	m_end = m_store + size;
@@ -123,6 +169,7 @@ RgfxEncoder::RgfxEncoder(SegmentOf of)
 	m_store = static_cast<uint8_t *>(std::malloc(kSegmentStart));
 	if (m_store == nullptr)
 		std::abort();
+	m_storeSize = kSegmentStart;
 	m_ops = m_store;
 	m_cur = m_ops;
 	m_end = m_store + kSegmentStart;
@@ -185,17 +232,19 @@ void RgfxEncoder::grow(size_t n)
 	m_ops = to + (m_ops - m_store);
 	m_cur = to + used;
 	m_store = to;
+	m_storeSize = size;
 	m_end = to + size;
 }
 
 void RgfxEncoder::pieceOf(size_t n)
 {
 	const size_t size = std::max(kPiece, n);
-	if (static_cast<size_t>(m_end - m_store) < size) {
+	if (m_storeSize < size) {
 		std::free(m_store);
 		m_store = static_cast<uint8_t *>(std::malloc(size));
 		if (m_store == nullptr)
 			std::abort();
+		m_storeSize = size;
 	}
 	m_ops = m_cur = m_store;
 	m_end = m_store + size;
@@ -241,6 +290,7 @@ void RgfxEncoder::backToStore(size_t n)
 	std::memcpy(to + ops + sent, m_ops, piece);
 	freeStore();
 	m_store = to;
+	m_storeSize = size;
 	m_ops = to + ops;
 	m_cur = m_ops + sent + piece;
 	m_end = to + size;
@@ -250,10 +300,21 @@ void RgfxEncoder::freeStore()
 {
 	std::free(m_store);
 	m_store = m_ops = m_cur = m_end = nullptr;
+	m_storeSize = 0;
 	if (m_inBlock)
 		giveBackBlock();
 	m_inBlock = false;
 	m_blockOps = m_sent = 0;
+}
+
+void RgfxEncoder::letStoreGo()
+{
+	if (m_stores != nullptr && m_store != nullptr && m_storeSize <= kHeadroom + kPiecesFrom) {
+		m_stores->giveBack(m_store, m_storeSize);
+		m_store = nullptr;
+	}
+	freeStore();
+	m_prefix = 0;
 }
 
 void RgfxEncoder::prependSurfaceUses(const RgfxOpSurfaceUse *uses, size_t count)
@@ -375,9 +436,15 @@ bool RgfxEncoder::finish(uint64_t *out_seqno, const std::function<void()> &while
 		std::memcpy(message, &m_head, sizeof(m_head));
 		// A buffer whose stream ends in its ask is one the host answers at the doorbell, behind
 		// a walk too (RgfxRingWriter::tryPost).
-		return m_ring->post(RGFX_CMD_COMMAND_BUFFER, message, static_cast<uint32_t>(size),
-		                    out_seqno, whileWaiting, beforePublish, endsInAsk(),
-		                    timed ? RGFX_GUEST_TIMES_POSTED_OFFSET : 0, via);
+		const bool posted =
+		    m_ring->post(RGFX_CMD_COMMAND_BUFFER, message, static_cast<uint32_t>(size), out_seqno,
+		                 whileWaiting, beforePublish, endsInAsk(),
+		                 timed ? RGFX_GUEST_TIMES_POSTED_OFFSET : 0, via);
+		// Copied to the ring: the next buffer is built where this one was. One not posted keeps
+		// its message, for leaveEvents.
+		if (posted && m_stores != nullptr)
+			letStoreGo();
+		return posted;
 	}
 	// Out of line: a message past kPiecesFrom lies in its block already, past what is left of the
 	// room before its header, and the reference names it there. The host reads the block
@@ -413,8 +480,7 @@ bool RgfxEncoder::finish(uint64_t *out_seqno, const std::function<void()> &while
 		*held = m_block;
 		m_block = {};
 		m_inBlock = false;
-		freeStore();
-		m_prefix = 0;
+		letStoreGo();
 	}
 	if (!timed)
 		return m_ring->post(RGFX_CMD_COMMAND_BUFFER_IN_REGION, &ref, sizeof(ref), out_seqno,

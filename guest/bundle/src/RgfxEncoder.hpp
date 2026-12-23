@@ -43,6 +43,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include "RgfxMemoryShadow.hpp"
@@ -79,6 +80,37 @@ public:
 
 protected:
 	~RgfxMessageBlocks() = default;
+};
+
+/// The buffers a queue's last command buffers were built in, at most kKept of them, for its next
+/// ones: a buffer is in the CPU's caches still, and as large as the largest message built in it, so
+/// the next one is not copied as it grows. In the bundle, one a queue (RgfxCommandQueue). Locked:
+/// command buffers are made and posted on any thread.
+class RgfxMessageStores {
+public:
+	/// GL's renderer builds two at a time, a frame's and its uploads'.
+	static constexpr size_t kKept = 2;
+
+	RgfxMessageStores() = default;
+	~RgfxMessageStores();
+	RgfxMessageStores(const RgfxMessageStores &) = delete;
+	RgfxMessageStores &operator=(const RgfxMessageStores &) = delete;
+
+	/// The buffer given back last (malloc's, now the caller's), of at least `least` bytes, its size
+	/// in `*size`; null where none is.
+	uint8_t *take(size_t least, size_t *size);
+	/// Takes `store`, a malloc'd buffer of `size` bytes: with kKept held already, the smallest is
+	/// freed.
+	void giveBack(uint8_t *store, size_t size);
+
+private:
+	struct Store {
+		uint8_t *bytes;
+		size_t size;
+	};
+	std::mutex m_lock;
+	Store m_held[kKept]; // the first m_count, the one given back last at the end
+	size_t m_count = 0;
 };
 
 /// The kinds of render state an encoder sets that Metal gives a defined default at each
@@ -148,9 +180,11 @@ public:
 	/// A builder that will post to `ring` (a queue's submission ring) a command
 	/// buffer `cb_obj_id` on the queue `queue_obj_id`. `ring` outlives the builder.
 	/// The message has room for `reserve` bytes before it grows: its queue's guess
-	/// (RgfxCommandQueue's rgfxMessageReserve), so its ops are not copied as it grows.
+	/// (RgfxCommandQueue's rgfxMessageReserve), so its ops are not copied as it grows. Where
+	/// `stores` holds a buffer with that room the message is built in it, and once it is posted the
+	/// buffer goes back there. The bytes posted are the same either way.
 	RgfxEncoder(RgfxRingWriter &ring, RgfxObjId queue_obj_id, RgfxObjId cb_obj_id,
-	            size_t reserve = 0);
+	            size_t reserve = 0, std::shared_ptr<RgfxMessageStores> stores = nullptr);
 
 	/// What a segment is made of: the builder whose command buffer it is part of.
 	struct SegmentOf {
@@ -856,6 +890,9 @@ private:
 	void backToStore(size_t n);
 	// Lets the storage go: the builder's own buffer freed, and its block, if any, given back.
 	void freeStore();
+	// As freeStore, the message posted or in the block it is posted from: the buffer goes to
+	// m_stores where there is one, unless it is larger than a message is built in (kPiecesFrom).
+	void letStoreGo();
 	// Gives back the block the builder holds, if any.
 	void giveBackBlock();
 	// A video op of `tag`: its header, the `n` bytes of its body at `body`, then the `size` bytes
@@ -887,6 +924,7 @@ private:
 	uint8_t *m_ops = nullptr;
 	uint8_t *m_cur = nullptr;
 	uint8_t *m_end = nullptr;
+	size_t m_storeSize = 0; // the buffer's bytes from m_store, past m_end where it is a piece
 	size_t m_prefix = 0;
 	bool m_inBlock = false;
 	uint64_t m_blockOps = 0;
@@ -896,6 +934,7 @@ private:
 	RgfxOpGuestTimes m_times = {};
 	RgfxMessageBlock m_block = {};
 	std::shared_ptr<RgfxMessageBlocks> m_blocks;
+	std::shared_ptr<RgfxMessageStores> m_stores;
 	uint64_t m_sizeHint = 0;
 	uint32_t m_renderStateSet = 0;
 	// Whether an encoder is open (encoderOpen).
