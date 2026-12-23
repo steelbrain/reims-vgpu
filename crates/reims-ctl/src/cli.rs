@@ -1831,6 +1831,9 @@ fn start_and_wait(
         if let Some(gpus) = runtime::other_gpu(vm) {
             eprintln!("warning: {}", runtime::other_gpu_warning(name, &gpus));
         }
+        if let Some(cpu) = runtime::on_cpu(vm) {
+            eprintln!("warning: {}", runtime::on_cpu_warning(name, &cpu));
+        }
         if let Some(w) = window_line(name, &started.window) {
             println!("{w}");
         }
@@ -2159,6 +2162,9 @@ pub fn describe(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(S
             match (&c.gpu.name, &c.gpu.driver_file) {
                 _ if let Some((asked, on)) = runtime::other_gpu(vm) => {
                     format!("{on}, as {asked} was not found")
+                }
+                _ if let Some(cpu) = runtime::on_cpu(vm) => {
+                    format!("none: it is drawn on the CPU, by {cpu}, which is very slow")
                 }
                 (Some(n), _) => n.clone(),
                 (None, Some(f)) => paths::tilde(f),
@@ -3069,7 +3075,7 @@ fn doctor_on(
         crate::host::Os::Linux if profile.accel(host) == "kvm" && profile != Profile::Q35X86_64 => {
             let (ok, detail) = kvm_check(host, &vms);
             line(ok, "/dev/kvm", detail);
-            let (ok, detail) = vulkan_line(&gpus());
+            let (ok, detail) = vulkan_line(&gpus(), NO_LINUX_GPU);
             line(ok, "vulkan", detail);
             let (ok, detail) = usb_check(profile);
             line(ok, "usb", detail);
@@ -3118,7 +3124,7 @@ fn doctor_on(
                     println!("     {}", offer_min_ttl_off(min_ttl));
                 }
             }
-            let (ok, detail) = vulkan_line(&gpus());
+            let (ok, detail) = vulkan_line(&gpus(), NO_LINUX_GPU);
             line(ok, "vulkan", detail);
             let (ok, detail) = usb_check(profile);
             line(ok, "usb", detail);
@@ -3177,18 +3183,24 @@ fn doctor_on(
     Ok(if bad == 0 { 0 } else { 1 })
 }
 
-/// doctor's vulkan line on Linux: `gpus`, and a failure where there are none.
-fn vulkan_line(gpus: &[gpu::GpuInfo]) -> (bool, String) {
-    if gpus.is_empty() {
-        return (
-            false,
-            "no GPU found: install your GPU's Vulkan driver and the Vulkan loader, libvulkan.so.1"
-                .into(),
-        );
-    }
+/// doctor's vulkan line on Linux and Windows: `gpus`, and a failure where there are none, or where
+/// every one is a CPU implementation, with `none`, what to do about it.
+fn vulkan_line(gpus: &[gpu::GpuInfo], none: &str) -> (bool, String) {
     let labels: Vec<String> = gpus.iter().map(|g| g.label()).collect();
-    (true, labels.join("; "))
+    let labels = labels.join("; ");
+    if gpus.is_empty() {
+        (false, format!("no GPU found: {none}"))
+    } else if gpus.iter().all(|g| g.kind == "cpu") {
+        let slow = "VMs are drawn on the CPU, which is very slow, as no GPU was found";
+        (false, format!("{labels}: {slow}: {none}"))
+    } else {
+        (true, labels)
+    }
 }
+
+/// What doctor says to do on Linux where no GPU is found.
+const NO_LINUX_GPU: &str =
+    "install your GPU's Vulkan driver and the Vulkan loader, libvulkan.so.1";
 
 /// Whether this user can open /dev/kvm, and what doctor says of it.
 fn kvm_check(host: Host, vms: &[Vm]) -> (bool, String) {
@@ -3330,18 +3342,11 @@ fn windows_checks(host: Host, vms: &[Vm], line: &mut dyn FnMut(bool, &str, Strin
         },
     );
     let gpus = gpu::list();
-    line(
-        !gpus.is_empty(),
-        "vulkan",
-        if gpus.is_empty() {
-            "no GPU found: install your GPU's own driver, whose Vulkan the VMs use".into()
-        } else {
-            gpus.iter()
-                .map(|g| g.label())
-                .collect::<Vec<_>>()
-                .join("; ")
-        },
+    let (ok, detail) = vulkan_line(
+        &gpus,
+        "install your GPU's own driver, whose Vulkan the VMs use",
     );
+    line(ok, "vulkan", detail);
     let sound = crate::os::sound_devices();
     line(
         true,
@@ -4351,7 +4356,7 @@ mod tests {
     }
 
     /// A running VM's summary names the GPU it is on where the one its settings pick was not found,
-    /// and the picked one again once that run ends.
+    /// or the CPU implementation it is drawn by, and the picked one again once that run ends.
     #[test]
     fn the_summary_names_the_gpu_a_vm_runs_on() {
         let env = Env::new("gpu-not-found");
@@ -4379,6 +4384,13 @@ mod tests {
         assert_eq!(
             gpu(&vm),
             "AMD Radeon 780M, as NVIDIA GeForce RTX 3090 was not found"
+        );
+        let said = "started t again\n----\nreims-vgpu WARN x: drawing on the CPU, which is very slow: the \
+                    VM runs on llvmpipe\n";
+        std::fs::write(&log, said).unwrap();
+        assert_eq!(
+            gpu(&vm),
+            "none: it is drawn on the CPU, by llvmpipe, which is very slow"
         );
         let _ = qemu.kill();
         let _ = qemu.wait();
@@ -4684,6 +4696,30 @@ mod tests {
                     .starts_with("FAIL vulkan: no GPU found: install your GPU's Vulkan driver"),
             "{none:?}"
         );
+    }
+
+    /// doctor's vulkan line fails where every device is a CPU implementation, by its kind, and not
+    /// where a GPU is beside one.
+    #[test]
+    fn doctor_fails_a_host_that_can_only_draw_on_the_cpu() {
+        let listed = |name: &str, kind: &str| -> gpu::GpuInfo {
+            serde_json::from_value(serde_json::json!({
+                "name": name, "vendor_id": 1, "device_id": 2, "kind": kind,
+                "driver_file": "/icd/a.json",
+            }))
+            .unwrap()
+        };
+        let cpu = listed("llvmpipe", "cpu");
+        assert_eq!(
+            vulkan_line(std::slice::from_ref(&cpu), "install it"),
+            (
+                false,
+                "llvmpipe (cpu, a.json): VMs are drawn on the CPU, which is very slow, as no GPU \
+                 was found: install it"
+                    .into()
+            )
+        );
+        assert!(vulkan_line(&[listed("Card", "discrete"), cpu], "install it").0);
     }
 
     /// Ctrl-C is a create's to take only while it makes the VM: the start after it, which can wait

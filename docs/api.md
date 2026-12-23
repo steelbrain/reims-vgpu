@@ -333,8 +333,10 @@ Where the host's user's selection variables (`MESA_VK_DEVICE_SELECT` and its kin
 sets for a VM whose GPU is picked) name a GPU and none names one the library can use, the library
 opens the one it would with none of them set and warns, once as it chooses:
 `not the GPU asked for: <vendor:device or pci-address> was not found, so the VM runs on <name>`
-(`reims-vgpu-vulkan`'s `device_choice`). reims-ctl's start, `show` and the interface's details read
-it in QEMU's log and say which GPU the VM is on.
+(`reims-vgpu-vulkan`'s `device_choice`). Where the device it opens is a CPU implementation, by the
+type Vulkan reports, it warns once:
+`drawing on the CPU, which is very slow: the VM runs on <name>`. reims-ctl's start, `show` and the
+interface's details read both in QEMU's log and say which GPU the VM is on, or that it is on none.
 
 ### The window's lines
 

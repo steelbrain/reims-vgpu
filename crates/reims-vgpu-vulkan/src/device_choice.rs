@@ -40,7 +40,8 @@
 //! No vendor or device ID takes part: what a device reports picks it. The choice is logged once,
 //! at info: every device seen, then the one picked and why, with each device passed over for the
 //! window and why ([`choice_line`]). Where the user's variables name only GPUs that are not here, a
-//! warning says so and names the one picked ([`not_asked_for`]).
+//! warning says so and names the one picked ([`not_asked_for`]). Where the one picked is a CPU
+//! implementation, a warning says that ([`draws_on_cpu`]).
 
 use std::ffi::{CStr, OsString};
 use std::fmt;
@@ -393,6 +394,9 @@ pub(crate) fn chosen(seen: &[Seen]) -> Option<usize> {
     if let Some(line) = not_asked_for(seen, &user, picked) {
         log::warn!(target: TARGET, "{line}");
     }
+    if let Some(line) = draws_on_cpu(seen, picked) {
+        log::warn!(target: TARGET, "{line}");
+    }
     picked.map(|(at, _)| at)
 }
 
@@ -420,6 +424,17 @@ fn not_asked_for(
     Some(format!(
         "{NOT_ASKED_FOR}{asked} was not found, so the VM runs on {name}"
     ))
+}
+
+/// How the warning starts that the library draws on the CPU, which reims-ctl reads in QEMU's log
+/// (docs/api.md, "The GPU's line").
+const DRAWS_ON_CPU: &str = "drawing on the CPU, which is very slow: ";
+
+/// The warning that the device of `seen` `picked` is a CPU implementation, by the type it reports,
+/// which draws a guest's desktop far below its rate; `None` where it is a GPU.
+fn draws_on_cpu(seen: &[Seen], picked: Option<(usize, Why)>) -> Option<String> {
+    let device = seen.get(picked?.0).filter(|device| !device.gpu())?;
+    Some(format!("{DRAWS_ON_CPU}the VM runs on {}", device.name))
 }
 
 /// The log line of the device of `seen` `picked`, with why, and each device the runtime makes
@@ -797,6 +812,30 @@ pub(crate) mod tests {
         assert_eq!(said(&[]), None);
         let reims_ctl = include_str!("../../reims-ctl/src/runtime.rs");
         let read = format!("const NOT_ASKED_FOR: &str = \"{NOT_ASKED_FOR}\";");
+        assert!(reims_ctl.contains(&read), "reims-ctl reads it by this name");
+    }
+
+    /// A VM whose one candidate is a CPU implementation, by its type and whatever its name, or whose
+    /// user picked one, is warned of in the words reims-ctl looks for; one on a GPU, with a CPU
+    /// implementation beside it or not, is not
+    #[test]
+    fn a_vm_drawn_on_the_cpu_is_warned_of() {
+        let card = |name: &str, kind| seen(name, kind, GIB, 1);
+        let cpu = card("Some driver", vk::PhysicalDeviceType::CPU);
+        let gpu = card("llvmpipe", vk::PhysicalDeviceType::INTEGRATED_GPU);
+        let said = |list: &[Seen]| draws_on_cpu(list, choose(list, &[]));
+        assert_eq!(
+            said(std::slice::from_ref(&cpu)).as_deref(),
+            Some("drawing on the CPU, which is very slow: the VM runs on Some driver")
+        );
+        assert_eq!(said(std::slice::from_ref(&gpu)), None);
+        let both = [cpu, gpu];
+        assert_eq!(said(&both), None);
+        let picked = Why::UserChose("MESA_VK_DEVICE_SELECT", Named::Index);
+        assert!(draws_on_cpu(&both, Some((0, picked))).is_some());
+        assert_eq!(draws_on_cpu(&[], None), None);
+        let reims_ctl = include_str!("../../reims-ctl/src/runtime.rs");
+        let read = format!("const DRAWS_ON_CPU: &str = \"{DRAWS_ON_CPU}\";");
         assert!(reims_ctl.contains(&read), "reims-ctl reads it by this name");
     }
 

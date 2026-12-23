@@ -1129,8 +1129,13 @@ const DESKTOP_ENDED: &str = "reims-vgpu: no window: the desktop this VM's window
 const NOT_ASKED_FOR: &str = "not the GPU asked for: ";
 const RUNS_ON: &str = " was not found, so the VM runs on ";
 
+/// How the library's warning starts that the VM is drawn on the CPU, no GPU it can use being there
+/// (docs/api.md, "The GPU's line"), and what follows it, before the CPU implementation's name.
+const DRAWS_ON_CPU: &str = "drawing on the CPU, which is very slow: ";
+const CPU_RUNS_ON: &str = "the VM runs on ";
+
 /// What the library's guest drivers' lines in QEMU's log say of a run, whether a window of its
-/// stopped, and whether it runs on another GPU than it asks for ([`guest_drivers_in`]).
+/// stopped, and whether it runs on another GPU than it asks for, or on none ([`guest_drivers_in`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuestDrivers {
     /// The guest's graphics driver left the device: its kexts are of another build.
@@ -1141,6 +1146,8 @@ pub struct GuestDrivers {
     pub window_stopped: bool,
     /// The GPU asked for, by its IDs or address, that was not found, and the one the VM runs on.
     pub other_gpu: Option<(String, String)>,
+    /// The CPU implementation the VM is drawn by.
+    pub on_cpu: Option<String>,
 }
 
 impl GuestDrivers {
@@ -1155,6 +1162,8 @@ impl GuestDrivers {
         } else if let Some((_, said)) = line.split_once(NOT_ASKED_FOR) {
             let gpus = said.trim_end().split_once(RUNS_ON);
             self.other_gpu = gpus.map(|(asked, on)| (asked.into(), on.into()));
+        } else if let Some((_, said)) = line.split_once(DRAWS_ON_CPU) {
+            self.on_cpu = said.trim_end().strip_prefix(CPU_RUNS_ON).map(Into::into);
         } else if let Some(i) = line.find(BUNDLE_NOT_USED) {
             self.bundle = Some(line[i + BUNDLE_NOT_USED.len()..].trim_end().to_string());
         } else if line.contains(BUNDLE_USED) {
@@ -1240,6 +1249,22 @@ pub fn other_gpu_warning(name: &str, (asked, on): &(String, String)) -> String {
     )
 }
 
+/// The CPU implementation `vm` is drawn by, as no GPU could be used as it started: none where it
+/// runs on a GPU, where its settings pick that implementation, or where it does not run.
+pub fn on_cpu(vm: &Vm) -> Option<String> {
+    pid(vm)?;
+    let on = guest_drivers_in(&vm.qemu_log()).on_cpu?;
+    (vm.config.gpu.name.as_ref() != Some(&on)).then_some(on)
+}
+
+/// What to tell of the VM `name` that is drawn on the CPU, by `cpu` ([`on_cpu`]).
+pub fn on_cpu_warning(name: &str, cpu: &str) -> String {
+    format!(
+        "{name} is drawn on the CPU, by {cpu}, which is very slow, as it found no GPU it can use. \
+         reims-ctl doctor says why; once that is put right, stop {name} and start it again."
+    )
+}
+
 /// What to tell of a VM on reims-vgpu's own device whose QEMU log says its guest's graphics
 /// drivers are of another build, or that its window stopped ([`guest_drivers_in`]): of the run
 /// going on, or, for the drivers, of the last one.
@@ -1256,6 +1281,7 @@ pub fn guest_drivers_warning(vm: &Vm) -> Vec<String> {
         running || crate::opencore::guest_kexts_differ(vm),
     );
     w.extend(other_gpu(vm).map(|gpus| other_gpu_warning(vm.name(), &gpus)));
+    w.extend(on_cpu(vm).map(|cpu| on_cpu_warning(vm.name(), &cpu)));
     w
 }
 
@@ -5081,6 +5107,33 @@ mod tests {
         assert!(every_driver_after(log, Some(own), &users).is_none());
         let other = "qemu-system-x86_64: -device reims-graphics-pci: no memory";
         assert!(every_driver_after(other, Some(own), &limited).is_none());
+    }
+
+    /// A VM drawn on the CPU is told of, by the implementation's name, while it runs and until its
+    /// next start; one whose settings pick that implementation is not.
+    #[test]
+    fn a_vm_drawn_on_the_cpu_is_told_of() {
+        let env = crate::testenv::Env::new("drawn-on-cpu");
+        let mut vm = two_on_one_disk(&env).into_iter().next().unwrap();
+        let head = "reims-ctl 0.1.0 started a at now\nqemu-system-x86_64\n----\n";
+        let line = "2026-12-23T10:00:00.1Z reims-vgpu WARN reims_vgpu_vulkan::device_choice: \
+                    drawing on the CPU, which is very slow: the VM runs on llvmpipe (LLVM 21.1, \
+                    256 bits)\n";
+        let log = vm.qemu_log();
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, format!("{head}{line}")).unwrap();
+        assert_eq!(on_cpu(&vm), None);
+        let mut qemu = test_qemu(&vm.pidfile(), 30);
+        let cpu = "llvmpipe (LLVM 21.1, 256 bits)";
+        assert_eq!(on_cpu(&vm).as_deref(), Some(cpu));
+        let said = guest_drivers_warning(&vm);
+        assert!(said.contains(&on_cpu_warning(vm.name(), cpu)), "{said:?}");
+        vm.config.gpu.name = Some(cpu.into());
+        assert_eq!(on_cpu(&vm), None);
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+        let next = guest_drivers_said(&format!("{head}{line}{head}"));
+        assert_eq!(next, GuestDrivers::default());
     }
 
     /// A start's QEMU ended for want of memory for the VM's RAM where it takes all of it as it
