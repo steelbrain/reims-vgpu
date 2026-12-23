@@ -833,26 +833,14 @@ to mid-command-buffer, and on Gen12.0 turns preemption off during a draw. So
 one draw or one thread group that runs past the timeout is reset, where a
 command buffer of many runs on (**read from code**, Linux 7.0).
 
-**Measured** on a Raptor Lake-P's Iris Xe (96 EUs, GuC
-70.49.4, Linux 7.3.1, Mesa 26.2.6, iHD 26.3.5; KDE Plasma on the same GPU),
-2026-11-16, x86-64 macOS 26.7.2 booted cold at master 818868564 with 8 vCPUs
-and 8 GiB, through Safari's scroll, WebGL and video pages, H.264 and HEVC in
-QuickTime Player, and three idle minutes (jobs m3-max-35697, m3-max-35741):
-- with i915's defaults, nothing was reset. The longest runtime command buffer
-  took 128 ms of GPU time (a render pass of Safari's scroll), and the two of
-  452 and 794 dispatches media analysis sends at boot
-  ([video/bugs.md](video/bugs.md), B26) 102 and 98 ms;
-- with `rcs0`'s `preempt_timeout_ms` at 50 while QEMU made its contexts (set
-  before QEMU started, restored at the QuickTime step), through the boot and
-  Safari's pages, nothing was reset either;
-- a reset of the whole GT through debugfs (`i915_wedged`, `rcs0`'s mask:
-  with GuC, i915 resets the whole GT) while QuickTime played logged QEMU's
-  context reset as above. The runtime made its `VkDevice` again in 209 ms
-  (one command buffer failed as `GpuHang`), and the guest ran on with no
-  fatal: QuickTime's decode session landed all its 1171 pictures, the next one
-  1162. The desktop picture showed flat green from then to the run's end; the
-  recovery's notice counted 449 textures whose contents were lost, 421 of them
-  `Private`. KWin kept compositing.
+**Measured** on a Raptor Lake-P's Iris Xe (Linux 7.3.1, Mesa 26.2.6),
+2026-11-16, with an x86-64 macOS 26.7.2 guest through its boot, Safari's
+pages and videos in QuickTime Player: with i915's defaults nothing was reset,
+nor with a preempt timeout of 50 ms, and the longest runtime command buffer
+took 128 ms of GPU time. After a reset of the whole GT made through debugfs
+(`i915_wedged`) the runtime made its `VkDevice` again in 209 ms and the guest
+ran on with its video, but the contents of 449 textures were lost, the
+desktop picture's among them, which stayed green.
 
 ### Linux hosts: NVIDIA's pipeline import budget
 
@@ -875,27 +863,18 @@ under the cache directory of the user QEMU runs as
 keeps its lowered functions and pipeline caches. A guest's first boot on a
 host fills it; later boots load from it.
 
-**Measured** on 2026-11-20, on an RTX 2080 and x86-64 macOS 26.7.2, at
-reims-vgpu c5e66703ba with metal2vulkan 9ea53f7acd. There were two boots
-of the same guest disk on overlays, one after the other on the same host and
-card: the first with the directory empty, the second with the 31.2 MiB the
-first left there. Each ran the desktop, browser pages and a 3D benchmark's
-first five scenes.
+**Measured** on 2026-11-20 on an RTX 2080 and x86-64 macOS 26.7.2: two boots
+of the same guest disk, the first with the directory empty and the second
+with the 31.2 MiB the first left there, each through the desktop, browser
+pages and a 3D benchmark's first five scenes:
 
 | | first boot | second boot |
 |---|---|---|
 | translations | 627 | 94 |
-| translations loaded from the cache | 299 | 914 |
-| pipelines created | 497 | 599 |
 | pipeline creation, summed | 12.5 s | 3.7 s |
 | translation, summed | 2.8 s | 0.45 s |
-
-The benchmark's first scene loads in one long present gap: 7.5 s on the
-first boot and 3.9 s on the second. The runtime made 147 pipelines inside it
-in both boots, 4124 ms summed the first time and 442 ms the second. These
-makes are a first boot's cost. The scene's other load gaps, 0.8 to 6.1 s,
-hold no pipeline makes in either boot. Over the benchmark the guest presented
-22.0 frames a second on the first boot and 23.4 on the second.
+| the benchmark's first scene, loading | 7.5 s | 3.9 s |
+| the benchmark, frames a second | 22.0 | 23.4 |
 
 NVIDIA's driver keeps a disk cache of its own beside the runtime's,
 `nvidia/GLCache` in the user's cache directory (by its README,
@@ -903,19 +882,12 @@ NVIDIA's driver keeps a disk cache of its own beside the runtime's,
 instance made while that directory exists, and does not make the directory
 itself: an instance made before it exists keeps none, even once Mesa's
 drivers or the runtime make the directory later in the same process.
-**Measured** on 2026-11-20 on an RTX 2080 and an RTX 3090 (NVIDIA
-620.70.06), with a program of our own that makes an instance, a device and 64
-compute pipelines (jobs m3-max-59980, 59982, 59988 and 59989). With no
-`.cache` in `HOME` the driver wrote nothing. With an empty `.cache` it wrote
-492 KiB while the pipelines were made, and a later instance in the process,
-made once `.cache` existed, wrote them too. How the process ended (the device
-destroyed, `exit`, `_exit`, `SIGTERM` or `SIGKILL`) changed nothing. A user's
-`HOME` has `.cache`, which `scripts/install-ctl.sh` makes for
-`~/.cache/reims-ctl`. So a boot that stands for a user's first one starts QEMU
-with a `HOME` that is empty but for an empty `.cache`. The two boots in the
-table above started with a `HOME` that was wholly empty: the first left no
-NVIDIA cache (four such boots on the 2080 left none), and the second started
-without one and wrote 14 MiB.
+With no `.cache` in `HOME` the driver wrote nothing, and with an empty one it
+wrote its cache as the pipelines were made, however the process ended
+(**measured** on 2026-11-20, NVIDIA 620.70.06). A user's `HOME` has `.cache`,
+which `scripts/install-ctl.sh` makes for `~/.cache/reims-ctl`. So a boot that
+stands for a user's first one starts QEMU with a `HOME` that is empty but for
+an empty `.cache`.
 
 ### Mac hosts: Metal's cache of compiled shaders
 
@@ -930,34 +902,24 @@ log then has `list file already locked` from `libCoreFSCache.dylib`), and any
 of them may reset it (`Invalidating cache`), as this repository's x86-64 bundle
 tests did under Rosetta.
 
-QEMU had no identifier, so a guest's boot was cold not only the first time.
-Its binary now carries an Info.plist with one, `ai.aneesiqbal.reims-vgpu.qemu`
-(`vendor/qemu/pc-bios/qemu-Info.plist`), so its cache is its own, in a folder
-of that name.
+So QEMU's binary carries an Info.plist with an identifier,
+`ai.aneesiqbal.reims-vgpu.qemu` (`vendor/qemu/pc-bios/qemu-Info.plist`), and
+its cache is its own, in a folder of that name.
 
-**Measured** on 2026-12-22 on an M3 Max with other jobs running (job
-m3-max-110098), two boots of macOS 27.0.1 under HVF, one after the other, the
-first with that folder missing. Between them a Metal program ran under Rosetta,
-and through the second another held the shared cache open.
+**Measured** on 2026-12-22 on an M3 Max with other jobs running, two boots of
+macOS 27.0.1 under HVF, the first with that folder missing:
 
 | | first boot | second boot |
 |---|---|---|
 | requests to Apple's compiler service | 640 | 94 |
 | longest compile | 30.5 s | 3.5 s |
 | first IOSurface on the display, after QEMU's start | 45.8 s | 12.8 s |
-| `check-boot.sh` | all but `metal-app` (64 frames dropped) | all 18 |
-
-In the first boot four of WindowServer's command buffers waited 26 to 32 s for
-pipelines of that one shader, and the display showed its first surface 4 ms
-after the wait ended. The compile pool was not the hold: 425 other compiles ran
-meanwhile, and none waited longer than 1.7 s for a thread.
 
 A release's first boot on a Mac still compiles everything. Most of the wait is
-one WindowServer shader, 5.2 MB of Metal source from macOS 27's and 2.9 MB
-from macOS 14.6.1's, whose compile took from 7 to 32 s in the day's boots, and
-in which the display stood still (**measured** on 2026-12-22 on an M3 Max, from
-macOS's log and QEMU's). To see what a boot compiled, read the service's lines
-for QEMU's pid:
+one WindowServer shader, 5.2 MB of Metal source from macOS 27's and 2.9 MB from
+macOS 14.6.1's, whose compile took from 7 to 32 s in the day's boots, and in
+which the display stood still. To see what a boot compiled, read the service's
+lines for QEMU's pid:
 
 ```sh
 log show --last 10m --info --debug --predicate \
@@ -992,49 +954,29 @@ command while one ran, over 1,069 to 1,368
 flushes a boot. On NVMe it went on reading and writing during its flushes
 (4,870 to 17,485 commands a boot).
 
-**Measured** on two CachyOS hosts (Linux 7.3.3; `/home` on btrfs,
-`compress=zstd:1,ssd,discard=async`), each cold-booting macOS 26.7.2 on the
-Radeon 780M from a reflink clone of the same disk, through a Safari page
-load, a window resize and a scroll (2026-11-11 and 12; on the first host below jobs
-m3-max-19441, 19474, 19602, 19604 and 19714, on the second 19679 and 19697). A
-wait below is a span of 300 ms or more in which none of the guest's
-outstanding disk commands completed, given per boot as a count and the
-total time:
-- On the first host's Lexar NM620 (DRAM-less), a single read, of the
-  image's data or of btrfs's metadata, took 0.3 to 2.0 s now and then, and
-  once every request on the device took 1.66 s at the same time. A guest
-  command waits behind such a read, and a guest flush also waits behind
-  btrfs's transaction commit, which comes every 30 s and took up to 2.5 s
-  there. On QEMU's defaults six boots had 0, 0, 1 (0.44 s), 2 (0.94 s),
-  2 (2.76 s) and 6 waits (3.91 s).
-- On the second host's Samsung 970 EVO Plus, the SSD took at most 9 ms
-  over a read, and no guest write took over 69 ms nor a flush over 177 ms.
-  Six boots on AHCI, two of them on qcow2 overlays, had no wait but one
-  0.33 s read 2 s into a boot, in the firmware; two on NVMe had none.
+**Measured** on two hosts (Linux 7.3.3; `/home` on btrfs,
+`compress=zstd:1,ssd,discard=async`), cold boots of macOS 26.7.2 from a
+reflink clone through a Safari page load, a window resize and a scroll
+(2026-11-11 and 12). A wait is a span of 300 ms or more in which none of the
+guest's outstanding disk commands completed:
+- On a DRAM-less SSD (Lexar NM620), a single read took 0.3 to 2.0 s now and
+  then. A guest command waits behind such a read, and a guest flush also
+  waits behind btrfs's transaction commit, which comes every 30 s and took up
+  to 2.5 s there; a flush writing back about 1 GB the guest had just written
+  took 1.01 s. On QEMU's defaults six boots had 0 to 6 waits, 3.91 s in all
+  at most.
+- On a Samsung 970 EVO Plus eight boots, two of them on NVMe, had one wait,
+  0.33 s in the firmware.
 
-None of the other choices did better on the Lexar than the defaults in the
-same jobs:
-- `aio=io_uring`: no wait, and one of 1.01 s, within the defaults' spread;
-  that one was a flush writing back about 1 GB the guest had just written
-  into the host's page cache.
-- A nodatacow image (made in a `chattr +C` directory): 3 waits (2.66 s) and
-  6 (6.16 s). Before writing in place, btrfs checks that no other file
-  shares the extent, reading the extent tree, and the flushes' fsyncs
-  waited on those reads, up to 1.95 s.
-- `cache=none`: 6 waits (5.92 s) and 6 (3.64 s). Btrfs writes a direct
-  write to a checksummed file through the page cache, under the inode's
-  lock, which held every other read and write of the image for up to
-  729 ms; and the guest's reads
-  no longer hit the host's page cache, so more of them met the SSD's slow
-  reads: 29 and 16 of the guest's reads took over 500 ms in a boot, against
-  0 or 1 on the defaults.
-- NVMe, with `discard=unmap` on its drive as reims-ctl gave it then:
-  4 waits (2.51 s) and 7 (7.72 s). The guest's TRIMs reach btrfs as
-  punched holes, one of which waited 831 ms for the image's inode lock.
-
-What NVMe does gain is the boot: the guest answered SSH 9 to 10 s after
-QEMU started in three NVMe boots of four, on both hosts, against 17 to
-19 s in every AHCI boot; the fourth, on the Lexar, took 22 s.
+`reims-ctl` stays on the defaults, as no other choice did better on the Lexar:
+- `aio=io_uring`: 0 and 1 wait, within the defaults' spread.
+- A nodatacow image (made in a `chattr +C` directory): 3 and 6. Before
+  writing in place, btrfs checks that no other file shares the extent, and
+  the flushes' fsyncs waited on those reads, up to 1.95 s.
+- `cache=none`: 6 and 6. Btrfs writes a direct write to a checksummed file
+  through the page cache, under the inode's lock, which held every other read
+  and write of the image for up to 729 ms, and the guest's reads no longer hit
+  the host's page cache.
 
 ### Linux hosts: KVM halt polling
 
@@ -1429,32 +1371,22 @@ while a range is freed, as no macOS guest has run there with it.
 
 QEMU's anonymous RAM on Windows comes from VirtualAlloc, private to the
 process: no second mapping can share its pages, as `mach_vm_remap` shares a
-Mac's, so the library could not view a guest buffer's pages in place over
-it. Shared RAM (`memory-backend-ram,share=on`, as every RAM_SHARED block) is
-a view of a section the paging file backs (`CreateFileMapping` with
-SEC_COMMIT, then `MapViewOfFile`, `6c2cae16`), committed whole as
-VirtualAlloc's memory is. The RAMBlock keeps the section's handle
-(`qemu_ram_get_section`), which `reims-graphics-pci` hands the library with
-each range's offset in the section, and the library maps views of the
-section's pages (`MapViewOfFile3`) that share the pages WHPX maps into the
-guest. The guest's RAM is one block, so
-`-machine q35,memory-backend=ram -object memory-backend-ram,id=ram,size=4096M,share=on`
-makes one section of it.
+Mac's, so the library could not view a guest buffer's pages in place over it.
+Shared RAM (`memory-backend-ram,share=on`, as every RAM_SHARED block) is a view
+of a section the paging file backs (`CreateFileMapping` with SEC_COMMIT, then
+`MapViewOfFile`), committed whole as VirtualAlloc's memory is. The RAMBlock
+keeps the section's handle (`qemu_ram_get_section`), which `reims-graphics-pci`
+hands the library with each range's offset in the section, and the library maps
+views of the section's pages (`MapViewOfFile3`) that share the pages WHPX maps
+into the guest. The guest's RAM is one block, so this makes one section of it:
 
-**Measured** on the Windows host (2026-11-15), booting Sequoia's recovery image
-(Darwin 24.4.0) on a 15.8.2 VM's OpenCore and OVMF under WHPX, with
-vmware-svga, 6 vCPUs, 4 GiB and `-display gtk`, each run with the machine
-to itself, QMP screendumps every 15 s, then QEMU's CPU time and memory read
-60 s apart (`m3-max-32230` share=on, `m3-max-32232` share=off):
-- share=on: QEMU's trace shows one 4 GiB section (`win32_map_alloc
-  size:4294967296`), and WHPX maps its view (`WHvMapGpaRange`) as it maps
-  VirtualAlloc's memory. The Recovery window was up 2:09 to 2:24 after
-  QEMU's start, as with share=off.
-- Idle at the Recovery window, 7 minutes in: 0.45 CPUs with share=on and
-  0.48 without; working set 0.81 and 0.78 GB, peak working set 4.26 and
-  4.27 GB. Private bytes were 0.78 GB with share=on, where the section holds
-  the guest's RAM, and 5.03 GB without.
-- QEMU quit over QMP and exited 0 both ways.
+```sh
+-machine q35,memory-backend=ram -object memory-backend-ram,id=ram,size=4096M,share=on
+```
+
+It costs nothing: **measured** on the Windows host (2026-11-15), Sequoia's
+Recovery came up in the same time, 2:09 to 2:24, with `share=on` and without,
+and idled at 0.45 and 0.48 CPUs with the same working set.
 
 ### Windows hosts: first touch and the working set
 
@@ -1632,32 +1564,16 @@ RTX 5080 Laptop GPU host).
 macOS 11.7.11 takes its keyboard and tablet there too (below). The freeze was
 not looked for on guests before macOS 26.
 
-**Measured**: the controller's interrupters. A macOS 26.7.2 guest (8 vCPUs,
-KVM on a Ryzen 7 8745H host) had its keyboard and tablet on `qemu-xhci` as
-reims-ctl gives them. Each of its MMIO accesses was traced in the host's
-kernel for 120 s at the idle desktop and for 120 s while an OpenGL scene
-rendered:
-- At QEMU's 16 interrupters (m3-max-99895), the guest puts 8 MSI-X vectors
-  to use. It completes 41.5 interrupt transfers a second, nearly all of
-  them the keyboard's, and on each one it makes 26.4 MMIO exits to QEMU,
-  all under QEMU's big lock. About 23 of them read or write the IMAN and
-  ERDP registers of the 8 interrupters it set up; the rest read USBSTS and
-  read and write a doorbell. The exits take 557 µs a transfer at idle and
-  412 µs while the scene renders.
-- With `msix=off` (m3-max-99990), every event goes to interrupter 0 on the
-  pin interrupt. The guest still walks its 8 interrupters, and reads each
-  IMAN about twice as often (interrupter 0's five times a transfer): 37.4
-  exits a transfer, 753 µs at idle.
-- With QEMU changed to show 1 or 2 interrupters (HCSPARAMS1's MaxIntrs and
-  an MSI-X table of that size; this change is not in `vendor/qemu`), the
-  guest leaves `qemu-xhci` undriven (m3-max-100114 and m3-max-100143). It
-  uses no MSI-X vector, leaves BAR 0 unmapped, and has no USB input or
-  storage. The reason is not known.
-
-reims-ctl leaves every `qemu-xhci` at QEMU's 16 interrupters, on Linux and
-Windows hosts alike. Not measured: guests on a Windows host, and arm64
-guests (reims-ctl's `vmapple-arm64` profile, whose xHCI controller is the
-`vmapple` machine's own).
+**The controller's interrupters** stay at QEMU's 16, on Linux and Windows
+hosts alike. **Measured** with a macOS 26.7.2 guest (KVM, a Ryzen 7 8745H
+host): the guest uses 8 MSI-X vectors, and completes 41.5 interrupt
+transfers a second at the idle desktop, nearly all of them the keyboard's,
+each with 26.4 MMIO exits under QEMU's big lock, 557 us in all, most of them
+reads and writes of the 8 interrupters' registers. With `msix=off` it makes
+37.4 exits a transfer, 753 us. With QEMU changed to show 1 or 2 interrupters
+the guest leaves the controller undriven, with no USB input or storage; why
+is not known. Not measured: guests on a Windows host, and arm64 guests, whose
+xHCI controller is the `vmapple` machine's own.
 
 ### x86-64 macOS guests: USB passthrough
 
@@ -2785,45 +2701,25 @@ HVF's entitlement.
 
 Under KVM the VM's bundle also carries `firmware/ambrosia/kvm.plist`'s
 `Kernel` > `Patch`, after the VM's own (`crates/reims-ctl/src/prebuilt.rs`).
-macOS's kernel sets up each GIC redistributor with a pre-indexed store,
-`str w9, [x8, #128]!`, to `GICR_IGROUPR0` of its SGI frame, then a plain
-store to `GICR_ISENABLER0`. A pre-indexed store traps with no instruction
-syndrome (ISV=0), and the redistributor is KVM's in-kernel vGIC, so neither
-KVM nor QEMU's ISV=0 emulator completes it: the guest takes an external
-abort and panics early in its boot. The patch writes the same values to the
-same two registers with two plain stores; `x8` keeps its value rather than
-growing by 128, and the next instruction overwrites it.
-Those four instructions are in `com.apple.kernel`'s `__TEXT_EXEC` once in
-each VirtualMac2,1 kernelcache of macOS 13.6, 14.0, 14.6.1, 15.0, 15.6.1,
-26.0, 26.6.2, 27.0.1 and 27.2.1 (**measured**, 2026-11-23), so the patch
-sets `Expect` to 1: a kernel they are no longer in stops at Ambrosia with
-`boot failed: Kernel.Patch for com.apple.kernel replaced 0 matches, not
-the 1 it requires`, rather than at the abort.
+macOS's kernel sets up each GIC redistributor with a pre-indexed store, which
+neither KVM's in-kernel vGIC nor QEMU completes, so without the patch the
+guest panics early in its boot; the file's comment says what the patch writes
+and in which releases' kernels it was found. A kernel the patch no longer
+fits stops at Ambrosia with `boot failed: Kernel.Patch for com.apple.kernel
+replaced 0 matches, not the 1 it requires`.
 HVF and TCG take the store as it is, and their VMs' bundles have no such
 patch.
 
 **Measured** 2026-11-23 under KVM on an M1 Pro (10 cores, 32 GB) with
 Fedora Asahi Remix 45 (kernel `7.3.4-401.asahi.fc45`, 16 KiB pages; KVM's
-IPA size limit 42 bits; Mesa 26.2.7's Honeykrisp), `scripts/install-ctl.sh`
-run on this tree (`5347f649f` with the patch, `vendor/qemu` `c3e40185`,
-Ambrosia 0.1.3) in a Fedora 45 container that has the host's `/dev/kvm`,
-`/dev/udmabuf` and `/dev/dri`:
-- `reims-ctl create macos --ipsw latest --cpus 4 --memory 8G` restored macOS
-  27.2.1 (26B131). Its first boot ran the kernel and made the Data volume by
-  EACS: within 48 s of QEMU's start it wrote the iBoot system container,
-  NVRAM and 342 MiB of the main container, and reset the VM, at which
-  Ambrosia stopped ([reims-restore's design](../crates/reims-restore/docs/design.md),
-  "The Data volume, by EACS").
-- After `reims-restore finish-eacs`, the next start showed Setup Assistant's
-  first page, composited on the GPU, 75 s after QEMU started. The VM was then
-  set up and used at its desktop (Finder, the Dock, Terminal, Safari, and
-  Homebrew installing over the network), and QEMU logged no
-  `reims-vgpu: fatal` line in its first 13 minutes.
-- The bundle QEMU loaded held `kvm.plist`'s patch once. `reims-ctl` gives
-  QEMU no serial port, so Ambrosia's `patch for com.apple.kernel: 1
-  replaced` line was not read; `Expect` stops a boot whose patch replaced
-  any other number.
-- `check-boot.sh -k` has not run: its guest probes build on a Mac.
+IPA size limit 42 bits; Mesa 26.2.7's Honeykrisp), QEMU in a Fedora 45
+container that has the host's `/dev/kvm`, `/dev/udmabuf` and `/dev/dri`:
+`reims-ctl create macos --ipsw latest --cpus 4 --memory 8G` restored macOS
+27.2.1 (26B131), whose first boot made the Data volume within 48 s of QEMU's
+start and reset the VM. The next start showed Setup Assistant's first page,
+composited on the GPU, 75 s after QEMU started, and the VM was used at its
+desktop with no `reims-vgpu: fatal` line. `check-boot.sh -k` has not run: its
+guest probes build on a Mac.
 
 Under KVM on an arm64 Linux host whose VM does not answer
 `KVM_CAP_ARM_CACHEABLE_PFNMAP_SUPPORTED`, as on the M1 Pro above, KVM
