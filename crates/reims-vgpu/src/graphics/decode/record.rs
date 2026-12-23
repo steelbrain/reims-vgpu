@@ -321,8 +321,8 @@ pub(super) fn numbers<P: Platform>(entry: &Entry<P>) -> [u64; 2] {
         ObjHandle::Sampler(sampler) => [sampler.gpu_resource_id(), sampler.resource_index()],
         ObjHandle::Icb(icb) => [icb.gpu_resource_id(), 0],
         ObjHandle::FunctionTable(table) => [table.gpu_resource_id(), 0],
-        ObjHandle::RenderPipeline(pipeline) => [pipeline.guest_unique_identifier(), 0],
-        ObjHandle::ComputePipeline(pipeline) => [pipeline.guest_unique_identifier(), 0],
+        ObjHandle::RenderPipeline(pipeline) => [pipeline.unique_identifier(), 0],
+        ObjHandle::ComputePipeline(pipeline) => [pipeline.unique_identifier(), 0],
         _ => [0, 0],
     }
 }

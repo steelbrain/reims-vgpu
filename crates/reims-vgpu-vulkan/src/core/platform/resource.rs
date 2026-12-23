@@ -563,12 +563,6 @@ pub trait ComputePipeline<P: Platform>: Handle {
     fn thread_execution_width(&self) -> u64;
     /// sel: uniqueIdentifier SPI
     fn unique_identifier(&self) -> u64;
-    /// sel: uniqueIdentifier SPI, as the guest reads it (info command 460). Core registers the
-    /// state under [`unique_identifier`](Self::unique_identifier) as it is made; a platform that
-    /// cannot answer Metal's identifier of a state dies here, where the guest reads it.
-    fn guest_unique_identifier(&self) -> u64 {
-        self.unique_identifier()
-    }
     /// No Metal counterpart: whether the kernel may write the texture bound at texture slot
     /// `index` (`setTexture:atIndex:`), from the access its compiled interface states for the
     /// slot (it writes it, or reads and writes it), not the argument's `access::` qualifier:
@@ -677,12 +671,6 @@ pub trait RenderPipeline: Handle {
     fn threadgroup_size_matches_tile_size(&self) -> bool;
     /// sel: uniqueIdentifier SPI
     fn unique_identifier(&self) -> u64;
-    /// sel: uniqueIdentifier SPI, as the guest reads it (info command 460). Core registers the
-    /// state under [`unique_identifier`](Self::unique_identifier) as it is made; a platform that
-    /// cannot answer Metal's identifier of a state dies here, where the guest reads it.
-    fn guest_unique_identifier(&self) -> u64 {
-        self.unique_identifier()
-    }
     /// No Metal counterpart: whether `function`'s stage of the pipeline may write the texture
     /// bound at its texture slot `index`, as
     /// [`ComputePipeline::texture_slot_writes`] answers a kernel's: `Some(false)` where it only

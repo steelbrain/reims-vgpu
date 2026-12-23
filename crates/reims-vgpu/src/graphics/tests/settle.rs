@@ -162,7 +162,7 @@ fn a_create_s_reply_comes_before_its_store_with_the_state_s_answers() {
             state.static_threadgroup_memory_length(),
             state.thread_execution_width(),
             state.gpu_resource_id(),
-            state.guest_unique_identifier(),
+            state.unique_identifier(),
             state.resource_index(),
             state.support_indirect_command_buffers(),
         )
