@@ -376,14 +376,14 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         on: OnFault,
         pass: &RenderPassDesc<'_, FakePlatform>,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::RenderEncoder>> {
-        let model = EncoderModel::for_render_pass(self.obj().id(), pass);
+        let made_by = self.obj().id();
         let refused = recording_refused(self) || super::pass::the_platform_refuses(pass);
         let made = self.make(
             Policy::On(on),
             "renderCommandEncoderWithDescriptor:",
             vec![Arg::val(pass)],
             |w| {
-                let model = Model::RenderEncoder(model);
+                let model = Model::RenderEncoder(EncoderModel::made_by(made_by));
                 (!refused).then(|| w.new_obj::<kind::RenderEncoder>(model))
             },
         )?;
@@ -422,8 +422,7 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
             "computeCommandEncoderWithDescriptor:",
             vec![Arg::val(desc)],
             |w| {
-                let model = EncoderModel::for_pass(made_by, desc)?;
-                let model = Model::ComputeEncoder(model);
+                let model = Model::ComputeEncoder(EncoderModel::made_by(made_by));
                 (!refused).then(|| w.new_obj::<kind::ComputeEncoder>(model))
             },
         )?;

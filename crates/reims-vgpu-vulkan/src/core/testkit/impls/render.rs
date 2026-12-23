@@ -7,7 +7,7 @@
 use super::super::calllog::Arg;
 use super::super::objects::{Fk, kind};
 use super::super::platform::FakePlatform;
-use super::encoders::{Lengths, answered, render_kept, render_refusal, with_encoder};
+use super::encoders::{Sent, answered};
 use super::res_ids;
 use crate::core::platform::Encoded;
 use crate::core::platform::render::*;
@@ -73,14 +73,10 @@ fn draw_args(draw: Draw<'_, FakePlatform>) -> Vec<Arg> {
 
 impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
     /// Each command is logged, then answered as the script says ([`Self::render_act`]), and
-    /// refused where the Vulkan platform refuses it by what the encoder keeps
-    /// ([`super::encoders`]).
+    /// refused after the encoder's end or, a draw, with no pipeline state ([`super::encoders`]).
     fn encode(&self, on: OnFault, cmd: RenderCmd<'_, FakePlatform>) -> RaiseResult<Encoded> {
-        let lengths = Lengths::render(&cmd);
-        let (refusal, kept) = (
-            with_encoder(self, |m| render_refusal(m, &cmd, lengths)),
-            render_kept(&cmd),
-        );
+        let sent = Sent::render(&cmd);
+        let refused = sent.refused_by(self);
         let sel = cmd.selector();
         let encoded = match cmd {
             RenderCmd::BarrierAfterQueueStages { after_queue_stages, before_stages } => {
@@ -498,6 +494,6 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
         )
     }
         }?;
-        Ok(answered(self, refusal, kept, encoded))
+        Ok(answered(self, sent, refused, encoded))
     }
 }

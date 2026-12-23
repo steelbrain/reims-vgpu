@@ -1658,7 +1658,9 @@ mod tests {
     use crate::core::platform::resource::{
         Buffer as _, Library as _, RenderPipeline as _, Texture as _,
     };
-    use crate::core::platform::types::{ClearColor, CommandBufferStatus, MtlSize, NsRange};
+    use crate::core::platform::types::{
+        ClearColor, CommandBufferStatus, MtlSize, NsRange, VertexAmplificationViewMapping,
+    };
     use crate::core::platform::values::IcbDesc;
     use crate::core::platform::values::{
         AttachmentDesc, AttributeDesc, BufferLayoutDesc, ColorAttachmentDesc, DepthStencilDesc,
@@ -3530,6 +3532,22 @@ mod tests {
         let commands = made();
         let encoder = commands.render_encoder(on, &pass(&target, 2));
         let encoder = encoder.expect("never a raise").expect("a render encoder");
+        let indexed = |index_type, base_vertex| {
+            RenderCmd::Draw(Draw {
+                primitive_type: TRIANGLE,
+                vertices: Vertices::Indexed {
+                    count: 3,
+                    index_type,
+                    buffer: &buffer,
+                    offset: 0,
+                },
+                instances: Instances::Based {
+                    count: 1,
+                    base_vertex,
+                    base_instance: 0,
+                },
+            })
+        };
         let cmds = [
             RenderCmd::primitives(TRIANGLE, 0, 3),
             RenderCmd::SetRenderPipelineState {
@@ -3546,6 +3564,9 @@ mod tests {
                 vertices: Vertices::Run { start: 0, count: 3 },
                 instances: Instances::Count(1 << 32),
             }),
+            // An index type Metal has none of, and a base vertex past 32 bits.
+            indexed(2, 0),
+            indexed(0, 1 << 31),
             RenderCmd::SetCullMode { cull_mode: 7 },
             RenderCmd::SetBuffers {
                 stage: RenderStage::Vertex,
@@ -3590,13 +3611,13 @@ mod tests {
         let answers: Vec<Encoded> = (cmds.into_iter())
             .map(|cmd| encoder.encode(on, cmd).expect("never a raise"))
             .collect();
-        assert_eq!(counted(metal), before + 9);
+        assert_eq!(counted(metal), before + 11);
         assert_eq!(counted(unbuilt), unbuilt_before + 1);
         assert_eq!(counted(gap), gap_before);
         // Each command answers whether rt recorded it: refused where it stopped, each stop
         // counted above, recorded otherwise.
         let refused = answers.iter().filter(|a| !a.recorded()).count();
-        assert_eq!(refused, 9 + 1, "{answers:?}");
+        assert_eq!(refused, 11 + 1, "{answers:?}");
         let last = answers.len() - 1;
         assert_eq!(
             (answers[0], answers[1], answers[last - 1], answers[last]),
@@ -3612,6 +3633,171 @@ mod tests {
         assert_eq!(commands.wait_until_completed(on), Ok(()));
         assert_eq!(commands.status(), done);
         assert_eq!(texels(), every(red));
+    }
+
+    /// What an encoder takes none of is refused, each by its own rule: a value no Metal
+    /// enumeration has, a bind past the 31 buffer, 128 texture and 16 sampler slots, a buffer
+    /// offset at a slot no buffer is bound at, and a setting rt keeps none of away from Metal's
+    /// default. A list that runs past the slots binds its entries before them, and at Metal's
+    /// defaults the settings are taken.
+    #[test]
+    fn what_an_encoder_takes_none_of_is_refused_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let made = queue.command_buffer(on).expect("never a raise");
+        let made = made.expect("a command buffer");
+        let buffer = triangle(&device);
+        let sized = RenderPassDesc {
+            render_target_width: 4,
+            render_target_height: 4,
+            default_raster_sample_count: 1,
+            ..RenderPassDesc::default()
+        };
+        // Why each command stopped since the last call was stopped, in order.
+        let stopped = || {
+            let reported = REPORTED.with_borrow_mut(std::mem::take);
+            reported.into_iter().map(|(_, why)| why).collect::<Vec<_>>()
+        };
+        let encoder = made.render_encoder(on, &sized).expect("never a raise");
+        let encoder = encoder.expect("a render encoder");
+        let send = |cmd| encoder.encode(on, cmd).expect("never a raise");
+        let vertex = |index| RenderCmd::<RtPlatform>::SetVertexBuffer {
+            buffer: Some(&buffer),
+            offset: 0,
+            index,
+        };
+        let vertex_offset = |index| RenderCmd::<RtPlatform>::SetBufferOffset {
+            stage: RenderStage::Vertex,
+            offset: 0,
+            index,
+        };
+        let sampler = |location| RenderCmd::<RtPlatform>::SetSamplerStates {
+            stage: RenderStage::Fragment,
+            samplers: &[None],
+            range: NsRange::new(location, 1),
+        };
+        let texture = |index| RenderCmd::<RtPlatform>::SetFragmentTexture {
+            texture: None,
+            index,
+        };
+        let refused = [
+            (
+                RenderCmd::SetFrontFacingWinding {
+                    front_facing_winding: 99,
+                },
+                "a winding",
+            ),
+            (
+                RenderCmd::SetTriangleFillMode { fill_mode: 99 },
+                "a fill mode",
+            ),
+            (
+                RenderCmd::SetDepthClipModeSpi { mode: 99 },
+                "a depth clip mode",
+            ),
+            (
+                RenderCmd::SetDepthStoreAction { store_action: 6 },
+                "a store action Metal has none of",
+            ),
+            (
+                RenderCmd::SetVisibilityResultMode { mode: 3, offset: 0 },
+                "a visibility result mode Metal has none of",
+            ),
+            (vertex(31), "Refused(BufferIndex { index: 31 })"),
+            (vertex_offset(5), "Refused(NoBufferAtIndex { index: 5 })"),
+            (texture(128), "Refused(TextureArgumentIndex { index: 128 })"),
+            (sampler(16), "Refused(SamplerArgumentIndex { index: 16 })"),
+            (
+                RenderCmd::DispatchThreadsPerTile {
+                    threads_per_tile: MtlSize {
+                        width: 1,
+                        height: 1,
+                        depth: 1,
+                    },
+                },
+                "unbuilt",
+            ),
+            (RenderCmd::SetProvokingVertexMode { mode: 1 }, "unbuilt"),
+            (
+                RenderCmd::SetPrimitiveRestartEnabled {
+                    enabled: false,
+                    index: 0,
+                },
+                "unbuilt",
+            ),
+            (
+                RenderCmd::SetVertexAmplificationCount {
+                    view_mappings: &[VertexAmplificationViewMapping::default(); 2],
+                },
+                "unbuilt",
+            ),
+        ];
+        stopped();
+        for (cmd, why) in refused {
+            let sel = cmd.selector();
+            assert_eq!(send(cmd), Encoded::REFUSED, "{sel}");
+            assert_eq!(stopped(), [why], "{sel}");
+        }
+        let past = RenderCmd::<RtPlatform>::SetBuffers {
+            stage: RenderStage::Vertex,
+            buffers: &[Some(&buffer), Some(&buffer)],
+            offsets: &[0, 0],
+            range: NsRange::new(30, 2),
+        };
+        assert_eq!(send(past), Encoded::REFUSED, "a list past the slots");
+        let taken = [
+            vertex_offset(30),
+            texture(127),
+            sampler(15),
+            RenderCmd::SetPrimitiveRestartEnabled {
+                enabled: true,
+                index: 0,
+            },
+        ];
+        for cmd in taken {
+            let sel = cmd.selector();
+            assert_eq!(send(cmd), Encoded::RECORDED, "{sel}");
+        }
+        assert_eq!(send(RenderCmd::EndEncoding), Encoded::RECORDED);
+        stopped();
+
+        let encoder = made.compute_encoder(on).expect("never a raise");
+        let encoder = encoder.expect("a compute encoder");
+        let refused = [
+            (
+                ComputeCmd::<RtPlatform>::SetTexture {
+                    texture: None,
+                    index: 128,
+                },
+                "Refused(TextureArgumentIndex { index: 128 })",
+            ),
+            (
+                ComputeCmd::SetSamplerStates {
+                    samplers: &[None],
+                    range: NsRange::new(16, 1),
+                },
+                "Refused(SamplerArgumentIndex { index: 16 })",
+            ),
+            (
+                ComputeCmd::SetThreadgroupMemoryLength {
+                    length: 16,
+                    index: 31,
+                },
+                "Refused(BufferIndex { index: 31 })",
+            ),
+        ];
+        for (cmd, why) in refused {
+            let sel = cmd.selector();
+            assert_eq!(encoder.encode(on, cmd), Ok(Encoded::REFUSED), "{sel}");
+            assert_eq!(stopped(), [why], "{sel}");
+        }
+        let end = encoder.encode(on, ComputeCmd::EndEncoding);
+        assert_eq!(end, Ok(Encoded::RECORDED));
+        assert_eq!(made.commit(on), Ok(()));
+        assert_eq!(made.wait_until_completed(on), Ok(()));
+        assert_eq!(made.status(), CommandBufferStatus::COMPLETED);
     }
 
     /// A declaration of no usage (`useResources:` of 0, in each form) declares nothing and is no

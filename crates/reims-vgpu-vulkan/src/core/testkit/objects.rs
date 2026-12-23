@@ -507,8 +507,8 @@ pub enum Model {
     Heap(HeapModel),
     /// A command buffer.
     CommandBuffer(CommandBufferModel),
-    /// A compute encoder: the command buffer that made it, and what its commands' refusals read
-    /// (`impls::encoders`).
+    /// A compute encoder: the command buffer that made it, whether it ended or has a pipeline
+    /// state, and its stand-ins' bindings (`impls::encoders`).
     ComputeEncoder(EncoderModel),
     /// A render encoder: as a compute encoder's.
     RenderEncoder(EncoderModel),

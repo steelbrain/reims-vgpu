@@ -7,7 +7,7 @@ use super::super::calllog::Arg;
 use super::super::objects::{Fk, Model, kind};
 use super::super::platform::FakePlatform;
 use super::super::stand_in::Change;
-use super::encoders::{Lengths, answered, compute_kept, compute_refusal, with_encoder};
+use super::encoders::{Sent, answered};
 use super::res_ids;
 use crate::core::platform::compute::*;
 use crate::core::platform::stage::{FillEnd, held};
@@ -44,8 +44,8 @@ impl Fk<kind::ComputeEncoder> {
     /// refused, encoding nothing
     /// ([`FakeStages::refused`](crate::core::testkit::stages::FakeStages::refused)), and after a
     /// fill that failed or breached its command buffer fails, as the rt platform's
-    /// ([`Self::fail_its_command_buffer`]). One the platform refuses by what the encoder keeps
-    /// (`refused`, [`super::encoders`]) waits for no fill, as the rt platform's.
+    /// ([`Self::fail_its_command_buffer`]). One the encoder refuses (`refused`,
+    /// [`super::encoders`]) waits for no fill, as the rt platform's.
     fn dispatch(&self, sel: &'static str, args: Vec<Arg>, refused: bool) -> RaiseResult<Encoded> {
         let stage = match self.call(sel, args) {
             Step::Stage(stage) if !refused => stage,
@@ -130,11 +130,8 @@ impl ComputeEncoder<FakePlatform> for Fk<kind::ComputeEncoder> {
     ) -> RaiseResult<Encoded> {
         let _ = on;
         let cmd = ComputeCmd::UpdateFence { fence };
-        let lengths = Lengths::compute(&cmd);
-        let (refusal, kept) = (
-            with_encoder(self, |m| compute_refusal(m, &cmd, lengths)),
-            compute_kept(&cmd),
-        );
+        let sent = Sent::compute(&cmd);
+        let refused = sent.refused_by(self);
         let step = self.call("updateFence:", vec![Arg::obj(fence)]);
         step.throws(Policy::Caught, "updateFence:")?;
         let encoded = if step.is_nil() {
@@ -142,19 +139,16 @@ impl ComputeEncoder<FakePlatform> for Fk<kind::ComputeEncoder> {
         } else {
             Encoded::RECORDED
         };
-        Ok(answered(self, refusal, kept, encoded))
+        Ok(answered(self, sent, refused, encoded))
     }
 
     /// Each command is logged, then answered as the script says ([`Self::compute_act`]), and
-    /// refused where the Vulkan platform refuses it by what the encoder keeps
+    /// refused after the encoder's end or, a dispatch, with no pipeline state
     /// ([`super::encoders`]).
     fn encode(&self, on: OnFault, cmd: ComputeCmd<'_, FakePlatform>) -> RaiseResult<Encoded> {
         let change = Change::of(&cmd);
-        let lengths = Lengths::compute(&cmd);
-        let (refusal, kept) = (
-            with_encoder(self, |m| compute_refusal(m, &cmd, lengths)),
-            compute_kept(&cmd),
-        );
+        let sent = Sent::compute(&cmd);
+        let refused = sent.refused_by(self);
         let sel = cmd.selector();
         let encoded = match cmd {
             ComputeCmd::BarrierAfterQueueStages {
@@ -174,7 +168,7 @@ impl ComputeEncoder<FakePlatform> for Fk<kind::ComputeEncoder> {
                     Arg::val(&threadgroups_per_grid),
                     Arg::val(&threads_per_threadgroup),
                 ],
-                refusal.is_some(),
+                refused,
             ),
             ComputeCmd::DispatchThreadgroupsIndirect {
                 indirect_buffer,
@@ -187,7 +181,7 @@ impl ComputeEncoder<FakePlatform> for Fk<kind::ComputeEncoder> {
                     Arg::U64(indirect_buffer_offset),
                     Arg::val(&threads_per_threadgroup),
                 ],
-                refusal.is_some(),
+                refused,
             ),
             ComputeCmd::DispatchThreads {
                 threads_per_grid,
@@ -198,7 +192,7 @@ impl ComputeEncoder<FakePlatform> for Fk<kind::ComputeEncoder> {
                     Arg::val(&threads_per_grid),
                     Arg::val(&threads_per_threadgroup),
                 ],
-                refusal.is_some(),
+                refused,
             ),
             ComputeCmd::DispatchThreadsIndirect {
                 indirect_buffer,
@@ -397,7 +391,7 @@ impl ComputeEncoder<FakePlatform> for Fk<kind::ComputeEncoder> {
                 self.compute_act(Policy::Caught, "waitForFence:", vec![Arg::obj(fence)])
             }
         }?;
-        let encoded = answered(self, refusal, kept, encoded);
+        let encoded = answered(self, sent, refused, encoded);
         if encoded.recorded()
             && let Some(change) = change
         {
