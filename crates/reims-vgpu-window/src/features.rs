@@ -1,7 +1,8 @@
 //! `features.md`'s guards: every `test: <module>::<name>` it names is a test function in
 //! `src/<module>.rs` or under `src/<module>/`, and every `test: <crate>::<module>::<name>` one in
 //! that module of the workspace's crate in `crates/<crate>`, so deleting a feature's test fails
-//! here.
+//! here. So are the tests named by the steps of the macOS window's walk,
+//! `scripts/internal/walk_window_macos.sh`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -81,15 +82,35 @@ fn sources(src: &Path, module: &str) -> Vec<PathBuf> {
     files
 }
 
-/// Every `test: <module>::<name>` guard of `features.md` names a function of that module
-#[test]
-fn features_md_guards_exist() {
-    let dir = crate_dir();
-    let text = std::fs::read_to_string(dir.join("features.md")).unwrap();
+/// The tests the walk's steps name, `(module, test)`: each `<module>::<name>` of a step's
+/// `(test: ..)` or `(tests: .., ..)`, where a name can end in `*`.
+fn walked(text: &str) -> Vec<(String, String)> {
+    (text.lines().filter(|l| l.starts_with("step ")))
+        .flat_map(|l| l.split("(test").skip(1))
+        .filter_map(|rest| {
+            let rest = rest.strip_prefix('s').unwrap_or(rest);
+            Some(rest.strip_prefix(": ")?.split_once(')')?.0)
+        })
+        .flat_map(|named| named.split(", "))
+        .map(|s| {
+            let (module, name) = s
+                .rsplit_once("::")
+                .unwrap_or_else(|| panic!("the walk's test {s} names no module"));
+            (module.to_owned(), name.to_owned())
+        })
+        .collect()
+}
+
+/// Those of `named` whose module, from the crate's directory `dir`, has no such function; a name
+/// that ends in `*` is any that begins so.
+fn missing(dir: &Path, named: Vec<(String, String)>) -> Vec<String> {
     let mut missing = Vec::new();
-    for (module, name) in guards(&text) {
-        let wanted = format!("fn {name}(");
-        let (src, local) = module_root(&dir, &module);
+    for (module, name) in named {
+        let wanted = match name.strip_suffix('*') {
+            Some(start) => format!("fn {start}"),
+            None => format!("fn {name}("),
+        };
+        let (src, local) = module_root(dir, &module);
         let found = sources(&src, &local).iter().any(|file| {
             std::fs::read_to_string(file)
                 .unwrap()
@@ -100,9 +121,45 @@ fn features_md_guards_exist() {
             missing.push(format!("{module}::{name}"));
         }
     }
+    missing
+}
+
+/// Every `test: <module>::<name>` guard of `features.md` names a function of that module
+#[test]
+fn features_md_guards_exist() {
+    let dir = crate_dir();
+    let text = std::fs::read_to_string(dir.join("features.md")).unwrap();
+    let missing = missing(&dir, guards(&text));
     assert!(
         missing.is_empty(),
         "features.md names tests that do not exist: {missing:?}"
+    );
+}
+
+/// Every test a step of the macOS window's walk names is a function of its module, so a feature
+/// that goes takes its step with it
+#[test]
+fn the_macos_walk_s_tests_exist() {
+    let dir = crate_dir();
+    let walk = dir.join("../../scripts/internal/walk_window_macos.sh");
+    let named = walked(&std::fs::read_to_string(walk).unwrap());
+    assert!(named.len() > 20, "the steps name their tests: {named:?}");
+    let missing = missing(&dir, named);
+    assert!(
+        missing.is_empty(),
+        "the walk names tests that do not exist: {missing:?}"
+    );
+}
+
+/// The walk's steps: one test, several, a name's start, and none
+#[test]
+fn walked_parses() {
+    let text = "step A \"One (its rate) (test: a::b::c).\"\n\
+                step B \"Two (tests: d::e_*, f::g).\"\nstep C \"None.\"\n# (test: h::i)";
+    let named = |m: &str, n: &str| (m.to_owned(), n.to_owned());
+    assert_eq!(
+        walked(text),
+        vec![named("a::b", "c"), named("d", "e_*"), named("f", "g")]
     );
 }
 
