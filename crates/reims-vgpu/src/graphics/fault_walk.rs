@@ -61,33 +61,23 @@ impl LiveObjects for Tables {
     }
 }
 
+/// Calls `tell` with `object` as the rt platform's object of type `T`, where it is one: a
+/// downcast, which each platform's build settles.
+fn on_rt<T: 'static>(object: &dyn Any, tell: impl FnOnce(&T)) {
+    if let Some(object) = object.downcast_ref::<T>() {
+        tell(object);
+    }
+}
+
 /// Tells `object`, which a decoder's table stores under `id`, that id (`fault::Named`), where the
 /// platform is the rt platform: a downcast, which each platform's build settles, and an atomic
 /// store, two for a `Managed` texture's CPU-copy buffer; nothing for any other platform.
 pub(super) fn name<P: Platform>(id: u64, object: TableObject<'_, P>) {
-    type Rt = RtPlatform;
     match object {
-        TableObject::Buffer(buffer) => {
-            if let Some(buffer) = (buffer as &dyn Any).downcast_ref::<<Rt as Platform>::Buffer>() {
-                fault::name_buffer(buffer, id);
-            }
-        }
-        TableObject::Texture(texture) => {
-            let texture = (texture as &dyn Any).downcast_ref::<<Rt as Platform>::Texture>();
-            if let Some(texture) = texture {
-                fault::name_texture(texture, id);
-            }
-        }
-        TableObject::Heap(heap) => {
-            if let Some(heap) = (heap as &dyn Any).downcast_ref::<<Rt as Platform>::Heap>() {
-                fault::name_heap(heap, id);
-            }
-        }
-        TableObject::ManagedCopy(buffer) => {
-            if let Some(buffer) = (buffer as &dyn Any).downcast_ref::<<Rt as Platform>::Buffer>() {
-                fault::name_managed_copy(buffer, id);
-            }
-        }
+        TableObject::Buffer(buffer) => on_rt(buffer, |b| fault::name_buffer(b, id)),
+        TableObject::Texture(texture) => on_rt(texture, |t| fault::name_texture(t, id)),
+        TableObject::Heap(heap) => on_rt(heap, |h| fault::name_heap(h, id)),
+        TableObject::ManagedCopy(buffer) => on_rt(buffer, |b| fault::name_managed_copy(b, id)),
     }
 }
 
@@ -104,20 +94,9 @@ pub(super) enum PipelineObject<'a, P: Platform> {
 /// (`fault::name_compute_pipeline`), where the platform is the rt platform: a downcast, which each
 /// platform's build settles, and an atomic store; nothing for any other platform.
 pub(super) fn name_pipeline<P: Platform>(id: u64, state: PipelineObject<'_, P>) {
-    type Rt = RtPlatform;
     match state {
-        PipelineObject::Compute(state) => {
-            let state = (state as &dyn Any).downcast_ref::<<Rt as Platform>::ComputePipeline>();
-            if let Some(state) = state {
-                fault::name_compute_pipeline(state, id);
-            }
-        }
-        PipelineObject::Render(state) => {
-            let state = (state as &dyn Any).downcast_ref::<<Rt as Platform>::RenderPipeline>();
-            if let Some(state) = state {
-                fault::name_render_pipeline(state, id);
-            }
-        }
+        PipelineObject::Compute(state) => on_rt(state, |s| fault::name_compute_pipeline(s, id)),
+        PipelineObject::Render(state) => on_rt(state, |s| fault::name_render_pipeline(s, id)),
     }
 }
 
@@ -134,19 +113,9 @@ pub(crate) enum HostObject<'a, P: Platform> {
 /// the platform is the rt platform: a downcast, which each platform's build settles, and an atomic
 /// store; nothing for any other platform.
 pub(crate) fn name_role<P: Platform>(role: fault::Role, object: HostObject<'_, P>) {
-    type Rt = RtPlatform;
     match object {
-        HostObject::Buffer(buffer) => {
-            if let Some(buffer) = (buffer as &dyn Any).downcast_ref::<<Rt as Platform>::Buffer>() {
-                fault::name_role_buffer(buffer, role);
-            }
-        }
-        HostObject::Texture(texture) => {
-            let texture = (texture as &dyn Any).downcast_ref::<<Rt as Platform>::Texture>();
-            if let Some(texture) = texture {
-                fault::name_role_texture(texture, role);
-            }
-        }
+        HostObject::Buffer(buffer) => on_rt(buffer, |b| fault::name_role_buffer(b, role)),
+        HostObject::Texture(texture) => on_rt(texture, |t| fault::name_role_texture(t, role)),
     }
 }
 
