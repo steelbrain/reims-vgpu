@@ -7614,16 +7614,21 @@ impl<P: Platform> SurfaceCaches<P> {
     }
 
     /// Has `cb` wait on the GPU for the block at `block`'s last fill made, where it is not yet
-    /// done, and fail with it where it ends in error; whether it waits.
+    /// done, and fail with it where it ends in error; whether it waits. A fill that ended in
+    /// error after the caches last looked ([`Self::take_lost_fills`]) left the cache as it was,
+    /// and is made again at its next use: `cb`, which would read it now, fails with it too.
     fn wait_last_fill(&self, cb: &P::CommandBuffer, block: u64) -> RaiseResult<bool> {
-        if let (Some(t), Some(cache)) = (&self.transfer, self.by_block.get(&block))
-            && !t.fills.reached(cache.filled_at)
-        {
+        let (Some(t), Some(cache)) = (&self.transfer, self.by_block.get(&block)) else {
+            return Ok(false);
+        };
+        let waits = !t.fills.reached(cache.filled_at);
+        if waits {
             cb.encode_wait(Some(EventRef::Event(&t.event)), cache.filled_at)?;
-            t.fills.fail_with::<P>(cache.filled_at, cb);
-            return Ok(true);
         }
-        Ok(false)
+        if waits || t.fills.any_lost.load(Ordering::Acquire) {
+            t.fills.fail_with::<P>(cache.filled_at, cb);
+        }
+        Ok(waits)
     }
 
     /// Whether the use `u` follows a copy of its block's cache that waits for command buffers
@@ -17524,6 +17529,29 @@ pub(super) mod tests {
             assert_eq!(copies(&calls).len(), 1, "and once");
             assert_eq!(failed(&calls), (0, 0));
         }
+    }
+
+    /// A fill that ends in error once a command buffer's begin has looked for such fills, and
+    /// before the begin looks at what the fill's block waits for, fails that command buffer too,
+    /// which waits for nothing: it would read the cache as the fill left it
+    #[test]
+    fn a_fill_that_ends_in_error_during_a_begin_fails_its_buffer() {
+        let mut r = cached();
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
+        fail_staged(&r);
+        let queue = r.device.new_command_queue().unwrap();
+        let reader = queue.command_buffer(ON).unwrap().unwrap();
+        let mark = r.p.call_log().mark();
+        let waits = r.dec.surface_caches.lock().wait_last_fill(&reader, BLOCK);
+        assert!(!waits.unwrap(), "the fill has ended");
+        assert_eq!(failed(&r.p.call_log().since(mark)), (1, 0));
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 1, false)]);
+        let mark = r.p.call_log().mark();
+        let reader = queue.command_buffer(ON).unwrap().unwrap();
+        r.p.world().complete_all(CompleteOn::Caller);
+        let waits = r.dec.surface_caches.lock().wait_last_fill(&reader, BLOCK);
+        assert!(!waits.unwrap(), "filled again");
+        assert_eq!(failed(&r.p.call_log().since(mark)), (0, 0));
     }
 
     /// A command buffer that writes a cache whose fill ends in error fails with it, and the cache
