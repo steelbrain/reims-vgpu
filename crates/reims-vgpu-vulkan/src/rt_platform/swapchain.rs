@@ -131,9 +131,9 @@ use ash::{khr, vk};
 use metal2vulkan_runtime as rt;
 
 use crate::core::long_waits;
-use crate::core::present_call;
 use crate::core::platform::Handle as _;
 use crate::core::platform::os::Clock as _;
+use crate::core::present_call;
 use crate::core::sync::MutexGuard;
 use crate::core::trace;
 use crate::swapchain::{
