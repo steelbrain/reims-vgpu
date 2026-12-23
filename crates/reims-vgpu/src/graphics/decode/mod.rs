@@ -2567,6 +2567,13 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.surface_caches.set_staged(now);
     }
 
+    /// Has the pieces those staged copies keep made ahead of the copies, on a thread of their own
+    /// (`surface_cache`, "Staged copies"): set once, at the device's make, after
+    /// [`Self::set_staged_surface_copies`] and before any surface is named.
+    pub(crate) fn make_staging_pieces_ahead(&self) {
+        self.surface_caches.make_pieces_ahead();
+    }
+
     /// Where the caches' copies are staged, the platform's clock as a `SURFACE_PAGES` begins on
     /// ring 0, which the time to its answer is counted from ([`Self::surface_pages_answered`]);
     /// `None` elsewhere.

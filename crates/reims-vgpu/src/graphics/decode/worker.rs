@@ -70,6 +70,9 @@
 //!   staged copy out of its cache, its command buffer completed, moves into its pages there and
 //!   lands, answering what waited for it (`surface_cache`, "Staged copies"), in the order its
 //!   block's copies completed, other blocks' beside it. It waits for nothing.
+//! - The staged copies' kept pieces' worker's (`reims-vgpu.graphics-staging-pieces-<i>`) jobs share
+//!   one key: the pieces made ahead of the copies, one at a time (`surface_cache`, "Staged
+//!   copies"), waiting for nothing and answering nothing.
 //! - The video caches' spare surfaces' worker's (`reims-vgpu.graphics-drawn-spares-<i>`, on
 //!   Windows) jobs share one key: the spare surfaces over Direct3D 11 textures an ask hands over,
 //!   made ahead one at a time (`surface_cache`'s `exported` and `spares`), each under the reset

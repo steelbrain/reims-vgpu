@@ -1398,6 +1398,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // caches' copies through the host's CPU (`ApiPlatform::STAGED_SURFACE_COPIES`).
             if P::STAGED_SURFACE_COPIES {
                 decoder.set_staged_surface_copies();
+                decoder.make_staging_pieces_ahead();
             }
             // Every device cache fits one budget together, on any GPU (`decode::surface_cache`,
             // "Within a budget"): where the GPU shares the CPU's memory they are host RAM beside
