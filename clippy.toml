@@ -3,7 +3,7 @@
 
 disallowed-types = [
     { path = "std::sync::Mutex", reason = "use sync::Mutex (parking_lot) (7.1)" },
-    { path = "std::sync::RwLock", reason = "use parking_lot or sync::WriterPrefRwLock (7.1)" },
+    { path = "std::sync::RwLock", reason = "use parking_lot (7.1)" },
     # A type, not `Builder::new` beside the methods: the crates' tests, which start threads of their
     # own, are let off this list alone, and keep the clock's.
     { path = "std::thread::Builder", reason = "a thread that may call a driver starts at rt::spawn_driver; any other says at its start why none runs on it" },

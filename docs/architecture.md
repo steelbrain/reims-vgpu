@@ -220,7 +220,7 @@ keeps, each naming its test.
 | `num` | integer operations std has no single spelling for (17.4) |
 | `collections` | the fixed hasher of the maps keyed by the guest's IDs (8) |
 | `rt` | `SerialQueue`, `Pool`, named threads (7) |
-| `sync` | `parking_lot` re-exports, `WriterPrefRwLock` (7) |
+| `sync` | `parking_lot` re-exports (7) |
 | `platform`, `platform/*` | the `Platform` trait, handle traits, the command enums, descriptor values, device caps, `HostRange`, the OS services (4) |
 | `host` | the host's opaque values |
 | `memory` | the guest's RAM as the host maps it (`MemoryMap`), mappings of it, and its descriptor reads |
@@ -447,7 +447,6 @@ std ends the process where it reaches the catch's frame. The callback types stay
 |---|---|---|
 | serial queues (`reims-vgpu.display`, the display thread, among them) | `rt::SerialQueue`: a `VecDeque` of blocks under a `Mutex`, run by a worker thread of the queue's own (`Threads::spawn_worker`), which ends after 5 s idle or once the last handle is gone | blocks run one at a time in submission order. The worker is woken only when it has work, and after the lock is released |
 | mutexes and condition variables | `parking_lot::{Mutex, Condvar, ReentrantMutex}` | each mutex guards its own fields and nothing more; every timed wait goes through `Clock::wait_until` |
-| reader-writer locks | `sync::WriterPrefRwLock` (`parking_lot::RwLock`) | writer preference: a thread's first read waits behind a queued writer; a nested read on a thread that already holds one goes through at once |
 | weak references | `std::sync::Weak` | fails to upgrade once teardown starts |
 | Metal completion handlers | `Box<dyn FnOnce + Send>` run on Metal's thread | a foreign thread: with no handler, holding none of the committer's locks |
 | the display thread | `reims_vgpu::platform`'s one `SerialQueue` per process (D49) | the device's cursor jobs run on it one at a time, in the order the device queued them; the library never waits for it (api.md section 5) |

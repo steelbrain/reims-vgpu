@@ -128,7 +128,7 @@ use std::sync::Arc;
 
 use crate::core::num::{ToU64, ToUsize};
 use crate::core::platform::os::vm::{HostAddr, HostVm, KernReturn, VmProt};
-use crate::core::sync::{ReadGuard, WriterPrefRwLock};
+use crate::core::sync::{RwLock, RwLockReadGuard};
 
 use super::budget;
 use crate::os::files::{self, Backing, Through};
@@ -156,7 +156,7 @@ const DEALLOCATE_PIECE: u64 = 1 << 20;
 
 /// The views' lock (module docs, "Folding back"): read by every change to the views' mappings,
 /// written by a fold ([`fold_idle`]).
-static VIEWS: WriterPrefRwLock = WriterPrefRwLock::new(());
+static VIEWS: RwLock<()> = RwLock::new(());
 
 thread_local! {
     /// How many reads of [`VIEWS`] the thread holds: a fold is never made while it holds one,
@@ -166,7 +166,7 @@ thread_local! {
 
 /// A read of the views' lock ([`views`]).
 struct Views {
-    _read: ReadGuard<'static>,
+    _read: RwLockReadGuard<'static, ()>,
 }
 
 impl Drop for Views {
@@ -175,11 +175,17 @@ impl Drop for Views {
     }
 }
 
-/// The views' lock read, for a change to the views' mappings, until the answer drops.
+/// The views' lock read, for a change to the views' mappings, until the answer drops. The
+/// thread's first read waits behind a queued fold, so changes that follow one another cannot
+/// starve it; a nested one does not, as the fold waits for the first to end.
 fn views() -> Views {
-    IN_VIEWS.with(|n| n.set(n.get() + 1));
+    let nested = IN_VIEWS.with(|n| n.replace(n.get() + 1)) > 0;
     Views {
-        _read: VIEWS.read(),
+        _read: if nested {
+            VIEWS.read_recursive()
+        } else {
+            VIEWS.read()
+        },
     }
 }
 
@@ -1297,6 +1303,25 @@ pub(crate) mod tests {
     fn write(a: HostAddr, off: u64, v: u8) {
         // SAFETY: test memory this test mapped writable.
         unsafe { a.wrapping_add(off).as_ptr::<u8>().write_volatile(v) }
+    }
+
+    /// A thread's nested read of the views' lock passes a queued fold, which its first read holds
+    /// up, and which another thread's first read waits behind
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test threads: no Objective-C runs here (4.5)
+    fn a_nested_read_passes_a_queued_fold() {
+        let first = views();
+        let fold = std::thread::spawn(|| drop(VIEWS.write()));
+        // The fold is queued once a first read no longer gets in.
+        while VIEWS.try_read().is_some() {
+            std::thread::yield_now();
+        }
+        drop((views(), views()));
+        assert!(!fold.is_finished());
+        drop(first);
+        fold.join().unwrap();
+        assert_eq!(IN_VIEWS.with(std::cell::Cell::get), 0);
+        drop(views());
     }
 
     /// The host's page, which the tests lay their pages out by: x86-64's 4 KiB.
