@@ -3083,7 +3083,7 @@ fn over_cause_why(cause: rt::OverCause) -> &'static str {
         rt::OverCause::Spilled => "spilled",
         rt::OverCause::Linear => "linear",
         rt::OverCause::LinearFeatures => "linear-features",
-        rt::OverCause::Pitch => "pitch",
+        rt::OverCause::Pitch => PITCH_WHY,
         rt::OverCause::RenderReach => "render-reach",
         rt::OverCause::Alignment => "alignment",
         rt::OverCause::ImageMemory => "image-memory",
@@ -3105,10 +3105,11 @@ pub use rt::RestoreFence;
 /// which come from the device's queries of the descriptor alone (pixel format, usage and size) and
 /// the kind of memory the buffer's bytes lie in: each holds for every buffer of that kind at every
 /// place, so a caller may keep it per descriptor and kind of memory and import no further buffer
-/// to ask (rt's `Buffer::texture_copy_cause`). Its other causes (spilled, pitch, alignment,
-/// render-reach, image-memory, plane-layout) depend on the buffer and its place, and allocations
-/// on the device's allocations and textures' own imports of dma-bufs live when it is asked, and on
-/// the process's spare fds.
+/// to ask (rt's `Buffer::texture_copy_cause`). Its pitch cause holds for every buffer of the kind
+/// at every place too, at the pitch it was asked of ([`holds_at_its_pitch`]). Its other causes
+/// (spilled, alignment, render-reach, image-memory, plane-layout) depend on the buffer and its
+/// place, and allocations on the device's allocations and textures' own imports of dma-bufs live
+/// when it is asked, and on the process's spare fds.
 const KIND_ONLY_WHYS: [&str; 8] = [
     "host-memory",
     "dma-buf",
@@ -3120,9 +3121,22 @@ const KIND_ONLY_WHYS: [&str; 8] = [
     "view-storage",
 ];
 
+/// The why ([`over_cause_why`]) of rt's cause of a texture whose rows lie at another pitch than
+/// those of the device's linear image of its descriptor (rt's `OverCause::Pitch`).
+const PITCH_WHY: &str = "pitch";
+
+/// Whether `why`, a refusal of a texture in place over a buffer
+/// ([`RtObj::<RtBuffer>::new_texture_in_place_for_views`]), holds for every texture of the same
+/// descriptor and pitch over any buffer of the same kind of memory, at any place, and tells
+/// nothing of another pitch: rt compares the pitch asked with the row pitch the device gives its
+/// linear image of the descriptor, before it reads the buffer's place or length.
+pub fn holds_at_its_pitch(why: &str) -> bool {
+    why == PITCH_WHY
+}
+
 /// The kind of memory every import of the host's pages lies in where rt takes it, known before
 /// the import ([`import_pages`]): off Linux, the pages' pointer (rt's `import_host_memory`), named
-/// `host-memory`, as an in-place refusal's kind is ([`RtObj::<RtBuffer>::kind_only_memory`]).
+/// `host-memory`, as an in-place refusal's kind is ([`RtObj::<RtBuffer>::kept_memory`]).
 /// `None` on Linux, where each import's way is chosen at it: a dma-buf, several, or the pointer
 /// ("Dma-bufs of the pages"). A pointer rt refuses is imported as a copy, a block of rt's own,
 /// whose kind is `own`.
@@ -3180,12 +3194,13 @@ impl RtObj<RtBuffer> {
 impl RtObj<RtBuffer> {
     /// The kind of memory this buffer's bytes lie in, as [`pages_memory_kind`] names it, where
     /// `why`, its refusal of a texture in place ([`Self::new_texture_in_place_for_views`]), is one
-    /// of rt's causes that hold for every buffer of that kind ([`KIND_ONLY_WHYS`]): `own` in a
+    /// of rt's causes that hold for every buffer of that kind ([`KIND_ONLY_WHYS`]), or for every
+    /// one at the texture's pitch ([`holds_at_its_pitch`]), so that it may be kept: `own` in a
     /// copy of the host's pages, a block of rt's own (`super::copied`), else the pages' pointer's
     /// kind where the platform imports every one so. `None` for any other why, where the kind is
     /// chosen at each import (Linux), or where rt holds no buffer yet.
-    pub fn kind_only_memory(&self, why: &'static str) -> Option<&'static str> {
-        if !KIND_ONLY_WHYS.contains(&why) {
+    pub fn kept_memory(&self, why: &'static str) -> Option<&'static str> {
+        if !KIND_ONLY_WHYS.contains(&why) && !holds_at_its_pitch(why) {
             return None;
         }
         let pointer = pages_memory_kind()?;

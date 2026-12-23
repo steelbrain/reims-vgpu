@@ -6897,8 +6897,8 @@ mod tests {
     fn a_descriptor_refused_for_its_kind_of_memory_imports_no_pages_again() {
         let mut r = shaped_staged();
         let host = InPlaceRefused {
-            why: "host-memory",
             memory: Some("host-memory"),
+            ..InPlaceRefused::of("host-memory")
         };
         let made = in_place_of(&r, Some("host-memory"), move |_, desc| {
             (desc.height == 8).then_some(host)
@@ -6942,18 +6942,52 @@ mod tests {
         assert_eq!(r.dec.caches().counts().shapes.in_place, 1);
     }
 
-    /// A refusal in place that depends on the buffer or its place (here `pitch`), and one over a
+    /// A refusal in place for the pitch, which holds for every buffer of the kind of memory every
+    /// import of the pages lies in, is kept by the image's descriptor and its pitch: a later
+    /// make of the same descriptor at that pitch, at another place, is refused for it with no
+    /// import of the pages, and one at another pitch imports them and is made in place
+    /// (`shapes`, "In place")
+    #[test]
+    fn a_descriptor_refused_for_its_pitch_imports_no_pages_again_at_that_pitch() {
+        let mut r = shaped_staged();
+        let made = in_place_of(&r, Some("host-memory"), |offset, _| {
+            (offset < 4096).then_some(InPlaceRefused {
+                memory: Some("host-memory"),
+                bytes_per_row: Some(128),
+                ..InPlaceRefused::of("pitch")
+            })
+        });
+        let mark = r.p.call_log().mark();
+        writable_pitched(&mut r, 25, 0, 128);
+        assert_eq!(imports(&r.p.call_log().since(mark)), 1, "the first imports");
+        complete_staged(&r);
+        let mark = r.p.call_log().mark();
+        writable_pitched(&mut r, 26, 2048, 128);
+        assert_eq!(imports(&r.p.call_log().since(mark)), 0, "the pitch's again");
+        assert_eq!(made.lock().len(), 1, "the platform asked once");
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.in_place_refused, shapes.in_place_known), (2, 1));
+
+        complete_staged(&r);
+        let mark = r.p.call_log().mark();
+        writable_pitched(&mut r, 27, 4096, 256);
+        assert_eq!(imports(&r.p.call_log().since(mark)), 1, "another pitch");
+        assert_eq!(made.lock().len(), 2);
+        assert_eq!(r.dec.caches().counts().shapes.in_place, 1);
+    }
+
+    /// A refusal in place that depends on the buffer or its place (here `alignment`), and one over a
     /// buffer of another kind of memory than every import of the pages lies in (here `own`, as on
     /// rt a copy of pages whose pointer it refused), is not kept: a later make of the same
     /// descriptor imports the pages and asks the platform again (`shapes`, "In place")
     #[test]
     fn a_refusal_of_a_place_or_of_another_memory_is_asked_again() {
-        let pitch = InPlaceRefused::of("pitch");
+        let place = InPlaceRefused::of("alignment");
         let copy = InPlaceRefused {
-            why: "linear",
             memory: Some("own"),
+            ..InPlaceRefused::of("linear")
         };
-        for refused in [pitch, copy] {
+        for refused in [place, copy] {
             let mut r = shaped_staged();
             let made = in_place_of(&r, Some("host-memory"), move |_, _| Some(refused));
             writable_at(&mut r, 25, 0);

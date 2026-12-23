@@ -3905,8 +3905,8 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     /// [`Caches::set_in_place`]): what the refusals in place are kept by.
     pages_memory: Option<&'static str>,
     /// The refusals in place that hold for every buffer of [`Self::pages_memory`]'s kind, by the
-    /// image's descriptor, the oldest first, at most [`shapes::KNOWN_REFUSALS`]
-    /// ([`Self::keep_refusal`]).
+    /// image's descriptor, and its pitch where they hold at that alone, the oldest first, at most
+    /// [`shapes::KNOWN_REFUSALS`] ([`Self::keep_refusal`]).
     known_refusals: VecDeque<(KnownKind, &'static str)>,
     /// What each new cache's shapes tell as one comes to wait for the age rule: its timer's nudge
     /// ([`Caches::start_age_timer`]), where it runs.
@@ -6713,14 +6713,16 @@ impl<P: Platform> SurfaceCaches<P> {
         note_refused_in_place(block, code, why, kind);
     }
 
-    /// The why the platform refused an image of `desc` in place for over a buffer of the kind of
-    /// memory every import of the pages lies in, where that refusal holds for every such buffer
-    /// and is kept ([`Self::keep_refusal`]): a make or move of `desc` is then refused before any
-    /// import, counted ([`shapes::IN_PLACE_KNOWN_REFUSALS`]). `None` where none is kept, or the
-    /// platform names no kind before the import.
-    fn known_refusal(&mut self, desc: &TextureDesc) -> Option<&'static str> {
-        let kind = known_kind(desc, self.pages_memory?);
-        let (_, why) = (self.known_refusals.iter()).find(|(k, _)| *k == kind)?;
+    /// The why the platform refused an image of `desc` in place, its rows `bytes_per_row` apart,
+    /// for over a buffer of the kind of memory every import of the pages lies in, where that
+    /// refusal holds for every such buffer, at every pitch or at this one, and is kept
+    /// ([`Self::keep_refusal`]): a make or move of `desc` is then refused before any import,
+    /// counted ([`shapes::IN_PLACE_KNOWN_REFUSALS`]). `None` where none is kept, or the platform
+    /// names no kind before the import.
+    fn known_refusal(&mut self, desc: &TextureDesc, bytes_per_row: u64) -> Option<&'static str> {
+        let memory = self.pages_memory?;
+        let kinds = [None, Some(bytes_per_row)].map(|pitch| known_kind(desc, memory, pitch));
+        let (_, why) = (self.known_refusals.iter()).find(|(k, _)| kinds.contains(k))?;
         let why = *why;
         self.counts.shapes.in_place_known += 1;
         reims_vgpu_vulkan::answer::count_kind(shapes::IN_PLACE_KNOWN_REFUSALS);
@@ -6730,14 +6732,16 @@ impl<P: Platform> SurfaceCaches<P> {
     /// Keeps `refused`, the platform's refusal of an image of `desc` in place (the module doc of
     /// [`shapes`], "In place"), where it holds for every buffer of the kind of memory every import
     /// of the pages lies in (`InPlaceRefused::memory`, rt's `Buffer::texture_copy_cause`): no
-    /// later make or move of `desc` imports the pages to be refused so again. The oldest goes past
-    /// [`shapes::KNOWN_REFUSALS`]. Nothing for a refusal that depends on the buffer or its place,
-    /// or over a buffer of another kind (on rt, a copy of the pages rt refused the pointer of).
+    /// later make or move of `desc`, at the refusal's pitch where it holds at that alone
+    /// (`InPlaceRefused::bytes_per_row`), imports the pages to be refused so again. The oldest
+    /// goes past [`shapes::KNOWN_REFUSALS`]. Nothing for a refusal that depends on the buffer or
+    /// its place, or over a buffer of another kind (on rt, a copy of the pages rt refused the
+    /// pointer of).
     fn keep_refusal(&mut self, desc: &TextureDesc, refused: InPlaceRefused) {
         let Some(memory) = self.pages_memory.filter(|&m| refused.memory == Some(m)) else {
             return;
         };
-        let kind = known_kind(desc, memory);
+        let kind = known_kind(desc, memory, refused.bytes_per_row);
         if (self.known_refusals.iter()).any(|(k, _)| *k == kind) {
             return;
         }
@@ -9750,21 +9754,34 @@ fn in_place_refused_code(why: &str) -> &'static str {
     why_code(shapes::IN_PLACE_REFUSED, why).0
 }
 
-/// A descriptor whose refusal in place is kept ([`SurfaceCaches::keep_refusal`]): the image's
-/// pixel format, usage, width and height, and the kind of memory of the buffer it was refused
-/// over, by which rt's causes that hold for every buffer of a kind come (its
-/// `Buffer::texture_copy_cause`).
-type KnownKind = (u64, u64, u64, u64, &'static str);
+/// A descriptor whose refusal in place is kept ([`SurfaceCaches::keep_refusal`]): what tells one
+/// shape's image from another's (`super::surface_shapes`'s `shape_image_desc`, which reads
+/// through no swizzle), the kind of memory of the buffer it was refused over, by which rt's
+/// causes that hold for every buffer of a kind come (its `Buffer::texture_copy_cause`), and the
+/// pitch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KnownKind {
+    pixel_format: u64,
+    usage: u64,
+    width: u64,
+    height: u64,
+    memory: &'static str,
+    /// The pitch the refusal holds at, where it holds at that alone; `None` where at every one.
+    bytes_per_row: Option<u64>,
+}
 
-/// [`KnownKind`] of `desc` over memory of the `memory` kind.
-fn known_kind(desc: &TextureDesc, memory: &'static str) -> KnownKind {
-    (
-        desc.pixel_format,
-        desc.usage,
-        desc.width,
-        desc.height,
+/// [`KnownKind`] of `desc` over memory of the `memory` kind, at the pitch `bytes_per_row` alone
+/// where given.
+fn known_kind(desc: &TextureDesc, memory: &'static str, bytes_per_row: Option<u64>) -> KnownKind {
+    debug_assert!(desc.swizzle.is_none(), "a shape's image has no swizzle");
+    KnownKind {
+        pixel_format: desc.pixel_format,
+        usage: desc.usage,
+        width: desc.width,
+        height: desc.height,
         memory,
-    )
+        bytes_per_row,
+    }
 }
 
 /// The counts' code `<prefix>-<why>`, made once a code and kept for the process (the counts keep
@@ -11232,7 +11249,7 @@ impl<P: Platform> Caches<P> {
             }
             let cache = st.by_block.get(&block)?;
             let (source, pages) = (cache.in_place.source()?, cache.in_place.unmade.clone());
-            if let Some(why) = st.known_refusal(&narrowed) {
+            if let Some(why) = st.known_refusal(&narrowed, key.bytes_per_row) {
                 st.refuse_in_place(block, &narrowed, why);
                 return Some(Err(why));
             }
@@ -11406,7 +11423,7 @@ impl<P: Platform> Caches<P> {
                 continue;
             };
             let desc = TextureDesc { usage, ..asked };
-            if let Some(why) = state.known_refusal(&desc) {
+            if let Some(why) = state.known_refusal(&desc, moving.key.bytes_per_row) {
                 state.refuse_move(block, &moving, &desc, why);
                 continue;
             }

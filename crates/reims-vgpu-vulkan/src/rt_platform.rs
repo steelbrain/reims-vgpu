@@ -100,7 +100,9 @@ use crate::os::{OsClock, OsThreads, OsVm};
 pub use blit::RtBlitEncoder;
 #[cfg(target_os = "linux")]
 pub use buffer::import_host_block;
-pub use buffer::{KnownBlocks, RestoreFence, RtBuffer, import_known, pages_memory_kind};
+pub use buffer::{
+    KnownBlocks, RestoreFence, RtBuffer, holds_at_its_pitch, import_known, pages_memory_kind,
+};
 pub use command::RtCommandBuffer;
 pub use compute::RtComputeEncoder;
 pub use descriptor::{PassFields, RateMapFields, TextureFields};

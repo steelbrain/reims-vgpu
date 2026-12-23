@@ -74,10 +74,15 @@ pub struct InPlaceRefused {
     /// The kind of memory the refused buffer's bytes lie in, as
     /// [`ApiPlatform::pages_memory_kind`] names it, where the refusal comes from the descriptor
     /// and that kind alone, so it holds for a texture of the same descriptor over any buffer of
-    /// that kind at any place: the caches then ask no further import of it
-    /// (`graphics::decode::surface_cache`'s `shapes`, "In place"). `None` where it depends on
-    /// the buffer or its place, or the kind is not known.
+    /// that kind at any place, at the pitch [`Self::bytes_per_row`] names where it names one: the
+    /// caches then ask no further import of it (`graphics::decode::surface_cache`'s `shapes`,
+    /// "In place"). `None` where it depends on the buffer or its place, or the kind is not known.
     pub memory: Option<&'static str>,
+    /// The pitch the refusal holds at, in bytes, where it comes from the texture's rows too, as
+    /// one for the rows the device lays an image of the descriptor out in: a texture of the same
+    /// descriptor at another pitch may lie in place. `None` where it holds at every pitch, or
+    /// [`Self::memory`] is `None`.
+    pub bytes_per_row: Option<u64>,
 }
 
 impl InPlaceRefused {
@@ -86,7 +91,11 @@ impl InPlaceRefused {
 
     /// A refusal for `why` that depends on the buffer or its place.
     pub const fn of(why: &'static str) -> InPlaceRefused {
-        InPlaceRefused { why, memory: None }
+        InPlaceRefused {
+            why,
+            memory: None,
+            bytes_per_row: None,
+        }
     }
 }
 

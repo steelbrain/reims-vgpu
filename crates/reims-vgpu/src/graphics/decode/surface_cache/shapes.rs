@@ -262,10 +262,11 @@
 //! kind of memory (`InPlaceRefused::memory`: on rt, the causes that come from the descriptor and
 //! that kind alone, which rt's `Buffer::texture_copy_cause` names) is kept by the image's pixel
 //! format, usage, width and height and that kind, where it is the kind every import of the pages
-//! lies in (`ApiPlatform::pages_memory_kind`): a later make or move of that descriptor is refused
-//! for the same why before any import of the pages, counted by why and among the refusals so
-//! known ([`IN_PLACE_KNOWN_REFUSALS`]). The caches keep [`KNOWN_REFUSALS`] of them, the oldest
-//! going first. The make's time is counted, a move's among
+//! lies in (`ApiPlatform::pages_memory_kind`), and so is one that holds at the shape's pitch
+//! beside them (`InPlaceRefused::bytes_per_row`: on rt, `pitch`), by the pitch too: a later make
+//! or move of that descriptor, at that pitch, is refused for the same why before any import of
+//! the pages, counted by why and among the refusals so known ([`IN_PLACE_KNOWN_REFUSALS`]). The
+//! caches keep [`KNOWN_REFUSALS`] of them, the oldest going first. The make's time is counted, a move's among
 //! them ([`IN_PLACE_MAKE_NS`]).
 //!
 //! **The hold.** On rt, over host memory's import on a device of one memory, a make in place
@@ -612,11 +613,12 @@ pub(crate) const MOVED_IN_PLACE_RACED: &str = "rt-shape-moved-in-place-raced";
 
 /// The counts' code of the makes and moves in place refused before an import of the pages, for a
 /// why the platform gave an image of the same descriptor over the same kind of memory, which
-/// holds for every buffer of that kind at every place (the module doc, "In place"); each counted
-/// under its why too.
+/// holds for every buffer of that kind at every place, or at the image's pitch (the module doc,
+/// "In place"); each counted under its why too.
 pub(crate) const IN_PLACE_KNOWN_REFUSALS: &str = "rt-shape-in-place-known-refusals";
 
-/// The descriptors whose refusal in place the caches keep, with the kind of memory and the why
+/// The descriptors whose refusal in place the caches keep, with the kind of memory, the pitch
+/// where the refusal holds at that alone, and the why
 /// (the module doc, "In place"): past it the oldest goes, and a make of its descriptor asks the
 /// platform again.
 pub(crate) const KNOWN_REFUSALS: usize = 64;

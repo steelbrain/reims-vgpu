@@ -206,7 +206,8 @@ impl ApiPlatform for RtPlatform {
     /// rt's texture over the import's buffer in place alone, an image for views
     /// (`RtObj::<RtBuffer>::new_texture_in_place_for_views`): refused with rt's why where rt would
     /// make it any other way, and the kind of memory the refusal holds for where rt's cause comes
-    /// from the descriptor and that kind alone (`RtObj::<RtBuffer>::kind_only_memory`).
+    /// from the descriptor and that kind alone, or from the pitch beside them
+    /// (`RtObj::<RtBuffer>::kept_memory`, `rt_platform::holds_at_its_pitch`).
     fn shape_image_in_place(
         &self,
         device: &<Self as Platform>::Device,
@@ -219,7 +220,8 @@ impl ApiPlatform for RtPlatform {
         (over.new_texture_in_place_for_views(desc, offset, bytes_per_row, fence)).map_err(|why| {
             InPlaceRefused {
                 why,
-                memory: over.kind_only_memory(why),
+                memory: over.kept_memory(why),
+                bytes_per_row: rt_platform::holds_at_its_pitch(why).then_some(bytes_per_row),
             }
         })
     }
