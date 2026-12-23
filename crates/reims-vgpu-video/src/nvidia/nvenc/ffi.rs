@@ -1106,7 +1106,6 @@ unsafe impl Zeroed for NV_ENCODE_API_FUNCTION_LIST {}
 // The sizes ffnvcodec 13.1.15.0's header gives on x86-64 Linux
 // (2026-10-24), as 13.0.19.0's does; `crate::nvidia::layout`'s test checks every
 // offset and bit-field too.
-#[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(size_of::<NV_ENC_CAPS_PARAM>() == 256);
     assert!(size_of::<NV_ENC_CREATE_INPUT_BUFFER>() == 776);

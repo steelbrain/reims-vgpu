@@ -1,6 +1,6 @@
-//! Handing back to Linux the heap that a heavy pipeline make leaves free ([`make_ended`]). This
-//! runs only where the process's allocator is glibc's (`target_env = "gnu"`). musl's allocator,
-//! macOS's and Windows' differ and are out of scope: there `crate::os`'s `make_ended` does nothing.
+//! Handing back to Linux the heap that a heavy pipeline make leaves free ([`make_ended`]). The
+//! allocator is glibc's here. macOS's and Windows' differ and are out of scope: there
+//! `crate::os`'s `make_ended` does nothing.
 //!
 //! **Why.** A pipeline's make lowers its functions (rt's translation) in the process, on the thread
 //! that makes it, and then the driver compiles them. Past rt's stage bound the compile helper does

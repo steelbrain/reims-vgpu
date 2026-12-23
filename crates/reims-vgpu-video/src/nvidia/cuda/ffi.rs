@@ -209,11 +209,8 @@ pub(crate) const CU_MEMHOSTREGISTER_PORTABLE: c_uint = 0x01;
 
 // The size ffnvcodec 13.1.15.0's header gives on x86-64 Linux
 // (2026-10-24); `crate::nvidia::layout`'s test checks every offset too.
-#[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<CUDA_MEMCPY2D>() == 128);
 // The C layout on x86-64 (the handle's 16-byte union at 8, the size at 24, the flags at 32, then
 // 16 reserved words), which `crate::nvidia::layout`'s test checks against ffnvcodec's header.
-#[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<CUDA_EXTERNAL_MEMORY_HANDLE_DESC>() == 104);
-#[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<CUDA_EXTERNAL_MEMORY_BUFFER_DESC>() == 88);

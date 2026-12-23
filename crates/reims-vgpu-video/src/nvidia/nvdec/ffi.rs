@@ -480,7 +480,6 @@ unsafe impl Zeroed for CUVIDRECONFIGUREDECODERINFO {}
 // The sizes ffnvcodec 13.1.15.0's header gives on x86-64 Linux
 // (2026-10-24); `crate::nvidia::layout`'s test checks every offset and bit-field
 // too.
-#[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(size_of::<CUVIDDECODECAPS>() == 88);
     #[cfg(unix)]
@@ -504,7 +503,7 @@ const _: () = {
 // same compile of every size, offset and bit-field that test checks gave
 // equal answers for both ABIs on every other struct. The header's other
 // `tcu_ulong` struct, the parser's `CUVIDSOURCEDATAPACKET`, is not bound.
-#[cfg(all(windows, target_pointer_width = "64"))]
+#[cfg(windows)]
 const _: () = {
     use std::mem::offset_of;
     type I = CUVIDDECODECREATEINFO;

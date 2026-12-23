@@ -328,11 +328,6 @@ pub fn cmdline(pid: i32) -> Option<Vec<u8>> {
     Some(buf)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub fn cmdline(_pid: i32) -> Option<Vec<u8>> {
-    None
-}
-
 /// The file process `pid` holds open as its descriptor `fd`: on Linux, `/proc/PID/fd/FD`'s device
 /// and inode and the path the kernel names for it; None where it can't be read, and off Linux.
 #[cfg(target_os = "linux")]
