@@ -352,6 +352,9 @@ const VISIBILITY_ACCUMULATE: u64 = 1;
 /// What a render pass descriptor keeps.
 struct Pass {
     colors: [Attachment; rt::MAX_COLOR_ATTACHMENTS],
+    /// How many of `colors`, from the first, end at the last one a set named, whatever it set: those
+    /// after it hold Metal's defaults, which are rt's ([`PassFields::rt_pass`]).
+    colors_set: usize,
     clear_colors: [ClearColor; rt::MAX_COLOR_ATTACHMENTS],
     depth: Attachment,
     clear_depth: f64,
@@ -379,6 +382,7 @@ impl Default for Pass {
         };
         Pass {
             colors: std::array::from_fn(|_| Attachment::of(LOAD_DONT_CARE, STORE_STORE)),
+            colors_set: 0,
             clear_colors: [black; rt::MAX_COLOR_ATTACHMENTS],
             depth: Attachment::of(LOAD_CLEAR, STORE_DONT_CARE),
             clear_depth: 1.0,
@@ -403,11 +407,15 @@ impl PassFields {
     /// rt's descriptor of what is set (the module's docs). `Err` names the first value Metal
     /// takes no pass of: an action, resolve filter or visibility result type Metal has none of, or
     /// a level, slice or resolve plane past 32 bits.
+    ///
+    /// The colour attachments after the last one set are left as rt's descriptor makes them, which
+    /// is as Metal's defaults: most passes set one, and writing the other seven was most of what
+    /// this cost. One set with no texture is written, and refused, as any other.
     pub fn rt_pass(&self) -> Result<rt::RenderPassDescriptor, String> {
         let pass = self.lock();
         let mut out = rt::RenderPassDescriptor::default();
         let colors = (out.color_attachments.iter_mut())
-            .zip(&pass.colors)
+            .zip(pass.colors.iter().take(pass.colors_set))
             .zip(&pass.clear_colors);
         for (index, ((out, a), c)) in colors.enumerate() {
             let a = a.rt(&format_args!("colour attachment {index}"))?;
@@ -674,6 +682,7 @@ impl RenderPassDescriptor<RtPlatform> for RtObj<PassFields> {
                 filter: None,
             };
             let place = (set.level, set.slice, set.depth_plane);
+            pass.colors_set = pass.colors_set.max(i + 1);
             pass.colors[i].set(set.texture, place, actions, resolve);
             if let Some(c) = set.clear_color {
                 pass.clear_colors[i] = c;
@@ -953,6 +962,7 @@ impl std::fmt::Display for PassDetail {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::num::ToU64 as _;
     use crate::core::raise::Origin;
 
     /// A refused pass's detail names each attachment's format, type, size, sample count, usage,
@@ -1204,6 +1214,74 @@ mod tests {
         });
         let d = pass.rt_pass().expect("rt's descriptor");
         assert_eq!(d.default_raster_sample_count, 4);
+    }
+
+    /// Each colour attachment reaches rt's descriptor as it was set, one of no texture too, with the
+    /// refusals of its values, and one never set as Metal's defaults: the pass writes none after
+    /// the last one set.
+    #[test]
+    fn a_colour_attachment_reaches_rt_whether_or_not_it_was_set() {
+        // What rt's descriptor holds of a colour attachment, but its textures.
+        let held = |c: &rt::RenderPassColorAttachmentDescriptor| {
+            assert!(c.texture.is_none() && c.resolve_texture.is_none());
+            let place = (c.level, c.slice, c.depth_plane);
+            let resolve = (c.resolve_level, c.resolve_slice, c.resolve_depth_plane);
+            (place, c.load_action, c.store_action, c.clear_color, resolve)
+        };
+        let black = rt::ClearColor::new(0.0, 0.0, 0.0, 1.0);
+        let (none, store) = (rt::LoadAction::DontCare, rt::StoreAction::Store);
+        let unset = ((0, 0, 0), none, store, black, (0, 0, 0));
+        let on = OnFault::Return;
+        for i in 0..rt::MAX_COLOR_ATTACHMENTS {
+            let pass = RtObj::new(PassFields::default());
+            let set = |set: ColorAttachmentSet<'_, RtPlatform>| {
+                assert_eq!(pass.set_color_attachment(on, i.to_u64(), &set), Ok(()));
+                pass.rt_pass()
+            };
+            // Set to nothing, it is as the others: Metal's defaults, a pass's of none set too.
+            let fresh = pass.rt_pass().expect("rt's descriptor");
+            assert!(fresh.color_attachments.iter().all(|c| held(c) == unset));
+            let nothing = set(ColorAttachmentSet::default()).expect("rt's descriptor");
+            assert!(nothing.color_attachments.iter().all(|c| held(c) == unset));
+            // Set with no texture, its values reach rt, and no other's change.
+            let some = set(ColorAttachmentSet {
+                level: Some(1),
+                slice: Some(2),
+                load_action: Some(2),
+                store_action: Some(0),
+                ..ColorAttachmentSet::default()
+            });
+            let some = some.expect("rt's descriptor");
+            for (k, c) in some.color_attachments.iter().enumerate() {
+                let (clear, drop) = (rt::LoadAction::Clear, rt::StoreAction::DontCare);
+                let expected = match k == i {
+                    true => ((1, 2, 0), clear, drop, black, (0, 0, 0)),
+                    false => unset,
+                };
+                assert_eq!(held(c), expected, "attachment {k}, {i} set");
+            }
+            // An action Metal has none of, or a level past 32 bits, is refused, with no texture too.
+            let store = set(ColorAttachmentSet {
+                store_action: Some(9),
+                ..ColorAttachmentSet::default()
+            });
+            let named = format!("colour attachment {i}'s store action 9");
+            assert_eq!(store.err(), Some(named));
+            let load = set(ColorAttachmentSet {
+                load_action: Some(7),
+                ..ColorAttachmentSet::default()
+            });
+            let named = format!("colour attachment {i}'s load action 7");
+            assert_eq!(load.err(), Some(named));
+            let level = set(ColorAttachmentSet {
+                load_action: Some(0),
+                store_action: Some(1),
+                level: Some(1 << 32),
+                ..ColorAttachmentSet::default()
+            });
+            let named = format!("colour attachment {i}'s level 4294967296");
+            assert_eq!(level.err(), Some(named));
+        }
     }
 
     #[test]
