@@ -1069,16 +1069,14 @@ impl InputState {
 
 #[cfg(test)]
 mod tests {
-    use reims_vgpu_vulkan::core::sync::Mutex;
-
     use objc2_app_kit::NSEventModifierFlags;
     use objc2_foundation::{NSPoint, NSString};
+    use reims_vgpu_vulkan::core::sync::Mutex;
 
     use super::*;
     use crate::config::{BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT};
     use crate::game::SETTLE_NS;
     use crate::game::tests::Mouse;
-    use crate::keys::{FLAG_CONTROL, FLAG_OPTION, FLAG_SHIFT};
 
     /// Left Shift, Control, Option and Command as `modifierFlags` carries them.
     const L_SHIFT: u64 = FLAG_SHIFT | 0x02;
