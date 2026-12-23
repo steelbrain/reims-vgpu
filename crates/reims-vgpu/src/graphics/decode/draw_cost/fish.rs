@@ -66,6 +66,9 @@ const PRIVATE: u64 = 2 << 4;
 const LESS: u64 = 1;
 const ALWAYS: u64 = 7;
 const ONE_MINUS_SOURCE_COLOR: u64 = 3;
+/// `MTLStoreActionStoreAndMultisampleResolve`, and `MTLTextureType2DMultisample`.
+const STORE_AND_RESOLVE: u64 = 3;
+const MULTISAMPLE: u64 = 4;
 
 /// The ids: the canvas, the depth attachment, the pipeline, then the `Managed` buffers over the chunks and the meshes'
 /// buffers, a species' attributes and then its indices.
@@ -76,6 +79,8 @@ const FISH_PIPELINE_ID: u64 = 0x19;
 const DEPTH_STATE_ID: u64 = 0x1a;
 const MORE_ID: u64 = 0x30;
 const FULL_PIPELINE_ID: u64 = 0x38;
+/// What the canvas resolves into.
+const RESOLVED_ID: u64 = 0x1b;
 const MANAGED_CHUNK_ID: u64 = 0x1000;
 const MANAGED_MESH_ID: u64 = 0x2000;
 const MESH_BUFFERS: u64 = ATTRIBUTES.len() as u64 + 1;
@@ -126,13 +131,18 @@ struct Case {
     depths: Depths,
     /// The first colour attachment's clear colour.
     clear: [f64; 4],
+    /// Each attachment's samples.
+    samples: u64,
+    /// Whether the pass resolves the first colour attachment into a texture of one sample, as a
+    /// page's antialiased canvas is.
+    resolves: bool,
 }
 
 impl Case {
-    /// The attachments' bytes a texel.
+    /// The attachments' bytes a pixel.
     fn bytes(&self) -> u64 {
         let colour = |&format: &u64| if format == 115 { 8 } else { 4 };
-        8 + self.more.iter().map(colour).sum::<u64>()
+        (8 + self.more.iter().map(colour).sum::<u64>()) * self.samples
     }
 }
 
@@ -154,7 +164,7 @@ const TEAL: [f64; 4] = [0.13, 0.52, 0.47, 0.61];
 /// `MTLPixelFormatRGBA8Unorm`, `RGB10A2Unorm` and `RGBA16Float`.
 const MORE_COLOURS: [u64; 3] = [70, 90, 115];
 
-const CASES: [Case; 6] = [
+const CASES: [Case; 8] = [
     Case {
         name: "plain",
         more: &[],
@@ -162,6 +172,8 @@ const CASES: [Case; 6] = [
         blended: false,
         depths: Depths::Unused,
         clear: BLACK,
+        samples: 1,
+        resolves: false,
     },
     Case {
         name: "depths",
@@ -170,6 +182,8 @@ const CASES: [Case; 6] = [
         blended: false,
         depths: Depths::Mixed,
         clear: BLACK,
+        samples: 1,
+        resolves: false,
     },
     Case {
         name: "cleared to teal",
@@ -178,6 +192,8 @@ const CASES: [Case; 6] = [
         blended: false,
         depths: Depths::Mixed,
         clear: TEAL,
+        samples: 1,
+        resolves: false,
     },
     Case {
         name: "nearest first",
@@ -186,6 +202,8 @@ const CASES: [Case; 6] = [
         blended: false,
         depths: Depths::NearestFirst,
         clear: BLACK,
+        samples: 1,
+        resolves: false,
     },
     Case {
         name: "blended",
@@ -194,6 +212,8 @@ const CASES: [Case; 6] = [
         blended: true,
         depths: Depths::Unused,
         clear: BLACK,
+        samples: 1,
+        resolves: false,
     },
     Case {
         name: "four colours",
@@ -202,6 +222,28 @@ const CASES: [Case; 6] = [
         blended: true,
         depths: Depths::Mixed,
         clear: TEAL,
+        samples: 1,
+        resolves: false,
+    },
+    Case {
+        name: "four samples",
+        more: &[],
+        scale: 3.0,
+        blended: false,
+        depths: Depths::Mixed,
+        clear: BLACK,
+        samples: 4,
+        resolves: false,
+    },
+    Case {
+        name: "four samples resolved",
+        more: &[],
+        scale: 3.0,
+        blended: false,
+        depths: Depths::Mixed,
+        clear: BLACK,
+        samples: 4,
+        resolves: true,
     },
 ];
 
@@ -221,12 +263,19 @@ fn frame_ops(shape: Shape, case: &Case) -> Vec<u8> {
     let colours: Vec<_> = std::iter::once((CANVAS_ID, Some(case.clear)))
         .chain(more)
         .collect();
-    pass_ops(shape, &colours, FISH_PIPELINE_ID)
+    let resolved = case.resolves.then_some(RESOLVED_ID);
+    pass_ops(shape, &colours, resolved, FISH_PIPELINE_ID)
 }
 
 /// The ops of a pass of `shape.draws` fish drawn with pipeline `pipeline`, into `colours`: each its
-/// texture's id and what it is cleared to, loaded where that is `None`.
-fn pass_ops(shape: Shape, colours: &[(u64, Option<[f64; 4]>)], pipeline: u64) -> Vec<u8> {
+/// texture's id and what it is cleared to, loaded where that is `None`. The first resolves into
+/// `resolved`, where that is a texture's id.
+fn pass_ops(
+    shape: Shape,
+    colours: &[(u64, Option<[f64; 4]>)],
+    resolved: Option<u64>,
+    pipeline: u64,
+) -> Vec<u8> {
     let mut ops = Vec::new();
     let bytes = shape.draws as u64 * ALIGN;
     let written: Vec<u8> = (0..shape.chunks())
@@ -253,11 +302,13 @@ fn pass_ops(shape: Shape, colours: &[(u64, Option<[f64; 4]>)], pipeline: u64) ->
         ..RgfxRenderPassDesc::default()
     };
     let mut begin = desc.as_bytes().to_vec();
-    for &(texture, clear) in colours {
+    for (n, &(texture, clear)) in colours.iter().enumerate() {
+        let resolved = resolved.filter(|_| n == 0);
         let color = RgfxRenderPassColorAttachment {
             texture_obj_id: texture,
             load_action: if clear.is_some() { CLEAR } else { LOAD } as u32,
-            store_action: STORE as u32,
+            store_action: resolved.map_or(STORE, |_| STORE_AND_RESOLVE) as u32,
+            resolve_texture_obj_id: resolved.unwrap_or(0),
             clear_color_bits: clear.unwrap_or_default().map(f64::to_bits),
             ..RgfxRenderPassColorAttachment::default()
         };
@@ -477,7 +528,7 @@ impl<P: ApiPlatform> Fish<P> {
         self.place(0);
         for n in 0..self.case.more.len() as u64 {
             let colour = [(MORE_ID + n, Some(self.case.clear))];
-            let ops = pass_ops(self.shape, &colour, FULL_PIPELINE_ID + n);
+            let ops = pass_ops(self.shape, &colour, None, FULL_PIPELINE_ID + n);
             let filled = self.decoder.decode(&self.device, &message(&ops, 1 + n));
             assert_eq!(filled.unwrap(), Ok(()));
             let (record, _) = (self.completed)
@@ -510,8 +561,13 @@ fn objects<P: ApiPlatform>(
     let on = OnFault::Die;
     let mut out = Vec::new();
     // The attachments `Private`, as a guest makes them for the GPU alone.
-    let texture = |pixel_format, (width, height), usage, options| {
+    let texture = |pixel_format, (width, height), samples, usage, options| {
         let desc = platform.texture_descriptor(&TextureDesc {
+            texture_type: match samples {
+                1 => TextureDesc::default().texture_type,
+                _ => MULTISAMPLE,
+            },
+            sample_count: samples,
             pixel_format,
             width,
             height,
@@ -522,9 +578,14 @@ fn objects<P: ApiPlatform>(
         device.new_texture(on, &desc).unwrap().unwrap()
     };
     let target = |format| {
-        let texture = texture(format, (side(), height()), TARGET_USAGE, Some(PRIVATE));
+        let size = (side(), height());
+        let texture = texture(format, size, case.samples, TARGET_USAGE, Some(PRIVATE));
         ObjHandle::Texture(texture)
     };
+    if case.resolves {
+        let one = texture(BGRA8, (side(), height()), 1, TARGET_USAGE, Some(PRIVATE));
+        out.push((RESOLVED_ID, ObjHandle::Texture(one)));
+    }
     out.push((CANVAS_ID, target(BGRA8)));
     out.push((DEPTH_ID, target(DEPTH32)));
     for (n, &format) in (0u64..).zip(case.more) {
@@ -533,7 +594,7 @@ fn objects<P: ApiPlatform>(
     // The skins: noise, which no GPU packs, of a sequence of its own each.
     let mut noise = 0x9e37_79b9_u32;
     for n in 0..SPECIES {
-        let skin = texture(BGRA8, (TEXTURE_SIDE, TEXTURE_SIDE), SAMPLED_USAGE, None);
+        let skin = texture(BGRA8, (TEXTURE_SIDE, TEXTURE_SIDE), 1, SAMPLED_USAGE, None);
         let mut texels = vec![0u8; (TEXTURE_SIDE * TEXTURE_SIDE * 4) as usize];
         for texel in texels.chunks_exact_mut(4) {
             noise ^= noise << 13;
@@ -580,6 +641,7 @@ fn objects<P: ApiPlatform>(
                     .collect(),
             }),
             depth_pixel_format: DEPTH32,
+            raster_sample_count: case.samples,
             ..FullRenderPipelineDesc::new(&vertex, Some(&fragment))
         });
         ObjHandle::RenderPipeline(made.unwrap().unwrap())
@@ -669,6 +731,8 @@ fn measure_fish<P: ApiPlatform>(name: &str, mut bench: Fish<P>) {
     let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
     let ops = frame_ops(shape, bench.case);
     bench.fill();
+    // The arms cut a pass of four samples too, which the rule keeps whole.
+    reims_vgpu_vulkan::core::testkit::CUT_SAMPLES.set(true);
     let mut seen = ARMS.map(|_| FRAME_FIGURES.map(|_| Vec::new()));
     let mut cb_obj_id = 0x10_0000;
     for frame in 0..WARM_FRAMES + frames {
@@ -771,7 +835,7 @@ fn a_frame_binds_and_draws_each_fish() {
     assert_eq!(written, 700 * ALIGN);
     let chunks = shape(30_000).chunks();
     let mut ids = vec![QUEUE_ID, CANVAS_ID, DEPTH_ID, CONSTANTS_ID, SAMPLER_ID];
-    ids.extend([FISH_PIPELINE_ID, DEPTH_STATE_ID]);
+    ids.extend([FISH_PIPELINE_ID, DEPTH_STATE_ID, RESOLVED_ID]);
     ids.extend((0..MORE_COLOURS.len() as u64).flat_map(|n| [MORE_ID + n, FULL_PIPELINE_ID + n]));
     ids.extend((0..SPECIES).map(|n| TEXTURE_ID + n));
     ids.extend((0..shape(30_000).slabs()).map(|n| HEAP_ID + n));

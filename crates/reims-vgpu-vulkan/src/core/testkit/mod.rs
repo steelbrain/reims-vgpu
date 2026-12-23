@@ -32,6 +32,13 @@ pub mod stand_in;
 pub mod threads;
 pub mod vm;
 
+thread_local! {
+    /// Whether this thread's cuts of a render pass take one of more than one sample, which the
+    /// platform keeps whole ([`PassWhole::Samples`](super::platform::command::PassWhole)), for a
+    /// measurement and a test of what a cut of it would be.
+    pub static CUT_SAMPLES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub use calllog::{Arg, Call, CallLog};
 pub use clock::VirtualClock;
 pub use guest_ram::GuestRam;

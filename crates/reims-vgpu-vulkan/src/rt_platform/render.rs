@@ -324,7 +324,10 @@ impl RtRenderEncoder {
         if !of.mark.is_of(open) {
             return Some(PassWhole::CommandBuffer);
         }
-        if self.default_samples > 1 || self.targets.iter().any(|t| t.samples > 1) {
+        let samples = self.default_samples > 1 || self.targets.iter().any(|t| t.samples > 1);
+        #[cfg(any(test, feature = "testkit"))]
+        let samples = samples && !crate::core::testkit::CUT_SAMPLES.get();
+        if samples {
             return Some(PassWhole::Samples);
         }
         // The later piece would note none of the copies the slots bound and the pass's
