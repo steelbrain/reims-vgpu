@@ -3129,7 +3129,9 @@ const PITCH_WHY: &str = "pitch";
 /// ([`RtObj::<RtBuffer>::new_texture_in_place_for_views`]), holds for every texture of the same
 /// descriptor and pitch over any buffer of the same kind of memory, at any place, and tells
 /// nothing of another pitch: rt compares the pitch asked with the row pitch the device gives its
-/// linear image of the descriptor, before it reads the buffer's place or length.
+/// linear image of the descriptor, before it reads the buffer's place or length. Where the device
+/// lays the image at another pitch without a usage rt adds of its own than with it, another place
+/// could still take it: such a texture is then copied where it need not be, never misread.
 pub fn holds_at_its_pitch(why: &str) -> bool {
     why == PITCH_WHY
 }
@@ -3191,6 +3193,52 @@ impl RtObj<RtBuffer> {
     }
 }
 
+impl RtObj<RtDevice> {
+    /// Why an image of `desc` in place over a buffer over the import of `length` bytes of the
+    /// host's pages, from the first byte of one, its texels from `offset` and its rows
+    /// `bytes_per_row` apart, would be refused, asked before that import (rt's
+    /// `Device::texture_copy_cause` of a planned buffer, which makes no texture and imports
+    /// nothing): the why [`RtObj::<RtBuffer>::new_texture_in_place_for_views`] would refuse it
+    /// for over the import, and the kind of memory that holds for, as
+    /// [`RtObj::<RtBuffer>::kept_memory`] answers it. `None` where it would be made, and where
+    /// the kind of memory is chosen at each import ([`pages_memory_kind`]).
+    pub fn texture_over_pages_refused(
+        &self,
+        length: u64,
+        desc: &TextureDesc,
+        offset: u64,
+        bytes_per_row: u64,
+    ) -> Option<(&'static str, Option<&'static str>)> {
+        let memory = pages_memory_kind()?;
+        let Ok(d) = rt_texture_descriptor(desc) else {
+            return Some(("descriptor", None));
+        };
+        let len = length.checked_next_multiple_of(self.facts().page_size.max(1))?;
+        let planned = rt::PlannedBuffer {
+            memory: rt::PlannedMemory::HostMemory { len },
+            offset: 0,
+            length,
+        };
+        match (self.rt()).texture_copy_cause(planned, &d, offset, bytes_per_row) {
+            Ok(cause) => {
+                let why = over_cause_why(cause?);
+                Some((why, keepable(why).then_some(memory)))
+            }
+            Err(error) => {
+                rt_refused("newTextureWithDescriptor:offset:bytesPerRow:", &error);
+                Some(("refused", None))
+            }
+        }
+    }
+}
+
+/// Whether `why`, a refusal of a texture in place, may be kept for the kind of memory of its
+/// buffer: for every texture of the descriptor ([`KIND_ONLY_WHYS`]), or for each at its pitch
+/// ([`holds_at_its_pitch`]).
+fn keepable(why: &str) -> bool {
+    KIND_ONLY_WHYS.contains(&why) || holds_at_its_pitch(why)
+}
+
 impl RtObj<RtBuffer> {
     /// The kind of memory this buffer's bytes lie in, as [`pages_memory_kind`] names it, where
     /// `why`, its refusal of a texture in place ([`Self::new_texture_in_place_for_views`]), is one
@@ -3200,7 +3248,7 @@ impl RtObj<RtBuffer> {
     /// kind where the platform imports every one so. `None` for any other why, where the kind is
     /// chosen at each import (Linux), or where rt holds no buffer yet.
     pub fn kept_memory(&self, why: &'static str) -> Option<&'static str> {
-        if !KIND_ONLY_WHYS.contains(&why) && !holds_at_its_pitch(why) {
+        if !keepable(why) {
             return None;
         }
         let pointer = pages_memory_kind()?;
@@ -8216,6 +8264,70 @@ mod tests {
             Some("copied"),
             "no image in place over the copy"
         );
+    }
+
+    /// On the GPU the test holds, off Linux: the answer ahead of an import of the host's pages is
+    /// the one an image for views in place over that import then gets, its why and the kind of
+    /// memory it is kept for among it, for each usage, pitch and place of a table whose rows are
+    /// made and refused; and the asking imports nothing.
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn the_answer_ahead_of_an_import_is_the_make_s_over_it_on_vulkan() {
+        /// A fence that lets every make go on.
+        struct Open;
+        impl RestoreFence for Open {
+            fn before(&mut self) -> Result<(), &'static str> {
+                Ok(())
+            }
+
+            fn after(&mut self) {}
+        }
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let (pages, page) = test_pages(&device, 2);
+        let length = 2 * page;
+        let mut rows = Vec::new();
+        for usage in [0x0, 0x1, 0x2, 0x4, 0x5] {
+            for bytes_per_row in [128, 192, 256] {
+                for offset in [0, 256, length - 8 * bytes_per_row] {
+                    let desc = TextureDesc {
+                        pixel_format: 80,
+                        width: 32,
+                        height: 8,
+                        usage,
+                        ..TextureDesc::default()
+                    };
+                    rows.push((desc, offset, bytes_per_row));
+                }
+            }
+        }
+        let imports = counted(IMPORTS_CODE);
+        let ahead: Vec<_> = (rows.iter())
+            .map(|(desc, offset, pitch)| {
+                device.texture_over_pages_refused(length, desc, *offset, *pitch)
+            })
+            .collect();
+        assert_eq!(counted(IMPORTS_CODE), imports, "nothing imported");
+
+        // SAFETY: the test's own pages, never freed.
+        let bytes = unsafe { HostRange::new(pages, length) };
+        let buffer = device.new_buffer(BufferDesc {
+            length,
+            options: vec![OptionSet::ResourceOptions(0)],
+            pinned_gpu_address: None,
+            pin_block: None,
+            contents: Some(bytes),
+            no_copy: true,
+            deallocator: None,
+            zero_from: None,
+        });
+        let buffer = buffer.expect("never a raise").expect("a no-copy buffer");
+        for ((desc, offset, pitch), ahead) in rows.iter().zip(ahead) {
+            let made = buffer.new_texture_in_place_for_views(desc, *offset, *pitch, &mut Open);
+            let refused = made.err().map(|why| (why, buffer.kept_memory(why)));
+            assert_eq!(ahead, refused, "{desc:?} at {offset}, rows of {pitch}");
+        }
     }
 
     /// A fence no make reaches: each of its calls fails the test.

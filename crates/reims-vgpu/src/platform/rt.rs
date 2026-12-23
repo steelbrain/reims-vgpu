@@ -224,17 +224,14 @@ impl ApiPlatform for RtPlatform {
         fence: &mut dyn RestoreFence,
     ) -> Result<<Self as Platform>::Texture, InPlaceRefused> {
         let _ = device;
-        (over.new_texture_in_place_for_views(desc, offset, bytes_per_row, fence)).map_err(|why| {
-            InPlaceRefused {
-                why,
-                memory: over.kept_memory(why),
-                bytes_per_row: rt_platform::holds_at_its_pitch(why).then_some(bytes_per_row),
-            }
-        })
+        (over.new_texture_in_place_for_views(desc, offset, bytes_per_row, fence))
+            .map_err(|why| in_place_refused(why, over.kept_memory(why), bytes_per_row))
     }
 
-    /// While the process records, whose stream holds no make in place, `recording`, as the make
-    /// itself is refused (`RtObj::<RtBuffer>::new_texture_in_place_for_views`).
+    /// rt's answer for a buffer over the import it has not made
+    /// (`RtObj::<RtDevice>::texture_over_pages_refused`), the make's own; and while the process
+    /// records, whose stream holds no make in place, `recording`, as the make itself is refused
+    /// (`RtObj::<RtBuffer>::new_texture_in_place_for_views`).
     fn shape_image_refused(
         &self,
         device: &<Self as Platform>::Device,
@@ -242,8 +239,11 @@ impl ApiPlatform for RtPlatform {
         desc: &TextureDesc,
         (offset, bytes_per_row): (u64, u64),
     ) -> Option<InPlaceRefused> {
-        let _ = (device, length, desc, offset, bytes_per_row);
-        reims_vgpu_vulkan::recorder::on().then(|| InPlaceRefused::of("recording"))
+        if reims_vgpu_vulkan::recorder::on() {
+            return Some(InPlaceRefused::of("recording"));
+        }
+        let refused = device.texture_over_pages_refused(length, desc, offset, bytes_per_row);
+        refused.map(|(why, memory)| in_place_refused(why, memory, bytes_per_row))
     }
 
     /// The first of the host's video arms that takes the device (`graphics::video_choice`): on
@@ -306,6 +306,21 @@ fn import_view(
         }
     });
     Some((at, forget, switch))
+}
+
+/// rt's refusal of a shape's image in place for `why`, its rows `bytes_per_row` apart: kept for
+/// the kind of memory `memory` where given, and at that pitch alone where the why is its
+/// (`rt_platform::holds_at_its_pitch`).
+fn in_place_refused(
+    why: &'static str,
+    memory: Option<&'static str>,
+    bytes_per_row: u64,
+) -> InPlaceRefused {
+    InPlaceRefused {
+        why,
+        memory,
+        bytes_per_row: rt_platform::holds_at_its_pitch(why).then_some(bytes_per_row),
+    }
 }
 
 /// The files behind `map`'s ranges, registered while what this returns lives
