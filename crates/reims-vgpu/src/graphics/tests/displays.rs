@@ -894,6 +894,7 @@ fn a_display_s_screen_passes_on_the_rate_set_for_it() {
     let shared = SharedScreen {
         screen: Arc::new(Set),
         cursor: Arc::new(HostCursor::new(&platform, None, None, None)),
+        import: None,
     };
     assert_eq!(
         (shared.mode(), shared.rates(), shared.fixed_rate()),
