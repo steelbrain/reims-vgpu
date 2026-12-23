@@ -196,7 +196,7 @@ fn window_units(sdl: *mut SDL_Window) -> Units {
 
 /// The content size, in SDL's sizes, of a windowed window for a guest mode `mode`, on screen
 /// `display` (the module doc): at least `shell::MIN_CONTENT` points; for a window that keeps
-/// `shape`, the most whole steps of it inside that (`units::windowed_size_shaped`).
+/// `shape`, the most whole steps of it inside that (`units::windowed_size`).
 fn windowed_size(display: SDL_DisplayID, mode: (u16, u16), shape: Option<Shape>) -> (i32, i32) {
     let mut usable = SDL_Rect {
         x: 0,
@@ -207,12 +207,7 @@ fn windowed_size(display: SDL_DisplayID, mode: (u16, u16), shape: Option<Shape>)
     // SAFETY: SDL's video runs on this thread.
     let known = unsafe { SDL_GetDisplayUsableBounds(display, &mut usable) };
     let usable = known.then_some((usable.w, usable.h));
-    match shape {
-        Some(shape) => {
-            units::windowed_size_shaped(mode, usable, TITLE_ROOM, units_of(display), shape)
-        }
-        None => units::windowed_size(mode, usable, TITLE_ROOM, units_of(display)),
-    }
+    units::windowed_size(mode, usable, TITLE_ROOM, units_of(display), shape)
 }
 
 /// Makes and shows `window`'s SDL window (the module doc), and hands its render thread SDL's
