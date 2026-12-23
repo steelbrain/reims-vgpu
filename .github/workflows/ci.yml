@@ -162,6 +162,12 @@ jobs:
       # two workspaces.
       - name: make check-ctl
         run: make check-ctl
+      # The tests of the two boot checks' own waits and power-offs, which need no VM.
+      - name: The boot checks' tests
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -I os/check-boot-test.py
+          python3 -I firmware/ambrosia/check-boot-test.py
       - name: Bound the cache
         if: ${{ !cancelled() }}
         run: *bound
