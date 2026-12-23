@@ -701,8 +701,8 @@ bool RgfxSlabs::take(uint64_t length, uint32_t options, uint64_t keep, Range *ou
 		// later round that gave some back: a round waits only for the slabs on their way back as
 		// it began, and those let go while it waited, which a background thread behind on its
 		// drops leaves doomed with their memory out of the sources, go in the next.
-		for (bool first = true; made == nullptr && !refused; first = false) {
-			if (!reclaim() && !first)
+		for (bool again = false; made == nullptr && !refused; again = true) {
+			if (!reclaim() && again)
 				break;
 			made = fromEither();
 		}

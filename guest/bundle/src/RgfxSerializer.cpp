@@ -33,6 +33,23 @@ uint64_t roundUp8(uint64_t n)
 	return (n + 7) & ~static_cast<uint64_t>(7);
 }
 
+/// Appends to `tail`, what follows the fixed `head` bytes of a message, and answers the offset of
+/// what it appended from the message's start.
+struct TailAppend {
+	uint32_t head;
+	std::vector<uint8_t> &tail;
+
+	uint32_t operator()(const void *data, size_t n) const
+	{
+		const uint32_t at = static_cast<uint32_t>(head + tail.size());
+		if (n != 0) {
+			const uint8_t *b = static_cast<const uint8_t *>(data);
+			tail.insert(tail.end(), b, b + n);
+		}
+		return at;
+	}
+};
+
 } // namespace
 
 uint64_t RgfxRetireGate::committed()
@@ -278,14 +295,7 @@ static uint32_t askArgumentLayout(RgfxSerializer::AskFn ask, void *askContext, R
 		return kRgfxNoAnswer;
 	const uint32_t head = sizeof(RgfxArgumentLayoutQuery);
 	std::vector<uint8_t> tail;
-	auto append = [&](const void *data, size_t n) -> uint32_t {
-		uint32_t off = static_cast<uint32_t>(head + tail.size());
-		if (n) {
-			const uint8_t *b = static_cast<const uint8_t *>(data);
-			tail.insert(tail.end(), b, b + n);
-		}
-		return off;
-	};
+	TailAppend append{head, tail};
 	RgfxArgumentLayoutQuery msg = {};
 	msg.obj_id = ids.allocObjId();
 	msg.reply_offset = reply_offset;
@@ -1583,12 +1593,9 @@ bool RgfxSerializer::postLibraryChunk(RgfxObjId obj_id, uint64_t region_offset, 
 
 namespace {
 
-/// Appends `count` linked functions to a pipeline create's tail through `append`
-/// (which answers the byte offset from the message start of what it appended): each
-/// one's name, constants, group name and specialized name, then their
-/// RgfxLinkedFunction records, whose offset it answers.
-template <typename Append>
-RgfxLinkedFunction linkedFunctionRecord(Append &append, const RgfxLinkedFunctionRef &r)
+/// The record of linked function `r`, its name, constants, group name and specialized name appended
+/// to a create's tail.
+RgfxLinkedFunction linkedFunctionRecord(const TailAppend &append, const RgfxLinkedFunctionRef &r)
 {
 	RgfxLinkedFunction m = {};
 	m.library_obj_id = r.function.library;
@@ -1614,8 +1621,10 @@ RgfxLinkedFunction linkedFunctionRecord(Append &append, const RgfxLinkedFunction
 	return m;
 }
 
-template <typename Append>
-uint32_t appendLinkedFunctions(Append &append, const RgfxLinkedFunctionRef *refs, uint32_t count)
+/// Appends `count` linked functions to a pipeline create's tail, each as linkedFunctionRecord does,
+/// then their records, whose offset it answers.
+uint32_t appendLinkedFunctions(const TailAppend &append, const RgfxLinkedFunctionRef *refs,
+                               uint32_t count)
 {
 	std::vector<RgfxLinkedFunction> records(count);
 	for (uint32_t i = 0; i < count; i++)
@@ -1679,14 +1688,7 @@ RgfxCreated RgfxSerializer::createRenderPipeline(const RgfxRenderPipelineParams 
 	// plus the segment's position in the tail).
 	const uint32_t head = sizeof(RgfxRenderPipelineCreate);
 	std::vector<uint8_t> tail;
-	auto append = [&](const void *data, size_t n) -> uint32_t {
-		uint32_t off = static_cast<uint32_t>(head + tail.size());
-		if (n) {
-			const uint8_t *b = static_cast<const uint8_t *>(data);
-			tail.insert(tail.end(), b, b + n);
-		}
-		return off;
-	};
+	TailAppend append{head, tail};
 	auto nameLen = [](const char *s) -> uint32_t {
 		return s ? static_cast<uint32_t>(std::strlen(s)) : 0;
 	};
@@ -1769,14 +1771,7 @@ RgfxCreated RgfxSerializer::createMeshRenderPipeline(const RgfxMeshRenderPipelin
 	// by a byte offset from the message start, as a render pipeline's.
 	const uint32_t head = sizeof(RgfxMeshRenderPipelineCreate);
 	std::vector<uint8_t> tail;
-	auto append = [&](const void *data, size_t n) -> uint32_t {
-		uint32_t off = static_cast<uint32_t>(head + tail.size());
-		if (n) {
-			const uint8_t *b = static_cast<const uint8_t *>(data);
-			tail.insert(tail.end(), b, b + n);
-		}
-		return off;
-	};
+	TailAppend append{head, tail};
 	auto nameLen = [](const char *s) -> uint32_t {
 		return s ? static_cast<uint32_t>(std::strlen(s)) : 0;
 	};
@@ -1855,14 +1850,7 @@ RgfxCreated RgfxSerializer::createComputePipeline(const RgfxComputePipelineParam
 
 	const uint32_t head = sizeof(RgfxComputePipelineCreate);
 	std::vector<uint8_t> tail;
-	auto append = [&](const void *data, size_t n) -> uint32_t {
-		uint32_t off = static_cast<uint32_t>(head + tail.size());
-		if (n) {
-			const uint8_t *b = static_cast<const uint8_t *>(data);
-			tail.insert(tail.end(), b, b + n);
-		}
-		return off;
-	};
+	TailAppend append{head, tail};
 
 	RgfxComputePipelineCreate msg = {};
 	msg.obj_id = out.obj_id;
@@ -1949,14 +1937,7 @@ RgfxCreated RgfxSerializer::createFunctionHandle(RgfxObjId pipeline,
 	out.obj_id = m_ids.allocObjId();
 	const uint32_t head = sizeof(RgfxFunctionHandleCreate);
 	std::vector<uint8_t> tail;
-	auto append = [&](const void *data, size_t n) -> uint32_t {
-		uint32_t off = static_cast<uint32_t>(head + tail.size());
-		if (n) {
-			const uint8_t *b = static_cast<const uint8_t *>(data);
-			tail.insert(tail.end(), b, b + n);
-		}
-		return off;
-	};
+	TailAppend append{head, tail};
 	RgfxFunctionHandleCreate msg = {};
 	msg.obj_id = out.obj_id;
 	msg.pipeline_obj_id = pipeline;

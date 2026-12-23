@@ -2934,19 +2934,9 @@ static NSError *rgfxInvalidInputError()
 // buffers that signalled it (RgfxEvent's rgfxSignalledValue). A wait it cannot read is not met.
 - (BOOL)rgfxWaitsMet
 {
-	for (const auto &wait : _eventWaits) {
-		uint64_t now = 0;
-		if ([wait.first isKindOfClass:[RgfxSharedEvent class]])
-			now = [(RgfxSharedEvent *)wait.first signaledValue];
-		else if ([wait.first isKindOfClass:[RgfxEvent class]])
-			now = [(RgfxEvent *)wait.first rgfxSignalledValue];
-		if (now < wait.second)
-			return NO;
-	}
-	return YES;
+	return [self rgfxWaitsMetBefore:_eventWaits.size()];
 }
 
-#if defined(__arm64__)
 // Whether the first `count` events it waits on are at their values, as rgfxWaitsMet reads them.
 - (BOOL)rgfxWaitsMetBefore:(size_t)count
 {
@@ -2963,6 +2953,7 @@ static NSError *rgfxInvalidInputError()
 	return YES;
 }
 
+#if defined(__arm64__)
 // At its post, the scheduled signals its queue's submission reaches there, in the order
 // encoded: where no buffer posted before it on its queue is held, each whose waits encoded before
 // it are met as this process knows them (rgfxWaitsMetBefore:). The rest are set at its
