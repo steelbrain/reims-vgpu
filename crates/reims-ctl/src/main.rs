@@ -55,13 +55,16 @@ fn main() {
     quiet_on_closed_stdout();
     update::note_binary();
     let cli = cli::parse();
-    match cli::main(cli) {
-        Ok(code) => std::process::exit(code),
-        Err(e) => {
-            eprintln!("reims-ctl: {e:#}");
-            std::process::exit(1);
-        }
-    }
+    std::process::exit(exit_code(cli::main(cli)));
+}
+
+/// The status a command that ended in `result` exits with, its error told on stderr first, where
+/// that still goes somewhere: one whose terminal closed fails as any other.
+fn exit_code(result: anyhow::Result<i32>) -> i32 {
+    result.unwrap_or_else(|e| {
+        os::warn(&format!("reims-ctl: {e:#}"));
+        1
+    })
 }
 
 /// Output piped into a reader that stops early (`reims-ctl list | head -1`) ends the process
@@ -82,4 +85,27 @@ fn quiet_on_closed_stdout() {
         }
         default(info);
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    /// A failed command whose stderr went away, as with its terminal, exits with 1, where
+    /// `eprintln!` would panic. The test runs itself again on a stderr nothing reads.
+    #[test]
+    fn a_failed_command_exits_with_1_where_its_stderr_is_closed() {
+        const CHILD: &str = "REIMS_CTL_TEST_CLOSED_STDERR";
+        if std::env::var_os(CHILD).is_some() {
+            std::process::exit(super::exit_code(Err(anyhow::anyhow!("stopped"))));
+        }
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let name = "tests::a_failed_command_exits_with_1_where_its_stderr_is_closed";
+        let ended = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name, "--exact", "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1")
+            .stderr(writer)
+            .output()
+            .unwrap();
+        assert_eq!(ended.status.code(), Some(1), "{ended:?}");
+    }
 }
