@@ -267,7 +267,8 @@ jobs:
     steps:
       # git, for the checkout below to be a repository (without it, the action downloads the
       # tree as an archive): build-pkgs.sh reads the commit's version and clones it.
-      - name: Install git
+      - &install-git
+        name: Install git
         run: |
           pacman-key --init
           pacman-key --populate archlinux
@@ -350,7 +351,8 @@ jobs:
 
   # Reims OS's packages installed, each check in a new container of its own: a fresh install with
   # its first start's migrations, pacman's refusal of a package whose bytes are not the
-  # repository's, and an installed system that follows the releases.
+  # repository's, an installed system that follows the releases, and the session a login to an
+  # installed Reims OS starts, on sway's headless backend.
   os-check:
     name: Reims OS's packages, ${{ matrix.mode }}
     needs: [version, os]
@@ -359,16 +361,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [fresh, corrupt, releases]
+        mode: [fresh, corrupt, releases, session]
     container:
       image: archlinux:base-devel
     steps:
       # git, for the checkout below to fetch os/ alone.
-      - name: Install git
-        run: |
-          pacman-key --init
-          pacman-key --populate archlinux
-          pacman -Syu --noconfirm --needed git
+      - *install-git
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.version.outputs.commit }}
@@ -378,44 +376,21 @@ jobs:
         with:
           name: reimsos-repo
           path: repo
-      - name: os/check-pkgs.sh ${{ matrix.mode }}
+      - name: os/check-pkgs.sh, or for the session os/check-session.sh
         env:
           MODE: ${{ matrix.mode }}
         run: |
-          os/check-pkgs.sh "$MODE" "$RUNNER_TEMP/out" "$GITHUB_WORKSPACE/repo"
+          case $MODE in
+            session) os/check-session.sh "$RUNNER_TEMP/out" "$GITHUB_WORKSPACE/repo" ;;
+            *) os/check-pkgs.sh "$MODE" "$RUNNER_TEMP/out" "$GITHUB_WORKSPACE/repo" ;;
+          esac
           for f in "$RUNNER_TEMP"/out/*.txt; do
             if [ -f "$f" ]; then echo "== ${f##*/}"; cat "$f"; fi
           done
 
-  # The session a login to an installed Reims OS starts, on sway's headless backend.
-  os-session:
-    name: Reims OS's session
-    needs: [version, os]
-    runs-on: ubuntu-26.04
-    timeout-minutes: 20
-    container:
-      image: archlinux:base-devel
-    steps:
-      - name: Install git
-        run: |
-          pacman-key --init
-          pacman-key --populate archlinux
-          pacman -Syu --noconfirm --needed git
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.version.outputs.commit }}
-          persist-credentials: false
-          sparse-checkout: os
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: reimsos-repo
-          path: repo
-      - name: os/check-session.sh
-        run: os/check-session.sh "$RUNNER_TEMP/out" "$GITHUB_WORKSPACE/repo"
-
   publish:
     name: Publish
-    needs: [version, build, os, os-check, os-session]
+    needs: [version, build, os, os-check]
     if: >-
       ${{ !cancelled() && needs.version.result == 'success' && needs.version.outputs.publish == 'true'
       && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
@@ -428,9 +403,10 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       COMMIT: ${{ needs.version.outputs.commit }}
       GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
       # Whether the release takes Reims OS's files: only where its build and its checks passed.
       # Its jobs' results hold nothing else here, so their failure withholds no binary.
-      REIMSOS: ${{ needs.os.result == 'success' && needs.os-check.result == 'success' && needs.os-session.result == 'success' }}
+      REIMSOS: ${{ needs.os.result == 'success' && needs.os-check.result == 'success' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -487,25 +463,17 @@ jobs:
       # Only on the schedule on master: the publishing and the deleting.
       - name: Publish the nightly
         if: github.event_name == 'schedule' && github.ref == 'refs/heads/master' && needs.version.outputs.nightly == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: .github/release.sh publish nightly "$VERSION" "$COMMIT" dist
       - name: Publish the weekly
         if: github.event_name == 'schedule' && github.ref == 'refs/heads/master' && needs.version.outputs.weekly == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: .github/release.sh publish weekly "$VERSION" "$COMMIT" dist
       - name: Delete the nightlies older than 7 days
         if: github.event_name == 'schedule' && github.ref == 'refs/heads/master'
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: .github/release.sh prune "$VERSION"
 
       # Everywhere else: what a scheduled run would do, printed.
       - name: What a scheduled run would publish and delete
         if: ${{ !(github.event_name == 'schedule' && github.ref == 'refs/heads/master') }}
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           .github/release.sh publish nightly "$VERSION" "$COMMIT" dist --dry-run
           .github/release.sh publish weekly "$VERSION" "$COMMIT" dist --dry-run
@@ -515,11 +483,7 @@ jobs:
       # deleted with its tag whatever happened before it.
       - name: Rehearse a publish
         if: github.event_name == 'push' && github.ref == 'refs/heads/steelbrain/release-rehearsal'
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: .github/release.sh rehearse "$VERSION" "$COMMIT" dist
       - name: Delete the rehearsal's release and tag
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/steelbrain/release-rehearsal'
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: .github/release.sh rehearsal-cleanup "$VERSION"

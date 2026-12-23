@@ -398,7 +398,7 @@ A disk the installer encrypts still asks for its passphrase at each start. No up
 script, so a system installed before it keeps its passwords until its owner runs
 `sudo /usr/lib/reimsos/reimsos-no-password USER`.
 
-`os/check-session.sh`, in the release's `os-session` job, starts that session in a container, on
+`os/check-session.sh`, in the release's `os-check` job, starts that session in a container, on
 sway's headless backend, from the packages the release built, and checks each of these, with a
 picture of each step.
 
