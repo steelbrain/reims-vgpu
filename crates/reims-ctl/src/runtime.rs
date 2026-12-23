@@ -995,7 +995,7 @@ pub fn aes_note(vm: &Vm, aes: Option<bool>) -> Option<String> {
 fn warnings_on(vm: &Vm, host: Host, aes: Option<bool>) -> Vec<String> {
     let mut w = Vec::new();
     w.extend(aes_note(vm, aes));
-    if vm.config.audio.enabled
+    if crate::qemu::has_sound(vm, host)
         && let Ok(qemu) = crate::install::qemu_binary(vm.config.profile)
     {
         let backends = crate::install::audio_backends(&qemu);
@@ -1003,9 +1003,7 @@ fn warnings_on(vm: &Vm, host: Host, aes: Option<bool>) -> Vec<String> {
             Some(b) => b.clone(),
             None => {
                 let b = default_audio_backend(vm, &backends);
-                if crate::qemu::has_sound(vm, host) {
-                    w.extend(crate::qemu::silent_note(&b, &backends));
-                }
+                w.extend(crate::qemu::silent_note(&b, &backends));
                 b
             }
         };

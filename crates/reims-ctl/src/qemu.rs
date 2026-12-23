@@ -983,8 +983,13 @@ fn virtio_sound(vm: &Vm, ctx: &Ctx, slots: Option<(&str, &str)>) -> Vec<String> 
 /// Whether `vm` started on `host` has sound devices: with audio on, an x86-64 VM does, and an
 /// arm64 VM under KVM alone (the module doc).
 pub fn has_sound(vm: &Vm, host: Host) -> bool {
-    let c = &vm.config;
-    c.audio.enabled && (c.profile == Profile::Q35X86_64 || c.profile.accel(host) == "kvm")
+    vm.config.audio.enabled && silent(vm.config.profile, host).is_none()
+}
+
+/// Why a VM of `profile` has no sound devices on `host`, whatever its audio setting.
+pub fn silent(profile: Profile, host: Host) -> Option<&'static str> {
+    (profile != Profile::Q35X86_64 && profile.accel(host) != "kvm")
+        .then_some("an arm64 VM has sound only on an arm64 Linux host")
 }
 
 /// What a start says where its VM names no audio backend and `chosen`, the default, is `none`
@@ -2979,6 +2984,29 @@ pub(crate) mod tests {
         vm.config.audio.enabled = true;
         assert!(has_sound(&vm, arm_linux));
         assert!(!has_sound(&vm, mac()) && !has_sound(&vm, linux()));
+    }
+
+    /// `show` and the interface's details say that a VM with audio on has no sound where its host
+    /// gives it none, and why.
+    #[test]
+    fn a_vms_summary_says_where_it_has_no_sound() {
+        let said = |vm: &Vm, host| {
+            let lines = crate::cli::describe(vm, host, None);
+            lines.into_iter().find(|(k, _)| k == "audio").unwrap().1
+        };
+        let mut arm = arm64_vm();
+        arm.config.audio.enabled = true;
+        let none = "off: an arm64 VM has sound only on an arm64 Linux host";
+        assert_eq!(said(&arm, mac()), none);
+        assert_eq!(said(&arm, linux()), none);
+        let arm_linux = Host {
+            os: Os::Linux,
+            arch: Arch::Aarch64,
+        };
+        assert_eq!(said(&arm, arm_linux), "on");
+        assert_eq!(said(&q35_vm(), linux()), "on");
+        arm.config.audio.enabled = false;
+        assert_eq!(said(&arm, mac()), "off");
     }
 
     /// A disk on NVMe is on a controller of its own at slot 10, and a qcow2 version 3 image takes

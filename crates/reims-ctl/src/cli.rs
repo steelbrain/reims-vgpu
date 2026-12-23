@@ -1020,7 +1020,8 @@ pub struct CreateArgs {
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub logs: Option<bool>,
     /// Two virtio sound devices on the host's sound, a speaker and a microphone, and the HDA
-    /// controller OpenCore's boot chime plays on
+    /// controller OpenCore's boot chime plays on. An arm64 VM has sound only on an arm64 Linux
+    /// host
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub audio: Option<bool>,
     /// Its network card (user-mode NAT); --network false makes it with none, as an offline
@@ -1774,6 +1775,11 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
     if let Some(n) = firewall_note(&vm.config.network.forwards, windows) {
         println!("{name}: {n}");
     }
+    if vm.config.audio.enabled
+        && let Some(why) = crate::qemu::silent(vm.config.profile, host)
+    {
+        println!("{name} has no sound: {why}");
+    }
     if let Some(steps) = runtime::install_steps(&vm) {
         println!("{steps}");
     }
@@ -2156,10 +2162,10 @@ pub fn describe(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(S
     }
     add(
         "audio",
-        if c.audio.enabled {
-            c.audio.backend.clone().unwrap_or_else(|| "on".into())
-        } else {
-            "off".into()
+        match crate::qemu::silent(c.profile, host) {
+            _ if !c.audio.enabled => "off".into(),
+            Some(why) => format!("off: {why}"),
+            None => c.audio.backend.clone().unwrap_or_else(|| "on".into()),
         },
     );
     add(
