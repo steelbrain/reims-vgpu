@@ -1,7 +1,7 @@
 use super::figures::{self, MS, PREEMPT_NS, Spread, Verdict};
 use super::guest::{self, Heard, Reader};
 use super::monitor::{self, Kind};
-use super::{mgmt, peers, product};
+use super::{mgmt, mouse, peers, product};
 use crate::hci;
 use crate::virt::Virt;
 
@@ -429,9 +429,11 @@ fn the_radio_answers_the_kernel_and_records_the_rest() {
 #[test]
 fn the_named_peers_say_their_names() {
     let (le, classic) = peers::named();
-    let [keyboard] = le.as_slice() else {
-        panic!("one LE peer");
+    let [keyboard, moving] = le.as_slice() else {
+        panic!("two LE peers");
     };
+    assert!(moving.advertising && moving.connectable && moving.keyed);
+    assert!(moving.data.len() <= 31 && moving.data.ends_with(mouse::NAME));
     assert!(keyboard.advertising && keyboard.connectable);
     assert!(keyboard.data.len() <= 31, "{} bytes", keyboard.data.len());
     let (mut rest, mut kinds) = (keyboard.data.as_slice(), vec![]);

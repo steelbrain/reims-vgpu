@@ -331,7 +331,7 @@ impl Devices {
                     return Ok(());
                 }
                 for pdu in self.mouse.encrypted(s)? {
-                    self.send(s, handle, mouse::SECURITY, &pdu)?;
+                    self.send(s, handle, &mouse::frame(mouse::SECURITY, &pdu))?;
                 }
             }
             hci::NUMBER_OF_COMPLETED_PACKETS => self.completed(&e),
@@ -354,37 +354,16 @@ impl Devices {
         Ok(())
     }
 
-    /// Sends `pdu` on channel `cid` of the guest's link.
-    fn send(&mut self, s: &mut Stream, handle: u16, cid: u16, pdu: &[u8]) -> Result<(), String> {
+    /// Sends `whole`, a frame, on the guest's link.
+    fn send(&mut self, s: &mut Stream, handle: u16, whole: &[u8]) -> Result<(), String> {
         self.guest.held = self.guest.held.saturating_add(1);
-        s.send(&air::acl(handle, &mouse::frame(cid, pdu)))
+        s.send(&air::acl(handle, whole))
     }
 
     /// Handles a frame of the guest's to the mouse.
-    fn data(&mut self, s: &mut Stream, handle: u16, frame: &[u8]) -> Result<(), String> {
-        let Some((cid, pdu)) = mouse::unframe(frame) else {
-            say(format!(
-                "a frame in parts from the guest, {} bytes",
-                frame.len()
-            ));
-            return Ok(());
-        };
-        match cid {
-            mouse::ATT => {
-                if let Some(answer) = self.mouse.attribute(pdu) {
-                    self.send(s, handle, cid, &answer)?;
-                }
-            }
-            mouse::SECURITY => {
-                for answer in self.mouse.pair(pdu, s)? {
-                    self.send(s, handle, cid, &answer)?;
-                }
-            }
-            // A signalling request, and not a reply: Command Reject, not understood.
-            mouse::SIGNALLING if matches!(u8_at(pdu, 0), 0x06 | 0x12 | 0x14 | 0x17 | 0x19) => {
-                self.send(s, handle, cid, &[0x01, u8_at(pdu, 1), 2, 0, 0, 0])?;
-            }
-            _ => {}
+    fn data(&mut self, s: &mut Stream, handle: u16, whole: &[u8]) -> Result<(), String> {
+        for answer in self.mouse.take(whole, s)? {
+            self.send(s, handle, &answer)?;
         }
         Ok(())
     }

@@ -7,7 +7,9 @@
 //! - every 10 ms is one round of the radio ([`TICK_NS`]): scans report, a pending create
 //!   connects to a present peer, held ACL packets complete, and the keyboard sends its numbered
 //!   report while its reports are on;
-//! - a peer stops advertising once linked, and advertises again only when told;
+//! - a peer stops advertising once linked, and advertises again only when told, but the mouse,
+//!   which does once its link ended, answers its central itself ([`OnRadio`]), and has what
+//!   happened printed;
 //! - what the sink and the guest's peer receive is kept with the time it came, and how many of
 //!   the guest peer's packets the radio held at most.
 
@@ -19,6 +21,7 @@ use std::thread::JoinHandle;
 
 use super::sys;
 use crate::hci;
+use crate::tier2::mouse::on_radio::OnRadio;
 use crate::tier2::peers;
 use crate::virt::Virt;
 
@@ -136,6 +139,8 @@ struct Air {
     guest_held: u16,
     resets: usize,
     told_unknown: usize,
+    /// The mouse, where one is on the air.
+    mouse: Option<OnRadio>,
 }
 
 impl Air {
@@ -163,6 +168,10 @@ impl Air {
     fn take_data(&mut self, now: u64) {
         let sink = self.link_of(peers::SINK);
         while let Some((handle, frame)) = self.virt.data.pop_front() {
+            if let Some(mouse) = self.mouse.as_mut().filter(|m| m.has(handle)) {
+                mouse.data(&mut self.virt, handle, &frame);
+                continue;
+            }
             if Some(handle) == sink
                 && let Some(seq) = peers::numbered(&frame, peers::WRITE, peers::AUDIO_HANDLE)
             {
@@ -179,6 +188,7 @@ impl Air {
 /// why it stopped, R's Resets, the opcodes it answered Unknown and what R was sent that a
 /// controller does not allow.
 fn run(mut file: File, rx: &Receiver<Ctl>, say: &'static str, virt: Virt) {
+    let has_mouse = virt.air.peers.iter().any(|p| p.address == peers::MOUSE);
     let mut air = Air {
         virt,
         reports_on: false,
@@ -187,6 +197,7 @@ fn run(mut file: File, rx: &Receiver<Ctl>, say: &'static str, virt: Virt) {
         guest_held: 0,
         resets: 0,
         told_unknown: 0,
+        mouse: has_mouse.then(|| OnRadio::new(peers::MOUSE)),
     };
     let why = serve(&mut file, rx, say, &mut air);
     let unknown: Vec<String> = air
@@ -202,6 +213,9 @@ fn run(mut file: File, rx: &Receiver<Ctl>, say: &'static str, virt: Virt) {
         air.virt.violations.len(),
         air.virt.most_held
     );
+    if let Some(mouse) = &air.mouse {
+        println!("{say} MOUSE movements {}", mouse.moves);
+    }
     for v in air.virt.violations.iter().take(8) {
         println!("{say} VIOLATION {v}");
     }
@@ -247,6 +261,9 @@ fn serve(file: &mut File, rx: &Receiver<Ctl>, say: &str, air: &mut Air) -> &'sta
                         println!("{say} R reset (links {links} -> {after})");
                     }
                     air.take_data(sys::now());
+                    if let Some(mouse) = &mut air.mouse {
+                        mouse.encrypt(&mut air.virt);
+                    }
                 }
             },
             Ok(false) => {}
@@ -255,6 +272,9 @@ fn serve(file: &mut File, rx: &Receiver<Ctl>, say: &str, air: &mut Air) -> &'sta
         if sys::now() >= next {
             next = next.saturating_add(TICK_NS);
             air.virt.tick();
+            if let Some(mouse) = &mut air.mouse {
+                mouse.round(&mut air.virt);
+            }
             if air.reports_on
                 && let Some(k) = air.link_of(peers::KEYBOARD)
                 && air.virt.peer_sends(k, &peers::report(air.reports))
@@ -263,6 +283,12 @@ fn serve(file: &mut File, rx: &Receiver<Ctl>, say: &str, air: &mut Air) -> &'sta
             }
         }
         air.quiet_linked();
+        if let Some(mouse) = &mut air.mouse {
+            mouse.look(&mut air.virt);
+            for line in mouse.told() {
+                println!("{say} MOUSE {line}");
+            }
+        }
         if air.virt.unknown.len() > air.told_unknown {
             for op in air.virt.unknown.iter().skip(air.told_unknown) {
                 println!("{say} UNKNOWN {op:#06x}");

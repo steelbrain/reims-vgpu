@@ -1,7 +1,7 @@
 //! Tier 3's LE mouse, a HID over GATT device as a guest pairs one: what it advertises, its
 //! attributes, its side of a pairing and of a later link's encryption, and its movements. Plain
-//! data: the adapter it is on, which also does the pairing's AES-128, is
-//! `tier2::linux::mouse`'s.
+//! data: the adapter it is on, which also does the pairing's AES-128, is `tier2::linux::mouse`'s,
+//! or the virtual controller, for a machine with no real one ([`on_radio`]).
 //!
 //! It pairs as the many mice do that have no screen and no keys and no secure connections: LE
 //! legacy pairing, Just Works (volume 3, part H, 2.3.5.2). Each check value of that pairing is made
@@ -9,6 +9,8 @@
 //! host knows as its own fails it ([`Mouse::pair`] says so).
 
 use crate::hci::{u8_at, u16_at};
+
+pub mod on_radio;
 
 /// The mouse's name, as the scripted devices are named.
 pub const NAME: &[u8] = b"Scripted mouse";
@@ -290,6 +292,25 @@ impl Mouse {
         } else {
             NOT_AUTHENTICATED
         })
+    }
+
+    /// The frames the mouse answers `whole` with, a frame of the central's.
+    pub fn take(&mut self, whole: &[u8], chip: &mut impl Chip) -> Result<Vec<Vec<u8>>, String> {
+        let Some((cid, pdu)) = unframe(whole) else {
+            let parts = format!("a frame in parts from the guest, {} bytes", whole.len());
+            self.told.push(parts);
+            return Ok(Vec::new());
+        };
+        let answers = match cid {
+            ATT => self.attribute(pdu).into_iter().collect(),
+            SECURITY => self.pair(pdu, chip)?,
+            // A signalling request, and not a reply: Command Reject, not understood.
+            SIGNALLING if matches!(u8_at(pdu, 0), 0x06 | 0x12 | 0x14 | 0x17 | 0x19) => {
+                vec![vec![0x01, u8_at(pdu, 1), 2, 0, 0, 0]]
+            }
+            _ => Vec::new(),
+        };
+        Ok(answers.iter().map(|answer| frame(cid, answer)).collect())
     }
 
     /// The answer to the attribute PDU `pdu`, where it asks for one (volume 3, part F, 3.4).

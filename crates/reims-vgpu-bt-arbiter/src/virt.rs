@@ -195,6 +195,20 @@ pub struct Peer {
     pub rssi: u8,
     /// Whether it advertises with extended PDUs, which only an extended scan reports.
     pub extended_pdu: bool,
+    /// Whether it knows its keys: a link to it is encrypted once the controller's caller has
+    /// judged the key ([`Virt::encrypting`]), and with any key where it does not.
+    pub keyed: bool,
+}
+
+/// A key the host gave with LE Enable Encryption for a link to a peer that knows its keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Encrypting {
+    /// The link's handle.
+    pub handle: u16,
+    /// What names the key: its random number, then its diversifier.
+    pub name: [u8; 10],
+    /// The key.
+    pub key: aes::Block,
 }
 
 impl Peer {
@@ -209,6 +223,7 @@ impl Peer {
             response: None,
             rssi: 0xc4,
             extended_pdu: false,
+            keyed: false,
         }
     }
 
@@ -223,6 +238,7 @@ impl Peer {
             response: None,
             rssi: 0xc4,
             extended_pdu: false,
+            keyed: false,
         }
     }
 }
@@ -330,6 +346,8 @@ pub struct Virt {
     /// payload (the L2CAP frame), where it answers a kernel's stack ([`Caps::kernel`]): its
     /// caller takes them as they come.
     pub data: VecDeque<(u16, Vec<u8>)>,
+    /// The keys that wait for its caller's judgement ([`Virt::encrypts`]), oldest first.
+    pub encrypting: VecDeque<Encrypting>,
     /// Its BR/EDR state ([`bredr`]).
     bredr: bredr::Bredr,
     /// The SCO data its peers received, oldest first, each with its synchronous link's handle
@@ -373,6 +391,7 @@ impl Virt {
             later: Vec::new(),
             unknown: BTreeSet::new(),
             data: VecDeque::new(),
+            encrypting: VecDeque::new(),
             bredr: bredr::Bredr::default(),
             sco_data: VecDeque::new(),
         }
@@ -515,6 +534,13 @@ impl Virt {
         p.extend_from_slice(payload);
         self.out.push_back(h4::packet(hci::ACL, &p));
         true
+    }
+
+    /// Link `handle` is encrypted, or not, the peer having no such key (PIN or Key Missing).
+    pub fn encrypts(&mut self, handle: u16, right: bool) {
+        let [lo, hi] = handle.to_le_bytes();
+        let status = if right { 0 } else { 0x06 };
+        self.event(hci::ENCRYPTION_CHANGE, &[status, lo, hi, u8::from(right)]);
     }
 
     /// How many of link `handle`'s ACL packets it holds now, not yet completed.
@@ -978,15 +1004,30 @@ impl Virt {
                 };
                 self.complete(op, &[st]);
             }
-            0x2017 => self.complete(op, &[0; 17]),
+            0x2017 => {
+                let block = |from: usize| -> aes::Block {
+                    std::array::from_fn(|i| u8_at(p, from.saturating_add(i)))
+                };
+                let mut r = vec![0];
+                r.extend_from_slice(&aes::encrypt(&block(0), &block(16)));
+                self.complete(op, &r);
+            }
             0x2018 => self.complete(op, &[0, 1, 2, 3, 4, 5, 6, 7, 8]),
             0x2019 => {
                 let handle = hci::handle_at(p, 0);
-                if !self.links.contains_key(&handle) {
+                let Some(peer) = self.links.get(&handle).map(|l| l.peer) else {
                     self.status(op, hci::UNKNOWN_CONNECTION);
                     return;
-                }
+                };
                 self.status(op, 0);
+                if self.air.peers.iter().any(|x| x.keyed && x.address == peer) {
+                    self.encrypting.push_back(Encrypting {
+                        handle,
+                        name: std::array::from_fn(|i| u8_at(p, i.saturating_add(2))),
+                        key: std::array::from_fn(|i| u8_at(p, i.saturating_add(12))),
+                    });
+                    return;
+                }
                 let [lo, hi] = handle.to_le_bytes();
                 self.later
                     .push(h4::event(hci::ENCRYPTION_CHANGE, &[0, lo, hi, 1]));
@@ -1450,6 +1491,7 @@ pub fn rpa(irk: &[u8; 16]) -> [u8; 6] {
     a
 }
 
+pub mod aes;
 pub mod bredr;
 pub mod kernel;
 
