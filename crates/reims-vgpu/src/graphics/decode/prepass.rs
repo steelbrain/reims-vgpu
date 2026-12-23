@@ -97,6 +97,14 @@
 //!   queue's service thread, which takes the queue's next messages once it is done
 //!   (`graphics.rs`'s `carry_out`); any other goes to its queue's lane, whose thread steps out of
 //!   the lane's walks while it waits (`decode::lane`).
+//! - **Before the buffer is answered.** A buffer that uses an IOSurface is read before its begin
+//!   where a compute state it names never ran with nothing to make ([`Entry::dispatched`],
+//!   [`GraphicsDecoder::read_before_answer`]). Where a dispatch's pipeline is not made, it is
+//!   answered as one that names a pipeline still compiling: once the make has ended
+//!   (`super::cmdbuf`, "Submission"). A state is noted once a read of a buffer that names it finds
+//!   nothing to make, so a process whose states all ran pays a look at a flag a state set, and
+//!   none of the read. A later new shape of a noted state is not looked for: its buffer is
+//!   answered as it is taken, as before.
 //! - **What a make ahead made**, in the compile's end line where that line is on
 //!   (`graphics::compile`, "The compile in flight"): the platform's key of the pipeline
 //!   ([`ComputePipeline::dispatch_variant`], as the platform's `Debug` writes it) and the shape it
@@ -120,7 +128,7 @@ use reims_vgpu_graphics::ops::compute::{
     RgfxComputeOpSetImageblockWidth, RgfxComputeOpSetThreadgroupMemoryLength,
 };
 use reims_vgpu_graphics::ops::{
-    RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END, RgfxCommandBuffer,
+    RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END, RGFX_OP_SURFACE_ORDER, RgfxCommandBuffer,
 };
 use reims_vgpu_vulkan::core::platform::compute::{Dispatch, IMAGEBLOCK_UNSET};
 use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
@@ -133,7 +141,24 @@ use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
 use super::super::compile::{NotedJob, made_line_on};
 use super::cmdbuf::{op_bodies, ops_of};
 use super::tables::Entry;
-use super::{DecodeError, GraphicsDecoder, ObjHandle, read};
+use super::{DecodeError, GraphicsDecoder, ObjHandle, context_of, read};
+
+/// Whether the op stream `ops` uses an IOSurface: a `SURFACE_ORDER`, which comes before its first
+/// encoder. So does one that follows an upload of its process's, which names the upload there.
+pub(crate) fn orders_surfaces(ops: &[u8]) -> bool {
+    (op_bodies(ops))
+        .take_while(|(tag, _)| *tag != RGFX_OP_ENCODER_BEGIN_COMPUTE)
+        .any(|(tag, _)| tag == RGFX_OP_SURFACE_ORDER)
+}
+
+/// The compute states the op stream `ops` sets, in stream order.
+pub(crate) fn states_named(ops: &[u8]) -> impl Iterator<Item = u64> + '_ {
+    (op_bodies(ops))
+        .filter(|(tag, _)| *tag == RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE)
+        .filter_map(|(_, body)| read::<RgfxComputeOpSetComputePipelineState>(body))
+        .map(|op| op.pipeline_obj_id)
+        .filter(|&id| id != 0)
+}
 
 /// The most shapes one command buffer hands over: as many keys as the device's memo holds
 /// ([`MEMO`]), past which a buffer's later keys would push its first out.
@@ -589,6 +614,9 @@ pub(crate) struct Ahead<P: Platform> {
     /// command the read skips (the module doc, "Whether every dispatch is made"): false for a
     /// message the read cannot read.
     pub(crate) made: bool,
+    /// A dispatch it read runs a pipeline the platform names and answered not made: its walk waits
+    /// for that make. False where only `made`'s other reasons hold.
+    pub(crate) unmade: bool,
 }
 
 impl<P: Platform> GraphicsDecoder<P> {
@@ -599,6 +627,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let unread = Ahead {
             prepass: None,
             made: false,
+            unmade: false,
         };
         let Some(m) = read::<RgfxCommandBuffer>(message) else {
             return unread;
@@ -606,7 +635,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         let Some(ops) = ops_of(message, &m) else {
             return unread;
         };
-        let mut made = true;
+        let (mut made, mut unmade) = (true, false);
+        // The compute states it names that no buffer ran with nothing to make.
+        let mut first: Vec<&Entry<P>> = Vec::new();
         let mut items = VecDeque::new();
         let mut state: Option<(u64, &Entry<P>)> = None;
         let mut lengths: Vec<(u64, u64)> = Vec::new();
@@ -631,6 +662,11 @@ impl<P: Platform> GraphicsDecoder<P> {
                         .filter(|&id| id != 0)
                         .and_then(|id| Some(id).zip(self.entry(id)))
                         .filter(|(_, e)| matches!(e.handle, ObjHandle::ComputePipeline(_)));
+                    first.extend(
+                        state
+                            .map(|(_, e)| e)
+                            .filter(|e| !e.dispatched.load(Ordering::Relaxed)),
+                    );
                     None
                 }
                 RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH => {
@@ -703,6 +739,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 continue;
             };
             made &= is_made;
+            unmade |= !is_made;
             if is_made {
                 // Made already: noted as handed, with no slot of the buffer's and no compile.
                 self.shared.handed.is_new(key, true);
@@ -728,12 +765,18 @@ impl<P: Platform> GraphicsDecoder<P> {
                 shape,
             });
         }
+        if !unmade {
+            for state in first {
+                state.dispatched.store(true, Ordering::Relaxed);
+            }
+        }
         reims_vgpu_vulkan::answer::count_measure_by(PAST_MOST, past_most);
         reims_vgpu_vulkan::answer::count_measure_by(NO_VARIANT, no_variant);
         if items.is_empty() {
             return Ahead {
                 prepass: None,
                 made,
+                unmade,
             };
         }
         let handed = items.len();
@@ -753,7 +796,27 @@ impl<P: Platform> GraphicsDecoder<P> {
             handed,
             closed: false,
         });
-        Ahead { prepass, made }
+        Ahead {
+            prepass,
+            made,
+            unmade,
+        }
+    }
+
+    /// [`Self::prepass`] of the command buffer `message` before its begin, where its answer may
+    /// have to wait for a dispatch's make: it uses an IOSurface and names a compute state that
+    /// never ran with nothing to make (the module doc, "Before the buffer is answered"). `None`
+    /// for any other, which is read after its begin or on its lane as before.
+    pub(crate) fn read_before_answer(&self, message: &[u8]) -> Option<Ahead<P>> {
+        let m = read::<RgfxCommandBuffer>(message)?;
+        let ops = ops_of(message, &m)?;
+        let mut states = states_named(ops).peekable();
+        if !orders_surfaces(ops) || states.peek().is_none() {
+            return None;
+        }
+        // No view of the table is taken for the look alone.
+        let context = self.context_state(context_of(m.queue_obj_id))?;
+        (context.try_all_dispatched(states) != Some(true)).then(|| self.prepass(message))
     }
 }
 

@@ -2941,9 +2941,9 @@ struct Walk {
     /// The pipelines it names that were pending as it was begun ([`Pending::named_by`]), which its
     /// walk waits for on its lane ([`Pending::wait_on_lane`]); empty for most.
     awaited: Vec<u64>,
-    /// Its count among its queue's buffers that wait for a compile, until that wait ends
-    /// (`QueueCounts::compiles`); `None` for one that waits for none, or of the process that draws
-    /// the display.
+    /// Its count among its queue's buffers that wait for a compile, until that wait ends, or until
+    /// its job does where it waits at a dispatch (`QueueCounts::compiles`); `None` for one that
+    /// waits for none, or of the process that draws the display.
     compiling: Option<Arc<()>>,
 }
 
@@ -5519,12 +5519,22 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             // Before the begin takes the message's views of the tables: a pipeline stored between
             // the two is in both, and none is in neither.
             let awaited = self.pending.named_by(&message);
+            // One that uses an IOSurface, of a process that does not draw the display, waits for
+            // its compiles before it is answered: a pipeline's it names, or one a dispatch of it
+            // waits for, read here.
+            let holds = self.pool.favoured() != Some(sender_context(poster, &message));
+            let ahead = (holds && awaited.is_empty())
+                .then(|| decoder.read_before_answer(&message))
+                .flatten();
+            let waits = !awaited.is_empty() || ahead.as_ref().is_some_and(|a| a.unmade);
             // From before its begin, which reads it, until that wait ends.
-            let compiling = (queue.filter(|_| !awaited.is_empty()))
-                .filter(|_| self.pool.favoured() != Some(sender_context(poster, &message)))
-                .and_then(|queue| decoder.compiling(queue));
+            let compiling = (queue.filter(|_| holds && waits)).and_then(|q| decoder.compiling(q));
             let begun = refusing(|| decoder.begin_taken(&self.device, &message, queue, to_lane));
             let (prepass, made, read_on_lane) = match &begun {
+                Ok(Ok(b)) if b.computes() && ahead.is_some() => {
+                    let (prepass, made) = self.hand_read(ahead);
+                    (prepass, made, false)
+                }
                 Ok(Ok(b)) if b.computes() && self.walks_here_if_made(b, &message, alone) => {
                     let (prepass, made) = self.hand_prepass(&decoder, &message);
                     (prepass, made, false)
@@ -5565,7 +5575,15 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         decoder: &GraphicsDecoder<P>,
         message: &[u8],
     ) -> (Option<Prepass<P>>, bool) {
-        let Ahead { prepass, made } = decoder.prepass(message);
+        self.hand_read(Some(decoder.prepass(message)))
+    }
+
+    /// Hands the pool what a pre-pass read ([`Self::hand_prepass`]), read before the buffer's begin
+    /// where its answer could wait for it ([`GraphicsDecoder::read_before_answer`]).
+    fn hand_read(&self, ahead: Option<Ahead<P>>) -> (Option<Prepass<P>>, bool) {
+        let Some(Ahead { prepass, made, .. }) = ahead else {
+            return (None, false);
+        };
         if let Some(prepass) = &prepass {
             let of = CompileOf::new(CompileKind::Prepass, prepass.cb_obj_id());
             for _ in 0..prepass.handed() {

@@ -16,9 +16,9 @@
 //!
 //! **What an entry is.** An object's handle, the region span it lies over, the CPU copy of a
 //! `Managed` one, where a texture over an IOSurface plane lies in its buffer, and a queue's counts:
-//! all set when it is made, and never changed while it is in the table. Each entry is boxed, so
-//! it stays where it is while the table changes, and a view lends it out without a count taken or
-//! a lock held.
+//! all set when it is made, and never changed while it is in the table, but for a compute state's
+//! note that it ran ([`Entry::dispatched`]). Each entry is boxed, so it stays where it is while the
+//! table changes, and a view lends it out without a count taken or a lock held.
 //!
 //! **When an entry goes.** An entry removed (a destroy, an id made again, the context's close or
 //! the device's reset) while a view that names it is open is kept on the table's gone list, where
@@ -54,7 +54,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ptr::NonNull;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use parking_lot::RwLock;
 use reims_vgpu_vulkan::core::collections::KeyBuild;
@@ -79,7 +79,8 @@ pub(crate) struct QueueCounts {
     /// buffer committed behind one is not submitted until it is, as Metal's is not.
     pub(crate) held: Arc<AtomicUsize>,
     /// Cloned for each of its command buffers that waits, or is to wait, for a pipeline's compile
-    /// before its walk, until that wait ends ([`Self::compiles`]).
+    /// before its walk, until that wait ends, or at a dispatch, until its work here ends
+    /// ([`Self::compiles`]).
     pub(crate) compiling: Arc<()>,
     /// How many command buffers the host made on it have not completed (a take on a doorbell's
     /// thread).
@@ -196,6 +197,9 @@ pub(crate) struct Entry<P: Platform> {
     /// An indirect command buffer's commands whose draws and dispatches are dropped
     /// ([`super::icb::Dropped`]); `None` for any other object.
     pub(crate) icb_dropped: Option<Box<super::icb::Dropped>>,
+    /// A compute state named by a command buffer whose pre-pass found no dispatch to make
+    /// ([`super::prepass`], "Before the buffer is answered"); unset for any other object.
+    pub(crate) dispatched: AtomicBool,
     /// A buffer over a block's device cache that lays its surface's planes out at the GPU's
     /// pitch: that layout, by which each texture over the buffer is placed in it
     /// ([`Repitched`]); `None` for any other object.
@@ -269,6 +273,7 @@ impl<P: Platform> Entry<P> {
             bytes: None,
             over_view: false,
             icb_dropped: None,
+            dispatched: AtomicBool::new(false),
             laid_out: None,
             laid_use: None,
             shape: None,
@@ -1016,6 +1021,16 @@ impl<P: Platform> Context<P> {
     /// view is taken. `None` where the table is busy or holds no entry of `id`.
     pub(crate) fn try_with_live<R>(&self, id: u64, f: impl FnOnce(&Entry<P>) -> R) -> Option<R> {
         self.tables.try_read()?.live.get(&id).map(|o| f(o.entry()))
+    }
+
+    /// Whether each of `states` in the table now is a compute state a command buffer ran with
+    /// nothing to make ([`Entry::dispatched`]), taking no view; `None` where a thread holds the
+    /// table.
+    pub(crate) fn try_all_dispatched(&self, mut states: impl Iterator<Item = u64>) -> Option<bool> {
+        let tables = self.tables.try_read()?;
+        Some(states.all(|id| {
+            (tables.live.get(&id)).is_none_or(|o| o.entry().dispatched.load(Ordering::Relaxed))
+        }))
     }
 
     /// The ids of the objects in the table, not those that stand for a refused create (for the

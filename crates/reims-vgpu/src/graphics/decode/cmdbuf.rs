@@ -52,7 +52,13 @@
 //! drawable's present among the ways, while the compile runs, and WindowServer's next frame,
 //! which waits on the GPU for the surface's writer, would keep every app off the display until
 //! the compile ends, minutes in a compile helper. On a Mac the pipeline's create returns once it
-//! is compiled, so the surface is handed over after it. The process that draws the display is
+//! is compiled, so the surface is handed over after it. So does one with a dispatch whose pipeline
+//! is not made yet ([`super::prepass`], "Before the buffer is answered"), which a Mac makes at the
+//! state's create too. Its process waits for nothing of its own by it: both waits end by the
+//! host's compile alone, which needs no later message of the guest's, and a buffer that waits for
+//! an event the process has yet to signal got its records at its scheduling already. A buffer that
+//! follows an upload of its process's holds a `SURFACE_ORDER` too, with no IOSurface used, and
+//! waits so as well: the op does not tell the two apart. The process that draws the display is
 //! left out: its own frame waits either way, and its thread goes on to the next.
 //!
 //! A wait for a shared event whose value has already reached the requested value holds up
@@ -1631,6 +1637,14 @@ impl<P: Platform> Decoders<P> {
         let Some(state) = contexts.get(&context) else {
             return false;
         };
+        // One that uses an IOSurface and names a compute state that never ran with nothing to make
+        // is left to its take, which reads whether a dispatch waits for a make
+        // ([`super::prepass`], "Before the buffer is answered").
+        if glance.order.is_some()
+            && state.try_all_dispatched(super::prepass::states_named(ops)) != Some(true)
+        {
+            return false;
+        }
         let answered = state.try_with_live(m.queue_obj_id, |entry| {
             let (ObjHandle::CommandQueue(_), Some(counts)) = (&entry.handle, &entry.queue) else {
                 return false;

@@ -13,7 +13,8 @@ use reims_vgpu_graphics::ops::compute::{
     RgfxComputeOpSetImageblockWidth, RgfxComputeOpSetThreadgroupMemoryLength,
 };
 use reims_vgpu_graphics::ops::{
-    RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END, RgfxComputePassDesc, RgfxOpHeader,
+    RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END, RGFX_OP_SUBMITTED, RGFX_OP_SURFACE_ORDER,
+    RgfxComputePassDesc, RgfxOpHeader,
 };
 use reims_vgpu_vulkan::core::testkit::impls::resource::PREPARE;
 use reims_vgpu_vulkan::core::testkit::{Prepared, PreparedGrid, Step};
@@ -339,6 +340,60 @@ fn each_dispatch_is_made_ahead_at_its_encoder_s_imageblock_size() {
     assert_eq!(made(&platform), expected);
     gate.open();
     assert_eq!(completed(&platform, &mut ring, 100), RGFX_CB_OK);
+}
+
+/// A command buffer that uses an IOSurface and runs a dispatch whose pipeline is not made gets its
+/// `CB_SUBMITTED` and `CB_SCHEDULED` once its walk, which waits for the make, has committed it, not
+/// at its doorbell or its take: its process hands the surface over no sooner. One that uses none,
+/// one whose dispatches are all made and one of the process that draws the display get theirs
+/// while they are walked
+#[test]
+fn a_surface_s_buffer_is_answered_once_the_pipelines_of_its_dispatches_are_made() {
+    let (device, platform, _guest, mut ring) = with_states(&[11, 12, 13]);
+    // The key of each state's dispatch: its state's place, 0 of 11's.
+    let states = platform.world().live(CLASS);
+    platform.world().key_dispatches(move |p| {
+        let at = states.iter().position(|&state| state == p.state)?;
+        u64::try_from(at).ok()
+    });
+    let mut buffer = |cb: u64, state: u64, surface: bool, at_take: bool| {
+        let mut ops = vec![
+            begin(),
+            set_state(state),
+            threads([64, 1, 1], [32, 1, 1]),
+            end(),
+            op(RGFX_OP_SUBMITTED, &[]),
+        ];
+        if surface {
+            ops.insert(0, op(RGFX_OP_SURFACE_ORDER, &[]));
+        }
+        let gate = WalkGate::on(&device);
+        wait_idle(&device, SUBMIT_OFF);
+        ring.send_as_guest(&device, command_buffer_of(cb, &ops));
+        assert!(gate.reached(), "buffer {cb}'s walk did not start");
+        if at_take {
+            submitted_then_scheduled(&mut ring, cb);
+        } else {
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(
+                !ring.has_event() && ring.scheduled.iter().all(|&(_, of)| of != cb),
+                "buffer {cb} was answered before its dispatch's pipeline was made"
+            );
+        }
+        gate.open();
+        if !at_take {
+            submitted_then_scheduled(&mut ring, cb);
+        }
+        assert_eq!(completed(&platform, &mut ring, cb), RGFX_CB_OK);
+    };
+    buffer(100, 11, true, false);
+    buffer(101, 12, false, true);
+    platform.world().variants_made([0]);
+    buffer(102, 11, true, true);
+    // Another buffer's state, never made, holds its own buffer all the same.
+    buffer(103, 12, true, false);
+    device.control.pool.favour(CONTEXT);
+    buffer(104, 13, true, true);
 }
 
 /// Dispatches of one key, of two shapes of a compute state or of two states, are made ahead
