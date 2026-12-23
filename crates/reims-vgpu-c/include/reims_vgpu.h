@@ -189,8 +189,11 @@
 #define RVG_WHY_LENGTH 1024
 
 // A station's radio (RvgStationConfig): a made-up one, whose networks the host names
-// (rvg_station_command). There is no other yet.
+// (rvg_station_command).
 #define RVG_STATION_RADIO_MADE_UP 1
+
+// A station's radio: the host's own, which its NetworkManager manages. Linux hosts alone have it.
+#define RVG_STATION_RADIO_NETWORK_MANAGER 2
 
 // The PCI vendor ID the Wi-Fi device presents; the host gives its device ID
 // (RvgWirelessDeviceConfig).
@@ -899,7 +902,7 @@ typedef struct {
 typedef struct {
   // sizeof(RvgStationConfig) as the host was compiled.
   uint32_t struct_size;
-  // The radio: RVG_STATION_RADIO_MADE_UP.
+  // The radio: RVG_STATION_RADIO_MADE_UP or RVG_STATION_RADIO_NETWORK_MANAGER.
   uint32_t radio;
   // The callbacks; required.
   const RvgStationCallbacks *callbacks;
@@ -1517,8 +1520,9 @@ RvgStatus rvg_graphics_device_snapshot_load(RvgGraphicsDevice *device,
                                             size_t why_length);
 
 // A new station, whose Wi-Fi the guest has not turned on yet. Refusals: RVG_ERR_INVALID_ARGUMENT
-// (no config or out-pointer, no wake, an unknown radio), RVG_ERR_HOST_RESOURCES (no thread for the
-// radio). Calls back: never.
+// (no config or out-pointer, no wake, a radio this host has none of), RVG_ERR_HOST_RESOURCES (no
+// thread for the radio; or no radio of the host's that this process may use, which a line of the
+// log says why). It waits for the host's NetworkManager, 10 s at the most. Calls back: never.
 //
 // # Safety
 // `config` is NULL or a live config; `station` is NULL or writable.
@@ -1558,7 +1562,8 @@ size_t rvg_station_next_event(RvgStation *station, uint8_t *buf, size_t cap);
 // Moves the made-up radio, for a harness: `commands` are those
 // `crates/reims-vgpu-wireless/src/station/made_up.rs` lists, or the word `ready`, which has the
 // guest's driver tell macOS once more that the adapter is there. Text that is neither is
-// RVG_ERR_INVALID_ARGUMENT, and nothing of it is carried out. On any thread. Calls back: wake.
+// RVG_ERR_INVALID_ARGUMENT, as every command but `ready` is for another radio, and nothing of it
+// is carried out. On any thread. Calls back: wake.
 //
 // # Safety
 // `station` is a live station handle; `commands` is NULL or a C string.

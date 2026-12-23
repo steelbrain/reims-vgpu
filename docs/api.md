@@ -15,8 +15,8 @@ Its objects are four devices:
   (`vendor/qemu/hw/net/reims-wlan-pci.c`) is its host;
 - the Wi-Fi station (`rvg_station_*`), the host side of the reims-wlan device, whose guest driver
   is this repository's own kext (`guest/wlan`): it answers the guest's scans, joins and leaves on
-  a radio (`crates/reims-vgpu-wireless`'s `station` module), so far only one with made-up
-  networks. QEMU's `reims-wlan` (`vendor/qemu/hw/net/reims-wlan.c`) is its host: it works the
+  a radio (`crates/reims-vgpu-wireless`'s `station` module), a Linux host's own through its
+  NetworkManager or one with made-up networks. QEMU's `reims-wlan` (`vendor/qemu/hw/net/reims-wlan.c`) is its host: it works the
   device's rings, and carries the frames on its own network backend;
 - the Bluetooth controller model (`rvg_bluetooth_device_*`), the controller of a USB Bluetooth
   adapter that the guest's own Bluetooth stack drives, with the controller's answers given by the
@@ -43,7 +43,7 @@ types, dispatch queues or blocks, and takes no Metal object from the host.
 | window | `reims-vgpu-window` | a display's own window (AppKit's on macOS, SDL3's on Linux and Windows), its input and the host's screens; it knows nothing of devices |
 | device | `reims-vgpu-graphics` | the wire: the records, rings and registers the guest and the host share, and the C header the guest's kexts and the option ROM compile |
 | Wi-Fi device | `reims-vgpu-wireless` | the Wi-Fi chip model: its registers, its RAM, the rings it shares with the guest's driver and its firmware side's answers; it has no threads and no Rust API layer, and the C API wraps it directly |
-| Wi-Fi station | `reims-vgpu-wireless`'s `station` | the host side of the reims-wlan device: its wire, and the C headers its guest driver and QEMU compile, what the guest and the host's radio agree on, and the radio; the made-up radio has one thread; it has no Rust API layer, and the C API wraps it directly |
+| Wi-Fi station | `reims-vgpu-wireless`'s `station` | the host side of the reims-wlan device: its wire, and the C headers its guest driver and QEMU compile, what the guest and the host's radio agree on, and the radio; the made-up radio has one thread, and the host's (`station::network_manager`, Linux) two, one of which reads the system bus; it has no Rust API layer, and the C API wraps it directly |
 | Bluetooth device | `reims-vgpu-wireless`'s `bluetooth` | the Bluetooth controller model: the framing of the guest's H4 packets and the controller's answers to the commands among them, and its link to the Bluetooth sharing arbiter, whose thread is its one thread and calls its one callback, `bytes_waiting`; it has no Rust API layer, and the C API wraps it directly |
 | Rust API | `reims-vgpu` | the graphics device over the platform: its rings, decoder, display and window, and owned Rust types for its config and callbacks |
 | C API | `reims-vgpu-c` | a thin FFI layer over the Rust API; cbindgen writes `include/reims_vgpu.h` from it |
@@ -60,7 +60,7 @@ every call to the host are the device's, and a window's are the window's.
 | `RvgGraphicsDevice` | `rvg_graphics_device_create` | `rvg_graphics_device_release` | its windows close and its threads end at its release, waited for by nothing but the release of the process's last device ("The process's exit"); its region stays mapped until both threads and the window's GPU work have let it go |
 | `RvgDisplayFrame` | `rvg_graphics_device_display_frame_at` | `rvg_display_frame_release` | its pixels' memory goes to the display's next frame, or is freed where the device is gone. It may outlive its device, but it holds the GPU device, so the host releases it before the release of the process's last graphics device, which waits for it as for that device's objects |
 | `RvgWirelessDevice` | `rvg_wireless_device_create` | `rvg_wireless_device_release` | it has no threads: the release ends it |
-| `RvgStation` | `rvg_station_create` | `rvg_station_release` | the release waits for a `wake` under way; its radio's thread ends by itself, and calls nothing of the host's again |
+| `RvgStation` | `rvg_station_create` | `rvg_station_release` | the release waits for a `wake` under way; its radio's threads end by themselves, and call nothing of the host's again |
 | `RvgBluetoothDevice` | `rvg_bluetooth_device_create` | `rvg_bluetooth_device_release` | the release lets its link to the arbiter go and waits for the link's thread, which ends at once |
 
 - **One reference.** The host owns exactly one reference to a device; there is no retain.

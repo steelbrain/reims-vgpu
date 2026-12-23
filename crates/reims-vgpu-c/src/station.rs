@@ -5,16 +5,19 @@
 
 use std::ffi::{CStr, c_char, c_void};
 
-use reims_vgpu_wireless::station::Station;
 use reims_vgpu_wireless::station::made_up::MadeUp;
+use reims_vgpu_wireless::station::{Radio, Reports, Station};
 
 use crate::status::{RVG_ERR_HOST_RESOURCES, RVG_ERR_INVALID_ARGUMENT, RVG_OK, RvgStatus};
 use crate::table::Ctx;
 use crate::{ffi, handle, null_handle, sized};
 
 /// A station's radio (RvgStationConfig): a made-up one, whose networks the host names
-/// (rvg_station_command). There is no other yet.
+/// (rvg_station_command).
 pub const RVG_STATION_RADIO_MADE_UP: u32 = 1;
+
+/// A station's radio: the host's own, which its NetworkManager manages. Linux hosts alone have it.
+pub const RVG_STATION_RADIO_NETWORK_MANAGER: u32 = 2;
 
 /// `wake(ctx)`: events for the guest wait, and none did before; rvg_station_next_event gives
 /// them. On any thread, one call at a time: a thread of the library's, or the host's own inside
@@ -45,7 +48,7 @@ unsafe impl sized::HostStruct for RvgStationCallbacks {}
 pub struct RvgStationConfig {
     /// sizeof(RvgStationConfig) as the host was compiled.
     pub struct_size: u32,
-    /// The radio: RVG_STATION_RADIO_MADE_UP.
+    /// The radio: RVG_STATION_RADIO_MADE_UP or RVG_STATION_RADIO_NETWORK_MANAGER.
     pub radio: u32,
     /// The callbacks; required.
     pub callbacks: *const RvgStationCallbacks,
@@ -61,7 +64,8 @@ pub struct RvgStation {
 
 struct Inner {
     wifi: Station,
-    made_up: MadeUp,
+    /// The made-up radio's commands, where the radio is that one.
+    made_up: Option<MadeUp>,
 }
 
 /// The station behind a handle, or the process's end for NULL.
@@ -75,8 +79,9 @@ unsafe fn live<'a>(station: *const RvgStation, call: &'static str) -> &'a Inner 
 }
 
 /// A new station, whose Wi-Fi the guest has not turned on yet. Refusals: RVG_ERR_INVALID_ARGUMENT
-/// (no config or out-pointer, no wake, an unknown radio), RVG_ERR_HOST_RESOURCES (no thread for the
-/// radio). Calls back: never.
+/// (no config or out-pointer, no wake, a radio this host has none of), RVG_ERR_HOST_RESOURCES (no
+/// thread for the radio; or no radio of the host's that this process may use, which a line of the
+/// log says why). It waits for the host's NetworkManager, 10 s at the most. Calls back: never.
 ///
 /// # Safety
 /// `config` is NULL or a live config; `station` is NULL or writable.
@@ -107,9 +112,12 @@ unsafe fn create(config: *const RvgStationConfig, station: *mut *mut RvgStation)
         Ok(t) => t,
         Err(s) => return s,
     };
-    let (Some(wake), RVG_STATION_RADIO_MADE_UP, false) =
-        (callbacks.wake, c.radio, station.is_null())
-    else {
+    let known = match c.radio {
+        RVG_STATION_RADIO_MADE_UP => true,
+        RVG_STATION_RADIO_NETWORK_MANAGER => cfg!(target_os = "linux"),
+        _ => false,
+    };
+    let (Some(wake), true, false) = (callbacks.wake, known, station.is_null()) else {
         return RVG_ERR_INVALID_ARGUMENT;
     };
     reims_vgpu_vulkan::core::logging::init();
@@ -122,21 +130,41 @@ unsafe fn create(config: *const RvgStationConfig, station: *mut *mut RvgStation)
             ffi::host_call("wake", || unsafe { wake(ctx) });
         },
         |reports| {
+            if c.radio == RVG_STATION_RADIO_NETWORK_MANAGER {
+                return host_radio(reports);
+            }
             let (radio, made_up) = MadeUp::start(reports)?;
             commands = Some(made_up);
             Ok(radio)
         },
     );
-    let (Ok(wifi), Some(made_up)) = (started, commands) else {
-        log::warn!("station not created: no thread for its radio");
-        return RVG_ERR_HOST_RESOURCES;
+    let wifi = match started {
+        Ok(wifi) => wifi,
+        Err(error) => {
+            log::warn!("station not created: {error}");
+            return RVG_ERR_HOST_RESOURCES;
+        }
     };
-    let made = RvgStation {
-        inner: Inner { wifi, made_up },
+    let inner = Inner {
+        wifi,
+        made_up: commands,
     };
+    let made = RvgStation { inner };
     // SAFETY: the caller's contract: `station` is writable.
     unsafe { station.write(handle::new(made)) };
     RVG_OK
+}
+
+/// The host's own radio.
+#[cfg(target_os = "linux")]
+fn host_radio(reports: Reports) -> std::io::Result<Box<dyn Radio>> {
+    reims_vgpu_wireless::station::network_manager::NetworkManager::start(reports)
+}
+
+/// No radio of the host's is built for here, and `create` has refused it.
+#[cfg(not(target_os = "linux"))]
+fn host_radio(_: Reports) -> std::io::Result<Box<dyn Radio>> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 /// Releases the station and its radio; a wake under way ends first, and none comes after. NULL does
@@ -219,7 +247,8 @@ pub unsafe extern "C" fn rvg_station_next_event(
 /// Moves the made-up radio, for a harness: `commands` are those
 /// `crates/reims-vgpu-wireless/src/station/made_up.rs` lists, or the word `ready`, which has the
 /// guest's driver tell macOS once more that the adapter is there. Text that is neither is
-/// RVG_ERR_INVALID_ARGUMENT, and nothing of it is carried out. On any thread. Calls back: wake.
+/// RVG_ERR_INVALID_ARGUMENT, as every command but `ready` is for another radio, and nothing of it
+/// is carried out. On any thread. Calls back: wake.
 ///
 /// # Safety
 /// `station` is a live station handle; `commands` is NULL or a C string.
@@ -242,9 +271,9 @@ pub unsafe extern "C" fn rvg_station_command(
             s.wifi.announce_ready();
             return RVG_OK;
         }
-        match s.made_up.command(commands) {
-            Ok(()) => RVG_OK,
-            Err(_) => RVG_ERR_INVALID_ARGUMENT,
+        match s.made_up.as_ref().map(|radio| radio.command(commands)) {
+            Some(Ok(())) => RVG_OK,
+            _ => RVG_ERR_INVALID_ARGUMENT,
         }
     })
 }
