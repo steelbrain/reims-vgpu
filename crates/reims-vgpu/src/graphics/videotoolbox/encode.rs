@@ -276,10 +276,12 @@ impl<P: Platform> GuestEncoder<P> for VtGuestEncoder<P> {
     /// Every frame VideoToolbox holds, and each frame's result; a frame taken that gives nothing
     /// back is the session's to answer as lost.
     fn flush(&mut self) -> Result<Vec<Coded<VideoError>>, VideoError> {
-        let outputs = self.encoder.flush().map_err(encode_error)?;
-        let coded = self.coded(outputs);
+        let flushed = self.encoder.flush().map_err(encode_error);
+        let coded = flushed.map(|outputs| self.coded(outputs));
+        // Whatever came of it, the session has answered every frame taken: an output of one that
+        // comes later is no frame's.
         self.pending.clear();
-        Ok(coded)
+        coded
     }
 
     /// Before the first frame a new session of `config`; after it the bitrate, the frame rate and
