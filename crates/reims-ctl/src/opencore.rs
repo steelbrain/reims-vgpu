@@ -1484,13 +1484,14 @@ fn esp(disk: &Disk) -> Result<(u64, u64)> {
     Ok((start, start.saturating_add(len)))
 }
 
-/// Where each APFS partition starts, in bytes, in the GPT's order; none on a disk with no GPT.
-pub(crate) fn apfs_partitions(disk: &Disk) -> Result<Vec<u64>> {
+/// Where each APFS partition starts, and its length, in bytes, in the GPT's order; none on a disk
+/// with no GPT.
+pub(crate) fn apfs_partitions(disk: &Disk) -> Result<Vec<(u64, u64)>> {
     let table = gpt::read_unchecked(disk)?;
     Ok((table.iter())
         .flat_map(|t| t.partitions.iter().map(|p| (p, t.sector_size)))
         .filter(|(p, _)| p.type_guid == part::APFS)
-        .map(|(p, sector)| p.byte_range(sector).0)
+        .map(|(p, sector)| p.byte_range(sector))
         .collect())
 }
 

@@ -1111,17 +1111,22 @@ pub mod testkit {
     /// A volume of a container the tests form: its name, role, volume group (zero for none) and
     /// whether it is the group's System volume, and its tree: each path with `None` for a
     /// directory, or a file's bytes.
-    struct Vol {
-        name: &'static str,
-        role: u16,
-        group: Uuid,
-        system: bool,
-        items: Vec<(String, Option<Vec<u8>>)>,
+    pub struct Vol {
+        pub name: &'static str,
+        pub role: u16,
+        pub group: [u8; 16],
+        pub system: bool,
+        pub items: Vec<(String, Option<Vec<u8>>)>,
     }
 
-    /// Forms a container of `vols` over `part` of `disk`, and writes each file's bytes where the
-    /// container places them.
+    /// [`write_container_at`] over `part` of `disk`.
     fn write_container(disk: &Path, part: &crate::gpt::Partition, vols: Vec<Vol>) {
+        write_container_at(disk, part.offset(), part.len(), vols);
+    }
+
+    /// Forms a container of `vols` in the `len` bytes of `disk` from `base`, and writes each file's
+    /// bytes where the container places them.
+    pub fn write_container_at(disk: &Path, base: u64, len: u64, vols: Vec<Vol>) {
         use reims_apfs::write::{self as w, fsbuild};
         let mut files = Vec::new();
         let defs: Vec<_> = vols
@@ -1156,20 +1161,19 @@ pub mod testkit {
                 );
                 let mut def = w::VolumeDef::of(v.name, [i as u8 + 1; 16], v.role, built);
                 def.system = v.system;
-                def.group = *v.group.as_bytes();
+                def.group = v.group;
                 def
             })
             .collect();
         let block = w::geometry::BLOCK_SIZE;
         let formed = w::container(
-            part.len() / block,
+            len / block,
             [9; 16],
             w::FORMAT_TIME,
             w::key_os_version("26B131").unwrap(),
             defs,
         )
         .unwrap();
-        let base = part.offset();
         for (addr, b) in &formed.blocks {
             write_at(disk, base + addr * block, b);
         }
@@ -1211,7 +1215,7 @@ pub mod testkit {
             vec![Vol {
                 name: "iSCPreboot",
                 role: ROLE_PREBOOT,
-                group: Uuid::nil(),
+                group: [0; 16],
                 system: false,
                 items,
             }],
@@ -1239,14 +1243,14 @@ pub mod testkit {
             Vol {
                 name: "Macintosh HD",
                 role: ROLE_SYSTEM,
-                group,
+                group: *group.as_bytes(),
                 system: true,
                 items: Vec::new(),
             },
             Vol {
                 name: "Preboot",
                 role: ROLE_PREBOOT,
-                group: Uuid::nil(),
+                group: [0; 16],
                 system: false,
                 items: preboot,
             },
@@ -1255,7 +1259,7 @@ pub mod testkit {
             vols.push(Vol {
                 name: "Macintosh HD - Data",
                 role: ROLE_DATA,
-                group,
+                group: *group.as_bytes(),
                 system: false,
                 items: Vec::new(),
             });
@@ -1367,7 +1371,7 @@ pub mod testkit {
             vec![Vol {
                 name: "iSCPreboot",
                 role: ROLE_PREBOOT,
-                group: Uuid::nil(),
+                group: [0; 16],
                 system: false,
                 items: vec![
                     ("SFR".into(), None),

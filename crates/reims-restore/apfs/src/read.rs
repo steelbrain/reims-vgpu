@@ -65,6 +65,10 @@ pub struct Container {
     omap: Omap,
 }
 
+/// The most blocks a checkpoint descriptor area has, all of which an open reads: a 256 GB
+/// container's has a few hundred.
+const MOST_DESC_BLOCKS: u32 = 1 << 16;
+
 impl std::fmt::Debug for Container {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Container")
@@ -105,6 +109,12 @@ impl Container {
         if nx0.xp_desc_blocks & 0x8000_0000 != 0 {
             return Err(Error::Unsupported(
                 "a checkpoint descriptor area that is not contiguous".into(),
+            ));
+        }
+        if nx0.xp_desc_blocks > MOST_DESC_BLOCKS {
+            return Err(corrupt(
+                0,
+                format!("a checkpoint area of {} blocks", nx0.xp_desc_blocks),
             ));
         }
         if nx0
