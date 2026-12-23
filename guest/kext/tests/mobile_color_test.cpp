@@ -2,7 +2,8 @@
 // the colour matrix WindowServer sets with a swap (ReimsGraphicsMobile.cpp's
 // swap_set_color_matrix), against the same conversion done in floating point here: each word
 // converted to a double, times 2^-32, rounded to a float. Also the override's source: it converts
-// the matrix, posts it as the matrix stage, and answers 0. And the colour filter scale the display
+// the matrix, posts it as the matrix stage, and answers the post's result, or 0 on a host that
+// shows no matrix (rgfxColorMatrixAnswer). And the colour filter scale the display
 // takes (set_parameter): 1.0 alone, answered 0, the rest the class's.
 #include "RgfxMobileColor.hpp"
 #include "check.hpp"
@@ -151,13 +152,26 @@ void source()
 	          std::string::npos,
 	      "it converts the matrix", "source");
 	const char *post =
-	    "displayColor() ? postDisplayColor(0, RGFX_COLOR_MATRIX, kRgfxMobileMatrixRows,";
-	check(body.find(post) != std::string::npos,
+	    "shows ? postDisplayColor(0, RGFX_COLOR_MATRIX, kRgfxMobileMatrixRows,";
+	check(body.find("const bool shows = displayColor();") != std::string::npos &&
+	          body.find(post) != std::string::npos,
 	      "it posts the matrix stage where the host took the colour", "source");
-	check(body.find("return word(kIOReturnSuccess);") != std::string::npos, "it answers 0",
-	      "source");
-	check(body.find("return word(posted)") == std::string::npos,
-	      "the post's result is not the answer", "source");
+	check(body.find("return word(rgfxColorMatrixAnswer(shows, posted));") != std::string::npos,
+	      "it answers by the post's result", "source");
+}
+
+// The answer: the post's own where the display shows a matrix, so a matrix that never went is set
+// again; 0 where it shows none.
+void answer()
+{
+	const int32_t noMemory = static_cast<int32_t>(0xe00002bd);
+	const int32_t timedOut = static_cast<int32_t>(0xe00002d6);
+	check(rgfxColorMatrixAnswer(true, 0) == 0, "a matrix posted is set", "answer");
+	for (int32_t failed : {noMemory, timedOut})
+		check(rgfxColorMatrixAnswer(true, failed) == failed, "one not posted is set again",
+		      "answer");
+	for (int32_t posted : {0, noMemory, timedOut})
+		check(rgfxColorMatrixAnswer(false, posted) == 0, "no matrix shown: set, once", "answer");
 }
 
 // The colour filter scale: parameter 3 with the one value 1.0 in 16.16 is the display's, anything
@@ -210,6 +224,7 @@ int main()
 	conversion();
 	rows();
 	source();
+	answer();
 	filterScale();
 	filterScaleSource();
 	std::printf("mobile_color_test: %d checks passed\n", checks);

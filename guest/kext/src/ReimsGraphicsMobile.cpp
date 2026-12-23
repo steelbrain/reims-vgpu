@@ -37,7 +37,7 @@
  * WindowServer reads its modes, and sets one, at its start and at each change (start_hardware).
  * And it overrides swap_set_color_matrix, which the class answers kIOReturnUnsupported, so
  * WindowServer, which sets its accessibility matrix at each swap until the call succeeds, sets it
- * once: it answers 0 and the display shows the matrix (RgfxMobileColor.hpp). And it overrides
+ * once: it answers 0 as the matrix is posted, and the display shows it (RgfxMobileColor.hpp). And it overrides
  * set_block, which the class answers kIOReturnUnsupported, to take the ICC blocks that leave the
  * display's colour chain the identity, the chain it shows, and, where the host converts the
  * cursor (CURSOR_COLOR), the cursor layer's chain, which the swaps post to the host
@@ -1576,13 +1576,14 @@ RgfxIOMFBWord ReimsGraphics::set_digital_out_mode(uint32_t colorId, uint32_t tim
 
 // The colour matrix WindowServer sets with a swap, by IOMobileFramebufferSwapSetColorMatrix:
 // QuartzCore sets its accessibility matrix so (function 2) at each swap until the call succeeds
-// (RgfxMobileColor.hpp). Any function and field are answered 0, NULL sets the identity, and the
+// (RgfxMobileColor.hpp). Any function and field are taken, NULL sets the identity, and the
 // display shows the matrix from the next present: the device's DISPLAY_COLOR matrix stage, which
 // the host stages for the next PRESENT_SURFACE it takes and keeps until it is set again, as the
 // x86-64 display pipe sets it (RgfxPipeColor.hpp); an identity turns the stage off. The user
-// client calls it ungated, in WindowServer's thread, so the post may wait for the ring's room. A
-// host without RGFX_FEATURE_DISPLAY_COLOR shows no matrix, and the call is still answered 0:
-// WindowServer's matrix is set, whatever the host shows of it.
+// client calls it ungated, in WindowServer's thread, so the post may wait for the ring's room. It
+// answers the post's result: 0 once the matrix is on its way to the host, else why not, so that
+// WindowServer sets it again at its next swap. A host without RGFX_FEATURE_DISPLAY_COLOR shows no
+// matrix, and the call is answered 0, or WindowServer would set it at every swap for nothing.
 RgfxIOMFBWord ReimsGraphics::swap_set_color_matrix(IOMFBColorFixedMatrix *matrix,
                                                    IOMFBColorMatrixFunction function,
                                                    uint32_t field_2)
@@ -1590,17 +1591,17 @@ RgfxIOMFBWord ReimsGraphics::swap_set_color_matrix(IOMFBColorFixedMatrix *matrix
 	RgfxColorEntry rows[kRgfxMobileMatrixRows];
 	rgfxMobileColorMatrix(reinterpret_cast<const int64_t *>(matrix), rows);
 	// A swap's colour has no pipe transaction: its parts carry 0, which the host only logs.
-	const IOReturn posted =
-	    displayColor() ? postDisplayColor(0, RGFX_COLOR_MATRIX, kRgfxMobileMatrixRows,
-	                                      reinterpret_cast<const UInt8 *>(rows))
-	                   : kIOReturnUnsupported;
+	const bool shows = displayColor();
+	const IOReturn posted = shows ? postDisplayColor(0, RGFX_COLOR_MATRIX, kRgfxMobileMatrixRows,
+	                                                 reinterpret_cast<const UInt8 *>(rows))
+	                              : kIOReturnUnsupported;
 	if (logged(kSwapSetColorMatrix))
 		IOLog("ReimsGraphics: swap_set_color_matrix(%s, %u, %u): rows %08x %08x %08x / %08x %08x "
 		      "%08x / %08x %08x %08x, posted 0x%x\n",
 		      matrix ? "matrix" : "NULL", static_cast<uint32_t>(function), field_2, rows[0].x,
 		      rows[0].y, rows[0].z, rows[1].x, rows[1].y, rows[1].z, rows[2].x, rows[2].y, rows[2].z,
 		      posted);
-	return word(kIOReturnSuccess);
+	return word(rgfxColorMatrixAnswer(shows, posted));
 }
 
 // The colour filter scale WindowServer sets after its accessibility matrix, by

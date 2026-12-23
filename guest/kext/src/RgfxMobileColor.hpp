@@ -20,7 +20,9 @@
 // it.
 //
 // What the display does with it: swap_set_color_matrix answers 0 for any function and field, and
-// shows the nine words, or the identity for NULL, reading neither field_00 nor field_60.
+// shows the nine words, or the identity for NULL, reading neither field_00 nor field_60. Where the
+// post of the matrix failed it answers so (rgfxColorMatrixAnswer), and WindowServer sets it again
+// at its next swap.
 // rgfxMobileColorMatrix makes them the wire's three rows of four floats, out_i = row_i[0] * r +
 // row_i[1] * g + row_i[2] * b + row_i[3]: row i's first three entries each word converted to a
 // double, times 2^-32, rounded to a float, and its fourth 0. The conversion is integer arithmetic
@@ -59,6 +61,14 @@ inline bool rgfxColorFilterScaleIsOne(uint32_t name, const uint64_t *values, uin
 {
 	return name == kRgfxColorFilterScaleParameter && count == 1 && values != nullptr &&
 	       values[0] == kRgfxColorFilterScaleOne;
+}
+
+// swap_set_color_matrix's answer, an IOReturn, 0 a success: the post's own, `posted`, where the
+// display shows a matrix (`shows`: the host took the colour), as WindowServer sets a matrix until
+// it is answered 0 and never again; 0 where it shows none, whatever the matrix.
+inline int32_t rgfxColorMatrixAnswer(bool shows, int32_t posted)
+{
+	return shows ? posted : 0;
 }
 
 // The bits of `v` rounded to nearest, ties to even, at `drop` low bits (drop < 64): the kept bits.
