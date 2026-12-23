@@ -46,7 +46,8 @@
 //!   source's host bytes, which NVENC's input buffer takes by the CPU's copy. NVENC encodes the
 //!   same bytes either way. It writes the access unit in Annex-B form, its parameter sets before
 //!   each IDR picture (the crate's `repeatSPSPPS`), so it is written as it comes. One that does
-//!   not fit the capacity is not written, and the next frame is made an IDR picture.
+//!   not fit the capacity is not written, and the next frame is made an IDR picture, as it is
+//!   after one that could not be read from NVENC.
 //! - **VideoToolbox's paravirtual encoders** ([`guest`]) take the same preset and tuning of the
 //!   device's quality ([`speed_of`]), and their frames reach NVENC the same two ways
 //!   ([`Fills::encode_filled`]).
@@ -400,7 +401,8 @@ struct State {
     /// Settings a frame carried whose encoder was not made: each later frame that carries none
     /// makes it again, until one is made (module doc). Set only while `encoder` is `None`.
     unmade: Option<RgfxVideoEncodeSettings>,
-    /// Whether the next frame is made an IDR picture: the last one did not fit.
+    /// Whether the next frame is made an IDR picture: the guest did not get the last one, which
+    /// did not fit or whose access unit could not be read.
     key_next: bool,
     /// Whether its encoders code frames in place (module doc).
     in_place: bool,
@@ -710,7 +712,7 @@ impl<P: Platform> NvencFrame<P> {
             encoder.check_in_place(self.frame.frame_index, force_idr)?;
         }
         if let Some(packets) = self.filled(state, source, force_idr)? {
-            return finish_packets(state, packets, out);
+            return finish_packets(&mut state.key_next, packets, out);
         }
         let source = source.host()?;
         let encoder = state.encoder.as_mut().ok_or("an encode with no settings")?;
@@ -725,7 +727,7 @@ impl<P: Platform> NvencFrame<P> {
         } else {
             encoder.encode(&raw)?
         };
-        finish_packets(state, packets, out)
+        finish_packets(&mut state.key_next, packets, out)
     }
 
     /// The frame's packets, encoded from `source`'s planes where they lie, copied by the GPU into
@@ -749,12 +751,16 @@ impl<P: Platform> NvencFrame<P> {
 }
 
 /// Writes the one access unit of `packets`, the frame's, into `out` where it fits (module doc),
-/// and answers what came of it.
+/// and answers what came of it, and in `key_next` ([`State`]) whether the next frame starts
+/// afresh.
 fn finish_packets(
-    state: &mut State,
+    key_next: &mut bool,
     mut packets: Vec<Bitstream>,
     out: &mut [u8],
 ) -> Result<Encoded, BackendError> {
+    // NVENC took the frame, which is in its references: where the guest does not get it, one that
+    // did not fit or whose access unit could not be read, the next one predicts from nothing.
+    *key_next = true;
     let packet = match (packets.pop(), packets.len()) {
         (Some(Ok(packet)), 0) => packet,
         (Some(Err(error)), 0) => return Err(format!("the frame's access unit: {error}").into()),
@@ -778,13 +784,9 @@ fn finish_packets(
     match out.get_mut(..packet.data.len()) {
         Some(to) => {
             to.copy_from_slice(&packet.data);
-            state.key_next = false;
+            *key_next = false;
         }
-        None => {
-            // The frame is in the encoder's references: the next one starts afresh.
-            encoded.overflow = true;
-            state.key_next = true;
-        }
+        None => encoded.overflow = true,
     }
     Ok(encoded)
 }

@@ -4,7 +4,7 @@ use reims_vgpu_graphics::ops::video::{
 };
 use reims_vgpu_graphics::wire::RGFX_VIDEO_DECODE;
 use reims_vgpu_video::core::runtime::{Runtime, StdRuntime};
-use reims_vgpu_video::nvidia::{AnnexBCodec, AnnexBDecoder, GpuSelector, encode_profiles};
+use reims_vgpu_video::nvidia::{AnnexBCodec, AnnexBDecoder, GpuSelector, Packet, encode_profiles};
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent as _};
@@ -93,6 +93,43 @@ fn frames_are_coded_in_place_where_every_profile_of_the_codec_is() {
         ..entries[0]
     };
     assert_eq!(encode_caps(&decode, &all).flags, 0);
+}
+
+/// A frame NVENC coded whose access unit the guest does not get, one that does not fit or whose
+/// bitstream could not be read, has the next one made an IDR picture: it would predict from the
+/// lost one, and the guest's stream would show wrong pictures up to the next keyframe, which a
+/// stream with no interval never has. One the guest gets leaves the next as it comes.
+#[test]
+fn a_frame_after_one_the_guest_did_not_get_starts_afresh() {
+    let packet = || {
+        Ok(Packet {
+            data: vec![7; 16],
+            index: 3,
+            picture_type: PictureType::Predicted,
+            average_qp: 24,
+        })
+    };
+    let unread = || {
+        Err(reims_vgpu_video::nvidia::Error::Nvenc {
+            call: "nvEncLockBitstream",
+            status: 20,
+            message: "NV_ENC_ERR_GENERIC".to_owned(),
+        })
+    };
+    let mut key_next = false;
+    let mut out = [0; 16];
+
+    assert!(finish_packets(&mut key_next, vec![unread()], &mut out).is_err());
+    assert!(key_next, "after an access unit that could not be read");
+
+    let got = finish_packets(&mut key_next, vec![packet()], &mut out).expect("a frame that fits");
+    assert!(!got.overflow);
+    assert_eq!(out, [7; 16]);
+    assert!(!key_next, "after one the guest got");
+
+    let big = finish_packets(&mut key_next, vec![packet()], &mut out[..8]).expect("its size");
+    assert!(big.overflow);
+    assert!(key_next, "after one that did not fit");
 }
 
 /// An entry for each codec: its profiles, its formats, the least of their sizes and
