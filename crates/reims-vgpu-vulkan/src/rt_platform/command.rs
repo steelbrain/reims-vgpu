@@ -146,8 +146,8 @@
 //!   declaration and fence of the encoder). The encoder's mark of itself open, the pipeline state
 //!   it keeps, its attachments' uses and its names go on in the next part
 //!   (`super::render`'s `RtRenderEncoder::continue_in`). A tiled texture's bytes are taken once, at
-//!   the earlier part's commit. The pass stays whole where rt keeps it so, where it has more than
-//!   one sample (so where it resolves), where the part uses a copy of host pages, and under the recorder.
+//!   the earlier part's commit. The pass stays whole where rt keeps it so, where it
+//!   resolves an attachment, where the part uses a copy of host pages, and under the recorder.
 //! - **Its tag**: each commit gives rt's command buffer the guest's command buffer's object id
 //!   as its tag, by which rt's record of its queue's last command buffers names it
 //!   (`super::fault`'s docs, "rt's record of the last command buffers"); one of the host's own

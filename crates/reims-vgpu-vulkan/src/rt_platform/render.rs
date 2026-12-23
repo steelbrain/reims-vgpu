@@ -324,11 +324,11 @@ impl RtRenderEncoder {
         if !of.mark.is_of(open) {
             return Some(PassWhole::CommandBuffer);
         }
-        let samples = self.default_samples > 1 || self.targets.iter().any(|t| t.samples > 1);
+        let resolves = self.targets.iter().any(|t| t.resolved != 0);
         #[cfg(any(test, feature = "testkit"))]
-        let samples = samples && !crate::core::testkit::CUT_SAMPLES.get();
-        if samples {
-            return Some(PassWhole::Samples);
+        let resolves = resolves && !crate::core::testkit::CUT_RESOLVES.get();
+        if resolves {
+            return Some(PassWhole::Resolves);
         }
         // The later piece would note none of the copies the slots bound and the pass's
         // attachments lie over, which its commit and its completion sync.
@@ -2285,6 +2285,39 @@ mod tests {
     /// once it ends.
     #[test]
     fn a_pass_cut_draws_as_the_whole_on_vulkan() {
+        for depth_store in [0, 1] {
+            check_pass_cut(1, 1, depth_store);
+        }
+    }
+
+    /// As [`a_pass_cut_draws_as_the_whole_on_vulkan`], of a pass of four samples a pixel that
+    /// stores them: a cut keeps each sample's colour and depth, as a resolve and a pass after it
+    /// tell.
+    #[test]
+    fn a_pass_cut_keeps_every_sample_on_vulkan() {
+        for depth_store in [0, 1] {
+            check_pass_cut(4, 1, depth_store);
+        }
+    }
+
+    /// A pass that resolves its colour attachment as it ends, its samples stored or not, is kept
+    /// whole; cut all the same, as a measurement cuts it, it leaves the texels the pass whole
+    /// leaves.
+    #[test]
+    fn a_pass_that_resolves_is_kept_whole_on_vulkan() {
+        crate::core::testkit::CUT_RESOLVES.set(true);
+        for store in [2, 3] {
+            check_pass_cut(4, store, 0);
+        }
+        crate::core::testkit::CUT_RESOLVES.set(false);
+    }
+
+    /// On the GPU the test holds: the pass [`a_pass_cut_draws_as_the_whole_on_vulkan`] describes,
+    /// of `samples` a pixel, of the colour store action `store` (into a resolve texture where it
+    /// resolves) and the depth attachment's `depth_store`; where that stores, a pass after it
+    /// draws against the depths it left. A texture of more than one sample is read through a pass
+    /// that resolves it.
+    fn check_pass_cut(samples: u64, store: u32, depth_store: u32) {
         const SIDE: u64 = 64;
         const DRAWS: usize = 60;
         let platform = RtPlatform::new();
@@ -2302,6 +2335,7 @@ mod tests {
                 ..desc.colors[0].1
             };
             desc.depth_pixel_format = 252;
+            desc.raster_sample_count = samples;
         });
         let depth_state = device.new_depth_stencil_state(&DepthStencilDesc {
             depth_compare_function: Some(1),
@@ -2309,14 +2343,18 @@ mod tests {
             ..DepthStencilDesc::default()
         });
         let depth_state = depth_state.expect("never a raise").expect("a depth state");
-        let texture = |pixel_format| {
+        let texture = |pixel_format, samples| {
             let desc = platform.texture_descriptor(&TextureDesc {
                 pixel_format,
                 width: SIDE,
                 height: SIDE,
                 usage: 5,
-                // The depth attachment `Private`, as every device makes one.
-                resource_options: (pixel_format == 252).then_some(2 << 4),
+                // `MTLTextureType2DMultisample`, or `2D`.
+                texture_type: if samples > 1 { 4 } else { 2 },
+                sample_count: samples,
+                // The depth attachment `Private`, as every device makes one, and as every one of
+                // more than one sample is.
+                resource_options: (pixel_format == 252 || samples > 1).then_some(2 << 4),
                 ..TextureDesc::default()
             });
             let made = device.new_texture(on, &desc).expect("never a raise");
@@ -2337,17 +2375,37 @@ mod tests {
         // The pixels and the visibility result of a pass of `load`, cut before each draw of
         // `cuts`, over the attachments a first pass drew into.
         let draw = |load: u32, cuts: &[usize]| {
-            let (target, depth) = (texture(70), texture(252));
+            let (target, depth) = (texture(70, samples), texture(252, samples));
+            let resolved = texture(70, 1);
             let results = shared(&device, &zero);
-            let render = |load: u32, store: u32, cuts: &[usize], draws: std::ops::Range<usize>| {
+            let render = |load: u32,
+                          (store, depth_store): (u32, u32),
+                          cuts: &[usize],
+                          draws: std::ops::Range<usize>| {
+                let whole = pass(&target, load);
+                let color = whole
+                    .colors
+                    .into_iter()
+                    .next()
+                    .flatten()
+                    .map(|a| AttachmentDesc {
+                        store_action: store,
+                        resolve: (store != 1).then_some(ResolveDesc {
+                            texture: &resolved,
+                            level: 0,
+                            slice: 0,
+                            depth_plane: 0,
+                        }),
+                        ..a
+                    });
                 let pass = RenderPassDesc {
                     depth: Some(AttachmentDesc {
                         load_action: load,
-                        store_action: store,
+                        store_action: depth_store,
                         ..AttachmentDesc::depth(&depth)
                     }),
                     visibility_result_buffer: Some(&results),
-                    ..pass(&target, load)
+                    ..RenderPassDesc::of_color(color.expect("the pass's one colour"))
                 };
                 let mut cb = queue.command_buffer(on).unwrap().expect("a command buffer");
                 let encoder = cb.render_encoder(on, &pass).unwrap().expect("an encoder");
@@ -2397,6 +2455,12 @@ mod tests {
                         index: 0,
                     });
                     if cuts.contains(&n) {
+                        if store != 1 {
+                            crate::core::testkit::CUT_RESOLVES.set(false);
+                            let whole = Some(PassWhole::Resolves);
+                            assert_eq!(cb.pass_kept_whole(&encoder), whole);
+                            crate::core::testkit::CUT_RESOLVES.set(true);
+                        }
                         assert_eq!(cb.pass_kept_whole(&encoder), None);
                         let next = cb.split_pass(on, &encoder).unwrap().expect("a cut");
                         assert_eq!(cb.wait_until_completed(on), Ok(()));
@@ -2423,23 +2487,44 @@ mod tests {
                 assert_eq!(cb.wait_until_completed(on), Ok(()));
                 assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
             };
-            // Cleared and stored, then the pass under test, its depth not stored at its end.
-            render(2, 1, &[], 0..10);
-            render(load, 0, cuts, 10..DRAWS);
-            let mut pixels = vec![0; (SIDE * SIDE * 4) as usize];
-            target.read_pixels(&mut pixels, (SIDE * 4) as usize);
+            let read = |from: &RtObj<RtTexture>| {
+                let mut pixels = vec![0; (SIDE * SIDE * 4) as usize];
+                from.read_pixels(&mut pixels, (SIDE * 4) as usize);
+                pixels
+            };
+            // Cleared and stored, then the pass under test.
+            render(2, (1, 1), &[], 0..10);
+            render(load, (store, depth_store), cuts, 10..DRAWS);
             // SAFETY: the Shared buffer is mapped for eight bytes and the GPU has finished.
-            let samples = unsafe { results.contents().as_ptr::<[u8; 8]>().read() };
-            (pixels, u64::from_le_bytes(samples))
+            let counted = unsafe { results.contents().as_ptr::<[u8; 8]>().read() };
+            let mut pixels = Vec::new();
+            if store != 1 {
+                pixels.extend(read(&resolved));
+            }
+            if depth_store == 1 {
+                render(1, (1, 0), &[], 0..10);
+            }
+            if samples > 1 && store != 2 {
+                render(1, (2, 0), &[], 0..0);
+                pixels.extend(read(&resolved));
+            }
+            if samples == 1 {
+                pixels = read(&target);
+            }
+            (pixels, u64::from_le_bytes(counted))
         };
         for load in [1, 2] {
             let whole = draw(load, &[]);
             assert_ne!(whole.1, 0, "the counted draws draw");
             for cuts in [&[30][..], &[15, 31, 47], &[16, 17, 18]] {
                 let cut = draw(load, cuts);
-                assert_eq!(cut.1, whole.1, "load action {load}, cuts {cuts:?}");
+                let of = format!(
+                    "{samples} samples, store {store} and {depth_store}, load {load}, {cuts:?}"
+                );
+                assert_eq!(cut.1, whole.1, "{of}");
+                assert_eq!(cut.0.len(), whole.0.len());
                 let differ = (cut.0.iter().zip(&whole.0)).filter(|(a, b)| a != b).count();
-                assert_eq!(differ, 0, "bytes, load action {load}, cuts {cuts:?}");
+                assert_eq!(differ, 0, "bytes, {of}");
             }
         }
     }

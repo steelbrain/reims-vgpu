@@ -156,8 +156,8 @@ pub enum PassWhole {
     CommandBuffer,
     /// Its command buffer uses a copy of host pages, which each part would sync on its own.
     Copies,
-    /// It renders more than one sample a pixel: each part would resolve what the last alone is to.
-    Samples,
+    /// It resolves an attachment as it ends: each part would, where the last alone is to.
+    Resolves,
     /// An attachment's contents last for one pass (`Memoryless`).
     Memoryless,
     /// It counts the samples of its draws now (`setVisibilityResultMode:offset:`).
@@ -176,7 +176,7 @@ impl PassWhole {
             PassWhole::Unbuilt => "pass-cut-kept-unbuilt",
             PassWhole::CommandBuffer => "pass-cut-kept-command-buffer",
             PassWhole::Copies => "pass-cut-kept-copies",
-            PassWhole::Samples => "pass-cut-kept-samples",
+            PassWhole::Resolves => "pass-cut-kept-resolves",
             PassWhole::Memoryless => "pass-cut-kept-memoryless",
             PassWhole::Visibility => "pass-cut-kept-visibility",
             PassWhole::AttachmentRead => "pass-cut-kept-attachment-read",

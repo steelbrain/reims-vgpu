@@ -97,7 +97,7 @@
 //!   (`GraphicsDecoder::may_commit_now`), and its context's gate is free or its own, as for a cut
 //!   at an encoder's end;
 //! - the platform cuts the pass (`CommandBuffer::pass_kept_whole`): the Vulkan platform keeps
-//!   whole a pass of more than one sample, so one that resolves; one with a `Memoryless`
+//!   whole a pass that resolves an attachment as it ends; one with a `Memoryless`
 //!   attachment, or an attachment rendered through another image; one that has read an attachment,
 //!   or counts its draws' samples now; and one whose command buffer holds a copy of host pages,
 //!   has protection options or was refused memory.

@@ -729,8 +729,8 @@ fn measure_fish<P: ApiPlatform>(name: &str, mut bench: Fish<P>) {
     let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
     let ops = frame_ops(shape, bench.case);
     bench.fill();
-    // The arms cut a pass of four samples too, which the rule keeps whole.
-    reims_vgpu_vulkan::core::testkit::CUT_SAMPLES.set(true);
+    // The arms cut a pass that resolves too, which the rule keeps whole.
+    reims_vgpu_vulkan::core::testkit::CUT_RESOLVES.set(true);
     let mut seen = ARMS.map(|_| FRAME_FIGURES.map(|_| Vec::new()));
     let mut cb_obj_id = 0x10_0000;
     for frame in 0..WARM_FRAMES + frames {
