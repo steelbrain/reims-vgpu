@@ -454,6 +454,7 @@ mod tests {
 
     use super::*;
     use crate::platform::ApiPlatform as _;
+    use crate::platform::counted;
 
     const MIB: u64 = 1 << 20;
 
@@ -681,11 +682,6 @@ mod tests {
     fn on_vulkan_rt_blocks_refuse_a_take_past_the_host_memory_limit() {
         const LIMIT: u64 = 256 * MIB;
         const LEN: u64 = 48 * MIB;
-        let counted = |code: &str| {
-            (reims_vgpu_vulkan::answer::counts().into_iter())
-                .find(|(c, _)| c == code)
-                .map_or(0, |(_, n)| n)
-        };
         let platform = crate::rt_test_end::platform();
         platform.limit_host_memory(Some(LIMIT));
         let device = platform.metal_device(None).expect("rt's device on the GPU");

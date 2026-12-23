@@ -322,6 +322,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use crate::platform::counted;
 
     /// A surface's memory: how many times its planes were said written.
     #[derive(Default)]
@@ -357,11 +358,7 @@ mod tests {
     /// and its draw's why is what the landing logs (the module doc).
     #[test]
     fn a_picture_not_drawn_is_counted_by_its_code() {
-        let counted = || {
-            (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-                .find(|&(code, _)| code == UNDRAWN_CODE)
-                .map_or(0, |(_, n)| n)
-        };
+        let counted = || crate::platform::counted(UNDRAWN_CODE);
         let before = counted();
         for n in 1..=2 {
             assert_eq!(
@@ -382,11 +379,6 @@ mod tests {
     /// one that waited on the fence's event in time is not (the module doc, "A wait that fails").
     #[test]
     fn a_wait_that_polled_is_counted_by_its_code() {
-        let counted = |of: &str| {
-            (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-                .find(|&(code, _)| code == of)
-                .map_or(0, |(_, n)| n)
-        };
         let waited_on = |on: WaitedOn, held: bool| Waited { on, held };
         for (how, code) in [
             (waited_on(WaitedOn::Polled, false), POLLED_CODE),

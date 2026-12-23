@@ -5557,6 +5557,7 @@ mod tests {
         Decoded, GraphicsVideo, GraphicsVideoSession, Landed, VideoDecode, VideoPlane, no_raise,
     };
     use super::*;
+    use crate::platform::counted;
     use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
 
     /// One op: its header then its body, `len` the whole op.
@@ -15420,13 +15421,6 @@ mod tests {
     /// `n` draws, each of its own place in the stream.
     fn many_draws(n: u64) -> Vec<u8> {
         (0..n).flat_map(|i| draw_ops(2, 16 * i, i)).collect()
-    }
-
-    /// What the process counted under `code`.
-    fn counted(code: &str) -> u64 {
-        (reims_vgpu_vulkan::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
     }
 
     /// A render pass of many draws is cut in parts as it is walked, each after the least walked

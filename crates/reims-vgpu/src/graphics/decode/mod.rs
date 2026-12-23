@@ -9292,6 +9292,7 @@ mod tests {
     use zerocopy::IntoBytes;
 
     use super::*;
+    use crate::platform::counted;
 
     /// A texture, a view of one, a heap's size for one, and a render pipeline state's attachment
     /// whose pixel format the device describes none for (past the values it is asked of, or one
@@ -15700,24 +15701,17 @@ lacks {part}"
         unified
     }
 
-    /// The count of `code` among the process's degradation counts; 0 before its first.
-    fn count_of(code: &str) -> u64 {
-        (reims_vgpu_vulkan::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    }
-
     /// On the rt platform, a blit's copy into a buffer from a level past the first of a tiled
     /// texture is counted (`rt-tiled-level-reads`), each copy once, as the guest's driver answers
     /// `getBytes:` of such a level by one; a copy from its first level is not
     #[test]
     fn on_vulkan_rt_s_copy_from_a_tiled_texture_s_later_level_is_counted() {
         use reims_vgpu_vulkan::rt_platform::blit::TILED_LEVEL_READS_CODE;
-        let before = count_of(TILED_LEVEL_READS_CODE);
+        let before = counted(TILED_LEVEL_READS_CODE);
         let levels = [0, 1, 3, 0];
         tiled_levels_copied::<reims_vgpu_vulkan::RtPlatform>(&levels);
         let later = levels.iter().filter(|&&level| level >= 1).count() as u64;
-        assert_eq!(count_of(TILED_LEVEL_READS_CODE) - before, later);
+        assert_eq!(counted(TILED_LEVEL_READS_CODE) - before, later);
     }
 
     /// On `P`, [`tiled_made`]'s texture of [`TILED_LEVELS`] levels, each of `levels` copied whole
@@ -15813,7 +15807,7 @@ lacks {part}"
         const BGRA8_UNORM: u32 = 80;
         const BGR10_XR: u32 = 554;
         let code = metal2vulkan_runtime::Buffer::TILED_LEVELS_NOTE.code();
-        let before = count_of(code);
+        let before = counted(code);
         let cases = [
             (RGBA8_UINT, TILED_LEVELS),
             (RGB9E5_FLOAT, TILED_LEVELS),
@@ -15822,7 +15816,7 @@ lacks {part}"
             (BGR10_XR, TILED_LEVELS),
         ];
         tiled_made_all::<reims_vgpu_vulkan::RtPlatform>(&cases);
-        assert_eq!(count_of(code) - before, 2);
+        assert_eq!(counted(code) - before, 2);
     }
 
     /// On `P`, through the decoder, a texture of each `(format, levels)` of `cases` with
@@ -15845,7 +15839,7 @@ lacks {part}"
     fn tiled_gaps_and_takes() -> [u64; 2] {
         use reims_vgpu_vulkan::rt_platform::buffer::TILED_LEVELS_GAP_CODE;
         use reims_vgpu_vulkan::rt_platform::tiled::TAKES_CODE;
-        [count_of(TILED_LEVELS_GAP_CODE), count_of(TAKES_CODE)]
+        [counted(TILED_LEVELS_GAP_CODE), counted(TAKES_CODE)]
     }
 
     /// Level `level` of a texture of [`TILED_SIZE`] whose texel at (`x`, `y`) of that level is
@@ -15883,7 +15877,7 @@ lacks {part}"
         const BC1_RGBA: u32 = 130;
         let counts = || {
             let [gaps, takes] = tiled_gaps_and_takes();
-            [count_of("rt-refused-metal"), gaps, takes]
+            [counted("rt-refused-metal"), gaps, takes]
         };
         let before = counts();
         let cases = [(BC1_RGBA, TILED_LEVELS), (BC1_RGBA, 1)];
@@ -15912,7 +15906,7 @@ lacks {part}"
             TILED_REFUSED_DEPTH_CODE,
             TILED_REFUSED_STENCIL_CODE,
         ];
-        let counts = || codes.map(count_of);
+        let counts = || codes.map(counted);
         let before = counts();
         let cases = [
             (BC1_RGBA, TILED_LEVELS),
@@ -15955,9 +15949,9 @@ lacks {part}"
     #[test]
     fn on_vulkan_rt_s_unanswered_tiled_texture_of_levels_rt_makes_none_of_reads_its_rows() {
         use reims_vgpu_vulkan::rt_platform::buffer::TILED_LEVELS_GAP_CODE;
-        let before = count_of(TILED_LEVELS_GAP_CODE);
+        let before = counted(TILED_LEVELS_GAP_CODE);
         let r = tiled_gap_level_0::<reims_vgpu_vulkan::RtPlatform>();
-        assert_eq!(count_of(TILED_LEVELS_GAP_CODE) - before, 1);
+        assert_eq!(counted(TILED_LEVELS_GAP_CODE) - before, 1);
         let rows = |seed: u8| -> Vec<u8> {
             (0..TILED_SIZE * TILED_SIZE)
                 .flat_map(|i| tiled_texel(i % TILED_SIZE, i / TILED_SIZE, seed))
@@ -16010,13 +16004,13 @@ lacks {part}"
     #[test]
     fn on_vulkan_rt_s_copy_from_a_view_of_a_tiled_texture_s_later_level_is_counted() {
         use reims_vgpu_vulkan::rt_platform::blit::TILED_LEVEL_READS_CODE;
-        let before = count_of(TILED_LEVEL_READS_CODE);
+        let before = counted(TILED_LEVEL_READS_CODE);
         let copies = [(1, 0), (1, 2), (0, 0), (0, 1)];
         tiled_view_levels_copied::<reims_vgpu_vulkan::RtPlatform>(&copies);
         let later = (copies.iter())
             .filter(|&&(first, level)| first + level >= 1)
             .count() as u64;
-        assert_eq!(count_of(TILED_LEVEL_READS_CODE) - before, later);
+        assert_eq!(counted(TILED_LEVEL_READS_CODE) - before, later);
     }
 
     /// On `P`, [`tiled_made`]'s texture of [`TILED_LEVELS`] levels, and for each `(first, level)`

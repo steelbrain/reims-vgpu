@@ -612,6 +612,7 @@ mod tests {
     use std::alloc::Layout;
 
     use super::*;
+    use crate::answer::counted;
     use crate::core::host::HostPtr;
     use crate::core::platform::Platform as _;
     use crate::core::platform::device::GpuDevice as _;
@@ -640,12 +641,6 @@ mod tests {
             pin_block: None,
             ..desc(size, PLACEMENT)
         }
-    }
-
-    fn counted(code: &str) -> u64 {
-        (crate::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
     }
 
     /// A heap over host memory Metal or rt refuses on the GPU the test holds drops its deallocator

@@ -105,11 +105,7 @@ mod tests {
     /// so that the CPU's copy lands each; and its fills are refused with why (module doc).
     #[test]
     fn each_picture_is_declined_with_why_and_counted_and_the_fills_are_refused() {
-        let counted = || {
-            (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-                .find(|&(code, _)| code == DECLINED_CODE)
-                .map_or(0, |(_, n)| n)
-        };
+        let counted = || crate::platform::counted(DECLINED_CODE);
         let copies = RtCopies { draw: None };
         assert!(copies.copier().is_ok());
         assert_eq!(copies.filler().err().as_deref(), Some(WHY));

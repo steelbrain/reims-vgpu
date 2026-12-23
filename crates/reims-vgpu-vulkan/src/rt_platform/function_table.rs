@@ -135,6 +135,7 @@ impl VisibleFunctionTable<RtPlatform> for RtObj<RtFunctionTable> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::answer::counted;
     use crate::core::num::ToU64 as _;
     use crate::core::platform::Handle as _;
     use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _};
@@ -166,12 +167,6 @@ mod tests {
 
     const ADD1: Op = |x| x + 1;
     const MUL2: Op = |x| x * 2;
-
-    fn counted(code: &str) -> u64 {
-        (crate::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    }
 
     /// What `table_kernel` writes through a table of `entries`, each the function an entry calls
     /// (`None` for a nil entry, which calls nothing and answers 0 on rt).

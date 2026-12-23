@@ -12,6 +12,7 @@ use reims_vgpu_vulkan::core::testkit::calllog::Arg;
 use reims_vgpu_vulkan::core::testkit::objects::CompleteOn;
 
 use super::*;
+use crate::platform::counted;
 
 type P = FakePlatform;
 type FakeBuffer = <P as Platform>::Buffer;
@@ -1314,11 +1315,6 @@ fn a_copy_into_caches_that_ends_in_an_error_stages_in_its_buffer_again() {
 #[test]
 fn a_session_whose_copies_end_in_errors_logs_once_counts_each_and_keeps_nothing() {
     use crate::graphics::tests::completing;
-    let counted = |code: &str| {
-        (reims_vgpu_vulkan::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    };
     let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Warn);
     let p = FakePlatform::new();
     let log = Log::default();
@@ -1536,11 +1532,6 @@ fn each_picture_handed_the_guest_is_counted_in_its_class() {
         assert_eq!(s.decode(&d()).is_err(), refused);
     }
     assert!(event_of(&s).wait_until_signaled_value(4, 10_000));
-    let counted = |code: &str| {
-        (reims_vgpu_vulkan::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    };
     let codes = [
         HANDED_LANDED_CODE,
         HANDED_FAILED_CODE,
@@ -1560,11 +1551,7 @@ fn each_picture_handed_the_guest_is_counted_in_its_class() {
 /// ([`CARRIED_CODE`]); the decode after that one lands as any.
 #[test]
 fn a_failure_after_a_completion_at_the_decode_fails_the_next_decode_alone() {
-    let counted = || {
-        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-            .find(|&(code, _)| code == CARRIED_CODE)
-            .map_or(0, |(_, n)| n)
-    };
+    let counted = || crate::platform::counted(CARRIED_CODE);
     let before = counted();
     let p = FakePlatform::new();
     let log = Log::default();
@@ -1607,11 +1594,6 @@ fn a_failure_after_a_completion_at_the_decode_fails_the_next_decode_alone() {
 /// ([`CARRIED_CODE`]).
 #[test]
 fn a_failure_after_a_completion_at_the_last_decode_is_counted_untold() {
-    let counted = |kind: &str| {
-        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-            .find(|&(code, _)| code == kind)
-            .map_or(0, |(_, n)| n)
-    };
     let (carried, untold) = (counted(CARRIED_CODE), counted(UNTOLD_CODE));
     let p = FakePlatform::new();
     let log = Log::default();

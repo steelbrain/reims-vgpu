@@ -3641,6 +3641,7 @@ fn hash64(data: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::answer::counted;
 
     /// The stats file writes a `counted <code> <n>` line for each kind counted by code, with how
     /// many times it was counted.
@@ -5654,13 +5655,6 @@ mod tests {
                 .map(|(_, v)| v.clone()),
             _ => None,
         }
-    }
-
-    /// The count of `code` in the process's degradation counts.
-    fn counted(code: &str) -> u64 {
-        (crate::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
     }
 
     /// A compute pipeline's record carries the stage-input descriptor it was made with, through

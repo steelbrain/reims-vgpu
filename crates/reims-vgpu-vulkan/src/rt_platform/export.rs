@@ -293,6 +293,7 @@ impl Exported {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::answer::counted;
     use crate::core::platform::Handle as _;
     use crate::core::platform::device::GpuDevice as _;
     use crate::core::platform::resource::{Buffer as _, GpuResource as _, SurfaceHandle};
@@ -308,12 +309,6 @@ mod tests {
         assert_eq!(start_for(Some(32)), 224);
         assert_eq!(start_for(Some(256)), 0);
         assert_eq!(start_for(Some(0x2d0)), 0x30);
-    }
-
-    fn counted(code: &str) -> u64 {
-        (crate::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
     }
 
     /// rt's refusals of one class that differ by a value, the handle asked for, are one kind: the

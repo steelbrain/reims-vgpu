@@ -16213,6 +16213,7 @@ pub(super) mod tests {
     use super::super::surface_pages::tests::{BLOCK, RAM, Rig, rig};
     use super::super::{DecodeError, no_raise};
     use super::*;
+    pub(crate) use crate::platform::counted;
 
     const COPY: &str = "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:";
     const WAIT: &str = "encodeWaitForEvent:value:";
@@ -23512,13 +23513,6 @@ pub(super) mod tests {
                 false => assert_eq!(now, was, "byte {at:#x}, beside the texels: the CPU's"),
             }
         }
-    }
-
-    /// How many of the kind of code `code` the process counted ([`reims_vgpu_vulkan::answer`]).
-    pub(crate) fn counted(code: &str) -> u64 {
-        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-            .find(|(c, _)| *c == code)
-            .map_or(0, |(_, n)| n)
     }
 
     /// Where the caches' copies are staged, a cached block is named by its runs with no view,

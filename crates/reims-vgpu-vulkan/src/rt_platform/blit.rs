@@ -1055,6 +1055,7 @@ impl BlitEncoder<RtPlatform> for RtObj<RtBlitEncoder> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::answer::counted;
     use crate::core::num::{ToU64 as _, ToUsize as _};
     use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _};
     use crate::core::platform::device::GpuDevice as _;
@@ -1063,12 +1064,6 @@ mod tests {
     use crate::core::platform::values::TextureDesc;
     use crate::rt_platform::unbuilt::COPY_LEVEL_SIZES;
     use crate::rt_platform::{RtBuffer, RtQueue, RtTexture};
-
-    fn counted(code: &str) -> u64 {
-        (crate::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    }
 
     /// [`buffer_image_ranges`]' ranges of a copy of `size` texels of a `texture_type` texture of
     /// `format`, with `option`, at `offset` in the buffer, rows `per_row` and images `per_image`

@@ -341,9 +341,7 @@ fn send_with_room(guest: &mut Guest, device: &GraphicsDevice<FakePlatform>, comm
 
 /// How many full spells of the control completion ring this process told.
 fn control_ring_full_spells() -> u64 {
-    (reims_vgpu_vulkan::answer::counts().into_iter())
-        .find(|(code, _)| code == "control-ring-full")
-        .map_or(0, |(_, n)| n)
+    crate::platform::counted("control-ring-full")
 }
 
 /// A command buffer's completion handler that ends the drain of its context's close, run on the

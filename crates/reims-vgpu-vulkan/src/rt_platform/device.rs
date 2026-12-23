@@ -3564,8 +3564,7 @@ mod tests {
 
     /// What the process counted under each of `codes` so far.
     fn counted<const N: usize>(codes: [&str; N]) -> [u64; N] {
-        let all = crate::answer::counts();
-        codes.map(|code| (all.iter()).find(|(c, _)| *c == code).map_or(0, |&(_, n)| n))
+        codes.map(crate::answer::counted)
     }
 
     /// What `after` rose by over `before`, each of [`counted`].
@@ -3716,9 +3715,8 @@ mod tests {
         codes.push(COMMIT_TO_SCHEDULED_NS_CODE);
         codes.extend(EVENT_HOLDS_CODES);
         let counts = || -> Vec<u64> {
-            let all = crate::answer::counts();
             (codes.iter())
-                .map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
+                .map(|code| crate::answer::counted(code))
                 .collect()
         };
         let before = counts();
@@ -4154,9 +4152,9 @@ mod tests {
             .chain([Unbuilt::Icb.code(), Unbuilt::ResourceType.code()])
             .collect();
         let reserve_counts = || {
-            let all = crate::answer::counts();
-            let count = |code: &&str| (all.iter()).find(|(c, _)| c == code).map_or(0, |(_, n)| *n);
-            reservable.iter().map(count).collect::<Vec<u64>>()
+            (reservable.iter())
+                .map(|code| crate::answer::counted(code))
+                .collect::<Vec<u64>>()
         };
         let before = reserve_counts();
         crate::answer::count_kind("a-count-of-another-thread");
@@ -4188,11 +4186,7 @@ mod tests {
             size >= 64 * 64 * 4 && align.is_power_of_two(),
             "{size} at {align}"
         );
-        let counted = |code: &str| {
-            (crate::answer::counts().into_iter())
-                .find(|(c, _)| c == code)
-                .map_or(0, |(_, n)| n)
-        };
+        let counted = crate::answer::counted;
         let metal = RtRefusal::Refused.code();
         let before = counted(metal);
         let refused = [

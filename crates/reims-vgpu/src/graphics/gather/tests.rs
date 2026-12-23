@@ -355,11 +355,7 @@ fn a_pass_that_ends_in_an_error_takes_its_arguments_again() {
 #[test]
 fn a_pass_that_ends_in_an_error_is_counted_and_logged_once_a_kind() {
     use crate::graphics::tests::completing;
-    let counted = || {
-        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-            .find(|&(code, _)| code == FAILED_CODE)
-            .map_or(0, |(_, n)| n)
-    };
+    let counted = || crate::platform::counted(FAILED_CODE);
     let (platform, source, destination, planes, mut gatherer) = failing_rig();
     let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Warn);
     let (before, made) = (counted(), platform.call_log().count(NEW_BUFFER));

@@ -1985,6 +1985,7 @@ mod tests {
     use std::sync::atomic::AtomicU64;
 
     use super::*;
+    use crate::answer::counted;
     use crate::core::platform::blit::{BlitCmd, BlitEncoder as _};
     use crate::core::platform::command::CommandQueue as _;
     use crate::core::platform::device::{GpuDevice as _, SettleBounds};
@@ -1992,12 +1993,6 @@ mod tests {
     use crate::core::platform::resource::Buffer as _;
     use crate::core::platform::types::NsRange;
     use crate::rt_platform::{RtBuffer, RtQueue};
-
-    fn counted(code: &str) -> u64 {
-        (crate::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    }
 
     /// rt's errors are Metal's, in Metal's command buffer domain, as Metal answers its GPU's
     /// recovery: of a lost device's work, the first command buffer lost in flight the hang,

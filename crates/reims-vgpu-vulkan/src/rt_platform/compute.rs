@@ -613,6 +613,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::answer::counted;
     use crate::core::num::ToU64 as _;
     use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _};
     use crate::core::platform::device::GpuDevice as _;
@@ -635,12 +636,6 @@ mod tests {
     const IMAGEBLOCK: &[u8] =
         include_bytes!("../../../../tests/shaders/mutdec_imageblock.metallib");
     const NUMBERED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/numbered_samplers.metallib"));
-
-    fn counted(code: &str) -> u64 {
-        (crate::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    }
 
     /// The first `n` words of the Shared `buffer`.
     fn words(buffer: &RtObj<RtBuffer>, n: usize) -> Vec<u32> {

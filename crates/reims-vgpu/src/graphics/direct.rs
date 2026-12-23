@@ -758,6 +758,7 @@ mod tests {
 
     use super::super::present::{Answer, LetGo, PresentAnswers};
     use super::*;
+    use crate::platform::counted;
 
     /// A refresh of 60 Hz, in nanoseconds.
     const R: u64 = 16_666_667;
@@ -823,13 +824,6 @@ mod tests {
         own: Vec<u64>,
     }
 
-    /// The degradation count of `code`.
-    fn count_of(code: &str) -> u64 {
-        (reims_vgpu_vulkan::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    }
-
     /// Every code the route counts.
     fn codes() -> Vec<&'static str> {
         let reasons = [
@@ -866,7 +860,7 @@ mod tests {
     ) -> Run {
         let before: Vec<(String, u64)> = codes()
             .iter()
-            .map(|c| (c.to_string(), count_of(c)))
+            .map(|c| (c.to_string(), counted(c)))
             .collect();
         let mut route = DirectRoute::new(stand_in.plane());
         let answers = PresentAnswers::<Recorded>::default();
@@ -972,7 +966,7 @@ mod tests {
         let counted = before
             .into_iter()
             .map(|(code, n)| {
-                let now = count_of(&code);
+                let now = counted(&code);
                 (code, now - n)
             })
             .filter(|(_, n)| *n > 0)

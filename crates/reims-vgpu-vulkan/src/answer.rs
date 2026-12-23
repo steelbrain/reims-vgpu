@@ -533,6 +533,15 @@ pub fn counts() -> Vec<(String, u64)> {
     summed(degradations)
 }
 
+/// How many times this process counted `code` ([`counts`]), 0 before the first. Another test in
+/// the process may have counted it: a test reads it before and after what it checks.
+#[cfg(any(test, feature = "testkit"))]
+pub fn counted(code: &str) -> u64 {
+    (counts().into_iter())
+        .find(|(c, _)| c == code)
+        .map_or(0, |(_, n)| n)
+}
+
 /// The degradations this process counted, the calls answered as when memory runs out
 /// (`out-of-host-memory`, [`out_of_host_memory_count`]) among them, then its measures, each as
 /// [`counts`] gives them, read under one hold of the counts.
@@ -798,13 +807,6 @@ mod tests {
         assert_eq!(counts_lines(&[Vec::new(), Vec::new()]), None);
     }
 
-    /// The count of `code` on the counts lines ([`counts`]), 0 where it is not there.
-    fn counted(code: &str) -> u64 {
-        (counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    }
-
     /// A code counted by its [`Counter`] from many threads at once, and by [`count_kind_by`] of
     /// its code beside it, sums every count exactly, the count made by code before the counter's
     /// first carried into it, in the one entry the code had
@@ -1034,11 +1036,6 @@ mod tests {
         assert_eq!(seen, (Some("test-outer"), Some("test-outer")));
         assert_eq!(refusing_as("test-inner", refusing), Some("test-inner"));
         assert_eq!(refusing(), None);
-        let counted = |code: &str| {
-            (counted_kinds().into_iter())
-                .find(|&(c, _)| c == code)
-                .map_or(0, |(_, n)| n)
-        };
         count_made(INNER);
         count_made(INNER);
         count_gone(INNER);

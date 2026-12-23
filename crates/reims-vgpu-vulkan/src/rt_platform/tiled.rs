@@ -273,11 +273,7 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let on = OnFault::Return;
-        let taken = || {
-            (crate::answer::counts().into_iter())
-                .find(|(code, _)| *code == TAKES_CODE)
-                .map_or(0, |(_, n)| n)
-        };
+        let taken = || crate::answer::counted(TAKES_CODE);
         let desc = TextureDesc {
             pixel_format: 70,
             width: 64,

@@ -262,14 +262,9 @@ impl DepthStencilState for RtObj<rt::DepthStencilState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::answer::counted;
     use crate::core::platform::device::GpuDevice as _;
     use crate::rt_platform::{RtPlatform, RtRefusal as Kind};
-
-    fn counted(code: &str) -> u64 {
-        (crate::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    }
 
     /// Every value of a sampler descriptor is rt's type of it; an unset one is Metal's default;
     /// a value rt has none of is named.

@@ -991,6 +991,7 @@ mod tests {
     use super::super::tests::Hand;
     use super::super::{BlockError, BlockInfo, MonoTime};
     use super::*;
+    use crate::platform::counted;
     use crate::refused::kind;
 
     /// The length of the takes a [`Source`] holds while its gate is shut: 16 MiB.
@@ -1197,12 +1198,6 @@ mod tests {
             Err(RecvTimeoutError::Disconnected) => {}
             other => panic!("answered or not ended: {other:?}"),
         }
-    }
-
-    fn counted(code: &str) -> u64 {
-        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-            .find(|&(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
     }
 
     /// The test source's blocks have no capture, as an imported one has none: a snapshot of the

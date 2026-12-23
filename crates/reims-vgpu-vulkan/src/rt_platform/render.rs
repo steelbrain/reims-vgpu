@@ -1626,6 +1626,7 @@ impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::answer::counted;
     use crate::core::num::ToU64 as _;
     use crate::core::platform::Platform as _;
     use crate::core::platform::blit::ResourceRef;
@@ -1698,12 +1699,6 @@ mod tests {
     const TRIANGLE: u64 = 3;
     /// `MTLPrimitiveTypeTriangleStrip`.
     const TRIANGLE_STRIP: u64 = 4;
-
-    fn counted(code: &str) -> u64 {
-        (crate::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    }
 
     /// Every refusal rt counted so far, under any `rt-refused-` or `rt-unbuilt-` code: what a
     /// command rt stopped counts (`blit::report`).

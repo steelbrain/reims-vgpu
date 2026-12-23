@@ -610,16 +610,10 @@ fn counted(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::counted;
 
     /// A millisecond of rt's host clock.
     const MS: u64 = 1_000_000;
-
-    /// The process's count of `code`.
-    fn count(code: &str) -> u64 {
-        (reims_vgpu_vulkan::answer::counts().iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |&(_, n)| n)
-    }
 
     /// A make of rt's pool of `len` bytes of `class` that began at `began` and ended at `ended`,
     /// made on a thread named `reims-vgpu.test-maker`, a quarter of it on a CPU at most.
@@ -640,11 +634,11 @@ mod tests {
     /// over a make and writes no line, but the first-use waits it met are counted
     #[test]
     fn a_slow_answer_over_no_make_counts_only_its_first_use_waits() {
-        let (over, waits) = (count(OVER_MAKE_CODE), count(FIRST_USE_WAITS_CODE));
+        let (over, waits) = (counted(OVER_MAKE_CODE), counted(FIRST_USE_WAITS_CODE));
         let line = counted(RGFX_CMD_POOL_TAKE, 20 * MS, 50 * MS, &[], 2, None, "t");
         assert_eq!(line, None);
-        assert_eq!(count(OVER_MAKE_CODE), over);
-        assert_eq!(count(FIRST_USE_WAITS_CODE), waits + 2);
+        assert_eq!(counted(OVER_MAKE_CODE), over);
+        assert_eq!(counted(FIRST_USE_WAITS_CODE), waits + 2);
     }
 
     /// A slow `BLOCK_RELEASE` over a make is counted, and its line gives its thread, the makes by
@@ -655,7 +649,7 @@ mod tests {
     /// answered inside it
     #[test]
     fn a_slow_release_over_a_make_counts_and_gives_its_makes_and_its_split() {
-        let over = count(OVER_MAKE_CODE);
+        let over = counted(OVER_MAKE_CODE);
         let split = Split::Release {
             asked: 100 * MS,
             pages: 101 * MS,
@@ -679,7 +673,7 @@ mod tests {
             Some(split),
             "reims-vgpu.graphics-control",
         );
-        assert_eq!(count(OVER_MAKE_CODE), over + 1);
+        assert_eq!(counted(OVER_MAKE_CODE), over + 1);
         assert_eq!(
             line.as_deref(),
             Some(
@@ -728,7 +722,7 @@ mod tests {
     /// block, with its bytes
     #[test]
     fn a_slow_private_give_over_no_make_gives_rts_release_apart() {
-        let over = count(OVER_MAKE_CODE);
+        let over = counted(OVER_MAKE_CODE);
         let split = Split::PrivateGive {
             asked: 100 * MS,
             given: 101 * MS,
@@ -749,7 +743,7 @@ mod tests {
             Some(split),
             "reims-vgpu.graphics-control",
         );
-        assert_eq!(count(OVER_MAKE_CODE), over);
+        assert_eq!(counted(OVER_MAKE_CODE), over);
         assert_eq!(
             line.as_deref(),
             Some(
@@ -877,13 +871,13 @@ mod tests {
     #[test]
     fn the_longest_slow_answer_over_a_make_counts_its_rise() {
         let base = OVER_MAKE_MOST.load(Ordering::Relaxed);
-        let before = count(OVER_MAKE_MAX_NS_CODE);
+        let before = counted(OVER_MAKE_MAX_NS_CODE);
         let end = base + 9_000;
         let made = [make(base, base, 16 << 20, rt::MemoryClass::Shared)];
         let _ = counted(RGFX_CMD_POOL_GIVE, base + 3_000, end, &made, 0, None, "t");
-        assert_eq!(count(OVER_MAKE_MAX_NS_CODE), before + 3_000);
+        assert_eq!(counted(OVER_MAKE_MAX_NS_CODE), before + 3_000);
         let _ = counted(RGFX_CMD_POOL_GIVE, base + 1_000, end, &made, 0, None, "t");
-        assert_eq!(count(OVER_MAKE_MAX_NS_CODE), before + 3_000);
+        assert_eq!(counted(OVER_MAKE_MAX_NS_CODE), before + 3_000);
     }
 
     /// A drain that ends inside the write-back's end is told as the write-back's; one outside as

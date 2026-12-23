@@ -177,19 +177,13 @@ fn kind(ty: ArgumentType) -> Option<ArgumentKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::answer::counted;
     use crate::core::platform::resource::Library as _;
     use crate::core::raise::OnFault;
 
     /// The kernels of `tests/shaders/argument_buffers.metal`.
     const ARGUMENT_BUFFERS: &[u8] =
         include_bytes!("../../../../tests/shaders/argument_buffers.metallib");
-
-    /// The count of `code` in the process's degradation counts.
-    fn counted(code: &str) -> u64 {
-        (crate::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    }
 
     /// A descriptor of `data_type` at `index`, of `array_length` elements, with Metal's defaults.
     fn desc(data_type: u64, index: u64, array_length: u64) -> ArgumentDesc {

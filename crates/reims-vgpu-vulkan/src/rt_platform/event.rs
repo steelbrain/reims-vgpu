@@ -112,15 +112,10 @@ mod tests {
     use std::thread::{self, ThreadId};
 
     use super::*;
+    use crate::answer::counted;
     use crate::core::platform::Handle as _;
     use crate::core::platform::device::GpuDevice as _;
     use crate::rt_platform::RtRefusal;
-
-    fn counted(code: &str) -> u64 {
-        (crate::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    }
 
     /// A shared event on the GPU the test holds: set from the host, its value only rises; a wait
     /// answers true for a value reached and false at its timeout for one not; a notification

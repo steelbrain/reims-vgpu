@@ -72,13 +72,7 @@ fn note_line(sel: &str, code: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The count of `code` in the process's degradation counts.
-    fn counted(code: &str) -> u64 {
-        (crate::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    }
+    use crate::answer::counted;
 
     /// Each note is counted under rt's code of it at each make that carries it, and only the
     /// process's first of each code has a line, naming the call and the code: two makes of the

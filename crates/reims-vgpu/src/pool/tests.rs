@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use parking_lot::{Condvar, Mutex};
 
 use super::*;
+use crate::platform::counted;
 use crate::refused::kind;
 
 const BASE: u64 = 52 << 30;
@@ -978,13 +979,6 @@ fn wait_claim(pool: &Pool) -> (u64, std::ops::Range<u64>) {
 /// The bytes the take workers of `pool` zeroed, then its zeroer.
 fn zeroed_by(pool: &Pool) -> [u64; 2] {
     pool.shared.state.lock().zeroed_by
-}
-
-/// The count of `code` so far.
-fn counted(code: &str) -> u64 {
-    (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-        .find(|(c, _)| *c == code)
-        .map_or(0, |(_, n)| n)
 }
 
 type Answers = std::sync::mpsc::Receiver<Option<Taken>>;
@@ -2266,11 +2260,7 @@ impl BlockSource for Skewed {
 /// (`rt-pool-block-unaligned`), and the host is asked nothing; one at a page is mapped.
 #[test]
 fn a_block_off_the_host_s_pages_goes_back_unmapped() {
-    let counted = || {
-        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-            .find(|&(code, _)| code == UNALIGNED_CODE)
-            .map_or(0, |(_, n)| n)
-    };
+    let counted = || crate::platform::counted(UNALIGNED_CODE);
     for (skew, mapped) in [(64, false), (0, true)] {
         let host = Arc::new(Host::default());
         let source = Arc::new(Skewed {

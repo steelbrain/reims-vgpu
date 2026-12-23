@@ -340,6 +340,7 @@ fn make_refused(refusal: &refusals::Refusal) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::counted;
 
     static CODES: SpareCodes = SpareCodes {
         used: "test-spares-used",
@@ -387,13 +388,6 @@ mod tests {
             wait_max_ns: named("max-ns"),
             ..CODES
         }))
-    }
-
-    /// The count of `code`: asks that waited, or nanoseconds.
-    fn waits(code: &'static str) -> u64 {
-        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-            .find(|(c, _)| *c == code)
-            .map_or(0, |(_, n)| n)
     }
 
     /// Spares counted by `codes`, the waits timed by the host's clock, whose one make, of ask 1,
@@ -536,7 +530,7 @@ mod tests {
             go.send(()).expect("the make running");
             assert_eq!(taker.join().expect("the taker"), Some(7));
         });
-        assert_eq!(waits(codes.waited), 1);
+        assert_eq!(counted(codes.waited), 1);
         spares.settle();
         assert!(spares.kept().is_empty());
     }
@@ -547,7 +541,7 @@ mod tests {
         let codes = waited_as("test-spares-waited-for-another");
         let (spares, go) = making(codes);
         assert!(spares.take(&2).is_none());
-        assert_eq!(waits(codes.waited), 0);
+        assert_eq!(counted(codes.waited), 0);
         go.send(()).expect("the make running");
         spares.settle();
         assert_eq!(spares.kept(), vec![1]);
@@ -560,10 +554,10 @@ mod tests {
         let codes = waited_as("test-spares-waited-past-the-bound");
         let (spares, go) = making(codes);
         assert!(spares.take(&1).is_none());
-        assert_eq!(waits(codes.waited), 1);
+        assert_eq!(counted(codes.waited), 1);
         let bound = (TAKE_WAIT_SLICE * TAKE_WAIT_SLICES).as_nanos();
-        assert!(u128::from(waits(codes.wait_ns)) >= bound);
-        assert_eq!(waits(codes.wait_max_ns), waits(codes.wait_ns));
+        assert!(u128::from(counted(codes.wait_ns)) >= bound);
+        assert_eq!(counted(codes.wait_max_ns), counted(codes.wait_ns));
         go.send(()).expect("the make running");
         spares.settle();
         assert_eq!(spares.kept(), vec![1]);

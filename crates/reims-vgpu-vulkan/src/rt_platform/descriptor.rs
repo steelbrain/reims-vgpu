@@ -631,6 +631,7 @@ impl std::fmt::Display for PassDetail {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::answer::counted;
 
     /// A refused pass's detail names each attachment's format, type, size, sample count, usage,
     /// storage mode, how its texture was made, level, slice, load and store actions, its resolve
@@ -833,12 +834,6 @@ mod tests {
             rt_texture_descriptor(&stored),
             Err("storage mode 7".to_owned())
         );
-    }
-
-    fn counted(code: &str) -> u64 {
-        (crate::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
     }
 
     /// On the GPU the test holds: a pass of nothing given is rt's of Metal's defaults, and each

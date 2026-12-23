@@ -726,6 +726,7 @@ impl RtDispatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::answer::counted;
     use crate::core::platform::compute::IMAGEBLOCK_UNSET;
     use crate::core::platform::device::GpuDevice as _;
     use crate::core::platform::resource::{FunctionConstant, Library as _};
@@ -744,12 +745,6 @@ mod tests {
     /// `tests/shaders/mutdec_imageblock.metal`'s kernel, of an explicit imageblock.
     const IMAGEBLOCK: &[u8] =
         include_bytes!("../../../../tests/shaders/mutdec_imageblock.metallib");
-
-    fn counted(code: &str) -> u64 {
-        (crate::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    }
 
     /// A kernel made unspecialized that declares function constants is refused, and neither the
     /// refusal's line nor its `NSError` names the function, whose name is the guest's (in a child,

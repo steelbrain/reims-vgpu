@@ -1543,14 +1543,9 @@ mod tests {
         use reims_vgpu_graphics::wire::{
             RGFX_CMD_BUFFER_CREATE, RGFX_CMD_HEAP_CREATE, RgfxBufferCreate, RgfxHeapCreate,
         };
-        use reims_vgpu_vulkan::answer::{counted_kinds, live_now};
-        let count = |code: &str| {
-            (counted_kinds().into_iter())
-                .find(|&(c, _)| c == code)
-                .map_or(0, |(_, n)| n)
-        };
-        let unpinned = || KINDS.map(|k| count(k.codes().unpinned));
-        let made = || KINDS.map(|k| count(k.codes().made.made));
+        use reims_vgpu_vulkan::answer::{counted, live_now};
+        let unpinned = || KINDS.map(|k| counted(k.codes().unpinned));
+        let made = || KINDS.map(|k| counted(k.codes().made.made));
         let rise = |after: [u64; KINDS.len()], before: [u64; KINDS.len()], kind: Kind| {
             let at = KINDS.iter().position(|&k| k == kind).unwrap();
             after[at] - before[at]
@@ -1567,7 +1562,7 @@ mod tests {
         let mut r = rig(false);
         r.dec.set_pins_in_blocks();
         r.p.world().drop_pins(true);
-        let (u, m, picks) = (unpinned(), made(), count(TEXTURE_PICKS));
+        let (u, m, picks) = (unpinned(), made(), counted(TEXTURE_PICKS));
         let buffers = live_now(Kind::Buffer.codes().made);
         // Over the region: a Shared buffer (the texture's CPU copy below) and a heap; a `Managed`
         // buffer over its block.
@@ -1651,7 +1646,7 @@ mod tests {
         let total: u64 = KINDS.iter().map(|&k| unpinned_by(k)).sum();
         assert_eq!(total, r.p.world().dropped_pins());
         assert_eq!(total, 7);
-        assert_eq!(count(TEXTURE_PICKS) - picks, 1);
+        assert_eq!(counted(TEXTURE_PICKS) - picks, 1);
         // Live while the guest holds them.
         assert_eq!(live_now(Kind::Buffer.codes().made), buffers + 2);
         assert_eq!(
@@ -2442,12 +2437,7 @@ mod tests {
     #[test]
     fn a_managed_buffer_at_its_copy_made_elsewhere_is_kept_as_without_the_bit() {
         use super::super::unkept::Kind;
-        use reims_vgpu_vulkan::answer::counted_kinds;
-        let counted = |code: &str| {
-            (counted_kinds().into_iter())
-                .find(|&(c, _)| c == code)
-                .map_or(0, |(_, n)| n)
-        };
+        let counted = crate::platform::counted;
         let count = || counted(MANAGED_AT_COPY_UNKEPT);
         let unpinned = || counted(Kind::ManagedUnified.codes().unpinned);
         let (mut r, page) = pages_rig();
@@ -2535,7 +2525,6 @@ mod tests {
 
         use reims_vgpu_graphics::wire::{RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_FEATURE_MANAGED_AT_COPY};
         use reims_vgpu_vulkan::RtPlatform;
-        use reims_vgpu_vulkan::answer::counted_kinds;
         use reims_vgpu_vulkan::core::platform::os::Clock as _;
 
         use crate::platform::ApiPlatform;
@@ -2553,11 +2542,7 @@ mod tests {
             unified,
             "offered on unified alone"
         );
-        let unkept = || {
-            (counted_kinds().into_iter())
-                .find(|&(c, _)| c == MANAGED_AT_COPY_UNKEPT)
-                .map_or(0, |(_, n)| n)
-        };
+        let unkept = || crate::platform::counted(MANAGED_AT_COPY_UNKEPT);
 
         // The guest's Shared pool, its blocks rt's, and one block of context 1's.
         let source = platform.block_source(&device).expect("rt's blocks");

@@ -489,11 +489,7 @@ mod tests {
     /// A refusal of a stage is counted under its site's code, and one of no stage is not
     #[test]
     fn a_stage_s_refusal_is_counted_under_its_site_s_code() {
-        let count = |code: &str| {
-            (crate::answer::counted_kinds().into_iter())
-                .find(|(kind, _)| *kind == code)
-                .map_or(0, |(_, n)| n)
-        };
+        let count = crate::answer::counted;
         assert_eq!(counted(UNFILLED_AT_DISPATCH, Some(1)), Some(1));
         assert_eq!(counted::<u32>(UNFILLED_AT_MAKE, None), None);
         assert_eq!(unfilled_at_dispatch(&rt::Error::Quiesced), None);
@@ -505,11 +501,7 @@ mod tests {
     /// one after a fill that filled the store or was cancelled is not, and counts nothing.
     #[test]
     fn a_dispatch_is_skipped_after_a_failed_or_breached_fill_counted_by_its_end() {
-        let count = |code: &str| {
-            (crate::answer::counted_kinds().into_iter())
-                .find(|(kind, _)| *kind == code)
-                .map_or(0, |(_, n)| n)
-        };
+        let count = crate::answer::counted;
         let sel = "dispatchThreads:threadsPerThreadgroup:";
         assert!(!skipped(sel, FillEnd::Filled));
         assert!(!skipped(sel, FillEnd::Cancelled));

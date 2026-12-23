@@ -20,6 +20,7 @@ use reims_vgpu_vulkan::core::testkit::{Prepared, PreparedGrid, Step};
 
 use super::*;
 use crate::graphics::decode::prepass::MOST;
+use crate::platform::counted;
 
 /// The queue's rings, as [`with_states`] makes them.
 const SUBMIT_OFF: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET;
@@ -206,13 +207,6 @@ fn made(platform: &FakePlatform) -> Vec<Prepared> {
     let mut made = platform.world().prepared();
     made.sort();
     made
-}
-
-/// How many of code `code` this process counted.
-fn counted(code: &str) -> u64 {
-    (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-        .find(|&(c, _)| c == code)
-        .map_or(0, |(_, n)| n)
 }
 
 /// With the fake's keys, one of each compute state and shape: each shape of a command buffer's

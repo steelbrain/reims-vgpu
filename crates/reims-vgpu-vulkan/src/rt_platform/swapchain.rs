@@ -1580,13 +1580,9 @@ mod tests {
 
     /// Every refusal of rt's counted so far, by kind.
     fn refusals() -> Vec<u64> {
-        let counts = crate::answer::counts();
-        let counted = |code: &str| {
-            (counts.iter())
-                .find(|(c, _)| c == code)
-                .map_or(0, |(_, n)| *n)
-        };
-        RtRefusal::ALL.iter().map(|k| counted(k.code())).collect()
+        (RtRefusal::ALL.iter())
+            .map(|k| crate::answer::counted(k.code()))
+            .collect()
     }
 
     /// The next image of `swapchain` for a window of `size` pixels, taken again while the

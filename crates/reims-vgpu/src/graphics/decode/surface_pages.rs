@@ -3806,6 +3806,7 @@ pub(super) mod tests {
     use super::super::views_let_go::{MOST_BYTES, MOST_WAITING};
     use super::super::{DecodeError, GraphicsDecoder, no_raise};
     use super::*;
+    use crate::platform::counted;
 
     /// The processes' blocks start here.
     pub(crate) const BLOCK: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x4000;
@@ -6621,11 +6622,6 @@ pub(super) mod tests {
             RGFX_STATUS_OK
         );
         // The process's counts, which another test in it may have counted before.
-        let counted = |code: &str| {
-            (reims_vgpu_vulkan::answer::counts().into_iter())
-                .find(|(c, _)| c == code)
-                .map_or(0, |(_, n)| n)
-        };
         let codes = (READ_ONLY_PAGES_BUFFERS, READ_ONLY_PAGES_KIB);
         let counts = || (counted(codes.0), counted(codes.1));
         let (buffers, kib) = counts();
@@ -6692,11 +6688,6 @@ pub(super) mod tests {
         assert_eq!(views.lock().read_only_range(writable, 0, 0x100), None);
         assert_eq!(views.lock().read_only_range(unchanging, 0, 0x100), None);
         // Textures over buffers over the blocks: counted over the read-only one alone.
-        let counted = |code: &str| {
-            (reims_vgpu_vulkan::answer::counts().into_iter())
-                .find(|(c, _)| c == code)
-                .map_or(0, |(_, n)| n)
-        };
         let code = whys::TEXTURES_CODE;
         let textures = counted(code);
         assert_eq!(

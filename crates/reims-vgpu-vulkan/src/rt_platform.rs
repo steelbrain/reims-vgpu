@@ -632,6 +632,7 @@ impl Platform for RtPlatform {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::answer::counted;
     use crate::core::platform::descriptor::TextureDescriptor;
 
     /// The platform installs the trace's clock at its start, so a run with the trace's file
@@ -656,13 +657,6 @@ mod tests {
         let at: u64 = fields[0].parse().unwrap();
         assert!(at >= before && before > 0, "{text}");
         assert_eq!(fields[3..], ["7"]);
-    }
-
-    /// The count of `code` in the process's degradation counts.
-    fn counted(code: &str) -> u64 {
-        (crate::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
     }
 
     /// A rate map's layer is refused as nil and counted; its descriptor keeps nothing and reads as

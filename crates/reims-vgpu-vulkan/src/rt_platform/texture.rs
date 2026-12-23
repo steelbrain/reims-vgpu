@@ -1900,6 +1900,7 @@ fn counted_copy(bytes: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::answer::counted;
     use crate::core::platform::Platform as _;
 
     /// A refused texture's detail names its descriptor's pixel format, size, levels, array
@@ -2424,11 +2425,6 @@ mod tests {
         use crate::core::raise::OnFault;
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let counted = |code: &str| {
-            (crate::answer::counts().into_iter())
-                .find(|(c, _)| c == code)
-                .map_or(0, |(_, n)| n)
-        };
         let make = |desc: &TextureDesc| {
             let made = device.new_texture(OnFault::Return, &platform.texture_descriptor(desc));
             made.expect("never a raise")
@@ -2726,11 +2722,6 @@ mod tests {
         use crate::core::raise::OnFault;
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-        let counted = |code: &str| {
-            (crate::answer::counts().into_iter())
-                .find(|(c, _)| c == code)
-                .map_or(0, |(_, n)| n)
-        };
         let ours = counted(RtRefusal::Ours.code());
         let rgba8 = rt::PixelFormat::RGBA8Unorm;
         let alignment = (device.rt().minimum_texture_buffer_alignment(rgba8))

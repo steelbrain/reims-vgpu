@@ -185,11 +185,7 @@ fn seeded_delays_keep_the_rules(arm: Arm) {
 fn a_surface_no_driver_writes_in_place_lands_by_the_gpus_copy_on_va_api() {
     use super::super::vt::{CPU_COPIED, GPU_COPIED};
 
-    let count = |code: &str| {
-        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-            .find(|&(counted, _)| counted == code)
-            .map_or(0, |(_, n)| n)
-    };
+    let count = crate::platform::counted;
     let (gpu, cpu) = (count(GPU_COPIED), count(CPU_COPIED));
     let played = played_at(Arm::VaApi, 32, None, Schedule::new());
     played.assert_kept();

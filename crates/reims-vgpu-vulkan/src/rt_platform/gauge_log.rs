@@ -290,6 +290,7 @@ pub(super) fn start() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::answer::counted;
 
     /// The gauges' thread, made at a device's open, gives the gauges to the counts line's highest
     /// at its looks with its lines off, on the GPU the test holds: a compute state made and kept
@@ -309,11 +310,6 @@ mod tests {
         const TGSTATIC: &[u8] =
             include_bytes!("../../../../tests/shaders/compute_tgstatic.metallib");
 
-        let counted = |code: &str| {
-            (crate::answer::counts().into_iter())
-                .find(|(c, _)| c == code)
-                .map_or(0, |(_, n)| n)
-        };
         assert!(!logs(), "the test's log asks for no gauges' lines");
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU");

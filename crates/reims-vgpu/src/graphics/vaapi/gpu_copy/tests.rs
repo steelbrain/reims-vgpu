@@ -952,11 +952,7 @@ fn a_picture_copied_by_the_gpu_from_its_scratch_is_the_cpus_copy() {
 
     use super::super::tests::{PICTURES, each_picture, va_streams};
 
-    let counted = || {
-        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-            .find(|&(code, _)| code == COPIED_CODE)
-            .map_or(0, |(_, n)| n)
-    };
+    let counted = || crate::platform::counted(COPIED_CODE);
     let streams = va_streams();
     on_va_api(|device, display, writes, runtime| {
         let mut copier = ScratchCopier::<RtPlatform>::new(fill_pipeline(device), runtime);
@@ -1041,11 +1037,7 @@ fn a_picture_copied_by_the_gpu_into_a_lent_surface_is_the_cpus_copy() {
         PICTURES, UNTOUCHED, each_picture, plane_rows, usize_of, va_streams,
     };
 
-    let counted = || {
-        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-            .find(|&(code, _)| code == GPU_COPIED)
-            .map_or(0, |(_, n)| n)
-    };
+    let counted = || crate::platform::counted(GPU_COPIED);
     let streams = va_streams();
     on_va_api(|device, display, writes, runtime| {
         let mut copier = ScratchCopier::<RtPlatform>::new(fill_pipeline(device), runtime);

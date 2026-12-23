@@ -425,14 +425,9 @@ mod tests {
     use std::os::windows::io::BorrowedHandle;
 
     use super::*;
+    use crate::answer::counted;
     use crate::core::platform::device::GpuDevice as _;
     use crate::core::raise::OnFault;
-
-    fn counted(code: &str) -> u64 {
-        (crate::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    }
 
     /// rt's refusals of one class that differ by a value, a pixel format, are one kind: the
     /// first logged at WARN, the next at debug, both counted

@@ -177,11 +177,7 @@ fn a_4_4_4_picture_written_by_the_gpu_is_the_cpus_split() {
     use super::super::tests::{UNTOUCHED, each_picture, plane_rows, usize_of, va_streams};
 
     let most = std::env::var("RVG_XYUV_PICTURES").map_or(30, |n| n.parse().expect("a count"));
-    let counted = || {
-        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-            .find(|&(code, _)| code == super::super::super::gather::GATHERED_CODE)
-            .map_or(0, |(_, n)| n)
-    };
+    let counted = || crate::platform::counted(super::super::super::gather::GATHERED_CODE);
     let streams = va_streams();
     let platform = crate::rt_test_end::platform();
     crate::entry::run(|| {

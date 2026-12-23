@@ -3781,6 +3781,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::answer::counted;
     use crate::core::platform::Platform as _;
     use crate::core::platform::blit::{BlitCmd, BlitEncoder as _};
     use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _};
@@ -3801,11 +3802,7 @@ mod tests {
             PRIVATE_POOL_MOST_AT_TAKE_CODE,
             "rt-private-pool-bytes-most-at-take"
         );
-        let count = || {
-            (crate::answer::counts().into_iter())
-                .find(|(c, _)| c == PRIVATE_POOL_MOST_AT_TAKE_CODE)
-                .map_or(0, |(_, n)| n)
-        };
+        let count = || crate::answer::counted(PRIVATE_POOL_MOST_AT_TAKE_CODE);
         let before = count();
         let most = AtomicU64::new(0);
         note_pool_at_take(&most, 3 << 30);
@@ -3867,12 +3864,6 @@ mod tests {
         ] {
             assert!(options(raw, no_copy).is_err(), "{raw:#x} {no_copy}");
         }
-    }
-
-    fn counted(code: &str) -> u64 {
-        (crate::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
     }
 
     /// `length` bytes at `at`, read.

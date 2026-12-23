@@ -1914,6 +1914,7 @@ unsafe fn store(to: *mut u8, new: u64, was: u64, other: Option<u64>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::answer::counted;
 
     /// `n` chunks of the process's own memory, 8-aligned.
     fn chunks(n: usize) -> Box<[u64]> {
@@ -2279,13 +2280,6 @@ mod tests {
             (0, 0)
         );
         Ok(())
-    }
-
-    /// The count of `code` on the counts lines.
-    fn counted(code: &str) -> u64 {
-        (crate::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
     }
 
     /// A completion that comes after a reset of the device begun or ended since its command

@@ -400,15 +400,8 @@ pub(crate) fn test_region<P: ApiPlatform>(
         .expect("a region")
 }
 
-/// This process's count of the degradation kind `code`
-/// (`reims_vgpu_vulkan::answer::counts`), which another test in it may have counted
-/// before: a test reads it before and after what it checks.
 #[cfg(test)]
-pub(crate) fn counted(code: &str) -> u64 {
-    (reims_vgpu_vulkan::answer::counts().into_iter())
-        .find(|(c, _)| c == code)
-        .map_or(0, |(_, n)| n)
-}
+pub(crate) use reims_vgpu_vulkan::answer::counted;
 
 /// The display thread's label: a diagnostic.
 pub const DISPLAY_THREAD_LABEL: &str = "reims-vgpu.display";

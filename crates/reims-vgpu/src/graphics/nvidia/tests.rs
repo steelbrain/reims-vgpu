@@ -27,6 +27,7 @@ use reims_vgpu_vulkan::core::sync::Mutex;
 use super::*;
 use crate::graphics::video_choice::tested_gpu::Arm;
 use crate::graphics::vt::region_layout;
+use crate::platform::counted;
 
 /// What the GPU's copies must leave as it was: the bytes past each row.
 const UNTOUCHED: u8 = 0xee;
@@ -871,9 +872,7 @@ fn pool_layout(format: PixelFormat, (width, height): (u32, u32), luma_at: usize)
 
 /// The pictures the CPU converted into a surface's layout, process-wide, so far.
 fn converted() -> u64 {
-    (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-        .find(|(code, _)| *code == CONVERTED_CODE)
-        .map_or(0, |(_, n)| n)
+    crate::platform::counted(CONVERTED_CODE)
 }
 
 /// HEVC's pictures of 4:2:0, 4:2:2 and 4:4:4 at 8, 10 and 12 bits ([`CARD_STREAMS`], in

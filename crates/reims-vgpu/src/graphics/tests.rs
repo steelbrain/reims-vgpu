@@ -15,6 +15,7 @@ use reims_vgpu_vulkan::core::testkit::{Arg, FakePlatform, HeldCall};
 use zerocopy::{FromBytes, IntoBytes};
 
 use super::*;
+use crate::platform::counted;
 use crate::refused::kind;
 
 mod create_waits;
@@ -1110,11 +1111,7 @@ fn an_object_create_reaches_the_decoder() {
 fn a_kind_of_message_not_carried_out_is_logged_once_and_counted_each_time() {
     use reims_vgpu_vulkan::core::testkit::Step;
 
-    let refused = || {
-        (reims_vgpu_vulkan::answer::counts().into_iter())
-            .find(|(code, _)| code == "decode-refused")
-            .map_or(0, |(_, n)| n)
-    };
+    let refused = || crate::platform::counted("decode-refused");
     let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Warn);
     let before = refused();
     let raised = Arc::new(AtomicU32::new(0));
@@ -9085,11 +9082,7 @@ fn naming_no_function(mut create: Vec<u8>) -> Vec<u8> {
 /// kind is logged at warn, naming its kind, and the rest are folded under it
 #[test]
 fn a_create_naming_no_function_is_counted_apart_from_a_bad_reference() {
-    let count = |code: &str| {
-        (reims_vgpu_vulkan::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    };
+    let count = crate::platform::counted;
     let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Warn);
     let before = (count("decode-no-function"), count("decode-bad-reference"));
     let raised = Arc::new(AtomicU32::new(0));
@@ -10851,13 +10844,6 @@ fn a_shown_cached_block_s_release_is_answered_with_no_present_after_it() {
     assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
 }
 
-/// The count of `code` so far in this process (`reims_vgpu_vulkan::answer`).
-fn count_of(code: &str) -> u64 {
-    (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-        .find(|&(c, _)| c == code)
-        .map_or(0, |(_, n)| n)
-}
-
 /// A device of [`surface_device_paced`] at [`NEVER_MHZ`], whose display runs no refresh during a
 /// test and whose guest never turns its `VBLANK` on, with context 1's resource-id chunk 0: the
 /// device, its platform, which completes each command buffer at its commit, on a thread of its
@@ -10970,7 +10956,7 @@ fn a_shown_cached_block_s_release_lets_go_of_what_the_display_held_before_its_an
         view.upgrade().is_some_and(|view| view.handle_count() > 0),
         "the display keeps its view of the texture"
     );
-    let counted = count_of(RELEASE_SHOWN_CACHED_OWN);
+    let before = counted(RELEASE_SHOWN_CACHED_OWN);
 
     let release = release_cached_surface(&device, &mut guest, surface);
     assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
@@ -10992,7 +10978,7 @@ fn a_shown_cached_block_s_release_lets_go_of_what_the_display_held_before_its_an
     );
     assert_eq!(hold.span, None, "the copy lies in no block");
     assert_eq!(device.control.presented[0].answers.refreshes(), 0);
-    assert_eq!(count_of(RELEASE_SHOWN_CACHED_OWN), counted + 1);
+    assert_eq!(counted(RELEASE_SHOWN_CACHED_OWN), before + 1);
 }
 
 /// A shown cached block's release whose copy completes while the device is being quiesced is
@@ -11036,7 +11022,7 @@ fn a_shown_cached_block_s_release_whose_copy_is_not_made_shows_the_scanout() {
     let (device, platform, _ram, mut guest, page) = unrefreshed_surface_device();
     let surface = (obj(1, 2), obj(1, 3));
     show_cached_surface(&device, &mut guest, page, (surface.0, surface.1, 1));
-    let scanouts = count_of(RELEASE_SHOWN_SCANOUT);
+    let scanouts = counted(RELEASE_SHOWN_SCANOUT);
     platform.world().set_auto_complete(None);
     let release = release_cached_surface(&device, &mut guest, surface);
     let copy = committed(&platform, 1);
@@ -11053,7 +11039,7 @@ fn a_shown_cached_block_s_release_whose_copy_is_not_made_shows_the_scanout() {
     ));
     assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
     assert_eq!(shown_width(&device), None, "the scanout shown");
-    assert_eq!(count_of(RELEASE_SHOWN_SCANOUT), scanouts + 1);
+    assert_eq!(counted(RELEASE_SHOWN_SCANOUT), scanouts + 1);
 
     let surface = (obj(1, 4), obj(1, 5));
     show_cached_surface(&device, &mut guest, page, (surface.0, surface.1, 2));
@@ -11063,7 +11049,7 @@ fn a_shown_cached_block_s_release_whose_copy_is_not_made_shows_the_scanout() {
     let release = release_cached_surface(&device, &mut guest, surface);
     assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
     assert_eq!(shown_width(&device), None, "the scanout shown");
-    assert_eq!(count_of(RELEASE_SHOWN_SCANOUT), scanouts + 2);
+    assert_eq!(counted(RELEASE_SHOWN_SCANOUT), scanouts + 2);
 }
 
 /// Context 1's cached surface shown ([`show_cached_surface`]), with `ids` its buffer, texture and
@@ -11534,11 +11520,6 @@ fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it
     const HOLD_NO_WORD: &str = "rt-shape-hold-no-word";
     // The block: its header, its hold page, whose first word is its hold word, and its runs.
     const BLOCK_SIZE: u64 = 4 * RGFX_SURFACE_HOLD_ROOM;
-    let counted = |code: &str| {
-        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-            .find(|&(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    };
     let platform = <DefaultPlatform as ApiPlatform>::process();
     let gpu = platform.metal_device(None).expect("a GPU device");
     let in_place = platform.shapes_in_place(&gpu);
@@ -14687,11 +14668,6 @@ fn a_texture_over_a_pages_buffer_is_answered_where_the_driver_took_the_hold() {
 /// nothing else: `FEATURES_EXT`, and `DRIVER_FEATURES_EXT` as the driver reads it back.
 fn creates_over_pages_after_take(take: impl FnOnce(u32) -> u32, hold: bool) -> (u32, u32) {
     use crate::graphics::decode::CREATES_ANSWERED;
-    let counted = |code: &str| {
-        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-            .find(|&(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    };
     let (device, _platform, _ram, page) = surface_device_taking_ext(8, 0, None, take);
     let offered = device.mmio_read(RGFX_REG_FEATURES_EXT.into());
     let taken = device.mmio_read(RGFX_REG_DRIVER_FEATURES_EXT.into());
@@ -14771,11 +14747,6 @@ fn creates_over_pages_after_take(take: impl FnOnce(u32) -> u32, hold: bool) -> (
 fn a_texture_over_a_pages_buffer_the_platform_refuses_is_answered_refused() {
     use crate::graphics::decode::{CREATES_ANSWERED, CREATES_ANSWERED_REFUSED};
     use decode::refused::Cause;
-    let counted = |code: &str| {
-        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-            .find(|&(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    };
     let (device, platform, _ram, page) =
         surface_device_taking_ext(8, 0, None, |_| RGFX_FEATURE_EXT_SURFACE_HOLD);
     assert!(
@@ -15141,11 +15112,7 @@ impl Drop for HeldImports {
 #[test]
 fn a_pages_block_is_answered_after_an_import_that_may_write_its_pages() {
     let code = "rt-pages-import-waits";
-    let counted = || {
-        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-            .find(|&(counted, _)| counted == code)
-            .map_or(0, |(_, n)| n)
-    };
+    let counted = || crate::platform::counted(code);
     crate::platform::fake_imports_write_pages();
     let later = u64::from(RGFX_FEATURE_IMPORT_ADDRESSES_LATER);
     let (imports, importing) = HeldImports::held();
@@ -15189,11 +15156,7 @@ fn an_import_over_imported_pages_waits_for_their_writers() {
     const SUBMIT: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET;
     const COMPLETE: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x2_0000;
     const RING_DATA: u32 = 0x1_0000;
-    let counted = || {
-        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-            .find(|&(counted, _)| counted == "rt-pages-import-over-work")
-            .map_or(0, |(_, n)| n)
-    };
+    let counted = || crate::platform::counted("rt-pages-import-over-work");
     for writes in [false, true] {
         if writes {
             crate::platform::fake_imports_write_pages();

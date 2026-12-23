@@ -826,6 +826,7 @@ impl RenderPipeline for RtObj<RtRenderPipeline> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::answer::counted;
     use crate::core::platform::device::GpuDevice as _;
     use crate::core::platform::resource::Library as _;
     use crate::core::platform::values::{AttributeDesc, BufferLayoutDesc};
@@ -847,12 +848,6 @@ mod tests {
 
     /// `mesh.metal`'s functions, compiled by build.rs.
     const MESH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mesh.metallib"));
-
-    fn counted(code: &str) -> u64 {
-        (crate::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    }
 
     /// Each value of a whole descriptor is rt's, Metal's defaults where the value's are; a value
     /// rt has none of is named.

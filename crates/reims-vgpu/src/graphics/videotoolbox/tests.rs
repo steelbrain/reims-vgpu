@@ -401,11 +401,7 @@ fn an_import_is_kept_by_its_surface_and_counted_as_made_or_reused() {
             .expect("no raise")
             .expect("a buffer")
     };
-    let count = |code| {
-        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-            .find(|&(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    };
+    let count = crate::platform::counted;
     let counts = || (count(IMPORTS_MADE), count(IMPORTS_REUSED));
     let key = |id: u32| (id, 0x4000 * id as usize);
     let kept = u32::try_from(IMPORTS_KEPT).expect("a count");
@@ -647,11 +643,7 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
             drop(guest);
             drop(buffer);
         }
-        let count = |code| {
-            (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-                .find(|&(c, _)| c == code)
-                .map_or(0, |(_, n)| n)
-        };
+        let count = crate::platform::counted;
         let pictures = want.len() as u64;
         let bytes: usize = (planes.iter())
             .map(|p| p.height * p.width * p.bytes_per_element)
@@ -859,11 +851,7 @@ fn a_picture_whose_copy_fails_once_committed_fails_with_no_copy_of_the_cpus() {
         queue: None,
         fail_makes: 0,
     };
-    let count = |code| {
-        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-            .find(|&(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    };
+    let count = crate::platform::counted;
     let sets = annex_b(&sets);
     platform.script().push(
         "waitUntilCompleted",
@@ -1033,11 +1021,7 @@ fn frames_in_the_lent_pages_encode_as_written_and_decode_back() {
     let (width, height) = (1280usize, 720usize);
     let frame_ticks = i64::from(TICKS_PER_SECOND / 30);
     let platform = crate::rt_test_end::platform();
-    let count = |code| {
-        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-            .find(|&(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    };
+    let count = crate::platform::counted;
     let mut ran = Vec::new();
     crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");

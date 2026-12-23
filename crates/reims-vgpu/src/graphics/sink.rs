@@ -3541,11 +3541,7 @@ mod tests {
         use reims_vgpu_vulkan::core::testkit::Step;
         let (platform, draw, presented, drawable) = rig();
         let log = platform.call_log();
-        let refused = || {
-            (reims_vgpu_vulkan::answer::counts().into_iter())
-                .find(|(code, _)| code == "display-table-refused")
-                .map_or(0, |(_, n)| n)
-        };
+        let refused = || crate::platform::counted("display-table-refused");
         let indices = |mark| {
             (fragment_buffers(&platform, mark).iter())
                 .map(|(i, _)| *i)
@@ -3618,11 +3614,7 @@ mod tests {
         draw.without_tables();
         let log = platform.call_log();
         let cursor = drawn_cursor();
-        let refused = || {
-            (reims_vgpu_vulkan::answer::counts().into_iter())
-                .find(|(code, _)| code == "display-frame-refused")
-                .map_or(0, |(_, n)| n)
-        };
+        let refused = || crate::platform::counted("display-frame-refused");
         let post: Table = Arc::from(vec![[0.0, 0.0, 0.0, 0.0], [0.5, 0.25, 1.0, 0.0]]);
         let smaller = Scanout {
             width: 32,
@@ -3885,11 +3877,7 @@ mod tests {
                 handed: Default::default(),
             }),
         });
-        let refused = || {
-            (reims_vgpu_vulkan::answer::counts().into_iter())
-                .find(|(code, _)| code == VIEW_REFUSED_CODE)
-                .map_or(0, |(_, n)| n)
-        };
+        let refused = || crate::platform::counted(VIEW_REFUSED_CODE);
         let before = refused();
         platform.script().push(NEW_VIEW, Step::Nil);
         let mark = log.mark();
@@ -4468,11 +4456,7 @@ mod tests {
             height: 16,
             ..SCANOUT
         });
-        let refused = || {
-            (reims_vgpu_vulkan::answer::counts().into_iter())
-                .find(|(code, _)| code == VIEW_REFUSED_CODE)
-                .map_or(0, |(_, n)| n)
-        };
+        let refused = || crate::platform::counted(VIEW_REFUSED_CODE);
         let before = refused();
         platform.script().push(NEW_OVER_BUFFER, Step::Nil);
         let mark = log.mark();

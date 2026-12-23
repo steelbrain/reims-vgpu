@@ -5124,11 +5124,7 @@ mod tests {
     fn a_decode_into_a_caches_surface_makes_no_memory_of_its_buffer() {
         use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
         use reims_vgpu_vulkan::core::testkit::impls::resource::MAKE_MEMORY;
-        let in_buffers = || {
-            (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-                .find(|(code, _)| *code == "video-landing-buffer")
-                .map_or(0, |(_, n)| n)
-        };
+        let in_buffers = || crate::platform::counted("video-landing-buffer");
         // (the textures show the planes whole, the platform makes the surface): whether the
         // picture lands in the surface.
         for (whole, surfaces) in [(true, true), (false, true), (true, false)] {

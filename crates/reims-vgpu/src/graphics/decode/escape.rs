@@ -374,7 +374,7 @@ mod tests {
     use super::super::surface_pages::READ_ONLY_OPTION;
     use super::super::surface_pages::tests::{BLOCK, Rig, rig};
     use super::*;
-    use crate::platform::ApiPlatform;
+    use crate::platform::{ApiPlatform, counted};
 
     fn header(r#type: u32) -> RgfxMsgHeader {
         RgfxMsgHeader::of(r#type, 0, 0)
@@ -402,14 +402,6 @@ mod tests {
             ..RgfxBufferOverHostMemory::default()
         };
         r.dec.decode(&r.device, m.as_bytes()).unwrap()
-    }
-
-    /// This process's count of the kind `code`, which another test in it may have counted
-    /// before.
-    fn counted(code: &str) -> u64 {
-        (reims_vgpu_vulkan::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
     }
 
     /// The counts of every kind this module counts: [`ESCAPED_BY`]'s, then [`ESCAPED_COPIES`]'s

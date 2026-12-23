@@ -954,13 +954,7 @@ pub(super) fn say(line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The count of `code` in the process's degradation counts.
-    fn counted(code: &str) -> u64 {
-        (crate::answer::counts().into_iter())
-            .find(|(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    }
+    use crate::answer::counted;
 
     /// rt's refusals for the device's or the host's memory, an allocation past the device's
     /// count or past the host memory the device may hold, and an import of the host's memory are
