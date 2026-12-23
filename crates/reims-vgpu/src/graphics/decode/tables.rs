@@ -1023,13 +1023,16 @@ impl<P: Platform> Context<P> {
         self.tables.try_read()?.live.get(&id).map(|o| f(o.entry()))
     }
 
-    /// Whether each of `states` in the table now is a compute state a command buffer ran with
+    /// Whether each compute state of `states` in the table now is one a command buffer ran with
     /// nothing to make ([`Entry::dispatched`]), taking no view; `None` where a thread holds the
     /// table.
     pub(crate) fn try_all_dispatched(&self, mut states: impl Iterator<Item = u64>) -> Option<bool> {
         let tables = self.tables.try_read()?;
         Some(states.all(|id| {
-            (tables.live.get(&id)).is_none_or(|o| o.entry().dispatched.load(Ordering::Relaxed))
+            (tables.live.get(&id).map(|o| o.entry())).is_none_or(|e| {
+                !matches!(e.handle, super::ObjHandle::ComputePipeline(_))
+                    || e.dispatched.load(Ordering::Relaxed)
+            })
         }))
     }
 

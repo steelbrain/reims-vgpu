@@ -369,6 +369,7 @@ fn a_surface_s_buffer_is_answered_once_the_pipelines_of_its_dispatches_are_made(
         }
         let gate = WalkGate::on(&device);
         wait_idle(&device, SUBMIT_OFF);
+        none_compiles(&device);
         ring.send_as_guest(&device, command_buffer_of(cb, &ops));
         assert!(gate.reached(), "buffer {cb}'s walk did not start");
         if at_take {
@@ -394,6 +395,66 @@ fn a_surface_s_buffer_is_answered_once_the_pipelines_of_its_dispatches_are_made(
     buffer(103, 12, true, false);
     device.control.pool.favour(CONTEXT);
     buffer(104, 13, true, true);
+}
+
+/// Waits for queue 1 to count none of its buffers among those that wait for a compile: the last
+/// one's job ends after its completion.
+fn none_compiles(device: &GraphicsDevice<FakePlatform>) {
+    // The queue's own and the one answered here.
+    let counts = || device.control.decoder().compiling(obj(CONTEXT, 1));
+    assert!(
+        eventually(|| counts().is_some_and(|count| Arc::strong_count(&count) <= 2)),
+        "a buffer of the queue still waits for a compile"
+    );
+}
+
+/// An app that computes an image in one command buffer, which names no IOSurface, and draws it
+/// into its drawable in the next: while the first's walk waits for its pipeline, the first has its
+/// records from its take and the second has none, so the drawable is not shown sooner. Both get
+/// theirs at once where the first's state has run
+#[test]
+fn a_surface_s_buffer_waits_for_the_dispatches_of_the_buffer_before_it() {
+    let (device, platform, _guest, mut ring) = with_states(&[11]);
+    platform.world().key_dispatches(|_| Some(1));
+    let asked = || op(RGFX_OP_SUBMITTED, &[]);
+    let mut pair = |first: u64, second_at_take: bool| {
+        let computes = [
+            begin(),
+            set_state(11),
+            threads([64, 1, 1], [32, 1, 1]),
+            end(),
+            asked(),
+        ];
+        let gate = WalkGate::on(&device);
+        wait_idle(&device, SUBMIT_OFF);
+        none_compiles(&device);
+        ring.send_as_guest(&device, command_buffer_of(first, &computes));
+        assert!(gate.reached(), "buffer {first}'s walk did not start");
+        submitted_then_scheduled(&mut ring, first);
+        let second = first + 1;
+        let draws = [op(RGFX_OP_SURFACE_ORDER, &[]), asked()];
+        ring.send_as_guest(&device, command_buffer_of(second, &draws));
+        if second_at_take {
+            submitted_then_scheduled(&mut ring, second);
+        } else {
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(
+                !ring.has_event() && ring.scheduled.iter().all(|&(_, of)| of != second),
+                "buffer {second} was answered before the pipeline of the one before it was made"
+            );
+        }
+        gate.open();
+        if !second_at_take {
+            submitted_then_scheduled(&mut ring, second);
+        }
+        assert_eq!(completed(&platform, &mut ring, first), RGFX_CB_OK);
+        assert_eq!(completed(&platform, &mut ring, second), RGFX_CB_OK);
+    };
+    pair(100, false);
+    platform.world().variants_made([1]);
+    // Its state's first buffer with nothing to make notes that it ran.
+    pair(102, false);
+    pair(104, true);
 }
 
 /// Dispatches of one key, of two shapes of a compute state or of two states, are made ahead

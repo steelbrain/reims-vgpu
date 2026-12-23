@@ -1820,9 +1820,10 @@ pub struct GraphicsDecoder<P: Platform> {
     /// Whether the command buffer being begun or walked holds a video op, from its begin's parse;
     /// false between messages: what its queue's prepared mark takes ([`Self::note_prepared`]).
     walks_video: Cell<bool>,
-    /// Whether a command buffer it begins that uses an IOSurface is answered only once the
-    /// pipelines of its dispatches are made ([`prepass`], "Before the buffer is answered"): not
-    /// one of the process that draws the display, nor one that waits for a pipeline it names.
+    /// Whether a command buffer it begins, or one behind it on its queue, that uses an IOSurface is
+    /// answered only once the pipelines of the begun one's dispatches are made ([`prepass`],
+    /// "Before the buffer is answered"): not where it is one of the process that draws the
+    /// display, nor where it waits for a pipeline it names, which holds those behind it already.
     pub(crate) hold_for_makes: Cell<bool>,
     /// The uses of device caches counted when the command buffer being walked was begun
     /// ([`surface_cache::Begin::counted`]), from its walk's start; `u64::MAX` between messages:

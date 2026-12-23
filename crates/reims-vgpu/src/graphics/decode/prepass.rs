@@ -104,8 +104,11 @@
 //!   state is noted once a read of a buffer that names it finds nothing to make, so a process
 //!   whose states all ran pays none of the read: the begin's own pass over the ops looks at each
 //!   state's flag as it meets its set (`super::cmdbuf`'s `take`), and a buffer that computes
-//!   nothing, or uses no surface, pays not that. A later new shape of a noted state is not looked
-//!   for: its buffer is answered as it is taken, as before.
+//!   nothing pays not that. A buffer that uses no IOSurface and sets such a state is answered as it
+//!   is taken, and read where any buffer is, its lane's thread or the service thread: the buffers
+//!   behind it on its queue that use one are answered as if one of its dispatches waited for a
+//!   make, unread, until its walk ends. A later new shape of a noted state is not looked for: its
+//!   buffer is answered as it is taken, as before.
 //! - **What a make ahead made**, in the compile's end line where that line is on
 //!   (`graphics::compile`, "The compile in flight"): the platform's key of the pipeline
 //!   ([`ComputePipeline::dispatch_variant`], as the platform's `Debug` writes it) and the shape it

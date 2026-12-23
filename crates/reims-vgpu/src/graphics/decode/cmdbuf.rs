@@ -54,7 +54,8 @@
 //! the compile ends, minutes in a compile helper. On a Mac the pipeline's create returns once it
 //! is compiled, so the surface is handed over after it. So does one with a dispatch whose pipeline
 //! is not made yet ([`super::prepass`], "Before the buffer is answered"), which a Mac makes at the
-//! state's create too. Its process waits for nothing of its own by it: both waits end by the
+//! state's create too, and one behind such a buffer on its queue, as an app's that computes an
+//! image in one buffer and draws it into its drawable in the next. Its process waits for nothing of its own by it: both waits end by the
 //! host's compile alone, which needs no later message of the guest's, and a buffer that waits for
 //! an event the process has yet to signal got its records at its scheduling already. A buffer that
 //! follows an upload of its process's holds a `SURFACE_ORDER` too, with no IOSurface used, and
@@ -1018,11 +1019,11 @@ pub(crate) struct Begun<P: Platform> {
     ahead: Option<Vec<u64>>,
     /// It holds a compute encoder ([`Take::computes`]).
     computes: bool,
-    /// Its dispatches, read before it was answered ([`super::prepass`], "Before the buffer is
-    /// answered"), and its count among its queue's buffers that wait for a compile, where one of
-    /// them waits for a make: for the caller, which hands over the one and keeps the other until
-    /// its work ends.
-    read: Option<(Ahead<P>, Option<Arc<()>>)>,
+    /// Its dispatches, where they were read before it was answered ([`super::prepass`], "Before the
+    /// buffer is answered"), and its count among its queue's buffers that wait for a compile, where
+    /// one of them waits for a make, or may, unread: for the caller, which hands over the one and
+    /// keeps the other until its work ends.
+    read: Option<(Option<Ahead<P>>, Option<Arc<()>>)>,
     /// Its stream may be cut into chunks dealt to two threads ([`Take::may_deal`]).
     may_deal: bool,
     /// The names of its work, which the platform keeps for the line of a lost device that loses
@@ -1111,8 +1112,8 @@ impl<P: Platform> Begun<P> {
     }
 
     /// Its dispatches, where they were read before it was answered, and its count among its queue's
-    /// buffers that wait for a compile, where one waits for a make.
-    pub(crate) fn take_read(&mut self) -> Option<(Ahead<P>, Option<Arc<()>>)> {
+    /// buffers that wait for a compile, where one waits for a make, or may, unread.
+    pub(crate) fn take_read(&mut self) -> Option<(Option<Ahead<P>>, Option<Arc<()>>)> {
         self.read.take()
     }
 
@@ -1354,8 +1355,8 @@ struct Take {
     /// The stream holds a compute encoder, whose dispatches its pre-pass reads
     /// ([`super::prepass`]).
     computes: bool,
-    /// It holds a `SURFACE_ORDER`, and sets a compute state that never ran with nothing to make
-    /// ([`super::prepass`], "Before the buffer is answered").
+    /// It sets a compute state that never ran with nothing to make ([`super::prepass`], "Before
+    /// the buffer is answered").
     unrun: bool,
     /// The luma and chroma textures of each of its decodes, in stream order.
     decodes: Vec<(u64, u64)>,
@@ -1394,8 +1395,7 @@ fn ends_in_ask(ops: &[u8]) -> bool {
 
 /// What the host takes of the op stream `ops` ([`Take`]). The scan stops at an op it cannot step
 /// past, as the walk does. `reached` sees the waits until the first one still outstanding, and
-/// `ran`, where the stream uses an IOSurface, the compute states it sets until the first that never
-/// ran.
+/// `ran` the compute states it sets until the first that never ran.
 fn take(ops: &[u8], reached: impl Fn(RgfxOpEvent) -> bool, ran: impl Fn(u64) -> bool) -> Take {
     let mut out = Take::default();
     for (tag, body) in op_bodies(ops) {
@@ -1433,8 +1433,7 @@ fn take(ops: &[u8], reached: impl Fn(RgfxOpEvent) -> bool, ran: impl Fn(u64) -> 
             }
             RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE => {
                 out.work = true;
-                out.unrun |=
-                    out.order.is_some() && !out.unrun && !state_named(body).is_none_or(&ran);
+                out.unrun = out.unrun || !state_named(body).is_none_or(&ran);
             }
             // The device's diagnostic, read as it took the buffer: no work, and nothing taken.
             RGFX_OP_GUEST_TIMES => {}
@@ -2230,9 +2229,8 @@ impl<P: Platform> GraphicsDecoder<P> {
             Some(ObjHandle::SharedEvent(event)) => event.signaled_value() >= op.value,
             _ => false,
         };
-        // Asked of the table as it is, no view of it taken for the look, and only where the
-        // buffer's answer may wait for a make; a table another thread holds counts as never ran,
-        // and its dispatches are then read.
+        // Asked of the table as it is, no view of it taken for the look, and only where a
+        // buffer's answer may wait for a make; a table another thread holds counts as never ran.
         let may_wait = self.hold_for_makes.get();
         let context = std::cell::OnceCell::new();
         let ran = |state: u64| {
@@ -2389,10 +2387,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         // "Submission").
         // Where it sets a compute state that never ran, its dispatches are read for one whose
         // pipeline is not made: it is counted among those buffers here, before they are asked for.
+        // One that uses no IOSurface is answered either way: it is counted unread, for those that
+        // use one behind it, and read where any buffer is.
         let dispatches = take.unrun.then(|| {
-            let read = self.prepass(message);
-            let compiling = read.unmade.then(|| Arc::clone(&counts.compiling));
-            (read, compiling)
+            let read = take.order.is_some().then(|| self.prepass(message));
+            let unmade = read.as_ref().is_none_or(|read| read.unmade);
+            (read, unmade.then(|| Arc::clone(&counts.compiling)))
         });
         let waits = take.pending_wait || (take.order.is_some() && counts.compiles());
         let early = submitted.is_some() && !waits && counts.held.load(Ordering::Acquire) == 0;
@@ -10786,10 +10786,10 @@ mod tests {
         assert!(short.waits && short.pending_wait);
     }
 
-    /// The take asks of the compute states a stream sets only where it uses an IOSurface, until
-    /// the first that never ran: a stream that renders, or uses no surface, asks of none
+    /// The take asks of the compute states a stream sets, whether it uses an IOSurface or not,
+    /// until the first that never ran: a stream that renders asks of none
     #[test]
-    fn the_take_asks_of_a_surface_stream_s_compute_states_alone() {
+    fn the_take_asks_of_a_stream_s_compute_states_until_one_never_ran() {
         use reims_vgpu_graphics::ops::compute::RgfxComputeOpSetComputePipelineState;
 
         let set = |state: u64| {
@@ -10813,7 +10813,7 @@ mod tests {
             assert!(found.work);
             (found.unrun, asked.into_inner())
         };
-        assert_eq!(look(&[begin(), set(9)]), (false, vec![]));
+        assert_eq!(look(&[begin(), set(9)]), (true, vec![9]));
         assert_eq!(
             look(&[order(), op(RGFX_OP_ENCODER_BEGIN_RENDER, &[])]),
             (false, vec![])

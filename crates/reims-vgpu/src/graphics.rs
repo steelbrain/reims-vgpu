@@ -5520,8 +5520,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             // the two is in both, and none is in neither.
             let awaited = self.pending.named_by(&message);
             // One that uses an IOSurface, of a process that does not draw the display, waits for
-            // its compiles before it is answered: a pipeline's it names, or one a dispatch of it
-            // waits for, which its begin reads.
+            // its compiles, and those of the buffers before it on its queue, before it is
+            // answered: a pipeline's one names, or one a dispatch waits for, which the begin reads.
             let holds = self.pool.favoured() != Some(sender_context(poster, &message));
             (decoder.hold_for_makes).set(holds && awaited.is_empty());
             // From before its begin, which reads it, until that wait ends.
@@ -5533,7 +5533,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 Ok(Ok(b)) => b.take_read(),
                 _ => None,
             };
-            let (ahead, waits) = read.map_or((None, None), |(ahead, waits)| (Some(ahead), waits));
+            let (ahead, waits) = read.unwrap_or_default();
             let compiling = compiling.or(waits);
             let (prepass, made, read_on_lane) = match &begun {
                 Ok(Ok(_)) if ahead.is_some() => {
