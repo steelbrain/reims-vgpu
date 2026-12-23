@@ -50,20 +50,24 @@ pub struct Compression {
     pub size: u64,
 }
 
-/// Parses an IM4P.
-pub fn parse_im4p(der: &[u8]) -> Result<Im4p> {
-    let top = read_whole(der).context("IM4P")?;
+/// What follows the magic, `magic`, of `der`: an IMG4, an IM4P or an IM4M, each a SEQUENCE that
+/// opens with its own name.
+fn parts<'a>(der: &'a [u8], magic: &str) -> Result<Children<'a>> {
+    let top = read_whole(der).with_context(|| magic.to_owned())?;
     ensure!(
         top.is(Class::Universal, true, SEQUENCE),
-        "an IM4P is not a SEQUENCE"
+        "an {magic} is not a SEQUENCE"
     );
     let mut it = Children::new(top.value);
-    let magic = it.next_req("IM4P magic")?;
-    ensure!(
-        ia5(&magic)? == "IM4P",
-        "not an IM4P (magic {:?})",
-        ia5(&magic)?
-    );
+    let found = it.next_req(&format!("{magic} magic"))?;
+    let found = ia5(&found)?;
+    ensure!(found == magic, "not an {magic} (magic {found:?})");
+    Ok(it)
+}
+
+/// Parses an IM4P.
+pub fn parse_im4p(der: &[u8]) -> Result<Im4p> {
+    let mut it = parts(der, "IM4P")?;
     let tag = it.next_req("IM4P type")?;
     let tag = ia5(&tag)?;
     let tag: [u8; 4] = tag
@@ -121,13 +125,7 @@ pub fn stitch_img4(im4p: &[u8], im4m: &[u8]) -> Vec<u8> {
 
 /// An IMG4's IM4P and IM4M (where it has one), as encoded.
 pub fn split_img4(der: &[u8]) -> Result<(&[u8], Option<&[u8]>)> {
-    let top = read_whole(der).context("IMG4")?;
-    ensure!(
-        top.is(Class::Universal, true, SEQUENCE),
-        "an IMG4 is not a SEQUENCE"
-    );
-    let mut it = Children::new(top.value);
-    ensure!(ia5(&it.next_req("IMG4 magic")?)? == "IMG4", "not an IMG4");
+    let mut it = parts(der, "IMG4")?;
     let im4p = it.next_req("IMG4's IM4P")?;
     let mut im4m = None;
     while let Some(e) = it.next()? {
@@ -266,13 +264,7 @@ const RETAGGED: [&str; 4] = [
 
 /// `im4p` with its type replaced by `tag`, every other byte kept.
 pub fn retag_im4p(im4p: &[u8], tag: [u8; 4]) -> Result<Vec<u8>> {
-    let top = read_whole(im4p).context("IM4P")?;
-    ensure!(
-        top.is(Class::Universal, true, SEQUENCE),
-        "an IM4P is not a SEQUENCE"
-    );
-    let mut it = Children::new(top.value);
-    ensure!(ia5(&it.next_req("IM4P magic")?)? == "IM4P", "not an IM4P");
+    let mut it = parts(im4p, "IM4P")?;
     let old = it.next_req("IM4P type")?;
     ensure!(
         ia5(&old)?.len() == 4,
@@ -378,13 +370,7 @@ pub struct Im4m {
 
 /// Parses an IM4M.
 pub fn parse_im4m(der: &[u8]) -> Result<Im4m> {
-    let top = read_whole(der).context("IM4M")?;
-    ensure!(
-        top.is(Class::Universal, true, SEQUENCE),
-        "an IM4M is not a SEQUENCE"
-    );
-    let mut it = Children::new(top.value);
-    ensure!(ia5(&it.next_req("IM4M magic")?)? == "IM4M", "not an IM4M");
+    let mut it = parts(der, "IM4M")?;
     let version = uint(&it.next_req("IM4M version")?)?;
     ensure!(version == 0, "IM4M version {version}, not 0");
     let body = it.next_req("IM4M body")?;

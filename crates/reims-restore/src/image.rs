@@ -157,8 +157,7 @@ pub fn open_container(
     name: &str,
     keys: &dyn KeyService,
 ) -> Result<reims_apfs::Container> {
-    let (src, _) = open_apfs(ipsw, name, keys)?;
-    reims_apfs::open(src).with_context(|| format!("open {name}'s APFS container"))
+    Ok(open_container_source(ipsw, name, keys)?.1)
 }
 
 /// Opens member `name`'s APFS container for reading files and records out of it, with the
