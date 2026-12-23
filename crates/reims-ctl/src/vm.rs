@@ -1642,6 +1642,14 @@ impl Vm {
         found_socket(outside, self.dir.join(OWN_QMP_SOCKET), there)
             .unwrap_or_else(|| self.qmp_socket_made())
     }
+
+    /// The socket a suspend and a start pass the VM's state on ([`crate::suspend::packed`]): there
+    /// only meanwhile, and outside the VM's directory on every file system, beside where its QMP
+    /// socket goes ([`qmp_socket_outside`]).
+    pub fn state_socket(&self) -> PathBuf {
+        let (runtime, short) = (paths::runtime_dir(), paths::short_runtime_dir());
+        qmp_socket_outside(&self.dir, &runtime, &short).with_extension("mig")
+    }
 }
 
 /// The pid file QEMU writes in a VM's directory while it runs.

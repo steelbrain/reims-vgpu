@@ -4,10 +4,11 @@
 //! takes part, and no setting asks for it.
 //!
 //! What it keeps, in the VM's directory:
-//! - `suspended/`: QEMU's migration stream, `state`, and its record, `suspended.toml`, with the
-//!   command the VM ran on. The state holds all the guest's memory, open documents and keys
-//!   among it: the directory is the user's alone (0700) and so is the file (0600), from before
-//!   its first byte, no log or report takes either, and both go once the VM is back.
+//! - `suspended/`: QEMU's migration stream, packed ([`packed`]), in `state`, and its record,
+//!   `suspended.toml`, with the command the VM ran on. The state holds all the guest's memory,
+//!   open documents and keys among it: the directory is the user's alone (0700) and so is the
+//!   file (0600), from before its first byte, no log or report takes either, and both go once
+//!   the VM is back.
 //! - `suspended-qemu/`: the QEMU the VM ran on, its build's whole directory (hard links where the
 //!   file system makes them, else copies) and its device's option ROM. Another build of the
 //!   library refuses the state, so an update of reims-ctl, which replaces QEMU, leaves the way
@@ -45,8 +46,12 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+mod packed;
 
 /// A suspended VM's state and its record, in the VM's directory.
 const DIR: &str = "suspended";
@@ -60,12 +65,15 @@ const QEMU: &str = "suspended-qemu";
 const GIVE_UP: &str = "give-up";
 /// The file in the VM's directory a suspend under way holds a lock on ([`Lock`]).
 const LOCK: &str = "suspend.lock";
-/// QEMU's migration stream, in [`DIR`].
+/// QEMU's migration stream, packed ([`packed`]), in [`DIR`].
 const STATE: &str = "state";
 /// The record, in [`DIR`].
 const RECORD: &str = "suspended.toml";
-/// The version of the record a suspend writes, and the one a start reads.
-const RECORD_VERSION: u32 = 1;
+/// The version of the record a suspend writes, and the newest one a start reads.
+const RECORD_VERSION: u32 = 2;
+/// The version of a record whose [`STATE`] is QEMU's stream as it is, which QEMU reads itself: a
+/// suspend of reims-ctl before 2026-12-23 wrote it, and a start still brings its VM back.
+const RECORD_UNPACKED: u32 = 1;
 
 /// What a user of the suspended `vm` is told before they rely on it: only the same graphics driver
 /// gives the guest its graphics memory again. Mesa's for AMD cards names itself by its version
@@ -130,7 +138,7 @@ const BESIDE_RAM_MIB: u64 = 2048;
 /// A suspended VM's record.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Record {
-    /// [`RECORD_VERSION`].
+    /// [`RECORD_VERSION`], or [`RECORD_UNPACKED`].
     version: u32,
     /// When it was suspended, in the host's local time.
     suspended: String,
@@ -872,20 +880,24 @@ fn save_stopped(
     crate::os::create_private_dir(part)
         .with_context(|| format!("create {}", crate::paths::tilde(part)))?;
     let state = part.join(STATE);
-    private_file(&state).with_context(|| format!("create {}", crate::paths::tilde(&state)))?;
+    let packing = Packing::start(vm, &state)?;
     // QEMU's own limit on a migration, 128 MiB/s, is for a network others use.
     q.execute(
         "migrate-set-parameters",
         Some(json!({ "max-bandwidth": 1u64 << 40 })),
     )?;
-    q.execute("migrate", Some(json!({ "uri": file_uri(&state)? })))?;
+    q.execute("migrate", Some(json!({ "uri": socket_uri(vm)? })))?;
     let mut told = Instant::now();
     let mut cancelled = false;
     loop {
         let s = q.execute("query-migrate", None)?;
         match s["status"].as_str().unwrap_or("none") {
             "completed" => break,
-            "failed" => bail!("{}", reason(&s, name)),
+            // Where the file took no more, as on a full disk, QEMU tells only of a closed socket.
+            "failed" => {
+                let full = packing.end().err().filter(|e| e.is::<packed::Unwritten>());
+                return Err(full.unwrap_or_else(|| anyhow!(reason(&s, name))));
+            }
             "cancelled" => bail!("it was interrupted"),
             _ => {}
         }
@@ -895,15 +907,15 @@ fn save_stopped(
         }
         if told.elapsed() >= TELL {
             told = Instant::now();
-            if let Some(b) = s["ram"]["transferred"].as_u64() {
-                progress(&format!(
-                    "saving: {} written",
-                    crate::vm::format_mib(b >> 20)
-                ));
-            }
+            let written = packing.written.load(Ordering::Relaxed);
+            progress(&format!(
+                "saving: {} written",
+                crate::vm::format_mib(written >> 20)
+            ));
         }
         std::thread::sleep(LOOK);
     }
+    packing.finish()?;
     record.names_what_is_there()?;
     // QEMU has written the disks' last blocks and let go of them: nothing changes them now.
     record.files = (files_of(vm, &record.args).iter())
@@ -937,7 +949,139 @@ fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
     o.open(path)
 }
 
-/// The URI QEMU reads or writes `path` by.
+/// A state QEMU writes on the VM's socket ([`Vm::state_socket`]), packed into its file on a thread
+/// of its own. Dropped before its [`Packing::finish`], it ends where it stands.
+struct Packing {
+    socket: PathBuf,
+    /// What the file holds so far.
+    written: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<Result<()>>>,
+}
+
+impl Packing {
+    /// Listens for QEMU, and packs what it writes into `state`, a new file.
+    fn start(vm: &Vm, state: &Path) -> Result<Packing> {
+        let mut file = private_file(state)
+            .with_context(|| format!("create {}", crate::paths::tilde(state)))?;
+        let socket = state_socket(vm)?;
+        let listener = crate::os::UnixListener::bind(&socket)
+            .with_context(|| format!("listen on {}", crate::paths::tilde(&socket)))?;
+        let written = Arc::new(AtomicU64::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (count, stopped, at) = (Arc::clone(&written), Arc::clone(&stop), socket.clone());
+        let thread = std::thread::spawn(move || {
+            let qemu = listener.incoming().next().context("no connection")?;
+            let _ = std::fs::remove_file(at);
+            let mut qemu = qemu.context("QEMU's connection")?;
+            qemu.set_read_timeout(Some(packed::LOOK))?;
+            packed::pack(&mut qemu, &mut file, &count, &stopped)
+        });
+        Ok(Packing {
+            socket,
+            written,
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    /// Waits until all QEMU wrote is in the file.
+    fn finish(mut self) -> Result<()> {
+        self.joined()
+    }
+
+    /// Ends it where it stands: an error where the file took no more.
+    fn end(mut self) -> Result<()> {
+        self.stop();
+        self.joined()
+    }
+
+    fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Where QEMU never connected, this ends the wait for it.
+        let _ = crate::os::UnixStream::connect(&self.socket);
+    }
+
+    fn joined(&mut self) -> Result<()> {
+        let done = self.thread.take().map(|t| t.join());
+        let _ = std::fs::remove_file(&self.socket);
+        done.unwrap_or(Ok(Ok(())))
+            .unwrap_or_else(|_| Err(anyhow!("the thread that writes the state died")))
+    }
+}
+
+impl Drop for Packing {
+    fn drop(&mut self) {
+        if self.thread.is_some() {
+            self.stop();
+            let _ = self.joined();
+        }
+    }
+}
+
+/// A packed state that a thread of its own unpacks into the VM's QEMU, until this drops.
+struct Unpacking {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<Result<(), packed::Broken>>>,
+}
+
+impl Unpacking {
+    /// Unpacks `state` into the QEMU that listens on `vm`'s socket ([`Vm::state_socket`]).
+    fn start(vm: &Vm, state: &Path) -> Result<Unpacking> {
+        let file = std::fs::File::open(state)
+            .with_context(|| format!("open {}", crate::paths::tilde(state)))?;
+        let socket = vm.state_socket();
+        let qemu = crate::os::UnixStream::connect(&socket);
+        let _ = std::fs::remove_file(&socket);
+        let mut qemu = qemu.context("connect to QEMU")?;
+        qemu.set_write_timeout(Some(packed::LOOK))?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let thread = std::thread::spawn(move || packed::unpack(&file, &mut qemu, &stopped));
+        Ok(Unpacking {
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    /// What is wrong with the state, where that is why QEMU did not load it.
+    fn fault(mut self) -> Option<packed::Broken> {
+        self.end().filter(|b| !matches!(b, packed::Broken::Left))
+    }
+
+    fn end(&mut self) -> Option<packed::Broken> {
+        self.stop.store(true, Ordering::SeqCst);
+        self.thread.take()?.join().ok()?.err()
+    }
+}
+
+impl Drop for Unpacking {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// Where the VM's state passes ([`Vm::state_socket`]), its directory made and nothing there.
+fn state_socket(vm: &Vm) -> Result<PathBuf> {
+    let socket = vm.state_socket();
+    crate::vm::check_socket_path(&socket)?;
+    if let Some(dir) = socket.parent() {
+        crate::os::private_dir(dir)?;
+    }
+    let _ = std::fs::remove_file(&socket);
+    Ok(socket)
+}
+
+/// The URI QEMU connects to, or listens on, that socket by.
+fn socket_uri(vm: &Vm) -> Result<String> {
+    let socket = vm.state_socket();
+    let p = socket
+        .to_str()
+        .context("the runtime directory is not UTF-8")?;
+    Ok(format!("unix:{p}"))
+}
+
+/// The URI QEMU reads `path` by.
 fn file_uri(path: &Path) -> Result<String> {
     let p = path.to_str().context("the VM's directory is not UTF-8")?;
     Ok(format!("file:{p}"))
@@ -1176,9 +1320,10 @@ fn read_in(dir: &Path) -> Result<Record> {
         .with_context(|| format!("read {}", crate::paths::tilde(&at)))?;
     let record: Record =
         toml::from_str(&text).with_context(|| format!("parse {}", crate::paths::tilde(&at)))?;
-    if record.version != RECORD_VERSION {
+    if !(RECORD_UNPACKED..=RECORD_VERSION).contains(&record.version) {
         bail!(
-            "another version of reims-ctl suspended it (record {}, not {RECORD_VERSION})",
+            "a newer reims-ctl suspended it (record {}, and this one reads up to \
+             {RECORD_VERSION}): bring it back with that one, or update this one",
             record.version
         );
     }
@@ -1199,6 +1344,9 @@ pub fn open(vm: &Vm) -> Result<Saved> {
                 crate::paths::tilde(&state),
                 record.state_bytes
             );
+        }
+        if record.version != RECORD_UNPACKED {
+            packed::check(&state)?;
         }
         for was in &record.files {
             if Stamp::of(&was.path)? != *was {
@@ -1280,7 +1428,8 @@ impl Saved {
         let none = AtomicBool::new(false);
         match q.execute("query-migrate", None)?["status"].as_str() {
             None | Some("none") => self.load_on(q, vm, &none)?,
-            Some(_) => self.run_loaded(q, vm, &none)?,
+            // It has it all, or tells that its state broke off as that reims-ctl went.
+            Some(_) => self.run_loaded(q, vm, &none, None)?,
         }
         self.back(vm, q);
         Ok(())
@@ -1294,16 +1443,31 @@ impl Saved {
     }
 
     fn load_on(&self, q: &mut Qmp, vm: &Vm, cancel: &AtomicBool) -> Result<()> {
-        let uri = file_uri(&self.dir.join(STATE))?;
+        let state = self.dir.join(STATE);
+        let packed = self.record.version != RECORD_UNPACKED;
+        let uri = if packed {
+            state_socket(vm)?;
+            socket_uri(vm)?
+        } else {
+            file_uri(&state)?
+        };
         q.execute(
             "migrate-incoming",
             Some(json!({ "uri": uri, "exit-on-error": false })),
         )?;
-        self.run_loaded(q, vm, cancel)
+        let unpacking = packed.then(|| Unpacking::start(vm, &state)).transpose()?;
+        self.run_loaded(q, vm, cancel, unpacking)
     }
 
-    /// Waits until QEMU has the whole state, and lets the guest run.
-    fn run_loaded(&self, q: &mut Qmp, vm: &Vm, cancel: &AtomicBool) -> Result<()> {
+    /// Waits until QEMU has the whole state, which `unpacking` gives it where it is packed, and lets
+    /// the guest run.
+    fn run_loaded(
+        &self,
+        q: &mut Qmp,
+        vm: &Vm,
+        cancel: &AtomicBool,
+        mut unpacking: Option<Unpacking>,
+    ) -> Result<()> {
         loop {
             if cancel.load(Ordering::SeqCst) {
                 bail!("it was interrupted");
@@ -1311,7 +1475,11 @@ impl Saved {
             let s = q.execute("query-migrate", None)?;
             match s["status"].as_str().unwrap_or("none") {
                 "completed" => break,
-                "failed" | "cancelled" => bail!("{}", reason(&s, vm.name())),
+                // Of a state that broke off, as one found damaged does, QEMU tells only that.
+                "failed" | "cancelled" => match unpacking.take().and_then(Unpacking::fault) {
+                    Some(fault) => return Err(fault.into()),
+                    None => bail!("{}", reason(&s, vm.name())),
+                },
                 _ => std::thread::sleep(LOOK),
             }
         }

@@ -44,6 +44,9 @@ toml_edit = "0.25.17"
 # Downloads that release's zip from its release page (ambrosia.rs), with rustls, as reims-restore
 # downloads from Apple; and an update from a release (release.rs).
 ureq = "3.5.1"
+# A suspended VM's state (suspend/packed.rs), whose C source zstd-sys builds: neither the older
+# formats, nor dictionaries' training.
+zstd = { version = "0.14.3", default-features = false }
 # Reads the image out of the release's zip (ambrosia.rs), whose files are stored, and what a
 # release's zip takes unpacked (release.rs).
 zip = { version = "9.5.1", default-features = false }

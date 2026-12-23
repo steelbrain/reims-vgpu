@@ -170,11 +170,9 @@ impl io::Write for UnixStream {
     }
 }
 
-/// A Unix socket listening at a path, as std's `UnixListener` on macOS and Linux, for tests.
-#[cfg(test)]
+/// A Unix socket listening at a path, as std's `UnixListener` on macOS and Linux.
 pub struct UnixListener(OwnedSocket);
 
-#[cfg(test)]
 impl UnixListener {
     pub fn bind(path: impl AsRef<Path>) -> io::Result<UnixListener> {
         let a = address(path.as_ref())?;

@@ -7,7 +7,6 @@ use std::process::{Command, ExitStatus};
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 
 mod socket;
-#[cfg(test)]
 pub use socket::UnixListener;
 pub use socket::UnixStream;
 
@@ -214,6 +213,9 @@ pub fn private_dir(d: &Path) -> Result<()> {
 pub fn create_private_dir(d: &Path) -> io::Result<()> {
     std::fs::create_dir(d)
 }
+
+/// Nothing: Windows has no call that begins a write to the disk and does not wait for it.
+pub fn begin_write_back(_f: &std::fs::File, _at: u64, _len: u64) {}
 
 /// Whether the file `m` describes is this user's: any in the user's own temporary directory,
 /// where reims-ctl asks.

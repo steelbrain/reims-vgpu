@@ -32,8 +32,13 @@ pub(crate) fn leave_suspended(vm: &Vm) {
     let dir = vm.dir.join(DIR);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(vm.dir.join("disk.img"), "").unwrap();
-    std::fs::write(dir.join(STATE), "").unwrap();
-    std::fs::write(dir.join(RECORD), toml::to_string(&record(vm)).unwrap()).unwrap();
+    let mut state = std::fs::File::create(dir.join(STATE)).unwrap();
+    packed::pack(&mut std::io::empty(), &mut state, &AtomicU64::new(0), &GO).unwrap();
+    let record = Record {
+        state_bytes: state.metadata().unwrap().len(),
+        ..record(vm)
+    };
+    std::fs::write(dir.join(RECORD), toml::to_string(&record).unwrap()).unwrap();
 }
 
 /// Leaves `vm` with a suspend that was cut off as it wrote its state: the directory of that.
@@ -64,11 +69,16 @@ fn record(vm: &Vm) -> Record {
     }
 }
 
+/// What the guest of a [`Fake`] holds.
+const MEMORY: &str = "the guest's memory";
+
 /// QEMU's QMP at a socket, each command answered by `answer`, in place of `{}` where it gives
-/// one; an `Err` is QMP's error. The commands' names, in order.
+/// one; an `Err` is QMP's error. The commands' names, in order. A migration it does not refuse has
+/// it write [`MEMORY`] to the socket it names, or read all that comes from there.
 struct Fake {
     dir: SocketDir,
     said: Arc<Mutex<Vec<String>>>,
+    loads: Arc<Mutex<Option<JoinHandle<Vec<u8>>>>>,
 }
 
 impl Fake {
@@ -80,6 +90,8 @@ impl Fake {
         let said = Arc::new(Mutex::new(Vec::new()));
         let listener = crate::os::UnixListener::bind(dir.0.join("qmp.sock")).unwrap();
         let log = Arc::clone(&said);
+        let loads = Arc::new(Mutex::new(None));
+        let loading = Arc::clone(&loads);
         std::thread::spawn(move || {
             let Some(Ok(mut conn)) = listener.incoming().next() else {
                 return;
@@ -91,6 +103,23 @@ impl Fake {
                 let command = v["execute"].as_str().unwrap();
                 log.lock().unwrap().push(command.to_string());
                 let answer = answer(command, &v["arguments"]).unwrap_or(Ok(json!({})));
+                let at = v["arguments"]["uri"].as_str();
+                match (at.and_then(|u| u.strip_prefix("unix:")), command) {
+                    (Some(at), "migrate") if answer.is_ok() => {
+                        let mut to = crate::os::UnixStream::connect(at).unwrap();
+                        to.write_all(MEMORY.as_bytes()).unwrap();
+                    }
+                    (Some(at), "migrate-incoming") if answer.is_ok() => {
+                        let from = crate::os::UnixListener::bind(at).unwrap();
+                        *loading.lock().unwrap() = Some(std::thread::spawn(move || {
+                            let mut read = Vec::new();
+                            let mut from = from.incoming().next().unwrap().unwrap();
+                            let _ = std::io::Read::read_to_end(&mut from, &mut read);
+                            read
+                        }));
+                    }
+                    _ => {}
+                }
                 let answer = match answer {
                     Ok(v) => json!({ "return": v }),
                     Err(e) => json!({ "error": { "desc": e } }),
@@ -98,11 +127,17 @@ impl Fake {
                 let _ = conn.write_all(format!("{answer}\n").as_bytes());
             }
         });
-        Fake { dir, said }
+        Fake { dir, said, loads }
     }
 
     fn connect(&self) -> Qmp {
         Qmp::connect(&self.dir.0.join("qmp.sock"), Duration::from_secs(20)).unwrap()
+    }
+
+    /// What it was given to load, once that ended.
+    fn loaded(&self) -> String {
+        let loads = self.loads.lock().unwrap().take().expect("a load");
+        String::from_utf8(loads.join().unwrap()).unwrap()
     }
 
     /// The commands since the client's `qmp_capabilities`, a poll said again left out.
@@ -118,7 +153,7 @@ fn file_of(args: &Value) -> PathBuf {
     PathBuf::from(args["uri"].as_str().unwrap().strip_prefix("file:").unwrap())
 }
 
-/// Suspends the VM of `env` on a QEMU that writes `state` and answers `status` for it.
+/// Suspends the VM of `env` on a QEMU that answers `status` for its migration.
 fn suspended(env: &Env, tag: &str, status: Value) -> (Vm, Fake, Result<()>) {
     suspended_with(env, tag, status, &[])
 }
@@ -128,17 +163,19 @@ fn suspended_with(env: &Env, tag: &str, status: Value, more: &[String]) -> (Vm, 
     let vm = vm(env);
     let mut record = record(&vm);
     record.args.extend(more.iter().cloned());
+    let (part, socket) = (vm.dir.join(PART), vm.state_socket());
     let fake = Fake::new(tag, move |command, args| match command {
         "migrate" => {
-            let file = file_of(args);
+            assert_eq!(args["uri"], format!("unix:{}", socket.display()));
+            assert!(part.join(STATE).is_file());
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
                 let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-                assert_eq!(mode(&file), 0o600);
-                assert_eq!(mode(file.parent().unwrap()), 0o700);
+                assert_eq!(mode(&part.join(STATE)), 0o600);
+                assert_eq!(mode(&part), 0o700);
+                assert_eq!(mode(socket.parent().unwrap()) & 0o022, 0);
             }
-            std::fs::write(file, "the guest's memory").unwrap();
             None
         }
         "query-migrate" => Some(Ok(status.clone())),
@@ -172,7 +209,12 @@ fn a_suspend_leaves_a_whole_state_that_a_start_takes() {
     assert_eq!(since(&vm).as_deref(), Some("2026-12-22 03:00:00"));
     let s = open(&vm).unwrap();
     assert!(s.headless());
-    assert_eq!(s.record.state_bytes, "the guest's memory".len() as u64);
+    assert!(!vm.state_socket().exists());
+    let state = std::fs::File::open(vm.dir.join(DIR).join(STATE)).unwrap();
+    assert_eq!(s.record.state_bytes, state.metadata().unwrap().len());
+    let mut stream = Vec::new();
+    packed::unpack(&state, &mut stream, &GO).unwrap();
+    assert_eq!(stream, MEMORY.as_bytes());
     assert_eq!(s.record.files.len(), 4);
     assert_eq!(
         s.args(),
@@ -538,11 +580,11 @@ fn a_forced_stop_gives_the_save_up() {
     let env = Env::new("suspend-given-up");
     let vm = vm(&env);
     let mut given_up_at = None;
-    let fake = Fake::new("sus-given-up", move |command, args| match command {
+    let part = vm.dir.join(PART);
+    let fake = Fake::new("sus-given-up", move |command, _| match command {
         "migrate" => {
-            let part = file_of(args).parent().unwrap().to_path_buf();
             std::fs::write(part.join(GIVE_UP), "").unwrap();
-            given_up_at = Some(part);
+            given_up_at = Some(());
             None
         }
         "migrate_cancel" => {
@@ -640,7 +682,6 @@ fn a_state_is_loaded_once_and_a_failed_load_keeps_it() {
     let fake = Fake::new("sus-load-fails", move |command, args| match command {
         "migrate-incoming" => {
             assert_eq!(args["exit-on-error"], false);
-            assert!(file_of(args).is_file());
             None
         }
         "query-migrate" => Some(Ok(status.clone())),
@@ -688,11 +729,139 @@ fn a_state_is_loaded_once_and_a_failed_load_keeps_it() {
     assert!(open(&vm).is_ok(), "the guest never ran from it");
     let fake = loads("sus-load-yes", true);
     s.load_on(&mut fake.connect(), &vm, &GO).unwrap();
+    assert!(!vm.state_socket().exists());
     assert!(!saved(&vm));
     tidy(&vm);
     for left in [PART, USED, QEMU] {
         assert!(!vm.dir.join(left).exists(), "{left}");
     }
+}
+
+/// QEMU is given the state as it wrote it, though the file holds it packed.
+#[test]
+fn a_load_gives_qemu_the_state_as_it_wrote_it() {
+    let env = Env::new("suspend-same");
+    let (vm, _, answer) = suspended(&env, "sus-same", json!({ "status": "completed" }));
+    answer.unwrap();
+    // As QEMU, which has the whole state only once it read its end.
+    let mut asked = 0;
+    let fake = Fake::new("sus-same-load", move |command, _| {
+        (command == "query-migrate").then(|| {
+            asked += 1;
+            let status = if asked > 5 { "completed" } else { "active" };
+            Ok(json!({ "status": status }))
+        })
+    });
+    let s = open(&vm).unwrap();
+    s.load_on(&mut fake.connect(), &vm, &GO).unwrap();
+    assert_eq!(fake.loaded(), MEMORY);
+}
+
+/// A state that changed on the disk is never given to a guest: its load fails, saying that it is
+/// damaged, though QEMU tells only of a state that broke off, and one that was cut short is refused
+/// before QEMU runs. Both are kept, with the way to boot the VM fresh, which then boots
+#[test]
+fn a_damaged_state_is_refused_and_the_vm_still_boots_fresh() {
+    let env = Env::new("suspend-damaged");
+    let (vm, _, answer) = suspended(&env, "sus-damaged", json!({ "status": "completed" }));
+    answer.unwrap();
+    let state = vm.dir.join(DIR).join(STATE);
+    let mut bytes = std::fs::read(&state).unwrap();
+    bytes[10] ^= 1;
+    std::fs::write(&state, &bytes).unwrap();
+    let broke_off = |command: &str, _: &Value| {
+        let desc = "load of migration failed: Input/output error";
+        (command == "query-migrate").then(|| Ok(json!({ "status": "failed", "error-desc": desc })))
+    };
+    let fake = Fake::new("sus-damaged-load", broke_off);
+    let s = open(&vm).expect("whole, as far as its length tells");
+    let e = s.load_on(&mut fake.connect(), &vm, &GO).unwrap_err();
+    assert!(!fake.said().contains(&"cont".to_string()));
+    assert_eq!(fake.loaded(), "", "nothing of the piece");
+    let told = kept(&vm, &e);
+    let says = "t could not be brought back: its saved state is damaged (piece 0: ";
+    assert!(told.starts_with(says), "{told}");
+    assert!(
+        told.contains("reims-ctl start t --discard-suspended"),
+        "{told}"
+    );
+
+    // Cut short, its record made to fit: the table of its pieces is gone.
+    std::fs::write(&state, &bytes[..bytes.len() - 4]).unwrap();
+    let mut record = read(&vm).unwrap();
+    record.state_bytes -= 4;
+    let text = toml::to_string(&record).unwrap();
+    std::fs::write(vm.dir.join(DIR).join(RECORD), text).unwrap();
+    let e = format!("{:#}", open(&vm).err().unwrap());
+    assert!(
+        e.contains("its saved state is damaged (its end is not there)"),
+        "{e}"
+    );
+
+    assert!(saved(&vm));
+    assert!(discard(&vm).unwrap());
+    assert!(!saved(&vm), "its next start boots it");
+}
+
+/// A disk that fills up while the state is written is why a suspend fails, not that QEMU then finds
+/// its socket closed, and the guest runs on
+#[test]
+fn a_full_disk_is_why_a_save_fails() {
+    let env = Env::new("suspend-full");
+    let vm = vm(&env);
+    let state = env.root.join("state");
+    let mut packing = Packing::start(&vm, &state).unwrap();
+    drop(crate::os::UnixStream::connect(vm.state_socket()).unwrap());
+    packing.joined().unwrap();
+    let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+    packing.thread = Some(std::thread::spawn(|| Err(packed::Unwritten(full).into())));
+    let e = packing.end().unwrap_err();
+    assert!(e.is::<packed::Unwritten>());
+    assert!(
+        format!("{e:#}").starts_with("write the state to the disk: "),
+        "{e:#}"
+    );
+    assert!(!vm.state_socket().exists());
+}
+
+/// A state a reims-ctl from before 2026-12-23 left, QEMU's stream as it is, still comes back: QEMU
+/// reads its file. One of a reims-ctl newer than this is refused, and says that
+#[test]
+fn a_state_of_an_earlier_reims_ctl_still_comes_back() {
+    let env = Env::new("suspend-earlier");
+    let (vm, _, answer) = suspended(&env, "sus-earlier", json!({ "status": "completed" }));
+    answer.unwrap();
+    let dir = vm.dir.join(DIR);
+    let keep = |version, state_bytes| {
+        let record = Record {
+            version,
+            state_bytes,
+            ..read(&vm).unwrap()
+        };
+        std::fs::write(dir.join(RECORD), toml::to_string(&record).unwrap()).unwrap();
+    };
+    std::fs::write(dir.join(STATE), MEMORY).unwrap();
+    keep(RECORD_UNPACKED, MEMORY.len() as u64);
+    let state = dir.join(STATE);
+    let fake = Fake::new("sus-earlier-load", move |command, args| match command {
+        "migrate-incoming" => {
+            assert_eq!(file_of(args), state);
+            None
+        }
+        "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
+        _ => None,
+    });
+    let s = open(&vm).unwrap();
+    s.load_on(&mut fake.connect(), &vm, &GO).unwrap();
+    assert!(!saved(&vm));
+
+    std::fs::rename(vm.dir.join(USED), &dir).unwrap();
+    keep(RECORD_VERSION + 1, MEMORY.len() as u64);
+    let e = format!("{:#}", open(&vm).err().unwrap());
+    assert!(
+        e.contains("a newer reims-ctl suspended it (record 3, and this one reads up to 2)"),
+        "{e}"
+    );
 }
 
 /// A state whose VM's disk changed since, or that is not as long as it was written, is refused,
@@ -707,7 +876,7 @@ fn a_state_that_no_longer_fits_its_files_is_refused() {
     assert!(e.contains("disk.img changed since t was suspended"), "{e}");
     std::fs::write(vm.dir.join(DIR).join(STATE), "half").unwrap();
     let e = format!("{:#}", open(&vm).err().unwrap());
-    assert!(e.contains("has 4 bytes, not the 18"), "{e}");
+    assert!(e.contains("has 4 bytes, not the "), "{e}");
     assert!(saved(&vm));
     assert!(discard(&vm).unwrap());
     assert!(!saved(&vm));
@@ -914,11 +1083,7 @@ fn a_vm_is_suspended_and_brought_back_again_and_again() {
         ];
         for round in 0..3 {
             let (program, now) = keep_qemu(&vm.dir, &exe, args).unwrap();
-            let fake = Fake::new("sus-again", |command, args| match command {
-                "migrate" => {
-                    std::fs::write(file_of(args), "the guest's memory").unwrap();
-                    None
-                }
+            let fake = Fake::new("sus-again", |command, _| match command {
                 "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
                 _ => None,
             });
@@ -962,11 +1127,7 @@ fn a_vm_is_suspended_and_brought_back_again_and_again() {
         };
         assert!(lost.names_what_is_there().is_ok());
         std::fs::remove_file(&kept).unwrap();
-        let fake = Fake::new("sus-again-lost", |command, args| match command {
-            "migrate" => {
-                std::fs::write(file_of(args), "the guest's memory").unwrap();
-                None
-            }
+        let fake = Fake::new("sus-again-lost", |command, _| match command {
             "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
             _ => None,
         });

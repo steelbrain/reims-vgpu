@@ -6,7 +6,6 @@ use std::path::Path;
 use std::process::{Command, ExitStatus};
 
 pub use std::os::unix::fs::FileExt;
-#[cfg(test)]
 pub use std::os::unix::net::UnixListener;
 pub use std::os::unix::net::UnixStream;
 
@@ -227,6 +226,22 @@ pub fn private_dir(d: &Path) -> Result<()> {
 pub fn create_private_dir(d: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new().mode(0o700).create(d)
+}
+
+/// Has the kernel begin to write the `len` bytes at `at` of `f` to the disk, and waits for none of
+/// it: a hint, whose failure changes nothing. macOS has no such call.
+pub fn begin_write_back(f: &std::fs::File, at: u64, len: u64) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let (Ok(at), Ok(len)) = (i64::try_from(at), i64::try_from(len)) else {
+            return;
+        };
+        // SAFETY: a call on an open file, which it neither closes nor changes.
+        unsafe { libc::sync_file_range(f.as_raw_fd(), at, len, libc::SYNC_FILE_RANGE_WRITE) };
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (f, at, len);
 }
 
 /// Whether the file `m` describes is this user's.
