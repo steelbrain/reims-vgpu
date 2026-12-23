@@ -1924,8 +1924,9 @@ impl<P: Platform> Drop for GraphicsDecoder<P> {
     }
 }
 
-/// How many entries [`Recent`] keeps.
-const RECENT: usize = 8;
+/// How many entries [`Recent`] keeps. A draw of a game names up to nine objects, which would push
+/// each other out of eight slots.
+const RECENT: usize = 32;
 
 /// The entries a message found last, each by its id, at a slot its id picks: a lookup of an id
 /// the message found before finds its entry here, with no look into its view's map. A draw's
