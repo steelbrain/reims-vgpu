@@ -438,18 +438,6 @@ fn a_pass_that_ends_in_an_error_takes_its_arguments_again() {
     );
 }
 
-/// The lines a test's run logs at warn and above (the library's logger, which writes each kind's
-/// first at its level and the rest at debug), from here until [`logged_lines`]'s hook is cleared.
-fn logged_lines() -> std::sync::Arc<reims_vgpu_vulkan::core::sync::Mutex<Vec<String>>> {
-    let lines = Arc::new(reims_vgpu_vulkan::core::sync::Mutex::new(Vec::new()));
-    let seen = Arc::clone(&lines);
-    assert!(reims_vgpu_vulkan::core::logging::set_hook(
-        log::LevelFilter::Warn,
-        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
-    ));
-    lines
-}
-
 /// A pass whose wait returned and which ended in an error, as each of a lost device's does on the
 /// rt platform (`super::video_host::OutOfUse`), is counted each time ([`FAILED_CODE`]) and logged
 /// once a kind, and keeps nothing out of use: the error path, never the park path, so nothing
@@ -463,7 +451,7 @@ fn a_pass_that_ends_in_an_error_is_counted_and_logged_once_a_kind() {
             .map_or(0, |(_, n)| n)
     };
     let (platform, source, destination, planes, mut gatherer) = failing_rig();
-    let lines = logged_lines();
+    let lines = reims_vgpu_vulkan::core::testkit::logs::written(log::LevelFilter::Warn);
     let (before, made) = (counted(), platform.call_log().count(NEW_BUFFER));
     completing(
         &platform,
@@ -478,12 +466,9 @@ fn a_pass_that_ends_in_an_error_is_counted_and_logged_once_a_kind() {
             }
         },
     );
-    reims_vgpu_vulkan::core::logging::clear_hook();
+    let mut logged = lines.end();
+    logged.retain(|line| line.contains("ended in an error"));
     assert_eq!(counted() - before, 4, "each pass counted");
-    let logged: Vec<String> = (lines.lock().iter())
-        .filter(|line| line.contains("ended in an error"))
-        .cloned()
-        .collect();
     assert_eq!(logged.len(), 1, "its first logged: {logged:?}");
     assert_eq!(gatherer.out_of_use(), (false, None), "nothing out of use");
     assert_eq!(
