@@ -17,8 +17,8 @@ pub(super) enum Request {
     StopScan,
     /// Join; None for one whose security and key do not go together.
     Join { id: u32, join: Option<Join> },
-    /// Leave the network.
-    Leave,
+    /// Leave the network, or with its id give up a join and nothing else.
+    Leave { join: u32 },
     /// The guest's Wi-Fi is on, or off.
     Power(bool),
     /// The station's address.
@@ -104,7 +104,7 @@ pub(super) fn read(record: &[u8]) -> Option<Request> {
             });
             Some(Request::Join { id, join })
         }
-        RWL_REQUEST_LEAVE => Some(Request::Leave),
+        RWL_REQUEST_LEAVE => Some(Request::Leave { join: id }),
         RWL_REQUEST_POWER => {
             word(record, offset_of!(RwlPower, on)).map(|on| Request::Power(on != 0))
         }

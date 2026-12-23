@@ -115,6 +115,7 @@ enum Told {
     Scan(Option<Name>),
     StopScan,
     Join(Join),
+    GiveUpJoin,
     Leave,
     /// A message from the bus.
     Message(Message),
@@ -171,6 +172,10 @@ impl Radio for NetworkManager {
 
     fn join(&mut self, join: Join) {
         self.tell(Told::Join(join));
+    }
+
+    fn give_up_join(&mut self) {
+        self.tell(Told::GiveUpJoin);
     }
 
     fn leave(&mut self) {
@@ -250,6 +255,7 @@ fn run(mut follower: Follower, path: &Path, hears: &Receiver<Told>, told: &Sende
             Ok(Told::Scan(name)) => follower.scan(name.as_ref(), now()),
             Ok(Told::StopScan) => follower.stop_scan(),
             Ok(Told::Join(join)) => follower.join(join, now()),
+            Ok(Told::GiveUpJoin) => follower.give_up_join(),
             Ok(Told::Leave) => follower.leave(),
             Ok(Told::Message(message)) => follower.message(&message, now()),
             Ok(Told::Lost) => {

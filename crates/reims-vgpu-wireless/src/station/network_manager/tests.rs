@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-use super::super::{JoinFailure, Key, Report, Secret, Security};
+use super::super::{JoinFailure, Key, Report, Secret, Security, Station, wire};
 use super::bus::{Arg, Head, Value};
 use super::*;
 
@@ -1161,13 +1161,11 @@ impl Drop for Place {
     }
 }
 
-/// The radio's own threads, from the login on: the test is the bus and NetworkManager.
-#[test]
-fn it_logs_in_runs_and_ends_with_its_handle() {
+/// A bus at `path` with a NetworkManager whose radio is on Attic, for one connection: what it
+/// was called for, in order, once that ends.
+fn played_bus(path: &Path) -> Receiver<Vec<String>> {
     use std::io::{BufRead, BufReader};
-    let place = Place::new("whole");
-    let path = place.0.join("bus");
-    let listener = UnixListener::bind(&path).unwrap();
+    let listener = UnixListener::bind(path).unwrap();
     let (done, names) = mpsc::channel();
     thread("played-bus", move || {
         let (stream, _) = listener.accept().unwrap();
@@ -1208,16 +1206,64 @@ fn it_logs_in_runs_and_ends_with_its_handle() {
         done.send(names).unwrap();
     })
     .unwrap();
+    names
+}
+
+/// The radio's own threads, from the login on: the test is the bus and NetworkManager.
+#[test]
+fn it_logs_in_runs_and_ends_with_its_handle() {
+    let place = Place::new("whole");
+    let path = place.0.join("bus");
+    let names = played_bus(&path);
     let (to, reported) = mpsc::channel();
     let reports: Reports = Arc::new(move |report| to.send(show(&report)).unwrap_or(()));
     let mut radio = NetworkManager::on(path, reports, false).unwrap();
     assert_eq!(reported.try_recv().as_deref(), Ok("up Attic"));
+    // With no join there is nothing to give up.
+    radio.give_up_join();
     radio.leave();
     drop(radio);
     let names = names.recv_timeout(Duration::from_secs(20)).unwrap();
-    assert_eq!(names.last().map(String::as_str), Some("Disconnect"));
+    assert_eq!(names[names.len() - 2..], ["Register", "Disconnect"]);
     // Its end hangs up and drops the way to report.
     assert!(reported.recv_timeout(Duration::from_secs(10)).is_err());
+}
+
+/// The station over the radio: what the guest does to a connection of the host's own reaches no
+/// NetworkManager.
+#[test]
+fn nothing_the_guest_does_ends_the_hosts_own_connection() {
+    let place = Place::new("station");
+    let path = place.0.join("bus");
+    let names = played_bus(&path);
+    let station = Station::new(|| {}, |reports| NetworkManager::on(path, reports, false)).unwrap();
+    let request = |kind: u32, body: &[u8]| {
+        let head = [kind, 16 + body.len() as u32, 0, 0];
+        let head = head.into_iter().flat_map(u32::to_le_bytes);
+        station.request(&head.chain(body.iter().copied()).collect::<Vec<u8>>());
+    };
+    let kinds = || {
+        let event = || station.next_event(wire::RWL_EVENT_MAX as usize);
+        std::iter::from_fn(event)
+            .map(|event| event[0])
+            .collect::<Vec<u8>>()
+    };
+    let link = wire::RWL_EVENT_LINK as u8;
+    let (on, off) = (1u32.to_le_bytes(), 0u32.to_le_bytes());
+    request(wire::RWL_REQUEST_POWER, &on);
+    assert_eq!(kinds(), [link], "it is up");
+    request(wire::RWL_REQUEST_LEAVE, &[]);
+    assert_eq!(kinds(), [link], "and down");
+    request(wire::RWL_REQUEST_POWER, &off);
+    request(wire::RWL_REQUEST_POWER, &on);
+    assert_eq!(kinds(), [link]);
+    request(wire::RWL_REQUEST_LEAVE, &[]);
+    std::thread::sleep(Duration::from_millis(2500));
+    kinds();
+    station.reset();
+    drop(station);
+    let names = names.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(names.last().map(String::as_str), Some("Register"));
 }
 
 #[test]

@@ -15,6 +15,19 @@
 //! is told of it as its Wi-Fi comes on, and of each change, whoever caused it. The guest turning
 //! its Wi-Fi off leaves the host's connection alone.
 //!
+//! **A leave.** macOS leaves a network as a person picks "Disconnect", and may as it sleeps, shuts
+//! down or changes networks. So:
+//! - one of a connection the host made only takes it out of the guest's sight, until the guest's
+//!   Wi-Fi comes on, the guest joins that network or the host's connection changes;
+//! - one of a network the guest joined ends the connection 2 s later (`HOLD`): Wi-Fi off, a join
+//!   or the device's stop within that time says that the leave was not meant for the host. The
+//!   hold ends as the host takes events, which it does only while the VM runs, and starts again
+//!   where the VM was paused as it was due;
+//! - one while a join runs gives up that join alone.
+//!
+//! A connection is the guest's where its network is the one the guest joined last: also where it
+//! was made again after a join of another network failed.
+//!
 //! Names, addresses and keys never go to a log: none of these types can be printed.
 
 mod elements;
@@ -28,7 +41,9 @@ pub mod wire;
 
 use std::collections::VecDeque;
 use std::io;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
@@ -234,8 +249,13 @@ pub trait Radio: Send {
     /// or [`Report::JoinFailed`]. A join that runs already is given up.
     fn join(&mut self, join: Join);
 
-    /// Ends the connection, and any join that runs; answered by [`Report::Connection`] with
-    /// None where there was a connection.
+    /// Gives up the join that runs, where one does; nothing is reported for it. A connection from
+    /// before it stays, or is made again where the join has ended it.
+    fn give_up_join(&mut self);
+
+    /// Ends the connection as the host's user does by hand, and any join that runs; answered by
+    /// [`Report::Connection`] with None where there was a connection. The host stays off every
+    /// network until somebody joins one.
     fn leave(&mut self);
 }
 
@@ -261,6 +281,16 @@ pub type Reports = Arc<dyn Fn(Report) + Send + Sync>;
 /// refine something are dropped, and the guest's requests, which cause the rest, are not taken.
 const EVENTS_MAX: usize = 1024;
 
+/// How long the end of a network the guest joined waits for what shows that it was not meant.
+const HOLD: Duration = Duration::from_secs(2);
+/// Where the host takes events this much later than it was woken, the VM was paused.
+const LATE: Duration = Duration::from_millis(500);
+/// macOS leaves a network by itself where it hears no [`Report::Quality`] for 60 s, as in a VM
+/// that was paused. So a guest that has taken no event for this long is taken for paused.
+const SILENT: Duration = Duration::from_secs(30);
+/// For this long after it takes events again, a leave of its ends no connection of the host's.
+const AWAKE: Duration = Duration::from_secs(10);
+
 /// The guest's join the radio works on.
 struct Joining {
     id: u32,
@@ -280,11 +310,21 @@ struct State {
     powered: bool,
     /// The guest knows of the connection.
     told: bool,
-    /// The guest asked to leave, and the connection has not ended yet.
-    leaving: bool,
+    /// The guest left the connection, and is not told of it.
+    hidden: bool,
     scanning: Option<Scanning>,
     joining: Option<Joining>,
     connection: Option<Connection>,
+    /// The network the guest joined last, until the host is on another by itself.
+    guests: Option<Name>,
+    /// When the connection the guest left ends.
+    hold: Option<Instant>,
+    /// Tells the thread that waits for `hold`.
+    holds: Sender<Instant>,
+    /// Since when events wait that the host has not taken.
+    waiting: Option<Instant>,
+    /// When the guest took events again after it had taken none for [`SILENT`].
+    awake: Option<Instant>,
 }
 
 /// The host's own function that says events wait.
@@ -311,34 +351,72 @@ impl Radio for Unstarted {
     fn scan(&mut self, _: Option<&Name>) {}
     fn stop_scan(&mut self) {}
     fn join(&mut self, _: Join) {}
+    fn give_up_join(&mut self) {}
     fn leave(&mut self) {}
+}
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "how long the guest is silent, which no guest's clock knows of"
+)]
+fn now() -> Instant {
+    Instant::now()
+}
+
+/// Wakes the host as a hold ends, until the station is gone.
+fn wait_for_holds(holds: &Receiver<Instant>, station: &Weak<Shared>) {
+    while let Ok(due) = holds.recv() {
+        std::thread::sleep(due.saturating_duration_since(now()));
+        let Some(shared) = station.upgrade() else {
+            return;
+        };
+        let over = shared.state.lock().hold.is_some_and(|due| due <= now());
+        if over {
+            shared.wake();
+        }
+    }
 }
 
 impl Station {
     /// A station on the radio `make` gives, whose Wi-Fi the guest has not turned on yet. `wake`
     /// is called, on any thread and under no lock of the station's, as the first event comes
-    /// that waits to be taken.
+    /// that waits to be taken, and as a leave's hold ends: the host then takes events, where any
+    /// wait, once the VM runs.
     ///
     /// # Errors
-    /// `make`'s own.
+    /// `make`'s own, and the host's where it starts no thread.
     pub fn new(
         wake: impl Fn() + Send + Sync + 'static,
         make: impl FnOnce(Reports) -> io::Result<Box<dyn Radio>>,
     ) -> io::Result<Station> {
+        let (holds, held) = mpsc::channel();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 radio: Box::new(Unstarted),
                 events: VecDeque::new(),
                 powered: false,
                 told: false,
-                leaving: false,
+                hidden: false,
                 scanning: None,
                 joining: None,
                 connection: None,
+                guests: None,
+                hold: None,
+                holds,
+                waiting: None,
+                awake: None,
             }),
             wake: Mutex::new(Some(Box::new(wake))),
         });
         let to: Weak<Shared> = Arc::downgrade(&shared);
+        let station = to.clone();
+        #[allow(
+            clippy::disallowed_types,
+            reason = "the station's own thread, which calls no driver"
+        )]
+        std::thread::Builder::new()
+            .name("reims-vgpu.station-hold".into())
+            .spawn(move || wait_for_holds(&held, &station))?;
         let radio = make(Arc::new(move |report| {
             if let Some(shared) = to.upgrade() {
                 shared.with(|state| state.report(report));
@@ -361,23 +439,28 @@ impl Station {
     /// than `room`.
     pub fn next_event(&self, room: usize) -> Option<Vec<u8>> {
         let mut state = self.shared.state.lock();
+        state.taken(now());
         if state.events.front()?.len() > room {
             return None;
         }
         state.events.pop_front()
     }
 
-    /// Forgets the guest, as the device stops: its Wi-Fi is off until it turns it on again. The
-    /// host's connection stays.
+    /// Forgets the guest, as the device stops: its Wi-Fi is off until it turns it on again, and
+    /// its join is given up. The host's connection stays.
     pub fn reset(&self) {
         self.shared.with(|state| {
             if state.scanning.take().is_some() {
                 state.radio.stop_scan();
             }
-            state.joining = None;
-            state.leaving = false;
+            if state.joining.take().is_some() {
+                state.radio.give_up_join();
+            }
             state.powered = false;
             state.told = false;
+            state.hidden = false;
+            state.hold = None;
+            state.awake = None;
             state.events.clear();
         });
     }
@@ -402,9 +485,19 @@ impl Shared {
             let mut state = self.state.lock();
             let waited = !state.events.is_empty();
             body(&mut state);
-            !waited && !state.events.is_empty()
+            let waits = !state.events.is_empty();
+            if waits != waited {
+                state.waiting = waits.then(now);
+            }
+            waits && !waited
         };
-        if wake && let Some(wake) = &*self.wake.lock() {
+        if wake {
+            self.wake();
+        }
+    }
+
+    fn wake(&self) {
+        if let Some(wake) = &*self.wake.lock() {
             wake();
         }
     }
@@ -439,26 +532,8 @@ impl State {
                     self.radio.stop_scan();
                 }
             }
-            Request::Join { id, join } => {
-                self.end_join(records::Failed::Replaced);
-                match join {
-                    Some(join) if self.powered => {
-                        self.joining = Some(Joining {
-                            id,
-                            name: join.name.clone(),
-                        });
-                        self.leaving = false;
-                        self.radio.join(join);
-                    }
-                    Some(_) => self.push(records::join_failed(id, JoinFailure::Other.into())),
-                    None => self.push(records::join_failed(id, JoinFailure::Security.into())),
-                }
-            }
-            Request::Leave => {
-                self.end_join(records::Failed::Replaced);
-                self.leaving = self.connection.is_some();
-                self.radio.leave();
-            }
+            Request::Join { id, join } => self.join(id, join),
+            Request::Leave { join } => self.leave(join),
             Request::Power(on) => self.power(on),
             // The frames carry it; the host's radio has an address of its own.
             Request::Address => {}
@@ -471,18 +546,113 @@ impl State {
         }
         self.powered = on;
         if on {
+            self.hidden = false;
             self.tell(0);
             return;
         }
+        self.hold = None;
         if let Some(scan) = self.scanning.take() {
             self.radio.stop_scan();
             self.push(records::scan_done(scan.id, false, 0));
         }
+        self.give_up_join();
+        self.untell(records::Down::Power);
+    }
+
+    /// The guest joins a network; None where its security and key do not go together.
+    fn join(&mut self, id: u32, join: Option<Join>) {
+        self.hold = None;
+        let on = self.connection.as_ref().map(|on| &on.network.name);
+        match join {
+            // The host is there already, whoever joined it: its connection is left as it is.
+            Some(join) if self.powered && on == Some(&join.name) => {
+                self.give_up_join();
+                self.hidden = false;
+                self.untell(records::Down::Host);
+                self.tell(id);
+            }
+            Some(join) if self.powered => {
+                self.end_join(records::Failed::Replaced);
+                self.joining = Some(Joining {
+                    id,
+                    name: join.name.clone(),
+                });
+                // It takes over from a join that runs.
+                self.radio.join(join);
+            }
+            Some(_) => self.push(records::join_failed(id, JoinFailure::Other.into())),
+            None => {
+                self.give_up_join();
+                self.push(records::join_failed(id, JoinFailure::Security.into()));
+            }
+        }
+    }
+
+    /// The guest leaves: the join `join` alone where that is not 0, or where any runs.
+    fn leave(&mut self, join: u32) {
+        if let Some(joining) = &self.joining {
+            if join == 0 || join == joining.id {
+                self.give_up_join();
+            }
+            return;
+        }
+        let Some(connection) = self.connection.as_ref().filter(|_| join == 0) else {
+            return;
+        };
+        if !self.powered {
+            return;
+        }
+        let now = now();
+        self.heard(now);
+        let guests = self.guests.as_ref() == Some(&connection.network.name);
+        let awake = self.awake.is_some_and(|awake| now < awake + AWAKE);
+        self.untell(records::Down::Left);
+        self.hidden = true;
+        if guests && !awake && self.hold.is_none() {
+            self.hold_from(now);
+        }
+    }
+
+    fn hold_from(&mut self, now: Instant) {
+        let due = now + HOLD;
+        self.hold = Some(due);
+        // Its thread outlives the state.
+        let _ = self.holds.send(due);
+    }
+
+    /// The guest is there: again, where it has taken no event for long.
+    fn heard(&mut self, now: Instant) {
+        if self.waiting.is_some_and(|since| now >= since + SILENT) {
+            self.awake = Some(now);
+        }
+    }
+
+    /// The host takes events, so the VM runs.
+    fn taken(&mut self, now: Instant) {
+        self.heard(now);
+        // One is taken now; for those behind it, the time starts again.
+        self.waiting = (self.events.len() > 1).then_some(now);
+        let Some(due) = self.hold.filter(|due| *due <= now) else {
+            return;
+        };
+        if now >= due + LATE {
+            // What the guest was about to ask before the pause comes first.
+            self.hold_from(now);
+            return;
+        }
+        self.hold = None;
+        self.hidden = false;
+        // Whoever connects to it next is not this guest.
+        self.guests = None;
+        self.radio.leave();
+    }
+
+    /// The guest's join, where one runs, is over for the guest and for the radio.
+    fn give_up_join(&mut self) {
         if self.joining.is_some() {
             self.end_join(records::Failed::Replaced);
-            self.radio.leave();
+            self.radio.give_up_join();
         }
-        self.untell(records::Down::Power);
     }
 
     /// The guest's join, where one runs, ends without a link.
@@ -532,12 +702,9 @@ impl State {
             Report::JoinFailed(reason) => self.end_join(reason.into()),
             Report::Connection(None) => {
                 self.connection = None;
-                let left = std::mem::take(&mut self.leaving);
-                self.untell(if left {
-                    records::Down::Left
-                } else {
-                    records::Down::Host
-                });
+                self.hidden = false;
+                self.hold = None;
+                self.untell(records::Down::Host);
             }
             Report::Connection(Some(connection)) => self.connected(connection),
             Report::Quality(quality) => {
@@ -553,25 +720,38 @@ impl State {
     }
 
     fn connected(&mut self, connection: Connection) {
-        self.leaving = false;
+        let name = connection.network.name.clone();
+        let old = self.connection.as_ref().map(|old| &old.network);
+        let stays = old.is_some_and(|old| old.name == name);
+        let same = old.is_some_and(|old| old.is(&connection.network));
         // The guest's join, where this is the network it asked for; else the host went elsewhere
-        // by itself, and the join is over.
+        // by itself, and the join is over. More of the connection there was says nothing of it.
         let id = match self.joining.take() {
-            Some(join) if join.name == connection.network.name => join.id,
+            Some(join) if join.name == name => {
+                if !stays {
+                    self.guests = Some(name.clone());
+                }
+                join.id
+            }
+            Some(join) if stays => {
+                self.joining = Some(join);
+                0
+            }
             Some(join) => {
                 self.push(records::join_failed(join.id, records::Failed::Replaced));
                 0
             }
             None => 0,
         };
-        let same = self
-            .connection
-            .as_ref()
-            .is_some_and(|old| old.network.is(&connection.network));
-        self.connection = Some(connection);
-        if self.told && same && id == 0 {
-            return; // nothing the guest does not know
+        if self.guests.as_ref() != Some(&name) {
+            self.guests = None;
         }
+        self.connection = Some(connection);
+        if id == 0 && (stays && self.hidden || same && self.told) {
+            return; // nothing the guest does not know, or is to be told
+        }
+        self.hidden = false;
+        self.hold = None;
         self.untell(records::Down::Host);
         self.tell(id);
     }

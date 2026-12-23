@@ -49,6 +49,7 @@ enum Told {
     Scan,
     StopScan,
     Join(Join),
+    GiveUpJoin,
     Leave,
     Command(Command),
 }
@@ -125,6 +126,10 @@ impl Radio for MadeUp {
         self.tell(Told::Join(join));
     }
 
+    fn give_up_join(&mut self) {
+        self.tell(Told::GiveUpJoin);
+    }
+
     fn leave(&mut self) {
         self.tell(Told::Leave);
     }
@@ -168,6 +173,7 @@ impl Air {
             Told::Scan => self.scan = Some(Instant::now() + SCAN_TAKES),
             Told::StopScan => self.scan = None,
             Told::Join(join) => self.join = Some((Instant::now() + JOIN_TAKES, join)),
+            Told::GiveUpJoin => self.join = None,
             Told::Leave | Told::Command(Command::Disconnect) => {
                 self.join = None;
                 self.disconnect();

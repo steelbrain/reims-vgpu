@@ -12,6 +12,7 @@ enum Asked {
     Scan(bool),
     StopScan,
     Join(usize),
+    GiveUpJoin,
     Leave,
 }
 
@@ -30,6 +31,9 @@ impl Radio for Scripted {
             Key::Pmk(key) | Key::Password(key) => key.bytes().len(),
         };
         self.0.lock().push(Asked::Join(length));
+    }
+    fn give_up_join(&mut self) {
+        self.0.lock().push(Asked::GiveUpJoin);
     }
     fn leave(&mut self) {
         self.0.lock().push(Asked::Leave);
@@ -86,6 +90,26 @@ impl Played {
 
     fn asked(&self) -> Vec<Asked> {
         std::mem::take(&mut *self.asked.lock())
+    }
+
+    /// The guest joins `name`, which the host then connects to.
+    fn joined(name: &str) -> Played {
+        let p = Played::on();
+        p.station.request(&open(1, name));
+        p.report(connection(name, 6));
+        assert_eq!(p.asked(), [Asked::Join(0)]);
+        assert_eq!(p.events(), [Seen::Up { id: 1, channel: 6 }]);
+        p
+    }
+
+    /// The hold of a leave was due `late` ago, and the host takes events: what the radio is
+    /// asked then.
+    fn held(&self, late: Duration) -> Vec<Asked> {
+        let mut state = self.station.shared.state.lock();
+        state.hold = state.hold.map(|_| super::now() - late);
+        drop(state);
+        assert_eq!(self.events(), [], "a hold's end is nothing to the guest");
+        self.asked()
     }
 }
 
@@ -275,7 +299,7 @@ fn turning_wifi_off_ends_the_guest_s_own_scan_and_join() {
             Asked::Scan(false),
             Asked::Join(0),
             Asked::StopScan,
-            Asked::Leave
+            Asked::GiveUpJoin
         ]
     );
     p.station.request(&scan(5, ""));
@@ -395,6 +419,7 @@ fn a_join_of_the_network_the_guest_is_on_is_answered() {
             Seen::Up { id: 1, channel: 6 },
         ]
     );
+    assert_eq!(p.asked(), [], "the host is there already");
 }
 
 #[test]
@@ -427,24 +452,16 @@ fn a_newer_join_or_the_host_itself_replaces_a_join() {
 
 #[test]
 fn a_link_s_end_says_who_ended_it() {
-    let p = Played::on();
-    p.report(connection("cafe", 6));
+    let p = Played::joined("cafe");
     p.station.request(&leave());
+    assert_eq!(p.events(), [Seen::Down(RWL_DOWN_LEFT)], "at once");
     p.report(Report::Connection(None));
     p.report(connection("cafe", 6));
     p.report(Report::Connection(None));
     p.report(Report::Connection(None));
     let up = Seen::Up { id: 0, channel: 6 };
-    assert_eq!(
-        p.events(),
-        [
-            up.clone(),
-            Seen::Down(RWL_DOWN_LEFT),
-            up,
-            Seen::Down(RWL_DOWN_HOST)
-        ]
-    );
-    // A leave with no connection says nothing about the next one's end.
+    assert_eq!(p.events(), [up, Seen::Down(RWL_DOWN_HOST)]);
+    // A leave with no connection says nothing about the next one.
     p.station.request(&leave());
     p.report(connection("cafe", 6));
     p.report(Report::Connection(None));
@@ -452,14 +469,258 @@ fn a_link_s_end_says_who_ended_it() {
 }
 
 #[test]
+fn a_leave_of_the_host_s_own_connection_only_hides_it() {
+    let p = Played::on();
+    let leaves = || {
+        p.events();
+        p.station.request(&leave());
+        assert_eq!(p.events(), [Seen::Down(RWL_DOWN_LEFT)]);
+        assert_eq!(p.held(Duration::ZERO), []);
+    };
+    p.report(connection("home", 36));
+    leaves();
+    p.report(connection("home", 36));
+    p.report(connection("home", 40));
+    p.report(Report::Quality(quality(-60)));
+    p.station.request(&leave());
+    assert_eq!(p.events(), [], "what the guest has left is not told");
+
+    p.station.request(&open(3, "home"));
+    assert_eq!(p.events(), [Seen::Up { id: 3, channel: 40 }]);
+    leaves();
+    p.station.request(&power(false));
+    p.station.request(&power(true));
+    assert_eq!(p.events(), [Seen::Up { id: 0, channel: 40 }]);
+    leaves();
+    p.station.reset();
+    p.station.request(&power(true));
+    assert_eq!(p.events(), [Seen::Up { id: 0, channel: 40 }]);
+    leaves();
+    p.report(connection("work", 44));
+    assert_eq!(p.events(), [Seen::Up { id: 0, channel: 44 }]);
+    leaves();
+    p.report(Report::Connection(None));
+    p.report(connection("work", 44));
+    assert_eq!(p.events(), [Seen::Up { id: 0, channel: 44 }]);
+    assert_eq!(p.asked(), [], "the radio is asked for nothing in all this");
+}
+
+#[test]
+fn a_leave_of_a_network_the_guest_joined_ends_it() {
+    let p = Played::joined("cafe");
+    p.station.request(&leave());
+    p.station.request(&leave());
+    assert_eq!(p.events(), [Seen::Down(RWL_DOWN_LEFT)]);
+    assert_eq!(p.asked(), [], "not before the hold is over");
+    assert_eq!(p.held(Duration::ZERO), [Asked::Leave]);
+    assert_eq!(p.held(Duration::ZERO), []);
+    p.report(Report::Connection(None));
+    // Where the host's user connects to it next, it is the host's.
+    p.report(connection("cafe", 6));
+    p.station.request(&leave());
+    p.events();
+    assert_eq!(p.held(Duration::ZERO), []);
+}
+
+#[test]
+fn a_leave_the_host_could_not_carry_out_is_shown() {
+    let p = Played::joined("cafe");
+    p.station.request(&leave());
+    p.events();
+    assert_eq!(p.held(Duration::ZERO), [Asked::Leave]);
+    p.report(connection("cafe", 6));
+    assert_eq!(p.events(), [Seen::Up { id: 0, channel: 6 }]);
+}
+
+/// What a guest that sleeps, stops or changes networks does after its leave.
+#[test]
+fn what_follows_a_leave_shows_that_it_was_not_meant() {
+    let after = |request: &dyn Fn(&Played), asked: &[Asked]| {
+        let p = Played::joined("cafe");
+        p.station.request(&leave());
+        request(&p);
+        assert!(p.station.shared.state.lock().hold.is_none());
+        p.events();
+        assert_eq!(p.asked(), asked);
+        assert_eq!(p.held(Duration::ZERO), []);
+        p
+    };
+    let up = |p: &Played| {
+        p.station.request(&power(true));
+        assert_eq!(p.events(), [Seen::Up { id: 0, channel: 6 }]);
+        // It is the guest's still.
+        p.station.request(&leave());
+        p.events();
+        assert_eq!(p.held(Duration::ZERO), [Asked::Leave]);
+    };
+    up(&after(&|p| p.station.request(&power(false)), &[]));
+    up(&after(&|p| p.station.reset(), &[]));
+    after(&|p| p.station.request(&open(2, "home")), &[Asked::Join(0)]);
+    after(&|p| p.station.request(&open(2, "cafe")), &[]);
+    after(&|p| p.report(Report::Connection(None)), &[]);
+}
+
+#[test]
+fn a_leave_with_wifi_off_is_none() {
+    let p = Played::joined("cafe");
+    p.station.request(&power(false));
+    p.station.request(&leave());
+    assert_eq!(p.events(), [Seen::Down(RWL_DOWN_POWER)]);
+    assert_eq!(p.held(Duration::ZERO), []);
+}
+
+#[test]
+fn a_pause_of_the_vm_ends_no_connection() {
+    // The hold was due while the host took no events: it starts again.
+    let p = Played::joined("cafe");
+    p.station.request(&leave());
+    p.events();
+    assert_eq!(p.held(LATE), []);
+    let hold = p.station.shared.state.lock().hold;
+    assert!(hold.is_some_and(|due| due > super::now()));
+    p.station.request(&power(false));
+    assert_eq!(p.held(Duration::ZERO), []);
+
+    // macOS, which heard nothing of its link meanwhile, leaves by itself, before it takes the
+    // events that wait or after.
+    let p = Played::joined("cafe");
+    p.report(Report::Quality(quality(-60)));
+    p.station.shared.state.lock().waiting = Some(super::now() - SILENT);
+    p.station.request(&leave());
+    p.events();
+    assert_eq!(p.held(Duration::ZERO), []);
+    let p = Played::joined("cafe");
+    let silent = |time: Duration| {
+        p.report(Report::Quality(quality(-60)));
+        p.station.shared.state.lock().waiting = Some(super::now() - time);
+        assert_eq!(p.events(), [Seen::Quality { signal: -60 }]);
+    };
+    silent(SILENT);
+    p.station.request(&leave());
+    assert_eq!(p.events(), [Seen::Down(RWL_DOWN_LEFT)]);
+    assert_eq!(p.held(Duration::ZERO), []);
+    // A person's leave, a while later.
+    p.station.request(&open(2, "cafe"));
+    p.events();
+    p.station.shared.state.lock().awake = Some(super::now() - AWAKE);
+    silent(Duration::from_secs(5));
+    p.station.request(&leave());
+    p.events();
+    assert_eq!(p.held(Duration::ZERO), [Asked::Leave]);
+}
+
+#[test]
+fn a_connection_made_again_after_a_failed_join_is_whose_it_was() {
+    let fails = |p: &Played, name: &str| {
+        p.station.request(&open(7, "work"));
+        p.report(Report::Connection(None));
+        p.report(Report::JoinFailed(JoinFailure::Key));
+        p.report(connection(name, 6));
+        assert_eq!(p.events().last(), Some(&Seen::Up { id: 0, channel: 6 }));
+        assert_eq!(p.asked(), [Asked::Join(0)]);
+        p.station.request(&leave());
+        p.events();
+        p.held(Duration::ZERO)
+    };
+    let p = Played::joined("cafe");
+    assert_eq!(fails(&p, "cafe"), [Asked::Leave]);
+    let p = Played::on();
+    p.report(connection("home", 6));
+    assert_eq!(fails(&p, "home"), []);
+    // The host went back to one of its own.
+    let p = Played::joined("cafe");
+    assert_eq!(fails(&p, "home"), []);
+}
+
+#[test]
+fn a_join_the_guest_gives_up_costs_no_connection() {
+    let p = Played::joined("cafe");
+    let abort = |id| p.station.request(&record(RWL_REQUEST_LEAVE, id, &[]));
+    let given_up = |id| {
+        let reason = RWL_JOIN_FAILED_REPLACED;
+        assert_eq!(p.events(), [Seen::JoinFailed { id, reason }]);
+        assert_eq!(p.asked(), [Asked::Join(0), Asked::GiveUpJoin]);
+        assert_eq!(p.held(Duration::ZERO), []);
+    };
+    p.station.request(&open(2, "home"));
+    p.station.request(&leave());
+    given_up(2);
+    p.station.request(&open(3, "home"));
+    abort(2);
+    assert_eq!(p.events(), [], "that join is over");
+    abort(3);
+    given_up(3);
+    // Its failure and the guest's own end of it can cross.
+    abort(3);
+    assert_eq!((p.events(), p.held(Duration::ZERO)), (vec![], vec![]));
+    // A join of a kind the host has not takes the place of one that runs.
+    p.station.request(&open(4, "home"));
+    p.station.request(&join(5, "home", 3, RWL_KEY_NONE, &[]));
+    assert_eq!(p.asked(), [Asked::Join(0), Asked::GiveUpJoin]);
+    assert_eq!(p.events().len(), 2);
+}
+
+#[test]
+fn what_is_told_of_the_old_connection_ends_no_join() {
+    let p = Played::joined("cafe");
+    p.station.request(&open(2, "home"));
+    p.report(connection("cafe", 11));
+    p.report(Report::Connection(None));
+    p.report(connection("home", 36));
+    assert_eq!(
+        p.events(),
+        [
+            Seen::Down(RWL_DOWN_HOST),
+            Seen::Up { id: 0, channel: 11 },
+            Seen::Down(RWL_DOWN_HOST),
+            Seen::Up { id: 2, channel: 36 }
+        ]
+    );
+}
+
+/// By the clock, as QEMU does it: it takes events as it is woken.
+#[test]
+fn a_hold_wakes_the_host() {
+    let p = Played::joined("cafe");
+    p.station.request(&leave());
+    p.events();
+    p.wakes.store(0, Ordering::SeqCst);
+    let began = super::now();
+    // Under load the first wake may be taken late, as after a pause, and another one comes.
+    loop {
+        assert!(began.elapsed() < Duration::from_secs(20), "no wake came");
+        std::thread::sleep(Duration::from_millis(5));
+        if p.wakes.swap(0, Ordering::SeqCst) == 0 {
+            continue;
+        }
+        assert!(began.elapsed() > HOLD / 2);
+        assert_eq!(p.asked(), [], "nothing before the host takes events");
+        p.events();
+        match p.asked().as_slice() {
+            [] => {}
+            asked => return assert_eq!(asked, [Asked::Leave]),
+        }
+    }
+}
+
+#[test]
 fn a_reset_forgets_the_guest_and_keeps_the_connection() {
     let p = Played::on();
     p.station.request(&scan(1, ""));
     p.report(connection("home", 36));
+    p.station.request(&open(2, "cafe"));
     p.station.reset();
     p.report(Report::Networks(vec![network("home", 36)]));
     assert_eq!(p.events(), []);
-    assert_eq!(p.asked(), [Asked::Scan(false), Asked::StopScan]);
+    assert_eq!(
+        p.asked(),
+        [
+            Asked::Scan(false),
+            Asked::Join(0),
+            Asked::StopScan,
+            Asked::GiveUpJoin
+        ]
+    );
     p.station.request(&power(true));
     assert_eq!(p.events(), [Seen::Up { id: 0, channel: 36 }]);
 }
@@ -723,6 +984,16 @@ fn the_made_up_radio_scans_joins_and_leaves() {
     );
     a.station.request(&home(4, &[0x5a; 32]));
     assert_eq!(a.event(), Seen::Up { id: 4, channel: 36 });
+    // A join given up is answered by nothing more, and costs no connection.
+    a.station.request(&open(6, "made up"));
+    a.station.request(&leave());
+    assert_eq!(
+        a.event(),
+        Seen::JoinFailed {
+            id: 6,
+            reason: RWL_JOIN_FAILED_REPLACED
+        }
+    );
     a.station.request(&open(5, "nowhere"));
     assert_eq!(
         a.event(),
