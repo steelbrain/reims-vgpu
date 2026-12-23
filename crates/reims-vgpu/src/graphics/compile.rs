@@ -928,6 +928,29 @@ fn in_flight_text(of: CompileOf, what: &str) -> String {
     text
 }
 
+/// A compile a thread took ([`run`]), running until this drops, its job returned or unwound: it
+/// counts as ended then, so the threads take what either limit held back, and a wait for the
+/// pool's idle ([`CompilePool::wait_idle`]) ends.
+struct Taken<'a> {
+    shared: &'a Shared,
+    of: CompileOf,
+}
+
+impl Drop for Taken<'_> {
+    fn drop(&mut self) {
+        let idle = {
+            let mut state = self.shared.state.lock();
+            state.ended(self.of);
+            state.idle()
+        };
+        // Other workers can take a job held back by either limit.
+        self.shared.waiting.notify_all();
+        if idle {
+            self.shared.idle.notify_all();
+        }
+    }
+}
+
 /// Runs a compile the pool took: logs its begin and keeps its record while it runs (the module
 /// docs, "The compile in flight"), logs its wait and its run time, a pipeline's with its make's
 /// parts (the module docs, "A make's parts"), and hands its run time to the OS layer (the module
@@ -941,6 +964,7 @@ fn run(shared: &Shared, queued: Queued) {
         ahead,
         promoted: _,
     } = queued;
+    let taken = Taken { shared, of };
     let started = (shared.now)();
     let ms = |d: Duration| d.as_secs_f64() * 1e3;
     log::debug!(
@@ -982,16 +1006,7 @@ fn run(shared: &Shared, queued: Queued) {
         made.map_or_else(String::new, |made| format!("; {made}")),
         parts.unwrap_or_default(),
     );
-    let idle = {
-        let mut state = shared.state.lock();
-        state.ended(of);
-        state.idle()
-    };
-    // Other workers can take a job held back by either limit.
-    shared.waiting.notify_all();
-    if idle {
-        shared.idle.notify_all();
-    }
+    drop(taken);
     reims_vgpu_vulkan::os::make_ended(ended.saturating_duration_since(started));
 }
 
@@ -1435,6 +1450,37 @@ mod tests {
     /// The object `n` of context `context`.
     fn obj(context: u32, n: u64) -> u64 {
         (u64::from(context) << RGFX_CONTEXT_OBJ_ID_SHIFT) | n
+    }
+
+    /// A compile whose job unwinds ends as one that returns does: a wait for the pool's idle ends,
+    /// and the pool's other thread runs the next compile
+    #[test]
+    fn a_compile_that_unwinds_ends() {
+        let pool = Arc::new(pool(2));
+        let of = |n| CompileOf::new(CompileKind::Library, obj(1, n));
+        let unwinds: CompileJob = Box::new(|| {
+            std::panic::resume_unwind(Box::new("a job's unwind"));
+        });
+        assert!(pool.submit(of(1), unwinds).is_ok());
+        let (idle, ended) = mpsc::channel();
+        let waiting = Arc::clone(&pool);
+        std::thread::spawn(move || {
+            waiting.wait_idle();
+            let _ = idle.send(());
+        });
+        assert!(
+            ended.recv_timeout(Duration::from_secs(10)).is_ok(),
+            "the pool never idles"
+        );
+        let (ran, runs) = mpsc::channel();
+        let next: CompileJob = Box::new(move || {
+            let _ = ran.send(());
+        });
+        assert!(pool.submit(of(2), next).is_ok());
+        assert!(
+            runs.recv_timeout(Duration::from_secs(10)).is_ok(),
+            "the next compile never ran"
+        );
     }
 
     #[test]

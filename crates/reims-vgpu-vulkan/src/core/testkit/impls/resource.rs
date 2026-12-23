@@ -1082,7 +1082,8 @@ impl ComputePipeline<FakePlatform> for Fk<kind::ComputePipeline> {
 
     /// Noted beside the call log
     /// ([`World::prepared`](super::super::objects::World::prepared)), and held where the test
-    /// asked; it makes nothing. Where the test had it refuse for a stage
+    /// asked, then the script's step for [`PREPARE`]: a death dies here; it makes nothing. Where
+    /// the test had it refuse for a stage
     /// ([`FakeStages::refuse_next_prepare`](crate::core::testkit::stages::FakeStages::refuse_next_prepare)),
     /// it hands the stage to the fills, and waits for nothing.
     fn prepare_dispatch(
@@ -1094,6 +1095,9 @@ impl ComputePipeline<FakePlatform> for Fk<kind::ComputePipeline> {
     ) {
         let world = self.world();
         world.note_prepared(prepared(self, dispatch, threads, lengths, imageblock));
+        let class = <kind::ComputePipeline as Kind>::CLASS;
+        let step = world.script.next_for(self.id(), class, PREPARE);
+        step.getter(PREPARE);
         if let Some(stage) = world.stages().prepare_refusal() {
             let _ = world.stages().fills().fill(stage, Site::MakeAhead);
         }
@@ -1124,6 +1128,11 @@ impl ComputePipeline<FakePlatform> for Fk<kind::ComputePipeline> {
         )
     }
 }
+
+/// The fake's name for [`ComputePipeline::prepare_dispatch`] in the script, which no selector of
+/// Metal's is. A make ahead is not in the call log
+/// ([`World::prepared`](super::super::objects::World::prepared)).
+pub const PREPARE: &str = "prepareDispatch";
 
 /// The fake's name for [`ComputePipeline::finish`] and [`RenderPipeline::finish`] in the script,
 /// which no selector of Metal's is. A finish is not in the call log: it reaches nothing the

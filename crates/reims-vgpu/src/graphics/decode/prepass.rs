@@ -87,7 +87,8 @@
 //!   reset drops the guest's objects meanwhile.
 //! - **Nothing the guest sees changes.** A make ahead reports nothing: every result, error and
 //!   value is its dispatch's own, decided in the walk as before; only how soon the walk has it
-//!   changes.
+//!   changes. One the platform refuses with a death ends there, logged ([`Prepass::job`]), and
+//!   counts as ended ([`Making`]), so the walk's end waits for it no longer.
 //! - **Whether every dispatch is made.** The read also says whether each dispatch it read runs a
 //!   pipeline the platform answered made, and the buffer runs no compute command it does not read
 //!   (an indirect `dispatchThreads`, or an indirect command buffer's commands): such a buffer's
@@ -127,7 +128,7 @@ use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
 use reims_vgpu_vulkan::core::platform::resource::ComputePipeline;
 use reims_vgpu_vulkan::core::platform::types::MtlSize;
 use reims_vgpu_vulkan::core::platform::{Handle, Platform};
-use reims_vgpu_vulkan::core::raise::RaiseResult;
+use reims_vgpu_vulkan::core::raise::{RaiseResult, refusals};
 use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
 
 use super::super::compile::{NotedJob, made_line_on};
@@ -219,6 +220,9 @@ struct Item<P: Platform> {
 /// What a running make is of, for the line of a walk's end that waits for it.
 #[derive(Clone, Copy, Debug)]
 struct Running {
+    /// Its number among its pre-pass's makes, which its end names: the makes of one compute state
+    /// run together.
+    n: u64,
     obj_id: u64,
     dispatch: Dispatch,
     threads: MtlSize,
@@ -236,6 +240,8 @@ struct Shared<P: Platform> {
 /// closed the pre-pass.
 struct State<P: Platform> {
     items: VecDeque<Item<P>>,
+    /// The makes begun so far: the next one's number.
+    begun: u64,
     running: Vec<Running>,
     closed: bool,
 }
@@ -301,10 +307,26 @@ impl<P: Platform> Prepass<P> {
 
     /// One compile of the pool's: the next shape no thread took yet, made on the calling thread,
     /// or nothing, where none is left or the pre-pass is closed; noting what it made for the
-    /// compile's end line, where that line is on (the module doc, "What a make ahead made").
+    /// compile's end line, where that line is on (the module doc, "What a make ahead made"). An
+    /// entry of its own on the compile thread, in a refusal scope, as a create's compile is: a
+    /// death in the make refuses it alone, logged, and its dispatch makes the pipeline itself.
     pub(crate) fn job(&self) -> NotedJob {
         let shared = Arc::clone(&self.shared);
-        Box::new(move || make_next(&shared, made_line_on()).flatten())
+        let cb_obj_id = self.cb_obj_id;
+        Box::new(move || {
+            crate::entry::run(|_| {
+                let made = refusals::refusing(|| make_next(&shared, made_line_on()));
+                made.unwrap_or_else(|refusal| {
+                    log::warn!(
+                        target: LOG_TARGET, kind:% = refusal;
+                        "a pipeline of command buffer {cb_obj_id:#x}'s dispatches was not made \
+                         ahead, its make refused: {refusal}"
+                    );
+                    None
+                })
+                .flatten()
+            })
+        })
     }
 
     /// The shapes no thread took yet, for the walk to make at its first dispatch (the module
@@ -470,6 +492,23 @@ impl<P: Platform> Untaken<P> {
     }
 }
 
+/// A make running, `n` of its pre-pass's, until this drops, its make done or unwound: it counts
+/// as ended then, and the last one wakes a close that waits.
+struct Making<'a, P: Platform> {
+    shared: &'a Shared<P>,
+    n: u64,
+}
+
+impl<P: Platform> Drop for Making<'_, P> {
+    fn drop(&mut self) {
+        let mut state = self.shared.state.lock();
+        state.running.retain(|r| r.n != self.n);
+        if state.closed && state.running.is_empty() {
+            self.shared.ended.notify_all();
+        }
+    }
+}
+
 /// A compile of the pool's ([`Prepass::job`]), or one of the walk's ([`Untaken::make`]): the next
 /// shape no thread took, made here, and let go of before it counts as ended, so a close that
 /// waited for it holds none of it; `None` where there was none, else, where `note`, what it made
@@ -480,41 +519,40 @@ fn make_next<P: Platform>(shared: &Shared<P>, note: bool) -> Option<Option<Strin
         return None;
     }
     let item = state.items.pop_front()?;
+    let n = state.begun;
+    state.begun += 1;
     let running = Running {
+        n,
         obj_id: item.obj_id,
         dispatch: item.shape.dispatch,
         threads: item.shape.threads,
     };
     state.running.push(running);
     drop(state);
-    let shape = &item.shape;
-    (item.state).prepare_dispatch(
+    let making = Making { shared, n };
+    // Let go of before the make counts as ended, returned or unwound.
+    let Item {
+        state: pipeline,
+        shape,
+        ..
+    } = item;
+    pipeline.prepare_dispatch(
         shape.dispatch,
         shape.threads,
         &shape.lengths,
         shape.imageblock,
     );
     let made = note.then(|| {
-        let key = (item.state).dispatch_variant(
+        let key = pipeline.dispatch_variant(
             shape.dispatch,
             shape.threads,
             &shape.lengths,
             shape.imageblock,
         );
-        made_text(key.map(|(key, _)| key), shape)
+        made_text(key.map(|(key, _)| key), &shape)
     });
-    drop(item);
-    let mut state = shared.state.lock();
-    if let Some(at) = state
-        .running
-        .iter()
-        .position(|r| r.obj_id == running.obj_id)
-    {
-        state.running.swap_remove(at);
-    }
-    if state.closed && state.running.is_empty() {
-        shared.ended.notify_all();
-    }
+    drop((pipeline, shape));
+    drop(making);
     Some(made)
 }
 
@@ -706,6 +744,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             shared: Arc::new(Shared {
                 state: Mutex::new(State {
                     items,
+                    begun: 0,
                     running: Vec::new(),
                     closed: false,
                 }),

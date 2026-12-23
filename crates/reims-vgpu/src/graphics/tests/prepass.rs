@@ -15,7 +15,8 @@ use reims_vgpu_graphics::ops::compute::{
 use reims_vgpu_graphics::ops::{
     RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END, RgfxComputePassDesc, RgfxOpHeader,
 };
-use reims_vgpu_vulkan::core::testkit::{Prepared, PreparedGrid};
+use reims_vgpu_vulkan::core::testkit::impls::resource::PREPARE;
+use reims_vgpu_vulkan::core::testkit::{Prepared, PreparedGrid, Step};
 
 use super::*;
 use crate::graphics::decode::prepass::MOST;
@@ -697,6 +698,35 @@ fn a_walk_ended_before_its_first_dispatch_drops_the_shapes_no_thread_took() {
     device.control.pool.release();
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(made(&platform), vec![], "a make ahead ran after its walk");
+}
+
+/// A make ahead the platform dies in is refused alone: it counts as ended, so the walk's end does
+/// not wait for it, its buffer completes, its dispatch made at its encode, and the compile threads
+/// are idle for the device's quiesce
+#[test]
+fn a_make_ahead_that_dies_is_refused_alone() {
+    let (device, platform, _guest, mut ring) = with_states(&[11]);
+    let world = platform.world();
+    world.script.push(PREPARE, Step::Die(None));
+    let ops = [
+        begin(),
+        set_state(11),
+        threads([64, 1, 1], [32, 1, 1]),
+        end(),
+    ];
+    // Held at its first op until a compile thread took the make, which the walk would make else.
+    let gate = WalkGate::on(&device);
+    ring.send(&device, command_buffer_of(100, &ops));
+    assert!(gate.reached(), "the walk did not start");
+    assert!(
+        eventually(|| world.script.pending() == 0),
+        "nothing was made ahead"
+    );
+    gate.open();
+    assert_eq!(completed(&platform, &mut ring, 100), RGFX_CB_OK);
+    assert_eq!(made(&platform).len(), 1);
+    assert_eq!(kind(device.quiesce()), Ok(()));
+    device.unquiesce();
 }
 
 /// A device released while its command buffer's makes ahead still wait for a compile thread ends
