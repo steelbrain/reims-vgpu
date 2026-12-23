@@ -1236,23 +1236,23 @@ fn managed_objects_come_back_with_their_gpu_copies() {
     assert_eq!(vm.device.decoder_object_count(), 4);
 }
 
-/// On a GPU that shares the CPU's memory a `Managed` texture comes back as its create asked: one of
-/// two copies as two, its GPU copy with what the GPU held, which no synchronize had brought to the
-/// CPU copy, and a view of it on it; and one that asked nothing over its CPU copy, whose bytes are
-/// the guest's and are not saved again
+/// On a GPU that shares the CPU's memory a `Managed` texture the host keeps in two copies comes back
+/// as two, its GPU copy with what the GPU held, which no synchronize had brought to the CPU copy,
+/// and a view of it on it; and one over its CPU copy comes back over it, whose bytes are the guest's
+/// and are not saved again
 #[test]
-fn a_managed_texture_comes_back_as_its_create_asked() {
-    let mut vm = Machine::booted_taking(RGFX_FEATURE_EXT_MANAGED_TWO_COPIES);
+fn a_managed_texture_of_two_copies_comes_back_with_its_gpu_copy() {
+    let mut vm = Machine::booted_taking(RGFX_FEATURE_EXT_MANAGED_PLACE);
     vm.send(resource_id_chunk(1, 7));
     let resource = |n| n + 7 * RGFX_RESOURCE_ID_CHUNK;
     let [cpu, two, view, over] = [10, 11, 12, 13].map(|n| obj(1, n));
     vm.pages_block(1, REGION_BLOCKS[0], &[(1, 2)], 0);
     vm.send(buffer_over_block(&vm, cpu, REGION_BLOCKS[0], 0));
-    let bytes = managed_texture(two, resource(1), cpu);
-    let (mut create, _) = RgfxManagedTextureCreate::read_from_prefix(&bytes).unwrap();
-    create.flags |= RGFX_MANAGED_TEXTURE_TWO_COPIES;
-    vm.send(create.as_bytes().to_vec());
+    vm.platform.world().answer_in_place(Some(false));
+    vm.send(managed_texture(two, resource(1), cpu));
     vm.send(texture_view(view, resource(2), two));
+    vm.settled(1);
+    vm.platform.world().answer_in_place(Some(true));
     vm.send(managed_texture(over, resource(3), cpu));
     vm.settled(1);
     assert_eq!(vm.device.decoder_refused_causes(), []);

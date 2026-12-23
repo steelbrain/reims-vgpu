@@ -18654,9 +18654,9 @@ fn managed_at_copy_is_offered_only_on_a_unified_gpu_of_rt_with_the_pool() {
     assert_eq!(offered & RGFX_FEATURE_MANAGED_AT_COPY, 0);
 }
 
-/// `MANAGED_PLACE` and `MANAGED_TWO_COPIES` are offered where the GPU shares the CPU's memory, where
-/// a `Managed` texture may lie over its CPU copy, and not on a GPU of its own memory, where each is
-/// two copies with nothing to pick or ask; a guest built before the first takes the second alone
+/// `MANAGED_PLACE` is offered where the GPU shares the CPU's memory, where a `Managed` texture may
+/// lie over its CPU copy, and not on a GPU of its own memory, where each is two copies with nothing
+/// to pick or ask
 #[test]
 fn managed_places_are_offered_only_where_the_gpu_shares_the_cpu_s_memory() {
     for unified in [true, false] {
@@ -18664,14 +18664,11 @@ fn managed_places_are_offered_only_where_the_gpu_shares_the_cpu_s_memory() {
         platform.device().set_unified_memory(unified);
         let (device, _platform) = headless_over(&Arc::new(AtomicU32::new(0)), platform);
         let offered = device.mmio_read(RGFX_REG_FEATURES_EXT.into());
-        let older = RGFX_FEATURE_EXT_MANAGED_TWO_COPIES;
-        let both = older | RGFX_FEATURE_EXT_MANAGED_PLACE;
-        assert_eq!(offered & both, u32::from(unified) * both);
-        for take in [both, older] {
-            device.mmio_write(RGFX_REG_DRIVER_FEATURES_EXT.into(), take);
-            let taken = device.mmio_read(RGFX_REG_DRIVER_FEATURES_EXT.into());
-            assert_eq!(taken, u32::from(unified) * take);
-        }
+        let place = RGFX_FEATURE_EXT_MANAGED_PLACE;
+        assert_eq!(offered & place, u32::from(unified) * place);
+        device.mmio_write(RGFX_REG_DRIVER_FEATURES_EXT.into(), place);
+        let taken = device.mmio_read(RGFX_REG_DRIVER_FEATURES_EXT.into());
+        assert_eq!(taken, u32::from(unified) * place);
     }
 }
 
@@ -19105,9 +19102,10 @@ fn queue_barrier_is_offered_and_taken_only_where_written() {
 /// A snapshot's load takes the driver features the saving device's guest took: a device made as
 /// it was loads a snapshot whose guest took nothing, and one whose guest took every feature
 /// offered (`QUEUE_BARRIER` among them), and reads back what was taken. A snapshot whose guest
-/// took a feature the device does not offer (`MULTI_DISPLAY`, which a device of one display does
-/// not) is refused as not this device's, with one error line naming the bit and the device as it
-/// was: nothing taken, nothing quiesced.
+/// took a feature the device does not offer is refused as not this device's, with one error line
+/// naming the bit and the device as it was, nothing taken and nothing quiesced: `MULTI_DISPLAY`,
+/// which a device of one display does not offer, and each bit an older library offered and none
+/// does now.
 #[test]
 fn a_snapshot_load_is_refused_where_its_guest_took_a_feature_the_device_does_not_offer() {
     use reims_vgpu_vulkan::core::logging;
@@ -19152,33 +19150,39 @@ fn a_snapshot_load_is_refused_where_its_guest_took_a_feature_the_device_does_not
     assert_eq!(loaded(&loader, &all), Ok(()));
     assert_eq!(taken(&loader), all_taken);
 
-    let mut snap = header_of(&all);
-    let mut dev_slice: &[u8] = &snap.device_snapshot;
-    let mut dev_snap =
-        reims_vgpu_graphics::snapshot::DeviceSnapshot::decode(&mut dev_slice).unwrap();
-    dev_snap.driver_features |= RGFX_FEATURE_MULTI_DISPLAY;
-    snap.device_snapshot.clear();
-    dev_snap.encode(&mut snap.device_snapshot);
-    let loader = headless(&raised);
-    let offered_hi = loader.mmio_read(RGFX_REG_FEATURES_HI.into());
-    assert_eq!(
-        (u64::from(offered_hi) << 32) & RGFX_FEATURE_MULTI_DISPLAY,
-        0
-    );
-    let refused = kind(loaded(&loader, &bytes_of(&snap)));
+    // `MANAGED_TWO_COPIES` was `FEATURES_EXT`'s bit 9.
+    for (lo_hi, ext) in [(RGFX_FEATURE_MULTI_DISPLAY, 0), (0, 1 << 9)] {
+        let mut snap = header_of(&all);
+        let mut dev_slice: &[u8] = &snap.device_snapshot;
+        let mut dev_snap =
+            reims_vgpu_graphics::snapshot::DeviceSnapshot::decode(&mut dev_slice).unwrap();
+        dev_snap.driver_features |= lo_hi;
+        dev_snap.driver_features_ext |= ext;
+        snap.device_snapshot.clear();
+        dev_snap.encode(&mut snap.device_snapshot);
+        let loader = headless(&raised);
+        let offered = u64::from(loader.mmio_read(RGFX_REG_FEATURES_HI.into())) << 32
+            | u64::from(loader.mmio_read(RGFX_REG_FEATURES_LO.into()));
+        assert_eq!(offered & lo_hi, 0);
+        assert_eq!(loader.mmio_read(RGFX_REG_FEATURES_EXT.into()) & ext, 0);
+        lines.lock().clear();
+        let refused = kind(loaded(&loader, &bytes_of(&snap)));
+        assert_eq!(refused, Err(Error::InvalidArgument));
+        assert!(!loader.device.is_quiesced());
+        assert_eq!(taken(&loader), (0, 0));
+        let lines = lines.lock().clone();
+        let refusals: Vec<&String> = (lines.iter())
+            .filter(|line| line.contains("snapshot load refused"))
+            .collect();
+        assert_eq!(refusals.len(), 1, "{lines:?}");
+        let bit = if lo_hi != 0 {
+            format!("{lo_hi:#x}")
+        } else {
+            format!("{ext:#x}")
+        };
+        assert!(refusals[0].contains(&bit), "{lines:?}");
+    }
     logging::clear_hook();
-    assert_eq!(refused, Err(Error::InvalidArgument));
-    assert!(!loader.device.is_quiesced());
-    assert_eq!(taken(&loader), (0, 0));
-    let lines = lines.lock().clone();
-    let refusals: Vec<&String> = (lines.iter())
-        .filter(|line| line.contains("snapshot load refused"))
-        .collect();
-    assert_eq!(refusals.len(), 1, "{lines:?}");
-    assert!(
-        refusals[0].contains(&format!("{RGFX_FEATURE_MULTI_DISPLAY:#x}")),
-        "{lines:?}"
-    );
     assert_ne!(all_taken.0 & u64::from(RGFX_FEATURE_QUEUE_BARRIER), 0);
 }
 

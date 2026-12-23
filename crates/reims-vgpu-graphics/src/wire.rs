@@ -747,28 +747,26 @@ pub const RGFX_REG_GUEST_BUNDLE: u32 = 0x054;
 /// [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_DISPLAY_CONNECT`],
 /// [`RGFX_FEATURE_EXT_STOP_REQUEST`],
 /// [`RGFX_FEATURE_EXT_QUEUE_COUNT`], [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`],
-/// [`RGFX_FEATURE_EXT_RESUMED`], [`RGFX_FEATURE_EXT_MANAGED_TWO_COPIES`],
-/// [`RGFX_FEATURE_EXT_MANAGED_PLACE`]): a guest that sees one of the others may send the messages
+/// [`RGFX_FEATURE_EXT_RESUMED`], [`RGFX_FEATURE_EXT_MANAGED_PLACE`]): a guest that sees one of the others may send the messages
 /// it names, and the host carries out nothing else for a guest that does, so a guest that never
 /// reads it gets the wire it had before. It reads
 /// [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`], [`RGFX_FEATURE_EXT_SURFACE_HOLD`],
 /// [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_DISPLAY_CONNECT`],
 /// [`RGFX_FEATURE_EXT_STOP_REQUEST`],
 /// [`RGFX_FEATURE_EXT_QUEUE_COUNT`], [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`],
-/// [`RGFX_FEATURE_EXT_RESUMED`], [`RGFX_FEATURE_EXT_MANAGED_TWO_COPIES`] and
-/// [`RGFX_FEATURE_EXT_MANAGED_PLACE`] where the host offers them; 0 from a host older than it, as
+/// [`RGFX_FEATURE_EXT_RESUMED`] and [`RGFX_FEATURE_EXT_MANAGED_PLACE`] where the host offers them; 0 from a host older than it, as
 /// at any offset a host does not know. A write is ignored.
 /// Bit 1 is offered by no host: hosts built before the hold word left the block's header offered
 /// `SURFACE_HOLD` there, with the word in the header, and kexts built before it take it; a write of
 /// it takes nothing, so such a kext and this host, or this kext and such a host, take no hold.
+/// Bit 9 is offered by no host either, and is not to be used again.
 pub const RGFX_REG_FEATURES_EXT: u32 = 0x058;
 /// `DRIVER_FEATURES_EXT`, RW: the feature bits 64 to 95 the guest's driver took of those
 /// `FEATURES_EXT` offers that are taken ([`RGFX_FEATURE_EXT_SURFACE_HOLD`],
 /// [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_DISPLAY_CONNECT`],
 /// [`RGFX_FEATURE_EXT_STOP_REQUEST`],
 /// [`RGFX_FEATURE_EXT_QUEUE_COUNT`], [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`],
-/// [`RGFX_FEATURE_EXT_RESUMED`], [`RGFX_FEATURE_EXT_MANAGED_TWO_COPIES`],
-/// [`RGFX_FEATURE_EXT_MANAGED_PLACE`]). A write takes the bits written that `FEATURES_EXT` offers
+/// [`RGFX_FEATURE_EXT_RESUMED`], [`RGFX_FEATURE_EXT_MANAGED_PLACE`]). A write takes the bits written that `FEATURES_EXT` offers
 /// and that are taken, and a read answers the bits taken. As at
 /// `DRIVER_FEATURES_LO`, a write while `STATUS` reads [`RGFX_STATUS_DRIVER_READY`] is ignored, and
 /// a reset clears it. A guest that never writes it (the option ROM, a kext built before it) gets
@@ -915,27 +913,14 @@ pub const RGFX_FEATURE_EXT_TEXTURE_CREATOR: u32 = 1 << 7;
 /// posts it once a load, before the guest runs. A guest that does not take it is told nothing.
 /// Every host offers it; the x86-64 kext takes it, and the arm64e kext does not.
 pub const RGFX_FEATURE_EXT_RESUMED: u32 = 1 << 8;
-/// `FEATURES_EXT` bit 9, feature bit 73, `MANAGED_TWO_COPIES`, taken in
-/// [`RGFX_REG_DRIVER_FEATURES_EXT`]. Where the guest took it, a [`RGFX_CMD_MANAGED_TEXTURE_CREATE`]
-/// may ask that a texture that could lie over its CPU copy be two copies
-/// ([`RGFX_MANAGED_TEXTURE_TWO_COPIES`]), as on a GPU of its own memory: an image of the GPU's,
-/// which each [`RGFX_CMD_TEXTURE_REPLACE_REGION`] brings its texels to and each synchronize copies
-/// back. The guest asks it where the copy's rows, at multiples of [`RGFX_MANAGED_ROW_ALIGN`], are
-/// not at the pitch the host's GPU gives a linear image of the format, the row rounded up to the
-/// format's `linear_alignment` of the device info ([`RgfxFormatAnswers`]). A texture over such rows
-/// has an image of its own anyway, which the host copies the whole of the rows into at every
-/// submission that uses it, and out of after each that writes it. The host goes by the create
-/// alone, whatever it answers then or later. A guest that does not take it asks for none, as
-/// before. A host offers it where its GPU shares the CPU's memory, as every `Managed` texture is
-/// two copies on any other; the x86-64 and arm64e kexts take it, and ask nothing of it where they
-/// took [`RGFX_FEATURE_EXT_MANAGED_PLACE`] too.
-pub const RGFX_FEATURE_EXT_MANAGED_TWO_COPIES: u32 = 1 << 9;
 /// `FEATURES_EXT` bit 10, feature bit 74, `MANAGED_PLACE`, taken in
 /// [`RGFX_REG_DRIVER_FEATURES_EXT`]. Where the guest took it, the host picks how each `Managed`
 /// texture that could lie over its CPU copy is kept, as its [`RGFX_CMD_MANAGED_TEXTURE_CREATE`] is
 /// carried out: over the copy where the host's GPU uses the copy's bytes in place, else as two
-/// copies, as [`RGFX_MANAGED_TEXTURE_TWO_COPIES`] asks. The guest predicts nothing, and asks which
-/// it is with [`RGFX_CMD_MANAGED_TEXTURE_PLACE`] where it has to know: whether the CPU's reads of
+/// copies, an image of the GPU's own beside the CPU copy, which each
+/// [`RGFX_CMD_TEXTURE_REPLACE_REGION`] brings its texels to and each synchronize copies back. A
+/// texture over bytes the GPU could not use would have an image of its own anyway, copied whole at
+/// every submission that uses it. The guest predicts nothing, and asks which it is with [`RGFX_CMD_MANAGED_TEXTURE_PLACE`] where it has to know: whether the CPU's reads of
 /// the texture read its CPU copy. The pick stays for the texture's life, a suspend and a resume of
 /// the VM among it. A guest that does not take it is told nothing, and its creates are carried out
 /// as before. A host offers it where its GPU shares the CPU's memory, as every `Managed` texture
@@ -4754,10 +4739,8 @@ pub const RGFX_MANAGED_ROW_ALIGN: u64 = 256;
 pub const RGFX_MANAGED_TEXTURE_LINEAR: u32 = 1;
 /// [`RgfxManagedTextureCreate::flags`], beside [`RGFX_MANAGED_TEXTURE_LINEAR`]: the texture is two
 /// copies on a GPU that shares the CPU's memory too, an image of the GPU's own beside its CPU copy.
-/// Only a guest that took [`RGFX_FEATURE_EXT_MANAGED_TWO_COPIES`] sets it, and only for a texture
-/// that would lie over its CPU copy otherwise: a one-level, one-sample 2D texture of one slice, of
-/// a linear format. A create that sets it for any other, or on a GPU of its own memory, is
-/// malformed.
+/// The host's own mark, in its record of a create whose texture it keeps so
+/// ([`RGFX_FEATURE_EXT_MANAGED_PLACE`]): a guest's create that sets it is malformed.
 pub const RGFX_MANAGED_TEXTURE_TWO_COPIES: u32 = 1 << 1;
 
 /// `MANAGED_TEXTURE_CREATE`: a `Managed` texture of shape `desc` at the guest-picked
@@ -4792,7 +4775,7 @@ pub struct RgfxManagedTextureCreate {
     pub block_width: u32,
     /// A block's height in texels.
     pub block_height: u32,
-    /// [`RGFX_MANAGED_TEXTURE_LINEAR`], or 0, and with it [`RGFX_MANAGED_TEXTURE_TWO_COPIES`], or 0.
+    /// [`RGFX_MANAGED_TEXTURE_LINEAR`], or 0.
     pub flags: u32,
     /// The texture's shape.
     pub desc: RgfxTextureDescriptor,

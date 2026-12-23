@@ -372,9 +372,7 @@ fn cap_apple_families(identity: &mut IdentityCaps, wired: &[Piece]) {
 /// written by shaders: the smallest power of two, from the texel's bytes on, that rounds a row to
 /// the image's: 256 on RADV and 128 on NVIDIA's driver, read from its records on the hosts,
 /// 2026-11-12; the texel's own bytes, 1 to 16, on ANV, which rounds a row to nothing more). The
-/// guest asks for a `Managed` texture of two copies by the same answer
-/// (`RGFX_FEATURE_EXT_MANAGED_TWO_COPIES`, `decode::managed`). The selector answers each format's
-/// own, as the format answers carry it ([`RgfxFormatAnswers::linear_alignment`]), and the SPI ones
+/// selector answers each format's own, as the format answers carry it ([`RgfxFormatAnswers::linear_alignment`]), and the SPI ones
 /// the largest of the formats a buffer backs. The Macs measured answer one value for every format,
 /// but a host GPU may ask more of larger texels: a Radeon RX 550 answers 256 bytes for texels of 1
 /// to 4 bytes, 512 for 8 and 1024 for 16 (read on 2026-11-12). With the largest for every format, a

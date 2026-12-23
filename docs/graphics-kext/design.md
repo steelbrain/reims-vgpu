@@ -1871,8 +1871,8 @@ sit in BAR0 from 0x800.
 | 0x03c | `HOST_TIME_HI` | RO | its high 32 bits |
 | 0x040 | `DOORBELL_PAGE_BIND` | WO | under `DOORBELL_PAGES`, binds doorbell page `value & 0xff` of BAR4 to context `value >> 8`, or unbinds it for context 0 ("BAR4: the doorbell pages", below); a reset unbinds every page; reads 0 |
 | 0x054 | `GUEST_BUNDLE` | WO | what the accelerator found of its Metal bundle as WindowServer opened the display, once a boot ("The guest's bundle, told to the host", below); reads 0, and a host that does not know it ignores the write |
-| 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below): bit 0, `SHARED_TEXTURE_NAMES` ("Shared textures across processes"), used with no take; bit 2, `SURFACE_HOLD` ("The surface hold"), taken in `DRIVER_FEATURES_EXT`; bit 3, `DISPLAY_RATE` ("Display"), taken in `DRIVER_FEATURES_EXT`; bit 4, `DISPLAY_CONNECT` ("Displays plugged in and out"), taken in `DRIVER_FEATURES_EXT`; bit 5, `STOP_REQUEST` ("The stop request"), taken in `DRIVER_FEATURES_EXT`; bit 6, `QUEUE_COUNT` ("Command buffers in flight"), taken in `DRIVER_FEATURES_EXT`; bit 7, `TEXTURE_CREATOR` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 8, `RESUMED` ("The resume"), taken in `DRIVER_FEATURES_EXT`; bit 9, `MANAGED_TWO_COPIES` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 10, `MANAGED_PLACE` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 1 is never offered nor reused (the hold with its word in the block's header, which hosts and kexts built before the word moved offer and take); a write is ignored |
-| 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken (bit 2, `SURFACE_HOLD`; bit 3, `DISPLAY_RATE`; bit 4, `DISPLAY_CONNECT`; bit 5, `STOP_REQUEST`; bit 6, `QUEUE_COUNT`; bit 7, `TEXTURE_CREATOR`; bit 8, `RESUMED`; bit 9, `MANAGED_TWO_COPIES`; bit 10, `MANAGED_PLACE`); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
+| 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below): bit 0, `SHARED_TEXTURE_NAMES` ("Shared textures across processes"), used with no take; bit 2, `SURFACE_HOLD` ("The surface hold"), taken in `DRIVER_FEATURES_EXT`; bit 3, `DISPLAY_RATE` ("Display"), taken in `DRIVER_FEATURES_EXT`; bit 4, `DISPLAY_CONNECT` ("Displays plugged in and out"), taken in `DRIVER_FEATURES_EXT`; bit 5, `STOP_REQUEST` ("The stop request"), taken in `DRIVER_FEATURES_EXT`; bit 6, `QUEUE_COUNT` ("Command buffers in flight"), taken in `DRIVER_FEATURES_EXT`; bit 7, `TEXTURE_CREATOR` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 8, `RESUMED` ("The resume"), taken in `DRIVER_FEATURES_EXT`; bit 10, `MANAGED_PLACE` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 9 is not to be used again; bit 1 is never offered nor reused (the hold with its word in the block's header, which hosts and kexts built before the word moved offer and take); a write is ignored |
+| 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken (bit 2, `SURFACE_HOLD`; bit 3, `DISPLAY_RATE`; bit 4, `DISPLAY_CONNECT`; bit 5, `STOP_REQUEST`; bit 6, `QUEUE_COUNT`; bit 7, `TEXTURE_CREATOR`; bit 8, `RESUMED`; bit 10, `MANAGED_PLACE`); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
 
 **The wire's version.** `VERSION` reads `RGFX_VERSION`
 (`crates/reims-vgpu-graphics/src/wire.rs`), the version of the wire the host
@@ -2412,10 +2412,9 @@ only where no negotiation can carry it.
   their message is carried out. The kext passes it to the bundle as its feature
   bit 1 << 25 `TextureCreator`.
 - Bit 72, `RESUMED`: "The resume", below.
-- Bits 73 and 74, `MANAGED_TWO_COPIES` and `MANAGED_PLACE`: "Managed storage",
-  below. The kexts take the second alone, with which they need no ask of the
-  first, and pass it to the bundle as their feature bit 1 << 28
-  `ManagedPlace`.
+- Bit 73 is reserved: a version 3 host once offered it.
+- Bit 74, `MANAGED_PLACE`: "Managed storage", below. The kexts pass it to the
+  bundle as their feature bit 1 << 28 `ManagedPlace`.
 
 **BAR2: the region.** A 64-bit prefetchable BAR over host memory (1 GiB),
 mapped write-back by the guest. The device places the control rings at fixed
@@ -6558,7 +6557,8 @@ lies in the region.
     read goes as for two copies, which is right either way, and the next one
     asks again. The process's other CPU writes and its creates ask nothing.
   - The texture's record in a suspended VM's file holds the host's pick, as
-    the two copies' flag, so the texture made again, on this GPU or another,
+    the two copies' flag (`RGFX_MANAGED_TEXTURE_TWO_COPIES`, which a guest's
+    create may not hold), so the texture made again, on this GPU or another,
     is what the guest was told.
   - The host's copy counts line gives the asks answered and the longest one's
     time from its message's taking to its answer.

@@ -91,9 +91,9 @@ use reims_vgpu_graphics::wire::{
     RGFX_FEATURE_COMMIT_ORDER, RGFX_FEATURE_CURSOR_COLOR, RGFX_FEATURE_DISPLAY_COLOR,
     RGFX_FEATURE_DISPLAY_POWER, RGFX_FEATURE_DISPLAY_SCALE, RGFX_FEATURE_DOORBELL_ASKS,
     RGFX_FEATURE_DOORBELL_PAGES, RGFX_FEATURE_DYNAMIC_LIBRARIES, RGFX_FEATURE_EXT_DISPLAY_RATE,
-    RGFX_FEATURE_EXT_MANAGED_PLACE, RGFX_FEATURE_EXT_MANAGED_TWO_COPIES,
-    RGFX_FEATURE_EXT_QUEUE_COUNT, RGFX_FEATURE_EXT_RESUMED, RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES,
-    RGFX_FEATURE_EXT_STOP_REQUEST, RGFX_FEATURE_EXT_SURFACE_HOLD, RGFX_FEATURE_EXT_TEXTURE_CREATOR,
+    RGFX_FEATURE_EXT_MANAGED_PLACE, RGFX_FEATURE_EXT_QUEUE_COUNT, RGFX_FEATURE_EXT_RESUMED,
+    RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES, RGFX_FEATURE_EXT_STOP_REQUEST,
+    RGFX_FEATURE_EXT_SURFACE_HOLD, RGFX_FEATURE_EXT_TEXTURE_CREATOR,
     RGFX_FEATURE_FUNCTION_POINTERS, RGFX_FEATURE_GUEST_TIMES, RGFX_FEATURE_HEAP_OVER_PAGES,
     RGFX_FEATURE_HOST_TIME, RGFX_FEATURE_ICB_SLOTS, RGFX_FEATURE_ICB_SLOTS_IN_PAGES,
     RGFX_FEATURE_IMPORT_ADDRESSES, RGFX_FEATURE_IMPORT_ADDRESSES_LATER,
@@ -1445,8 +1445,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // VM came back from a suspend (`RESUMED`). One whose GPU shares the CPU's memory lays
             // a `Managed` texture over its CPU copy where it can, and makes it two copies where
             // its GPU could not use the copy's bytes in place, and answers the guest which it is
-            // (`MANAGED_PLACE`, `decode::managed`), or, for a guest that takes only the bit before
-            // it, where the guest's create asks two (`MANAGED_TWO_COPIES`).
+            // (`MANAGED_PLACE`, `decode::managed`).
             let features_ext = RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES
                 | RGFX_FEATURE_EXT_DISPLAY_RATE
                 | RGFX_FEATURE_EXT_STOP_REQUEST
@@ -8686,14 +8685,13 @@ fn managed_at_copy(unified: bool, pins_in_blocks: bool, pool: bool) -> u64 {
     }
 }
 
-/// `MANAGED_PLACE` and `MANAGED_TWO_COPIES` where the GPU shares the CPU's memory (`unified`): a
-/// one-level 2D `Managed` texture there lies over its CPU copy only where the GPU uses the copy's
-/// bytes in place, which the host picks as it makes the texture, or, for a guest built before
-/// `MANAGED_PLACE`, the guest's create asks (`decode::managed`). On a GPU of its own memory every
+/// `MANAGED_PLACE` where the GPU shares the CPU's memory (`unified`): a one-level 2D `Managed`
+/// texture there lies over its CPU copy only where the GPU uses the copy's bytes in place, which
+/// the host picks as it makes the texture (`decode::managed`). On a GPU of its own memory every
 /// `Managed` texture is two copies, and there is nothing to pick.
 fn managed_features(unified: bool) -> u32 {
     if unified {
-        RGFX_FEATURE_EXT_MANAGED_PLACE | RGFX_FEATURE_EXT_MANAGED_TWO_COPIES
+        RGFX_FEATURE_EXT_MANAGED_PLACE
     } else {
         0
     }

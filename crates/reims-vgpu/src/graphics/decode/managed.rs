@@ -32,11 +32,9 @@
 //!   ([`Buffer::texture_lies_in_place`]), and one the GPU could not use in place gets the next
 //!   item's copies ([`GraphicsDecoder::picks_two_copies`]). The guest predicts nothing: it asks
 //!   which a texture is where it has to know ([`GraphicsDecoder::managed_texture_place`]). The
-//!   texture's record holds the pick, so one made again after a suspend is what it was. A guest
-//!   that took `RGFX_FEATURE_EXT_MANAGED_TWO_COPIES` alone asks for the two copies in the create,
-//!   by the pitch (`RGFX_MANAGED_TEXTURE_TWO_COPIES`, the bundle's `rgfxManagedAsksTwoCopies`),
-//!   and the create alone says which it is.
-//! - **A texture on any other GPU, or one picked or asked so**: two copies, as Metal keeps a
+//!   texture's record holds the pick (`RGFX_MANAGED_TEXTURE_TWO_COPIES`), so one made again after a
+//!   suspend is what it was.
+//! - **A texture on any other GPU, or one picked so**: two copies, as Metal keeps a
 //!   discrete GPU's `Managed` resources. The object the command buffers use is the platform's own
 //!   `Managed` texture, and its CPU copy is the guest's bytes, through the `Shared` buffer over
 //!   them. A `TEXTURE_REPLACE_REGION` is the platform's `replaceRegion:` from the bytes, carried
@@ -66,8 +64,7 @@
 //! reads of such a texture (`getBytes:`) take its GPU copy, copied on the device: there Metal's CPU
 //! reads of a `Managed` texture see the GPU's writes with no synchronize (the Intel UHD 630 and the
 //! M3, dgpu-oracle.md Q2). A guest that asks no texture's place (one that did not take
-//! `RGFX_FEATURE_EXT_MANAGED_PLACE`) knows what its create asked and the shape alone
-//! ([`in_place_shape`], its `rgfxManagedLiesOverCopy`), so a texture of that shape whose texture
+//! `RGFX_FEATURE_EXT_MANAGED_PLACE`) knows the shape alone ([`in_place_shape`], its `rgfxManagedLiesOverCopy`), so a texture of that shape whose texture
 //! over its buffer the platform refuses, two copies too, reads its CPU copy there, as the last
 //! synchronize left it; that is counted, and logged, by the shape: a 2D array apart
 //! ([`MANAGED_2D_ARRAY_TWO_COPIES`]), as the Vulkan platform makes no texture over a buffer for any
@@ -337,17 +334,10 @@ fn in_place_shape(create: &RgfxManagedTextureCreate) -> bool {
         && d.sample_count <= 1
 }
 
-/// Whether `create` asks for two copies ([`RGFX_MANAGED_TEXTURE_TWO_COPIES`]).
-fn asks_two_copies(create: &RgfxManagedTextureCreate) -> bool {
+/// Whether `create` is the record of a texture the host picked to keep in two copies
+/// ([`RGFX_MANAGED_TEXTURE_TWO_COPIES`]).
+fn picked_two_copies(create: &RgfxManagedTextureCreate) -> bool {
     create.flags & RGFX_MANAGED_TEXTURE_TWO_COPIES != 0
-}
-
-/// Whether a guest asks for two copies of the texture `create` names, or the host picks them, on a
-/// GPU that shares the CPU's memory where `unified`: of a one-slice 2D texture that would lie over
-/// its CPU copy there, and of no other, which is two copies with no asking (the bundle's
-/// `rgfxManagedAsksTwoCopies`).
-fn may_ask_two_copies(create: &RgfxManagedTextureCreate, unified: bool) -> bool {
-    unified && create.desc.texture_type == TEXTURE_TYPE_2D && in_place_shape(create)
 }
 
 /// Counts an `UPLOADS_WRITTEN` record the host drops ([`UPLOADS_WRITTEN_DROPPED`]), and logs it
@@ -909,7 +899,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     ) -> bool {
         self.picks_place()
             && !self.making_again
-            && may_ask_two_copies(create, true)
+            && create.desc.texture_type == TEXTURE_TYPE_2D
             && cpu.texture_lies_in_place(descriptor, 0, bytes_per_row) == Some(false)
     }
 
@@ -946,11 +936,10 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// `MANAGED_TEXTURE_CREATE`: over the CPU copy's buffer in place where the GPU shares the
-    /// CPU's memory, neither the create asks for two copies ([`RGFX_MANAGED_TEXTURE_TWO_COPIES`])
-    /// nor the host picks them ([`Self::picks_two_copies`]), and the platform makes a texture over
-    /// a buffer of the shape, else the platform's own `Managed` texture beside it, refused where
-    /// the platform refuses that one. Malformed for a create that asks for two copies where no
-    /// guest does ([`may_ask_two_copies`]).
+    /// CPU's memory, the host picks no two copies ([`Self::picks_two_copies`]), nor picked them of
+    /// one made again ([`picked_two_copies`]), and the platform makes a texture over a buffer of
+    /// the shape, else the platform's own `Managed` texture beside it, refused where the platform
+    /// refuses that one. Malformed for a guest's create that holds the host's mark of the pick.
     /// The CPU copy is the buffer's contents wherever they lie in the guest's memory
     /// ([`GuestBytes`]): over a block of the sender's, placed in a heap over one or over a pages
     /// block's guest RAM, or over a pages block's view. A bad reference for a CPU copy that is no
@@ -964,7 +953,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let Some(m) = read::<RgfxManagedTextureCreate>(message) else {
             return Ok(Err(DecodeError::Malformed));
         };
-        if asks_two_copies(&m) && !may_ask_two_copies(&m, self.unified()) {
+        if picked_two_copies(&m) && !self.making_again {
             return Ok(Err(DecodeError::Malformed));
         }
         // Read before the make, so a texture made as the device recovers counts as made before
@@ -1024,7 +1013,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             .map(Some)
         };
-        if self.unified() && in_place_shape(&m) && !asks_two_copies(&m) {
+        if self.unified() && in_place_shape(&m) && !picked_two_copies(&m) {
             match in_place(self)? {
                 Some(Some(texture)) => {
                     self.count_texture_pick(m.gpu_address);
@@ -1035,7 +1024,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 Some(None)
                     if self.picks_place() && m.desc.texture_type == TEXTURE_TYPE_2D_ARRAY => {}
                 Some(None) => log_two_copies_on_unified_memory(&m),
-                // Its record asks for the two copies the host picked, as a guest's create would.
+                // Its record holds the pick, for the texture made again.
                 None => {
                     let mut picked = m;
                     picked.flags |= RGFX_MANAGED_TEXTURE_TWO_COPIES;
@@ -1456,15 +1445,18 @@ mod tests {
             self.texture_flagged(obj_id, cpu, desc, RGFX_MANAGED_TEXTURE_LINEAR)
         }
 
-        /// [`Self::texture`], its create asking for two copies.
+        /// [`Self::texture`], which the host picks to keep in two copies.
         fn texture_of_two_copies(
             &mut self,
             obj_id: u64,
             cpu: u64,
             desc: RgfxTextureDescriptor,
         ) -> Result<(), DecodeError> {
-            let flags = RGFX_MANAGED_TEXTURE_LINEAR | RGFX_MANAGED_TEXTURE_TWO_COPIES;
-            self.texture_flagged(obj_id, cpu, desc, flags)
+            self.dec.set_managed_place(true);
+            self.p.world().answer_in_place(Some(false));
+            let made = self.texture(obj_id, cpu, desc);
+            self.p.world().answer_in_place(None);
+            made
         }
 
         /// The answer to the ask of texture `obj_id`'s place.
@@ -3499,14 +3491,14 @@ mod tests {
         );
     }
 
-    /// On a GPU that shares the CPU's memory a one-level 2D `Managed` texture whose create asks for
-    /// two copies is made as on a GPU of its own memory, with no ask of the platform for one over
-    /// its CPU copy: the platform's own `Managed` texture, which a replaced region uploads to from
-    /// the copy's bytes and a synchronize copies back to it. It is what the guest asked and no
-    /// refusal, so neither code of two copies on unified memory counts it; the same create that
-    /// does not ask lies over the copy.
+    /// On a GPU that shares the CPU's memory a one-level 2D `Managed` texture the host picks to
+    /// keep in two copies is made as on a GPU of its own memory, with no ask of the platform for
+    /// one over its CPU copy: the platform's own `Managed` texture, which a replaced region uploads
+    /// to from the copy's bytes and a synchronize copies back to it. It is the host's pick and no
+    /// refusal, so neither code of two copies on unified memory counts it; the same create with no
+    /// such pick lies over the copy.
     #[test]
-    fn a_managed_texture_on_unified_memory_is_two_copies_where_its_create_asks_it() {
+    fn a_managed_texture_on_unified_memory_is_two_copies_where_the_host_picks_it() {
         let counts = || {
             [MANAGED_2D_ARRAY_TWO_COPIES, MANAGED_TEXTURE_TWO_COPIES].map(crate::platform::counted)
         };
@@ -3523,7 +3515,7 @@ mod tests {
             ["newTextureWithDescriptor:"]
         );
         assert!(r.dec.managed_copy(21).unwrap().cpu.is_some());
-        assert_eq!(counts(), before, "what the guest asked, and no refusal");
+        assert_eq!(counts(), before, "the host's pick, and no refusal");
 
         let mark = r.p.call_log().mark();
         assert_eq!(r.replaced(21, 0, 0, [2, 1, 0], [4, 3, 1]), Ok(()));
@@ -3574,8 +3566,7 @@ mod tests {
     /// `Managed` texture the platform would lay over its CPU copy as an image of its own is two
     /// copies, made with no texture over the copy, and one it lays in place, or cannot tell of,
     /// lies over it; the guest is told which where it asks. The host counts neither as a refusal.
-    /// A guest that did not take it gets the texture over the copy whatever the platform answers,
-    /// and the two copies its create asks, as before the bit.
+    /// A guest that did not take it gets the texture over the copy whatever the platform answers.
     #[test]
     fn a_managed_texture_s_copies_are_the_host_s_pick_where_the_guest_takes_it() {
         let counts = || {
@@ -3608,9 +3599,6 @@ mod tests {
             };
             assert_eq!(r.place(21), status, "{taken} {answer:?}");
         }
-        // The older guest's own ask, which a host before the pick took too.
-        assert_eq!(r.texture_of_two_copies(21, 20, desc), Ok(()));
-        assert_eq!(r.place(21), RGFX_STATUS_NOT_FOUND);
         assert_eq!(counts(), before, "no refusal");
     }
 
@@ -3657,38 +3645,22 @@ mod tests {
         assert_eq!(r.place(21), RGFX_STATUS_NOT_FOUND);
     }
 
-    /// A create that asks for two copies where no guest does is malformed, and makes nothing: on a
-    /// GPU of its own memory, where every `Managed` texture is two copies, and on unified memory
-    /// for a shape that lies over no CPU copy or that the guest asks nothing of (more levels, more
-    /// slices, a 2D array, a cube, a 3D texture), or a format it does not call linear.
+    /// A guest's create that holds the host's own mark of a texture it keeps in two copies is
+    /// malformed, and makes nothing, whether or not the GPU shares the CPU's memory and whether or
+    /// not the guest took `MANAGED_PLACE`; the same create without it makes the texture.
     #[test]
-    fn a_create_that_asks_for_two_copies_where_no_guest_does_is_malformed() {
-        let shape = |texture_type, array_length| RgfxTextureDescriptor {
-            texture_type,
-            array_length,
-            ..rgba(16, 16, 1)
-        };
-        let (linear, asks) = (RGFX_MANAGED_TEXTURE_LINEAR, RGFX_MANAGED_TEXTURE_TWO_COPIES);
-        let cases = [
-            (false, rgba(16, 16, 1), linear | asks),
-            (true, rgba(16, 16, 2), linear | asks),
-            (true, shape(2, 2), linear | asks),
-            (true, shape(3, 1), linear | asks),
-            (true, shape(3, 3), linear | asks),
-            (true, shape(5, 1), linear | asks),
-            (true, shape(7, 1), linear | asks),
-            (true, rgba(16, 16, 1), asks),
-        ];
-        for (unified, desc, flags) in cases {
+    fn a_guest_s_create_that_holds_the_host_s_mark_of_two_copies_is_malformed() {
+        let marked = RGFX_MANAGED_TEXTURE_LINEAR | RGFX_MANAGED_TEXTURE_TWO_COPIES;
+        for (unified, taken) in [(false, false), (true, false), (true, true)] {
             let mut r = rig(unified);
+            r.dec.set_managed_place(taken);
             assert_eq!(r.buffer(20, BLOCKS + 0x1_0000, 0x1_0000, 0), Ok(()));
             let mark = r.p.call_log().mark();
-            let refused = r.texture_flagged(21, 20, desc, flags);
-            assert_eq!(refused, Err(DecodeError::Malformed), "{unified} {desc:?}");
+            let refused = r.texture_flagged(21, 20, rgba(16, 16, 1), marked);
+            assert_eq!(refused, Err(DecodeError::Malformed), "{unified} {taken}");
             assert!(made(r.p.call_log().sels_since(mark)).is_empty());
             assert!(r.dec.named(21).is_none());
-            let kept = r.texture_flagged(21, 20, desc, flags & !asks);
-            assert_eq!(kept, Ok(()), "{unified} {desc:?}");
+            assert_eq!(r.texture(21, 20, rgba(16, 16, 1)), Ok(()));
         }
     }
 
@@ -4162,9 +4134,8 @@ mod tests {
     /// whole texture by the GPU gives the bytes the guest wrote, a texel the GPU writes reaches
     /// the CPU copy at the guest's synchronize alone, the bytes between the rows kept, and the
     /// runtime copies no texture over a buffer at its uses (rt's over-copies), whatever the driver
-    /// makes of the rows' pitch, the image's memory or its usage. An older guest's rule, by the
-    /// pitch (`rgfxManagedAsksTwoCopies`), asks for two copies of none that would lie in place. On
-    /// a GPU of its own memory nothing is checked: its guests are not offered the feature.
+    /// makes of the rows' pitch, the image's memory or its usage. On a GPU of its own memory nothing
+    /// is checked: its guests are not offered the feature.
     #[test]
     fn on_vulkan_a_managed_texture_lies_over_its_cpu_copy_only_where_in_place() {
         use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
@@ -4219,18 +4190,12 @@ mod tests {
         for ((format, texel), usage, (w, h)) in FORMATS.into_iter().flat_map(|f| {
             (USAGES.into_iter()).flat_map(move |u| SIZES.into_iter().map(move |s| (f, u, s)))
         }) {
-            let answer = (identity.formats.iter())
-                .find(|a| a.format == u64::from(format))
-                .and_then(|a| a.linear_alignment)
-                .expect("a linear format's answer");
             let tight = u64::from(w * texel);
             let row = tight.next_multiple_of(256);
-            // As an older guest asks (`rgfxManagedAsksTwoCopies`).
-            let asks = answer.is_power_of_two() && row != tight.next_multiple_of(answer);
             let length = row * u64::from(h);
             let (cpu, texture) = (next, next + 1);
             next += 2;
-            let case = format!("format {format}, {w} x {h}, usage {usage:#x}, answer {answer}");
+            let case = format!("format {format}, {w} x {h}, usage {usage:#x}");
             let buffer = RgfxBufferOverHostMemory {
                 header: header(RGFX_CMD_BUFFER_OVER_HOST_MEMORY),
                 obj_id: cpu,
@@ -4285,10 +4250,8 @@ mod tests {
             let descriptor = platform.texture_descriptor(&over);
             let over_bytes = dec.require_buffer(cpu).unwrap();
             let lies = over_bytes.texture_lies_in_place(&descriptor, 0, row) == Some(true);
-            if lies == two || (asks && lies) {
-                wrong.push(format!(
-                    "{case}: in place {lies}, two copies {two}, asked {asks}"
-                ));
+            if lies == two {
+                wrong.push(format!("{case}: in place {lies}, two copies {two}"));
             }
             *(if two { &mut two_copies } else { &mut in_place }) += 1;
             let Some(ObjHandle::Texture(t)) = dec.named(texture) else {
