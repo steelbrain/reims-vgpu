@@ -46,6 +46,9 @@ enum RwlnMessage : uint32_t {
 	kRwlnAssociated = 0x4e,       // u32 status, u32 0
 	kRwlnBeacons = 0xaf,          // kRwlnBeaconsSize
 	kRwlnScanResult = 0xc9,       // a beacon message
+#if RWLN_MACOS < 26
+	kRwlnHeard = 0xcd, // the same, of a network heard outside a scan
+#endif
 	kRwlnJoinDone = 0xd3,         // kRwlnJoinDoneSize
 	kRwlnFirstBeacon = 0xd4,      // kRwlnFirstBeaconSize
 	kRwlnConnected = 0xd5,        // kRwlnConnectedSize

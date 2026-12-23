@@ -208,6 +208,9 @@ private:
 	thread_call_t takeCall;
 	bool takeDue, taking, taken;
 	bool routing; // the call that makes the request has not returned
+#if RWLN_MACOS < 26
+	bool heardOf; // macOS was told of the network for the try at hand
+#endif
 	uint8_t takenName[RWL_SSID_MAX], takenLength; // what macOS asked for
 	uint8_t associate[kRwlnAssociateSize]; // takeLink()'s request, and its network as heard: a
 	uint8_t heard[kRwlnBeaconMax];         // pass may be in the middle of a message of its own

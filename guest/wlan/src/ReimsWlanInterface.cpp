@@ -76,6 +76,11 @@ static_assert(sizeof(kTakeAfter) / sizeof(kTakeAfter[0]) == RwlnLink::kAsks, "a 
 // How long macOS has to ask once the request was taken. One made too soon after a start, a sleep or
 // a power-on, or while a join runs, is lost without a word.
 constexpr uint32_t kTakenMs = 4000;
+#if RWLN_MACOS < 26
+// How long macOS has to take in the network it is told of before it is asked to join it, and how long
+// after a look at a scan that runs comes the next one, in ms.
+constexpr uint32_t kHeardMs = 100;
+#endif
 
 bool stationAddress(const uint8_t address[6])
 {
@@ -819,8 +824,12 @@ void ReimsWlanInterface::onLink(const RwlHeader &header, uint32_t length)
 void ReimsWlanInterface::takeSoon()
 {
 	if (hasWayToFamily() && !takeDue && !taking && published && powered && joinId == 0 &&
-	    hostLink.ask())
+	    hostLink.ask()) {
+#if RWLN_MACOS < 26
+		heardOf = false;
+#endif
 		takeIn(kTakeAfter[hostLink.asked - 1]);
+	}
 }
 
 void ReimsWlanInterface::takeIn(uint32_t ms)
@@ -853,7 +862,23 @@ void ReimsWlanInterface::takeLink()
 			return kIOReturnSuccess;
 		// macOS joins only a network it has heard of, so it hears of this one first. It may have it
 		// by another access point alone, so every other try goes by the name.
+#if RWLN_MACOS >= 26
 		tell(kRwlnScanResult, heard, rwlnPutBeacon(heard, network, elements));
+#else
+		// macOS 15 drops a scan's result while no scan runs, and its first scan comes a minute after
+		// Wi-Fi came on where it has no network saved: each request before that was refused, and
+		// there are only so many. So the network is told of as one heard outside a scan, which macOS
+		// keeps at any time, and ahead of the request, which may overtake a message. The request ends
+		// a scan that runs, so it waits for one.
+		if (!heardOf || scanId != 0) {
+			if (!heardOf)
+				tell(kRwlnHeard, heard, rwlnPutBeacon(heard, network, elements));
+			heardOf = true;
+			takeIn(kHeardMs);
+			return kIOReturnSuccess;
+		}
+		heardOf = false;
+#endif
 		rwlnPutAssociate(associate, network, elements, station, (hostLink.asked & 1) != 0);
 		taking = true;
 		counters.takes++;
@@ -867,7 +892,9 @@ void ReimsWlanInterface::takeLink()
 		const uint64_t waited = uptimeMs() - since;
 		if (waited > counters.takeWaited)
 			counters.takeWaited = static_cast<uint32_t>(waited);
-		counters.takeResult = static_cast<uint32_t>(result);
+		// On macOS 15 the last refusal stays, which nothing else tells of.
+		if (RWLN_MACOS >= 26 || result != kIOReturnSuccess)
+			counters.takeResult = static_cast<uint32_t>(result);
 		if (result != kIOReturnSuccess)
 			counters.takesRefused++;
 		reportSoon();
