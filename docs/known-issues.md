@@ -441,6 +441,11 @@ and spring back, and they coast on when you lift your fingers. On X11 the VM's w
 when your fingers lift, so scrolling stops with them. Windows coasts by itself, but the guest sees
 that as more scrolling. On both, pages stop at their edge.
 
+On X11 and Windows, the VM's window tells a touchpad from a mouse wheel by its steps: a wheel turns
+by whole lines, and fingers move by parts of one. If every step of a swipe is a whole number of
+lines, the guest takes it for a wheel and speeds it up, so the page goes much further than your
+fingers. Most swipes have a step that isn't, and scroll as they should.
+
 On any host, swiping sideways scrolls sideways, but doesn't go back or forward in Safari or Chrome.
 Both ask macOS how far a swipe has come, and for the guest's scrolling device macOS doesn't follow
 the fingers as it does on a real trackpad. Use the browser's buttons, or Command-[ and Command-].
