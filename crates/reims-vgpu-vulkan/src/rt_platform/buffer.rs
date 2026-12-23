@@ -3903,8 +3903,11 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
 /// conversion of full range, bit for bit), and so does a `YCBCR10_420_2P` texture, of either
 /// range (read from metal2vulkan's conformance suite at ce1d6ab05b: its Metal side gives a
 /// surface of BT.601 no matrix, as a surface with none reads as BT.601 on an Apple M3 Max under
-/// macOS 27.0.1, and its `'xf20'` cases, whose bound is above, sample such a surface). rt has no
-/// value of `SMPTE_240M_1995`, `DCI_P3`, `P3_D65` or any other.
+/// macOS 27.0.1, and its `'xf20'` cases, whose bound is above, sample such a surface).
+/// `SMPTE_240M_1995` is rt's BT.709: Metal reads 500, 503 and 505 with it as with `ITU_R_709_2`,
+/// bit for bit, in both ranges (measured on an Apple M3 Max under macOS 27.0.1: every texel of
+/// 64 x 64 random codes, two patterns, by a read, a nearest sample and a linear one between
+/// texels). rt has no value of `DCI_P3`, `P3_D65` or any other.
 ///
 /// A texture of codes reads neither the range nor the matrix (read from code: metal2vulkan's
 /// `lower::texture::planes` reads them in its conversions alone, and its texel of codes is red
@@ -3939,14 +3942,9 @@ fn ycbcr_conversion(
     let matrix = match facts.ycbcr_matrix {
         None => unmatrixed.then_some(rt::YCbCrMatrix::Bt601),
         Some(SurfaceMatrix::Itu601) => Some(rt::YCbCrMatrix::Bt601),
-        Some(SurfaceMatrix::Itu709) => Some(rt::YCbCrMatrix::Bt709),
+        Some(SurfaceMatrix::Itu709 | SurfaceMatrix::Smpte240M1995) => Some(rt::YCbCrMatrix::Bt709),
         Some(SurfaceMatrix::Itu2020) => Some(rt::YCbCrMatrix::Bt2020),
-        Some(
-            SurfaceMatrix::Smpte240M1995
-            | SurfaceMatrix::DciP3
-            | SurfaceMatrix::P3D65
-            | SurfaceMatrix::Other,
-        ) => None,
+        Some(SurfaceMatrix::DciP3 | SurfaceMatrix::P3D65 | SurfaceMatrix::Other) => None,
     };
     match codes {
         true => Some((
@@ -5469,9 +5467,9 @@ mod tests {
     }
 
     /// `YCBCR8_420_2P` (500) over an 8-bit 4:2:0 surface, `'420v'` or `'420f'`, takes the
-    /// surface's range and its matrix, BT.601 where it has none, as rt's texture over both planes
-    /// (`ycbcr_conversion`), with no GPU: over a surface of another OSType, or of a matrix rt has
-    /// no value of, it takes none and stays unbuilt.
+    /// surface's range and its matrix, BT.601 where it has none and BT.709 for SMPTE 240M, as rt's
+    /// texture over both planes (`ycbcr_conversion`), with no GPU: over a surface of another OSType,
+    /// or of a matrix rt has no value of, it takes none and stays unbuilt.
     #[test]
     fn eight_bit_4_2_0_surfaces_map_to_ycbcr8_420_2p() {
         use metal2vulkan::metal::PixelFormat as P;
@@ -5489,6 +5487,7 @@ mod tests {
             (None, rt::YCbCrMatrix::Bt601),
             (Some(SurfaceMatrix::Itu601), rt::YCbCrMatrix::Bt601),
             (Some(SurfaceMatrix::Itu709), rt::YCbCrMatrix::Bt709),
+            (Some(SurfaceMatrix::Smpte240M1995), rt::YCbCrMatrix::Bt709),
             (Some(SurfaceMatrix::Itu2020), rt::YCbCrMatrix::Bt2020),
         ];
         for (os_type, range) in [(b"420v", video), (b"420f", full)] {
