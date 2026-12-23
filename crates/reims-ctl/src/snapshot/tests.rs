@@ -806,7 +806,10 @@ fn a_raw_disk_where_no_reflink_is_made_is_copied_in_full_or_refused() {
     .unwrap();
     assert_eq!(hows, [How::Copy]);
     let data = copy::data_bytes(&a).unwrap();
-    assert_eq!(said[0], copy::in_full("a.img", data, "tmpfs makes no reflinks"));
+    assert_eq!(
+        said[0],
+        copy::in_full("a.img", data, "tmpfs makes no reflinks")
+    );
     assert!(said.last().unwrap().contains("100% of"), "{said:?}");
     assert_eq!(
         std::fs::read(&pair[0].1).unwrap(),
