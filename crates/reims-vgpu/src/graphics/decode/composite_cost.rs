@@ -28,7 +28,8 @@
 //! `COMPOSITE_WIDTH` and `COMPOSITE_HEIGHT` (3840 x 2400), `COMPOSITE_FRAMES` (200, after 20
 //! not counted) and `COMPOSITE_SPLIT_US`, how long a part of the command buffer is walked before
 //! the walk commits it (the decoder's own `SPLIT_AFTER` where unset; one longer than the walk
-//! keeps it whole, [`super::split`]).
+//! keeps it whole, [`super::split`]), and `COMPOSITE_DEAL_BYTES` the ops of a chunk of a buffer
+//! dealt to two threads at once (the decoder's own `DEAL_CHUNK_BYTES` where unset).
 
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -73,6 +74,7 @@ struct Shape {
     height: u32,
     frames: usize,
     split_us: Option<u64>,
+    deal_bytes: Option<usize>,
 }
 
 impl Shape {
@@ -93,6 +95,7 @@ impl Shape {
             height: var("COMPOSITE_HEIGHT", 2400),
             frames: var("COMPOSITE_FRAMES", 200),
             split_us: (std::env::var("COMPOSITE_SPLIT_US").ok()).and_then(|v| v.parse().ok()),
+            deal_bytes: (std::env::var("COMPOSITE_DEAL_BYTES").ok()).and_then(|v| v.parse().ok()),
         }
     }
 
@@ -390,6 +393,7 @@ impl<P: ApiPlatform> Bench<P> {
         if let Some(us) = shape.split_us {
             decoder.set_split_after(Some(Duration::from_micros(us)));
         }
+        decoder.set_deal_chunk_bytes(shape.deal_bytes);
         Bench {
             shape,
             device,
