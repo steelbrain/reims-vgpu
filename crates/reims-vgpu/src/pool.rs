@@ -634,8 +634,9 @@ struct Piece {
     /// The bytes of it that read zero, as the zeroer zeroed them ahead of their takes, by offset
     /// in the block; none of them is carved (`takes`, "Zeros ahead").
     zeros: takes::Ranges,
-    /// Whether some of its bytes may be neither carved nor in `zeros`: set at its place and at
-    /// each carve's free, and cleared once the zeroer finds none (`takes`, "Zeros ahead").
+    /// Whether some of its bytes may be neither carved nor in `zeros`: set at its place, once a
+    /// load read its bytes ([`Pool::read_bytes`]) and at each carve's free, and cleared once the
+    /// zeroer finds none (`takes`, "Zeros ahead").
     zero_pending: bool,
     /// Since when it is on its way back to the source, where it is: only a piece the pool gives
     /// back, never one the host removed of its own.
@@ -1560,7 +1561,8 @@ impl Pool {
 
     /// Reads the bytes [`Self::write_bytes`] wrote into `snap`'s pieces
     /// ([`Self::import_snapshot`]): after the load's object replay, whose new buffers may zero
-    /// theirs.
+    /// theirs. The bytes of theirs no carve holds then wait for the zeroer, as a piece's do at
+    /// its place, and not before, as a read over bytes it zeroed would leave its record wrong.
     pub(crate) fn read_bytes(
         &self,
         snap: &PoolSnapshot,
@@ -1570,6 +1572,18 @@ impl Pool {
             let (hold, len) = self.piece_bytes(ps)?;
             // SAFETY: as in `write_bytes`; the guest has not run yet, and nothing reads it.
             from.memory(unsafe { std::slice::from_raw_parts_mut(hold.host.as_ptr(), len) })?;
+        }
+        let mut st = self.shared.state.lock();
+        for ps in &snap.pieces {
+            if let Some(piece) = st.pieces.get_mut(&ps.gpa) {
+                piece.zero_pending = true;
+            }
+        }
+        let start = st.start_zeroer();
+        drop(st);
+        self.shared.wake();
+        if start {
+            takes::spawn_zeroer(&self.shared);
         }
         Ok(())
     }

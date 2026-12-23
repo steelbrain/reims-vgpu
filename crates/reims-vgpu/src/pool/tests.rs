@@ -2540,6 +2540,49 @@ fn a_snapshot_load_that_fails_part_way_gives_its_blocks_back() {
     }
 }
 
+/// The pieces a load takes again wait for the zeroer once it read their bytes, and not before: a
+/// take after it finds its block zeroed ahead, as in a pool that was never saved
+#[test]
+fn a_loads_pieces_are_zeroed_ahead_once_their_bytes_are_read() {
+    let host = Arc::new(Host::default());
+    let source: Arc<dyn BlockSource> = Arc::new(Replays {
+        blocks: HostBlocks::new(),
+        left: Mutex::new(1),
+    });
+    let pool = Pool::with_delay(range(64), None, host.pool_host(), LONG, now(), source).unwrap();
+    let snap = PoolSnapshot {
+        serial: 1,
+        pieces: vec![PoolPieceSnapshot {
+            gpa: BASE,
+            len: BLOCK_LEN,
+            gpu_address: ADDRESSED,
+            capture: Some(BlockCapture {
+                class: MemoryClass::Shared,
+                alloc_len: BLOCK_LEN,
+                offset: 0,
+                len: BLOCK_LEN,
+                gpu_address: ADDRESSED,
+                opaque_buffer_address: 0,
+                opaque_memory_address: 0,
+            }),
+        }],
+        carves: Vec::new(),
+    };
+    assert_eq!(kind(pool.import_snapshot(&snap, IDENTITY)), Ok(()));
+    assert!(!pool.shared.state.lock().pieces[&BASE].zero_pending);
+
+    // The save's file: each chunk's mark, then its bytes, none of them zero.
+    let mut from = |into: &mut [u8]| {
+        into.fill(1);
+        true
+    };
+    let read = pool.read_bytes(&snap, &mut Reader::new(&mut from));
+    assert_eq!(kind(read), Ok(()));
+    pool.added(BASE).unwrap();
+    wait_zeroed(&pool, BASE, BLOCK_LEN);
+    assert!(all(&pool, 0, BLOCK_LEN, 0), "every byte of it is zero");
+}
+
 #[test]
 fn a_quiesce_that_finds_the_pool_still_busy_after_5_s_fails() {
     let host = Arc::new(Host::default());
