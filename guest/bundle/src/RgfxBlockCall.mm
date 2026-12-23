@@ -148,6 +148,17 @@ void RgfxRunCreation(dispatch_block_t creation)
 	});
 }
 
+void RgfxCreateLater(void (^handler)(id, NSError *), id (^creation)(NSError *__autoreleasing *))
+{
+	handler = [handler copy];
+	RgfxRunCreation(^{
+		NSError *error = nil;
+		id made = creation(&error);
+		if (handler)
+			handler(made, error);
+	});
+}
+
 BOOL RgfxWaitForCreations(dispatch_time_t timeout)
 {
 	return dispatch_group_wait(creations(), timeout) == 0;

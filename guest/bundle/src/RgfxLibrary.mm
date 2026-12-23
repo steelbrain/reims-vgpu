@@ -1083,12 +1083,8 @@ rgfxDeclaredConstants(const std::vector<RgfxConstantDecl> &decls)
 {
 	name = [name copy];
 	constantValues = [constantValues copy];
-	completionHandler = [completionHandler copy];
-	RgfxRunCreation(^{
-		NSError *err = nil;
-		id<MTLFunction> fn = [self newFunctionWithName:name constantValues:constantValues error:&err];
-		if (completionHandler)
-			completionHandler(fn, err);
+	RgfxCreateLater(completionHandler, ^(NSError **error) {
+		return [self newFunctionWithName:name constantValues:constantValues error:error];
 	});
 }
 
@@ -1123,12 +1119,8 @@ rgfxDeclaredConstants(const std::vector<RgfxConstantDecl> &decls)
                 completionHandler:(void (^)(id<MTLFunction> _Nullable, NSError *_Nullable))completionHandler
 {
 	descriptor = [descriptor copy];
-	completionHandler = [completionHandler copy];
-	RgfxRunCreation(^{
-		NSError *err = nil;
-		id<MTLFunction> fn = [self newFunctionWithDescriptor:descriptor error:&err];
-		if (completionHandler)
-			completionHandler(fn, err);
+	RgfxCreateLater(completionHandler, ^(NSError **error) {
+		return [self newFunctionWithDescriptor:descriptor error:error];
 	});
 }
 
@@ -1342,12 +1334,8 @@ rgfxDeclaredConstants(const std::vector<RgfxConstantDecl> &decls)
                                                         NSError *_Nullable))completionHandler
 {
 	descriptor = [descriptor copy];
-	completionHandler = [completionHandler copy];
-	RgfxRunCreation(^{
-		NSError *err = nil;
-		id<MTLFunction> fn = [self newIntersectionFunctionWithDescriptor:descriptor error:&err];
-		if (completionHandler)
-			completionHandler(fn, err);
+	RgfxCreateLater(completionHandler, ^(NSError **error) {
+		return [self newIntersectionFunctionWithDescriptor:descriptor error:error];
 	});
 }
 
@@ -1614,12 +1602,8 @@ id<MTLLibrary> RgfxStitchOverShadows(MTLStitchedLibraryDescriptor *descriptor, i
 {
 	name = [name copy];
 	constantValues = [constantValues copy];
-	completionHandler = [completionHandler copy];
-	RgfxRunCreation(^{
-		NSError *err = nil;
-		id<MTLFunction> fn = [self newFunctionWithName:name constantValues:constantValues error:&err];
-		if (completionHandler)
-			completionHandler(fn, err);
+	RgfxCreateLater(completionHandler, ^(NSError **error) {
+		return [self newFunctionWithName:name constantValues:constantValues error:error];
 	});
 }
 
@@ -1633,12 +1617,8 @@ id<MTLLibrary> RgfxStitchOverShadows(MTLStitchedLibraryDescriptor *descriptor, i
                 completionHandler:(void (^)(id<MTLFunction> _Nullable, NSError *_Nullable))completionHandler
 {
 	descriptor = [descriptor copy];
-	completionHandler = [completionHandler copy];
-	RgfxRunCreation(^{
-		NSError *err = nil;
-		id<MTLFunction> fn = [self newFunctionWithDescriptor:descriptor error:&err];
-		if (completionHandler)
-			completionHandler(fn, err);
+	RgfxCreateLater(completionHandler, ^(NSError **error) {
+		return [self newFunctionWithDescriptor:descriptor error:error];
 	});
 }
 
@@ -1656,12 +1636,8 @@ id<MTLLibrary> RgfxStitchOverShadows(MTLStitchedLibraryDescriptor *descriptor, i
                                                         NSError *_Nullable))completionHandler
 {
 	descriptor = [descriptor copy];
-	completionHandler = [completionHandler copy];
-	RgfxRunCreation(^{
-		NSError *err = nil;
-		id<MTLFunction> fn = [self newIntersectionFunctionWithDescriptor:descriptor error:&err];
-		if (completionHandler)
-			completionHandler(fn, err);
+	RgfxCreateLater(completionHandler, ^(NSError **error) {
+		return [self newIntersectionFunctionWithDescriptor:descriptor error:error];
 	});
 }
 

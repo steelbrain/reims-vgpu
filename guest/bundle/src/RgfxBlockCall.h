@@ -46,6 +46,11 @@ BOOL RgfxCallCreationHandlerWithReflection(id _Nullable handler, id _Nullable ob
 /// descriptor), and the handler, which may be a block on the caller's stack.
 void RgfxRunCreation(dispatch_block_t creation);
 
+/// Runs `creation` so, and calls `handler`, where there is one, with what it answers and its error.
+/// It copies the handler; the creator copies what else its caller may change.
+void RgfxCreateLater(void (^_Nullable handler)(id _Nullable object, NSError *_Nullable error),
+                     id _Nullable (^creation)(NSError *_Nullable __autoreleasing *_Nonnull error));
+
 /// `object`'s copy where it can be copied (it answers `copyWithZone:`), else `object` itself:
 /// a creator's descriptor of a type no header names, for RgfxRunCreation.
 id _Nullable RgfxCopyOf(id _Nullable object);

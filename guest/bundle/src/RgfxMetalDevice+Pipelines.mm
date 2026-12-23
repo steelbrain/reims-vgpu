@@ -355,12 +355,8 @@ std::map<RgfxShadowKey, id<MTLLibrary>> &keptShadows()
                        completionHandler:(MTLNewLibraryCompletionHandler)completionHandler
 {
 	descriptor = [descriptor copy];
-	completionHandler = [completionHandler copy];
-	RgfxRunCreation(^{
-		NSError *error = nil;
-		id<MTLLibrary> lib = [self newLibraryWithStitchedDescriptor:descriptor error:&error];
-		if (completionHandler)
-			completionHandler(lib, error);
+	RgfxCreateLater(completionHandler, ^(NSError **error) {
+		return [self newLibraryWithStitchedDescriptor:descriptor error:error];
 	});
 }
 
@@ -555,12 +551,8 @@ std::map<RgfxShadowKey, id<MTLLibrary>> &keptShadows()
 {
 	source = [source copy];
 	options = [options copy];
-	completionHandler = [completionHandler copy];
-	RgfxRunCreation(^{
-		NSError *err = nil;
-		id<MTLLibrary> lib = [self newLibraryWithSource:source options:options error:&err];
-		if (completionHandler)
-			completionHandler(lib, err);
+	RgfxCreateLater(completionHandler, ^(NSError **error) {
+		return [self newLibraryWithSource:source options:options error:error];
 	});
 }
 
@@ -864,13 +856,8 @@ static State rgfxUnlessRefused(State state, NSError *__autoreleasing *error)
                                (MTLNewRenderPipelineStateCompletionHandler)completionHandler
 {
 	descriptor = [descriptor copy];
-	completionHandler = [completionHandler copy];
-	RgfxRunCreation(^{
-		NSError *err = nil;
-		id<MTLRenderPipelineState> state = [self newRenderPipelineStateWithDescriptor:descriptor
-		                                                                       error:&err];
-		if (completionHandler)
-			completionHandler(state, err);
+	RgfxCreateLater(completionHandler, ^(NSError **error) {
+		return [self newRenderPipelineStateWithDescriptor:descriptor error:error];
 	});
 }
 
@@ -1061,13 +1048,8 @@ static State rgfxUnlessRefused(State state, NSError *__autoreleasing *error)
                           completionHandler:
                               (MTLNewComputePipelineStateCompletionHandler)completionHandler
 {
-	completionHandler = [completionHandler copy];
-	RgfxRunCreation(^{
-		NSError *err = nil;
-		id<MTLComputePipelineState> state =
-		    [self newComputePipelineStateWithFunction:computeFunction error:&err];
-		if (completionHandler)
-			completionHandler(state, err);
+	RgfxCreateLater(completionHandler, ^(NSError **error) {
+		return [self newComputePipelineStateWithFunction:computeFunction error:error];
 	});
 }
 
