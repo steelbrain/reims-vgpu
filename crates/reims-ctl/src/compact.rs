@@ -583,10 +583,8 @@ fn skip(info: &Info, place: &Place, sizes: Sizes) -> Option<Skip> {
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
-    /// Once qemu-img wrote the copy.
+    /// Once qemu-img wrote the copy, which was synced.
     Converted,
-    /// Once the copy was synced.
-    Synced,
     /// Just before the rename.
     Renaming,
 }
@@ -646,13 +644,6 @@ fn copy_and_rename(
     )?;
     #[cfg(test)]
     failing(Step::Converted)?;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(copy)
-        .and_then(|f| f.sync_all())
-        .with_context(|| format!("sync {}", copy.display()))?;
-    #[cfg(test)]
-    failing(Step::Synced)?;
     std::fs::set_permissions(copy, before.permissions())
         .with_context(|| format!("set the permissions of {}", copy.display()))?;
     #[cfg(test)]

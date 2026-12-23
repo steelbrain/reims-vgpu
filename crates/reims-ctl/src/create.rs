@@ -1918,7 +1918,9 @@ fn convert_dmg(
 
 /// Runs the qemu-img at `img` with `args`, then `src` and `dst`, a `convert -p`, telling
 /// `progress` how far it is, "`doing`: N%`of`", each whole percent, at most once a second but
-/// for the first and the last. Where `cancel` is set, it stops qemu-img and fails.
+/// for the first and the last. Where `cancel` is set, it stops qemu-img and fails. qemu-img ends
+/// with its image still in the host's memory, so the image is written to its disk before this says
+/// it is there: a person can delete the original at once.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn convert_told(
     img: &Path,
@@ -2008,7 +2010,11 @@ pub(crate) fn convert_told(
     if !status.success() {
         bail!("qemu-img failed: {}", err.trim());
     }
-    Ok(())
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(dst)
+        .and_then(|f| f.sync_all())
+        .with_context(|| format!("sync {}", dst.display()))
 }
 
 /// The whole percent in a line of `qemu-img convert -p`'s progress, `    (12.50/100%)`.
@@ -2808,6 +2814,41 @@ esac
             );
             assert!(told.iter().all(|l| l.starts_with(doing)), "{told:?}");
         }
+    }
+
+    /// A converted disk is written to the host's disk before it is the VM's: where it can't be,
+    /// here as its file takes no writer, the conversion fails and leaves nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_converted_disk_is_synced_before_it_is_the_vms() {
+        let env = crate::testenv::Env::new("create-sync");
+        let q = fake_qemu_img(&env);
+        let src = env.root.join("old.vdi");
+        std::fs::write(&src, b"vdi").unwrap();
+        let script = std::fs::read_to_string(&q.img).unwrap();
+        let shut = script.replace(
+            "*) exit 1 ;;\nesac\n",
+            "*) exit 1 ;;\nesac\nchmod 0400 \"$dst\"\n",
+        );
+        assert_ne!(script, shut);
+        let f = Foreign {
+            img: q.img.clone(),
+            format: "vdi".into(),
+            virtual_size: None,
+            needed: None,
+            over: false,
+            snapshots: false,
+        };
+        let go = std::sync::atomic::AtomicBool::new(false);
+        let convert = || convert_disk(&src, &f, &env.root, "disk", &mut |_| {}, &go);
+        convert().unwrap();
+        std::fs::remove_file(env.root.join("disk.qcow2")).unwrap();
+        std::fs::remove_file(&q.img).unwrap();
+        crate::testenv::program(&q.img, &shut);
+        let e = format!("{:#}", convert().unwrap_err());
+        assert!(e.starts_with("sync "), "{e}");
+        assert!(!env.root.join("disk.qcow2").exists());
+        assert!(!env.root.join("disk.qcow2.part").exists());
     }
 
     /// A create goes on without a conversion where QEMU's probe reads the disk as qcow2 or raw,

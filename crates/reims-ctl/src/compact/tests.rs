@@ -390,7 +390,7 @@ fn a_failed_compaction_leaves_the_disk_byte_identical_and_no_copy() {
     let Some(img) = qemu_img_for(&env, "a_failed_compaction_leaves") else {
         return;
     };
-    for step in [Step::Converted, Step::Synced, Step::Renaming] {
+    for step in [Step::Converted, Step::Renaming] {
         let vm = vm_with_freed_clusters(&env, &img, "1.1", false);
         let disk = vm.disk();
         let file = std::fs::read(&disk).unwrap();
