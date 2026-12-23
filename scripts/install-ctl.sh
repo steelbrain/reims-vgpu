@@ -434,15 +434,22 @@ fi
 # ("main directory cannot contain spaces nor colons"), and sdl3-sys, which
 # builds SDL3 under cargo's target directory and then reads SDL3's pkg-config
 # file, finds no library where a space splits that file's -L path ("could not
-# find native static library SDL3"). A Windows user's folder can hold a space
-# (C:\Users\First Last): the checkout and the target directory must be outside
-# one, and QEMU builds beside the library in the target directory where the
-# cache directory is in one (QEMU_BUILDS below). Measured on Windows 11 with a
-# profile named "Test User", 2026-11-16: QEMU's configure stopped on the cache,
-# and SDL3 on a checkout in the profile.
-if [[ $WINDOWS == 1 && $SKIP_QEMU == 0 ]]; then
-  [[ $ROOT != *[[:space:]]* ]] ||
-    die "the checkout's path, $(shown "$ROOT"), has a space, which QEMU's build and SDL3's refuse: clone the repository into a folder without spaces (install.ps1 -Checkout C:\\reims-vgpu), and run it there"
+# find native static library SDL3"). A user's folder can hold a space (on
+# Windows C:\Users\First Last): the checkout and the target directory must be
+# outside one, and QEMU builds beside the library in the target directory where
+# the cache directory is in one (QEMU_BUILDS below). Measured on Windows 11 with
+# a profile named "Test User", 2026-11-16: QEMU's configure stopped on the
+# cache, and SDL3 on a checkout in the profile.
+# checkout_refused: why nothing builds in the checkout's path; none where it can.
+checkout_refused() {
+  local without="a folder without spaces or colons"
+  [[ $ROOT == *[[:space:]:]* ]] || return 0
+  [[ $WINDOWS == 0 ]] || without="a folder without spaces (install.ps1 -Checkout C:\\reims-vgpu)"
+  echo "the checkout's path, $(shown "$ROOT"), has a space or a colon, which QEMU's build and SDL3's refuse: clone the repository into $without, and run it there"
+}
+if [[ $SKIP_QEMU == 0 ]]; then
+  refused="$(checkout_refused)"
+  [[ -z $refused ]] || die "$refused"
   [[ ${CARGO_TARGET_DIR:-} != *[[:space:]]* ]] ||
     die "CARGO_TARGET_DIR, $(shown "$CARGO_TARGET_DIR"), has a space, which SDL3's build refuses: give it a folder without spaces, or unset it"
 fi
@@ -936,9 +943,9 @@ DIST="$TARGET/dist-vulkan"
 HELPER=reims-vgpu-compile
 [[ $WINDOWS == 1 ]] && HELPER+=.exe
 # Where QEMU builds and is staged: the cache directory, else, where its path
-# holds a space (a Windows user's folder: "paths" above), the target directory.
+# holds a space (a user's folder: "paths" above), the target directory.
 QEMU_BUILDS="$CACHE"
-[[ $WINDOWS == 1 && $CACHE == *[[:space:]]* ]] && QEMU_BUILDS="$TARGET"
+[[ $CACHE == *[[:space:]:]* ]] && QEMU_BUILDS="$TARGET"
 
 if [[ $SKIP_QEMU == 0 ]]; then
   say "Building the library (cargo xtask dist --platform vulkan)"

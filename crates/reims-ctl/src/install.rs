@@ -1460,6 +1460,47 @@ mod tests {
         );
     }
 
+    /// On every host the installer refuses a checkout whose path QEMU's build refuses before it
+    /// installs or builds anything.
+    #[test]
+    fn the_installer_refuses_a_checkout_in_a_folder_with_a_space_first() {
+        let dir = std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
+        let text =
+            std::fs::read_to_string(Path::new(&dir).join("../../scripts/install-ctl.sh")).unwrap();
+        let check = "if [[ $SKIP_QEMU == 0 ]]; then\n  refused=\"$(checkout_refused)\"\n";
+        assert!(text.find(check).unwrap() < text.find("--- dependencies\n").unwrap());
+        let functions = ["shown", "checkout_refused"].map(|n| script_function(&text, n));
+        let refused = |root: &str| {
+            let out = bash()
+                .arg("-c")
+                .arg(format!(
+                    "set -euo pipefail\n{}checkout_refused",
+                    functions.concat()
+                ))
+                .env("ROOT", root)
+                .env("WINDOWS", "0")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(refused("/home/u/reims-vgpu"), "");
+        for root in ["/home/u/my code/reims-vgpu", "/home/u/a:b/reims-vgpu"] {
+            let said = refused(root);
+            assert!(
+                said.starts_with(&format!(
+                    "the checkout's path, {root}, has a space or a colon"
+                )),
+                "{said}"
+            );
+            assert!(
+                said.contains("into a folder without spaces or colons"),
+                "{said}"
+            );
+        }
+    }
+
     /// A fetch of vendor/qemu stopped while git wrote its files, as by Ctrl-C, leaves some of them
     /// and no index: the installer sees that, though `configure` is there, and its next fetch
     /// writes every file, where git without --force refuses to write over the ones that are.
