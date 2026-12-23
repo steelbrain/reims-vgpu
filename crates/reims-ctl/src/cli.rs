@@ -3098,6 +3098,8 @@ fn doctor_on(
         crate::host::Os::Linux if profile.accel(host) == "kvm" && profile != Profile::Q35X86_64 => {
             let (ok, detail) = kvm_check(host, &vms);
             line(ok, "/dev/kvm", detail);
+            let (ok, detail) = udmabuf_check();
+            line(ok, "/dev/udmabuf", detail);
             let (ok, detail) = vulkan_line(&gpus(), checked(), NO_LINUX_GPU);
             line(ok, "vulkan", detail);
             let (ok, detail) = usb_check(profile);
@@ -3106,12 +3108,8 @@ fn doctor_on(
         crate::host::Os::Linux if profile == Profile::Q35X86_64 => {
             let (ok, detail) = kvm_check(host, &vms);
             line(ok, "/dev/kvm", detail);
-            let udmabuf = runtime::udmabuf_problem();
-            line(
-                udmabuf.is_none(),
-                "/dev/udmabuf",
-                udmabuf.clone().unwrap_or_else(|| "usable".into()),
-            );
+            let (udmabuf, detail) = udmabuf_check();
+            line(udmabuf, "/dev/udmabuf", detail);
             if let Some(n) = runtime::host_max_map_count() {
                 // A speed-up only, on NVIDIA where udmabuf opens (runtime::max_map_count): for
                 // the largest VM, or a new one.
@@ -3121,7 +3119,7 @@ fn doctor_on(
                     .max()
                     .unwrap_or(0)
                     .max(create::default_memory_mib());
-                let note = (udmabuf.is_none() && runtime::host_has_nvidia())
+                let note = (udmabuf && runtime::host_has_nvidia())
                     .then(|| runtime::map_count_note(n, memory_mib))
                     .flatten();
                 line(
@@ -3246,6 +3244,15 @@ fn kvm_check(host: Host, vms: &[Vm]) -> (bool, String) {
         .write(true)
         .open("/dev/kvm");
     kvm_line(host, kvm.map(drop), vms)
+}
+
+/// doctor's /dev/udmabuf line, on any Linux host: a failure where the library can't open it
+/// ([`runtime::udmabuf_problem`]), as a start warns.
+fn udmabuf_check() -> (bool, String) {
+    match runtime::udmabuf_problem() {
+        None => (true, "usable".into()),
+        Some(problem) => (false, problem),
+    }
 }
 
 /// doctor's /dev/kvm line, `opened` how its open went: a failure only where a VM this host runs
@@ -3589,6 +3596,25 @@ mod tests {
             kernel_line((7, 3)).as_deref(),
             Some("ok   kernel: Linux 7.3")
         );
+    }
+
+    /// doctor looks at /dev/udmabuf on an arm64 Linux host as on an x86-64 one: a start on either
+    /// warns where it doesn't open.
+    #[test]
+    fn doctor_looks_at_udmabuf_on_every_linux_host() {
+        let _env = Env::new("doctor-udmabuf");
+        for arch in [crate::host::Arch::Aarch64, crate::host::Arch::X86_64] {
+            let host = Host {
+                os: crate::host::Os::Linux,
+                arch,
+            };
+            let mut lines = Vec::new();
+            doctor_on(host, &|| Some((7, 3)), &Vec::new, &mut |l| lines.push(l)).unwrap();
+            let found: Vec<&String> = (lines.iter())
+                .filter(|l| l.contains(" /dev/udmabuf: "))
+                .collect();
+            assert_eq!(found.len(), 1, "{arch:?}: {lines:?}");
+        }
     }
 
     /// doctor's Vulkan line on a Mac, of a QEMU whose ../lib links to stand-ins of Homebrew's
