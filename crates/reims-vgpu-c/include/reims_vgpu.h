@@ -358,7 +358,8 @@ typedef struct {
 // session's picture landing thread, which posts a decode's completion as the decode is done
 // (`reims-vgpu.graphics-video-land`), or the platform's thread that runs a command buffer's
 // scheduled or completed handler; or the host's own, inside
-// rvg_graphics_device_mmio_write_taking or rvg_graphics_device_doorbell_write.
+// rvg_graphics_device_mmio_write_taking, rvg_graphics_device_doorbell_write,
+// rvg_graphics_device_quiesce, rvg_graphics_device_snapshot_save or rvg_graphics_device_resumed.
 // Never inside another call of the host's into the library. The library may hold locks of its
 // own around it (docs/api.md section 5 names them), but none that a function it may call waits
 // for, directly or through a thread of the library's, so it may call them at once. It may wait
