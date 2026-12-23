@@ -34,7 +34,7 @@ use reims_vgpu_graphics::wire::{
 };
 use reims_vgpu_vulkan::core::platform::host_range::HostRange;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Texture as _};
-use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlRegion, MtlSize};
+use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlRegion, MtlSize, NsRange};
 use reims_vgpu_vulkan::core::platform::values::{
     AttributeDesc, BufferLayoutDesc, DepthStencilDesc, VertexDesc,
 };
