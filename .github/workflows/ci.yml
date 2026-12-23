@@ -97,7 +97,7 @@ jobs:
           . .github/retry.sh
           retry cargo fetch
       - name: Install cbindgen
-        run: &install-cbindgen |
+        run: |
           . .github/retry.sh
           retry cargo install --locked cbindgen --version "$CBINDGEN_VERSION"
       # The lab's check: the lints, the records of the prebuilt ROM and kext sets, rustfmt, clippy
@@ -493,18 +493,17 @@ jobs:
         if: ${{ !cancelled() }}
         run: *bound
 
-  # `cargo xtask check` in two jobs, its lints and its tests (`--lints`, `--tests`): the whole
-  # check ran past an hour on the macos-26 runner.
+  # What a Mac alone can say beside the tests: clippy and rustdoc of the code built for macOS. The
+  # check's other lints read the same on Linux, where they run, clippy for Linux and Windows on
+  # those systems' own jobs. The two in one job, as rustdoc reads the metadata clippy made.
   macos-check:
-    name: macOS, cargo xtask check --lints
+    name: macOS, clippy and rustdoc
     runs-on: macos-26
     timeout-minutes: 120
+    env:
+      RUSTDOCFLAGS: -D warnings
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The image's Xcode carries its Metal toolchain, which the Vulkan crate's build compiles its
-      # metallibs with on a Mac; nothing of Apple's is fetched here.
-      - name: Xcode's Metal compiler
-        run: xcrun -sdk macosx metal --version
       - name: Install Rust
         run: *install-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -512,21 +511,24 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Fetch crates
         run: *fetch-crates
-      - name: Install cbindgen
-        run: *install-cbindgen
-      # The lab's check on a Mac but its tests: also clippy for Linux.
-      - name: cargo xtask check --lints
-        run: cargo xtask check --lints
+      - name: clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: rustdoc
+        if: ${{ !cancelled() }}
+        run: cargo doc --workspace --no-deps --all-features --document-private-items
       - name: Bound the cache
         if: ${{ !cancelled() }}
         run: *bound
 
+  # The check's tests alone: the check's lints are on Linux, and macOS' own in the job above.
   macos-test:
     name: macOS, cargo xtask check --tests
     runs-on: macos-26
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The image's Xcode carries its Metal toolchain, which compiles the Vulkan crate's metallibs
+      # where a change of their sources came without them; nothing of Apple's is fetched here.
       - name: Xcode's Metal compiler
         run: xcrun -sdk macosx metal --version
       # The threads a process and a user may have here: the tests start a few thousand at once.
@@ -578,27 +580,6 @@ jobs:
         run: *fetch-ctl-crates
       - name: make check-ctl
         run: make check-ctl
-      - name: Bound the cache
-        if: ${{ !cancelled() }}
-        run: *bound
-
-  macos-doc:
-    name: macOS, rustdoc
-    runs-on: macos-26
-    timeout-minutes: 120
-    env:
-      RUSTDOCFLAGS: -D warnings
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Rust
-        run: *install-rust
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-      - name: Fetch crates
-        run: *fetch-crates
-      - name: rustdoc
-        run: cargo doc --workspace --no-deps --all-features --document-private-items
       - name: Bound the cache
         if: ${{ !cancelled() }}
         run: *bound

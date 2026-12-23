@@ -349,9 +349,8 @@ fn link_mac_test_libs(features: &str) -> Res<bool> {
 
 /// The halves of `check` its flags ask for, (its lints, its tests): `--lints` every step but the
 /// tests, `--tests` the tests alone (the test libraries' links on a Mac among them), and neither
-/// flag both. CI runs the two halves in jobs of their own on a Mac, where the whole check outgrew
-/// an hour on GitHub's runner. The two flags together would run nothing and answer ok, so they
-/// are refused.
+/// flag both. CI's Mac runs the tests alone, as the lints read the same on its Linux. The two flags
+/// together would run nothing and answer ok, so they are refused.
 fn check_halves(args: &[String]) -> Res<(bool, bool)> {
     match (flag(args, "--lints"), flag(args, "--tests")) {
         (true, true) => Err(
