@@ -1280,6 +1280,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     Arc::new(Presented::new(Box::new(move || clock.clock().now_mono())))
                 })
                 .collect();
+            // No surface's image moves under a texture over it that a display holds
+            // (`decode::surface_cache::shapes`, "A surface the display holds").
+            let holds: Vec<Arc<HeldBlocks>> =
+                (presented.iter()).map(|p| Arc::clone(&p.holds)).collect();
+            decoder.set_surface_shown(Arc::new(move |block| {
+                holds.iter().any(|held| held.holds(block))
+            }));
             let presents = Arc::new(PresentQueue::new(presented.clone()));
             // A present that waits for its surface's fill is shown as the fill finishes.
             let waiting = Arc::downgrade(&presents);
@@ -3052,8 +3059,52 @@ impl DisplayHold {
 
     /// Whether the block it holds meets the `size` bytes at region offset `offset`.
     fn meets(&self, offset: u64, size: u64) -> bool {
-        let end = offset.saturating_add(size);
-        (self.span).is_some_and(|(at, len)| at < end && offset < at.saturating_add(len))
+        (self.span).is_some_and(|span| spans_meet(span, (offset, size)))
+    }
+}
+
+/// Whether two spans of the region, each an offset and a size, share a byte.
+fn spans_meet((a, a_size): (u64, u64), (b, b_size): (u64, u64)) -> bool {
+    a < b.saturating_add(b_size) && b < a.saturating_add(a_size)
+}
+
+/// A display's holds of region blocks made and not yet gone ([`DisplayHold`]), each with its
+/// block's span beside it, so that a look for a block takes no hold of its own: one let go of
+/// last gives the hold's answers where it is let go of.
+#[derive(Default)]
+pub(crate) struct HeldBlocks(Mutex<Vec<HeldBlock>>);
+
+/// A hold of [`HeldBlocks`], with the offset and size of the block it holds.
+struct HeldBlock {
+    span: (u64, u64),
+    hold: Weak<DisplayHold>,
+}
+
+impl HeldBlocks {
+    /// Keeps `hold`, of the block at `span`, until it goes.
+    fn keep(&self, span: (u64, u64), hold: &Arc<DisplayHold>) {
+        let mut held = self.0.lock();
+        held.retain(|h| h.hold.strong_count() > 0);
+        held.push(HeldBlock {
+            span,
+            hold: Arc::downgrade(hold),
+        });
+    }
+
+    /// The holds of blocks that meet the `size` bytes at region offset `offset`.
+    fn meeting(&self, offset: u64, size: u64) -> Vec<Arc<DisplayHold>> {
+        let held = self.0.lock();
+        (held.iter())
+            .filter(|h| spans_meet(h.span, (offset, size)))
+            .filter_map(|h| h.hold.upgrade())
+            .collect()
+    }
+
+    /// Whether a hold of the block at region offset `block` lives: a present of a surface there
+    /// waits or shows, or a draw of it has not finished on the GPU. Under a lock of its own
+    /// alone, which nothing is let go of under, so it is asked with the surface caches' held.
+    pub(crate) fn holds(&self, block: u64) -> bool {
+        (self.0.lock().iter()).any(|h| h.hold.strong_count() > 0 && spans_meet(h.span, (block, 1)))
     }
 }
 
@@ -3205,8 +3256,10 @@ pub(crate) struct Presented<P: Platform> {
     /// which waits for nothing, and the release of a texture's last hold is the platform's work,
     /// which may wait (a driver that frees an import of the guest's pages).
     retired: Mutex<Vec<RetiredTexture<P>>>,
-    /// The holds made and not yet gone, for a release to find those of its block.
-    holds: Mutex<Vec<Weak<DisplayHold>>>,
+    /// The holds made and not yet gone, for a release to find those of its block, and for the
+    /// surface caches, which move no image under one (`decode::surface_cache::shapes`, "A
+    /// surface the display holds").
+    holds: Arc<HeldBlocks>,
     /// The surface's IOSurface ID, 0 for none.
     surface_id: AtomicU32,
     /// How many times what it shows changed, the surface or the colour, which tells the host's
@@ -3250,7 +3303,7 @@ impl<P: Platform> Presented<P> {
         Presented {
             texture: Mutex::new(None),
             retired: Mutex::default(),
-            holds: Mutex::default(),
+            holds: Arc::default(),
             surface_id: AtomicU32::new(0),
             changes: AtomicU64::new(0),
             window: Mutex::new(None),
@@ -3297,10 +3350,7 @@ impl<P: Platform> Presented<P> {
             handed: AtomicBool::new(false),
         });
         if let Some((at, size)) = span {
-            let mut holds = self.holds.lock();
-            holds.retain(|h| h.strong_count() > 0);
-            holds.push(Arc::downgrade(&hold));
-            drop(holds);
+            self.holds.keep((at, size), &hold);
             trail::record(
                 trail::Kind::HoldBegun { size },
                 trail::Held::at(None, Some(at)),
@@ -3322,10 +3372,7 @@ impl<P: Platform> Presented<P> {
     fn after_shown(&self, offset: u64, size: u64, answer: DrainAnswer) -> DrainAnswer {
         // Taken out of the list first: a hold whose other holders go meanwhile gives its answers
         // where it is let go of here, with no lock held.
-        let live: Vec<Arc<DisplayHold>> =
-            self.holds.lock().iter().filter_map(Weak::upgrade).collect();
-        let held: Vec<&Arc<DisplayHold>> =
-            (live.iter()).filter(|h| h.meets(offset, size)).collect();
+        let held = self.holds.meeting(offset, size);
         if held.is_empty() {
             return answer;
         }
@@ -3337,10 +3384,10 @@ impl<P: Platform> Presented<P> {
         }
         // What the display shows, read once the waits are pushed: a present that replaces it
         // from here finds them, and hands its hold over itself ([`Self::show`]). Compared by
-        // address alone: each hold compared lives, held in `live`.
+        // address alone: each hold compared lives, held in `held`.
         let shown = (self.texture.lock().as_ref()).map(|s| Arc::as_ptr(&s.hold));
         let mut handed = false;
-        for hold in held {
+        for hold in &held {
             if shown != Some(Arc::as_ptr(hold)) {
                 hold.handed.store(true, Ordering::Release);
                 handed = true;
@@ -3352,7 +3399,7 @@ impl<P: Platform> Presented<P> {
                 window.look_now();
             }
         }
-        drop(live);
+        drop(held);
         Box::new(move || drop(join))
     }
 
@@ -6664,22 +6711,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             return;
         }
         let decoder = self.decoder();
-        // The pages as of the present's generation, where the surface has a device cache: the
-        // fill is committed here, and the present waits for it in the present queue.
-        let fill = generation.and_then(|generation| {
-            let filled =
-                entry::run(|| decoder.fill_presented(&self.device, iosurface_id, generation));
-            filled.unwrap_or_else(|raise| {
-                log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = raise;
-                    "IOSurface {iosurface_id}: the platform raised at its device cache's fill for \
-                     a present ({raise:?})"
-                );
-                None
-            })
-        });
         let found = decoder.surface_present(iosurface_id);
-        drop(decoder);
         match found {
             Some(SurfacePresent {
                 texture,
@@ -6696,8 +6728,27 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 // compositor by it.
                 reims_vgpu_vulkan::rt_platform::diag::presented(owner);
                 // Its block is held from here, before the texture's destroy and the block's
-                // release can come: the present shows it later.
+                // release can come: the present shows it later. Held before its fill looks at the
+                // surface's cache, too: from then on the cache moves no image under the texture,
+                // and the fill waits for the copy of a move made before
+                // (`decode::surface_cache::shapes`, "A surface the display holds").
                 let shown = presented.hold(texture, view, span, queued);
+                // The pages as of the present's generation, where the surface has a device cache:
+                // the fill is committed here, and the present waits for it in the present queue.
+                let fill = generation.and_then(|generation| {
+                    let filled = entry::run(|| {
+                        decoder.fill_presented(&self.device, iosurface_id, generation)
+                    });
+                    filled.unwrap_or_else(|raise| {
+                        log::warn!(
+                            target: "reims_vgpu::graphics", kind:% = raise;
+                            "IOSurface {iosurface_id}: the platform raised at its device cache's \
+                             fill for a present ({raise:?})"
+                        );
+                        None
+                    })
+                });
+                drop(decoder);
                 let color = staging.lock().take();
                 self.presents.present(
                     display,

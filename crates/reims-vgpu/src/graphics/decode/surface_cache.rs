@@ -790,6 +790,9 @@ pub(crate) struct SurfaceCache<P: Platform> {
     staged: bool,
     /// The transfer event's value at which the cache's last fill is done; 0 for none.
     filled_at: u64,
+    /// The transfer event's value at which the last copy that moved a shape to another image is
+    /// done ([`SurfaceCaches::copy_promoted`]); 0 for none.
+    moved_at: u64,
     /// How many command buffers that may write the cache were counted among its users, and
     /// wrote a shape of it their uses did not name: whether one was since a fill was made
     /// ([`LostFill::writers`]).
@@ -3882,6 +3885,9 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     /// The platform's clock, which the shapes' clock follows in the per-shape form, for the age
     /// rule ([`shapes::UNREFERENCED_FOR`]; [`Caches::set_shapes`]).
     shape_now: Option<Now>,
+    /// Whether a display holds a block ([`Caches::set_shown_over`]); `None` where no display
+    /// shows the caches' surfaces.
+    shown_over: Option<ShownOver>,
     /// The kind of memory every import of the pages for a shape in place lies in, where the
     /// platform names it before the import (`ApiPlatform::pages_memory_kind`,
     /// [`Caches::set_in_place`]): what the refusals in place are kept by.
@@ -4315,6 +4321,7 @@ impl<P: Platform> SurfaceCaches<P> {
             shaped: false,
             shape_clock: 0,
             shape_now: None,
+            shown_over: None,
             pages_memory: None,
             in_place_makes: (0, 0),
             known_refusals: VecDeque::new(),
@@ -4602,6 +4609,7 @@ impl<P: Platform> SurfaceCaches<P> {
             raw: !self.shaped || life.is_some(),
             staged: false,
             filled_at,
+            moved_at: 0,
             writers: 0,
             first_fill: None,
             owner: None,
@@ -5432,6 +5440,18 @@ impl<P: Platform> SurfaceCaches<P> {
         (cache.filled_at != 0).then(|| FillWait::At {
             fills: Arc::clone(&t.fills),
             value: cache.filled_at,
+        })
+    }
+
+    /// The wait for the copy that last moved a shape of the block at `block`'s cache to another
+    /// image, where it has not finished: until then the image lacks the shape's texels, and a
+    /// draw of the display's waits for no fill of the cache on the GPU ([`shapes`]' "A surface
+    /// the display holds").
+    fn last_move(&self, block: u64) -> Option<FillWait> {
+        let (cache, t) = (self.by_block.get(&block)?, self.transfer.as_ref()?);
+        (!t.fills.reached(cache.moved_at)).then(|| FillWait::At {
+            fills: Arc::clone(&t.fills),
+            value: cache.moved_at,
         })
     }
 
@@ -6353,17 +6373,31 @@ impl<P: Platform> SurfaceCaches<P> {
     }
 
     /// Whether the block at `block`'s cache is idle for a promotion ([`shapes`]' "Promotion"):
-    /// no command buffer begun and not finished uses it, no copy of it is deferred, and each
-    /// committed one that used it has ended on the GPU. Else what keeps it, where that is a
-    /// committed one alone: its queue's end event and the value it ends at.
+    /// no command buffer begun and not finished uses it, no copy of it is deferred, no display
+    /// holds it ([`Self::shown`]), and each committed one that used it has ended on the GPU. Else
+    /// what keeps it, where that is a committed one alone: its queue's end event and the value it
+    /// ends at.
     fn promotion_idle(&mut self, block: u64) -> Result<(), Option<(P::SharedEvent, u64)>> {
-        if self.pending(block, false) > 0 || self.deferring(block) {
+        if self.pending(block, false) > 0 || self.deferring(block) || self.shown(block) {
             return Err(None);
         }
         match self.unended(block, false, 0, u64::MAX) {
             None => Ok(()),
             Some((_, event, value, _)) => Err(Some((event, value))),
         }
+    }
+
+    /// Whether a display holds the block at `block` for a texture over its surface
+    /// ([`shapes`]' "A surface the display holds").
+    pub(crate) fn shown(&self, block: u64) -> bool {
+        (self.shown_over.as_ref()).is_some_and(|shown| shown(block))
+    }
+
+    /// Counts a begin that left the block at `block`'s cache's images where they are for a
+    /// display's hold of it ([`shapes::MOVES_SHOWN`]).
+    fn count_shown(&mut self) {
+        self.counts.shapes.moves_shown += 1;
+        reims_vgpu_vulkan::answer::count_measure(shapes::MOVES_SHOWN);
     }
 
     /// Makes the promotions the block at `block`'s cache owes where it is idle
@@ -6557,6 +6591,7 @@ impl<P: Platform> SurfaceCaches<P> {
         )?;
         self.owed_commits.push(cb);
         cache.filled_at = value;
+        cache.moved_at = value;
         cache.users.clear();
         Ok(true)
     }
@@ -6856,6 +6891,9 @@ impl<P: Platform> SurfaceCaches<P> {
             return None;
         }
         if self.promotion_idle(block).is_err() {
+            if self.shown(block) {
+                self.count_shown();
+            }
             return None;
         }
         let dirty_since = !self.dirty_since(block).is_empty();
@@ -9936,6 +9974,10 @@ fn promote_at_begin<P: Platform>(
     if !state.promotion_owed(block) {
         return gone;
     }
+    if state.shown(block) {
+        state.count_shown();
+        return gone;
+    }
     // A plane's promotion is waited for once in the cache's life: a begin past that wait makes
     // it only where it finds the cache idle.
     let unwaited: Vec<ShapeKey> = match state.by_block.get(&block) {
@@ -10026,6 +10068,11 @@ pub(crate) type HoldWake = Arc<dyn Fn(u64) + Send + Sync>;
 /// them that is not the surface's: a process's no-copy buffer over a surface's memory
 /// ([`shapes`]' "The hold").
 pub(crate) type WrittenOver = Arc<dyn Fn(&[(u64, u64)]) -> bool + Send + Sync>;
+
+/// Whether a display holds the block at the region offset given for a texture over its surface
+/// ([`shapes`]' "A surface the display holds"; `graphics::HeldBlocks`), asked under the caches'
+/// lock.
+pub(crate) type ShownOver = Arc<dyn Fn(u64) -> bool + Send + Sync>;
 
 /// What a texture that makes a new shape tells the shape's make in place over the pages
 /// ([`shapes`]' "In place"): the usage it declares, which the image takes, and its surface's CPU
@@ -11012,6 +11059,12 @@ impl<P: Platform> Caches<P> {
     /// writing its pages through another import ([`HoldFence`]'s `before`); a second is ignored.
     pub(crate) fn set_written_over(&self, written: WrittenOver) {
         let _ = self.written_over.set(written);
+    }
+
+    /// Moves no image of a block a display holds from now on, as `shown` tells
+    /// ([`shapes`]' "A surface the display holds").
+    pub(crate) fn set_shown_over(&self, shown: ShownOver) {
+        self.lock().shown_over = Some(shown);
     }
 
     /// Wakes the guest's locks waiting on a hold word through `wake` from now on, once a make
@@ -12841,8 +12894,9 @@ impl<P: Platform> Caches<P> {
 
     /// Fills the cache of the block at `block` where a present of it at `generation` needs it
     /// ([`SurfaceCaches::fill_now`]), after every command buffer begun and not finished that uses
-    /// it, waiting for none: the wait for the fill, which the caller hands to the present, waiting
-    /// for nothing on the GPU; `None` where the present waits for no fill.
+    /// it, waiting for none: the wait for the fill, or where none is needed for the copy of a move
+    /// under way ([`SurfaceCaches::last_move`]), which the caller hands to the present, waiting
+    /// for nothing on the GPU; `None` where the present waits for neither.
     pub(crate) fn fill_now(
         &self,
         device: &P::Device,
@@ -12853,7 +12907,7 @@ impl<P: Platform> Caches<P> {
         recover(&mut state, device);
         state.touch_shapes(block);
         if !state.needs_fill_at(block, generation) {
-            return Ok(None);
+            return Ok(state.last_move(block));
         }
         // The pieces its staged fill would make for want of a spare are made with the lock let
         // go of, and reserved for the block (the module doc, "Staged copies").
@@ -12868,7 +12922,7 @@ impl<P: Platform> Caches<P> {
             self.reserve_shape_fill(&mut state, device, block);
         }
         if !state.needs_fill_at(block, generation) {
-            return Ok(None);
+            return Ok(state.last_move(block));
         }
         state.fill_now(device, block, generation)
     }

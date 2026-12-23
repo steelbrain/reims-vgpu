@@ -2302,6 +2302,36 @@ mod tests {
         }
     }
 
+    /// The display holds a surface's block, for the caches that would move its image, while a
+    /// draw of it runs, though the display shows something else by then: until the draw has
+    /// finished on the GPU, past its scheduling (`HeldBlocks::holds`)
+    #[test]
+    fn a_draw_still_running_holds_its_surface_s_block_past_the_next_present() {
+        let (platform, draw, presented, drawable) = rig();
+        let surface = presented.hold(
+            texture(&draw, 80),
+            Arc::default(),
+            Some((0x4000, 0x2000)),
+            true,
+        );
+        *presented.texture.lock() = Some(surface);
+        let (command_buffer, presents) = draw.encode(&drawable, WHOLE, None, None).unwrap();
+        presents.after(&command_buffer);
+        no_catch(command_buffer.commit(OnFault::Die));
+        assert_eq!(committed(&platform, 1), [command_buffer.id()]);
+        drop(presented.swap(0, None));
+        assert!(presented.holds.holds(0x4000), "the draw still runs");
+        assert!(!presented.holds.holds(0x2000), "the block before it");
+        assert!(!presented.holds.holds(0x6000), "the block after it");
+        assert!(platform.world().complete(
+            command_buffer.id(),
+            CommandBufferStatus::COMPLETED,
+            None,
+            CompleteOn::Thread
+        ));
+        assert!(!presented.holds.holds(0x4000), "the draw has finished");
+    }
+
     /// With no scanout and no presented surface, display 0's window draws nothing, and the window
     /// of a display after it clears its drawable to black: one render pass, which copies and
     /// draws nothing of the guest's; once the guest sets a scanout there, a pass draws the

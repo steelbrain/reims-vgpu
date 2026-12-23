@@ -11482,11 +11482,15 @@ fn a_waiting_present_holds_its_surface_s_block() {
     let raised = Arc::new(AtomicU32::new(0));
     let (device, platform) = headless_on(&raised);
     let (mut guest, mut ring) = surface_and_queue(&device);
+    // What the surface caches ask before they move an image under a texture over the block.
+    let held = |device: &GraphicsDevice<_>| device.control.decoder().caches().shown(BLOCK);
+    assert!(!held(&device), "nothing presented yet");
     ring.publish(command_buffer_at(obj(1, 1), 100, 4));
     write_writers(&device, BLOCK + WRITERS, &[(obj(1, 1), 4)]);
     guest.send(&device, present_surface(0x77));
     let present = guest.seqno;
     presents_waiting(&device, 1);
+    assert!(held(&device), "held from the present's take");
 
     guest.send(&device, object_destroy(obj(1, 3)));
     guest.send(&device, object_destroy(obj(1, 2)));
@@ -11510,6 +11514,7 @@ fn a_waiting_present_holds_its_surface_s_block() {
     ring.event().expect("the writer's CB_COMPLETE");
     assert_eq!(answer_of(&mut guest, present), RGFX_STATUS_OK);
     assert_eq!(shown_width(&device), Some(64));
+    assert!(held(&device), "held while the display shows it");
     assert!(
         quiet(&guest),
         "the release was answered while the display shows the surface"
@@ -11519,6 +11524,7 @@ fn a_waiting_present_holds_its_surface_s_block() {
     let scanout = guest.seqno;
     assert_eq!(answer_of(&mut guest, scanout), RGFX_STATUS_OK);
     assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
+    assert!(!held(&device), "let go of with the display's hold");
 }
 
 /// Presents are shown in the order made: one with nothing to wait for, made after one that waits,

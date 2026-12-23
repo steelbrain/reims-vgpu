@@ -51,7 +51,8 @@
 //! no wait ([`PROMOTION_OWED_NS`], how long it was owed). The wait is for rt's rule: the retarget
 //! places a view at an index another holds, which no work in flight may read then
 //! (`reims_vgpu_vulkan::rt_platform::texture`'s "Retargets"), and a committed user reads the
-//! texture through its index as it runs.
+//! texture through its index as it runs. A block a display holds is not idle either ("A surface
+//! the display holds").
 //! The promotion copies the plain image into the storage image where the storage shape owes its
 //! fill and the plain one does not, on the transfer queue as a fill is, which every later use
 //! waits for on the GPU ([`PROMOTION_BYTES`]): a copy between textures of one pixel format, into
@@ -82,6 +83,23 @@
 //! [`PROMOTED_KEPT`] promotions, and a plain texture of one of them made later takes the storage
 //! shape of its extent at once ([`PROMOTED_AT_MAKE`]): the plane takes no plain image again while
 //! the cache keeps the mark, nor a promotion.
+//!
+//! **A surface the display holds.** The display reads a presented surface through a view of its
+//! own of the guest's texture (`crate::graphics::ShownView`), which a retarget moves with the
+//! texture's, and its draws are no users of the cache: the window's and the host's reads'. The
+//! guest writes the surface again once a draw of it is scheduled, so a begin that uses the cache
+//! may find it otherwise idle with such a draw still running, which reads the view through the
+//! index the retarget would place it at; and a draw waits for no copy on the GPU, so one of a
+//! surface moved while it shows could come before the copy into its new image, whose commit
+//! waits until the caches' lock is let go of. So no image of a block a display holds is moved, by
+//! a promotion, a move in place or one to an image of more usage: from a present's take until the
+//! display shows another and each draw of it has finished (`crate::graphics::DisplayHold`). A
+//! promotion stays owed and a move in place is looked at again, each at the next begin
+//! that uses the cache, counted a begin ([`MOVES_SHOWN`]); a texture an in-place image does not
+//! take lies over the buffer, counted ([`WIDENED_UNSHAPED`]). A compositor that draws into a few
+//! surfaces in turn begins one the display has let go of, so it is made within a few of its
+//! frames. A present holds its block before it looks at the cache for its fill, and waits there
+//! for the copy of a move made before (`SurfaceCaches::last_move`).
 //!
 //! **Every image an entry holds is current over its whole extent.** Three rules keep it so:
 //! - a new shape takes the buffer's bytes before anything reads it, once the dirty shapes are
@@ -556,6 +574,11 @@ pub(crate) const PROMOTION_OWED_NS_MOST: &str = "rt-shape-promotion-owed-ns-most
 pub(crate) const PROMOTIONS_REFUSED: &str = "rt-shape-promotions-refused";
 pub(crate) const PROMOTIONS_UNRECORDED: &str = "rt-shape-promotions-unrecorded";
 pub(crate) const PROMOTED_AT_MAKE: &str = "rt-shape-promoted-at-make";
+
+/// The counts' code of the begins that left an owed promotion, or a move in place that was due,
+/// for a later begin, as a display held the surface (the module doc, "A surface the display
+/// holds").
+pub(crate) const MOVES_SHOWN: &str = "rt-shape-moves-shown";
 
 /// The counts' code of the textures made over a storage shape a plain shape was promoted into
 /// (the module doc, "Promotion"): whether a guest holds its textures over a promoted plane, or
@@ -1070,6 +1093,8 @@ pub(crate) struct ShapeCounts {
     pub(crate) promotions_refused: u64,
     pub(crate) promotions_unrecorded: u64,
     pub(crate) promoted_at_make: u64,
+    /// The begins that moved no image as a display held the surface ([`MOVES_SHOWN`]).
+    pub(crate) moves_shown: u64,
     /// The plain images promoted that went once no texture made over them before their
     /// promotion lived, and their bytes (the module doc, "Promotion").
     pub(crate) promoted_let_go: u64,

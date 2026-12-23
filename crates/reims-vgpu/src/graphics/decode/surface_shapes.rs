@@ -188,6 +188,13 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.surface_caches.hold_taken()
     }
 
+    /// Moves no image of a surface whose block `shown` names, by its region offset, as one a
+    /// display holds (`surface_cache::shapes`, "A surface the display holds"): set once, as the
+    /// device is made.
+    pub(crate) fn set_surface_shown(&self, shown: super::surface_cache::ShownOver) {
+        self.surface_caches.set_shown_over(shown);
+    }
+
     /// Wakes the guest's CPU locks waiting on a cached surface's hold word through `wake`, given
     /// the block's region offset, once a make lowers it (`surface_cache::shapes`, "The hold"):
     /// set once, as the device is made.
@@ -1788,6 +1795,79 @@ mod tests {
         assert_eq!((counts.promotions, counts.promotion_waits), (1, 1));
         assert_eq!(counts.promotion_owed_ns, 2 * bound_ns, "owed from its ask");
         assert_eq!(counts.order_copies, 4, "none past the promotion");
+    }
+
+    /// The rig's block held by a display while the flag is set, as `HeldBlocks` tells.
+    fn shown_while_set(r: &Rig) -> Arc<AtomicBool> {
+        let shown = Arc::new(AtomicBool::new(true));
+        let asked = Arc::clone(&shown);
+        (r.dec).set_surface_shown(Arc::new(move |block| {
+            block == BLOCK && asked.load(Ordering::SeqCst)
+        }));
+        shown
+    }
+
+    /// A promotion of a surface a display holds stays owed, the cache otherwise idle, so no view
+    /// is retargeted under a draw of the display's: not at its ask, nor at a begin, which waits
+    /// for nothing on the CPU, is counted, and keeps both shapes current by rule 1. The first
+    /// begin once the display let go of it makes it (`shapes`, "A surface the display holds")
+    #[test]
+    fn a_promotion_of_a_surface_the_display_holds_waits_for_a_begin_past_the_hold() {
+        let (mut r, _) = shaped_made();
+        let plain = texture_as_image(&mut r, 21, 80, (32, 8), 0x5);
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        write(&mut r, 0x101, 21, (32, 8));
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        let shown = shown_while_set(&r);
+        let mark = r.p.call_log().mark();
+        let storage = texture_as_image(&mut r, 25, 80, (32, 8), 0x2);
+        assert_ne!(storage, plain);
+        for (n, cb) in (0x102..0x105).enumerate() {
+            let waited = while_waiting(&mut r, |_| {}, |r| write(r, cb, 21, (32, 8)));
+            assert!(!waited, "no CPU wait for a draw");
+            r.p.world().complete_all(CompleteOn::Caller);
+            let counts = r.dec.caches().counts().shapes;
+            let begins = u64::try_from(n).unwrap() + 1;
+            assert_eq!((counts.promotions, counts.moves_shown), (0, begins));
+        }
+        let calls = r.p.call_log().since(mark);
+        assert!(retargets(&calls).is_empty(), "no view moved under the hold");
+        let (_, into) = overlaps(&calls, &[plain, storage]);
+        assert_eq!(into.last(), Some(&(storage, texels(32, 8))), "rule 1's");
+
+        shown.store(false, Ordering::SeqCst);
+        let mark = r.p.call_log().mark();
+        write(&mut r, 0x105, 21, (32, 8));
+        assert_eq!(retargets(&r.p.call_log().since(mark)).len(), 1);
+        let counts = r.dec.caches().counts().shapes;
+        assert_eq!((counts.promotions, counts.moves_shown), (1, 3));
+    }
+
+    /// A present of a surface promoted with a copy still under way waits for the copy, which its
+    /// draw would not, and for nothing once it has finished (`shapes`, "A surface the display
+    /// holds")
+    #[test]
+    fn a_present_waits_for_the_copy_of_a_promotion_under_way() {
+        let (mut r, _) = shaped_made();
+        let plain = texture_as_image(&mut r, 21, 80, (32, 8), 0x5);
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        write(&mut r, 0x101, 21, (32, 8));
+        r.p.world().complete_all(CompleteOn::Caller);
+        let fill = |r: &Rig| {
+            (r.dec.surface_caches.fill_now(&r.device, BLOCK, 0)).expect("no raise of the platform")
+        };
+        assert!(fill(&r).is_none(), "nothing under way");
+
+        let mark = r.p.call_log().mark();
+        let storage = texture_as_image(&mut r, 25, 80, (32, 8), 0x2);
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(texture_copies(&calls), [(plain, storage)]);
+        let wait = fill(&r).expect("the copy's wait");
+        assert!(!wait.done());
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert!(wait.done());
+        assert!(fill(&r).is_none(), "the copy has finished");
     }
 
     /// A copy between two textures: `newTextureViewWithPixelFormat:` of an image, the view a
@@ -8543,6 +8623,25 @@ mod tests {
         assert_eq!(made.lock().len(), 1, "no second make in place");
     }
 
+    /// A shape in place of a surface a display holds is not moved for a texture its image does
+    /// not take, which lies over the buffer instead, counted (`shapes`, "A surface the display
+    /// holds")
+    #[test]
+    fn a_shown_surface_s_in_place_image_is_not_moved_for_a_texture_it_does_not_take() {
+        let mut r = shaped_staged();
+        let made = in_place(&r, |_| None);
+        texture_as_image(&mut r, 25, 80, (32, 8), 0x1);
+        assert_eq!(made.lock().len(), 1);
+        shown_while_set(&r);
+        let mark = r.p.call_log().mark();
+        let over = surface_texture_as(26, 10, 80, (32, 8), (0x5, 0));
+        assert_eq!(r.dec.decode(&r.device, &over).unwrap(), Ok(()));
+        let calls = r.p.call_log().since(mark);
+        assert!(retargets(&calls).is_empty() && texture_copies(&calls).is_empty());
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.moved_widened, shapes.widened_unshaped), (0, 1));
+    }
+
     /// A shape in place that owes a fill from the buffer, a write the buffer takes that its
     /// in-place image lacks (here an unseen write through the block's one storage shape, of
     /// another extent of the plane), moved to an image of its kind's usage by a texture its
@@ -8986,6 +9085,38 @@ mod tests {
         assert!(texture_copies(&calls).is_empty(), "no copy");
         assert!(fills(&calls).is_empty(), "no fill");
         assert_eq!(r.dec.caches().counts().shapes.moved_in_place, 1);
+    }
+
+    /// A begin moves no shape of a surface a display holds in place, counted, and asks the
+    /// platform for no image; the first past the hold does (`shapes`, "A surface the display
+    /// holds")
+    #[test]
+    fn a_move_in_place_of_a_surface_the_display_holds_waits_for_a_begin_past_the_hold() {
+        use reims_vgpu_graphics::ops::RGFX_SURFACE_USE_REFILL;
+        let mut r = shaped_staged_deferred();
+        let made = in_place(&r, |_| None);
+        let page = r.page;
+        written_before_its_pages(&mut r);
+        lock_at(&r, 1);
+        ram_bytes(&r, 1, 2 * page, Some(0x22));
+
+        let shown = shown_while_set(&r);
+        let mark = r.p.call_log().mark();
+        use_flagged(&mut r, 1, 0x101, &[(BLOCK, 1, RGFX_SURFACE_USE_REFILL)]);
+        complete_staged(&r);
+        assert!(made.lock().is_empty(), "no image asked for");
+        assert!(retargets(&r.p.call_log().since(mark)).is_empty());
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.moved_in_place, shapes.moves_shown), (0, 1));
+
+        shown.store(false, Ordering::SeqCst);
+        let mark = r.p.call_log().mark();
+        use_flagged(&mut r, 1, 0x102, &[(BLOCK, 1, RGFX_SURFACE_USE_REFILL)]);
+        complete_staged(&r);
+        assert_eq!(*made.lock(), [(0x2, 0, 128)]);
+        assert_eq!(retargets(&r.p.call_log().since(mark)).len(), 1);
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.moved_in_place, shapes.moves_shown), (1, 1));
     }
 
     /// A begin moves nothing of a block whose header holds a CPU generation other than its use's,
