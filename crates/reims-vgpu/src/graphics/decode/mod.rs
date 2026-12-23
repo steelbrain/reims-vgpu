@@ -174,7 +174,7 @@ use reims_vgpu_vulkan::core::platform::resource::{
     Buffer, ComputePipeline, ConstantLane, FunctionConstant, Heap, Library, RenderFunction,
     RenderPipeline, SamplerState, Texture as _,
 };
-use reims_vgpu_vulkan::core::platform::types::MtlSize;
+use reims_vgpu_vulkan::core::platform::types::{MtlSize, NsErrorText};
 use reims_vgpu_vulkan::core::platform::values::{
     AttributeDesc, BufferDesc, BufferLayoutDesc, ColorAttachmentDesc, DepthStencilDesc,
     DynamicLibrariesDesc, FullComputePipelineDesc, FullMeshRenderPipelineDesc,
@@ -754,24 +754,39 @@ pub enum DecodeError {
     ContextClosed,
 }
 
-/// Why a message's handler stopped before its end.
+/// Why a message's work stopped before its end.
 #[derive(Debug)]
-pub(crate) enum Stop {
+pub(crate) enum Stop<E = DecodeError> {
     /// The platform raised.
     Raise(Raise),
-    /// The message is not carried out.
-    Decode(DecodeError),
+    /// The message is not carried out, for this.
+    Refused(E),
 }
 
-impl From<Raise> for Stop {
-    fn from(raise: Raise) -> Stop {
+impl<E> From<Raise> for Stop<E> {
+    fn from(raise: Raise) -> Self {
         Stop::Raise(raise)
     }
 }
 
 impl From<DecodeError> for Stop {
     fn from(error: DecodeError) -> Stop {
-        Stop::Decode(error)
+        Stop::Refused(error)
+    }
+}
+
+impl From<String> for Stop<String> {
+    fn from(reason: String) -> Self {
+        Stop::Refused(reason)
+    }
+}
+
+/// `done`, its raise and its refusal told apart.
+fn split<T, E>(done: Result<T, Stop<E>>) -> RaiseResult<Result<T, E>> {
+    match done {
+        Ok(done) => Ok(Ok(done)),
+        Err(Stop::Refused(why)) => Ok(Err(why)),
+        Err(Stop::Raise(raise)) => Err(raise),
     }
 }
 
@@ -5424,11 +5439,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         device: &P::Device,
         message: &[u8],
     ) -> RaiseResult<Result<(), DecodeError>> {
-        match self.handle(device, message) {
-            Ok(()) => Ok(Ok(())),
-            Err(Stop::Decode(error)) => Ok(Err(error)),
-            Err(Stop::Raise(raise)) => Err(raise),
-        }
+        split(self.handle(device, message))
     }
 
     /// [`Self::decode`]'s work, by the message's type.
@@ -7940,13 +7951,29 @@ pub(crate) fn compile_pipeline<P: Platform>(
     device: &P::Device,
     job: PipelineJob<P>,
 ) -> RaiseResult<CompiledPipeline<P>> {
-    let kind = job.kind();
-    let (obj_id, seqno) = (job.obj_id, job.seqno);
-    let refused = |reason: String| CompiledPipeline::refused(obj_id, seqno, kind, reason);
-    let no_library = |stage: &str| format!("its {stage} function's library was refused");
-    let no_function =
-        |stage: &str| format!("the library made no {stage} function of its constants");
-    match job.shape {
+    let (obj_id, seqno, kind) = (job.obj_id, job.seqno, job.kind());
+    let made = split(pipeline_made(device, (obj_id, seqno), job.shape))?;
+    Ok(made.unwrap_or_else(|reason| CompiledPipeline::refused(obj_id, seqno, kind, reason)))
+}
+
+/// [`compile_pipeline`]'s pipeline of `shape`, for the create of `obj_id` and `seqno`, or why it is
+/// refused.
+fn pipeline_made<P: Platform>(
+    device: &P::Device,
+    (obj_id, seqno): (u64, u64),
+    shape: PipelineShape<P>,
+) -> Result<CompiledPipeline<P>, Stop<String>> {
+    // A stage's function: a library being made is waited for here, and one the platform refused,
+    // or an entry point it makes no function of, refuses the pipeline.
+    let function = |stage: &str,
+                    (library, name, constants): StageRef<P>|
+     -> Result<P::Function, Stop<String>> {
+        let library = (library.resolve())
+            .ok_or_else(|| format!("its {stage} function's library was refused"))?;
+        let made = stage_function::<P>(&library, &name, &constants)?;
+        Ok(made.ok_or_else(|| format!("the library made no {stage} function of its constants"))?)
+    };
+    match shape {
         PipelineShape::Render {
             vertex_library,
             vertex_name,
@@ -7964,38 +7991,12 @@ pub(crate) fn compile_pipeline<P: Platform>(
                 fields.depth_pixel_format,
                 fields.stencil_pixel_format,
             ) {
-                return Ok(refused(reason));
+                return Err(reason.into());
             }
-            // A library being made is waited for here; one the platform refused refuses the
-            // pipeline.
-            let Some(vertex_library) = vertex_library.resolve() else {
-                return Ok(refused(no_library("vertex")));
-            };
-            let Some(vertex) =
-                stage_function::<P>(&vertex_library, &vertex_name, &vertex_constants)?
-            else {
-                return Ok(refused(no_function("vertex")));
-            };
-            let fragment = match fragment {
-                None => None,
-                Some((library, name, constants)) => {
-                    let Some(library) = library.resolve() else {
-                        return Ok(refused(no_library("fragment")));
-                    };
-                    let Some(function) = stage_function::<P>(&library, &name, &constants)? else {
-                        return Ok(refused(no_function("fragment")));
-                    };
-                    Some(function)
-                }
-            };
-            let vertex_linked = match linked_functions::<P>(vertex_linked)? {
-                Ok(linked) => linked,
-                Err(reason) => return Ok(refused(reason)),
-            };
-            let fragment_linked = match linked_functions::<P>(fragment_linked)? {
-                Ok(linked) => linked,
-                Err(reason) => return Ok(refused(reason)),
-            };
+            let vertex = function("vertex", (vertex_library, vertex_name, vertex_constants))?;
+            let fragment = fragment.map(|f| function("fragment", f)).transpose()?;
+            let vertex_linked = linked_functions::<P>(vertex_linked)??;
+            let fragment_linked = linked_functions::<P>(fragment_linked)??;
             let desc = FullRenderPipelineDesc::<P> {
                 label: label.as_deref(),
                 vertex: &vertex,
@@ -8018,16 +8019,10 @@ pub(crate) fn compile_pipeline<P: Platform>(
                 max_vertex_call_stack_depth: fields.max_vertex_call_stack_depth,
                 max_fragment_call_stack_depth: fields.max_fragment_call_stack_depth,
             };
-            // A nil state or an `NSError` refuses; a refusal Metal answers with none dies at the
-            // send, inside the caller's refusal scope.
-            Ok(match device.new_render_pipeline_state_full(&desc) {
-                Ok(Some(pipeline)) => {
-                    let reflection = render_reflection::<P>(&pipeline, seqno, obj_id);
-                    CompiledPipeline::made(obj_id, ObjHandle::RenderPipeline(pipeline), reflection)
-                }
-                Ok(None) => refused("the platform answered nil".to_owned()),
-                Err(e) => refused(format!("the platform answered an error: {}", e.description)),
-            })
+            let pipeline = state_made(device.new_render_pipeline_state_full(&desc))?;
+            let reflection = render_reflection::<P>(&pipeline, seqno, obj_id);
+            let handle = ObjHandle::RenderPipeline(pipeline);
+            Ok(CompiledPipeline::made(obj_id, handle, reflection))
         }
         PipelineShape::Mesh(shape) => {
             let MeshShape {
@@ -8048,45 +8043,14 @@ pub(crate) fn compile_pipeline<P: Platform>(
                 fields.depth_pixel_format,
                 fields.stencil_pixel_format,
             ) {
-                return Ok(refused(reason));
+                return Err(reason.into());
             }
-            // Each stage's function: a library being made is waited for here, and one the
-            // platform refused, or an entry point it makes no function of, refuses the pipeline.
-            let function = |stage: &str,
-                            (library, name, constants): StageRef<P>|
-             -> RaiseResult<Result<P::Function, String>> {
-                let Some(library) = library.resolve() else {
-                    return Ok(Err(no_library(stage)));
-                };
-                Ok(stage_function::<P>(&library, &name, &constants)?
-                    .ok_or_else(|| no_function(stage)))
-            };
-            let object = match object.map(|f| function("object", f)).transpose()? {
-                None => None,
-                Some(Ok(made)) => Some(made),
-                Some(Err(reason)) => return Ok(refused(reason)),
-            };
-            let mesh = match function("mesh", mesh)? {
-                Ok(made) => made,
-                Err(reason) => return Ok(refused(reason)),
-            };
-            let fragment = match fragment.map(|f| function("fragment", f)).transpose()? {
-                None => None,
-                Some(Ok(made)) => Some(made),
-                Some(Err(reason)) => return Ok(refused(reason)),
-            };
-            let object_linked = match linked_functions::<P>(object_linked)? {
-                Ok(linked) => linked,
-                Err(reason) => return Ok(refused(reason)),
-            };
-            let mesh_linked = match linked_functions::<P>(mesh_linked)? {
-                Ok(linked) => linked,
-                Err(reason) => return Ok(refused(reason)),
-            };
-            let fragment_linked = match linked_functions::<P>(fragment_linked)? {
-                Ok(linked) => linked,
-                Err(reason) => return Ok(refused(reason)),
-            };
+            let object = object.map(|f| function("object", f)).transpose()?;
+            let mesh = function("mesh", mesh)?;
+            let fragment = fragment.map(|f| function("fragment", f)).transpose()?;
+            let object_linked = linked_functions::<P>(object_linked)??;
+            let mesh_linked = linked_functions::<P>(mesh_linked)??;
+            let fragment_linked = linked_functions::<P>(fragment_linked)??;
             let desc = FullMeshRenderPipelineDesc::<P> {
                 label: label.as_deref(),
                 object: object.as_ref(),
@@ -8118,24 +8082,14 @@ pub(crate) fn compile_pipeline<P: Platform>(
                 mesh_linked,
                 fragment_linked,
             };
-            // A nil state or an `NSError` refuses; a refusal Metal answers with none dies at the
-            // send, inside the caller's refusal scope.
-            Ok(match device.new_mesh_render_pipeline_state_full(&desc) {
-                Ok(Some(pipeline)) => {
-                    let mut reflection = render_reflection::<P>(&pipeline, seqno, obj_id);
-                    reflection.kind = RGFX_PIPELINE_KIND_MESH;
-                    let mesh = mesh_reflection::<P>(&pipeline);
-                    let mut made = CompiledPipeline::made(
-                        obj_id,
-                        ObjHandle::RenderPipeline(pipeline),
-                        reflection,
-                    );
-                    made.mesh = Some(mesh);
-                    made
-                }
-                Ok(None) => refused("the platform answered nil".to_owned()),
-                Err(e) => refused(format!("the platform answered an error: {}", e.description)),
-            })
+            let pipeline = state_made(device.new_mesh_render_pipeline_state_full(&desc))?;
+            let mut reflection = render_reflection::<P>(&pipeline, seqno, obj_id);
+            reflection.kind = RGFX_PIPELINE_KIND_MESH;
+            let mesh = mesh_reflection::<P>(&pipeline);
+            let handle = ObjHandle::RenderPipeline(pipeline);
+            let mut made = CompiledPipeline::made(obj_id, handle, reflection);
+            made.mesh = Some(mesh);
+            Ok(made)
         }
         PipelineShape::Compute {
             library,
@@ -8145,16 +8099,8 @@ pub(crate) fn compile_pipeline<P: Platform>(
             libraries,
             fields,
         } => {
-            let Some(library) = library.resolve() else {
-                return Ok(refused(no_library("kernel")));
-            };
-            let Some(function) = stage_function::<P>(&library, &name, &constants)? else {
-                return Ok(refused(no_function("kernel")));
-            };
-            let linked = match linked_functions::<P>(linked)? {
-                Ok(linked) => linked,
-                Err(reason) => return Ok(refused(reason)),
-            };
+            let function = function("kernel", (library, name, constants))?;
+            let linked = linked_functions::<P>(linked)??;
             let desc = FullComputePipelineDesc::<P> {
                 label: None,
                 function: &function,
@@ -8168,15 +8114,21 @@ pub(crate) fn compile_pipeline<P: Platform>(
                 libraries,
                 open_cl_mode: fields.open_cl_mode,
             };
-            Ok(match device.new_compute_pipeline_state_full(&desc) {
-                Ok(Some(pipeline)) => {
-                    let reflection = compute_reflection::<P>(&pipeline, seqno, obj_id);
-                    CompiledPipeline::made(obj_id, ObjHandle::ComputePipeline(pipeline), reflection)
-                }
-                Ok(None) => refused("the platform answered nil".to_owned()),
-                Err(e) => refused(format!("the platform answered an error: {}", e.description)),
-            })
+            let pipeline = state_made(device.new_compute_pipeline_state_full(&desc))?;
+            let reflection = compute_reflection::<P>(&pipeline, seqno, obj_id);
+            let handle = ObjHandle::ComputePipeline(pipeline);
+            Ok(CompiledPipeline::made(obj_id, handle, reflection))
         }
+    }
+}
+
+/// The state a creator made, or why it made none: nil, or its `NSError`. A refusal Metal answers
+/// with neither dies at the send, inside the refusal scope of [`compile_pipeline`]'s caller.
+fn state_made<T>(made: Result<Option<T>, NsErrorText>) -> Result<T, String> {
+    match made {
+        Ok(Some(state)) => Ok(state),
+        Ok(None) => Err("the platform answered nil".to_owned()),
+        Err(e) => Err(format!("the platform answered an error: {}", e.description)),
     }
 }
 
