@@ -776,7 +776,7 @@ fn format_code(raw: u32) -> &'static str {
     let made = || -> &'static str {
         Box::leak(format!("rt-refused-texture-format-{raw}").into_boxed_str())
     };
-    *CODES.lock().entry(raw).or_insert_with(made)
+    CODES.lock().entry(raw).or_insert_with(made)
 }
 
 /// Writes `line` on stderr after its time, in one write, so it never interleaves with another
