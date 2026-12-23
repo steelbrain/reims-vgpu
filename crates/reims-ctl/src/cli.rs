@@ -1145,12 +1145,14 @@ pub fn main(cli: Cli) -> Result<i32> {
         crate::os::remove_set_aside_programs();
     }
     // On Linux, the markers that keep the host's usbmuxd off the iOS devices of VMs that no
-    // longer run go, as when a guest shut down: reims-ctl's own commands leave them to the user's.
+    // longer run go, as when a guest shut down, and the host's drivers take the USB devices a
+    // QEMU that died left without one: reims-ctl's own commands leave both to the user's.
     if !matches!(
         cli.command,
         Some(Cmd::VulkanProbe | Cmd::RecordInstall { .. })
     ) {
         crate::usb::hold_ios(None, &[]);
+        crate::usb::give_back();
     }
     let cmd = match cli.command {
         None | Some(Cmd::Tui) => return crate::tui::run().map(|_| 0),

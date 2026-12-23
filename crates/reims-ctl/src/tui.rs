@@ -600,6 +600,7 @@ impl App {
     fn reload(&mut self) -> Result<()> {
         let reg = Registry::load()?;
         let selected = self.selected_name();
+        let mut ended = false;
         let rows = reg
             .vms
             .iter()
@@ -607,6 +608,7 @@ impl App {
                 let vm = Vm::load(&e.dir).map_err(|err| format!("{err:#}"));
                 let pid = vm.as_ref().ok().and_then(runtime::pid);
                 let before = self.rows.iter().find(|r| r.name == e.name);
+                ended |= before.is_some_and(|r| r.pid.is_some()) && pid.is_none();
                 // As the last answer had it, while the same QEMU runs.
                 let paused = before
                     .filter(|r| pid.is_some() && r.pid == pid)
@@ -627,6 +629,9 @@ impl App {
             })
             .collect();
         self.rows = rows;
+        if ended {
+            give_back_usb();
+        }
         self.probe_paused();
         let idx = selected.and_then(|n| self.rows.iter().position(|r| r.name == n));
         self.table.select(match (idx, self.rows.is_empty()) {
@@ -642,8 +647,10 @@ impl App {
     }
 
     fn refresh_state(&mut self) {
+        let mut ended = false;
         for r in &mut self.rows {
             let pid = r.vm.as_ref().ok().and_then(runtime::pid);
+            ended |= r.pid.is_some() && pid.is_none();
             if pid != r.pid {
                 r.paused = None;
             }
@@ -651,6 +658,9 @@ impl App {
             r.reset = (r.vm.as_ref().ok())
                 .filter(|_| pid.is_some())
                 .and_then(|vm| reset_waiting(&vm.qemu_log()));
+        }
+        if ended {
+            give_back_usb();
         }
         self.probe_paused();
         self.read_problems();
@@ -3463,6 +3473,12 @@ const REFRESH_RATE_HELP: &str = "The one refresh rate, in Hz, such as 60 or 59.9
      titled window opens on, and the rates of the screen a borderless window fills. A rate above \
      the screen's is lowered to the screen's, which the VM's logs/qemu.log says. On a headless \
      start (reims-ctl start NAME --headless) it is 60 Hz.";
+
+/// Gives the host back the USB devices of a VM that ended, where its QEMU did not
+/// ([`usb::give_back`]): on a thread of its own, as a driver can take its time over a device.
+fn give_back_usb() {
+    std::thread::spawn(usb::give_back);
+}
 
 /// A VM's refresh rate as its edit form shows it: its hertz, or auto where it has none.
 fn refresh_rate_named(rate: Option<f64>) -> String {

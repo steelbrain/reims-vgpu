@@ -15,6 +15,9 @@
 //! - QEMU takes the device from the host's drivers when it opens it, and gives it back when it
 //!   closes it: when the VM stops, or the device is taken back. The guest sees it on its xHCI
 //!   controller as a Mac sees one plugged into it, and drives it with macOS's own drivers.
+//!   Where QEMU ends with no word (a crash, a kill), nothing gives the device back, and Linux
+//!   leaves it with no driver until it is plugged in again: reims-ctl has the host's drivers
+//!   take it ([`give_back`]).
 //! - A chosen device that is not plugged in when the VM starts joins the guest when it is: QEMU
 //!   looks for the match of each `usb-host` device without one every 2 s
 //!   (hw/usb/host-libusb.c, `usb_host_auto_check`). One unplugged leaves the guest, and comes
@@ -997,6 +1000,108 @@ fn hold_in(
         }
         let _ = std::fs::remove_file(e.path());
     }
+}
+
+/// Has the host's drivers take the USB devices of this user's VMs that no longer run, where
+/// their QEMU ended without giving them back, as in a crash or a kill: on a Linux host, a device
+/// whose interfaces all have no driver ([`undriven`]), and which no running VM has. Asked at each
+/// run of reims-ctl and as a VM is seen to have ended, it finds nothing to do after a QEMU that
+/// ended by itself. A device no driver of the host's wants stays as it is.
+pub fn give_back() {
+    #[cfg(not(windows))]
+    {
+        // The tests' VMs have none of the host's devices.
+        if cfg!(test) {
+            return;
+        }
+        let vms = crate::vm::Registry::load().unwrap_or_default().vms;
+        let given = |vm: &Vm| !vm.config.usb.is_empty();
+        let (running, ended): (Vec<Vm>, Vec<Vm>) = (vms.iter())
+            .filter_map(|e| Vm::load(&e.dir).ok())
+            .filter(given)
+            .partition(runtime::running);
+        if ended.is_empty() {
+            return;
+        }
+        let usb = |vms: Vec<Vm>| {
+            vms.into_iter()
+                .flat_map(|v| v.config.usb)
+                .collect::<Vec<_>>()
+        };
+        let devices = host_devices();
+        for (d, interfaces) in undriven(&usb(ended), &usb(running), &devices, Path::new(SYSFS)) {
+            let Ok(file) = std::fs::OpenOptions::new().write(true).open(d.file()) else {
+                continue;
+            };
+            for i in interfaces {
+                probe_drivers(&file, i);
+            }
+        }
+    }
+}
+
+/// The devices of `ended`, the USB devices of VMs that ended, that `running`'s VMs don't have and
+/// whose interfaces, as `sysfs` lists them, all have no driver, usbfs among them, by which a
+/// program holds one; each with its interfaces' numbers. QEMU takes every interface of a device
+/// from its driver, so one that still has a driver was given back, or never taken.
+#[cfg(not(windows))]
+fn undriven<'a>(
+    ended: &[UsbDevice],
+    running: &[UsbDevice],
+    devices: &'a [HostDevice],
+    sysfs: &Path,
+) -> Vec<(&'a HostDevice, Vec<i32>)> {
+    let entries = std::fs::read_dir(sysfs).into_iter().flatten().flatten();
+    let names: Vec<String> = entries
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    let mut out = Vec::new();
+    for d in devices {
+        if !ended.iter().any(|u| d.is(u)) || running.iter().any(|u| d.is(u)) {
+            continue;
+        }
+        // PORT:CONFIGURATION.INTERFACE
+        let prefix = format!("{}:", d.port);
+        let of = || names.iter().filter(|n| n.starts_with(&prefix));
+        if of().any(|n| sysfs.join(n).join("driver").exists()) {
+            continue;
+        }
+        let mut interfaces: Vec<i32> = of()
+            .filter_map(|n| n.rsplit_once('.')?.1.parse().ok())
+            .collect();
+        interfaces.sort();
+        out.push((d, interfaces));
+    }
+    out
+}
+
+/// Has Linux look for a driver for the interface `number` of the USB device whose file is `file`,
+/// as it does when the device is plugged in: usbfs's `USBDEVFS_CONNECT`, which is what libusb's
+/// `libusb_attach_kernel_driver` asks. One that a driver took meanwhile, as a camera's second
+/// interface goes with its first, is refused, which is as well.
+#[cfg(not(windows))]
+fn probe_drivers(file: &std::fs::File, number: i32) {
+    use std::os::fd::AsRawFd;
+    /// linux/usbdevice_fs.h's `struct usbdevfs_ioctl`.
+    #[repr(C)]
+    struct Ioctl {
+        ifno: i32,
+        ioctl_code: i32,
+        data: *mut libc::c_void,
+    }
+    /// `_IOWR('U', 18, struct usbdevfs_ioctl)`, whose struct is 16 bytes on a 64-bit host.
+    const USBDEVFS_IOCTL: u32 = 0xc010_5512;
+    /// `_IO('U', 23)`
+    const USBDEVFS_CONNECT: i32 = 0x5517;
+    const _: () = assert!(size_of::<Ioctl>() == 16);
+    let mut ask = Ioctl {
+        ifno: number,
+        ioctl_code: USBDEVFS_CONNECT,
+        data: std::ptr::null_mut(),
+    };
+    // SAFETY: the request takes one `struct usbdevfs_ioctl`, which `ask` is and which outlives the
+    // call; USBDEVFS_CONNECT reads no `data`.
+    unsafe { libc::ioctl(file.as_raw_fd(), USBDEVFS_IOCTL as _, &mut ask) };
 }
 
 /// The line that says an Apple iOS device ([`never_reset`]) won't work in a guest on a Windows
@@ -2090,6 +2195,52 @@ mod tests {
             assert!(!never_reset(0x05ac, p), "{p:#x}");
         }
         assert!(!never_reset(0x1050, 0x12a8));
+    }
+
+    /// The host's drivers are asked for the devices of a VM that ended whose interfaces have none
+    /// left, each interface by its number: not one that still has a driver on any of them, or that
+    /// a program holds through usbfs, nor one a running VM has, nor one no VM was given.
+    #[cfg(unix)]
+    #[test]
+    fn a_dead_vms_devices_get_their_drivers_back() {
+        let s = Sysfs::new("back");
+        s.device("1-1", "046d:c31c", 5, &[])
+            .interface("1-1:1.0", "03/01/01")
+            .interface("1-1:1.1", "03/00/00")
+            .interface("1-1:1.10", "ff/00/00")
+            .device("1-1.1", "0781:5583", 6, &[])
+            .interface("1-1.1:1.0", "08/06/50")
+            .device("1-2", "0c45:6366", 7, &[])
+            .interface("1-2:1.0", "0e/01/00")
+            .interface("1-2:1.1", "0e/02/00")
+            .device("1-3", "1050:0407", 8, &[])
+            .interface("1-3:1.0", "03/00/00")
+            .device("1-4", "0403:6001", 9, &[])
+            .interface("1-4:1.0", "ff/ff/ff")
+            .device("1-5", "0bda:8153", 10, &[])
+            .interface("1-5:1.0", "02/06/00");
+        let driver = |interface: &str, name: &str| {
+            let d = s.0.join("drivers").join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            std::os::unix::fs::symlink(&d, s.0.join(interface).join("driver")).unwrap();
+        };
+        driver("1-2:1.1", "uvcvideo");
+        driver("1-3:1.0", "usbfs");
+        let devices = read_devices(&s.0, || "");
+        let ended = [
+            choice("046d:c31c", None, "Keyboard"),
+            choice("0781:5583", None, "Stick"),
+            choice("0c45:6366", None, "Camera"),
+            choice("1050:0407", None, "YubiKey"),
+            choice("0403:6001", None, "FT232R"),
+            choice("05ac:12ab", None, "iPad"),
+        ];
+        let running = [choice("0403:6001", Some("1-4"), "FT232R")];
+        let left: Vec<(&str, Vec<i32>)> = undriven(&ended, &running, &devices, &s.0)
+            .into_iter()
+            .map(|(d, i)| (d.port.as_str(), i))
+            .collect();
+        assert_eq!(left, [("1-1", vec![0, 1, 10]), ("1-1.1", vec![0])]);
     }
 
     /// A device one of whose interfaces a program holds through usbfs, its driver in sysfs, is

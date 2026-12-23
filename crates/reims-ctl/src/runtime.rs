@@ -2747,6 +2747,7 @@ fn run_qemu(
                     std::thread::sleep(wait);
                     continue 'start;
                 }
+                crate::usb::give_back();
                 bail!("{}", exited_message(vm, &log, how, left_copy));
             }
         }
@@ -3163,7 +3164,8 @@ pub const COMMIT_RETRY: Duration = Duration::from_secs(10);
 /// stays suspended.
 ///
 /// Stopped or not, the markers that keep the host's usbmuxd off the VM's iOS devices go where no
-/// running VM has them ([`crate::usb::hold_ios`]).
+/// running VM has them ([`crate::usb::hold_ios`]). A QEMU that had to be killed gave none of its
+/// USB devices back: the host's drivers take them then ([`crate::usb::give_back`]).
 pub fn stop(
     vm: &Vm,
     force: bool,
@@ -3191,6 +3193,7 @@ pub fn stop(
         progress(crate::suspend::given_up(vm));
     }
     crate::usb::hold_ios(None, &vm.config.usb);
+    crate::usb::give_back();
     stopped
 }
 
@@ -3385,6 +3388,7 @@ pub const UNASKED: &str = "neither the keys nor the power button reached the gue
 pub fn end_saved(vm: &Vm, p: i32) -> Result<()> {
     let ended = power_off(vm, p, &mut |_: &str| {});
     crate::usb::hold_ios(None, &vm.config.usb);
+    crate::usb::give_back();
     ended.with_context(|| {
         format!(
             "{} is suspended, but its QEMU did not end: end it before the next start",
