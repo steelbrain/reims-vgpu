@@ -326,6 +326,14 @@ struct Held {
     aging: usize,
 }
 
+impl Held {
+    /// One job of `bytes` more.
+    fn take(&mut self, bytes: u64) {
+        self.jobs += 1;
+        self.bytes = self.bytes.saturating_add(bytes);
+    }
+}
+
 /// A release deferred at the bound: its views' bytes, and its hand-over to the worker.
 struct Deferred {
     bytes: u64,
@@ -350,8 +358,7 @@ impl Load {
     /// doc, "The age's pieces").
     fn enter(&self, bytes: u64, aging: bool) {
         let mut held = self.held.lock();
-        held.jobs += 1;
-        held.bytes = held.bytes.saturating_add(bytes);
+        held.take(bytes);
         held.aging += usize::from(aging);
         let kib = Self::kib(&held);
         drop(held);
@@ -363,8 +370,7 @@ impl Load {
     fn enter_piece(&self, views: usize, bytes: u64) {
         let mut held = self.held.lock();
         self.wait_turn(&mut held, views, bytes);
-        held.jobs += 1;
-        held.bytes = held.bytes.saturating_add(bytes);
+        held.take(bytes);
         held.aging += 1;
         let kib = Self::kib(&held);
         drop(held);
@@ -446,8 +452,7 @@ impl Load {
             && let Some(deferred) = held.deferred.pop_front()
         {
             held.deferred_bytes = held.deferred_bytes.saturating_sub(next);
-            held.jobs += 1;
-            held.bytes = held.bytes.saturating_add(next);
+            held.take(next);
             taken.push(deferred);
         }
         drop(held);
@@ -473,6 +478,20 @@ impl Load {
         let ns = u64::try_from(held.as_nanos()).unwrap_or(u64::MAX);
         let was = self.answer_held_most_ns.fetch_max(ns, Ordering::Relaxed);
         reims_vgpu_vulkan::answer::count_measure_by(ANSWER_HELD_MOST_NS, ns.saturating_sub(was));
+    }
+
+    /// `value`, with what of its views it may be the last hold of, `bytes`; `since`, a release's
+    /// hand-over.
+    fn leaving<T>(self: &Arc<Self>, bytes: u64, value: T, since: Option<MonoTime>) -> Leaving<T> {
+        Leaving {
+            value: Some(value),
+            bytes,
+            load: Arc::clone(self),
+            since,
+            teardown: None,
+            aging: false,
+            piece: false,
+        }
     }
 }
 
@@ -551,20 +570,6 @@ impl ViewsLetGo {
         ViewsLetGo { worker, load }
     }
 
-    /// `value`, with what of its views it may be the last hold of, `bytes`; `since`, a release's
-    /// hand-over.
-    fn leaving<T>(&self, bytes: u64, value: T, since: Option<MonoTime>) -> Leaving<T> {
-        Leaving {
-            value: Some(value),
-            bytes,
-            load: Arc::clone(&self.load),
-            since,
-            teardown: None,
-            aging: false,
-            piece: false,
-        }
-    }
-
     /// Lets a block's release's `value`, its views and what waits for them (its answer's hold),
     /// go here, under `key`, in a refusal scope, as object `id`'s release ([`Worker::drop_later`]),
     /// `bytes` the views it may be the last hold of: handed over at once where there is room and
@@ -575,12 +580,11 @@ impl ViewsLetGo {
         let since = (self.load.now)();
         let mut held = self.load.held.lock();
         if !self.load.behind(&held, bytes) {
-            held.jobs += 1;
-            held.bytes = held.bytes.saturating_add(bytes);
+            held.take(bytes);
             let kib = Load::kib(&held);
             drop(held);
             self.load.rise(kib);
-            (self.worker).drop_later(key, id, self.leaving(bytes, value, Some(since)));
+            (self.worker).drop_later(key, id, self.load.leaving(bytes, value, Some(since)));
             return;
         }
         let (code, bound) = match held.jobs >= self.load.most_jobs {
@@ -590,16 +594,7 @@ impl ViewsLetGo {
         let (jobs, before) = (held.jobs, held.deferred.len());
         let load = Arc::clone(&self.load);
         let hand = Box::new(move |worker: &Worker| {
-            let leaving = Leaving {
-                value: Some(value),
-                bytes,
-                load,
-                since: Some(since),
-                teardown: None,
-                aging: false,
-                piece: false,
-            };
-            worker.drop_later(key, id, leaving);
+            worker.drop_later(key, id, load.leaving(bytes, value, Some(since)));
         });
         held.deferred.push_back(Deferred { bytes, hand });
         held.deferred_bytes = held.deferred_bytes.saturating_add(bytes);
@@ -632,7 +627,7 @@ impl ViewsLetGo {
             "a hand-over that may wait for the views' let-go worker, from a worker's job"
         );
         self.load.enter_piece(views, bytes);
-        let mut leaving = self.leaving(bytes, value, None);
+        let mut leaving = self.load.leaving(bytes, value, None);
         (leaving.aging, leaving.piece) = (true, true);
         (self.worker).drop_later(key, id, leaving);
     }
@@ -662,7 +657,7 @@ impl ViewsLetGo {
     /// bound").
     pub(crate) fn drop_later_unbounded<T: Send + 'static>(&self, key: u64, id: u64, value: T) {
         self.load.enter(0, false);
-        (self.worker).drop_later(key, id, self.leaving(0, value, None));
+        (self.worker).drop_later(key, id, self.load.leaving(0, value, None));
     }
 
     /// [`Worker::drop_from_release`] here: a view's mapping of `bytes` over `runs` runs, whose
@@ -683,7 +678,7 @@ impl ViewsLetGo {
         let handing = std::thread::current();
         let aging = AGING.get();
         self.load.enter(bytes, aging);
-        let mut leaving = self.leaving(bytes, value, None);
+        let mut leaving = self.load.leaving(bytes, value, None);
         leaving.teardown = Some(Teardown { runs, at, handing });
         leaving.aging = aging;
         (self.worker).drop_from_release(key, id, leaving);

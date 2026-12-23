@@ -689,6 +689,13 @@ pub(crate) struct PlanePlace {
     pub(crate) whole: Option<u32>,
 }
 
+/// Whether `luma` and `chroma` show the two planes of one buffer's surface whole.
+fn both_planes(luma: &PlanePlace, chroma: &PlanePlace) -> bool {
+    luma.whole == Some(0)
+        && chroma.whole == Some(1)
+        && luma.buffer_obj_id == chroma.buffer_obj_id
+}
+
 /// The plane `plane` of a surface whose facts are `facts` that a texture `width` by `height`
 /// pixels over it shows whole: plane 0 or 1 of a surface of two planes whose second is half the
 /// first's size each way, rounded up (a 4:2:0 picture's luma and chroma), the texture of its
@@ -1474,10 +1481,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         );
         // A decode of both planes whole, in one cache, lands in the cache's surface where it
         // has one, and the buffer's memory is made only where it lands there after all.
-        let whole = decode
-            && luma_place.whole == Some(0)
-            && chroma_place.whole == Some(1)
-            && luma_place.buffer_obj_id == chroma_place.buffer_obj_id;
+        let both_whole = both_planes(&luma_place, &chroma_place);
+        let whole = decode && both_whole;
         let landing_apart = (luma_cache.filter(|_| whole))
             .is_some_and(|block| self.surface_caches.has_surface(block));
         if landing_apart {
@@ -1510,11 +1515,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             };
         // An encode of both planes whole, in one cache, reads its surface's planes where the
         // cache answers them, after the waits ([`super::surface_cache::Caches::encode_planes`]).
-        let encoded_whole = !decode
-            && luma_place.whole == Some(0)
-            && chroma_place.whole == Some(1)
-            && luma_place.buffer_obj_id == chroma_place.buffer_obj_id;
-        let [luma_image, chroma_image] = match luma_cache.filter(|_| encoded_whole) {
+        let [luma_image, chroma_image] = match luma_cache.filter(|_| !decode && both_whole) {
             Some(block) => (self.surface_caches.encode_planes(block))
                 .map_or([None, None], |images| images.map(Some)),
             None => [None, None],
@@ -1561,34 +1562,15 @@ impl<P: Platform> GraphicsDecoder<P> {
             #[cfg(windows)]
             drawn: None,
         };
-        #[cfg(unix)]
-        return Ok((
-            VideoPlane {
-                surface: luma_surface,
-                image: luma_image,
-                ..plane(luma_place, luma, luma_cache)
-            },
-            VideoPlane {
-                surface: chroma_surface,
-                image: chroma_image,
-                ..plane(chroma_place, chroma, chroma_cache)
-            },
-        ));
+        let mut luma = plane(luma_place, luma, luma_cache);
+        let mut chroma = plane(chroma_place, chroma, chroma_cache);
+        (luma.surface, chroma.surface) = (luma_surface, chroma_surface);
+        (luma.image, chroma.image) = (luma_image, chroma_image);
         #[cfg(windows)]
-        Ok((
-            VideoPlane {
-                surface: luma_surface,
-                drawn: luma_drawn,
-                image: luma_image,
-                ..plane(luma_place, luma, luma_cache)
-            },
-            VideoPlane {
-                surface: chroma_surface,
-                drawn: chroma_drawn,
-                image: chroma_image,
-                ..plane(chroma_place, chroma, chroma_cache)
-            },
-        ))
+        {
+            (luma.drawn, chroma.drawn) = (luma_drawn, chroma_drawn);
+        }
+        Ok((luma, chroma))
     }
 
     /// Waits on the calling thread, before the video op `tag` reads or writes the device cache of
@@ -1728,8 +1710,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         (decodes.iter())
             .filter_map(|&(luma, chroma)| {
                 let (luma, chroma) = (place(luma)?, place(chroma)?);
-                let whole = luma.whole == Some(0) && chroma.whole == Some(1);
-                if !whole || luma.buffer_obj_id != chroma.buffer_obj_id {
+                if !both_planes(&luma, &chroma) {
                     return None;
                 }
                 let (block, _) = self.span_of(luma.buffer_obj_id)?;
