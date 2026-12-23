@@ -627,7 +627,7 @@ pub struct Gpu {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_id: Option<u32>,
     /// The GPU's PCI vendor and device IDs in hex, `10de:2204`, which the loader lists first, its
-    /// other GPUs of its driver kept: `MESA_VK_DEVICE_SELECT` and `VK_LOADER_DEVICE_SELECT`
+    /// other GPUs and every driver kept: `MESA_VK_DEVICE_SELECT` and `VK_LOADER_DEVICE_SELECT`
     /// ([`crate::gpu`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub select: Option<String>,
