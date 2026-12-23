@@ -124,8 +124,8 @@ use crate::core::platform::types::{MtlRegion, NsRange, Swizzle};
 use crate::core::platform::values::{NilCause, TextureDesc};
 use crate::core::raise::RaiseResult;
 use crate::core::sync::Mutex;
-use crate::{counted, first_time};
 use crate::recorder::recorded;
+use crate::{counted, first_time};
 
 use super::buffer::RtBuffer;
 use super::copied::Copied;
@@ -1126,7 +1126,15 @@ pub(super) fn exported_plane<S: Send + Sync + 'static>(
 ) -> Option<RtObj<RtTexture>> {
     let options = desc.resource_options.unwrap_or(0);
     let diag = |_: &Shape| Made::new(Call::SurfaceImage);
-    recorded!((crate::recorder::SURFACE_PLANE, surface, at), || answered(device, sel, desc, options, None, Ok(plane), diag))
+    recorded!((crate::recorder::SURFACE_PLANE, surface, at), || answered(
+        device,
+        sel,
+        desc,
+        options,
+        None,
+        Ok(plane),
+        diag
+    ))
 }
 
 /// An image for views, or a surface's plane (`surface_plane`), as a recording holds it: the
@@ -1207,11 +1215,14 @@ impl RtObj<RtDevice> {
                     _ => UNPLACED_REFUSED_CODE,
                 };
                 counted!(
-                    info, code,
+                    info,
+                    code,
                     "a shape's image of format {} and {}x{}: rt places none in a block of its \
                      own ({error:?}); it takes rt's image as before ({code}; the rest are \
                      counted)",
-                    desc.pixel_format, desc.width, desc.height
+                    desc.pixel_format,
+                    desc.width,
+                    desc.height
                 );
                 return None;
             }
@@ -1673,10 +1684,13 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
     }
 
     fn new_texture_view(&self, pixel_format: u64) -> RaiseResult<Option<RtObj<RtTexture>>> {
-        recorded!(("newTextureViewWithPixelFormat:", self, pixel_format), || -> RaiseResult<Option<RtObj<RtTexture>>> {
-            let sel = "newTextureViewWithPixelFormat:";
-            Ok(self.view(sel, pixel_format, None, None, None, None, 0))
-        })
+        recorded!(
+            ("newTextureViewWithPixelFormat:", self, pixel_format),
+            || -> RaiseResult<Option<RtObj<RtTexture>>> {
+                let sel = "newTextureViewWithPixelFormat:";
+                Ok(self.view(sel, pixel_format, None, None, None, None, 0))
+            }
+        )
     }
 
     fn new_texture_view_at_index(
@@ -1684,10 +1698,18 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         pixel_format: u64,
         resource_index: u64,
     ) -> RaiseResult<Option<RtObj<RtTexture>>> {
-        recorded!(("newTextureViewWithPixelFormat:resourceIndex:", self, pixel_format, resource_index), || -> RaiseResult<Option<RtObj<RtTexture>>> {
-            let sel = "newTextureViewWithPixelFormat:resourceIndex:";
-            Ok(self.view(sel, pixel_format, None, None, None, None, resource_index))
-        })
+        recorded!(
+            (
+                "newTextureViewWithPixelFormat:resourceIndex:",
+                self,
+                pixel_format,
+                resource_index
+            ),
+            || -> RaiseResult<Option<RtObj<RtTexture>>> {
+                let sel = "newTextureViewWithPixelFormat:resourceIndex:";
+                Ok(self.view(sel, pixel_format, None, None, None, None, resource_index))
+            }
+        )
     }
 
     fn new_swizzled_texture_subview_at_index(
@@ -1699,21 +1721,32 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         swizzle: Swizzle,
         resource_index: u64,
     ) -> RaiseResult<Option<RtObj<RtTexture>>> {
-        recorded!(("newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:resourceIndex:", self, pixel_format, texture_type, levels, slices, swizzle, resource_index), || -> RaiseResult<Option<RtObj<RtTexture>>> {
-            let sel =
-                "newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:resourceIndex:";
-            let (levels, slices) = (Some(levels), Some(slices));
-            let (texture_type, swizzle) = (Some(texture_type), Some(swizzle));
-            Ok(self.view(
-                sel,
+        recorded!(
+            (
+                "newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:resourceIndex:",
+                self,
                 pixel_format,
                 texture_type,
                 levels,
                 slices,
                 swizzle,
-                resource_index,
-            ))
-        })
+                resource_index
+            ),
+            || -> RaiseResult<Option<RtObj<RtTexture>>> {
+                let sel = "newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:resourceIndex:";
+                let (levels, slices) = (Some(levels), Some(slices));
+                let (texture_type, swizzle) = (Some(texture_type), Some(swizzle));
+                Ok(self.view(
+                    sel,
+                    pixel_format,
+                    texture_type,
+                    levels,
+                    slices,
+                    swizzle,
+                    resource_index,
+                ))
+            }
+        )
     }
 
     fn new_texture_subview_at_index(
@@ -1724,20 +1757,31 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         slices: NsRange,
         resource_index: u64,
     ) -> RaiseResult<Option<RtObj<RtTexture>>> {
-        recorded!(("newTextureViewWithPixelFormat:textureType:levels:slices:resourceIndex:", self, pixel_format, texture_type, levels, slices, resource_index), || -> RaiseResult<Option<RtObj<RtTexture>>> {
-            let sel = "newTextureViewWithPixelFormat:textureType:levels:slices:resourceIndex:";
-            let (levels, slices) = (Some(levels), Some(slices));
-            let texture_type = Some(texture_type);
-            Ok(self.view(
-                sel,
+        recorded!(
+            (
+                "newTextureViewWithPixelFormat:textureType:levels:slices:resourceIndex:",
+                self,
                 pixel_format,
                 texture_type,
                 levels,
                 slices,
-                None,
-                resource_index,
-            ))
-        })
+                resource_index
+            ),
+            || -> RaiseResult<Option<RtObj<RtTexture>>> {
+                let sel = "newTextureViewWithPixelFormat:textureType:levels:slices:resourceIndex:";
+                let (levels, slices) = (Some(levels), Some(slices));
+                let texture_type = Some(texture_type);
+                Ok(self.view(
+                    sel,
+                    pixel_format,
+                    texture_type,
+                    levels,
+                    slices,
+                    None,
+                    resource_index,
+                ))
+            }
+        )
     }
 
     fn pixel_format(&self) -> u64 {
@@ -1760,38 +1804,50 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         bytes_per_row: u64,
         bytes_per_image: u64,
     ) -> RaiseResult<()> {
-        recorded!(("replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:", self, region, level, slice, pixel_bytes, bytes_per_row, bytes_per_image), || -> RaiseResult<()> {
-            let (Some(r), Ok(level), Ok(slice)) = (
-                rt_region(region),
-                u32::try_from(level),
-                u32::try_from(slice),
-            ) else {
-                let why = format!("the region {region:?} of level {level} and slice {slice}");
-                refused_as(REPLACE, RtRefusal::Refused, &why);
-                return Ok(());
-            };
-            // A texture over a buffer may lie over the very bytes it is given, and rt writes it
-            // with a nonoverlapping copy: those bytes are copied first, as before (the module's
-            // docs, "The bytes"); any other texture's rt reads in place.
-            let copied;
-            let bytes = if self.over().is_some() {
-                copied = crate::gpu::resource::first_bytes(REPLACE, pixel_bytes, usize::MAX);
-                counted_copy(copied.len());
-                rt::HostBytes::from(copied.as_slice())
-            } else {
-                crate::gpu::resource::guest_bytes(REPLACE, pixel_bytes)
-            };
-            // Over a copy of host pages rt writes the copy: the chunks the texture lies over take
-            // their bases first (`super::copied`'s docs, "Written on the CPU through rt").
-            super::copied::before_cpu_write(self);
-            if let Err(error) =
-                self.rt()
-                    .replace_region(r, level, slice, bytes, bytes_per_row, bytes_per_image)
-            {
-                rt_refused(REPLACE, &error);
+        recorded!(
+            (
+                "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:",
+                self,
+                region,
+                level,
+                slice,
+                pixel_bytes,
+                bytes_per_row,
+                bytes_per_image
+            ),
+            || -> RaiseResult<()> {
+                let (Some(r), Ok(level), Ok(slice)) = (
+                    rt_region(region),
+                    u32::try_from(level),
+                    u32::try_from(slice),
+                ) else {
+                    let why = format!("the region {region:?} of level {level} and slice {slice}");
+                    refused_as(REPLACE, RtRefusal::Refused, &why);
+                    return Ok(());
+                };
+                // A texture over a buffer may lie over the very bytes it is given, and rt writes it
+                // with a nonoverlapping copy: those bytes are copied first, as before (the module's
+                // docs, "The bytes"); any other texture's rt reads in place.
+                let copied;
+                let bytes = if self.over().is_some() {
+                    copied = crate::gpu::resource::first_bytes(REPLACE, pixel_bytes, usize::MAX);
+                    counted_copy(copied.len());
+                    rt::HostBytes::from(copied.as_slice())
+                } else {
+                    crate::gpu::resource::guest_bytes(REPLACE, pixel_bytes)
+                };
+                // Over a copy of host pages rt writes the copy: the chunks the texture lies over take
+                // their bases first (`super::copied`'s docs, "Written on the CPU through rt").
+                super::copied::before_cpu_write(self);
+                if let Err(error) =
+                    self.rt()
+                        .replace_region(r, level, slice, bytes, bytes_per_row, bytes_per_image)
+                {
+                    rt_refused(REPLACE, &error);
+                }
+                Ok(())
             }
-            Ok(())
-        })
+        )
     }
 
     /// Its index (the module's docs): 0 for a texture no shader reaches.

@@ -1593,35 +1593,38 @@ impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
     /// Metal's refusal, counted. Answers whether rt recorded it: refused where it stopped, at
     /// Metal's refusal, an unbuilt piece or rt's own, each counted ([`report`]).
     fn encode(&self, on: OnFault, cmd: RenderCmd<'_, RtPlatform>) -> RaiseResult<Encoded> {
-        recorded!(crate::recorder::rec_call!(@cmd self, cmd), || -> RaiseResult<Encoded> {
-            let _ = on;
-            let ending = matches!(cmd, RenderCmd::EndEncoding);
-            let held = self.open.lock();
-            let mut open = held.borrow_mut();
-            let of = &mut *open;
-            note_copies(&mut of.copied_buffers, of.kept.copies(), &cmd);
-            if let Some(names) = open.naming.names() {
-                note_names(names, &cmd);
+        recorded!(
+            crate::recorder::rec_call!(@cmd self, cmd),
+            || -> RaiseResult<Encoded> {
+                let _ = on;
+                let ending = matches!(cmd, RenderCmd::EndEncoding);
+                let held = self.open.lock();
+                let mut open = held.borrow_mut();
+                let of = &mut *open;
+                note_copies(&mut of.copied_buffers, of.kept.copies(), &cmd);
+                if let Some(names) = open.naming.names() {
+                    note_names(names, &cmd);
+                }
+                let refused = (self.command(&mut open, &cmd).err())
+                    .map(|stop| (self.refusal(open.pipeline.as_ref(), &cmd, &stop), stop));
+                if ending && let Some(e) = open.rt.take() {
+                    e.end_encoding();
+                    open.mark.end();
+                    open.copied_buffers = CopiedBuffers::default();
+                    open.naming.end();
+                }
+                if let Some((_, stop)) = &refused {
+                    open.kept.stopped(stop);
+                }
+                drop(open);
+                drop(held);
+                let Some(((sel, functions), stop)) = refused else {
+                    return Ok(Encoded::RECORDED);
+                };
+                naming_functions(functions, || report(sel, stop));
+                Ok(Encoded::REFUSED)
             }
-            let refused = (self.command(&mut open, &cmd).err())
-                .map(|stop| (self.refusal(open.pipeline.as_ref(), &cmd, &stop), stop));
-            if ending && let Some(e) = open.rt.take() {
-                e.end_encoding();
-                open.mark.end();
-                open.copied_buffers = CopiedBuffers::default();
-                open.naming.end();
-            }
-            if let Some((_, stop)) = &refused {
-                open.kept.stopped(stop);
-            }
-            drop(open);
-            drop(held);
-            let Some(((sel, functions), stop)) = refused else {
-                return Ok(Encoded::RECORDED);
-            };
-            naming_functions(functions, || report(sel, stop));
-            Ok(Encoded::REFUSED)
-        })
+        )
     }
 
     /// `at_once`'s, under one hold of the encoder, where it takes them; else one at a time

@@ -296,9 +296,9 @@ use crate::core::platform::values::{
 use crate::core::raise::death::{DeathId, DeathKind, fatal_with_detail};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::sync::Mutex;
-use crate::{counted, first_time};
 use crate::gpu::device::descriptor_options;
 use crate::recorder::recorded;
+use crate::{counted, first_time};
 
 use super::copied::Kind;
 use super::descriptor::rt_texture_descriptor;
@@ -3498,55 +3498,65 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         offset: u64,
         bytes_per_row: u64,
     ) -> RaiseResult<Option<RtObj<RtTexture>>> {
-        recorded!(("newTiledTextureWithDescriptor:offset:bytesPerRow:", self, descriptor, offset, bytes_per_row), || -> RaiseResult<Option<RtObj<RtTexture>>> {
-            let sel = "newTiledTextureWithDescriptor:offset:bytesPerRow:";
-            let (desc, rt_device) = (descriptor.desc(), self.device.rt());
-            // Of a format Metal makes no texture over a buffer of, its class counted, whatever
-            // refuses the make.
-            if let Some(format) = crate::gpu::runtime_pixel_format(desc.pixel_format)
-                && let Some(code) = tiled_refused_code(format)
-            {
-                crate::answer::count_kind(code);
-            }
-            // Of more than one level, rows Metal takes alone (`tiled::bad_layout`).
-            if desc.mipmap_level_count > 1
-                && let Some(why) =
-                    tiled::bad_layout(rt_device, &desc, self.length(), offset, bytes_per_row)
-            {
-                return Ok(refused_metal(sel, &why));
-            }
-            // A deferred buffer's memory first, which the takes read: nil where rt refuses it,
-            // counted.
-            let Some(made) = self.made(Some(MemoryFor::Texture)) else {
-                return Ok(None);
-            };
-            // Where rt makes no such levels of the format, the platform's own take; where rt
-            // makes them as each GPU of Metal's makes its own, rt's note of them.
-            let (own, noted) = (Cell::new(false), Cell::new(false));
-            let over = |d: &rt::TextureDescriptor, index: Option<u32>| {
-                let texture = made.new_tiled_texture(d, index, offset, bytes_per_row);
-                if matches!(&texture, Err(error) if tiled_levels_gap(sel, d, error)) {
-                    own.set(true);
-                    return rt_device.new_texture(d, index);
+        recorded!(
+            (
+                "newTiledTextureWithDescriptor:offset:bytesPerRow:",
+                self,
+                descriptor,
+                offset,
+                bytes_per_row
+            ),
+            || -> RaiseResult<Option<RtObj<RtTexture>>> {
+                let sel = "newTiledTextureWithDescriptor:offset:bytesPerRow:";
+                let (desc, rt_device) = (descriptor.desc(), self.device.rt());
+                // Of a format Metal makes no texture over a buffer of, its class counted, whatever
+                // refuses the make.
+                if let Some(format) = crate::gpu::runtime_pixel_format(desc.pixel_format)
+                    && let Some(code) = tiled_refused_code(format)
+                {
+                    crate::answer::count_kind(code);
                 }
-                noted.set(texture.is_ok() && gpu_defined_levels(d));
-                texture
-            };
-            let held = (self.options, texture::STORAGE_BITS);
-            let diag = |_: &Shape| Made::new(Call::Tiled);
-            let copied = self.copied.as_ref();
-            let texture = texture::make_over(&self.device, sel, &desc, held, over, diag, copied);
-            if own.get()
-                && let Some(texture) = &texture
-            {
-                texture.set_tiled(Tiled::new(texture.rt(), self, offset, bytes_per_row));
+                // Of more than one level, rows Metal takes alone (`tiled::bad_layout`).
+                if desc.mipmap_level_count > 1
+                    && let Some(why) =
+                        tiled::bad_layout(rt_device, &desc, self.length(), offset, bytes_per_row)
+                {
+                    return Ok(refused_metal(sel, &why));
+                }
+                // A deferred buffer's memory first, which the takes read: nil where rt refuses it,
+                // counted.
+                let Some(made) = self.made(Some(MemoryFor::Texture)) else {
+                    return Ok(None);
+                };
+                // Where rt makes no such levels of the format, the platform's own take; where rt
+                // makes them as each GPU of Metal's makes its own, rt's note of them.
+                let (own, noted) = (Cell::new(false), Cell::new(false));
+                let over = |d: &rt::TextureDescriptor, index: Option<u32>| {
+                    let texture = made.new_tiled_texture(d, index, offset, bytes_per_row);
+                    if matches!(&texture, Err(error) if tiled_levels_gap(sel, d, error)) {
+                        own.set(true);
+                        return rt_device.new_texture(d, index);
+                    }
+                    noted.set(texture.is_ok() && gpu_defined_levels(d));
+                    texture
+                };
+                let held = (self.options, texture::STORAGE_BITS);
+                let diag = |_: &Shape| Made::new(Call::Tiled);
+                let copied = self.copied.as_ref();
+                let texture =
+                    texture::make_over(&self.device, sel, &desc, held, over, diag, copied);
+                if own.get()
+                    && let Some(texture) = &texture
+                {
+                    texture.set_tiled(Tiled::new(texture.rt(), self, offset, bytes_per_row));
+                }
+                if noted.get() && texture.is_some() {
+                    super::precision::noted(sel, [rt::Buffer::TILED_LEVELS_NOTE]);
+                }
+                self.lies_under(texture.as_ref(), &desc, offset, bytes_per_row);
+                Ok(texture)
             }
-            if noted.get() && texture.is_some() {
-                super::precision::noted(sel, [rt::Buffer::TILED_LEVELS_NOTE]);
-            }
-            self.lies_under(texture.as_ref(), &desc, offset, bytes_per_row);
-            Ok(texture)
-        })
+        )
     }
 
     /// rt's answer for the buffer's bytes (rt's `Buffer::texture_copy_cause`, which makes
@@ -3585,10 +3595,13 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
     /// rt's acquire of what another API wrote into an exportable buffer's block
     /// (`super::export`, "The acquire"); `Err` for any other buffer, which no other API writes.
     fn external_write_done(&self) -> Result<(), String> {
-        recorded!((crate::recorder::EXTERNAL_WRITE_DONE, self), || -> Result<(), String> {
-            let exported = (self.exported.get()).ok_or("the buffer was not made exportable")?;
-            exported.acquire()
-        })
+        recorded!(
+            (crate::recorder::EXTERNAL_WRITE_DONE, self),
+            || -> Result<(), String> {
+                let exported = (self.exported.get()).ok_or("the buffer was not made exportable")?;
+                exported.acquire()
+            }
+        )
     }
 
     /// rt's texture over the buffer's bytes at the plane's offset, rows its bytes per row apart,
@@ -3613,36 +3626,45 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         descriptor: &RtObj<TextureFields>,
         plane: SurfacePlane,
     ) -> RaiseResult<Option<RtObj<RtTexture>>> {
-        recorded!(("newTextureWithDescriptor:iosurface:plane:", self, descriptor, plane), || -> RaiseResult<Option<RtObj<RtTexture>>> {
-            let _ = on;
-            let sel = "newTextureWithDescriptor:iosurface:plane:";
-            if let Some(facts) = plane.facts {
-                if plane.plane != 0 && facts.plane_count == 0 {
-                    let what = format!("plane {} of a surface without planes", plane.plane);
-                    return Ok(texture::refused_metal(sel, &what));
-                }
-                if facts.plane_count != 0 && plane.plane >= facts.plane_count {
-                    return Ok(None);
-                }
-                let raw = u32::try_from(descriptor.desc().pixel_format).ok();
-                let pf = raw.and_then(|raw| metal2vulkan::metal::PixelFormat::try_from(raw).ok());
-                let beside = pf.and_then(crate::gpu::device::plane_facts_taken);
-                if beside.is_some() && facts.plane_count >= 2 {
-                    let conversion = (pf.filter(|_| plane.plane == 0))
-                        .and_then(|pf| ycbcr_conversion(pf, &facts));
-                    let Some(conversion) = conversion else {
-                        refuse(Unbuilt::IosurfaceTexture, sel);
+        recorded!(
+            (
+                "newTextureWithDescriptor:iosurface:plane:",
+                self,
+                descriptor,
+                plane
+            ),
+            || -> RaiseResult<Option<RtObj<RtTexture>>> {
+                let _ = on;
+                let sel = "newTextureWithDescriptor:iosurface:plane:";
+                if let Some(facts) = plane.facts {
+                    if plane.plane != 0 && facts.plane_count == 0 {
+                        let what = format!("plane {} of a surface without planes", plane.plane);
+                        return Ok(texture::refused_metal(sel, &what));
+                    }
+                    if facts.plane_count != 0 && plane.plane >= facts.plane_count {
                         return Ok(None);
-                    };
-                    let planes = [
-                        (plane.offset, plane.bytes_per_row),
-                        (facts.chroma_offset, facts.chroma_bytes_per_row),
-                    ];
-                    return Ok(self.ycbcr_texture(sel, descriptor, planes, conversion));
+                    }
+                    let raw = u32::try_from(descriptor.desc().pixel_format).ok();
+                    let pf =
+                        raw.and_then(|raw| metal2vulkan::metal::PixelFormat::try_from(raw).ok());
+                    let beside = pf.and_then(crate::gpu::device::plane_facts_taken);
+                    if beside.is_some() && facts.plane_count >= 2 {
+                        let conversion = (pf.filter(|_| plane.plane == 0))
+                            .and_then(|pf| ycbcr_conversion(pf, &facts));
+                        let Some(conversion) = conversion else {
+                            refuse(Unbuilt::IosurfaceTexture, sel);
+                            return Ok(None);
+                        };
+                        let planes = [
+                            (plane.offset, plane.bytes_per_row),
+                            (facts.chroma_offset, facts.chroma_bytes_per_row),
+                        ];
+                        return Ok(self.ycbcr_texture(sel, descriptor, planes, conversion));
+                    }
                 }
+                Ok(self.texture(sel, descriptor, plane.offset, plane.bytes_per_row))
             }
-            Ok(self.texture(sel, descriptor, plane.offset, plane.bytes_per_row))
-        })
+        )
     }
 }
 

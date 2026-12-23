@@ -509,35 +509,44 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
         options: u64,
         offset: u64,
     ) -> RaiseResult<Option<RtObj<RtBuffer>>> {
-        recorded!(("newBufferWithLength:options:offset:", self, length, options, offset), || -> RaiseResult<Option<RtObj<RtBuffer>>> {
-            const SEL: &str = "newBufferWithLength:options:offset:";
-            if options & !(FIELDS | BIT_20 | READ_ONLY) != 0 {
-                return Ok(refused_metal(
-                    SEL,
-                    &format!("resource options {options:#x}"),
-                ));
-            }
-            let misplaced = match offset.is_multiple_of(PLACEMENT_ALIGNMENT) {
-                true => self.misplaced(Some(options), offset, Some(length)),
-                false => Some(format!("offset {offset:#x}")),
-            };
-            if let Some(why) = misplaced {
-                return Ok(refused_metal(SEL, &why));
-            }
-            if length > rt::MAX_BUFFER_LENGTH {
-                return Ok(refused_metal(SEL, &format!("a buffer of {length} bytes")));
-            }
-            let made = match (self.device.rt()).new_heap_buffer(self.range(), offset, length) {
-                Ok(made) => made,
-                Err(error) => {
-                    rt_refused(SEL, &error);
-                    return Ok(None);
+        recorded!(
+            (
+                "newBufferWithLength:options:offset:",
+                self,
+                length,
+                options,
+                offset
+            ),
+            || -> RaiseResult<Option<RtObj<RtBuffer>>> {
+                const SEL: &str = "newBufferWithLength:options:offset:";
+                if options & !(FIELDS | BIT_20 | READ_ONLY) != 0 {
+                    return Ok(refused_metal(
+                        SEL,
+                        &format!("resource options {options:#x}"),
+                    ));
                 }
-            };
-            let copied = self.copied.clone();
-            let buffer = buffer::buffer_of(&self.device, made, self.options, copied, None);
-            Ok(Some(buffer))
-        })
+                let misplaced = match offset.is_multiple_of(PLACEMENT_ALIGNMENT) {
+                    true => self.misplaced(Some(options), offset, Some(length)),
+                    false => Some(format!("offset {offset:#x}")),
+                };
+                if let Some(why) = misplaced {
+                    return Ok(refused_metal(SEL, &why));
+                }
+                if length > rt::MAX_BUFFER_LENGTH {
+                    return Ok(refused_metal(SEL, &format!("a buffer of {length} bytes")));
+                }
+                let made = match (self.device.rt()).new_heap_buffer(self.range(), offset, length) {
+                    Ok(made) => made,
+                    Err(error) => {
+                        rt_refused(SEL, &error);
+                        return Ok(None);
+                    }
+                };
+                let copied = self.copied.clone();
+                let buffer = buffer::buffer_of(&self.device, made, self.options, copied, None);
+                Ok(Some(buffer))
+            }
+        )
     }
 
     /// rt's texture of `descriptor` bound at `offset` in the heap (rt's `new_heap_texture`), at an
@@ -552,36 +561,39 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
         descriptor: &RtObj<TextureFields>,
         offset: u64,
     ) -> RaiseResult<Option<RtObj<RtTexture>>> {
-        recorded!(("newTextureWithDescriptor:offset:", self, descriptor, offset), || -> RaiseResult<Option<RtObj<RtTexture>>> {
-            const SEL: &str = "newTextureWithDescriptor:offset:";
-            let desc = descriptor.desc();
-            if let Some(why) = self.misplaced(desc.resource_options, offset, None) {
-                return Ok(refused_metal(SEL, &why));
+        recorded!(
+            ("newTextureWithDescriptor:offset:", self, descriptor, offset),
+            || -> RaiseResult<Option<RtObj<RtTexture>>> {
+                const SEL: &str = "newTextureWithDescriptor:offset:";
+                let desc = descriptor.desc();
+                if let Some(why) = self.misplaced(desc.resource_options, offset, None) {
+                    return Ok(refused_metal(SEL, &why));
+                }
+                if desc.texture_type == texture::TYPE_TEXTURE_BUFFER {
+                    return Ok(self.new_texture_buffer(descriptor, offset));
+                }
+                let range = self.range();
+                let over = |d: &rt::TextureDescriptor, index: Option<u32>| {
+                    (self.device.rt()).new_heap_texture(d, index, range, offset)
+                };
+                // A memoryless texture keeps its own storage mode, and reaches none of the heap's
+                // bytes, so no copy of host pages the heap lies over is synced for it.
+                let (held, copied) = match desc.resource_options.is_some_and(memoryless) {
+                    true => ((self.options, FIELDS & !texture::STORAGE_BITS), None),
+                    false => ((self.options, FIELDS), self.copied.as_ref()),
+                };
+                let made = |_: &diag::Shape| Made::new(Call::InHeap);
+                Ok(texture::make_over(
+                    &self.device,
+                    SEL,
+                    &desc,
+                    held,
+                    over,
+                    made,
+                    copied,
+                ))
             }
-            if desc.texture_type == texture::TYPE_TEXTURE_BUFFER {
-                return Ok(self.new_texture_buffer(descriptor, offset));
-            }
-            let range = self.range();
-            let over = |d: &rt::TextureDescriptor, index: Option<u32>| {
-                (self.device.rt()).new_heap_texture(d, index, range, offset)
-            };
-            // A memoryless texture keeps its own storage mode, and reaches none of the heap's
-            // bytes, so no copy of host pages the heap lies over is synced for it.
-            let (held, copied) = match desc.resource_options.is_some_and(memoryless) {
-                true => ((self.options, FIELDS & !texture::STORAGE_BITS), None),
-                false => ((self.options, FIELDS), self.copied.as_ref()),
-            };
-            let made = |_: &diag::Shape| Made::new(Call::InHeap);
-            Ok(texture::make_over(
-                &self.device,
-                SEL,
-                &desc,
-                held,
-                over,
-                made,
-                copied,
-            ))
-        })
+        )
     }
 
     /// The asked ones without bits 20 and 24, a default hazard tracking resolved to untracked.

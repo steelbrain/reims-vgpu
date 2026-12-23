@@ -1429,7 +1429,9 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         &self,
         on: OnFault,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::BlitEncoder>> {
-        recorded!(("blitCommandEncoder", self), || -> RaiseResult<Option<<RtPlatform as Platform>::BlitEncoder>> {
+        recorded!(
+            ("blitCommandEncoder", self),
+            || -> RaiseResult<Option<<RtPlatform as Platform>::BlitEncoder>> {
                 let _ = on;
                 Ok(match self.rt.blit_command_encoder() {
                     Ok(encoder) => {
@@ -1445,7 +1447,8 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                         None
                     }
                 })
-            })
+            }
+        )
     }
 
     /// Hands rt the held handlers (the module's docs), then commits, declaring its process's
@@ -1645,11 +1648,14 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         &self,
         on: OnFault,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::ComputeEncoder>> {
-        recorded!(("computeCommandEncoder", self), || -> RaiseResult<Option<<RtPlatform as Platform>::ComputeEncoder>> {
+        recorded!(
+            ("computeCommandEncoder", self),
+            || -> RaiseResult<Option<<RtPlatform as Platform>::ComputeEncoder>> {
                 let _ = on;
                 let serial = rt::DispatchType::Serial;
                 Ok(self.compute_encoder_of("computeCommandEncoder", serial))
-            })
+            }
+        )
     }
 
     fn device(&self) -> Option<<RtPlatform as Platform>::Device> {
@@ -1664,40 +1670,46 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         event: Option<EventRef<'_, RtPlatform>>,
         value: u64,
     ) -> RaiseResult<()> {
-        recorded!(("encodeSignalEvent:value:", self, event, value), || -> RaiseResult<()> {
-            let sel = "encodeSignalEvent:value:";
-            if let Some(event) = rt_event(sel, event) {
-                match self.rt_signal(event, value) {
-                    Ok(()) => {
-                        self.held.lock().signals.push((event.clone(), value));
-                        trace_event_op("evsignal", &self.rt, event, value);
-                    }
-                    Err(error) => {
-                        rt_refused(sel, &error);
+        recorded!(
+            ("encodeSignalEvent:value:", self, event, value),
+            || -> RaiseResult<()> {
+                let sel = "encodeSignalEvent:value:";
+                if let Some(event) = rt_event(sel, event) {
+                    match self.rt_signal(event, value) {
+                        Ok(()) => {
+                            self.held.lock().signals.push((event.clone(), value));
+                            trace_event_op("evsignal", &self.rt, event, value);
+                        }
+                        Err(error) => {
+                            rt_refused(sel, &error);
+                        }
                     }
                 }
+                Ok(())
             }
-            Ok(())
-        })
+        )
     }
 
     /// rt's wait; nothing, counted, for a nil event or one rt refuses (an encoder open, the
     /// command buffer committed); the platform's raise, counted, where a Vulkan call of its own
     /// failed (the end of the commands before the wait, for want of memory).
     fn encode_wait(&self, event: Option<EventRef<'_, RtPlatform>>, value: u64) -> RaiseResult<()> {
-        recorded!(("encodeWaitForEvent:value:", self, event, value), || -> RaiseResult<()> {
-            let sel = "encodeWaitForEvent:value:";
-            if let Some(event) = rt_event(sel, event) {
-                match self.rt.encode_wait_for_event(event, value) {
-                    Ok(()) => trace_event_op("evwait", &self.rt, event, value),
-                    Err(error @ rt::Error::Refused(_)) => {
-                        rt_refused(sel, &error);
+        recorded!(
+            ("encodeWaitForEvent:value:", self, event, value),
+            || -> RaiseResult<()> {
+                let sel = "encodeWaitForEvent:value:";
+                if let Some(event) = rt_event(sel, event) {
+                    match self.rt.encode_wait_for_event(event, value) {
+                        Ok(()) => trace_event_op("evwait", &self.rt, event, value),
+                        Err(error @ rt::Error::Refused(_)) => {
+                            rt_refused(sel, &error);
+                        }
+                        Err(error) => return Err(rt_raise(sel, &error)),
                     }
-                    Err(error) => return Err(rt_raise(sel, &error)),
                 }
+                Ok(())
             }
-            Ok(())
-        })
+        )
     }
 
     /// rt's error as Metal's, the one its completed handlers learn, or the caller's failure of it
@@ -1723,7 +1735,9 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     ) -> RaiseResult<Option<<RtPlatform as Platform>::RenderEncoder>> {
         let named = pass.recorded();
         let named = named.as_ref();
-        recorded!(("renderCommandEncoderWithDescriptor:", self, named), || -> RaiseResult<Option<<RtPlatform as Platform>::RenderEncoder>> {
+        recorded!(
+            ("renderCommandEncoderWithDescriptor:", self, named),
+            || -> RaiseResult<Option<<RtPlatform as Platform>::RenderEncoder>> {
                 let _ = on;
                 let sel = "renderCommandEncoderWithDescriptor:";
                 pass.count_sample_positions();
@@ -1764,7 +1778,8 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                         None
                     }
                 })
-            })
+            }
+        )
     }
 
     /// rt's status as Metal's, or the caller's failure of it (the module's docs), or an error
@@ -1838,7 +1853,9 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         &self,
         desc: &ComputePassDesc,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::ComputeEncoder>> {
-        recorded!(("computeCommandEncoderWithDescriptor:", self, desc), || -> RaiseResult<Option<<RtPlatform as Platform>::ComputeEncoder>> {
+        recorded!(
+            ("computeCommandEncoderWithDescriptor:", self, desc),
+            || -> RaiseResult<Option<<RtPlatform as Platform>::ComputeEncoder>> {
                 let sel = "computeCommandEncoderWithDescriptor:";
                 let dispatch_type = match desc.dispatch_type {
                     None | Some(0) => rt::DispatchType::Serial,
@@ -1848,14 +1865,17 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                     }
                 };
                 Ok(self.compute_encoder_of(sel, dispatch_type))
-            })
+            }
+        )
     }
 
     /// The work so far committed as a part, and the next part, where it may be cut (the
     /// module's docs); `None` otherwise, or where rt refuses the next part, counted, when it is
     /// kept whole.
     fn split(&self, on: OnFault) -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
-        recorded!(("m2v.split", self), || -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
+        recorded!(
+            ("m2v.split", self),
+            || -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
                 if self.uncuttable(0).is_some() {
                     return Ok(None);
                 }
@@ -1865,7 +1885,8 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                 self.cut.store(true, Ordering::Relaxed);
                 self.commit(on)?;
                 Ok(Some(next))
-            })
+            }
+        )
     }
 
     /// Whole under the recorder, whose player knows no cut of a pass; else as the command buffer
@@ -1912,13 +1933,16 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     /// A part made now and not committed, where it may be cut (the module's docs); `None`
     /// otherwise, or where rt refuses it, counted.
     fn part(&self, on: OnFault) -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
-        recorded!(("m2v.part", self), || -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
+        recorded!(
+            ("m2v.part", self),
+            || -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
                 let _ = on;
                 if self.uncuttable(0).is_some() {
                     return Ok(None);
                 }
                 Ok(self.next_part())
-            })
+            }
+        )
     }
 
     /// Committed as a part; the platform's raise, counted, where it may not be cut (the module's

@@ -95,9 +95,7 @@ use crate::paravirt::plist::Value;
 use crate::paravirt::sample_buffer::{
     MEDIA_TYPE_VIDEO, SampleBuffer, SampleTiming, SerializedFormatDescription, SerializedValue,
 };
-use crate::paravirt::session::{
-    Handled, Job, LentSurface, Link, Ready, Session, Shared, reply_to,
-};
+use crate::paravirt::session::{Handled, Job, LentSurface, Link, Ready, Session, Shared, reply_to};
 use crate::paravirt::status::{self, OsStatus};
 use crate::paravirt::{ENCODER_PROPERTY_REFUSED, WireError, names};
 
@@ -383,8 +381,7 @@ impl Counts {
 impl Worker {
     fn run(mut self, jobs: &Receiver<Job>) {
         let shared = Arc::clone(&self.shared);
-        self.counts.unread =
-            shared.serve(&mut self, jobs, Self::handle, Self::emit_what_came_out);
+        self.counts.unread = shared.serve(&mut self, jobs, Self::handle, Self::emit_what_came_out);
         let held = (self.pending.values())
             .filter(|pending| pending.submitted && !pending.emitted)
             .count();
