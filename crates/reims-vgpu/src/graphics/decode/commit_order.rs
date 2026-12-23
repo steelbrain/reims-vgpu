@@ -40,6 +40,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use reims_vgpu_graphics::open_wait::OpenWait;
 use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
 
 use super::surface_order::Marks;
@@ -242,7 +243,8 @@ pub(crate) struct Waited {
 
 /// Waits, with no lock of the decoder's held, until each queue of `after` has got as far as
 /// `until` through its seqno, where the buffer's own queue (`own`, its marks) has not ended and no
-/// reset of `cancel`'s is or was under way since the wait began.
+/// reset of `cancel`'s is or was under way since the wait began. One that stands is said in the
+/// log ([`OpenWait`]).
 pub(crate) fn wait(
     after: &[(Arc<Marks>, u64)],
     own: Option<&Marks>,
@@ -254,7 +256,16 @@ pub(crate) fn wait(
         Until::Committed => "commit-order",
         Until::Prepared => "commit-order-prepared",
     };
-    wait_telling(after, own, cancel, (until, what), &mut |_| {})
+    let mut open = OpenWait::new(what);
+    let mut slept = |at: usize| {
+        if open.due() {
+            let seqno = after.get(at).map_or(0, |&(_, seqno)| seqno);
+            open.say(format!(
+                "a command buffer waits for buffer {seqno} of another queue ({until:?})"
+            ));
+        }
+    };
+    wait_telling(after, own, cancel, (until, what), &mut slept)
 }
 
 /// [`wait`], timed among the long waits as `what`, telling `slept` after each slice it slept,

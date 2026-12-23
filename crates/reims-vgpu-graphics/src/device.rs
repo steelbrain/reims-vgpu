@@ -6873,6 +6873,14 @@ impl Shared {
                         }
                     },
                     offer.as_ref(),
+                    |look| {
+                        let (id, context) = (queue.obj_id, queue.context);
+                        let what = match look {
+                            Look::Count(n) => format!("the control thread to take message {n}"),
+                            _ => self.lanes.carries_out(context),
+                        };
+                        format!("context {context}'s queue {id:#x} waits, on ring 0, for {what}")
+                    },
                 );
                 match waited {
                     Waited::Done => break,

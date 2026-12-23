@@ -51,6 +51,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
+use reims_vgpu_graphics::open_wait::OpenWait;
 use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
 
 use super::commit_order::Cancel;
@@ -200,6 +201,7 @@ impl Sequencer {
         }
         let begun = cancel.now();
         let began = reims_vgpu_vulkan::core::long_waits::begin();
+        let mut stands = OpenWait::new("sequencer-tickets");
         let mut open = self.open.lock();
         let mut waits = false;
         while self.done_through.load(Ordering::Acquire) < mark
@@ -209,7 +211,14 @@ impl Sequencer {
             if !std::mem::replace(&mut waits, true) {
                 *open.waiting.entry(context).or_default() += 1;
             }
-            self.given_back.wait(&mut open);
+            stands.wait(&self.given_back, &mut open, |open| {
+                let before = open.out_through(mark).filter(|&holder| orders(context, holder));
+                format!(
+                    "a command buffer of {} waits to commit after {} begun before it",
+                    context.map_or("no context".to_owned(), |c| format!("context {c}")),
+                    before.count()
+                )
+            });
         }
         if waits {
             open.stop_waiting(context);
@@ -281,6 +290,7 @@ impl Sequencer {
     pub(crate) fn wait_for_ranges(&self, context: u32, asked: u64, cancel: &Cancel) {
         let begun = cancel.now();
         let began = reims_vgpu_vulkan::core::long_waits::begin();
+        let mut stands = OpenWait::new("sequencer-ranges");
         let mut open = self.open.lock();
         let mut waits = false;
         while open.ranges.get(&context).is_some_and(|r| r.done < asked) && !cancel.cut_since(begun)
@@ -288,7 +298,12 @@ impl Sequencer {
             if !std::mem::replace(&mut waits, true) {
                 *open.waiting.entry(Some(context)).or_default() += 1;
             }
-            self.given_back.wait(&mut open);
+            stands.wait(&self.given_back, &mut open, |_| {
+                format!(
+                    "a command buffer of context {context} waits for the context's heap and \
+                     block messages before it to be carried out"
+                )
+            });
         }
         if waits {
             open.stop_waiting(Some(context));

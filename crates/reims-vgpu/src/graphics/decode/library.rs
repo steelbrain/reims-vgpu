@@ -35,6 +35,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use reims_vgpu_graphics::open_wait::OpenWait;
 use reims_vgpu_graphics::wire::{
     RGFX_CMD_LIBRARY_CREATE, RGFX_CMD_LIBRARY_FROM_REGION, RGFX_EVT_COMPLETE,
     RGFX_LIBRARY_BYTES_OFFSET, RGFX_LIBRARY_FLAG_KEYED, RGFX_STATUS_INVALID_ARGUMENT,
@@ -373,6 +374,7 @@ impl<P: Platform> LibrarySlot<P> {
     /// The library once it is made; `None` where the platform refused it.
     pub(crate) fn wait(&self) -> Option<P::Library> {
         let began = reims_vgpu_vulkan::core::long_waits::begin();
+        let mut open = OpenWait::new("library-make");
         let mut made = self.made.lock();
         loop {
             if let Some(library) = &*made {
@@ -381,7 +383,9 @@ impl<P: Platform> LibrarySlot<P> {
                 began.end("library-make");
                 return library;
             }
-            self.done.wait(&mut made);
+            open.wait(&self.done, &mut made, |_| {
+                "a pipeline's create waits for its library to be made".to_owned()
+            });
         }
     }
 }

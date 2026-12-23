@@ -195,6 +195,7 @@ use std::time::Duration;
 use reims_vgpu_graphics::icb::{
     RGFX_ICB_OP_COMPUTE_PIPELINE, RGFX_ICB_OP_RENDER_PIPELINE, RgfxIcbObject, RgfxIcbRecord,
 };
+use reims_vgpu_graphics::open_wait::OpenWait;
 use reims_vgpu_graphics::ops::compute::RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE;
 use reims_vgpu_graphics::ops::render::{
     RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, RgfxOpSetPipelineState,
@@ -552,6 +553,8 @@ struct PoolState {
     /// or create asked for it ([`CompilePool::prioritize`]): the finish one of them queues for an
     /// asked id is asked for too.
     compiling: Vec<(u64, bool)>,
+    /// The finishes running, for the log ([`CompilePool::place`]).
+    finishing: Vec<CompileOf>,
     /// The pool is gone (or stopped): the threads end once nothing waits.
     closed: bool,
     /// Each compile taken, in the order taken (tests only): a thread runs a compile only after it
@@ -704,6 +707,9 @@ impl PoolState {
         if kind == CompileKind::Pipeline {
             self.compiling.push((queued.of.obj_id, queued.promoted));
         }
+        if kind == CompileKind::Finish {
+            self.finishing.push(queued.of);
+        }
         let emptied = queue.is_empty();
         self.turns.retain(|&c| c != context);
         if emptied {
@@ -739,6 +745,9 @@ impl PoolState {
             && let Some(at) = self.compiling.iter().position(|&(id, _)| id == of.obj_id)
         {
             self.compiling.swap_remove(at);
+        }
+        if let Some(at) = self.finishing.iter().position(|&f| f == of) {
+            self.finishing.swap_remove(at);
         }
         if let Some(n) = self.running.get_mut(&context) {
             if kind == CompileKind::Prepass {
@@ -979,6 +988,32 @@ impl CompilePool {
         if beside {
             self.shared.waiting.notify_all();
         }
+    }
+
+    /// Where the compile of pipeline `id` stands now, for the log of a wait for it ([`OpenWait`]).
+    pub(crate) fn place(&self, id: u64) -> String {
+        let state = self.shared.state.lock();
+        if let Some(of) = state.finishing.iter().find(|of| of.obj_id == id) {
+            let kind = if of.compute { "compute" } else { "render" };
+            return format!("the driver makes its {kind} pipeline");
+        }
+        if state.compiling.iter().any(|&(of, _)| of == id) {
+            return "its functions are translated".to_owned();
+        }
+        let its = |queue: &VecDeque<Queued>| queue.iter().any(|q| q.of.obj_id == id);
+        let running = state.computes + state.renders;
+        let held = if state.held {
+            ", compute ones held for the host's memory"
+        } else {
+            ""
+        };
+        if state.queues.values().any(|q| its(&q.finishes)) {
+            return format!("its turn at the driver, which makes {running} others{held}");
+        }
+        if state.queues.values().any(|q| its(&q.pipelines)) {
+            return format!("its translation's turn, {} running", state.compiling.len());
+        }
+        "a compile outside the process, or its store".to_owned()
     }
 
     /// The context that owns the scanout, whose compiles go first ([`Self::favour`]); `None`
@@ -1483,12 +1518,19 @@ impl Pending {
 
     /// Waits, on a command buffer's lane, until none of the pipelines `named` is pending and not
     /// cancelled, or the device's reset begins ([`Self::resetting`]).
-    pub(crate) fn wait_on_lane(&self, named: &[u64]) {
+    /// A wait that stands is said in the log, with where that compile stands in `pool`.
+    pub(crate) fn wait_on_lane(&self, named: &[u64], pool: &CompilePool) {
+        let mut open = OpenWait::new("compile");
         let mut ids = self.ids.lock();
         while self.resetting.load(Ordering::Acquire) == 0
-            && named.iter().any(|&id| uncancelled(&ids, id))
+            && let Some(&id) = named.iter().find(|&&id| uncancelled(&ids, id))
         {
-            self.done.wait(&mut ids);
+            if open.sleep(&self.done, &mut ids) {
+                MutexGuard::unlocked(&mut ids, || {
+                    let place = pool.place(id);
+                    open.say(format!("a command buffer waits for pipeline {id:#x}: {place}"));
+                });
+            }
         }
     }
 }
@@ -1501,9 +1543,12 @@ fn uncancelled(ids: &HashMap<u64, (bool, u64)>, id: u64) -> bool {
 impl Pending {
     /// Waits until none of the pipelines `named` is pending.
     pub(crate) fn wait_for_ids(&self, named: &[u64]) {
+        let mut open = OpenWait::new("compile-ring-0");
         let mut ids = self.ids.lock();
-        while named.iter().any(|id| ids.contains_key(id)) {
-            self.done.wait(&mut ids);
+        while let Some(id) = named.iter().find(|id| ids.contains_key(id)) {
+            open.wait(&self.done, &mut ids, |_| {
+                format!("a command on ring 0 waits for pipeline {id:#x} to be compiled")
+            });
         }
     }
 
@@ -2325,6 +2370,56 @@ mod tests {
         drop(go);
         assert_eq!(started(&starts, 3), ["held", "reply.2", "finish.1"]);
         pool.wait_idle();
+    }
+
+    /// A command buffer's wait for a pipeline that stands is said in the log, with what the pool
+    /// does with it: here the driver makes it.
+    #[test]
+    fn a_standing_wait_for_a_pipeline_names_its_compile() {
+        use reims_vgpu_vulkan::core::logging;
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&lines);
+        assert!(logging::set_hook(
+            log::LevelFilter::Info,
+            Box::new(move |_, _, message| {
+                if message.contains("waits for pipeline") {
+                    seen.lock().push(message.to_owned());
+                }
+            }),
+        ));
+        let pool = pool(1);
+        let (id, queued) = (obj(1, 1), obj(1, 2));
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (unblock_tx, unblock_rx) = std::sync::mpsc::channel::<()>();
+        let made = Box::new(move || {
+            let _ = entered_tx.send(());
+            let _ = unblock_rx.recv();
+        });
+        let of = CompileOf::new(CompileKind::Finish, id).of_compute(true);
+        assert!(pool.submit(of, made).is_ok());
+        entered_rx.recv().expect("it runs");
+        let behind = CompileOf::new(CompileKind::Finish, queued);
+        assert!(pool.submit(behind, Box::new(|| {})).is_ok());
+        assert_eq!(
+            pool.place(queued),
+            "its turn at the driver, which makes 1 others"
+        );
+        let pending = Pending::default();
+        let ticket = pending.begin(id);
+        std::thread::scope(|scope| {
+            scope.spawn(|| pending.wait_on_lane(&[id], &pool));
+            std::thread::sleep(Duration::from_millis(2500));
+            pending.finish(ticket);
+        });
+        unblock_tx.send(()).expect("it still runs");
+        pool.wait_idle();
+        logging::clear_hook();
+        let what = format!(
+            "a command buffer waits for pipeline {id:#x}: the driver makes its compute pipeline"
+        );
+        let lines = lines.lock().clone();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines.iter().all(|line| line.ends_with(&what)), "{lines:?}");
     }
 
     /// Waiting command buffers promote their awaited pipeline IDs ahead of speculative queued

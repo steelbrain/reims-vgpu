@@ -1,0 +1,287 @@
+//! A wait that stands, said in the log while it does ([`OpenWait`]): a line at info once a wait
+//! has been open for [`SAID_AFTER`], with whose it is and what it waits for, and one with its
+//! whole time once it ends. So a VM that stands still, and is then ended by force, leaves in its
+//! log what it stood on. The host's summary counts a wait only at its end.
+//!
+//! No thread and no timer is made for it, and nothing polls. The thread that waits gives its own
+//! sleep the deadline ([`OpenWait::wait`]), writes the line itself with its lock let go of, and
+//! then sleeps without one. A wait no thread sleeps in, a present's, is looked at by a thread that
+//! wakes meanwhile anyway ([`OpenWait::due`]). A wait's start reads the clock once; what finds
+//! nothing to wait for reads none.
+//!
+//! **The rate.** A site, the kind of wait, begins at most one line every [`SAID_EVERY`], however
+//! many waits of it stand. A wait held back so is not forgotten: it is looked at again as the
+//! site's next line may go, so of the waits that never end one of each site is always said, and
+//! the line counts those held back. A line's end is always said.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use parking_lot::{Condvar, Mutex, MutexGuard};
+
+use crate::clock::now_ns;
+
+/// How long a wait is open before it is said.
+pub const SAID_AFTER: Duration = Duration::from_secs(2);
+
+/// How long after a site's line its next may go.
+pub const SAID_EVERY: Duration = Duration::from_secs(60);
+
+/// By site: when its last line went, and how many waits were held back since.
+static SAID: Mutex<BTreeMap<&'static str, (u64, u64)>> = Mutex::new(BTreeMap::new());
+
+/// A look this long past its time says that the wait did not stand but the host did: it slept, or
+/// the device was stopped for a save. The wait is looked at again [`SAID_AFTER`] on.
+const LATE: Duration = Duration::from_secs(1);
+
+fn ns(time: Duration) -> u64 {
+    u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// One wait, from its first sleep or look until it drops (the module doc). Made before the lock
+/// the wait holds is taken, so its end is said with the lock let go of.
+#[derive(Debug)]
+pub struct OpenWait {
+    site: &'static str,
+    /// When it began, and when it is looked at next.
+    times: Option<(u64, u64)>,
+    /// The line's text, once it was written.
+    said: Option<String>,
+    /// It was held back, and counted so.
+    held_back: bool,
+}
+
+impl OpenWait {
+    /// A wait of the kind `site`, which begins at its first sleep or look.
+    pub const fn new(site: &'static str) -> OpenWait {
+        OpenWait {
+            site,
+            times: None,
+            said: None,
+            held_back: false,
+        }
+    }
+
+    /// Sleeps on `moved`, whose lock `guard` holds, until it is notified, or once until the wait
+    /// is to be said: it is then, as `what` names it, with the lock let go of meanwhile. The
+    /// caller looks again at what it waits for, as after any wake.
+    pub fn wait<T>(
+        &mut self,
+        moved: &Condvar,
+        guard: &mut MutexGuard<'_, T>,
+        what: impl FnOnce(&T) -> String,
+    ) {
+        if self.sleep(moved, guard) {
+            let what = what(guard);
+            MutexGuard::unlocked(guard, || self.say(what));
+        }
+    }
+
+    /// Sleeps on `moved` until it is notified, or once until the wait is to be looked at: whether
+    /// it is to be said now ([`Self::due`]).
+    pub fn sleep<T>(&mut self, moved: &Condvar, guard: &mut MutexGuard<'_, T>) -> bool {
+        match self.left() {
+            None => {
+                moved.wait(guard);
+                false
+            }
+            Some(left) => moved.wait_for(guard, left).timed_out() && self.due(),
+        }
+    }
+
+    /// How long until it is to be looked at ([`Self::due`]); `None` once it was said.
+    pub fn left(&mut self) -> Option<Duration> {
+        if self.said.is_some() {
+            return None;
+        }
+        let now = now_ns();
+        let (_, next) = *(self.times).get_or_insert((now, now.saturating_add(ns(SAID_AFTER))));
+        Some(Duration::from_nanos(next.saturating_sub(now)))
+    }
+
+    /// Whether it is to be said now ([`Self::say`]): it stood for [`SAID_AFTER`], was not said,
+    /// and its site's line may go. Waits for nothing.
+    pub fn due(&mut self) -> bool {
+        if self.left() != Some(Duration::ZERO) {
+            return false;
+        }
+        let now = now_ns();
+        if let Some((_, next)) = &mut self.times
+            && now.saturating_sub(*next) > ns(LATE)
+        {
+            *next = now.saturating_add(ns(SAID_AFTER));
+            return false;
+        }
+        let mut said = SAID.lock();
+        let Some((last, held_back)) = said.get_mut(self.site) else {
+            said.insert(self.site, (now, 0));
+            return true;
+        };
+        let next = last.saturating_add(ns(SAID_EVERY));
+        if now >= next {
+            *last = now;
+            return true;
+        }
+        if !std::mem::replace(&mut self.held_back, true) {
+            *held_back += 1;
+        }
+        if let Some((_, at)) = &mut self.times {
+            *at = next;
+        }
+        false
+    }
+
+    /// Writes its line, once it is due: `what` says whose it is and what it waits for.
+    pub fn say(&mut self, what: String) {
+        let others = (SAID.lock().get_mut(self.site))
+            .map_or(0, |(_, held_back)| std::mem::take(held_back))
+            .saturating_sub(u64::from(self.held_back));
+        let others = match others {
+            0 => String::new(),
+            n => format!("; {n} more such wait(s) since the last such line"),
+        };
+        self.line(format!(
+            "a wait is open for {:.1} s so far: {what}{others}",
+            self.open_for().as_secs_f64()
+        ));
+        self.said = Some(what);
+    }
+
+    fn open_for(&self) -> Duration {
+        let began = self.times.map_or(u64::MAX, |(began, _)| began);
+        Duration::from_nanos(now_ns().saturating_sub(began))
+    }
+
+    fn line(&self, line: String) {
+        log::info!(target: "reims_vgpu::graphics", "{line}");
+        #[cfg(test)]
+        LINES.lock().push((self.site, line));
+    }
+}
+
+impl Drop for OpenWait {
+    fn drop(&mut self) {
+        if let Some(what) = self.said.take() {
+            let took = self.open_for().as_secs_f64();
+            self.line(format!("a wait ended after {took:.1} s: {what}"));
+        }
+    }
+}
+
+/// The lines written, each with its site.
+#[cfg(test)]
+static LINES: Mutex<Vec<(&'static str, String)>> = Mutex::new(Vec::new());
+
+/// The lines of `site` written so far (the tests).
+#[cfg(test)]
+pub(crate) fn lines(site: &str) -> Vec<String> {
+    (LINES.lock().iter().filter(|(of, _)| *of == site))
+        .map(|(_, line)| line.clone())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    /// A thread that waits for the flag at `site`, under a name of its own.
+    fn waiter(
+        site: &'static str,
+        name: &'static str,
+    ) -> (Arc<(Mutex<bool>, Condvar)>, std::thread::JoinHandle<()>) {
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let its = Arc::clone(&gate);
+        let thread = std::thread::spawn(move || {
+            let mut open = OpenWait::new(site);
+            let mut done = its.0.lock();
+            while !*done {
+                open.wait(&its.1, &mut done, |done| {
+                    format!("{name} waits for a flag, {done} now")
+                });
+            }
+        });
+        (gate, thread)
+    }
+
+    fn end((gate, thread): (Arc<(Mutex<bool>, Condvar)>, std::thread::JoinHandle<()>)) {
+        *gate.0.lock() = true;
+        gate.1.notify_all();
+        thread.join().expect("the waiter ends");
+    }
+
+    /// A wait held past [`SAID_AFTER`] is said once while it stands, with what it waits for, and
+    /// once with its whole time at its end; one that ends before writes nothing. A second wait of
+    /// the site within the minute is held back, and counted in the site's next line.
+    #[test]
+    fn a_held_wait_is_said_and_a_short_one_is_not() {
+        let short = waiter("short", "a");
+        std::thread::sleep(Duration::from_millis(100));
+        end(short);
+        assert_eq!(lines("short"), Vec::<String>::new());
+
+        let held = waiter("held", "b");
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while lines("held").is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let open = lines("held");
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert!(
+            open[0].ends_with("s so far: b waits for a flag, false now"),
+            "{open:?}"
+        );
+        let second = waiter("held", "c");
+        std::thread::sleep(SAID_AFTER + Duration::from_millis(300));
+        end(second);
+        assert_eq!(lines("held").len(), 1, "within the minute, held back");
+        assert_eq!(SAID.lock().get("held").map(|&(_, n)| n), Some(1));
+        end(held);
+        let all = lines("held");
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert!(all[1].starts_with("a wait ended after "), "{all:?}");
+        assert!(
+            all[1].ends_with("s: b waits for a flag, false now"),
+            "{all:?}"
+        );
+    }
+
+    /// A wait looked at long past its time, as after the host slept, is not said for it, only
+    /// where it still stands [`SAID_AFTER`] on.
+    #[test]
+    fn a_sleep_of_the_host_is_no_wait() {
+        let mut wait = OpenWait::new("slept");
+        let ago = |s| now_ns().saturating_sub(ns(Duration::from_secs(s)));
+        wait.times = Some((ago(3600), ago(3598)));
+        assert!(!wait.due());
+        let left = wait.left().expect("not said");
+        assert!(left > SAID_AFTER - LATE && left <= SAID_AFTER, "{left:?}");
+        std::thread::sleep(left);
+        assert!(wait.due());
+    }
+
+    /// A wait held back is due as its site's next line may go, and that line counts the others.
+    #[test]
+    fn a_wait_held_back_is_said_later() {
+        let ago = |s| now_ns().saturating_sub(ns(Duration::from_secs(s)));
+        SAID.lock().insert("later", (ago(59), 0));
+        let mut waits = [OpenWait::new("later"), OpenWait::new("later")];
+        for wait in &mut waits {
+            wait.times = Some((ago(3), now_ns()));
+            assert!(!wait.due());
+            let left = wait.left().expect("not said yet");
+            assert!(left <= Duration::from_secs(1), "{left:?}");
+        }
+        std::thread::sleep(Duration::from_millis(1100));
+        assert!(waits[0].due());
+        waits[0].say("d waits".to_owned());
+        assert!(!waits[1].due(), "another minute");
+        let lines = lines("later");
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].ends_with("d waits; 1 more such wait(s) since the last such line"),
+            "{lines:?}"
+        );
+    }
+}

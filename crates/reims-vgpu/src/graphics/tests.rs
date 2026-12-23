@@ -10120,6 +10120,59 @@ fn a_present_that_waits_long_is_told_to_the_window_until_it_is_shown() {
     assert!(eventually(|| window.awaits_frame()), "its own refreshes");
 }
 
+/// A present that stands is said in the log at a refresh past its 2 s, with the queue and the
+/// buffer it waits for, once, and again as it is shown; one shown before writes nothing
+#[test]
+fn a_present_that_stands_is_said_in_the_log() {
+    use reims_vgpu_vulkan::core::logging;
+    let lines = Arc::new(super::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Info,
+        Box::new(move |level, _, message| {
+            if message.contains("'s present waits for") {
+                seen.lock().push((level, message.to_owned()));
+            }
+        }),
+    ));
+    let (device, platform) = headless_on(&Arc::new(AtomicU32::new(0)));
+    let (mut guest, mut ring) = surface_and_queue(&device);
+    let refresh = || device.control.presents.say_standing(0);
+    for seqno in [5, 6] {
+        ring.publish(command_buffer_at(obj(1, 1), 100 + seqno, seqno));
+        write_writers(&device, BLOCK + WRITERS, &[(obj(1, 1), seqno)]);
+        guest.send(&device, present_surface(0x77));
+        presents_waiting(&device, 1);
+        refresh();
+        if seqno == 6 {
+            std::thread::sleep(Duration::from_millis(2100));
+            refresh();
+            refresh();
+            assert_eq!(lines.lock().len(), 1, "{:?}", lines.lock());
+        }
+        device.mmio_write(RGFX_REG_DOORBELL.into(), SUBMIT as u32);
+        let id = *committed(&platform, 1).last().expect("a buffer");
+        let world = platform.world();
+        assert!(world.complete(id, CommandBufferStatus::COMPLETED, None, CompleteOn::Caller));
+        presents_waiting(&device, 0);
+        let asked = guest.seqno;
+        assert_eq!(answer_of(&mut guest, asked), RGFX_STATUS_OK);
+        if seqno == 5 {
+            assert_eq!(lines.lock().len(), 0, "{:?}", lines.lock());
+        }
+    }
+    logging::clear_hook();
+    let lines = lines.lock().clone();
+    let what = format!(
+        "display 0's present waits for queue {:#x}'s buffer 6, finished through 5",
+        obj(1, 1)
+    );
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!((lines.iter()).all(|(level, line)| *level == log::Level::Info && line.ends_with(&what)));
+    assert!(lines[0].1.starts_with("a wait is open for 2."), "{lines:?}");
+    assert!(lines[1].1.starts_with("a wait ended after 2."), "{lines:?}");
+}
+
 /// The host's summary counts a present at the end of the window's first draw of its surface: the
 /// time from its take to that end, and from its show to it, on the platform's clock. A second
 /// draw of the surface counts nothing more

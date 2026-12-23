@@ -229,6 +229,13 @@ where core may use `unsafe` and which lints it denies.
     test boot logs at debug). Info keeps state changes (modes, the
     display between the scanout and a surface, starts and stops, a new kind
     of degradation) and summaries, at most once a minute.
+  - A wait that a guest may stand on is said at info while it stands: one
+    open for 2 s writes `a wait is open for ...` with whose it is and what
+    it waits for, and one line at its end (`OpenWait`,
+    `crates/reims-vgpu-graphics/src/open_wait.rs`), each kind of wait at
+    most once a minute. So the log of a VM ended by force says what it stood
+    on. New code that waits with no bound for another thread's work waits
+    through it.
   - QEMU's `reims-graphics-pci` says a failure the guest can repeat with
     `error_report_once`.
   - The guest's kexts log a failure a caller can repeat once a boot per

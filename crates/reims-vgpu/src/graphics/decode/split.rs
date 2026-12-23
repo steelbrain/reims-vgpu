@@ -312,6 +312,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use reims_vgpu_graphics::open_wait::OpenWait;
 use reims_vgpu_vulkan::core::platform::command::{CompletedHandler, CompletedInfo, PassMoved};
 use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
 use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsErrorText};
@@ -568,8 +569,14 @@ impl SplitGate {
         let mut contexts = self.contexts.lock();
         if let Some(g) = contexts.get_mut(&context).filter(|g| g.split) {
             g.waiting += 1;
+            let mut open = OpenWait::new("split-commit");
             while contexts.get(&context).is_some_and(|g| g.split) {
-                self.changed.wait(&mut contexts);
+                open.wait(&self.changed, &mut contexts, |_| {
+                    format!(
+                        "a command buffer of context {context} waits to commit after one whose \
+                         parts are out"
+                    )
+                });
             }
             contexts.entry(context).or_default().waiting -= 1;
         }
@@ -623,6 +630,7 @@ impl SplitGate {
     /// wait of its commit is met: a buffer whose parts are out commits its last part, and a
     /// commit or range message under way ends, waiting for nothing of it.
     pub(crate) fn split(self: &Arc<Self>, context: u32) -> SplitHold {
+        let mut open = OpenWait::new("split-parts");
         let mut contexts = self.contexts.lock();
         loop {
             let gate = contexts.entry(context).or_default();
@@ -634,7 +642,12 @@ impl SplitGate {
                 };
             }
             gate.splitting += 1;
-            self.changed.wait(&mut contexts);
+            open.wait(&self.changed, &mut contexts, |_| {
+                format!(
+                    "a command buffer of context {context} waits to commit its parts after the \
+                     context's commits under way"
+                )
+            });
             contexts.entry(context).or_default().splitting -= 1;
         }
     }

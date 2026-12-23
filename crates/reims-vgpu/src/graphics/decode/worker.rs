@@ -114,6 +114,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use reims_vgpu_graphics::keep::{KEEP, Keep};
+use reims_vgpu_graphics::open_wait::OpenWait;
 use reims_vgpu_vulkan::core::platform::os::MonoTime;
 use reims_vgpu_vulkan::core::raise::death::{DeathId, DeathKind, fatal_with_detail};
 use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
@@ -685,8 +686,12 @@ impl Unsettled {
             );
         }
         let began = reims_vgpu_vulkan::core::long_waits::begin();
+        let mut open = OpenWait::new("surface-worker");
         while keys.contains_key(&key) {
-            self.settled.wait(&mut keys);
+            open.wait(&self.settled, &mut keys, |keys| {
+                let count = keys.len();
+                format!("a job handed to a worker for {key:#x}, of {count} keys with one")
+            });
         }
         drop(keys);
         began.end("surface-worker");

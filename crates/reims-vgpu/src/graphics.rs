@@ -5773,7 +5773,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 if matches!(&begun, Ok(Ok(_))) && !awaited.is_empty() {
                     control.pool.prioritize(&awaited);
                     let from = compile::made_line_on().then(|| control.pool.now());
-                    decoder.waiting(|| control.pending.wait_on_lane(&awaited));
+                    decoder.waiting(|| control.pending.wait_on_lane(&awaited, &control.pool));
                     drop(compiling);
                     if let Some(from) = from {
                         let waited = control.pool.now().saturating_duration_since(from);
@@ -7042,6 +7042,7 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
                 presented.refreshed(period);
                 self.control.presents.refreshed(display as usize, period);
             });
+            self.control.presents.say_standing(display as usize);
         }
     }
 

@@ -156,6 +156,7 @@ use crate::clock::now_ns;
 #[cfg(doc)]
 use crate::keep::KEEP;
 use crate::keep::Keep;
+use crate::open_wait::OpenWait;
 use crate::region::{Region, RegionBlockSnapshot};
 use crate::ring::Message;
 use crate::wire::*;
@@ -177,6 +178,16 @@ pub(super) enum Key {
     /// ring order, and its `BLOCK_RELEASE` where that waits for another context's lane
     /// ([`State::lane_for`]).
     Block(u64),
+}
+
+impl std::fmt::Display for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Key::Context(context) => write!(f, "context {context}'s lane"),
+            Key::Presents => write!(f, "the presents' lane"),
+            Key::Block(block) => write!(f, "block {block:#x}'s lane"),
+        }
+    }
 }
 
 impl Key {
@@ -374,6 +385,35 @@ impl State {
             && job.through <= through
             && self.ready(job)
             && helps(&job.message)
+    }
+
+    /// The lane `key` and the command it carries out now, for the log.
+    fn carries_out(&self, key: Key) -> String {
+        match self.lanes.get(&key).and_then(|lane| lane.running.as_ref()) {
+            Some(runs) => format!(
+                "{key}, which carries out a command of type {:#x}",
+                runs.r#type
+            ),
+            None => format!("{key}, which carries out none now"),
+        }
+    }
+
+    /// What the lane `key`'s front job waits for, for the log ([`OpenWait`]): the lanes not yet
+    /// through its edges, each with the command it carries out now.
+    fn standing(&self, key: Key) -> String {
+        let front = self.lanes.get(&key).and_then(|lane| lane.jobs.front());
+        let Some((job, note)) = front else {
+            return format!("{key}'s next command");
+        };
+        let waits_for: Vec<String> = (job.after.iter())
+            .filter(|&&(k, t)| !self.through(k, t))
+            .map(|&(k, _)| self.carries_out(k))
+            .collect();
+        let waits_for = match waits_for.as_slice() {
+            [] => "the command a queue's thread carries out for it".to_owned(),
+            _ => waits_for.join("; "),
+        };
+        format!("{key}, at a command of type {:#x}, waits for {waits_for}", note.r#type)
     }
 
     /// Every lane's wake.
@@ -838,6 +878,7 @@ impl Lanes {
     /// ([`Self::park`]), from here, so a job handed to the lane meanwhile is given to it. A job
     /// taken before a reset is dropped.
     pub(super) fn next(&self, key: Key, spare: Option<usize>) -> Option<Job> {
+        let mut open = OpenWait::new("ring-0 lane");
         let mut state = self.state.lock();
         loop {
             if state.ended {
@@ -870,7 +911,7 @@ impl Lanes {
             };
             if !ready {
                 state.blocked.insert(key);
-                wake.wait(&mut state);
+                open.wait(&wake, &mut state, |state| state.standing(key));
                 state.blocked.remove(&key);
                 continue;
             }
@@ -1028,6 +1069,11 @@ impl Lanes {
             thread.since = self.keep.now();
             state.spares.push(index);
         }
+    }
+
+    /// Context `context`'s lane and the command it carries out now, for the log ([`OpenWait`]).
+    pub(super) fn carries_out(&self, context: u32) -> String {
+        self.state.lock().carries_out(Key::Context(context))
     }
 
     /// Whether every message of context `context`'s handed through ring 0's count `through` is

@@ -90,6 +90,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use reims_vgpu_graphics::open_wait::OpenWait;
 use reims_vgpu_vulkan::core::platform::device::METAL_MAX_COMMAND_BUFFER_COUNT;
 use reims_vgpu_vulkan::core::platform::os::Threads;
 use reims_vgpu_vulkan::core::platform::stage::{Holder, Holding};
@@ -690,10 +691,17 @@ impl Turn {
             return;
         }
         let began = reims_vgpu_vulkan::core::long_waits::begin();
+        let mut open = OpenWait::new("lane-turn");
         let turned = Arc::new(Condvar::new());
         state.turn_waits.insert(self.number, Arc::clone(&turned));
         while state.passed < self.number {
-            turned.wait(&mut state);
+            open.wait(&turned, &mut state, |state| {
+                let before = self.number - state.passed;
+                format!(
+                    "a command buffer of queue {:#x} waits for the {before} before it on its lane",
+                    self.lane.queue
+                )
+            });
         }
         state.turn_waits.remove(&self.number);
         drop(state);

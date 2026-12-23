@@ -609,6 +609,7 @@ use std::ops::{ControlFlow, Deref, DerefMut, Range};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
+use reims_vgpu_graphics::open_wait::OpenWait;
 use reims_vgpu_graphics::ops::{
     RGFX_SURFACE_USE_REFILL, RGFX_SURFACE_USE_WRITES, RgfxOpSurfaceUse,
 };
@@ -10919,6 +10920,17 @@ impl<P: Platform> Locked<'_, P> {
 }
 
 impl<P: Platform> Locked<'_, P> {
+    /// [`Self::wait`], which says the wait `open` in the log, as `what` names it, once it stands.
+    fn wait_open(&mut self, moved: &Condvar, open: &mut OpenWait, what: impl FnOnce() -> String) {
+        match open.left() {
+            Some(left) => self.wait_for(moved, left),
+            None => self.wait(moved),
+        }
+        if open.due() {
+            self.unlocked(|| open.say(what()));
+        }
+    }
+
     /// [`Self::wait`], for `timeout` at most.
     fn wait_for(&mut self, moved: &Condvar, timeout: std::time::Duration) {
         let (owed, gone) = self.hand_over();
@@ -12298,8 +12310,11 @@ impl<P: Platform> Caches<P> {
     /// ([`SurfaceCaches::deferred`]): for the block's pages named again, whose buffers made on
     /// ring 0 after it lie over what it leaves.
     fn wait_copies(&self, state: &mut Locked<'_, P>, block: u64) {
+        let mut open = OpenWait::new("surface-copies");
         while state.pending(block, true) > 0 || state.deferring(block) {
-            state.wait(&self.moved);
+            state.wait_open(&self.moved, &mut open, || {
+                format!("block {block:#x}'s pages wait for the command buffers that write it")
+            });
         }
     }
 
@@ -12431,9 +12446,13 @@ impl<P: Platform> Caches<P> {
                 counted: self.unlocked.counted.load(Ordering::Acquire),
             });
         }
+        let mut open = OpenWait::new("surface-begin");
         let mut state = self.lock();
         while (uses.iter()).any(|u| state.answering.contains(&u.block_offset)) {
-            state.wait(&self.moved);
+            state.wait_open(&self.moved, &mut open, || {
+                let first = uses.first().map_or(0, |u| u.block_offset);
+                format!("a command buffer's begin waits for another's, of block {first:#x}")
+            });
         }
         let blocks: Vec<u64> = uses.iter().map(|u| u.block_offset).collect();
         self.wait_unmade(&mut state, &blocks);
@@ -12575,6 +12594,7 @@ impl<P: Platform> Caches<P> {
         let mut spare = Vec::new();
         let mut no_event = HashSet::default();
         let mut waited = false;
+        let mut open = OpenWait::new("surface-copy-on-cpu");
         loop {
             let lacking: Vec<u64> = (picked.iter())
                 .filter(|u| state.follows_deferred(u) && !state.has_event(u.block_offset))
@@ -12591,7 +12611,9 @@ impl<P: Platform> Caches<P> {
                 if !std::mem::replace(&mut waited, true) {
                     state.counts.cpu_waits += 1;
                 }
-                state.wait(&self.moved);
+                state.wait_open(&self.moved, &mut open, || {
+                    "a command buffer's begin waits for a surface's copy".to_owned()
+                });
                 continue;
             }
             drop(state);

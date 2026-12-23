@@ -43,6 +43,7 @@ use std::sync::Arc;
 use parking_lot::{Condvar, Mutex};
 
 use super::QueueShared;
+use crate::open_wait::OpenWait;
 
 /// The queues' threads waiting for ring 0 (the module doc).
 #[derive(Debug, Default)]
@@ -195,7 +196,7 @@ impl Gate {
     /// [`Self::wait_offering`] with nothing offered: the tests' wait.
     #[cfg(test)]
     pub(super) fn wait(&self, look: impl FnMut() -> Look) {
-        self.wait_offering(look, None);
+        self.wait_offering(look, None, |look| format!("a test's thread: {look:?}"));
     }
 
     /// Waits until `look` finds nothing more to wait for, looking again at each wake, each time
@@ -203,12 +204,15 @@ impl Gate {
     /// the lane whose move ends the wait may offer to the host before it wakes the thread (the
     /// module doc), or until `look` finds a job of the thread's lane for it to carry out
     /// ([`Look::Help`]), which it does unfiled, so nothing offers its buffer meanwhile. The thread
-    /// withdraws its offer once it waits no more ([`Offer::withdraw`]).
+    /// withdraws its offer once it waits no more ([`Offer::withdraw`]). A wait that stands is said
+    /// in the log as `standing` names what it found last ([`OpenWait`]).
     pub(super) fn wait_offering(
         &self,
         mut look: impl FnMut() -> Look,
         offer: Option<&Arc<Offer>>,
+        standing: impl Fn(Look) -> String,
     ) -> Waited {
+        let mut open = OpenWait::new("queue's gate");
         let wake = Arc::new(Condvar::new());
         let file = || File {
             wake: Arc::clone(&wake),
@@ -216,7 +220,8 @@ impl Gate {
         };
         let mut state = self.state.lock();
         loop {
-            let filed = match look() {
+            let looked = look();
+            let filed = match looked {
                 Look::Done => return Waited::Done,
                 Look::Help => return Waited::Help,
                 Look::Take => return Waited::Take,
@@ -233,7 +238,7 @@ impl Gate {
                 }
             };
             state.next += 1;
-            wake.wait(&mut state);
+            open.wait(&wake, &mut state, |_| standing(looked));
             // Woken by what it waited for, its file is gone; by a wake of every thread or a
             // spurious one, it goes now.
             match filed {

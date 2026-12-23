@@ -6119,6 +6119,63 @@ fn a_shared_block_s_release_waits_for_its_other_holders_after_a_load() {
     assert_eq!(rig.complete(), (release, RGFX_STATUS_OK));
 }
 
+/// A lane that stands behind another is said in the log while it does, with the lane it waits for
+/// and the command that one carries out, and once more at its end; and so is a queue whose command
+/// buffer stands behind its context's lane.
+#[test]
+fn a_lane_and_a_queue_that_stand_are_said_in_the_log() {
+    const A: u32 = 6;
+    const B: u32 = 5;
+    const SURFACE: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x20_0000;
+    let said = |site: &str, n: usize| {
+        assert!(eventually(|| crate::open_wait::lines(site).len() >= n));
+        crate::open_wait::lines(site)
+    };
+    let seen = OrderSeen::new();
+    let mut rig = seen.rig();
+    rig.send(block_message(RGFX_CMD_BLOCK_SHARE, A, SURFACE, 0x1000));
+    rig.send(block_message(RGFX_CMD_BLOCK_SHARE, B, SURFACE, 0x1000));
+    seen.hold(&mut rig, A);
+    rig.send(block_message(RGFX_CMD_BLOCK_UNSHARE, A, SURFACE, 0x1000));
+    let release = rig.send(block_message(RGFX_CMD_BLOCK_RELEASE, B, SURFACE, 0x1000));
+    let what = format!(
+        "block {SURFACE:#x}'s lane, at a command of type {RGFX_CMD_BLOCK_RELEASE:#x}, waits for \
+         context {A}'s lane, which carries out a command of type {RGFX_CMD_BUFFER_CREATE:#x}"
+    );
+    let open = said("ring-0 lane", 1);
+    assert!(open[0].contains(&what), "{open:?}");
+    seen.release();
+    assert_eq!(rig.complete(), (release, RGFX_STATUS_OK));
+    let ended = said("ring-0 lane", 2);
+    assert!(ended[1].starts_with("a wait ended after "), "{ended:?}");
+    assert!(ended[1].ends_with(&what), "{ended:?}");
+
+    const QUEUE: u64 = (5 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
+    let seen = QueueTestSeen::new();
+    let mut rig = Rig::with_host(seen.host());
+    rig.start();
+    let seqno = send_queue_create(&mut rig, QUEUE);
+    assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
+    wait_queue_idle(&rig);
+    seen.gate.store(false, Ordering::SeqCst);
+    rig.send(object_message(RGFX_CMD_BUFFER_CREATE, QUEUE + 1));
+    seen.wait("the buffer create never reached the host", |seen| {
+        seen.handed.lock().last() == Some(&RGFX_CMD_BUFFER_CREATE)
+    });
+    publish_command_buffer(&rig, QUEUE, 100, 1, true);
+    let open = said("queue's gate", 1);
+    seen.gate.store(true, Ordering::SeqCst);
+    assert!(
+        open[0].contains(&format!(
+            "context 5's queue {QUEUE:#x} waits, on ring 0, for context 5's lane, which carries \
+             out a command of type {RGFX_CMD_BUFFER_CREATE:#x}"
+        )),
+        "{open:?}"
+    );
+    let done = first_queue_completion(&rig).expect("the command buffer never ran");
+    assert_eq!(done.cb_obj_id, 100);
+}
+
 /// The release of a shared block whose other holder's lane is behind a slow message holds up none
 /// of its own context's later messages, nor its command buffers: an app stuck in a pipeline's
 /// compile let the block go, WindowServer releases it last, and WindowServer's next create is

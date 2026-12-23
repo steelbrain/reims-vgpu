@@ -126,6 +126,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
+use reims_vgpu_graphics::open_wait::OpenWait;
 use reims_vgpu_graphics::wire::{RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_STATUS_OK, RgfxSurfaceWriter};
 use reims_vgpu_graphics::{CompletionPoster, PresentAnswer};
 use reims_vgpu_vulkan::core::num::{ToU64 as _, ToUsize as _};
@@ -215,6 +216,8 @@ struct Waiting<P: Platform> {
     last: Option<LastWriter>,
     /// When its fill was first seen done, for its late-show line, where that line is on.
     fill_done: Option<MonoTime>,
+    /// Its wait, said in the log where it stands ([`PresentQueue::say_standing`]).
+    open: OpenWait,
 }
 
 impl<P: Platform> PresentQueue<P> {
@@ -354,6 +357,7 @@ impl<P: Platform> PresentQueue<P> {
                 first_for: Duration::ZERO,
                 last: None,
                 fill_done: None,
+                open: OpenWait::new("present"),
             },
         );
     }
@@ -383,6 +387,7 @@ impl<P: Platform> PresentQueue<P> {
                 first_for: Duration::ZERO,
                 last: None,
                 fill_done: None,
+                open: OpenWait::new("present"),
             },
         );
     }
@@ -438,6 +443,37 @@ impl<P: Platform> PresentQueue<P> {
         if first.first_for >= STANDS {
             presented.await_frame(true);
         }
+    }
+
+    /// Says in the log what the first present of display `display` not yet shown waits for, once it
+    /// stands ([`OpenWait`]): looked at by the display's refresh thread at each refresh, which it
+    /// wakes for while a present of it is owed its answer. Waits for nothing.
+    pub(crate) fn say_standing(&self, display: usize) {
+        let Some(mut state) = self.state.try_lock() else {
+            return;
+        };
+        let State {
+            finished, waiting, ..
+        } = &mut *state;
+        let Some(front) = waiting.get_mut(display).and_then(VecDeque::front_mut) else {
+            return;
+        };
+        if !front.open.due() {
+            return;
+        }
+        let mut waits_for: Vec<String> = (front.writers.iter())
+            .map(|w| (w, finished.get(&w.queue_obj_id).copied().unwrap_or(0)))
+            .filter(|(w, done)| *done < w.seqno)
+            .map(|(w, done)| {
+                let (queue, seqno) = (w.queue_obj_id, w.seqno);
+                format!("queue {queue:#x}'s buffer {seqno}, finished through {done}")
+            })
+            .collect();
+        if front.fill.as_ref().is_some_and(|fill| !fill.done()) {
+            waits_for.push("its surface's fill".to_owned());
+        }
+        let waits_for = waits_for.join("; ");
+        (front.open).say(format!("display {display}'s present waits for {waits_for}"));
     }
 
     /// A fill of a device cache finished: the presents at the front waiting for nothing more are
@@ -818,6 +854,8 @@ struct AnswersState<A> {
     /// The window's draws that hold answers, each by the number of the latest present shown when
     /// it began: it may read that present's surface, or a later one's, and no earlier one's.
     reading: Vec<u64>,
+    /// The first of `owed`'s wait for a window's draw, where a refresh left it owed.
+    held: Option<OpenWait>,
 }
 
 /// A present shown and not yet answered.
@@ -1317,6 +1355,7 @@ impl<A> PresentAnswers<A> {
                 next: 0,
                 owed: VecDeque::new(),
                 reading: Vec::new(),
+                held: None,
             }),
             now,
         }
@@ -1525,6 +1564,15 @@ impl<A: Answer> PresentAnswers<A> {
                     answers.push(owed.answer);
                 }
                 number += 1;
+            }
+            if !answers.is_empty() || state.owed.is_empty() {
+                state.held = None;
+            }
+            if !state.owed.is_empty() {
+                let held = (state.held).get_or_insert_with(|| OpenWait::new("present-draw"));
+                if held.due() {
+                    held.say("a present's answer waits for the window's draw before it".to_owned());
+                }
             }
             answers
         };

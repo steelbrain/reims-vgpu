@@ -17,15 +17,18 @@ use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 
+use reims_vgpu_graphics::open_wait::{SAID_AFTER, SAID_EVERY};
+use reims_vgpu_graphics::trip::now_ns;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::os::clock::{Clock, Deadline, MonoTime};
 use reims_vgpu_vulkan::core::sync::{Condvar, Mutex};
 
 /// How long a waiting command buffer goes unfinished before the log names it.
-pub(crate) const WAIT_LOGGED_AFTER: Duration = Duration::from_secs(5);
+pub(crate) const WAIT_LOGGED_AFTER: Duration = SAID_AFTER;
 
-/// The waits a decoder logs; past them, one line says the rest are not.
-const WAITS_LOGGED: u32 = 32;
+/// The waits a decoder logs in each minute: a guest whose apps wait so as a matter of course
+/// leaves room in the log for the wait the VM later stands on.
+const WAITS_LOGGED: u32 = 4;
 
 /// A watched buffer not yet logged or finished.
 const RUNNING: u8 = 0;
@@ -41,6 +44,8 @@ pub(crate) struct WaitingBuffer {
     context: Option<u32>,
     /// Each (event, value) the buffer waits for, in its op stream's order.
     waits: Vec<(u64, u64)>,
+    /// When it was committed, on the host's clock.
+    committed: u64,
     /// [`RUNNING`], [`LOGGED`] or [`FINISHED`].
     state: AtomicU8,
     /// The log named the buffer as waiting.
@@ -48,14 +53,16 @@ pub(crate) struct WaitingBuffer {
 }
 
 impl WaitingBuffer {
-    /// The buffer finished (its completed handler ran): the log says so at debug where it named
-    /// the wait.
+    /// The buffer finished (its completed handler ran): the log says so, with its whole
+    /// time, where it named the wait.
     pub(crate) fn finished(&self) {
         if self.state.swap(FINISHED, Ordering::SeqCst) == LOGGED {
-            log::debug!(
+            let took = Duration::from_nanos(now_ns().saturating_sub(self.committed));
+            log::info!(
                 target: "reims_vgpu::graphics",
-                "{} finished after waiting for {}",
+                "{} finished {:.1} s after its commit, having waited for {}",
                 self.named(),
+                took.as_secs_f64(),
                 self.waits_named()
             );
         }
@@ -107,8 +114,8 @@ struct State {
     started: bool,
     /// The decoder went: the thread ends.
     closed: bool,
-    /// The waits logged so far.
-    logged: u32,
+    /// The waits logged in the minute under way, and when it began.
+    logged: (u32, MonoTime),
 }
 
 /// The decoder's watch over its waiting command buffers ([`Self::watch`]).
@@ -144,6 +151,7 @@ impl<P: Platform> WaitWatch<P> {
             seqno,
             context,
             waits,
+            committed: now_ns(),
             state: AtomicU8::new(RUNNING),
             logged: AtomicBool::new(false),
         });
@@ -213,15 +221,19 @@ fn run<P: Platform>(shared: &Shared<P>) {
             continue;
         }
         state.queue.pop_front();
-        if state.logged < WAITS_LOGGED
+        let now = clock.now_mono();
+        if now.saturating_duration_since(state.logged.1) >= SAID_EVERY {
+            state.logged = (0, now);
+        }
+        if state.logged.0 < WAITS_LOGGED
             && buffer
                 .state
                 .compare_exchange(RUNNING, LOGGED, Ordering::SeqCst, Ordering::SeqCst)
                 .is_ok()
         {
-            state.logged += 1;
+            state.logged.0 += 1;
             buffer.logged.store(true, Ordering::SeqCst);
-            log::warn!(
+            log::info!(
                 target: "reims_vgpu::graphics",
                 "{} has waited {} s for {}: nothing has signalled or set those values yet, and \
                  its queue's later command buffers wait behind it",
@@ -229,10 +241,11 @@ fn run<P: Platform>(shared: &Shared<P>) {
                 WAIT_LOGGED_AFTER.as_secs(),
                 buffer.waits_named()
             );
-            if state.logged == WAITS_LOGGED {
-                log::warn!(
+            if state.logged.0 == WAITS_LOGGED {
+                log::info!(
                     target: "reims_vgpu::graphics",
-                    "{WAITS_LOGGED} command buffers' waits logged: further ones are not"
+                    "{WAITS_LOGGED} command buffers' waits logged: further ones are not \
+                     for a minute"
                 );
             }
         }
