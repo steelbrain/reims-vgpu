@@ -3850,9 +3850,10 @@ At each start, before QEMU opens it, reims-ctl looks at the VM's qcow2
 system disk and compacts it where that gives back at least what it writes
 (`crates/reims-ctl/src/compact.rs`, run from `runtime::start`):
 `qemu-img convert` writes the disk to a copy beside it,
-`disk.qcow2.compacting`, with the image's own format options as
+`disk.qcow2.<pid>.compacting`, with the image's own format options as
 `qemu-img info` gives them (its version among them, so a version 2 image
-stays version 2), the copy is synced, and it is renamed over the disk.
+stays version 2), the copy is synced, and it is renamed over the disk,
+where the disk is still the file that was copied.
 
 The rule reads three numbers at each start, with no setting and no
 threshold of its own:

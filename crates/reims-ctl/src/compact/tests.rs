@@ -365,7 +365,7 @@ fn a_compaction_gives_space_back_and_keeps_the_disk_as_it_reads() {
         let i = answer(&img, &["info", "--output=json"], &disk).unwrap();
         assert_eq!(i["format-specific"]["data"]["compat"], compat);
         assert_eq!(i["cluster-size"], 65536);
-        assert!(!copy_of(&disk).exists());
+        assert!(left_copies(&disk).is_empty());
         told(&said, "compacting its disk, which takes ");
         // The start says it goes on once the copy is done.
         let first = said
@@ -400,7 +400,7 @@ fn a_failed_compaction_leaves_the_disk_byte_identical_and_no_copy() {
         assert!(!compacted.unwrap(), "{step:?}");
         let now = std::fs::read(&disk).unwrap();
         assert!(now == file, "{step:?}: the disk changed");
-        assert!(!copy_of(&disk).exists(), "{step:?}: a copy is left");
+        assert!(left_copies(&disk).is_empty(), "{step:?}: a copy is left");
         assert_eq!(
             said.last().unwrap(),
             "its disk was not compacted (failed here, as the test asked); it starts on its disk \
@@ -442,8 +442,61 @@ fn a_stopped_compaction_leaves_the_disk_byte_identical_and_no_copy() {
         );
         let now = std::fs::read(&disk).unwrap();
         assert!(now == file, "{said:?}: the disk changed");
-        assert!(!copy_of(&disk).exists(), "{said:?}: a copy is left");
+        assert!(left_copies(&disk).is_empty(), "{said:?}: a copy is left");
     }
+}
+
+/// Two starts that compact one disk at once, as two can where the VM's file system takes no lock
+/// ([`crate::hold`]), leave it whole: the one that finds the disk replaced since it copied it
+/// leaves it as the other made it, and touches no copy but its own.
+#[test]
+fn a_disk_replaced_while_it_is_compacted_stays_as_it_was_put() {
+    let env = Env::new("compact-two");
+    let Some(img) = qemu_img_for(&env, "a_disk_replaced_while") else {
+        return;
+    };
+    let vm = vm_with_freed_clusters(&env, &img, "1.1", false);
+    let disk = vm.disk();
+    // The other's copy, under way beside it, and its finished one, of the disk's length and times.
+    let others = vm.dir.join("disk.qcow2.7.compacting");
+    let finished = vm.dir.join("finished");
+    std::fs::copy(&disk, &finished).unwrap();
+    let at = std::fs::metadata(&disk).unwrap().modified().unwrap();
+    let f = std::fs::File::options()
+        .write(true)
+        .open(&finished)
+        .unwrap();
+    f.set_modified(at).unwrap();
+    drop(f);
+    let file = crate::os::file_id(&finished, &std::fs::metadata(&finished).unwrap());
+    let mut said = Vec::new();
+    let (compacted, bytes) = {
+        let mut bytes = Vec::new();
+        let compacted = compact(
+            &vm,
+            &mut |s: &str| {
+                if s == "compacting its disk: 100%" && bytes.is_empty() {
+                    std::fs::write(&others, b"half").unwrap();
+                    bytes = std::fs::read(&finished).unwrap();
+                    std::fs::rename(&finished, &disk).unwrap();
+                }
+                said.push(s.to_string());
+            },
+            &AtomicBool::new(false),
+        );
+        (compacted.unwrap(), bytes)
+    };
+    assert!(!compacted, "{said:?}");
+    assert_eq!(
+        said.last().unwrap(),
+        "its disk was not compacted (the disk changed while it was copied); it starts on its disk \
+         as it was"
+    );
+    assert!(std::fs::read(&disk).unwrap() == bytes);
+    let now = crate::os::file_id(&disk, &std::fs::metadata(&disk).unwrap());
+    assert_eq!(now, file, "the other's disk");
+    assert_eq!(std::fs::read(&others).unwrap(), b"half");
+    assert_eq!(left_copies(&disk), [others]);
 }
 
 /// A copy an earlier start left, as a crash or a power cut leaves it, is removed at the next
@@ -463,12 +516,22 @@ fn a_start_removes_an_unfinished_compaction() {
     qi(&img, "create -q -f qcow2 @ 8M", &[&disk]);
     write(&img, &disk, b'a');
     let file = std::fs::read(&disk).unwrap();
-    std::fs::write(copy_of(&disk), vec![b'x'; MIB]).unwrap();
+    // One of a reims-ctl that gave each the same name, one of another process's; and two files
+    // of the user's, which stay.
+    for left in ["disk.qcow2.compacting", "disk.qcow2.7.compacting"] {
+        std::fs::write(vm.dir.join(left), vec![b'x'; MIB]).unwrap();
+    }
+    let mine = ["disk.qcow2.old.compacting", "other.qcow2.compacting"].map(|f| vm.dir.join(f));
+    for f in &mine {
+        std::fs::write(f, b"mine").unwrap();
+    }
     let (compacted, said) = compacting(&vm);
     assert!(!compacted.unwrap());
-    assert!(!copy_of(&disk).exists());
-    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(left_copies(&disk).is_empty());
+    assert!(mine.iter().all(|f| f.exists()));
+    assert_eq!(said.len(), 2, "{said:?}");
     told(&said, "removed disk.qcow2.compacting, an unfinished");
+    told(&said, "removed disk.qcow2.7.compacting, an unfinished");
     assert!(std::fs::read(&disk).unwrap() == file);
 }
 
@@ -490,5 +553,5 @@ fn a_disk_with_snapshots_is_left_as_it_is_saying_why() {
     let reason = ", but it has 2 snapshots, which a compacted copy would not keep";
     assert!(said[0].ends_with(reason), "{said:?}");
     assert!(std::fs::read(&disk).unwrap() == file);
-    assert!(!copy_of(&disk).exists());
+    assert!(left_copies(&disk).is_empty());
 }
