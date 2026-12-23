@@ -60,8 +60,7 @@ impl Sent {
             ComputeCmd::SetComputePipelineState { state } => Sent::Pipeline(state.is_some()),
             ComputeCmd::DispatchThreadgroups { .. }
             | ComputeCmd::DispatchThreadgroupsIndirect { .. }
-            | ComputeCmd::DispatchThreads { .. }
-            | ComputeCmd::DispatchThreadsIndirect { .. } => Sent::Run,
+            | ComputeCmd::DispatchThreads { .. } => Sent::Run,
             _ => Sent::Other,
         }
     }
