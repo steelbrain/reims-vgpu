@@ -156,6 +156,7 @@ use std::time::Duration;
 
 use crate::core::num::ToU64 as _;
 use crate::core::platform::os::{Clock, Deadline, MonoTime};
+use crate::core::raise::refusals::refusing;
 use crate::core::sync::{Condvar, Mutex, MutexGuard};
 use crate::os::OsClock;
 
@@ -923,22 +924,24 @@ fn run_watched<T: Send + 'static>(
     let awake = Awake::since(started);
     let (end, footprints) = poll(&mut child, &watched, caps, awake, place, shared, clock);
     // The talk ends once the process has: its pipes read their end, and its writes fail.
-    let said = talking.join().ok();
+    let said = talking.join().ok().flatten();
     // `watched` goes before `child`, whose process handle it reads on Windows.
     (end, footprints, said)
 }
 
-/// Runs `talk` with the process's pipes on a thread of its own.
+/// Runs `talk` with the process's pipes on a thread of its own: `None` where it panicked. A panic
+/// there is refused and does not end this process, since the compile the helper was started for
+/// is then made without it.
 fn start_talk<T: Send + 'static>(
     child: &mut Child,
     talk: impl FnOnce(ChildStdin, ChildStdout) -> T + Send + 'static,
-) -> io::Result<JoinHandle<T>> {
+) -> io::Result<JoinHandle<Option<T>>> {
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return Err(io::Error::other("the process has no pipes"));
     };
     crate::core::rt::spawn_driver("reims-vgpu.compile-helper-talk", move || {
         host::mask_broken_pipes();
-        talk(stdin, stdout)
+        refusing(|| talk(stdin, stdout)).ok()
     })
 }
 

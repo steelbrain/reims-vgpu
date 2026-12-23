@@ -69,7 +69,8 @@ pub const DRIVER_STACK: usize = 8 << 20;
 /// Starts a std thread named `name` that may call a driver, with [`DRIVER_STACK`]: the
 /// device's and its decoder's threads, their pools' and the compiles'. `clippy.toml` refuses
 /// `std::thread::Builder` elsewhere, so a thread with less says at its start why no driver runs
-/// on it.
+/// on it. It is ours for its life, so a panic of `body`'s outside a refusal scope ends the
+/// process (6.5): a thread gone alone would leave what waits on it waiting for good.
 #[expect(
     clippy::disallowed_types,
     reason = "the one start of a std thread for a driver"
@@ -81,7 +82,10 @@ pub fn spawn_driver<T: Send + 'static>(
     std::thread::Builder::new()
         .name(name.into())
         .stack_size(DRIVER_STACK)
-        .spawn(body)
+        .spawn(move || {
+            stay_ours();
+            body()
+        })
 }
 
 /// Runs `body`, which may call a driver, on a thread of its own named `name`, with
@@ -152,10 +156,15 @@ impl Drop for InSlot {
     }
 }
 
+/// Marks the current thread as ours for the rest of its life (6.5).
+pub fn stay_ours() {
+    OURS.with(|o| o.set(true));
+}
+
 /// Marks the current thread, for its whole life, as one core made: ours (6.5) and core's (the
 /// testkit's `is_core_thread`). A named thread, a queue's worker and a timer's thread.
 pub(crate) fn become_ours() {
-    OURS.with(|o| o.set(true));
+    stay_ours();
     #[cfg(any(test, feature = "testkit"))]
     CORE.with(|c| c.set(true));
 }

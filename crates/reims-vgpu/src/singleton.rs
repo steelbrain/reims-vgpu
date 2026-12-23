@@ -48,12 +48,26 @@ pub fn platform() -> Arc<RtPlatform> {
 }
 
 /// What each thread the graphics device starts runs first (`reims_vgpu_graphics::threads`): its
-/// control, refresh, ring 0 and queue threads. It keeps its whole name for the pacing line
+/// control, refresh, ring 0 and queue threads. It is the library's for its life
+/// ([`install_panic_hook`]), keeps its whole name for the pacing line
 /// (`reims_vgpu_vulkan::pacing`), and, on the guest's wake path, asks the scheduler for the
 /// shortest CPU slice it grants (`reims_vgpu_vulkan::os::ask_wake_slice`).
 fn device_thread_started() {
+    reims_vgpu_vulkan::core::rt::stay_ours();
     reims_vgpu_vulkan::pacing::name_this_thread();
     reims_vgpu_vulkan::os::ask_wake_slice();
+}
+
+/// The threads metal2vulkan's runtime serves a device with, which it starts itself: the one that
+/// submits, the one that hears of each completion, the one that destroys and the one that makes
+/// memory. Without any one of them the device is of no more use. Its other threads end with a call
+/// that waits for them, which their panic goes on in, or do nothing a caller waits for.
+const RUNTIME_THREADS: [&str; 4] = ["m2v-submit", "m2v-complete", "m2v-reaper", "m2v-blocks"];
+
+/// Whether a panic on the current thread is the library's ([`install_panic_hook`]).
+fn panics_here_are_ours() -> bool {
+    is_our_thread()
+        || (std::thread::current().name()).is_some_and(|name| RUNTIME_THREADS.contains(&name))
 }
 
 /// The line the hook writes before it aborts.
@@ -63,7 +77,8 @@ pub(crate) fn hook_message(info: &dyn std::fmt::Display) -> String {
 
 /// Installs the panic hook of architecture 6.5, once per process. A panic is a bug, and a panic
 /// in the library's code (on one of its threads, in one of its queue blocks, in a Metal completion
-/// handler, inside a public entry point or a C export, each marked by `rt::enter_ours`) ends the
+/// handler, inside a public entry point or a C export, each marked by `rt::enter_ours`, or on one
+/// of the runtime's threads that serve the device, [`RUNTIME_THREADS`]) ends the
 /// process as a death does: one line on stderr, then `abort()`, before anything unwinds, so no
 /// panic crosses into the host's frames and no drop runs first. Inside a refusal scope (the
 /// graphics lane's ops) it is refused as a death there is: the line is written, and the panic
@@ -78,7 +93,7 @@ pub fn install_panic_hook() {
         crate::faults::install();
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            if is_our_thread() {
+            if panics_here_are_ours() {
                 reims_vgpu_vulkan::core::logging::write_stderr(&hook_message(info));
                 if reims_vgpu_vulkan::core::raise::refusals::refuses_panics() {
                     return;
@@ -100,11 +115,12 @@ mod tests {
 
     use super::*;
 
-    /// Re-runs this test binary on one test with `var` set, leaving no core should it die.
-    fn child(test: &str, var: &str) -> std::process::Output {
+    /// Re-runs this test binary on one test with `var`, a name and its value, set, leaving no core
+    /// should it die.
+    fn child(test: &str, (var, value): (&str, &str)) -> std::process::Output {
         no_core_at_spawn(&mut Command::new(std::env::current_exe().unwrap()))
             .args(["--exact", test, "--nocapture", "--test-threads=1"])
-            .env(var, "1")
+            .env(var, value)
             .output()
             .unwrap()
     }
@@ -127,7 +143,7 @@ mod tests {
         }
         let out = child(
             "singleton::tests::a_panic_in_a_refusal_scope_is_refused_and_the_process_goes_on",
-            "RVG_SCOPED_PANIC_CHILD",
+            ("RVG_SCOPED_PANIC_CHILD", "1"),
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(exit_signal(out.status), Some(6), "{out:?}");
@@ -157,7 +173,7 @@ mod tests {
         }
         let out = child(
             "singleton::tests::one_platform_per_process",
-            "RVG_PLATFORM_CHILD",
+            ("RVG_PLATFORM_CHILD", "1"),
         );
         assert_eq!(exit_signal(out.status), Some(6), "{out:?}");
         assert!(String::from_utf8_lossy(&out.stderr).contains("reims-vgpu: "));
@@ -187,7 +203,7 @@ mod tests {
         }
         let out = child(
             "singleton::tests::panic_on_our_thread_aborts_before_unwinding",
-            "RVG_HOOK_OURS_CHILD",
+            ("RVG_HOOK_OURS_CHILD", "1"),
         );
         assert_eq!(exit_signal(out.status), Some(6), "{out:?}");
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -197,6 +213,34 @@ mod tests {
             stderr.contains("reims-vgpu: ") && stderr.contains("ours panic"),
             "{stderr}"
         );
+    }
+
+    /// A panic on a thread of the device's, of the decoder's or of the runtime's that serve the
+    /// device ends the process, outside every entry point too, so that none of them goes alone and
+    /// leaves the guest waiting for good
+    #[test]
+    fn a_panic_on_a_thread_that_serves_the_guest_ends_the_process() {
+        if let Some(at) = std::env::var_os("RVG_HOOK_THREAD_CHILD") {
+            install_panic_hook();
+            let gone = || -> () { panic!("on its own thread") };
+            let thread = match at.to_str().unwrap() {
+                "device" => std::thread::Builder::new().spawn(move || {
+                    device_thread_started();
+                    gone();
+                }),
+                "decoder" => reims_vgpu_vulkan::core::rt::spawn_driver("x", gone),
+                runtime => (std::thread::Builder::new().name(runtime.to_owned())).spawn(gone),
+            };
+            let _ = thread.unwrap().join();
+            return;
+        }
+        let test = "singleton::tests::a_panic_on_a_thread_that_serves_the_guest_ends_the_process";
+        for at in ["device", "decoder"].iter().chain(&RUNTIME_THREADS) {
+            let out = child(test, ("RVG_HOOK_THREAD_CHILD", at));
+            assert_eq!(exit_signal(out.status), Some(6), "{at}: {out:?}");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains("reims-vgpu: panic: "), "{at}: {stderr}");
+        }
     }
 
     /// A panic on another thread goes to the previous hook and unwinds (the host's own panic is not
@@ -217,7 +261,7 @@ mod tests {
         }
         let out = child(
             "singleton::tests::panic_elsewhere_defers_to_the_previous_hook",
-            "RVG_HOOK_OTHER_CHILD",
+            ("RVG_HOOK_OTHER_CHILD", "1"),
         );
         assert_eq!(exit_signal(out.status), None, "{out:?}");
         assert!(!out.status.success());
