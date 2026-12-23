@@ -1,9 +1,10 @@
 // Who is told that macOS runs in a VM (kern.hv_vmm_present), where the VM's OpenCore image hides it
 // from every process. The Mac an x86-64 VM presents has a T2 chip, and the VM has none: Apple's
 // update servers offer such a Mac no macOS update, and offer a VM each one (measured on macOS
-// 15.8.2 and 26.7.2: docs/lessons.md). So softwareupdated, which asks them, sees the VM, and
-// everything else keeps the hidden answer: Apple ID's akd among others asks too. No kernel or Graft
-// dependency: tests/vm_present_test.cpp runs the code the kext runs.
+// 15.8.2 and 26.7.2: docs/lessons.md). So softwareupdated, which asks them, sees the VM, and so does
+// the service that prepares an update, which refuses it otherwise (measured on 26.7.2). Everything
+// else keeps the hidden answer: Apple ID's akd among others asks too. No kernel or Graft dependency:
+// tests/vm_present_test.cpp runs the code the kext runs.
 #pragma once
 #include <stddef.h>
 #ifdef KERNEL
@@ -16,9 +17,10 @@
 // named.
 #define RGFX_VM_PRESENT "hv_vmm_present"
 
-// The bytes proc_selfname writes at most: the kernel keeps 16 characters of an executable's name
-// and the terminator.
-enum { kRgfxProcName = 17 };
+// The bytes of the longer name the kernel keeps of a process (proc_best_name): 32 characters of its
+// executable's name and the terminator. Its shorter name, proc_selfname's, is cut at 16, where every
+// service named com.apple.Mobile... reads the same.
+enum { kRgfxProcName = 33 };
 
 static inline bool rgfx_same_name(const char *a, const char *b) {
 	const size_t n = strlen(b);
@@ -30,10 +32,19 @@ static inline bool rgfx_is_vm_present(const char *oid) {
 	return oid != NULL && rgfx_same_name(oid, RGFX_VM_PRESENT);
 }
 
-// Whether the process named `name`, cut at 16 characters, sees the VM. A name and not a signature:
-// a process that takes it learns only what it can tell from its processor.
+// Whether `name`, a process's as the kernel cuts it, is that of the executable `full`.
+static inline bool rgfx_is_process(const char *name, const char *full) {
+	return strncmp(name, full, kRgfxProcName - 1) == 0;
+}
+
+// Whether the process named `name`, as the kernel cuts it, sees the VM: softwareupdated, which asks
+// for an update, and UpdateBrainService, which checks that the update is for this Mac and prepares
+// it. A name and not a signature: a process that takes one learns only what it can tell from its
+// processor.
 static inline bool rgfx_sees_vm(const char *name) {
-	return name != NULL && rgfx_same_name(name, "softwareupdated");
+	return name != NULL &&
+	       (rgfx_is_process(name, "softwareupdated") ||
+	        rgfx_is_process(name, "com.apple.MobileSoftwareUpdate.UpdateBrainService"));
 }
 
 // Whether a read of the integer oid `oid` is answered 1. `known` is kern.hv_vmm_present's oid once a

@@ -65,7 +65,7 @@ void installFreeOrder();
 // Adds RgfxFreeOrder, the route's state and counters, to `props` (RgfxGate::serializeProperties).
 void addFreeOrder(OSDictionary *props);
 
-// Answers kern.hv_vmm_present 1 to softwareupdated, which looks for a macOS update, where the VM's
+// Answers kern.hv_vmm_present 1 to what looks for a macOS update and prepares it, where the VM's
 // OpenCore image hides the VM from every process (RgfxGateVmPresent.cpp).
 void installVmPresent();
 #endif

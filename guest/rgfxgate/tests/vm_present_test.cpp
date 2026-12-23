@@ -18,13 +18,25 @@ int main() {
 		check(!rgfx_is_vm_present(other), other);
 	check(!rgfx_is_vm_present(nullptr), "an oid with no name");
 
-	check(rgfx_sees_vm("softwareupdated"), "softwareupdated");
-	// What must go on seeing none, each as the kernel cuts its name: Apple ID's daemon and others
-	// that ask, Safari's service and a person's shell.
-	for (const char *other : {"", "softwareupdate", "softwareupdated2", "akd", "mobileassetd",
-	                          "assetsubscriptio", "networkservicepr", "com.apple.WebKit",
-	                          "com.apple.Mobile", "appstored", "cloudd", "sysctl", "sandboxd"})
-		check(!rgfx_sees_vm(other), other);
+	// Each as the kernel cuts an executable's name.
+	const auto sees = [](const char *full) {
+		char name[kRgfxProcName];
+		snprintf(name, sizeof(name), "%s", full);
+		return rgfx_sees_vm(name);
+	};
+	for (const char *updater :
+	     {"softwareupdated", "com.apple.MobileSoftwareUpdate.UpdateBrainService"})
+		check(sees(updater), updater);
+	// What must go on seeing none: Apple ID's daemon and others that ask, the services whose names
+	// begin as the updater's does, Safari's service and a person's shell.
+	for (const char *other :
+	     {"", "softwareupdate", "softwareupdated2", "SoftwareUpdateNotificationManager", "akd",
+	      "mobileassetd", "networkserviceproxy", "com.apple.Mobile",
+	      "com.apple.MobileSoftwareUpdate.", "com.apple.MobileSoftwareUpdate.CleanupPreparePathService",
+	      "com.apple.MobileAsset.DownloadService.Builtin",
+	      "com.apple.MobileInstallationHelperService", "com.apple.WebKit.WebContent", "appstored",
+	      "cloudd", "sysctl", "sandboxd"})
+		check(!sees(other), other);
 	check(!rgfx_sees_vm(nullptr), "no name");
 
 	// The oid is looked at before any process: no other oid's read asks who reads.
