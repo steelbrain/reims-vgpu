@@ -780,6 +780,13 @@ if [[ $WINDOWS == 1 ]]; then
   export CC=clang CXX=clang++ AR=llvm-ar CMAKE_GENERATOR="MSYS Makefiles"
   export CC_x86_64_pc_windows_gnullvm=clang CXX_x86_64_pc_windows_gnullvm=clang++ \
     AR_x86_64_pc_windows_gnullvm=llvm-ar CMAKE_GENERATOR_x86_64_pc_windows_gnullvm="MSYS Makefiles"
+  # Python, which QEMU's configure, meson and QEMU's own build scripts run in,
+  # writes to a pipe in Windows' code page, and a checkout in a user's folder
+  # can have a letter that page lacks: with the checkout in a folder named
+  # José-Łukasz and the code page 1252, configure stopped at the path of its
+  # venv ("'charmap' codec can't encode character '\u0141'"; measured on
+  # Windows 11, 2026-12-23). In UTF-8 mode it writes, and reads, UTF-8.
+  export PYTHONUTF8=1
 fi
 
 # ------------------------------------------------------------------ sources

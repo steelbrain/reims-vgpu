@@ -955,6 +955,27 @@ mod tests {
         }
     }
 
+    /// On Windows the installer has Python write UTF-8 before it builds QEMU, whose configure
+    /// prints the build's path: in Windows' code page it stops at a letter the page lacks, as a
+    /// user's folder can have.
+    #[test]
+    fn the_installer_builds_on_windows_with_python_in_utf_8() {
+        let dir = std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
+        let script = Path::new(&dir).join("../../scripts/install-ctl.sh");
+        let text = std::fs::read_to_string(&script).unwrap();
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("no {s}"));
+        let set = at("\n  export PYTHONUTF8=1\nfi\n");
+        assert!(set < at("\"${CONFIGURE[@]}\")") && set < at("\n  ninja -C \"$BUILD\" ||"));
+        let windows = text[..set]
+            .rfind("\nif [[ $WINDOWS == 1 ]]; then\n")
+            .unwrap();
+        assert!(
+            !text[windows + 1..set].contains("\nfi\n"),
+            "for Windows alone"
+        );
+    }
+
     /// The installer builds QEMU in an empty directory where the QEMU built there before no longer
     /// runs, and keeps the directory of one that runs, and one with no QEMU in it.
     #[cfg(unix)]
