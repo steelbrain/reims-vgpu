@@ -2756,8 +2756,24 @@ With S3 disabled, the DSDT has no `\_S3`. `pmset sleepnow` stops at a dark
 wake (`sleepASAP 1`): the display turns off (`IODisplayWrangler` power state
 1) and the VM keeps running; idle sleep stops at the same dark wake. Input
 through the window turns the display on again (power state 4). **Measured**
-with a macOS 26.6.1 guest on an RX 7900 XTX host, on that earlier GPU;
-on `reims-graphics-pci` it is **unknown**.
+with a macOS 26.6.1 guest on an RX 7900 XTX host, on that earlier GPU.
+
+On `reims-graphics-pci` the guest does not sleep either: only its display
+does. **Measured** with 15.8.2 and 26.7.2 guests on a Radeon 780M
+(2026-12-23), the display set to turn off after 1 min and the guest to sleep
+after 1 min:
+- Left alone for 5.5 min, its display went black after 75 s, and its kernel
+  counted no time asleep, then and after `pmset sleepnow`, which turned the
+  display off at once. `pmset -g log` holds only the display's turning off
+  and on. `pmset -g` named `bluetoothd` among what prevented idle sleep in
+  both guests, so an idle sleep with nothing against it is not measured.
+- While the display was off, a download went on at its 2 MiB/s, a process
+  that wrote a line each second never stopped for over 3 s, and a sound
+  played again and again to its end.
+- A key or a pointer move, sent through QMP, lit the display after 0.13 to
+  0.41 s with the desktop as it was: at most 219 of its 2,073,600 pixels
+  differed.
+- The guest's clock stayed within 0.2 s of where it stood to the host's.
 
 ### x86-64 macOS guests: audio
 
