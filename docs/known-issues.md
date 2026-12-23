@@ -431,6 +431,13 @@ that reports an Apple GPU family. Our virtual GPU doesn't report one, because it
 only once it can do everything that family promises. Intel Mac guests aren't affected: Preview
 shows 3D models there.
 
+## Ray tracing and Apple GPU features are off in a VM
+
+Programs in a VM can't use Metal's ray tracing, or the features Metal has only on Apple's own GPUs,
+because our virtual GPU reports neither. So a 3D renderer or a game may leave such an option out, or
+say that it needs Apple silicon, even in an Apple silicon guest, and no setting of yours changes
+that.
+
 ## Apps can't dim or tint an Apple silicon guest's screen
 
 In an Apple silicon guest, a change that an app makes to the display's gamma has no effect. Some
