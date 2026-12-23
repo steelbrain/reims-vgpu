@@ -296,6 +296,8 @@ package() { # PLATFORM VERSION STAGE OUT
   [[ ! -d $root/qemu/include ]] || find "$root/qemu/include" -delete
   [[ ! -d $root/qemu/lib/pkgconfig ]] || find "$root/qemu/lib/pkgconfig" -delete
   find "$root/qemu" -name '*.a' -type f -delete
+  # Nothing of ours runs qemu-nbd, which on Debian names libselinux, a library Arch Linux lacks.
+  rm -f "$root/qemu/bin/qemu-nbd$exe"
   [[ ! -d $root/qemu/lib ]] || rmdir "$root/qemu/lib" 2>/dev/null || true
   for b in reims-ctl reims-util; do
     f=$stage/cargo/bin/$b$exe
