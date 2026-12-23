@@ -987,7 +987,7 @@ fn a_sample_of_spatial_layers_is_its_largest_picture() {
         let mut spec = FrameSpec::inter(width, height);
         spec.size_from_ref = None;
         spec.refs = refs;
-        spec.refresh = 1 << slot;
+        spec.refresh = 1u32 << slot;
         spec.write()
     };
     let larger = [
