@@ -177,13 +177,14 @@ repeats the ones code cites.
     caller says where it counts it (`answer::count_kind`,
     `answer::count_measure`): a new measure is no degradation to look at,
     and a fallback, refusal or failure is never counted as a measure
-    alone. Every code the library counts, each with the doc comment
-    where it is declared, which says what it counts, is
-    [degradation-codes.md](degradation-codes.md): `cargo xtask codes`
-    writes it from the sources, and `cargo xtask check` fails where it
-    differs from them. A boot's degradations are read from its last
-    `degradation counts` line. `reims-vgpu INFO reims_vgpu_vulkan::core::logging: lines
-    repeated since the last count: <n> more of <file>:<line>[ [<kind>]]
+    alone. What a code counts is said in the doc comment where it is
+    declared, which `git grep '"<code>"' crates` finds. A code whose last
+    part the library fills in as it counts
+    (`destroys-at-rt-address-in-flight-<kind>`) is found by the part
+    before it, and a precision note's in metal2vulkan's sources. A boot's
+    degradations are read from its last `degradation counts` line.
+    `reims-vgpu INFO reims_vgpu_vulkan::core::logging: lines repeated
+    since the last count: <n> more of <file>:<line>[ [<kind>]]
     (<target>: <the first line's message>); …` is how many lines of each
     kind the logger wrote at debug since its last such line. Besides,
     the two counts lines are written again as the counts change, for a
