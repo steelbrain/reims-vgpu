@@ -7544,9 +7544,7 @@ impl<P: Platform> SurfaceCaches<P> {
             whole: true,
         };
         let shapes_of = cache.shapes.copied(|s| s.in_place.is_none());
-        if let Some(read) = &mut read {
-            read.copied = shapes_of.clone();
-        }
+        let read = read.map(|read| (read, shapes_of.clone()));
         // The GPU's time of a shared command buffer is counted once, by its first fill, and for
         // that one's shapes.
         let gpu = (at.is_none()).then(|| (Arc::clone(&self.copy_gpu), shapes_of));
@@ -7717,9 +7715,7 @@ impl<P: Platform> SurfaceCaches<P> {
             self.left_over.insert(block, reserve);
         }
         let (back, whole) = filled?;
-        if let Some(read) = &mut read {
-            read.copied = shapes_of.clone();
-        }
+        let read = read.map(|read| (read, shapes_of.clone()));
         #[cfg(windows)]
         if planes {
             exported::planes_filled(&cache.surface);
@@ -8535,6 +8531,8 @@ impl<P: Platform> SurfaceCaches<P> {
         let at = self.owed_commits.len();
         self.owed_commits.push(cb);
         self.owed_commits.extend(second);
+        // The buffer's refill, which fills no shape.
+        let read = read.map(|read| (read, shapes::Copied::default()));
         self.owed_reads.owe(block, Some(at), read);
         if let Some(trace) = trace {
             trace.made(users, &landing);
@@ -8725,6 +8723,8 @@ impl<P: Platform> SurfaceCaches<P> {
         if !reserve.is_empty() {
             self.left_over.insert(block, reserve);
         }
+        // The buffer's refill, which fills no shape.
+        let read = read.map(|read| (read, shapes::Copied::default()));
         self.owed_reads.owe(block, None, read);
         copied?;
         self.counts.synchronized += 1;
@@ -13455,13 +13455,14 @@ struct OwedReads<P: Platform> {
 }
 
 impl<P: Platform> OwedReads<P> {
-    /// Owes `read`, where given, a staged copy's of the block at `block`'s pages: before the
-    /// commit of the command buffer of [`SurfaceCaches::owed_commits`] at `at`, or, `None`, of the
-    /// guest's it was encoded in.
-    fn owe(&mut self, block: u64, at: Option<usize>, read: Option<OwedRead<P>>) {
-        let Some(read) = read else {
+    /// Owes `read`, where given, a staged copy's of the block at `block`'s pages, with the shapes
+    /// the copy fills, which its time is a cost of: before the commit of the command buffer of
+    /// [`SurfaceCaches::owed_commits`] at `at`, or, `None`, of the guest's it was encoded in.
+    fn owe(&mut self, block: u64, at: Option<usize>, read: Option<(OwedRead<P>, shapes::Copied)>) {
+        let Some((mut read, copied)) = read else {
             return;
         };
+        read.copied = copied;
         let reads = self.by_block.entry(block).or_default();
         reads.retain(|read| !read.landed());
         reads.push(Arc::clone(&read.made));
@@ -13506,7 +13507,7 @@ struct OwedRead<P: Platform> {
     pieces: Vec<P::Buffer>,
     /// The clock that times the read ([`FILLS`]).
     timed: Now,
-    /// The shapes the read's copy fills, which its time is a cost of.
+    /// The shapes the read's copy fills, which its time is a cost of ([`OwedReads::owe`]).
     copied: shapes::Copied,
     made: Arc<Landing>,
 }
@@ -21491,6 +21492,7 @@ pub(super) mod tests {
             let from = ReadFrom::Pages(Arc::new(from));
             let read = OwedRead::new(from, &places, std::slice::from_ref(&piece), &now);
             let made = Arc::clone(&read.made);
+            let read = (read, shapes::Copied::default());
             state.owed_reads.owe(BLOCK, None, Some(read));
             (piece, made)
         };
