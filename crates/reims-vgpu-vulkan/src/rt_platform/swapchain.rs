@@ -356,7 +356,8 @@ pub struct RtSwapchain {
     /// The wait for the pending image, where a draw waited for it in steps
     /// ([`RtSwapchain::there_soon`]).
     waiting: Option<Waiting>,
-    /// The surface is lost: no swapchain will be made of it.
+    /// The surface is lost, by the answer of any call that says so: no swapchain will be made of it,
+    /// and every draw answers [`Acquired::Failed`], for a new surface.
     lost: bool,
     /// The last making of the swapchain was refused, which was logged: the next refusal is not.
     refusing: bool,
@@ -596,6 +597,9 @@ impl RtSwapchain {
         if self.device_lost() {
             return self.lost_device();
         }
+        if self.lost {
+            return Acquired::Failed;
+        }
         if size.0 == 0 || size.1 == 0 {
             return Acquired::Retry;
         }
@@ -698,7 +702,7 @@ impl RtSwapchain {
             Err(e) => {
                 log::warn!(
                     target: TARGET, kind:? = e;
-                    "vkAcquireNextImageKHR: {e}: the window stops presenting"
+                    "vkAcquireNextImageKHR: {e}: the window's swapchain ends"
                 );
                 Acquired::Failed
             }
@@ -839,7 +843,7 @@ impl RtSwapchain {
                 rt_refused(NEXT_DRAWABLE, &e);
                 log::warn!(
                     target: TARGET, kind:% = class(&e);
-                    "rt refused a window image's acquire ({e}): the window stops presenting"
+                    "rt refused a window image's acquire ({e}): the window's swapchain ends"
                 );
                 Acquired::Failed
             }
@@ -1020,6 +1024,7 @@ impl RtSwapchain {
             }
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {}
             Err(e) => {
+                self.lost |= e == vk::Result::ERROR_SURFACE_LOST_KHR;
                 self.note("vkQueuePresentKHR", e);
                 log::warn!(target: TARGET, kind:? = e; "vkQueuePresentKHR: {e}");
             }
@@ -2289,6 +2294,19 @@ mod tests {
         assert!(matches!(swapchain.wait_ready(early), Acquired::Retry));
         assert!(swapchain.waiting.is_none(), "the next draw waits anew");
         signal(&swapchain);
+    }
+
+    /// A swapchain whose surface a call of its answered lost, a present's included, makes no other
+    /// over it: its draws end, for a new surface, though the driver would still make one.
+    #[test]
+    fn a_lost_surface_s_swapchain_ends_its_draws_on_vulkan() {
+        let Some((_platform, _device, mut swapchain)) = over_headless() else {
+            return;
+        };
+        let _ = take(&mut swapchain, (64, 48));
+        let _ = swapchain.refused_by("vkQueuePresentKHR", vk::Result::ERROR_SURFACE_LOST_KHR);
+        let after = swapchain.acquire_deferred((64, 48));
+        assert!(matches!(after, Acquired::Failed), "{after:?}");
     }
 
     /// A Vulkan call of a window's swapchain that answers `VK_ERROR_DEVICE_LOST` (here its

@@ -16,8 +16,8 @@
 //!   windows (`crate::native`'s UI thread). No opening is under way
 //!   then, so no window's line says later that its opening has not returned.
 //!
-//! - [`STOPPED`], once a window, where it showed frames and draws no more: its GPU's device was lost,
-//!   or its swapchain ended again and again. The window keeps its last frame, and the VM runs on.
+//! - [`STOPPED`], once a window, where it showed frames and draws no more: its GPU's device was lost.
+//!   The window keeps its last frame, and the VM runs on.
 //!
 //! A no-window line ends with the reason, in words for the person at the host, and, where the window system
 //! named the GPU the host's desktop is drawn on ([`desktop_is_on`]: on Linux under Wayland, the

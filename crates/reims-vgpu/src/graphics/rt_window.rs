@@ -20,8 +20,9 @@
 //! **A lost device.** Once rt's device is known lost, which nothing makes again
 //! (`reims_vgpu_vulkan::rt_platform::swapchain`'s module doc, "A lost device"), a presenter's draw
 //! answers [`Drawn::Lost`] with no Vulkan call made: the window keeps it, and the frame it shows,
-//! to its end. The sink makes no presenter on a lost device, nor the window's surface: a window
-//! made after the loss stays empty.
+//! to its end. On a lost device the sink makes no surface of the window's, only a presenter that
+//! answers the loss ([`Lost`]): a window made after it stays empty, and one whose surface had gone
+//! as the device was lost tells the person as any other does.
 //!
 //! **The window's plane.** On Linux under Wayland, a presenter keeps the window's direct route
 //! (`super::direct`), over the plane its window gives it: each draw first has the route decide
@@ -156,16 +157,16 @@ impl RtScanoutSink {
 
 impl FrameSink for RtScanoutSink {
     /// The window's surface on rt's instance and a swapchain over it on rt's device; none where
-    /// either is refused, or rt's device is known lost (the module doc, "A lost device"), which is
-    /// logged.
+    /// either is refused, which is logged. Where rt's device is known lost, [`Lost`] (the module
+    /// doc, "A lost device").
     fn presenter(&self, target: &dyn VulkanTarget) -> Option<Box<dyn Presenter>> {
         if self.draw.device.is_lost() {
             log::warn!(
                 target: "reims_vgpu::graphics",
                 "no swapchain for the graphics display's window: rt's device is lost, which \
-                 nothing makes again, and the window stays empty"
+                 nothing makes again"
             );
-            return None;
+            return Some(Box::new(Lost));
         }
         self.log_route(target);
         match swapchain_over(&self.draw, target) {
@@ -183,7 +184,7 @@ impl FrameSink for RtScanoutSink {
             Err(refused) => {
                 log::warn!(
                     target: "reims_vgpu::graphics", kind:% = refused;
-                    "no swapchain for the graphics display's window ({refused}): it stays empty"
+                    "no swapchain for the graphics display's window ({refused})"
                 );
                 None
             }
@@ -214,6 +215,23 @@ fn swapchain_over(
             target.create_surface(get_instance_proc_addr, instance)
         })
     })
+}
+
+/// The presenter of a window asked for once rt's device is lost: it has no surface and draws
+/// nothing (the module doc, "A lost device").
+struct Lost;
+
+impl Presenter for Lost {
+    fn draw(
+        &mut self,
+        _drawable: (u64, u64),
+        _scale: f64,
+        _place: ImagePlace,
+        _cursor: Option<&DrawnCursor>,
+        _overlay: Option<&DrawnOverlay>,
+    ) -> Drawn {
+        Drawn::Lost
+    }
 }
 
 /// A graphics window's presenter on the rt platform: the scanout's draw and the window's
@@ -424,8 +442,8 @@ mod tests {
     }
 
     /// On the host's GPU, once rt's device is lost (here a loss reported to rt as its own
-    /// `vkQueueSubmit2`'s, rt's `Device::report_loss`) the sink makes no presenter, and asks the
-    /// window for no surface: a window made after the loss stays empty (the module doc, "A lost
+    /// `vkQueueSubmit2`'s, rt's `Device::report_loss`) the sink asks the window for no surface, and
+    /// its presenter answers the loss: a window made after it stays empty (the module doc, "A lost
     /// device")
     #[test]
     fn on_vulkan_a_lost_device_s_sink_asks_for_no_surface() {
@@ -451,7 +469,13 @@ mod tests {
                 fault: None,
             };
             sink.draw.device.rt().report_loss(loss);
-            assert!(sink.presenter(&window).is_none());
+            let mut presenter = sink.presenter(&window).expect("one that answers the loss");
+            let place = ImagePlace {
+                region: reims_vgpu_window::PixelRect::default(),
+                cut: (0, 0),
+            };
+            let drawn = presenter.draw((4, 4), 1.0, place, None, None);
+            assert_eq!(drawn, Drawn::Lost);
             assert_eq!(window.0.load(Ordering::SeqCst), 1, "asked for none after");
         });
     }

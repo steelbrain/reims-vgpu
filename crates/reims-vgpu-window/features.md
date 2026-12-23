@@ -1533,6 +1533,16 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: reims-vgpu-vulkan::rt_platform::swapchain::a_lost_device_s_swapchain_makes_no_vulkan_call_but_its_end_s_destroys_on_vulkan`,
   `test: reims-vgpu::graphics::rt_window::on_vulkan_a_lost_device_s_sink_asks_for_no_surface`,
   `manual` (a boot whose rt device is lost: a UHD 630 under Windows)
+- A window that showed a frame and whose surface the window system then takes away, with the GPU
+  well, comes back by itself: a new surface is asked for at once, after 8 ms and after 100 ms, and
+  then once a second for as long as it takes, whether the guest draws or not. Meanwhile it keeps its
+  last frame, the guest runs on with its input and sound, and QEMU's stderr is told nothing. A
+  window that never showed a frame still stays empty after a few tries, which reims-ctl's start
+  says.
+  `test: present::a_window_that_showed_asks_each_second_until_it_shows_again`,
+  `test: native::sdl_thread::ui::a_window_whose_surface_goes_for_seconds_shows_again_by_itself`,
+  `test: present::a_device_lost_while_the_surface_is_gone_is_told_the_person`,
+  `test: reims-vgpu-vulkan::rt_platform::swapchain::a_lost_surface_s_swapchain_ends_its_draws_on_vulkan`
 - A VM the host stopped because its disk is full (QEMU holds the write that found it so): the window
   keeps its last frame, so the person is told each time, on every host OS: the title gains " - the
   disk is full, the VM waits", and the dialog a close asks in says "This computer's disk is full",

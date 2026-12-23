@@ -242,8 +242,7 @@ and another where it stops after that (`reims-vgpu-window`'s `told`):
 - `reims-vgpu: no window: display <n>'s window stays empty: <why>` where it draws no more before
   a frame: its swapchain was not made, or ended again and again, or the GPU's device was lost;
 - `reims-vgpu: window stopped: display <n>: <why>; it keeps its last frame, and the VM runs on`
-  where it draws no more after its first frame: the GPU's device was lost, or its swapchain ended
-  again and again;
+  where it draws no more after its first frame: the GPU's device was lost;
 - `reims-vgpu: no window: display <n>'s window has not opened yet: it opens once a screen is on;
   if a screen is on and it does not, this GPU may not show a window on this desktop` where SDL's
   opening of the window has not returned 10 s after it began: SDL waits for the window system to

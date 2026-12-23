@@ -1864,6 +1864,82 @@ mod tests {
         assert_eq!(count("the host is told"), 0, "{stderr}");
     }
 
+    /// A window that showed a frame and whose surface then goes, with none to be had for seconds,
+    /// shows again by itself, though the guest asks for no draw meanwhile, and the host is told
+    /// nothing of it. In a child, on SDL's offscreen driver, as SDL's video is the process's
+    #[test]
+    fn a_window_whose_surface_goes_for_seconds_shows_again_by_itself() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        use crate::handle::{DrawnCursor, DrawnOverlay, ImagePlace, Window, title};
+        use crate::present::{Drawn, Presenter, VulkanTarget};
+        use crate::sdl::shell;
+
+        /// The frames presented.
+        static FRAMES: AtomicU32 = AtomicU32::new(0);
+        /// Answers its first draw so, and that its surface is lost after it.
+        struct Losing(Drawn);
+        impl Presenter for Losing {
+            fn draw(
+                &mut self,
+                _drawable: (u64, u64),
+                _scale: f64,
+                _place: ImagePlace,
+                _cursor: Option<&DrawnCursor>,
+                _overlay: Option<&DrawnOverlay>,
+            ) -> Drawn {
+                let drawn = std::mem::replace(&mut self.0, Drawn::Ended);
+                if drawn == Drawn::Presented {
+                    FRAMES.fetch_add(1, Ordering::SeqCst);
+                }
+                drawn
+            }
+        }
+        /// Makes a presenter that presents, then none, then two whose surface is lost, then one
+        /// that presents.
+        #[derive(Default)]
+        struct Sink(AtomicU32);
+        impl FrameSink for Sink {
+            fn presenter(&self, _target: &dyn VulkanTarget) -> Option<Box<dyn Presenter>> {
+                match self.0.fetch_add(1, Ordering::SeqCst) {
+                    1 | 2 => None,
+                    3 | 4 => Some(Box::new(Losing(Drawn::Ended))),
+                    _ => Some(Box::new(Losing(Drawn::Presented))),
+                }
+            }
+        }
+
+        const TEST: &str = "native::sdl_thread::ui::tests::\
+                            a_window_whose_surface_goes_for_seconds_shows_again_by_itself";
+        const CHILD: &str = "RVG_UI_SURFACE_GONE_CHILD";
+        if std::env::var(CHILD).as_deref() == Ok(TEST) {
+            serve_offscreen();
+            let window = Window::new(crate::WindowConfig::default(), 0, title(0));
+            let sink = Arc::new(Sink::default());
+            let given = Arc::clone(&sink);
+            window.give_sink(given);
+            let opening = Arc::clone(&window);
+            on_ui(move || {
+                // Made with no Vulkan surface: the presenter draws nothing.
+                let none = SDL_WindowFlags(0);
+                let opened = super::super::sdl::open_for(&opening, false, none).unwrap();
+                shell::keep(&opening, false, opened);
+            });
+            super::super::render::start(Arc::clone(&window));
+            until("it shows", || FRAMES.load(Ordering::SeqCst) == 1);
+            // The guest's last draw for now, which finds the surface gone.
+            window.surface().request_draw();
+            until("it shows again", || FRAMES.load(Ordering::SeqCst) == 2);
+            assert_eq!(sink.0.load(Ordering::SeqCst), 6, "the presenters asked for");
+            // SAFETY: the C library's exit, which never returns.
+            unsafe { exit(0) }
+        }
+        let stderr = offscreen_child(TEST, CHILD);
+        let count = |what: &str| stderr.matches(what).count();
+        assert_eq!(count(told::SHOWN), 1, "{stderr}");
+        assert_eq!(count(told::STOPPED) + count(told::NONE), 0, "{stderr}");
+    }
+
     /// A VM stopped for want of room on the host's disk is told in the window's title and in the
     /// question drawn in it, whose default has the host run the VM again and whose Turn Off ends it;
     /// it comes back each time the VM stops for it, and the title is the window's own once the VM
