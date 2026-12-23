@@ -36,9 +36,9 @@ bool RgfxUploadPool::take(uint64_t size, RgfxUploadChunk *chunk)
 {
 	{
 		std::lock_guard<std::mutex> hold(m_lock);
-		for (size_t i = 0; i < m_free.size(); i++) {
+		for (size_t i = m_free.size(); i-- > 0;) {
 			if (m_free[i].size >= size) {
-				*chunk = m_free[i];
+				*chunk = std::move(m_free[i]);
 				m_free.erase(m_free.begin() + static_cast<std::ptrdiff_t>(i));
 				return true;
 			}

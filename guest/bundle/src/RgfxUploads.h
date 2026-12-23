@@ -94,9 +94,10 @@ public:
 	RgfxUploadPool(RgfxRegion *region, RgfxSerializer *serializer, id<MTLDevice> device,
 	               RgfxSlabs *slabs = nullptr, bool managed = false);
 
-	/// A free chunk of at least `size` bytes, made where none is free. False (no chunk) where
-	/// the slabs and the region have no room, or the pool has no region or route; where the
-	/// slabs are the Shared pool's (RgfxSlabs::inRegion), where the pool has no block for it.
+	/// A free chunk of at least `size` bytes, the last of them given back, whose pages the CPU
+	/// wrote most recently; made where none is free. False (no chunk) where the slabs and the
+	/// region have no room, or the pool has no region or route; where the slabs are the Shared
+	/// pool's (RgfxSlabs::inRegion), where the pool has no block for it.
 	bool take(uint64_t size, RgfxUploadChunk *chunk);
 
 	/// Takes back chunks a command buffer is done with.

@@ -860,6 +860,50 @@ void test_upload_chunks_give_their_blocks_back()
 	}
 }
 
+// A pool gives out the chunk it took back last, whose pages the CPU wrote most recently, of those
+// that hold the size asked; the others stay for later takes, none is lost or given twice, and none
+// is made while one that holds the size is free.
+void test_upload_chunks_are_reused_last_first()
+{
+	Fixture fx;
+	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x200000, 0);
+	RgfxRegion region(mem.data(), mem.size());
+	@autoreleasepool {
+		RgfxUploadPool uploads(&region, &fx.ser, nil);
+		const uint64_t small = 0x100, large = RgfxUploadArena::kUploadChunkSize * 2;
+		std::vector<RgfxUploadChunk> chunks(4);
+		CHECK(uploads.take(small, &chunks[0]) && uploads.take(large, &chunks[1]) &&
+		      uploads.take(small, &chunks[2]) && uploads.take(small, &chunks[3]));
+		CHECK(uploads.made() == 4);
+		std::vector<uint8_t *> at;
+		for (RgfxUploadChunk &c : chunks) {
+			at.push_back(c.bytes);
+			c.written = 0x40;
+		}
+		CHECK(std::set<uint8_t *>(at.begin(), at.end()).size() == 4);
+		uploads.giveBack(chunks);
+		CHECK(chunks.empty());
+		RgfxUploadChunk got[4];
+		// The large one from between the others, then the rest, last given back first.
+		CHECK(uploads.take(large, &got[0]) && got[0].bytes == at[1] && got[0].size >= large);
+		CHECK(uploads.take(small, &got[1]) && got[1].bytes == at[3]);
+		// One given back again is the next one out.
+		chunks.push_back(got[1]);
+		uploads.giveBack(chunks);
+		CHECK(uploads.take(small, &got[1]) && got[1].bytes == at[3]);
+		CHECK(uploads.take(small, &got[2]) && got[2].bytes == at[2]);
+		CHECK(uploads.take(small, &got[3]) && got[3].bytes == at[0]);
+		for (const RgfxUploadChunk &c : got)
+			CHECK(c.buffer != nil && c.written == 0);
+		CHECK(uploads.made() == 4);
+		CHECK(uploads.take(small, &got[0]) && uploads.made() == 5); // none was free
+	}
+	std::vector<uint8_t> drain;
+	RgfxMsgHeader h;
+	while (fx.ring.next(&h, &drain)) {
+	}
+}
+
 // A Managed device buffer over a Shared copy in a slab (MANAGED_BUFFER_SLABS) says in its create
 // which bytes of its CPU copy read zero (RgfxManagedBufferZero), so the host's GPU copy takes
 // them as zeros: one made with no bytes, from its first byte, over a slab whose memory held other
@@ -27367,6 +27411,7 @@ int main(int argc, char **argv)
 		test_device_buffers_answer_as_metal();
 		test_upload_chunks_of_the_pool_alone();
 		test_upload_chunks_give_their_blocks_back();
+		test_upload_chunks_are_reused_last_first();
 		test_managed_device_buffers_say_their_zero_bytes();
 		test_device_buffers_take_pages_of_slabs();
 		test_managed_buffers_place_their_cpu_copies_in_heaps();
