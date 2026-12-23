@@ -1890,11 +1890,12 @@ fn window_line(name: &str, window: &runtime::StartWindow) -> Option<String> {
 
 /// What a start from the command line says after its pid and window of a finished arm64 VM whose
 /// CPU QEMU emulates ([`crate::first_boot::emulated`]), of which nothing else is said until macOS
-/// shows. On an x86-64 Linux host, with 10 vCPUs, Setup Assistant's first pane came 645 s after
-/// the start (measured, December 2026).
+/// shows. It names no figure, as the time varies with the host and the release: on x86-64 Linux
+/// hosts macOS 26's Dock came 345 to 521 s after the start, and macOS 27's Setup Assistant 604 to
+/// 645 s after it (measured, December 2026).
 fn emulated_line(name: &str) -> String {
     format!(
-        "{name}: this computer has to emulate the VM's CPU, which is slow: macOS can take about 11 \
+        "{name}: this computer has to emulate the VM's CPU, which is slow: macOS can take several \
          minutes to show its first screen"
     )
 }
