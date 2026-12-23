@@ -1,0 +1,702 @@
+use std::mem::offset_of;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use super::made_up::MadeUp;
+use super::wire::*;
+use super::*;
+
+/// What a radio was asked, in order; a join with its key's length.
+#[derive(Clone, PartialEq, Debug)]
+enum Asked {
+    Scan(bool),
+    StopScan,
+    Join(usize),
+    Leave,
+}
+
+struct Scripted(Arc<Mutex<Vec<Asked>>>);
+
+impl Radio for Scripted {
+    fn scan(&mut self, name: Option<&Name>) {
+        self.0.lock().push(Asked::Scan(name.is_some()));
+    }
+    fn stop_scan(&mut self) {
+        self.0.lock().push(Asked::StopScan);
+    }
+    fn join(&mut self, join: Join) {
+        let length = match &join.key {
+            Key::None => 0,
+            Key::Pmk(key) | Key::Password(key) => key.bytes().len(),
+        };
+        self.0.lock().push(Asked::Join(length));
+    }
+    fn leave(&mut self) {
+        self.0.lock().push(Asked::Leave);
+    }
+}
+
+/// A station whose radio the test plays.
+struct Played {
+    station: Station,
+    reports: Reports,
+    asked: Arc<Mutex<Vec<Asked>>>,
+    wakes: Arc<AtomicUsize>,
+}
+
+impl Played {
+    fn new() -> Played {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let mut reports = None;
+        let (to, count) = (asked.clone(), wakes.clone());
+        let station = Station::new(
+            move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            },
+            |r| {
+                reports = Some(r);
+                Ok(Box::new(Scripted(to)))
+            },
+        )
+        .unwrap();
+        Played {
+            station,
+            reports: reports.unwrap(),
+            asked,
+            wakes,
+        }
+    }
+
+    fn on() -> Played {
+        let played = Played::new();
+        played.station.request(&power(true));
+        played
+    }
+
+    fn report(&self, report: Report) {
+        (self.reports)(report);
+    }
+
+    fn events(&self) -> Vec<Seen> {
+        std::iter::from_fn(|| self.station.next_event(RWL_EVENT_MAX as usize))
+            .map(|event| Seen::of(&event))
+            .collect()
+    }
+
+    fn asked(&self) -> Vec<Asked> {
+        std::mem::take(&mut *self.asked.lock())
+    }
+}
+
+/// An event, as the guest reads it.
+#[derive(Clone, PartialEq, Debug)]
+enum Seen {
+    Network { id: u32, channel: u8 },
+    ScanDone { id: u32, status: u32, count: u32 },
+    JoinFailed { id: u32, reason: u32 },
+    Up { id: u32, channel: u8 },
+    Down(u32),
+    Quality { signal: i16 },
+    Ready,
+}
+
+fn word(event: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(event[at..at + 4].try_into().unwrap())
+}
+
+impl Seen {
+    fn of(event: &[u8]) -> Seen {
+        assert_eq!(word(event, 4) as usize, event.len(), "the record's length");
+        assert!(event.len() <= RWL_EVENT_MAX as usize);
+        let id = word(event, 8);
+        let elements = |at: usize, end: usize| {
+            let length = word(event, at + offset_of!(RwlNetwork, elements_length)) as usize;
+            assert_eq!(end + length, event.len(), "the elements end the record");
+            event[at + offset_of!(RwlNetwork, channel)]
+        };
+        match word(event, 0) {
+            RWL_EVENT_NETWORK => Seen::Network {
+                id,
+                channel: elements(16, 80),
+            },
+            RWL_EVENT_SCAN_DONE => Seen::ScanDone {
+                id,
+                status: word(event, 16),
+                count: word(event, 20),
+            },
+            RWL_EVENT_JOIN_FAILED => Seen::JoinFailed {
+                id,
+                reason: word(event, 16),
+            },
+            RWL_EVENT_LINK if word(event, 16) == 1 => Seen::Up {
+                id,
+                channel: elements(24, 108),
+            },
+            RWL_EVENT_LINK => {
+                assert_eq!((id, event.len()), (0, 108));
+                Seen::Down(word(event, 20))
+            }
+            RWL_EVENT_QUALITY => Seen::Quality {
+                signal: i16::from_le_bytes([event[24], event[25]]),
+            },
+            RWL_EVENT_READY => Seen::Ready,
+            kind => panic!("event kind {kind}"),
+        }
+    }
+}
+
+fn record(kind: u32, id: u32, body: &[u8]) -> Vec<u8> {
+    let length = 16 + body.len() as u32;
+    let mut record: Vec<u8> = [kind, length, id, 0]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    record.extend_from_slice(body);
+    record
+}
+
+fn power(on: bool) -> Vec<u8> {
+    record(RWL_REQUEST_POWER, 0, &u32::from(on).to_le_bytes())
+}
+
+fn scan(id: u32, name: &str) -> Vec<u8> {
+    let mut body = vec![0; 32];
+    body[..name.len()].copy_from_slice(name.as_bytes());
+    body.extend((name.len() as u32).to_le_bytes());
+    record(RWL_REQUEST_SCAN, id, &body)
+}
+
+fn join(id: u32, name: &str, security: u8, kind: u8, key: &[u8]) -> Vec<u8> {
+    let mut body = vec![0; 108];
+    body[..name.len()].copy_from_slice(name.as_bytes());
+    body[38..42].copy_from_slice(&[name.len() as u8, security, kind, key.len() as u8]);
+    body[44..44 + key.len()].copy_from_slice(key);
+    record(RWL_REQUEST_JOIN, id, &body)
+}
+
+fn open(id: u32, name: &str) -> Vec<u8> {
+    join(id, name, RWL_SECURITY_OPEN, RWL_KEY_NONE, &[])
+}
+
+fn leave() -> Vec<u8> {
+    record(RWL_REQUEST_LEAVE, 0, &[])
+}
+
+fn network(name: &str, channel: u8) -> Network {
+    Network {
+        name: Name::new(name.as_bytes()).unwrap(),
+        bssid: [2, 0, 0, 0, 0, channel],
+        band: if channel > 14 { Band::Five } else { Band::Two },
+        channel,
+        center: channel,
+        width: 20,
+        signal: -50,
+        noise: -95,
+        beacon_interval: 100,
+        security: Security::Open,
+        generation: Generation::Ac,
+    }
+}
+
+fn quality(signal: i16) -> Quality {
+    Quality {
+        transmit_kbps: 173_300,
+        receive_kbps: 173_300,
+        signal,
+        noise: -95,
+        width: 20,
+        generation: Generation::Ac,
+        mcs: 8,
+        streams: 2,
+        short_guard: true,
+    }
+}
+
+fn connection(name: &str, channel: u8) -> Report {
+    Report::Connection(Some(Connection {
+        network: network(name, channel),
+        quality: quality(-50),
+    }))
+}
+
+#[test]
+fn the_host_s_connection_is_told_as_the_guest_turns_its_wifi_on() {
+    let p = Played::new();
+    p.report(connection("home", 36));
+    p.report(Report::Quality(quality(-60)));
+    assert_eq!(p.events(), [], "nothing for a guest whose Wi-Fi is off");
+    p.station.request(&power(true));
+    assert_eq!(p.events(), [Seen::Up { id: 0, channel: 36 }]);
+    p.station.request(&power(true));
+    p.report(connection("home", 36));
+    assert_eq!(p.events(), [], "what the guest knows is not told again");
+    p.report(Report::Quality(quality(-61)));
+    assert_eq!(p.events(), [Seen::Quality { signal: -61 }]);
+}
+
+#[test]
+fn turning_wifi_off_leaves_the_host_s_connection_alone() {
+    let p = Played::on();
+    p.report(connection("home", 36));
+    p.station.request(&power(false));
+    assert_eq!(
+        p.events(),
+        [Seen::Up { id: 0, channel: 36 }, Seen::Down(RWL_DOWN_POWER)]
+    );
+    assert_eq!(p.asked(), []);
+    p.station.request(&power(true));
+    assert_eq!(p.events(), [Seen::Up { id: 0, channel: 36 }]);
+}
+
+#[test]
+fn turning_wifi_off_ends_the_guest_s_own_scan_and_join() {
+    let p = Played::on();
+    p.station.request(&scan(3, ""));
+    p.station.request(&open(4, "cafe"));
+    p.station.request(&power(false));
+    assert_eq!(
+        p.events(),
+        [
+            Seen::ScanDone { id: 3, status: RWL_SCAN_FAILED, count: 0 },
+            Seen::JoinFailed { id: 4, reason: RWL_JOIN_FAILED_REPLACED },
+        ]
+    );
+    assert_eq!(
+        p.asked(),
+        [Asked::Scan(false), Asked::Join(0), Asked::StopScan, Asked::Leave]
+    );
+    p.station.request(&scan(5, ""));
+    p.station.request(&open(6, "cafe"));
+    assert_eq!(
+        p.events(),
+        [
+            Seen::ScanDone { id: 5, status: RWL_SCAN_FAILED, count: 0 },
+            Seen::JoinFailed { id: 6, reason: RWL_JOIN_FAILED_OTHER },
+        ],
+        "with Wi-Fi off nothing reaches the radio"
+    );
+    assert_eq!(p.asked(), []);
+}
+
+#[test]
+fn a_scan_is_answered_by_its_networks_and_its_end() {
+    let p = Played::on();
+    let air = || Report::Networks(vec![network("home", 36), network("cafe", 6)]);
+    p.station.request(&scan(7, ""));
+    p.report(air());
+    assert_eq!(
+        p.events(),
+        [
+            Seen::Network { id: 7, channel: 36 },
+            Seen::Network { id: 7, channel: 6 },
+            Seen::ScanDone { id: 7, status: RWL_SCAN_OK, count: 2 },
+        ]
+    );
+    p.report(air());
+    assert_eq!(p.events(), [], "networks of no scan of the guest's");
+    p.station.request(&scan(8, "cafe"));
+    p.report(air());
+    assert_eq!(
+        p.events(),
+        [
+            Seen::Network { id: 8, channel: 6 },
+            Seen::ScanDone { id: 8, status: RWL_SCAN_OK, count: 1 },
+        ]
+    );
+    p.station.request(&scan(9, ""));
+    p.report(Report::ScanFailed);
+    p.station.request(&scan(10, ""));
+    p.station.request(&record(RWL_REQUEST_SCAN_STOP, 0, &[]));
+    p.report(air());
+    assert_eq!(
+        p.events(),
+        [Seen::ScanDone { id: 9, status: RWL_SCAN_FAILED, count: 0 }]
+    );
+    assert_eq!(
+        p.asked(),
+        [
+            Asked::Scan(false),
+            Asked::Scan(true),
+            Asked::Scan(false),
+            Asked::Scan(false),
+            Asked::StopScan
+        ]
+    );
+}
+
+#[test]
+fn a_join_is_answered_by_its_link_or_its_failure() {
+    let p = Played::on();
+    p.station.request(&open(1, "cafe"));
+    p.report(connection("cafe", 6));
+    p.station.request(&open(2, "home"));
+    p.report(Report::Connection(None));
+    p.report(Report::JoinFailed(JoinFailure::Key));
+    assert_eq!(
+        p.events(),
+        [
+            Seen::Up { id: 1, channel: 6 },
+            Seen::Down(RWL_DOWN_HOST),
+            Seen::JoinFailed { id: 2, reason: RWL_JOIN_FAILED_KEY },
+        ]
+    );
+    p.report(Report::JoinFailed(JoinFailure::Key));
+    assert_eq!(p.events(), [], "the failure of no join of the guest's");
+    p.report(connection("cafe", 6));
+    assert_eq!(p.events(), [Seen::Up { id: 0, channel: 6 }]);
+}
+
+#[test]
+fn a_join_of_the_network_the_guest_is_on_is_answered() {
+    let p = Played::on();
+    p.report(connection("cafe", 6));
+    p.station.request(&open(1, "cafe"));
+    p.report(connection("cafe", 6));
+    assert_eq!(
+        p.events(),
+        [
+            Seen::Up { id: 0, channel: 6 },
+            Seen::Down(RWL_DOWN_HOST),
+            Seen::Up { id: 1, channel: 6 },
+        ]
+    );
+}
+
+#[test]
+fn a_newer_join_or_the_host_itself_replaces_a_join() {
+    let p = Played::on();
+    p.station.request(&open(1, "cafe"));
+    p.station.request(&open(2, "home"));
+    p.report(connection("work", 40));
+    assert_eq!(
+        p.events(),
+        [
+            Seen::JoinFailed { id: 1, reason: RWL_JOIN_FAILED_REPLACED },
+            Seen::JoinFailed { id: 2, reason: RWL_JOIN_FAILED_REPLACED },
+            Seen::Up { id: 0, channel: 40 },
+        ]
+    );
+    p.report(connection("home", 36));
+    assert_eq!(
+        p.events(),
+        [Seen::Down(RWL_DOWN_HOST), Seen::Up { id: 0, channel: 36 }],
+        "a link goes down before another comes up"
+    );
+}
+
+#[test]
+fn a_link_s_end_says_who_ended_it() {
+    let p = Played::on();
+    p.report(connection("cafe", 6));
+    p.station.request(&leave());
+    p.report(Report::Connection(None));
+    p.report(connection("cafe", 6));
+    p.report(Report::Connection(None));
+    p.report(Report::Connection(None));
+    let up = Seen::Up { id: 0, channel: 6 };
+    assert_eq!(
+        p.events(),
+        [
+            up.clone(),
+            Seen::Down(RWL_DOWN_LEFT),
+            up,
+            Seen::Down(RWL_DOWN_HOST)
+        ]
+    );
+    // A leave with no connection says nothing about the next one's end.
+    p.station.request(&leave());
+    p.report(connection("cafe", 6));
+    p.report(Report::Connection(None));
+    assert_eq!(p.events().last(), Some(&Seen::Down(RWL_DOWN_HOST)));
+}
+
+#[test]
+fn a_reset_forgets_the_guest_and_keeps_the_connection() {
+    let p = Played::on();
+    p.station.request(&scan(1, ""));
+    p.report(connection("home", 36));
+    p.station.reset();
+    p.report(Report::Networks(vec![network("home", 36)]));
+    assert_eq!(p.events(), []);
+    assert_eq!(p.asked(), [Asked::Scan(false), Asked::StopScan]);
+    p.station.request(&power(true));
+    assert_eq!(p.events(), [Seen::Up { id: 0, channel: 36 }]);
+}
+
+#[test]
+fn a_join_s_security_and_key_go_together() {
+    let password = [b'p'; 64];
+    let ask = |security, kind, length: usize| {
+        let p = Played::on();
+        p.station
+            .request(&join(1, "home", security, kind, &password[..length]));
+        (p.asked(), p.events())
+    };
+    for (security, kind, length) in [
+        (RWL_SECURITY_OPEN, RWL_KEY_NONE, 0),
+        (RWL_SECURITY_WPA2, RWL_KEY_PMK, 32),
+        (RWL_SECURITY_WPA2, RWL_KEY_PASSWORD, 8),
+        (RWL_SECURITY_WPA2, RWL_KEY_PASSWORD, 63),
+        (RWL_SECURITY_WPA3, RWL_KEY_PASSWORD, 1),
+    ] {
+        assert_eq!(ask(security, kind, length), (vec![Asked::Join(length)], vec![]));
+    }
+    let refused = Seen::JoinFailed { id: 1, reason: RWL_JOIN_FAILED_SECURITY };
+    for (security, kind, length) in [
+        (RWL_SECURITY_OPEN, RWL_KEY_PASSWORD, 8),
+        (RWL_SECURITY_WPA2, RWL_KEY_NONE, 0),
+        (RWL_SECURITY_WPA2, RWL_KEY_PMK, 31),
+        (RWL_SECURITY_WPA2, RWL_KEY_PASSWORD, 7),
+        (RWL_SECURITY_WPA3, RWL_KEY_PMK, 32),
+        (RWL_SECURITY_WPA3, RWL_KEY_PASSWORD, 0),
+        (3, RWL_KEY_NONE, 0),
+        (RWL_SECURITY_WPA2, 3, 32),
+    ] {
+        assert_eq!(ask(security, kind, length), (vec![], vec![refused.clone()]));
+    }
+}
+
+/// Whatever the guest writes, a record is read whole or not at all.
+#[test]
+fn a_malformed_request_is_dropped() {
+    let p = Played::on();
+    let good = [
+        scan(1, "home"),
+        join(2, "home", RWL_SECURITY_WPA2, RWL_KEY_PMK, &[7; 32]),
+        power(false),
+        record(RWL_REQUEST_ADDRESS, 0, &[2, 0, 0, 0, 0, 1, 0, 0]),
+        leave(),
+    ];
+    for request in &good {
+        for length in 0..request.len() {
+            // Cut short, and with the length it then has.
+            let mut cut = request[..length].to_vec();
+            p.station.request(&cut);
+            if length >= 8 {
+                cut[4..8].copy_from_slice(&(length as u32).to_le_bytes());
+                // A join's key and what follows it may be cut where the key ends before.
+                if word(&cut, 0) != RWL_REQUEST_JOIN || length < 92 {
+                    p.station.request(&cut);
+                }
+            }
+        }
+    }
+    let mut patched = |mut request: Vec<u8>, at: usize, byte: u8| {
+        request[at] = byte;
+        p.station.request(&request);
+    };
+    patched(scan(1, "home"), offset_of!(RwlScan, ssid_length), 33);
+    patched(scan(1, "home"), offset_of!(RwlHeader, id), 0);
+    patched(open(1, "home"), offset_of!(RwlJoin, ssid_length), 33);
+    patched(open(1, "home"), offset_of!(RwlJoin, ssid_length), 0);
+    patched(open(1, "home"), offset_of!(RwlJoin, key_length), 65);
+    patched(open(1, "home"), offset_of!(RwlHeader, id), 0);
+    patched(power(false), offset_of!(RwlHeader, length), 0);
+    patched(power(false), offset_of!(RwlHeader, kind), 99);
+    assert_eq!(p.asked(), []);
+    assert_eq!(p.events(), []);
+    p.report(connection("home", 36));
+    assert_eq!(p.events().len(), 1, "Wi-Fi is still on");
+}
+
+#[test]
+fn the_host_is_woken_for_the_first_event_that_waits() {
+    let p = Played::on();
+    let wakes = || p.wakes.swap(0, Ordering::SeqCst);
+    assert_eq!(wakes(), 0);
+    p.report(connection("home", 36));
+    p.report(Report::Quality(quality(-60)));
+    assert_eq!(wakes(), 1);
+    assert!(p.station.next_event(100).is_none(), "one longer than the room stays");
+    assert_eq!(p.events().len(), 2);
+    p.report(Report::Quality(quality(-60)));
+    assert_eq!(wakes(), 1);
+    p.station.announce_ready();
+    assert_eq!(wakes(), 0);
+    assert_eq!(p.events().last(), Some(&Seen::Ready));
+    let (reports, wakes) = (p.reports.clone(), p.wakes.clone());
+    drop(p);
+    reports(Report::Connection(None));
+    assert_eq!(wakes.load(Ordering::SeqCst), 0, "a dropped station wakes no one");
+}
+
+/// A guest that takes no events costs the host a bounded queue.
+#[test]
+fn events_the_guest_does_not_take_are_bounded() {
+    let p = Played::on();
+    p.report(connection("home", 36));
+    for id in 1..5000 {
+        p.report(Report::Quality(quality(-60)));
+        p.station.request(&open(id, "cafe"));
+    }
+    let events = p.events();
+    assert!(events.len() <= EVENTS_MAX + 1, "{} events", events.len());
+    p.station.request(&scan(9, ""));
+    assert_eq!(p.asked().last(), Some(&Asked::Scan(false)), "it goes on from there");
+}
+
+/// The elements of `network`, by their numbers.
+fn elements(network: &Network) -> Vec<(u8, Vec<u8>)> {
+    let bytes = super::elements::of(network);
+    assert!(bytes.len() <= RWL_ELEMENTS_MAX as usize);
+    let mut rest = bytes.as_slice();
+    let mut out = Vec::new();
+    while let [id, length, tail @ ..] = rest {
+        let (body, tail) = tail.split_at(usize::from(*length));
+        out.push((*id, body.to_vec()));
+        rest = tail;
+    }
+    assert!(rest.is_empty());
+    out
+}
+
+#[test]
+fn a_network_s_elements_say_its_security_and_speed() {
+    let of = |id: u8, network: &Network| {
+        elements(network)
+            .into_iter()
+            .find(|element| element.0 == id)
+            .map(|element| element.1)
+    };
+    let mut n = network("home", 44);
+    n.width = 80;
+    n.center = 42;
+    assert_eq!(of(0, &n), Some(b"home".to_vec()));
+    assert_eq!(of(48, &n), None, "an open network has no security element");
+    assert_eq!(of(61, &n).map(|body| body[..2].to_vec()), Some(vec![44, 5]));
+    assert_eq!(of(192, &n), Some(vec![1, 42, 0, 0xfa, 0xff]));
+    n.width = 160;
+    n.center = 50;
+    assert_eq!(of(192, &n), Some(vec![1, 42, 50, 0xfa, 0xff]));
+    n.channel = 64;
+    assert_eq!(of(192, &n), Some(vec![1, 58, 50, 0xfa, 0xff]));
+    assert_eq!(of(61, &n).map(|body| body[..2].to_vec()), Some(vec![64, 7]));
+    n.security = Security::Wpa2;
+    let ccmp = [0x00, 0x0f, 0xac, 4];
+    let wpa2 = [
+        &[1, 0][..],
+        &ccmp,
+        &[1, 0],
+        &ccmp,
+        &[1, 0, 0x00, 0x0f, 0xac, 2, 0, 0],
+    ]
+    .concat();
+    assert_eq!(of(48, &n), Some(wpa2));
+    n.security = Security::Wpa3;
+    let wpa3 = of(48, &n).unwrap();
+    assert_eq!(wpa3[12..18], [1, 0, 0x00, 0x0f, 0xac, 8]);
+    assert_eq!(wpa3[18..], [0xc0, 0, 0, 0, 0x00, 0x0f, 0xac, 6]);
+    let slow = network("cafe", 6);
+    assert_eq!(of(3, &slow), Some(vec![6]));
+    assert_eq!(of(191, &slow), None);
+    assert_eq!(of(3, &n), None);
+}
+
+/// A station on the made-up radio, and what the guest sees of it.
+struct Aired {
+    station: Station,
+    made_up: MadeUp,
+}
+
+impl Aired {
+    fn new(networks: &str) -> Aired {
+        let mut made_up = None;
+        let station = Station::new(
+            || {},
+            |reports| {
+                let (radio, commands) = MadeUp::start(reports)?;
+                made_up = Some(commands);
+                Ok(radio)
+            },
+        )
+        .unwrap();
+        let made_up = made_up.unwrap();
+        made_up.command(networks).unwrap();
+        station.request(&power(true));
+        Aired { station, made_up }
+    }
+
+    /// The next event, which the radio's thread makes within a moment.
+    #[allow(clippy::disallowed_methods, reason = "a bound on another thread's work")]
+    fn event(&self) -> Seen {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(event) = self.station.next_event(RWL_EVENT_MAX as usize) {
+                return Seen::of(&event);
+            }
+            assert!(Instant::now() < until, "no event came");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+#[test]
+fn the_made_up_radio_scans_joins_and_leaves() {
+    let pmk = "5a".repeat(32);
+    let a = Aired::new(&format!(
+        "net name=made%20up channel=6; net name=home channel=36 width=80 security=wpa2 pmk={pmk}"
+    ));
+    a.station.request(&scan(1, ""));
+    assert_eq!(a.event(), Seen::Network { id: 1, channel: 6 });
+    assert_eq!(a.event(), Seen::Network { id: 1, channel: 36 });
+    assert_eq!(a.event(), Seen::ScanDone { id: 1, status: RWL_SCAN_OK, count: 2 });
+    a.station.request(&open(2, "made up"));
+    assert_eq!(a.event(), Seen::Up { id: 2, channel: 6 });
+    a.station.request(&leave());
+    assert_eq!(a.event(), Seen::Down(RWL_DOWN_LEFT));
+    let home = |id, key: &[u8]| join(id, "home", RWL_SECURITY_WPA2, RWL_KEY_PMK, key);
+    a.station.request(&home(3, &[1; 32]));
+    assert_eq!(a.event(), Seen::JoinFailed { id: 3, reason: RWL_JOIN_FAILED_KEY });
+    a.station.request(&home(4, &[0x5a; 32]));
+    assert_eq!(a.event(), Seen::Up { id: 4, channel: 36 });
+    a.station.request(&open(5, "nowhere"));
+    assert_eq!(
+        a.event(),
+        Seen::JoinFailed { id: 5, reason: RWL_JOIN_FAILED_NOT_FOUND }
+    );
+}
+
+#[test]
+fn the_made_up_host_connects_by_itself() {
+    let a = Aired::new("net name=home channel=44 width=80 security=wpa3 password=long%20one");
+    a.made_up.command("connect name=home").unwrap();
+    assert_eq!(a.event(), Seen::Up { id: 0, channel: 44 });
+    a.made_up.command("disconnect").unwrap();
+    assert_eq!(a.event(), Seen::Down(RWL_DOWN_HOST));
+    let sae = |id, key: &[u8]| join(id, "home", RWL_SECURITY_WPA3, RWL_KEY_PASSWORD, key);
+    a.made_up.command("fail reason=timeout").unwrap();
+    a.station.request(&sae(1, b"long one"));
+    assert_eq!(
+        a.event(),
+        Seen::JoinFailed { id: 1, reason: RWL_JOIN_FAILED_TIMEOUT }
+    );
+    a.made_up.command("fail reason=none; anykey on=1").unwrap();
+    a.station.request(&sae(2, b"wrong"));
+    assert_eq!(a.event(), Seen::Up { id: 2, channel: 44 });
+    a.made_up.command("gone name=home").unwrap();
+    assert_eq!(a.event(), Seen::Down(RWL_DOWN_HOST));
+}
+
+#[test]
+fn a_command_that_is_none_changes_nothing() {
+    let a = Aired::new("");
+    for wrong in [
+        "dance",
+        "net name=x",
+        "net name=x channel=15",
+        "net name=x channel=165 width=80",
+        "net name=x channel=36 width=30",
+        "net name=x channel=36 pmk=5a",
+        "net name=x channel=36 colour=red",
+        "net name=x%2 channel=36",
+        "connect",
+        "fail reason=bad",
+        "disconnect now",
+    ] {
+        let all = format!("net name=y channel=1; {wrong}");
+        assert_eq!(a.made_up.command(&all), Err(wrong.to_owned()));
+    }
+    a.station.request(&scan(1, ""));
+    assert_eq!(a.event(), Seen::ScanDone { id: 1, status: RWL_SCAN_OK, count: 0 });
+}
