@@ -33,6 +33,13 @@ bool holds(const std::string &text, const std::string &what)
 {
 	return text.find(what) != std::string::npos;
 }
+
+/// `text` from `from` to the `end` after it, or all of it from there where there is none.
+std::string upTo(const std::string &text, size_t from, const char *end)
+{
+	const size_t at = text.find(end, from);
+	return text.substr(from, at == std::string::npos ? at : at - from);
+}
 } // namespace
 
 int main()
@@ -42,14 +49,14 @@ int main()
 
 	const std::string kext = source("ReimsGraphics.cpp");
 	const size_t event = kext.find("case RGFX_EVT_RESUMED:");
-	check(event != std::string::npos && holds(kext.substr(event, 200), "resumed();"),
+	check(event != std::string::npos && holds(upTo(kext, event, "return;"), "resumed();"),
 	      "the event's handler is called for RESUMED");
 	// The clock is set on a thread call, not in the work loop's gate, which a thread that holds
 	// other locks may be in as it takes the event.
 	const size_t handler = kext.find("void ReimsGraphics::resumed()");
 	const size_t ask = kext.find("callPlatformFunction(kRgfxResumedFunction,");
 	const size_t call = kext.find("void setClockResumed(");
-	check(handler != std::string::npos && holds(kext.substr(handler, 300), "thread_call_enter("),
+	check(handler != std::string::npos && holds(upTo(kext, handler, "\n}\n"), "thread_call_enter("),
 	      "the handler enters a thread call");
 	check(call != std::string::npos && ask > call && ask < handler &&
 	          kext.find("callPlatformFunction(kRgfxResumedFunction,", ask + 1) ==
