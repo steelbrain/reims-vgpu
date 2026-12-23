@@ -15213,6 +15213,65 @@ void test_a_present_holds_the_queue_s_later_buffers_until_it_is_scheduled()
 	}
 }
 
+// What a present held is posted at its report however many of the app's own blocks fill the global
+// queues, each here on a thread that waits: libdispatch gives those queues' blocks no more threads
+// then, and an app whose blocks wait for the held buffer lets none go before it has run.
+void test_a_held_buffer_is_posted_though_the_app_s_blocks_fill_the_global_queues()
+{
+	@autoreleasepool {
+	QueueFixture f;
+	FakeKext *kext = new FakeKext();
+	RgfxCompletionThread thread(&FakeKext::wait, kext);
+	CHECK(thread.start());
+	thread.add([f.queue sharedReplyReader]);
+	TestDrawable *d = [TestDrawable new];
+	id<MTLCommandBuffer> a = [f.queue commandBuffer];
+	[a presentDrawable:d];
+	[a commit];
+	uint64_t sa = postedWithin(f, 1000);
+	id<MTLCommandBuffer> b = [f.queue commandBuffer];
+	[b commit];
+	CHECK(sa != 0 && postedWithin(f, 20) == 0);
+
+	const int count = 512; // far more than the global queues' blocks get threads for, 64
+	dispatch_queue_t global = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
+	dispatch_semaphore_t gate = dispatch_semaphore_create(0);
+	dispatch_group_t blocks = dispatch_group_create();
+	auto waiting = std::make_shared<std::atomic<int>>(0);
+	for (int i = 0; i < count; i++) {
+		dispatch_group_async(blocks, global, ^{
+			waiting->fetch_add(1);
+			dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+		});
+	}
+	// As full as they get: no more of the blocks start.
+	int had = -1;
+	CHECK(eventually([&] {
+		const int now = waiting->load();
+		const bool full = now > 0 && now == had;
+		had = now;
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		return full;
+	}));
+
+	[d reportPresentScheduled];
+	CHECK(postedWithin(f, 1000) == sa + 1);
+	CHECK(waiting->load() < count); // blocks still without a thread, which a post there would be behind
+	for (int i = 0; i < count; i++)
+		dispatch_semaphore_signal(gate);
+	dispatch_group_wait(blocks, DISPATCH_TIME_FOREVER);
+
+	RgfxCbComplete da = cbComplete(sa, ((RgfxResource *)a).rgfxObjId);
+	hostPost(f.completion, *kext, &da, sizeof(da));
+	RgfxCbComplete db = cbComplete(sa + 1, ((RgfxResource *)b).rgfxObjId);
+	hostPost(f.completion, *kext, &db, sizeof(db));
+	[a waitUntilCompleted];
+	[b waitUntilCompleted];
+	kext->close();
+	CHECK(eventually([&] { return !thread.running(); }));
+	}
+}
+
 // The next command buffer message `f`'s queue posts, waiting up to `ms` for it (past the other
 // messages of its ring): its seqno and how many RGFX_OP_SUBMITTED ops it holds; 0 and -1 where
 // none comes.
@@ -26897,6 +26956,7 @@ int main(int argc, char **argv)
 		test_scheduled_before_completion();
 		test_present_drawable();
 		test_a_present_holds_the_queue_s_later_buffers_until_it_is_scheduled();
+		test_a_held_buffer_is_posted_though_the_app_s_blocks_fill_the_global_queues();
 		test_a_queue_that_presents_asks_for_its_buffers_submission();
 		test_a_quiet_queue_asks_for_its_scheduled_records_where_something_waits();
 		test_a_quiet_queue_s_waiter_given_after_the_commit_runs_by_the_completion();

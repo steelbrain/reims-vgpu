@@ -992,6 +992,9 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	// buffers posted so far owe, and those their drawables (or their failures) gave.
 	uint64_t _presentsOwed;
 	uint64_t _presentsSignalled;
+	// Where a report posts what it held, made with the first report that holds anything.
+	std::once_flag _heldPostsOnce;
+	dispatch_queue_t _heldPosts;
 	// A buffer of the queue has presented a drawable (rgfxNotePresents).
 	std::atomic<bool> _presents;
 	std::recursive_mutex _postLock;
@@ -1354,7 +1357,9 @@ RGFX_ANSWERS(std::shared_ptr<RgfxMessageStores>, rgfxMessageStores, _messageStor
 // CAMetalDrawable reports once the layer's image queue has taken the present, which WindowServer
 // paces, so a GPU-bound app's frames reach the GPU as WindowServer takes them, not as fast as its
 // queue holds them. The post goes on another thread: a drawable may report inside the app's
-// nextDrawable, under the layer's lock.
+// nextDrawable, under the layer's lock. It goes on a serial queue of its own, which gets a thread
+// though the app's blocks fill the global queues: those run at most 64 blocks at once, so an app
+// whose blocks there each wait for a held buffer would never let a post behind them run.
 //
 // The hold makes the next frame wait for the report, and the report comes after the presenting
 // buffer is scheduled, where its scheduled handler presents. Metal schedules a buffer that waits
@@ -1375,8 +1380,14 @@ RGFX_ANSWERS(std::shared_ptr<RgfxMessageStores>, rgfxMessageStores, _messageStor
 		if (_presentsOwed > _presentsSignalled || _order.empty())
 			return;
 	}
+	std::call_once(_heldPostsOnce, [self] {
+		self->_heldPosts = dispatch_queue_create(
+		    "com.reims.rgfx.held-posts",
+		    dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE,
+		                                            0));
+	});
 	RgfxCommandQueue *queue = self;
-	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+	dispatch_async(_heldPosts, ^{
 		[queue rgfxPostReady];
 	});
 }
