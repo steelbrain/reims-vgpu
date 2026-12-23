@@ -92,6 +92,7 @@ fn serve(index: u16, guests: &Path) -> io::Result<Death> {
         guests: listener,
         guest_uid: None,
         records: None,
+        idle_ms: None,
     };
     let death = runner::run(&mut a, ends, stop.into());
     for (kind, n) in a.counts() {

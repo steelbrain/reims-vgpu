@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use super::{BAD_COUNT, Listen, NAMES_UNLIKE, NO_GUESTS, READY, notify_ready, passed, take_guests};
+use super::{
+    BAD_COUNT, Listen, NAMES_UNLIKE, NO_GUESTS, READY, notify_ready, passed, refuse, take_guests,
+};
 
 /// The process the tests' variables are for.
 const PID: u32 = 4242;
@@ -113,6 +115,24 @@ fn a_names_count_unlike_listen_fds_is_refused() {
     // once.
     let taken = unsafe { take_guests(vec![("unknown".to_owned(), fd)]) };
     assert_eq!(taken.err(), Some(NO_GUESTS));
+}
+
+/// Every guest that waits is let go, its stream closed, and none is left for systemd to start the
+/// service for again; with none waiting there is nothing to wait for.
+#[test]
+fn the_guests_that_wait_are_let_go_where_there_is_no_adapter() {
+    let at = Socket::new();
+    let listener = UnixListener::bind(&at.0).unwrap();
+    let mut guests = [
+        UnixStream::connect(&at.0).unwrap(),
+        UnixStream::connect(&at.0).unwrap(),
+    ];
+    assert_eq!(refuse(&listener).unwrap(), 2);
+    for guest in &mut guests {
+        guest.set_read_timeout(Some(PATIENCE)).unwrap();
+        assert_eq!(guest.read(&mut [0u8; 1]).unwrap(), 0);
+    }
+    assert_eq!(refuse(&listener).unwrap(), 0);
 }
 
 /// The ready datagram reaches the socket NOTIFY_SOCKET names by its path, and without

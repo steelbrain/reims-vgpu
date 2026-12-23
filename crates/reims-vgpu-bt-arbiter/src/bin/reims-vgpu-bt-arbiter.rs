@@ -9,7 +9,9 @@
 //! removed first; by default the socket the guests' controller models link to
 //! (`reims_vgpu_wireless::bluetooth::sharing::SOCKET`, whose directory must exist). Run as the
 //! service, where systemd passes it sockets, it takes the one named guests in place of PATH, and
-//! tells systemd it is ready once its ends are open (`reims_vgpu_bt_arbiter::service`). Either
+//! tells systemd it is ready once its ends are open (`reims_vgpu_bt_arbiter::service`). As the
+//! service it also ends some minutes after the last guest left, and where there is no adapter
+//! to take, it lets the guests that wait go and ends, with one line that says why. Either
 //! way it takes only the guests of the user that owns the socket's file. It then runs until A
 //! dies (R8): R gone or refused, or SIGTERM or SIGINT, on which it ends every link first; any
 //! other signal ends the process, and so closes its ends. It needs CAP_NET_ADMIN, for R's bind,
@@ -45,6 +47,7 @@ fn main() -> ExitCode {
 mod linux {
     use std::fs;
     use std::io::{self, ErrorKind, Write};
+    use std::os::fd::OwnedFd;
     use std::os::unix::fs::FileTypeExt;
     use std::os::unix::net::UnixListener;
     use std::path::{Path, PathBuf};
@@ -98,7 +101,7 @@ mod linux {
             return ExitCode::from(2);
         };
         match serve(&args) {
-            Ok(Death::Stopped) => ExitCode::SUCCESS,
+            Ok(Death::Stopped | Death::Idle) => ExitCode::SUCCESS,
             Ok(Death::RealGone) => {
                 log::error!("R's end closed: R is gone");
                 ExitCode::FAILURE
@@ -134,13 +137,25 @@ mod linux {
 
     /// Opens the ends and runs A until it dies; its counts are then logged.
     fn serve(args: &Args) -> io::Result<Death> {
-        let index = match args.index {
-            Some(index) => index,
-            None => ends::first_real()?,
-        };
-        let real = ends::real(index)?;
-        let (host, h) = ends::host()?;
         let (listener, bound) = guests(&args.guests)?;
+        let notify = std::env::var_os("NOTIFY_SOCKET");
+        let ready = || {
+            if let Err(e) = service::notify_ready(notify.as_deref()) {
+                log::warn!("systemd was not told the service is ready: {e}");
+            }
+        };
+        let (index, real) = match adapter(args.index) {
+            Ok(taken) => taken,
+            // The service has nothing to share, which is no failure of its own.
+            Err(e) if bound.is_none() => {
+                ready();
+                let n = service::refuse(&listener)?;
+                log::info!("{e}: {n} waiting guests let go, to go on without it");
+                return Ok(Death::Stopped);
+            }
+            Err(e) => return Err(e),
+        };
+        let (host, h) = ends::host()?;
         let at = match bound {
             Some(path) => path.display().to_string(),
             None => "the socket systemd passed".to_owned(),
@@ -158,11 +173,9 @@ mod linux {
             guest_uid: Some(runner::socket_owner(&listener)?),
             guests: listener,
             records,
+            idle_ms: bound.is_none().then_some(service::IDLE_MS),
         };
-        let notify = std::env::var_os("NOTIFY_SOCKET");
-        if let Err(e) = service::notify_ready(notify.as_deref()) {
-            log::warn!("systemd was not told the service is ready: {e}");
-        }
+        ready();
         let death = runner::run(&mut a, ends, stop);
         if let Some(path) = bound {
             let _ = fs::remove_file(path);
@@ -171,6 +184,15 @@ mod linux {
             log::info!("{kind}: {n}");
         }
         death
+    }
+
+    /// R, the controller `index` names or else the first real one, taken, with its index.
+    fn adapter(index: Option<u16>) -> io::Result<(u16, OwnedFd)> {
+        let index = match index {
+            Some(index) => index,
+            None => ends::first_real()?,
+        };
+        Ok((index, ends::real(index)?))
     }
 
     /// The records' file in the service's state directory: the first directory of the list

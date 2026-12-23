@@ -44,6 +44,10 @@
 //!   held the stop end died. A first ends every link R has and takes R off the air
 //!   ([`Arbiter::end`]), for at most [`END_MS`], so that each peer hears its link end; past it,
 //!   counted ([`LINKS_LEFT`]), the links left end with R's close, unannounced;
+//! - no guest has been attached for [`Ends::idle_ms`], where one is given, and the host has no
+//!   link on R ([`Death::Idle`]): the host's own stack can have R back without losing a device.
+//!   A's end is then as where it is told to stop. A guest that connects meanwhile waits in the
+//!   guests' socket, for the next A;
 //! - R's end closes or fails ([`Death::RealGone`]): R is gone;
 //! - the arbiter's init finds R cannot be shared ([`Death::Refused`]).
 //!
@@ -126,6 +130,8 @@ pub const RECORDS_UNSAVED: &str = "the records could not be saved: tried again a
 pub enum Death {
     /// The stop end closed or was written to.
     Stopped,
+    /// No guest was attached for as long as [`Ends::idle_ms`] says, and the host had no link.
+    Idle,
     /// R's end closed or failed.
     RealGone,
     /// The arbiter's init found R could not be shared, for this reason ([`Arbiter::refused`]):
@@ -148,6 +154,9 @@ pub struct Ends {
     /// The file the arbiter's records are kept in from run to run, where one is given; else
     /// they are kept for this run alone.
     pub records: Option<PathBuf>,
+    /// How long A goes on with no guest attached before it ends, in milliseconds, where it is to;
+    /// it goes on past that while the host has a link.
+    pub idle_ms: Option<u64>,
 }
 
 /// One end: its file while it is open, and the packet being written to it, with how much of it
@@ -248,6 +257,9 @@ fn turns(
 ) -> io::Result<Death> {
     let start = origin();
     let owner = ends.guest_uid;
+    let idle = ends.idle_ms;
+    // Since when no guest is attached, while none is.
+    let mut alone: Option<u64> = None;
     let guests = ends.guests;
     guests.set_nonblocking(true)?;
     let mut ports = [
@@ -289,12 +301,21 @@ fn turns(
                 return Ok(death);
             }
         }
-        let deadline = a.deadline().into_iter().chain(ending.map(|(_, by)| by));
-        let timeout = deadline.min().map_or(-1, |at| {
+        let [r, h, g] = &ports;
+        alone = g.file.is_none().then(|| alone.unwrap_or(now));
+        let leave = idle.zip(alone).map(|(ms, since)| since.saturating_add(ms));
+        if ending.is_none() && leave.is_some_and(|at| now >= at) && a.host_links() == 0 {
+            a.end();
+            ending = Some((Death::Idle, now.saturating_add(END_MS)));
+            continue;
+        }
+        // Past it, what R says next ends the host's last link: no time does.
+        let leave = leave.filter(|at| *at > now);
+        let times = [a.deadline(), ending.map(|(_, by)| by), leave];
+        let timeout = times.into_iter().flatten().min().map_or(-1, |at| {
             let ms = at.saturating_sub(now);
             libc::c_int::try_from(ms).unwrap_or(libc::c_int::MAX)
         });
-        let [r, h, g] = &ports;
         // A guest is taken where it may attach, or to be refused while another is attached.
         let taking = ending.is_none() && (g.file.is_some() || a.guest_may_attach());
         let mut fds = [

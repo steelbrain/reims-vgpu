@@ -258,19 +258,32 @@ fn start(virt: Virt) -> Running {
     start_with(virt, None, None)
 }
 
+/// How a test's A runs, beside what [`start`] gives it.
+#[derive(Default)]
+struct How {
+    /// The records' file.
+    records: Option<PathBuf>,
+    /// The user whose guests alone are taken.
+    guest_uid: Option<u32>,
+    /// The opcode of a command R never hears.
+    deaf: Option<u16>,
+    /// How long A goes on with no guest.
+    idle_ms: Option<u64>,
+}
+
 /// A over R, `virt`, running, its records kept in the file at `records` where one is given, and
 /// only the guests of the user `guest_uid` taken where one is given.
 fn start_with(virt: Virt, records: Option<PathBuf>, guest_uid: Option<u32>) -> Running {
-    start_deaf(virt, records, guest_uid, None)
+    let how = How {
+        records,
+        guest_uid,
+        ..How::default()
+    };
+    start_how(virt, how)
 }
 
-/// [`start_with`], over an R that never hears a command of the opcode `deaf` where one is given.
-fn start_deaf(
-    virt: Virt,
-    records: Option<PathBuf>,
-    guest_uid: Option<u32>,
-    deaf: Option<u16>,
-) -> Running {
+/// A over R, `virt`, running as `how` says.
+fn start_how(virt: Virt, how: How) -> Running {
     let (a_real, r_real) = UnixStream::pair().unwrap();
     let (a_host, host) = UnixStream::pair().unwrap();
     let guests = Socket::new();
@@ -280,7 +293,7 @@ fn start_deaf(
     let r = r_real.try_clone().unwrap();
     Builder::new()
         .name("r".into())
-        .spawn(move || r_side(r_real, virt, ended, deaf))
+        .spawn(move || r_side(r_real, virt, ended, how.deaf))
         .unwrap();
     let runner = Builder::new()
         .name("a".into())
@@ -294,8 +307,9 @@ fn start_deaf(
                 real: a_real.into(),
                 host: a_host.into(),
                 guests: listener,
-                guest_uid,
-                records,
+                guest_uid: how.guest_uid,
+                records: how.records,
+                idle_ms: how.idle_ms,
             };
             let death = run(&mut a, ends, a_stop.into());
             (death, a)
@@ -347,15 +361,18 @@ fn a_told_to_stop_ends_its_links_first() {
     assert_eq!(links, Ok((0, 0)), "the link ended before R's end closed");
 }
 
-/// The host links to the keyboard.
-fn host_links(t: &mut Running) {
+/// The host links to the keyboard: the link.
+fn host_links(t: &mut Running) -> u16 {
     t.host.send(0x2001, &[0xff; 8]);
     t.host.answer(0x2001);
     t.host.send(0x2043, &ext_create(KEYBOARD));
+    let mut handle = 0;
     t.host.until("the host's link", |e| {
         let sub = hci::u8_at(&e.params, 0);
+        handle = hci::handle_at(&e.params, 2);
         e.code == hci::LE_META && matches!(sub, 0x01 | 0x0a | 0x29) && e.params[1] == 0
     });
+    handle
 }
 
 /// R8, tier 1: A dies while the host has a link that R does not end, its Disconnect unanswered.
@@ -365,7 +382,11 @@ fn host_links(t: &mut Running) {
 fn r8_when_a_dies_its_ends_close_and_rs_links_end() {
     let mut virt = r();
     virt.air.peers.push(Peer::connectable(0, KEYBOARD));
-    let mut t = start_deaf(virt, None, None, Some(0x0406));
+    let how = How {
+        deaf: Some(0x0406),
+        ..How::default()
+    };
+    let mut t = start_how(virt, how);
     host_links(&mut t);
     let mut guest = t.attached();
     drop(t.stop);
@@ -376,6 +397,51 @@ fn r8_when_a_dies_its_ends_close_and_rs_links_end() {
     guest.closes("G's end");
     let links = t.r_ended.recv_timeout(PATIENCE);
     assert_eq!(links, Ok((1, 0)), "R's end closed, its link ended");
+}
+
+/// How long the tests' A goes on with no guest, where it is to end.
+const IDLE: Duration = Duration::from_millis(400);
+
+/// [`r`] with the keyboard on its air, and an A that ends [`IDLE`] after the last guest left.
+fn start_idle() -> Running {
+    let mut virt = r();
+    virt.air.peers.push(Peer::connectable(0, KEYBOARD));
+    let how = How {
+        idle_ms: Some(400),
+        ..How::default()
+    };
+    start_how(virt, how)
+}
+
+/// A that is to end with no guest goes on while one is attached, and ends once it left and the
+/// time passed.
+#[test]
+fn a_ends_once_its_last_guest_left_and_the_time_passed() {
+    let t = start_idle();
+    let mut guest = t.attached();
+    std::thread::sleep(IDLE * 3);
+    guest.send(0x1001, &[]);
+    guest.answer(0x1001);
+    let left = Instant::now();
+    drop(guest);
+    let (death, a) = t.runner.join().unwrap();
+    assert_eq!(death.unwrap(), Death::Idle);
+    assert!(left.elapsed() >= IDLE, "{:?}", left.elapsed());
+    assert_eq!(a.count(LINKS_LEFT), 0);
+}
+
+/// A with no guest goes on past its time while the host has a link, whose device its end would
+/// drop, and ends as that link does.
+#[test]
+fn a_with_no_guest_goes_on_while_the_host_has_a_link() {
+    let mut t = start_idle();
+    let handle = host_links(&mut t);
+    std::thread::sleep(IDLE * 3);
+    assert!(!t.runner.is_finished());
+    let [lo, hi] = handle.to_le_bytes();
+    t.host.send(0x0406, &[lo, hi, 0x13]);
+    let (death, _) = t.runner.join().unwrap();
+    assert_eq!(death.unwrap(), Death::Idle);
 }
 
 /// R's end closing ends A, R being gone: H's and G's ends close.
