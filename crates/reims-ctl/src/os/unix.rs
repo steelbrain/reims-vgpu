@@ -789,6 +789,16 @@ pub fn bytes_on_disk(p: &Path) -> io::Result<u64> {
     std::fs::metadata(p).map(|m| allocated(&m))
 }
 
+/// Makes `link` lead to the directory `to`, beside it, in place of what it led to: at no moment is
+/// there none.
+pub fn link_dir(to: &Path, link: &Path) -> io::Result<()> {
+    let new = crate::record::beside(link);
+    std::os::unix::fs::symlink(to.file_name().unwrap_or(to.as_os_str()), &new)?;
+    std::fs::rename(&new, link).inspect_err(|_| {
+        let _ = std::fs::remove_file(&new);
+    })
+}
+
 /// Writes the directory `d`'s entries to its disk (`fsync` of the directory), so a rename in it
 /// lasts past a crash.
 pub fn sync_dir(d: &Path) -> io::Result<()> {

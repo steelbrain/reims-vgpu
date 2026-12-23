@@ -1267,6 +1267,28 @@ pub fn bytes_on_disk(p: &Path) -> io::Result<u64> {
     Ok((u64::from(high) << 32) | u64::from(low))
 }
 
+/// Makes `link` lead to the directory `to` in place of what it led to: a junction, which needs no
+/// administrator, where a symbolic link needs one or Developer Mode. cmd's own mklink makes it.
+pub fn link_dir(to: &Path, link: &Path) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    if std::fs::symlink_metadata(link).is_ok() {
+        // The junction alone, not what it leads to.
+        std::fs::remove_dir(link)?;
+    }
+    let made = Command::new("cmd")
+        .raw_arg(format!(
+            "/d /c mklink /J \"{}\" \"{}\"",
+            link.display(),
+            to.display()
+        ))
+        .output()?;
+    if !made.status.success() {
+        let why = String::from_utf8_lossy(&made.stderr);
+        return Err(io::Error::other(why.trim().to_owned()));
+    }
+    Ok(())
+}
+
 /// Nothing: Windows syncs no directory as a file, and a rename (`MoveFileExW`) is a change of
 /// the volume's own metadata.
 pub fn sync_dir(_d: &Path) -> io::Result<()> {

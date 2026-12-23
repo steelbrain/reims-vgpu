@@ -490,7 +490,7 @@ fn remove_unused(tree: &Tree) -> Result<usize> {
 }
 
 /// Whether a process runs a program of the QEMU in `dir`.
-fn in_use(dir: &Path) -> bool {
+pub fn in_use(dir: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(dir.join("bin")) else {
         return false;
     };

@@ -1423,6 +1423,9 @@ pub fn main(cli: Cli) -> Result<i32> {
             commit,
             shell,
         } => {
+            if let Some(qemu) = &qemu {
+                install::take_qemu(qemu)?;
+            }
             // The record names the install's commit once the steps below are done
             // (install::Install::save_around), so a failed one leaves `update` to run again.
             install::Install {

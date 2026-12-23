@@ -37,8 +37,9 @@
 #      ~/.local/share/reims-ctl/qemu/<build>. A build never replaces another: a
 #      running VM keeps the binary it started with;
 #   4. installs reims-ctl with cargo install (into ~/.cargo/bin, or
-#      CARGO_INSTALL_ROOT's bin), links qemu/current to the QEMU just built,
-#      which matches it;
+#      CARGO_INSTALL_ROOT's bin), which links qemu/current to the QEMU just
+#      built, which matches it, and removes old builds that nothing runs
+#      (__record-install);
 #   5. installs reims-util beside it, which makes a new x86-64 VM's OpenCore
 #      image and downloads its macOS installer from Apple, where x86-64 VMs
 #      run, and downloads Ambrosia, the arm64 VMs' firmware, where they run.
@@ -899,64 +900,6 @@ fi
 
 # ------------------------------------------------------------------ the library and QEMU
 
-# The files running processes execute, their links resolved, a line each:
-# every process's /proc/PID/exe; on a Mac the txt files lsof lists of the
-# processes whose name starts with qemu (QEMU, qemu-img). A QEMU's executable
-# names the build it started from, where its command line, and ps, show only
-# qemu/current, through which reims-ctl runs QEMU, and which a new build moves.
-qemu_executables() {
-  if [[ ${WINDOWS:-0} == 1 ]]; then
-    # Windows' own list, as MSYS2 paths: there is no /proc/PID/exe for a Windows program. In
-    # UTF-8, as cygpath reads it: PowerShell writes the console's code page, which makes other
-    # letters of any outside ASCII in a user's folder.
-    powershell -NoProfile -Command '[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false; (Get-CimInstance Win32_Process).ExecutablePath' 2>/dev/null |
-      tr -d '\r' | grep . | cygpath -u -f - 2>/dev/null || true
-    return 0
-  fi
-  if [[ ! -d /proc/self ]]; then
-    lsof -nP -a -c qemu -d txt -Fn 2>/dev/null | sed -n 's/^n//p' || true
-    return 0
-  fi
-  # One readlink a process: uutils' readlink, Ubuntu 26.04's, stops at the
-  # first operand it cannot read, /proc/1/exe for a user, and so named no
-  # running QEMU (the prune test on GitHub's ubuntu-26.04 runner, 2026-12-03);
-  # GNU's goes on to the next.
-  local exe
-  for exe in /proc/[0-9]*/exe; do
-    readlink "$exe" 2>/dev/null || true
-  done
-}
-
-# prune_qemu DIR: removes the QEMU builds in DIR but the three newest and those
-# a running process executes a file of.
-prune_qemu() {
-  local real in_use old
-  real="$(cd "$1" && pwd -P)"
-  in_use="$(qemu_executables)"
-  # Windows names a running QEMU's executable by the path it started from,
-  # qemu/current's, not the build behind it: while one runs from DIR, none goes.
-  if [[ ${WINDOWS:-0} == 1 ]] && grep -qiF "$real/" <<<"$in_use"; then
-    return 0
-  fi
-  ls -1d "$1/"[0-9]*/ 2>/dev/null | sort -r | tail -n +4 | while read -r old; do
-    old="${old%/}"
-    grep -qF "$real/${old##*/}/" <<<"$in_use" || rm -rf "$old"
-  done
-}
-
-# link_qemu DIR ID: makes DIR/current, through which reims-ctl runs QEMU, DIR's build ID.
-link_qemu() {
-  if [[ $WINDOWS == 1 ]]; then
-    # A junction, which needs no administrator, where MSYS2's ln -s copies.
-    local current
-    current="$(cygpath -w "$1/current")"
-    [[ -e "$1/current" || -L "$1/current" ]] && cmd //c rmdir "$current"
-    cmd //c mklink //J "$current" "$(cygpath -w "$1/$2")" >/dev/null
-  else
-    ln -sfn "$2" "$1/current"
-  fi
-}
-
 # kept_qemu DIR: why the QEMU build DIR, which --skip-qemu keeps, is not the
 # one this checkout builds, a line each. DIR's name ends in the commit it was
 # built at. The build is QEMU's source and the library and option ROM it links
@@ -1199,17 +1142,11 @@ install_ctl() {
 }
 replacing "$BIN" install_ctl
 [[ -x "$BIN" ]] || die "cargo install left no $(shown "$BIN")"
-# The QEMU built above is linked only now, a moment after the reims-ctl whose macOS drivers and
-# option ROM match it: a VM started while that one compiled, for minutes, or after its build
-# failed, runs the QEMU of the reims-ctl that starts it.
-if [[ $SKIP_QEMU != 1 ]]; then
-  link_qemu "$DATA/qemu" "$ID"
-  prune_qemu "$DATA/qemu"
-fi
-# reims-ctl, on Windows a Windows program, takes Windows paths there; its update runs this script
-# in this bash. It installs reims-util beside itself where its commit is not the one reims-ctl
-# names, while another reims-ctl may be running one (making an OpenCore image, downloading an
-# installer).
+# The reims-ctl just installed links the QEMU built above, which it runs from now on (install.rs,
+# take_qemu). On Windows it is a Windows program and takes Windows paths; its update runs this
+# script in this bash. It installs reims-util beside itself where its commit is not the one
+# reims-ctl names, while another reims-ctl may be running one (making an OpenCore image,
+# downloading an installer).
 record=(--repo "$ROOT" --qemu "$QEMU_DIR")
 [[ $WINDOWS == 0 ]] || record=(--repo "$(cygpath -w "$ROOT")" --qemu "$(cygpath -w "$QEMU_DIR")" --shell "$(cygpath -w "$BASH")")
 # On Windows reims-ctl builds reims-util there, not in its cache.

@@ -174,6 +174,43 @@ impl Install {
     }
 }
 
+/// How many QEMU builds [`take_qemu`] keeps, the newest.
+const BUILDS_KEPT: usize = 3;
+
+/// Has reims-ctl run the QEMU build at `qemu`, just installed among the others: `current` beside
+/// it is made to lead there, and the older builds go but the [`BUILDS_KEPT`] newest and those a
+/// process runs. One it runs already, as an install that kept its QEMU names, changes nothing.
+///
+/// The install does this once its reims-ctl is in place, whose macOS drivers and option ROM match
+/// this QEMU: a VM started while that one compiled, for minutes, or after its build failed, runs
+/// the QEMU of the reims-ctl that starts it.
+pub fn take_qemu(qemu: &Path) -> Result<()> {
+    let (Some(root), Some(build)) = (qemu.parent(), qemu.file_name()) else {
+        bail!("{} is no QEMU build", qemu.display());
+    };
+    let current = root.join("current");
+    if paths::real(&current) == paths::real(qemu) {
+        return Ok(());
+    }
+    crate::os::link_dir(qemu, &current)
+        .with_context(|| format!("link {} to {}", paths::tilde(&current), paths::tilde(qemu)))?;
+    // Each is named for when it was built, so the names sort by age.
+    let mut builds: Vec<_> = (std::fs::read_dir(root)?.flatten())
+        .map(|e| e.file_name())
+        .filter(|n| n.as_encoded_bytes().first().is_some_and(u8::is_ascii_digit))
+        .collect();
+    builds.sort();
+    builds.reverse();
+    for old in builds.iter().skip(BUILDS_KEPT).filter(|n| *n != build) {
+        let old = root.join(old);
+        if !crate::release::archive::in_use(&old) {
+            // One that stays is asked of again at the next install.
+            let _ = std::fs::remove_dir_all(old);
+        }
+    }
+    Ok(())
+}
+
 /// The QEMU binary for `profile`: `REIMS_CTL_QEMU`'s, else the release archive's this reims-ctl
 /// was unpacked from ([`packed_qemu`]), else the install's.
 pub fn qemu_binary(profile: Profile) -> Result<PathBuf> {
@@ -676,7 +713,7 @@ mod tests {
         }
     }
 
-    /// What the prune test runs as a QEMU: this test binary, copied into a build, idling here.
+    /// What the test of [`take_qemu`] runs as a QEMU: this test binary, copied into a build, idling here.
     #[test]
     fn idle_as_a_qemu() {
         if std::env::var_os("REIMS_CTL_TEST_IDLE").is_some() {
@@ -1072,51 +1109,30 @@ mod tests {
         assert!(!kept());
     }
 
-    /// The installer's prune keeps a build older than the newest three while a QEMU runs from
-    /// it, started as reims-ctl starts it, through `qemu/current`, which a newer build then
-    /// took; and removes the old builds nothing runs. The test runs on Linux alone, whose /proc
-    /// names each process's executable.
-    #[cfg(target_os = "linux")]
+    /// An install's QEMU build is the one `current` leads to, and of the older ones the three
+    /// newest stay, and one a QEMU runs from, started as reims-ctl starts it, through `current`,
+    /// which then led there; that one goes at the next install after its QEMU ended. The
+    /// directory's name holds a space and letters outside ASCII, as a user's folder can, and a
+    /// character cmd reads.
     #[test]
-    fn the_installers_prune_keeps_a_build_a_running_qemu_executes() {
-        // The crate's directory, which cargo and nextest give a test process: read at run time, so
-        // the test is the same binary in every worktree (docs/development.md, "Building through
-        // kache").
-        let dir = std::env::var_os("CARGO_MANIFEST_DIR")
-            .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
-        let script = Path::new(&dir).join("../../scripts/install-ctl.sh");
-        let text = std::fs::read_to_string(&script).unwrap();
-        let functions: String = ["qemu_executables", "prune_qemu"]
-            .iter()
-            .map(|f| script_function(&text, f))
-            .collect();
-        let root = std::env::temp_dir().join(format!("reims-ctl-prune-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let qemu = root.join("qemu");
-        let builds = [
-            "20260101-000000-a",
-            "20260102-000000-b",
-            "20260103-000000-c",
-        ]
-        .into_iter()
-        .chain(["20260104-000000-d", "20260105-000000-e"])
-        .collect::<Vec<_>>();
-        for b in &builds {
-            std::fs::create_dir_all(qemu.join(b).join("bin")).unwrap();
-        }
-        let bin = "bin/qemu-system-test";
-        std::fs::copy(
-            std::env::current_exe().unwrap(),
-            qemu.join(builds[0]).join(bin),
-        )
-        .unwrap();
-        let link = |b: &str| {
-            let _ = std::fs::remove_file(qemu.join("current"));
-            std::os::unix::fs::symlink(b, qemu.join("current")).unwrap();
+    fn an_install_takes_its_qemu_and_drops_old_builds_nothing_runs() {
+        let env = crate::testenv::Env::new("take-qemu");
+        let root = env.root.join("José & Łukasz").join("qemu");
+        let bin = format!("bin/qemu-system-test{}", std::env::consts::EXE_SUFFIX);
+        let build = |day: u32| root.join(format!("2026010{day}-000000-abc"));
+        let make = |day: u32| {
+            std::fs::create_dir_all(build(day).join("bin")).unwrap();
+            std::fs::copy(std::env::current_exe().unwrap(), build(day).join(&bin)).unwrap();
+            build(day)
         };
-        link(builds[0]);
+        let left = || -> Vec<u32> { (1..=6).filter(|d| build(*d).is_dir()).collect() };
+        let current = || paths::real(&root.join("current"));
+
+        make(2);
+        take_qemu(&make(1)).unwrap();
+        assert_eq!(current(), paths::real(&build(1)));
         let spawn = || {
-            std::process::Command::new(qemu.join("current").join(bin))
+            std::process::Command::new(root.join("current").join(&bin))
                 .args(["--exact", "install::tests::idle_as_a_qemu"])
                 .env("REIMS_CTL_TEST_IDLE", "1")
                 .stdout(std::process::Stdio::null())
@@ -1134,107 +1150,19 @@ mod tests {
                 r => break r.unwrap(),
             }
         };
-        link(builds[4]);
-        let pruned = bash()
-            .arg("-c")
-            .arg(format!("set -euo pipefail\n{functions}prune_qemu \"$1\""))
-            .arg("prune")
-            .arg(&qemu)
-            .status();
+        (3..=4).for_each(|day| drop(make(day)));
+        let taken = take_qemu(&make(5));
+        let (led, stayed) = (current(), left());
         let _ = running.kill();
         let _ = running.wait();
-        assert!(pruned.unwrap().success());
-        let left: Vec<_> = builds.iter().filter(|b| qemu.join(b).exists()).collect();
-        let _ = std::fs::remove_dir_all(&root);
-        assert_eq!(left, [&builds[0], &builds[2], &builds[3], &builds[4]]);
-    }
-
-    /// On Windows the installer's prune removes no build while a QEMU runs from the QEMU
-    /// directory, as reims-ctl starts it, through `qemu/current`, a junction there: Windows names
-    /// a running program by the path it started from, which a newer build then took. With none
-    /// running it keeps the newest three. The directory's name holds letters outside ASCII, as a
-    /// user's folder can, one of them in few code pages.
-    #[cfg(windows)]
-    #[test]
-    fn the_installers_prune_keeps_every_build_while_a_qemu_runs_on_windows() {
-        let dir = std::env::var_os("CARGO_MANIFEST_DIR")
-            .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
-        let script = Path::new(&dir).join("../../scripts/install-ctl.sh");
-        let text = std::fs::read_to_string(&script).unwrap();
-        let functions: String = ["qemu_executables", "prune_qemu"]
-            .iter()
-            .map(|f| script_function(&text, f))
-            .collect();
-        let root = std::env::temp_dir().join(format!(
-            "reims-ctl-prune-José-Łukasz-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        let qemu = root.join("qemu");
-        let builds = [
-            "20260101-000000-a",
-            "20260102-000000-b",
-            "20260103-000000-c",
-            "20260104-000000-d",
-            "20260105-000000-e",
-        ];
-        for b in &builds {
-            std::fs::create_dir_all(qemu.join(b).join("bin")).unwrap();
-        }
-        let bin = "bin/qemu-system-test.exe";
-        std::fs::copy(
-            std::env::current_exe().unwrap(),
-            qemu.join(builds[2]).join(bin),
-        )
-        .unwrap();
-        let current = qemu.join("current");
-        let link = |b: &str| {
-            let _ = std::process::Command::new("cmd")
-                .args(["/c", "rmdir"])
-                .arg(&current)
-                .output();
-            let made = std::process::Command::new("cmd")
-                .args(["/c", "mklink", "/J"])
-                .arg(&current)
-                .arg(qemu.join(b))
-                .output()
-                .unwrap();
-            assert!(made.status.success(), "{made:?}");
-        };
-        link(builds[2]);
-        let mut running = std::process::Command::new(current.join(bin))
-            .args(["--exact", "install::tests::idle_as_a_qemu"])
-            .env("REIMS_CTL_TEST_IDLE", "1")
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        link(builds[4]);
-        let prune = || {
-            bash()
-                .arg("-c")
-                .arg(format!(
-                    "set -euo pipefail\nWINDOWS=1\n{functions}prune_qemu \"$(cygpath -u \"$1\")\""
-                ))
-                .arg("prune")
-                .arg(&qemu)
-                .env("MSYSTEM", "CLANG64")
-                .status()
-        };
-        let pruned_running = prune();
-        let left_running: Vec<_> = builds.iter().filter(|b| qemu.join(b).exists()).collect();
-        let _ = running.kill();
-        let _ = running.wait();
-        let pruned = prune();
-        let left: Vec<_> = builds.iter().filter(|b| qemu.join(b).exists()).collect();
-        let _ = std::process::Command::new("cmd")
-            .args(["/c", "rmdir"])
-            .arg(&current)
-            .output();
-        let _ = std::fs::remove_dir_all(&root);
-        assert!(pruned_running.unwrap().success());
-        assert_eq!(left_running, builds.iter().collect::<Vec<_>>());
-        assert!(pruned.unwrap().success());
-        assert_eq!(left, [&builds[2], &builds[3], &builds[4]]);
+        taken.unwrap();
+        assert_eq!(led, paths::real(&build(5)));
+        assert_eq!(stayed, [1, 3, 4, 5]);
+        // The build it runs already changes nothing, and a new one does.
+        take_qemu(&build(5)).unwrap();
+        assert_eq!(left(), [1, 3, 4, 5]);
+        take_qemu(&make(6)).unwrap();
+        assert_eq!(left(), [4, 5, 6]);
     }
 
     /// QEMU's configure gets the library's pkg-config directory first and the shell's own
