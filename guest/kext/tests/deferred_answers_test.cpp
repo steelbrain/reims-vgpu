@@ -176,6 +176,25 @@ int main()
 	check(a.held(7) == 1 && a.state(9, 40) == Answers::kWaiting, "seqno 0 frees none");
 	a.drop(7);
 
+	// A close between a create's reserve and its stamp: the slot stays the create's, so what it
+	// stamps, or cancels, is no other context's.
+	for (const bool posted : {true, false}) {
+		const int between = a.reserve(7);
+		a.drop(7);
+		const int next = a.reserve(8);
+		check(between >= 0 && next >= 0 && next != between, "another context gets another slot");
+		stamp(a, next, 51);
+		if (posted) {
+			stamp(a, between, 50);
+			a.forget(50);
+		} else {
+			a.cancel(between);
+		}
+		check(a.held(7) == 0 && a.state(8, 51) == Answers::kWaiting && answer(a, 51, 0x151),
+		      "its own thread frees it, and the other's answer finds its slot");
+		a.drop(8);
+	}
+
 	// The table's size bounds every context together.
 	int held = 1; // context 9's
 	for (uint32_t c = 20; c < 24; c++)

@@ -214,12 +214,16 @@ public:
 		}
 	}
 
-	// Frees every slot of context `context`, answered or not: its close.
+	// Frees every slot of context `context`, answered or not: its close. One whose post has not
+	// stamped its seqno stays its thread's, which stamps it with no lock held: free, it could be
+	// another context's by then. The thread frees it, by cancel or, once it finds its context
+	// closed, by forget.
 	void drop(uint32_t context)
 	{
 		for (uint32_t i = 0; i < N; i++) {
-			if (m_slots[i].context == context)
-				m_slots[i].context = 0;
+			Slot &s = m_slots[i];
+			if (s.context == context && __atomic_load_n(&s.seqno, __ATOMIC_ACQUIRE) != 0)
+				s.context = 0;
 		}
 	}
 
