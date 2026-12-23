@@ -1304,7 +1304,7 @@ mod rt_windows_tests {
     #[ignore = "needs Direct3D 11 on the rt device's GPU: run on the Windows host"]
     fn the_rt_platform_makes_a_surface_over_the_plane_draws_textures() {
         let platform = Arc::new(RtPlatform::new());
-        crate::entry::run(|_| {
+        crate::entry::run(|| {
             let device = platform.system_default_device().expect("an rt device");
             let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
             let hold = crate::graphics::video_host::STALL_HOLD;

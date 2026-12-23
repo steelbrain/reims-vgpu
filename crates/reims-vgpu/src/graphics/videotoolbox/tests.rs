@@ -558,7 +558,7 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
     assert!(!want.is_empty(), "the stream's pictures");
     let sets = annex_b(&sets);
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         let own: Vec<_> = (planes.iter())
             .map(|p| (p.offset, p.bytes_per_row, p))
@@ -1039,7 +1039,7 @@ fn frames_in_the_lent_pages_encode_as_written_and_decode_back() {
             .map_or(0, |(_, n)| n)
     };
     let mut ran = Vec::new();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         for profile in ENCODED.into_iter().filter(|p| offered.contains(p)) {
             let mut settings = EncoderSettings::new(profile, width as u32, height as u32);

@@ -893,7 +893,7 @@ fn a_frame_filled_by_the_gpu_encodes_as_the_uploaded_frame_byte_for_byte() {
     use super::super::{GpuCopies as _, fill};
 
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         let gpu = device.host_gpu();
         let node = reims_vgpu_vulkan::host_gpus::render_node_at(gpu.render, gpu.pci);
@@ -1240,7 +1240,7 @@ fn a_guest_encoders_frames_filled_by_the_gpu_code_as_read_by_the_cpu() {
     use super::super::{GpuCopies as _, fill};
 
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         let gpu = device.host_gpu();
         let node = reims_vgpu_vulkan::host_gpus::render_node_at(gpu.render, gpu.pci);
@@ -1357,7 +1357,7 @@ fn a_frame_whose_fill_fails_fails_and_the_session_uploads_its_later_frames() {
     use super::super::fill;
 
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         let gpu = device.host_gpu();
         let node = reims_vgpu_vulkan::host_gpus::render_node_at(gpu.render, gpu.pci);
@@ -1518,7 +1518,7 @@ fn a_guest_422_frame_repacked_by_the_gpu_codes_a_main_422_10_stream_that_decodes
     use super::super::{GpuCopies as _, fill};
 
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         let gpu = device.host_gpu();
         let node = reims_vgpu_vulkan::host_gpus::render_node_at(gpu.render, gpu.pci);

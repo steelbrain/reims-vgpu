@@ -751,7 +751,7 @@ fn caches_are_dma_bufs_where_either_of_the_drivers_checks_passed() {
 #[ignore = "needs a VA-API GPU: run on the VA-API host"]
 fn the_rt_platforms_va_api_arm_answers_the_drivers_decoders_and_encoders() {
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::VaApi);
         let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
@@ -831,7 +831,7 @@ fn a_session_made_again_from_a_save_decodes_the_rest_of_its_stream() {
     const CHROMA: usize = PITCH * 368;
 
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::VaApi);
         let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
@@ -949,7 +949,7 @@ fn a_picture_written_into_a_dma_buf_cache_by_video_processing_is_the_cpus_copy()
     const PAGE: u64 = 4096;
     let streams = va_streams();
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::VaApi);
         let gpu = device.host_gpu();
@@ -1142,7 +1142,7 @@ fn a_picture_in_a_bottom_row_tile_right_of_the_first_column_lands_in_place_in_a_
     const COLUMN: u64 = 512;
     let streams = va_streams();
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::VaApi);
         let gpu = device.host_gpu();
@@ -1369,7 +1369,7 @@ fn a_picture_written_into_a_dma_buf_caches_surface_by_video_processing_is_the_cp
     const CODED_ROWS: [u64; 2] = [64, 32];
     let streams = va_streams();
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::VaApi);
         let gpu = device.host_gpu();

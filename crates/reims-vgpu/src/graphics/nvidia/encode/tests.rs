@@ -979,7 +979,7 @@ fn each_frame_filled_by_the_gpu_encodes_as_uploaded_on_rt() {
     use reims_vgpu_vulkan::RtPlatform;
 
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::Nvidia);
         let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
@@ -1172,7 +1172,7 @@ fn a_frame_refused_in_place_leaves_the_gpu_fill_on_rt() {
     use reims_vgpu_vulkan::RtPlatform;
 
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::Nvidia);
         let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
@@ -1314,7 +1314,7 @@ fn a_late_frame_starts_the_session_again_once_nvenc_is_done_on_rt() {
     use reims_vgpu_vulkan::RtPlatform;
 
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::Nvidia);
         let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
@@ -1624,7 +1624,7 @@ fn a_frame_whose_copy_the_platform_refuses_is_uploaded_on_rt() {
     use reims_vgpu_vulkan::RtPlatform;
 
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::Nvidia);
         let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
@@ -1735,7 +1735,7 @@ fn a_frame_whose_copy_fails_fails_and_its_filler_is_kept_on_rt() {
     use reims_vgpu_vulkan::RtPlatform;
 
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::Nvidia);
         let runtime = crate::video::runtime::PlatformRuntime::of(&platform);

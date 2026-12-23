@@ -3734,7 +3734,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             let slots = Arc::clone(&slots);
             // Part of this walk's entry, which waits for it ([`crate::entry::run_within`]).
             move || {
-                crate::entry::run_within(|_| {
+                crate::entry::run_within(|| {
                     let ending = slots.ending();
                     twin.walk_chunks(&bytes, theirs, &slots, handed);
                     drop((twin, ending));
@@ -17207,7 +17207,7 @@ mod tests {
             std::thread::Builder::new()
                 .name("walker".to_owned())
                 .spawn(move || {
-                    crate::entry::run(|_| {
+                    crate::entry::run(|| {
                         in_step.store(true, Ordering::SeqCst);
                         while !reims_vgpu_vulkan::exit_gate::closed() {
                             std::thread::sleep(std::time::Duration::from_millis(1));

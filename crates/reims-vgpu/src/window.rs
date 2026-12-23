@@ -310,6 +310,6 @@ impl Drop for WindowLink {
     /// Closes the window, as an entry: it waits for nothing, and what the window lets go of here
     /// (the host's window callbacks, the sink) is released on this thread.
     fn drop(&mut self) {
-        entry::run(|_| self.window.close());
+        entry::run(|| self.window.close());
     }
 }

@@ -5,8 +5,8 @@
 //! `objc_autoreleasePoolPush` and `objc_autoreleasePoolPop`. It is process-wide rather than a
 //! method of the platform because a pool is pushed where no platform is at hand (a resource's
 //! last release, a core thread's last-resort pool). [`Autorelease`] is what `rt::pool::Pool::push`
-//! and `rt::pool::around` take. Only what Metal autoreleases goes to it: core's own values are
-//! held by its holders (`rt::held`).
+//! and `rt::pool::around` take. Only what Metal autoreleases goes to it: core's own values drop
+//! where Rust's scoping puts them.
 
 use std::ffi::c_void;
 use std::sync::OnceLock;

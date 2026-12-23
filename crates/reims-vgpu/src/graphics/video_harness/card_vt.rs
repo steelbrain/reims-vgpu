@@ -71,7 +71,7 @@ fn rig() -> (Rig, Box<dyn Any>) {
 
 /// Plays the stream under `schedule` for `frames` frames.
 fn played(frames: Option<usize>, schedule: Schedule) -> Run {
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let (rig, keep) = rig();
         let played = run(&rig, &Stream::h264_high(), frames, schedule);
         drop(rig);

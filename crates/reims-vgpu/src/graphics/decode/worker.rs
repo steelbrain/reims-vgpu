@@ -408,7 +408,7 @@ impl Worker {
         while let Some(next) = job {
             {
                 let _turn = Turn::enter(key, true);
-                crate::entry::run(|_| next());
+                crate::entry::run(|| next());
             }
             let mut state = shared.state.lock();
             job = if state.ended(key) {
@@ -585,7 +585,7 @@ fn work(shared: &Shared, index: usize) {
             shared.gate.pass();
             {
                 let _turn = Turn::enter(key, true);
-                crate::entry::run(|_| job());
+                crate::entry::run(|| job());
             }
             state = shared.state.lock();
             if state.ended(key) {

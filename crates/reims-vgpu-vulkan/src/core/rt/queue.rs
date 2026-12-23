@@ -4,14 +4,12 @@
 //! platform starts for it (`Threads::spawn_worker`); a worker idle for [`IDLE_EXIT`] ends, and
 //! the next block starts another. What every block sees, whichever thread runs it:
 //! - an async block starts with no handler, so a raise in it with no handler of its own dies at
-//!   the raise, its site labelled as having none (6.2). Its code holds under
-//!   [`Hold::NONE`](crate::core::rt::Hold::NONE), with no holder;
+//!   the raise, its site labelled as having none (6.2);
 //! - a sync block runs on the caller's thread, directly, once every block submitted before it has
 //!   run, and holds the queue until it returns. It too starts with no handler, whatever handler
 //!   the caller is in, so a raise in it with no handler of its own dies at the raise, even under
-//!   the caller's. Its code holds under `Hold::NONE` (the block is `Send` and the caller's hold
-//!   is not). An Objective-C exception never leaves it either, since every call it makes into
-//!   Metal, Foundation or the host catches its own at the call. Its autoreleases go to the
+//!   the caller's. An Objective-C exception never leaves it either, since every call it makes
+//!   into Metal, Foundation or the host catches its own at the call. Its autoreleases go to the
 //!   caller's pool, and it owns the caller's queues too;
 //! - a `sync` onto a queue the thread already owns runs its block at once, as a nested call: the
 //!   thread holds the queue already, and the blocks queued behind the one it runs cannot run
@@ -22,11 +20,10 @@
 //! step: the caller goes on the moment the block returns, with no hand-back from another thread
 //! (lessons.md, "A `dispatch_sync` block runs on the caller's thread").
 //!
-//! A worker releases its last-resort holder and pops its last-resort real pool, releasing what
-//! its blocks held or autoreleased outside any unit, once it has left the queue
-//! (`pool::drain_idle`): the queue ran dry, or it handed the queue to a sync caller. A release
-//! there may `sync` onto the same queue: the worker then runs the blocks queued ahead of it
-//! itself (lessons.md, "A queue worker's idle drain").
+//! A worker pops its last-resort real pool, releasing what its blocks autoreleased outside any
+//! unit, once it has left the queue (`pool::drain_idle`): the queue ran dry, or it handed the
+//! queue to a sync caller. A release there may `sync` onto the same queue: the worker then runs
+//! the blocks queued ahead of it itself (lessons.md, "A queue worker's idle drain").
 //!
 //! A worker is woken only when it has something to do, and after the queue's lock is released:
 //! a submit or a sync never waits for a worker that holds the lock but has no CPU yet.
@@ -186,8 +183,7 @@ impl SerialQueue {
     }
 
     /// Runs `f` after every block submitted before it, on the queue's worker, with no handler (a
-    /// raise in it with no handler of its own dies at the raise) and no holder
-    /// ([`Hold::NONE`](crate::core::rt::Hold::NONE)), owning only this queue.
+    /// raise in it with no handler of its own dies at the raise), owning only this queue.
     pub fn exec_async(&self, f: impl FnOnce() + Send + 'static) {
         let block = Submitted::new(vec![self.me()], true);
         Shared::submit(
@@ -202,11 +198,11 @@ impl SerialQueue {
 
     /// Runs `f` on the caller's thread once every block submitted before it has run, and holds
     /// the queue until it returns. `f` starts with no handler (a raise in it with no handler of
-    /// its own dies at the raise, whatever handler the caller has) and no holder
-    /// ([`Hold::NONE`](crate::core::rt::Hold::NONE)), and what it autoreleases goes to the caller's
-    /// real pool. A caller that owns the queue already runs `f` at once (module doc).
+    /// its own dies at the raise, whatever handler the caller has), and what it autoreleases goes
+    /// to the caller's real pool. A caller that owns the queue already runs `f` at once (module
+    /// doc).
     /// `f` is `Send`, as a block of the queue's own is: it takes nothing that is bound to the
-    /// caller's thread, its hold included.
+    /// caller's thread.
     pub fn sync<R>(&self, f: impl FnOnce() -> R + Send) -> R {
         let mut owned = owned_chain();
         let nested = owned.iter().any(|&(i, _)| i == self.shared().id);

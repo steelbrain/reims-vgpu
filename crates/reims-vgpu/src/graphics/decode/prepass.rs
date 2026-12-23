@@ -314,7 +314,7 @@ impl<P: Platform> Prepass<P> {
         let shared = Arc::clone(&self.shared);
         let cb_obj_id = self.cb_obj_id;
         Box::new(move || {
-            crate::entry::run(|_| {
+            crate::entry::run(|| {
                 let made = refusals::refusing(|| make_next(&shared, made_line_on()));
                 made.unwrap_or_else(|refusal| {
                     log::warn!(

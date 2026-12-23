@@ -217,7 +217,7 @@ impl<P: ApiPlatform> Drop for DisplayFrame<P> {
             spare,
         } = &mut self.memory
         {
-            entry::run(|_| {
+            entry::run(|| {
                 let given = buffer.take().map(|buffer| (*made_for, buffer));
                 let gone = match spare.upgrade() {
                     Some(spare) => std::mem::replace(&mut *spare.lock(), given),

@@ -12,7 +12,7 @@ fn the_rt_platforms_arm_opens_on_the_devices_adapter_and_decodes_alone() {
     use reims_vgpu_vulkan::RtPlatform;
 
     let platform = Arc::new(RtPlatform::new());
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         assert!(
             device.host_gpu().luid.is_some(),

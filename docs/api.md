@@ -642,9 +642,8 @@ Rust enum; the handle is a Rust struct cbindgen emits as opaque; the configs are
 - the host video types (`GraphicsVideo`, `PlanePages`, `VideoDecode`, `VideoPlane`), through which
   the device's video decodes reach the host's decoders ([video/](video/)).
 
-Every public method runs as an entry (`crates/reims-vgpu/src/entry.rs`): an autorelease pool and a
-holder of its own, so what the call held or Metal autoreleased on the host's thread goes before it
-returns. The library logs through the `log` crate; a Rust host installs its own logger.
+Every public method runs as an entry (`crates/reims-vgpu/src/entry.rs`): an autorelease pool of
+its own, so what Metal autoreleased on the host's thread goes before it returns. The library logs through the `log` crate; a Rust host installs its own logger.
 
 ## 4. The functions
 

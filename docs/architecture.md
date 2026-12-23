@@ -82,7 +82,7 @@ table is retired and not reused.
 | D17 | One platform instance per process (`RtPlatform`), a singleton in production (`reims-vgpu/src/singleton.rs`). | Process-wide where the platform holds one state per process (its devices by registry ID, its compiled shaders); every test hermetic. |
 | D18 | The guest's RAM is reached only through the host's mapping of it, by copies and the platform's imports; there is never a Rust reference into guest memory (15.1). | The guest writes concurrently; a Rust reference into memory another writer changes is undefined behaviour. |
 | D19 | Integer widths and wrap points are visible: std's `wrapping_*`, `overflowing_*`, `checked_*`, `From`/`TryFrom`, and `num::` for the few with odd semantics (17.4). | Widths and wrap points are behaviour. |
-| D22 | Values drop where Rust's scoping puts them. Each unit of work (a command, an API entry) pushes a real pool (`rt::Pool`) for what Metal autoreleases, and a release that crosses the API is held to its point in the API's order by a holder (`rt::Held`) (7.4). | Metal's autoreleased returns must be drained (the 65th command buffer); the host's callbacks and IOSurface counts are observable, the lifetime of the library's own values is not. |
+| D22 | Values drop where Rust's scoping puts them. Each unit of work (a command, an API entry) pushes a real pool (`rt::Pool`) for what Metal autoreleases (7.4). | Metal's autoreleased returns must be drained (the 65th command buffer); the host's callbacks and IOSurface counts are observable, the lifetime of the library's own values is not. |
 | D24 | The display's present shaders are the library's own, in Metal Shading Language (`reims-vgpu-vulkan/src/gpu/shaders.metal`), which the Vulkan platform loads as the metallib its build makes of that source, once per device (4.7). | No shader of Apple's is read at run time or committed. |
 | D27 | The C API: prefix `rvg_`; an opaque handle; one config struct per object, headed by `struct_size`; one callback table per object, with one `ctx` and one `destroy` (the window's from its own config); a status from every call that can fail; no Objective-C types, dispatch queues or blocks; a cbindgen header (11). | A C host calls it with nothing of Objective-C, as QEMU's `reims-graphics-pci` does. |
 | D29 | QEMU's `reims-graphics-pci` is C on the C API, and links the library statically through pkg-config (12). | |
@@ -219,7 +219,7 @@ keeps, each naming its test.
 | `trace` | the Vulkan platform's timeline of the device's work, with `REIMS_VGPU_TRACE` |
 | `num` | integer operations std has no single spelling for (17.4) |
 | `collections` | the fixed hasher of the maps keyed by the guest's IDs (8) |
-| `rt` | `SerialQueue`, `BlockEnv`, `Pool`, `Held` and `Hold`, named threads (7) |
+| `rt` | `SerialQueue`, `BlockEnv`, `Pool`, named threads (7) |
 | `sync` | `parking_lot` re-exports, `WriterPrefRwLock` (7) |
 | `platform`, `platform/*` | the `Platform` trait, handle traits, the command enums, descriptor values, device caps, `HostRange`, the OS services (4) |
 | `host` | the host's opaque values |
@@ -358,25 +358,19 @@ Never converted into one another, with no `From` between them (D8):
   a fault the guest is told of, a status or a reply.
 - **Death**: `fatal(id)`, one stderr line and `abort()`.
 
-### 6.2 Raises and the hold
+### 6.2 Raises
 
-`raise.rs`, `raise/on_fault.rs` and `rt/held.rs`:
+`raise.rs` and `raise/on_fault.rs`:
 - `Raise { id: RaiseId, detail, origin }`. `RaiseId`'s `Display` is a dotted id: `Platform` is a
   raise at a send, whose origin names the op, and `Memory` one for want of memory. `Raise::new` is
   pure.
-- **The hold** (`rt::Hold`) names the holder that what a unit's work holds deep (`hold.keep`), and
-  what a raise it ends carries (`hold.land`), go to (7.4). A function takes it as a parameter only
-  where it needs it. It is `Copy`, and `!Send`, so it never reaches a queue's block, a thread or a
-  completion handler. It does not decide raises.
 - **A raise is decided by its site's label.** A site no path reaches without a handler is `Err(r)`
   (`raise!(id)`); one no path reaches under a handler calls `fatal` there, before any `Drop` runs
   (`Raise::new(id).fatal()`); a function its callers reach both ways takes an `OnFault` from its
   caller, which decides (`raise!(on => id)`, `on.throw(r)`).
-- **Where a hold starts.** A unit of work starts one with the unit's holder (`Hold::of`): each
-  command of the device's decoder, each API entry. A queue's block, a timer handler, a once's
-  block, a thread's body, a Metal completion handler and a drop start with `Hold::NONE`: their code
-  is `Send` and the caller's hold is not. A raise there with no handler of its own dies at the
-  raise (an exception never unwinds out of a callout, `rt/block_env.rs`).
+- **A callout starts with no handler**: a queue's block, a thread's body, a Metal completion
+  handler and a drop. A raise there with no handler of its own dies at the raise (an exception
+  never unwinds out of a callout, `rt/block_env.rs`).
 - **A handler** is a frame that takes a raise's `Err`: it ends it (`hold.land(r)`), turns it into a
   fault, a status or a reply, or passes it on with `?`. The device's decoder runs under a live
   handler: a platform raise comes out of a command for the decoder to fault the guest's command
@@ -455,7 +449,7 @@ std ends the process where it reaches the catch's frame. The callback types stay
 | mutexes and condition variables | `parking_lot::{Mutex, Condvar, ReentrantMutex}` | each mutex guards its own fields and nothing more; every timed wait goes through `Clock::wait_until` |
 | reader-writer locks | `sync::WriterPrefRwLock` (`parking_lot::RwLock`) | writer preference: a thread's first read waits behind a queued writer; a nested read on a thread that already holds one goes through at once |
 | weak references | `std::sync::Weak` | fails to upgrade once teardown starts |
-| Metal completion handlers | `Box<dyn FnOnce + Send>` run on Metal's thread | a foreign thread: under `Hold::NONE`, owning no queue, holding none of the committer's locks |
+| Metal completion handlers | `Box<dyn FnOnce + Send>` run on Metal's thread | a foreign thread: with no handler, owning no queue, holding none of the committer's locks |
 | the display thread | `reims_vgpu::platform`'s one `SerialQueue` per process (D49) | the device's cursor jobs run on it one at a time, in the order the device queued them; the library never waits for it (api.md section 5) |
 
 Which thread runs a block, and the threads' names, are not part of the contract: what crosses the
@@ -536,11 +530,6 @@ values. Two things remain, each for what crosses the API.
   uncommitted command buffer lives on in a dev build, where Metal's autorelease of it is not elided
   (4.6), and the queue's 65th `-commandBuffer` blocks. The library's threads keep a last-resort
   pool for what is autoreleased on them outside any unit.
-- **Holders** (`rt/held.rs`). A value whose last release crosses the API is held to its point in
-  the API's order by a `Held`: each API entry's, each unit's, released most recent first, before
-  its unit's pool pops. Under a hold with no holder (a queue's block, a thread's body, a completion
-  handler, a drop), a value held deep goes to the thread's last-resort holder on a thread of the
-  library's, and on any other thread drops at once.
 
 ### 7.5 Clocks
 
@@ -610,8 +599,8 @@ The Rust API is owned Rust types over the device, which the C API wraps one to o
   panic hook (6.5), then the stderr logger if `REIMS_VGPU_LOG` asks for it (14). The platform is
   `RtPlatform`, an `ApiPlatform` (`platform/rt.rs`).
 - **Entries.** Every public method, and every release of a handle, runs inside `entry::run`: the
-  thread is marked as the library's (6.5), and a real pool and a holder are open (7.4), so what the
-  call held or Metal autoreleased on the thread is released before it returns.
+  thread is marked as the library's (6.5), and a real pool is open (7.4), so what Metal autoreleased
+  on the thread is released before it returns.
 - **The window** (`window.rs`, D51). A `WindowConfig` makes the device's `Window` (the window
   crate's), which keeps its size: the device offers the guest the window's size in pixels, its
   width rounded down to a multiple of 16 and its height to even, as its first mode, then the
@@ -1042,7 +1031,6 @@ crosses the API, or the platform under it, forces them.
 | mechanism | where | forced by |
 |---|---|---|
 | a real autorelease pool around each unit of work, and a last-resort one on the library's threads | `rt/pool.rs`, `rt/queue.rs`, `reims-vgpu/src/entry.rs`, `reims-vgpu-vulkan/src/os/macos/autorelease.rs` | Metal: what it autoreleases (an uncommitted command buffer in a dev build, its encoders) must go at the unit's end, or the queue's 65th `-commandBuffer` hangs |
-| named release points for a drop that crosses the API (`Held`, `Hold::keep`) | `rt/held.rs` | the order of host callbacks against the rest of the API (7.4) |
 | a label at each raise site: `Err`, a death at the raise, or the caller's `OnFault` | `raise.rs`, `raise/on_fault.rs` | where a run dies: a raise no frame handles ends the process at the raise, before any drop (6.2) |
 | every Objective-C call inside a catch: the message layer around AppKit, `host_call` around every host call | `reims-vgpu-vulkan/src/os/macos/msg.rs`, `reims-vgpu-c/src/ffi.rs` | an exception out of Metal, Foundation or host code ends the process at the call (D35, 6.7) |
 | one typed call per Metal method, each ordered call where its caller makes it, with raw guest values; descriptor values applied to real descriptors in a stated order | `platform/`, `reims-vgpu-vulkan/src/rt_platform/` | Metal's results, aborts and numbering (resource indices, GPU addresses) follow the calls a process makes (D4, D5) |

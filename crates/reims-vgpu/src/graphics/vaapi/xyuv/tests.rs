@@ -182,7 +182,7 @@ fn a_4_4_4_picture_written_by_the_gpu_is_the_cpus_split() {
     };
     let streams = va_streams();
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         crate::graphics::video_choice::tested_gpu::check_rt(
             &device,
@@ -445,7 +445,7 @@ fn offer_4_4_4(fails: &[Fail]) -> Option<(Vec<Offered>, u64)> {
 
     let streams = va_streams();
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         crate::graphics::video_choice::tested_gpu::check_rt(
             &device,

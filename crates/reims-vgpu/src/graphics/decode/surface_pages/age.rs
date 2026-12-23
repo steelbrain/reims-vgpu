@@ -108,7 +108,7 @@ impl ViewsAge {
             }
             state.due = None;
             self.armed.store(false, Ordering::Release);
-            let more = MutexGuard::unlocked(&mut state, || crate::entry::run(|_| look(now)));
+            let more = MutexGuard::unlocked(&mut state, || crate::entry::run(|| look(now)));
             self.looks.fetch_add(1, Ordering::Relaxed);
             match more {
                 None => return,

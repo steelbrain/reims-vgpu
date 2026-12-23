@@ -98,7 +98,7 @@ fn played_of(
     frames: Option<usize>,
     schedule: Schedule,
 ) -> Run {
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let (mut rig, keep) = rig(arm);
         rig.luma_at = luma_at;
         let played = run(&rig, stream, frames, schedule);

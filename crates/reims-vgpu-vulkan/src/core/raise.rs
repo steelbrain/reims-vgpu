@@ -17,8 +17,6 @@ use std::panic::Location;
 pub use death::{DeathId, DeathKind, DeathSite, fatal};
 pub use on_fault::OnFault;
 
-use crate::core::rt::held::Deferred;
-
 /// A raise's identity: what raised and why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RaiseId {
@@ -61,52 +59,14 @@ pub enum Origin {
     Boundary(&'static str),
 }
 
-/// A raise: its identity, an optional detail (diagnostics only) and its origin, and the values it
-/// carries outward ([`Raise::defer`]). A plain value: building one decides nothing, so tests
-/// build them freely. Two raises are equal by identity, detail and origin.
+/// A raise: its identity, an optional detail (diagnostics only) and its origin. A plain value:
+/// building one decides nothing, so tests build them freely.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Raise {
     id: RaiseId,
     detail: Option<Box<str>>,
     origin: Origin,
-    /// Released where a catch ends the raise, in its hold's holder
-    /// ([`Hold::land`](crate::core::rt::Hold::land)).
-    deferred: Deferred,
 }
-
-impl Clone for Raise {
-    /// The same identity, detail and origin: a kept answer thrown again (the device's
-    /// capabilities). A raise that carries values is never cloned, since each is released once.
-    fn clone(&self) -> Raise {
-        debug_assert!(self.deferred.is_empty(), "a raise that carries values");
-        Raise {
-            id: self.id,
-            detail: self.detail.clone(),
-            origin: self.origin,
-            deferred: Deferred::default(),
-        }
-    }
-}
-
-impl fmt::Debug for Raise {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut d = f.debug_struct("Raise");
-        d.field("id", &self.id)
-            .field("detail", &self.detail)
-            .field("origin", &self.origin);
-        if !self.deferred.is_empty() {
-            d.field("deferred", &self.deferred);
-        }
-        d.finish()
-    }
-}
-
-impl PartialEq for Raise {
-    fn eq(&self, other: &Raise) -> bool {
-        (self.id, &self.detail, self.origin) == (other.id, &other.detail, other.origin)
-    }
-}
-
-impl Eq for Raise {}
 
 /// The raise channel. There is no `From` between it and an expected error or a death.
 pub type RaiseResult<T> = Result<T, Raise>;
@@ -119,7 +79,6 @@ impl Raise {
             id: id.into(),
             detail: None,
             origin: Origin::Core(Location::caller()),
-            deferred: Deferred::default(),
         }
     }
 
@@ -129,7 +88,6 @@ impl Raise {
             id: RaiseId::Platform,
             detail: None,
             origin: Origin::Platform(sel),
-            deferred: Deferred::default(),
         }
     }
 
@@ -148,7 +106,6 @@ impl Raise {
             id: RaiseId::Platform,
             detail: None,
             origin: Origin::Boundary(site),
-            deferred: Deferred::default(),
         }
     }
 
@@ -156,21 +113,6 @@ impl Raise {
     pub fn with_detail(mut self, detail: impl fmt::Display) -> Raise {
         self.detail = Some(detail.to_string().into_boxed_str());
         self
-    }
-
-    /// The same raise, carrying `v` outward: `v` is released where a catch ends the raise, in its
-    /// hold's holder ([`Hold::land`](crate::core::rt::Hold::land)), after the catcher's report, and
-    /// never if it dies. It takes its place among that holder's values at the point it was
-    /// deferred.
-    pub fn defer<T: std::any::Any + Send>(mut self, v: T) -> Raise {
-        self.deferred.push(v);
-        self
-    }
-
-    /// What it carries, for a landing frame to add its values to ([`crate::core::rt::Held::raising`])
-    /// and a catch to land ([`Hold::land`](crate::core::rt::Hold::land)).
-    pub(crate) fn deferred_mut(&mut self) -> &mut Deferred {
-        &mut self.deferred
     }
 
     /// Its identity.
@@ -193,10 +135,8 @@ impl Raise {
         death_site(self.id, self.origin)
     }
 
-    /// Dies with this raise, even under a handler: a frame that cannot carry a raise. What it
-    /// carries is never released.
-    pub fn fatal(mut self) -> ! {
-        self.deferred.forget();
+    /// Dies with this raise, even under a handler: a frame that cannot carry a raise.
+    pub fn fatal(self) -> ! {
         let id = DeathId::Raised {
             id: self.id,
             origin: self.origin,

@@ -850,7 +850,7 @@ fn rewrite_counts() {
     let mut looks = 0;
     loop {
         std::thread::sleep(reims_vgpu_vulkan::answer::COUNTS_REWRITE);
-        entry::run(|_| reims_vgpu_vulkan::answer::write_changed_counts(&mut looks));
+        entry::run(|| reims_vgpu_vulkan::answer::write_changed_counts(&mut looks));
     }
 }
 
@@ -859,7 +859,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// refuses the region's memory, a pipe or a thread, or has no GPU device the platform can use
     /// (none, or one its driver refused).
     pub fn with_platform(platform: Arc<P>, config: GraphicsConfig) -> Result<Self, Error> {
-        entry::run(|_| {
+        entry::run(|| {
             let count = display_count(&config)?;
             let pool_host = pool_host(&config)?;
             let pool_host_memory = config.pool_host_memory;
@@ -1777,7 +1777,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         display: u32,
         has: u64,
     ) -> Result<Option<DisplayFrame<P>>, Error> {
-        entry::run(|_| {
+        entry::run(|| {
             let read = (self.reads.get(display as usize)).ok_or(Error::InvalidArgument)?;
             read.frame(has, self.awaits.blocks.load(Ordering::SeqCst))
         })
@@ -1804,7 +1804,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// `RGFX_FEATURE_EXT_DISPLAY_CONNECT` ([`Self::scanouts_open`]): its driver has not started,
     /// or does not take display changes, and would not see the display, so no window opens.
     pub fn set_display_connected(&self, display: u32, connected: bool) -> Result<(), Error> {
-        entry::run(|_| {
+        entry::run(|| {
             let plugs = &self.plugs;
             let _one_at_a_time = plugs.lock.lock();
             let was = self
@@ -1919,7 +1919,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
 
     /// A 32-bit read of BAR 0 at `offset`.
     pub fn mmio_read(&self, offset: u64) -> u32 {
-        entry::run(|_| self.device.mmio_read(offset))
+        entry::run(|| self.device.mmio_read(offset))
     }
 
     /// A 32-bit write of BAR 0 at `offset`. A reset (`STATUS` 0) waits for the command the
@@ -1927,7 +1927,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// that takes `RGFX_FEATURE_EXT_DISPLAY_CONNECT` opens the windows of the displays after
     /// display 0 plugged in, before it returns ([`Self::open_taken_windows`]).
     pub fn mmio_write(&self, offset: u64, value: u32) {
-        entry::run(|_| {
+        entry::run(|| {
             self.device.mmio_write(offset, value);
             self.open_taken_windows(offset);
         });
@@ -1992,7 +1992,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// ([`GraphicsControl::downloaded_at_doorbell`]), allocating nothing either. It waits for no
     /// lock but the queues' table, as `mmio_write`'s doorbell does.
     pub fn mmio_write_taking(&self, offset: u64, value: u32) {
-        entry::run(|_| {
+        entry::run(|| {
             self.device.mmio_write_taking(offset, value);
             self.open_taken_windows(offset);
         });
@@ -2006,19 +2006,19 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// (`reims-vgpu-graphics`'s `Device::doorbell_write`). It waits for no lock but the queues'
     /// table.
     pub fn doorbell_write(&self, offset: u64, value: u32) {
-        entry::run(|_| self.device.doorbell_write(offset, value));
+        entry::run(|| self.device.doorbell_write(offset, value));
     }
 
     /// Takes a copy of `doorbell`, the host's `ioeventfd` for `DOORBELL` with ring 0: a file on
     /// Linux and macOS, an event on Windows ([`RawDoorbell`]). False where `doorbell` is not open
     /// or the device has one already.
     pub fn set_doorbell(&self, doorbell: RawDoorbell) -> bool {
-        entry::run(|_| self.device.set_doorbell(doorbell))
+        entry::run(|| self.device.set_doorbell(doorbell))
     }
 
     /// The host's reset of the device (the guest's bus reset).
     pub fn reset(&self) {
-        entry::run(|_| self.device.reset());
+        entry::run(|| self.device.reset());
     }
 
     /// Where the guest last put display `display`'s cursor's hot spot, in the display's pixels,
@@ -2026,7 +2026,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// or past the device's count. The host reads it at its `cursor_move`
     /// ([`GraphicsCallbacks`]).
     pub fn cursor_position(&self, display: u32) -> (u16, u16) {
-        entry::run(|_| {
+        entry::run(|| {
             (self.cursors.get(display as usize)).map_or((0, 0), |cursor| cursor.position())
         })
     }
@@ -2136,7 +2136,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// From here to [`Self::unquiesce`] the windows end no VM: a close says that it is being saved
     /// ([`reims_vgpu_window::vm_saving`]).
     pub fn quiesce(&self) -> Result<(), Refused> {
-        entry::run(|_| {
+        entry::run(|| {
             let was_quiesced = self.device.is_quiesced();
             reims_vgpu_window::vm_saving(true);
             let quiesced = self.quiesce_device(self.ending.upgrade().as_deref());
@@ -2150,7 +2150,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
 
     /// Resumes VBLANK and ring service threads after a snapshot completes or aborts.
     pub fn unquiesce(&self) {
-        entry::run(|_| {
+        entry::run(|| {
             self.go_on();
             reims_vgpu_window::vm_saving(false);
         });
@@ -2194,7 +2194,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// device first finds it running again whatever the answer, and one that did (QEMU's
     /// migration notifier) ends it itself.
     pub fn snapshot_save(&self, to: SnapshotWrite<'_>) -> Result<(), Refused> {
-        entry::run(|_| {
+        entry::run(|| {
             let was_quiesced = self.device.is_quiesced();
             let saved = self.snapshot_save_quiesced(&mut Writer::new(to));
             if !was_quiesced {
@@ -2206,7 +2206,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
 
     /// [`Self::snapshot_save`], which leaves the device quiesced.
     fn snapshot_save_quiesced(&self, to: &mut Writer<'_>) -> Result<(), Refused> {
-        entry::run(|_| {
+        entry::run(|| {
             let control = self.ending.upgrade().ok_or(Error::HostResources)?;
             let started = control.pool.now();
             // Asked once the rings stop, ahead of any readback, and the objects again once the
@@ -2333,7 +2333,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// Waits only for the locks of the state it reads: the guest's contexts' tables, the surface
     /// views', the pool's and the Private blocks'.
     pub fn snapshot_check(&self) -> Result<(), Refused> {
-        entry::run(|_| {
+        entry::run(|| {
             let control = self.ending.upgrade().ok_or(Error::HostResources)?;
             self.snapshot_refusals(&control)
         })
@@ -2516,7 +2516,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// of the library, with one error line naming the one that differs, and a quiesce refused
     /// ([`Self::quiesce`]), are refused with the device as it was; any later refusal leaves it quiesced, and a load that succeeds leaves it running.
     pub fn snapshot_load(&self, from: SnapshotRead<'_>) -> Result<(), Refused> {
-        entry::run(|_| {
+        entry::run(|| {
             let mut from = Reader::new(from);
             let header = from.header()?;
             snapshot::VgpuSnapshot::of_this_version(&header)?;
@@ -2724,7 +2724,7 @@ impl<P: ApiPlatform> Drop for GraphicsDevice<P> {
         // of its bytes (`pool`'s keeps), and the source frees them; past the release's 5 s, one
         // still held stays out, and the source is kept to the exit.
         drop(self.pool.take());
-        entry::run(|_| {
+        entry::run(|| {
             drop(std::mem::take(&mut *self.windows.lock()));
         });
         // The contexts' Private takes in flight end unanswered, and their workers go, each
@@ -2756,7 +2756,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         if LIVE.load(Ordering::SeqCst) != 0 {
             return Ok(false);
         }
-        entry::run(|_| {
+        entry::run(|| {
             let let_go = P::process().let_go_of_devices(bound);
             let_go.map(|()| true).map_err(|held| held_up(bound, &held))
         })
@@ -2783,7 +2783,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// same thread answers at once, with the first answer.
     pub fn quiesce_for_exit(bound: std::time::Duration) -> bool {
         static ANSWER: OnceLock<bool> = OnceLock::new();
-        entry::run(|_| {
+        entry::run(|| {
             *ANSWER.get_or_init(|| {
                 let may_exit = P::process().quiesce(bound);
                 if !may_exit {
@@ -2805,7 +2805,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// device's `x-write-counts` property, which `reims-ctl report` sets twice, 10 s apart, before
     /// it zips QEMU's log. It waits for no thread of the library's.
     pub fn write_counts() {
-        entry::run(|_| {
+        entry::run(|| {
             reims_vgpu_vulkan::answer::write_counts();
             let build = reims_vgpu_vulkan::stamp::line();
             reims_vgpu_vulkan::core::logging::write_stderr(&build);
@@ -4095,7 +4095,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         // After its no-copy buffers being made, so none lands in the table its close empties.
         self.pages_buffers.wait(pages_context(context));
         marks.pages();
-        entry::run(|_| {
+        entry::run(|| {
             let decoder = self.decoder();
             // Its compiles first, so none stores a pipeline in the table its close empties.
             self.pending.cancel_context(context);
@@ -4194,7 +4194,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// recovered, and the process ends there, naming the lock or the oldest walk or command buffer;
     /// so does a session whose message in hand has not ended within the bound.
     fn settle_for_reset(&self, sessions_left: &dyn Fn(std::time::Duration) -> usize) {
-        entry::run(|_| {
+        entry::run(|| {
             let began = reims_vgpu_graphics::trip::now_ns();
             let clock = self.platform.clock();
             let start = clock.now_mono();
@@ -4323,7 +4323,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// Where it dropped live objects, the trail of the holds on the guest's memory is written
     /// before its line, and emptied ([`crate::trail`]).
     fn reset(&self) {
-        entry::run(|_| {
+        entry::run(|| {
             let (contexts, dropped) = {
                 // After everything of the guest's that began before the reset has ended, its
                 // waits for other queues' buffers cut short, and its dispatches' waits for a
@@ -4489,7 +4489,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let viewed = Box::new(Arc::clone(&drain));
         let (flags, offset) = (release.flags, release.offset);
         let m = Arc::clone(&marks);
-        entry::run(|_| {
+        entry::run(|| {
             decoder.block_released_keeping(
                 &self.device,
                 offset,
@@ -4820,7 +4820,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             drop(settle);
             None
         };
-        entry::run(|_| {
+        entry::run(|| {
             self.decoder().hand_off_surface_pages(block, job);
         });
     }
@@ -4869,7 +4869,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// goes on.
     fn download_surface(&self, block: u64, answer: CompleteAnswer) {
         let (answer, done, failed) = download_answers(block, answer);
-        entry::run(|_| {
+        entry::run(|| {
             (self.decoder()).surface_download(&self.device, block, done, failed);
         });
         drop(answer);
@@ -4884,7 +4884,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         answer: CompleteAnswer,
     ) -> Result<(), CompleteAnswer> {
         let (answer, done, failed) = download_answers(block, answer);
-        let taken = entry::run(|_| {
+        let taken = entry::run(|| {
             (self.decoder()).try_surface_download(&self.device, block, done, failed)
         });
         if taken {
@@ -5255,7 +5255,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             RGFX_CMD_OBJECT_DESTROY => self.icbs.wait(message_identity(message).2),
             _ => {}
         }
-        entry::run(|_| {
+        entry::run(|| {
             let sinks = self.sinks(poster);
             let outcome = {
                 let _carried = self.reset_gate.read();
@@ -5529,7 +5529,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         message: Vec<u8>,
         claim: Option<&mut QueueClaim<'_>>,
     ) {
-        entry::run(|_| {
+        entry::run(|| {
             // Held to the end of the buffer's work, on its lane ([`Self::reset_gate`]), and under
             // way among the walks from before it asks whether its poster is stale, so the host's
             // settle at the reset waits for every walk that found it not ([`Self::walks`]).
@@ -5712,7 +5712,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             } else {
                 0
             };
-            entry::run(|_| {
+            entry::run(|| {
                 let mut decoder = decoder;
                 // The pipelines it names that were still compiling as it was begun, waited for out
                 // of the lane's walks; its views then name those stored since.
@@ -5867,7 +5867,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         // On a quiet queue the buffer's `CB_SCHEDULED` raises once posted, or its ring's vector
         // is raised now where the record is posted already (`CompletionPoster::want_scheduled`).
         poster.want_scheduled(ask.cb_seqno);
-        entry::run(|_| {
+        entry::run(|| {
             let _carried = self.reset_gate.read();
             if poster.stale() {
                 return;
@@ -5884,7 +5884,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// ring 0 goes on meanwhile; its reply goes through `poster` when the compile has made its
     /// answers, before its store ([`Self::compile`], [`Self::settle`]).
     fn start_pipeline(self: &Arc<Self>, poster: &CompletionPoster, message: &[u8]) {
-        let prepared = entry::run(|_| {
+        let prepared = entry::run(|| {
             let decoder = self
                 .decoders
                 .sender(Some(sender_context(poster, message)), Sinks::default());
@@ -5955,7 +5955,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         poster: CompletionPoster,
         remade: bool,
     ) {
-        entry::run(|_| {
+        entry::run(|| {
             let creating = Creating::of(&job, ticket);
             let again = if remade { None } else { job.again() };
             let (compiled, fill) = stage::making(|| compile_refusing::<P>(&self.device, job));
@@ -5997,7 +5997,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         first: CompiledPipeline<P>,
     ) {
         if end == FillEnd::Cancelled {
-            entry::run(|_| {
+            entry::run(|| {
                 self.pending.finish(creating.ticket);
                 if !poster.try_post(&first.reply().bytes()) {
                     log::debug!(
@@ -6023,7 +6023,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 drop(first);
                 me.compile(again, creating.ticket, poster, true);
             } else {
-                entry::run(|_| {
+                entry::run(|| {
                     drop(again);
                     if end != FillEnd::Filled {
                         reims_vgpu_vulkan::answer::count_kind(compile::HELD_CREATE_REFUSED);
@@ -6058,7 +6058,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             CompileOf::new(CompileKind::Finish, creating.obj_id).of_compute(compiled.is_compute());
         let me = Arc::clone(self);
         let store: crate::graphics::compile::CompileJob =
-            Box::new(move || entry::run(|_| me.store_made(compiled, creating)));
+            Box::new(move || entry::run(|| me.store_made(compiled, creating)));
         if let Err(store) = self.pool.submit(of, store) {
             store();
         }
@@ -6116,7 +6116,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// A library lookup from ring 0, answered at once: a hit binds the library's new id to the
     /// library the device keeps under its key, and no bytes cross.
     fn lookup_library(&self, poster: &CompletionPoster, message: &[u8]) {
-        let (seqno, status) = entry::run(|_| {
+        let (seqno, status) = entry::run(|| {
             (self.decoders)
                 .sender(Some(sender_context(poster, message)), Sinks::default())
                 .lookup_library(message)
@@ -6142,7 +6142,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// the surface worker ([`Self::wait_for_pages_buffers`]), which waits for its block's view's
     /// address: the address is the one the buffer lies at.
     fn pages_buffer_address(&self, poster: &CompletionPoster, message: &[u8]) {
-        let answer = entry::run(|_| {
+        let answer = entry::run(|| {
             (self.decoders)
                 .sender(Some(sender_context(poster, message)), Sinks::default())
                 .pages_buffer_address(message)
@@ -6163,7 +6163,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         message: &[u8],
         taken_at: Option<MonoTime>,
     ) {
-        let answer = entry::run(|_| {
+        let answer = entry::run(|| {
             (self.decoders)
                 .sender(Some(sender_context(poster, message)), Sinks::default())
                 .managed_texture_place(message)
@@ -6181,7 +6181,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// A heap texture size query from ring 0, answered at once through `poster`: the device's
     /// size and alignment, or a refusal, which the guest answers by a bound of its own.
     fn heap_texture_size(&self, poster: &CompletionPoster, message: &[u8]) {
-        let answer = entry::run(|_| {
+        let answer = entry::run(|| {
             (self.decoders)
                 .sender(Some(sender_context(poster, message)), Sinks::default())
                 .heap_texture_size_and_align(&self.device, message)
@@ -6200,7 +6200,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let (ty, _, obj_id) = message_identity(message);
         if ty == RGFX_CMD_SHARED_EVENT_UNNAME {
             let decoder = (self.decoders).sender(Some(0), Sinks::default());
-            entry::run(|_| decoder.unname_shared_event(message));
+            entry::run(|| decoder.unname_shared_event(message));
             return;
         }
         // Both messages name the listen queue after the name.
@@ -6212,7 +6212,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let decoder =
             (self.decoders).sender(Some(sender_context(poster, message)), Sinks::default());
         if ty == RGFX_CMD_SHARED_EVENT_NAME {
-            let (seqno, status) = entry::run(|_| decoder.name_shared_event(message, listen));
+            let (seqno, status) = entry::run(|| decoder.name_shared_event(message, listen));
             log::debug!(
                 target: "reims_vgpu::graphics",
                 "shared event {obj_id:#x} named for other processes: status {status}"
@@ -6221,7 +6221,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 poster.post(complete(seqno, status).as_bytes());
             }
         } else {
-            let answer = entry::run(|_| decoder.import_shared_event(message, listen));
+            let answer = entry::run(|| decoder.import_shared_event(message, listen));
             if let Some(answer) = answer {
                 log::debug!(
                     target: "reims_vgpu::graphics",
@@ -6243,13 +6243,13 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let (ty, seqno, obj_id) = message_identity(message);
         if ty == RGFX_CMD_SHARED_TEXTURE_UNNAME {
             let decoder = (self.decoders).sender(Some(0), Sinks::default());
-            entry::run(|_| decoder.unname_shared_texture(message));
+            entry::run(|| decoder.unname_shared_texture(message));
             return;
         }
         let decoder =
             (self.decoders).sender(Some(sender_context(poster, message)), Sinks::default());
         if ty == RGFX_CMD_SHARED_TEXTURE_NAME {
-            let (seqno, status) = entry::run(|_| decoder.name_shared_texture(message));
+            let (seqno, status) = entry::run(|| decoder.name_shared_texture(message));
             log::debug!(
                 target: "reims_vgpu::graphics",
                 "shared texture {obj_id:#x} named for other processes: status {status}"
@@ -6259,7 +6259,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             }
             return;
         }
-        let answer = entry::run(|_| refusing(|| decoder.import_shared_texture(message)));
+        let answer = entry::run(|| refusing(|| decoder.import_shared_texture(message)));
         let answer = answer.unwrap_or_else(|raise| {
             log::warn!(
                 target: "reims_vgpu::graphics", kind:% = raise;
@@ -6300,7 +6300,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     ) -> Option<A> {
         let decoder =
             (self.decoders).sender(Some(sender_context(poster, message)), Sinks::default());
-        let answer = entry::run(|_| refusing(|| ask(&decoder)));
+        let answer = entry::run(|| refusing(|| ask(&decoder)));
         answer.unwrap_or_else(|raise| {
             let (ty, seqno, obj_id) = message_identity(message);
             log::warn!(
@@ -6584,7 +6584,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// is made in the refusal scope, so one Metal raises at is refused, as a create is.
     fn argument_layout(&self, poster: &CompletionPoster, message: &[u8]) {
         let (ty, seqno, obj_id) = message_identity(message);
-        let answer = entry::run(|_| {
+        let answer = entry::run(|| {
             let decoder =
                 (self.decoders).sender(Some(sender_context(poster, message)), Sinks::default());
             refusing(|| decoder.argument_layout(&self.device, message))
@@ -6607,7 +6607,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// refused here, as the decoder refuses it, and answered where the guest waits), then made on
     /// the compile pool ([`Self::make`]), so ring 0 goes on meanwhile.
     fn start_library(self: &Arc<Self>, poster: &CompletionPoster, message: &[u8]) {
-        let start = entry::run(|_| {
+        let start = entry::run(|| {
             (self.decoders)
                 .sender(Some(sender_context(poster, message)), Sinks::default())
                 .prepare_library(message)
@@ -6643,7 +6643,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// Makes a prepared library under a library entry, with no lock held; stores it, hands it to
     /// the pipeline creates waiting on it, and posts the create's `COMPLETE` through `poster`.
     fn make(&self, job: LibraryJob<P>, poster: &CompletionPoster) {
-        entry::run(|_| {
+        entry::run(|| {
             let (obj_id, seqno) = (job.obj_id, job.seqno);
             let made = match refusing(|| make_library::<P>(&self.device, &job)) {
                 Ok(made) => made,
@@ -6697,7 +6697,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         // fill is committed here, and the present waits for it in the present queue.
         let fill = generation.and_then(|generation| {
             let filled =
-                entry::run(|_| decoder.fill_presented(&self.device, iosurface_id, generation));
+                entry::run(|| decoder.fill_presented(&self.device, iosurface_id, generation));
             filled.unwrap_or_else(|raise| {
                 log::warn!(
                     target: "reims_vgpu::graphics", kind:% = raise;
@@ -8216,7 +8216,7 @@ fn opens_first(display: usize, connectable: bool) -> bool {
 /// QEMU a coroutine, whose stack is 1 MiB. It reads the snapshot there, as the host is promised,
 /// and beside those reads it allocates, copies and waits.
 fn on_driver_stack<T: Send>(body: impl FnOnce() -> T + Send) -> Result<T, Refused> {
-    let run = || entry::run_within(|_| body());
+    let run = || entry::run_within(|| body());
     reims_vgpu_vulkan::core::rt::on_driver_stack(LOAD_THREAD, run).map_err(|e| {
         let why = format!("no thread could be started to restore the VM's graphics on: {e}");
         Refused::load(Error::HostResources, why)

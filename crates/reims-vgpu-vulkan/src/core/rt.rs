@@ -1,14 +1,12 @@
-//! Runtime primitives: serial queues, named threads, autorelease pools and holders
+//! Runtime primitives: serial queues, named threads, autorelease pools
 //! (architecture 7).
 
 pub mod block_env;
-pub mod held;
 pub mod pool;
 pub mod queue;
 pub mod thread;
 
 pub use block_env::BlockEnv;
-pub use held::{Held, Hold};
 pub use pool::Pool;
 pub use queue::SerialQueue;
 pub use thread::{

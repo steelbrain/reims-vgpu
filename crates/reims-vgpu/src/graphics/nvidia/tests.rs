@@ -110,7 +110,7 @@ fn copy<P: Platform>(queue: &P::CommandQueue, from: &P::Buffer, to: &P::Buffer, 
 #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
 fn a_picture_lands_in_an_imported_rt_cache_as_it_reads_back() {
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::Nvidia);
         let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
@@ -133,7 +133,7 @@ fn a_picture_lands_in_an_imported_rt_cache_as_it_reads_back() {
 fn the_rt_platforms_caps_name_what_nvdec_decodes_and_nvenc_encodes() {
     use reims_vgpu_graphics::wire::RGFX_VIDEO_CAPS_OUTPUT_CACHED;
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::Nvidia);
         let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
@@ -396,7 +396,7 @@ const ENCODE_FIRST_CHILD: &str = "RVG_TEST_NVIDIA_ENCODE_FIRST_CHILD";
 fn an_encode_first_processs_waits_run_on_the_arms_runtime() {
     if std::env::var_os(ENCODE_FIRST_CHILD).is_some() {
         let platform = crate::rt_test_end::platform();
-        crate::entry::run(|_| {
+        crate::entry::run(|| {
             let device = platform.system_default_device().expect("an rt device");
             crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::Nvidia);
             let naming = Arc::new(Naming {
@@ -489,7 +489,7 @@ fn surface_layout(
 #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
 fn a_videotoolbox_picture_lands_in_the_lent_surfaces_pages_as_it_reads_back() {
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::Nvidia);
         let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
@@ -758,7 +758,7 @@ fn a_tile_right_of_the_first_column_in_the_bottom_row_is_a_landing_target() {
 #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
 fn a_tile_right_of_the_first_column_in_the_bottom_row_lands_in_the_lent_surfaces_pages() {
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::Nvidia);
         let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
@@ -929,7 +929,7 @@ fn an_hevc_picture_lands_in_its_guest_format_as_the_software_decode_has_it() {
     let dir = std::env::var_os("RVG_NV_STREAMS").expect("RVG_NV_STREAMS, the streams' directory");
     let dir = std::path::PathBuf::from(dir);
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::Nvidia);
         let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
@@ -1120,7 +1120,7 @@ fn with_a_4_4_4_decoder(
     let file = std::fs::read(std::path::Path::new(&dir).join("main444-360p.265"))
         .expect("the 8-bit 4:4:4 stream");
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::Nvidia);
         let runtime = crate::video::runtime::PlatformRuntime::of(&platform);

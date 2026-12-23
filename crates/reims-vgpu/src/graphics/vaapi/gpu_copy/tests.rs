@@ -841,7 +841,7 @@ fn on_rt_the_kernel_copies_a_pictures_crop_from_its_scratch_and_nothing_else() {
     use reims_vgpu_vulkan::RtPlatform;
 
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         let pipeline = fill_pipeline::<RtPlatform>(&device);
         let pipeline = pipeline.get().expect("the kernel's pipeline");
@@ -1083,7 +1083,7 @@ fn on_va_api(
     use reims_vgpu_video::vaapi::Display;
 
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         crate::graphics::video_choice::tested_gpu::check_rt(
             &device,

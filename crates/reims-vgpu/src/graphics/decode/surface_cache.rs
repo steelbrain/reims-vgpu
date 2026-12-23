@@ -2203,7 +2203,7 @@ impl AgeTimer {
             state.due = None;
             self.armed.store(false, Ordering::Release);
             let next = MutexGuard::unlocked(&mut state, || {
-                crate::entry::run(|_| {
+                crate::entry::run(|| {
                     let caches = caches.upgrade()?;
                     self.passes.fetch_add(1, Ordering::Relaxed);
                     caches.read_cache_budget_again();
@@ -2475,7 +2475,7 @@ impl<P: Platform> ReleasePace<P> {
                 waited: Some(now().saturating_duration_since(asked)),
                 now,
             };
-            crate::entry::run(|_| {
+            crate::entry::run(|| {
                 if let Some(reserve) = reserve {
                     reserve.make(caches, &device, block);
                 }

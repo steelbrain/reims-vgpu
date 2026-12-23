@@ -2944,7 +2944,7 @@ mod tests {
     #[test]
     fn on_vulkan_the_cursor_s_pass_blends_the_glyph_over_the_frame() {
         let platform = crate::rt_test_end::platform();
-        crate::entry::run(|_| cursor_blends_over_the_frame(&platform));
+        crate::entry::run(|| cursor_blends_over_the_frame(&platform));
     }
 
     /// [`on_vulkan_the_cursor_s_pass_blends_the_glyph_over_the_frame`]'s body, inside the
@@ -4567,7 +4567,7 @@ mod tests {
     #[test]
     fn on_vulkan_a_shown_surface_reads_its_own_pixels_after_its_index_is_placed_again() {
         let platform = crate::rt_test_end::platform();
-        crate::entry::run(|_| shown_surface_reads_its_own_pixels(&platform));
+        crate::entry::run(|| shown_surface_reads_its_own_pixels(&platform));
     }
 
     /// [`on_vulkan_a_shown_surface_reads_its_own_pixels_after_its_index_is_placed_again`]'s body,
@@ -4692,7 +4692,7 @@ mod tests {
 
     /// `on_vulkan_the_table_draws_what_the_pass_draws`, on `platform`.
     fn the_table_draws_what_the_pass_draws<P: ApiPlatform>(platform: Arc<P>) {
-        crate::entry::run(|_| table_draws_what_the_pass_draws(&platform));
+        crate::entry::run(|| table_draws_what_the_pass_draws(&platform));
     }
 
     /// [`the_table_draws_what_the_pass_draws`]'s body, inside the library's entry.
@@ -4906,7 +4906,7 @@ mod tests {
     #[test]
     fn on_vulkan_a_pass_that_skips_its_clear_writes_every_pixel_of_the_drawable() {
         let platform = crate::rt_test_end::platform();
-        crate::entry::run(|_| a_pass_writes_every_pixel(&platform));
+        crate::entry::run(|| a_pass_writes_every_pixel(&platform));
     }
 
     /// [`on_vulkan_a_pass_that_skips_its_clear_writes_every_pixel_of_the_drawable`]'s body, inside
@@ -5090,7 +5090,7 @@ mod tests {
     #[test]
     fn on_vulkan_a_smaller_frame_fills_its_place() {
         let platform = crate::rt_test_end::platform();
-        crate::entry::run(|_| a_frame_fills_its_place(&platform, 2, 8));
+        crate::entry::run(|| a_frame_fills_its_place(&platform, 2, 8));
     }
 
     /// On the Vulkan platform a frame larger than its place, a HiDPI mode's backing at 4/3 of the
@@ -5101,7 +5101,7 @@ mod tests {
     #[test]
     fn on_vulkan_a_larger_frame_fills_its_place() {
         let platform = crate::rt_test_end::platform();
-        crate::entry::run(|_| a_frame_fills_its_place(&platform, 8, 6));
+        crate::entry::run(|| a_frame_fills_its_place(&platform, 8, 6));
     }
 
     /// [`on_vulkan_a_smaller_frame_fills_its_place`]'s and
@@ -5244,7 +5244,7 @@ mod tests {
     #[test]
     fn on_vulkan_a_frame_at_its_own_size_is_drawn_byte_for_byte() {
         let platform = crate::rt_test_end::platform();
-        crate::entry::run(|_| a_frame_is_drawn_byte_for_byte(&platform));
+        crate::entry::run(|| a_frame_is_drawn_byte_for_byte(&platform));
     }
 
     /// [`on_vulkan_a_frame_at_its_own_size_is_drawn_byte_for_byte`]'s body, inside the library's

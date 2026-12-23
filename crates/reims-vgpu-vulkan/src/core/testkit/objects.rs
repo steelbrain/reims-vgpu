@@ -153,9 +153,8 @@ pub const PURGEABLE_NON_VOLATILE: u64 = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompleteOn {
     /// On the calling thread, as a foreign thread would run them: owning no queue
-    /// (`rt::BlockEnv::foreign`), with no handler live and no holder
-    /// ([`Hold::NONE`](crate::core::rt::Hold::NONE)), as every completion handler runs, so a raise in a
-    /// handler dies as it does on Metal's completion thread. The calling thread's locks stay held,
+    /// (`rt::BlockEnv::foreign`), with no handler live, as every completion handler runs, so a raise in
+    /// a handler dies as it does on Metal's completion thread. The calling thread's locks stay held,
     /// though, which Metal's thread never holds: use it only where the caller holds no core lock (a
     /// test thread, or `commit` under auto-complete from code that holds none); otherwise use
     /// `Thread`.

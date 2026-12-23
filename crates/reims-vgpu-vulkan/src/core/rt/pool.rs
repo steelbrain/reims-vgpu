@@ -11,8 +11,7 @@
 //!
 //! The threads core starts (a queue's worker, a named thread) also keep a last-resort pool, for
 //! what is autoreleased on them outside any unit: [`drain_idle`] pops it and pushes the next once
-//! the worker has left its queue, and [`drain_thread_end`] pops it at the thread's end. The
-//! thread's last-resort holder ([`crate::core::rt::held`]) is released first at both points.
+//! the worker has left its queue, and [`drain_thread_end`] pops it at the thread's end.
 
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -99,13 +98,11 @@ thread_local! {
     static LAST_RESORT: Cell<Option<*mut c_void>> = const { Cell::new(None) };
 }
 
-/// A thread core started (a queue's worker, a named thread), outside any unit: releases the
-/// thread's last-resort holder (what was held under a hold with no holder) and makes the next,
-/// then pops its last-resort real pool, releasing what Metal autoreleased on it outside any unit,
-/// and pushes the next. A worker calls it once it has left its queue (as libdispatch's pool
+/// A thread core started (a queue's worker, a named thread), outside any unit: pops its
+/// last-resort real pool, releasing what Metal autoreleased on it outside any unit, and pushes
+/// the next. A worker calls it once it has left its queue (as libdispatch's pool
 /// around a worker's drain), a named thread at its start.
 pub(crate) fn drain_idle() {
-    crate::core::rt::held::release_last_resort(true);
     let Some(n) = native() else { return };
     if let Some(token) = LAST_RESORT.with(Cell::take) {
         (n.pop)(token);
@@ -114,10 +111,8 @@ pub(crate) fn drain_idle() {
     LAST_RESORT.with(|l| l.set(Some(next)));
 }
 
-/// A core thread's end, outside any unit: releases its last-resort holder, then pops its
-/// last-resort real pool.
+/// A core thread's end, outside any unit: pops its last-resort real pool.
 pub(crate) fn drain_thread_end() {
-    crate::core::rt::held::release_last_resort(false);
     if let (Some(token), Some(n)) = (LAST_RESORT.with(Cell::take), native()) {
         (n.pop)(token);
     }
@@ -182,7 +177,6 @@ mod tests {
     use super::test_native::{events, note, with_test_native};
     use super::*;
     use crate::core::raise::{Raise, RaiseId};
-    use crate::core::rt::Hold;
     use crate::core::testkit::FakePlatform;
 
     /// A pool pops at its drop, after the work inside it
@@ -232,44 +226,29 @@ mod tests {
         assert!(events().is_empty());
     }
 
-    /// Notes its name when released.
-    struct Rel(&'static str);
-    impl Drop for Rel {
-        fn drop(&mut self) {
-            note(format!("release {}", self.0));
-        }
-    }
-
-    /// A core thread's drain releases what was held there under a hold with no holder, then
-    /// pops its last-resort pool; its end does the same and pushes none. With no real pool (the
-    /// testkit) the last-resort holder is kept all the same
+    /// A core thread's drain pops its last-resort pool and pushes the next; its end pops it and
+    /// pushes none.
     #[test]
-    fn a_drain_releases_the_last_resort_holder_before_the_pool_pops() {
+    fn a_drain_pops_the_last_resort_pool_and_the_end_pushes_none() {
         #[allow(clippy::disallowed_methods)] // a fresh thread: no last resort yet, as a core one
         std::thread::spawn(|| {
             with_test_native(|| {
                 drain_idle();
-                Hold::NONE.keep(Rel("first"));
+                note("outside any unit");
                 drain_idle();
-                Hold::NONE.keep(Rel("second"));
+                drain_thread_end();
                 drain_thread_end();
                 assert_eq!(
                     events(),
                     [
                         "push 0x100",
-                        "release first",
+                        "outside any unit",
                         "pop 0x100",
                         "push 0x101",
-                        "release second",
                         "pop 0x101"
                     ]
                 );
             });
-            drain_idle();
-            Hold::NONE.keep(Rel("no pool"));
-            note("held");
-            drain_thread_end();
-            assert_eq!(events(), ["held", "release no pool"]);
         })
         .join()
         .unwrap();

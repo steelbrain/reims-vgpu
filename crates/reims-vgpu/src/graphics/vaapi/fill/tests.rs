@@ -365,7 +365,7 @@ fn on_rt_the_kernel_writes_a_frame_as_the_upload_writes_it() {
 
     const UNTOUCHED: u8 = 0xa5;
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         let pipeline = Pipeline::<RtPlatform>::of(&device, FILL_KERNEL);
         let pipeline = pipeline.get().expect("the kernel's pipeline");
@@ -492,7 +492,7 @@ fn on_rt_a_row_with_no_margin_keeps_the_bytes_past_it_in_its_last_word() {
     use reims_vgpu_vulkan::RtPlatform;
 
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         let pipeline = Pipeline::<RtPlatform>::of(&device, FILL_KERNEL);
         let pipeline = pipeline.get().expect("the kernel's pipeline");
@@ -737,7 +737,7 @@ fn on_rt_the_repack_writes_a_422_frame_into_a_y210_input() {
 
     const UNTOUCHED: u8 = 0xa5;
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         let pipeline = Pipeline::<RtPlatform>::of(&device, REPACK_KERNEL);
         let pipeline = pipeline.get().expect("the repack's pipeline");
@@ -918,7 +918,7 @@ fn on_rt_the_texture_kernels_write_a_frame_as_the_buffer_kernels_write_it() {
 
     const UNTOUCHED: u8 = 0xa5;
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         let pipeline = |kernel| {
             (Pipeline::<RtPlatform>::of(&device, kernel).get()).expect("the kernel's pipeline")

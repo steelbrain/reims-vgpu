@@ -198,7 +198,7 @@ impl FrameSink for RtScanoutSink {
             return Some(Err("the GPU's device is lost".to_owned()));
         }
         // SAFETY: the window crate's connection and window, live and its own during the call.
-        let answer = entry::run(|_| unsafe { RtSwapchain::presents_to(&self.draw.device, system) });
+        let answer = entry::run(|| unsafe { RtSwapchain::presents_to(&self.draw.device, system) });
         Some(answer.map_err(|refused| refused.to_string()))
     }
 }
@@ -209,7 +209,7 @@ fn swapchain_over(
     target: &dyn VulkanTarget,
 ) -> Result<RtSwapchain, Refused> {
     // SAFETY: the target makes the surface on the instance it is given, and hands it over.
-    entry::run(|_| unsafe {
+    entry::run(|| unsafe {
         RtSwapchain::over(&draw.device, |get_instance_proc_addr, instance| {
             target.create_surface(get_instance_proc_addr, instance)
         })
@@ -250,7 +250,7 @@ impl Presenter for RtPresenter {
         if let Some(route) = self.direct.as_mut()
             && route.waits()
         {
-            return entry::run(|_| self.draw.look(route));
+            return entry::run(|| self.draw.look(route));
         }
         reims_vgpu_window::Look::default()
     }
@@ -271,7 +271,7 @@ impl Presenter for RtPresenter {
         cursor: Option<&DrawnCursor>,
         overlay: Option<&DrawnOverlay>,
     ) -> Drawn {
-        entry::run(|_| {
+        entry::run(|| {
             self.draw.drawn(drawable, scale);
             #[cfg(target_os = "linux")]
             if let Some(route) = self.direct.as_mut() {
@@ -430,7 +430,7 @@ mod tests {
     #[test]
     fn on_vulkan_a_lost_device_s_sink_asks_for_no_surface() {
         let platform = crate::rt_test_end::platform();
-        entry::run(|_| {
+        entry::run(|| {
             let region = Arc::new(Region::new(reims_vgpu_graphics::REGION_SIZE as usize).unwrap());
             let shown = Arc::new(Shown::default());
             let presented = Arc::new(Presented::<RtPlatform>::default());
@@ -530,7 +530,7 @@ mod tests {
         let presented = Arc::new(Presented::<RtPlatform>::default());
         let window = Window::new(config, 0, reims_vgpu_window::handle::title(0));
         window.offered_mode(mode.0, mode.1);
-        let made = entry::run(|_| sink(Arc::clone(&platform), &region, &shown, &presented));
+        let made = entry::run(|| sink(Arc::clone(&platform), &region, &shown, &presented));
         window.attach(made.expect("a sink on rt's device"));
         for _ in 0..400 {
             if window.shown() {
@@ -543,7 +543,7 @@ mod tests {
         if showed {
             held(&window);
         }
-        entry::run(|_| window.close());
+        entry::run(|| window.close());
         showed
     }
 }

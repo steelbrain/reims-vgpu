@@ -2,9 +2,8 @@
 //!
 //! Core asks the platform's `Threads` for the threads it runs on (D35): named threads here,
 //! and each serial queue's worker (`rt::queue`). This wrapper adds what such a thread needs:
-//! the "ours" mark the panic hook reads (6.5), the thread's own last-resort holder and pool, and,
-//! in tests, the creator's death slot. Its body starts with no handler, and holds under
-//! [`Hold::NONE`](crate::core::rt::Hold::NONE): a hold is not `Send`, so none reaches it.
+//! the "ours" mark the panic hook reads (6.5), the thread's own last-resort pool, and, in tests,
+//! the creator's death slot. Its body starts with no handler.
 
 use std::cell::Cell;
 use std::marker::PhantomData;
@@ -91,9 +90,8 @@ pub fn on_driver_stack<T: Send>(name: &str, body: impl FnOnce() -> T + Send) -> 
 
 /// A detached thread named `name` with `stack_size` bytes of stack, from the platform's
 /// [`Threads::spawn`], whose body runs marked as ours, with the thread's
-/// last-resort holder and real pool. The thread ends in this order: `body` returns, the
-/// last-resort holder is released and the pool popped ([`crate::core::rt::pool::drain_thread_end`]),
-/// and then `target` is dropped, on the thread.
+/// last-resort real pool. The thread ends in this order: `body` returns, the pool is popped
+/// ([`crate::core::rt::pool::drain_thread_end`]), and then `target` is dropped, on the thread.
 pub fn spawn_named(
     threads: &dyn Threads,
     name: &'static str,

@@ -566,7 +566,7 @@ fn on_vulkan_the_kernel_gathers_a_4_4_4_picture_as_the_cpu_interleaves_it() {
     use reims_vgpu_vulkan::RtPlatform;
 
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         let pipeline = gather_pipeline::<RtPlatform>(&device);
         let mut gatherer = Gatherer::new(pipeline);
@@ -668,7 +668,7 @@ fn on_vulkan_the_kernel_gathers_an_xyuv_picture_as_the_cpu_splits_it() {
     use reims_vgpu_vulkan::RtPlatform;
 
     let platform = crate::rt_test_end::platform();
-    crate::entry::run(|_| {
+    crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
         let pipeline = gather_pipeline::<RtPlatform>(&device);
         let mut gatherer = Gatherer::new(pipeline);
