@@ -718,9 +718,9 @@ class (`rt-tiled-refused-compressed`, `rt-tiled-refused-depth`, `rt-tiled-refuse
 the validation layer off, Metal makes the `BC1_RGBA` texture, and the depth and stencil ones of a
 Private descriptor (the same records). A format whose levels the runtime's blits do not make on the
 host's GPU (an integer one whose blits the GPU does not take, a float one it does not filter, or one
-the image holds through a conversion), or of a shape the runtime makes none over a buffer of, is the
-platform's own take of level 0 alone, its later levels not made, where both x86 Macs make every
-level *(class 4)*, each such make counted (`rt-tiled-levels-gap`).
+the image holds through a conversion that is not linear), or of a shape the runtime makes none over
+a buffer of, is the platform's own take of level 0 alone, its later levels not made, where both x86
+Macs make every level *(class 4)*, each such make counted (`rt-tiled-levels-gap`).
 
 *(class 2: the tiled forms are x86's alone.)* WindowServer's tiled backings use the buffer's SPI
 (RgfxBuffer.mm). Our stack: the public form ends the process at more than one level with

@@ -1,8 +1,8 @@
 //! A command buffer's dispatch pre-pass: what its compute dispatches make at their first use,
 //! made ahead of its walk on the device's compile threads.
 //!
-//! Where the platform makes a kernel's pipeline per dispatch shape (the rt platform: the state's
-//! make lowers every variant, but a kernel's `VkPipeline` depends on the threadgroup size, the
+//! Where the platform makes a kernel's pipeline per dispatch shape (the rt platform: a kernel's
+//! `VkPipeline`, and which variant of the kernel it is of, depend on the threadgroup size, the
 //! threadgroup memory lengths, the imageblock size and the grid's tiles, which come with each
 //! dispatch), the first dispatch of each shape made it on the walk's thread, and the buffer's
 //! commit, and its process's wait for it, waited the make out. The pre-pass reads a buffer's

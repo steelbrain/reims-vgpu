@@ -16,9 +16,17 @@
 //! (`super::state`); a texture, a view among them (`super::texture`), and a tiled texture's
 //! levels past the first where rt makes them as each GPU of Metal's makes its own
 //! (`Buffer::TILED_LEVELS_NOTE`, `super::buffer`); and a render encoder's pass,
-//! at the encoder's make (`super::command`), the one make of the pass descriptor rt runs. Nothing
-//! is read at a draw, a dispatch or a blit, and rt's notes of commands are not counted: a draw's
-//! lines, its depth bias and its visibility counts, a blit's mipmaps and an upload of float depth.
+//! at the encoder's make (`super::command`), the one make of the pass descriptor rt runs.
+//!
+//! **Read again at a compute state's make ahead** ([`noted_since`]). rt lowers a variant of a
+//! kernel at its first need, and a variant may carry a note the whole kernel does not, as one run
+//! on partial threadgroups does on a device without maximal reconvergence: where the pre-pass's
+//! make of a dispatch's pipeline lowered one (`super::pipeline`, `prepare_dispatch`), the notes it
+//! brought are counted, each once for the state. Nothing is read at a draw, a dispatch or a blit,
+//! so a variant a dispatch lowers itself, with no make ahead of it, has its notes counted at the
+//! state's next make ahead that lowers one, or not at all; and rt's notes of commands are not
+//! counted: a draw's lines, its depth bias and its visibility counts, a blit's mipmaps and an
+//! upload of float depth.
 //!
 //! The process holds one rt device at a time (`super::RtPlatform`), so a code's first line in the
 //! process is its first on the device.
@@ -35,6 +43,31 @@ pub fn noted(sel: &'static str, notes: impl IntoIterator<Item = rt::PrecisionNot
     for line in first_lines(sel, notes) {
         super::unbuilt::say(&line);
     }
+}
+
+/// [`noted`] of those of `notes`, all rt's precision notes of an object now, that are not in
+/// `counted`, the object's notes counted before, which takes them.
+pub(super) fn noted_since(
+    sel: &'static str,
+    counted: &Mutex<Vec<rt::PrecisionNote>>,
+    notes: Vec<rt::PrecisionNote>,
+) {
+    let new = brought(&mut counted.lock(), notes);
+    noted(sel, new);
+}
+
+/// Those of `notes` not in `counted`, each once, which `counted` then holds ([`noted_since`]).
+fn brought(
+    counted: &mut Vec<rt::PrecisionNote>,
+    notes: Vec<rt::PrecisionNote>,
+) -> Vec<rt::PrecisionNote> {
+    let held = counted.len();
+    for note in notes {
+        if !counted.contains(&note) {
+            counted.push(note);
+        }
+    }
+    counted.get(held..).unwrap_or_default().to_vec()
 }
 
 /// The codes whose first line the process wrote ([`first_lines`]).
@@ -104,5 +137,22 @@ mod tests {
         assert_eq!(again, Vec::<String>::new());
         assert_eq!(first_lines(sel, None), Vec::<String>::new());
         assert_eq!((counted(fp8), counted(rays)), (before.0 + 3, before.1 + 1));
+    }
+
+    /// Of an object's notes read again, only those it did not carry before are counted, each once:
+    /// a kernel's variant lowered after its state's make brings its own note alone, and a read
+    /// after it, of the same notes, brings none.
+    #[test]
+    fn a_later_read_of_an_object_s_notes_brings_only_the_new_ones() {
+        use rt::PrecisionNote::{DevicePackConversion, DeviceReconvergence};
+        let mut counted = vec![DevicePackConversion];
+        let now = vec![
+            DevicePackConversion,
+            DeviceReconvergence,
+            DeviceReconvergence,
+        ];
+        assert_eq!(brought(&mut counted, now.clone()), [DeviceReconvergence]);
+        assert!(brought(&mut counted, now).is_empty());
+        assert_eq!(counted, [DevicePackConversion, DeviceReconvergence]);
     }
 }

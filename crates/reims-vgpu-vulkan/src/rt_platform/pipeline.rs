@@ -6,10 +6,11 @@
 //! - **The descriptor** is rt's of core's values: the kernel as its function was made
 //!   (`super::library`), the linked functions as theirs were, the stage-input descriptor, and the
 //!   descriptor's numbers, a value past rt's word held at the word's maximum, which rt refuses as
-//!   Metal refuses a value past its limit. rt refuses a state for indirect command buffers
-//!   (`rt-refused-gap`). Every refusal is the creator's `NSError`, counted under its kind. A
-//!   kernel made unspecialized (`newFunctionWithName:`) that declares function constants is
-//!   refused before rt compiles it (`rt-refused-metal`): Metal's creation ends the process at it.
+//!   Metal refuses a value past its limit. A state for indirect command buffers is made as any
+//!   other, but rt makes no indirect command buffer of dispatches to name it from (`super::icb`).
+//!   Every refusal is the creator's `NSError`, counted under its kind. A kernel made unspecialized
+//!   (`newFunctionWithName:`) that declares function constants is refused before rt compiles it
+//!   (`rt-refused-metal`): Metal's creation ends the process at it.
 //! - **Its samplers' indices.** rt numbers the samplers a state samples through as Metal's
 //!   creation does: its constexpr samplers, then one for a texture read and one for a texture
 //!   write, and takes an index of a live sampler grant for each. A sampler equal to one a live
@@ -24,27 +25,29 @@
 //!   refused (`rt-refused-limit`).
 //! - **Its answers.** `maxTotalThreadsPerThreadgroup`, `staticThreadgroupMemoryLength`,
 //!   `threadExecutionWidth` (32, the SIMD-group width rt runs every kernel's SIMD groups at),
-//!   `supportIndirectCommandBuffers` (NO: rt refuses a compute state for indirect command
-//!   buffers, `Gap::IndirectCommandBuffers` of kind `ComputeCommands`) are rt's.
-//!   `gpuResourceID` and `resourceIndex` are 0, as
-//!   Metal's are for a state without indirect command buffer support; and `uniqueIdentifier` is
-//!   one of a process-wide count from 1, where Metal's is an address that differs from run to
-//!   run. Function handles and visible function tables are rt's (`super::function_table`).
+//!   `supportIndirectCommandBuffers` (the descriptor's) are rt's. `gpuResourceID` and
+//!   `resourceIndex` are 0, as Metal's are for a state without indirect command buffer support,
+//!   and for a state with it, whose ID only an indirect command buffer of dispatches would take;
+//!   and `uniqueIdentifier` is one of a process-wide count from 1, where Metal's is an address
+//!   that differs from run to run. Function handles and visible function tables are rt's
+//!   (`super::function_table`).
 //! - **Its slots' writes.** Whether the kernel may write the texture bound at a slot is rt's
 //!   interface of it (`texture_accesses`): a slot it writes, or reads and writes, as its
 //!   operations do, not as its argument's `access::` qualifier says. Every other slot it only
 //!   samples, reads or queries, or does not use. The state keeps the written slots as it is made.
-//! - **Its dispatches made ahead.** rt's make of the state lowers every variant a dispatch can
-//!   run, but a kernel's `VkPipeline` depends on the dispatch's threadgroup size, threadgroup
-//!   memory lengths and grid tiles, so rt makes it at the dispatch's first use of them;
-//!   `prepare_dispatch` is rt's make of it ahead, at the size the dispatch gives, on the caller's
-//!   thread, for the device's pre-pass of a committed command buffer (reims-vgpu's
-//!   `graphics::decode::prepass`). It lowers nothing. A dispatch that needs what such a call is
-//!   making waits for that call alone, and gets every result and error of its own. The pre-pass
-//!   makes each pipeline once by rt's key of it (`dispatch_variant`), of the compiled content:
-//!   the states of one content share its `VkPipeline`s, and answer one key for one dispatch. rt
-//!   answers with the key whether its `VkPipeline` is made, so the pre-pass hands none made by
-//!   the state's finish or by an earlier make.
+//! - **Its dispatches made ahead.** rt's make of the state lowers the kernel's whole module, but a
+//!   kernel's `VkPipeline` depends on the dispatch's threadgroup size, threadgroup memory lengths
+//!   and grid tiles, and so does its need of a variant of the kernel (for a grid that is not whole
+//!   threadgroups, or a threadgroup that is not whole SIMD groups), so rt lowers and makes them at
+//!   the dispatch's first use of them; `prepare_dispatch` is rt's make of them ahead, at the size
+//!   the dispatch gives, on the caller's thread, for the device's pre-pass of a committed command
+//!   buffer (reims-vgpu's `graphics::decode::prepass`). A variant it lowers can carry a precision
+//!   note the state's make did not, counted then (`super::precision`). A dispatch that needs what
+//!   such a call is making waits for that call alone, and gets every result and error of its own.
+//!   The pre-pass makes each pipeline once by rt's key of it (`dispatch_variant`), of the compiled
+//!   content: the states of one content share its `VkPipeline`s, and answer one key for one
+//!   dispatch. rt answers with the key whether its `VkPipeline` is made, so the pre-pass hands
+//!   none made by the state's finish or by an earlier make.
 //! - **Its main pipeline.** rt's make of the state makes everything up to the driver's create of
 //!   the state's main `VkPipeline` (a tiling kernel's tiles', an image-only kernel's square
 //!   workgroups', or an observing kernel's two, its plain module's for its whole grids and its
@@ -102,6 +105,10 @@ pub const WITH_FUNCTION: &str = "newComputePipelineStateWithFunction:error:";
 
 /// `newComputePipelineStateWithDescriptor:options:reflection:error:`.
 pub const WITH_DESCRIPTOR: &str = "newComputePipelineStateWithDescriptor:options:reflection:error:";
+
+/// What the first line of a precision note names where a make ahead's variant brought it
+/// (`super::precision`): no selector of Metal's makes one.
+const MADE_AHEAD: &str = "a dispatch's make ahead";
 
 /// `MTLBufferLayoutStrideDynamic`: a layout whose stride the encoder binds the buffer with.
 const STRIDE_DYNAMIC: u64 = u64::MAX;
@@ -231,6 +238,9 @@ pub struct RtComputePipeline {
     kernel: Option<FunctionName>,
     /// The blocks its device knows, among them those the host takes for its function tables.
     known: KnownBlocks,
+    /// rt's precision notes of it counted so far: the make's, and those of each variant a make
+    /// ahead lowered since (`super::precision`).
+    noted: Mutex<Vec<rt::PrecisionNote>>,
 }
 
 impl RtComputePipeline {
@@ -419,7 +429,8 @@ fn make(
         _ => Vec::new(),
     };
     let (rt, lease) = naming_functions(named, || taking.made(sel, made))?;
-    super::precision::noted(sel, rt.precision_notes());
+    let notes = rt.precision_notes();
+    super::precision::noted(sel, notes.iter().copied());
     let written = written_slots(rt.texture_accesses());
     Ok(RtObj::new(RtComputePipeline {
         rt,
@@ -429,6 +440,7 @@ fn make(
         fills: Arc::clone(device.stage_fills()),
         kernel,
         known: device.known_blocks().clone(),
+        noted: Mutex::new(notes),
     }))
 }
 
@@ -529,7 +541,7 @@ impl<'a> Taking<'a> {
 }
 
 impl ComputePipeline<RtPlatform> for RtObj<RtComputePipeline> {
-    /// 0: rt makes no state for indirect command buffers.
+    /// 0: rt makes no indirect command buffer of dispatches, whose commands would take the ID.
     fn gpu_resource_id(&self) -> u64 {
         crate::recorder::plain_resource_id(self, || 0)
     }
@@ -628,7 +640,9 @@ impl ComputePipeline<RtPlatform> for RtObj<RtComputePipeline> {
     /// size's set, refuses it (`super::compute`). So does a size rt's encoder refuses
     /// (`Refusal::ImageblockSize`), for a kernel that reaches an imageblock. rt's one refusal
     /// here is of a kernel past its stage bound whose compile the cache directory does not hold,
-    /// and its fill starts (`super::stage`): the dispatch waits for that fill in its walk.
+    /// and its fill starts (`super::stage`): the dispatch waits for that fill in its walk. Where
+    /// the call lowered a variant of the kernel, or may have before it met that bound, the notes
+    /// the variant brought are counted (`super::precision`).
     fn prepare_dispatch(
         &self,
         dispatch: Dispatch,
@@ -642,6 +656,9 @@ impl ComputePipeline<RtPlatform> for RtObj<RtComputePipeline> {
         let state = &self.rt;
         let prepared =
             state.prepare_dispatch(args.dispatch, args.threads, &args.lengths, args.imageblock);
+        if !matches!(prepared, Ok(false)) {
+            super::precision::noted_since(MADE_AHEAD, &self.noted, state.precision_notes());
+        }
         if let Err(error) = prepared
             && let Some(stage) = stage_of(&error)
         {
@@ -944,6 +961,13 @@ mod tests {
         let limited = device.new_compute_pipeline_state_full(&desc);
         let limited = limited.expect("a compute state").expect("a compute state");
         assert_eq!(limited.max_total_threads_per_threadgroup(), 64);
+
+        // A state for indirect command buffers is made, as Metal makes it, and answers the flag.
+        let mut desc = FullComputePipelineDesc::new(&sample);
+        desc.fields.support_indirect_command_buffers = true;
+        let flagged = device.new_compute_pipeline_state_full(&desc);
+        let flagged = flagged.expect("a compute state").expect("a compute state");
+        assert!(flagged.support_indirect_command_buffers());
 
         // A kernel's static threadgroup memory is rt's answer: Metal's for this kernel on an M3
         // Max.

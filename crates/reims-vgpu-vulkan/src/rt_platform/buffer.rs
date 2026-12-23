@@ -235,12 +235,12 @@
 //! class's code ([`tiled_refused_code`]), whatever refuses the make. rt makes no tiled
 //! texture of more than one level of a format whose levels its blits do not make on the device
 //! (`Gap::MipmapFilter`: an integer format whose blits the device does not take, a float one it
-//! does not filter, or one the image holds through a conversion) or of a shape it makes none over
-//! a buffer of (`Gap::TextureOverBuffer`), which the x86 Macs make: the platform makes each such
-//! one by its own take, of level 0 alone, its later levels not made (`super::tiled`), counted as
-//! [`TILED_LEVELS_GAP_CODE`] ([`tiled_levels_gap`]). A tiled texture of more than one level is
-//! made only of rows Metal takes (`tiled::bad_layout`): any other is nil, counted as Metal's
-//! refusal.
+//! does not filter, or one the image holds through a conversion that is not linear) or of a shape
+//! it makes none over a buffer of (`Gap::TextureOverBuffer`), which the x86 Macs make: the
+//! platform makes each such one by its own take, of level 0 alone, its later levels not made
+//! (`super::tiled`), counted as [`TILED_LEVELS_GAP_CODE`] ([`tiled_levels_gap`]). A tiled texture
+//! of more than one level is made only of rows Metal takes (`tiled::bad_layout`): any other is
+//! nil, counted as Metal's refusal.
 //!
 //! **Textures over a buffer** (`newTextureWithDescriptor:offset:bytesPerRow:`, which the guest's
 //! `newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:` asks for too): of a shape rt
@@ -2948,12 +2948,11 @@ pub use rt::RestoreFence;
 /// (spilled, alignment, render-reach, image-memory, plane-layout) depend on the buffer and its
 /// place, and allocations on the device's allocations and textures' own imports of dma-bufs live
 /// when it is asked, and on the process's spare fds.
-const KIND_ONLY_WHYS: [&str; 8] = [
+const KIND_ONLY_WHYS: [&str; 7] = [
     "host-memory",
     "dma-buf",
     "dma-bufs",
     "dedicated",
-    "surface",
     "linear",
     "linear-features",
     "view-storage",
@@ -3296,8 +3295,8 @@ fn gpu_defined_levels(d: &rt::TextureDescriptor) -> bool {
 
 /// The kind of `format` a tiled texture of more levels is made of level 0 alone of
 /// ([`tiled_levels_gap`]): `integer`, or `unfilterable` for any other (one the device's blits do
-/// not filter, or held through a conversion). A block-compressed, depth or stencil format is
-/// Metal's refusal before any gap ([`tiled_refused_code`]).
+/// not filter, or held through a conversion that is not linear). A block-compressed, depth or
+/// stencil format is Metal's refusal before any gap ([`tiled_refused_code`]).
 fn tiled_levels_gap_kind(format: rt::PixelFormat) -> &'static str {
     use metal2vulkan::metal::format;
     use metal2vulkan::pipeline::SampledType;

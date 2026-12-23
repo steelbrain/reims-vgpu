@@ -260,6 +260,14 @@ counts! {
     "rt-attachment-loop-reads" attachment_loop_reads;
     "rt-attachment-in-place-reads" attachment_in_place_reads;
     "rt-in-pass-barriers" in_pass_barriers;
+    // The passes whose first draw waits for the GPU work before them at the pass's start, by why
+    // (`Metrics::early_passes_vertex_texture`); every other pass waits where a draw needs it.
+    "rt-early-passes-vertex-texture" early_passes_vertex_texture;
+    "rt-early-passes-vertex-write" early_passes_vertex_write;
+    "rt-early-passes-vertex-address" early_passes_vertex_address;
+    "rt-early-passes-execution" early_passes_execution;
+    "rt-early-passes-visibility" early_passes_visibility;
+    "rt-early-passes-remembered" early_passes_remembered;
     "rt-unread-texture-declarations" unread_texture_declarations, degrades;
     "rt-sparse-binds" sparse_binds;
     "rt-attachment-read-copies" attachment_read_copies, degrades;
@@ -432,7 +440,6 @@ pub(super) static OVER_ROWS: [OverRow; rt::OverCause::ALL.len()] = over_rows! {
     rt::OverCause::DmaBuf, "dma-buf" "dma-buf";
     rt::OverCause::DmaBufs, "dma-bufs" "dma-bufs";
     rt::OverCause::Dedicated, "dedicated" "dedicated";
-    rt::OverCause::Surface, "surface" "surface";
     rt::OverCause::Spilled, "spilled" "spilled";
     rt::OverCause::Linear, "linear" "linear";
     rt::OverCause::LinearFeatures, "linear-features" "linear features";

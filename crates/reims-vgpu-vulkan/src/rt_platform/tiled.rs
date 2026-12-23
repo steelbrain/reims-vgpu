@@ -2,7 +2,7 @@
 //! `newTiledTextureWithDescriptor:offset:bytesPerRow:` of a texture of more than one level of a
 //! format whose levels rt's blits do not make on the device (`Gap::MipmapFilter`: an integer
 //! format whose blits the device does not take, a float one it does not filter, or one the image
-//! holds through a conversion) or of a shape rt makes none over a buffer of
+//! holds through a conversion that is not linear) or of a shape rt makes none over a buffer of
 //! (`Gap::TextureOverBuffer`), which the x86 Macs make (`super::buffer`'s docs, "Tiled
 //! textures"). Every other tiled texture is rt's tiled form, but a block-compressed, depth or
 //! stencil one, which is Metal's refusal.

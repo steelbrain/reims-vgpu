@@ -135,10 +135,11 @@ nil at any level count, as Metal's validation ends the make (rt's `Refusal::Buff
 counted `rt-refused-metal` and by its class (`rt-tiled-refused-compressed`,
 `rt-tiled-refused-depth`, `rt-tiled-refused-stencil`). A format whose levels rt's blits do not make
 on the device (`Gap::MipmapFilter`: an integer format whose blits the device does not take, a float
-one it does not filter, or one held through a conversion), or a shape rt makes none over a buffer of
-(`Gap::TextureOverBuffer`), is the platform's own take of level 0 alone (`rt_platform/tiled.rs`),
-its later levels not made, where both x86 Macs make every level, counted `rt-tiled-levels-gap`
-(`rt_platform/buffer.rs`, "Tiled textures").
+one it does not filter, or one held through a conversion that is not linear, as `BGR10_XR_sRGB`), or
+a shape rt makes none over a buffer of (`Gap::TextureOverBuffer`), is the platform's own take of
+level 0 alone (`rt_platform/tiled.rs`), its later levels not made, where both x86 Macs make every
+level, counted `rt-tiled-levels-gap` (`rt_platform/buffer.rs`, "Tiled textures"). Since metal2vulkan
+3843afa217, rt makes the levels of `BGR10_XR` and `BGRA10_XR`, by its linear blits.
 Mesh render pipelines are rt's, where the device has `VK_EXT_mesh_shader` with its task and mesh
 stages. On a device without them the guest's `supportsMeshShaders` answers NO and each create an
 `NSError`, though `supportsFamily:` still answers yes for Metal3, and on an arm64 guest for the Apple

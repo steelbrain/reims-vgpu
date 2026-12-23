@@ -15196,13 +15196,14 @@ lacks {part}"
     /// (`RGBA8Uint`) or of `RGB9E5Float`, whose later levels rt makes as no answer of Metal's makes
     /// for every GPU, counts rt's note of them (`metal2vulkan-degrade-gpu-defined-tiled-levels`,
     /// rt's `Buffer::TILED_LEVELS_NOTE`), once a make; one of one level, one of a filterable format
-    /// (`BGRA8Unorm`) and the platform's own take (`BGR10_XR`) count none
+    /// (`BGRA8Unorm`, `BGR10_XR`) and the platform's own take (`BGR10_XR_sRGB`) count none
     #[test]
     fn on_vulkan_rt_s_tiled_texture_of_gpu_defined_levels_counts_rt_s_note() {
         const RGBA8_UINT: u32 = 73;
         const RGB9E5_FLOAT: u32 = 93;
         const BGRA8_UNORM: u32 = 80;
         const BGR10_XR: u32 = 554;
+        const BGR10_XR_SRGB: u32 = 555;
         let code = metal2vulkan_runtime::Buffer::TILED_LEVELS_NOTE.code();
         let before = counted(code);
         let cases = [
@@ -15211,6 +15212,7 @@ lacks {part}"
             (RGBA8_UINT, 1),
             (BGRA8_UNORM, TILED_LEVELS),
             (BGR10_XR, TILED_LEVELS),
+            (BGR10_XR_SRGB, TILED_LEVELS),
         ];
         tiled_made_all::<reims_vgpu_vulkan::RtPlatform>(&cases);
         assert_eq!(counted(code) - before, 2);
@@ -15336,8 +15338,8 @@ lacks {part}"
     }
 
     /// On the rt platform, a tiled texture of more than one level of a format rt makes no such
-    /// levels of (`BGR10_XR`, which every device holds through a conversion its blits do not
-    /// filter: `Gap::MipmapFilter`), whose create is not answered (the guest's driver took no
+    /// levels of (`BGR10_XR_sRGB`, whose sRGB transfer the device's blits would filter as it is
+    /// stored: `Gap::MipmapFilter`), whose create is not answered (the guest's driver took no
     /// `SURFACE_HOLD`, as on every host whose GPU's memory is its own), is made by the platform's
     /// own take, counted (`rt-tiled-levels-gap`): its level 0 reads the buffer's rows at its
     /// first use, a CPU write with no call reaches it not, and it reads them again at its first
@@ -15359,7 +15361,7 @@ lacks {part}"
         assert_eq!(r[2], rows(0x3c), "level 0 after the message");
     }
 
-    /// On `P`, through a decoder whose guest's driver took no `SURFACE_HOLD`, a `BGR10_XR`
+    /// On `P`, through a decoder whose guest's driver took no `SURFACE_HOLD`, a `BGR10_XR_sRGB`
     /// texture of [`TILED_LEVELS`] levels with [`TILED_RECORD`], object 11, over object 10, a
     /// Shared buffer, rows [`TILED_ROW`] apart, its create not answered; then, in order: the CPU
     /// writes the rows of [`tiled_texel`]'s seed 0x5a, and a blit reads level 0; the CPU writes
@@ -15367,12 +15369,12 @@ lacks {part}"
     /// `TEXTURE_DID_MODIFY_DATA` of the texture, the CPU writes the rows of seed 0x3c, and a blit
     /// reads it once more. Answers the three reads, packed rows.
     fn tiled_gap_level_0<P: crate::platform::ApiPlatform>() -> [Vec<u8>; 3] {
-        const BGR10_XR: u32 = 554;
+        const BGR10_XR_SRGB: u32 = 555;
         let (mut dec, device) = surface_decoder::<P>();
         buffer_holding(&mut dec, &device, 10, &vec![TILED_PAD; 0x4000]);
         let desc = RgfxTextureDescriptor {
             mipmap_level_count: TILED_LEVELS,
-            ..surface_desc(BGR10_XR, (TILED_SIZE, TILED_SIZE))
+            ..surface_desc(BGR10_XR_SRGB, (TILED_SIZE, TILED_SIZE))
         };
         let m = from_buffer_message(11, (10, 0, TILED_ROW), desc, Some(TILED_RECORD));
         assert!(!dec.surface_hold_taken(), "the hold is taken");
