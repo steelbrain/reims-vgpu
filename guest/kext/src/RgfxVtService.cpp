@@ -186,10 +186,11 @@ IOReturn AppleVideoToolboxParavirtualizationDriver::newUserClient(task_t owningT
 }
 
 bool AppleVideoToolboxParavirtualizationDriver::registerUuid(
-    const AppleVideoToolboxParavirtualizationUserClient *client, const uint8_t *uuid)
+    const AppleVideoToolboxParavirtualizationUserClient *client, const uint8_t *uuid,
+    const bool &gone)
 {
 	IOLockLock(lock);
-	const bool added = routes->add(uuid, client);
+	const bool added = routes->add(uuid, client, gone);
 	IOLockUnlock(lock);
 	return added;
 }
@@ -204,19 +205,18 @@ void AppleVideoToolboxParavirtualizationDriver::deregisterUuid(
 		sendForget(uuid);
 }
 
-void AppleVideoToolboxParavirtualizationDriver::deregisterAll(
-    const AppleVideoToolboxParavirtualizationUserClient *client)
+void AppleVideoToolboxParavirtualizationDriver::closeClient(
+    const AppleVideoToolboxParavirtualizationUserClient *client, bool &gone)
 {
 	uint8_t(*held)[kRgfxVtUuidBytes] = static_cast<uint8_t(*)[kRgfxVtUuidBytes]>(
 	    IOMalloc(kRgfxVtRoutesMax * kRgfxVtUuidBytes));
-	if (!held)
-		return;
 	IOLockLock(lock);
-	const uint32_t n = routes->removeClient(client, held, kRgfxVtRoutesMax);
+	const uint32_t n = routes->closeClient(client, gone, held, held ? kRgfxVtRoutesMax : 0);
 	IOLockUnlock(lock);
 	for (uint32_t i = 0; i < n; i++)
 		sendForget(held[i]);
-	IOFree(held, kRgfxVtRoutesMax * kRgfxVtUuidBytes);
+	if (held)
+		IOFree(held, kRgfxVtRoutesMax * kRgfxVtUuidBytes);
 }
 
 void AppleVideoToolboxParavirtualizationDriver::sendForget(const uint8_t *uuid)
@@ -550,6 +550,7 @@ bool AppleVideoToolboxParavirtualizationUserClient::initWithTask(task_t owningTa
 	portSet = false;
 	kept = nullptr;
 	gone = false;
+	routesGone = false;
 	lock = nullptr;
 	sendLock = nullptr;
 	if (!super::initWithTask(owningTask, securityID, type, properties))
@@ -587,7 +588,7 @@ void AppleVideoToolboxParavirtualizationUserClient::letGo()
 	gone = true;
 	IOLockUnlock(lock);
 	if (first && service)
-		service->deregisterAll(this);
+		service->closeClient(this, routesGone);
 }
 
 IOReturn AppleVideoToolboxParavirtualizationUserClient::clientClose()
@@ -664,7 +665,7 @@ IOReturn AppleVideoToolboxParavirtualizationUserClient::externalMethod(
 			service->deregisterUuid(this, uuid);
 			return kIOReturnSuccess;
 		}
-		return service->registerUuid(this, uuid) ? kIOReturnSuccess : kIOReturnNoResources;
+		return service->registerUuid(this, uuid, routesGone) ? kIOReturnSuccess : kIOReturnNoResources;
 	}
 	case kVtSend:
 		if (a->scalarInputCount < 1 || a->scalarInputCount > kVtSendScalarsMax ||

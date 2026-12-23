@@ -76,10 +76,12 @@ int main()
 		static RgfxVtRoutes routes;
 		routes.count = 0;
 		int a = 0, b = 0;
+		bool aGone = false, bGone = false;
 		uint8_t u1[kRgfxVtUuidBytes], u2[kRgfxVtUuidBytes];
 		std::memset(u1, 1, sizeof(u1));
 		std::memset(u2, 2, sizeof(u2));
-		check(routes.add(u1, &a) && routes.add(u1, &a) && routes.add(u1, &b) && routes.add(u2, &a),
+		check(routes.add(u1, &a, aGone) && routes.add(u1, &a, aGone) &&
+		          routes.add(u1, &b, bGone) && routes.add(u2, &a, aGone),
 		      "registrations are taken, a repeat too");
 		const void *clients[4];
 		check(routes.clientsOf(u1, clients, 4) == 2 && clients[0] == &a && clients[1] == &b,
@@ -93,8 +95,32 @@ int main()
 		      "a close lets go of each UUID once, in order");
 		check(routes.count == 0, "no route is left");
 		for (uint32_t i = 0; i < kRgfxVtRoutesMax; i++)
-			routes.add(u1, &a);
-		check(!routes.add(u1, &b), "a full table takes no more");
+			routes.add(u1, &a, aGone);
+		check(!routes.add(u1, &b, bGone), "a full table takes no more");
+	}
+
+	// A client that closed registers no more: no route to it is left for a host message to follow.
+	{
+		static RgfxVtRoutes routes;
+		routes.count = 0;
+		int a = 0, b = 0;
+		bool aGone = false, bGone = false;
+		uint8_t u1[kRgfxVtUuidBytes], u2[kRgfxVtUuidBytes];
+		std::memset(u1, 1, sizeof(u1));
+		std::memset(u2, 2, sizeof(u2));
+		check(routes.add(u1, &a, aGone) && routes.add(u1, &b, bGone), "two clients of a UUID");
+		uint8_t held[4][kRgfxVtUuidBytes];
+		check(routes.closeClient(&a, aGone, held, 4) == 1 && held[0][0] == 1 && aGone,
+		      "a close lets go of the client's UUID");
+		check(!routes.add(u1, &a, aGone) && !routes.add(u2, &a, aGone),
+		      "a registration after the close is refused");
+		const void *clients[4];
+		check(routes.clientsOf(u1, clients, 4) == 1 && clients[0] == &b &&
+		          routes.clientsOf(u2, clients, 4) == 0,
+		      "no route to the closed client is left");
+		check(routes.add(u2, &b, bGone), "the other client still registers");
+		check(routes.closeClient(&b, bGone, nullptr, 0) == 0 && routes.count == 0,
+		      "a close with no room for its UUIDs lets go of them all the same");
 	}
 
 	// The runs of a message: the first `length` bytes of the buffer's runs.

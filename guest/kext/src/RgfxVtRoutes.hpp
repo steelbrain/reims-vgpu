@@ -192,10 +192,12 @@ struct RgfxVtRoutes {
 	uint32_t count;
 
 	// Registers `uuid` for `client`, again where it holds it already, as Apple's kext does; false
-	// where the table is full.
-	bool add(const uint8_t uuid[kRgfxVtUuidBytes], const void *client)
+	// where the table is full, or where the client let go of its routes (`gone`, closeClient's):
+	// a registration made on one thread as another closes the connection, or over a right to a
+	// connection closed already, would leave a route no close takes out, to a client freed since.
+	bool add(const uint8_t uuid[kRgfxVtUuidBytes], const void *client, const bool &gone)
 	{
-		if (count == kRgfxVtRoutesMax)
+		if (gone || count == kRgfxVtRoutesMax)
 			return false;
 		memcpy(routes[count].uuid, uuid, kRgfxVtUuidBytes);
 		routes[count].client = client;
@@ -238,6 +240,16 @@ struct RgfxVtRoutes {
 		}
 		count = kept;
 		return written;
+	}
+
+	// `client` lets go of its routes for good: `gone`, its own word, set, which refuses each `add`
+	// after it, and its routes taken out as removeClient does. Called and read under the lock the
+	// table is under, so no registration comes between the two.
+	uint32_t closeClient(const void *client, bool &gone, uint8_t (*out)[kRgfxVtUuidBytes],
+	                     uint32_t max)
+	{
+		gone = true;
+		return removeClient(client, out, max);
 	}
 
 	// The clients that registered `uuid`, each once, into `out`, at most `max`: how many.

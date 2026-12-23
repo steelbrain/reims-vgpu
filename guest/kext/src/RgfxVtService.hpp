@@ -62,15 +62,17 @@ public:
 	IOReturn newUserClient(task_t owningTask, void *securityID, UInt32 type,
 	                       OSDictionary *properties, IOUserClient **handler) override;
 
-	// Selector 1: `uuid` registered for `client`; false where the routes are full.
+	// Selector 1: `uuid` registered for `client`; false where the routes are full, or the client
+	// closed (`gone`, its routesGone).
 	bool registerUuid(const AppleVideoToolboxParavirtualizationUserClient *client,
-	                  const uint8_t *uuid);
+	                  const uint8_t *uuid, const bool &gone);
 	// Selector 2: every registration of `uuid` for `client` let go of, and the host sent `-uui`
 	// of it where there was one.
 	void deregisterUuid(const AppleVideoToolboxParavirtualizationUserClient *client,
 	                    const uint8_t *uuid);
-	// A client's close: each UUID it registered let go of, and the host sent `-uui` of each.
-	void deregisterAll(const AppleVideoToolboxParavirtualizationUserClient *client);
+	// A client's close: each UUID it registered let go of, and the host sent `-uui` of each; from
+	// then on, by `gone`, its routesGone, it registers none.
+	void closeClient(const AppleVideoToolboxParavirtualizationUserClient *client, bool &gone);
 	// Sends the message of `length` bytes in the guest RAM runs `runs` (`count` of them) as a
 	// VT_MESSAGE, and waits for its VT_STATUS, its status into *status. Thread context only.
 	IOReturn send(const RgfxPageRun *runs, uint32_t count, uint64_t length, int32_t *status);
@@ -178,6 +180,9 @@ private:
 	bool portSet;
 	OSArray *kept;
 	bool gone;
+	// Under the service's lock: whether the client's routes were let go of, for good
+	// (RgfxVtRoutes::closeClient).
+	bool routesGone;
 	// Serializes the client's sends, which share its buffer.
 	IOLock *sendLock;
 };
