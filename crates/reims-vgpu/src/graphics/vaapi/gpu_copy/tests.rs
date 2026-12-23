@@ -392,7 +392,7 @@ fn a_copy_on_the_fake_platform_writes_the_kernels_bytes() {
     super::super::fill::stand_in_fills(platform.world());
     platform.world().set_auto_complete(Some(CompleteOn::Caller));
     let device = platform.device();
-    let pipeline = Arc::new(Pipeline::<FakePlatform>::new(&device));
+    let pipeline = fill_pipeline::<FakePlatform>(&device);
     let made = pipeline
         .get()
         .expect("the fake makes the kernel's pipeline");
@@ -569,7 +569,7 @@ struct Rig {
 impl Rig {
     fn new(platform: &FakePlatform) -> Self {
         let device = platform.device();
-        let pipeline = Arc::new(Pipeline::<FakePlatform>::new(&device));
+        let pipeline = fill_pipeline::<FakePlatform>(&device);
         let made = pipeline
             .get()
             .expect("the fake makes the kernel's pipeline");
@@ -840,7 +840,7 @@ fn on_rt_the_kernel_copies_a_pictures_crop_from_its_scratch_and_nothing_else() {
     let platform = crate::rt_test_end::platform();
     crate::entry::run(|_| {
         let device = platform.system_default_device().expect("an rt device");
-        let pipeline = Pipeline::<RtPlatform>::new(&device);
+        let pipeline = fill_pipeline::<RtPlatform>(&device);
         let pipeline = pipeline.get().expect("the kernel's pipeline");
         let queue = device.new_command_queue().expect("a queue");
         let shared = |length: u64| {
