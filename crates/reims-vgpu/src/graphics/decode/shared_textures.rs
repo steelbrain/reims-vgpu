@@ -34,12 +34,12 @@ use reims_vgpu_graphics::wire::{
 };
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::resource::Texture as _;
-use reims_vgpu_vulkan::core::platform::types::{NsRange, Swizzle};
+use reims_vgpu_vulkan::core::platform::types::NsRange;
 use reims_vgpu_vulkan::core::platform::values::NilCause;
 use reims_vgpu_vulkan::core::platform::{Handle, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
 use reims_vgpu_vulkan::core::sync::Mutex;
-use zerocopy::IntoBytes as _;
+use zerocopy::{FromZeros as _, IntoBytes as _};
 
 use super::{DecodeError, Entry, GraphicsDecoder, ObjHandle, read};
 
@@ -374,21 +374,15 @@ fn view_over<P: Platform>(
     resource_id: u64,
 ) -> RaiseResult<Option<P::Texture>> {
     let format = u64::from(desc.pixel_format);
-    if desc.swizzle == 0 {
+    let Some(swizzle) = own_swizzle(desc.swizzle) else {
         return storage.new_texture_view_at_index(format, resource_id);
-    }
-    let [red, green, blue, alpha] = desc.swizzle.to_le_bytes();
+    };
     storage.new_swizzled_texture_subview_at_index(
         format,
         desc.texture_type.into(),
         NsRange::new(0, desc.mipmap_level_count.max(1).into()),
         NsRange::new(0, slices(desc)),
-        Swizzle {
-            red,
-            green,
-            blue,
-            alpha,
-        },
+        swizzle,
         resource_id,
     )
 }
@@ -535,7 +529,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             reserved_14: 0,
             desc,
         };
-        let none = RgfxTextureDescriptor::default();
+        let none = RgfxTextureDescriptor::new_zeroed();
         let Some(m) = read::<RgfxSharedTextureImport>(message) else {
             return Ok(Some(answer(RGFX_STATUS_INVALID_ARGUMENT, none)));
         };

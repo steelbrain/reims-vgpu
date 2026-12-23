@@ -6423,7 +6423,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     seqno,
                 },
                 status: RGFX_STATUS_NOT_FOUND,
-                ..RgfxSharedTexture::default()
+                reserved_14: 0,
+                desc: zerocopy::FromZeros::new_zeroed(),
             })
         });
         if let Some(answer) = answer {

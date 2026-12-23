@@ -4134,9 +4134,7 @@ pub struct RgfxEventSignalled {
 /// `MTLResourceOptions`); `swizzle` packs the four `MTLTextureSwizzle` channels,
 /// one byte each, red in the low byte.
 #[repr(C)]
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct RgfxTextureDescriptor {
     /// `MTLPixelFormat`.
     pub pixel_format: u32,
@@ -4162,6 +4160,17 @@ pub struct RgfxTextureDescriptor {
     pub swizzle: u32,
     /// Pads to a multiple of 8; 0.
     pub reserved_2c: u32,
+}
+
+/// Nothing set but the swizzle, Metal's default of each channel from itself, as the guest's
+/// bundle sends it: 0 there is four `MTLTextureSwizzleZero`s.
+impl Default for RgfxTextureDescriptor {
+    fn default() -> Self {
+        RgfxTextureDescriptor {
+            swizzle: 0x0504_0302,
+            ..<Self as zerocopy::FromZeros>::new_zeroed()
+        }
+    }
 }
 
 /// `HEAP_TEXTURE_SIZE_AND_ALIGN`: the size and alignment a texture of shape `desc` takes in a heap.

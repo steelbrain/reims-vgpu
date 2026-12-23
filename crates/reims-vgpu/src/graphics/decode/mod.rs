@@ -175,7 +175,7 @@ use reims_vgpu_vulkan::core::platform::resource::{
     Buffer, ComputePipeline, ConstantLane, FunctionConstant, Heap, Library, RenderFunction,
     RenderPipeline, SamplerState, Texture as _,
 };
-use reims_vgpu_vulkan::core::platform::types::{MtlSize, Swizzle};
+use reims_vgpu_vulkan::core::platform::types::MtlSize;
 use reims_vgpu_vulkan::core::platform::values::{
     AttributeDesc, BufferDesc, BufferLayoutDesc, ColorAttachmentDesc, DepthStencilDesc,
     DynamicLibrariesDesc, FullComputePipelineDesc, FullMeshRenderPipelineDesc,
@@ -9432,7 +9432,7 @@ pub(crate) fn described<P: Platform>(device: &P::Device, raw: u64) -> bool {
 /// The core texture descriptor values from a wire texture descriptor, with the
 /// guest-picked resource id pinned as the texture's resource index (the SPI the
 /// guest's argument buffers name it by), which the caller checked lies in its
-/// context's chunks. A 0 swizzle leaves Metal's identity swizzle.
+/// context's chunks.
 fn texture_desc(d: &RgfxTextureDescriptor, resource_id: u64) -> TextureDesc {
     TextureDesc {
         texture_type: d.texture_type.into(),
@@ -9445,16 +9445,7 @@ fn texture_desc(d: &RgfxTextureDescriptor, resource_id: u64) -> TextureDesc {
         array_length: d.array_length.into(),
         usage: d.usage.into(),
         resource_options: Some(d.options.into()),
-        // Four `MTLTextureSwizzle` channels packed one byte each, red lowest.
-        swizzle: (d.swizzle != 0).then(|| {
-            let [red, green, blue, alpha] = d.swizzle.to_le_bytes();
-            Swizzle {
-                red,
-                green,
-                blue,
-                alpha,
-            }
-        }),
+        swizzle: view::own_swizzle(d.swizzle),
         resource_index: Some((resource_id, true)),
         ..TextureDesc::default()
     }
@@ -11269,7 +11260,7 @@ mod tests {
                 sample_count: 1,
                 usage: 4, // RenderTarget
                 options: 0,
-                swizzle: 0x0403_0201, // identity (red lowest)
+                swizzle: 0x0504_0302, // identity (red lowest)
                 reserved_2c: 0,
             },
         };
@@ -11299,7 +11290,7 @@ mod tests {
                 sample_count: 1,
                 usage: 1, // ShaderRead
                 options: 0,
-                swizzle: 0,
+                swizzle: 0x0504_0302,
                 reserved_2c: 0,
             },
         };
@@ -11358,7 +11349,7 @@ mod tests {
                 sample_count: 1,
                 usage: 1,
                 options: 0,
-                swizzle: 0,
+                swizzle: 0x0504_0302,
                 reserved_2c: 0,
             },
         };

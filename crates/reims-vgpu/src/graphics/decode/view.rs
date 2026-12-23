@@ -117,7 +117,7 @@ impl<P: Platform> GraphicsDecoder<P> {
 }
 
 /// The four `MTLTextureSwizzle` channels packed one byte each, red lowest.
-fn swizzle(packed: u32) -> Swizzle {
+pub(super) fn swizzle(packed: u32) -> Swizzle {
     let [red, green, blue, alpha] = packed.to_le_bytes();
     Swizzle {
         red,
@@ -125,6 +125,17 @@ fn swizzle(packed: u32) -> Swizzle {
         blue,
         alpha,
     }
+}
+
+/// `MTLTextureSwizzleChannels`' default as the wire packs it: each channel from itself, red 2,
+/// green 3, blue 4 and alpha 5.
+const DEFAULT_SWIZZLE: u32 = 0x0504_0302;
+
+/// The swizzle a texture's descriptor asks, `packed`: `None` for the default, which a platform's
+/// descriptor holds unset. The guest always states it, so 0 is a texture every channel of which
+/// reads zero.
+pub(super) fn own_swizzle(packed: u32) -> Option<Swizzle> {
+    (packed != DEFAULT_SWIZZLE).then(|| swizzle(packed))
 }
 
 #[cfg(test)]
@@ -184,6 +195,46 @@ mod tests {
         };
         assert_eq!(dec.decode(&device, texture.as_bytes()).unwrap(), Ok(()));
         (p, dec)
+    }
+
+    /// A texture is made of the swizzle its descriptor states: four `MTLTextureSwizzleZero`s, which
+    /// pack to 0, as four zeros, and the default, which the guest states too, as each channel from
+    /// itself.
+    #[test]
+    fn a_texture_of_a_zero_swizzle_reads_zeros_and_not_its_texels() {
+        use reims_vgpu_vulkan::core::testkit::objects::TextureModel;
+
+        let (p, mut dec) = decoder();
+        let device = p.device();
+        let mut made = |obj_id: u64, swizzle| {
+            let texture = RgfxTextureCreate {
+                header: header(RGFX_CMD_TEXTURE_CREATE, size_of::<RgfxTextureCreate>()),
+                obj_id,
+                resource_id: 65 + obj_id,
+                desc: RgfxTextureDescriptor {
+                    pixel_format: 70, // RGBA8Unorm
+                    texture_type: 2,  // 2D
+                    width: 64,
+                    height: 32,
+                    depth: 1,
+                    mipmap_level_count: 1,
+                    array_length: 1,
+                    sample_count: 1,
+                    usage: 1, // ShaderRead
+                    swizzle,
+                    ..RgfxTextureDescriptor::default()
+                },
+                ..RgfxTextureCreate::default()
+            };
+            assert_eq!(dec.decode(&device, texture.as_bytes()).unwrap(), Ok(()));
+            let Some(ObjHandle::Texture(texture)) = dec.object(obj_id) else {
+                panic!("no texture {obj_id}");
+            };
+            texture.with_model(|m: &TextureModel| m.desc.swizzle)
+        };
+        assert_eq!(made(2, 0), super::swizzle(0));
+        assert_eq!(made(3, DEFAULT_SWIZZLE), super::swizzle(DEFAULT_SWIZZLE));
+        assert_eq!(made(4, 0x0502_0202), super::swizzle(0x0502_0202));
     }
 
     fn view(obj_id: u64, parent: u64, resource_id: u64, flags: u32) -> RgfxTextureView {
